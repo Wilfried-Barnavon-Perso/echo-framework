@@ -3,7 +3,7 @@
 """
 ================================================================================
 MODULE : ECHO CODE WORKER API
-VERSION : 6.26.2.1
+VERSION : 6.26.3.1
 AUTEUR : Wilfried BARNAVON
 DATE MAJ : 2026-11-28
 
@@ -11,11 +11,11 @@ DATE MAJ : 2026-11-28
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.3.1: PID namespace par (user_id, chat_id) (ChatPidNamespaceManager), setsid -c PTY et proc.wait() reaping.
 # 6.26.2.1: Thread spawner résident immortel (_spawn_on_immortal_thread) préservant bwrap --die-with-parent face aux WorkerThreads anyio (10s), quotas/noms filtrés sur is_alive() et priorité 409 terminal_closed avant 423 terminal_locked.
 # 6.26.0.1: Consommation directe SSOT echo_constants (/app/echo_libs), résilience PTY EAGAIN/EINTR/EIO, streaming WS multi-lecteurs par curseur sur Condition, maintien d'activité WS et garde exec_in_progress sur TTL.
 # 6.25.3.1: Purge de POST /ssh et de l'exécution inline hors-PTY, quotas de sessions (2 locaux/chat, 8 SSH/chat, 64 global -> HTTP 429) et route ASGI non-bloquante POST /api/terminals/{id}/exec (sentinelle OSC 777 + exit_code).
 # 6.25.1.1: Exécution Bash inline sans fichier Codex dans POST /execute (_start_sandbox_job) et auto-nommage par défaut "Terminal" (découplé de Sandbox).
-# 6.24.6.1: Unification PTY Local/SSH (mode='ssh', CertificateFile, _prepare_ssh_bwrap_auth), verrou serveur agent_locked (HTTP 423) et routes /api/terminals*.
 
 import asyncio
 import errno
@@ -568,18 +568,23 @@ class CanvasRunHub:
 
 
 def _kill_process_group(proc):
-    if not proc or proc.poll() is not None:
+    if not proc:
         return
-    try:
-        if hasattr(os, "killpg"):
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        else:
-            proc.kill()
-    except Exception:
+    if proc.poll() is None:
         try:
-            proc.kill()
+            if hasattr(os, "killpg"):
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            else:
+                proc.kill()
         except Exception:
-            pass
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    try:
+        proc.wait(timeout=1.0)
+    except Exception:
+        pass
 
 
 def _prune_finished_jobs_unlocked(safe_uid, safe_cid):
@@ -686,6 +691,7 @@ def _job_lifecycle_watcher(job):
         hub.mark_job_finished(final_state, rc)
 
     job["done_event"].set()
+    CHAT_PID_NS_MANAGER.prune_idle_namespaces()
 
 
 def _build_job_response(job):
@@ -734,6 +740,257 @@ def _build_job_response(job):
 
 _BWRAP_PASSWD_PATH = os.path.join(tempfile.gettempdir(), "echo_bwrap_passwd")
 _BWRAP_GROUP_PATH = os.path.join(tempfile.gettempdir(), "echo_bwrap_group")
+_CHAT_NS_ROOT_DIR = os.path.join(tempfile.gettempdir(), "echo_chat_ns")
+_CHAT_NS_IDLE_GRACE_SEC = 2.0
+
+_CHAT_NS_REAPER_CODE = """import ctypes
+import os
+import signal
+import subprocess
+import sys
+import time
+
+proc_dir = sys.argv[1]
+os.makedirs(proc_dir, exist_ok=True)
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_void_p]
+libc.mount.restype = ctypes.c_int
+if libc.mount(b"proc", proc_dir.encode("utf-8"), b"proc", 14, None) != 0:
+    subprocess.run(["mount", "-t", "proc", "-o", "nosuid,noexec,nodev", "proc", proc_dir], check=True)
+host_pid = os.readlink("/proc/self").strip()
+signal.signal(signal.SIGCHLD, lambda *_: None)
+sys.stdout.write(f"READY:{host_pid}\\n")
+sys.stdout.flush()
+while True:
+    try:
+        os.waitpid(-1, 0)
+    except ChildProcessError:
+        time.sleep(0.5)
+    except InterruptedError:
+        continue
+"""
+
+
+class _ChatPidNamespace:
+    """Namespace PID persistant partagé par un couple (user_id, chat_id)."""
+
+    def __init__(
+        self,
+        key: str,
+        user_id: str,
+        chat_id: str,
+        base_dir: str,
+        proc_dir: str,
+        proc: Any,
+        reaper_host_pid: int,
+    ):
+        self.key = key
+        self.user_id = user_id
+        self.chat_id = chat_id
+        self.base_dir = base_dir
+        self.proc_dir = proc_dir
+        self.proc = proc
+        self.reaper_host_pid = int(reaper_host_pid)
+        self.in_flight = 0
+        self.last_used_at = time.time()
+
+    def is_healthy(self) -> bool:
+        return (
+            self.proc is not None
+            and self.proc.poll() is None
+            and self.reaper_host_pid > 0
+            and os.path.isdir(self.proc_dir)
+        )
+
+
+class ChatPidNamespaceManager:
+    """Gère le cycle de vie des namespaces PID isolés par conversation."""
+
+    def __init__(self):
+        self._namespaces: dict[str, _ChatPidNamespace] = {}
+        self._lock = threading.Lock()
+
+    def _is_supported_runtime(self) -> bool:
+        if os.name == "nt":
+            return False
+        if not hasattr(os, "geteuid") or os.geteuid() != 0:
+            return False
+        return all(shutil.which(bin_name) is not None for bin_name in ("unshare", "nsenter", "bwrap"))
+
+    def _teardown_raw(self, proc: Any, proc_dir: str, base_dir: str) -> None:
+        if proc_dir and os.path.isdir(proc_dir) and shutil.which("umount") is not None:
+            try:
+                subprocess.run(["umount", "-l", proc_dir], capture_output=True, text=True, timeout=3)
+            except Exception:
+                pass
+        _kill_process_group(proc)
+        if base_dir:
+            shutil.rmtree(base_dir, ignore_errors=True)
+
+    def _spawn_chat_namespace(self, key: str, safe_uid: str, safe_cid: str) -> _ChatPidNamespace:
+        base_dir = os.path.join(_CHAT_NS_ROOT_DIR, f"{key}_{uuid.uuid4().hex[:8]}")
+        proc_dir = os.path.join(base_dir, "proc")
+        os.makedirs(proc_dir, exist_ok=True)
+        reaper_cmd = ["unshare", "--pid", "--fork", sys.executable, "-c", _CHAT_NS_REAPER_CODE, proc_dir]
+        proc = _spawn_on_immortal_thread(
+            lambda: subprocess.Popen(
+                reaper_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+                start_new_session=True,
+            )
+        )
+        ready_box: list[str] = []
+
+        def _read_ready():
+            try:
+                line = proc.stdout.readline() if proc.stdout else ""
+                ready_box.append(line.strip())
+            except Exception:
+                pass
+
+        reader_t = threading.Thread(target=_read_ready, daemon=True)
+        reader_t.start()
+        reader_t.join(timeout=5.0)
+        line = ready_box[0] if ready_box else ""
+        if not line.startswith("READY:"):
+            err_msg = ""
+            try:
+                if proc.poll() is not None and proc.stderr:
+                    err_msg = proc.stderr.read().strip()
+            except Exception:
+                pass
+            self._teardown_raw(proc, proc_dir, base_dir)
+            raise RuntimeError(f"Échec démarrage namespace PID ({key}): {err_msg or line or 'timeout'}")
+        try:
+            reaper_host_pid = int(line.split(":", 1)[1].strip())
+        except (IndexError, ValueError) as exc:
+            self._teardown_raw(proc, proc_dir, base_dir)
+            raise RuntimeError(f"PID reaper invalide ({key}): {line}") from exc
+        return _ChatPidNamespace(
+            key=key,
+            user_id=safe_uid,
+            chat_id=safe_cid,
+            base_dir=base_dir,
+            proc_dir=proc_dir,
+            proc=proc,
+            reaper_host_pid=reaper_host_pid,
+        )
+
+    def acquire(self, safe_uid: str, safe_cid: str) -> _ChatPidNamespace | None:
+        if not self._is_supported_runtime():
+            return None
+        norm_uid = _sanitize_id(safe_uid)
+        norm_cid = _sanitize_id(safe_cid, default="general")
+        key = f"{norm_uid}_{norm_cid}"
+        with self._lock:
+            existing = self._namespaces.get(key)
+            if existing is not None and existing.is_healthy():
+                existing.in_flight += 1
+                existing.last_used_at = time.time()
+                return existing
+            stale = self._namespaces.pop(key, None) if existing is not None else None
+
+        if stale is not None:
+            self._teardown_raw(stale.proc, stale.proc_dir, stale.base_dir)
+
+        try:
+            new_ns = self._spawn_chat_namespace(key, norm_uid, norm_cid)
+        except Exception as exc:
+            logger.warning(f"Fallback hors namespace PID pour {key}: {exc}")
+            return None
+
+        loser: _ChatPidNamespace | None = None
+        with self._lock:
+            winner = self._namespaces.get(key)
+            if winner is not None and winner.is_healthy():
+                winner.in_flight += 1
+                winner.last_used_at = time.time()
+                loser = new_ns
+            else:
+                loser = self._namespaces.pop(key, None)
+                new_ns.in_flight = 1
+                new_ns.last_used_at = time.time()
+                self._namespaces[key] = new_ns
+                winner = new_ns
+
+        if loser is not None:
+            self._teardown_raw(loser.proc, loser.proc_dir, loser.base_dir)
+        return winner
+
+    def release_in_flight(self, chat_ns: _ChatPidNamespace | None) -> None:
+        if chat_ns is None:
+            return
+        with self._lock:
+            chat_ns.in_flight = max(0, chat_ns.in_flight - 1)
+            chat_ns.last_used_at = time.time()
+
+    def wrap_bwrap_cmd(self, chat_ns: _ChatPidNamespace | None, bwrap_cmd: list[str]) -> list[str]:
+        if chat_ns is None:
+            return bwrap_cmd
+        return ["nsenter", f"--pid=/proc/{chat_ns.reaper_host_pid}/ns/pid", "--", *bwrap_cmd]
+
+    def _has_active_chat_work(self, norm_uid: str, norm_cid: str) -> bool:
+        with TERMINAL_MANAGER._lock:
+            for sess in TERMINAL_MANAGER._sessions.values():
+                if (
+                    sess.is_alive()
+                    and _sanitize_id(sess.user_id) == norm_uid
+                    and _sanitize_id(sess.chat_id, default="general") == norm_cid
+                ):
+                    return True
+        with _JOBS_LOCK:
+            for job in _JOBS_REGISTRY.values():
+                if (
+                    job.get("state") == "running"
+                    and _sanitize_id(job.get("user_id")) == norm_uid
+                    and _sanitize_id(job.get("chat_id"), default="general") == norm_cid
+                ):
+                    return True
+        return False
+
+    def prune_idle_namespaces(self) -> int:
+        with self._lock:
+            snapshots = list(self._namespaces.items())
+        if not snapshots:
+            return 0
+        now = time.time()
+        candidates: list[tuple[str, _ChatPidNamespace]] = []
+        for key, ns in snapshots:
+            if ns.in_flight > 0:
+                continue
+            if ns.is_healthy() and (now - ns.last_used_at) < _CHAT_NS_IDLE_GRACE_SEC:
+                continue
+            if not self._has_active_chat_work(ns.user_id, ns.chat_id):
+                candidates.append((key, ns))
+        if not candidates:
+            return 0
+        to_teardown: list[_ChatPidNamespace] = []
+        check_now = time.time()
+        with self._lock:
+            for key, ns in candidates:
+                curr = self._namespaces.get(key)
+                if (
+                    curr is ns
+                    and curr.in_flight == 0
+                    and (not curr.is_healthy() or (check_now - curr.last_used_at) >= _CHAT_NS_IDLE_GRACE_SEC)
+                ):
+                    self._namespaces.pop(key, None)
+                    to_teardown.append(curr)
+        for ns in to_teardown:
+            self._teardown_raw(ns.proc, ns.proc_dir, ns.base_dir)
+        return len(to_teardown)
+
+
+CHAT_PID_NS_MANAGER = ChatPidNamespaceManager()
+
+
+def _wrap_pty_setsid_cmd(inner_cmd: list[str], use_chat_ns: bool) -> list[str]:
+    if use_chat_ns and shutil.which("setsid") is not None:
+        return ["setsid", "-c", *inner_cmd]
+    return inner_cmd
 
 
 def _ensure_bwrap_identity_files() -> None:
@@ -758,6 +1015,7 @@ def _build_base_bwrap_cmd(
     deps_dir: str | None = None,
     browserviews_dir: str | None = None,
     workdir_subpath: str = "",
+    proc_dir: str = "/proc",
 ) -> list[str]:
     """Construit la base immuable des arguments bubblewrap partagée entre batch et PTY."""
     _ensure_bwrap_identity_files()
@@ -768,7 +1026,7 @@ def _build_base_bwrap_cmd(
         "--ro-bind", "/lib", "/lib",
         "--ro-bind", "/bin", "/bin",
         "--dev", "/dev",
-        "--ro-bind", "/proc", "/proc",
+        "--ro-bind", proc_dir or "/proc", "/proc",
         "--ro-bind-try", "/lib64", "/lib64",
         "--ro-bind-try", _BWRAP_PASSWD_PATH, "/etc/passwd",
         "--ro-bind-try", _BWRAP_GROUP_PATH, "/etc/group",
@@ -805,6 +1063,8 @@ def _build_interactive_bwrap_cmd(
     safe_cid: str,
     sandbox_dir: str,
     deps_dir: str | None = None,
+    proc_dir: str = "/proc",
+    use_chat_ns: bool = False,
 ) -> list[str]:
     """Construit la commande bwrap pour le shell interactif PTY XTerminal."""
     sandbox_tmp = os.path.join(sandbox_dir, ".tmp")
@@ -825,6 +1085,7 @@ def _build_interactive_bwrap_cmd(
         global_files_dir=global_files_dir,
         deps_dir=deps_dir,
         browserviews_dir=browserviews_dir,
+        proc_dir=proc_dir,
     )
 
     python_paths = ["/echo_libs_sandbox"] + (["/.deps/python"] if deps_dir else [])
@@ -844,7 +1105,7 @@ def _build_interactive_bwrap_cmd(
     ])
 
     shell_bin = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
-    cmd.extend([shell_bin, "--norc", "-i"])
+    cmd.extend(_wrap_pty_setsid_cmd([shell_bin, "--norc", "-i"], use_chat_ns))
     return cmd
 
 
@@ -931,120 +1192,131 @@ def _start_sandbox_job(
     )
     hub.start()
 
-    bwrap_cmd = _build_base_bwrap_cmd(
-        safe_uid=safe_uid,
-        safe_cid=safe_cid,
-        sandbox_dir=sandbox_dir,
-        sandbox_tmp=sandbox_tmp,
-        files_dir=files_dir,
-        global_files_dir=global_files_dir,
-        deps_dir=deps_dir,
-        browserviews_dir=browserviews_dir,
-        workdir_subpath=safe_sub_sid,
-    )
-    if hub.is_unix_sock and hub.sock_path:
+    chat_ns = CHAT_PID_NS_MANAGER.acquire(safe_uid, safe_cid)
+    quota_error_resp = None
+    try:
+        bwrap_cmd = _build_base_bwrap_cmd(
+            safe_uid=safe_uid,
+            safe_cid=safe_cid,
+            sandbox_dir=sandbox_dir,
+            sandbox_tmp=sandbox_tmp,
+            files_dir=files_dir,
+            global_files_dir=global_files_dir,
+            deps_dir=deps_dir,
+            browserviews_dir=browserviews_dir,
+            workdir_subpath=safe_sub_sid,
+            proc_dir=chat_ns.proc_dir if chat_ns else "/proc",
+        )
+        if hub.is_unix_sock and hub.sock_path:
+            bwrap_cmd.extend([
+                "--dir", "/run",
+                "--bind", hub.sock_path, "/run/echo_ipc.sock",
+                "--dir", "/run/echo_app",
+                "--bind", hub.app_sock_dir, "/run/echo_app",
+            ])
+        default_path = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+        extra_bins = "/.deps/python/bin:/.deps/node/.bin"
         bwrap_cmd.extend([
-            "--dir", "/run",
-            "--bind", hub.sock_path, "/run/echo_ipc.sock",
-            "--dir", "/run/echo_app",
-            "--bind", hub.app_sock_dir, "/run/echo_app",
+            "--setenv", "PYTHONUNBUFFERED", "1",
+            "--setenv", "PATH", f"{extra_bins}:{default_path}",
+            "--setenv", "ECHO_RUN_ID", str(run_id),
+            "--setenv", "ECHO_IPC_SOCK", hub.sandbox_sock_env,
+            "--setenv", "ECHO_APP_UDS", "/run/echo_app/http.sock",
+            "--setenv", "ECHO_APP_PORT", str(hub.allocated_port),
         ])
-    default_path = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
-    extra_bins = "/.deps/python/bin:/.deps/node/.bin"
-    bwrap_cmd.extend([
-        "--setenv", "PYTHONUNBUFFERED", "1",
-        "--setenv", "PATH", f"{extra_bins}:{default_path}",
-        "--setenv", "ECHO_RUN_ID", str(run_id),
-        "--setenv", "ECHO_IPC_SOCK", hub.sandbox_sock_env,
-        "--setenv", "ECHO_APP_UDS", "/run/echo_app/http.sock",
-        "--setenv", "ECHO_APP_PORT", str(hub.allocated_port),
-    ])
 
-    if is_python:
-        python_paths = ["/echo_libs_sandbox"] + (["/.deps/python"] if deps_dir else [])
-        bwrap_cmd.extend(["--setenv", "PYTHONPATH", ":".join(python_paths), "python", f"/sandbox/{file_path}"])
-    elif is_node:
-        node_paths = (
-            (["/.deps/node/node_modules"] if deps_dir else []) + ["/echo_libs_sandbox", "/usr/lib/node_modules"]
-        )
-        bwrap_cmd.extend(["--setenv", "NODE_PATH", ":".join(node_paths), "node", f"/sandbox/{file_path}"])
-    else:
-        bwrap_cmd.extend(["/bin/bash", f"/sandbox/{file_path}"])
-
-    with _JOBS_LOCK:
-        _prune_finished_jobs_unlocked(safe_uid, safe_cid)
-        prefix = f"{safe_uid}:{safe_cid}:"
-        active_chat = sum(1 for k, j in _JOBS_REGISTRY.items() if k.startswith(prefix) and j["state"] == "running")
-        active_global = sum(1 for j in _JOBS_REGISTRY.values() if j["state"] == "running")
-        if active_chat >= MAX_CONCURRENT_JOBS_PER_CHAT:
-            hub.mark_job_finished("error", None)
-            return None, {
-                "status": "error",
-                "error": f"Quota dépassé : {active_chat}/{MAX_CONCURRENT_JOBS_PER_CHAT} processus actifs session.",
-            }
-        if active_global >= MAX_CONCURRENT_JOBS_GLOBAL:
-            hub.mark_job_finished("error", None)
-            return None, {
-                "status": "error",
-                "error": f"Quota global dépassé : {active_global}/{MAX_CONCURRENT_JOBS_GLOBAL} processus actifs.",
-            }
-
-        proc = _spawn_on_immortal_thread(
-            lambda: subprocess.Popen(
-                bwrap_cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-                start_new_session=True,
+        if is_python:
+            python_paths = ["/echo_libs_sandbox"] + (["/.deps/python"] if deps_dir else [])
+            bwrap_cmd.extend(["--setenv", "PYTHONPATH", ":".join(python_paths), "python", f"/sandbox/{file_path}"])
+        elif is_node:
+            node_paths = (
+                (["/.deps/node/node_modules"] if deps_dir else []) + ["/echo_libs_sandbox", "/usr/lib/node_modules"]
             )
-        )
-        hub.job_pgid = proc.pid
-        job_lock = threading.Lock()
-        stdout_buf, stderr_buf = [], []
-        out_sz, err_sz = [0], [0]
-        t_out = threading.Thread(
-            target=_stream_reader,
-            args=(proc.stdout, stdout_buf, out_sz, job_lock, max_output_length, True),
-            daemon=True,
-        )
-        t_err = threading.Thread(
-            target=_stream_reader,
-            args=(proc.stderr, stderr_buf, err_sz, job_lock, max_output_length, False),
-            daemon=True,
-        )
-        t_out.start()
-        t_err.start()
+            bwrap_cmd.extend(["--setenv", "NODE_PATH", ":".join(node_paths), "node", f"/sandbox/{file_path}"])
+        else:
+            bwrap_cmd.extend(["/bin/bash", f"/sandbox/{file_path}"])
 
-        job = {
-            "run_id": run_id,
-            "user_id": safe_uid,
-            "chat_id": safe_cid,
-            "file_path": file_path,
-            "pid": proc.pid,
-            "proc": proc,
-            "state": "running",
-            "started_at": time.time(),
-            "ended_at": None,
-            "timeout_sec": timeout_sec,
-            "background": bool(background),
-            "callback_token": str(callback_token or "").strip(),
-            "idle_ttl_sec": max(30.0, float(idle_ttl_sec)),
-            "max_lifetime_sec": max(60.0, float(max_lifetime_sec)),
-            "last_activity_at": time.time(),
-            "exit_code": None,
-            "error_msg": "",
-            "stdout_buf": stdout_buf,
-            "stderr_buf": stderr_buf,
-            "canvas_hub": hub,
-            "sandbox_dir": sandbox_dir,
-            "lock": job_lock,
-            "done_event": threading.Event(),
-            "t_out": t_out,
-            "t_err": t_err,
-        }
-        hub.attach_job(job)
-        _JOBS_REGISTRY[f"{safe_uid}:{safe_cid}:{run_id}"] = job
+        with _JOBS_LOCK:
+            _prune_finished_jobs_unlocked(safe_uid, safe_cid)
+            prefix = f"{safe_uid}:{safe_cid}:"
+            active_chat = sum(1 for k, j in _JOBS_REGISTRY.items() if k.startswith(prefix) and j["state"] == "running")
+            active_global = sum(1 for j in _JOBS_REGISTRY.values() if j["state"] == "running")
+            if active_chat >= MAX_CONCURRENT_JOBS_PER_CHAT:
+                hub.mark_job_finished("error", None)
+                quota_error_resp = {
+                    "status": "error",
+                    "error": f"Quota dépassé : {active_chat}/{MAX_CONCURRENT_JOBS_PER_CHAT} processus actifs session.",
+                }
+            elif active_global >= MAX_CONCURRENT_JOBS_GLOBAL:
+                hub.mark_job_finished("error", None)
+                quota_error_resp = {
+                    "status": "error",
+                    "error": f"Quota global dépassé : {active_global}/{MAX_CONCURRENT_JOBS_GLOBAL} processus actifs.",
+                }
+            else:
+                launch_cmd = CHAT_PID_NS_MANAGER.wrap_bwrap_cmd(chat_ns, bwrap_cmd)
+                proc = _spawn_on_immortal_thread(
+                    lambda: subprocess.Popen(
+                        launch_cmd,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        bufsize=1,
+                        start_new_session=True,
+                    )
+                )
+                hub.job_pgid = proc.pid
+                job_lock = threading.Lock()
+                stdout_buf, stderr_buf = [], []
+                out_sz, err_sz = [0], [0]
+                t_out = threading.Thread(
+                    target=_stream_reader,
+                    args=(proc.stdout, stdout_buf, out_sz, job_lock, max_output_length, True),
+                    daemon=True,
+                )
+                t_err = threading.Thread(
+                    target=_stream_reader,
+                    args=(proc.stderr, stderr_buf, err_sz, job_lock, max_output_length, False),
+                    daemon=True,
+                )
+                t_out.start()
+                t_err.start()
+
+                job = {
+                    "run_id": run_id,
+                    "user_id": safe_uid,
+                    "chat_id": safe_cid,
+                    "file_path": file_path,
+                    "pid": proc.pid,
+                    "proc": proc,
+                    "state": "running",
+                    "started_at": time.time(),
+                    "ended_at": None,
+                    "timeout_sec": timeout_sec,
+                    "background": bool(background),
+                    "callback_token": str(callback_token or "").strip(),
+                    "idle_ttl_sec": max(30.0, float(idle_ttl_sec)),
+                    "max_lifetime_sec": max(60.0, float(max_lifetime_sec)),
+                    "last_activity_at": time.time(),
+                    "exit_code": None,
+                    "error_msg": "",
+                    "stdout_buf": stdout_buf,
+                    "stderr_buf": stderr_buf,
+                    "canvas_hub": hub,
+                    "sandbox_dir": sandbox_dir,
+                    "lock": job_lock,
+                    "done_event": threading.Event(),
+                    "t_out": t_out,
+                    "t_err": t_err,
+                }
+                hub.attach_job(job)
+                _JOBS_REGISTRY[f"{safe_uid}:{safe_cid}:{run_id}"] = job
+    finally:
+        CHAT_PID_NS_MANAGER.release_in_flight(chat_ns)
+
+    if quota_error_resp is not None:
+        CHAT_PID_NS_MANAGER.prune_idle_namespaces()
+        return None, quota_error_resp
 
     watcher = threading.Thread(target=_job_lifecycle_watcher, args=(job,), daemon=True)
     watcher.start()
@@ -1215,6 +1487,7 @@ class TerminalSession:
         self.exec_in_progress = False
         self.alive = True
         self.is_pty = False
+        self._use_chat_ns = False
         self.master_fd = None
         self.proc = None
         self.cols = 80
@@ -1240,7 +1513,8 @@ class TerminalSession:
 
             def _attach_ctty():
                 os.setsid()
-                fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+                if not (self._use_chat_ns and shutil.which("setsid") is not None):
+                    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
             return _spawn_on_immortal_thread(
                 lambda: subprocess.Popen(
@@ -1310,33 +1584,48 @@ class TerminalSession:
             flags = fcntl.fcntl(master_fd, fcntl.F_GETFL)
             fcntl.fcntl(master_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
 
-            if self.mode == "ssh":
-                sandbox_tmp = os.path.join(self.sandbox_dir, ".tmp")
-                os.makedirs(sandbox_tmp, exist_ok=True)
-                files_dir = f"/app/backend/data/users/{self.user_id}/chats/{self.chat_id}/files" if self.chat_id else None
-                browserviews_dir = (
-                    f"/app/backend/data/users/{self.user_id}/chats/{self.chat_id}/browserviews"
-                    if self.chat_id else None
-                )
-                global_files_dir = f"/app/backend/data/users/{self.user_id}/files" if self.chat_id else None
-                cmd = _build_base_bwrap_cmd(
-                    safe_uid=self.user_id,
-                    safe_cid=self.chat_id,
-                    sandbox_dir=self.sandbox_dir,
-                    sandbox_tmp=sandbox_tmp,
-                    files_dir=files_dir,
-                    global_files_dir=global_files_dir,
-                    browserviews_dir=browserviews_dir,
-                )
-                cmd.extend(["--setenv", "HOME", "/sandbox", "--setenv", "TERM", "xterm-256color"])
-                cmd.extend(extra_bwrap_args)
-                cmd.extend(ssh_cmd_args)
-            else:
-                cmd = _build_interactive_bwrap_cmd(self.user_id, self.chat_id, self.sandbox_dir)
-
+            chat_ns = CHAT_PID_NS_MANAGER.acquire(self.user_id, self.chat_id)
             try:
+                self._use_chat_ns = chat_ns is not None
+                proc_dir = chat_ns.proc_dir if chat_ns else "/proc"
+                if self.mode == "ssh":
+                    sandbox_tmp = os.path.join(self.sandbox_dir, ".tmp")
+                    os.makedirs(sandbox_tmp, exist_ok=True)
+                    files_dir = (
+                        f"/app/backend/data/users/{self.user_id}/chats/{self.chat_id}/files"
+                        if self.chat_id else None
+                    )
+                    browserviews_dir = (
+                        f"/app/backend/data/users/{self.user_id}/chats/{self.chat_id}/browserviews"
+                        if self.chat_id else None
+                    )
+                    global_files_dir = f"/app/backend/data/users/{self.user_id}/files" if self.chat_id else None
+                    cmd = _build_base_bwrap_cmd(
+                        safe_uid=self.user_id,
+                        safe_cid=self.chat_id,
+                        sandbox_dir=self.sandbox_dir,
+                        sandbox_tmp=sandbox_tmp,
+                        files_dir=files_dir,
+                        global_files_dir=global_files_dir,
+                        browserviews_dir=browserviews_dir,
+                        proc_dir=proc_dir,
+                    )
+                    cmd.extend(["--setenv", "HOME", "/sandbox", "--setenv", "TERM", "xterm-256color"])
+                    cmd.extend(extra_bwrap_args)
+                    cmd.extend(_wrap_pty_setsid_cmd(ssh_cmd_args, self._use_chat_ns))
+                else:
+                    cmd = _build_interactive_bwrap_cmd(
+                        self.user_id,
+                        self.chat_id,
+                        self.sandbox_dir,
+                        proc_dir=proc_dir,
+                        use_chat_ns=self._use_chat_ns,
+                    )
+
+                cmd = CHAT_PID_NS_MANAGER.wrap_bwrap_cmd(chat_ns, cmd)
                 self.proc = self._spawn_session_process(cmd, use_pty=True, slave_fd=slave_fd)
             finally:
+                CHAT_PID_NS_MANAGER.release_in_flight(chat_ns)
                 os.close(slave_fd)
         else:
             # Fallback portable multi-plateforme (tests locaux .venv Windows ou hôte sans bwrap)
@@ -1532,6 +1821,7 @@ class TerminalSession:
         if self._ssh_tmp_dir:
             shutil.rmtree(self._ssh_tmp_dir, ignore_errors=True)
             self._ssh_tmp_dir = None
+        CHAT_PID_NS_MANAGER.prune_idle_namespaces()
 
 
 class TerminalQuotaExceededError(Exception):

@@ -1,6 +1,6 @@
 # 🌌 Spécifications Opérationnelles ECHO Sandbox (Protocole PAS)
 
-Le Système exécute chaque script dans un conteneur isolé Bubblewrap (`bwrap`, `--ro-bind /proc`, `--die-with-parent`, `--unshare-ipc`, `--unshare-uts`, `--unshare-cgroup`, `--unshare-user --uid 65534 --gid 65534`) disposant d'un environnement tri-langage (Python 3.14 / Node.js 22 / Bash `.sh`) et scopé par `(user_id, chat_id, run_id)`.
+Le Système exécute chaque script dans un conteneur isolé Bubblewrap (`bwrap`, namespace PID dédié par `(user_id, chat_id)` avec `/proc` isolé, `--die-with-parent`, `--unshare-ipc`, `--unshare-uts`, `--unshare-cgroup`, `--unshare-user --uid 65534 --gid 65534`) disposant d'un environnement tri-langage (Python 3.14 / Node.js 22 / Bash `.sh`) et scopé par `(user_id, chat_id, run_id)`.
 
 ---
 
