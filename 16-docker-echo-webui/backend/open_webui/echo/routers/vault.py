@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Vault & Identity Router
 author: Wilfried BARNAVON
-version: 6.26.5.1
+version: 6.26.6.1
 description: Routeur FastAPI pour coffre chiffré et identités LLM (/echo/v1/vault).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.6.1: Filtrage de user_required_instructions dans GET /schemas.
 # 6.26.5.1: Contrat C3 Vault (retrait /status, list_vault_entries_safe, modes create/update/upsert).
 # 6.21.9.1: Réutilisation du client HTTP mutualisé echo_http._get_global_client() dans get_vault_schemas.
 # 6.6.9.1: Déportation asyncio.to_thread sur les accès SQLite et chiffrement du coffre.
 # 6.5.3.1: Ajout du catalogue GET /echo/v1/vault/schemas (connecteurs MCP/Vault).
-# 6.3.0.1: Création du routeur /echo/v1/vault (auth_data, quotas masqués, CRUD identity_vault).
 
 from __future__ import annotations
 
@@ -212,10 +212,22 @@ async def get_vault_schemas(user=Depends(get_verified_user)):
         if resp.status_code == 200:
             data = resp.json()
             if isinstance(data, dict):
+                sanitized = {
+                    svc: (
+                        {
+                            k: v
+                            for k, v in schema.items()
+                            if k != "user_required_instructions"
+                        }
+                        if isinstance(schema, dict)
+                        else schema
+                    )
+                    for svc, schema in data.items()
+                }
                 return JSONResponse(
                     content={
                         "broker_available": True,
-                        "schemas": data,
+                        "schemas": sanitized,
                     }
                 )
     except Exception as exc:

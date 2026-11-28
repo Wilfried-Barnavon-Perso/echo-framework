@@ -743,7 +743,6 @@ export interface EchoVaultServiceSchema {
 	account_help?: string;
 	validation_rule?: string;
 	fields?: EchoVaultSchemaField[];
-	user_required_instructions?: string;
 	[key: string]: any;
 }
 
