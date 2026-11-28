@@ -1,6 +1,6 @@
 ---
 domain_id: identity_and_api_mcp
-version: 6.25.3.1
+version: 6.26.5.1
 updated_at: 2026-11-28
 name: Coffre-Fort d'Identités (Identity Vault), Client API HTTP & Protocole MCP
 description: Découverte et gestion des secrets/comptes chiffrés (AES-256-GCM) (Identity Vault), requêtes HTTP universelles (call_api), instanciation/exécution sur les serveurs MCP et stratégies par service.
@@ -35,6 +35,10 @@ L'Identity Vault centralise les identifiants d'API, secrets d'orchestration N8N 
     - Clé optionnelle : `"headers"` (chaîne JSON d'en-têtes HTTP, ex: `'{"Authorization": "Bearer XXX"}'`).
   - **Serveurs Locaux Éphémères Stdio (`mcp_ephemeral`, `service="stdio_mcp"`)** :
     - Clés requises : `"command"` (`"uvx"` ou `"npx"`), `"args"` (tableau JSON de paramètres, ex: `'["-y", "@modelcontextprotocol/server-postgres"]'`), `"description"`.
+    - Clé optionnelle : `"env"` (chaîne JSON de variables d'environnement, ex: `'{"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_..."}'`).
+  - **Secrets de Workflows n8n (`orchestration`, `service="n8n_workflows"`)** :
+    - `account_id` : Nom de macro respectant strictement `^[A-Z0-9_]+$` (utilisé sous la forme `__ECHO_SECRET_<NOM>__`).
+    - Clés : `"description"` et `"value"`. Conformément au MPSI, tout secret sensible DOIT être saisi directement par L'Utilisateur dans l'onglet **Coffre & Identité**.
   - **Serveurs SSH Distants (`orchestration`, `service="ssh"`)** :
     - Clés : `"host"`, `"user"`, `"description"` (et `"port"` optionnel, défaut `"22"`).
     - Conformément au MPSI, `"password"`, `"private_key"` et le champ optionnel `"certificate"` (certificat public OpenSSH `*-cert.pub`, nécessitant `"private_key"`) DOIVENT être saisis par L'Utilisateur dans l'onglet **Coffre & Identité**, puis utilisés par Le Modèle via `manage_terminal(action="open"|"exec", mode="ssh", account_id=...)` — qui ouvre toujours la session SSH visible dans l'interface en **`🔒 Lecture seule`** par défaut avant toute écriture ou exécution autorisée par L'Utilisateur.
@@ -137,18 +141,18 @@ L'outil MCP route dynamiquement les requêtes vers les serveurs (`mcp_native`, `
   - `location` : Localisation (ex: `"Paris"`, `"Lyon"`, `"Télétravail"`).
   - `seniority` : `"internship"|"entry"|"associate"|"mid_senior"|"director"|"executive"|"executive_search"`.
   - `limit` : Résultats max par source (défaut `10`).
-- **Identifiants Optionnels (Identity Vault)** : `LINKEDIN_SESSION_COOKIE` (cookie `li_at`), `APEC_DATADOME_COOKIE` (cookie `datadome`), `FRANCE_TRAVAIL_CLIENT_ID` / `FRANCE_TRAVAIL_CLIENT_SECRET`, `WTTJ_ALGOLIA_API_KEY`.
+- **Identifiants Optionnels (Identity Vault)** : `APEC_DATADOME_COOKIE` (cookie `datadome`), `FRANCE_TRAVAIL_CLIENT_ID` / `FRANCE_TRAVAIL_CLIENT_SECRET`, `WTTJ_ALGOLIA_API_KEY` (LinkedIn, APEC et WTTJ fonctionnent en Open Data sans clé).
 
 ### 3.4 Recherche Scientifique & Indicateurs Macro (`academic`)
 - **Outils disponibles** :
-  - `search_academic_papers(query, domain="computer_science")` : Interroge exclusivement arXiv (5 résultats max). Le Modèle DOIT formuler des requêtes conceptuelles en anglais (ex: `"retrieval augmented generation memory consolidation"`).
+  - `search_academic_papers(query, domain="computer_science")` : Interroge **arXiv et Semantic Scholar** en Open Data sans clé (avec clé API optionnelle `api_key` Semantic Scholar dans l'Identity Vault pour augmenter les quotas). Le Modèle DOIT formuler des requêtes conceptuelles en anglais (ex: `"retrieval augmented generation memory consolidation"`).
   - `get_macro_indicators(country_code)` : Récupère les indicateurs macroéconomiques depuis World Bank.
 
 ### 3.5 Entreprises & Annonces Légales (`corporate`)
 - **Outils disponibles** :
-  - `search_french_company(query)` : Recherche d'entreprises françaises (SIREN, SIRET, dénomination, dirigeants).
-  - `check_bodacc_announcements(siren)` : Consultation des annonces légales BODACC pour un numéro SIREN donné.
-- **Identifiant Optionnel (Identity Vault)** : `sirene_key`.
+  - `search_french_company(query)` : Recherche d'entreprises françaises (API Recherche d'Entreprises en Open Data sans clé : SIREN, SIRET, dénomination, dirigeants).
+  - `check_bodacc_announcements(siren)` : Consultation des annonces légales BODACC (API officielle Open Data BODACC sans clé) pour un numéro SIREN donné.
+- **Identifiants Optionnels (Identity Vault)** : `pappers_key` et `sirene_key` pour l'enrichissement (avec repli automatique Open Data).
 
 ---
 

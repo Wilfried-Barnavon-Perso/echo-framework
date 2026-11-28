@@ -3,16 +3,16 @@
 """
 title: ECHO Identity Vault Tool
 author: ECHO
-version: 6.20.3.1
+version: 6.26.5.1
 description: Outil permettant à l'Agent de gérer le Identity Vault (ajout/suppression de serveurs distants ou N8N).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.5.1: Masquage SAFE_PUBLIC_VAULT_FIELD_IDS, remote_mcp/stdio_mcp, libellés n8n_workflows et raise_on_error=True.
 # 6.20.3.1: Migration des confirmations manage_identity (add/update/delete) vers events.confirm (Markdown).
 # 6.10.0.1: Mutualisation du blocage headless/automatisation via get_headless_block_reason dans manage_identity.
 # 5.233.0.1: Généralisation de l'encapsulation @echo_tool sur les 3 outils et typage du schéma de sortie IdentityServicesCatalogOutput.
 # 5.231.21.2: Délégation CRUD chiffré à EchoStateManager, masquage des secrets bruts dans list_identities, schéma n8n_workflows et échappement HTML.
-# 5.229.0.0: Compression radicale des docstrings (externalisation vers tool_guides).
 import sys
 import json
 from typing import Any, Dict, List, Literal, Union
@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 sys.path.append("/app/backend/echo_libs")
 from echo_core import echo_tool  # noqa: E402
-from echo_state_manager import EchoStateManager  # noqa: E402
+from echo_state_manager import EchoStateManager, SAFE_PUBLIC_VAULT_FIELD_IDS  # noqa: E402
 from echo_events import EchoEvents  # noqa: E402
 from echo_constants import get_headless_block_reason  # noqa: E402
 
@@ -64,7 +64,7 @@ class Tools:
 
         schemas.setdefault(
             "n8n_workflows",
-            {"category": "orchestration", "name": "N8N Orchestration"}
+            {"category": "orchestration", "name": "Secrets de Workflows n8n"}
         )
 
         available_services_list = []
@@ -93,7 +93,7 @@ class Tools:
             "mcp_resident": "Services résidents de serveurs MCP préinstallés",
             "mcp_ephemeral": "Services de serveurs MCP installés à la volée (npx/uvx)",
             "mcp_remote": "Services MCP via connexions distantes (HTTP/SSE)",
-            "orchestration": "Services et leurs identifiants orchestrés par N8N",
+            "orchestration": "Services d'infrastructure et d'orchestration (SSH, secrets de workflows n8n)",
             "uncategorized": "Autres services et leurs identifiants, non catégorisés"
         }
 
@@ -157,19 +157,28 @@ class Tools:
             try:
                 payload_dict = json.loads(credentials_json)
                 if isinstance(payload_dict, dict):
-                    items = [f"- *{k}* : {_inline_code(v)}" for k, v in payload_dict.items()]
+                    items = [
+                        f"- *{k}* : {_inline_code(v) if k in SAFE_PUBLIC_VAULT_FIELD_IDS else '`[SECRET MASQUÉ]`'}"
+                        for k, v in payload_dict.items()
+                    ]
                     payload_md = "\n".join(items)
                 else:
-                    payload_md = _inline_code(credentials_json)
+                    payload_md = "`[SECRET BRUT MASQUÉ]`"
             except Exception:
-                payload_md = _inline_code(credentials_json)
+                payload_md = "`[SECRET BRUT MASQUÉ]`"
 
             action_fr = "ajouter" if action == "add" else "mettre à jour"
 
-            if service == "mcp":
-                action_desc = f"L'Agent souhaite **{action_fr}** le Serveur MCP distant nommé **{account_id}** :"
+            if service in ("remote_mcp", "stdio_mcp"):
+                action_desc = (
+                    f"L'Agent souhaite **{action_fr}** le Serveur MCP distant "
+                    f"nommé **{account_id}** (`{service}`) :"
+                )
             else:
-                action_desc = f"L'Agent souhaite **{action_fr}** les identifiants d'API pour **{account_id}** (`{service}`) :"
+                action_desc = (
+                    f"L'Agent souhaite **{action_fr}** les identifiants d'API "
+                    f"pour **{account_id}** (`{service}`) :"
+                )
 
             msg_md = (
                 f"{action_desc}\n\n"
@@ -182,14 +191,25 @@ class Tools:
                 return "Opération annulée : L'utilisateur a refusé la modification."
 
             state = self._init_vault(__user__["id"])
-            state.save_vault_credential(service, account_id, credentials_json)
+            try:
+                state.save_vault_credential(
+                    service, account_id, credentials_json, raise_on_error=True
+                )
+            except Exception as exc:
+                return f"Erreur lors de la mise à jour du Coffre ({service}/{account_id}) : {exc}"
             return f"Succès: Source '{account_id}' ({service}) configurée avec succès."
 
         elif action == "delete":
-            if service == "mcp":
-                action_desc = f"L'Agent demande la **suppression définitive** du Serveur MCP distant nommé **{account_id}**."
+            if service in ("remote_mcp", "stdio_mcp"):
+                action_desc = (
+                    f"L'Agent demande la **suppression définitive** du Serveur MCP distant "
+                    f"nommé **{account_id}** (`{service}`)."
+                )
             else:
-                action_desc = f"L'Agent demande la **suppression définitive** des identifiants pour **{account_id}** (`{service}`)."
+                action_desc = (
+                    f"L'Agent demande la **suppression définitive** des identifiants "
+                    f"pour **{account_id}** (`{service}`)."
+                )
 
             msg_md = (
                 f"{action_desc}\n\n"
@@ -201,7 +221,10 @@ class Tools:
                 return "Opération annulée : L'utilisateur a refusé la suppression."
 
             state = self._init_vault(__user__["id"])
-            state.delete_vault_credential(service, account_id)
+            try:
+                state.delete_vault_credential(service, account_id, raise_on_error=True)
+            except Exception as exc:
+                return f"Erreur lors de la mise à jour du Coffre ({service}/{account_id}) : {exc}"
             return f"Succès: Source '{account_id}' supprimée."
 
         return "Erreur: action invalide (utiliser add, update, ou delete)."

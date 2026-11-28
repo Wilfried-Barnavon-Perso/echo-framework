@@ -664,16 +664,30 @@ export const aiEditEchoCodexFile = async (
 // COFFRE & IDENTITÉ (/echo/v1/vault)
 // ============================================================================
 
-export const getEchoVaultStatus = async (token: string): Promise<any> =>
-	echoRequestJson<any>(
-		'/vault/status',
-		token,
-		{ method: 'GET' },
-		'Échec de lecture du statut Vault'
-	);
+export interface EchoVaultSecretItem {
+	service: string;
+	account_id: string;
+	has_secret: boolean;
+	is_structured: boolean;
+	public_fields: Record<string, string>;
+	configured_secret_fields: string[];
+}
 
-export const listEchoVaultSecrets = async (token: string): Promise<any> =>
-	echoRequestJson<any>(
+export interface EchoVaultSecretsListResponse {
+	items: EchoVaultSecretItem[];
+	count: number;
+}
+
+export interface EchoVaultSavePayload {
+	service: string;
+	account_id: string;
+	secret: string;
+	mode?: 'upsert' | 'create' | 'update';
+	clear_fields?: string[];
+}
+
+export const listEchoVaultSecrets = async (token: string): Promise<EchoVaultSecretsListResponse> =>
+	echoRequestJson<EchoVaultSecretsListResponse>(
 		'/vault/secrets',
 		token,
 		{ method: 'GET' },
@@ -682,7 +696,7 @@ export const listEchoVaultSecrets = async (token: string): Promise<any> =>
 
 export const saveEchoVaultSecret = async (
 	token: string,
-	payload: { service: string; account_id: string; secret: string }
+	payload: EchoVaultSavePayload
 ): Promise<any> =>
 	echoRequestJson<any>(
 		'/vault/secrets',
@@ -706,8 +720,12 @@ export const deleteEchoVaultSecret = async (
 export interface EchoVaultSchemaField {
 	id: string;
 	label: string;
-	type?: 'text' | 'password' | 'textarea' | 'textarea_secret' | string;
+	type?: 'text' | 'password' | 'textarea' | 'textarea_secret' | 'select' | string;
 	required?: boolean;
+	secret?: boolean;
+	default?: string;
+	options?: Array<{ value: string; label: string }>;
+	json_kind?: 'array' | 'object' | string;
 	help?: string;
 	placeholder?: string;
 	[key: string]: any;
@@ -716,6 +734,14 @@ export interface EchoVaultSchemaField {
 export interface EchoVaultServiceSchema {
 	name: string;
 	category?: string;
+	optional_only?: boolean;
+	native_tools?: string[];
+	account_label?: string;
+	account_placeholder?: string;
+	account_default?: string;
+	account_pattern?: string;
+	account_help?: string;
+	validation_rule?: string;
 	fields?: EchoVaultSchemaField[];
 	user_required_instructions?: string;
 	[key: string]: any;

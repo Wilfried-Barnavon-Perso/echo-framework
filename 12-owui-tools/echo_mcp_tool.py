@@ -3,16 +3,16 @@
 """
 title: ECHO Universal MCP Tool
 author: ECHO
-version: 6.11.0.1
+version: 6.26.5.1
 description: Outil universel d'interrogation et d'exécution sur l'infrastructure MCP via routage dynamique.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.5.1: Ajout _get_service_schema, FALLBACK_NATIVE_TOOLS, filtrage allowed_tool_names et garde native_tools.
 # 6.11.0.1: Ajout de upload_file_to_drive (streaming 256 KiB vers /upload_drive, resolve_user_exportable_file_path) et user_required_instructions.
 # 6.7.18.1: Filtre query et formatage 1-ligne/outil dans list_mcp_functions, et contrôle strict multi-comptes dans _fetch_credentials.
 # 5.239.12.1: Déduplication payloads MCP (_compact_mcp_payload) sans double sérialisation content/structuredContent.
 # 5.239.11.1: Retour dict normalisé (status="error", error=...) sur erreur MCP/HTTP pour ❌ Open WebUI et statut LLM.
-# 5.239.10.1: Factorisation RPC/erreurs, timeouts 90s/65s alignés Broker et clôture events.status sur erreur.
 import os
 import sys
 import json
@@ -28,6 +28,12 @@ from echo_core import echo_tool  # noqa: E402
 from echo_events import EchoEvents  # noqa: E402
 from echo_paths import extract_clean_filename, resolve_user_exportable_file_path  # noqa: E402
 
+FALLBACK_NATIVE_TOOLS: dict[str, list[str]] = {
+    "corporate": ["search_french_company", "check_bodacc_announcements"],
+    "jobs_omnisearch": ["search_jobs", "get_job_details"],
+    "academic": ["search_academic_papers", "get_macro_indicators"],
+}
+
 
 class Tools:
     class Valves(BaseModel):
@@ -40,15 +46,29 @@ class Tools:
         self.proxy_url = "http://echo-mcp-broker:8000/proxy_mcp"
         self.upload_drive_url = "http://echo-mcp-broker:8000/upload_drive"
 
-    async def _get_category(self, service: str) -> str:
-        """Récupère dynamiquement la taxonomie d'un serveur pour déterminer son routage."""
+    async def _get_service_schema(self, service: str) -> dict:
+        """Récupère dynamiquement le schéma de routage d'un serveur MCP."""
         try:
             async with httpx.AsyncClient() as client:
                 resp = await client.get(self.schemas_url, timeout=2.0)
                 schemas = resp.json()
-                return schemas.get(service, {}).get("category", "uncategorized")
+                if isinstance(schemas, dict):
+                    entry = schemas.get(service)
+                    if isinstance(entry, dict) and entry:
+                        return entry
         except Exception:
-            return "uncategorized"
+            pass
+        if service in FALLBACK_NATIVE_TOOLS:
+            return {
+                "category": "mcp_native",
+                "native_tools": list(FALLBACK_NATIVE_TOOLS[service]),
+            }
+        return {}
+
+    async def _get_category(self, service: str) -> str:
+        """Récupère dynamiquement la taxonomie d'un serveur pour déterminer son routage."""
+        schema = await self._get_service_schema(service)
+        return str(schema.get("category") or "uncategorized")
 
     def _fetch_credentials(
         self,
@@ -126,10 +146,20 @@ class Tools:
         return data
 
     @staticmethod
-    def _format_tools_catalog(data: Any, query: Optional[str] = None) -> str:
+    def _format_tools_catalog(
+        data: Any,
+        query: Optional[str] = None,
+        allowed_tool_names: Optional[list[str]] = None,
+    ) -> str:
         if not isinstance(data, dict) or not isinstance(data.get("tools"), list):
             return json.dumps(data, ensure_ascii=False)
         raw_tools = data["tools"]
+        if allowed_tool_names:
+            allowed_set = set(allowed_tool_names)
+            raw_tools = [
+                t for t in raw_tools
+                if isinstance(t, dict) and t.get("name") in allowed_set
+            ]
         q_tokens = [t for t in str(query or "").casefold().split() if t]
         formatted_lines = []
         for tool in raw_tools:
@@ -214,8 +244,10 @@ class Tools:
         credentials: str,
         rpc: dict,
         timeout_sec: float,
+        category: Optional[str] = None,
     ) -> tuple[dict, str]:
-        category = await self._get_category(service)
+        if category is None:
+            category = await self._get_category(service)
         timeout = httpx.Timeout(timeout_sec, connect=10.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
             if category == "mcp_native":
@@ -296,6 +328,7 @@ class Tools:
             return cred_err
         rpc = {"jsonrpc": "2.0", "method": "tools/list", "id": 1}
 
+        schema = await self._get_service_schema(service)
         try:
             data, status_val = await self._execute_broker_rpc(
                 service=service,
@@ -305,13 +338,18 @@ class Tools:
                 credentials=credentials,
                 rpc=rpc,
                 timeout_sec=65.0,
+                category=schema.get("category"),
             )
             if status_val == "error":
                 err_dict = self._build_error_dict(service, "tools/list", data)
                 await events.status(f"⚠️ Accès à '{service}' : {err_dict['message'][:120]}", done=True)
                 return err_dict
             await events.status(f"✅ Schémas récupérés pour '{service}'.", done=True)
-            return self._format_tools_catalog(data, query=query)
+            return self._format_tools_catalog(
+                data,
+                query=query,
+                allowed_tool_names=schema.get("native_tools"),
+            )
         except Exception as e:
             err = self._format_transport_error(service, "tools/list", e)
             await events.status(f"❌ Erreur sur '{service}' : {err['message']}", done=True)
@@ -349,6 +387,20 @@ class Tools:
             "id": 1,
         }
 
+        schema = await self._get_service_schema(service)
+        native_tools = schema.get("native_tools")
+        if isinstance(native_tools, list) and native_tools and function_name not in native_tools:
+            msg = f"Fonction '{function_name}' non exposée par '{service}'."
+            await events.status(f"⚠️ {msg}", done=True)
+            return {
+                "status": "error",
+                "error": msg,
+                "message": msg,
+                "service": service,
+                "action": function_name,
+                "allowed_functions": list(native_tools),
+            }
+
         try:
             data, status_val = await self._execute_broker_rpc(
                 service=service,
@@ -358,6 +410,7 @@ class Tools:
                 credentials=credentials,
                 rpc=rpc,
                 timeout_sec=90.0,
+                category=schema.get("category"),
             )
             if status_val == "error":
                 err_dict = self._build_error_dict(service, function_name, data)

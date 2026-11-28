@@ -1,13 +1,13 @@
 # Copyright (c) 2025-2026 Wilfried BARNAVON
 # SPDX-License-Identifier: Apache-2.0
-# VERSION : 6.7.18.1
+# VERSION : 6.26.5.1
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.7.18.1: Suppression injection aveugle account_id dans args et propagation account_id/credentials/cache_key aux hooks provider.
+# 6.26.5.1: Durcissement stdio_mcp (args/env JSON) et remote_mcp (transport/headers JSON, User-Agent Broker).
+# 6.7.18.1: Suppression injection aveugle account_id dans args et propagation account_id/credentials/cache_key aux hooks provider.  # noqa: E501
 # 5.239.11.1: before_tool_call/sync_credentials avant _get_or_create_session (Graph Zéro-Stdio) et account_id.
 # 5.239.10.1: Timeout MCP_TOOL_CALL_TIMEOUT (55s) avec éviction, verrous par cache_key et clé indexée sur cred_hash.
 # 5.231.37.1: Propagation de chat_id aux hooks before_tool_call et after_tool_call de MCPServiceProvider.
-# 5.231.20.1: Isolation des sessions MCP actives par compte optionnel (cache_key incluant account_id).
 
 import asyncio
 import json
@@ -198,20 +198,55 @@ async def _open_transport(
             provider = get_service_provider(service)
             await provider.prepare_env(stack, user_id, credentials, env, cache_key=cache_key)
         else:  # mcp_ephemeral
-            command = credentials.get("command")
+            command = str(credentials.get("command") or "").strip()
             if not command:
                 raise ValueError("Commande manquante pour exécution Stdio (ephemeral).")
 
             args_raw = credentials.get("args", "[]")
             if isinstance(args_raw, str):
-                try:
-                    args = json.loads(args_raw)
-                except Exception:
-                    args = []
+                if args_raw.strip():
+                    try:
+                        parsed_args = json.loads(args_raw)
+                    except json.JSONDecodeError as exc:
+                        raise ValueError(
+                            "Le champ 'args' de stdio_mcp doit être un tableau JSON valide "
+                            '(ex: ["-y", "@modelcontextprotocol/server-fetch"]).'
+                        ) from exc
+                else:
+                    parsed_args = []
             else:
-                args = args_raw
+                parsed_args = args_raw
+
+            if not isinstance(parsed_args, list):
+                raise ValueError(
+                    "Le champ 'args' de stdio_mcp doit être un tableau JSON valide "
+                    '(ex: ["-y", "@modelcontextprotocol/server-fetch"]).'
+                )
+            args = [str(a) for a in parsed_args]
+
+            env_raw = credentials.get("env", "")
+            if isinstance(env_raw, str):
+                if env_raw.strip():
+                    try:
+                        parsed_env = json.loads(env_raw)
+                    except json.JSONDecodeError as exc:
+                        raise ValueError(
+                            "Le champ 'env' de stdio_mcp doit être un objet JSON valide "
+                            '(ex: {"API_KEY": "..."}).'
+                        ) from exc
+                else:
+                    parsed_env = {}
+            else:
+                parsed_env = env_raw
+
+            if not isinstance(parsed_env, dict):
+                raise ValueError(
+                    "Le champ 'env' de stdio_mcp doit être un objet JSON valide "
+                    '(ex: {"API_KEY": "..."}).'
+                )
 
             env = os.environ.copy()
+            env.update({str(k): str(v) for k, v in parsed_env.items() if v is not None and str(k).strip()})
 
         server_params = StdioServerParameters(command=command, args=args, env=env)
         stdio_transport = await stack.enter_async_context(stdio_client(server_params))
@@ -222,19 +257,38 @@ async def _open_transport(
         if not url:
             raise ValueError("URL manquante pour le serveur distant.")
 
-        transport_type = credentials.get("transport", "sse").lower().strip()
-        headers_raw = credentials.get("headers", "{}")
+        raw_transport = str(credentials.get("transport") or "").strip().lower()
+        transport_type = raw_transport or "sse"
+        if transport_type not in ("sse", "streamable_http"):
+            raise ValueError(
+                f"Type de transport MCP invalide '{transport_type}' "
+                "(attendu : 'sse' ou 'streamable_http')."
+            )
+
+        headers_raw = credentials.get("headers", "")
         if isinstance(headers_raw, str):
-            try:
-                headers = json.loads(headers_raw)
-            except Exception:
+            if headers_raw.strip():
+                try:
+                    headers = json.loads(headers_raw)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        "Le champ 'headers' de remote_mcp doit être un objet JSON valide "
+                        '(ex: {"Authorization": "Bearer XXX"}).'
+                    ) from exc
+            else:
                 headers = {}
         else:
             headers = headers_raw
 
+        if not isinstance(headers, dict):
+            raise ValueError(
+                "Le champ 'headers' de remote_mcp doit être un objet JSON valide "
+                '(ex: {"Authorization": "Bearer XXX"}).'
+            )
+
         headers_lower = {k.lower(): v for k, v in headers.items()}
         if "user-agent" not in headers_lower:
-            headers["User-Agent"] = "antigravity/2.5.5 linux/amd64"
+            headers["User-Agent"] = "echo-mcp-broker/6.26 linux/amd64"
 
         if transport_type == "streamable_http":
             http_client = httpx.AsyncClient(

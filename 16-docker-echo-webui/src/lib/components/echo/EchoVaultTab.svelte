@@ -4,50 +4,72 @@
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import {
-		getEchoVaultStatus,
 		getEchoVaultSchemas,
 		listEchoVaultSecrets,
 		saveEchoVaultSecret,
 		deleteEchoVaultSecret,
+		type EchoVaultSecretItem,
+		type EchoVaultSchemaField,
 		type EchoVaultServiceSchema
 	} from '$lib/apis/echo';
-	import { echoVaultTarget } from '$lib/stores/echo';
+	import { echoVaultTarget, refreshEchoSshTargets } from '$lib/stores/echo';
 
 	let loading = true;
-	let vaultStatus: any = null;
-	let secrets: any[] = [];
+	let secrets: EchoVaultSecretItem[] = [];
 	let brokerAvailable = true;
 	let schemas: Record<string, EchoVaultServiceSchema> = {};
 
 	let showAddModal = false;
+	let modalMode: 'create' | 'update' = 'create';
+	let editingEntry: EchoVaultSecretItem | null = null;
 	let selectedSchemaKey: string | null = null;
 	let newService = '';
 	let newAccountId = '';
 	let newSecret = '';
 	let dynamicValues: Record<string, string> = {};
 	let revealedFields: Record<string, boolean> = {};
+	let clearFields: Record<string, boolean> = {};
 	let isSaving = false;
 	let isDeleting = false;
 
 	const VAULT_FIELD_CLASS =
-		'w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white font-mono focus:outline-none focus:ring-1 focus:ring-amber-500';
+		'w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white font-mono focus:outline-none focus:ring-1 focus:ring-amber-500 disabled:opacity-60 disabled:cursor-not-allowed';
 
 	const N8N_FALLBACK_SCHEMA: EchoVaultServiceSchema = {
-		name: 'Automatisations n8n',
+		name: 'Secrets de Workflows n8n',
 		category: 'orchestration',
-		fields: [{ id: 'api_key', label: 'Clé API n8n', type: 'password', required: true }]
+		account_label: 'Nom de la macro (__ECHO_SECRET_<NOM>__)',
+		account_placeholder: 'ex: STRIPE_API_KEY, NOTION_TOKEN',
+		account_default: '',
+		account_pattern: '^[A-Z0-9_]+$',
+		account_help:
+			'Majuscules, chiffres et underscores uniquement (utilisé sous la forme __ECHO_SECRET_<NOM>__ dans n8n).',
+		fields: [
+			{ id: 'description', label: 'Rôle du secret', type: 'text', required: true, secret: false },
+			{
+				id: 'value',
+				label: 'Valeur secrète (Clé API / Token)',
+				type: 'password',
+				required: true,
+				secret: true
+			}
+		]
 	};
 
 	const CATEGORY_LABELS: Record<string, string> = {
-		mcp_builtin: 'MCP intégré',
-		builtin: 'MCP intégré',
-		mcp: 'MCP intégré',
+		mcp_native: 'Connecteur intégré',
+		mcp_builtin: 'Connecteur intégré',
+		builtin: 'Connecteur intégré',
+		mcp: 'Connecteur intégré',
+		mcp_resident: 'Service résident',
 		resident: 'Service résident',
 		resident_service: 'Service résident',
-		orchestration: 'Orchestration',
+		mcp_ephemeral: 'MCP local (Stdio)',
+		mcp_remote: 'MCP distant (HTTP/SSE)',
 		remote: 'Serveur distant',
-		remote_mcp: 'Serveur distant',
-		remote_server: 'Serveur distant'
+		remote_mcp: 'MCP distant (HTTP/SSE)',
+		remote_server: 'Serveur distant',
+		orchestration: 'Orchestration & Infra'
 	};
 
 	const translateCategory = (category?: string): string => {
@@ -59,20 +81,24 @@
 	const getAccountCount = (serviceKey: string): number =>
 		secrets.filter((s) => s.service === serviceKey).length;
 
+	const isSecretField = (field: EchoVaultSchemaField): boolean =>
+		Boolean(field.secret || field.type === 'password' || field.type === 'textarea_secret');
+
+	const isFieldAlreadyStored = (fieldId: string): boolean =>
+		modalMode === 'update' && Boolean(editingEntry?.configured_secret_fields?.includes(fieldId));
+
 	const loadData = async () => {
 		const token = localStorage?.token;
 		if (!token) return;
 		loading = true;
 		try {
-			const [statusRes, secretsRes, schemasRes] = await Promise.all([
-				getEchoVaultStatus(token).catch(() => null),
-				listEchoVaultSecrets(token).catch(() => ({ items: [] })),
+			const [secretsRes, schemasRes] = await Promise.all([
+				listEchoVaultSecrets(token).catch(() => ({ items: [], count: 0 })),
 				getEchoVaultSchemas(token).catch(() => ({ broker_available: false, schemas: {} }))
 			]);
-			vaultStatus = statusRes;
-			secrets = secretsRes?.items || secretsRes || [];
+			secrets = Array.isArray(secretsRes?.items) ? secretsRes.items : [];
 			brokerAvailable = schemasRes?.broker_available ?? false;
-			const rawSchemas = schemasRes?.schemas ?? {};
+			const rawSchemas: Record<string, EchoVaultServiceSchema> = schemasRes?.schemas ?? {};
 			schemas = {
 				...rawSchemas,
 				...(rawSchemas.n8n_workflows ? {} : { n8n_workflows: N8N_FALLBACK_SCHEMA })
@@ -100,14 +126,18 @@
 	}
 
 	const openSchemaModal = (serviceKey: string) => {
+		modalMode = 'create';
+		editingEntry = null;
+		clearFields = {};
 		selectedSchemaKey = serviceKey;
 		newService = serviceKey;
-		newAccountId = getAccountCount(serviceKey) === 0 ? 'default' : '';
+		newAccountId =
+			getAccountCount(serviceKey) === 0 ? (schemas[serviceKey]?.account_default ?? 'default') : '';
 		newSecret = '';
 		const fields = schemas[serviceKey]?.fields ?? [];
 		const nextValues: Record<string, string> = {};
 		for (const f of fields) {
-			nextValues[f.id] = '';
+			nextValues[f.id] = f.default ?? '';
 		}
 		dynamicValues = nextValues;
 		revealedFields = {};
@@ -115,6 +145,9 @@
 	};
 
 	const openCustomModal = () => {
+		modalMode = 'create';
+		editingEntry = null;
+		clearFields = {};
 		selectedSchemaKey = null;
 		newService = '';
 		newAccountId = '';
@@ -124,16 +157,53 @@
 		showAddModal = true;
 	};
 
+	const openEditModal = (entry: EchoVaultSecretItem) => {
+		modalMode = 'update';
+		editingEntry = entry;
+		clearFields = {};
+		revealedFields = {};
+		newService = entry.service;
+		newAccountId = entry.account_id;
+		newSecret = '';
+
+		if (entry.service in schemas) {
+			selectedSchemaKey = entry.service;
+			const fields = schemas[entry.service]?.fields ?? [];
+			const nextValues: Record<string, string> = {};
+			for (const f of fields) {
+				nextValues[f.id] = isSecretField(f)
+					? ''
+					: (entry.public_fields?.[f.id] ?? f.default ?? '');
+			}
+			dynamicValues = nextValues;
+		} else {
+			selectedSchemaKey = null;
+			dynamicValues = {};
+		}
+		showAddModal = true;
+	};
+
 	const closeAddModal = () => {
 		showAddModal = false;
 		revealedFields = {};
+		clearFields = {};
+		editingEntry = null;
 	};
 
 	$: activeSchema = selectedSchemaKey ? schemas[selectedSchemaKey] ?? null : null;
 	$: activeSchemaFields = activeSchema?.fields ?? [];
 	$: isDynamicSchemaMode = Boolean(selectedSchemaKey && activeSchemaFields.length > 0);
 
-	const handleAddSecret = async () => {
+	const willSecretFieldBeActive = (fieldId: string): boolean => {
+		if (clearFields[fieldId]) return false;
+		if ((dynamicValues[fieldId] ?? '').trim().length > 0) return true;
+		return (
+			modalMode === 'update' &&
+			Boolean(editingEntry?.configured_secret_fields?.includes(fieldId))
+		);
+	};
+
+	const handleSaveSecret = async () => {
 		const targetService = (selectedSchemaKey || newService).trim();
 		const targetAccount = newAccountId.trim();
 
@@ -142,20 +212,98 @@
 			return;
 		}
 
+		if (activeSchema?.account_pattern) {
+			try {
+				const pattern = new RegExp(activeSchema.account_pattern);
+				if (!pattern.test(targetAccount)) {
+					toast.error(
+						activeSchema.account_help
+							? `Identifiant invalide : ${activeSchema.account_help}`
+							: `L'identifiant « ${targetAccount} » ne respecte pas le format attendu (${activeSchema.account_pattern}).`
+					);
+					return;
+				}
+			} catch {
+				// Ignore invalid regex from remote schema
+			}
+		}
+
+		const activeClearFields = Object.entries(clearFields)
+			.filter(([, checked]) => Boolean(checked))
+			.map(([fieldId]) => fieldId);
+
 		let secretPayload = '';
 		if (isDynamicSchemaMode) {
 			const collected: Record<string, string> = {};
 			for (const field of activeSchemaFields) {
-				const val = (dynamicValues[field.id] ?? '').trim();
-				if (field.required && !val) {
+				const isClearing = Boolean(clearFields[field.id]);
+				const val = isClearing ? '' : (dynamicValues[field.id] ?? '').trim();
+				const isSec = isSecretField(field);
+				const preservedExistingSecret =
+					modalMode === 'update' &&
+					isSec &&
+					Boolean(editingEntry?.configured_secret_fields?.includes(field.id)) &&
+					!isClearing;
+
+				if (field.required && !val && !preservedExistingSecret) {
 					toast.error(`Le champ « ${field.label} » est obligatoire.`);
 					return;
 				}
+
+				if (val && field.json_kind) {
+					try {
+						const parsed = JSON.parse(val);
+						if (field.json_kind === 'array' && !Array.isArray(parsed)) {
+							toast.error(`Le champ « ${field.label} » doit être un tableau JSON valide.`);
+							return;
+						}
+						if (
+							field.json_kind === 'object' &&
+							(typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))
+						) {
+							toast.error(`Le champ « ${field.label} » doit être un objet JSON valide.`);
+							return;
+						}
+					} catch {
+						toast.error(`Le champ « ${field.label} » contient du JSON invalide.`);
+						return;
+					}
+				}
+
 				if (val) {
 					collected[field.id] = val;
 				}
 			}
-			if (Object.keys(collected).length === 0) {
+
+			if (activeSchema?.validation_rule === 'ssh_auth') {
+				const portRaw = (dynamicValues['port'] ?? '').trim();
+				if (portRaw) {
+					const portNum = Number(portRaw);
+					if (!/^\d+$/.test(portRaw) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+						toast.error('Le port SSH doit être un entier compris entre 1 et 65535.');
+						return;
+					}
+				}
+
+				const hasPassword = willSecretFieldBeActive('password');
+				const hasPrivateKey = willSecretFieldBeActive('private_key');
+				if (!hasPassword && !hasPrivateKey) {
+					toast.error(
+						'Veuillez renseigner au moins un mot de passe SSH ou une clé privée SSH.'
+					);
+					return;
+				}
+
+				const hasCertificate = willSecretFieldBeActive('certificate');
+				if (hasCertificate && !hasPrivateKey) {
+					toast.error(
+						'Un certificat SSH nécessite la présence d’une clé privée SSH active.'
+					);
+					return;
+				}
+			}
+
+			if (modalMode === 'create' && Object.keys(collected).length === 0) {
 				toast.error('Veuillez remplir au moins un champ.');
 				return;
 			}
@@ -176,15 +324,24 @@
 			await saveEchoVaultSecret(token, {
 				service: targetService,
 				account_id: targetAccount,
-				secret: secretPayload
+				secret: secretPayload,
+				mode: modalMode,
+				clear_fields: activeClearFields
 			});
-			toast.success('Identifiant enregistré dans le coffre sécurisé.');
+			toast.success(
+				modalMode === 'update'
+					? 'Identifiant mis à jour dans le coffre sécurisé.'
+					: 'Identifiant enregistré dans le coffre sécurisé.'
+			);
 			closeAddModal();
 			selectedSchemaKey = null;
 			newService = '';
 			newAccountId = '';
 			newSecret = '';
 			dynamicValues = {};
+			if (targetService === 'ssh') {
+				void refreshEchoSshTargets(true);
+			}
 			await loadData();
 		} catch (e: any) {
 			toast.error('Échec de l’enregistrement : ' + (e.message || ''));
@@ -202,6 +359,9 @@
 		try {
 			await deleteEchoVaultSecret(token, service, accountId);
 			toast.success('Secret supprimé du coffre.');
+			if (service === 'ssh') {
+				void refreshEchoSshTargets(true);
+			}
 			await loadData();
 		} catch (e: any) {
 			toast.error('Échec de la suppression : ' + (e.message || ''));
@@ -224,7 +384,7 @@
 					<rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
 					<path d="M7 11V7a5 5 0 0 1 10 0v4" />
 				</svg>
-				Coffre &amp; Connecteurs
+				Coffre &amp; Identité
 			</span>
 		</div>
 
@@ -253,63 +413,7 @@
 		</div>
 	{:else}
 		<div class="p-4 space-y-6 max-w-4xl">
-			<!-- Section 1 : Statut Compte & Quotas -->
-			<div class="border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden bg-gray-50/50 dark:bg-gray-850/50">
-				<div class="px-4 py-2.5 bg-gray-100/80 dark:bg-gray-800/80 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">
-					<span class="font-bold text-xs text-gray-800 dark:text-gray-200 uppercase tracking-wide">
-						Compte &amp; Quotas Actifs
-					</span>
-				</div>
-
-				<div class="p-4 space-y-3 text-xs">
-					{#if !vaultStatus}
-						<div class="text-gray-400">Aucune donnée de compte active.</div>
-					{:else}
-						<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono">
-							<div class="p-2.5 rounded-lg bg-white dark:bg-gray-900 border border-gray-200/80 dark:border-gray-800/80">
-								<div class="text-gray-400 text-[10px]">FOURNISSEUR ACTIF</div>
-								<div class="font-bold text-gray-900 dark:text-white mt-0.5">
-									{vaultStatus.provider || 'Google Gemini'}
-								</div>
-							</div>
-							<div class="p-2.5 rounded-lg bg-white dark:bg-gray-900 border border-gray-200/80 dark:border-gray-800/80">
-								<div class="text-gray-400 text-[10px]">NIVEAU D'ACCÈS</div>
-								<div class="font-bold text-emerald-500 mt-0.5">
-									{vaultStatus.tier || 'Standard'}
-								</div>
-							</div>
-						</div>
-
-						{#if vaultStatus.quotas}
-							<div class="mt-2 p-3 rounded-lg bg-white dark:bg-gray-900 border border-gray-200/80 dark:border-gray-800/80 font-mono space-y-2">
-								<div class="font-bold text-gray-700 dark:text-gray-300">Quotas du compte :</div>
-								<div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
-									<div>
-										<span class="text-gray-400">Fenêtre 5h : </span>
-										<span class="font-semibold text-gray-800 dark:text-gray-200">
-											{vaultStatus.quotas.five_hour_pct ?? '0'}%
-										</span>
-									</div>
-									<div>
-										<span class="text-gray-400">Hebdomadaire : </span>
-										<span class="font-semibold text-gray-800 dark:text-gray-200">
-											{vaultStatus.quotas.weekly_pct ?? '0'}%
-										</span>
-									</div>
-									<div>
-										<span class="text-gray-400">Requêtes / jour : </span>
-										<span class="font-semibold text-gray-800 dark:text-gray-200">
-											{vaultStatus.quotas.rpd_usage ?? '0'}
-										</span>
-									</div>
-								</div>
-							</div>
-						{/if}
-					{/if}
-				</div>
-			</div>
-
-			<!-- Section 2 : Connecteurs & Outils Externes -->
+			<!-- Section Connecteurs & Outils Externes -->
 			<div class="border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden bg-gray-50/50 dark:bg-gray-850/50">
 				<div class="px-4 py-2.5 bg-gray-100/80 dark:bg-gray-800/80 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">
 					<span class="font-bold text-xs text-gray-800 dark:text-gray-200 uppercase tracking-wide">
@@ -328,6 +432,7 @@
 					<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
 						{#each Object.entries(schemas) as [serviceKey, schema] (serviceKey)}
 							{@const configuredCount = secrets.filter((s) => s.service === serviceKey).length}
+							{@const isOpenData = Boolean(schema.optional_only) && configuredCount === 0}
 							<div class="flex items-center justify-between gap-3 p-3 rounded-lg bg-white dark:bg-gray-900 border border-gray-200/80 dark:border-gray-800/80 text-xs">
 								<div class="min-w-0 space-y-1">
 									<div class="font-semibold text-gray-900 dark:text-white truncate">
@@ -337,22 +442,32 @@
 										<span class="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300">
 											{translateCategory(schema.category)}
 										</span>
-										<span class="text-[10px] px-1.5 py-0.5 rounded {configuredCount > 0
-											? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-											: 'bg-gray-100 dark:bg-gray-800 text-gray-400'}">
-											{configuredCount} compte{configuredCount > 1 ? 's' : ''}
-										</span>
+										{#if isOpenData}
+											<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+												Actif (Open Data)
+											</span>
+										{:else}
+											<span class="text-[10px] px-1.5 py-0.5 rounded {configuredCount > 0
+												? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+												: 'bg-gray-100 dark:bg-gray-800 text-gray-400'}">
+												{configuredCount} compte{configuredCount > 1 ? 's' : ''}
+											</span>
+										{/if}
 									</div>
 								</div>
 
 								<button
 									type="button"
-									class="px-2.5 py-1.5 rounded-lg text-xs font-medium shrink-0 transition {configuredCount > 0
+									class="px-2.5 py-1.5 rounded-lg text-xs font-medium shrink-0 transition {isOpenData || configuredCount > 0
 										? 'bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-800 dark:text-gray-200'
 										: 'bg-amber-500 hover:bg-amber-600 text-white shadow-sm'}"
 									on:click={() => openSchemaModal(serviceKey)}
 								>
-									{configuredCount > 0 ? '+ Ajouter un compte' : 'Configurer'}
+									{isOpenData
+										? 'Clés optionnelles'
+										: configuredCount > 0
+											? '+ Ajouter un compte'
+											: 'Configurer'}
 								</button>
 							</div>
 						{/each}
@@ -360,7 +475,7 @@
 				</div>
 			</div>
 
-			<!-- Section 3 : Secrets enregistrés -->
+			<!-- Section Secrets enregistrés -->
 			<div class="border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden bg-gray-50/50 dark:bg-gray-850/50">
 				<div class="px-4 py-2.5 bg-gray-100/80 dark:bg-gray-800/80 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">
 					<span class="font-bold text-xs text-gray-800 dark:text-gray-200 uppercase tracking-wide">
@@ -376,20 +491,35 @@
 						</div>
 					{:else}
 						<div class="space-y-2">
-							{#each secrets as s}
-								<div class="flex items-center justify-between p-3 rounded-lg bg-white dark:bg-gray-900 border border-gray-200/80 dark:border-gray-800/80 font-mono text-xs">
-									<div class="flex items-center gap-3">
-										<div class="w-2 h-2 rounded-full bg-amber-500"></div>
-										<div>
-											<span class="font-bold text-gray-900 dark:text-white">
-												{schemas[s.service]?.name || s.service}
-											</span>
-											<span class="text-gray-400 text-[11px] ml-2">({s.account_id})</span>
+							{#each secrets as s (`${s.service}:${s.account_id}`)}
+								<div class="flex items-center justify-between gap-3 p-3 rounded-lg bg-white dark:bg-gray-900 border border-gray-200/80 dark:border-gray-800/80 font-mono text-xs">
+									<div class="flex items-center gap-3 min-w-0">
+										<div class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></div>
+										<div class="min-w-0">
+											<div class="truncate">
+												<span class="font-bold text-gray-900 dark:text-white">
+													{schemas[s.service]?.name || s.service}
+												</span>
+												<span class="text-gray-400 text-[11px] ml-2">({s.account_id})</span>
+											</div>
+											{#if s.public_fields?.description}
+												<div class="text-[11px] text-gray-500 dark:text-gray-400 truncate mt-0.5">
+													{s.public_fields.description}
+												</div>
+											{/if}
 										</div>
 									</div>
 
-									<div class="flex items-center gap-3">
-										<span class="text-gray-400 text-xs">••••••••••••••••</span>
+									<div class="flex items-center gap-2 shrink-0">
+										<span class="text-gray-400 text-xs hidden sm:inline">••••••••••••••••</span>
+										<button
+											type="button"
+											class="text-amber-600 dark:text-amber-400 hover:text-amber-700 text-xs font-semibold px-2 py-1 rounded bg-amber-500/10 hover:bg-amber-500/20 transition"
+											on:click={() => openEditModal(s)}
+											disabled={isSaving || isDeleting}
+										>
+											Modifier
+										</button>
 										<button
 											type="button"
 											class="text-red-500 hover:text-red-700 text-xs font-semibold px-2 py-1 rounded bg-red-500/10 hover:bg-red-500/20 transition"
@@ -408,13 +538,17 @@
 		</div>
 	{/if}
 
-	<!-- Modale Ajout Secret / Configuration Connecteur -->
+	<!-- Modale Ajout / Modification Secret & Configuration Connecteur -->
 	{#if showAddModal}
 		<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-in fade-in duration-150">
 			<div class="w-full {activeSchema?.user_required_instructions ? 'max-w-lg' : 'max-w-md'} max-h-[90vh] overflow-y-auto bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl shadow-2xl p-5 space-y-4 text-xs">
 				<div class="flex justify-between items-center pb-2 border-b border-gray-200 dark:border-gray-800">
 					<h3 class="font-bold text-sm text-gray-900 dark:text-white">
-						{activeSchema ? `Configurer ${activeSchema.name || selectedSchemaKey}` : 'Nouveau secret personnalisé'}
+						{#if modalMode === 'update'}
+							Modifier {activeSchema?.name || editingEntry?.service} ({newAccountId})
+						{:else}
+							{activeSchema ? `Configurer ${activeSchema.name || selectedSchemaKey}` : 'Nouveau secret personnalisé'}
+						{/if}
 					</h3>
 					<button
 						type="button"
@@ -426,7 +560,10 @@
 				</div>
 
 				{#if activeSchema?.user_required_instructions}
-					<details class="rounded-lg border border-amber-300/70 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/30 p-3 text-amber-900 dark:text-amber-200">
+					<details
+						open={modalMode === 'create'}
+						class="rounded-lg border border-amber-300/70 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/30 p-3 text-amber-900 dark:text-amber-200"
+					>
 						<summary class="cursor-pointer font-semibold select-none">
 							Prérequis &amp; Directives d'autorisation (API / Scopes OAuth)
 						</summary>
@@ -434,7 +571,7 @@
 					</details>
 				{/if}
 
-				<form class="space-y-3" autocomplete="off" on:submit|preventDefault={handleAddSecret}>
+				<div role="group" class="space-y-3">
 					{#if !selectedSchemaKey}
 						<div>
 							<label for="vault-service-input" class="block text-gray-600 dark:text-gray-400 mb-1 font-semibold">
@@ -442,11 +579,16 @@
 							</label>
 							<input
 								id="vault-service-input"
+								name="echo-vault-service"
 								type="text"
 								autocomplete="off"
+								autocorrect="off"
+								autocapitalize="off"
 								spellcheck="false"
 								data-lpignore="true"
 								data-1p-ignore
+								data-form-type="other"
+								disabled={modalMode === 'update'}
 								class={VAULT_FIELD_CLASS}
 								placeholder="ex: github, aws, notion"
 								bind:value={newService}
@@ -456,31 +598,50 @@
 
 					<div>
 						<label for="vault-account-input" class="block text-gray-600 dark:text-gray-400 mb-1 font-semibold">
-							Identifiant du compte :
+							{activeSchema?.account_label || 'Identifiant du compte'} :<span class="text-red-500 ml-0.5">*</span>
 						</label>
 						<input
 							id="vault-account-input"
+							name="echo-vault-account"
 							type="text"
 							autocomplete="off"
+							autocorrect="off"
+							autocapitalize="off"
 							spellcheck="false"
 							data-lpignore="true"
 							data-1p-ignore
+							data-form-type="other"
+							disabled={modalMode === 'update'}
 							class={VAULT_FIELD_CLASS}
-							placeholder={selectedSchemaKey === 'ssh'
-								? 'ex: vps-prod, nas-local'
-								: selectedSchemaKey
-									? 'ex: default, pro, perso'
-									: 'ex: user@domain.com ou principal'}
+							placeholder={activeSchema?.account_placeholder ||
+								(selectedSchemaKey === 'ssh'
+									? 'ex: vps-prod, nas-local'
+									: selectedSchemaKey
+										? 'ex: default, pro, perso'
+										: 'ex: user@domain.com ou principal')}
 							bind:value={newAccountId}
 						/>
+						{#if activeSchema?.account_help}
+							<p class="mt-1 text-[11px] text-gray-400">{activeSchema.account_help}</p>
+						{/if}
 					</div>
 
 					{#if isDynamicSchemaMode}
 						{#each activeSchemaFields as field (field.id)}
+							{@const alreadyStored = isFieldAlreadyStored(field.id)}
+							{@const fieldIsSecret = isSecretField(field)}
 							<div>
-								<label for={`vault-field-${field.id}`} class="block text-gray-600 dark:text-gray-400 mb-1 font-semibold">
-									{field.label}{#if field.required}<span class="text-red-500 ml-0.5">*</span>{/if}
-								</label>
+								<div class="flex items-center justify-between gap-2 mb-1">
+									<label for={`vault-field-${field.id}`} class="block text-gray-600 dark:text-gray-400 font-semibold">
+										{field.label}{#if field.required}<span class="text-red-500 ml-0.5">*</span>{/if}
+									</label>
+									{#if fieldIsSecret && alreadyStored}
+										<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium">
+											Déjà enregistré
+										</span>
+									{/if}
+								</div>
+
 								{#if field.type === 'textarea_secret'}
 									<div class="space-y-1">
 										<div class="flex justify-end">
@@ -494,52 +655,109 @@
 										</div>
 										<textarea
 											id={`vault-field-${field.id}`}
+											name={`echo-vault-${field.id}`}
 											rows="4"
 											autocomplete="off"
+											autocapitalize="off"
 											spellcheck="false"
 											data-lpignore="true"
 											data-1p-ignore
+											data-form-type="other"
+											{...({ autocorrect: 'off' } as Record<string, string>)}
+											disabled={Boolean(clearFields[field.id])}
 											class="{VAULT_FIELD_CLASS} text-xs {revealedFields[field.id] ? '' : '[-webkit-text-security:disc]'}"
-											placeholder={field.placeholder || '-----BEGIN OPENSSH PRIVATE KEY-----'}
+											placeholder={alreadyStored
+												? 'Secret déjà enregistré — laisser vide pour conserver'
+												: (field.placeholder || '-----BEGIN OPENSSH PRIVATE KEY-----')}
 											bind:value={dynamicValues[field.id]}
 										></textarea>
 									</div>
 								{:else if field.type === 'textarea'}
 									<textarea
 										id={`vault-field-${field.id}`}
+										name={`echo-vault-${field.id}`}
 										rows="3"
 										autocomplete="off"
+										autocapitalize="off"
 										spellcheck="false"
 										data-lpignore="true"
 										data-1p-ignore
+										data-form-type="other"
+										{...({ autocorrect: 'off' } as Record<string, string>)}
 										class="{VAULT_FIELD_CLASS} text-xs"
 										placeholder={field.placeholder || ''}
 										bind:value={dynamicValues[field.id]}
 									></textarea>
-								{:else if field.type === 'password'}
-									<input
+								{:else if field.type === 'select'}
+									<select
 										id={`vault-field-${field.id}`}
-										type="password"
-										autocomplete="new-password"
-										data-lpignore="true"
-										data-1p-ignore
+										name={`echo-vault-${field.id}`}
 										class={VAULT_FIELD_CLASS}
-										placeholder={field.placeholder || '••••••••••••••••'}
 										bind:value={dynamicValues[field.id]}
-									/>
+									>
+										{#each field.options ?? [] as opt (opt.value)}
+											<option value={opt.value}>{opt.label}</option>
+										{/each}
+									</select>
+								{:else if field.type === 'password'}
+									<div class="space-y-1">
+										<div class="flex justify-end">
+											<button
+												type="button"
+												class="text-[11px] text-amber-600 dark:text-amber-400 hover:underline"
+												on:click={() => (revealedFields[field.id] = !revealedFields[field.id])}
+											>
+												{revealedFields[field.id] ? 'Masquer' : 'Afficher'}
+											</button>
+										</div>
+										<input
+											id={`vault-field-${field.id}`}
+											name={`echo-vault-${field.id}`}
+											type="text"
+											autocomplete="off"
+											autocorrect="off"
+											autocapitalize="off"
+											spellcheck="false"
+											data-lpignore="true"
+											data-1p-ignore
+											data-form-type="other"
+											disabled={Boolean(clearFields[field.id])}
+											class="{VAULT_FIELD_CLASS} {revealedFields[field.id] ? '' : '[-webkit-text-security:disc]'}"
+											placeholder={alreadyStored
+												? 'Secret déjà enregistré — laisser vide pour conserver'
+												: (field.placeholder || '••••••••••••••••')}
+											bind:value={dynamicValues[field.id]}
+										/>
+									</div>
 								{:else}
 									<input
 										id={`vault-field-${field.id}`}
+										name={`echo-vault-${field.id}`}
 										type="text"
 										autocomplete="off"
+										autocorrect="off"
+										autocapitalize="off"
 										spellcheck="false"
 										data-lpignore="true"
 										data-1p-ignore
+										data-form-type="other"
 										class={VAULT_FIELD_CLASS}
 										placeholder={field.placeholder || ''}
 										bind:value={dynamicValues[field.id]}
 									/>
 								{/if}
+
+								{#if fieldIsSecret && alreadyStored && !field.required}
+									<label class="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400 cursor-pointer select-none">
+										<input
+											type="checkbox"
+											class="rounded border-gray-300 dark:border-gray-700 text-amber-500 focus:ring-amber-500"
+											bind:checked={clearFields[field.id]}
+										/>
+										<span>Effacer ce secret</span>
+									</label>
+								{/if}
+
 								{#if field.help}
 									<p class="mt-1 text-[11px] text-gray-400">{field.help}</p>
 								{/if}
@@ -547,22 +765,45 @@
 						{/each}
 					{:else}
 						<div>
-							<label for="vault-secret-input" class="block text-gray-600 dark:text-gray-400 mb-1 font-semibold">
-								Secret / Clé d'accès :
-							</label>
+							<div class="flex items-center justify-between gap-2 mb-1">
+								<label for="vault-secret-input" class="block text-gray-600 dark:text-gray-400 font-semibold">
+									Secret / Clé d'accès :
+								</label>
+								<div class="flex items-center gap-2">
+									{#if modalMode === 'update' && editingEntry?.has_secret}
+										<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium">
+											Déjà enregistré
+										</span>
+									{/if}
+									<button
+										type="button"
+										class="text-[11px] text-amber-600 dark:text-amber-400 hover:underline"
+										on:click={() => (revealedFields['_custom_secret'] = !revealedFields['_custom_secret'])}
+									>
+										{revealedFields['_custom_secret'] ? 'Masquer' : 'Afficher'}
+									</button>
+								</div>
+							</div>
 							<input
 								id="vault-secret-input"
-								type="password"
-								autocomplete="new-password"
+								name="echo-vault-custom-secret"
+								type="text"
+								autocomplete="off"
+								autocorrect="off"
+								autocapitalize="off"
+								spellcheck="false"
 								data-lpignore="true"
 								data-1p-ignore
-								class={VAULT_FIELD_CLASS}
-								placeholder="••••••••••••••••"
+								data-form-type="other"
+								class="{VAULT_FIELD_CLASS} {revealedFields['_custom_secret'] ? '' : '[-webkit-text-security:disc]'}"
+								placeholder={modalMode === 'update' && editingEntry?.has_secret
+									? 'Saisir une nouvelle valeur pour remplacer le secret'
+									: '••••••••••••••••'}
 								bind:value={newSecret}
 							/>
 						</div>
 					{/if}
-				</form>
+				</div>
 
 				<div class="flex justify-end gap-2 pt-2 border-t border-gray-100 dark:border-gray-800">
 					<button
@@ -575,10 +816,14 @@
 					<button
 						type="button"
 						class="px-4 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-medium shadow-sm transition disabled:opacity-50"
-						on:click={handleAddSecret}
+						on:click={handleSaveSecret}
 						disabled={isSaving}
 					>
-						{isSaving ? 'Enregistrement...' : 'Enregistrer dans le coffre'}
+						{isSaving
+							? 'Enregistrement...'
+							: modalMode === 'update'
+								? 'Mettre à jour'
+								: 'Enregistrer dans le coffre'}
 					</button>
 				</div>
 			</div>

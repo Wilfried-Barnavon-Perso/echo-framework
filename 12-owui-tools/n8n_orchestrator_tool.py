@@ -3,16 +3,16 @@
 """
 title: ECHO N8N Orchestrator
 author: ECHO
-version: 6.24.2.1
+version: 6.26.5.1
 description: Outil agentique de cycle de vie et d'exécution N8N (Phase 2 & 3). Refactorisation institutionnelle et N8N Grapher.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.5.1: Guidance MPSI vers Coffre & Identité dans _check_secrets et prise en charge api_key dans _extract_raw_n8n_secret.
 # 6.24.2.1: Priorité execution_failed sur payload_too_large en run_oneshot(sync=True) avec troncature Head+Tail UTF-8 (_truncate_sync_error_logs).
 # 6.24.1.1: Ajout de manage_n8n_workflow(action="stop", execution_id=...) non-destructif et normalisation intégrale des retours d'erreur via _n8n_error et wrap_tool_output.
 # 6.24.0.1: Consolidation polymorphe en manage_n8n_template, manage_n8n_workflow et n8n_hub (5 outils) avec gardes PAS et masquage Vault.
 # 6.23.0.1: Ajout de sub_sid, cohort_id, allowed_tools et propagation hiérarchique (parent_sid, group_id, depth+1) dans delegate_to_n8n_grapher.
-# 6.7.7.1: Passage de delegate_to_n8n_grapher sur ECHO_SUBAGENT_CHECKPOINT_TURNS (8) et ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC (120).
 
 import sys
 import asyncio
@@ -215,8 +215,11 @@ class Tools:
             guidance = []
             if secret_errors:
                 guidance.append(
-                    "Le Modèle DOIT utiliser `ask_user_input` pour collecter l'information, "
-                    "l'enregistrer via `manage_identity` (service='n8n_workflows'), puis injecter la macro __ECHO_SECRET_...__."
+                    "Conformément au MPSI (interdiction stricte de collecter un secret en clair "
+                    "dans le chat ou via `ask_user_input`), "
+                    "Le Modèle DOIT inviter L'Utilisateur à enregistrer le secret sous le service 'n8n_workflows' "
+                    "(nom de macro en MAJUSCULES) dans l'onglet 'Coffre & Identité', "
+                    "puis injecter la macro __ECHO_SECRET_<NOM>__."
                 )
             if path_errors:
                 guidance.append(
@@ -626,7 +629,7 @@ class Tools:
         try:
             parsed = json.loads(val)
             if isinstance(parsed, dict):
-                for k in ("value", "credentials", "secret", "token"):
+                for k in ("value", "credentials", "secret", "token", "api_key"):
                     if k in parsed and parsed[k] is not None:
                         return str(parsed[k])
         except Exception:
