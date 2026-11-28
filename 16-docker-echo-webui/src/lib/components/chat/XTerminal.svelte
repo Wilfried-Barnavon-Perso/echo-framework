@@ -30,6 +30,7 @@
 	let destroyed = false;
 	export let sessionId = '';
 	export let onUnavailable: (message: string, status?: number) => void = () => {};
+	export let onClosed: () => void = () => {};
 	let sessionChatId = chatId;
 	let bindingChat: Promise<void> | null = null;
 	let finishConnection: (ready: boolean) => void;
@@ -199,19 +200,16 @@
 				disconnect();
 				await outputPending;
 				if (destroyed) return;
-				if (event.code === 1000 || [4001, 4003, 4004].includes(event.code)) {
+				if (event.code === 4001 || event.code === 4003) {
 					reconnecting = false;
-					onUnavailable(
-						event.code === 4001 || event.code === 4003
-							? 'Terminal access denied'
-							: 'Session no longer available',
-						event.code === 4001 || event.code === 4003 ? 403 : 404
-					);
-					write(
-						event.code === 4001 || event.code === 4003
-							? '\r\n[Terminal access denied. Check your sign-in and permissions.]\r\n'
-							: '\r\n[Session no longer available.]\r\n'
-					);
+					onUnavailable('Terminal access denied', 403);
+					write('\r\n[Terminal access denied. Check your sign-in and permissions.]\r\n');
+					return;
+				}
+				if (event.code === 1000 || event.code === 4004) {
+					reconnecting = false;
+					onClosed();
+					write('\r\n\x1b[90m[Terminal clos]\x1b[0m\r\n');
 					return;
 				}
 				reconnecting = true;
@@ -225,6 +223,12 @@
 		} catch (error) {
 			if (destroyed) return;
 			disconnect();
+			if (error instanceof TerminalRequestError && error.status === 404) {
+				reconnecting = false;
+				onClosed();
+				write('\x1b[90m[Terminal clos — session expirée]\x1b[0m\r\n');
+				return;
+			}
 			onUnavailable(
 				String(error),
 				error instanceof TerminalRequestError ? error.status : undefined
@@ -233,6 +237,10 @@
 		}
 	}
 
+	$: if (term) {
+		term.options.disableStdin = readOnly;
+		term.options.cursorBlink = !readOnly;
+	}
 	$: if (active && term) requestAnimationFrame(fit);
 	$: if (connected) reportActivity(active);
 
@@ -268,18 +276,18 @@
 		resizeObserver = new ResizeObserver(fit);
 		resizeObserver.observe(terminalEl);
 		requestAnimationFrame(fit);
-		if (!readOnly) {
-			term.onData((data) => {
-				if (ws?.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(data));
-			});
-			term.onBinary((data) => {
-				if (ws?.readyState === WebSocket.OPEN)
-					ws.send(Uint8Array.from(data, (char) => char.charCodeAt(0) & 0xff));
-			});
-			term.onResize(({ cols, rows }) => {
-				if (active && ws?.readyState === WebSocket.OPEN)
-					ws.send(JSON.stringify({ type: 'resize', cols, rows }));
-			});
+		term.onData((data) => {
+			if (!readOnly && ws?.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(data));
+		});
+		term.onBinary((data) => {
+			if (!readOnly && ws?.readyState === WebSocket.OPEN)
+				ws.send(Uint8Array.from(data, (char) => char.charCodeAt(0) & 0xff));
+		});
+		term.onResize(({ cols, rows }) => {
+			if (!readOnly && active && ws?.readyState === WebSocket.OPEN)
+				ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+		});
+		if (sessionId) {
 			connect();
 		}
 	});
@@ -297,7 +305,11 @@
 	});
 </script>
 
-<div class="terminal-view h-full min-h-0 relative bg-white dark:bg-transparent">
+<div
+	class="terminal-view h-full min-h-0 relative bg-white dark:bg-transparent transition-opacity"
+	class:opacity-60={readOnly}
+	class:saturate-50={readOnly}
+>
 	{#if reconnecting}
 		<div
 			class="absolute top-1 right-2 z-10 rounded bg-white/90 px-2 py-1 text-xs text-gray-600 dark:bg-gray-900/90 dark:text-gray-300"

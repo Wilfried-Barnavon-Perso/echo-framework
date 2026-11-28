@@ -54,7 +54,8 @@ export function serializeChatView(state: ChatViewState): ChatViewState {
 		if (
 			tab.untitled ||
 			['voice', 'preview'].includes(tab.kind) ||
-			(tab.kind === 'side' && !isSavedChatId(tab.chatId))
+			(tab.kind === 'side' && !isSavedChatId(tab.chatId)) ||
+			(tab.kind === 'terminal' && !tab.sessionId)
 		)
 			panels = removeTab(panels, tab.id);
 	}
@@ -187,16 +188,20 @@ export function updateViewTab(entry: Entry, id: string, values: Partial<PanelTab
 	);
 }
 
-export function createViewSession(entry: Entry, id: string, connection: TerminalConnection) {
+export function createViewSession(
+	entry: Entry,
+	id: string,
+	connection: TerminalConnection
+): Promise<string | null> {
 	const pending = entry.pending.get(id);
-	if (pending) return pending;
+	if (pending) return pending.then(() => entry.sessionErrors[id] ?? null);
 	const tab = entry.state.panels.tabs.find((tab) => tab.id === id);
-	if (!tab) return Promise.resolve();
+	if (!tab) return Promise.resolve(null);
 	if (tab.kind === 'terminal' && tab.sessionId) {
-		return Promise.resolve();
+		return Promise.resolve(null);
 	}
 	delete entry.sessionErrors[id];
-	const request = (async () => {
+	const request = (async (): Promise<string | null> => {
 		try {
 			if (tab.kind === 'browser') {
 				const session = await createBrowserSession(connection, entry.chatId, tab.path ?? '');
@@ -229,14 +234,28 @@ export function createViewSession(entry: Entry, id: string, connection: Terminal
 					updateViewTab(entry, id, { sessionId: session.id });
 				}
 			}
+			return null;
 		} catch (error) {
-			entry.sessionErrors[id] = String(error);
+			const errMsg = error instanceof Error ? error.message : String(error);
+			entry.sessionErrors[id] = errMsg;
+			const latestTab = entry.state.panels.tabs.find((t) => t.id === id);
+			if (latestTab?.kind === 'terminal' && !latestTab.sessionId) {
+				changeChatView(
+					entry,
+					{ ...entry.state, panels: removeTab(entry.state.panels, id) },
+					true
+				);
+			}
+			return errMsg;
 		} finally {
 			entry.pending.delete(id);
 			notify();
 		}
 	})();
-	entry.pending.set(id, request);
+	entry.pending.set(
+		id,
+		request.then(() => undefined)
+	);
 	notify();
 	return request;
 }

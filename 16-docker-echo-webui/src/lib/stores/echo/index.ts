@@ -772,10 +772,10 @@ const openWmSocket = () => {
 					echoTerminalStates.update((all) => {
 						const chatMap = all[cid] ?? {};
 						const prev = chatMap[sid];
-						const nextTerm: EchoTerminalSessionInfo =
-							data.action === 'closed'
-								? { ...(prev || {}), ...term, alive: false, _closed: true }
-								: { ...(prev || {}), ...term, _closed: false };
+						const isClosed = data.action === 'closed' || term.alive === false;
+						const nextTerm: EchoTerminalSessionInfo = isClosed
+							? { ...(prev || {}), ...term, alive: false, _closed: true }
+							: { ...(prev || {}), ...term, _closed: false };
 						return {
 							...all,
 							[cid]: {

@@ -3,7 +3,7 @@
 """
 ================================================================================
 MODULE : ECHO CODE WORKER API
-VERSION : 6.26.3.1
+VERSION : 6.26.4.1
 AUTEUR : Wilfried BARNAVON
 DATE MAJ : 2026-11-28
 
@@ -11,11 +11,11 @@ DATE MAJ : 2026-11-28
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.4.1: Namespace mnt+pid (unshare --mount-proc + SCM_CREDENTIALS), --cap-drop ALL, survie 50ms et replay WS.
 # 6.26.3.1: PID namespace par (user_id, chat_id) (ChatPidNamespaceManager), setsid -c PTY et proc.wait() reaping.
 # 6.26.2.1: Thread spawner résident immortel (_spawn_on_immortal_thread) préservant bwrap --die-with-parent face aux WorkerThreads anyio (10s), quotas/noms filtrés sur is_alive() et priorité 409 terminal_closed avant 423 terminal_locked.
 # 6.26.0.1: Consommation directe SSOT echo_constants (/app/echo_libs), résilience PTY EAGAIN/EINTR/EIO, streaming WS multi-lecteurs par curseur sur Condition, maintien d'activité WS et garde exec_in_progress sur TTL.
 # 6.25.3.1: Purge de POST /ssh et de l'exécution inline hors-PTY, quotas de sessions (2 locaux/chat, 8 SSH/chat, 64 global -> HTTP 429) et route ASGI non-bloquante POST /api/terminals/{id}/exec (sentinelle OSC 777 + exit_code).
-# 6.25.1.1: Exécution Bash inline sans fichier Codex dans POST /execute (_start_sandbox_job) et auto-nommage par défaut "Terminal" (découplé de Sandbox).
 
 import asyncio
 import errno
@@ -740,27 +740,17 @@ def _build_job_response(job):
 
 _BWRAP_PASSWD_PATH = os.path.join(tempfile.gettempdir(), "echo_bwrap_passwd")
 _BWRAP_GROUP_PATH = os.path.join(tempfile.gettempdir(), "echo_bwrap_group")
-_CHAT_NS_ROOT_DIR = os.path.join(tempfile.gettempdir(), "echo_chat_ns")
 _CHAT_NS_IDLE_GRACE_SEC = 2.0
 
-_CHAT_NS_REAPER_CODE = """import ctypes
-import os
+_CHAT_NS_REAPER_CODE = """import os
 import signal
-import subprocess
 import sys
 import time
 
-proc_dir = sys.argv[1]
-os.makedirs(proc_dir, exist_ok=True)
-libc = ctypes.CDLL(None, use_errno=True)
-libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_void_p]
-libc.mount.restype = ctypes.c_int
-if libc.mount(b"proc", proc_dir.encode("utf-8"), b"proc", 14, None) != 0:
-    subprocess.run(["mount", "-t", "proc", "-o", "nosuid,noexec,nodev", "proc", proc_dir], check=True)
-host_pid = os.readlink("/proc/self").strip()
+sock_fd = int(sys.argv[1])
 signal.signal(signal.SIGCHLD, lambda *_: None)
-sys.stdout.write(f"READY:{host_pid}\\n")
-sys.stdout.flush()
+os.write(sock_fd, b"READY")
+os.close(sock_fd)
 while True:
     try:
         os.waitpid(-1, 0)
@@ -779,16 +769,12 @@ class _ChatPidNamespace:
         key: str,
         user_id: str,
         chat_id: str,
-        base_dir: str,
-        proc_dir: str,
         proc: Any,
         reaper_host_pid: int,
     ):
         self.key = key
         self.user_id = user_id
         self.chat_id = chat_id
-        self.base_dir = base_dir
-        self.proc_dir = proc_dir
         self.proc = proc
         self.reaper_host_pid = int(reaper_host_pid)
         self.in_flight = 0
@@ -798,8 +784,9 @@ class _ChatPidNamespace:
         return (
             self.proc is not None
             and self.proc.poll() is None
-            and self.reaper_host_pid > 0
-            and os.path.isdir(self.proc_dir)
+            and self.reaper_host_pid > 1
+            and os.path.exists(f"/proc/{self.reaper_host_pid}/ns/pid")
+            and os.path.exists(f"/proc/{self.reaper_host_pid}/ns/mnt")
         )
 
 
@@ -817,64 +804,92 @@ class ChatPidNamespaceManager:
             return False
         return all(shutil.which(bin_name) is not None for bin_name in ("unshare", "nsenter", "bwrap"))
 
-    def _teardown_raw(self, proc: Any, proc_dir: str, base_dir: str) -> None:
-        if proc_dir and os.path.isdir(proc_dir) and shutil.which("umount") is not None:
-            try:
-                subprocess.run(["umount", "-l", proc_dir], capture_output=True, text=True, timeout=3)
-            except Exception:
-                pass
+    def _teardown_raw(self, proc: Any) -> None:
         _kill_process_group(proc)
-        if base_dir:
-            shutil.rmtree(base_dir, ignore_errors=True)
 
     def _spawn_chat_namespace(self, key: str, safe_uid: str, safe_cid: str) -> _ChatPidNamespace:
-        base_dir = os.path.join(_CHAT_NS_ROOT_DIR, f"{key}_{uuid.uuid4().hex[:8]}")
-        proc_dir = os.path.join(base_dir, "proc")
-        os.makedirs(proc_dir, exist_ok=True)
-        reaper_cmd = ["unshare", "--pid", "--fork", sys.executable, "-c", _CHAT_NS_REAPER_CODE, proc_dir]
-        proc = _spawn_on_immortal_thread(
-            lambda: subprocess.Popen(
-                reaper_cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-                start_new_session=True,
-            )
-        )
-        ready_box: list[str] = []
-
-        def _read_ready():
+        so_passcred = getattr(socket, "SO_PASSCRED", 16)
+        scm_credentials = getattr(socket, "SCM_CREDENTIALS", 2)
+        ucred_struct = struct.Struct("3i")
+        parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        proc = None
+        try:
+            parent_sock.setsockopt(socket.SOL_SOCKET, so_passcred, 1)
+            parent_sock.settimeout(5.0)
+            child_fd = child_sock.fileno()
+            reaper_cmd = [
+                "unshare",
+                "--mount",
+                "--propagation",
+                "slave",
+                "--pid",
+                "--fork",
+                "--mount-proc",
+                sys.executable,
+                "-c",
+                _CHAT_NS_REAPER_CODE,
+                str(child_fd),
+            ]
             try:
-                line = proc.stdout.readline() if proc.stdout else ""
-                ready_box.append(line.strip())
+                proc = _spawn_on_immortal_thread(
+                    lambda: subprocess.Popen(
+                        reaper_cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        pass_fds=(child_fd,),
+                        start_new_session=True,
+                    )
+                )
+            finally:
+                child_sock.close()
+
+            data, ancdata, _, _ = parent_sock.recvmsg(16, socket.CMSG_SPACE(ucred_struct.size))
+        except Exception as exc:
+            err_msg = ""
+            try:
+                if proc is not None and proc.poll() is not None and proc.stderr:
+                    err_msg = proc.stderr.read().strip()
             except Exception:
                 pass
+            if proc is not None:
+                self._teardown_raw(proc)
+            raise RuntimeError(f"Échec démarrage namespace PID ({key}): {err_msg or exc}") from exc
+        finally:
+            parent_sock.close()
 
-        reader_t = threading.Thread(target=_read_ready, daemon=True)
-        reader_t.start()
-        reader_t.join(timeout=5.0)
-        line = ready_box[0] if ready_box else ""
-        if not line.startswith("READY:"):
+        reaper_host_pid: int | None = None
+        for cmsg_lvl, cmsg_type, cmsg_data in ancdata:
+            if cmsg_lvl == socket.SOL_SOCKET and cmsg_type == scm_credentials and len(cmsg_data) >= ucred_struct.size:
+                reaper_host_pid = ucred_struct.unpack(cmsg_data[: ucred_struct.size])[0]
+                break
+
+        ns_isolated = False
+        if reaper_host_pid is not None and reaper_host_pid > 1:
+            try:
+                ns_isolated = (
+                    os.readlink(f"/proc/{reaper_host_pid}/ns/pid") != os.readlink("/proc/self/ns/pid")
+                    and os.readlink(f"/proc/{reaper_host_pid}/ns/mnt") != os.readlink("/proc/self/ns/mnt")
+                )
+            except OSError:
+                ns_isolated = False
+
+        if data != b"READY" or reaper_host_pid is None or reaper_host_pid <= 1 or not ns_isolated:
             err_msg = ""
             try:
                 if proc.poll() is not None and proc.stderr:
                     err_msg = proc.stderr.read().strip()
             except Exception:
                 pass
-            self._teardown_raw(proc, proc_dir, base_dir)
-            raise RuntimeError(f"Échec démarrage namespace PID ({key}): {err_msg or line or 'timeout'}")
-        try:
-            reaper_host_pid = int(line.split(":", 1)[1].strip())
-        except (IndexError, ValueError) as exc:
-            self._teardown_raw(proc, proc_dir, base_dir)
-            raise RuntimeError(f"PID reaper invalide ({key}): {line}") from exc
+            self._teardown_raw(proc)
+            raise RuntimeError(
+                f"Échec validation namespace PID ({key}): {err_msg or f'data={data!r} pid={reaper_host_pid}'}"
+            )
+
         return _ChatPidNamespace(
             key=key,
             user_id=safe_uid,
             chat_id=safe_cid,
-            base_dir=base_dir,
-            proc_dir=proc_dir,
             proc=proc,
             reaper_host_pid=reaper_host_pid,
         )
@@ -894,7 +909,7 @@ class ChatPidNamespaceManager:
             stale = self._namespaces.pop(key, None) if existing is not None else None
 
         if stale is not None:
-            self._teardown_raw(stale.proc, stale.proc_dir, stale.base_dir)
+            self._teardown_raw(stale.proc)
 
         try:
             new_ns = self._spawn_chat_namespace(key, norm_uid, norm_cid)
@@ -917,7 +932,7 @@ class ChatPidNamespaceManager:
                 winner = new_ns
 
         if loser is not None:
-            self._teardown_raw(loser.proc, loser.proc_dir, loser.base_dir)
+            self._teardown_raw(loser.proc)
         return winner
 
     def release_in_flight(self, chat_ns: _ChatPidNamespace | None) -> None:
@@ -930,7 +945,13 @@ class ChatPidNamespaceManager:
     def wrap_bwrap_cmd(self, chat_ns: _ChatPidNamespace | None, bwrap_cmd: list[str]) -> list[str]:
         if chat_ns is None:
             return bwrap_cmd
-        return ["nsenter", f"--pid=/proc/{chat_ns.reaper_host_pid}/ns/pid", "--", *bwrap_cmd]
+        return [
+            "nsenter",
+            f"--mount=/proc/{chat_ns.reaper_host_pid}/ns/mnt",
+            f"--pid=/proc/{chat_ns.reaper_host_pid}/ns/pid",
+            "--",
+            *bwrap_cmd,
+        ]
 
     def _has_active_chat_work(self, norm_uid: str, norm_cid: str) -> bool:
         with TERMINAL_MANAGER._lock:
@@ -980,7 +1001,7 @@ class ChatPidNamespaceManager:
                     self._namespaces.pop(key, None)
                     to_teardown.append(curr)
         for ns in to_teardown:
-            self._teardown_raw(ns.proc, ns.proc_dir, ns.base_dir)
+            self._teardown_raw(ns.proc)
         return len(to_teardown)
 
 
@@ -1015,7 +1036,6 @@ def _build_base_bwrap_cmd(
     deps_dir: str | None = None,
     browserviews_dir: str | None = None,
     workdir_subpath: str = "",
-    proc_dir: str = "/proc",
 ) -> list[str]:
     """Construit la base immuable des arguments bubblewrap partagée entre batch et PTY."""
     _ensure_bwrap_identity_files()
@@ -1026,7 +1046,7 @@ def _build_base_bwrap_cmd(
         "--ro-bind", "/lib", "/lib",
         "--ro-bind", "/bin", "/bin",
         "--dev", "/dev",
-        "--ro-bind", proc_dir or "/proc", "/proc",
+        "--ro-bind", "/proc", "/proc",
         "--ro-bind-try", "/lib64", "/lib64",
         "--ro-bind-try", _BWRAP_PASSWD_PATH, "/etc/passwd",
         "--ro-bind-try", _BWRAP_GROUP_PATH, "/etc/group",
@@ -1038,6 +1058,7 @@ def _build_base_bwrap_cmd(
         "--unshare-cgroup",
         "--die-with-parent",
         "--unshare-user", "--uid", "65534", "--gid", "65534",
+        "--cap-drop", "ALL",
         "--bind", sandbox_dir, "/sandbox",
         "--ro-bind-try", "/app/echo_libs_sandbox", "/echo_libs_sandbox",
         "--ro-bind-try", "/app/sandbox-agent-readme.md", "/sandbox-agent-readme.md",
@@ -1063,7 +1084,6 @@ def _build_interactive_bwrap_cmd(
     safe_cid: str,
     sandbox_dir: str,
     deps_dir: str | None = None,
-    proc_dir: str = "/proc",
     use_chat_ns: bool = False,
 ) -> list[str]:
     """Construit la commande bwrap pour le shell interactif PTY XTerminal."""
@@ -1085,7 +1105,6 @@ def _build_interactive_bwrap_cmd(
         global_files_dir=global_files_dir,
         deps_dir=deps_dir,
         browserviews_dir=browserviews_dir,
-        proc_dir=proc_dir,
     )
 
     python_paths = ["/echo_libs_sandbox"] + (["/.deps/python"] if deps_dir else [])
@@ -1205,7 +1224,6 @@ def _start_sandbox_job(
             deps_dir=deps_dir,
             browserviews_dir=browserviews_dir,
             workdir_subpath=safe_sub_sid,
-            proc_dir=chat_ns.proc_dir if chat_ns else "/proc",
         )
         if hub.is_unix_sock and hub.sock_path:
             bwrap_cmd.extend([
@@ -1587,7 +1605,6 @@ class TerminalSession:
             chat_ns = CHAT_PID_NS_MANAGER.acquire(self.user_id, self.chat_id)
             try:
                 self._use_chat_ns = chat_ns is not None
-                proc_dir = chat_ns.proc_dir if chat_ns else "/proc"
                 if self.mode == "ssh":
                     sandbox_tmp = os.path.join(self.sandbox_dir, ".tmp")
                     os.makedirs(sandbox_tmp, exist_ok=True)
@@ -1608,7 +1625,6 @@ class TerminalSession:
                         files_dir=files_dir,
                         global_files_dir=global_files_dir,
                         browserviews_dir=browserviews_dir,
-                        proc_dir=proc_dir,
                     )
                     cmd.extend(["--setenv", "HOME", "/sandbox", "--setenv", "TERM", "xterm-256color"])
                     cmd.extend(extra_bwrap_args)
@@ -1618,7 +1634,6 @@ class TerminalSession:
                         self.user_id,
                         self.chat_id,
                         self.sandbox_dir,
-                        proc_dir=proc_dir,
                         use_chat_ns=self._use_chat_ns,
                     )
 
@@ -1661,6 +1676,17 @@ class TerminalSession:
 
         self.reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
         self.reader_thread.start()
+        if has_bwrap and has_pty and self.proc is not None:
+            for _ in range(5):
+                rc = self.proc.poll()
+                if rc is not None:
+                    break
+                time.sleep(0.01)
+            rc = self.proc.poll()
+            if rc is not None:
+                self.reader_thread.join(timeout=0.2)
+                err_detail = self.read_clean_text(tail_lines=20).get("text", "").strip()
+                raise RuntimeError(f"Échec immédiat au démarrage du terminal : {err_detail or f'code {rc}'}")
 
     def _reader_loop(self):
         try:
@@ -2501,7 +2527,7 @@ async def ws_terminal_endpoint(websocket: WebSocket):
     await websocket.accept()
     session_id = websocket.path_params.get("session_id", "")
     session = TERMINAL_MANAGER.get_session(session_id)
-    if not session or not session.is_alive():
+    if not session:
         await websocket.close(code=4004)
         return
 
@@ -2544,6 +2570,10 @@ async def ws_terminal_endpoint(websocket: WebSocket):
             json.dumps({"type": "output", "end": curr_cursor, "truncated": truncated_for_client})
         )
         await websocket.send_bytes(to_send)
+
+    if not session.is_alive():
+        await websocket.close(code=1000)
+        return
 
     stop_event = asyncio.Event()
 

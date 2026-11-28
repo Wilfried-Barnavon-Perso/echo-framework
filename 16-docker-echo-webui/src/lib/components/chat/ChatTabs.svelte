@@ -116,6 +116,7 @@
 	import {
 		closeEchoTerminalSession,
 		getEchoToken,
+		listEchoChatTerminals,
 		postEchoWmRpc,
 		setEchoTerminalLock
 	} from '$lib/apis/echo';
@@ -196,6 +197,23 @@
 	let promotion: Promise<void> | null = null;
 	let sessionFailures: Record<string, { message: string; status?: number }> = {};
 	let sessionAttempts: Record<string, number> = {};
+	let closedTerminalTabs: Record<string, boolean> = {};
+	const isTerminalTabClosed = (
+		tab: PanelTab,
+		cid: string | null | undefined,
+		termStates: typeof $echoTerminalStates,
+		closedMap: Record<string, boolean>,
+		failures: typeof sessionFailures
+	): boolean =>
+		tab.kind === 'terminal' &&
+		Boolean(
+			closedMap[tab.id] ||
+				failures[tab.id]?.status === 404 ||
+				(cid &&
+					tab.sessionId &&
+					(termStates[cid]?.[tab.sessionId]?._closed ||
+						termStates[cid]?.[tab.sessionId]?.alive === false))
+		);
 
 	export function captureView() {
 		if (!viewEntry || !viewReady) return;
@@ -242,6 +260,16 @@
 				for (const tab of owner.state.panels.tabs) {
 					if (!tab.sessionId) continue;
 					if (tab.kind === 'terminal') {
+						if (
+							isTerminalTabClosed(
+								tab,
+								owner.chatId,
+								$echoTerminalStates,
+								closedTerminalTabs,
+								sessionFailures
+							)
+						)
+							continue;
 						if (!terminalViews[tab.id]) throw new Error('Terminal is not connected');
 						await terminalViews[tab.id].bindChat(id);
 					}
@@ -288,8 +316,47 @@
 			commentTarget = {};
 			sessionFailures = {};
 			sessionAttempts = {};
+			closedTerminalTabs = {};
 			viewReady = true;
 			hasOpenedTabs = tabs.tabs.some((tab) => tab.kind !== 'chat');
+			if (id && isSavedChatId(id) && tabs.tabs.some((t) => t.kind === 'terminal')) {
+				const echoToken = getEchoToken();
+				if (echoToken) {
+					const restoredTerminalTabs = tabs.tabs.filter(
+						(t) => t.kind === 'terminal' && t.sessionId
+					);
+					void listEchoChatTerminals(echoToken, id)
+						.then((items) => {
+							if (version !== switchVersion) return;
+							const byId = new Map(items.map((item) => [item.id, item]));
+							echoTerminalStates.update((all) => {
+								const chatMap = { ...(all[id] ?? {}) };
+								for (const item of items) {
+									chatMap[item.id] = { ...item, _closed: !item.alive };
+								}
+								for (const rTab of restoredTerminalTabs) {
+									const sid = rTab.sessionId!;
+									if (!byId.has(sid)) {
+										chatMap[sid] = {
+											...(chatMap[sid] || {}),
+											id: sid,
+											chat_id: id,
+											name: rTab.label,
+											mode: rTab.terminalMode ?? 'local',
+											account_id: rTab.terminalAccountId ?? '',
+											target: rTab.terminalTarget ?? '',
+											alive: false,
+											agent_locked: Boolean(rTab.agentLocked),
+											_closed: true
+										};
+									}
+								}
+								return { ...all, [id]: chatMap };
+							});
+						})
+						.catch(() => {});
+				}
+			}
 		} catch (error) {
 			if (version === switchVersion) viewError = String(error);
 		}
@@ -337,7 +404,16 @@
 			if (tab.kind === 'terminal' && tab.sessionId) {
 				updateViewTab(owner, tab.id, { sessionId: undefined });
 			}
-			void createViewSession(owner, tab.id, connection);
+			void createViewSession(owner, tab.id, connection).then((errMsg) => {
+				if (!errMsg) return;
+				if (owner === viewEntry) {
+					tabs = owner.state.panels;
+					if (!tabs.tabs.length || tabs.tabs.every((t) => t.kind === 'chat')) {
+						showTabs.set(false);
+					}
+				}
+				toast.error(errMsg);
+			});
 		}
 	};
 
@@ -693,13 +769,11 @@
 			if (tab.kind !== 'terminal' || !tab.sessionId) continue;
 			const live = chatTerms[tab.sessionId];
 			if (!live) continue;
-			if (live._closed) {
-				nextPanels = removeTab(nextPanels, tab.id);
-				changed = true;
-			} else if (
-				tab.agentLocked !== live.agent_locked ||
-				(live.name && tab.label !== live.name) ||
-				(live.target && tab.terminalTarget !== live.target)
+			if (
+				!live._closed &&
+				(tab.agentLocked !== live.agent_locked ||
+					(live.name && tab.label !== live.name) ||
+					(live.target && tab.terminalTarget !== live.target))
 			) {
 				nextPanels = {
 					...nextPanels,
@@ -934,12 +1008,15 @@
 			await owner.pending.get(id);
 			const tab = owner.state.panels.tabs.find((item) => item.id === id);
 			if (!tab) return;
-			const alreadyClosedRemotely = Boolean(
-				sessionFailures[id]?.status === 404 ||
-					(owner.chatId &&
-						tab.sessionId &&
-						$echoTerminalStates[owner.chatId]?.[tab.sessionId]?._closed)
-			);
+			const alreadyClosedRemotely =
+				!tab.sessionId ||
+				isTerminalTabClosed(
+					tab,
+					owner.chatId,
+					$echoTerminalStates,
+					closedTerminalTabs,
+					sessionFailures
+				);
 			const connection =
 				!alreadyClosedRemotely && tab.sessionId && tab.kind === 'terminal'
 					? tabConnection(tab)
@@ -992,6 +1069,9 @@
 				tabs = owner.state.panels;
 				delete dirtyFiles[id];
 				delete fileContexts[id];
+				delete closedTerminalTabs[id];
+				delete sessionFailures[id];
+				delete sessionAttempts[id];
 				if (!tabs.tabs.length || tabs.tabs.every((tab) => tab.kind === 'chat'))
 					showTabs.set(false);
 				await tick();
@@ -1856,16 +1936,28 @@
 						owner.chatId && tab.sessionId
 							? $echoTerminalStates[owner.chatId]?.[tab.sessionId]
 							: undefined}
+					{@const termClosed = isTerminalTabClosed(
+						tab,
+						owner.chatId,
+						$echoTerminalStates,
+						closedTerminalTabs,
+						sessionFailures
+					)}
 					<div class="flex h-full min-h-0 flex-col">
 						<EchoTerminalHeader
-							sessionId={!failure ? (tab.sessionId ?? '') : ''}
+							sessionId={tab.sessionId ?? ''}
+							closed={termClosed}
 							terminalName={liveTerm?.name || tab.label}
 							terminalMode={liveTerm?.mode ?? tab.terminalMode ?? 'local'}
 							terminalTarget={liveTerm?.target ?? tab.terminalTarget ?? ''}
 							agentLocked={liveTerm?.agent_locked ??
 								tab.agentLocked ??
 								tab.terminalMode === 'ssh'}
-							onToggleLock={owner.chatId && tab.sessionId && !failure && !owner.pending.has(tab.id)
+							onToggleLock={!termClosed &&
+							owner.chatId &&
+							tab.sessionId &&
+							!failure &&
+							!owner.pending.has(tab.id)
 								? async (nextLocked) => {
 										const token = getEchoToken();
 										if (!token || !owner.chatId || !tab.sessionId) return;
@@ -1906,19 +1998,19 @@
 								>
 									{$i18n.t('Connecting…')}
 								</p>
-							{:else if !tab.sessionId || failure}
+							{:else if !tab.sessionId || (failure && failure.status !== 404)}
 								<div
 									role="status"
 									class="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-xs text-gray-400 dark:text-gray-500"
 								>
-									<p>
-										{failure?.status === 404
-											? $i18n.t('Session no longer available')
-											: (failure?.message ??
+									{#if !tab.sessionId}
+										<p>Terminal clos</p>
+									{:else}
+										<p>
+											{failure?.message ??
 												owner.sessionErrors[tab.id] ??
-												$i18n.t('Session no longer available'))}
-									</p>
-									{#if failure && failure.status !== 404}
+												$i18n.t('Session no longer available')}
+										</p>
 										<button
 											class="underline"
 											on:click={() => {
@@ -1929,10 +2021,6 @@
 													[tab.id]: (sessionAttempts[tab.id] ?? 0) + 1
 												};
 											}}>{$i18n.t('Retry')}</button
-										>
-									{:else}
-										<button class="underline" on:click={() => startSession(owner, tab)}
-											>{$i18n.t('Start new terminal')}</button
 										>
 									{/if}
 								</div>
@@ -1945,9 +2033,14 @@
 										sessionId={tab.sessionId}
 										active={panelVisible && visibleTabIds.has(tab.id)}
 										overlay={dragged}
+										readOnly={termClosed}
 										onUnavailable={(message, status) => {
 											if (owner === viewEntry)
 												sessionFailures = { ...sessionFailures, [tab.id]: { message, status } };
+										}}
+										onClosed={() => {
+											if (owner === viewEntry)
+												closedTerminalTabs = { ...closedTerminalTabs, [tab.id]: true };
 										}}
 									/>
 								{/key}
@@ -2135,13 +2228,21 @@
 				}}
 			>
 				{#each group.tabIds.map((id) => tabs.tabs.find((tab) => tab.id === id)!) as tab (tab.id)}
+					{@const isClosedTerm = isTerminalTabClosed(
+						tab,
+						viewEntry?.chatId ?? chatId,
+						$echoTerminalStates,
+						closedTerminalTabs,
+						sessionFailures
+					)}
 					<div
 						role="presentation"
 						data-panel-tab={tab.id}
 						use:activateFilesOnDrag={tab}
 						on:click={() => selectTab(tab.id)}
-						class="panel-tab flex cursor-pointer items-center gap-1.5 ps-2.5 pe-2 h-7 rounded-lg text-sm font-normal whitespace-nowrap shrink-0 transition {group.activeId ===
-						tab.id
+						class="panel-tab flex cursor-pointer items-center gap-1.5 ps-2.5 pe-2 h-7 rounded-lg text-sm font-normal whitespace-nowrap shrink-0 transition {isClosedTerm
+							? 'opacity-50 grayscale'
+							: ''} {group.activeId === tab.id
 							? 'bg-gray-100/40 dark:bg-gray-800/25 text-gray-700 dark:text-gray-200'
 							: 'text-gray-500 dark:text-gray-400 hover:bg-gray-100/30 dark:hover:bg-gray-800/20 hover:text-gray-600 dark:hover:text-gray-300'}"
 					>
@@ -2154,7 +2255,11 @@
 							aria-controls={`${domId(tab.id)}-view`}
 							aria-selected={group.activeId === tab.id}
 							tabindex={group.activeId === tab.id ? 0 : -1}
-							title={tab.kind === 'chat' ? title : (tab.directory ?? tab.path ?? tab.label)}
+							title={tab.kind === 'chat'
+								? title
+								: isClosedTerm
+									? `${tab.label} (Clos)`
+									: (tab.directory ?? tab.path ?? tab.label)}
 							aria-label={tab.kind === 'chat' ? title : undefined}
 							class="flex h-full items-center gap-1.5 min-w-0"
 						>

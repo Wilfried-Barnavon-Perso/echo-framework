@@ -9,6 +9,7 @@
 	export let terminalMode: 'local' | 'ssh' = 'local';
 	export let terminalTarget = '';
 	export let agentLocked = false;
+	export let closed = false;
 	export let onToggleLock: ((nextLocked: boolean) => Promise<void> | void) | null = null;
 
 	let toggling = false;
@@ -54,7 +55,9 @@
 </script>
 
 <div
-	class="h-7 shrink-0 px-2.5 border-b border-gray-200/70 dark:border-gray-800/80 bg-gray-50/70 dark:bg-gray-900/50 flex items-center justify-between gap-2 text-xs select-none"
+	class="h-7 shrink-0 px-2.5 border-b border-gray-200/70 dark:border-gray-800/80 bg-gray-50/70 dark:bg-gray-900/50 flex items-center justify-between gap-2 text-xs select-none {closed
+		? 'opacity-60 grayscale'
+		: ''}"
 >
 	<div class="min-w-0 flex items-center gap-1.5">
 		{#if terminalMode === 'ssh'}
@@ -107,27 +110,35 @@
 	</div>
 
 	<div class="shrink-0 flex items-center">
-		<Tooltip
-			content={agentLocked
-				? "L'Agent peut lire ce terminal mais ne peut pas y interagir. Cliquez pour déverrouiller."
-				: "L'Agent peut lire et interagir avec ce terminal. Cliquez pour verrouiller en lecture seule."}
-			placement="left"
-			className="inline-flex shrink-0"
-		>
-			<button
-				type="button"
-				disabled={toggling || !sessionId || !onToggleLock}
-				class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border transition disabled:opacity-50 disabled:cursor-not-allowed {agentLocked
-					? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 hover:bg-amber-500/25'
-					: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25 hover:bg-emerald-500/20'}"
-				on:click={handleToggleLock}
+		{#if closed}
+			<span
+				class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium border border-gray-300/70 dark:border-gray-700 bg-gray-200/60 dark:bg-gray-800/70 text-gray-500 dark:text-gray-400"
 			>
-				{#if agentLocked}
-					<span>🔒 Lecture seule</span>
-				{:else}
-					<span>🔓 Agent autorisé</span>
-				{/if}
-			</button>
-		</Tooltip>
+				Clos
+			</span>
+		{:else}
+			<Tooltip
+				content={agentLocked
+					? "L'Agent peut lire ce terminal mais ne peut pas y interagir. Cliquez pour déverrouiller."
+					: "L'Agent peut lire et interagir avec ce terminal. Cliquez pour verrouiller en lecture seule."}
+				placement="left"
+				className="inline-flex shrink-0"
+			>
+				<button
+					type="button"
+					disabled={toggling || !sessionId || !onToggleLock}
+					class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border transition disabled:opacity-50 disabled:cursor-not-allowed {agentLocked
+						? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 hover:bg-amber-500/25'
+						: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25 hover:bg-emerald-500/20'}"
+					on:click={handleToggleLock}
+				>
+					{#if agentLocked}
+						<span>🔒 Lecture seule</span>
+					{:else}
+						<span>🔓 Agent autorisé</span>
+					{/if}
+				</button>
+			</Tooltip>
+		{/if}
 	</div>
 </div>
