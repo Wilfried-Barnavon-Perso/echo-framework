@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Gemini Client
 author: Wilfried BARNAVON
-version: 6.23.3.1
+version: 6.26.10.1
 description: Client API LLM principal.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.10.1: Ajout du paramètre optionnel chat_id dans delete_file_rag_points_sync (purge Qdrant scopée par session).
 # 6.23.3.1: Repli automatique de call_cascade sur PromptBlockedError (faux positif isolé d'un modèle) et levée finale de PromptBlockedError uniquement si toute la cascade bloque.
 # 6.23.2.1: Ajout de PromptBlockedError et describe_empty_llm_response (diagnostic agnostique promptFeedback/finishReason et propagation sans cascade dans call/call_cascade).
 # 6.21.8.1: En-têtes AI Studio SDK (ECHO_AISTUDIO_API_CLIENT + x-goog-api-client), suppression x-goog-user-project en OAuth2 consumer, request_id dans wrapped_payload et corrélation diagnostic trace-id/sherlog (_format_google_diag_headers) sur HTTP >= 400.
 # 6.7.16.1: Factorisation de ensure_session_rag_collection (4 index payload keyword), clone_file_rag_points_to_chat et delete_file_rag_points_sync.
-# 5.239.17.1: Timeouts HTTP/2 granulaires via build_httpx_timeout (600s Non-Stream / 300s Stream) et extraction du délai serveur Retry-After / google.rpc.RetryInfo (_extract_server_retry_delay) sur congestion 429/503.
 import copy
 import re
 import time
@@ -250,20 +250,24 @@ class EchoGeminiClient:
         user_id: str,
         file_id: str,
         qdrant_base: Optional[str] = None,
+        chat_id: Optional[str] = None,
     ) -> bool:
         """Supprime de manière synchrone tous les points Qdrant associés à un fichier utilisateur."""
         if not user_id or not file_id:
             return False
         base = (qdrant_base or ECHO_QDRANT_URL).rstrip("/")
+        must_conditions = [
+            {"key": "user_id", "match": {"value": user_id}},
+            {"key": "source_id", "match": {"value": file_id}},
+        ]
+        if chat_id:
+            must_conditions.append({"key": "chat_id", "match": {"value": chat_id}})
         try:
             resp = httpx.post(
                 f"{base}/collections/{COLLECTION_SESSION_RAG}/points/delete?wait=true",
                 json={
                     "filter": {
-                        "must": [
-                            {"key": "user_id", "match": {"value": user_id}},
-                            {"key": "source_id", "match": {"value": file_id}},
-                        ]
+                        "must": must_conditions
                     }
                 },
                 timeout=5.0,

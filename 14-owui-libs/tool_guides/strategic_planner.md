@@ -1,7 +1,7 @@
 ---
 domain_id: strategic_planner
-version: 6.24.0.1
-updated_at: 2026-11-26
+version: 6.26.10.1
+updated_at: 2026-11-29
 name: Planification Stratégique & Suivi Tactique
 description: Conception de plans d'action (MODEL_PROMETHEUS), audit contradictoire, amorçage par validation utilisateur et pointage tactique des tâches (MODEL_APOLLO) adossés au workspace plans du Codex.
 tools: [build_plan, read_plan, update_plan, update_tasks, process_plan, close_plan, delete_plan, analyze_plan]
@@ -79,3 +79,4 @@ Outil exclusif de clôture formelle d'un plan (`plan_id`).
 - **Rejet sur Troncature (`output_truncated_max_tokens`)** : Sur `build_plan`, `update_plan` et `update_tasks`, toute réponse modèle tronquée (`finishReason="MAX_TOKENS"`) est rejetée avec `error_code="output_truncated_max_tokens"` sans modifier les fichiers du plan.
 - **Verrouillage Post-Clôture** : Une fois le plan clôturé (`success`, `partial`, `failed`, `abandoned`), toute modification via `update_plan`, `update_tasks` ou nouvelle clôture via `close_plan` est **ABSOLUMENT INTERDITE**.
 - **Comportement Headless / Automatisation** : En contexte Sous-Agent ou automatisation planifiée, `process_plan` court-circuite la modale interactive et passe automatiquement le plan à `'executing'` même si `user_already_validated=False`.
+- **Hygiène Anti-Accumulation des Plans** : Lorsque L'Utilisateur demande des ajustements sur un plan au statut `'proposed'`, Le Modèle **DOIT** réviser le plan existant via `update_plan` plutôt que de créer un nouveau plan redondant via `build_plan`. Lorsqu'un plan au statut `'proposed'` ou `'abandoned'` devient caduc, Le Modèle **DOIT** le purger via `delete_plan(plan_id)` afin d'éviter toute accumulation d'artefacts obsolètes dans le workspace `plans`.

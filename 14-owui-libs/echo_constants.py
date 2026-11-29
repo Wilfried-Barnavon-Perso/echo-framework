@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.26.9.1
+version: 6.26.10.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.10.1: Ajout de CODEX_FILES_LABEL ("Files") et is_codex_domain_user_deletable pour les 5 domaines supprimables.
 # 6.26.9.1: Ajout des constantes SSOT MCP_EPHEMERAL_IDLE_TTL_SEC (3600.0s) et MCP_*_TIMEOUT_SEC.
 # 6.26.1.1: Relèvement de TERMINAL_MAX_BUFFER_BYTES à 256 Ko (262144 octets) pour le ring-buffer PTY et la capture exec.
 # 6.26.0.1: Factorisation complète des constantes SSOT TERMINAL_* (timeouts exec 900s/3600s, wait_ms 400ms, buffer 64Ko, rétention post-mortem 300s).
 # 6.25.3.1: Ajout des constantes SSOT de quotas terminaux (TERMINAL_MAX_LOCAL_PER_CHAT = 2, TERMINAL_MAX_SSH_PER_CHAT = 8, TERMINAL_MAX_GLOBAL = 64).
-# 6.24.6.1: Ajout du type ressource 'terminal' (RESOURCE_TYPES/RESOURCE_STATUS_MAP), TERMINAL_SESSION_STATUS et constantes TTL/lecture terminal.
 
 import os
 import json
@@ -1270,6 +1270,7 @@ CODEX_WRITABLE_WORKSPACES: tuple[str, ...] = tuple(
 
 # Domaines de session additionnels autorisés uniquement en lecture seule comme source vers 'sandbox'.
 CODEX_FILES_DOMAIN_NAME: str = "files"
+CODEX_FILES_LABEL: str = "Files"
 CODEX_TRANSFER_EXTRA_SOURCES: tuple[str, ...] = (CODEX_FILES_DOMAIN_NAME, BROWSER_VIEWS_DIR_NAME)
 CODEX_TRANSFER_SOURCES: tuple[str, ...] = tuple(ECHO_CODEX_WORKSPACES.keys()) + CODEX_TRANSFER_EXTRA_SOURCES
 
@@ -1313,6 +1314,12 @@ def get_codex_workspace_resource_type(workspace: str):
     if isinstance(spec, dict):
         return spec.get("resource_type")
     return None
+
+
+def is_codex_domain_user_deletable(domain: str) -> bool:
+    """Retourne True si le domaine Codex/Files autorise la suppression directe par l'utilisateur dans l'UI."""
+    dom = (domain or "").strip().lower()
+    return dom in ECHO_CODEX_WORKSPACES or dom == CODEX_FILES_DOMAIN_NAME
 
 
 def get_codex_workspaces_ui_map() -> dict[str, str]:

@@ -3192,6 +3192,7 @@ class ChatTable:
 
         user = await Users.get_user_by_id(user_id, db=db)
         accessible_file_ids = []
+        accessible_files = []
         for file_id in file_ids:
             file = await Files.get_file_by_id(file_id, db=db)
             if not file:
@@ -3202,6 +3203,7 @@ class ChatTable:
                 or (user and await has_access_to_file(file_id, 'read', user, db=db))
             ):
                 accessible_file_ids.append(file_id)
+                accessible_files.append(file)
         file_ids = accessible_file_ids
         if not file_ids:
             return None
@@ -3228,6 +3230,32 @@ class ChatTable:
                 session.add_all(results)
                 await session.commit()
 
+                try:
+                    from open_webui.echo.storage import EchoStorageProvider
+
+                    for file_obj in accessible_files:
+                        mime = (
+                            (file_obj.meta or {}).get('content_type', '')
+                            if isinstance(file_obj.meta, dict)
+                            else ''
+                        )
+                        await asyncio.to_thread(
+                            EchoStorageProvider.link_existing_file_to_chat,
+                            user_id,
+                            chat_id,
+                            file_obj.id,
+                            file_obj.path or '',
+                            file_obj.filename or '',
+                            mime,
+                            message_id,
+                        )
+                except Exception as exc:
+                    log.warning(
+                        '[ECHO-CHAT-FILES] Liaison symlink Vault ignorée (chat=%s): %s',
+                        chat_id,
+                        exc,
+                    )
+
                 return chat_files
         except Exception:
             return None
@@ -3250,6 +3278,78 @@ class ChatTable:
                 return True
         except Exception:
             return False
+
+    async def detach_files_from_chat(
+        self,
+        chat_id: str,
+        file_ids: list[str],
+        db: AsyncSession | None = None,
+    ) -> list[str]:
+        """Détache une liste de file_ids de ChatFile et Chat.chat['files'] sans altérer l'historique des messages."""
+        clean_ids = list(
+            dict.fromkeys(
+                str(fid).strip() for fid in (file_ids or []) if str(fid).strip()
+            )
+        )
+        if not clean_ids:
+            return []
+
+        target_set = set(clean_ids)
+        detached_ids: set[str] = set()
+
+        async with get_async_db_context(db) as session:
+            existing_res = await session.execute(
+                select(ChatFile.file_id).filter(
+                    ChatFile.chat_id == chat_id,
+                    ChatFile.file_id.in_(clean_ids),
+                )
+            )
+            found_ids = [str(fid) for fid in existing_res.scalars().all() if fid]
+            if found_ids:
+                await session.execute(
+                    delete(ChatFile).filter(
+                        ChatFile.chat_id == chat_id,
+                        ChatFile.file_id.in_(clean_ids),
+                    )
+                )
+                await session.commit()
+                detached_ids.update(found_ids)
+
+        async with self._chat_transaction(chat_id) as (_session, chat):
+            if (
+                chat is not None
+                and isinstance(chat.chat, dict)
+                and isinstance(chat.chat.get('files'), list)
+            ):
+                remaining_files = []
+                removed = False
+                for item in chat.chat['files']:
+                    if not isinstance(item, dict):
+                        remaining_files.append(item)
+                        continue
+                    direct_id = item.get('id')
+                    nested_id = (
+                        item['file'].get('id')
+                        if isinstance(item.get('file'), dict)
+                        else None
+                    )
+                    matched_ids = []
+                    if direct_id in target_set:
+                        matched_ids.append(str(direct_id))
+                    if nested_id in target_set:
+                        matched_ids.append(str(nested_id))
+
+                    if matched_ids:
+                        detached_ids.update(matched_ids)
+                        removed = True
+                    else:
+                        remaining_files.append(item)
+
+                if removed:
+                    chat.chat = {**chat.chat, 'files': remaining_files}
+                    flag_modified(chat, 'chat')
+
+        return sorted(detached_ids)
 
     async def get_shared_chat_ids_by_file_id(self, file_id: str, db: AsyncSession | None = None) -> list[str]:
         """Return file-associated chats with a share link or folder audience."""

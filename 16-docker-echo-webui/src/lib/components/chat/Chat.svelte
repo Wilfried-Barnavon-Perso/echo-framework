@@ -101,7 +101,7 @@
 		getEchoChatWindow,
 		type EchoCompactionCheckpoint
 	} from '$lib/apis/echo/chat_actions';
-	import { echoChatCheckpoints } from '$lib/stores/echo';
+	import { echoChatCheckpoints, echoCodexDetachedFile } from '$lib/stores/echo';
 	import { resolveTerminalConnection, setCwd, type FilesystemFile } from '$lib/apis/terminal';
 	import { generateOpenAIChatCompletion, getErrorMessage } from '$lib/apis/openai';
 	import {
@@ -437,7 +437,7 @@
 
 	// Chat Input
 	let prompt = '';
-	let chatFiles = [];
+	let chatFiles: any[] = [];
 	let files: any[] = [];
 	let terminalContext: TerminalContext | null = null;
 	const askFile = async (instruction: string, file: FilesystemFile) => {
@@ -1981,6 +1981,45 @@
 			}
 		});
 
+		const echoCodexDetachUnsubscribe = echoCodexDetachedFile.subscribe((evt) => {
+			if (!evt || !$chatId || evt.chatId !== $chatId) return;
+			echoCodexDetachedFile.set(null);
+			const detachedIds = new Set(evt.detachedFileIds ?? []);
+			const shouldDrop = (item: any) => {
+				const itemId = item?.id ?? item?.file?.id;
+				if (detachedIds.size > 0 && itemId && detachedIds.has(itemId)) {
+					return true;
+				}
+				if (detachedIds.size === 0 && evt.path) {
+					const itemName = item?.name || item?.filename || item?.file?.filename || '';
+					const itemPath = item?.path || '';
+					if (
+						(itemName && (itemName === evt.path || evt.path.endsWith(`_${itemName}`))) ||
+						itemPath === evt.path
+					) {
+						return true;
+					}
+				}
+				return false;
+			};
+			const nextChatFiles = chatFiles.filter((item: any) => !shouldDrop(item));
+			if (chat?.chat && Array.isArray(chat.chat.files)) {
+				const nextStored = chat.chat.files.filter((item: any) => !shouldDrop(item));
+				if (nextStored.length !== chat.chat.files.length) {
+					chat = {
+						...chat,
+						chat: {
+							...chat.chat,
+							files: nextStored
+						}
+					};
+				}
+			}
+			if (nextChatFiles.length !== chatFiles.length) {
+				chatFiles = nextChatFiles;
+			}
+		});
+
 		const storageChatInput = sessionStorage.getItem(
 			`chat-input${chatIdProp ? `-${chatIdProp}` : ''}`
 		);
@@ -2018,6 +2057,7 @@
 					updateLastReadAt(chatIdProp);
 				}
 				selectedFolderSubscribe();
+				echoCodexDetachUnsubscribe();
 
 				// Clear the selected chat when leaving the chat surface (e.g. navigating
 				// to the admin panel), otherwise the previously-viewed chat stays selected

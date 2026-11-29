@@ -164,15 +164,15 @@ flowchart LR
         <li><strong>Reverse-Proxy WAF (<code>01-config/bunkerweb-stack.yml</code> v6.5.3.1)</strong> : BunkerWeb v1.6.17 adossé à MariaDB 11.4 LTS. Forward Auth via <code>/api/verify</code> (<code>proxy_intercept_errors off</code>) propageant <code>X-Webui-User</code>, <code>X-Webui-Name</code> et <code>X-Webui-Gender</code> (<code>M</code>/<code>F</code>/<code>X</code>) vers <code>echo-webui</code>.</li>
         <li><strong>Locations &amp; Streaming HTTP/1.1</strong> : <code>proxy_http_version 1.1</code> avec keepalive sur les assets statiques (incluant <code>/audio</code> et <code>/wasm</code>) et <code>/api/v1/(files|audio|images)</code> ; location dédiée <code>CUSTOM_CONF_SERVER_HTTP_wmapp</code> (<code>^~ /echo/v1/wm/app/</code>, <code>auth_request off</code>, HTTP/1.1 + WebSocket Upgrade) pour les applications sandboxées par capability ticket HMAC ; <code>REVERSE_PROXY_REQUEST_BUFFERING=no</code>, <code>LIMIT_REQ_RATE=300r/s</code>, <code>LIMIT_CONN_MAX_HTTP2=200</code>, <code>USE_ANTIBOT=no</code>, <code>USE_MODSECURITY=no</code> sur <code>echo-webui</code>, et <code>BAD_BEHAVIOR_STATUS_CODES=405 444</code>.</li>
         <li><strong>Identité &amp; Portail Self-Service</strong> : <code>24-docker-echo-auth-manager</code> (IdP TOTP/Argon2id dans <code>auth.db</code>, politique de session Dual-Tier, redirections restreintes aux sous-domaines CSP <code>ui.*</code>, <code>am.*</code>, <code>my.*</code>) et <code>27-docker-user-manager</code> (portail public <code>my.${ECHO_DOMAIN}</code>, IP <code>.27</code>, port <code>3002</code>, export souverain <code>.tar.xz</code> sans accès Docker).</li>
-        <li><strong>Fork Natif ECHO-UI (<code>16-docker-echo-webui</code>)</strong> : Basé sur Open WebUI v0.13.2 avec package souverain <code>backend/open_webui/echo/</code> : <code>runtime.py</code> v6.18.22.1 (chargement direct sur disque indexé sur <code>st_mtime_ns</code>), <code>bootstrap.py</code> v6.21.0.1 (provisioning asynchrone au <code>lifespan</code> et exécution des migrations via <code>echo_migrations.py</code> v6.21.0.1 : <code>001_v6_files_topology.py</code>, <code>002_sqlite_v3.py</code> v6.21.0.1), <code>identity_bridge.py</code> v6.18.9.1 (pont SSO &harr; <code>webui.db</code> &harr; <code>identity.db</code>), <code>storage.py</code> v6.18.23.1 (<code>EchoStorageProvider</code> avec parseur multipart à staging nommé <code>O(1)</code> via <code>os.replace()</code> jusqu'à <code>4 Go</code> / <code>ECHO_MAX_FILE_UPLOAD_SIZE_MB = 4096</code>), et 9 routeurs FastAPI souverains (<code>skills</code>, <code>meta-artifacts</code>, <code>wm</code>, <code>cognition</code>, <code>codex</code>, <code>vault</code>, <code>embeds</code>, <code>llm-auth</code>, <code>chats</code>).</li>
+        <li><strong>Fork Natif ECHO-UI (<code>16-docker-echo-webui</code>)</strong> : Basé sur Open WebUI v0.13.2 avec package souverain <code>backend/open_webui/echo/</code> : <code>runtime.py</code> v6.18.22.1 (chargement direct sur disque indexé sur <code>st_mtime_ns</code>), <code>bootstrap.py</code> v6.21.0.1 (provisioning asynchrone au <code>lifespan</code> et exécution des migrations via <code>echo_migrations.py</code> v6.21.0.1 : <code>001_v6_files_topology.py</code>, <code>002_sqlite_v3.py</code> v6.21.0.1), <code>identity_bridge.py</code> v6.18.9.1 (pont SSO &harr; <code>webui.db</code> &harr; <code>identity.db</code>), <code>storage.py</code> v6.26.10.1 (<code>EchoStorageProvider</code> avec parseur multipart à staging nommé <code>O(1)</code> via <code>os.replace()</code> jusqu'à <code>4 Go</code> / <code>ECHO_MAX_FILE_UPLOAD_SIZE_MB = 4096</code>), et 9 routeurs FastAPI souverains (<code>skills</code>, <code>meta-artifacts</code>, <code>wm</code>, <code>cognition</code>, <code>codex</code>, <code>vault</code>, <code>embeds</code>, <code>llm-auth</code>, <code>chats</code>).</li>
       </ul>
 
       <h3>2. Cortex &amp; Chaîne Ordonnée des 8 Filtres (<code>11-owui-filters/</code>)</h3>
       <p>
         Le moteur central <code>10-owui-pipes/echo_orchestrator.py</code> (v6.23.4.1) s'appuie sur la suite modulaire
-        <code>14-owui-libs/</code> (<code>echo_core.py</code> v6.23.10.1, <code>echo_constants.py</code> v6.24.0.1,
-        <code>echo_aec.py</code> v6.21.7.1, <code>echo_state_manager.py</code> v6.23.2.1,
-        <code>echo_gemini_client.py</code> v6.23.3.1) et sur les 8 filtres Open WebUI exécutés selon l'ordre déterministe suivant :
+        <code>14-owui-libs/</code> (<code>echo_core.py</code> v6.23.10.1, <code>echo_constants.py</code> v6.26.10.1,
+        <code>echo_aec.py</code> v6.26.10.1, <code>echo_state_manager.py</code> v6.26.10.1,
+        <code>echo_gemini_client.py</code> v6.26.10.1) et sur les 8 filtres Open WebUI exécutés selon l'ordre déterministe suivant :
       </p>
       <table>
         <thead>
@@ -254,7 +254,7 @@ flowchart LR
       <a href="06_communication_gemini.html">6. Communication Gemini &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.26.10 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.26.11 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

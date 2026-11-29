@@ -4,16 +4,16 @@
 """
 title: ECHO Echo State Manager
 author: Wilfried BARNAVON
-version: 6.26.7.1
+version: 6.26.10.1
 description: Gestionnaire d'état SQLite et RAG.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.10.1: Confinement de _detach_or_delete_codex_rows aux symlinks/fichiers réellement présents dans chats/{cid}/files/ (sans rebond Vault global).  # noqa: E501
 # 6.26.7.1: Ajout KV_SECRET_FIELD_IDS, projection secret_kv_keys sans fuite et fusion granulaire Clé/Valeur dans EchoStateManager.  # noqa: E501
 # 6.26.5.1: Ajout SAFE_PUBLIC_VAULT_FIELD_IDS, list_vault_entries_safe, merge_vault_credential_update et raise_on_error.
 # 6.23.2.1: Ajout de delete_thread_step(sub_sid, step_index) sous _write_tx pour le rollback atomique des étapes orphelines.
 # 6.21.9.1: Notification bump_cognition_seq(self.chat_id) dans delete_thread pour rafraîchissement temps réel via WS.
-# 6.18.23.1: Support de parent_id avec COALESCE dans save_message_shadow/save_shadow, ajout de sync_shadow_parent_ids et remontée causale get_shadow_branch_lineage.
 import contextlib
 import functools
 import os
@@ -1279,18 +1279,32 @@ class EchoStateManager:
     ) -> None:
         """Détache vers le Vault les uploads et supprime les lignes Codex."""
         ws_prefix = f"codex/{clean_ws}/"
+        chat_files_dir = (
+            get_echo_session_path(self.user_id, self.chat_id, "files")
+            if self.chat_id
+            else None
+        )
+        has_chat_files_dir = bool(chat_files_dir and os.path.isdir(chat_files_dir))
         for r_id, r_spath in rows:
             spath_str = str(r_spath or "")
             if not spath_str.startswith(ws_prefix):
                 continue
             rel_from_sp = spath_str[len(ws_prefix):]
-            if r_id != rel_from_sp and self.chat_id:
-                vault_fp = resolve_upload_file_path(
-                    self.user_id,
-                    r_id,
-                    chat_id=self.chat_id,
-                )
-                if vault_fp and os.path.isfile(vault_fp):
+            if r_id != rel_from_sp and has_chat_files_dir:
+                vault_fp = None
+                try:
+                    with os.scandir(chat_files_dir) as it:
+                        for entry in it:
+                            if (
+                                entry.name.startswith(f"{r_id}_")
+                                and (entry.is_symlink() or entry.is_file())
+                                and os.path.exists(entry.path)
+                            ):
+                                vault_fp = entry.path
+                                break
+                except OSError:
+                    vault_fp = None
+                if vault_fp:
                     conn.execute(
                         "UPDATE echo_resources SET storage_path = ?, "
                         "git_tracked = 0, updated_at = ? WHERE id = ?",

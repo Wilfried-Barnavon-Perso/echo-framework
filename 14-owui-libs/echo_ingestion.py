@@ -4,16 +4,16 @@
 ECHO Ingestion Pipeline
 Gestion unifiée, asynchrone et Zéro-RAM de l'ingestion des fichiers (CAS 1, 2, 3, 4).
 Factorisé à partir de new_context_filter.py pour permettre le traitement en arrière-plan.
-version: 6.18.23.1
+version: 6.26.10.1
 description: Composant du système ECHO : Echo Ingestion.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.10.1: Création de symlink pur sans shutil.copy2 dans _sync_file_to_global_vault vers le Vault global.
 # 6.18.23.1: Suppression de la création de symlinks dans ECHO_UPLOADS_TRANSIT_DIR (/uploads) au sein de _sync_file_to_global_vault.
 # 6.7.16.1: Initialisation indexée Qdrant via ensure_session_rag_collection, correction du compteur retourné par flush(), filtre user_id+chat_id+source_id et retour de storage_path.
 # 6.7.4.1: Bascule de la description d'images OOXML (_extract_and_describe_zip_images) sur MODEL_DISTILLATION et factorisation de son import global.
 # 6.7.1.1: Mise en conformité PAS des prompts et directives.
-# 6.1.0.1: Idempotence de _sync_file_to_global_vault lorsque le fichier réside déjà dans le Vault de session.
 
 import os
 import asyncio
@@ -272,19 +272,35 @@ class EchoIngestionPipeline:
         os.makedirs(chat_vault_dir, exist_ok=True)
         chat_vault_path = os.path.join(chat_vault_dir, vault_name)
 
-        # 0. Si EchoStorageProvider a déjà écrit directement dans le Vault de session, garantir la copie/lien global
-        if os.path.abspath(path) == os.path.abspath(chat_vault_path) and os.path.exists(chat_vault_path):
-            if not os.path.exists(global_path) and not os.path.islink(global_path):
-                shutil.copy2(chat_vault_path, global_path)
+        # 0. Si EchoStorageProvider a déjà écrit directement dans le Vault de session, déplacer vers le Vault Global
+        if os.path.abspath(path) == os.path.abspath(chat_vault_path):
+            if os.path.islink(chat_vault_path) and os.path.exists(chat_vault_path):
+                global_path = os.path.realpath(chat_vault_path)
+            elif os.path.islink(chat_vault_path):
+                os.unlink(chat_vault_path)
+            elif os.path.exists(chat_vault_path):
+                if os.path.islink(global_path) and not os.path.exists(global_path):
+                    os.unlink(global_path)
+                if not os.path.exists(global_path):
+                    shutil.move(chat_vault_path, global_path)
+                else:
+                    os.unlink(chat_vault_path)
         # 1. Sécurisation physique dans le Vault Global
         elif os.path.abspath(path) != os.path.abspath(global_path):
             if os.path.islink(path):
                 # Si path est déjà un lien symbolique, cela veut dire qu'il est déjà pris en charge, on s'assure juste d'utiliser la vraie source
                 global_path = os.path.realpath(path)
             elif os.path.exists(path):
-                shutil.move(path, global_path)
+                if os.path.islink(global_path) and not os.path.exists(global_path):
+                    os.unlink(global_path)
+                if not os.path.exists(global_path):
+                    shutil.move(path, global_path)
+                else:
+                    os.unlink(path)
 
         # 2. Lien symbolique pour le Chat Vault
+        if os.path.islink(chat_vault_path) and not os.path.exists(chat_vault_path):
+            os.unlink(chat_vault_path)
         if not os.path.exists(chat_vault_path) and not os.path.islink(chat_vault_path):
             os.symlink(global_path, chat_vault_path)
 

@@ -3,17 +3,17 @@
 """
 title: ECHO V6 Unified Vault Storage Provider
 author: Wilfried BARNAVON
-version: 6.18.23.1
+version: 6.26.10.1
 description: Écriture directe des uploads dans /users/{uid}/files/{filename} (avec lien symbolique
              dans /users/{uid}/chats/{cid}/files/{filename} si chat_id) et indexation dans echo_resources.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.10.1: _create_vault_symlink strict, link_existing_file_to_chat, unlink_file_from_chat et helper _purge_file_rag_points(..., chat_id=...).  # noqa: E501
 # 6.18.23.1: Inversion du stockage vers /users/{uid}/files/{filename} (maître physique), symlink de session /users/{uid}/chats/{cid}/files/{filename} -> primary_path et suppression de toute écriture/symlink dans UPLOAD_DIR.
 # 6.7.16.1: Nettoyage multi-sessions (chats/*/session.db existants) et suppression des points Qdrant (source_id) dans EchoStorageProvider.delete_file.
 # 6.7.9.1: Ajout de EchoStagedMultiPartParser / parse_staged_multipart (staging nommé tamponné 4 MiB) et adoption os.replace() O(1) avec fallback EXDEV et préservation ENAMETOOLONG dans upload_file_streamed.
 # 6.7.8.1: Streaming par blocs de 4 MiB et calcul SHA-256 optionnel (compute_hash=False par défaut) dans upload_file_streamed.
-# 6.5.3.1: Ajout de upload_file_streamed (streaming zéro-RAM par blocs de 1 MiB jusqu'à 4 Go avec hachage SHA-256 à la volée).
 
 from __future__ import annotations
 
@@ -50,19 +50,18 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-def _link_or_copy(src_path: str, dst_path: str) -> None:
-    """
-    Crée un lien symbolique dst_path -> src_path, avec repli sur copie physique (ex: Windows sans privilège symlink).
-    """
+def _create_vault_symlink(src_path: str, dst_path: str) -> None:
+    """Crée strictement un lien symbolique dst_path -> src_path (aucune copie de repli)."""
     if os.path.abspath(src_path) == os.path.abspath(dst_path):
         return
     os.makedirs(os.path.dirname(dst_path), exist_ok=True)
-    if os.path.exists(dst_path) or os.path.islink(dst_path):
+    if os.path.islink(dst_path):
+        if os.path.exists(dst_path) and os.path.realpath(dst_path) == os.path.realpath(src_path):
+            return
+        os.unlink(dst_path)
+    elif os.path.exists(dst_path):
         return
-    try:
-        os.symlink(src_path, dst_path)
-    except OSError:
-        shutil.copy2(src_path, dst_path)
+    os.symlink(src_path, dst_path)
 
 
 def _infer_resource_type(mime: str) -> str:
@@ -78,6 +77,42 @@ def _unlink_silent(path: str) -> None:
         if path and (os.path.islink(path) or os.path.isfile(path)):
             os.unlink(path)
     except OSError:
+        pass
+
+
+def _purge_file_rag_points(
+    user_id: str, file_id: str, chat_id: str | None = None
+) -> None:
+    """Purge de manière synchrone les vecteurs Qdrant associés à un fichier."""
+    try:
+        try:
+            from echo_gemini_client import EchoGeminiClient
+        except ImportError:
+            EchoGeminiClient = None
+
+        if EchoGeminiClient is not None and hasattr(
+            EchoGeminiClient, "delete_file_rag_points_sync"
+        ):
+            EchoGeminiClient.delete_file_rag_points_sync(
+                user_id, file_id, chat_id=chat_id
+            )
+        else:
+            import httpx
+            from echo_constants import COLLECTION_SESSION_RAG, ECHO_QDRANT_URL
+
+            must = [
+                {"key": "user_id", "match": {"value": user_id}},
+                {"key": "source_id", "match": {"value": file_id}},
+            ]
+            if chat_id:
+                must.append({"key": "chat_id", "match": {"value": chat_id}})
+            httpx.post(
+                f"{ECHO_QDRANT_URL.rstrip('/')}/collections/"
+                f"{COLLECTION_SESSION_RAG}/points/delete?wait=true",
+                json={"filter": {"must": must}},
+                timeout=5.0,
+            )
+    except Exception:
         pass
 
 
@@ -186,7 +221,7 @@ def _finalize_vault_mirrors_and_index(ctx: Dict[str, Any]) -> None:
     primary_path = ctx["primary_path"]
 
     if ctx.get("raw_cid"):
-        _link_or_copy(primary_path, ctx["chat_file_path"])
+        _create_vault_symlink(primary_path, ctx["chat_file_path"])
 
         ensure_db(ctx["session_db_path"], DB_KIND_SESSION)
         sm_session = EchoStateManager(
@@ -499,6 +534,199 @@ class EchoStorageProvider:
         return contents, primary_path
 
     @staticmethod
+    def link_existing_file_to_chat(
+        user_id: str,
+        chat_id: str,
+        file_id: str,
+        file_path: str = "",
+        orig_name: str = "",
+        mime: str = "",
+        message_id: str | None = None,
+    ) -> str | None:
+        """Lie un fichier global existant vers la session via symlink strict et l'indexe dans session.db."""
+        if not user_id or not chat_id or not file_id:
+            return None
+
+        ensure_echo_sys_path()
+        from echo_constants import FILE_INGESTION_STATUS
+        from echo_db_schema import DB_KIND_SESSION, ensure_db
+        from echo_paths import (
+            get_echo_db_path,
+            get_echo_session_path,
+            resolve_upload_file_path,
+            sanitize_echo_id,
+        )
+        from echo_state_manager import EchoStateManager
+
+        safe_uid = sanitize_echo_id(user_id)
+        safe_cid = sanitize_echo_id(chat_id)
+
+        src_path: str | None = None
+        if file_path and os.path.isfile(file_path):
+            src_path = os.path.realpath(file_path)
+        else:
+            resolved = resolve_upload_file_path(safe_uid, file_id)
+            if resolved and os.path.isfile(resolved):
+                src_path = os.path.realpath(resolved)
+        if not src_path:
+            return None
+
+        session_files_dir = get_echo_session_path(safe_uid, safe_cid, "files")
+        os.makedirs(session_files_dir, exist_ok=True)
+        src_basename = os.path.basename(src_path)
+        chat_file_path = os.path.join(session_files_dir, src_basename)
+        _create_vault_symlink(src_path, chat_file_path)
+
+        converted_src = os.path.splitext(src_path)[0] + "_converted.md"
+        if os.path.isfile(converted_src):
+            converted_dst = os.path.splitext(chat_file_path)[0] + "_converted.md"
+            _create_vault_symlink(os.path.realpath(converted_src), converted_dst)
+
+        ensure_db(get_echo_db_path(safe_uid, safe_cid), DB_KIND_SESSION)
+        sm_session = EchoStateManager(user_id=safe_uid, chat_id=safe_cid)
+        if sm_session.get_resource(file_id) is None:
+            global_res = (
+                EchoStateManager(user_id=safe_uid, chat_id=None).get_resource(file_id)
+                or {}
+            )
+            pending_status = FILE_INGESTION_STATUS.get(
+                "PENDING_INGESTION", "pending_ingestion"
+            )
+            resolved_name = (
+                orig_name
+                or global_res.get("name")
+                or (src_basename.split("_", 1)[1] if "_" in src_basename else src_basename)
+            )
+            resolved_mime = (
+                mime
+                or global_res.get("mime")
+                or mimetypes.guess_type(resolved_name)[0]
+                or "application/octet-stream"
+            )
+            res_type = global_res.get("resource_type") or _infer_resource_type(
+                resolved_mime
+            )
+            sm_session.save_resource(
+                id=file_id,
+                name=resolved_name,
+                resource_type=res_type,
+                status=global_res.get("status") or pending_status,
+                mime=resolved_mime,
+                summary=global_res.get("summary"),
+                storage_path=chat_file_path,
+                message_id=message_id,
+            )
+
+        return chat_file_path
+
+    @staticmethod
+    def unlink_file_from_chat(
+        user_id: str, chat_id: str, rel_path: str
+    ) -> Dict[str, Any]:
+        """Délie un fichier (et ses compagnons) d'une session et nettoie session.db + Qdrant."""
+        ensure_echo_sys_path()
+        from echo_constants import CODEX_DIR_NAME
+        from echo_paths import (
+            get_echo_global_path,
+            get_echo_session_path,
+            resolve_confined_codex_path,
+            sanitize_echo_id,
+        )
+        from echo_state_manager import EchoStateManager
+
+        safe_uid = sanitize_echo_id(user_id)
+        safe_cid = sanitize_echo_id(chat_id)
+        files_dir = get_echo_session_path(safe_uid, safe_cid, "files")
+        glob_files = get_echo_global_path(safe_uid, "files")
+
+        clean_rel, target_abs = resolve_confined_codex_path(
+            files_dir,
+            rel_path,
+            allowed_symlink_roots=(files_dir, glob_files),
+        )
+
+        if not os.path.lexists(target_abs):
+            return {
+                "found": False,
+                "path": clean_rel,
+                "deleted": [],
+                "file_ids": [],
+                "resource_type": "binary",
+            }
+
+        if not os.path.islink(target_abs) and os.path.isdir(target_abs):
+            raise ValueError(
+                "La suppression de répertoire n'est pas supportée dans 'files'."
+            )
+
+        _unlink_silent(target_abs)
+        deleted = [clean_rel]
+
+        sm_session = EchoStateManager(user_id=safe_uid, chat_id=safe_cid)
+        basename = os.path.basename(target_abs)
+        file_id = ""
+        if "_" in basename:
+            file_id = basename.split("_", 1)[0]
+        else:
+            norm_target = os.path.normpath(target_abs)
+            for item in sm_session.get_resources() or []:
+                sp = item.get("storage_path") or ""
+                if sp and os.path.normpath(sp) == norm_target:
+                    file_id = str(item.get("id") or "")
+                    break
+
+        if not target_abs.endswith("_converted.md"):
+            conv_abs = os.path.splitext(target_abs)[0] + "_converted.md"
+            if os.path.lexists(conv_abs) and (
+                os.path.islink(conv_abs) or os.path.isfile(conv_abs)
+            ):
+                _unlink_silent(conv_abs)
+                conv_rel = os.path.splitext(clean_rel)[0] + "_converted.md"
+                if conv_rel not in deleted:
+                    deleted.append(conv_rel)
+
+        if file_id and os.path.isdir(files_dir):
+            try:
+                with os.scandir(files_dir) as entries:
+                    for entry in entries:
+                        if not (
+                            entry.name.startswith(f"{file_id}_")
+                            or entry.name.startswith(f"{file_id}.")
+                        ):
+                            continue
+                        if entry.is_symlink() or entry.is_file(follow_symlinks=False):
+                            _unlink_silent(entry.path)
+                            if entry.name not in deleted:
+                                deleted.append(entry.name)
+            except OSError:
+                pass
+
+        res_type = "binary"
+        should_purge_qdrant = False
+        if file_id:
+            res = sm_session.get_resource(file_id)
+            if res is not None:
+                res_type = res.get("resource_type") or res_type
+                if not str(res.get("storage_path") or "").startswith(
+                    f"{CODEX_DIR_NAME}/"
+                ):
+                    sm_session.delete_resource(file_id)
+                    should_purge_qdrant = True
+            else:
+                should_purge_qdrant = True
+
+        if should_purge_qdrant and file_id:
+            _purge_file_rag_points(safe_uid, file_id, chat_id=safe_cid)
+
+        return {
+            "found": True,
+            "path": clean_rel,
+            "deleted": deleted,
+            "file_ids": [file_id] if file_id else [],
+            "resource_type": res_type,
+        }
+
+    @staticmethod
     def get_file(file_path: str) -> str:
         if file_path and os.path.isfile(file_path):
             return file_path
@@ -565,32 +793,7 @@ class EchoStorageProvider:
                             pass
 
             # 3. Purge Qdrant des vecteurs du fichier supprimé
-            try:
-                try:
-                    from echo_gemini_client import EchoGeminiClient
-                except ImportError:
-                    EchoGeminiClient = None
-
-                if EchoGeminiClient is not None and hasattr(EchoGeminiClient, "delete_file_rag_points_sync"):
-                    EchoGeminiClient.delete_file_rag_points_sync(detected_uid, file_id)
-                else:
-                    import httpx
-                    from echo_constants import COLLECTION_SESSION_RAG, ECHO_QDRANT_URL
-
-                    httpx.post(
-                        f"{ECHO_QDRANT_URL.rstrip('/')}/collections/{COLLECTION_SESSION_RAG}/points/delete?wait=true",
-                        json={
-                            "filter": {
-                                "must": [
-                                    {"key": "user_id", "match": {"value": detected_uid}},
-                                    {"key": "source_id", "match": {"value": file_id}},
-                                ]
-                            }
-                        },
-                        timeout=5.0,
-                    )
-            except Exception:
-                pass
+            _purge_file_rag_points(detected_uid, file_id)
 
     @staticmethod
     def delete_all_files() -> None:

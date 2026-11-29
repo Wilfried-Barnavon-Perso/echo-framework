@@ -22,7 +22,7 @@
 		type EchoCodexChatEntry,
 		type EchoCodexAiEditPayload
 	} from '$lib/apis/echo';
-	import { ECHO_COGNITIVE_MODELS, echoCodexTarget } from '$lib/stores/echo';
+	import { ECHO_COGNITIVE_MODELS, echoCodexTarget, echoCodexDetachedFile } from '$lib/stores/echo';
 	import EchoCodexEditor from './EchoCodexEditor.svelte';
 	import {
 		SELECTABLE_CODEX_LANGUAGES,
@@ -42,7 +42,7 @@
 		{ id: 'sandbox', label: 'Sandbox', writable: true, versioned: false },
 		{ id: 'plans', label: 'Plans', writable: false, versioned: true },
 		{ id: 'generated', label: 'Generated', writable: false, versioned: true },
-		{ id: 'files', label: 'Fichiers', writable: false, versioned: false }
+		{ id: 'files', label: 'Files', writable: false, versioned: false }
 	];
 
 	let selectedWorkspace = 'main';
@@ -140,6 +140,9 @@
 		: '';
 	$: currentWsObj = workspaces.find((w) => w.id === selectedWorkspace) || workspaces[0];
 	$: isWritable = currentWsObj.writable && !isCrossRead;
+	$: isDeletable = !isCrossRead;
+	$: canDeleteEntry = (isDir: boolean): boolean =>
+		isDeletable && !(isDir && (selectedWorkspace === 'plans' || selectedWorkspace === 'files'));
 	$: isDirty = Boolean(
 		selectedPath && isWritable && !fileMeta?.is_binary && fileContent !== savedFileContent
 	);
@@ -253,7 +256,7 @@
 		splitWidth > 0 ? Math.max(200, Math.min(420, splitWidth - 260, Math.floor(splitWidth * 0.45))) : 420;
 	$: autoTreeWidth = (() => {
 		const maxChars = treeEntries.reduce((acc, entry) => Math.max(acc, getEntryName(entry).length), 14);
-		return Math.max(200, Math.min(maxTreeWidth, Math.round(maxChars * 7.4 + (isWritable ? 112 : 68))));
+		return Math.max(200, Math.min(maxTreeWidth, Math.round(maxChars * 7.4 + (isWritable ? 112 : isDeletable ? 90 : 68))));
 	})();
 	$: effectiveTreeWidth = Math.max(180, Math.min(maxTreeWidth, userTreeWidth ?? autoTreeWidth));
 
@@ -633,17 +636,28 @@
 
 	const handleDeleteEntry = async (targetPath: string, isDir = false, event?: MouseEvent) => {
 		event?.stopPropagation();
-		if (!isWritable || !targetPath || isDeleting) return;
-		if (!confirm(`Confirmer la suppression ${isDir ? 'du dossier' : 'du fichier'} « ${targetPath} » ?`)) return;
+		if (!canDeleteEntry(isDir) || !targetPath || isDeleting) return;
+		const confirmMsg =
+			selectedWorkspace === 'files'
+				? `Détacher le fichier « ${targetPath} » de cette conversation ?`
+				: selectedWorkspace === 'plans'
+					? `Confirmer la suppression définitive du plan « ${targetPath} » et de ses tâches associées ?`
+					: `Confirmer la suppression ${isDir ? 'du dossier' : 'du fichier'} « ${targetPath} » ?`;
+		if (!confirm(confirmMsg)) return;
 		const token = getEchoToken();
 		const targetCid = getEffectiveChatId();
 		if (!token || !targetCid) return;
 
 		isDeleting = true;
 		try {
-			await deleteEchoCodexFile(token, targetCid, selectedWorkspace, targetPath);
-			toast.success(isDir ? 'Dossier supprimé' : 'Fichier supprimé');
-			if (selectedPath === targetPath || (isDir && selectedPath.startsWith(targetPath + '/'))) {
+			const res = await deleteEchoCodexFile(token, targetCid, selectedWorkspace, targetPath);
+			toast.success(selectedWorkspace === 'files' ? 'Fichier détaché de la conversation' : isDir ? 'Dossier supprimé' : 'Fichier supprimé');
+			const deletedList: string[] = Array.isArray(res?.deleted) ? res.deleted : [];
+			if (
+				selectedPath === targetPath ||
+				(isDir && selectedPath.startsWith(targetPath + '/')) ||
+				deletedList.includes(selectedPath)
+			) {
 				selectedPath = '';
 				fileContent = '';
 				savedFileContent = '';
@@ -651,6 +665,14 @@
 				resetEditorLanguageState();
 				resetAiState();
 				revokePreviewBlob();
+			}
+			if (selectedWorkspace === 'files') {
+				echoCodexDetachedFile.set({
+					chatId: targetCid,
+					path: targetPath,
+					detachedFileIds: Array.isArray(res?.detached_file_ids) ? res.detached_file_ids : [],
+					ts: Date.now()
+				});
 			}
 			await loadTree(currentDirPath);
 		} catch (e: any) {
@@ -1923,37 +1945,41 @@ img, svg { max-width: 100%; height: auto; }
 									{/if}
 									<span class="truncate">{entryName || entryPath}</span>
 								</button>
-								{#if isWritable}
+								{#if isWritable || canDeleteEntry(isDir)}
 									<div
 										class="flex items-center gap-0.5 shrink-0 transition-opacity {selectedPath === entryPath
 											? 'opacity-100'
 											: 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'}"
 									>
-										<button
-											type="button"
-											title="Renommer"
-											aria-label="Renommer"
-											disabled={isMutating}
-											on:click={(e) => void startInlineRename(entryPath, entryName, e)}
-											class="p-1 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500 hover:text-sky-600 dark:text-gray-400 dark:hover:text-sky-400 disabled:opacity-40 transition"
-										>
-											<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-												<path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
-											</svg>
-										</button>
-										<button
-											type="button"
-											title="Supprimer"
-											aria-label="Supprimer"
-											disabled={isDeleting}
-											on:click={(e) => void handleDeleteEntry(entryPath, isDir, e)}
-											class="p-1 rounded hover:bg-red-500/15 text-gray-500 hover:text-red-500 dark:text-gray-400 dark:hover:text-red-400 disabled:opacity-40 transition"
-										>
-											<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-												<polyline points="3 6 5 6 21 6" />
-												<path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-											</svg>
-										</button>
+										{#if isWritable}
+											<button
+												type="button"
+												title="Renommer"
+												aria-label="Renommer"
+												disabled={isMutating}
+												on:click={(e) => void startInlineRename(entryPath, entryName, e)}
+												class="p-1 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500 hover:text-sky-600 dark:text-gray-400 dark:hover:text-sky-400 disabled:opacity-40 transition"
+											>
+												<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+													<path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
+												</svg>
+											</button>
+										{/if}
+										{#if canDeleteEntry(isDir)}
+											<button
+												type="button"
+												title={selectedWorkspace === 'files' ? 'Détacher de la conversation' : 'Supprimer'}
+												aria-label={selectedWorkspace === 'files' ? 'Détacher de la conversation' : 'Supprimer'}
+												disabled={isDeleting}
+												on:click={(e) => void handleDeleteEntry(entryPath, isDir, e)}
+												class="p-1 rounded hover:bg-red-500/15 text-gray-500 hover:text-red-500 dark:text-gray-400 dark:hover:text-red-400 disabled:opacity-40 transition"
+											>
+												<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+													<polyline points="3 6 5 6 21 6" />
+													<path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+												</svg>
+											</button>
+										{/if}
 									</div>
 								{/if}
 							{/if}

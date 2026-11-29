@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Codex Router
 author: Wilfried BARNAVON
-version: 6.18.18.1
+version: 6.26.10.1
 description: Routeur FastAPI pour dépôts Codex et conteneurs de session (/echo/v1/codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.10.1: Ouverture DELETE /{chat_id}/file aux 5 domaines (is_codex_domain_user_deletable), garde plans 409 si executing, détachement files + Chats.detach_files_from_chat et EchoAEC.record_resource_removal_event.  # noqa: E501
 # 6.18.18.1: Résolution MIME IANA explicite + X-Content-Type-Options: nosniff dans GET /{chat_id}/download (fix aperçu PDF et médias, défense XSS sur HTML/SVG).
 # 6.18.1.1: Exposition du langage/type détecté (`lang` dans `_list_files_entries_sync`, `language` dans `GET /{chat_id}/file` tous workspaces) via `CodexRepo.detect_language`.
 # 6.12.0.1: Factorisation vers echo_codex_git/echo_paths (suppression helpers/validations dupliqués), confinement symlinks _resolve_safe_files_path, support delete récursif, move_entry et sync SQLite atomique sous get_codex_lock.
 # 6.6.13.1: Ajout de l'endpoint GET /{chat_id}/chats (get_codex_chats) exposant CodexRepo.get_user_codex_chats(..., include_files=True).
-# 6.6.9.1: Déportation asyncio.to_thread sur les opérations FS et Git Dulwich synchrones (tree, file, log, diff, download, mkdir, rename).
 
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ import asyncio
 import logging
 import mimetypes
 import os
+import posixpath
+import re
 import sys
 from pathlib import Path
 from typing import Optional
@@ -29,10 +31,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from open_webui.echo.runtime import ensure_echo_sys_path
+from open_webui.echo.storage import EchoStorageProvider
+from open_webui.models.chats import Chats
 from open_webui.utils.auth import get_verified_user
 
 ensure_echo_sys_path()
 try:
+    from echo_aec import EchoAEC  # type: ignore
     from echo_codex_git import (  # type: ignore
         CodexDirectoryNotEmptyError,
         CodexPathConflictError,
@@ -42,11 +47,17 @@ try:
         sync_codex_registry_save,
     )
     from echo_constants import (  # type: ignore
+        CODEX_FILES_DOMAIN_NAME,
         CODEX_QUICK_ACTIONS,
+        CODEX_WORKSPACE_GENERATED,
+        CODEX_WORKSPACE_MAIN,
+        CODEX_WORKSPACE_PLANS,
+        CODEX_WORKSPACE_SANDBOX,
         ECHO_CODEX_EDIT_TIMEOUT,
         ECHO_CODEX_WORKSPACES,
         ECHO_MODELS_REGISTRY,
         get_generation_config,
+        is_codex_domain_user_deletable,
         is_codex_workspace_generic_writable,
         is_codex_workspace_versioned,
     )
@@ -59,10 +70,12 @@ try:
         sanitize_echo_id,
     )
     from echo_prompts import SYS_CODEX_EDIT  # type: ignore
+    from echo_state_manager import EchoStateManager  # type: ignore
 except ImportError:
     local_libs = Path(__file__).resolve().parents[5] / "14-owui-libs"
     if local_libs.is_dir() and str(local_libs) not in sys.path:
         sys.path.insert(0, str(local_libs))
+    from echo_aec import EchoAEC  # type: ignore
     from echo_codex_git import (  # type: ignore
         CodexDirectoryNotEmptyError,
         CodexPathConflictError,
@@ -72,11 +85,17 @@ except ImportError:
         sync_codex_registry_save,
     )
     from echo_constants import (  # type: ignore
+        CODEX_FILES_DOMAIN_NAME,
         CODEX_QUICK_ACTIONS,
+        CODEX_WORKSPACE_GENERATED,
+        CODEX_WORKSPACE_MAIN,
+        CODEX_WORKSPACE_PLANS,
+        CODEX_WORKSPACE_SANDBOX,
         ECHO_CODEX_EDIT_TIMEOUT,
         ECHO_CODEX_WORKSPACES,
         ECHO_MODELS_REGISTRY,
         get_generation_config,
+        is_codex_domain_user_deletable,
         is_codex_workspace_generic_writable,
         is_codex_workspace_versioned,
     )
@@ -89,10 +108,40 @@ except ImportError:
         sanitize_echo_id,
     )
     from echo_prompts import SYS_CODEX_EDIT  # type: ignore
+    from echo_state_manager import EchoStateManager  # type: ignore
 
 log = logging.getLogger(__name__)
 
 router = APIRouter()
+
+_PLAN_FRONTMATTER_RE = re.compile(r"^(---\r?\n)(.*?)(\r?\n---(?:\r?\n|$))", re.DOTALL)
+_PLAN_STATUS_RE = re.compile(r"^status:\s*['\"]?([a-zA-Z0-9_-]+)['\"]?\s*$", re.MULTILINE)
+_PLAN_ID_RE = re.compile(r"^plan_id:\s*['\"]?([a-zA-Z0-9_-]+)['\"]?\s*$", re.MULTILINE)
+
+
+def _safe_record_removal_aec(
+    safe_uid: str,
+    safe_cid: str,
+    resource_type: Optional[str],
+    target_name: str,
+    *,
+    resource_id: Optional[str] = None,
+    workspace: Optional[str] = None,
+    reverted_to_vault: bool = False,
+) -> None:
+    """Enregistre de façon non bloquante un événement AEC de suppression/détachement Codex UI."""
+    try:
+        sm = EchoStateManager(user_id=safe_uid, chat_id=safe_cid)
+        EchoAEC.record_resource_removal_event(
+            sm,
+            resource_type,
+            target_name,
+            resource_id=resource_id,
+            workspace=workspace,
+            reverted_to_vault=reverted_to_vault,
+        )
+    except Exception as exc:
+        log.warning("AEC resource_removal ignoré (%s/%s): %s", resource_type, target_name, exc)
 
 
 class FileSavePayload(BaseModel):
@@ -499,12 +548,12 @@ async def delete_codex_file(
     recursive: bool = Query(default=True),
     user=Depends(get_verified_user),
 ):
-    """Supprime un fichier dans un workspace modifiable (main, sandbox) avec commit Git Dulwich."""
+    """Supprime un fichier, plan ou média généré, ou détache un fichier utilisateur de la conversation."""
     safe_uid = sanitize_echo_id(user.id)
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
 
-    if not is_codex_workspace_generic_writable(ws):
+    if not is_codex_domain_user_deletable(ws):
         raise HTTPException(
             status_code=403,
             detail=f"L'espace de travail '{ws}' est en lecture seule.",
@@ -514,11 +563,165 @@ async def delete_codex_file(
     if not clean_path:
         raise HTTPException(status_code=400, detail="Chemin de fichier invalide.")
 
+    if ws == CODEX_FILES_DOMAIN_NAME:
+        async with get_codex_lock(safe_uid, safe_cid):
+            try:
+                unlink_res = await asyncio.to_thread(
+                    EchoStorageProvider.unlink_file_from_chat,
+                    safe_uid,
+                    safe_cid,
+                    clean_path,
+                )
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            if not unlink_res.get("found"):
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Fichier '{clean_path}' introuvable dans '{ws}'.",
+                )
+
+        detached_file_ids = await Chats.detach_files_from_chat(
+            chat_id, unlink_res.get("file_ids", [])
+        )
+        await asyncio.to_thread(
+            _safe_record_removal_aec,
+            safe_uid,
+            safe_cid,
+            unlink_res.get("resource_type"),
+            ", ".join(unlink_res.get("deleted") or [unlink_res["path"]]),
+            resource_id=(unlink_res.get("file_ids") or [None])[0],
+            workspace=ws,
+        )
+        return JSONResponse(content={
+            "success": True,
+            "commit": None,
+            "deleted": unlink_res["deleted"],
+            "detached_file_ids": detached_file_ids,
+            "path": unlink_res["path"],
+            "workspace": ws,
+        })
+
+    if ws == CODEX_WORKSPACE_PLANS:
+        async with get_codex_lock(safe_uid, safe_cid):
+            repo = CodexRepo(user_id=safe_uid, chat_id=safe_cid, workspace=ws)
+            try:
+                safe_rel = repo._secure_path(clean_path)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+
+            target_abs = os.path.join(repo.repo_path, *safe_rel.split("/"))
+            if os.path.isdir(target_abs):
+                raise HTTPException(
+                    status_code=400,
+                    detail="La suppression de dossier n'est pas autorisée dans 'plans'.",
+                )
+
+            parent_dir, base_name = posixpath.split(safe_rel)
+            if base_name.startswith("tasks_"):
+                plan_base = base_name[len("tasks_"):]
+                tasks_base = base_name
+            else:
+                plan_base = base_name
+                tasks_base = f"tasks_{base_name}"
+            plan_rel = posixpath.join(parent_dir, plan_base) if parent_dir else plan_base
+            tasks_rel = posixpath.join(parent_dir, tasks_base) if parent_dir else tasks_base
+
+            plan_abs = os.path.join(repo.repo_path, *plan_rel.split("/"))
+            tasks_abs = os.path.join(repo.repo_path, *tasks_rel.split("/"))
+            if not os.path.lexists(plan_abs) and not os.path.lexists(tasks_abs):
+                raise HTTPException(status_code=404, detail=f"Plan '{safe_rel}' introuvable.")
+
+            plan_id: Optional[str] = None
+            if os.path.lexists(plan_abs):
+                plan_data = await asyncio.to_thread(repo.read_file, plan_rel)
+                plan_text = (
+                    (plan_data.get("content") or "")
+                    if isinstance(plan_data, dict)
+                    else str(plan_data or "")
+                )
+                if plan_text:
+                    fm_match = _PLAN_FRONTMATTER_RE.match(plan_text)
+                    if fm_match:
+                        fm_body = fm_match.group(2)
+                        status_match = _PLAN_STATUS_RE.search(fm_body)
+                        if status_match and status_match.group(1).strip().lower() == "executing":
+                            raise HTTPException(
+                                status_code=409,
+                                detail="Impossible de supprimer un plan en cours d'exécution.",
+                            )
+                        id_match = _PLAN_ID_RE.search(fm_body)
+                        if id_match:
+                            plan_id = id_match.group(1).strip()
+
+            state = EchoStateManager(safe_uid, safe_cid)
+            if not plan_id:
+                expected_sp = f"codex/plans/{plan_rel}"
+                plan_resources = await asyncio.to_thread(
+                    state.get_resources, workspace=CODEX_WORKSPACE_PLANS
+                )
+                for res_item in plan_resources or []:
+                    if res_item.get("storage_path") == expected_sp:
+                        plan_id = res_item.get("id")
+                        break
+            if not plan_id and plan_base.startswith("plan-") and "_" in plan_base:
+                plan_id = plan_base.split("_", 1)[0]
+
+            deleted_paths: list[str] = []
+            last_commit: Optional[str] = None
+            for rel, abs_path in ((plan_rel, plan_abs), (tasks_rel, tasks_abs)):
+                if os.path.lexists(abs_path):
+                    del_res = await asyncio.to_thread(
+                        repo.delete_file, rel, f"Delete {rel} via Codex UI", False
+                    )
+                    if del_res is not None:
+                        last_commit = del_res[0]
+                        if del_res[1]:
+                            deleted_paths.extend(del_res[1])
+
+            if plan_id:
+                await asyncio.to_thread(state.delete_resource, plan_id)
+            await sync_codex_registry_delete(safe_uid, safe_cid, ws, deleted_paths)
+            await asyncio.to_thread(
+                _safe_record_removal_aec,
+                safe_uid,
+                safe_cid,
+                "plan",
+                plan_rel,
+                resource_id=plan_id,
+                workspace=ws,
+            )
+
+        return JSONResponse(content={
+            "success": True,
+            "commit": last_commit,
+            "deleted": deleted_paths,
+            "path": safe_rel,
+            "workspace": ws,
+        })
+
     async with get_codex_lock(safe_uid, safe_cid):
         repo = CodexRepo(user_id=safe_uid, chat_id=safe_cid, workspace=ws)
         try:
             safe_rel = repo._secure_path(clean_path)
-            is_dir = os.path.isdir(os.path.join(repo.repo_path, *safe_rel.split("/")))
+            target_abs = os.path.join(repo.repo_path, *safe_rel.split("/"))
+            is_dir = os.path.isdir(target_abs)
+
+            state: Optional[EchoStateManager] = None
+            main_snapshot: dict[str, str] = {}
+            if ws == CODEX_WORKSPACE_MAIN:
+                state = EchoStateManager(safe_uid, safe_cid)
+                prefix = "codex/main/"
+                exact_sp = f"{prefix}{safe_rel}"
+                dir_prefix_sp = f"{exact_sp}/"
+                existing_resources = await asyncio.to_thread(state.get_resources, workspace=ws)
+                for item in existing_resources or []:
+                    sp = item.get("storage_path") or ""
+                    rid = item.get("id")
+                    if not rid:
+                        continue
+                    if sp == exact_sp or (is_dir and sp.startswith(dir_prefix_sp)):
+                        main_snapshot[sp[len(prefix):]] = rid
+
             res = await asyncio.to_thread(
                 repo.delete_file, safe_rel, f"Delete {safe_rel} via Codex UI", recursive
             )
@@ -529,13 +732,63 @@ async def delete_codex_file(
         if res is None:
             raise HTTPException(status_code=404, detail="Fichier introuvable ou erreur de suppression dans le Codex.")
 
-        await sync_codex_registry_delete(
-            safe_uid,
-            safe_cid,
-            ws,
-            res[1],
-            dir_rel_path=safe_rel if is_dir else None,
-        )
+        if ws in (CODEX_WORKSPACE_MAIN, CODEX_WORKSPACE_GENERATED):
+            await sync_codex_registry_delete(
+                safe_uid,
+                safe_cid,
+                ws,
+                res[1],
+                dir_rel_path=safe_rel if is_dir else None,
+            )
+
+        if res[1]:
+            if ws == CODEX_WORKSPACE_GENERATED:
+                await asyncio.to_thread(
+                    _safe_record_removal_aec,
+                    safe_uid,
+                    safe_cid,
+                    "generated",
+                    ", ".join(res[1]),
+                    workspace=ws,
+                )
+            elif ws == CODEX_WORKSPACE_MAIN and state is not None:
+                reverted_paths: list[str] = []
+                deleted_only_paths: list[str] = []
+                for del_rel in res[1]:
+                    rid = main_snapshot.get(del_rel)
+                    reverted = False
+                    if rid:
+                        cur_res = await asyncio.to_thread(state.get_resource, rid)
+                        if cur_res:
+                            cur_sp = cur_res.get("storage_path") or ""
+                            if cur_res.get("git_tracked") == 0 and not str(cur_sp).startswith("codex/"):
+                                reverted = True
+                    if reverted:
+                        reverted_paths.append(del_rel)
+                    else:
+                        deleted_only_paths.append(del_rel)
+                if reverted_paths:
+                    await asyncio.to_thread(
+                        _safe_record_removal_aec,
+                        safe_uid,
+                        safe_cid,
+                        "codex",
+                        ", ".join(reverted_paths),
+                        workspace=ws,
+                        reverted_to_vault=True,
+                    )
+                if deleted_only_paths:
+                    await asyncio.to_thread(
+                        _safe_record_removal_aec,
+                        safe_uid,
+                        safe_cid,
+                        "codex",
+                        ", ".join(deleted_only_paths),
+                        workspace=ws,
+                        reverted_to_vault=False,
+                    )
+        elif ws == CODEX_WORKSPACE_SANDBOX:
+            pass
 
     return JSONResponse(content={
         "success": True,

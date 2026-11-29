@@ -319,6 +319,14 @@ export const echoCodexTarget = writable<{
 	commitHash?: string;
 	targetChatId?: string;
 } | null>(null);
+export interface EchoCodexDetachedFileEvent {
+	chatId: string;
+	path: string;
+	detachedFileIds: string[];
+	ts: number;
+}
+
+export const echoCodexDetachedFile = writable<EchoCodexDetachedFileEvent | null>(null);
 export const echoBrowserTarget = writable<{
 	chatId: string;
 	sessionId?: string;
