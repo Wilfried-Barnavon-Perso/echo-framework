@@ -3,13 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-firewall.sh
-# VERSION : 6.28.0.1
+# VERSION : 6.29.0.1
 # AUTEUR  : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : PARE-FEU NETFILTER DYNAMIQUE (ECHO-INPUT, ECHO-DOCKER) & SERVICE SYSTEMD
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.29.0.1: Typage docker inspect --type=container et validation IPv4 stricte dans resolve_container_ip.
 # 6.28.0.1: Isolation Netfilter de br-echo-client dans ECHO-INPUT et ECHO-DOCKER (echo-webui:100 -> echo-client:28 port 5000, sortie WAN autorisée).
 # 6.27.0.1: Création du script dédié de pare-feu Netfilter (ECHO-INPUT, ECHO-DOCKER) et du service systemd echo-firewall.service.
 
@@ -105,12 +106,12 @@ resolve_container_ip() {
     local ip=""
 
     if command -v docker >/dev/null 2>&1; then
-        ip=$(docker inspect -f "{{with index .NetworkSettings.Networks \"$net\"}}{{.IPAddress}}{{end}}" "$container" 2>/dev/null || true)
+        ip=$(docker inspect --type=container -f "{{with index .NetworkSettings.Networks \"$net\"}}{{.IPAddress}}{{end}}" "$container" 2>/dev/null || true)
         ip="${ip//$'\r'/}"
         ip="${ip//$'\n'/}"
     fi
 
-    if [ -z "$ip" ] || [ "$ip" = "<no value>" ]; then
+    if [[ ! "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
         ip="$fallback_ip"
     fi
 

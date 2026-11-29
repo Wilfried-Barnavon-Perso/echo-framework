@@ -3,7 +3,7 @@
 """
 ================================================================================
 MODULE : ECHO CLIENT WORKER API
-VERSION : 6.28.0.1
+VERSION : 6.29.0.1
 AUTEUR : Wilfried BARNAVON
 DATE MAJ : 2026-11-29
 
@@ -11,6 +11,7 @@ DATE MAJ : 2026-11-29
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.29.0.1: Définition de HOME dans le répertoire temporaire de session pour exécution read_only.
 # 6.28.0.1: Création du worker client SSH dédié sur echo-client (mode='ssh', préfixe ssht_, PTY WebSocket /api/terminals et exec OSC 777).
 
 import asyncio
@@ -371,6 +372,7 @@ class TerminalSession:
         )
         spawn_env = os.environ.copy()
         spawn_env.update(env_overrides)
+        spawn_env["HOME"] = self._ssh_tmp_dir
 
         has_pty = False
         try:
