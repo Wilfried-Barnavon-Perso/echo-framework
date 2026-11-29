@@ -109,7 +109,7 @@
 			>
 				<Icon name="terminal" size={14} />
 				<span class="flex-1 text-start">Configurer un hôte SSH…</span>
-				<span class="text-[11px] text-gray-400 ms-auto">Coffre</span>
+				<span class="text-[11px] text-gray-400 ms-auto">Espace de travail</span>
 			</button>
 		{/if}
 	{:else if onConfigureSsh}

@@ -456,7 +456,7 @@ export const requestEchoTabOpen = (
 	kind: EchoTabKind,
 	payload?: EchoTabOpenRequest['payload']
 ) => {
-	if (!chatId) return;
+	if (!chatId && kind !== 'echo-vault') return;
 	echoTabOpenRequest.set({ chatId, kind, payload });
 };
 export const echoEdgeEmbedState = writable<
@@ -769,7 +769,7 @@ const openWmSocket = () => {
 				}
 			} else if (data.type === 'echo_open_tab') {
 				const cid = data.chat_id || wmGetActiveChatId() || '';
-				if (cid && data.kind) {
+				if ((cid || data.kind === 'echo-vault') && data.kind) {
 					requestEchoTabOpen(cid, data.kind, data.payload);
 				}
 			} else if (data.type === 'echo_terminal_state') {

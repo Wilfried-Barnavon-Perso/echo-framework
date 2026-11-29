@@ -18,7 +18,10 @@ class PanelTab(ViewModel):
     kind: Literal[
         'chat', 'comments', 'files', 'file', 'terminal', 'browser', 'desktop', 'side',
         'preview', 'voice',
-        'echo-cognition', 'echo-codex', 'echo-vault', 'echo-canvas', 'echo-browser'
+        # Tolérance transitoire pré-migration / cache client
+        # (Coffre porté vers /workspace/vault)
+        'echo-cognition', 'echo-codex', 'echo-vault',
+        'echo-canvas', 'echo-browser'
     ]
     label: str
     terminalId: str | None = None

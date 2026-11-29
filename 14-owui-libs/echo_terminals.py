@@ -4,11 +4,12 @@
 """
 title: ECHO Terminals
 author: Wilfried BARNAVON
-version: 6.26.0.1
+version: 6.26.12.1
 description: Bibliothèque partagée d'initialisation de session, validation Vault SSH, client Worker terminal/SSH et synchronisation du registre echo_resources.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.12.1: Orientation MPSI SSH mise à jour vers 'Espace de travail → Coffre & Identité' dans load_and_validate_ssh_vault_account.
 # 6.26.0.1: Consommation stricte des constantes SSOT TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC (900s), TERMINAL_MAX_EXEC_TIMEOUT_SEC (3600s) et TERMINAL_DEFAULT_WAIT_MS (400ms).
 # 6.25.3.1: Suppression des exécutions hors-PTY (oneshot), ajout de worker_exec_in_terminal (POST /api/terminals/{id}/exec) et propagation HTTP 429 terminal_quota_exceeded.
 # 6.25.1.1: Ajout de worker_exec_local_oneshot, nommage par défaut "Terminal" (découplé de Sandbox), _classify_ssh_vault_error et normalisation PAS des error_code.
@@ -152,7 +153,7 @@ def load_and_validate_ssh_vault_account(
             None,
             f"❌ Identifiants SSH introuvables pour '{clean_acc}'. "
             "Le Modèle DOIT appeler list_identities(service='ssh') pour vérifier les comptes disponibles ; "
-            "si aucun compte ne correspond, L'Utilisateur DOIT le configurer dans l'onglet 'Coffre & Identité'.",
+            "si aucun compte ne correspond, L'Utilisateur DOIT le configurer dans 'Espace de travail → Coffre & Identité'.",
         )
 
     try:

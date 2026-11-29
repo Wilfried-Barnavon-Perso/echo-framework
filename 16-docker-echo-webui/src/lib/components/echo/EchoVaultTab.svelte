@@ -13,6 +13,7 @@
 		type EchoVaultServiceSchema
 	} from '$lib/apis/echo';
 	import { echoVaultTarget, refreshEchoSshTargets } from '$lib/stores/echo';
+	import { workspaceCounts } from '$lib/stores';
 
 	let loading = true;
 	let secrets: EchoVaultSecretItem[] = [];
@@ -122,6 +123,7 @@
 				getEchoVaultSchemas(token).catch(() => ({ broker_available: false, schemas: {} }))
 			]);
 			secrets = Array.isArray(secretsRes?.items) ? secretsRes.items : [];
+			workspaceCounts.update((counts) => ({ ...counts, vault: secrets.length }));
 			brokerAvailable = schemasRes?.broker_available ?? false;
 			const rawSchemas: Record<string, EchoVaultServiceSchema> = schemasRes?.schemas ?? {};
 			schemas = {
@@ -467,23 +469,26 @@
 	});
 </script>
 
-<div class="flex flex-col h-full bg-white dark:bg-gray-900 text-gray-800 dark:text-gray-100 overflow-y-auto">
-	<!-- Barre de titre -->
-	<div class="flex items-center justify-between px-4 py-3 border-b border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-850">
-		<div class="flex items-center gap-2">
-			<span class="font-bold text-sm text-gray-900 dark:text-white flex items-center gap-1.5">
-				<svg class="w-4 h-4 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+<div class="flex flex-col w-full h-full p-4 md:p-6 space-y-6">
+	<!-- En-tête Coffre & Identité -->
+	<div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+		<div>
+			<h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-gray-100 flex items-center gap-2">
+				<svg class="w-5 h-5 text-amber-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 					<rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
 					<path d="M7 11V7a5 5 0 0 1 10 0v4" />
 				</svg>
-				Coffre &amp; Identité
-			</span>
+				<span>Coffre &amp; Identité</span>
+			</h1>
+			<p class="text-sm text-gray-500 dark:text-gray-400 mt-1">
+				Connecteurs externes, comptes SSH et secrets chiffrés (AES-256-GCM) isolés de l'agent.
+			</p>
 		</div>
 
 		<div class="flex items-center gap-2">
 			<button
 				type="button"
-				class="px-2.5 py-1 text-xs rounded-lg bg-gray-200 dark:bg-gray-800 hover:bg-gray-300 dark:hover:bg-gray-700 font-medium transition"
+				class="px-3 py-2 text-xs rounded-xl bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 font-medium transition"
 				on:click={loadData}
 				title="Actualiser"
 			>
@@ -491,7 +496,7 @@
 			</button>
 			<button
 				type="button"
-				class="px-3 py-1 text-xs rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-medium shadow-sm transition flex items-center gap-1"
+				class="px-4 py-2 text-xs rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-medium shadow-sm transition flex items-center gap-1"
 				on:click={openCustomModal}
 			>
 				<span>+ Secret personnalisé</span>
@@ -504,7 +509,7 @@
 			<Spinner className="w-6 h-6 text-amber-500" />
 		</div>
 	{:else}
-		<div class="p-4 space-y-6 max-w-4xl">
+		<div class="space-y-6 max-w-5xl">
 			<!-- Section Connecteurs & Outils Externes -->
 			<div class="border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden bg-gray-50/50 dark:bg-gray-850/50">
 				<div class="px-4 py-2.5 bg-gray-100/80 dark:bg-gray-800/80 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">

@@ -8,7 +8,7 @@ Ce dossier contient le **MCP Broker** (Model Context Protocol). Il s'agit d'un s
 
 ## 2. Cartographie des Fichiers et Algorithmes
 
-### `server.py` (v6.26.8.1)
+### `server.py` (v6.26.12.1)
 Fichier d'entrée du Broker instanciant le serveur `FastMCP`/`MCPServer` propulsé par `Uvicorn` avec compatibilité duale MCP 1.x (`FastMCP.__init__`) et MCP 2.x (`streamable_http_app`) pour `stateless_http=True`, `json_response=True` et `TransportSecuritySettings(enable_dns_rebinding_protection=False)` (autorisant `Host: echo-mcp-broker:8000`).
 - **Sémantique ASGI & Proxy** : Le serveur expose ses outils via le protocole natif MCP (`streamable-http` sur `/mcp`) ainsi que les routes REST `/schemas` (`SERVICE_SCHEMAS` unifié sur 8 services sans `academic` — désormais Open Data pur —, `optional_only` sur `corporate` et `jobs_omnisearch`, `kv_list` sur `remote_mcp.headers` et `stdio_mcp.env`, `args` en texte CLI libre sur `stdio_mcp` sans `json_kind`, `modal_hint` sur `remote_mcp`/`stdio_mcp`/`n8n_workflows`, UI dé-jargonisée sur `n8n_workflows`, métadonnées UI `account_label`/`account_default`/`account_pattern`/`validation_rule`, champ `description` en tête sur `remote_mcp`/`stdio_mcp`/`ssh`/`n8n_workflows`, `select` sur `remote_mcp.transport` et `certificate` OpenSSH après `private_key` sur `ssh`), `/proxy_mcp`, `POST /upload_drive` (streaming brut vers `provider.upload_file_stream` via `_build_broker_exception_response`) et `/health`. Il agit comme un **Proxy HTTP complet** sans accès direct aux bases de données d'Open WebUI.
 - **WebUI User Middleware (`WebUIUserMiddleware`)** : Middleware pur ASGI interceptant les en-têtes HTTP `x-openwebui-user-id` (fallback `x-echo-user-id`), `x-openwebui-chat-id` (fallback `x-echo-chat-id`) et `x-echo-credentials` (Base64 JSON) afin d'injecter l'identifiant utilisateur, l'identifiant de conversation et les secrets dans les `ContextVar` `user_id_var`, `chat_id_var` et `credentials_var` (`core/security.py` v5.231.37.1).
@@ -29,7 +29,7 @@ Dossiers contenant la logique métier des outils exposés par le Broker.
   - **Éviction** : toute exception (`except BaseException:`, incluant `asyncio.CancelledError` et `TimeoutError`) déclenche `_evict_session(cache_key, expected_holder=holder)` (retrait sous `_get_session_lock(cache_key)` et fermeture protégée par `asyncio.shield(holder.close())`).
 
 ### `Dockerfile`
-- **Build & Runtime** : Hérite de `echo-python-base:latest`. Embarque **Node.js 22.x LTS** (`setup_22.x`, patché CVE-2026-111497) et Git afin de supporter l'exécution sécurisée de serveurs MCP JavaScript/TypeScript (via `npx` / `node`) et de packages distants, avec bloc `LABEL` (`version="6.26.8.1"`) positionné tout en bas avant `EXPOSE 8000` et en-têtes `SPDX-License-Identifier: Apache-2.0`.
+- **Build & Runtime** : Hérite de `echo-python-base:latest`. Embarque **Node.js 22.x LTS** (`setup_22.x`, patché CVE-2026-111497) et Git afin de supporter l'exécution sécurisée de serveurs MCP JavaScript/TypeScript (via `npx` / `node`) et de packages distants, avec bloc `LABEL` (`version="6.26.12.1"`) positionné tout en bas avant `EXPOSE 8000` et en-têtes `SPDX-License-Identifier: Apache-2.0`.
 
 ## 3. Dépendances Logiques
 - Le MCP Broker est interrogé par l'outil `12-owui-tools/echo_mcp_tool.py` et le routeur `16-docker-echo-webui/backend/open_webui/echo/routers/vault.py` (`EchoVaultTab.svelte`) via ses endpoints HTTP REST (`http://echo-mcp-broker:8000/proxy_mcp` et `/schemas`).

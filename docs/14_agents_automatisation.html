@@ -144,14 +144,14 @@
     <h2>4. Connecteurs externes (MCP) et Coffre &amp; Identité</h2>
 
     <p>
-      Grâce au protocole standardisé MCP et à l'onglet <strong>Coffre &amp; Identité</strong>, l'assistant interagit
+      Grâce au protocole standardisé MCP et à <strong>Espace de travail &rarr; Coffre &amp; Identité</strong>, l'assistant interagit
       avec des services externes sans jamais recevoir vos secrets en clair dans son contexte.
     </p>
 
     <figure class="doc-figure">
       <img src="images/v6_coffre_connecteurs.png"
         alt="Onglet Coffre et Identité d'ECHO-UI affichant le catalogue des connecteurs" class="doc-screenshot">
-      <p class="doc-caption">Onglet <strong>Coffre &amp; Identité</strong> : vue des connecteurs configurés et gestion
+      <p class="doc-caption">Vue <strong>Espace de travail &rarr; Coffre &amp; Identité</strong> : catalogue des connecteurs configurés et gestion
         sécurisée des comptes et secrets.</p>
     </figure>
 
@@ -267,7 +267,7 @@
       <h3>4. MCP Broker &amp; Identity Vault (<code>echo_mcp_tool.py</code> v6.26.8.1, <code>23-docker-mcp-broker</code>
         &amp; <code>echo_crypto.py</code> v6.22.1.1)</h3>
       <ul>
-        <li><strong>Proxy &amp; Providers (<code>server.py</code> v6.26.8.1, <code>m5_providers.py</code> v6.11.0.1,
+        <li><strong>Proxy &amp; Providers (<code>server.py</code> v6.26.12.1, <code>m5_providers.py</code> v6.11.0.1,
             <code>m5_proxy_mcp.py</code> v6.26.9.1)</strong> : Exposition StreamableHTTP/REST sans accès BDD ;
           propagation par en-têtes ASGI <code>x-openwebui-user-id</code>, <code>x-openwebui-chat-id</code>,
           <code>x-echo-credentials</code>. Cache de sessions <code>_SessionHolder</code> indexé sur
@@ -304,7 +304,7 @@
       <a href="15_deploiement.html">15. Déploiement &amp; Infra &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.26.12 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.26.13 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

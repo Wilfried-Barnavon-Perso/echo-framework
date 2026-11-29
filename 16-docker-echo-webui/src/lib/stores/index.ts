@@ -85,7 +85,14 @@ export const skills: Writable<null | any[]> = writable(null);
 export const terminalSkills: Writable<any[]> = writable([]);
 export const functions = writable(null);
 
-export type WorkspaceSection = 'models' | 'knowledge' | 'prompts' | 'skills' | 'tools';
+export type WorkspaceSection =
+	| 'models'
+	| 'knowledge'
+	| 'prompts'
+	| 'skills'
+	| 'metaArtifacts'
+	| 'vault'
+	| 'tools';
 export type WorkspaceAction = {
 	id: string;
 	label: string;
@@ -99,6 +106,8 @@ export const workspaceCounts: Writable<Record<WorkspaceSection, number | null>> 
 	knowledge: null,
 	prompts: null,
 	skills: null,
+	metaArtifacts: null,
+	vault: null,
 	tools: null
 });
 export const workspaceActions: Writable<WorkspaceAction[]> = writable([]);

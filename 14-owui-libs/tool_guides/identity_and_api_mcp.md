@@ -1,6 +1,6 @@
 ---
 domain_id: identity_and_api_mcp
-version: 6.26.7.1
+version: 6.26.12.1
 updated_at: 2026-11-29
 name: Coffre-Fort d'Identités (Identity Vault), Client API HTTP & Protocole MCP
 description: Découverte et gestion des secrets/comptes chiffrés (AES-256-GCM) (Identity Vault), requêtes HTTP universelles (call_api), instanciation/exécution sur les serveurs MCP et stratégies par service.
@@ -29,7 +29,7 @@ L'Identity Vault centralise les identifiants d'API, secrets d'orchestration N8N 
 - `account_id` : Identifiant du compte, nom de domaine ou nom de la macro secret (pour N8N, correspond à `XXX` dans `__ECHO_SECRET_XXX__`).
 - **Règles pour `credentials_json` (chaîne JSON valide) & Conformité MPSI** :
   - **Règle générale** : Le JSON **DOIT impérativement** contenir une clé `"description"` explicitant la finalité de l'identité.
-  - **Protection des secrets sensibles (MPSI)** : Il est **ABSOLUMENT INTERDIT** de demander à L'Utilisateur de saisir des secrets sensibles (mots de passe, clés privées, tokens en clair) dans le chat. Pour tout secret sensible, Le Modèle DOIT guider L'Utilisateur vers l'onglet **Coffre & Identité**.
+  - **Protection des secrets sensibles (MPSI)** : Il est **ABSOLUMENT INTERDIT** de demander à L'Utilisateur de saisir des secrets sensibles (mots de passe, clés privées, tokens en clair) dans le chat. Pour tout secret sensible, Le Modèle DOIT guider L'Utilisateur vers **Espace de travail → Coffre & Identité**.
   - **Serveurs Distants (`mcp_remote`, exclusivement `service="remote_mcp"`)** :
     - Clés requises : `"url"`, `"transport"` (`"sse"` ou `"streamable_http"`), `"description"`.
     - Clé optionnelle : `"headers"` (paires Clé/Valeur ou objet JSON d'en-têtes HTTP, ex: `{"Authorization": "Bearer XXX"}`, chiffrés et masqués dans l'interface).
@@ -38,11 +38,11 @@ L'Identity Vault centralise les identifiants d'API, secrets d'orchestration N8N 
     - Clé optionnelle : `"env"` (paires Clé/Valeur ou objet JSON de variables d'environnement, ex: `{"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_..."}`, chiffrées et masquées dans l'interface).
   - **Secrets de Workflows n8n (`orchestration`, `service="n8n_workflows"`)** :
     - `account_id` : Nom de macro respectant strictement `^[A-Z0-9_]+$` (utilisé sous la forme `__ECHO_SECRET_<NOM>__`).
-    - Clés : `"description"` et `"value"`. Conformément au MPSI, tout secret sensible DOIT être saisi directement par L'Utilisateur dans l'onglet **Coffre & Identité**.
+    - Clés : `"description"` et `"value"`. Conformément au MPSI, tout secret sensible DOIT être saisi directement par L'Utilisateur dans **Espace de travail → Coffre & Identité**.
   - **Serveurs SSH Distants (`orchestration`, `service="ssh"`)** :
     - Clés : `"host"`, `"user"`, `"description"` (et `"port"` optionnel, défaut `"22"`).
-    - Conformément au MPSI, `"password"`, `"private_key"` et le champ optionnel `"certificate"` (certificat public OpenSSH `*-cert.pub`, nécessitant `"private_key"`) DOIVENT être saisis par L'Utilisateur dans l'onglet **Coffre & Identité**, puis utilisés par Le Modèle via `manage_terminal(action="open"|"exec", mode="ssh", account_id=...)` — qui ouvre toujours la session SSH visible dans l'interface en **`🔒 Lecture seule`** par défaut avant toute écriture ou exécution autorisée par L'Utilisateur.
-  - **Instructions Spécifiques** : Si `list_identities_services` retourne des `user_required_instructions` pour le service visé, Le Modèle **DOIT** suivre scrupuleusement ces instructions (et guider L'Utilisateur vers l'onglet **Coffre & Identité** pour tout secret sensible).
+    - Conformément au MPSI, `"password"`, `"private_key"` et le champ optionnel `"certificate"` (certificat public OpenSSH `*-cert.pub`, nécessitant `"private_key"`) DOIVENT être saisis par L'Utilisateur dans **Espace de travail → Coffre & Identité**, puis utilisés par Le Modèle via `manage_terminal(action="open"|"exec", mode="ssh", account_id=...)` — qui ouvre toujours la session SSH visible dans l'interface en **`🔒 Lecture seule`** par défaut avant toute écriture ou exécution autorisée par L'Utilisateur.
+  - **Instructions Spécifiques** : Si `list_identities_services` retourne des `user_required_instructions` pour le service visé, Le Modèle **DOIT** suivre scrupuleusement ces instructions (et guider L'Utilisateur vers **Espace de travail → Coffre & Identité** pour tout secret sensible).
 
 ---
 
@@ -54,7 +54,7 @@ L'outil MCP route dynamiquement les requêtes vers les serveurs (`mcp_native`, `
    - `list_mcp_functions(service="...", account_id=None, query=None)` : `service` DOIT correspondre à un identifiant valide issu de `list_identities_services()`.
    - **Gestion multi-comptes (`account_id`)** : En présence de `0` ou `1` compte pour un service, `account_id` peut être omis (repli automatique sur l'unique compte ou mode Open Data). Dès que **`> 1` comptes** existent pour un service dans l'Identity Vault, `account_id` est **strictement obligatoire** : omettre `account_id` déclenche une erreur structurée listant `available_accounts` afin d'éviter toute sélection silencieuse ambiguë. Par conséquent, Le Modèle **DOIT** préalablement appeler `list_identities(service=...)` et passer explicitement `account_id`. Il est **ABSOLUMENT INTERDIT** d'injecter `account_id` dans le dictionnaire `arguments` d'outils non compatibles comme ceux de Google Workspace.
    - `query` (optionnel) filtre le catalogue retourné par mots-clés (sur le nom et la description des outils) et compacte les schémas d'entrée : Le Modèle DOIT utiliser `query` sur les serveurs volumineux (`google_workspace`, `microsoft_365`).
-   - Si le statut retourné indique qu'une configuration est requise, Le Modèle DOIT configurer d'abord les identifiants du service via `manage_identity` (ou guider vers l'onglet **Coffre & Identité**).
+   - Si le statut retourné indique qu'une configuration est requise, Le Modèle DOIT configurer d'abord les identifiants du service via `manage_identity` (ou guider vers **Espace de travail → Coffre & Identité**).
 2. **Appel d'une Fonction (`call_mcp_function`)** :
    - `call_mcp_function(service="...", function_name="...", arguments={...}, account_id=None)` : Exécute la méthode `function_name` sur le serveur `service` avec le dictionnaire `arguments` (`account_id` sélectionne le compte dans l'Identity Vault sans être transmis dans `arguments`, avec la même exigence d'appel préalable à `list_identities(service=...)` et passage explicite de `account_id`).
 3. **Envoi Sécurisé de Fichiers Locaux vers le Cloud (`upload_file_to_drive`)** :
@@ -144,7 +144,7 @@ L'outil MCP route dynamiquement les requêtes vers les serveurs (`mcp_native`, `
 - **Identifiants Optionnels (Identity Vault)** : `APEC_DATADOME_COOKIE` (cookie `datadome`), `FRANCE_TRAVAIL_CLIENT_ID` / `FRANCE_TRAVAIL_CLIENT_SECRET`, `WTTJ_ALGOLIA_API_KEY` (LinkedIn, APEC et WTTJ fonctionnent en Open Data sans clé).
 
 ### 3.4 Recherche Scientifique & Indicateurs Macro (`academic`)
-- **Connecteur Open Data natif** : `academic` fonctionne nativement en Open Data pur sans aucune entrée dans le Coffre (`list_identities_services` le retourne avec `auth_required: false`, sans carte dédiée dans l'onglet **Coffre & Identité**). Le Modèle DOIT appeler directement `list_mcp_functions` / `call_mcp_function` avec `service="academic"`.
+- **Connecteur Open Data natif** : `academic` fonctionne nativement en Open Data pur sans aucune entrée dans le Coffre (`list_identities_services` le retourne avec `auth_required: false`, sans carte dédiée dans **Espace de travail → Coffre & Identité**). Le Modèle DOIT appeler directement `list_mcp_functions` / `call_mcp_function` avec `service="academic"`.
 - **Outils disponibles** :
   - `search_academic_papers(query, domain="computer_science")` : Interroge **arXiv et Semantic Scholar** en Open Data pur sans clé API. Le Modèle DOIT formuler des requêtes conceptuelles en anglais (ex: `"retrieval augmented generation memory consolidation"`).
   - `get_macro_indicators(country_code)` : Récupère les indicateurs macroéconomiques depuis World Bank.

@@ -3,18 +3,18 @@
 """
 ================================================================================
 MODULE : ECHO MCP BROKER
-VERSION : 6.26.8.1
+VERSION : 6.26.12.1
 AUTEUR : Wilfried BARNAVON & ECHO Team
 DATE MAJ : 2026-11-29
 ===============================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.12.1: Orientation user_required_instructions (jobs_omnisearch, ssh) vers 'Espace de travail → Coffre & Identité'.  # noqa: E501
 # 6.26.8.1: Compatibilité duale MCP 1.x/2.x (stateless_http, json_response et désactivation DNS rebinding Host echo-mcp-broker).  # noqa: E501
 # 6.26.7.1: Retrait carte academic de SERVICE_SCHEMAS (8 services), kv_list sur MCP, args CLI et dé-jargonisation UI n8n.  # noqa: E501
 # 6.26.5.1: Refonte SERVICE_SCHEMAS Contrat C1 (9 services, optional_only, secret, n8n_workflows, sans LINKEDIN_COOKIE).
 # 6.25.2.1: Positionnement de 'description' (Rôle du serveur) en tête des champs de SERVICE_SCHEMAS['ssh'].
-# 6.24.6.1: Enrichissement du schéma 'ssh' avec le champ 'certificate' (textarea), 'private_key' en 'textarea_secret' et instructions PAS pour manage_terminal.  # noqa: E501
 import base64
 import json
 import logging
@@ -123,7 +123,7 @@ SERVICE_SCHEMAS = {
             "1. FRANCE TRAVAIL (FRANCETRAVAIL.IO) :\n"
             "   1. Se rendre sur https://francetravail.io/ et se connecter (compte développeur gratuit).\n"
             "   2. Dans 'Mes applications', créer une application et associer le package 'Offres d'emploi v2'.\n"
-            "   3. Consigner dans le Coffre & Identité pour le service 'jobs_omnisearch' :\n"
+            "   3. Consigner dans 'Espace de travail → Coffre & Identité' pour le service 'jobs_omnisearch' :\n"
             "      - 'FRANCE_TRAVAIL_CLIENT_ID' : Votre Client ID\n"
             "      - 'FRANCE_TRAVAIL_CLIENT_SECRET' : Votre Client Secret\n\n"
             "2. WELCOME TO THE JUNGLE (WTTJ) :\n"
@@ -430,8 +430,8 @@ SERVICE_SCHEMAS = {
         "validation_rule": "ssh_auth",
         "user_required_instructions": (
             "Pour ouvrir un terminal SSH ou autoriser l'Agent à administrer un serveur via SSH (manage_terminal), "
-            "L'Utilisateur DOIT saisir ses identifiants de manière sécurisée dans l'onglet "
-            "'Coffre & Identité' sous le service 'Serveurs SSH Distants' ('ssh'), "
+            "L'Utilisateur DOIT saisir ses identifiants de manière sécurisée dans "
+            "'Espace de travail → Coffre & Identité' sous le service 'Serveurs SSH Distants' ('ssh'), "
             "avec un alias de compte explicite (ex: 'vps-prod', 'nas-local'). "
             "Renseigner 'description', 'host', 'user', ainsi que 'password' (ou passphrase) "
             "et/ou 'private_key' (et 'certificate' OpenSSH optionnel). "

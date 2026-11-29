@@ -3,6 +3,8 @@
 	import { onMount, onDestroy, tick, getContext } from 'svelte';
 
 import {
+	echoTabOpenRequest,
+	echoVaultTarget,
 	requestEchoTabOpen,
 	startEchoWmStream,
 	stopEchoWmStream,
@@ -62,6 +64,15 @@ import {
 	let loaded = false;
 
 	let handledSettingsUrl = '';
+
+	$: if ($echoTabOpenRequest?.kind === 'echo-vault' && !$page.url.pathname.startsWith('/c/')) {
+		const req = $echoTabOpenRequest;
+		echoTabOpenRequest.set(null);
+		if (req.payload?.openSchema) {
+			echoVaultTarget.set({ openSchema: req.payload.openSchema, ts: Date.now() });
+		}
+		void goto('/workspace/vault');
+	}
 
 	const clearChatInputStorage = () => {
 		const chatInputKeys = Object.keys(localStorage).filter((key) => key.startsWith('chat-input'));
@@ -444,7 +455,7 @@ import {
 			const detail = (event as CustomEvent<{ chatId?: string; kind?: EchoTabKind; payload?: Record<string, any> }>)?.detail;
 			if (!detail?.kind) return;
 			const cid = detail.chatId || $chatId || '';
-			if (!cid) return;
+			if (!cid && detail.kind !== 'echo-vault') return;
 			requestEchoTabOpen(cid, detail.kind, detail.payload);
 		};
 		window.addEventListener('echo:open-tab', handleEchoOpenTab);

@@ -10,7 +10,8 @@ import {
 	emptyTabs,
 	removeTab,
 	type ChatViewState,
-	type PanelTab
+	type PanelTab,
+	type PanelTabs
 } from '$lib/components/chat/ChatTabs/tabs';
 
 export type EditorDraft = {
@@ -48,12 +49,22 @@ export const chatViewChanges = writable(0);
 const notify = () => chatViewChanges.update((n) => n + 1);
 let captureActive: (() => void) | undefined;
 
+function stripObsoleteEchoTabs(panels: PanelTabs): PanelTabs {
+	let cleaned = panels;
+	for (const tab of panels.tabs) {
+		if (tab.kind === 'echo-vault') {
+			cleaned = removeTab(cleaned, tab.id);
+		}
+	}
+	return cleaned;
+}
+
 export function serializeChatView(state: ChatViewState): ChatViewState {
 	let panels = state.panels;
 	for (const tab of panels.tabs) {
 		if (
 			tab.untitled ||
-			['voice', 'preview'].includes(tab.kind) ||
+			['voice', 'preview', 'echo-vault'].includes(tab.kind) ||
 			(tab.kind === 'side' && !isSavedChatId(tab.chatId)) ||
 			(tab.kind === 'terminal' && !tab.sessionId)
 		)
@@ -121,6 +132,7 @@ export async function loadChatView(entry: Entry) {
 			if (!entry.loaded && result.state) {
 				entry.state = {
 					...result.state,
+					panels: stripObsoleteEchoTabs(result.state.panels),
 					selectedTerminalId: result.state.selectedTerminalId || 'echo-coding-worker'
 				};
 			}

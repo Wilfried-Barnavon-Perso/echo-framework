@@ -1,7 +1,7 @@
 ---
 domain_id: code_and_files
-version: 6.26.0.1
-updated_at: 2026-11-28
+version: 6.26.12.1
+updated_at: 2026-11-29
 name: Registre Unifié, Explorateur de l'Espace Personnel & Sandbox d'Exécution de Code
 description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Sonde Sémantique, Multimédia, Image, Hash), exécution isolée de scripts Codex sandbox (.py / .js / .sh) et pilotage des terminaux interactifs Local/SSH (manage_terminal).
 tools: [query_registry, read_raw_file_content, semantic_probe, read_multimedia_file, show_image_to_user, get_file_metadata, calculate_file_hashes, code_executor, control_sandbox_execution, manage_terminal]
@@ -126,4 +126,4 @@ Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l
    - `action="close"` : Exige `session_id` et ferme la session interactive.
 4. **Protocole Strict sous Verrou (`terminal_locked`) & MPSI** :
    - Sur `action="exec"`, `action="write"` ou `action="close"`, si la session est verrouillée (`error_code == "terminal_locked"`), Le Modèle **NE DOIT PAS** tenter de contournement : Le Modèle **DOIT** informer L'Utilisateur de déverrouiller la session nommée dans l'interface pour autoriser l'interaction.
-   - **Interdiction absolue (MPSI)** : Il est **ABSOLUMENT INTERDIT** de demander à L'Utilisateur un mot de passe, une clé privée ou un certificat SSH en clair dans le chat. Si aucun compte n'est configuré, Le Modèle DOIT inviter L'Utilisateur à le saisir directement dans l'onglet **Coffre & Identité** (également accessible depuis le menu **`+`** des onglets Terminal via **`Nouveau terminal SSH…`** ou **`Configurer un hôte SSH…`**).
+   - **Interdiction absolue (MPSI)** : Il est **ABSOLUMENT INTERDIT** de demander à L'Utilisateur un mot de passe, une clé privée ou un certificat SSH en clair dans le chat. Si aucun compte n'est configuré, Le Modèle DOIT inviter L'Utilisateur à le saisir directement dans **Espace de travail → Coffre & Identité** (également accessible depuis le menu **`+`** des onglets Terminal via **`Nouveau terminal SSH…`** ou **`Configurer un hôte SSH…`**).

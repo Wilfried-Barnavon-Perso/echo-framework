@@ -21,7 +21,7 @@
 	} from '$lib/stores/chatViewStates';
 	import { v4 as uuidv4 } from 'uuid';
 	import Sortable from 'sortablejs';
-	import { beforeNavigate } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import {
 		config,
 		embed,
@@ -96,7 +96,6 @@
 	import EchoCognitionTab from '$lib/components/echo/EchoCognitionTab.svelte';
 	import EchoCodexTab from '$lib/components/echo/EchoCodexTab.svelte';
 	import EchoBrowserTab from '$lib/components/echo/EchoBrowserTab.svelte';
-	import EchoVaultTab from '$lib/components/echo/EchoVaultTab.svelte';
 	import EchoCanvasTab from '$lib/components/echo/EchoCanvasTab.svelte';
 	import EchoTerminalHeader from '$lib/components/echo/EchoTerminalHeader.svelte';
 	import EchoTerminalCreateMenu from '$lib/components/echo/EchoTerminalCreateMenu.svelte';
@@ -473,24 +472,23 @@
 		update(target);
 		return { update, destroy: () => node.remove() };
 	};
-	const tabIcon = (kind: PanelTab['kind']) =>
-		({
-			chat: 'chat-lines',
-			files: 'folder',
-			file: 'page',
-			terminal: 'terminal',
-			browser: 'browser',
-			desktop: 'monitor',
-			preview: 'browser',
-			voice: 'microphone',
-			comments: 'chat-bubble',
-			side: 'chat-lines',
-			'echo-cognition': 'spark',
-			'echo-codex': 'code',
-			'echo-browser': 'browser',
-			'echo-vault': 'lock',
-			'echo-canvas': 'monitor'
-		})[kind];
+	const TAB_ICONS: Partial<Record<PanelTab['kind'], string>> = {
+		chat: 'chat-lines',
+		files: 'folder',
+		file: 'page',
+		terminal: 'terminal',
+		browser: 'browser',
+		desktop: 'monitor',
+		preview: 'browser',
+		voice: 'microphone',
+		comments: 'chat-bubble',
+		side: 'chat-lines',
+		'echo-cognition': 'spark',
+		'echo-codex': 'code',
+		'echo-browser': 'browser',
+		'echo-canvas': 'monitor'
+	};
+	const tabIcon = (kind: PanelTab['kind']): string => TAB_ICONS[kind] ?? 'page';
 	const domId = (id: string) => `chat-panel-${encodeURIComponent(id)}`;
 	$: activeTabId = tabs.activeId;
 	$: activeTab = tabs.tabs.find((tab) => tab.id === tabs.activeId);
@@ -638,7 +636,6 @@
 			| 'echo-cognition'
 			| 'echo-codex'
 			| 'echo-browser'
-			| 'echo-vault'
 			| 'echo-canvas',
 		inSidePanel = false,
 		backgroundOnly = false
@@ -744,19 +741,23 @@
 			if (req.kind === 'echo-canvas' && req.payload?.frameId && chatId) {
 				echoCanvasActiveFrame.update((curr) => ({ ...curr, [chatId]: req.payload!.frameId! }));
 			}
-			if (req.kind === 'echo-vault' && req.payload?.openSchema) {
-				echoVaultTarget.set({ openSchema: req.payload.openSchema, ts: Date.now() });
-			}
-			if (req.kind === 'echo-canvas') {
-				dismissedAutoTabs.delete('echo-canvas');
-			}
-			if (req.payload?.auto === true) {
-				if (!dismissedAutoTabs.has(req.kind)) {
-					openFeature(req.kind, true, true);
+			if (req.kind === 'echo-vault') {
+				if (req.payload?.openSchema) {
+					echoVaultTarget.set({ openSchema: req.payload.openSchema, ts: Date.now() });
 				}
+				void goto('/workspace/vault');
 			} else {
-				dismissedAutoTabs.delete(req.kind);
-				openFeature(req.kind, true, false);
+				if (req.kind === 'echo-canvas') {
+					dismissedAutoTabs.delete('echo-canvas');
+				}
+				if (req.payload?.auto === true) {
+					if (!dismissedAutoTabs.has(req.kind)) {
+						openFeature(req.kind, true, true);
+					}
+				} else {
+					dismissedAutoTabs.delete(req.kind);
+					openFeature(req.kind, true, false);
+				}
 			}
 		}
 	}
@@ -986,7 +987,7 @@
 	};
 	const openSshVaultConfig = () => {
 		echoVaultTarget.set({ openSchema: 'ssh', ts: Date.now() });
-		openFeature('echo-vault');
+		void goto('/workspace/vault');
 	};
 	const openDesktop = () => {
 		if (!desktopEnabled || !selectedConnection) return;
@@ -1311,7 +1312,6 @@
 		{ kind: 'echo-cognition', label: 'Sous-Agents & Outils', available: true },
 		{ kind: 'echo-codex', label: 'Codex & Fichiers', available: true },
 		{ kind: 'echo-browser', label: 'Navigateur Web', available: true },
-		{ kind: 'echo-vault', label: 'Coffre & Identité', available: true },
 		{ kind: 'echo-canvas', label: 'Applications', available: true }
 	];
 
@@ -1895,8 +1895,6 @@
 					<EchoCodexTab chatId={owner.chatId ?? chatId ?? ''} />
 				{:else if tab.kind === 'echo-browser'}
 					<EchoBrowserTab chatId={owner.chatId ?? chatId ?? ''} />
-				{:else if tab.kind === 'echo-vault'}
-					<EchoVaultTab />
 				{:else if tab.kind === 'echo-canvas'}
 					<EchoCanvasTab chatId={owner.chatId ?? chatId ?? ''} />
 				{:else if tab.kind === 'side'}
