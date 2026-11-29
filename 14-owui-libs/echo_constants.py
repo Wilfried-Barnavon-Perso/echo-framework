@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.26.10.1
+version: 6.26.13.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.13.1: Ajout des constantes SSOT d'export ZIP streaming Codex (CODEX_EXPORTABLE_WORKSPACES, CODEX_EXPORT_*, is_codex_workspace_exportable).
 # 6.26.10.1: Ajout de CODEX_FILES_LABEL ("Files") et is_codex_domain_user_deletable pour les 5 domaines supprimables.
 # 6.26.9.1: Ajout des constantes SSOT MCP_EPHEMERAL_IDLE_TTL_SEC (3600.0s) et MCP_*_TIMEOUT_SEC.
 # 6.26.1.1: Relèvement de TERMINAL_MAX_BUFFER_BYTES à 256 Ko (262144 octets) pour le ring-buffer PTY et la capture exec.
 # 6.26.0.1: Factorisation complète des constantes SSOT TERMINAL_* (timeouts exec 900s/3600s, wait_ms 400ms, buffer 64Ko, rétention post-mortem 300s).
-# 6.25.3.1: Ajout des constantes SSOT de quotas terminaux (TERMINAL_MAX_LOCAL_PER_CHAT = 2, TERMINAL_MAX_SSH_PER_CHAT = 8, TERMINAL_MAX_GLOBAL = 64).
 
 import os
 import json
@@ -1322,6 +1322,18 @@ def is_codex_domain_user_deletable(domain: str) -> bool:
     return dom in ECHO_CODEX_WORKSPACES or dom == CODEX_FILES_DOMAIN_NAME
 
 
+CODEX_EXPORTABLE_WORKSPACES: tuple[str, ...] = (
+    CODEX_WORKSPACE_MAIN,
+    CODEX_WORKSPACE_SANDBOX,
+    CODEX_WORKSPACE_GENERATED,
+)
+
+
+def is_codex_workspace_exportable(workspace: str) -> bool:
+    """Retourne True si le workspace Codex est autorisé à l'export ZIP."""
+    return (workspace or "").strip() in CODEX_EXPORTABLE_WORKSPACES
+
+
 def get_codex_workspaces_ui_map() -> dict[str, str]:
     """Retourne le dictionnaire {workspace_key: label} pour les sélecteurs UI du Codex."""
     return {
@@ -1348,6 +1360,21 @@ CODEX_TRANSFER_MAX_TOTAL_BYTES_MAIN: int = 100 * 1024 * 1024
 CODEX_TRANSFER_MAX_FILES_SANDBOX: int = 500
 CODEX_TRANSFER_MAX_FILE_BYTES_SANDBOX: int = 512 * 1024 * 1024
 CODEX_TRANSFER_MAX_TOTAL_BYTES_SANDBOX: int = 1024 * 1024 * 1024
+
+# Export ZIP streaming Codex
+CODEX_EXPORT_TICKET_TTL_SEC: int = 60
+CODEX_EXPORT_MAX_ACTIVE_TICKETS: int = 256
+CODEX_EXPORT_CHUNK_BYTES: int = 256 * 1024
+CODEX_EXPORT_EXCLUDE_NAMES: frozenset[str] = (
+    frozenset(ECHO_SYNC_EXCLUDE_LIST) | CODEX_SANDBOX_INTERNAL_NAMES
+)
+CODEX_EXPORT_STORED_EXTS: frozenset[str] = frozenset({
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".avif",
+    ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".opus", ".weba",
+    ".mp4", ".m4v", ".webm", ".mov", ".avi", ".ogv", ".pdf", ".zip",
+    ".gz", ".bz2", ".xz", ".zst", ".7z", ".rar", ".woff2", ".onnx",
+    ".safetensors", ".parquet", ".whl",
+})
 
 # ECHO_CODING_WORKER_URL : Utilisée pour isoler l'exécution de code (Python, JS, etc.).
 ECHO_CODING_WORKER_BASE_URL = "http://echo-coding-worker:5000"

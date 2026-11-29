@@ -566,6 +566,29 @@ export const downloadEchoCodexFileBlob = async (
 	);
 };
 
+export interface EchoCodexExportTicketResponse {
+	ticket: string;
+	filename: string;
+	expires_in: number;
+}
+
+export const createEchoCodexExportTicket = async (
+	token: string,
+	chatId: string,
+	workspace: string
+): Promise<EchoCodexExportTicketResponse> => {
+	const searchParams = new URLSearchParams({ workspace });
+	return echoRequestJson<EchoCodexExportTicketResponse>(
+		`/codex/${encodeURIComponent(chatId)}/export-ticket?${searchParams.toString()}`,
+		token,
+		{ method: 'POST' },
+		"Échec de préparation de l'export ZIP"
+	);
+};
+
+export const buildEchoCodexExportDownloadUrl = (ticket: string): string =>
+	`${ECHO_API_BASE_URL}/codex/export/${encodeURIComponent(ticket)}`;
+
 export const mkdirEchoCodex = async (
 	token: string,
 	chatId: string,

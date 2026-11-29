@@ -202,11 +202,13 @@
           fournisseurs LLM (<code>LlmAuth.svelte</code>), à la reprise distillée en nouveau chat
           (<code>ChatMenu.svelte</code>) et au fenêtrage serveur (<code>chat_windowing.py</code> :
           <code>GET /{chat_id}/window</code>, <code>POST /{chat_id}/messages/details</code>).</li>
-        <li><strong><code>routers/codex.py</code> (<code>v6.26.11.1</code>) :</strong> Opérations Git Dulwich déportées
+        <li><strong><code>routers/codex.py</code> (<code>v6.26.13.1</code>) :</strong> Opérations Git Dulwich déportées
           via <code>asyncio.to_thread</code> sous verrou <code>get_codex_lock</code>, édition CodeMirror 6
           (<code>EchoCodexEditor.svelte</code> + <code>codexLanguages.ts</code>), téléchargement avec support
-          <code>?commit=</code>, MIME IANA + <code>X-Content-Type-Options: nosniff</code> et défense XSS
-          (<code>application/octet-stream</code> pour HTML/SVG).</li>
+          <code>?commit=</code>, MIME IANA + <code>X-Content-Type-Options: nosniff</code>, défense XSS
+          (<code>application/octet-stream</code> pour HTML/SVG) et export ZIP streaming à la volée des workspaces
+          <code>main</code>, <code>sandbox</code> et <code>generated</code> (<code>POST /{chat_id}/export-ticket</code>
+          + <code>GET /export/{ticket}</code>).</li>
         <li><strong><code>routers/embeds.py</code> &amp; <code>FullHeightIframe.svelte</code> :</strong> Externalisation
           des embeds et binaires via <code>echo-embed://</code> et <code>echo-asset://</code> avec pont
           <code>postMessage</code> (<code>echo:fetch-asset</code> &rarr; <code>echo:asset-blob</code>).</li>
@@ -228,7 +230,7 @@
       <a href="08_cerveau_cognitif.html">8. La Cognition &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.26.13 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
+    <footer>ECHO Framework - Version 6.27.0 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
     </footer>
   </main>
 

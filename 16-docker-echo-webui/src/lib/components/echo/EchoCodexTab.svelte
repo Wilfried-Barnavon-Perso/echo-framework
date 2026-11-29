@@ -13,6 +13,8 @@
 		deleteEchoCodexFile,
 		getEchoCodexLog,
 		downloadEchoCodexFileBlob,
+		createEchoCodexExportTicket,
+		buildEchoCodexExportDownloadUrl,
 		mkdirEchoCodex,
 		renameEchoCodex,
 		restoreEchoCodexFile,
@@ -131,8 +133,12 @@
 	let copySuccess = false;
 	let copySuccessTimer: ReturnType<typeof setTimeout> | null = null;
 
+	const EXPORTABLE_CODEX_WORKSPACES = new Set(['main', 'sandbox', 'generated']);
+	let isExportingWorkspace = false;
+
 	const getEffectiveChatId = () => crossReadChatId || chatId;
 	$: effectiveChatId = crossReadChatId || chatId;
+	$: canExportWorkspace = EXPORTABLE_CODEX_WORKSPACES.has(selectedWorkspace);
 	$: isCrossRead = Boolean(crossReadChatId && crossReadChatId !== chatId);
 	$: crossReadChatTitle = isCrossRead
 		? otherChats.find((c) => c.id === crossReadChatId)?.title || `Chat ${crossReadChatId.slice(0, 8)}`
@@ -1025,6 +1031,37 @@
 		}
 	};
 
+	const handleExportWorkspaceZip = async () => {
+		const targetCid = getEffectiveChatId();
+		if (isExportingWorkspace || !canExportWorkspace || !targetCid) return;
+		const token = getEchoToken();
+		if (!token) {
+			toast.error('Session non authentifiée.');
+			return;
+		}
+		isExportingWorkspace = true;
+		const toastId = toast.loading(
+			`Préparation de l'export ${selectedWorkspace}_${targetCid}.zip...`
+		);
+		try {
+			const ticketRes = await createEchoCodexExportTicket(token, targetCid, selectedWorkspace);
+			const url = buildEchoCodexExportDownloadUrl(ticketRes.ticket);
+			const filename = ticketRes.filename || `${selectedWorkspace}_${targetCid}.zip`;
+			const a = document.createElement('a');
+			a.href = url;
+			a.download = filename;
+			a.rel = 'noopener';
+			document.body.appendChild(a);
+			a.click();
+			a.remove();
+			toast.success(`Téléchargement lancé : ${filename}`, { id: toastId });
+		} catch (e: any) {
+			toast.error(e?.message || "Échec de l'export ZIP", { id: toastId });
+		} finally {
+			isExportingWorkspace = false;
+		}
+	};
+
 	const updateDomSelection = () => {
 		const sel = window.getSelection();
 		if (!sel || sel.isCollapsed || !editorViewportRef) {
@@ -1804,6 +1841,38 @@ img, svg { max-width: 100%; height: auto; }
 				{isWritable ? 'LECTURE-ÉCRITURE' : 'LECTURE SEULE'}
 			</span>
 		</div>
+
+		<button
+			type="button"
+			on:click={handleExportWorkspaceZip}
+			disabled={!canExportWorkspace || !effectiveChatId || isExportingWorkspace}
+			title={!canExportWorkspace
+				? 'Export ZIP disponible uniquement pour Main, Sandbox et Generated'
+				: !effectiveChatId
+					? 'Session indisponible'
+					: `Exporter le workspace ${currentWsObj.label} (${selectedWorkspace}_${effectiveChatId}.zip)`}
+			aria-label="Exporter le workspace en ZIP"
+			class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition shrink-0 bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed"
+		>
+			{#if isExportingWorkspace}
+				<Spinner className="w-3.5 h-3.5 text-sky-500" />
+			{:else}
+				<svg
+					class="w-3.5 h-3.5"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="2"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<path d="M21 8v13H3V8" />
+					<path d="M1 3h22v5H1z" />
+					<path d="M10 12h4" />
+				</svg>
+			{/if}
+			<span>Exporter (.zip)</span>
+		</button>
 	</div>
 
 	<!-- Corps splité : Arborescence à gauche, contenu au centre -->

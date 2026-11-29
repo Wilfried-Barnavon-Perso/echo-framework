@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Codex Router
 author: Wilfried BARNAVON
-version: 6.26.11.1
+version: 6.26.13.1
 description: Routeur FastAPI pour dépôts Codex et conteneurs de session (/echo/v1/codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.13.1: Ajout des endpoints d'export ZIP streaming à la volée POST /{chat_id}/export-ticket (tickets jetables 60s) et GET /export/{ticket} (StreamingResponse application/zip, anti-buffering, usage unique).  # noqa: E501
 # 6.26.11.1: Support du paramètre optionnel commit sur GET /{chat_id}/download pour téléchargement et aperçu binaire historique, avec mutualisation _resolve_download_media_type.  # noqa: E501
 # 6.26.10.1: Ouverture DELETE /{chat_id}/file aux 5 domaines (is_codex_domain_user_deletable), garde plans 409 si executing, détachement files + Chats.detach_files_from_chat et EchoAEC.record_resource_removal_event.  # noqa: E501
 # 6.18.18.1: Résolution MIME IANA explicite + X-Content-Type-Options: nosniff dans GET /{chat_id}/download (fix aperçu PDF et médias, défense XSS sur HTML/SVG).
 # 6.18.1.1: Exposition du langage/type détecté (`lang` dans `_list_files_entries_sync`, `language` dans `GET /{chat_id}/file` tous workspaces) via `CodexRepo.detect_language`.
-# 6.12.0.1: Factorisation vers echo_codex_git/echo_paths (suppression helpers/validations dupliqués), confinement symlinks _resolve_safe_files_path, support delete récursif, move_entry et sync SQLite atomique sous get_codex_lock.
 
 from __future__ import annotations
 
@@ -22,12 +22,21 @@ import mimetypes
 import os
 import posixpath
 import re
+import secrets
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    Response,
+    StreamingResponse,
+)
 from pydantic import BaseModel
 
 from open_webui.echo.runtime import ensure_echo_sys_path
@@ -42,11 +51,16 @@ try:
         CodexDirectoryNotEmptyError,
         CodexPathConflictError,
         CodexRepo,
+        collect_codex_export_entries,
+        iter_codex_zip_stream,
+        resolve_codex_export_root,
         sync_codex_registry_delete,
         sync_codex_registry_relocate,
         sync_codex_registry_save,
     )
     from echo_constants import (  # type: ignore
+        CODEX_EXPORT_MAX_ACTIVE_TICKETS,
+        CODEX_EXPORT_TICKET_TTL_SEC,
         CODEX_FILES_DOMAIN_NAME,
         CODEX_QUICK_ACTIONS,
         CODEX_WORKSPACE_GENERATED,
@@ -58,6 +72,7 @@ try:
         ECHO_MODELS_REGISTRY,
         get_generation_config,
         is_codex_domain_user_deletable,
+        is_codex_workspace_exportable,
         is_codex_workspace_generic_writable,
         is_codex_workspace_versioned,
     )
@@ -80,11 +95,16 @@ except ImportError:
         CodexDirectoryNotEmptyError,
         CodexPathConflictError,
         CodexRepo,
+        collect_codex_export_entries,
+        iter_codex_zip_stream,
+        resolve_codex_export_root,
         sync_codex_registry_delete,
         sync_codex_registry_relocate,
         sync_codex_registry_save,
     )
     from echo_constants import (  # type: ignore
+        CODEX_EXPORT_MAX_ACTIVE_TICKETS,
+        CODEX_EXPORT_TICKET_TTL_SEC,
         CODEX_FILES_DOMAIN_NAME,
         CODEX_QUICK_ACTIONS,
         CODEX_WORKSPACE_GENERATED,
@@ -96,6 +116,7 @@ except ImportError:
         ECHO_MODELS_REGISTRY,
         get_generation_config,
         is_codex_domain_user_deletable,
+        is_codex_workspace_exportable,
         is_codex_workspace_generic_writable,
         is_codex_workspace_versioned,
     )
@@ -345,6 +366,142 @@ def _read_repo_file_sync(
     if commit:
         return repo.read_file_at_commit(path, commit)
     return repo.read_file(path)
+
+
+_EXPORT_TICKETS_LOCK = threading.Lock()
+_EXPORT_TICKETS: dict[str, dict] = {}
+
+
+def _purge_expired_export_tickets_locked(now: float) -> None:
+    """Purge les tickets d'export expirés (appelant détenteur du verrou)."""
+    expired = [
+        key for key, item in _EXPORT_TICKETS.items()
+        if item["expires_at"] < now
+    ]
+    for key in expired:
+        _EXPORT_TICKETS.pop(key, None)
+
+
+def _issue_export_ticket(
+    safe_uid: str,
+    safe_cid: str,
+    ws: str,
+) -> tuple[str, str]:
+    """Émet un ticket éphémère à usage unique pour l'export ZIP Codex."""
+    now = time.monotonic()
+    filename = f"{ws}_{safe_cid}.zip"
+    with _EXPORT_TICKETS_LOCK:
+        _purge_expired_export_tickets_locked(now)
+        while len(_EXPORT_TICKETS) >= CODEX_EXPORT_MAX_ACTIVE_TICKETS:
+            oldest_key = next(iter(_EXPORT_TICKETS))
+            _EXPORT_TICKETS.pop(oldest_key, None)
+        ticket = secrets.token_urlsafe(32)
+        _EXPORT_TICKETS[ticket] = {
+            "user_id": safe_uid,
+            "chat_id": safe_cid,
+            "workspace": ws,
+            "filename": filename,
+            "expires_at": now + CODEX_EXPORT_TICKET_TTL_SEC,
+        }
+    return (ticket, filename)
+
+
+def _consume_export_ticket(ticket: str) -> Optional[dict]:
+    """Consomme atomiquement un ticket d'export s'il est valide."""
+    if not ticket:
+        return None
+    now = time.monotonic()
+    with _EXPORT_TICKETS_LOCK:
+        _purge_expired_export_tickets_locked(now)
+        entry = _EXPORT_TICKETS.pop(ticket, None)
+    if entry and entry["expires_at"] >= now:
+        return entry
+    return None
+
+
+def _has_exportable_files_sync(root_dir: str) -> bool:
+    """Vérifie qu'au moins un fichier régulier exportable existe."""
+    return os.path.isdir(root_dir) and bool(
+        collect_codex_export_entries(root_dir)
+    )
+
+
+@router.post("/{chat_id}/export-ticket")
+async def create_codex_export_ticket(
+    chat_id: str,
+    workspace: str = Query(default="main"),
+    user=Depends(get_verified_user),
+):
+    """Émet un ticket éphémère authentifié pour exporter un workspace ZIP."""
+    safe_uid = sanitize_echo_id(user.id, fallback="")
+    safe_cid = sanitize_echo_id(chat_id, fallback="")
+    if not safe_uid or not safe_cid:
+        raise HTTPException(
+            status_code=400,
+            detail="Identifiant utilisateur ou session invalide.",
+        )
+
+    ws = (workspace or "main").strip()
+    if not is_codex_workspace_exportable(ws):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Export ZIP non pris en charge pour l'espace '{ws}' "
+                "(autorisés : main, sandbox, generated)."
+            ),
+        )
+
+    root_dir = resolve_codex_export_root(safe_uid, safe_cid, ws)
+    has_files = await asyncio.to_thread(_has_exportable_files_sync, root_dir)
+    if not has_files:
+        raise HTTPException(
+            status_code=404,
+            detail="Aucun fichier exportable dans cet espace de travail.",
+        )
+
+    ticket, filename = _issue_export_ticket(safe_uid, safe_cid, ws)
+    return JSONResponse(
+        content={
+            "ticket": ticket,
+            "filename": filename,
+            "expires_in": CODEX_EXPORT_TICKET_TTL_SEC,
+        }
+    )
+
+
+@router.get("/export/{ticket}")
+async def stream_codex_export_archive(ticket: str):
+    """Streame l'archive ZIP d'un workspace via un ticket à usage unique."""
+    entry = _consume_export_ticket((ticket or "").strip())
+    if entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Ticket d'export invalide ou expiré.",
+        )
+
+    root_dir = resolve_codex_export_root(
+        entry["user_id"], entry["chat_id"], entry["workspace"]
+    )
+    if not os.path.isdir(root_dir):
+        raise HTTPException(
+            status_code=404,
+            detail="Espace de travail introuvable.",
+        )
+
+    filename = entry["filename"]
+    return StreamingResponse(
+        iter_codex_zip_stream(root_dir),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{filename}"; '
+                f"filename*=UTF-8''{quote(filename, safe='')}"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/{chat_id}/chats")
