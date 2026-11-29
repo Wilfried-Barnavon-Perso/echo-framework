@@ -268,11 +268,12 @@
         &amp; <code>echo_crypto.py</code> v6.22.1.1)</h3>
       <ul>
         <li><strong>Proxy &amp; Providers (<code>server.py</code> v6.26.8.1, <code>m5_providers.py</code> v6.11.0.1,
-            <code>m5_proxy_mcp.py</code> v6.26.7.1)</strong> : Exposition StreamableHTTP/REST sans accès BDD ;
+            <code>m5_proxy_mcp.py</code> v6.26.9.1)</strong> : Exposition StreamableHTTP/REST sans accès BDD ;
           propagation par en-têtes ASGI <code>x-openwebui-user-id</code>, <code>x-openwebui-chat-id</code>,
           <code>x-echo-credentials</code>. Cache de sessions <code>_SessionHolder</code> indexé sur
           <code>(user_id, service, account_id, cred_hash[:12])</code> (start <code>60s</code>, call <code>55s</code>,
-          close <code>15s</code>). Parsing CLI <code>shlex.split</code> ou tableau JSON sur <code>stdio_mcp</code> et
+          close <code>15s</code>, auto-purge <code>3600s</code> d'inactivité sur <code>mcp_ephemeral</code> sous garde
+          <code>_in_flight</code> via <code>echo_constants.py</code>). Parsing CLI <code>shlex.split</code> ou tableau JSON sur <code>stdio_mcp</code> et
           validation stricte des paires Clé/Valeur (<code>env</code>, <code>headers</code>) sur
           <code>stdio_mcp</code> et <code>remote_mcp</code>.</li>
         <li><strong>Catalogue des 8 Services (<code>SERVICE_SCHEMAS</code>)</strong> : <code>mcp_native</code>
@@ -303,7 +304,7 @@
       <a href="15_deploiement.html">15. Déploiement &amp; Infra &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.26.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.26.10 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

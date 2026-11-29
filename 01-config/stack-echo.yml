@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # ECHO FRAMEWORK
-# VERSION : 6.26.3.1
+# VERSION : 6.26.9.1
 # ==============================================================================
 # Ce fichier ne gere QUE la couche applicative "ECHO".
 # ==============================================================================
@@ -381,6 +381,7 @@ services:
       - ${ECHO_CONFIG}/logging.json:/app/logging.json:ro
       - /opt/ECHO/docker-mcp-broker/core:/app/core:ro
       - /opt/ECHO/docker-mcp-broker/modules:/app/modules:ro
+      - /opt/ECHO/owui-libs:/app/echo_libs:ro
       - echo-mcp-cache:/app/mcp_cache:rw
       - echo-download-broker-data:/app/downloads:rw
     labels:

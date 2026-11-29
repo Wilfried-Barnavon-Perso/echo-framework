@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.26.1.1
+version: 6.26.9.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.9.1: Ajout des constantes SSOT MCP_EPHEMERAL_IDLE_TTL_SEC (3600.0s) et MCP_*_TIMEOUT_SEC.
 # 6.26.1.1: Relèvement de TERMINAL_MAX_BUFFER_BYTES à 256 Ko (262144 octets) pour le ring-buffer PTY et la capture exec.
 # 6.26.0.1: Factorisation complète des constantes SSOT TERMINAL_* (timeouts exec 900s/3600s, wait_ms 400ms, buffer 64Ko, rétention post-mortem 300s).
 # 6.25.3.1: Ajout des constantes SSOT de quotas terminaux (TERMINAL_MAX_LOCAL_PER_CHAT = 2, TERMINAL_MAX_SSH_PER_CHAT = 8, TERMINAL_MAX_GLOBAL = 64).
 # 6.24.6.1: Ajout du type ressource 'terminal' (RESOURCE_TYPES/RESOURCE_STATUS_MAP), TERMINAL_SESSION_STATUS et constantes TTL/lecture terminal.
-# 6.24.0.1: Ajout de RESOURCE_TYPES/RESOURCE_STATUS_MAP['generated'], mise à jour n8n_grapher (manage_n8n_workflow/template, n8n_hub) et DELEGATE_AGENT_BLACKLIST (manage_ui_tasks).
 
 import os
 import json
@@ -1369,6 +1369,12 @@ TERMINAL_LOCAL_IDLE_TTL_SEC = 7200.0
 TERMINAL_MAX_LOCAL_PER_CHAT = 2
 TERMINAL_MAX_SSH_PER_CHAT = 8
 TERMINAL_MAX_GLOBAL = 64
+
+# MCP Broker : timeouts et TTL d'inactivité des serveurs éphémères (stdio_mcp)
+MCP_EPHEMERAL_IDLE_TTL_SEC = 3600.0
+MCP_SESSION_START_TIMEOUT_SEC = 60
+MCP_SESSION_CLOSE_TIMEOUT_SEC = 15
+MCP_TOOL_CALL_TIMEOUT_SEC = 55
 
 # NAVIGATION_ENGINE_URL : Utilisée par navigation_engine_tool pour le pilotage Playwright/Chrome.
 NAVIGATION_ENGINE_URL = "http://echo-browser-worker:5002"

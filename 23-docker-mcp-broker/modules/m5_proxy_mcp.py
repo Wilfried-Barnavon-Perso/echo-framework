@@ -1,13 +1,13 @@
 # Copyright (c) 2025-2026 Wilfried BARNAVON
 # SPDX-License-Identifier: Apache-2.0
-# VERSION : 6.26.7.1
+# VERSION : 6.26.9.1
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.9.1: Auto-purge par inactivité (3600s) sur mcp_ephemeral via echo_constants et factorisation éviction/RPC.
 # 6.26.7.1: Support args CLI shlex.split, isolation cache par account_id et copie défensive headers.
 # 6.26.5.1: Durcissement stdio_mcp (args/env JSON) et remote_mcp (transport/headers JSON, User-Agent Broker).
 # 6.7.18.1: Suppression injection aveugle account_id dans args et propagation account_id/credentials/cache_key aux hooks provider.  # noqa: E501
 # 5.239.11.1: before_tool_call/sync_credentials avant _get_or_create_session (Graph Zéro-Stdio) et account_id.
-# 5.239.10.1: Timeout MCP_TOOL_CALL_TIMEOUT (55s) avec éviction, verrous par cache_key et clé indexée sur cred_hash.
 
 import asyncio
 import json
@@ -16,7 +16,10 @@ import os
 import shlex
 import hashlib
 import logging
+import sys
+import time
 from contextlib import AsyncExitStack
+from pathlib import Path
 from typing import Optional
 from mcp.client.stdio import stdio_client, StdioServerParameters
 from mcp.client.sse import sse_client
@@ -25,6 +28,26 @@ from mcp.client.session import ClientSession
 
 from core.security import user_id_var, chat_id_var
 from modules.m5_providers import AuthRequiredError, get_service_provider
+
+for _libs_dir in (
+    "/app/echo_libs",
+    str(Path(__file__).resolve().parents[2] / "14-owui-libs"),
+):
+    if os.path.isdir(_libs_dir) and _libs_dir not in sys.path:
+        sys.path.insert(0, _libs_dir)
+
+try:
+    from echo_constants import (  # noqa: E402
+        MCP_EPHEMERAL_IDLE_TTL_SEC,
+        MCP_SESSION_START_TIMEOUT_SEC,
+        MCP_SESSION_CLOSE_TIMEOUT_SEC,
+        MCP_TOOL_CALL_TIMEOUT_SEC,
+    )
+except ImportError:
+    MCP_EPHEMERAL_IDLE_TTL_SEC = 3600.0
+    MCP_SESSION_START_TIMEOUT_SEC = 60
+    MCP_SESSION_CLOSE_TIMEOUT_SEC = 15
+    MCP_TOOL_CALL_TIMEOUT_SEC = 55
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +67,9 @@ class TolerantClientSession(ClientSession):
 
 
 # Délais (s) : démarrage d'un serveur stdio (npx/uvx peuvent télécharger) et fermeture propre
-MCP_SESSION_START_TIMEOUT = 60
-MCP_SESSION_CLOSE_TIMEOUT = 15
-MCP_TOOL_CALL_TIMEOUT = 55
+MCP_SESSION_START_TIMEOUT = MCP_SESSION_START_TIMEOUT_SEC
+MCP_SESSION_CLOSE_TIMEOUT = MCP_SESSION_CLOSE_TIMEOUT_SEC
+MCP_TOOL_CALL_TIMEOUT = MCP_TOOL_CALL_TIMEOUT_SEC
 
 
 def _unwrap(exc: BaseException) -> BaseException:
@@ -66,14 +89,58 @@ class _SessionHolder:
     émis depuis n'importe quelle tâche.
     """
 
-    def __init__(self, opener, cred_hash: str):
+    def __init__(
+        self,
+        opener,
+        cred_hash: str,
+        cache_key: str = "",
+        idle_ttl: Optional[float] = None,
+    ):
         self._opener = opener
         self.cred_hash = cred_hash
+        self.cache_key = cache_key
+        self.idle_ttl = idle_ttl
         self.session = None
         self._ready = asyncio.Event()
         self._stop = asyncio.Event()
         self._error = None
         self._task = None
+        self._last_used = time.monotonic()
+        self._in_flight = 0
+
+    def touch(self) -> None:
+        self._last_used = time.monotonic()
+
+    def begin_call(self) -> None:
+        self._in_flight += 1
+        self._last_used = time.monotonic()
+
+    def end_call(self) -> None:
+        self._in_flight = max(0, self._in_flight - 1)
+        self._last_used = time.monotonic()
+
+    async def _wait_until_stop_or_idle(self) -> None:
+        if self.idle_ttl is None or self.idle_ttl <= 0:
+            await self._stop.wait()
+            return
+
+        while not self._stop.is_set():
+            if self._in_flight > 0:
+                wait_timeout = self.idle_ttl
+            else:
+                wait_timeout = (
+                    self.idle_ttl - (time.monotonic() - self._last_used)
+                )
+                if wait_timeout <= 0:
+                    self.session = None
+                    _remove_holder_from_cache(
+                        self.cache_key, expected_holder=self
+                    )
+                    break
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=wait_timeout)
+            except asyncio.TimeoutError:
+                continue
 
     async def _run(self):
         try:
@@ -83,13 +150,14 @@ class _SessionHolder:
                 await session.initialize()
                 self.session = session
                 self._ready.set()
-                await self._stop.wait()
+                await self._wait_until_stop_or_idle()
         except asyncio.CancelledError:
             raise
         except BaseException as e:  # noqa: BLE001 - transmis tel quel à la requête appelante
             self._error = _unwrap(e)
         finally:
             self.session = None
+            _remove_holder_from_cache(self.cache_key, expected_holder=self)
             self._ready.set()  # débloque start() quel que soit le résultat
 
     async def start(self):
@@ -131,6 +199,44 @@ def _get_session_lock(cache_key: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         _SESSION_LOCKS[cache_key] = lock
     return lock
+
+
+def _remove_holder_from_cache(
+    cache_key: str,
+    expected_holder: Optional[_SessionHolder] = None,
+) -> Optional[_SessionHolder]:
+    """Retire atomiquement le holder et purge son verrou s'il est libre."""
+    if not cache_key:
+        return None
+    holder = _SESSIONS.get(cache_key)
+    if holder is None:
+        return None
+    if expected_holder is not None and holder is not expected_holder:
+        return None
+    _SESSIONS.pop(cache_key, None)
+    lock = _SESSION_LOCKS.get(cache_key)
+    if lock is not None and not lock.locked():
+        _SESSION_LOCKS.pop(cache_key, None)
+    return holder
+
+
+async def _evict_session(
+    cache_key: str,
+    expected_holder: Optional[_SessionHolder] = None,
+) -> None:
+    """Évince une session sous verrou, ferme le holder et purge le verrou."""
+    async with _get_session_lock(cache_key):
+        holder = _remove_holder_from_cache(
+            cache_key, expected_holder=expected_holder
+        )
+    if holder is not None:
+        try:
+            await asyncio.shield(holder.close())
+        except BaseException:
+            pass
+    lock = _SESSION_LOCKS.get(cache_key)
+    if cache_key not in _SESSIONS and lock is not None and not lock.locked():
+        _SESSION_LOCKS.pop(cache_key, None)
 
 
 def _build_cache_key(
@@ -325,33 +431,76 @@ async def _open_transport(
     return read_stream, write_stream
 
 
-async def _get_or_create_session(
-    user_id: str, service: str, credentials_str: str, account_id: str = None
-) -> tuple[ClientSession, str]:
-    """Récupère une session MCP existante ou en initialise une nouvelle via l'alias."""
+async def _acquire_session_holder(
+    user_id: str,
+    service: str,
+    credentials_str: str,
+    account_id: Optional[str] = None,
+) -> tuple[_SessionHolder, str]:
+    """Récupère le _SessionHolder actif ou en initialise un nouveau."""
+    from server import SERVICE_SCHEMAS
+
     cache_key, cred_hash = _build_cache_key(
         user_id, service, credentials_str, account_id=account_id
+    )
+    category = (SERVICE_SCHEMAS.get(service) or {}).get("category")
+    idle_ttl = (
+        MCP_EPHEMERAL_IDLE_TTL_SEC if category == "mcp_ephemeral" else None
     )
 
     async with _get_session_lock(cache_key):
         holder = _SESSIONS.get(cache_key)
         if holder is not None:
             if holder.cred_hash == cred_hash and holder.session is not None:
-                return holder.session, cache_key
+                holder.touch()
+                return holder, cache_key
 
             # Identifiants modifiés ou session morte : fermeture par sa tâche propriétaire
+            _remove_holder_from_cache(cache_key, expected_holder=holder)
             await holder.close()
-            _SESSIONS.pop(cache_key, None)
 
         holder = _SessionHolder(
             lambda stack: _open_transport(
                 stack, user_id, service, credentials_str, cache_key=cache_key
             ),
             cred_hash,
+            cache_key=cache_key,
+            idle_ttl=idle_ttl,
         )
         await holder.start()
         _SESSIONS[cache_key] = holder
-        return holder.session, cache_key
+        return holder, cache_key
+
+
+async def _get_or_create_session(
+    user_id: str,
+    service: str,
+    credentials_str: str,
+    account_id: Optional[str] = None,
+) -> tuple[ClientSession, str]:
+    """Récupère une session MCP existante ou en initialise une nouvelle."""
+    holder, cache_key = await _acquire_session_holder(
+        user_id, service, credentials_str, account_id=account_id
+    )
+    return holder.session, cache_key
+
+
+async def _execute_session_rpc(
+    holder: _SessionHolder, coro_factory, op_label: str, service: str
+):
+    """Exécute un appel RPC MCP protégé par le suivi et le timeout."""
+    holder.begin_call()
+    try:
+        return await asyncio.wait_for(
+            coro_factory(), timeout=MCP_TOOL_CALL_TIMEOUT
+        )
+    except asyncio.TimeoutError as te:
+        raise TimeoutError(
+            f"Délai dépassé ({MCP_TOOL_CALL_TIMEOUT}s) lors {op_label} "
+            f"sur '{service}'. La session MCP est réinitialisée."
+        ) from te
+    finally:
+        holder.end_call()
 
 
 async def proxy_mcp_request(payload: dict) -> dict:
@@ -405,35 +554,30 @@ async def proxy_mcp_request(payload: dict) -> dict:
     elif method != "tools/list":
         raise ValueError(f"Méthode non supportée par le proxy : {method}")
 
-    session, cache_key = await _get_or_create_session(
+    holder, cache_key = await _acquire_session_holder(
         user_id, service, credentials, account_id=account_id
     )
+    session = holder.session
 
     try:
         if method == "tools/list":
-            try:
-                tools_res = await asyncio.wait_for(
-                    session.list_tools(), timeout=MCP_TOOL_CALL_TIMEOUT
-                )
-            except asyncio.TimeoutError as te:
-                raise TimeoutError(
-                    f"Délai dépassé ({MCP_TOOL_CALL_TIMEOUT}s) lors de tools/list sur '{service}'. "
-                    "La session MCP est réinitialisée."
-                ) from te
+            tools_res = await _execute_session_rpc(
+                holder,
+                lambda: session.list_tools(),
+                "de tools/list",
+                service,
+            )
             dumped_tools = _dump(tools_res)
             return await provider.after_list_tools(
                 user_id, dumped_tools, credentials=credentials_dict
             )
 
-        try:
-            call_res = await asyncio.wait_for(
-                session.call_tool(name, args), timeout=MCP_TOOL_CALL_TIMEOUT
-            )
-        except asyncio.TimeoutError as te:
-            raise TimeoutError(
-                f"Délai dépassé ({MCP_TOOL_CALL_TIMEOUT}s) lors de l'appel '{name}' sur '{service}'. "
-                "La session MCP est réinitialisée."
-            ) from te
+        call_res = await _execute_session_rpc(
+            holder,
+            lambda: session.call_tool(name, args),
+            f"de l'appel '{name}'",
+            service,
+        )
         dumped = _dump(call_res)
         return await provider.after_tool_call(
             user_id,
@@ -444,15 +588,5 @@ async def proxy_mcp_request(payload: dict) -> dict:
             cache_key=cache_key or cache_key_preview,
         )
     except BaseException:
-        async with _get_session_lock(cache_key):
-            holder = _SESSIONS.get(cache_key)
-            if holder is not None and holder.session is session:
-                _SESSIONS.pop(cache_key, None)
-            else:
-                holder = None
-        if holder is not None:
-            try:
-                await asyncio.shield(holder.close())
-            except BaseException:
-                pass
+        await _evict_session(cache_key, expected_holder=holder)
         raise
