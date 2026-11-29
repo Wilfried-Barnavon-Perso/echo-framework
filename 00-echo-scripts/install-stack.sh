@@ -3,18 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : install-stack.sh (VERSION COMPOSE STANDARDISÉE)
-# VERSION : 6.25.0.1
+# VERSION : 6.27.0.1
 # AUTEUR  : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : PROVISIONING ET LANCEMENT VIA DOCKER COMPOSE (ARCHITECTURE STANDALONE)
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.27.0.1: Attribution de noms de bridges déterministes (br-echo-net, br-echo-sandbox) et activation automatique de echo-firewall.sh start.
 # 6.25.0.1: Suppression du bloc Hot Reload post-déploiement (réservé exclusivement à echo-update.sh).
 # 6.18.15.1: Alignement helpers echo-globals.sh, attente Docker post-restart, garde /etc/cron.daily, exemption /swapfile WSL2 + chattr +C Btrfs.
 # 6.8.0.1: Arrêt gracieux temporaire de echo-watchtower (trap EXIT) avant build/up et purge des conteneurs temporaires Compose en état Created.
 # 6.6.12.1: Factorisation COMPOSE_ARGS et pré-construction isolée de echo-webui (protection RAM V8 6 Go).
-# 6.5.3.1: Renommage de l'image et du conteneur echo-open-webui vers echo-webui.
 
 set -e # Arrêt en cas d'erreur critique
 
@@ -89,10 +89,21 @@ ensure_network() {
     if [ -z "$net_name" ]; then return; fi
     
     local expected_subnet=""
+    local bridge_name=""
     if [ "$net_name" = "echo-network" ]; then
         expected_subnet="${ECHO_NET_MAIN_PREFIX}.0/24"
+        bridge_name="br-echo-net"
     elif [ "$net_name" = "echo-sandbox" ]; then
         expected_subnet="${ECHO_NET_SANDBOX_PREFIX}.0/24"
+        bridge_name="br-echo-sandbox"
+    fi
+
+    local net_opts=()
+    if [ -n "$expected_subnet" ]; then
+        net_opts+=(--subnet="$expected_subnet")
+    fi
+    if [ -n "$bridge_name" ]; then
+        net_opts+=(-o "com.docker.network.bridge.name=$bridge_name")
     fi
 
     if docker network inspect "$net_name" >/dev/null 2>&1; then
@@ -106,18 +117,14 @@ ensure_network() {
                     docker network disconnect -f "$net_name" "$container" 2>/dev/null || true
                 done
                 docker network rm "$net_name" >/dev/null 2>&1 || true
-                docker network create --subnet="$expected_subnet" "$net_name"
+                docker network create "${net_opts[@]}" "$net_name"
                 return
             fi
         fi
         echo "   ✅ Réseau '$net_name' détecté."
     else
         echo "   🆕 Création réseau '$net_name'..."
-        if [ -n "$expected_subnet" ]; then
-            docker network create --subnet="$expected_subnet" "$net_name"
-        else
-            docker network create "$net_name"
-        fi
+        docker network create "${net_opts[@]}" "$net_name"
     fi
 }
 
@@ -341,6 +348,12 @@ if [ $? -eq 0 ]; then
 else
     echo "❌ Erreur lors du lancement Docker Compose."
     exit 1
+fi
+
+if [ -f "$ECHO_SCRIPTS/echo-firewall.sh" ]; then
+    chmod +x "$ECHO_SCRIPTS/echo-firewall.sh"
+    echo "🛡️  Activation du pare-feu ECHO (echo-firewall)..."
+    "$ECHO_SCRIPTS/echo-firewall.sh" start
 fi
 
 echo "🧠 Provisioning déclaratif ECHO V6 assuré nativement par le lifespan de echo-webui."

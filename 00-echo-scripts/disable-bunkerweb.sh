@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : disable-bunkerweb.sh
-# VERSION : 6.18.15.1
+# VERSION : 6.27.0.1
 # AUTEUR : Wilfried BARNAVON (ECHO Framework)
 # ==============================================================================
 # ROLE : Désactivation de la couche de sécurité BunkerWeb (Secure Edge)
@@ -11,11 +11,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.27.0.1: Réapplication du pare-feu echo-firewall.sh start lors du retour en mode local.
 # 6.18.15.1: Réparation détection Compose V2 et extraction port/CORS via compute_echo_detected_origins.
 # 6.5.3.1: Renommage du service et conteneur echo-open-webui vers echo-webui.
 # 6.0.0.1: Retrait de l'appel à config-owui.sh au profit du bootstrap déclaratif lifespan.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
-# 2.5: Prévention du crash getwd() via un `cd $ECHO_ROOT` forcé.
 
 set -euo pipefail
 
@@ -151,6 +151,12 @@ if [ -n "$CONTAINERS_TO_RELOAD" ]; then
     echo "   ✅ Services rechargés : $CONTAINERS_TO_RELOAD"
 else
     echo "   ⚠️  Aucun service marqué echo.hot-reload=true trouvé."
+fi
+
+if [ -f "$ECHO_SCRIPTS/echo-firewall.sh" ]; then
+    chmod +x "$ECHO_SCRIPTS/echo-firewall.sh"
+    echo "🛡️  Mise à jour du pare-feu ECHO (mode local)..."
+    "$ECHO_SCRIPTS/echo-firewall.sh" start
 fi
 
 echo ""

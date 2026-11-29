@@ -255,7 +255,7 @@ sudo disable-bunkerweb</code></pre>
         </li>
       </ul>
 
-      <h3>2. Cycle de Déploiement Compose (<code>00-echo-scripts/install-stack.sh</code> v6.25.0.1 &amp;
+      <h3>2. Cycle de Déploiement Compose (<code>00-echo-scripts/install-stack.sh</code> v6.27.0.1 &amp;
         <code>echo-globals.sh</code> v6.23.0.2)
       </h3>
       <ul>
@@ -289,7 +289,7 @@ sudo disable-bunkerweb</code></pre>
         </li>
       </ul>
 
-      <h3>3. Cartographie Complète des 13 Scripts (<code>00-echo-scripts/</code>) &amp; Hygiène</h3>
+      <h3>3. Cartographie Complète des 14 Scripts (<code>00-echo-scripts/</code>) &amp; Hygiène</h3>
       <table>
         <thead>
           <tr>
@@ -301,8 +301,8 @@ sudo disable-bunkerweb</code></pre>
         <tbody>
           <tr>
             <td><code>install-stack.sh</code></td>
-            <td><code>v6.25.0.1</code></td>
-            <td>Déploiement complet Compose à froid, création IPAM, pré-build isolé <code>echo-webui</code>, swap et cron.</td>
+            <td><code>v6.27.0.1</code></td>
+            <td>Déploiement complet Compose à froid, création IPAM (<code>br-echo-net</code>, <code>br-echo-sandbox</code>), pré-build isolé <code>echo-webui</code>, swap, cron et activation de <code>echo-firewall.sh</code>.</td>
           </tr>
           <tr>
             <td><code>echo-globals.sh</code></td>
@@ -323,16 +323,22 @@ sudo disable-bunkerweb</code></pre>
           </tr>
           <tr>
             <td><code>enable-bunkerweb.sh</code></td>
-            <td><code>v6.18.15.1</code></td>
+            <td><code>v6.27.0.1</code></td>
             <td>Active le mode Secure Edge (<code>bunkerweb-stack.yml</code>), expose <code>ui.*</code>,
-              <code>auth.*</code>, <code>my.*</code>, <code>am.*</code> et les sous-réseaux IPAM.
+              <code>auth.*</code>, <code>my.*</code>, <code>am.*</code>, crée les bridges nommés et réapplique <code>echo-firewall.sh</code>.
             </td>
           </tr>
           <tr>
             <td><code>disable-bunkerweb.sh</code></td>
-            <td><code>v6.18.15.1</code></td>
-            <td>Révoque la proxyfication BunkerWeb et rétablit l'exposition directe locale de <code>echo-webui</code> et
-              <code>echo-admin-manager</code>.
+            <td><code>v6.27.0.1</code></td>
+            <td>Révoque la proxyfication BunkerWeb, rétablit l'exposition directe locale de <code>echo-webui</code> et
+              <code>echo-admin-manager</code> et réapplique <code>echo-firewall.sh</code>.
+            </td>
+          </tr>
+          <tr>
+            <td><code>echo-firewall.sh</code></td>
+            <td><code>v6.27.0.1</code></td>
+            <td>Pare-feu Netfilter dynamique (<code>ECHO-INPUT</code>, <code>ECHO-DOCKER</code> via <code>iptables-restore --noflush</code>), <code>br_netfilter</code>, cloisonnement <code>br-echo-sandbox</code>, fermeture externe <code>3000</code>/<code>3001</code> sous BunkerWeb et service <code>echo-firewall.service</code>.
             </td>
           </tr>
           <tr>
@@ -403,7 +409,7 @@ sudo disable-bunkerweb</code></pre>
       <a href="16_infrastructure_globale.html">16. Périphériques &amp; Infra &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.27.0 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.28.0 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>
