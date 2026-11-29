@@ -671,6 +671,7 @@ export interface EchoVaultSecretItem {
 	is_structured: boolean;
 	public_fields: Record<string, string>;
 	configured_secret_fields: string[];
+	secret_kv_keys?: Record<string, string[]>;
 }
 
 export interface EchoVaultSecretsListResponse {
@@ -720,7 +721,7 @@ export const deleteEchoVaultSecret = async (
 export interface EchoVaultSchemaField {
 	id: string;
 	label: string;
-	type?: 'text' | 'password' | 'textarea' | 'textarea_secret' | 'select' | string;
+	type?: 'text' | 'password' | 'textarea' | 'textarea_secret' | 'select' | 'kv_list' | string;
 	required?: boolean;
 	secret?: boolean;
 	default?: string;
@@ -728,6 +729,8 @@ export interface EchoVaultSchemaField {
 	json_kind?: 'array' | 'object' | string;
 	help?: string;
 	placeholder?: string;
+	key_placeholder?: string;
+	value_placeholder?: string;
 	[key: string]: any;
 }
 
@@ -736,6 +739,7 @@ export interface EchoVaultServiceSchema {
 	category?: string;
 	optional_only?: boolean;
 	native_tools?: string[];
+	modal_hint?: string;
 	account_label?: string;
 	account_placeholder?: string;
 	account_default?: string;

@@ -3,16 +3,16 @@
 """
 title: ECHO Universal MCP Tool
 author: ECHO
-version: 6.26.5.1
+version: 6.26.8.1
 description: Outil universel d'interrogation et d'exécution sur l'infrastructure MCP via routage dynamique.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.8.1: En-tête Accept StreamableHTTP + déballage JSON-RPC 2.0 sur /mcp et désactivation du fallback compte unique sur stdio_mcp/remote_mcp hors 'default'.  # noqa: E501
+# 6.26.7.1: Garde explicite anti-ambiguïté multi-comptes dans _fetch_credentials (refus LIMIT 1 silencieux si >1 comptes sans account_id).  # noqa: E501
 # 6.26.5.1: Ajout _get_service_schema, FALLBACK_NATIVE_TOOLS, filtrage allowed_tool_names et garde native_tools.
 # 6.11.0.1: Ajout de upload_file_to_drive (streaming 256 KiB vers /upload_drive, resolve_user_exportable_file_path) et user_required_instructions.
 # 6.7.18.1: Filtre query et formatage 1-ligne/outil dans list_mcp_functions, et contrôle strict multi-comptes dans _fetch_credentials.
-# 5.239.12.1: Déduplication payloads MCP (_compact_mcp_payload) sans double sérialisation content/structuredContent.
-# 5.239.11.1: Retour dict normalisé (status="error", error=...) sur erreur MCP/HTTP pour ❌ Open WebUI et statut LLM.
 import os
 import sys
 import json
@@ -80,10 +80,42 @@ class Tools:
         try:
             from echo_state_manager import EchoStateManager
             state = EchoStateManager(user_id=user_id)
-            creds = state.get_vault_credential(
-                service, account_id, allow_single_fallback=True
+            if not account_id or not str(account_id).strip():
+                rows = state.list_vault_credentials(service)
+                if not rows:
+                    return "", None
+                if len(rows) == 1:
+                    return rows[0][1], None
+                accounts_summary = []
+                for acc, raw_creds in rows:
+                    desc = ""
+                    try:
+                        parsed = json.loads(raw_creds)
+                        if isinstance(parsed, dict) and parsed.get("description"):
+                            desc = str(parsed["description"]).strip()
+                    except Exception:
+                        desc = ""
+                    accounts_summary.append(f"{acc} ({desc})" if desc else str(acc))
+                msg = (
+                    f"Plusieurs entrées existent pour '{service}' "
+                    f"({', '.join(accounts_summary)}). Spécifiez explicitement 'account_id'."
+                )
+                return "", {
+                    "status": "error",
+                    "error": msg,
+                    "message": msg,
+                    "service": service,
+                    "available_accounts": [acc for acc, _ in rows],
+                }
+
+            allow_fallback = (
+                service not in ("stdio_mcp", "remote_mcp")
+                or str(account_id).strip() == "default"
             )
-            if creds or not account_id:
+            creds = state.get_vault_credential(
+                service, account_id, allow_single_fallback=allow_fallback
+            )
+            if creds:
                 return creds, None
             available = [acc for acc, _ in state.list_vault_credentials(service)]
             if available:
@@ -257,15 +289,49 @@ class Tools:
                     else ""
                 )
                 headers = {
+                    "Accept": "application/json, text/event-stream",
                     "x-openwebui-user-id": str(user_id),
                     "x-openwebui-chat-id": chat_id,
                     "x-echo-credentials": b64_creds,
                 }
                 resp = await client.post(self.mcp_native_url, json=rpc, headers=headers)
+                data: Any = None
                 try:
                     data = resp.json()
                 except Exception:
-                    data = {"status": "error", "message": resp.text or f"HTTP {resp.status_code}"}
+                    content_type = (resp.headers.get("content-type") or "").lower()
+                    if "text/event-stream" in content_type or "data:" in resp.text:
+                        for line in resp.text.splitlines():
+                            stripped_line = line.strip()
+                            if stripped_line.startswith("data:"):
+                                payload_str = stripped_line[5:].strip()
+                                if payload_str:
+                                    try:
+                                        data = json.loads(payload_str)
+                                        break
+                                    except Exception:
+                                        pass
+                    if data is None:
+                        data = {
+                            "status": "error",
+                            "message": resp.text or f"HTTP {resp.status_code}",
+                        }
+                if isinstance(data, dict) and data.get("jsonrpc") == "2.0":
+                    if data.get("error") is not None:
+                        err_obj = data["error"]
+                        err_msg = (
+                            err_obj.get("message")
+                            if isinstance(err_obj, dict)
+                            else str(err_obj)
+                        )
+                        data = {
+                            "status": "error",
+                            "error": err_msg,
+                            "message": err_msg,
+                            "jsonrpc_error": err_obj,
+                        }
+                    elif isinstance(data.get("result"), dict):
+                        data = data["result"]
                 is_err = (
                     resp.status_code >= 400
                     or (isinstance(data, dict) and (

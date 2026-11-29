@@ -3,18 +3,18 @@
 """
 ================================================================================
 MODULE : ECHO MCP BROKER
-VERSION : 6.26.5.1
+VERSION : 6.26.8.1
 AUTEUR : Wilfried BARNAVON & ECHO Team
-DATE MAJ : 2026-11-28
+DATE MAJ : 2026-11-29
 ===============================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.8.1: Compatibilité duale MCP 1.x/2.x (stateless_http, json_response et désactivation DNS rebinding Host echo-mcp-broker).  # noqa: E501
+# 6.26.7.1: Retrait carte academic de SERVICE_SCHEMAS (8 services), kv_list sur MCP, args CLI et dé-jargonisation UI n8n.  # noqa: E501
 # 6.26.5.1: Refonte SERVICE_SCHEMAS Contrat C1 (9 services, optional_only, secret, n8n_workflows, sans LINKEDIN_COOKIE).
 # 6.25.2.1: Positionnement de 'description' (Rôle du serveur) en tête des champs de SERVICE_SCHEMAS['ssh'].
 # 6.24.6.1: Enrichissement du schéma 'ssh' avec le champ 'certificate' (textarea), 'private_key' en 'textarea_secret' et instructions PAS pour manage_terminal.  # noqa: E501
-# 6.11.0.1: Ajout route streaming POST /upload_drive, factorisation _build_broker_exception_response et précision Google People API [Contacts].  # noqa: E501
-# 6.6.21.1: Ajout du schéma 'ssh' dans SERVICE_SCHEMAS pour l'Identity Vault et ssh_executor.
 import base64
 import json
 import logging
@@ -37,8 +37,18 @@ from modules.m4_academic import register_academic_tools
 logger = logging.getLogger(__name__)
 
 # Initialisation du serveur MCP avec protection DNS Rebinding désactivée
-# (Docker interne)
-mcp = MCPServer("ECHO_MCP_Broker")
+# (Docker interne) et compatibilité duale MCP 1.x (FastMCP.__init__) / 2.x (streamable_http_app)
+_MCP_HTTP_KWARGS = {
+    "json_response": True,
+    "stateless_http": True,
+    "transport_security": TransportSecuritySettings(
+        enable_dns_rebinding_protection=False
+    ),
+}
+try:
+    mcp = MCPServer("ECHO_MCP_Broker", **_MCP_HTTP_KWARGS)
+except TypeError:
+    mcp = MCPServer("ECHO_MCP_Broker")
 
 # Importation des modules pour enregistrer les outils
 
@@ -55,11 +65,7 @@ async def ping() -> str:
 # FastMCP et Open WebUI communiquent via StreamableHTTP (et non SSE standard)
 # Nous utiliserons Uvicorn pour exposer l'application ASGI générée par mcp.
 try:
-    app = mcp.streamable_http_app(
-        json_response=True,
-        stateless_http=True,
-        transport_security=TransportSecuritySettings(
-            enable_dns_rebinding_protection=False))
+    app = mcp.streamable_http_app(**_MCP_HTTP_KWARGS)
 except TypeError:
     app = mcp.streamable_http_app()
 
@@ -161,31 +167,6 @@ SERVICE_SCHEMAS = {
                 "required": False,
                 "help": "Valeur du cookie 'datadome' issu d'apec.fr (contournement défi anti-bot)",
             },
-        ],
-    },
-    "academic": {
-        "category": "mcp_native",
-        "name": "Academic (arXiv, Semantic Scholar & Macro)",
-        "optional_only": True,
-        "native_tools": ["search_academic_papers", "get_macro_indicators"],
-        "account_default": "default",
-        "user_required_instructions": (
-            "Les sources arXiv, Banque mondiale (World Bank) et Semantic Scholar public fonctionnent "
-            "nativement en Open Data sans clé API. L'ajout d'une clé API Semantic Scholar reste "
-            "optionnel et permet d'augmenter les quotas de requêtes."
-        ),
-        "fields": [
-            {
-                "id": "api_key",
-                "label": "Clé API Semantic Scholar (Optionnelle)",
-                "type": "password",
-                "secret": True,
-                "required": False,
-                "help": (
-                    "Optionnelle : augmente les quotas Semantic Scholar. "
-                    "Sans clé, arXiv et World Bank restent actifs en Open Data."
-                ),
-            }
         ],
     },
     "google_workspace": {
@@ -323,6 +304,10 @@ SERVICE_SCHEMAS = {
         "account_label": "Alias du serveur",
         "account_placeholder": "ex: mcp-crm, docs-interne",
         "account_default": "",
+        "modal_hint": (
+            "Demandez à ECHO dans le chat les valeurs à saisir pour le serveur MCP souhaité "
+            "(ne lui communiquez jamais vos clés secrètes)."
+        ),
         "user_required_instructions": (
             "Renseigner l'URL HTTP/HTTPS complète du serveur MCP distant ainsi que son protocole de transport "
             "('sse' ou 'streamable_http'). Le endpoint doit être joignable directement depuis le conteneur "
@@ -362,23 +347,30 @@ SERVICE_SCHEMAS = {
             },
             {
                 "id": "headers",
-                "label": "En-têtes HTTP (JSON optionnel)",
-                "type": "textarea_secret",
+                "label": "En-têtes HTTP (optionnel)",
+                "type": "kv_list",
                 "required": False,
                 "secret": True,
-                "json_kind": "object",
-                "placeholder": '{"Authorization": "Bearer ..."}',
-                "help": "Optionnel : objet JSON d'en-têtes d'authentification (masqué à l'écran).",
+                "key_placeholder": "Authorization",
+                "value_placeholder": "Bearer ...",
+                "help": (
+                    "Couples Clé / Valeur d'authentification envoyés au serveur distant "
+                    "(chiffrés et masqués)."
+                ),
             },
         ],
     },
     "stdio_mcp": {
         "category": "mcp_ephemeral",
-        "name": "Serveurs MCP Locaux (Stdio)",
+        "name": "Serveurs MCP à la demande (npx / uvx)",
         "optional_only": False,
         "account_label": "Alias du serveur",
         "account_placeholder": "ex: fetch, postgres, github",
         "account_default": "",
+        "modal_hint": (
+            "Demandez à ECHO dans le chat les valeurs à saisir pour le serveur MCP souhaité "
+            "(ne lui communiquez jamais vos clés secrètes)."
+        ),
         "user_required_instructions": (
             "Les serveurs MCP Stdio s'exécutent de façon isolée dans le conteneur echo-mcp-broker "
             "(via npx Node 22 ou uvx Python), sans accès au disque local Windows de l'Utilisateur. "
@@ -406,23 +398,25 @@ SERVICE_SCHEMAS = {
             },
             {
                 "id": "args",
-                "label": "Arguments CLI (Tableau JSON)",
+                "label": "Arguments",
                 "type": "text",
                 "required": True,
                 "secret": False,
-                "json_kind": "array",
-                "placeholder": '["-y", "@modelcontextprotocol/server-postgres", "postgresql://..."]',
-                "help": "Tableau JSON strict des arguments passés à la commande.",
+                "placeholder": "ex: -y @modelcontextprotocol/server-github",
+                "help": "Arguments séparés par des espaces (ex: -y @scope/package).",
             },
             {
                 "id": "env",
-                "label": "Variables d'environnement (JSON optionnel)",
-                "type": "textarea_secret",
+                "label": "Variables d'environnement (optionnel)",
+                "type": "kv_list",
                 "required": False,
                 "secret": True,
-                "json_kind": "object",
-                "placeholder": '{"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_..."}',
-                "help": "Optionnel : objet JSON de variables d'environnement injectées au processus (masqué).",
+                "key_placeholder": "GITHUB_PERSONAL_ACCESS_TOKEN",
+                "value_placeholder": "Valeur secrète...",
+                "help": (
+                    "Couples Clé / Valeur injectés au démarrage du serveur MCP "
+                    "(chiffrés et masqués)."
+                ),
             },
         ],
     },
@@ -509,13 +503,14 @@ SERVICE_SCHEMAS = {
         "category": "orchestration",
         "name": "Secrets de Workflows n8n",
         "optional_only": False,
-        "account_label": "Nom de la macro (__ECHO_SECRET_<NOM>__)",
-        "account_placeholder": "ex: STRIPE_API_KEY, NOTION_TOKEN",
+        "account_label": "Identifiant court",
+        "account_placeholder": "ex: stripe, notion, slack",
         "account_default": "",
         "account_pattern": "^[A-Z0-9_]+$",
-        "account_help": (
-            "Majuscules, chiffres et underscores uniquement "
-            "(utilisé sous la forme __ECHO_SECRET_<NOM>__ dans n8n)."
+        "account_help": "Lettres, chiffres et underscores (converti automatiquement en majuscules).",
+        "modal_hint": (
+            "ECHO sélectionne automatiquement ce secret grâce à son rôle lors de la "
+            "création d'un workflow, sans jamais voir sa valeur."
         ),
         "user_required_instructions": (
             "Le moteur n8n interne est déjà authentifié automatiquement. Ce service sert uniquement à stocker "
@@ -538,7 +533,7 @@ SERVICE_SCHEMAS = {
                 "type": "password",
                 "required": True,
                 "secret": True,
-                "help": "Valeur brute substituée à la macro __ECHO_SECRET_<NOM>__ lors de l'exécution du workflow.",
+                "help": "Clé API ou jeton injecté côté serveur lors de l'exécution du workflow.",
             },
         ],
     },

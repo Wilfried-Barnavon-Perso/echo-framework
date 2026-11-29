@@ -1,7 +1,7 @@
 ---
 domain_id: identity_and_api_mcp
-version: 6.26.5.1
-updated_at: 2026-11-28
+version: 6.26.7.1
+updated_at: 2026-11-29
 name: Coffre-Fort d'Identités (Identity Vault), Client API HTTP & Protocole MCP
 description: Découverte et gestion des secrets/comptes chiffrés (AES-256-GCM) (Identity Vault), requêtes HTTP universelles (call_api), instanciation/exécution sur les serveurs MCP et stratégies par service.
 tools: [list_identities_services, list_identities, manage_identity, call_api, list_mcp_functions, call_mcp_function, upload_file_to_drive]
@@ -32,10 +32,10 @@ L'Identity Vault centralise les identifiants d'API, secrets d'orchestration N8N 
   - **Protection des secrets sensibles (MPSI)** : Il est **ABSOLUMENT INTERDIT** de demander à L'Utilisateur de saisir des secrets sensibles (mots de passe, clés privées, tokens en clair) dans le chat. Pour tout secret sensible, Le Modèle DOIT guider L'Utilisateur vers l'onglet **Coffre & Identité**.
   - **Serveurs Distants (`mcp_remote`, exclusivement `service="remote_mcp"`)** :
     - Clés requises : `"url"`, `"transport"` (`"sse"` ou `"streamable_http"`), `"description"`.
-    - Clé optionnelle : `"headers"` (chaîne JSON d'en-têtes HTTP, ex: `'{"Authorization": "Bearer XXX"}'`).
-  - **Serveurs Locaux Éphémères Stdio (`mcp_ephemeral`, `service="stdio_mcp"`)** :
-    - Clés requises : `"command"` (`"uvx"` ou `"npx"`), `"args"` (tableau JSON de paramètres, ex: `'["-y", "@modelcontextprotocol/server-postgres"]'`), `"description"`.
-    - Clé optionnelle : `"env"` (chaîne JSON de variables d'environnement, ex: `'{"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_..."}'`).
+    - Clé optionnelle : `"headers"` (paires Clé/Valeur ou objet JSON d'en-têtes HTTP, ex: `{"Authorization": "Bearer XXX"}`, chiffrés et masqués dans l'interface).
+  - **Serveurs à la demande (`mcp_ephemeral`, `service="stdio_mcp"` — `Serveurs MCP à la demande (npx / uvx)`)** :
+    - Clés requises : `"command"` (`"uvx"` ou `"npx"`), `"args"` (chaîne d'arguments CLI séparés par des espaces ex: `"-y @modelcontextprotocol/server-github"`, ou tableau JSON ex: `'["-y", "@modelcontextprotocol/server-postgres"]'`), `"description"`.
+    - Clé optionnelle : `"env"` (paires Clé/Valeur ou objet JSON de variables d'environnement, ex: `{"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_..."}`, chiffrées et masquées dans l'interface).
   - **Secrets de Workflows n8n (`orchestration`, `service="n8n_workflows"`)** :
     - `account_id` : Nom de macro respectant strictement `^[A-Z0-9_]+$` (utilisé sous la forme `__ECHO_SECRET_<NOM>__`).
     - Clés : `"description"` et `"value"`. Conformément au MPSI, tout secret sensible DOIT être saisi directement par L'Utilisateur dans l'onglet **Coffre & Identité**.
@@ -52,7 +52,7 @@ L'outil MCP route dynamiquement les requêtes vers les serveurs (`mcp_native`, `
 ### Séquence d'Exécution MCP
 1. **Découverte des Schémas (`list_mcp_functions`)** :
    - `list_mcp_functions(service="...", account_id=None, query=None)` : `service` DOIT correspondre à un identifiant valide issu de `list_identities_services()`.
-   - **Gestion multi-comptes (`account_id`)** : En multi-comptes dans l'Identity Vault, omettre `account_id` (`account_id=None`) sélectionne automatiquement le premier compte en base sans lever d'erreur ; l'erreur structurée retournant `available_accounts` n'est déclenchée que lorsqu'un `account_id` explicite est introuvable. Par conséquent, Le Modèle **DOIT** préalablement appeler `list_identities(service=...)` et passer explicitement `account_id`. Il est **ABSOLUMENT INTERDIT** d'injecter `account_id` dans le dictionnaire `arguments` d'outils non compatibles comme ceux de Google Workspace.
+   - **Gestion multi-comptes (`account_id`)** : En présence de `0` ou `1` compte pour un service, `account_id` peut être omis (repli automatique sur l'unique compte ou mode Open Data). Dès que **`> 1` comptes** existent pour un service dans l'Identity Vault, `account_id` est **strictement obligatoire** : omettre `account_id` déclenche une erreur structurée listant `available_accounts` afin d'éviter toute sélection silencieuse ambiguë. Par conséquent, Le Modèle **DOIT** préalablement appeler `list_identities(service=...)` et passer explicitement `account_id`. Il est **ABSOLUMENT INTERDIT** d'injecter `account_id` dans le dictionnaire `arguments` d'outils non compatibles comme ceux de Google Workspace.
    - `query` (optionnel) filtre le catalogue retourné par mots-clés (sur le nom et la description des outils) et compacte les schémas d'entrée : Le Modèle DOIT utiliser `query` sur les serveurs volumineux (`google_workspace`, `microsoft_365`).
    - Si le statut retourné indique qu'une configuration est requise, Le Modèle DOIT configurer d'abord les identifiants du service via `manage_identity` (ou guider vers l'onglet **Coffre & Identité**).
 2. **Appel d'une Fonction (`call_mcp_function`)** :
@@ -144,8 +144,9 @@ L'outil MCP route dynamiquement les requêtes vers les serveurs (`mcp_native`, `
 - **Identifiants Optionnels (Identity Vault)** : `APEC_DATADOME_COOKIE` (cookie `datadome`), `FRANCE_TRAVAIL_CLIENT_ID` / `FRANCE_TRAVAIL_CLIENT_SECRET`, `WTTJ_ALGOLIA_API_KEY` (LinkedIn, APEC et WTTJ fonctionnent en Open Data sans clé).
 
 ### 3.4 Recherche Scientifique & Indicateurs Macro (`academic`)
+- **Connecteur Open Data natif** : `academic` fonctionne nativement en Open Data pur sans aucune entrée dans le Coffre (`list_identities_services` le retourne avec `auth_required: false`, sans carte dédiée dans l'onglet **Coffre & Identité**). Le Modèle DOIT appeler directement `list_mcp_functions` / `call_mcp_function` avec `service="academic"`.
 - **Outils disponibles** :
-  - `search_academic_papers(query, domain="computer_science")` : Interroge **arXiv et Semantic Scholar** en Open Data sans clé (avec clé API optionnelle `api_key` Semantic Scholar dans l'Identity Vault pour augmenter les quotas). Le Modèle DOIT formuler des requêtes conceptuelles en anglais (ex: `"retrieval augmented generation memory consolidation"`).
+  - `search_academic_papers(query, domain="computer_science")` : Interroge **arXiv et Semantic Scholar** en Open Data pur sans clé API. Le Modèle DOIT formuler des requêtes conceptuelles en anglais (ex: `"retrieval augmented generation memory consolidation"`).
   - `get_macro_indicators(country_code)` : Récupère les indicateurs macroéconomiques depuis World Bank.
 
 ### 3.5 Entreprises & Annonces Légales (`corporate`)

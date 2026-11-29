@@ -1,18 +1,19 @@
 # Copyright (c) 2025-2026 Wilfried BARNAVON
 # SPDX-License-Identifier: Apache-2.0
-# VERSION : 6.26.5.1
+# VERSION : 6.26.7.1
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.7.1: Support args CLI shlex.split, isolation cache par account_id et copie défensive headers.
 # 6.26.5.1: Durcissement stdio_mcp (args/env JSON) et remote_mcp (transport/headers JSON, User-Agent Broker).
 # 6.7.18.1: Suppression injection aveugle account_id dans args et propagation account_id/credentials/cache_key aux hooks provider.  # noqa: E501
 # 5.239.11.1: before_tool_call/sync_credentials avant _get_or_create_session (Graph Zéro-Stdio) et account_id.
 # 5.239.10.1: Timeout MCP_TOOL_CALL_TIMEOUT (55s) avec éviction, verrous par cache_key et clé indexée sur cred_hash.
-# 5.231.37.1: Propagation de chat_id aux hooks before_tool_call et after_tool_call de MCPServiceProvider.
 
 import asyncio
 import json
 import httpx
 import os
+import shlex
 import hashlib
 import logging
 from contextlib import AsyncExitStack
@@ -132,9 +133,15 @@ def _get_session_lock(cache_key: str) -> asyncio.Lock:
     return lock
 
 
-def _build_cache_key(user_id: str, service: str, credentials_str: str) -> tuple[str, str]:
+def _build_cache_key(
+    user_id: str,
+    service: str,
+    credentials_str: str,
+    account_id: Optional[str] = None,
+) -> tuple[str, str]:
+    safe_acc = (str(account_id).strip() if account_id else "") or "default"
     cred_hash = hashlib.md5((credentials_str or "").encode()).hexdigest()
-    return f"{user_id}_{service}_{cred_hash[:12]}", cred_hash
+    return f"{user_id}_{service}_{safe_acc}_{cred_hash[:12]}", cred_hash
 
 
 def _parse_and_validate_credentials(service: str, credentials_str: str) -> tuple[dict, dict]:
@@ -204,16 +211,24 @@ async def _open_transport(
 
             args_raw = credentials.get("args", "[]")
             if isinstance(args_raw, str):
-                if args_raw.strip():
+                stripped = args_raw.strip()
+                if not stripped:
+                    parsed_args = []
+                elif stripped.startswith("["):
                     try:
-                        parsed_args = json.loads(args_raw)
+                        parsed_args = json.loads(stripped)
                     except json.JSONDecodeError as exc:
                         raise ValueError(
                             "Le champ 'args' de stdio_mcp doit être un tableau JSON valide "
                             '(ex: ["-y", "@modelcontextprotocol/server-fetch"]).'
                         ) from exc
                 else:
-                    parsed_args = []
+                    try:
+                        parsed_args = shlex.split(stripped, posix=True)
+                    except ValueError as exc:
+                        raise ValueError(
+                            "Arguments CLI stdio_mcp invalides (guillemets non fermés)."
+                        ) from exc
             else:
                 parsed_args = args_raw
 
@@ -286,6 +301,7 @@ async def _open_transport(
                 '(ex: {"Authorization": "Bearer XXX"}).'
             )
 
+        headers = {str(k): str(v) for k, v in headers.items() if v is not None and str(k).strip()}
         headers_lower = {k.lower(): v for k, v in headers.items()}
         if "user-agent" not in headers_lower:
             headers["User-Agent"] = "echo-mcp-broker/6.26 linux/amd64"
@@ -313,8 +329,9 @@ async def _get_or_create_session(
     user_id: str, service: str, credentials_str: str, account_id: str = None
 ) -> tuple[ClientSession, str]:
     """Récupère une session MCP existante ou en initialise une nouvelle via l'alias."""
-    del account_id
-    cache_key, cred_hash = _build_cache_key(user_id, service, credentials_str)
+    cache_key, cred_hash = _build_cache_key(
+        user_id, service, credentials_str, account_id=account_id
+    )
 
     async with _get_session_lock(cache_key):
         holder = _SESSIONS.get(cache_key)
@@ -368,7 +385,7 @@ async def proxy_mcp_request(payload: dict) -> dict:
         raise ValueError("Paramètres 'service' ou 'rpc_request.method' manquants.")
 
     _, credentials_dict = _parse_and_validate_credentials(service, credentials)
-    cache_key_preview, _ = _build_cache_key(user_id, service, credentials)
+    cache_key_preview, _ = _build_cache_key(user_id, service, credentials, account_id=account_id)
     provider = get_service_provider(service)
     await provider.sync_credentials(user_id, credentials_dict)
 

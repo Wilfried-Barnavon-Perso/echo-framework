@@ -264,27 +264,29 @@
         </li>
       </ul>
 
-      <h3>4. MCP Broker &amp; Identity Vault (<code>echo_mcp_tool.py</code> v6.26.5.1, <code>23-docker-mcp-broker</code>
+      <h3>4. MCP Broker &amp; Identity Vault (<code>echo_mcp_tool.py</code> v6.26.8.1, <code>23-docker-mcp-broker</code>
         &amp; <code>echo_crypto.py</code> v6.22.1.1)</h3>
       <ul>
-        <li><strong>Proxy &amp; Providers (<code>server.py</code> v6.26.5.1, <code>m5_providers.py</code> v6.11.0.1,
-            <code>m5_proxy_mcp.py</code> v6.26.5.1)</strong> : Exposition StreamableHTTP/REST sans accès BDD ;
+        <li><strong>Proxy &amp; Providers (<code>server.py</code> v6.26.8.1, <code>m5_providers.py</code> v6.11.0.1,
+            <code>m5_proxy_mcp.py</code> v6.26.7.1)</strong> : Exposition StreamableHTTP/REST sans accès BDD ;
           propagation par en-têtes ASGI <code>x-openwebui-user-id</code>, <code>x-openwebui-chat-id</code>,
           <code>x-echo-credentials</code>. Cache de sessions <code>_SessionHolder</code> indexé sur
-          <code>(user_id, service, cred_hash[:12])</code> (start <code>60s</code>, call <code>55s</code>, close
-          <code>15s</code>). Validation JSON stricte sur <code>stdio_mcp</code> (incluant variables d'environnement
-          <code>env</code> optionnelles) et <code>remote_mcp</code>.</li>
-        <li><strong>Catalogue des 9 Services (<code>SERVICE_SCHEMAS</code>)</strong> : <code>mcp_native</code>
+          <code>(user_id, service, account_id, cred_hash[:12])</code> (start <code>60s</code>, call <code>55s</code>,
+          close <code>15s</code>). Parsing CLI <code>shlex.split</code> ou tableau JSON sur <code>stdio_mcp</code> et
+          validation stricte des paires Clé/Valeur (<code>env</code>, <code>headers</code>) sur
+          <code>stdio_mcp</code> et <code>remote_mcp</code>.</li>
+        <li><strong>Catalogue des 8 Services (<code>SERVICE_SCHEMAS</code>)</strong> : <code>mcp_native</code>
           (<code>corporate</code> Open Data + BODACC DILA v2.1 + Pappers/Sirene optionnels,
-          <code>jobs_omnisearch</code>, <code>academic</code> arXiv/World Bank/Semantic Scholar),
-          <code>mcp_resident</code> (<code>google_workspace</code>, <code>microsoft_365</code>), <code>mcp_remote</code>
+          <code>jobs_omnisearch</code> Open Data + clés optionnelles), <code>mcp_resident</code>
+          (<code>google_workspace</code>, <code>microsoft_365</code>), <code>mcp_remote</code>
           (<code>remote_mcp</code>), <code>mcp_ephemeral</code> (<code>stdio_mcp</code> via
           <code>npx</code>/<code>uvx</code> sous Node.js 22.x LTS) et <code>orchestration</code> (<code>ssh</code>,
-          <code>n8n_workflows</code> macros <code>__ECHO_SECRET_&lt;NOM&gt;__</code>). Transfert Cloud
+          <code>n8n_workflows</code> macros <code>__ECHO_SECRET_&lt;NOM&gt;__</code>), complétés par le connecteur
+          <code>academic</code> (arXiv, Semantic Scholar, World Bank) actif en Open Data pur hors Coffre. Transfert Cloud
           <code>upload_file_to_drive</code> en streaming résumable par tranches PPCM de <strong>5 MiB</strong> (jusqu'à
           4 Go). Routage automatique des fichiers téléchargés vers <code>25-docker-download-broker</code>.</li>
-        <li><strong>Chiffrement AEAD du Coffre (<code>identity_vault_tool.py</code> v6.26.5.1 &amp;
-            <code>routers/vault.py</code> v6.26.5.1)</strong> : Chiffrement applicatif au niveau champ
+        <li><strong>Chiffrement AEAD du Coffre (<code>identity_vault_tool.py</code> v6.26.7.1 &amp;
+            <code>routers/vault.py</code> v6.26.6.1)</strong> : Chiffrement applicatif au niveau champ
           <strong>AES-256-GCM</strong> (<code>enc:v1:&lt;nonce_b64&gt;:&lt;ciphertext_b64&gt;:&lt;tag_b64&gt;</code>)
           dans <code>identity.db::identity_vault</code>, clé par utilisateur dérivée via <strong>HKDF-SHA256</strong>
           (<code>salt=user_id</code>, <code>info=b"echo-identity-vault"</code>) depuis
@@ -301,7 +303,7 @@
       <a href="15_deploiement.html">15. Déploiement &amp; Infra &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.26.7 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.26.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

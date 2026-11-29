@@ -4,16 +4,16 @@
 """
 title: ECHO Echo State Manager
 author: Wilfried BARNAVON
-version: 6.26.5.1
+version: 6.26.7.1
 description: Gestionnaire d'état SQLite et RAG.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.7.1: Ajout KV_SECRET_FIELD_IDS, projection secret_kv_keys sans fuite et fusion granulaire Clé/Valeur dans EchoStateManager.  # noqa: E501
 # 6.26.5.1: Ajout SAFE_PUBLIC_VAULT_FIELD_IDS, list_vault_entries_safe, merge_vault_credential_update et raise_on_error.
 # 6.23.2.1: Ajout de delete_thread_step(sub_sid, step_index) sous _write_tx pour le rollback atomique des étapes orphelines.
 # 6.21.9.1: Notification bump_cognition_seq(self.chat_id) dans delete_thread pour rafraîchissement temps réel via WS.
 # 6.18.23.1: Support de parent_id avec COALESCE dans save_message_shadow/save_shadow, ajout de sync_shadow_parent_ids et remontée causale get_shadow_branch_lineage.
-# 6.10.0.1: Recherche étendue à storage_path dans get_resources, ajout de _detach_or_delete_codex_rows, delete_codex_prefix_resources et relocate_codex_resources (préservation des uploads Vault sur suppression/déplacement).
 import contextlib
 import functools
 import os
@@ -65,6 +65,8 @@ SAFE_PUBLIC_VAULT_FIELD_IDS = frozenset(
         "FRANCE_TRAVAIL_CLIENT_ID",
     }
 )
+
+KV_SECRET_FIELD_IDS = frozenset({"env", "headers"})
 
 
 def _session_scope(default_return: Any = None):
@@ -571,6 +573,23 @@ class EchoStateManager:
             if raise_on_error:
                 raise
 
+    @staticmethod
+    def _coerce_kv_dict(raw_val: Any) -> Optional[Dict[str, str]]:
+        """Normalise un dict ou une chaîne JSON dict en dictionnaire {clé: valeur}."""
+        d = None
+        if isinstance(raw_val, dict):
+            d = raw_val
+        elif isinstance(raw_val, str) and raw_val.strip():
+            try:
+                parsed = json.loads(raw_val)
+                if isinstance(parsed, dict):
+                    d = parsed
+            except Exception:
+                d = None
+        if not isinstance(d, dict):
+            return None
+        return {str(k).strip(): str(v) for k, v in d.items() if str(k).strip() and v is not None}
+
     def list_vault_entries_safe(self) -> List[Dict[str, Any]]:
         """Liste les entrées du Vault avec projection sûre des champs publics (sans aucun secret)."""
         entries: List[Dict[str, Any]] = []
@@ -590,6 +609,7 @@ class EchoStateManager:
                         except Exception:
                             parsed = None
 
+                    secret_kv_keys: Dict[str, List[str]] = {}
                     if isinstance(parsed, dict):
                         is_structured = True
                         public_fields: Dict[str, Any] = {}
@@ -597,7 +617,15 @@ class EchoStateManager:
                         for k, v in parsed.items():
                             if v is None or str(v).strip() == "":
                                 continue
-                            if k in SAFE_PUBLIC_VAULT_FIELD_IDS:
+                            if k in KV_SECRET_FIELD_IDS:
+                                kv_d = self._coerce_kv_dict(v)
+                                non_empty = sorted(
+                                    sk for sk, sv in (kv_d or {}).items() if str(sv).strip() != ""
+                                )
+                                if non_empty:
+                                    secret_kv_keys[str(k)] = non_empty
+                                    configured_secret_fields.append(str(k))
+                            elif k in SAFE_PUBLIC_VAULT_FIELD_IDS:
                                 public_fields[str(k)] = (
                                     json.dumps(v).decode("utf-8") if isinstance(v, (list, dict)) else str(v)
                                 )
@@ -616,6 +644,7 @@ class EchoStateManager:
                             "is_structured": is_structured,
                             "public_fields": public_fields,
                             "configured_secret_fields": sorted(configured_secret_fields),
+                            "secret_kv_keys": secret_kv_keys,
                         }
                     )
         except EchoDbMissingError:
@@ -667,9 +696,25 @@ class EchoStateManager:
 
             if isinstance(existing_dict, dict) and isinstance(incoming_dict, dict):
                 merged = dict(existing_dict)
-                for cf in (clear_fields or []):
+                clear_set = set(clear_fields or [])
+                for cf in clear_set:
                     merged.pop(cf, None)
                 for k, v in incoming_dict.items():
+                    if k in KV_SECRET_FIELD_IDS and k not in clear_set:
+                        ex_kv = self._coerce_kv_dict(existing_dict.get(k)) or {}
+                        in_kv = self._coerce_kv_dict(v)
+                        if in_kv is not None:
+                            new_kv: Dict[str, str] = {}
+                            for sub_k, sub_v in in_kv.items():
+                                if str(sub_v).strip() != "":
+                                    new_kv[sub_k] = str(sub_v)
+                                elif sub_k in ex_kv:
+                                    new_kv[sub_k] = ex_kv[sub_k]
+                            if new_kv:
+                                merged[k] = new_kv
+                            else:
+                                merged.pop(k, None)
+                            continue
                     if v is not None and str(v).strip() != "":
                         merged[k] = v
                 final_plain = json.dumps(merged).decode("utf-8")

@@ -3,16 +3,16 @@
 """
 title: ECHO Identity Vault Tool
 author: ECHO
-version: 6.26.5.1
+version: 6.26.7.1
 description: Outil permettant à l'Agent de gérer le Identity Vault (ajout/suppression de serveurs distants ou N8N).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.7.1: Annonce academic Open Data dans catalogue, message list_identities(academic) et masquage KV_SECRET_FIELD_IDS.  # noqa: E501
 # 6.26.5.1: Masquage SAFE_PUBLIC_VAULT_FIELD_IDS, remote_mcp/stdio_mcp, libellés n8n_workflows et raise_on_error=True.
 # 6.20.3.1: Migration des confirmations manage_identity (add/update/delete) vers events.confirm (Markdown).
 # 6.10.0.1: Mutualisation du blocage headless/automatisation via get_headless_block_reason dans manage_identity.
 # 5.233.0.1: Généralisation de l'encapsulation @echo_tool sur les 3 outils et typage du schéma de sortie IdentityServicesCatalogOutput.
-# 5.231.21.2: Délégation CRUD chiffré à EchoStateManager, masquage des secrets bruts dans list_identities, schéma n8n_workflows et échappement HTML.
 import sys
 import json
 from typing import Any, Dict, List, Literal, Union
@@ -20,7 +20,11 @@ from pydantic import BaseModel
 
 sys.path.append("/app/backend/echo_libs")
 from echo_core import echo_tool  # noqa: E402
-from echo_state_manager import EchoStateManager, SAFE_PUBLIC_VAULT_FIELD_IDS  # noqa: E402
+from echo_state_manager import (  # noqa: E402
+    EchoStateManager,
+    KV_SECRET_FIELD_IDS,
+    SAFE_PUBLIC_VAULT_FIELD_IDS,
+)
 from echo_events import EchoEvents  # noqa: E402
 from echo_constants import get_headless_block_reason  # noqa: E402
 
@@ -80,6 +84,16 @@ class Tools:
                     svc_data["user_required_instructions"] = data["user_required_instructions"]
                 available_services_list.append(svc_data)
 
+        if "academic" not in schemas and category_filter in ("all", "mcp_native"):
+            available_services_list.append(
+                {
+                    "service": "academic",
+                    "category": "mcp_native",
+                    "name": "Academic (arXiv, Semantic Scholar & World Bank)",
+                    "auth_required": False,
+                }
+            )
+
         state = self._init_vault(__user__["id"])
         services = state.list_vault_services()
 
@@ -125,6 +139,11 @@ class Tools:
             result.append(f"[Compte: {account} : {desc}]")
 
         if not result:
+            if service == "academic":
+                return (
+                    "[academic] Connecteur Open Data actif nativement sans identifiant requis "
+                    "(utilisez directement list_mcp_functions / call_mcp_function)."
+                )
             return f"Aucun compte trouvé pour '{service}'."
         return f"[{service}] " + ", ".join(result)
 
@@ -157,10 +176,30 @@ class Tools:
             try:
                 payload_dict = json.loads(credentials_json)
                 if isinstance(payload_dict, dict):
-                    items = [
-                        f"- *{k}* : {_inline_code(v) if k in SAFE_PUBLIC_VAULT_FIELD_IDS else '`[SECRET MASQUÉ]`'}"
-                        for k, v in payload_dict.items()
-                    ]
+                    items = []
+                    for k, v in payload_dict.items():
+                        if k in KV_SECRET_FIELD_IDS:
+                            sub_dict = None
+                            if isinstance(v, dict):
+                                sub_dict = v
+                            elif isinstance(v, str) and v.strip():
+                                try:
+                                    parsed_sub = json.loads(v)
+                                    if isinstance(parsed_sub, dict):
+                                        sub_dict = parsed_sub
+                                except Exception:
+                                    sub_dict = None
+                            if sub_dict:
+                                kv_fmt = ", ".join(
+                                    f"{_inline_code(sk)}: `[MASQUÉ]`" for sk in sub_dict
+                                )
+                            else:
+                                kv_fmt = "`[MASQUÉ]`"
+                            items.append(f"- *{k}* : {kv_fmt}")
+                        elif k in SAFE_PUBLIC_VAULT_FIELD_IDS:
+                            items.append(f"- *{k}* : {_inline_code(v)}")
+                        else:
+                            items.append(f"- *{k}* : `[SECRET MASQUÉ]`")
                     payload_md = "\n".join(items)
                 else:
                     payload_md = "`[SECRET BRUT MASQUÉ]`"

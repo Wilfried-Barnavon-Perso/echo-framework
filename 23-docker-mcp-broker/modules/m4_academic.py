@@ -4,11 +4,12 @@
 """
 ================================================================================
 MODULE : ECHO - M4 ACADEMIC
-VERSION : 6.26.5.1
+VERSION : 6.26.7.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.7.1: Passage en Open Data pur sans lecture credentials_var/api_key.
 # 6.26.5.1: Parallélisation arXiv + Semantic Scholar (déduplication) et normalisation country_code World Bank.
 # 5.229.1.1: Ajout de l'import manquant xml.etree.ElementTree (ET).
 # 5.228.9.1: Fallback d'import MCPServer (compatibilité MCP 1.x et 2.x).
@@ -24,8 +25,6 @@ try:
     from mcp.server import MCPServer
 except ImportError:
     from mcp.server.fastmcp import FastMCP as MCPServer
-
-from core.security import credentials_var
 
 logger = logging.getLogger(__name__)
 
@@ -67,15 +66,13 @@ async def _fetch_arxiv(query: str) -> list[dict]:
     return results
 
 
-async def _fetch_semantic_scholar(query: str, api_key: str) -> list[dict]:
+async def _fetch_semantic_scholar(query: str) -> list[dict]:
     """Interroge Semantic Scholar Graph API (tolérant aux erreurs/429 isolées)."""
-    headers = {"x-api-key": api_key} if api_key else {}
     try:
         async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
             response = await client.get(
                 "https://api.semanticscholar.org/graph/v1/paper/search",
                 params={"query": query, "limit": 5, "fields": "title,authors,year,abstract,url"},
-                headers=headers,
             )
             response.raise_for_status()
             data = response.json()
@@ -107,12 +104,10 @@ def register_academic_tools(mcp: MCPServer):
     async def search_academic_papers(query: str, domain: str = "computer_science") -> str:
         """Cherche des papiers de recherche en parallèle (arXiv + Semantic Scholar)."""
         _ = domain
-        creds = credentials_var.get() or {}
-        api_key = str(creds.get("api_key") or creds.get("semantic_scholar_key") or "").strip()
 
         arxiv_res, s2_res = await asyncio.gather(
             _fetch_arxiv(query),
-            _fetch_semantic_scholar(query, api_key),
+            _fetch_semantic_scholar(query),
             return_exceptions=True,
         )
 

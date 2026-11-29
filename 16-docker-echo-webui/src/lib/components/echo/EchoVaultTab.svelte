@@ -26,11 +26,34 @@
 	let newService = '';
 	let newAccountId = '';
 	let newSecret = '';
+	type KvRow = { id: string; key: string; value: string; revealed: boolean; stored: boolean };
+
 	let dynamicValues: Record<string, string> = {};
+	let kvRows: Record<string, KvRow[]> = {};
+	let kvSeq = 0;
 	let revealedFields: Record<string, boolean> = {};
 	let clearFields: Record<string, boolean> = {};
 	let isSaving = false;
 	let isDeleting = false;
+
+	const nextKvRowId = (): string => `kv-${++kvSeq}-${Date.now()}`;
+
+	const addKvRow = (fieldId: string) => {
+		kvRows = {
+			...kvRows,
+			[fieldId]: [
+				...(kvRows[fieldId] ?? []),
+				{ id: nextKvRowId(), key: '', value: '', revealed: false, stored: false }
+			]
+		};
+	};
+
+	const removeKvRow = (fieldId: string, rowId: string) => {
+		kvRows = {
+			...kvRows,
+			[fieldId]: (kvRows[fieldId] ?? []).filter((r) => r.id !== rowId)
+		};
+	};
 
 	const VAULT_FIELD_CLASS =
 		'w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white font-mono focus:outline-none focus:ring-1 focus:ring-amber-500 disabled:opacity-60 disabled:cursor-not-allowed';
@@ -38,12 +61,13 @@
 	const N8N_FALLBACK_SCHEMA: EchoVaultServiceSchema = {
 		name: 'Secrets de Workflows n8n',
 		category: 'orchestration',
-		account_label: 'Nom de la macro (__ECHO_SECRET_<NOM>__)',
-		account_placeholder: 'ex: STRIPE_API_KEY, NOTION_TOKEN',
+		modal_hint:
+			'ECHO sélectionne automatiquement ce secret grâce à son rôle lors de la création d’un workflow, sans jamais voir sa valeur.',
+		account_label: 'Identifiant court',
+		account_placeholder: 'ex: stripe, notion, slack',
 		account_default: '',
 		account_pattern: '^[A-Z0-9_]+$',
-		account_help:
-			'Majuscules, chiffres et underscores uniquement (utilisé sous la forme __ECHO_SECRET_<NOM>__ dans n8n).',
+		account_help: 'Lettres, chiffres et underscores (converti automatiquement en majuscules).',
 		fields: [
 			{ id: 'description', label: 'Rôle du secret', type: 'text', required: true, secret: false },
 			{
@@ -51,7 +75,8 @@
 				label: 'Valeur secrète (Clé API / Token)',
 				type: 'password',
 				required: true,
-				secret: true
+				secret: true,
+				help: 'Clé API ou jeton injecté côté serveur lors de l’exécution du workflow.'
 			}
 		]
 	};
@@ -136,10 +161,16 @@
 		newSecret = '';
 		const fields = schemas[serviceKey]?.fields ?? [];
 		const nextValues: Record<string, string> = {};
+		const nextKvRows: Record<string, KvRow[]> = {};
 		for (const f of fields) {
-			nextValues[f.id] = f.default ?? '';
+			if (f.type === 'kv_list') {
+				nextKvRows[f.id] = [];
+			} else {
+				nextValues[f.id] = f.default ?? '';
+			}
 		}
 		dynamicValues = nextValues;
+		kvRows = nextKvRows;
 		revealedFields = {};
 		showAddModal = true;
 	};
@@ -153,6 +184,7 @@
 		newAccountId = '';
 		newSecret = '';
 		dynamicValues = {};
+		kvRows = {};
 		revealedFields = {};
 		showAddModal = true;
 	};
@@ -170,15 +202,29 @@
 			selectedSchemaKey = entry.service;
 			const fields = schemas[entry.service]?.fields ?? [];
 			const nextValues: Record<string, string> = {};
+			const nextKvRows: Record<string, KvRow[]> = {};
 			for (const f of fields) {
-				nextValues[f.id] = isSecretField(f)
-					? ''
-					: (entry.public_fields?.[f.id] ?? f.default ?? '');
+				if (f.type === 'kv_list') {
+					const existingKeys = entry.secret_kv_keys?.[f.id] ?? [];
+					nextKvRows[f.id] = existingKeys.map((k) => ({
+						id: nextKvRowId(),
+						key: k,
+						value: '',
+						revealed: false,
+						stored: true
+					}));
+				} else {
+					nextValues[f.id] = isSecretField(f)
+						? ''
+						: (entry.public_fields?.[f.id] ?? f.default ?? '');
+				}
 			}
 			dynamicValues = nextValues;
+			kvRows = nextKvRows;
 		} else {
 			selectedSchemaKey = null;
 			dynamicValues = {};
+			kvRows = {};
 		}
 		showAddModal = true;
 	};
@@ -187,6 +233,7 @@
 		showAddModal = false;
 		revealedFields = {};
 		clearFields = {};
+		kvRows = {};
 		editingEntry = null;
 	};
 
@@ -205,11 +252,16 @@
 
 	const handleSaveSecret = async () => {
 		const targetService = (selectedSchemaKey || newService).trim();
-		const targetAccount = newAccountId.trim();
+		let targetAccount = newAccountId.trim();
 
 		if (!targetService || !targetAccount) {
 			toast.error('Veuillez renseigner le service et l’identifiant de compte.');
 			return;
+		}
+
+		if (targetService === 'n8n_workflows' && modalMode === 'create') {
+			targetAccount = targetAccount.toUpperCase().replace(/[\s-]+/g, '_');
+			newAccountId = targetAccount;
 		}
 
 		if (activeSchema?.account_pattern) {
@@ -234,9 +286,48 @@
 
 		let secretPayload = '';
 		if (isDynamicSchemaMode) {
-			const collected: Record<string, string> = {};
+			const collected: Record<string, any> = {};
 			for (const field of activeSchemaFields) {
 				const isClearing = Boolean(clearFields[field.id]);
+
+				if (field.type === 'kv_list') {
+					if (isClearing) {
+						continue;
+					}
+					const rows = kvRows[field.id] ?? [];
+					const kvObj: Record<string, string> = {};
+					for (const row of rows) {
+						const k = row.key.trim();
+						const val = row.value.trim();
+						if (!k && !val) {
+							continue;
+						}
+						if (!k) {
+							toast.error(`Le champ « ${field.label} » contient une valeur sans nom de clé.`);
+							return;
+						}
+						if (Object.prototype.hasOwnProperty.call(kvObj, k)) {
+							toast.error(`Le champ « ${field.label} » contient une clé dupliquée (« ${k} »).`);
+							return;
+						}
+						if (!row.stored && !val) {
+							toast.error(
+								`Veuillez saisir une valeur pour la clé « ${k} » dans « ${field.label} ».`
+							);
+							return;
+						}
+						kvObj[k] = row.stored && !val ? '' : val;
+					}
+					if (field.required && Object.keys(kvObj).length === 0) {
+						toast.error(`Le champ « ${field.label} » est obligatoire.`);
+						return;
+					}
+					if (modalMode === 'update' || Object.keys(kvObj).length > 0) {
+						collected[field.id] = kvObj;
+					}
+					continue;
+				}
+
 				const val = isClearing ? '' : (dynamicValues[field.id] ?? '').trim();
 				const isSec = isSecretField(field);
 				const preservedExistingSecret =
@@ -339,6 +430,7 @@
 			newAccountId = '';
 			newSecret = '';
 			dynamicValues = {};
+			kvRows = {};
 			if (targetService === 'ssh') {
 				void refreshEchoSshTargets(true);
 			}
@@ -450,7 +542,7 @@
 											<span class="text-[10px] px-1.5 py-0.5 rounded {configuredCount > 0
 												? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
 												: 'bg-gray-100 dark:bg-gray-800 text-gray-400'}">
-												{configuredCount} compte{configuredCount > 1 ? 's' : ''}
+												{configuredCount} configuré{configuredCount > 1 ? 's' : ''}
 											</span>
 										{/if}
 									</div>
@@ -466,7 +558,7 @@
 									{isOpenData
 										? 'Clés optionnelles'
 										: configuredCount > 0
-											? '+ Ajouter un compte'
+											? '+ Ajouter'
 											: 'Configurer'}
 								</button>
 							</div>
@@ -560,6 +652,11 @@
 				</div>
 
 				<div role="group" class="space-y-3">
+					{#if activeSchema?.modal_hint}
+						<div class="px-3 py-2 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/40 text-amber-800 dark:text-amber-300 text-[11px]">
+							{activeSchema.modal_hint}
+						</div>
+					{/if}
 					{#if !selectedSchemaKey}
 						<div>
 							<label for="vault-service-input" class="block text-gray-600 dark:text-gray-400 mb-1 font-semibold">
@@ -687,6 +784,75 @@
 											<option value={opt.value}>{opt.label}</option>
 										{/each}
 									</select>
+								{:else if field.type === 'kv_list'}
+									<div class="space-y-2">
+										{#each kvRows[field.id] ?? [] as row (row.id)}
+											<div class="flex items-center gap-1.5">
+												<input
+													id={`vault-field-${field.id}-key-${row.id}`}
+													name={`echo-vault-${field.id}-key-${row.id}`}
+													type="text"
+													autocomplete="off"
+													autocorrect="off"
+													autocapitalize="off"
+													spellcheck="false"
+													data-lpignore="true"
+													data-1p-ignore
+													data-form-type="other"
+													disabled={Boolean(clearFields[field.id])}
+													class="w-2/5 px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white font-mono text-xs focus:outline-none focus:ring-1 focus:ring-amber-500 disabled:opacity-60"
+													placeholder={field.key_placeholder || 'Clé'}
+													bind:value={row.key}
+												/>
+												<input
+													id={`vault-field-${field.id}-val-${row.id}`}
+													name={`echo-vault-${field.id}-val-${row.id}`}
+													type="text"
+													autocomplete="off"
+													autocorrect="off"
+													autocapitalize="off"
+													spellcheck="false"
+													data-lpignore="true"
+													data-1p-ignore
+													data-form-type="other"
+													disabled={Boolean(clearFields[field.id])}
+													class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white font-mono text-xs focus:outline-none focus:ring-1 focus:ring-amber-500 disabled:opacity-60 {row.revealed ? '' : '[-webkit-text-security:disc]'}"
+													placeholder={row.stored
+														? 'Enregistrée — laisser vide pour conserver'
+														: (field.value_placeholder || 'Valeur')}
+													bind:value={row.value}
+												/>
+												<button
+													type="button"
+													class="px-1.5 py-1 text-[11px] text-amber-600 dark:text-amber-400 hover:underline shrink-0"
+													disabled={Boolean(clearFields[field.id])}
+													on:click={() => {
+														row.revealed = !row.revealed;
+														kvRows = kvRows;
+													}}
+												>
+													{row.revealed ? 'Masquer' : 'Afficher'}
+												</button>
+												<button
+													type="button"
+													class="px-1.5 py-1 text-xs text-gray-400 hover:text-red-500 shrink-0"
+													title="Supprimer cette ligne"
+													disabled={Boolean(clearFields[field.id])}
+													on:click={() => removeKvRow(field.id, row.id)}
+												>
+													✕
+												</button>
+											</div>
+										{/each}
+										<button
+											type="button"
+											class="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 transition"
+											disabled={Boolean(clearFields[field.id])}
+											on:click={() => addKvRow(field.id)}
+										>
+											+ Ajouter
+										</button>
+									</div>
 								{:else if field.type === 'password'}
 									<div class="space-y-1">
 										<div class="flex justify-end">

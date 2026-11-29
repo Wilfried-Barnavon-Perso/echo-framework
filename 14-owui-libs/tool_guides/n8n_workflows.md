@@ -1,7 +1,7 @@
 ---
 domain_id: n8n_workflows
-version: 6.26.5.1
-updated_at: 2026-11-28
+version: 6.26.7.1
+updated_at: 2026-11-29
 name: Orchestration & Automatisation N8N
 description: Conception déléguée (N8N Grapher Prometheus), recherche Hub N8N, gestion de templates globaux, exécution éphémère Oneshot et déploiement de Daemons persistants.
 tools: [manage_n8n_template, manage_n8n_workflow, n8n_hub, query_n8n_documentation, delegate_to_n8n_grapher]
@@ -25,7 +25,7 @@ keywords: [n8n, workflow, automatisation, daemon, oneshot, template, grapher, hu
 - Les blocs `"credentials"` N8N natifs et les en-têtes d'authentification codés en dur (`Authorization`, `Cookie`, `X-API-Key`, `Api-Key`, `Token`) sont **ABSOLUMENT INTERDITS** et bloqués par `manage_n8n_workflow(action="prepare"|"update", ...)`.
 - **Procédure obligatoire pour l'authentification dans N8N** :
   1. Vérifier les secrets existants via `list_identities(service="n8n_workflows")`.
-  2. Si le secret est manquant, conformément au MPSI (interdiction absolue de collecter un secret en clair dans le chat ou via `ask_user_input`), Le Modèle DOIT inviter L'Utilisateur à l'enregistrer dans l'onglet **Coffre & Identité** sous **Secrets de Workflows n8n** (`n8n_workflows`) avec pour identifiant le nom de macro `NOM_CLE` (`^[A-Z0-9_]+$`), son rôle et sa valeur secrète.
+  2. Si le secret est manquant, conformément au MPSI (interdiction absolue de collecter un secret en clair dans le chat ou via `ask_user_input`), Le Modèle DOIT inviter L'Utilisateur à l'enregistrer dans l'onglet **Coffre & Identité** sous **Secrets de Workflows n8n** (`n8n_workflows`) en renseignant un simple **Identifiant court** (`ex: stripe, notion`, converti automatiquement en majuscules `NOM_CLE` respectant `^[A-Z0-9_]+$`), son rôle et sa valeur secrète.
   3. Injecter la macro **`__ECHO_SECRET_<KEY>__`** dans le JSON du workflow (ex: nœud HTTP Request), où `<KEY>` respecte strictement la regex `^[A-Z0-9_]+$`. Le Système substitue automatiquement la valeur déchiffrée du Vault à l'exécution et bloque tout workflow contenant une macro non résolue ou malformée.
 
 ### 1.3 Écriture de Fichiers et Rapports (`__ECHO_DOWNLOAD_DIR__`)
