@@ -508,6 +508,14 @@ export const deleteEchoCodexFile = async (
 	);
 };
 
+export interface EchoCodexVersionEntry {
+	hash: string;
+	hash_full: string;
+	message: string;
+	author?: string;
+	timestamp?: number;
+}
+
 export const getEchoCodexLog = async (
 	token: string,
 	chatId: string,
@@ -546,9 +554,11 @@ export const downloadEchoCodexFileBlob = async (
 	chatId: string,
 	workspace: string,
 	path: string,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	commit?: string
 ): Promise<Blob> => {
 	const searchParams = new URLSearchParams({ workspace, path });
+	if (commit) searchParams.append('commit', commit);
 	return echoFetchBlob(
 		`/codex/${encodeURIComponent(chatId)}/download?${searchParams.toString()}`,
 		token,

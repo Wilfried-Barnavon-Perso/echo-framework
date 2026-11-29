@@ -3,16 +3,16 @@
 """
 title: ECHO Codex Git Engine
 author: Wilfried BARNAVON
-version: 6.18.1.1
+version: 6.26.11.1
 description: Composant système interne : ECHO Codex Git Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.11.1: Filtrage de get_log(filename=...) sur les seuls commits modifiant réellement le blob du fichier (_file_changed_in_commit).
 # 6.18.1.1: Enrichissement de CodexRepo.detect_language (noms spéciaux Dockerfile/Containerfile/Makefile/CMakeLists/Jenkinsfile/.env, extensions CODEX_LANG_MAP et heuristique contenu shebang/HTML/XML/PHP/JSON/YAML).
 # 6.13.1.1: Support de la résolution et du transfert des clips vidéo browserviews (clip_filename dans metadata).
 # 6.10.0.1: Durcissement confinement/symlinks/O_NOFOLLOW (_open_regular_file_ro, _ensure_parent_dirs_safe), create_directory avec retour (rel, created), delete_file récursif sans commit vide, move_entry, list_directory récursif/borné + list_all_files, transfer_codex_entries (matrice, quotas, rollback, move Option A) et sync_codex_registry_save/delete/relocate.
 # 6.6.13.1: Ajout du paramètre include_files: bool = False à get_user_codex_chats pour détecter également les sessions possédant des fichiers dans files/.
-# 5.235.4.1: Exclusion systématique des flux binaires dans search_in_file et trace_history pour éliminer les faux positifs et ralentissements.
 # Couche pure, testable, sans dépendance OWUI/LLM/events.
 # desc.
 
@@ -948,7 +948,7 @@ class CodexRepo:
                 include = True
                 if filename:
                     safe_name = self._secure_path(filename)
-                    include = self._file_in_commit(commit, safe_name)
+                    include = self._file_changed_in_commit(commit, safe_name)
 
                 if include:
                     entries.append({
@@ -1003,6 +1003,22 @@ class CodexRepo:
             return True
         except (KeyError, Exception):
             return False
+
+    def _file_changed_in_commit(self, commit, safe_name: str) -> bool:
+        """Retourne True uniquement si le fichier existe dans le commit et que son blob diffère du parent."""
+        encoded = safe_name.encode("utf-8")
+        try:
+            _, curr_sha = self.repo[commit.tree].lookup_path(self.repo.get_object, encoded)
+        except (KeyError, Exception):
+            return False
+        if not commit.parents:
+            return True
+        try:
+            parent = self.repo[commit.parents[0]]
+            _, prev_sha = self.repo[parent.tree].lookup_path(self.repo.get_object, encoded)
+            return curr_sha != prev_sha
+        except (KeyError, Exception):
+            return True
 
     def get_diff(self, commit_a: str, commit_b: str = None) -> str:
         """Diff entre deux commits. Si commit_b=None, diff commit_a vs son parent."""

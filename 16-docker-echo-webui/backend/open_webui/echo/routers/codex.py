@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Codex Router
 author: Wilfried BARNAVON
-version: 6.26.10.1
+version: 6.26.11.1
 description: Routeur FastAPI pour dépôts Codex et conteneurs de session (/echo/v1/codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.11.1: Support du paramètre optionnel commit sur GET /{chat_id}/download pour téléchargement et aperçu binaire historique, avec mutualisation _resolve_download_media_type.  # noqa: E501
 # 6.26.10.1: Ouverture DELETE /{chat_id}/file aux 5 domaines (is_codex_domain_user_deletable), garde plans 409 si executing, détachement files + Chats.detach_files_from_chat et EchoAEC.record_resource_removal_event.  # noqa: E501
 # 6.18.18.1: Résolution MIME IANA explicite + X-Content-Type-Options: nosniff dans GET /{chat_id}/download (fix aperçu PDF et médias, défense XSS sur HTML/SVG).
 # 6.18.1.1: Exposition du langage/type détecté (`lang` dans `_list_files_entries_sync`, `language` dans `GET /{chat_id}/file` tous workspaces) via `CodexRepo.detect_language`.
 # 6.12.0.1: Factorisation vers echo_codex_git/echo_paths (suppression helpers/validations dupliqués), confinement symlinks _resolve_safe_files_path, support delete récursif, move_entry et sync SQLite atomique sous get_codex_lock.
-# 6.6.13.1: Ajout de l'endpoint GET /{chat_id}/chats (get_codex_chats) exposant CodexRepo.get_user_codex_chats(..., include_files=True).
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from open_webui.echo.runtime import ensure_echo_sys_path
@@ -857,20 +857,70 @@ async def get_codex_diff(
     return JSONResponse(content={"diff": diff_text, "workspace": ws})
 
 
+def _resolve_download_media_type(filename_or_path: str) -> str:
+    """Résout le MIME de téléchargement en forçant octet-stream sur HTML/SVG (défense XSS)."""
+    ext = os.path.splitext(filename_or_path)[1].lower()
+    guessed = (
+        _CODEX_FALLBACK_MIME_BY_EXT.get(ext)
+        or mimetypes.guess_type(filename_or_path)[0]
+    )
+    if not guessed or guessed.lower() in _UNSAFE_INLINE_MIMES:
+        return "application/octet-stream"
+    return guessed
+
+
 @router.get("/{chat_id}/download")
 async def download_codex_file(
     chat_id: str,
     workspace: str = Query(default="main"),
     path: str = Query(default=""),
+    commit: Optional[str] = Query(default=None),
     user=Depends(get_verified_user),
 ):
     """Télécharge un fichier Codex ou de session avec protection anti-traversal."""
     safe_uid = sanitize_echo_id(user.id)
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
+    commit_ref = (commit or "").strip()
 
     if not path:
         raise HTTPException(status_code=400, detail="Le paramètre 'path' est obligatoire.")
+
+    if commit_ref:
+        if ws not in ECHO_CODEX_WORKSPACES or not is_codex_workspace_versioned(ws):
+            raise HTTPException(
+                status_code=400,
+                detail=f"L'espace '{ws}' n'est pas versionné par Git.",
+            )
+        try:
+            hist = await asyncio.to_thread(
+                _read_repo_file_sync, safe_uid, safe_cid, ws, path, commit_ref
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if hist is None:
+            raise HTTPException(status_code=404, detail="Fichier ou commit introuvable.")
+        raw_text = hist.get("content") or ""
+        raw_bytes = (
+            raw_text.encode("latin-1")
+            if hist.get("is_binary")
+            else raw_text.encode("utf-8")
+        )
+        base_name = (
+            os.path.basename(path.replace("\\", "/"))
+            .replace('"', "_")
+            .replace("\r", "")
+            .replace("\n", "")
+            or "download"
+        )
+        return Response(
+            content=raw_bytes,
+            media_type=_resolve_download_media_type(base_name),
+            headers={
+                "Content-Disposition": f'attachment; filename="{base_name}"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     if ws == "files":
         files_dir = get_echo_session_path(safe_uid, safe_cid, "files")
@@ -894,13 +944,7 @@ async def download_codex_file(
     else:
         raise HTTPException(status_code=400, detail=f"Espace de travail invalide : '{ws}'")
 
-    ext = os.path.splitext(target_path)[1].lower()
-    guessed_mime = _CODEX_FALLBACK_MIME_BY_EXT.get(ext) or mimetypes.guess_type(target_path)[0]
-    # Conserver application/octet-stream pour les documents actifs (HTML/SVG) en defense-in-depth XSS.
-    if not guessed_mime or guessed_mime.lower() in _UNSAFE_INLINE_MIMES:
-        media_type = "application/octet-stream"
-    else:
-        media_type = guessed_mime
+    media_type = _resolve_download_media_type(target_path)
 
     return FileResponse(
         path=target_path,
