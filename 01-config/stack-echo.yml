@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # ECHO FRAMEWORK
-# VERSION : 6.26.9.1
+# VERSION : 6.28.0.1
 # ==============================================================================
 # Ce fichier ne gere QUE la couche applicative "ECHO".
 # ==============================================================================
@@ -24,15 +24,16 @@
 #    - download-broker  : .25  (Dossier 25-)
 #    - n8n-worker       : .26  (Dossier 26-)
 #    - user-manager     : .27  (Dossier 27- -> voir bunkerweb-stack.yml)
+#    - client           : .28  (Dossier 28- -> réseau echo-client)
 #    - embedding        : .30  (Dossier 30-)
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.28.0.1: Ajout du service echo-client (.28), du réseau externe echo-client et rattachement d'echo-webui (.100).
 # 6.26.3.1: Activation de init: true (reaper PID 1) sur echo-coding-worker.
 # 6.22.1.1: Relais dynamique X-Echo-Sso-Secret depuis echo-auth-manager et montage :ro unique /opt/ECHO/.secrets:/app/secrets:ro sur echo-admin-manager.
 # 6.22.0.1: Retrait du header Cache-Control dupliqué sur /service-worker.js.
 # 6.21.12.1: Ajout de la location = /service-worker.js (auth_request off, Cache-Control: no-store) pour le Service Worker SvelteKit.
-# 6.18.15.1: Sécurisation cookies WEBUI_SESSION_COOKIE_SECURE et WEBUI_AUTH_COOKIE_SECURE conditionnelle à ECHO_DOMAIN.
 
 name: echo
 
@@ -51,6 +52,8 @@ services:
         ipv4_address: ${ECHO_NET_MAIN_PREFIX}.100
       echo-sandbox:
         ipv4_address: ${ECHO_NET_SANDBOX_PREFIX}.100
+      echo-client:
+        ipv4_address: ${ECHO_NET_CLIENT_PREFIX}.100
     ports:
       - "3000:8080"
       - "8020-8024:8020-8024"  # SSH tunnel ephemere PKCE - ports SSH uniquement (5 sessions max)
@@ -429,6 +432,40 @@ services:
       retries: 5
       start_period: 30s
 
+  echo-client:
+    image: echo-client:latest
+    build:
+      context: /opt/ECHO/docker-client
+      dockerfile: Dockerfile
+    container_name: echo-client
+    restart: always
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    networks:
+      echo-client:
+        ipv4_address: ${ECHO_NET_CLIENT_PREFIX}.28
+    environment:
+      - TZ=Europe/Paris
+    volumes:
+      - /opt/ECHO/docker-client/worker_api.py:/app/app.py:ro
+      - /opt/ECHO/owui-libs:/app/echo_libs:ro
+      - ${ECHO_CONFIG}/logging.json:/app/logging.json:ro
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+      - "echo.hot-reload=true"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:5000/health\")' 2>/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
   echo-browser-worker:
     image: echo-browser-worker:latest
     build:
@@ -648,6 +685,8 @@ networks:
   echo-network:
     external: true
   echo-sandbox:
+    external: true
+  echo-client:
     external: true
 
 

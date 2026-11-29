@@ -3,18 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : install-stack.sh (VERSION COMPOSE STANDARDISÉE)
-# VERSION : 6.27.0.1
+# VERSION : 6.28.0.1
 # AUTEUR  : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : PROVISIONING ET LANCEMENT VIA DOCKER COMPOSE (ARCHITECTURE STANDALONE)
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.28.0.1: Prise en charge du réseau echo-client (10.20.60.0/24, bridge déterministe br-echo-client) dans ensure_network.
 # 6.27.0.1: Attribution de noms de bridges déterministes (br-echo-net, br-echo-sandbox) et activation automatique de echo-firewall.sh start.
 # 6.25.0.1: Suppression du bloc Hot Reload post-déploiement (réservé exclusivement à echo-update.sh).
 # 6.18.15.1: Alignement helpers echo-globals.sh, attente Docker post-restart, garde /etc/cron.daily, exemption /swapfile WSL2 + chattr +C Btrfs.
 # 6.8.0.1: Arrêt gracieux temporaire de echo-watchtower (trap EXIT) avant build/up et purge des conteneurs temporaires Compose en état Created.
-# 6.6.12.1: Factorisation COMPOSE_ARGS et pré-construction isolée de echo-webui (protection RAM V8 6 Go).
 
 set -e # Arrêt en cas d'erreur critique
 
@@ -96,6 +96,9 @@ ensure_network() {
     elif [ "$net_name" = "echo-sandbox" ]; then
         expected_subnet="${ECHO_NET_SANDBOX_PREFIX}.0/24"
         bridge_name="br-echo-sandbox"
+    elif [ "$net_name" = "echo-client" ]; then
+        expected_subnet="${ECHO_NET_CLIENT_PREFIX}.0/24"
+        bridge_name="br-echo-client"
     fi
 
     local net_opts=()

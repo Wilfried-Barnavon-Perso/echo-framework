@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.26.13.1
+version: 6.28.0.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.28.0.1: Ajout des constantes SSOT ECHO_CLIENT_WORKER_* et des préfixes de sessions terminales TERMINAL_SESSION_PREFIX_LOCAL / TERMINAL_SESSION_PREFIX_SSH.
 # 6.26.13.1: Ajout des constantes SSOT d'export ZIP streaming Codex (CODEX_EXPORTABLE_WORKSPACES, CODEX_EXPORT_*, is_codex_workspace_exportable).
 # 6.26.10.1: Ajout de CODEX_FILES_LABEL ("Files") et is_codex_domain_user_deletable pour les 5 domaines supprimables.
 # 6.26.9.1: Ajout des constantes SSOT MCP_EPHEMERAL_IDLE_TTL_SEC (3600.0s) et MCP_*_TIMEOUT_SEC.
 # 6.26.1.1: Relèvement de TERMINAL_MAX_BUFFER_BYTES à 256 Ko (262144 octets) pour le ring-buffer PTY et la capture exec.
-# 6.26.0.1: Factorisation complète des constantes SSOT TERMINAL_* (timeouts exec 900s/3600s, wait_ms 400ms, buffer 64Ko, rétention post-mortem 300s).
 
 import os
 import json
@@ -1380,6 +1380,11 @@ CODEX_EXPORT_STORED_EXTS: frozenset[str] = frozenset({
 ECHO_CODING_WORKER_BASE_URL = "http://echo-coding-worker:5000"
 ECHO_CODING_WORKER_WS_BASE_URL = "ws://echo-coding-worker:5000"
 ECHO_CODING_WORKER_URL = "http://echo-coding-worker:5000/execute"
+# ECHO_CLIENT_WORKER_* : Conteneur dédié aux clients réseau sortants (SSH, etc.).
+ECHO_CLIENT_WORKER_BASE_URL = "http://echo-client:5000"
+ECHO_CLIENT_WORKER_WS_BASE_URL = "ws://echo-client:5000"
+TERMINAL_SESSION_PREFIX_LOCAL = "term_"
+TERMINAL_SESSION_PREFIX_SSH = "ssht_"
 ECHO_DEFAULT_CODE_EXECUTION_TIMEOUT = 900
 ECHO_MAX_CODE_EXECUTION_TIMEOUT = 3600
 SANDBOX_MAX_CONCURRENT_JOBS_PER_CHAT = 4

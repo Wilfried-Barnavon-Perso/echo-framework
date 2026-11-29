@@ -4,26 +4,28 @@
 """
 title: ECHO Terminals
 author: Wilfried BARNAVON
-version: 6.26.12.1
+version: 6.28.0.1
 description: Bibliothèque partagée d'initialisation de session, validation Vault SSH, client Worker terminal/SSH et synchronisation du registre echo_resources.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.28.0.1: Routage SSOT resolve_terminal_worker_base_url (Coding vs Client), agrégation parallèle multi-workers et tolérance aux pannes partielles lors de la réconciliation.
 # 6.26.12.1: Orientation MPSI SSH mise à jour vers 'Espace de travail → Coffre & Identité' dans load_and_validate_ssh_vault_account.
 # 6.26.0.1: Consommation stricte des constantes SSOT TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC (900s), TERMINAL_MAX_EXEC_TIMEOUT_SEC (3600s) et TERMINAL_DEFAULT_WAIT_MS (400ms).
 # 6.25.3.1: Suppression des exécutions hors-PTY (oneshot), ajout de worker_exec_in_terminal (POST /api/terminals/{id}/exec) et propagation HTTP 429 terminal_quota_exceeded.
 # 6.25.1.1: Ajout de worker_exec_local_oneshot, nommage par défaut "Terminal" (découplé de Sandbox), _classify_ssh_vault_error et normalisation PAS des error_code.
-# 6.24.6.1: Création du module partagé echo_terminals.py (ensure_echo_session_environment, validation Vault SSH, client HTTP Worker et réconciliation echo_resources).
 
 import asyncio
 import json
+import logging
 import os
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import httpx
 
 from echo_codex_git import CodexRepo
 from echo_constants import (
+    ECHO_CLIENT_WORKER_BASE_URL,
     ECHO_CODEX_WORKSPACES,
     ECHO_CODING_WORKER_BASE_URL,
     ECHO_GLOBAL_DOMAINS,
@@ -35,6 +37,8 @@ from echo_constants import (
     TERMINAL_MAX_EXEC_TIMEOUT_SEC,
     TERMINAL_MAX_READ_LINES,
     TERMINAL_MAX_WAIT_MS,
+    TERMINAL_SESSION_PREFIX_LOCAL,
+    TERMINAL_SESSION_PREFIX_SSH,
     TERMINAL_SESSION_STATUS,
     is_codex_workspace_versioned,
 )
@@ -54,6 +58,7 @@ TERMINAL_LOCKED_PAS_TEMPLATE = (
 )
 
 _TERMINAL_MIME = "application/x-echo-terminal"
+logger = logging.getLogger(__name__)
 
 
 def format_terminal_locked_message(name: str, session_id: str) -> str:
@@ -332,6 +337,7 @@ def _reconcile_terminal_db_sync(
     chat_id: str,
     live_sessions: List[Dict[str, Any]],
     worker_reachable: bool,
+    reachable_workers: Optional[Set[str]] = None,
 ) -> None:
     """Réconcilie echo_resources (lecture seule d'abord, écriture uniquement si écart réel)."""
     session_db_path = get_echo_session_path(user_id, chat_id, "db")
@@ -364,6 +370,13 @@ def _reconcile_terminal_db_sync(
 
     for sid, row in existing_by_id.items():
         if row.get("status") in active_statuses and sid not in live_by_id:
+            row_meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            owner_url = resolve_terminal_worker_base_url(
+                session_id=sid,
+                mode=row_meta.get("mode") if isinstance(row_meta.get("mode"), str) else None,
+            )
+            if reachable_workers is not None and owner_url not in reachable_workers:
+                continue
             mark_terminal_resource_closed_sync(user_id, chat_id, sid)
 
     for sid, sess in live_by_id.items():
@@ -388,8 +401,39 @@ def _reconcile_terminal_db_sync(
             sync_terminal_resource_sync(user_id, chat_id, sess)
 
 
+def resolve_terminal_worker_base_url(
+    session_id: Optional[str] = None,
+    mode: Optional[str] = None,
+) -> str:
+    """Résout l'URL de base du Worker terminal (Coding vs Client) selon le mode ou le préfixe."""
+    clean_mode = (mode or "").strip().lower()
+    clean_sid = (session_id or "").strip()
+    if clean_mode == "ssh" or clean_sid.startswith(TERMINAL_SESSION_PREFIX_SSH):
+        return ECHO_CLIENT_WORKER_BASE_URL
+    if clean_mode == "local" or clean_sid.startswith(TERMINAL_SESSION_PREFIX_LOCAL):
+        return ECHO_CODING_WORKER_BASE_URL
+    return ECHO_CODING_WORKER_BASE_URL
+
+
+def _worker_label_for_url(base_url: str) -> str:
+    """Retourne le libellé métier du Worker correspondant à l'URL cible."""
+    if base_url == ECHO_CLIENT_WORKER_BASE_URL:
+        return "Client Worker"
+    return "Coding Worker"
+
+
+def _terminal_sort_key(item: Dict[str, Any]) -> Tuple[int, float, str]:
+    """Clé de tri déterministe par created_at croissant puis id."""
+    raw = item.get("created_at")
+    if isinstance(raw, (int, float)):
+        return (0, float(raw), str(item.get("id") or ""))
+    if isinstance(raw, str) and raw.strip():
+        return (1, 0.0, raw.strip())
+    return (2, 0.0, str(item.get("id") or ""))
+
+
 def _worker_headers(user_id: str, chat_id: str) -> Dict[str, str]:
-    """Construit les en-têtes d'identification interne vers echo-coding-worker."""
+    """Construit les en-têtes d'identification interne vers un Worker Terminal."""
     headers: Dict[str, str] = {}
     if user_id:
         headers["X-User-Id"] = str(user_id)
@@ -432,41 +476,90 @@ def _build_locked_error_dict(response: httpx.Response, fallback_sid: str = "") -
     }
 
 
-async def _fetch_worker_terminals(
+async def _fetch_single_worker_terminals(
+    base_url: str,
     user_id: str,
     chat_id: str,
 ) -> Tuple[List[Dict[str, Any]], bool, Optional[str]]:
-    """Interroge GET /api/terminals et retourne (sessions_actives, worker_reachable, err_msg)."""
+    """Interroge GET /api/terminals sur un Worker unique."""
+    worker_label = _worker_label_for_url(base_url)
     try:
         client = await _get_global_client()
         response = await client.get(
-            f"{ECHO_CODING_WORKER_BASE_URL}/api/terminals",
+            f"{base_url}/api/terminals",
             params={"user_id": user_id, "chat_id": chat_id},
             headers=_worker_headers(user_id, chat_id),
             timeout=10.0,
         )
         if response.status_code != 200:
-            return [], False, f"Erreur Worker Terminal (HTTP {response.status_code}) : {_extract_error_detail(response)}"
+            return (
+                [],
+                False,
+                f"Erreur {worker_label} (HTTP {response.status_code}) : {_extract_error_detail(response)}",
+            )
         data = response.json()
         items = data.get("items") if isinstance(data, dict) else []
         if not isinstance(items, list):
             items = []
         return [s for s in items if isinstance(s, dict)], True, None
     except httpx.RequestError as exc:
-        return [], False, f"Service Coding Worker injoignable : {exc}"
+        return [], False, f"Service {worker_label} injoignable : {exc}"
     except Exception as exc:
-        return [], False, f"Erreur lecture terminaux : {exc}"
+        return [], False, f"Erreur lecture terminaux ({worker_label}) : {exc}"
+
+
+async def _fetch_all_worker_terminals(
+    user_id: str,
+    chat_id: str,
+) -> Tuple[List[Dict[str, Any]], bool, Optional[str], Set[str]]:
+    """Interroge Coding Worker et Client Worker en parallèle et fusionne les sessions."""
+    worker_urls = (ECHO_CODING_WORKER_BASE_URL, ECHO_CLIENT_WORKER_BASE_URL)
+    results = await asyncio.gather(
+        *(_fetch_single_worker_terminals(url, user_id, chat_id) for url in worker_urls)
+    )
+    merged: List[Dict[str, Any]] = []
+    reachable_workers: Set[str] = set()
+    errors: List[str] = []
+
+    for url, (items, ok, err) in zip(worker_urls, results):
+        if ok:
+            reachable_workers.add(url)
+            merged.extend(items)
+        elif err:
+            errors.append(err)
+
+    merged.sort(key=_terminal_sort_key)
+    any_reachable = bool(reachable_workers)
+    err_msg: Optional[str] = None
+    if errors:
+        err_msg = " ; ".join(errors)
+        if any_reachable:
+            logger.warning("[ECHO-TERMINALS] Récupération partielle des terminaux : %s", err_msg)
+    return merged, any_reachable, err_msg, reachable_workers
+
+
+async def _fetch_worker_terminals(
+    user_id: str,
+    chat_id: str,
+) -> Tuple[List[Dict[str, Any]], bool, Optional[str]]:
+    """Interroge GET /api/terminals en parallèle et retourne (sessions_actives, worker_reachable, err_msg)."""
+    merged, any_reachable, err_msg, _ = await _fetch_all_worker_terminals(user_id, chat_id)
+    return merged, any_reachable, err_msg
 
 
 async def reconcile_chat_terminals_registry(user_id: str, chat_id: str) -> List[Dict[str, Any]]:
-    """Interroge le Worker et réconcilie echo_resources sans jamais matérialiser de BDD fantôme."""
-    live_sessions, worker_reachable, _ = await _fetch_worker_terminals(user_id, chat_id)
+    """Interroge les Workers et réconcilie echo_resources sans jamais matérialiser de BDD fantôme."""
+    live_sessions, worker_reachable, _, reachable_workers = await _fetch_all_worker_terminals(
+        user_id,
+        chat_id,
+    )
     await asyncio.to_thread(
         _reconcile_terminal_db_sync,
         user_id,
         chat_id,
         live_sessions,
         worker_reachable,
+        reachable_workers,
     )
     return live_sessions
 
@@ -507,10 +600,12 @@ async def worker_exec_in_terminal(
             "error": f"❌ timeout_sec ({safe_timeout}s) doit être compris entre 1 et {TERMINAL_MAX_EXEC_TIMEOUT_SEC}s.",
         }
 
+    worker_url = resolve_terminal_worker_base_url(session_id=clean_sid)
+    worker_label = _worker_label_for_url(worker_url)
     try:
         client = await _get_global_client()
         response = await client.post(
-            f"{ECHO_CODING_WORKER_BASE_URL}/api/terminals/{clean_sid}/exec",
+            f"{worker_url}/api/terminals/{clean_sid}/exec",
             json={"command": clean_cmd, "timeout": safe_timeout, "actor": "agent"},
             headers=_worker_headers(user_id, chat_id),
             timeout=float(safe_timeout) + 10.0,
@@ -555,7 +650,7 @@ async def worker_exec_in_terminal(
             "status": "error",
             "error_code": "worker_unreachable",
             "session_id": clean_sid,
-            "error": f"Service Coding Worker injoignable : {exc}",
+            "error": f"Service {worker_label} injoignable : {exc}",
         }
     except Exception as exc:
         return {
@@ -629,10 +724,12 @@ async def worker_open_terminal(
     if ssh_config is not None:
         payload["ssh_config"] = ssh_config
 
+    worker_url = resolve_terminal_worker_base_url(mode=clean_mode)
+    worker_label = _worker_label_for_url(worker_url)
     try:
         client = await _get_global_client()
         response = await client.post(
-            f"{ECHO_CODING_WORKER_BASE_URL}/api/terminals",
+            f"{worker_url}/api/terminals",
             json=payload,
             headers=_worker_headers(user_id, chat_id),
             timeout=20.0,
@@ -654,7 +751,7 @@ async def worker_open_terminal(
         await asyncio.to_thread(sync_terminal_resource_sync, user_id, chat_id, session_data, message_id)
         return {"status": "success", "session": session_data}
     except httpx.RequestError as exc:
-        return {"status": "error", "error_code": "worker_unreachable", "error": f"Service Coding Worker injoignable : {exc}"}
+        return {"status": "error", "error_code": "worker_unreachable", "error": f"Service {worker_label} injoignable : {exc}"}
     except Exception as exc:
         return {"status": "error", "error_code": "worker_error", "error": f"Erreur ouverture terminal : {exc}"}
 
@@ -670,16 +767,20 @@ async def worker_list_terminals(user_id: str, chat_id: str) -> Dict[str, Any]:
             "error": "❌ Contexte de session manquant.",
         }
 
-    live_sessions, worker_reachable, err_msg = await _fetch_worker_terminals(user_id, chat_id)
+    live_sessions, worker_reachable, err_msg, reachable_workers = await _fetch_all_worker_terminals(
+        user_id,
+        chat_id,
+    )
     await asyncio.to_thread(
         _reconcile_terminal_db_sync,
         user_id,
         chat_id,
         live_sessions,
         worker_reachable,
+        reachable_workers,
     )
     if not worker_reachable:
-        final_err = err_msg or "Service Coding Worker injoignable."
+        final_err = err_msg or "Services Terminal Worker injoignables."
         err_code = "worker_unreachable" if "injoignable" in final_err.lower() else "worker_error"
         return {
             "status": "error",
@@ -688,7 +789,10 @@ async def worker_list_terminals(user_id: str, chat_id: str) -> Dict[str, Any]:
             "count": 0,
             "error": final_err,
         }
-    return {"status": "success", "items": live_sessions, "count": len(live_sessions)}
+    result: Dict[str, Any] = {"status": "success", "items": live_sessions, "count": len(live_sessions)}
+    if err_msg:
+        result["warning"] = err_msg
+    return result
 
 
 async def worker_read_terminal(
@@ -703,11 +807,13 @@ async def worker_read_terminal(
 
     safe_tail = max(1, min(int(tail_lines or TERMINAL_DEFAULT_READ_LINES), TERMINAL_MAX_READ_LINES))
     safe_cursor = max(0, int(since_cursor or 0))
+    worker_url = resolve_terminal_worker_base_url(session_id=clean_sid)
+    worker_label = _worker_label_for_url(worker_url)
 
     try:
         client = await _get_global_client()
         response = await client.get(
-            f"{ECHO_CODING_WORKER_BASE_URL}/api/terminals/{clean_sid}/buffer",
+            f"{worker_url}/api/terminals/{clean_sid}/buffer",
             params={"tail_lines": safe_tail, "since_cursor": safe_cursor},
             timeout=15.0,
         )
@@ -728,7 +834,7 @@ async def worker_read_terminal(
         data = response.json()
         return {"status": "success", **data}
     except httpx.RequestError as exc:
-        return {"status": "error", "error_code": "worker_unreachable", "session_id": clean_sid, "error": f"Service Coding Worker injoignable : {exc}"}
+        return {"status": "error", "error_code": "worker_unreachable", "session_id": clean_sid, "error": f"Service {worker_label} injoignable : {exc}"}
     except Exception as exc:
         return {"status": "error", "error_code": "worker_error", "session_id": clean_sid, "error": f"Erreur lecture terminal : {exc}"}
 
@@ -754,11 +860,13 @@ async def worker_write_terminal(
         "signal": signal,
         "wait_ms": safe_wait,
     }
+    worker_url = resolve_terminal_worker_base_url(session_id=clean_sid)
+    worker_label = _worker_label_for_url(worker_url)
 
     try:
         client = await _get_global_client()
         response = await client.post(
-            f"{ECHO_CODING_WORKER_BASE_URL}/api/terminals/{clean_sid}/input",
+            f"{worker_url}/api/terminals/{clean_sid}/input",
             json=payload,
             timeout=max(15.0, (safe_wait / 1000.0) + 10.0),
         )
@@ -787,7 +895,7 @@ async def worker_write_terminal(
             }
         return response.json()
     except httpx.RequestError as exc:
-        return {"status": "error", "error_code": "worker_unreachable", "session_id": clean_sid, "error": f"Service Coding Worker injoignable : {exc}"}
+        return {"status": "error", "error_code": "worker_unreachable", "session_id": clean_sid, "error": f"Service {worker_label} injoignable : {exc}"}
     except Exception as exc:
         return {"status": "error", "error_code": "worker_error", "session_id": clean_sid, "error": f"Erreur écriture terminal : {exc}"}
 
@@ -803,10 +911,12 @@ async def worker_set_terminal_lock(
     if not clean_sid:
         return {"status": "error", "error_code": "invalid_arguments", "error": "❌ Le paramètre 'session_id' est obligatoire."}
 
+    worker_url = resolve_terminal_worker_base_url(session_id=clean_sid)
+    worker_label = _worker_label_for_url(worker_url)
     try:
         client = await _get_global_client()
         response = await client.patch(
-            f"{ECHO_CODING_WORKER_BASE_URL}/api/terminals/{clean_sid}/lock",
+            f"{worker_url}/api/terminals/{clean_sid}/lock",
             json={"agent_locked": bool(agent_locked)},
             headers=_worker_headers(user_id, chat_id),
             timeout=10.0,
@@ -829,7 +939,7 @@ async def worker_set_terminal_lock(
         await asyncio.to_thread(sync_terminal_resource_sync, user_id, chat_id, session_data)
         return {"status": "success", "session": session_data}
     except httpx.RequestError as exc:
-        return {"status": "error", "error_code": "worker_unreachable", "session_id": clean_sid, "error": f"Service Coding Worker injoignable : {exc}"}
+        return {"status": "error", "error_code": "worker_unreachable", "session_id": clean_sid, "error": f"Service {worker_label} injoignable : {exc}"}
     except Exception as exc:
         return {"status": "error", "error_code": "worker_error", "session_id": clean_sid, "error": f"Erreur verrou terminal : {exc}"}
 
@@ -846,10 +956,12 @@ async def worker_close_terminal(
         return {"status": "error", "error_code": "invalid_arguments", "error": "❌ Le paramètre 'session_id' est obligatoire."}
 
     clean_actor = (actor or "agent").strip().lower()
+    worker_url = resolve_terminal_worker_base_url(session_id=clean_sid)
+    worker_label = _worker_label_for_url(worker_url)
     try:
         client = await _get_global_client()
         response = await client.delete(
-            f"{ECHO_CODING_WORKER_BASE_URL}/api/terminals/{clean_sid}",
+            f"{worker_url}/api/terminals/{clean_sid}",
             params={"actor": clean_actor},
             headers=_worker_headers(user_id, chat_id),
             timeout=15.0,
@@ -879,6 +991,6 @@ async def worker_close_terminal(
             "already_closed": False,
         }
     except httpx.RequestError as exc:
-        return {"status": "error", "error_code": "worker_unreachable", "session_id": clean_sid, "error": f"Service Coding Worker injoignable : {exc}"}
+        return {"status": "error", "error_code": "worker_unreachable", "session_id": clean_sid, "error": f"Service {worker_label} injoignable : {exc}"}
     except Exception as exc:
         return {"status": "error", "error_code": "worker_error", "session_id": clean_sid, "error": f"Erreur fermeture terminal : {exc}"}

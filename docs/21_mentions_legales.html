@@ -283,7 +283,7 @@
             <td>SQLite (WAL mode) + Système de fichiers</td>
             <td><code>/app/backend/data</code> (<code>webui.db</code>)</td>
             <td>Comptes, réglages interface, fichiers versés, historique brut</td>
-            <td><code>echo-network</code> (<code>10.20.40.0/24</code>), <code>echo-sandbox</code> (<code>10.20.50.0/24</code>)</td>
+            <td><code>echo-network</code> (<code>10.20.40.0/24</code>), <code>echo-sandbox</code> (<code>10.20.50.0/24</code>), <code>echo-client</code> (<code>10.20.60.0/24</code>)</td>
           </tr>
           <tr>
             <td><strong>Identité &amp; Coffre (<code>identity.db</code>)</strong></td>
@@ -371,10 +371,17 @@
           </tr>
           <tr>
             <td><strong>Sandbox Exécution (<code>echo-coding-worker</code>)</strong></td>
-            <td>Conteneur éphémère</td>
+            <td>Conteneur éphémère (local-only)</td>
             <td>Volume temporaire sandbox</td>
-            <td>Scripts Python / Bash générés et exécutés</td>
-            <td><code>echo-sandbox</code> (<code>10.20.50.0/24</code>) — Isolé sans accès hôte direct</td>
+            <td>Scripts Python / Node.js / Bash et terminal PTY local (<code>term_*</code>)</td>
+            <td><code>echo-sandbox</code> (<code>10.20.50.0/24</code>) — Isolé sans client SSH ni accès hôte direct</td>
+          </tr>
+          <tr>
+            <td><strong>Client SSH (<code>echo-client</code>)</strong></td>
+            <td>Conteneur stateless (<code>read_only: true</code>)</td>
+            <td><code>tmpfs /tmp</code> éphémère (<code>64m</code>)</td>
+            <td>Sessions terminales SSH sortantes (<code>ssht_*</code>) sans <code>echo-webui-data</code></td>
+            <td><code>echo-client</code> (<code>10.20.60.0/24</code>, <code>br-echo-client</code>) — Isolé vers <code>echo-webui</code> et WAN uniquement</td>
           </tr>
         </tbody>
       </table>
@@ -400,7 +407,7 @@
     </div>
 
     <footer>
-      ECHO Framework - Version 6.28.0 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
+      ECHO Framework - Version 6.29.0 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
     </footer>
   </main>
 

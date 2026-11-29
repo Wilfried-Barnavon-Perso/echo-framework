@@ -3,13 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-firewall.sh
-# VERSION : 6.27.0.1
+# VERSION : 6.28.0.1
 # AUTEUR  : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : PARE-FEU NETFILTER DYNAMIQUE (ECHO-INPUT, ECHO-DOCKER) & SERVICE SYSTEMD
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.28.0.1: Isolation Netfilter de br-echo-client dans ECHO-INPUT et ECHO-DOCKER (echo-webui:100 -> echo-client:28 port 5000, sortie WAN autorisée).
 # 6.27.0.1: Création du script dédié de pare-feu Netfilter (ECHO-INPUT, ECHO-DOCKER) et du service systemd echo-firewall.service.
 
 set -euo pipefail
@@ -128,21 +129,25 @@ is_edge_mode() {
 build_iptables_rules() {
     local main_prefix="${ECHO_NET_MAIN_PREFIX:-10.20.40}"
     local sandbox_prefix="${ECHO_NET_SANDBOX_PREFIX:-10.20.50}"
+    local client_prefix="${ECHO_NET_CLIENT_PREFIX:-10.20.60}"
     local bw_universe_prefix="${ECHO_NET_BW_UNIVERSE_PREFIX:-10.20.30}"
 
-    local BR_MAIN BR_SANDBOX BR_BW_UNIVERSE BR_BW_DOCKER
+    local BR_MAIN BR_SANDBOX BR_CLIENT BR_BW_UNIVERSE BR_BW_DOCKER
     BR_MAIN=$(resolve_bridge_if "echo-network")
     BR_SANDBOX=$(resolve_bridge_if "echo-sandbox")
+    BR_CLIENT=$(resolve_bridge_if "echo-client")
     BR_BW_UNIVERSE=$(resolve_bridge_if "bw-universe")
     BR_BW_DOCKER=$(resolve_bridge_if "bw-docker")
 
-    local IP_ADMIN_MAIN IP_WEBUI_MAIN IP_BW_UNIVERSE IP_BW_MAIN IP_WEBUI_SANDBOX IP_CODING_SANDBOX
+    local IP_ADMIN_MAIN IP_WEBUI_MAIN IP_BW_UNIVERSE IP_BW_MAIN IP_WEBUI_SANDBOX IP_CODING_SANDBOX IP_WEBUI_CLIENT IP_CLIENT_WORKER
     IP_ADMIN_MAIN=$(resolve_container_ip "echo-admin-manager" "echo-network" "${main_prefix}.20")
     IP_WEBUI_MAIN=$(resolve_container_ip "echo-webui" "echo-network" "${main_prefix}.100")
     IP_BW_UNIVERSE=$(resolve_container_ip "bunkerweb" "bw-universe" "${bw_universe_prefix}.2")
     IP_BW_MAIN=$(resolve_container_ip "bunkerweb" "echo-network" "${main_prefix}.200")
     IP_WEBUI_SANDBOX=$(resolve_container_ip "echo-webui" "echo-sandbox" "${sandbox_prefix}.100")
     IP_CODING_SANDBOX=$(resolve_container_ip "echo-coding-worker" "echo-sandbox" "${sandbox_prefix}.21")
+    IP_WEBUI_CLIENT=$(resolve_container_ip "echo-webui" "echo-client" "${client_prefix}.100")
+    IP_CLIENT_WORKER=$(resolve_container_ip "echo-client" "echo-client" "${client_prefix}.28")
 
     echo "*filter"
     echo ":ECHO-INPUT - [0:0]"
@@ -156,7 +161,7 @@ build_iptables_rules() {
     echo "-A ECHO-INPUT -p icmp -m limit --limit 10/sec --limit-burst 20 -j ACCEPT"
 
     local br
-    for br in "$BR_SANDBOX" "$BR_BW_UNIVERSE" "$BR_BW_DOCKER"; do
+    for br in "$BR_SANDBOX" "$BR_CLIENT" "$BR_BW_UNIVERSE" "$BR_BW_DOCKER"; do
         if [ -n "$br" ]; then
             echo "-A ECHO-INPUT -i $br -j DROP"
         fi
@@ -198,6 +203,16 @@ build_iptables_rules() {
         echo "-A ECHO-DOCKER -i $BR_SANDBOX -o docker0 -j DROP"
         echo "-A ECHO-DOCKER -i $BR_SANDBOX ! -o br-+ -j ACCEPT"
         echo "-A ECHO-DOCKER -i $BR_SANDBOX -j DROP"
+    fi
+
+    # Cloisonnement br-echo-client : liste blanche stricte puis DROP global
+    if [ -n "$BR_CLIENT" ]; then
+        echo "-A ECHO-DOCKER -i $BR_CLIENT -s $IP_WEBUI_CLIENT -d $IP_CLIENT_WORKER -p tcp --dport 5000 -j ACCEPT"
+        echo "-A ECHO-DOCKER -i $BR_CLIENT -d 169.254.0.0/16 -j DROP"
+        echo "-A ECHO-DOCKER -i $BR_CLIENT -d 127.0.0.0/8 -j DROP"
+        echo "-A ECHO-DOCKER -i $BR_CLIENT -o docker0 -j DROP"
+        echo "-A ECHO-DOCKER -i $BR_CLIENT ! -o br-+ -j ACCEPT"
+        echo "-A ECHO-DOCKER -i $BR_CLIENT -j DROP"
     fi
 
     # Garde globale anti-metadata

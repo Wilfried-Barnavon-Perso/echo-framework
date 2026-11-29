@@ -170,9 +170,9 @@ flowchart LR
       <h3>2. Cortex &amp; Chaîne Ordonnée des 8 Filtres (<code>11-owui-filters/</code>)</h3>
       <p>
         Le moteur central <code>10-owui-pipes/echo_orchestrator.py</code> (v6.23.4.1) s'appuie sur la suite modulaire
-        <code>14-owui-libs/</code> (<code>echo_core.py</code> v6.23.10.1, <code>echo_constants.py</code> v6.26.10.1,
+        <code>14-owui-libs/</code> (<code>echo_core.py</code> v6.23.10.1, <code>echo_constants.py</code> v6.28.0.1,
         <code>echo_aec.py</code> v6.26.10.1, <code>echo_state_manager.py</code> v6.26.10.1,
-        <code>echo_gemini_client.py</code> v6.26.10.1) et sur les 8 filtres Open WebUI exécutés selon l'ordre déterministe suivant :
+        <code>echo_gemini_client.py</code> v6.26.10.1, <code>echo_terminals.py</code> v6.28.0.1) et sur les 8 filtres Open WebUI exécutés selon l'ordre déterministe suivant :
       </p>
       <table>
         <thead>
@@ -244,7 +244,7 @@ flowchart LR
           </ul>
         </li>
         <li><strong>Clonage, Fork &amp; Garbage Collection</strong> : <code>echo_session_clone.py</code> (v6.21.12.1) et <code>echo_chat_cloned_event.py</code> (v5.235.5.1) assurent le backup SQLite atomique, l'élagage causal au point de fork et la copie Qdrant bornée (<code>RagCloneReport</code>). <code>echo_session_gc.py</code> (v6.21.12.1) resynchronise différentiellement les <code>parent_id</code> et résout <code>compute_dead_set</code> / <code>purge_dead_set</code> sous <code>SAVEPOINT echo_purge_dead</code> tout en conservant les productions disque en provenance <code>hors_branche</code>.</li>
-        <li><strong>Moteur Vectoriel &amp; Topologie Workers (<code>01-config/stack-echo.yml</code> v6.18.15.1)</strong> : Qdrant (<code>qdrant/qdrant:v1.19.1</code>, IP <code>.103</code>) couplé à <code>30-docker-embedding-worker</code> (IP <code>.30</code>, <code>microsoft/Harrier-OSS-v1-0.6B</code> 1024-d) et à l'Arsenal <code>12-owui-tools/</code> (19 modules) s'appuyant sur les microservices dédiés : <code>20-docker-admin-manager</code> (<code>.20</code>), <code>21-docker-coding-worker</code> (<code>.21</code>), <code>22-docker-browser-worker</code> (<code>.22</code>), <code>23-docker-mcp-broker</code> (<code>.23</code>), <code>25-docker-download-broker</code> (<code>.25</code>) et <code>26-docker-n8n-worker</code> (<code>.26</code>).</li>
+        <li><strong>Moteur Vectoriel &amp; Topologie Workers (<code>01-config/stack-echo.yml</code> v6.28.0.1)</strong> : Qdrant (<code>qdrant/qdrant:v1.19.1</code>, IP <code>.103</code>) couplé à <code>30-docker-embedding-worker</code> (IP <code>.30</code>, <code>microsoft/Harrier-OSS-v1-0.6B</code> 1024-d) et à l'Arsenal <code>12-owui-tools/</code> (19 modules) s'appuyant sur les microservices dédiés : <code>20-docker-admin-manager</code> (<code>.20</code>), <code>21-docker-coding-worker</code> (<code>.21</code>, local-only), <code>22-docker-browser-worker</code> (<code>.22</code>), <code>23-docker-mcp-broker</code> (<code>.23</code>), <code>25-docker-download-broker</code> (<code>.25</code>), <code>26-docker-n8n-worker</code> (<code>.26</code>) et <code>28-docker-client</code> (<code>.28</code>, SSH dédié sur <code>echo-client</code>).</li>
       </ul>
     </details>
 
@@ -254,7 +254,7 @@ flowchart LR
       <a href="06_communication_gemini.html">6. Communication Gemini &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.28.0 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.29.0 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

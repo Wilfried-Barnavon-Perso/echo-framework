@@ -382,15 +382,47 @@
 		dirtyFiles = { ...dirtyFiles };
 	};
 	$: if (mounted && viewReady) captureConnections($terminalServers, $settings, $config, $user);
-	const tabConnection = (tab: PanelTab) =>
-		tab.terminalId && terminalAccessible(tab.terminalId)
+	const resolveWorkerSelectorForMode = (mode: 'local' | 'ssh', fallbackSelector: string) =>
+		mode === 'ssh' ? 'echo-client' : fallbackSelector;
+	const resolveConnectionForMode = (
+		mode: 'local' | 'ssh',
+		fallbackConnection: TerminalConnection
+	): { terminalId: string; connection: TerminalConnection } => {
+		const selector = resolveWorkerSelectorForMode(mode, fallbackConnection.selector);
+		if (mode === 'ssh') {
+			const hasClientServer = ($terminalServers ?? []).some((server) => server.id === selector);
+			const resolved = hasClientServer
+				? resolveTerminalConnection(
+						selector,
+						$terminalServers ?? [],
+						directTerminals,
+						localStorage.token ?? ''
+					)
+				: null;
+			return {
+				terminalId: selector,
+				connection: resolved ? { ...resolved } : { ...fallbackConnection }
+			};
+		}
+		return {
+			terminalId: selector,
+			connection: { ...fallbackConnection }
+		};
+	};
+	const tabConnection = (tab: PanelTab) => {
+		const selector =
+			tab.kind === 'terminal' && tab.terminalMode === 'ssh'
+				? resolveWorkerSelectorForMode('ssh', tab.terminalId ?? '')
+				: tab.terminalId;
+		return selector && terminalAccessible(selector)
 			? resolveTerminalConnection(
-					tab.terminalId,
+					selector,
 					$terminalServers ?? [],
 					directTerminals,
 					localStorage.token ?? ''
 				)
 			: null;
+	};
 	const startSession = (owner: NonNullable<typeof viewEntry>, tab: PanelTab) => {
 		const connection = tabConnection(tab);
 		if (connection) {
@@ -683,6 +715,7 @@
 					}
 				} else {
 					const mode: 'local' | 'ssh' = req.payload?.mode === 'ssh' ? 'ssh' : 'local';
+					const { terminalId, connection } = resolveConnectionForMode(mode, selectedConnection);
 					let terminalNumber = 1;
 					while (
 						tabs.tabs.some(
@@ -709,8 +742,8 @@
 							terminalAccountId: req.payload?.accountId || undefined,
 							terminalTarget: req.payload?.target || undefined,
 							agentLocked: req.payload?.agentLocked ?? mode === 'ssh',
-							terminalId: selectedConnection.selector,
-							connection: { ...selectedConnection }
+							terminalId,
+							connection
 						},
 						true,
 						req.payload?.auto === true
@@ -958,6 +991,7 @@
 		const cleanOpts =
 			opts && typeof opts === 'object' && 'mode' in opts ? opts : { mode: 'local' as const };
 		const mode: 'local' | 'ssh' = cleanOpts.mode === 'ssh' ? 'ssh' : 'local';
+		const { terminalId, connection } = resolveConnectionForMode(mode, selectedConnection);
 		let terminalNumber = 1;
 		while (
 			tabs.tabs.some((tab) => tab.kind === 'terminal' && tab.terminalNumber === terminalNumber)
@@ -976,8 +1010,8 @@
 			kind: 'terminal',
 			label,
 			terminalNumber,
-			terminalId: selectedConnection.selector,
-			connection: { ...selectedConnection },
+			terminalId,
+			connection,
 			terminalMode: mode,
 			terminalAccountId: mode === 'ssh' ? cleanOpts.accountId : undefined,
 			terminalTarget: mode === 'ssh' ? cleanOpts.target : undefined,

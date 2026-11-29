@@ -3,7 +3,7 @@
 """
 ================================================================================
 MODULE : ECHO CODE WORKER API
-VERSION : 6.26.4.1
+VERSION : 6.28.0.1
 AUTEUR : Wilfried BARNAVON
 DATE MAJ : 2026-11-28
 
@@ -11,11 +11,11 @@ DATE MAJ : 2026-11-28
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.28.0.1: Retrait du client SSH et restriction stricte des terminaux interactifs à mode='local' (préfixe term_).
 # 6.26.4.1: Namespace mnt+pid (unshare --mount-proc + SCM_CREDENTIALS), --cap-drop ALL, survie 50ms et replay WS.
 # 6.26.3.1: PID namespace par (user_id, chat_id) (ChatPidNamespaceManager), setsid -c PTY et proc.wait() reaping.
 # 6.26.2.1: Thread spawner résident immortel (_spawn_on_immortal_thread) préservant bwrap --die-with-parent face aux WorkerThreads anyio (10s), quotas/noms filtrés sur is_alive() et priorité 409 terminal_closed avant 423 terminal_locked.
 # 6.26.0.1: Consommation directe SSOT echo_constants (/app/echo_libs), résilience PTY EAGAIN/EINTR/EIO, streaming WS multi-lecteurs par curseur sur Condition, maintien d'activité WS et garde exec_in_progress sur TTL.
-# 6.25.3.1: Purge de POST /ssh et de l'exécution inline hors-PTY, quotas de sessions (2 locaux/chat, 8 SSH/chat, 64 global -> HTTP 429) et route ASGI non-bloquante POST /api/terminals/{id}/exec (sentinelle OSC 777 + exit_code).
 
 import asyncio
 import errno
@@ -61,9 +61,7 @@ from echo_constants import (  # noqa: E402
     TERMINAL_MAX_GLOBAL as _SSOT_TERMINAL_MAX_GLOBAL,
     TERMINAL_MAX_LOCAL_PER_CHAT as _SSOT_TERMINAL_MAX_LOCAL_PER_CHAT,
     TERMINAL_MAX_READ_LINES as _SSOT_TERMINAL_MAX_READ_LINES,
-    TERMINAL_MAX_SSH_PER_CHAT as _SSOT_TERMINAL_MAX_SSH_PER_CHAT,
     TERMINAL_MAX_WAIT_MS,
-    TERMINAL_SSH_IDLE_TTL_SEC as _SSOT_TERMINAL_SSH_IDLE_TTL_SEC,
 )
 
 from flask import Flask, jsonify, request  # pyright: ignore[reportMissingImports]
@@ -123,10 +121,8 @@ FINISHED_JOBS_TTL_SEC = SANDBOX_FINISHED_JOBS_TTL_SEC
 DEFAULT_BG_IDLE_TTL_SEC = float(os.environ.get("SANDBOX_BG_IDLE_TTL_SEC", ECHO_CANVAS_IDLE_TTL_SEC))
 DEFAULT_BG_MAX_LIFETIME_SEC = float(os.environ.get("SANDBOX_BG_MAX_LIFETIME_SEC", ECHO_CANVAS_MAX_LIFETIME_SEC))
 TERMINAL_LOCAL_IDLE_TTL_SEC = _SSOT_TERMINAL_LOCAL_IDLE_TTL_SEC
-TERMINAL_SSH_IDLE_TTL_SEC = _SSOT_TERMINAL_SSH_IDLE_TTL_SEC
 TERMINAL_MAX_READ_LINES = _SSOT_TERMINAL_MAX_READ_LINES
 TERMINAL_MAX_LOCAL_PER_CHAT = int(os.environ.get("TERMINAL_MAX_LOCAL_PER_CHAT", _SSOT_TERMINAL_MAX_LOCAL_PER_CHAT))
-TERMINAL_MAX_SSH_PER_CHAT = int(os.environ.get("TERMINAL_MAX_SSH_PER_CHAT", _SSOT_TERMINAL_MAX_SSH_PER_CHAT))
 TERMINAL_MAX_GLOBAL = int(os.environ.get("TERMINAL_MAX_GLOBAL", _SSOT_TERMINAL_MAX_GLOBAL))
 ECHO_WEBUI_INTERNAL_URL = os.environ.get("ECHO_WEBUI_INTERNAL_URL", "http://echo-webui:8080").rstrip("/")
 
@@ -1345,118 +1341,6 @@ def _start_sandbox_job(
 # GESTIONNAIRE DE SESSIONS PTY INTERACTIVES (XTerminal.svelte & manage_terminal)
 # ================================================================================
 
-_SSH_IDENT_RE = re.compile(r"^[A-Za-z0-9._:@-]+$")
-
-
-def _normalize_ssh_private_key(raw_key: str) -> str:
-    """Normalise une clé privée PEM/OpenSSH (CRLF, \\n littéraux et découpage 64 car./ligne)."""
-    cleaned = raw_key.replace("\\n", "\n").replace("\r\n", "\n").replace("\r", "\n").strip()
-    match = re.match(
-        r"^(-----BEGIN [A-Z0-9 ]+-----)\s*(.*?)\s*(-----END [A-Z0-9 ]+-----)$",
-        cleaned,
-        re.DOTALL,
-    )
-    if not match:
-        return cleaned + "\n"
-    header, body, footer = match.groups()
-    body_compact = re.sub(r"\s+", "", body)
-    wrapped = "\n".join(body_compact[i:i + 64] for i in range(0, len(body_compact), 64))
-    return f"{header}\n{wrapped}\n{footer}\n"
-
-
-def _prepare_ssh_bwrap_auth(
-    ssh_tmp_dir: str,
-    host: str,
-    port: int,
-    user: str,
-    password: str = "",
-    private_key: str = "",
-    certificate: str = "",
-) -> tuple[list[str], list[str]]:
-    """Valide et prépare les fichiers temporaires et arguments bwrap/ssh interactifs."""
-    host_str = str(host or "").strip()
-    user_str = str(user or "").strip()
-
-    if not host_str or not user_str:
-        raise ValueError("Champs SSH requis : host et user.")
-
-    if (
-        host_str.startswith("-")
-        or user_str.startswith("-")
-        or not _SSH_IDENT_RE.match(host_str)
-        or not _SSH_IDENT_RE.match(user_str)
-    ):
-        raise ValueError("Paramètre host ou user invalide.")
-
-    try:
-        port_int = int(port)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("Port SSH invalide.") from exc
-    if not (1 <= port_int <= 65535):
-        raise ValueError("Port SSH hors plage (1-65535).")
-
-    key_str = str(private_key or "")
-    pass_str = str(password or "")
-    cert_clean = str(certificate or "").replace("\\n", "\n").replace("\r\n", "\n").replace("\r", "\n").strip()
-    has_key = bool(key_str.strip())
-    has_password = bool(pass_str)
-
-    if cert_clean and not has_key:
-        raise ValueError("Un certificat SSH nécessite une clé privée associée (private_key).")
-    if not has_key and not has_password:
-        raise ValueError("Authentification SSH requise : private_key ou password manquant.")
-
-    extra_bwrap_args: list[str] = []
-    ssh_args: list[str] = [
-        "ssh",
-        "-tt",
-        "-o", "StrictHostKeyChecking=accept-new",
-        "-o", "UserKnownHostsFile=/sandbox/.ssh_known_hosts",
-        "-o", "ConnectTimeout=10",
-        "-o", "ServerAliveInterval=15",
-        "-o", "ServerAliveCountMax=3",
-        "-p", str(port_int),
-    ]
-
-    if has_key:
-        os.makedirs(ssh_tmp_dir, exist_ok=True)
-        try:
-            os.chmod(ssh_tmp_dir, 0o755)
-        except Exception:
-            pass
-        key_file = os.path.join(ssh_tmp_dir, "id_key")
-        with open(key_file, "w", encoding="utf-8") as kf:
-            kf.write(_normalize_ssh_private_key(key_str))
-        os.chmod(key_file, 0o600)
-
-        if cert_clean:
-            cert_file = os.path.join(ssh_tmp_dir, "id_key-cert.pub")
-            with open(cert_file, "w", encoding="utf-8") as cf:
-                cf.write(cert_clean + "\n")
-            os.chmod(cert_file, 0o600)
-
-        extra_bwrap_args.extend(["--ro-bind-try", ssh_tmp_dir, "/ssh_auth"])
-        ssh_args.extend(["-i", "/ssh_auth/id_key", "-o", "IdentitiesOnly=yes"])
-        if cert_clean:
-            ssh_args.extend(["-o", "CertificateFile=/ssh_auth/id_key-cert.pub"])
-
-        if has_password:
-            extra_bwrap_args.extend(["--setenv", "SSHPASS", pass_str])
-            ssh_args = ["sshpass", "-e", "-P", "assphrase"] + ssh_args
-        else:
-            ssh_args.extend(["-o", "BatchMode=yes"])
-    else:
-        extra_bwrap_args.extend(["--setenv", "SSHPASS", pass_str])
-        ssh_args.extend([
-            "-o", "PreferredAuthentications=password,keyboard-interactive",
-            "-o", "PubkeyAuthentication=no",
-        ])
-        ssh_args = ["sshpass", "-e"] + ssh_args
-
-    ssh_args.append(f"{user_str}@{host_str}")
-    return extra_bwrap_args, ssh_args
-
-
 class TerminalSession:
     def __init__(
         self,
@@ -1470,32 +1354,21 @@ class TerminalSession:
         agent_locked: bool | None = None,
         ssh_config: dict | None = None,
     ):
+        norm_mode = str(mode or "local").strip().lower()
+        if norm_mode != "local":
+            raise ValueError("Le worker coding gère uniquement mode='local' ; utiliser echo-client pour mode='ssh'.")
         self.id = session_id
         self.user_id = user_id
         self.chat_id = chat_id
         self.sandbox_dir = sandbox_dir
-        self.mode = "ssh" if mode == "ssh" else "local"
-        self.account_id = str(account_id or "").strip() if self.mode == "ssh" else ""
-        self.name = str(name or "").strip() or (
-            "Terminal" if self.mode == "local" else (self.account_id or "SSH")
-        )
-        self.ssh_config = dict(ssh_config or {}) if self.mode == "ssh" else {}
-        if self.mode == "ssh":
-            ssh_host = str(self.ssh_config.get("host") or "").strip()
-            ssh_user = str(self.ssh_config.get("user") or "").strip()
-            try:
-                ssh_port = int(self.ssh_config.get("port") or 22)
-            except (TypeError, ValueError):
-                ssh_port = 22
-            self.target = f"{ssh_user}@{ssh_host}:{ssh_port}"
-            self.agent_locked = True
-        else:
-            self.target = "local:/sandbox"
-            self.agent_locked = bool(agent_locked) if agent_locked is not None else False
+        self.mode = "local"
+        self.account_id = ""
+        self.name = str(name or "").strip() or "Terminal"
+        self.target = "local:/sandbox"
+        self.agent_locked = bool(agent_locked) if agent_locked is not None else False
 
         self.created_at = time.time()
         self.last_activity_at = self.created_at
-        self._ssh_tmp_dir: str | None = None
         self.cursor = 0
         self.max_buffer = TERMINAL_MAX_BUFFER_BYTES
         self.buffer = bytearray()
@@ -1558,25 +1431,6 @@ class TerminalSession:
         )
 
     def _start(self):
-        extra_bwrap_args: list[str] = []
-        ssh_cmd_args: list[str] = []
-        if self.mode == "ssh":
-            self._ssh_tmp_dir = tempfile.mkdtemp(prefix="echo_ssh_term_")
-            os.chmod(self._ssh_tmp_dir, 0o755)
-            try:
-                ssh_port = int(self.ssh_config.get("port") or 22)
-            except (TypeError, ValueError) as exc:
-                raise ValueError("Port SSH invalide.") from exc
-            extra_bwrap_args, ssh_cmd_args = _prepare_ssh_bwrap_auth(
-                ssh_tmp_dir=self._ssh_tmp_dir,
-                host=str(self.ssh_config.get("host") or ""),
-                port=ssh_port,
-                user=str(self.ssh_config.get("user") or ""),
-                password=str(self.ssh_config.get("password") or ""),
-                private_key=str(self.ssh_config.get("private_key") or ""),
-                certificate=str(self.ssh_config.get("certificate") or ""),
-            )
-
         has_bwrap = shutil.which("bwrap") is not None
         has_pty = False
         try:
@@ -1605,37 +1459,12 @@ class TerminalSession:
             chat_ns = CHAT_PID_NS_MANAGER.acquire(self.user_id, self.chat_id)
             try:
                 self._use_chat_ns = chat_ns is not None
-                if self.mode == "ssh":
-                    sandbox_tmp = os.path.join(self.sandbox_dir, ".tmp")
-                    os.makedirs(sandbox_tmp, exist_ok=True)
-                    files_dir = (
-                        f"/app/backend/data/users/{self.user_id}/chats/{self.chat_id}/files"
-                        if self.chat_id else None
-                    )
-                    browserviews_dir = (
-                        f"/app/backend/data/users/{self.user_id}/chats/{self.chat_id}/browserviews"
-                        if self.chat_id else None
-                    )
-                    global_files_dir = f"/app/backend/data/users/{self.user_id}/files" if self.chat_id else None
-                    cmd = _build_base_bwrap_cmd(
-                        safe_uid=self.user_id,
-                        safe_cid=self.chat_id,
-                        sandbox_dir=self.sandbox_dir,
-                        sandbox_tmp=sandbox_tmp,
-                        files_dir=files_dir,
-                        global_files_dir=global_files_dir,
-                        browserviews_dir=browserviews_dir,
-                    )
-                    cmd.extend(["--setenv", "HOME", "/sandbox", "--setenv", "TERM", "xterm-256color"])
-                    cmd.extend(extra_bwrap_args)
-                    cmd.extend(_wrap_pty_setsid_cmd(ssh_cmd_args, self._use_chat_ns))
-                else:
-                    cmd = _build_interactive_bwrap_cmd(
-                        self.user_id,
-                        self.chat_id,
-                        self.sandbox_dir,
-                        use_chat_ns=self._use_chat_ns,
-                    )
+                cmd = _build_interactive_bwrap_cmd(
+                    self.user_id,
+                    self.chat_id,
+                    self.sandbox_dir,
+                    use_chat_ns=self._use_chat_ns,
+                )
 
                 cmd = CHAT_PID_NS_MANAGER.wrap_bwrap_cmd(chat_ns, cmd)
                 self.proc = self._spawn_session_process(cmd, use_pty=True, slave_fd=slave_fd)
@@ -1644,35 +1473,13 @@ class TerminalSession:
                 os.close(slave_fd)
         else:
             # Fallback portable multi-plateforme (tests locaux .venv Windows ou hôte sans bwrap)
-            spawn_env = None
-            if self.mode == "ssh" and shutil.which("ssh"):
-                host_ssh_args = list(ssh_cmd_args)
-                if host_ssh_args and host_ssh_args[0] == "sshpass" and not shutil.which("sshpass"):
-                    # Strip sshpass wrapper on platforms without sshpass (ex: Windows)
-                    if len(host_ssh_args) >= 4 and host_ssh_args[1] == "-e" and host_ssh_args[2] == "-P":
-                        host_ssh_args = host_ssh_args[4:]
-                    elif len(host_ssh_args) >= 2 and host_ssh_args[1] == "-e":
-                        host_ssh_args = host_ssh_args[2:]
-                known_hosts_local = os.path.join(self.sandbox_dir, ".ssh_known_hosts")
-                adapted_args: list[str] = []
-                for arg in host_ssh_args:
-                    if self._ssh_tmp_dir and arg.startswith("/ssh_auth/"):
-                        arg = os.path.join(self._ssh_tmp_dir, arg[len("/ssh_auth/"):])
-                    elif arg == "UserKnownHostsFile=/sandbox/.ssh_known_hosts":
-                        arg = f"UserKnownHostsFile={known_hosts_local}"
-                    adapted_args.append(arg)
-                cmd = adapted_args
-                ssh_pass = str(self.ssh_config.get("password") or "")
-                if ssh_pass:
-                    spawn_env = os.environ.copy()
-                    spawn_env["SSHPASS"] = ssh_pass
-            elif os.name == "nt":
+            if os.name == "nt":
                 cmd = ["cmd.exe", "/q"]
             else:
                 shell_bin = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
                 cmd = [shell_bin, "-i"]
 
-            self.proc = self._spawn_session_process(cmd, use_pty=False, env=spawn_env)
+            self.proc = self._spawn_session_process(cmd, use_pty=False)
 
         self.reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
         self.reader_thread.start()
@@ -1844,9 +1651,6 @@ class TerminalSession:
             except Exception:
                 pass
             self.master_fd = None
-        if self._ssh_tmp_dir:
-            shutil.rmtree(self._ssh_tmp_dir, ignore_errors=True)
-            self._ssh_tmp_dir = None
         CHAT_PID_NS_MANAGER.prune_idle_namespaces()
 
 
@@ -1863,18 +1667,12 @@ class TerminalSessionManager:
         self,
         safe_uid: str,
         safe_cid: str,
-        mode: str,
         raw_name: str,
-        account_id: str,
-        ssh_config: dict | None,
     ) -> str:
         explicit = str(raw_name or "").strip()
         if explicit:
             return explicit
-        if mode == "ssh":
-            base_name = str(account_id or "").strip() or str((ssh_config or {}).get("host") or "").strip() or "SSH"
-        else:
-            base_name = "Terminal"
+        base_name = "Terminal"
         existing_names = {
             s.name for s in self._sessions.values()
             if s.is_alive() and s.user_id == safe_uid and s.chat_id == safe_cid
@@ -1896,10 +1694,12 @@ class TerminalSessionManager:
         agent_locked: bool | None = None,
         ssh_config: dict | None = None,
     ) -> TerminalSession:
+        norm_mode = str(mode or "local").strip().lower()
+        if norm_mode != "local":
+            raise ValueError("Le worker coding gère uniquement mode='local' ; utiliser echo-client pour mode='ssh'.")
+
         safe_uid = _sanitize_id(user_id)
         safe_cid = _sanitize_id(chat_id, default="")
-        norm_mode = "ssh" if mode == "ssh" else "local"
-        norm_account = str(account_id or "").strip() if norm_mode == "ssh" else ""
         sandbox_dir = _get_sandbox_dir(safe_uid, safe_cid)
         if not sandbox_dir:
             sandbox_dir = os.path.join(tempfile.gettempdir(), "echo_terminals", safe_uid, safe_cid or "general")
@@ -1912,29 +1712,21 @@ class TerminalSessionManager:
             if alive_global >= TERMINAL_MAX_GLOBAL:
                 quota_err_msg = f"Quota global atteint ({TERMINAL_MAX_GLOBAL} sessions terminales actives simultanées)."
             else:
-                active_mode_count = sum(
+                active_local_count = sum(
                     1
                     for s in self._sessions.values()
-                    if s.is_alive() and s.user_id == safe_uid and s.chat_id == safe_cid and s.mode == norm_mode
+                    if s.is_alive() and s.user_id == safe_uid and s.chat_id == safe_cid and s.mode == "local"
                 )
-                if norm_mode == "local" and active_mode_count >= TERMINAL_MAX_LOCAL_PER_CHAT:
+                if active_local_count >= TERMINAL_MAX_LOCAL_PER_CHAT:
                     quota_err_msg = (
                         f"Quota atteint : maximum {TERMINAL_MAX_LOCAL_PER_CHAT} terminaux locaux simultanés "
-                        "par conversation. Réutiliser un terminal actif ou en fermer un."
-                    )
-                elif norm_mode == "ssh" and active_mode_count >= TERMINAL_MAX_SSH_PER_CHAT:
-                    quota_err_msg = (
-                        f"Quota atteint : maximum {TERMINAL_MAX_SSH_PER_CHAT} terminaux SSH distants simultanés "
                         "par conversation. Réutiliser un terminal actif ou en fermer un."
                     )
             if quota_err_msg is None:
                 resolved_name = self._allocate_session_name(
                     safe_uid=safe_uid,
                     safe_cid=safe_cid,
-                    mode=norm_mode,
                     raw_name=name,
-                    account_id=norm_account,
-                    ssh_config=ssh_config,
                 )
         for dead_sess in to_terminate:
             dead_sess.terminate()
@@ -1947,16 +1739,14 @@ class TerminalSessionManager:
             user_id=safe_uid,
             chat_id=safe_cid,
             sandbox_dir=sandbox_dir,
-            mode=norm_mode,
+            mode="local",
             name=resolved_name,
-            account_id=norm_account,
             agent_locked=agent_locked,
-            ssh_config=ssh_config,
         )
         with self._lock:
             self._sessions[session_id] = session
         logger.info(
-            f"🖥️ Terminal session CREATED | ID: {session_id} | Mode: {norm_mode} | "
+            f"🖥️ Terminal session CREATED | ID: {session_id} | Mode: local | "
             f"Name: {resolved_name} | User: {safe_uid} | Chat: {safe_cid}"
         )
         return session
@@ -1992,16 +1782,15 @@ class TerminalSessionManager:
             logger.info(f"🛑 Terminal session TERMINATED | ID: {session_id}")
 
     def _prune_sessions(self) -> list[TerminalSession]:
-        """Élagage des sessions mortes (>TERMINAL_DEAD_RETENTION_SEC) ou inactives au-delà du TTL local/SSH (appelé sous lock)."""
+        """Élagage des sessions mortes (>TERMINAL_DEAD_RETENTION_SEC) ou inactives au-delà du TTL local (appelé sous lock)."""
         now = time.time()
         to_del: list[str] = []
         for sid, s in self._sessions.items():
             if s.exec_in_progress:
                 continue
-            ttl = TERMINAL_SSH_IDLE_TTL_SEC if s.mode == "ssh" else TERMINAL_LOCAL_IDLE_TTL_SEC
             if not s.is_alive() and (now - s.created_at > TERMINAL_DEAD_RETENTION_SEC):
                 to_del.append(sid)
-            elif (now - s.last_activity_at) > ttl:
+            elif (now - s.last_activity_at) > TERMINAL_LOCAL_IDLE_TTL_SEC:
                 to_del.append(sid)
         removed: list[TerminalSession] = []
         for sid in to_del:
@@ -2360,7 +2149,7 @@ def list_terminals():
 
 @app.route('/api/terminals', methods=['POST'])
 def create_terminal():
-    """Crée une session terminal interactive PTY (locale ou SSH)."""
+    """Crée une session terminal interactive PTY locale (bwrap)."""
     req_json = request.get_json(silent=True) or {}
     user_id = request.headers.get("X-User-Id") or req_json.get("user_id") or "system"
     chat_id = (
@@ -2370,26 +2159,23 @@ def create_terminal():
         or ""
     )
     mode = str(req_json.get("mode") or "local").strip().lower()
-    if mode not in ("local", "ssh"):
-        return jsonify({"status": "error", "error": f"Mode terminal invalide : {mode}"}), 400
+    if mode != "local":
+        return jsonify({
+            "status": "error",
+            "error": "Le worker coding gère uniquement mode='local' ; utiliser echo-client pour mode='ssh'.",
+        }), 400
 
     name = str(req_json.get("name") or "").strip()
-    account_id = str(req_json.get("account_id") or "").strip()
     raw_locked = req_json.get("agent_locked")
     agent_locked = bool(raw_locked) if raw_locked is not None else None
-    ssh_config = req_json.get("ssh_config") if isinstance(req_json.get("ssh_config"), dict) else None
-    if mode == "ssh" and not ssh_config:
-        return jsonify({"status": "error", "error": "Configuration ssh_config requise pour mode='ssh'."}), 400
 
     try:
         session = TERMINAL_MANAGER.create_session(
             user_id=user_id,
             chat_id=chat_id,
-            mode=mode,
+            mode="local",
             name=name,
-            account_id=account_id,
             agent_locked=agent_locked,
-            ssh_config=ssh_config,
         )
     except TerminalQuotaExceededError as qe:
         return jsonify({
@@ -3100,7 +2886,7 @@ async def api_exec_terminal_endpoint(request):
 
     try:
         token = uuid.uuid4().hex[:8]
-        if os.name == "nt" and not session.is_pty and session.mode == "local":
+        if os.name == "nt" and not session.is_pty:
             wrapped_input = f"{clean_cmd}\r\ncall echo __ECHO_DONE_{token}_%ERRORLEVEL%__\r\n"
         else:
             wrapped_input = (
