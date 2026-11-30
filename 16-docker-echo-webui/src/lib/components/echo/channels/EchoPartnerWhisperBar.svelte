@@ -3,6 +3,7 @@
 	import { onMount, tick } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import Markdown from '$lib/components/chat/Messages/Markdown.svelte';
 	import { getEchoToken } from '$lib/apis/echo';
 	import {
 		getEchoPartnerState,
@@ -20,6 +21,7 @@
 	let loadingPartner = false;
 	let actionBusy = false;
 	let replyBusy = false;
+	let draftBusy = false;
 
 	let editingProposal = false;
 	let proposalDraft = '';
@@ -200,6 +202,30 @@
 		}
 	};
 
+	// « Réponds pour moi » : Écho rédige un brouillon (la saisie sert de consigne facultative).
+	const handleDraft = async () => {
+		if (!normalizedChatId || draftBusy || actionBusy || replyBusy) return;
+		const token = getEchoToken();
+		if (!token) return;
+		draftBusy = true;
+		try {
+			const res = await interactEchoPartner(token, normalizedChatId, {
+				action: 'draft',
+				content: replyInput.trim() || undefined
+			});
+			replyInput = '';
+			// Le push WS echo_channel_whisper alimente déjà le store ; écriture idempotente en repli.
+			if (res?.whisper) {
+				const cid = normalizedChatId;
+				echoPartnerWhispers.update((all) => ({ ...all, [cid]: res.whisper ?? null }));
+			}
+		} catch (err: any) {
+			toast.error(err?.message || 'Impossible de rédiger le brouillon.');
+		} finally {
+			draftBusy = false;
+		}
+	};
+
 	onMount(() => {
 		mounted = true;
 		if (normalizedChatId) {
@@ -246,9 +272,15 @@
 						></textarea>
 					{:else}
 						<div
-							class="rounded-xl bg-white/80 dark:bg-gray-900/70 border border-amber-500/20 px-3 py-2 text-xs text-gray-800 dark:text-gray-100 whitespace-pre-wrap mb-2"
+							class="rounded-xl bg-white/80 dark:bg-gray-900/70 border border-amber-500/20 px-3 py-2 text-xs text-gray-800 dark:text-gray-100 mb-2"
 						>
-							{activeWhisper.proposed_message}
+							<Markdown
+								id={activeWhisper.id}
+								content={activeWhisper.proposed_message}
+								done={true}
+								allowHtml={false}
+								allowRemoteContent={false}
+							/>
 						</div>
 					{/if}
 
@@ -357,32 +389,30 @@
 							</div>
 						{:else if partnerMessages.length === 0}
 							<div class="py-3 text-center text-gray-400 text-[11px]">
-								Posez une question en privé à Écho #{echoNumber} ou demandez-lui de rédiger une intervention pour le canal.
+								Posez une question en privé à Écho #{echoNumber} ou cliquez sur « Réponds pour moi » pour qu'il rédige une intervention pour le canal.
 							</div>
 						{:else}
 							{#each partnerMessages as msg (msg.id)}
 								{@const isUserMsg = msg.role === 'user'}
 								<div class="flex {isUserMsg ? 'justify-end' : 'justify-start'}">
 									<div
-										class="max-w-[85%] rounded-xl px-3 py-2 whitespace-pre-wrap {isUserMsg
-											? 'bg-indigo-600 text-white'
+										class="max-w-[85%] rounded-xl px-3 py-2 {isUserMsg
+											? 'bg-indigo-600 text-white whitespace-pre-wrap'
 											: 'bg-white dark:bg-gray-850 border border-gray-200 dark:border-gray-800 text-gray-800 dark:text-gray-100'}"
 									>
 										<div class="text-[10px] font-semibold opacity-75 mb-0.5">
 											{isUserMsg ? 'Vous' : `Écho #${echoNumber}`}
 										</div>
-										<div>{msg.content}</div>
-										{#if !isUserMsg && msg.content}
-											<div class="mt-1.5 flex justify-end">
-												<button
-													type="button"
-													class="px-2 py-0.5 rounded-md text-[10px] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 transition"
-													disabled={actionBusy}
-													on:click={() => handlePublish(msg.content)}
-												>
-													✅ Publier dans le canal
-												</button>
-											</div>
+										{#if isUserMsg}
+											<div class="whitespace-pre-wrap">{msg.content}</div>
+										{:else}
+											<Markdown
+												id={msg.id}
+												content={msg.content}
+												done={true}
+												allowHtml={false}
+												allowRemoteContent={false}
+											/>
 										{/if}
 									</div>
 								</div>
@@ -413,6 +443,20 @@
 							disabled={replyBusy || !replyInput.trim()}
 						>
 							Envoyer
+						</button>
+						<button
+							type="button"
+							class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-amber-500/40 bg-amber-50/80 dark:bg-amber-950/30 hover:bg-amber-100/70 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 font-semibold disabled:opacity-50 transition"
+							disabled={replyBusy || actionBusy || draftBusy}
+							title="Écho rédige une intervention pour le canal (la zone de saisie sert de consigne facultative). Vous validez avant publication."
+							on:click={handleDraft}
+						>
+							{#if draftBusy}
+								<Spinner className="size-3" />
+							{:else}
+								<span>✍️</span>
+							{/if}
+							<span>Réponds pour moi</span>
 						</button>
 					</form>
 				</div>

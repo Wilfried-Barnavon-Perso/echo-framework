@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Channels Service
 author: Wilfried BARNAVON
-version: 6.30.1.1
+version: 6.30.2.1
 description: Service métier souverain des Canaux ECHO Multi-Utilisateurs (persistance Chat.meta['channel'] + AccessGrants, suture silencieuse, debounce dynamique, sentinelle Écho #0 et Partenaires privées Écho #k).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.30.2.1: Action partenaire draft (« Réponds pour moi » : brouillon Écho #k à la demande, sans garde is_echo_active, validation Oui/Ignorer conservée).
 # 6.30.1.1: Correction temps réel chat:messages (shared=True, user_id), linéarisation parentId en bout de fil et session_id synthétique dans _trigger_echo0_turn.
 # 6.29.1.1: Création du service métier canaux (Contrats C1, C3, C5 : cycle de vie Chat.meta['channel'] + AccessGrants, sync WM RAM, suture silencieuse, debounce typing 4.5s/20s, sentinelle Zéphyr et Partenaires Écho #k).
 
@@ -1631,10 +1632,10 @@ async def interact_with_partner_echo(
     whisper_id: Optional[str] = None,
     content: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Exécute publish (0-LLM, 0 boucle), dismiss ou reply sur la Partenaire Écho #k."""
+    """Exécute publish (0-LLM, 0 boucle), dismiss, reply ou draft (« Réponds pour moi ») sur la Partenaire Écho #k."""
     act = (action or "").strip().lower()
-    if act not in {"publish", "dismiss", "reply"}:
-        raise HTTPException(status_code=400, detail="Action partenaire invalide ('publish'|'dismiss'|'reply').")
+    if act not in {"publish", "dismiss", "reply", "draft"}:
+        raise HTTPException(status_code=400, detail="Action partenaire invalide ('publish'|'dismiss'|'reply'|'draft').")
 
     chat = await _require_channel_chat(channel_id)
     member_entry = _require_joined_member(chat, user.id)
@@ -1714,6 +1715,71 @@ async def interact_with_partner_echo(
             "channel_id": channel_id,
             "message_id": msg_id,
             "echo_number": echo_number,
+        }
+
+    if act == "draft":
+        # « Réponds pour moi » : Écho #k rédige une intervention publique soumise à validation Oui/Ignorer.
+        # Aucune garde is_echo_active (veille autonome uniquement) ; aucun message écrit dans le chat compagnon.
+        hint = (content or "").strip()
+        digest = load_channel_public_digest_for_partner(chat.user_id, channel_id, max_messages=30)
+        if not digest:
+            raise HTTPException(status_code=400, detail="Aucun message public dans le canal à partir duquel rédiger.")
+
+        _, target_model = parse_model_policy(member_entry.get("cognitive_policy") or "AUTO:MODEL_APOLLO")
+        thinking_level = member_entry.get("thinking_level") or CHANNEL_DEFAULT_THINKING_LEVEL
+        max_tokens = int(member_entry.get("max_output_tokens") or CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS)
+
+        owner_name = getattr(user, "name", None) or user.id
+        prompt = (
+            f"Tu es Écho #{echo_number}, partenaire privée de {owner_name} "
+            f"dans le canal '{chat.title}'.\n"
+            f"Rédige l'intervention publique que {owner_name} postera dans le canal, "
+            f"à la première personne de {owner_name}, concise, en Markdown simple, "
+            "sans préambule ni méta-commentaire.\n\n"
+            f"Condensé public du canal :\n{digest}"
+        )
+        if hint:
+            prompt += f"\n\nConsigne de l'utilisateur : {hint}"
+
+        ai_text = await EchoGeminiClient.call_distillation(
+            prompt=prompt,
+            __user__={"id": user.id},
+            __metadata__={"chat_id": partner_cid},
+            is_json=False,
+            max_tokens=max_tokens,
+            target_model=target_model,
+            override_thinking=thinking_level,
+        )
+        proposed = str(ai_text or "").strip()
+        if not proposed:
+            raise HTTPException(status_code=502, detail="Écho n'a pas pu rédiger de brouillon.")
+
+        whisper = {
+            "id": str(uuid.uuid4()),
+            "rationale": "Rédigé à votre demande",
+            "proposed_message": proposed,
+            "created_at": int(time.time()),
+            "status": "pending",
+            "source": "draft",
+        }
+        state_mgr.save_session_setting("active_whisper_json", json.dumps(whisper, ensure_ascii=False))
+        try:
+            await get_window_manager().send_to_user(
+                user.id,
+                {
+                    "type": "echo_channel_whisper",
+                    "channel_id": channel_id,
+                    "echo_number": echo_number,
+                    "whisper": whisper,
+                },
+            )
+        except Exception as exc:
+            log.debug(f"[ECHO-CHANNELS] Push echo_channel_whisper (draft) ignoré ({channel_id}): {exc}")
+        return {
+            "status": "drafted",
+            "channel_id": channel_id,
+            "echo_number": echo_number,
+            "whisper": whisper,
         }
 
     # action == "reply" : dialogue privé avec Écho #k sous le quota de user

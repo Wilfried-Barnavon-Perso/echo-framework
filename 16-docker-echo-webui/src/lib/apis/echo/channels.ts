@@ -79,6 +79,7 @@ export interface EchoPartnerWhisper {
 	proposed_message: string;
 	created_at: number;
 	status: 'pending' | string;
+	source?: string;
 }
 
 export interface EchoChannelsListResponse {
@@ -133,7 +134,7 @@ export interface EchoPartnerStateResponse {
 }
 
 export interface EchoPartnerInteractPayload {
-	action: 'publish' | 'dismiss' | 'reply';
+	action: 'publish' | 'dismiss' | 'reply' | 'draft';
 	whisper_id?: string;
 	content?: string;
 }
@@ -146,6 +147,7 @@ export interface EchoPartnerInteractResponse {
 	echo_number?: number;
 	partner_chat_id?: string;
 	reply?: string;
+	whisper?: EchoPartnerWhisper | null;
 }
 
 export const listEchoChannels = async (

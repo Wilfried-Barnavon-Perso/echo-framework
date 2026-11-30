@@ -366,7 +366,7 @@
 				<Tooltip
 					content={`${member.name}${member.role === 'master' ? ' (Maître)' : ''}${
 						member.status === 'pending' ? ' · En attente' : ''
-					}${member.is_echo_active && member.echo_number ? ` · ✨ Écho #${member.echo_number} active` : ''}`}
+					}${member.is_echo_active && member.echo_number ? ` · ✨ Écho #${member.echo_number} en veille` : ''}`}
 					className="inline-flex shrink-0"
 				>
 					<div
@@ -754,11 +754,11 @@
 					on:click|stopPropagation={() =>
 						applySettingsUpdate({ is_echo_active: !myMember?.is_echo_active }, 'partner')}
 					title={myMember.is_echo_active
-						? `Désactiver Mon Écho #${partnerNum}`
-						: `Activer Mon Écho #${partnerNum}`}
+						? `Mon Écho #${partnerNum} est en veille : il peut vous proposer spontanément une intervention. Cliquer pour passer en mode « Sur demande » (dialogue privé et « Réponds pour moi » restent disponibles).`
+						: `Mon Écho #${partnerNum} est sur demande : il ne propose rien spontanément. Cliquer pour le mettre en veille.`}
 				>
 					<span>{myMember.is_echo_active ? '👂' : '⚪'}</span>
-					<span class="hidden sm:inline">{myMember.is_echo_active ? 'Active' : 'Éteinte'}</span>
+					<span class="hidden sm:inline">{myMember.is_echo_active ? 'Veille' : 'Sur demande'}</span>
 				</button>
 				<span class="h-4 w-px bg-current opacity-15"></span>
 				<button
@@ -793,7 +793,7 @@
 					</div>
 
 					<div class="space-y-3">
-						<!-- Toggle Active / Éteinte -->
+						<!-- Toggle Veille / Sur demande -->
 						<div class="grid grid-cols-2 gap-1.5">
 							<button
 								type="button"
@@ -801,9 +801,10 @@
 									? 'border-gray-400 bg-gray-100 dark:bg-gray-800 font-semibold text-gray-900 dark:text-white'
 									: 'border-gray-200 dark:border-gray-800 text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-800'}"
 								disabled={savingPartner}
+								title="Sur demande : Écho #k ne propose rien spontanément ; le dialogue privé et « Réponds pour moi » restent disponibles."
 								on:click={() => applySettingsUpdate({ is_echo_active: false }, 'partner')}
 							>
-								⚪ Éteinte
+								⚪ Sur demande
 							</button>
 							<button
 								type="button"
@@ -811,9 +812,10 @@
 									? 'border-amber-500 bg-amber-500/15 font-semibold text-amber-800 dark:text-amber-200'
 									: 'border-gray-200 dark:border-gray-800 text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-800'}"
 								disabled={savingPartner}
+								title="Veille : Écho #k lit le canal et peut vous proposer spontanément une intervention."
 								on:click={() => applySettingsUpdate({ is_echo_active: true }, 'partner')}
 							>
-								👂 Active
+								👂 Veille
 							</button>
 						</div>
 

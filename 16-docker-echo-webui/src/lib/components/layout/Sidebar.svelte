@@ -1560,7 +1560,7 @@
 										{#if channel.is_echo_active}
 											<span
 												class="shrink-0 text-[0.65rem] text-amber-500"
-												title="Écho #{channel.my_echo_number ?? 1} active"
+												title="Écho #{channel.my_echo_number ?? 1} en veille"
 											>
 												✨
 											</span>
