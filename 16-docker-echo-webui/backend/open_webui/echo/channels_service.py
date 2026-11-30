@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Channels Service
 author: Wilfried BARNAVON
-version: 6.29.1.1
+version: 6.30.1.1
 description: Service métier souverain des Canaux ECHO Multi-Utilisateurs (persistance Chat.meta['channel'] + AccessGrants, suture silencieuse, debounce dynamique, sentinelle Écho #0 et Partenaires privées Écho #k).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.30.1.1: Correction temps réel chat:messages (shared=True, user_id), linéarisation parentId en bout de fil et session_id synthétique dans _trigger_echo0_turn.
 # 6.29.1.1: Création du service métier canaux (Contrats C1, C3, C5 : cycle de vie Chat.meta['channel'] + AccessGrants, sync WM RAM, suture silencieuse, debounce typing 4.5s/20s, sentinelle Zéphyr et Partenaires Écho #k).
 
 from __future__ import annotations
@@ -1161,23 +1162,34 @@ async def _append_message_to_chat_history(
         }
 
 
-async def _emit_chat_messages_to_room(chat_id: str, turn_data: Dict[str, Any]) -> None:
+async def _emit_chat_messages_to_room(
+    chat_id: str,
+    turn_data: Dict[str, Any],
+    *,
+    user_id: Optional[str] = None,
+) -> None:
     try:
         from open_webui.socket.main import sio
 
-        await sio.emit(
-            "events",
-            {
-                "chat_id": chat_id,
-                "message_id": turn_data.get("currentId"),
+        saved_msg = turn_data.get("saved_message") if isinstance(turn_data, dict) else None
+        actor_uid = user_id or (saved_msg.get("user_id") if isinstance(saved_msg, dict) else None)
+        payload: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": turn_data.get("currentId"),
+            "shared": True,
+            "data": {
+                "type": "chat:messages",
                 "data": {
-                    "type": "chat:messages",
-                    "data": {
-                        "currentId": turn_data.get("currentId"),
-                        "messages": turn_data.get("messages") or {},
-                    },
+                    "currentId": turn_data.get("currentId"),
+                    "messages": turn_data.get("messages") or {},
                 },
             },
+        }
+        if actor_uid:
+            payload["user_id"] = actor_uid
+        await sio.emit(
+            "events",
+            payload,
             room=f"chat:{chat_id}",
         )
     except Exception as exc:
@@ -1258,7 +1270,7 @@ async def _trigger_echo0_turn(
         asst_msg_id,
         {
             "id": asst_msg_id,
-            "parentId": trigger_message_id,
+            "parentId": None,
             "childrenIds": [],
             "role": "assistant",
             "content": "",
@@ -1269,13 +1281,14 @@ async def _trigger_echo0_turn(
             "meta": {"is_echo0": True},
         },
     )
-    await _emit_chat_messages_to_room(chat.id, turn_data)
+    await _emit_chat_messages_to_room(chat.id, turn_data, user_id=master_user.id)
 
     form_data = {
         "model": model_id,
         "messages": [{"role": "user", "content": trigger_content}],
         "stream": True,
         "chat_id": chat.id,
+        "session_id": f"echo-channel:{chat.id}",
         "id": asst_msg_id,
         "assistant_message_id": asst_msg_id,
     }
@@ -1471,7 +1484,7 @@ async def post_human_channel_message(
         msg_id,
         {
             "id": msg_id,
-            "parentId": parent_id,
+            "parentId": None,
             "childrenIds": [],
             "role": "user",
             "content": content,
@@ -1517,7 +1530,7 @@ async def post_human_channel_message(
         channel_ctx=echo0_ctx,
     )
 
-    await _emit_chat_messages_to_room(channel_id, turn_data)
+    await _emit_chat_messages_to_room(channel_id, turn_data, user_id=user.id)
 
     signals = parse_channel_message_signals(content, reply_to_meta=reply_to_meta)
     has_active_partners = any(
@@ -1695,7 +1708,7 @@ async def interact_with_partner_echo(
             echo_number=echo_number,
         )
 
-        await _emit_chat_messages_to_room(channel_id, turn_data)
+        await _emit_chat_messages_to_room(channel_id, turn_data, user_id=user.id)
         return {
             "status": "published",
             "channel_id": channel_id,
