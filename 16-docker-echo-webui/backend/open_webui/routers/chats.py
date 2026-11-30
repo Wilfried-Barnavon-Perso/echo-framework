@@ -1960,6 +1960,12 @@ async def clone_chat_by_id(
 
     chat = await Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
     if chat:
+        chat_meta = chat.meta or {}
+        if chat_meta.get('is_channel') or chat_meta.get('is_channel_partner'):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Le clonage d'un canal multi-utilisateurs est désactivé.",
+            )
         updated_chat = {
             **chat.chat,
             'originalChatId': chat.id,

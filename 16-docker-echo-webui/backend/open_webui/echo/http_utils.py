@@ -3,11 +3,12 @@
 """
 title: ECHO V6 HTTP, SSE & WebSocket Utilities
 author: Wilfried BARNAVON
-version: 6.16.0.1
+version: 6.29.1.1
 description: Helpers centralisés pour l'authentification HTTP/WebSocket/SSE et les flux temps réel ECHO.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.29.1.1: Ajout du helper factorisé multi-membres resolve_authorized_chat_owner (owner, AccessGrants echo_channel et contrôle require_owner).  # noqa: E501
 # 6.16.0.1: Ajout de authenticate_echo_websocket (authentification WebSocket First-Message sans JWT en URL, contrôle SSO X-Webui-User et liaison resolve_canonical_user).  # noqa: E501
 # 6.6.9.1: Création du module centralisé d'authentification HTTP/SSE (get_echo_verified_user, get_echo_sse_user) et des réponses StreamingResponse SSE.  # noqa: E501
 
@@ -134,3 +135,51 @@ async def authenticate_echo_websocket(
 
     await resolve_canonical_user(websocket, user)
     return (user, client_id)
+
+
+async def resolve_authorized_chat_owner(
+    chat_id: str,
+    user: Any,
+    permission: str = "read",
+    require_owner: bool = False,
+    allow_unsaved_owner: bool = False,
+) -> tuple[str, str, Any]:
+    """Résout (owner_uid, safe_owner_uid, chat) après contrôle d'accès Chat / Canal ECHO."""
+    from open_webui.echo.runtime import ensure_echo_sys_path
+    from open_webui.models.chats import Chats
+
+    ensure_echo_sys_path()
+    from echo_paths import sanitize_echo_id  # type: ignore
+
+    if not user or not getattr(user, "id", None):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+        )
+
+    chat = await Chats.get_chat_by_id(chat_id)
+    if chat is None:
+        if allow_unsaved_owner:
+            uid = str(user.id)
+            return (uid, sanitize_echo_id(uid), None)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=getattr(ERROR_MESSAGES, "NOT_FOUND", "Session introuvable."),
+        )
+
+    if require_owner and chat.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+        )
+
+    if not await Chats.has_chat_access(
+        chat_id, user=user, permission=permission, chat=chat
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+        )
+
+    owner_uid = str(chat.user_id)
+    return (owner_uid, sanitize_echo_id(owner_uid), chat)

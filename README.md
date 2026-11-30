@@ -1,11 +1,11 @@
 <div align="center">
   <img src="docs/logo-echo-full.png" alt="ECHO Framework Logo" width="350">
   
-  # 🧠 ECHO Framework v6.29.1
+  # 🧠 ECHO Framework v6.30.0
   
   **The Sovereign Intelligence Orchestrator**
   
-  [![Version](https://img.shields.io/badge/version-6.29.1-8b5cf6.svg)](#)
+  [![Version](https://img.shields.io/badge/version-6.30.0-8b5cf6.svg)](#)
   [![Open WebUI](https://img.shields.io/badge/Powered%20by-Open%20WebUI-4CAF50.svg)](#)
   [![Gemini](https://img.shields.io/badge/AI-Google%20Gemini-F9AB00.svg)](#)
   [![License](https://img.shields.io/badge/license-Apache%202.0-purple.svg)](#)
@@ -62,6 +62,7 @@ ECHO agit comme un **Kernel** : il impose ses règles méthodologiques et son d�
 - 🔒 **Souveraineté & Sécurité Périmétrique** : Vos bases vectorielles (Qdrant), votre historique de session (SQLite) et vos fichiers (Codex) restent confinés localement sur des réseaux Docker isolés. L'accès est protégé par **ECHO Auth** (IdP natif avec MFA/TOTP, SSO et gestion de sessions Dual-Tier adaptative selon le niveau de confiance de l'appareil) placé derrière un reverse-proxy WAF **BunkerWeb**, supervisé par un **Admin Manager** dédié (monitoring temps réel, élagage SSoT par propriétaire et **sauvegardes chiffrées AEAD `EBKP1`** automatisées sur NAS / Cloud), et complété par le **User Manager** (`my.DOMAINE`, portail self-service de suivi d'empreinte, révocation des sessions SSO, export intégral `.tar.xz` auto-détruit après téléchargement et suppression autonome du compte sous contrôle MFA).
 - 🧠 **Mémoire Biomimétique & WebGPU Natif** : Fini l'amnésie des LLMs. Calquée sur la mémoire humaine, l'architecture hiérarchise les souvenirs selon leur importance et consolide automatiquement les apprentissages récurrents. L'indexation vectorielle s'appuie sur le module natif **EchoEdgeEmbedding** exploitant l'accélération matérielle WebGPU/WASM directement au cœur d'ECHO-UI (`fp16`/`fp32`, validée en amont par une sonde matérielle et l'allocation du `GPUDevice` avant tout téléchargement), relayé côté serveur par le modèle local **Harrier-OSS-v1-0.6B** sous `llama.cpp`.
 - 🪢 **Suture Sémantique (Bit-perfect), Fenêtrage & Compaction v2** : L'**Echo Orchestrator** garantit une continuité de session chirurgicale et pilote dynamiquement l'escalade cognitive entre les modèles (`ATHENA`, `PROMETHEUS`, `APOLLO`, `ZEPHYR`) avec bascule instantanée (Circuit Breaker OAuth2 en HTTP/2). Lorsque la conversation s'allonge, que vous supprimez un tour intermédiaire ou que vous explorez une piste alternative, le **fenêtrage fluide des discussions longues**, la **Compaction Contextuelle Automatique In-Place v2** (checkpoints multi-bornes), l'**Élagage Transactionnel des Branches Mortes** (préservant vos fichiers produits), l'action **Poursuivre dans une nouvelle conversation** (distillation en deux passes et conservation des étiquettes) ainsi que le support natif du **Clonage et de la Bifurcation (Fork)** condensent ou transfèrent automatiquement vos échanges, vos fichiers, votre Codex Git multi-espaces et la mémoire vectorielle de session.
+- 👥 **Canaux ECHO Multi-Utilisateurs (`Écho #0` & Partenaires Privées `Écho #k`)** : Salons collaboratifs jusqu'à 8 participants hébergés nativement sur l'architecture `Chat` (Suture Silencieuse en base de session, mentions `@Écho #0` et `@participant`, debounce clavier dynamique `4.5s`, Sentinelle `ZEPHYR` et isolation MPSI stricte). Chaque membre dispose de sa propre partenaire privée **`Écho #k`** alimentée par son quota personnel, qui chuchote ses suggestions en privé (`[ ✅ Oui | ❌ Non | ✏️ Ajuster ]`) avant toute publication dans le salon.
 - 🔐 **Identity Vault & Chiffrement Authentifié (`AES-256-GCM`)** : Coffre-fort de secrets chiffré au repos avec dérivation cryptographique par utilisateur (`HKDF-SHA256`) et liaison contextuelle anti-substitution (`AAD`), permettant de connecter des services tiers, des workflows N8N ou des serveurs Model Context Protocol (MCP) multi-comptes sans jamais exposer vos clés en clair au modèle ni dans les journaux d'exécution.
 - 🛠️ **Sovereign Toolbox & Workers Dédiés** :
   - **ECHO N8N Orchestrator** : Conception, test en Sandbox isolée et déploiement de workflows d'automatisation autonomes directement pilotés par l'IA, avec injection à la volée et masquage automatique des secrets.

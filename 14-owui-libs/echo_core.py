@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.25.1.1
+version: 6.29.1.1
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.29.1.1: Pose de ECHO_CHANNEL_CONTEXT et garde MPSI get_channel_block_reason dans @echo_tool (async/sync), priorité model_policy dans resolve_model_policy et filtrage filter_tools_for_channel dans convert_owui_tools.
 # 6.25.1.1: Injection factorisée de la clé racine "error" sur statut error/failed dans wrap_tool_output et _finalize_tool_result (qualification native Open WebUI) et exclusion dans unbox_tool_output.
 # 6.23.10.1: Troncature intra-ligne UTF-8 dans paginate_lines_window (truncated_lines) et factorisation de extract_llm_response_text, dehydrate_inline_base64_blobs et rehydrate_inline_base64_blobs.
 # 6.21.12.1: Checkpoints de compaction v2 multi-bornes (normalize_checkpoint_payload, prune_checkpoint_payload, get_session_checkpoints sans création de DB fantôme), diffusion WS echo_context_checkpoint et marquage has_earlier_messages dans EchoCompactionEngine.
 # 6.10.0.1: Propagation de ECHO_AUTOMATION_CONTEXT avec reset finally dans @echo_tool (async et sync).
-# 6.7.20.1: Chargeur XML sous cache st_mtime_ns (load_echo_commands_registry, load_assembled_system_prompt) et extraction normalisée extract_leading_slash_commands.
 import os
 import re
 import hashlib
@@ -1036,6 +1036,9 @@ def echo_tool(func):
         @functools.wraps(func)
         async def wrapper(*args, **kwargs):
             call_kwargs, uid, cid, meta_dict = _prepare_call_kwargs(kwargs)
+            from echo_channels import ECHO_CHANNEL_CONTEXT, get_channel_block_reason, resolve_active_channel_context
+            chan_ctx = resolve_active_channel_context(uid, cid, meta_dict)
+            chan_token = ECHO_CHANNEL_CONTEXT.set(chan_ctx) if chan_ctx else None
             is_nested = _ECHO_IN_TOOL_CALL.get()
             token = _ECHO_IN_TOOL_CALL.set(True)
             auto_token = None
@@ -1043,16 +1046,22 @@ def echo_tool(func):
                 auto_id = (meta_dict or {}).get("automation_id") or (((meta_dict or {}).get("user_message") or {}).get("meta") or {}).get("automation_id")
                 auto_token = ECHO_AUTOMATION_CONTEXT.set({"is_automation": True, "automation_id": auto_id})
             try:
-                res = await func(*args, **call_kwargs)
+                block_reason = get_channel_block_reason(func.__name__, call_kwargs, chan_ctx) if chan_ctx else None
+                res = {"status": "error", "error": block_reason} if block_reason else await func(*args, **call_kwargs)
             finally:
                 if auto_token is not None:
                     ECHO_AUTOMATION_CONTEXT.reset(auto_token)
+                if chan_token is not None:
+                    ECHO_CHANNEL_CONTEXT.reset(chan_token)
                 _ECHO_IN_TOOL_CALL.reset(token)
             return _finalize_tool_result(res, uid=uid, cid=cid, meta_dict=meta_dict, is_nested=is_nested, tool_name=func.__name__)
     else:
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
             call_kwargs, uid, cid, meta_dict = _prepare_call_kwargs(kwargs)
+            from echo_channels import ECHO_CHANNEL_CONTEXT, get_channel_block_reason, resolve_active_channel_context
+            chan_ctx = resolve_active_channel_context(uid, cid, meta_dict)
+            chan_token = ECHO_CHANNEL_CONTEXT.set(chan_ctx) if chan_ctx else None
             is_nested = _ECHO_IN_TOOL_CALL.get()
             token = _ECHO_IN_TOOL_CALL.set(True)
             auto_token = None
@@ -1060,10 +1069,13 @@ def echo_tool(func):
                 auto_id = (meta_dict or {}).get("automation_id") or (((meta_dict or {}).get("user_message") or {}).get("meta") or {}).get("automation_id")
                 auto_token = ECHO_AUTOMATION_CONTEXT.set({"is_automation": True, "automation_id": auto_id})
             try:
-                res = func(*args, **call_kwargs)
+                block_reason = get_channel_block_reason(func.__name__, call_kwargs, chan_ctx) if chan_ctx else None
+                res = {"status": "error", "error": block_reason} if block_reason else func(*args, **call_kwargs)
             finally:
                 if auto_token is not None:
                     ECHO_AUTOMATION_CONTEXT.reset(auto_token)
+                if chan_token is not None:
+                    ECHO_CHANNEL_CONTEXT.reset(chan_token)
                 _ECHO_IN_TOOL_CALL.reset(token)
             return _finalize_tool_result(res, uid=uid, cid=cid, meta_dict=meta_dict, is_nested=is_nested, tool_name=func.__name__)
 
@@ -1080,6 +1092,11 @@ def resolve_model_policy(metadata: dict, user_id: str = None) -> tuple:
     - mode "auto" + plafond = choix libre jusqu'au plafond
     """
     from echo_constants import parse_model_policy
+    from echo_channels import ECHO_CHANNEL_CONTEXT
+    chan_policy = (ECHO_CHANNEL_CONTEXT.get() or {}).get("model_policy") or ((metadata or {}).get("_echo_channel_ctx") or {}).get("model_policy")
+    if chan_policy:
+        mode_norm, model_key = parse_model_policy(chan_policy)
+        return ("fixed", model_key) if mode_norm == "MANUAL" else ("auto", model_key)
     selection = (metadata or {}).get("_echo_model_policy")
 
     # Fallback SQLite (echo_settings) si absent de metadata
@@ -1184,6 +1201,9 @@ def convert_owui_tools(tools: Optional[List[Dict]], model_policy: str = "AUTO:MO
     Convertit les specs OWUI → format Gemini.
     Filtre dynamiquement les enum des paramètres modèle selon la politique cognitive active.
     """
+    if not tools: return None
+    from echo_channels import ECHO_CHANNEL_CONTEXT, filter_tools_for_channel
+    tools = filter_tools_for_channel(tools, ECHO_CHANNEL_CONTEXT.get())
     if not tools: return None
     import copy
     from echo_constants import MODEL_ENUM_REFERENCE, get_allowed_models, parse_model_policy

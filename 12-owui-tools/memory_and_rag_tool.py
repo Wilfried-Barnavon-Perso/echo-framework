@@ -3,16 +3,16 @@
 """
 title: ECHO Memory & RAG Tool
 author: Wilfried BARNAVON
-version: 6.5.2.1
+version: 6.29.1.1
 description: ECHO Toolbox pour gestion RAG (Sessions & Codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.29.1.1: Isolation vectorielle Qdrant des Canaux ECHO (is_channel_memory + chat_id en echo_0, exclusion must_not hors canal/echo_partner, et filtrage search_sessions_context sur channel_id).
 # 6.5.2.1: Abaissement de la limite par défaut max_fragments de 20 à 10 extraits dans search_sessions_context.
 # 5.239.14.2: Refonte de search_sessions_context en 3 modes explicites (inventory, chronological, semantic), seuil COSINE/cosine_threshold strict, retours PAS impersonnels et horodatage ISO 8601 UTC.
 # 5.235.5.1: Filtrage automatique des recherches locales de session sur les messages de la branche active via build_branch_rag_filter.
 # 5.233.0.1: Contrainte de sortie JSON via response_schema=RagDistillOutput dans update_meta_artifact, décoration @echo_tool et simplification des retours.
-# 5.231.20.1: Isolation inter-sous-agents par sub_sid dans search_sessions_context et préservation du score memory_importance maximal dans update_meta_artifact.
 
 from typing import Optional, Any, Literal
 from datetime import datetime, timezone
@@ -37,6 +37,7 @@ from echo_constants import (
 )
 from echo_prompts import SYS_RAG_DISTILL
 from echo_protocol import RagDistillOutput
+from echo_channels import resolve_active_channel_context
 
 try:
     from open_webui.models.chats import Chats
@@ -203,6 +204,9 @@ class Tools:
 
         user_id = __user__.get("id")
         chat_id = __metadata__.get("chat_id")
+        chan_ctx = resolve_active_channel_context(user_id, chat_id, __metadata__)
+        is_echo0_channel = bool(chan_ctx and chan_ctx.get("role") == "echo_0" and chan_ctx.get("channel_id"))
+        channel_id = chan_ctx["channel_id"] if is_echo0_channel else None
         await events.status(f"🧠 Mémorisation dans le Méta-Artéfact ({artifact_name})...")
         try:
             # Extraction memory_id + tags via LLM
@@ -221,8 +225,11 @@ class Tools:
             if not vector:
                 return "❌ Échec vectorisation."
 
-            # UUIDv5 déterministe (anti-doublons)
-            point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{user_id}_{memory_id}"))
+            # UUIDv5 déterministe (anti-doublons) — cloisonné par canal pour Écho #0
+            if is_echo0_channel:
+                point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"channel:{channel_id}_{memory_id}"))
+            else:
+                point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{user_id}_{memory_id}"))
 
             async with httpx.AsyncClient(timeout=self.valves.RECALL_TIMEOUT) as client:
                 await self._ensure_collection(client)
@@ -237,13 +244,21 @@ class Tools:
                         imp_val = max(imp_val, existing_imp)
                 except Exception:
                     pass
+                point_payload = {
+                    "user_id": user_id,
+                    "chat_id": channel_id if is_echo0_channel else chat_id,
+                    "memory_id": memory_id,
+                    "summary": fact,
+                    "artifact_name": artifact_name,
+                    "memory_importance": imp_val,
+                    "tags": tags,
+                    "timestamp": int(time.time()),
+                }
+                if is_echo0_channel:
+                    point_payload["is_channel_memory"] = True
                 upsert_payload = {"points": [{
                     "id": point_id, "vector": vector,
-                    "payload": {
-                        "user_id": user_id, "chat_id": chat_id, "memory_id": memory_id, "summary": fact,
-                        "artifact_name": artifact_name,
-                        "memory_importance": imp_val, "tags": tags, "timestamp": int(time.time())
-                    }
+                    "payload": point_payload,
                 }]}
                 resp = await client.put(
                     f"{ECHO_QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}/points",
@@ -283,10 +298,18 @@ class Tools:
             return "❌ Contexte manquant."
 
         user_id = __user__.get("id")
+        chat_id = __metadata__.get("chat_id")
+        chan_ctx = resolve_active_channel_context(user_id, chat_id, __metadata__)
+        is_echo0_channel = bool(chan_ctx and chan_ctx.get("role") == "echo_0" and chan_ctx.get("channel_id"))
         try:
             async with httpx.AsyncClient(timeout=self.valves.RECALL_TIMEOUT) as client:
                 await self._ensure_collection(client)
-                qdrant_filter = {"must": [{"key": "user_id", "match": {"value": user_id}}]}
+                qdrant_filter: dict[str, Any] = {"must": [{"key": "user_id", "match": {"value": user_id}}]}
+                if is_echo0_channel:
+                    qdrant_filter["must"].append({"key": "chat_id", "match": {"value": chan_ctx["channel_id"]}})
+                    qdrant_filter["must"].append({"key": "is_channel_memory", "match": {"value": True}})
+                else:
+                    qdrant_filter["must_not"] = [{"key": "is_channel_memory", "match": {"value": True}}]
                 if artifact_name:
                     qdrant_filter["must"].append({"key": "artifact_name", "match": {"value": artifact_name}})
 
@@ -426,9 +449,15 @@ class Tools:
             return "❌ Erreur : Utilisateur non identifié."
 
         user_id = __user__.get("id")
+        chat_id = (__metadata__ or {}).get("chat_id")
+        chan_ctx = resolve_active_channel_context(user_id, chat_id, __metadata__)
+        is_echo0_channel = bool(chan_ctx and chan_ctx.get("role") == "echo_0" and chan_ctx.get("channel_id"))
         await events.status(f"🧠 Suppression du souvenir '{memory_id}'...")
         try:
-            point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{user_id}_{memory_id}"))
+            if is_echo0_channel:
+                point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"channel:{chan_ctx['channel_id']}_{memory_id}"))
+            else:
+                point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{user_id}_{memory_id}"))
 
             async with httpx.AsyncClient(timeout=self.valves.RECALL_TIMEOUT) as client:
                 await self._ensure_collection(client)
@@ -634,9 +663,15 @@ class Tools:
 
         user_id = __user__.get("id")
         chat_id = __metadata__.get("chat_id")
+        chan_ctx = resolve_active_channel_context(user_id, chat_id, __metadata__)
+        is_echo0_channel = bool(chan_ctx and chan_ctx.get("role") == "echo_0" and chan_ctx.get("channel_id"))
 
         matching_chat_ids = None
-        if tag and tag.strip():
+        if is_echo0_channel:
+            # Cloisonnement MPSI strict : Écho #0 interroge uniquement le canal courant
+            global_search = False
+            chat_id = chan_ctx["channel_id"]
+        elif tag and tag.strip():
             clean_tag = tag.strip()
             try:
                 matching_chats = await Chats.get_chat_list_by_user_id_and_tag_name(

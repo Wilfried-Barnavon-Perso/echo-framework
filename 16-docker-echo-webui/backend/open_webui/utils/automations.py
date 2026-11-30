@@ -33,7 +33,6 @@ from open_webui.models.automations import AutomationModel, AutomationRuns, Autom
 from open_webui.models.chats import ChatForm, Chats
 from open_webui.models.config import Config
 from open_webui.models.folders import Folders
-from open_webui.models.messages import MessageForm
 from open_webui.models.users import Users
 from open_webui.utils.auth import create_token
 from open_webui.utils.misc import parse_duration
@@ -274,98 +273,8 @@ async def _execute_channel_automation(
     model_id: str,
     token: str,
 ) -> None:
-    target = automation.data.get('target') or {}
-    channel_id = target.get('channel_id')
-    if not channel_id or not await Config.get('channels.enable'):
-        raise ValueError('Channel not found')
-
-    from open_webui.utils.access_control import has_permission
-
-    if user.role != 'admin' and not await has_permission(
-        user.id, 'features.channels', await Config.get('user.permissions')
-    ):
-        raise ValueError('Owner no longer permitted to use channels')
-
-    model = getattr(app.state, 'MODELS', {}).get(model_id, {})
-    request = _build_request(app, token=token)
-
-    from open_webui.routers.channels import new_message_handler
-
-    async with get_async_db() as db:
-        user_message, channel = await new_message_handler(
-            request,
-            channel_id,
-            MessageForm(
-                content=prompt,
-                data={},
-                meta={'automation_id': automation.id},
-            ),
-            user,
-            db,
-        )
-        response_parent_id = (
-            user_message.parent_id
-            if user_message.parent_id
-            else (user_message.id if await Config.get('channels.model_response_mode', 'thread') == 'thread' else None)
-        )
-        assistant_message, channel = await new_message_handler(
-            request,
-            channel.id,
-            MessageForm(
-                parent_id=response_parent_id,
-                content='',
-                data={},
-                meta={
-                    'automation_id': automation.id,
-                    'model_id': model_id,
-                    'model_name': model.get('name', model_id),
-                },
-            ),
-            user,
-            db,
-        )
-
-    form_data = {
-        **await _resolve_model_defaults(app, model_id),
-        'model': model_id,
-        'messages': [
-            {
-                'role': 'system',
-                'content': f'You are {model.get("name", model_id)}, participating in a channel conversation. Be concise and conversational.',
-            },
-            {'role': 'user', 'content': f'{user.name if user else "User"}: {prompt}'},
-        ],
-        'stream': True,
-        'chat_id': f'channel:{channel.id}',
-        'id': assistant_message.id,
-        'session_id': f'channel:{channel.id}',
-        'automation_id': automation.id,
-        'background_tasks': {},
-    }
-    await app.state.CHAT_COMPLETION_HANDLER(request, form_data, user=user)
-
-    from open_webui.socket.main import sio
-
-    await sio.emit(
-        'automation:result',
-        {
-            'automation_id': automation.id,
-            'name': automation.name,
-            'chat_id': f'channel:{channel.id}',
-            'message_id': assistant_message.id,
-            'status': 'success',
-        },
-        room=f'user:{automation.user_id}',
-    )
-
-    await _record_run(request, automation.id, 'success', chat_id=f'channel:{channel.id}')
-    await publish_event(
-        request,
-        EVENTS.AUTOMATION_RUN_COMPLETED,
-        actor=user,
-        subject_id=automation.id,
-        data={'name': automation.name, 'channel_id': channel.id, 'message_id': assistant_message.id},
-    )
+    # [ECHO-V6-HOOK] Les automatisations ECHO ciblent exclusivement des conversations (new_chat / existing_chat / persistent_chat)
+    raise ValueError('Legacy Open WebUI channel automations are disabled in ECHO.')
 
 
 async def _is_chat_busy(app, chat_id: str) -> bool:

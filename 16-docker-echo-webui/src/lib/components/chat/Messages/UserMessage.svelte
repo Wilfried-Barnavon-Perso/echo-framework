@@ -72,6 +72,31 @@
 	$: canBranch = ![...selectedModels, ...(message.models ?? [])].some((id) =>
 		id.startsWith('agent:')
 	);
+	$: channelSpeaker =
+		typeof message?.meta?.channel_speaker === 'object' && message?.meta?.channel_speaker !== null
+			? message.meta.channel_speaker
+			: null;
+	$: isChannelMessage = Boolean(
+		channelSpeaker ||
+			message?.meta?.speaker_role_label ||
+			message?.meta?.echo_number !== undefined
+	);
+	$: speakerGender =
+		channelSpeaker?.gender ??
+		message?.meta?.speaker_gender ??
+		message?.user?.gender ??
+		author?.gender ??
+		'';
+	$: speakerGenderBadge =
+		speakerGender === 'F' ? '♀' : speakerGender === 'M' ? '♂' : speakerGender === 'X' ? '⚧' : '';
+	$: speakerRoleLabel =
+		channelSpeaker?.role_label ??
+		channelSpeaker?.role ??
+		message?.meta?.speaker_role_label ??
+		'';
+	$: isMasterSpeaker =
+		speakerRoleLabel.toLowerCase().includes('maître') ||
+		speakerRoleLabel.toLowerCase().includes('master');
 	$: authorId = message.user_id || message.user?.id || user?.id;
 	$: author =
 		message.user?.id === authorId
@@ -82,7 +107,11 @@
 					? user
 					: null;
 	$: isOwn = Boolean($_user?.id && authorId === $_user.id);
-	$: authorName = author?.name || $i18n.t('Unknown User');
+	$: authorName =
+		channelSpeaker?.name ||
+		(typeof message?.meta?.channel_speaker === 'string' ? message.meta.channel_speaker : '') ||
+		author?.name ||
+		$i18n.t('Unknown User');
 	let timerExpanded = false;
 	$: {
 		const next = syncClonedMessage(history?.messages?.[messageId], syncTracker);
@@ -164,7 +193,7 @@
 	id="message-{message.id}"
 	style="scroll-margin-top: 3rem;"
 >
-	{#if !compactPreview && (!($settings?.chatBubble ?? true) || !isOwn) && !(message?.meta?.internal === true && message?.meta?.type === 'subagent') && !(message?.meta?.internal === true && message?.meta?.type === 'timer')}
+	{#if !compactPreview && (isChannelMessage || !($settings?.chatBubble ?? true) || !isOwn) && !(message?.meta?.internal === true && message?.meta?.type === 'subagent') && !(message?.meta?.internal === true && message?.meta?.type === 'timer')}
 		<div
 			class="shrink-0 me-2 {($settings?.chatBubble ?? true) ? 'mt-6' : 'hidden @lg:flex mt-0.5'}"
 		>
@@ -176,7 +205,14 @@
 					src={authorId
 						? `${WEBUI_API_BASE_URL}/users/${authorId}/profile/image`
 						: `${WEBUI_BASE_URL}/static/favicon.png`}
-					className={'size-7 user-message-profile-image'}
+					className={'size-7 user-message-profile-image ' +
+						(isChannelMessage
+							? speakerGender === 'F'
+								? 'ring-2 ring-pink-400/70'
+								: speakerGender === 'M'
+									? 'ring-2 ring-sky-400/70'
+									: 'ring-2 ring-violet-400/60'
+							: '')}
 				/>
 			</ProfilePreview>
 		</div>
@@ -188,16 +224,34 @@
 			? ''
 			: 'pl-1'}"
 	>
-		{#if !compactPreview && (!($settings?.chatBubble ?? true) || !isOwn) && !(message?.meta?.internal === true && message?.meta?.type === 'subagent') && !(message?.meta?.internal === true && message?.meta?.type === 'timer')}
+		{#if !compactPreview && (isChannelMessage || !($settings?.chatBubble ?? true) || !isOwn) && !(message?.meta?.internal === true && message?.meta?.type === 'subagent') && !(message?.meta?.internal === true && message?.meta?.type === 'timer')}
 			<div
 				class={($settings?.chatBubble ?? true)
-					? 'mb-1 ps-2 text-xs text-gray-400 dark:text-gray-500'
-					: ''}
+					? 'mb-1 ps-2 flex flex-wrap items-center gap-1.5 text-xs text-gray-400 dark:text-gray-500'
+					: 'flex flex-wrap items-center gap-1.5'}
 			>
 				{#if $settings?.chatBubble ?? true}
-					{authorName}
+					<span class="font-medium text-gray-600 dark:text-gray-300">{authorName}</span>
 				{:else}
-					<Name>{isOwn && !$settings.showUsername ? $i18n.t('You') : authorName}</Name>
+					<Name>{isOwn && !$settings.showUsername && !isChannelMessage ? $i18n.t('You') : authorName}</Name>
+				{/if}
+				{#if isChannelMessage && speakerGenderBadge}
+					<span
+						class="text-[0.6875rem] {speakerGender === 'F'
+							? 'text-pink-500'
+							: speakerGender === 'M'
+								? 'text-sky-500'
+								: 'text-violet-400'}"
+					>
+						{speakerGenderBadge}
+					</span>
+				{/if}
+				{#if isChannelMessage && speakerRoleLabel}
+					<span
+						class="inline-flex items-center gap-0.5 rounded-full bg-gray-100 px-1.5 py-0.5 text-[0.625rem] font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300"
+					>
+						{#if isMasterSpeaker}👑{/if}{speakerRoleLabel}
+					</span>
 				{/if}
 			</div>
 		{/if}

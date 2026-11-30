@@ -902,6 +902,10 @@ async def chat_events(sid, data):
         sender = await Users.get_user_by_id(user['id'])
         if not sender or not await Chats.has_chat_access(chat_id, sender, permission='write'):
             return False
+        # [ECHO-V6-HOOK] Repousse le debounce d'écoute active du Canal tant qu'un participant tape au clavier
+        from open_webui.echo.channels_service import notify_channel_typing
+
+        notify_channel_typing(chat_id, sender.id, typing)
         await sio.emit(
             'events',
             {

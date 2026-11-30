@@ -12,6 +12,14 @@ import {
 	type EchoTerminalSessionInfo
 } from '$lib/apis/echo';
 import type { EchoCompactionCheckpoint } from '$lib/apis/echo/chat_actions';
+import {
+	getEchoChannelState,
+	listEchoChannels,
+	type EchoChannelInviteItem,
+	type EchoChannelState,
+	type EchoChannelSummary,
+	type EchoPartnerWhisper
+} from '$lib/apis/echo/channels';
 import { isSavedChatId } from '$lib/utils/chatId';
 
 export interface EchoContextGaugePayload {
@@ -890,6 +898,80 @@ const openWmSocket = () => {
 				if (cid && activeRefCount > 0 && cid === activeStreamChatId) {
 					scheduleCognitionRefresh(cid, 80);
 				}
+			} else if (data.type === 'echo_channel_invite') {
+				const cid = String(data.channel_id || '');
+				const act = String(data.action || '');
+				if (cid && (act === 'removed' || act === 'deleted')) {
+					echoActiveChannelStates.update((all) => {
+						if (!(cid in all)) return all;
+						const next = { ...all };
+						delete next[cid];
+						return next;
+					});
+					echoPartnerWhispers.update((all) => {
+						if (!(cid in all)) return all;
+						const next = { ...all };
+						delete next[cid];
+						return next;
+					});
+				}
+				void refreshEchoChannels();
+				if (typeof window !== 'undefined') {
+					window.dispatchEvent(new CustomEvent('echo:channel-invite', { detail: data }));
+				}
+			} else if (data.type === 'echo_channel_state') {
+				const cid = String(data.chat_id || data.state?.channel_id || '');
+				if (cid && data.state && typeof data.state === 'object') {
+					const incoming = data.state as EchoChannelState;
+					echoActiveChannelStates.update((all) => {
+						const prev = all[cid];
+						let mergedMyMember = incoming.my_member ?? prev?.my_member ?? null;
+						if (!incoming.my_member && prev?.my_member && Array.isArray(incoming.members)) {
+							const matched = incoming.members.find(
+								(m) => m.user_id === prev.my_member?.user_id
+							);
+							if (matched) {
+								mergedMyMember = {
+									...prev.my_member,
+									role: matched.role,
+									status: matched.status,
+									echo_number: matched.echo_number,
+									is_echo_active: matched.is_echo_active
+								};
+							}
+						}
+						return {
+							...all,
+							[cid]: {
+								...incoming,
+								my_member: mergedMyMember
+							}
+						};
+					});
+					echoChannelsList.update((list) =>
+						list.map((item) => {
+							if (item.channel_id !== cid) return item;
+							const joinedCount = Array.isArray(incoming.members)
+								? incoming.members.filter((m) => m.status === 'joined').length
+								: item.member_count;
+							return {
+								...item,
+								title: incoming.title || item.title,
+								echo0_mode: incoming.echo0_config?.echo0_mode ?? item.echo0_mode,
+								member_count: joinedCount,
+								updated_at: incoming.updated_at ?? item.updated_at
+							};
+						})
+					);
+				}
+			} else if (data.type === 'echo_channel_whisper') {
+				const cid = String(data.channel_id || '');
+				if (cid) {
+					echoPartnerWhispers.update((all) => ({
+						...all,
+						[cid]: (data.whisper as EchoPartnerWhisper) ?? null
+					}));
+				}
 			}
 		} catch {
 			// Ignorer les trames JSON malformées
@@ -1402,4 +1484,62 @@ export const startEchoEdgeEmbedding = (_isMobile: () => boolean = () => false): 
 	return () => {
 		stopEchoEdgeEmbedding();
 	};
+};
+
+// ============================================================================
+// Stores & Synchronisation Temps Réel — Canaux ECHO Multi-Utilisateurs
+// ============================================================================
+export const echoChannelsList = writable<EchoChannelSummary[]>([]);
+export const echoChannelInvites = writable<EchoChannelInviteItem[]>([]);
+export const echoActiveChannelStates = writable<Record<string, EchoChannelState>>({});
+export const echoPartnerWhispers = writable<Record<string, EchoPartnerWhisper | null>>({});
+
+let _channelsRefreshInFlight: Promise<{
+	channels: EchoChannelSummary[];
+	invites: EchoChannelInviteItem[];
+} | null> | null = null;
+
+export const refreshEchoChannels = async (
+	tokenOverride?: string
+): Promise<{ channels: EchoChannelSummary[]; invites: EchoChannelInviteItem[] } | null> => {
+	const token = tokenOverride ?? getEchoToken();
+	if (!token) {
+		echoChannelsList.set([]);
+		echoChannelInvites.set([]);
+		return null;
+	}
+	if (_channelsRefreshInFlight) {
+		return _channelsRefreshInFlight;
+	}
+	_channelsRefreshInFlight = listEchoChannels(token)
+		.then((res) => {
+			const channels = Array.isArray(res?.channels) ? res.channels : [];
+			const invites = Array.isArray(res?.invites) ? res.invites : [];
+			echoChannelsList.set(channels);
+			echoChannelInvites.set(invites);
+			return { channels, invites };
+		})
+		.catch(() => null)
+		.finally(() => {
+			_channelsRefreshInFlight = null;
+		});
+	return _channelsRefreshInFlight;
+};
+
+export const refreshEchoChannelState = async (
+	channelId: string,
+	tokenOverride?: string
+): Promise<EchoChannelState | null> => {
+	const cid = (channelId || '').trim();
+	const token = tokenOverride ?? getEchoToken();
+	if (!cid || !isSavedChatId(cid) || !token) return null;
+	try {
+		const state = await getEchoChannelState(token, cid);
+		if (state && typeof state === 'object') {
+			echoActiveChannelStates.update((all) => ({ ...all, [cid]: state }));
+		}
+		return state;
+	} catch {
+		return null;
+	}
 };

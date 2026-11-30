@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Chat Actions Router
 author: Wilfried BARNAVON
-version: 6.22.0.1
+version: 6.29.1.1
 description: Routeur FastAPI pour les actions souveraines sur les conversations (/echo/v1/chats).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.29.1.1: Blocage de POST /{chat_id}/resume sur les canaux multi-utilisateurs (is_channel) et chats partenaires (is_channel_partner).
 # 6.22.0.1: Exécution to_thread sur window et requête O(k) directe ChatMessage sur messages/details.
 # 6.21.12.1: Ajout des endpoints GET /{chat_id}/window et POST /{chat_id}/messages/details pour le fenêtrage UI.
 # 6.18.23.1: Création du routeur /echo/v1/chats exposant POST /{chat_id}/resume.
@@ -31,7 +32,7 @@ from open_webui.echo.http_utils import get_echo_verified_user
 from open_webui.echo.runtime import ensure_echo_sys_path
 from open_webui.internal.db import get_async_session
 from open_webui.models.chat_messages import ChatMessage, ChatMessages
-from open_webui.models.chats import Chats
+from open_webui.models.chats import Chats, is_channel_chat
 
 ensure_echo_sys_path()
 try:
@@ -52,6 +53,13 @@ async def post_resume_chat(
     chat_id: str,
     user=Depends(get_echo_verified_user),
 ) -> dict[str, Any]:
+    chat = await Chats.get_chat_by_id(chat_id)
+    chat_meta = (chat.meta or {}) if chat else {}
+    if chat and (is_channel_chat(chat_meta) or chat_meta.get("is_channel_partner")):
+        raise HTTPException(
+            status_code=400,
+            detail="La migration distillée n'est pas applicable à un canal multi-utilisateurs.",
+        )
     try:
         return await resume_chat_in_new_session(
             user_id=user.id,

@@ -3,16 +3,16 @@
 """
 title: ECHO Protocol Adapter
 author: Wilfried BARNAVON
-version: 6.19.0.1
+version: 6.29.1.1
 description: Couche de traduction parametres ECHO -> format API Gemini. Deux backends : AI Studio (cle API) et Code Assist v1internal (OAuth2). Fonctions pures -- aucun appel reseau, aucun etat. Point de modification unique pour adapter les requetes CA.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.29.1.1: Ajout des modèles Pydantic contraints ChannelSentinelOutput et ChannelPartnerWhisperOutput pour les Canaux ECHO.
 # 6.19.0.1: Remplacement de SupervisorCriticOutput/WorkerFeedbackItem par le modèle Pydantic HandoffSpec (acquis, ressources, mission).
 # 6.7.4.1: Alignement du modèle de repli de get_ca_model_id sur gemini-3.5-flash-lite.
 # 5.233.0.1: Ajout de normalize_response_schema, normalize_generation_config et des modèles Pydantic SSOT de sorties JSON contraintes (responseSchema Gemini 3+).
 # 5.226.18.0: Alignement sur le versioning global ECHO.
-# 1.3: Alignement documentaire interne sur echo_orchestrator.py.
 
 import copy
 from typing import Any, Dict, List, Literal, Optional, Type, Union
@@ -277,3 +277,16 @@ def build_ca_generation_config(raw_gen_conf: dict) -> dict:
         gen["maxOutputTokens"] = min(gen["maxOutputTokens"], get_generation_config("MODEL_APOLLO").get("maxOutputTokens", 65535))
 
     return gen
+
+
+class ChannelSentinelOutput(BaseModel):
+    """Sortie structurée de la sentinelle MODEL_ZEPHYR pour Écho #0 en canal."""
+    speak: bool = Field(..., description="True uniquement si Écho #0 doit intervenir publiquement.")
+    reason: str = Field(..., description="Justification brève de la décision d'intervention ou de silence.")
+
+
+class ChannelPartnerWhisperOutput(BaseModel):
+    """Sortie structurée d'évaluation privée pour une Partenaire Écho #k."""
+    should_whisper: bool = Field(..., description="True uniquement si une alerte ou proposition à forte valeur ajoutée doit être chuchotée à l'utilisateur.")
+    rationale: str = Field(..., description="Explication privée concise (1-2 phrases) destinée au propriétaire de la Partenaire.")
+    proposed_public_message: str = Field(..., description="Message public concis prêt à être publié au nom du propriétaire si validé.")

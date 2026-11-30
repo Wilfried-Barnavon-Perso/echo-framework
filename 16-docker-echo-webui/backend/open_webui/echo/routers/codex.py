@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Codex Router
 author: Wilfried BARNAVON
-version: 6.26.13.1
+version: 6.29.1.1
 description: Routeur FastAPI pour dépôts Codex et conteneurs de session (/echo/v1/codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.29.1.1: Contrôle d'accès multi-membres des Canaux ECHO via resolve_authorized_chat_owner (read, write, require_owner sur /{chat_id}/chats et /ai-edit).  # noqa: E501
 # 6.26.13.1: Ajout des endpoints d'export ZIP streaming à la volée POST /{chat_id}/export-ticket (tickets jetables 60s) et GET /export/{ticket} (StreamingResponse application/zip, anti-buffering, usage unique).  # noqa: E501
 # 6.26.11.1: Support du paramètre optionnel commit sur GET /{chat_id}/download pour téléchargement et aperçu binaire historique, avec mutualisation _resolve_download_media_type.  # noqa: E501
 # 6.26.10.1: Ouverture DELETE /{chat_id}/file aux 5 domaines (is_codex_domain_user_deletable), garde plans 409 si executing, détachement files + Chats.detach_files_from_chat et EchoAEC.record_resource_removal_event.  # noqa: E501
 # 6.18.18.1: Résolution MIME IANA explicite + X-Content-Type-Options: nosniff dans GET /{chat_id}/download (fix aperçu PDF et médias, défense XSS sur HTML/SVG).
-# 6.18.1.1: Exposition du langage/type détecté (`lang` dans `_list_files_entries_sync`, `language` dans `GET /{chat_id}/file` tous workspaces) via `CodexRepo.detect_language`.
 
 from __future__ import annotations
 
@@ -39,9 +39,10 @@ from fastapi.responses import (
 )
 from pydantic import BaseModel
 
+from open_webui.echo.http_utils import resolve_authorized_chat_owner
 from open_webui.echo.runtime import ensure_echo_sys_path
 from open_webui.echo.storage import EchoStorageProvider
-from open_webui.models.chats import Chats
+from open_webui.models.chats import Chats, is_channel_chat
 from open_webui.utils.auth import get_verified_user
 
 ensure_echo_sys_path()
@@ -433,7 +434,9 @@ async def create_codex_export_ticket(
     user=Depends(get_verified_user),
 ):
     """Émet un ticket éphémère authentifié pour exporter un workspace ZIP."""
-    safe_uid = sanitize_echo_id(user.id, fallback="")
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id, fallback="")
     if not safe_uid or not safe_cid:
         raise HTTPException(
@@ -510,11 +513,28 @@ async def get_codex_chats(
     user=Depends(get_verified_user),
 ):
     """Retourne la conversation courante et les autres conversations de l'utilisateur disposant d'un Codex ou de fichiers."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="read", require_owner=True, allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     chats_data = await asyncio.to_thread(
         CodexRepo.get_user_codex_chats, safe_uid, safe_cid, True
     )
+    if chat and is_channel_chat(getattr(chat, "meta", None)):
+        def _is_current_entry(item) -> bool:
+            return isinstance(item, dict) and bool(
+                item.get("is_current")
+                or item.get("chat_id") in (chat_id, safe_cid)
+                or item.get("id") in (chat_id, safe_cid)
+            )
+
+        if isinstance(chats_data, list):
+            chats_data = [item for item in chats_data if _is_current_entry(item)]
+        elif isinstance(chats_data, dict) and isinstance(chats_data.get("chats"), list):
+            chats_data = {
+                **chats_data,
+                "chats": [item for item in chats_data["chats"] if _is_current_entry(item)],
+            }
     return JSONResponse(content=chats_data)
 
 
@@ -526,7 +546,9 @@ async def get_codex_tree(
     user=Depends(get_verified_user),
 ):
     """Retourne l'arborescence du répertoire pour l'espace de travail ou le conteneur de fichiers."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
 
@@ -598,7 +620,9 @@ async def get_codex_file(
     user=Depends(get_verified_user),
 ):
     """Lit un fichier du dépôt Codex ou du conteneur de fichiers avec métadonnées."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
 
@@ -648,7 +672,9 @@ async def save_codex_file(
     user=Depends(get_verified_user),
 ):
     """Crée ou met à jour un fichier dans un workspace modifiable (main, sandbox) avec commit Git Dulwich."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="write", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (payload.workspace or "main").strip()
 
@@ -706,7 +732,9 @@ async def delete_codex_file(
     user=Depends(get_verified_user),
 ):
     """Supprime un fichier, plan ou média généré, ou détache un fichier utilisateur de la conversation."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="write", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
 
@@ -965,7 +993,9 @@ async def get_codex_log(
     user=Depends(get_verified_user),
 ):
     """Retourne l'historique des commits Dulwich pour l'espace de travail ou un fichier spécifique."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
 
@@ -996,7 +1026,9 @@ async def get_codex_diff(
     user=Depends(get_verified_user),
 ):
     """Retourne le diff textuel unifié entre deux commits Dulwich."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
 
@@ -1035,7 +1067,9 @@ async def download_codex_file(
     user=Depends(get_verified_user),
 ):
     """Télécharge un fichier Codex ou de session avec protection anti-traversal."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
     commit_ref = (commit or "").strip()
@@ -1118,7 +1152,9 @@ async def mkdir_codex(
     user=Depends(get_verified_user),
 ):
     """Crée un dossier dans un espace de travail Codex inscriptible."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="write", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (payload.workspace or "main").strip()
 
@@ -1147,7 +1183,9 @@ async def rename_codex(
     user=Depends(get_verified_user),
 ):
     """Renomme ou déplace un fichier/dossier dans un espace Codex inscriptible."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="write", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (payload.workspace or "main").strip()
 
@@ -1210,7 +1248,9 @@ async def restore_codex_file(
     user=Depends(get_verified_user),
 ):
     """Restaure un fichier à un commit historique dans un espace Codex inscriptible."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="write", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (payload.workspace or "main").strip()
 
@@ -1280,7 +1320,9 @@ async def upload_codex_file(
     user=Depends(get_verified_user),
 ):
     """Importe un fichier (texte ou binaire) dans un espace Codex inscriptible avec commit Git Dulwich."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="write", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
 
@@ -1349,7 +1391,9 @@ async def ai_edit_codex_file(
     user=Depends(get_verified_user),
 ):
     """Exécute une édition LLM one-shot sur un fichier Codex (sans commit automatique)."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="write", require_owner=True, allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (payload.workspace or "main").strip()
 

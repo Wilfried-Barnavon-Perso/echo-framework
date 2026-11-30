@@ -101,7 +101,13 @@
 		getEchoChatWindow,
 		type EchoCompactionCheckpoint
 	} from '$lib/apis/echo/chat_actions';
-	import { echoChatCheckpoints, echoCodexDetachedFile } from '$lib/stores/echo';
+	import { postEchoChannelMessage } from '$lib/apis/echo/channels';
+	import {
+		echoChatCheckpoints,
+		echoCodexDetachedFile,
+		refreshEchoChannelState
+	} from '$lib/stores/echo';
+	import EchoPartnerWhisperBar from '$lib/components/echo/channels/EchoPartnerWhisperBar.svelte';
 	import { resolveTerminalConnection, setCwd, type FilesystemFile } from '$lib/apis/terminal';
 	import { generateOpenAIChatCompletion, getErrorMessage } from '$lib/apis/openai';
 	import {
@@ -350,15 +356,25 @@
 	let tags = [];
 
 	// Non-owners may reply when the sharing mode allows it, but cannot save chat edits.
-	$: isShared = chat != null && chat.user_id !== $user?.id;
-	$: if (isShared && $showCallOverlay) showCallOverlay.set(false);
-	$: canClone = isShared && ($user?.role === 'admin' || ($user?.permissions?.chat?.import ?? true));
+	$: isChannel = Boolean(chat?.meta?.is_channel);
+	$: isShared = chat != null && chat.user_id !== $user?.id && !isChannel;
+	$: if ((isShared || isChannel) && $showCallOverlay) showCallOverlay.set(false);
+	$: canClone =
+		isShared && !isChannel && ($user?.role === 'admin' || ($user?.permissions?.chat?.import ?? true));
 	// [ECHO-V6-HOOK] Désactivation de sideChat pour préserver la suture bit-perfect et l'unicité du fil
 	$: sideChatAllowed = false;
 	let cloning = false;
 
+	let lastHydratedChannelId = '';
+	$: if (isChannel && $chatId && $chatId !== lastHydratedChannelId) {
+		lastHydratedChannelId = $chatId;
+		void refreshEchoChannelState($chatId);
+	} else if (!isChannel) {
+		lastHydratedChannelId = '';
+	}
+
 	const cloneSharedChat = async () => {
-		if (!canClone || cloning) return;
+		if (!canClone || isChannel || cloning) return;
 		cloning = true;
 		try {
 			const fullChat = await getChatById(localStorage.token, chat.id, { windowed: false });
@@ -3730,6 +3746,28 @@
 		inputFiles: any[],
 		bridgeRequest: { userMessageId: string; modelId: string } | null = null
 	) => {
+		if (isChannel && $chatId) {
+			const _files = structuredClone(inputFiles);
+			try {
+				const res = await postEchoChannelMessage(localStorage.token, $chatId, {
+					content: inputContent,
+					parent_id: history.currentId ?? null,
+					files: _files.length > 0 ? _files : undefined
+				});
+				if (!$showCallOverlay) {
+					messageInput?.focus({ preventScroll: true });
+				}
+				return {
+					status: 'submitted' as const,
+					chatId: $chatId,
+					userMessageId: res?.message_id
+				};
+			} catch (error) {
+				toast.error(`${error}`);
+				return { status: 'rejected' as const };
+			}
+		}
+
 		if (selectedModels.includes('')) throw new Error($i18n.t('Model not selected'));
 		const _files = structuredClone(inputFiles);
 
@@ -3785,6 +3823,10 @@
 	};
 
 	const handleForkChat = async (messageId: string | null = null) => {
+		if (isChannel) {
+			toast.error($i18n.t('Forking is disabled in channels'));
+			return;
+		}
 		if (!$chatId || $temporaryChatEnabled || !history?.currentId) {
 			toast.message($i18n.t('No chat to fork'));
 			return;
@@ -3947,7 +3989,9 @@
 		}
 		if (String(userPrompt).trim() === '/fork') {
 			clearCommandInput();
-			await handleForkChat();
+			if (!isChannel) {
+				await handleForkChat();
+			}
 			return { status: 'rejected' };
 		}
 
@@ -3959,7 +4003,7 @@
 			toast.error($i18n.t('Please enter a prompt'));
 			return { status: 'rejected' };
 		}
-		if (selectedModels.includes('')) {
+		if (!isChannel && selectedModels.includes('')) {
 			toast.error($i18n.t('Model not selected'));
 			return { status: 'rejected' };
 		}
@@ -5448,7 +5492,7 @@
 										{addMessages}
 										{onToolCallResolved}
 										allowDelete={!(generating || taskIds?.length)}
-										forkHandler={$temporaryChatEnabled ? null : handleForkChat}
+										forkHandler={$temporaryChatEnabled || isChannel ? null : handleForkChat}
 										topPadding={!embedded && !fullWidthTabs}
 										bottomPadding={files.length > 0}
 										{onSelect}
@@ -5476,13 +5520,16 @@
 									id={embedded ? messageInputDropzoneId : undefined}
 									class=" pb-2 {dragged ? 'z-0' : 'z-10'}"
 								>
+									{#if isChannel && $chatId}
+										<EchoPartnerWhisperBar chatId={$chatId} />
+									{/if}
 									<MessageInput
 										terminalSelectionEnabled={false}
 										bind:terminalContext
 										{typingUsers}
 										on:typing={(event) => emitTyping(event.detail)}
 										callActive={!!(bridge?.connected || bridge?.connecting)}
-										callEnabled={!isShared}
+										callEnabled={!isShared && !isChannel}
 										bind:this={messageInput}
 										{history}
 										{taskIds}
@@ -5507,7 +5554,7 @@
 										dropzoneId={messageInputDropzoneId}
 										chatId={$chatId}
 										{embedded}
-										forkHandler={handleForkChat}
+										forkHandler={$temporaryChatEnabled || isChannel ? null : handleForkChat}
 										{toolApprovalMode}
 										onToolApprovalModeChange={handleToolApprovalModeChange}
 										{generating}
@@ -5573,13 +5620,16 @@
 									</div>
 								{/if}
 								<div id={embedded ? messageInputDropzoneId : undefined} class="pb-2 z-10">
+									{#if isChannel && $chatId}
+										<EchoPartnerWhisperBar chatId={$chatId} />
+									{/if}
 									<MessageInput
 										terminalSelectionEnabled={false}
 										bind:terminalContext
 										{typingUsers}
 										on:typing={(event) => emitTyping(event.detail)}
 										callActive={!!(bridge?.connected || bridge?.connecting)}
-										callEnabled={!isShared}
+										callEnabled={!isShared && !isChannel}
 										bind:this={messageInput}
 										{history}
 										{taskIds}
@@ -5604,7 +5654,7 @@
 										dropzoneId={messageInputDropzoneId}
 										chatId={$chatId}
 										{embedded}
-										forkHandler={handleForkChat}
+										forkHandler={$temporaryChatEnabled || isChannel ? null : handleForkChat}
 										{toolApprovalMode}
 										onToolApprovalModeChange={handleToolApprovalModeChange}
 										{generating}

@@ -141,22 +141,18 @@ from open_webui.events import (
 )
 from open_webui.internal.db import engine, get_async_session
 from open_webui.models.access_grants import AccessGrants
-from open_webui.models.channels import Channels
 from open_webui.models.chats import ChatForm, Chats
 from open_webui.models.config import Config
 from open_webui.models.functions import Functions
-from open_webui.models.messages import Messages
 from open_webui.models.models import Models, normalize_model_tags
 from open_webui.models.groups import Groups, resolve_group_default_models
 from open_webui.models.users import Users
 from open_webui.routers import (
-    apps,
     analytics,
     audio,
     auths,
     automations,
     calendar,
-    channels,
     chats,
     comments,
     configs,
@@ -434,9 +430,6 @@ async def lifespan(app: FastAPI):
     await install_tool_and_function_dependencies()
 
     app.state.redis = get_redis_client(async_mode=True)
-    from open_webui.socket.apps import connections as app_connections
-
-    await app_connections.start(app.state.redis)
 
     if app.state.redis is not None:
         app.state.redis_task_command_listener = asyncio.create_task(redis_task_command_listener(app))
@@ -529,7 +522,6 @@ async def lifespan(app: FastAPI):
     yield
 
     await publish_event(request, EVENTS.SYSTEM_SHUTDOWN_STARTED, source='system')
-    await app_connections.close()
 
     # Shutdown: clean up shared resources
     from open_webui.utils.session_pool import close_session
@@ -846,8 +838,7 @@ app.include_router(mfa.router, prefix='/api/v1/auths/mfa', tags=['auths'])
 app.include_router(users.router, prefix='/api/v1/users', tags=['users'])
 
 
-app.include_router(apps.router, prefix='/api/v1/apps', tags=['apps'])
-# [ECHO-V6-HOOK] Désactivation des routeurs Channels, Notes, Models CRUD, Knowledge, Memories, Evaluations
+# [ECHO-V6-HOOK] Désactivation des routeurs legacy Apps, Channels, Notes, Models CRUD, Knowledge, Memories, Evaluations
 # app.include_router(channels.router, prefix='/api/v1/channels', tags=['channels'])
 app.include_router(chats.router, prefix='/api/v1/chats', tags=['chats'])
 app.include_router(comments.router, prefix='/api/v1/comments', tags=['comments'])
@@ -874,6 +865,7 @@ from open_webui.echo.routers import (
     llm_auth as echo_llm_auth_router,
     chat_actions as echo_chat_actions_router,
     terminals as echo_terminals_router,
+    channels_echo as echo_channels_router,
 )
 app.include_router(echo_skills_router.router, prefix='/echo/v1/skills', tags=['echo-skills'])
 app.include_router(echo_skills_router.router, prefix='/api/v1/skills', tags=['skills'])
@@ -886,6 +878,7 @@ app.include_router(echo_embeds_router.router, prefix='/echo/v1/embeds', tags=['e
 app.include_router(echo_llm_auth_router.router, prefix='/echo/v1/llm-auth', tags=['echo-llm-auth'])
 app.include_router(echo_chat_actions_router.router, prefix='/echo/v1/chats', tags=['echo-chats'])
 app.include_router(echo_terminals_router.router, prefix='/echo/v1/terminals', tags=['echo-terminals'])
+app.include_router(echo_channels_router.router, prefix='/echo/v1/channels', tags=['echo-channels'])
 # app.include_router(memories.router, prefix='/api/v1/memories', tags=['memories'])
 app.include_router(folders.router, prefix='/api/v1/folders', tags=['folders'])
 app.include_router(groups.router, prefix='/api/v1/groups', tags=['groups'])
@@ -1412,49 +1405,6 @@ async def chat_completion(
 
         if metadata.get('chat_id') and user:
             chat_id = metadata['chat_id']
-
-            # Gate channel: branch — caller needs write access on the channel, and the
-            # supplied message_id must belong to that channel and be the caller's own.
-            if chat_id.startswith('channel:'):
-                channel_id = chat_id.removeprefix('channel:')
-                channel = await Channels.get_channel_by_id(channel_id)
-                if not channel:
-                    raise HTTPException(
-                        status_code=status.HTTP_404_NOT_FOUND,
-                        detail=ERROR_MESSAGES.NOT_FOUND,
-                    )
-                if user.role != 'admin':
-                    if channel.type in ['group', 'dm']:
-                        if not await Channels.is_user_channel_member(channel.id, user.id):
-                            raise HTTPException(
-                                status_code=status.HTTP_403_FORBIDDEN,
-                                detail=ERROR_MESSAGES.DEFAULT(),
-                            )
-                    else:
-                        if not await AccessGrants.has_access(
-                            user_id=user.id,
-                            resource_type='channel',
-                            resource_id=channel.id,
-                            permission='write',
-                        ):
-                            raise HTTPException(
-                                status_code=status.HTTP_403_FORBIDDEN,
-                                detail=ERROR_MESSAGES.DEFAULT(),
-                            )
-                for entry in message_ids:
-                    target_message_id = entry.get('message_id')
-                    if not target_message_id:
-                        continue
-                    target_message = await Messages.get_message_by_id(target_message_id)
-                    if target_message and (
-                        target_message.channel_id != channel.id
-                        # Write access is not authorship — block cross-member edits.
-                        or (user.role != 'admin' and target_message.user_id != user.id)
-                    ):
-                        raise HTTPException(
-                            status_code=status.HTTP_403_FORBIDDEN,
-                            detail=ERROR_MESSAGES.DEFAULT(),
-                        )
 
             if is_saved_chat_id(chat_id):
                 if is_new_chat:

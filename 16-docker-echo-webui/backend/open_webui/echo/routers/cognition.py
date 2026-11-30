@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Cognition Router
 author: Wilfried BARNAVON
-version: 6.21.9.1
+version: 6.29.1.1
 description: Routeur FastAPI pour la visualisation cognitive et des sous-agents (/echo/v1/cognition).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.29.1.1: Contrôle d'accès multi-membres des Canaux ECHO via resolve_authorized_chat_owner (observation read sur snapshot/browser-frames/browser-ws et require_owner sur contrôle/retain).
 # 6.21.9.1: Suppression du flux SSE GET /{chat_id}/stream et du polling SQLite 0.25s (_get_cognition_state_sig) au profit du push WS echo_cognition_update.
 # 6.19.0.1: Support de l'affichage hiérarchique Phalange (phx_*, parent_sub_sid, depth) dans les payloads cognition.
 # 6.18.23.1: GC paresseux des sous-agents 'purged', exclusion d'active_count, tri bas de liste et support action 'purge_now'.
 # 6.16.0.1: Remplacement du SSE /{chat_id}/browser-live par le relais WebSocket binaire zéro-parsing /{chat_id}/browser-ws.
-# 6.15.1.1: Alignement du délai de grâce dans GET /{chat_id}/browser-frames sur BROWSER_TRANSIENT_GRACE_SEC (1800.0s).
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ from pydantic import BaseModel
 from open_webui.echo.http_utils import (
     authenticate_echo_websocket,
     get_echo_verified_user,
+    resolve_authorized_chat_owner,
 )
 from open_webui.echo.runtime import ensure_echo_sys_path
 from open_webui.models.chats import Chats
@@ -759,10 +760,12 @@ async def get_cognition_snapshot(
     user=Depends(get_echo_verified_user),
 ):
     """Retourne l'instantané complet de l'activité cognitive et des outils pour le chat demandé."""
-    safe_uid = sanitize_echo_id(user.id)
+    owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     db_path = get_echo_session_path(safe_uid, safe_cid, "db")
-    await asyncio.to_thread(cleanup_expired_purged_subagents_sync, user.id, chat_id)
+    await asyncio.to_thread(cleanup_expired_purged_subagents_sync, owner_uid, chat_id)
     snapshot = await asyncio.to_thread(_read_cognition_snapshot, db_path, chat_id)
     return JSONResponse(content=snapshot)
 
@@ -777,10 +780,11 @@ def _normalize_control_target(raw_id: str) -> str:
     return tid
 
 
-async def _validate_cognition_session(chat_id: str, user_id: str) -> tuple[str, str]:
-    """Vérifie l'accès à la session de chat et retourne (safe_uid, safe_cid)."""
-    chat = await Chats.get_chat_by_id_and_user_id(chat_id, user_id)
-    safe_uid = sanitize_echo_id(user_id)
+async def _validate_cognition_session(chat_id: str, user: Any) -> tuple[str, str]:
+    """Vérifie l'accès propriétaire à la session de chat et retourne (safe_uid, safe_cid)."""
+    _owner_uid, safe_uid, chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="write", require_owner=True, allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     db_path = get_echo_session_path(safe_uid, safe_cid, "db")
     if not chat and not os.path.isfile(db_path):
@@ -802,7 +806,7 @@ async def post_subagent_human_message(
             status_code=400, detail="Le message ne peut pas être vide."
         )
 
-    safe_uid, safe_cid = await _validate_cognition_session(chat_id, user.id)
+    safe_uid, safe_cid = await _validate_cognition_session(chat_id, user)
     _ = safe_uid, safe_cid
 
     dispatch_res = await asyncio.to_thread(
@@ -840,7 +844,7 @@ async def post_subagent_control(
     user=Depends(get_echo_verified_user),
 ):
     """Pilote le cycle de vie d'un sous-agent ou groupe (suspend, resume, kill, close, purge_now)."""
-    safe_uid, safe_cid = await _validate_cognition_session(chat_id, user.id)
+    safe_uid, safe_cid = await _validate_cognition_session(chat_id, user)
     sm = EchoStateManager(user_id=safe_uid, chat_id=safe_cid)
     target_key = _normalize_control_target(sub_sid)
     affected_sids = await asyncio.to_thread(
@@ -1091,7 +1095,9 @@ def _resolve_browser_frame_clip_sync(
 @router.get("/{chat_id}/browser-frames")
 async def get_browser_frames(chat_id: str, user=Depends(get_echo_verified_user)):
     """Retourne les captures persistées du navigateur web pour la session."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     db_path = get_echo_session_path(safe_uid, safe_cid, "db")
     if not os.path.isfile(db_path):
@@ -1119,7 +1125,9 @@ async def get_browser_frame_image(
     user=Depends(get_echo_verified_user),
 ):
     """Sert l'image JPEG d'une capture navigateur persistée."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     safe_fid = sanitize_echo_id(file_id)
     browserviews_dir = os.path.realpath(
@@ -1149,7 +1157,9 @@ async def get_browser_frame_clip(
     user=Depends(get_echo_verified_user),
 ):
     """Sert le clip vidéo MP4 d'une capture navigateur persistée."""
-    safe_uid = sanitize_echo_id(user.id)
+    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     safe_fid = sanitize_echo_id(file_id)
     browserviews_dir = os.path.realpath(
@@ -1178,7 +1188,9 @@ async def retain_browser_frame(
     user=Depends(get_echo_verified_user),
 ):
     """Bascule la conservation durable d'une capture navigateur et notifie le client."""
-    safe_uid = sanitize_echo_id(user.id)
+    owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="write", require_owner=True, allow_unsaved_owner=True
+    )
     safe_cid = sanitize_echo_id(chat_id)
     safe_fid = sanitize_echo_id(file_id)
     state_manager = EchoStateManager(user_id=safe_uid, chat_id=safe_cid)
@@ -1235,7 +1247,7 @@ async def retain_browser_frame(
                 browserviews_dir,
             )
             await get_window_manager().broadcast_browser_frame(
-                user.id,
+                owner_uid,
                 chat_id,
                 {
                     "file_id": file_id,
@@ -1283,6 +1295,14 @@ async def stream_browser_live_ws(websocket: WebSocket, chat_id: str):
     if not auth_res:
         return
     user, _ = auth_res
+    try:
+        owner_uid, _safe_uid, _chat = await resolve_authorized_chat_owner(
+            chat_id, user, permission="read", allow_unsaved_owner=True
+        )
+    except HTTPException:
+        with contextlib.suppress(Exception):
+            await websocket.close(code=1008)
+        return
     if not get_window_manager:
         await websocket.close(code=1011)
         return
@@ -1291,11 +1311,11 @@ async def stream_browser_live_ws(websocket: WebSocket, chat_id: str):
 
     try:
         while True:
-            sid = wm.get_active_browser_session(user.id, chat_id)
+            sid = wm.get_active_browser_session(owner_uid, chat_id)
             if not sid:
-                sid = await resolve_chat_browser_session_id(user.id, chat_id)
+                sid = await resolve_chat_browser_session_id(owner_uid, chat_id)
                 if sid:
-                    wm.register_browser_session(user.id, chat_id, sid)
+                    wm.register_browser_session(owner_uid, chat_id, sid)
 
             while not sid:
                 async with send_lock:
@@ -1303,7 +1323,7 @@ async def stream_browser_live_ws(websocket: WebSocket, chat_id: str):
                         json.dumps({"type": "live_state", "active": False}).decode("utf-8")
                     )
                 wait_task = asyncio.create_task(
-                    wm.wait_for_browser_session(user.id, chat_id, timeout=15.0)
+                    wm.wait_for_browser_session(owner_uid, chat_id, timeout=15.0)
                 )
                 recv_task = asyncio.create_task(websocket.receive())
                 done, pending = await asyncio.wait(
@@ -1332,11 +1352,11 @@ async def stream_browser_live_ws(websocket: WebSocket, chat_id: str):
                 if wait_task in done:
                     sid = wait_task.result()
                 if not sid:
-                    sid = wm.get_active_browser_session(user.id, chat_id)
+                    sid = wm.get_active_browser_session(owner_uid, chat_id)
                     if not sid:
-                        sid = await resolve_chat_browser_session_id(user.id, chat_id)
+                        sid = await resolve_chat_browser_session_id(owner_uid, chat_id)
                         if sid:
-                            wm.register_browser_session(user.id, chat_id, sid)
+                            wm.register_browser_session(owner_uid, chat_id, sid)
 
             ws_url = build_browser_ws_url(sid)
             if not ws_url:
@@ -1356,7 +1376,7 @@ async def stream_browser_live_ws(websocket: WebSocket, chat_id: str):
                                         try:
                                             ev = json.loads(msg.data)
                                             if isinstance(ev, dict) and ev.get("type") == "eof":
-                                                wm.unregister_browser_session(user.id, chat_id, sid)
+                                                wm.unregister_browser_session(owner_uid, chat_id, sid)
                                                 async with send_lock:
                                                     await websocket.send_text(
                                                         json.dumps({"type": "live_state", "active": False}).decode("utf-8")
@@ -1401,7 +1421,7 @@ async def stream_browser_live_ws(websocket: WebSocket, chat_id: str):
                 return
             except (aiohttp.ClientError, OSError) as exc:
                 log.debug("[%s] Upstream browser WS erreur (%s): %s", chat_id, sid, exc)
-                wm.unregister_browser_session(user.id, chat_id, sid)
+                wm.unregister_browser_session(owner_uid, chat_id, sid)
                 async with send_lock:
                     await websocket.send_text(
                         json.dumps({"type": "live_state", "active": False}).decode("utf-8")

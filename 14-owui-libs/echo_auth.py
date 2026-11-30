@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Auth
 author: Wilfried BARNAVON
-version: 6.21.10.1
+version: 6.29.1.1
 description: Gestion de l'authentification et OAuth2.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.29.1.1: Masquage strict Code Assist hors OAuth2 dans get_ui_quota_snapshot, conversion locale + garde fenêtre vierge dans format_quota_reset_time, et renouvellement token sur HTTP 401 dans fetch_user_quota/fetch_available_models.
 # 6.21.10.1: Chiffrement AEAD AES-256-GCM des clés secrètes auth_data (SECRET_AUTH_DATA_KEYS) via echo_crypto avec politique Fail-Closed.
 # 6.21.8.1: Validation des clés API AI Studio via /models?pageSize=1000 et en-têtes x-goog-api-key, User-Agent et x-goog-api-client (ECHO_AISTUDIO_API_CLIENT).
 # 6.6.10.1: Filtrage strict des modèles Code Assist sur ECHO_MODELS_REGISTRY et unification de la jauge Gemini.
 # 6.5.1.1: Mise à jour du modèle de repli HUD par défaut vers gemini-4-hydrogen-high dans get_ui_quota_snapshot.
-# 6.5.0.2: Ajout de tenant_id (ECHO_GLOBAL_TENANT_PROJECT_ID) dans get_ui_quota_snapshot pour le HUD.
 import os
 import time
 from contextlib import closing
@@ -132,24 +132,27 @@ class EchoAuth:
             return {}
 
     @staticmethod
-    def format_quota_reset_time(raw_iso: str) -> str:
-        """Convertit un timestamp ISO UTC en délai relatif lisible pour le HUD."""
+    def format_quota_reset_time(raw_iso: str, remaining_fraction: Optional[float] = None) -> str:
+        """Convertit un timestamp ISO UTC en délai relatif lisible (heure locale) pour le HUD."""
         if not raw_iso or "T" not in raw_iso:
             return raw_iso or "N/A"
         try:
             from datetime import datetime, timezone
             reset_dt = datetime.fromisoformat(raw_iso.replace("Z", "+00:00"))
             diff_sec = (reset_dt - datetime.now(timezone.utc)).total_seconds()
+            if remaining_fraction is not None and remaining_fraction >= 1.0 and diff_sec <= 60:
+                return "N/A"
             if diff_sec <= ECHO_QUOTA_RESET_IMMINENT_THRESHOLD_SEC:
                 return ECHO_QUOTA_RESET_IMMINENT_LABEL
+            local_dt = reset_dt.astimezone()
             diff_min = int(diff_sec / 60)
             if diff_min >= 1440:
                 days, hours = diff_min // 1440, (diff_min % 1440) // 60
-                return f"{reset_dt.strftime('%d/%m %H:%M')} ({days}j {hours}h)"
+                return f"{local_dt.strftime('%d/%m %H:%M')} ({days}j {hours}h)"
             if diff_min >= 60:
                 hours, mins = diff_min // 60, diff_min % 60
-                return f"{reset_dt.strftime('%H:%M')} ({hours}h{mins:02d})"
-            return f"{reset_dt.strftime('%H:%M')} ({diff_min}')"
+                return f"{local_dt.strftime('%H:%M')} ({hours}h{mins:02d})"
+            return f"{local_dt.strftime('%H:%M')} ({diff_min}')"
         except Exception:
             return raw_iso
 
@@ -182,6 +185,29 @@ class EchoAuth:
         from echo_constants import ECHO_MODELS_REGISTRY
 
         providers = auth_providers if auth_providers is not None else self.get_active_auth_providers()
+        has_oauth = any(s.get("type") == AUTH_METHOD_OAUTH2 for s in providers)
+        if not has_oauth:
+            return {
+                "auth_sources": [s["type"].replace("google_", "").replace("_", " ").upper() for s in providers] if providers else [],
+                "user_email": None,
+                "user_tier": None,
+                "project_id": None,
+                "tenant_id": None,
+                "credits_val": None,
+                "quota_fraction": 1.0,
+                "quota_reset": "N/A",
+                "quota_type": "AI_STUDIO" if providers else "NONE",
+                "quota_model": "—",
+                "quota_rpd_rem": "N/A",
+                "quota_rpd_lim": "N/A",
+                "quota_rpm_rem": "N/A",
+                "quota_rpm_lim": "N/A",
+                "quota_5h_fraction": None,
+                "quota_5h_reset": "N/A",
+                "quota_5h_disabled": False,
+                "quota_weekly_fraction": None,
+                "quota_weekly_reset": "N/A",
+            }
         allowed_ca_models = {
             cfg.get("ca_model_id")
             for cfg in ECHO_MODELS_REGISTRY.values()
@@ -208,9 +234,9 @@ class EchoAuth:
         qw_info = q_summary.get("weekly", {})
         q5_disabled = bool(q5_info.get("quotaDisabled", q5_info.get("disabled", False)))
         q5_frac = float(q5_info.get("remainingFraction", 1.0)) if q5_info else None
-        q5_reset = self.format_quota_reset_time(str(q5_info.get("resetTime", "N/A"))) if q5_info else "N/A"
+        q5_reset = self.format_quota_reset_time(str(q5_info.get("resetTime", "N/A")), remaining_fraction=q5_frac) if q5_info else "N/A"
         qw_frac = float(qw_info.get("remainingFraction", 1.0)) if qw_info else None
-        qw_reset = self.format_quota_reset_time(str(qw_info.get("resetTime", "N/A"))) if qw_info else "N/A"
+        qw_reset = self.format_quota_reset_time(str(qw_info.get("resetTime", "N/A")), remaining_fraction=qw_frac) if qw_info else "N/A"
 
         active_fracs = []
         if q5_frac is not None and not q5_disabled:
@@ -223,7 +249,10 @@ class EchoAuth:
             q_reset = qw_reset if (qw_frac is not None and q_fraction == qw_frac) else q5_reset
         else:
             q_fraction = float(model_quota.get("remainingFraction", float(self.get_auth_data("google_quota_fraction") or 1.0)))
-            q_reset = self.format_quota_reset_time(str(model_quota.get("resetTime", self.get_auth_data("google_quota_reset") or "N/A")))
+            q_reset = self.format_quota_reset_time(
+                str(model_quota.get("resetTime", self.get_auth_data("google_quota_reset") or "N/A")),
+                remaining_fraction=q_fraction,
+            )
 
         credits_raw = self.get_auth_data("google_credits_total") or self.get_auth_data("google_g1_credits")
         return {
@@ -860,76 +889,70 @@ class AuthService:
 
 
 
-    async def fetch_user_quota(self, access_token: str, project_id: str):
+    async def _refresh_access_token_on_401(self) -> Optional[str]:
+        """Renouvelle le token OAuth2 après un HTTP 401 si un refresh_token est disponible."""
+        refresh_token = self.echo_auth.get_auth_data("google_oauth2_refresh_token")
+        if not refresh_token:
+            return None
+        return await self.echo_auth.refresh_google_oauth_token(refresh_token, self.user_id)
 
+    async def _post_with_401_retry(
+        self,
+        client,
+        url: str,
+        json_payload: dict,
+        headers: dict,
+        timeout: int,
+        access_token: str,
+        token_refreshed: bool,
+    ) -> Tuple[httpx.Response, str, bool]:
+        """Exécute un POST HTTP et renouvelle le token OAuth2 une fois sur HTTP 401."""
+        resp = await client.post(url, json=json_payload, headers=headers, timeout=timeout)
+        if resp.status_code == 401 and not token_refreshed:
+            token_refreshed = True
+            new_token = await self._refresh_access_token_on_401()
+            if new_token:
+                access_token = new_token
+                headers["Authorization"] = f"Bearer {access_token}"
+                resp = await client.post(url, json=json_payload, headers=headers, timeout=timeout)
+        return resp, access_token, token_refreshed
+
+    async def fetch_user_quota(self, access_token: str, project_id: str) -> Optional[str]:
         """Récupère et persiste les quotas (5h et semaine) et crédits API Antigravity (Truth Source)."""
         import json as _j
         client = await _get_global_client()
-
         headers = {
-
             "Authorization": f"Bearer {access_token}",
-
             "Content-Type":  "application/json",
-
             "User-Agent":    ECHO_AGY_USER_AGENT
-
         }
-
-
 
         # 1. RAFRAÎCHISSEMENT DU TIER ET DES CRÉDITS (Mode HEALTH_CHECK)
-
         health_payload = {
-
             "cloudaicompanionProject": project_id,
-
             "metadata": {**ECHO_CLIENT_METADATA, "duetProject": project_id},
-
             "mode": "HEALTH_CHECK"
-
         }
-
         state_mgr = EchoStateManager(user_id=self.user_id)
-
-        
+        token_refreshed = False
 
         for attempt in range(len(AGY_BASE_URLS)):
-
             idx, base_url = state_mgr.get_agy_endpoint()
-
             try:
-
-                h_resp = await client.post(
-
-                    f"{base_url}:loadCodeAssist",
-
-                    json=health_payload, headers=headers, timeout=15
-
+                h_resp, access_token, token_refreshed = await self._post_with_401_retry(
+                    client, f"{base_url}:loadCodeAssist", health_payload, headers, 15, access_token, token_refreshed
                 )
 
-
-
                 if h_resp.status_code in [429, 500, 503]:
-
                     from datetime import datetime, timedelta, timezone
-
                     reset = (datetime.now(timezone.utc) + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)).isoformat()
-
                     state_mgr.lock_agy_endpoint(idx, reset)
-
                     continue
 
-
-
                 if h_resp.status_code == 200:
-
                     data  = h_resp.json()
-
                     t_obj = data.get("paidTier") or data.get("paid_tier") or data.get("currentTier") or data.get("current_tier")
-
                     if isinstance(t_obj, dict):
-
                         t_id   = t_obj.get("id")
                         t_name = t_obj.get("name")
                         if t_name and t_id and t_name.lower() != t_id.lower():
@@ -938,28 +961,21 @@ class AuthService:
                             tier_label = t_id or t_name
                         if tier_label:
                             self.echo_auth.save_api_key(AUTH_DATA_USER_TIER, str(tier_label))
-
                         avail = t_obj.get("availableCredits") or t_obj.get("available_credits") or []
-
                         # Capture de tous les crédits disponibles (y compris passage à 0)
-
                         total = sum(int(c.get("creditAmount", 0)) for c in avail if c.get("creditAmount"))
-
                         self.echo_auth.save_api_key("google_credits_total", str(total))
-
                         # Backward compat : clé spécifique GOOGLE_ONE_AI
                         g1_found = False
                         for c in avail:
-
                             if c.get("creditType") == "GOOGLE_ONE_AI":
-
                                 self.echo_auth.save_api_key("google_g1_credits", str(c.get("creditAmount", "0")))
                                 g1_found = True
-
                                 break
                         if not g1_found:
                             self.echo_auth.save_api_key("google_g1_credits", "0")
-
+                else:
+                    print(f"[AuthService] HealthCheck HTTP {h_resp.status_code} ({base_url})")
             except Exception as e:
                 print(f"[AuthService] Erreur HealthCheck ({base_url}): {type(e).__name__}: {str(e) or repr(e)}")
                 if isinstance(e, httpx.RequestError):
@@ -968,258 +984,140 @@ class AuthService:
                     state_mgr.lock_agy_endpoint(idx, reset)
                     continue
 
-            
-
             # 2. RAFRAÎCHISSEMENT DES QUOTAS 5H ET SEMAINE (retrieveUserQuotaSummary)
-
             try:
-
-                q_resp = await client.post(
-
-                    f"{base_url}:retrieveUserQuotaSummary",
-
-                    json={"project": project_id}, headers=headers, timeout=15
-
+                q_resp, access_token, token_refreshed = await self._post_with_401_retry(
+                    client, f"{base_url}:retrieveUserQuotaSummary", {"project": project_id}, headers, 15, access_token, token_refreshed
                 )
 
-
-
                 if q_resp.status_code in [429, 500, 503]:
-
                     from datetime import datetime, timedelta, timezone
-
                     reset = (datetime.now(timezone.utc) + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)).isoformat()
-
                     state_mgr.lock_agy_endpoint(idx, reset)
-
                     continue
 
-
-
                 if q_resp.status_code == 200:
-
                     data     = q_resp.json()
                     state_mgr.unlock_agy_endpoint(idx)
-
                     # Structure Protobuf JSON de retrieveUserQuotaSummary :
                     # { groups: [ { displayName, description, buckets: [ { bucketId, window, remainingFraction, resetTime, disabled, description } ] } ] }
-
                     response = data.get("response", data)
-
                     groups   = response.get("groups", [])
-
                     if groups:
-
                         summary_map = {}
-
                         for g in groups:
-
                             g_name = str(g.get("displayName") or "").lower()
                             if "claude" in g_name or "gpt" in g_name:
                                 continue
                             g_key = "gemini"
-
                             buckets = g.get("buckets") or []
-
                             g_buckets = {}
-
                             if buckets:
-
                                 for b in buckets:
-
                                     bid = str(b.get("bucketId") or "").lower()
-
                                     win = str(b.get("window") or "").lower()
-
                                     w_key = "5h" if (win == "5h" or "5h" in bid) else "weekly"
-
                                     rem = b.get("remaining")
-
                                     if isinstance(rem, dict) and rem.get("case") == "remainingFraction":
-
                                         frac = float(rem.get("value", 0.0))
-
                                     elif isinstance(rem, (int, float)):
-
                                         frac = float(rem)
-
                                     elif "remainingFraction" in b:
-
                                         frac = float(b.get("remainingFraction", 0.0))
-
                                     else:
-
                                         frac = 0.0 if b.get("resetTime") else 1.0
-
                                     g_buckets[w_key] = {
-
                                         "remainingFraction": frac,
-
                                         "resetTime":         str(b.get("resetTime", "N/A")),
-
                                         "disabled":          bool(b.get("disabled", False)),
-
                                         "description":       str(b.get("description", "N/A")),
-
                                     }
-
                             else:
-
                                 # Fallback si un groupe plat sans sous-buckets est renvoyé
-
                                 rem = g.get("remaining", {})
-
                                 if isinstance(rem, dict) and rem.get("case") == "remainingFraction":
-
                                     frac = float(rem.get("value", 1.0))
-
                                 elif isinstance(rem, (int, float)):
-
                                     frac = float(rem)
-
                                 else:
-
                                     frac = float(g.get("remainingFraction", 1.0))
-
                                 g_buckets["weekly"] = {
-
                                     "remainingFraction": frac,
-
                                     "resetTime":         str(g.get("resetTime") or g.get("description") or "N/A"),
-
                                     "disabled":          bool(g.get("disabled", False)),
-
                                     "description":       str(g.get("description", "N/A")),
-
                                 }
-
                             summary_map[g_key] = g_buckets
 
-
-
                         if summary_map:
-
                             self.echo_auth.save_api_key("google_quota_summary", _j.dumps(summary_map))
-
                             gem_b = summary_map.get("gemini") or next(iter(summary_map.values()), {})
-
                             active_b = [v for v in gem_b.values() if isinstance(v, dict) and not v.get("disabled")]
-
                             if active_b:
-
                                 min_b = min(active_b, key=lambda x: float(x.get("remainingFraction", 1.0)))
-
                                 self.echo_auth.save_api_key("google_quota_fraction", str(min_b["remainingFraction"]))
-
                                 self.echo_auth.save_api_key("google_quota_reset",    str(min_b["resetTime"]))
 
-
-
                         self.echo_auth.save_api_key("google_quota_type",       "CODE_ASSIST")
-
                         self.echo_auth.save_api_key("google_quota_last_fetch", str(time.time()))
-
                     break
-
+                else:
+                    print(f"[AuthService] retrieveUserQuotaSummary HTTP {q_resp.status_code} ({base_url})")
             except Exception as e:
-
                 print(f"[AuthService] Erreur récupération quota ({base_url}): {type(e).__name__}: {str(e) or repr(e)}")
-
                 if isinstance(e, httpx.RequestError):
                     from datetime import datetime, timedelta, timezone
                     reset = (datetime.now(timezone.utc) + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)).isoformat()
                     state_mgr.lock_agy_endpoint(idx, reset)
                     continue
 
-
+        return access_token
 
     async def fetch_available_models(self, access_token: str, project_id: str) -> list:
-
         """
-
         Appel post-provisioning : récupère la liste dynamique des modèles disponibles
-
         et capture le quotaInfo par modèle CA.
-
         L'API retourne models comme dict {ca_model_id: {quotaInfo, displayName, ...}}.
-
         """
-
         import json as _j
-
         client = await _get_global_client()
-
         headers = {
-
             "Authorization": f"Bearer {access_token}",
-
             "Content-Type":  "application/json",
-
             "User-Agent":    ECHO_AGY_USER_AGENT,
-
         }
 
-        
-
         state_mgr = EchoStateManager(user_id=self.user_id)
-
+        token_refreshed = False
         for attempt in range(len(AGY_BASE_URLS)):
-
             idx, base_url = state_mgr.get_agy_endpoint()
-
             try:
-
-                resp = await client.post(
-
-                    f"{base_url}:fetchAvailableModels",
-
-                    json={"project": project_id},
-
-                    headers=headers, timeout=15
-
+                resp, access_token, token_refreshed = await self._post_with_401_retry(
+                    client, f"{base_url}:fetchAvailableModels", {"project": project_id}, headers, 15, access_token, token_refreshed
                 )
 
-                
-
                 if resp.status_code in [429, 500, 503]:
-
                     from datetime import datetime, timedelta, timezone
-
                     reset = (datetime.now(timezone.utc) + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)).isoformat()
-
                     state_mgr.lock_agy_endpoint(idx, reset)
-
                     continue
 
-
-
                 if resp.status_code == 200:
-
                     raw = resp.json()
                     state_mgr.unlock_agy_endpoint(idx)
-
                     print(f"[AuthService] fetchAvailableModels raw response: {str(raw)[:300]}")
 
-
-
                     from echo_constants import ECHO_MODELS_REGISTRY
-
                     allowed_ca_models = {
                         cfg.get("ca_model_id")
                         for cfg in ECHO_MODELS_REGISTRY.values()
                         if cfg.get("ca_model_id")
                     }
-
                     # L'API retourne {"models": {ca_model_id: {...}}} (dict, pas liste)
-
                     models_raw = raw.get("models") or raw.get("availableModels") or {}
-
                     if isinstance(models_raw, dict):
-
                         model_ids = [mid for mid in models_raw.keys() if mid in allowed_ca_models]
-
                         # Capture quotaInfo par modèle CA (en Protobuf v3, remainingFraction=0.0 est omis lorsque resetTime est présent)
-
                         quota_map = {}
                         for mid, mdata in models_raw.items():
                             if mid in allowed_ca_models and isinstance(mdata, dict) and mdata.get("quotaInfo"):
@@ -1234,11 +1132,8 @@ class AuthService:
                                     "remainingFraction": q_frac,
                                     "resetTime": str(qi.get("resetTime", "N/A"))
                                 }
-
                     elif isinstance(models_raw, list):
-
                         # Format liste (compaté future)
-
                         model_ids = [
                             mid
                             for m in models_raw
@@ -1246,78 +1141,47 @@ class AuthService:
                             for mid in [m.get("id") or m.get("name") or m.get("model")]
                             if mid and mid in allowed_ca_models
                         ]
-
                         quota_map = {}
-
                     else:
-
                         model_ids = []
-
                         quota_map = {}
-
-
 
                     # Persistance du quota par modèle
-
                     if quota_map:
-
                         self.echo_auth.save_api_key("google_quota_by_model", _j.dumps(quota_map))
-
                         # Fallback legacy uniquement si retrieveUserQuotaSummary n'a pas déjà renseigné google_quota_summary
                         if not self.echo_auth.get_auth_data("google_quota_summary"):
-
                             gemini_qis = [
                                 v for k, v in quota_map.items()
                                 if k.lower().startswith("gemini")
                             ]
                             first_qi = gemini_qis[0] if gemini_qis else next(iter(quota_map.values()))
-
                             self.echo_auth.save_api_key("google_quota_fraction",   str(first_qi["remainingFraction"]))
-
                             self.echo_auth.save_api_key("google_quota_reset",      first_qi["resetTime"])
-
                             self.echo_auth.save_api_key("google_quota_type",       "CODE_ASSIST")
-
                             self.echo_auth.save_api_key("google_quota_last_fetch", str(time.time()))
 
-
-
                     return [mid for mid in model_ids if mid]
-
+                else:
+                    print(f"[AuthService] fetchAvailableModels HTTP {resp.status_code} ({base_url})")
             except Exception as e:
-
                 print(f"[AuthService] Erreur fetch_available_models ({base_url}): {type(e).__name__}: {str(e) or repr(e)}")
-
                 if isinstance(e, httpx.RequestError):
                     from datetime import datetime, timedelta, timezone
                     reset = (datetime.now(timezone.utc) + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)).isoformat()
                     state_mgr.lock_agy_endpoint(idx, reset)
-
         return []
 
-
-
     async def refresh_quota_if_needed(self, force: bool = False):
-
         """Rafraîchit les métriques si OAuth2 est actif (Threshold: 60s ou échéance Imminent)."""
-
         refresh_token = self.echo_auth.get_auth_data("google_oauth2_refresh_token")
-
         if not refresh_token:
-
             return
 
-
-
         try:
-
             last_fetch = float(self.echo_auth.get_auth_data("google_quota_last_fetch") or 0)
-
         except Exception:
-
             last_fetch = 0
-
-
 
         snap = self.echo_auth.get_ui_quota_snapshot()
         is_imminent = (
@@ -1325,37 +1189,23 @@ class AuthService:
             or snap.get("quota_weekly_reset") == ECHO_QUOTA_RESET_IMMINENT_LABEL
         )
         if not force and not is_imminent and (time.time() - last_fetch < ECHO_QUOTA_REFRESH_THROTTLE_SEC):
-
             return
 
-
-
         access_token = self.echo_auth.get_auth_data("google_oauth2_access_token")
-
         try:
-
             last_refresh = float(self.echo_auth.get_auth_data("google_oauth2_last_refresh") or 0)
-
         except Exception:
-
             last_refresh = 0
 
-
-
         if not access_token or (time.time() - last_refresh) > GOOGLE_OAUTH_TOKEN_LIFETIME:
-
             access_token = await self.echo_auth.refresh_google_oauth_token(refresh_token, self.user_id)
-
-
 
         project_id = self.echo_auth.get_auth_data(AUTH_DATA_PROJECT_ID)
 
-
-
         if access_token and project_id:
-
-            await self.fetch_user_quota(access_token, project_id)
-
+            refreshed_token = await self.fetch_user_quota(access_token, project_id)
+            if refreshed_token:
+                access_token = refreshed_token
             await self.fetch_available_models(access_token, project_id)
 
 

@@ -48,6 +48,7 @@
 	import ChatParticipants from '$lib/components/common/ChatParticipants.svelte';
 	import EchoSubagentIndicator from '$lib/components/echo/EchoSubagentIndicator.svelte';
 	import EchoWaitTimer from '$lib/components/echo/EchoWaitTimer.svelte';
+	import EchoChannelHeaderControls from '$lib/components/echo/channels/EchoChannelHeaderControls.svelte';
 	import { echoOpenSecondaryTabsCount } from '$lib/stores/echo';
 
 	const i18n: any = getContext('i18n');
@@ -66,6 +67,7 @@
 	export let tabTitleEditor: Snippet | undefined = undefined;
 	export let tabActions: Snippet | undefined = undefined;
 	export let tabBarActions: Snippet | undefined = undefined;
+	$: isChannel = Boolean(chat?.meta?.is_channel);
 	$: tabTitleEditor = confirmEdit ? renderTitleEditor : undefined;
 	$: tabActions = renderChatActions;
 	$: tabBarActions = renderTabBarActions;
@@ -232,10 +234,13 @@
 {/snippet}
 
 {#snippet renderTabBarActions()}
+	{#if isChannel && chat?.id}
+		<EchoChannelHeaderControls chatId={chat.id} />
+	{/if}
 	<EchoSubagentIndicator chatId={chat?.id || $chatId || ''} />
 	<EchoWaitTimer chatId={chat?.id || $chatId || ''} />
-	{@render renderTemporaryChatToggle()}
-	{#if liveParticipants.length > 0}
+	{#if !isChannel}{@render renderTemporaryChatToggle()}{/if}
+	{#if !isChannel && liveParticipants.length > 0}
 		<div class="flex h-6 shrink-0 items-center px-1">
 			<ChatParticipants participants={liveParticipants} mode="presence" avatarClass="size-4" />
 		</div>
@@ -243,8 +248,11 @@
 {/snippet}
 
 {#snippet renderChatActions()}
-	{#if !tabbed}{@render renderTemporaryChatToggle()}{/if}
-	{#if $user?.role === 'user' ? ($user?.permissions?.chat?.temporary ?? true) && !($user?.permissions?.chat?.temporary_enforced ?? false) : true}
+	{#if !tabbed && isChannel && chat?.id}
+		<EchoChannelHeaderControls chatId={chat.id} />
+	{/if}
+	{#if !tabbed && !isChannel}{@render renderTemporaryChatToggle()}{/if}
+	{#if !isChannel && ($user?.role === 'user' ? ($user?.permissions?.chat?.temporary ?? true) && !($user?.permissions?.chat?.temporary_enforced ?? false) : true)}
 		{#if chat?.id && $temporaryChatEnabled}
 			<Tooltip content={$i18n.t(`Save Chat`)}>
 				<button
@@ -277,7 +285,7 @@
 		</Tooltip>
 	{/if}
 
-	{#if !tabbed && liveParticipants.length > 0}
+	{#if !tabbed && !isChannel && liveParticipants.length > 0}
 		<div class="flex h-6 shrink-0 items-center px-1">
 			<ChatParticipants participants={liveParticipants} mode="presence" avatarClass="size-4" />
 		</div>
@@ -445,7 +453,7 @@
 		</div>
 	</div>
 
-	{#if !tabbed && $temporaryChatEnabled && isTemporaryChatId($chatId)}
+	{#if !tabbed && !isChannel && $temporaryChatEnabled && isTemporaryChatId($chatId)}
 		<div class=" w-full z-30 text-center">
 			<div class="text-xs text-gray-500">{$i18n.t('Temporary Chat')}</div>
 		</div>

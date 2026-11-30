@@ -1,5 +1,6 @@
+import { get } from 'svelte/store';
 import { searchUsers } from '$lib/apis/users';
-import { getChannelMentionApps } from '$lib/apis/channels';
+import { echoActiveChannelStates } from '$lib/stores/echo';
 
 import type { Node } from '@tiptap/pm/model';
 import type { EditorState } from '@tiptap/pm/state';
@@ -98,34 +99,41 @@ export const getChannelMentionCandidates = async (
 	queries: string[],
 	options: {
 		users: boolean;
-		apps: boolean;
+		apps?: boolean;
 		models: { id: string; name: string; direct?: boolean }[];
 		channels: { id: string; name?: unknown; type?: string | null }[];
 	}
 ): Promise<MentionItem[]> => {
-	const [users, apps] = await Promise.all([
-		options.users
-			? Promise.all(
-					queries.map(async (query) => {
-						const users: { id: string; name: string }[] = [];
-						for (let page = 1; ; page++) {
-							const result = await searchUsers(token, query, 'name', 'asc', page);
-							if (!result) throw new Error('Failed to load mention suggestions');
-							users.push(...result.users);
-							if (!result.users.length || users.length >= result.total) break;
-						}
-						return users;
-					})
-				).then((results) => results.flat())
-			: [],
-		options.apps && queries.length ? getChannelMentionApps(token, channelId) : []
-	]);
+	const channelState = channelId ? get(echoActiveChannelStates)?.[channelId] : undefined;
+	if (channelState) {
+		const joinedUsers = (channelState.members ?? [])
+			.filter((m) => m.status === 'joined')
+			.map((m) => ({ type: 'user' as const, id: m.user_id, label: m.name }));
+		return [
+			{ type: 'model' as const, id: 'echo_orchestrator', label: 'Écho #0' },
+			...joinedUsers
+		];
+	}
+
+	const users = options.users
+		? await Promise.all(
+				queries.map(async (query) => {
+					const found: { id: string; name: string }[] = [];
+					for (let page = 1; ; page++) {
+						const result = await searchUsers(token, query, 'name', 'asc', page);
+						if (!result) throw new Error('Failed to load mention suggestions');
+						found.push(...result.users);
+						if (!result.users.length || found.length >= result.total) break;
+					}
+					return found;
+				})
+			).then((results) => results.flat())
+		: [];
 	return [
 		...users.map((u) => ({ type: 'user' as const, id: u.id, label: u.name })),
 		...options.models
 			.filter((m) => !m.direct)
 			.map((m) => ({ type: 'model' as const, id: m.id, label: m.name })),
-		...apps.map((a) => ({ type: 'app' as const, id: a.id, label: a.name })),
 		...options.channels
 			.filter((c) => c.type !== 'dm' && typeof c.name === 'string')
 			.map((c) => ({ type: 'channel' as const, id: c.id, label: c.name as string }))

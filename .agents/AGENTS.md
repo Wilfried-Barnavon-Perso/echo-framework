@@ -15,5 +15,5 @@
 2. **Open WebUI** : Le code source d'Open WebUI est disponible dans `.tmp_audit/` en lecture seule.
 3. **Scripts de Tâches** : Tout script créé pour exécuter une tâche ponctuelle (audit, diagnostic, extraction) DOIT être placé dans `.tmp_audit/`.
 4. **Suites de Tests Hors-Prod (`.tmp_audit/tests/`)** : Toute suite de tests locale hors-production (tests unitaires, intégration, non-régression `.venv`) DOIT impérativement résider dans `.tmp_audit/tests/` (et jamais dans un répertoire `tests/` à la racine du dépôt).
-5. **Hygiène & Veille `ECHO-UI` (`.hygiene-owui/`)** : L'outillage pérenne d'hygiène et de veille d'`ECHO-UI` réside dans `.hygiene-owui/` (`HYGIENE_POLICY.json`, `check-echo-hygiene.ps1`, `check-owui-news.ps1`, rapports ignorés dans `.hygiene-owui/reports/`).
+5. **Hygiène & Veille `ECHO-UI` (`.tmp_audit/hygiene_owui/`)** : L'outillage local hors-Git d'hygiène et de veille d'`ECHO-UI` réside dans `.tmp_audit/hygiene_owui/` (`HYGIENE_POLICY.json`, `check-echo-hygiene.ps1`, `check-owui-news.ps1`, rapports dans `.tmp_audit/hygiene_owui/reports/`).
 </RULE[Sources Externes (.tmp_audit)]>

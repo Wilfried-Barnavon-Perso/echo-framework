@@ -3,17 +3,16 @@
 	import { getAbortSignal, getContext, onMount } from 'svelte';
 	const i18n = getContext('i18n');
 
-	import { getChannelMentionApps } from '$lib/apis/channels';
 	import { mentionAttributes } from '$lib/utils/channelMentions';
-	import { channels, models, config } from '$lib/stores';
+	import { models } from '$lib/stores';
+	import { echoActiveChannelStates } from '$lib/stores/echo';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import DropdownMenu from '$lib/components/common/DropdownMenu.svelte';
 	import Grid from '$lib/components/icons/Grid.svelte';
 	import Hashtag from '$lib/components/icons/Hashtag.svelte';
 	import Lock from '$lib/components/icons/Lock.svelte';
-	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
+	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { searchUsers } from '$lib/apis/users';
-	import { getChannelMembersById } from '$lib/apis/channels';
 
 	export let query = '';
 
@@ -27,72 +26,89 @@
 	export let userSuggestions = false;
 	export let channelSuggestions = false;
 	export let channelId: string | null = null;
+	export let getChannelId: (() => string | null) | null = null;
 	export let loadUsers:
 		| ((query: string, signal: AbortSignal) => Promise<{ id: string; name: string }[]>)
 		| null = null;
 
-	let _models = [];
-	let _users = [];
-	let _channels = [];
+	let _models: any[] = [];
+	let _users: any[] = [];
+	let _channels: any[] = [];
 	let _apps: { type: string; id: string; label: string; profile_image_url?: string | null }[] = [];
 
 	type UserSuggestion = { id: string; name: string };
 
-	$: filteredItems = [..._users, ..._models, ..._channels, ..._apps].filter(
+	$: effectiveChannelId = (getChannelId ? getChannelId() : channelId) || null;
+	$: activeChannelState = effectiveChannelId ? $echoActiveChannelStates?.[effectiveChannelId] ?? null : null;
+
+	$: filteredItems = [..._models, ..._users, ..._channels, ..._apps].filter(
 		(u) =>
 			u.label.toLowerCase().includes(query.toLowerCase()) ||
 			u.id.toLowerCase().includes(query.toLowerCase())
 	);
+	$: if (selectedIndex >= filteredItems.length) {
+		selectedIndex = Math.max(0, filteredItems.length - 1);
+	}
 
 	const toUserItems = (users: UserSuggestion[]) =>
 		[...users]
 			.map((u) => ({ type: 'user', id: u.id, label: u.name }))
 			.sort((a, b) => a.label.localeCompare(b.label));
 
-	const getUserList = async (requestQuery: string, requestChannelId: string | null) => {
+	const getUserList = async (requestQuery: string) => {
 		const signal = getAbortSignal();
 		if (loadUsers) {
 			const users = await loadUsers(requestQuery, signal).catch(() => []);
 			if (!signal.aborted) _users = toUserItems(users);
 			return;
 		}
-		const [channelMembers, searchResults] = await Promise.all([
-			requestChannelId
-				? getChannelMembersById(
-						localStorage.token,
-						requestChannelId,
-						requestQuery,
-						'name',
-						'asc',
-						1,
-						signal
-					).catch((error) => {
-						if (signal.aborted) return null;
-						console.error('Error loading channel members:', error);
-						return null;
-					})
-				: Promise.resolve(null),
-			searchUsers(localStorage.token, requestQuery, undefined, undefined, 1, signal).catch(
-				(error) => {
-					if (signal.aborted) return null;
-					console.error('Error searching users:', error);
-					return null;
-				}
-			)
-		]);
+		if (activeChannelState) {
+			_users = toUserItems(
+				(activeChannelState.members ?? [])
+					.filter((m) => m.status === 'joined')
+					.map((m) => ({ id: m.user_id, name: m.name }))
+			);
+			return;
+		}
+		const searchResults = await searchUsers(
+			localStorage.token,
+			requestQuery,
+			undefined,
+			undefined,
+			1,
+			signal
+		).catch((error) => {
+			if (signal.aborted) return null;
+			console.error('Error searching users:', error);
+			return null;
+		});
 
 		if (signal.aborted) return;
 
-		const memberUsers = (channelMembers?.users ?? []) as UserSuggestion[];
 		const searchedUsers = (searchResults?.users ?? []) as UserSuggestion[];
-		const memberIds = new Set(memberUsers.map((u) => u.id));
-		const globalUsers = searchedUsers.filter((u) => !memberIds.has(u.id));
-
-		_users = [...toUserItems(memberUsers), ...toUserItems(globalUsers)];
+		_users = toUserItems(searchedUsers);
 	};
 
 	$: if (query !== null && userSuggestions) {
-		getUserList(query, channelId);
+		void activeChannelState;
+		void getUserList(query);
+	}
+
+	$: if (!channelSuggestions && modelSuggestions) {
+		_models = activeChannelState
+			? [
+					{
+						type: 'model',
+						id: 'echo_orchestrator',
+						label: 'Écho #0',
+						data: { name: 'Écho #0' }
+					}
+				]
+			: [
+					...$models
+						.filter((m) => !m?.direct)
+						.map((m) => ({ type: 'model', id: m.id, label: m.name, data: m }))
+				];
 	}
 
 	const select = (index: number) => {
@@ -139,18 +155,6 @@
 	}
 
 	onMount(() => {
-		if ($config?.features?.enable_apps && channelId && triggerChar === '@') {
-			getChannelMentionApps(localStorage.token, channelId)
-				.then((apps) => {
-					_apps = apps.map((a) => ({
-						type: 'app',
-						id: a.id,
-						label: a.name,
-						profile_image_url: a.data.manifest.profile_image_url
-					}));
-				})
-				.catch(() => {});
-		}
 		const keydownListener = (e: KeyboardEvent) => {
 			// required to prevent the default enter behavior
 			if (e.key === 'Enter') {
@@ -160,23 +164,6 @@
 		};
 
 		window.addEventListener('keydown', keydownListener);
-
-		if (channelSuggestions) {
-			// Add a dummy channel item
-			_channels = [
-				...$channels
-					.filter((c) => c?.type !== 'dm')
-					.map((c) => ({ type: 'channel', id: c.id, label: c.name, data: c }))
-			];
-		} else {
-			if (modelSuggestions) {
-				_models = [
-					...$models
-						.filter((m) => !m?.direct)
-						.map((m) => ({ type: 'model', id: m.id, label: m.name, data: m }))
-				];
-			}
-		}
 
 		return () => {
 			window.removeEventListener('keydown', keydownListener);

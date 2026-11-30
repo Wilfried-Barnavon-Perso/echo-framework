@@ -19,7 +19,6 @@
 		pinnedChats,
 		pinnedNotes,
 		temporaryChatEnabled,
-		channels,
 		socket,
 		config,
 		visiblePinnedModels,
@@ -90,9 +89,14 @@
 	import Tooltip from '../common/Tooltip.svelte';
 	import Folders from './Sidebar/Folders.svelte';
 	import SharedFolderItem from './Sidebar/SharedFolderItem.svelte';
-	import { getChannels, createNewChannel } from '$lib/apis/channels';
-	import ChannelModal from './Sidebar/ChannelModal.svelte';
-	import ChannelItem from './Sidebar/ChannelItem.svelte';
+	import { respondEchoChannelInvite } from '$lib/apis/echo/channels';
+	import {
+		echoChannelsList,
+		echoChannelInvites,
+		refreshEchoChannels
+	} from '$lib/stores/echo';
+	import EchoCreateChannelModal from '$lib/components/echo/channels/EchoCreateChannelModal.svelte';
+	import HashtagIcon from '../icons/Hashtag.svelte';
 	import SearchModal from './SearchModal.svelte';
 	import FolderModal from './Sidebar/Folders/FolderModal.svelte';
 	import PinnedModelList from './Sidebar/PinnedModelList.svelte';
@@ -245,11 +249,11 @@
 	let showPinnedModels = true;
 	let showPinnedNotes = false;
 	let showChannels = false;
-	$: channelGroups = [
-		$channels.filter((channel) => channel.type !== 'group' && channel.type !== 'dm'),
-		$channels.filter((channel) => channel.type === 'group'),
-		$channels.filter((channel) => channel.type === 'dm')
-	].filter((group) => group.length > 0);
+	let respondingChannelIds: Record<string, boolean> = {};
+	$: pendingInvitesCount = $echoChannelInvites?.length ?? 0;
+	$: if (pendingInvitesCount > 0) {
+		showChannels = true;
+	}
 	let showFolders = false;
 	let showSharedFolders = false;
 	let showChatsMenu = false;
@@ -483,12 +487,26 @@
 	};
 
 	const initChannels = async () => {
-		const res = await getChannels(localStorage.token).catch((error) => {
-			return null;
-		});
+		await refreshEchoChannels();
+	};
 
-		if (res) {
-			channels.set(res);
+	const handleRespondChannelInvite = async (channelId: string, accept: boolean) => {
+		if (!channelId || respondingChannelIds[channelId]) return;
+		respondingChannelIds = { ...respondingChannelIds, [channelId]: true };
+		try {
+			await respondEchoChannelInvite(localStorage.token, channelId, accept);
+			await refreshEchoChannels();
+			if (accept) {
+				showChannels = true;
+				closeMobileSidebar();
+				await goto(`/c/${channelId}`);
+			}
+		} catch (error) {
+			toast.error(`${error}`);
+		} finally {
+			const next = { ...respondingChannelIds };
+			delete next[channelId];
+			respondingChannelIds = next;
 		}
 	};
 
@@ -514,8 +532,7 @@
 	};
 
 	const initSidebarData = async () => {
-		// [ECHO-V6-HOOK] Désactivation de l'initialisation des channels
-		await initChatList();
+		await Promise.all([initChatList(), initChannels()]);
 	};
 
 	const refreshChatRows = async () => {
@@ -972,45 +989,7 @@
 	on:confirm={() => applySelectedChatAction('delete', deleteSelectedIds)}
 />
 
-<ChannelModal
-	bind:show={showCreateChannel}
-	onSubmit={async (payload: any) => {
-		let { type, name, is_private, access_grants, group_ids, user_ids } = payload ?? {};
-		name = name?.trim();
-
-		if (type === 'dm') {
-			if (!user_ids || user_ids.length === 0) {
-				toast.error($i18n.t('Please select at least one user for Direct Message channel.'));
-				return;
-			}
-		} else {
-			if (!name) {
-				toast.error($i18n.t('Channel name cannot be empty.'));
-				return;
-			}
-		}
-
-		const res = await createNewChannel(localStorage.token, {
-			type: type,
-			name: name,
-			is_private: is_private,
-			access_grants: access_grants,
-			group_ids: group_ids,
-			user_ids: user_ids
-		}).catch((error) => {
-			toast.error(`${error}`);
-			return null;
-		});
-
-		if (res) {
-			$socket.emit('join-channels', { auth: { token: $user?.token } });
-			await initChannels();
-			showCreateChannel = false;
-			showChannels = true;
-			goto(`/channels/${res.id}`);
-		}
-	}}
-/>
+<EchoCreateChannelModal bind:show={showCreateChannel} />
 
 <FolderModal
 	bind:show={showCreateFolderModal}
@@ -1508,39 +1487,92 @@
 						</SidebarSection>
 					{/if}
 
-					<!-- [ECHO-V6-HOOK] Neutralisation de la section Channels dans la barre latérale -->
-					{#if false && $config?.features?.enable_channels && ($user?.role === 'admin' || ($user?.permissions?.features?.channels ?? true))}
-						<SidebarSection
-							id="sidebar-channels"
-							bind:open={showChannels}
-							name={$i18n.t('Channels')}
-							dragAndDrop={false}
-							onAdd={$user?.role === 'admin' || ($user?.permissions?.features?.channels ?? true)
-								? async () => {
-										await tick();
+					<!-- [ECHO-V6-HOOK] Section Canaux ECHO Multi-Utilisateurs -->
+					<SidebarSection
+						id="sidebar-channels"
+						bind:open={showChannels}
+						name={pendingInvitesCount > 0 ? `${$i18n.t('Canaux')} (${pendingInvitesCount})` : $i18n.t('Canaux')}
+						dragAndDrop={false}
+						onAdd={async () => {
+							await tick();
 
-										setTimeout(() => {
-											showCreateChannel = true;
-										}, 0);
-									}
-								: null}
-							onAddLabel={$i18n.t('Create Channel')}
-						>
-							{#each channelGroups as group, groupIdx}
-								{#if groupIdx > 0}
-									<hr class=" border-gray-100/40 dark:border-gray-800/10 my-1.5 w-full" />
-								{/if}
-								{#each group as channel (channel.id)}
-									<ChannelItem
-										{channel}
-										onUpdate={async () => {
-											await initChannels();
-										}}
-									/>
+							setTimeout(() => {
+								showCreateChannel = true;
+							}, 0);
+						}}
+						onAddLabel={$i18n.t('Créer un canal')}
+					>
+						{#if $echoChannelInvites.length > 0}
+							<div class="mb-1.5 flex flex-col gap-1">
+								{#each $echoChannelInvites as invite (invite.channel_id)}
+									<div
+										class="rounded-xl border border-amber-500/20 bg-amber-500/5 px-2.5 py-2 text-xs"
+									>
+										<div class="flex items-center justify-between gap-1.5">
+											<span class="truncate font-medium text-gray-800 dark:text-gray-100">
+												#{invite.title}
+											</span>
+											<span class="shrink-0 text-[0.65rem] text-amber-600 dark:text-amber-300">
+												{invite.master_name}
+											</span>
+										</div>
+										<div class="mt-1.5 flex items-center gap-1.5">
+											<button
+												type="button"
+												disabled={!!respondingChannelIds[invite.channel_id]}
+												class="flex-1 rounded-lg bg-emerald-600/90 px-2 py-1 text-[0.6875rem] font-medium text-white transition hover:bg-emerald-600 disabled:opacity-50"
+												on:click={() => handleRespondChannelInvite(invite.channel_id, true)}
+											>
+												✅ Accepter
+											</button>
+											<button
+												type="button"
+												disabled={!!respondingChannelIds[invite.channel_id]}
+												class="flex-1 rounded-lg bg-gray-200/80 px-2 py-1 text-[0.6875rem] font-medium text-gray-700 transition hover:bg-gray-300/80 disabled:opacity-50 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+												on:click={() => handleRespondChannelInvite(invite.channel_id, false)}
+											>
+												❌ Refuser
+											</button>
+										</div>
+									</div>
 								{/each}
-							{/each}
-						</SidebarSection>
-					{/if}
+							</div>
+						{/if}
+
+						{#if $echoChannelsList.length > 0}
+							<div class="flex flex-col gap-0.5">
+								{#each $echoChannelsList as channel (channel.channel_id)}
+									<a
+										href="/c/{channel.channel_id}"
+										draggable="false"
+										class="group flex h-8 w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] transition-colors select-none {$chatId ===
+										channel.channel_id
+											? 'bg-gray-100 font-medium text-gray-900 dark:bg-gray-850 dark:text-white'
+											: 'text-gray-700 hover:bg-gray-100/70 dark:text-gray-300 dark:hover:bg-gray-850/70'}"
+										on:click={() => {
+											selectedChatId = channel.channel_id;
+											closeMobileSidebar();
+										}}
+									>
+										<HashtagIcon className="size-3.5 shrink-0 opacity-70" strokeWidth="1.75" />
+										<span class="min-w-0 flex-1 truncate">{channel.title}</span>
+										{#if channel.is_echo_active}
+											<span
+												class="shrink-0 text-[0.65rem] text-amber-500"
+												title="Écho #{channel.my_echo_number ?? 1} active"
+											>
+												✨
+											</span>
+										{/if}
+									</a>
+								{/each}
+							</div>
+						{:else if $echoChannelInvites.length === 0}
+							<div class="px-2 py-1 text-[0.75rem] text-gray-400 dark:text-gray-500">
+								{$i18n.t('Aucun canal')}
+							</div>
+						{/if}
+					</SidebarSection>
 
 					{#if $config?.features?.enable_folders && ($user?.role === 'admin' || ($user?.permissions?.features?.folders ?? true))}
 						<SidebarSection

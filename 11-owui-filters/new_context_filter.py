@@ -4,16 +4,16 @@
 title: ECHO New Context Filter
 author: Wilfried BARNAVON
 author_url: https://github.com/Wilfried-Barnavon-Perso
-version: 6.21.7.1
+version: 6.29.1.2
 description: Composant système interne : ECHO New Context Filter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.29.1.2: Support Canaux ECHO (identité locuteur forcée, encapsulation format_channel_speaker_block sans doublon, digest canal echo_partner, neutralisation salut /help et directives TPL_CHANNEL_*).
 # 6.21.7.1: Détection de features.voice sur le tour utilisateur courant et injection SSOT de EchoAEC.render_voice_mode_directive().
 # 6.18.23.1: Résolution de _echo_user_msg_parent_id pour le scellement Shadow v3 et suppression de l'interception obsolète ECHO_AUTH_PENDING_MARKER/_api_key.
 # 6.18.9.1: Lecture directe en mémoire de __user__.get("gender") sans requête SQLite sur identity.db.
 # 6.10.0.1: Détection automation_id, neutralisation du salut /help en 1er tour automatisé et injection de directive AEC autonome.
-# 6.7.20.1: Détection déterministe des commandes / ECHO en tête de requête, émission de AEC_commande (Priorité 4) et alignement de la directive d'accueil sur /help.
 
 
 from pydantic import BaseModel, Field
@@ -40,6 +40,15 @@ from echo_constants import (
 )
 from echo_core import EchoCompactionEngine
 from echo_session_gc import resource_provenance
+from echo_channels import (
+    resolve_active_channel_context,
+    format_channel_speaker_block,
+    load_channel_public_digest_for_partner,
+)
+from echo_prompts import (
+    TPL_CHANNEL_ECHO0_DIRECTIVE,
+    TPL_CHANNEL_PARTNER_DIRECTIVE,
+)
 
 # Configuration du Logger
 logging.basicConfig(level=logging.INFO)
@@ -270,6 +279,20 @@ class Filter:
                 for f in (user_msg_files + (body.get("files") or []))
             )
 
+            chan_ctx = resolve_active_channel_context(user_id, chat_id, meta)
+
+            def _wrap_user_text_for_channel(txt: str) -> str:
+                if chan_ctx and "[Locuteur :" not in txt and "[Intervention publique" not in txt:
+                    return format_channel_speaker_block(
+                        chan_ctx.get("speaker_name") or "anonyme",
+                        chan_ctx.get("speaker_gender"),
+                        chan_ctx.get("speaker_role_label") or "Membre",
+                        txt,
+                    )
+                if "<REQUETE_UTILISATEUR>" in txt:
+                    return txt
+                return f"<REQUETE_UTILISATEUR>\n{txt}\n</REQUETE_UTILISATEUR>"
+
             idx = -1
             current_user_multipart_payload = []  # Payload hybride courant (texte + inline_data)
             user_raw_texts = []
@@ -301,7 +324,7 @@ class Filter:
                                     txt_val = p.get("text", "")
                                     if txt_val.strip():
                                         user_raw_texts.append(txt_val)
-                                        current_user_multipart_payload.append({"text": f"<REQUETE_UTILISATEUR>\n{txt_val}\n</REQUETE_UTILISATEUR>"})
+                                        current_user_multipart_payload.append({"text": _wrap_user_text_for_channel(txt_val)})
                                 else:
                                     # [PASSTHROUGH] Liste Blanche implicite.
                                     # On laisse passer les 'inline_data' d'ECHO, et tout futur format inattendu.
@@ -310,19 +333,25 @@ class Filter:
                         txt_val = str(orig_content or "")
                         if txt_val.strip():
                             user_raw_texts.append(txt_val)
-                            current_user_multipart_payload.append({"text": f"<REQUETE_UTILISATEUR>\n{txt_val}\n</REQUETE_UTILISATEUR>"})
+                            current_user_multipart_payload.append({"text": _wrap_user_text_for_channel(txt_val)})
                     break
 
             if idx != -1:
                 meta_vars = meta.get("variables", {})
 
-                enable_name = meta.get("_echo_user_name_enabled", False)
-                display_name = (__user__ or {}).get("name", "anonyme") if enable_name else "anonyme"
-                user_gender = None
-                if enable_name and __user__:
-                    raw_gender = str(__user__.get("gender") or "").strip().upper()
-                    if raw_gender in ("M", "F", "X"):
-                        user_gender = raw_gender
+                if chan_ctx:
+                    enable_name = True
+                    display_name = chan_ctx.get("speaker_name") or "anonyme"
+                    raw_gender = str(chan_ctx.get("speaker_gender") or "").strip().upper()
+                    user_gender = raw_gender if raw_gender in ("M", "F", "X") else None
+                else:
+                    enable_name = meta.get("_echo_user_name_enabled", False)
+                    display_name = (__user__ or {}).get("name", "anonyme") if enable_name else "anonyme"
+                    user_gender = None
+                    if enable_name and __user__:
+                        raw_gender = str(__user__.get("gender") or "").strip().upper()
+                        if raw_gender in ("M", "F", "X"):
+                            user_gender = raw_gender
 
                 sys_loc = meta_vars.get("{{USER_LOCATION}}", "Inconnu")
                 u_loc = meta.get("_echo_override_location", "")
@@ -371,7 +400,39 @@ class Filter:
                 automation_name = user_msg_meta.get("automation_name") or ""
                 directive_to_inject = None
                 if idx == len(msgs) - 1:
-                    if chat_id and state_manager:
+                    if chan_ctx:
+                        # Neutralisation du salut initial PIS (/help) en contexte Canal
+                        if chat_id and state_manager and version != "##ECHO_VERSION##":
+                            last_version = state_manager.get_session_setting("last_framework_version")
+                            if last_version != version:
+                                state_manager.save_session_setting("last_framework_version", version)
+                        if chan_ctx.get("role") == "echo_partner":
+                            owner_name = (
+                                chan_ctx.get("owner_name")
+                                or chan_ctx.get("speaker_name")
+                                or (__user__ or {}).get("name")
+                                or "l'Utilisateur"
+                            )
+                            rich_parts.append({
+                                "text": EchoAEC.render_directive(
+                                    TPL_CHANNEL_PARTNER_DIRECTIVE.format(
+                                        echo_number=chan_ctx.get("echo_number", 1),
+                                        owner_name=owner_name,
+                                        channel_id=chan_ctx.get("channel_id") or "",
+                                    )
+                                )
+                            })
+                            digest = load_channel_public_digest_for_partner(
+                                chan_ctx.get("master_uid") or "",
+                                chan_ctx.get("channel_id") or "",
+                            )
+                            if digest:
+                                rich_parts.append({"text": EchoAEC.render_directive(digest)})
+                        else:
+                            rich_parts.append({
+                                "text": EchoAEC.render_directive(TPL_CHANNEL_ECHO0_DIRECTIVE)
+                            })
+                    elif chat_id and state_manager:
                         last_version = state_manager.get_session_setting("last_framework_version")
                         is_new_session = (last_version is None or tour_conversation == 1)
                         is_upgrade = (
@@ -383,7 +444,7 @@ class Filter:
                         if is_new_session:
                             if not automation_id:
                                 directive_to_inject = EchoAEC.render_directive(
-                                    "Directive d'Initialisation de Session : Saluer l'Utilisateur et présenter "
+                                    "Directive d'Initialisation de Session : Le Modèle DOIT saluer l'Utilisateur et présenter "
                                     f"le Framework (nom vernaculaire Écho, nom technique ECHO, version active {version}, "
                                     "missions fondamentales), consulter silencieusement les Méta-Artéfacts si pertinent, "
                                     "recommander la commande /help, puis répondre à la requête de l'Utilisateur."
@@ -398,7 +459,7 @@ class Filter:
                             state_manager.save_session_setting("last_framework_version", version)
                     elif tour_conversation == 1 and not automation_id:
                         directive_to_inject = EchoAEC.render_directive(
-                            "Directive d'Initialisation de Session : Saluer l'Utilisateur et présenter "
+                            "Directive d'Initialisation de Session : Le Modèle DOIT saluer l'Utilisateur et présenter "
                             f"le Framework (nom vernaculaire Écho, nom technique ECHO, version active {version}, "
                             "missions fondamentales), consulter silencieusement les Méta-Artéfacts si pertinent, "
                             "recommander la commande /help, puis répondre à la requête de l'Utilisateur."
