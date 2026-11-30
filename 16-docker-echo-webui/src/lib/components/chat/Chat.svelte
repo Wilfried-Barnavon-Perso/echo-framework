@@ -5385,6 +5385,7 @@
 								id: $chatId,
 								archived: chat?.archived ?? false,
 								folder_id: chat?.folder_id,
+								meta: chat?.meta ?? {},
 								chat: {
 									title: $chatTitle,
 									models: selectedModels,
