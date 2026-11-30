@@ -1457,7 +1457,8 @@
 						</div>
 					</div>
 
-					{#if $visiblePinnedModels.length > 0}
+					<!-- [ECHO-V6-HOOK] Neutralisation de la section Modèles épinglés (redondante avec Nouvelle conversation sous ECHO) -->
+					{#if false && $visiblePinnedModels.length > 0}
 						<SidebarSection
 							id="sidebar-models"
 							bind:open={showPinnedModels}

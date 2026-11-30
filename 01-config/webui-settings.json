@@ -63,7 +63,7 @@
   "ui.watermark": "",
   "ui.prompt_suggestions": [],
   "ui.default_models": "echo_orchestrator",
-  "ui.default_pinned_models": "echo_orchestrator",
+  "ui.default_pinned_models": "",
   "ui.model_order_list": [
     "echo_orchestrator"
   ],
