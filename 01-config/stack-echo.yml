@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # ECHO FRAMEWORK
-# VERSION : 6.28.0.1
+# VERSION : 6.31.2.1
 # ==============================================================================
 # Ce fichier ne gere QUE la couche applicative "ECHO".
 # ==============================================================================
@@ -29,11 +29,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.2.1: Ajout de gw_priority: 100 sur echo-network pour echo-webui (déterminisme passerelle par défaut et DNAT 8020-8024/3000).
 # 6.28.0.1: Ajout du service echo-client (.28), du réseau externe echo-client et rattachement d'echo-webui (.100).
 # 6.26.3.1: Activation de init: true (reaper PID 1) sur echo-coding-worker.
 # 6.22.1.1: Relais dynamique X-Echo-Sso-Secret depuis echo-auth-manager et montage :ro unique /opt/ECHO/.secrets:/app/secrets:ro sur echo-admin-manager.
 # 6.22.0.1: Retrait du header Cache-Control dupliqué sur /service-worker.js.
-# 6.21.12.1: Ajout de la location = /service-worker.js (auth_request off, Cache-Control: no-store) pour le Service Worker SvelteKit.
 
 name: echo
 
@@ -50,6 +50,7 @@ services:
     networks:
       echo-network:
         ipv4_address: ${ECHO_NET_MAIN_PREFIX}.100
+        gw_priority: 100
       echo-sandbox:
         ipv4_address: ${ECHO_NET_SANDBOX_PREFIX}.100
       echo-client:
