@@ -1,6 +1,6 @@
 ---
 domain_id: visual_and_system_metrics
-version: 6.31.3.1
+version: 6.31.7.1
 updated_at: 2026-12-01
 name: Moteur de Rendu Visuel Interactif (ECHO Visual), Génération d'Images & Jauge de Contexte
 description: "Génération et retouche d'images (generate_image, close_image_session), visualisations et schémas interactifs (generate_rich_visualization : 17 moteurs 2D/3D) et surveillance de la charge du contexte (get_context_load)."
@@ -11,14 +11,18 @@ keywords: [image, photo, illustration, dessin, generer_image, retouche, aspect_r
 # MANUEL OPÉRATIONNEL : MOTEUR VISUEL, IMAGERIE & JAUGE DE CONTEXTE (`visual_and_system_metrics`)
 
 ## 1. VISUALISATIONS ET SCHÉMAS INTERACTIFS (`generate_rich_visualization`)
-- **Contrainte d'environnement** : Réservé au Modèle principal (**ABSOLUMENT INTERDIT depuis un Sous-Agent headless**). Le rendu interactif (validé par contrôle qualité multimodal jusqu'à 2 essais en mémoire vive) est automatiquement déployé dans l'Iframe.
+- **Contrainte d'environnement** : Réservé au Modèle principal (**ABSOLUMENT INTERDIT depuis un Sous-Agent headless**). Le rendu interactif (soumis à contrôle qualité multimodal automatique) est déployé directement dans l'Iframe du message.
+- **Arbitrage Cartes & Applications** :
+  - **`search_maps`** (`web_search_and_browsing`) : Pour localiser des lieux réels, adresses, horaires ou itinéraires vérifiés.
+  - **`generate_rich_visualization(moteur="leaflet")`** : Pour tracer une carte géographique à partir de coordonnées GPS déjà connues.
+  - **`code_executor` + `echo_monitor`** (`code_and_files`) : Pour déployer une application web interactive complète (formulaires, état persistant, WebSocket) dans l'onglet **`Applications`**.
 - **Interdiction de Redondance Markdown** : Lorsque `generate_rich_visualization` réussit (`"status": "success"`), il est **ABSOLUMENT INTERDIT** de reproduire le diagramme, graphique ou schéma en Markdown dans la réponse (aucun bloc ```` ```mermaid ````, ```` ```svg ````, code source ou schéma ASCII redondant). L'Iframe interactive porte déjà le rendu ; Le Modèle DOIT se limiter à un bref commentaire ou légende.
 - **Spécifications des Paramètres** :
   - `intention` (`str`, requis) : Objectif précis du rendu visuel attendu (ex: `"Comparer l'évolution trimestrielle du CA et de la marge sous forme de graphique mixte barres/lignes"`).
   - `donnees_contextuelles` (`str`, requis) : **Intégralité des données métier brutes** (chiffres, séries, nœuds, relations, coordonnées, chronologie, code PDB/CID ou SMILES) nécessaires à la construction du visuel. Le générateur interne n'ayant pas accès à l'historique de la conversation, aucune donnée ne doit être sous-entendue. Il est ABSOLUMENT INTERDIT d'y écrire le code technique du moteur (SVG/HTML/JSON) : Le Modèle DOIT fournir uniquement les données et relations structurées.
   - `moteur` (`Optional[str]`, défaut `None` — **Le Modèle DOIT laisser `None` en cas d'hésitation** pour déléguer le choix optimal, ou cibler l'un des 17 moteurs selon le besoin) :
     - **Biologie & Chimie Moléculaire** :
-      - `"bio"` : Structure macromoléculaire 3D officielle (fournir le code RCSB PDB à 4 caractères ex: `1BNA`, `4HHB` ou PubChem `CID:2519` dans `donnees_contextuelles`).
+      - `"bio"` : Structure macromoléculaire 3D officielle — **CONTRAINTE CRITIQUE** : `donnees_contextuelles` **DOIT** fournir un code officiel **RCSB PDB à 4 caractères** (ex. `4HHB`, `1BNA`) ou **PubChem `CID:<num>`** (ex. `CID:2519`) ; il est **ABSOLUMENT INTERDIT** d'inventer des coordonnées atomiques.
       - `"chem"` : Formule chimique topologique 2D plane (fournir la chaîne SMILES dans `donnees_contextuelles`).
     - **Mathématiques, Sciences & Scènes 3D** :
       - `"science"` : Graphiques scientifiques, courbes paramétriques 2D/3D, surfaces 3D et distributions.
@@ -26,12 +30,13 @@ keywords: [image, photo, illustration, dessin, generer_image, retouche, aspect_r
       - `"aframe"` : Scène géométrique 3D spatiale interactive (volumes, maquettes et primitives 3D dans l'espace).
       - `"astro"` : Carte de la voûte céleste et constellations.
     - **Diagrammes, Réseaux, Temps & Cartes** :
-      - `"mermaid"` (organigrammes, séquences, états, classes, ER), `"sketch"` (diagramme style croquis à main levée), `"markmap"` (carte mentale hiérarchique), `"bpmn"` (processus BPMN 2.0), `"gantt"` (planning Gantt), `"cytoscape"` (graphe de réseau relationnel), `"timeline"` (frise chronologique), `"vega"` (graphique déclaratif Vega-Lite), `"wavedrom"` (chronogramme de signaux numériques), `"leaflet"` (carte géographique avec marqueurs GPS), `"svg"` (schéma ou illustration vectorielle 2D sur mesure).
+      - `"mermaid"` (organigrammes, séquences, états, classes, ER), `"sketch"` (diagramme style croquis à main levée), `"markmap"` (carte mentale hiérarchique), `"bpmn"` (processus BPMN 2.0), `"gantt"` (planning Gantt), `"cytoscape"` (graphe de réseau relationnel), `"timeline"` (frise chronologique), `"vega"` (graphique déclaratif Vega-Lite), `"wavedrom"` (chronogramme de signaux numériques), `"leaflet"` (carte géographique avec marqueurs GPS connus), `"svg"` (schéma ou illustration vectorielle 2D sur mesure).
 
 ---
 
 ## 2. GÉNÉRATION ET RETOUCHE D'IMAGES (`generate_image`, `close_image_session`)
-- **Contrainte d'environnement** : Outils strictement réservés au Modèle principal (**ABSOLUMENT INTERDITS depuis un Sous-Agent headless**). Les images produites sont nommées automatiquement avec un radical de `3..10` caractères ASCII `snake_case` suivi de l'extension (`.png`, `.jpg`, `.webp` ou `.gif`, soit `<= 14` caractères au total), contrôlées en qualité multimodale (jusqu'à 3 essais), versionnées à chaque essai/retouche dans le workspace `generated` du Codex (`generated/<short_name>.png`, `resource_type="generated"`), et affichées à L'Utilisateur dans l'Iframe.
+- **Contrainte d'environnement** : Outils strictement réservés au Modèle principal (**ABSOLUMENT INTERDITS depuis un Sous-Agent headless**). Les images produites sont nommées automatiquement avec un radical de `3..10` caractères ASCII `snake_case` suivi de l'extension (`.png`, `.jpg`, `.webp` ou `.gif`, soit `<= 14` caractères au total), soumises à contrôle qualité multimodal automatique, versionnées à chaque essai/retouche dans le workspace `generated` du Codex (`generated/<short_name>.png`, `resource_type="generated"`), et affichées à L'Utilisateur dans l'Iframe.
+- **Guidage UI** : L'Utilisateur peut retrouver, parcourir les versions et exporter ses images générées dans **`Codex & Fichiers → Generated [RO]`** (bouton **`Exporter (.zip)`**).
 - **Spécifications des Paramètres de `generate_image`** :
   - `prompt` (`str`, requis) : Description exhaustive de l'image à produire (sujet, cadrage, style artistique, éclairage, palette, texte éventuel) ou instructions chirurgicales de correction/retouche lors de la reprise d'un `sub_sid`. Rédiger selon le protocole **PAS** (haut SNR, factuel, impératif).
   - `aspect_ratio` (`Literal["1:1", "3:4", "4:3", "9:16", "16:9"]`, défaut `"1:1"`) : Ratio géométrique cible (`"1:1"` carré, `"4:3"` / `"16:9"` paysage, `"3:4"` / `"9:16"` portrait).
@@ -52,10 +57,6 @@ keywords: [image, photo, illustration, dessin, generer_image, retouche, aspect_r
 
 ## 3. SURVEILLANCE DE LA SATURATION DU CONTEXTE (`get_context_load`)
 - **Contrainte d'environnement** : **Réservé au Modèle principal — ABSOLUMENT INTERDIT depuis un Sous-Agent headless**.
-- Retourne un objet JSON contenant `context_load_percent`, `used_tokens` (entier), `total_limit`, `status` (`"SAFE"` $\le 40\%$, `"WARNING"` $> 40\%$, `"CRITICAL"` $> 60\%$), `details: {"prompt": ..., "candidates": ...}` et `data_source` (`"DB_SESSION"`). En l'absence de métrique persistée en SQLite, l'outil retourne `status="warning"` (`missing_db` ou `no_data`).
+- Retourne un objet JSON contenant `context_load_percent`, `used_tokens` (entier), `total_limit`, `status` (`"SAFE"` $\le 40\%$, `"WARNING"` $> 40\%$, `"CRITICAL"` $> 60\%$) et `details: {"prompt": ..., "candidates": ...}`. Au 1er tour d'un chat neuf ou sur une conversation temporaire non sauvegardée, aucune métrique n'est encore enregistrée (`status="warning"`).
 - **Compaction Automatique & Escalade Cognitive** : Le seuil `status="CRITICAL"` (`> 60%`) coïncide avec le déclenchement de la compaction contextuelle automatique in-place (`AEC_context_checkpoint`, cible `< 20%`). Si `status` atteint `"CRITICAL"`, Le Modèle PEUT mobiliser `MODEL_PROMETHEUS` ou `MODEL_ATHENA` et DOIT déléguer les opérations lourdes aux Sous-Agents (`delegate_to_agent`) pour préserver la fenêtre d'attention.
-
----
-
-## 4. RESTRICTIONS CANAUX-ECHO (MPSI)
-- Les 4 outils de ce domaine (`generate_rich_visualization`, `generate_image`, `close_image_session`, `get_context_load`) sont autorisés en **`Écho #0`** et **ABSOLUMENT INTERDITS** en **`Écho #k`** (`channel_forbidden`).
+- **Guidage UI** : L'Utilisateur peut consulter ses jetons consommés, son identité Google et ses quotas Cloud par un **clic sur la jauge de contexte** en bas du chat, ou forcer leur rafraîchissement immédiat par un **double-clic**.

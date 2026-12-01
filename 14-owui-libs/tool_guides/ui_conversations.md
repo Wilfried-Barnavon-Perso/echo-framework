@@ -1,6 +1,6 @@
 ---
 domain_id: ui_conversations
-version: 6.31.3.1
+version: 6.31.7.1
 updated_at: 2026-12-01
 name: Conversations de l'Interface Utilisateur, État d'Exécution, Transcripts, Dossiers & Étiquettes
 description: Découverte et filtrage SQL des conversations existantes, inspection de leur état d'exécution temps réel (running, pending_approval, queued, error, idle), lecture paginée et assainie des transcripts (list_ui_chats, read_ui_chat_transcript), et exploration des dossiers et étiquettes (list_ui_folders, list_ui_tags).
@@ -15,18 +15,14 @@ keywords: [conversation, conversations, chat, chats, chat_id, transcript, transc
 - **`search_sessions_context` (`memory_and_rag`)** : **REQUIS** pour la recherche sémantique inter-sessions par proximité vectorielle (`global_search=True`) et l'exploitation des documents ingérés (`AEC_smart_context`).
 - **`list_other_chats_ids` (`codex_management`)** : Réservé à l'inventaire des conversations disposant spécifiquement de fichiers dans un espace Codex (`main`, `plans`, `generated`, `sandbox`).
 - **Accessibilité** : Ces 4 outils sont strictement en lecture seule et PEUVENT être invoqués par Le Modèle principal comme par les Sous-Agents headless.
+- **Guidage UI** : L'Utilisateur peut consulter ou restaurer ses conversations archivées dans **`Menu utilisateur → Réglages → Conversations archivées`** (ou **`Archived Chats`**, ou via le menu **`...`** d'une conversation), et alléger une longue session saturée via **`...` → `Poursuivre dans un nouveau chat`**.
 
 ---
 
 ## 2. DÉCOUVERTE & ÉTAT D'EXÉCUTION DES CONVERSATIONS (`list_ui_chats`)
 - `list_ui_chats(query=None, status="all", folder_id=None, tag=None, include_archived=False, include_current=True, start_date=None, end_date=None, limit=20, offset=0)` :
   - `query` (`Optional[str]`) : Recherche plein texte SQL sur les titres et contenus de messages (retourne un `snippet` par résultat). Si omis, retourne la liste triée par `updated_at` décroissant.
-  - `status` (`Literal["all", "running", "pending_approval", "queued", "error", "idle"] = "all"`) :
-    - `"running"` : Génération LLM en cours (`runtime.llm_running=True`), Sous-Agent actif (`runtime.running_subagents > 0`) ou automatisation CRON en cours (`runtime.automation_status="running"`).
-    - `"pending_approval"` : Exécution suspendue en attente d'approbation d'outil.
-    - `"queued"` : Automatisation en file d'attente (`runtime.automation_status="queued"`) ou temporisateur programmé (`runtime.timer_at`).
-    - `"error"` : Dernier tour assistant en erreur ou interrompu sans tâche active.
-    - `"idle"` : Conversation au repos.
+  - `status` (`Literal["all", "running", "pending_approval", "queued", "error", "idle"] = "all"`) : `"running"` (génération LLM, Sous-Agent ou automatisation active), `"pending_approval"` (en attente d'approbation d'outil), `"queued"` (automatisation en file d'attente ou minuteur programmé), `"error"` (dernier tour en erreur sans tâche active) ou `"idle"` (au repos) — le détail de l'activité est fourni dans l'objet `runtime`.
   - `folder_id` / `tag` : Filtrent respectivement sur un identifiant de dossier (issu de `list_ui_folders`) ou une étiquette (issue de `list_ui_tags(global_scope=True)`).
   - `include_archived` (`bool = False`) / `include_current` (`bool = True`) : Incluent ou excluent les conversations archivées et la conversation courante (`is_current`).
   - `start_date` / `end_date` (`Optional[str]`) : Bornes inclusives sur `updated_at` au format ISO `"YYYY-MM-DD"`.
@@ -38,7 +34,7 @@ keywords: [conversation, conversations, chat, chats, chat_id, transcript, transc
 ## 3. LECTURE PAGINÉE & ASSAINIE DES TRANSCRIPTS (`read_ui_chat_transcript`)
 - `read_ui_chat_transcript(chat_id, offset=0, limit=20, order="newest_first", search_pattern=None, include_reasoning=False, include_tool_calls=False)` :
   - `chat_id` (`str`, **REQUIS**) : UUID de la conversation cible (ou `"current"`). Les conversations temporaires non sauvegardées (`local:*`) sont **ABSOLUMENT INTERDITES**.
-  - **Branche active & Flux Live** : Extrait exclusivement la lignée causale active (`index` chronologique `1..total_branch_messages`). Si la conversation est `running` (`llm_running=True`), injecte automatiquement le flux partiel en cours sur le dernier message avec `"in_progress": true`.
+  - **Branche active & Flux Live** : Extrait exclusivement la lignée causale active (`index` chronologique `1..total_branch_messages`). Si la conversation est `running`, injecte automatiquement le flux partiel en cours sur le dernier message avec `"in_progress": true`.
   - `order` (`Literal["newest_first", "oldest_first"] = "newest_first"`) : Par défaut, retourne les échanges les plus récents en premier (`offset=0` cible la fin de la conversation). Utiliser `"oldest_first"` pour lire séquentiellement depuis le début.
   - `search_pattern` (`Optional[str]`) : Expression régulière insensible à la casse filtrant les messages pertinents avant pagination tout en conservant leur `index` chronologique d'origine.
   - **Hygiène du contexte** : Par défaut, `include_reasoning=False` omet les blocs de pensée (`<details type="reasoning">`, `<think>`) et `include_tool_calls=False` condense les appels d'outils en marqueurs compacts `[Outil: <nom>]` (les URI binaires Base64 sont systématiquement purgées et les pièces jointes résumées en `{id, name}`). Le Modèle NE DOIT activer `include_reasoning=True` ou `include_tool_calls=True` que sur besoin d'audit explicite.
@@ -55,7 +51,6 @@ keywords: [conversation, conversations, chat, chats, chat_id, transcript, transc
 
 ---
 
-## 5. PÉRIMÈTRE CANAUX-ECHO & FILS INTERNES (MPSI)
-- **Exclusion des fils internes** : Les conversations internes (`meta.internal=True`, dont les fils privés des Partenaires `Écho #k`) sont systématiquement exclues de `list_ui_chats` et inaccessibles via `read_ui_chat_transcript`.
-- **Visibilité propriétaire des Canaux** : Un Canal ECHO n'apparaît dans `list_ui_chats` et n'est lisible via `read_ui_chat_transcript` que pour son **Maître** (filtre strict par propriétaire), jamais pour un membre invité.
-- **Restrictions intra-canal** : Les 4 outils de ce domaine (`list_ui_chats`, `read_ui_chat_transcript`, `list_ui_folders`, `list_ui_tags`) sont **ABSOLUMENT INTERDITS** depuis l'intérieur d'un Canal ECHO (`Écho #0` et `Écho #k`, `channel_forbidden`).
+## 5. PÉRIMÈTRE CANAUX-ECHO & FILS INTERNES
+- **Exclusion des fils internes** : Les fils internes, dont les dialogues privés des Partenaires `Écho #k`, sont systématiquement exclus de `list_ui_chats` et inaccessibles via `read_ui_chat_transcript`.
+- **Visibilité propriétaire des Canaux** : Depuis une conversation privée, un Canal ECHO n'apparaît dans `list_ui_chats` et n'est lisible via `read_ui_chat_transcript` que pour son **Maître** (filtre strict par propriétaire), jamais pour un membre invité.

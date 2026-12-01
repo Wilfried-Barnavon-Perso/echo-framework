@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Channels Service
 author: Wilfried BARNAVON
-version: 6.30.2.5
+version: 6.31.6.1
 description: Service métier souverain des Canaux ECHO Multi-Utilisateurs (persistance Chat.meta['channel'] + AccessGrants, suture silencieuse, debounce dynamique, sentinelle Écho #0 et Partenaires privées Écho #k).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.6.1: Injection des variables horodatées (_build_internal_prompt_variables) dans _trigger_echo0_turn et _run_partner_orchestrator_turn.
 # 6.30.2.5: Routage unifié Écho #k (reply, draft, whisper) via CHAT_COMPLETION_HANDLER (internal=True) sous verrou _PARTNER_TURN_LOCKS, qualification stricte _is_pipe_error_output (HTTP 502 sur draft), tri déterministe / filtrage en vol dans get_partner_state et purge Qdrant limitée à COLLECTION_SESSION_RAG.
 # 6.30.2.3: Élagage SSOT thinking/max_output_tokens (ECHO_CHANNEL_THINKING_LEVEL="medium", ECHO_CHANNEL_MAX_OUTPUT_TOKENS=16384) dans toute la chaîne canaux + mise en conformité PAS des 4 prompts internes.
 # 6.30.2.2: Action partenaire draft (« Réponds pour moi » : brouillon Écho #k à la demande, sans garde is_echo_active) ; indicateurs non-lu/cité des canaux (curseur de lecture par membre last_read_at, last_message_at, last_mention_at, endpoint /read, push WS echo_channel_activity, _update_chat_meta_atomic touch=False).
 # 6.30.1.1: Correction temps réel chat:messages (shared=True, user_id), linéarisation parentId en bout de fil et session_id synthétique dans _trigger_echo0_turn.
-# 6.29.1.1: Création du service métier canaux (Contrats C1, C3, C5 : cycle de vie Chat.meta['channel'] + AccessGrants, sync WM RAM, suture silencieuse, debounce typing 4.5s/20s, sentinelle Zéphyr et Partenaires Écho #k).
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ import re
 import shutil
 import time
 import uuid
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Set
 
 import httpx
@@ -101,6 +102,20 @@ def _build_internal_request(app: Any) -> Request:
     req.state.token = None
     req.state.enable_api_keys = False
     return req
+
+
+def _build_internal_prompt_variables(user_name: Optional[str] = None) -> Dict[str, str]:
+    """Construit les variables temporelles et identitaires pour CHAT_COMPLETION_HANDLER."""
+    now_dt = datetime.now().astimezone()
+    tz_name = os.environ.get("TZ") or str(now_dt.tzinfo or "UTC")
+    return {
+        "{{USER_NAME}}": (user_name or "Utilisateur").strip() or "Utilisateur",
+        "{{CURRENT_DATETIME}}": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "{{CURRENT_DATE}}": now_dt.strftime("%Y-%m-%d"),
+        "{{CURRENT_TIME}}": now_dt.strftime("%H:%M:%S"),
+        "{{CURRENT_WEEKDAY}}": now_dt.strftime("%A"),
+        "{{CURRENT_TIMEZONE}}": tz_name,
+    }
 
 
 def _resolve_orchestrator_model_id(app: Any) -> str:
@@ -1323,6 +1338,7 @@ async def _trigger_echo0_turn(
         "session_id": f"echo-channel:{chat.id}",
         "id": asst_msg_id,
         "assistant_message_id": asst_msg_id,
+        "variables": _build_internal_prompt_variables(speaker_name),
     }
     req = _build_internal_request(app)
     token = ECHO_CHANNEL_CONTEXT.set(echo0_ctx)
@@ -1498,6 +1514,7 @@ async def _run_partner_orchestrator_turn(
             "session_id": f"echo-partner:{partner_cid}",
             "id": asst_msg_id,
             "assistant_message_id": asst_msg_id,
+            "variables": _build_internal_prompt_variables(getattr(member_user, "name", None) or member_user.id),
         }
 
         token = ECHO_CHANNEL_CONTEXT.set(partner_ctx)

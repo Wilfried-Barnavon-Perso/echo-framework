@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.30.2.2
+version: 6.31.6.1
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.6.1: Priorité à _echo_user_parts_draft sur le tour entrant même si un shadow préexiste (canaux/édition UI) et garde not is_tool_continuation au scellement final.
 # 6.30.2.2: Retrait de la surcharge chan_ctx.model_policy dans pipe() (héritage direct des UserValves du propriétaire pour Écho #0 et Partenaires).
 # 6.30.2.1: Canaux ECHO — application systématique des constantes SSOT ECHO_CHANNEL_THINKING_LEVEL ("medium") et ECHO_CHANNEL_MAX_OUTPUT_TOKENS (16384) sur generationConfig.
 # 6.29.1.2: Support Canaux ECHO (ECHO_CHANNEL_CONTEXT, filtrage amont filter_tools_for_channel, override thinking/maxOutputTokens/model_policy sans écraser identity.db et court-circuit files_to_seal).
 # 6.23.4.1: Diffusion temps réel du modèle actif (echo_active_model via broadcast_active_model) en tête de boucle de cascade/relais.
-# 6.23.2.1: Diagnostic agnostique promptFeedback/finishReason dans StreamProcessor, garde and model_parts sur MAX_TOKENS et non-scellement du shadow user bloqué.
 
 
 # ==============================================================================
@@ -579,21 +579,27 @@ class Orchestrator:
                     if msg_id
                     else (meta.get("_echo_user_msg_parent_id") if m is (messages[-1] if messages else None) else None)
                 )
+                is_current_draft_target = (
+                    m is (messages[-1] if messages else None)
+                    and meta.get("_echo_user_parts_draft") is not None
+                )
                 u_parts = self.user_data_manager.get_shadow(msg_id) if msg_id else None
-                if u_parts:
-                    if not (m is messages[-1] and meta.get("_echo_user_parts_draft") is not None):
-                        u_parts = self._sync_user_shadow_in_place(
-                            m, u_parts, chat_id, model_id, parent_id=u_parent_id
+                if is_current_draft_target:
+                    u_parts = ensure_gemini_parts(meta.get("_echo_user_parts_draft"), model_id, self.model_origin)
+                    if msg_id and updated_at and u_parts:
+                        self.user_data_manager.save_shadow(
+                            msg_id, updated_at, u_parts, chat_id, "user", parent_id=u_parent_id
                         )
+                elif u_parts:
+                    u_parts = self._sync_user_shadow_in_place(
+                        m, u_parts, chat_id, model_id, parent_id=u_parent_id
+                    )
                 else:
-                    if m is messages[-1] and meta.get("_echo_user_parts_draft") is not None:
-                        u_parts = ensure_gemini_parts(meta.get("_echo_user_parts_draft"), model_id, self.model_origin)
-                    else:
-                        content = m.get("content") or ""
-                        u_parts = ensure_gemini_parts(content, model_id, self.model_origin)
-                        for p in u_parts:
-                            if "text" in p and "<REQUETE_UTILISATEUR>" not in p["text"] and not p["text"].strip().startswith("<artifact"):
-                                p["text"] = f"<REQUETE_UTILISATEUR>\n{p['text']}\n</REQUETE_UTILISATEUR>"
+                    content = m.get("content") or ""
+                    u_parts = ensure_gemini_parts(content, model_id, self.model_origin)
+                    for p in u_parts:
+                        if "text" in p and "<REQUETE_UTILISATEUR>" not in p["text"] and not p["text"].strip().startswith("<artifact"):
+                            p["text"] = f"<REQUETE_UTILISATEUR>\n{p['text']}\n</REQUETE_UTILISATEUR>"
                     u_parts = ensure_gemini_parts(u_parts, model_id, self.model_origin)
                     if msg_id and updated_at and u_parts:
                         self.user_data_manager.save_shadow(
@@ -1686,7 +1692,7 @@ class Pipe:
                     or (body["messages"][-1].get("parentId") if body.get("messages") else None)
                     or (body["messages"][-1].get("parent_id") if body.get("messages") else None)
                 )
-                if user_msg_id and user_draft and not (proc.prompt_blocked and not cascade_history):
+                if user_msg_id and user_draft and not is_tool_continuation and not (proc.prompt_blocked and not cascade_history):
                     user_text = body['messages'][-1].get('content') or ""
                     full_user_parts = ensure_gemini_parts(user_draft, target_model, orch.model_origin)
                     # Guard : si content est une liste (multipart OWUI), le texte est déjà dans user_draft.

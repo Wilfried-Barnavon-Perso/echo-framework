@@ -4,16 +4,16 @@
 title: ECHO New Context Filter
 author: Wilfried BARNAVON
 author_url: https://github.com/Wilfried-Barnavon-Perso
-version: 6.31.4.1
+version: 6.31.6.1
 description: Composant système interne : ECHO New Context Filter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.6.1: Restriction de l'émission de _echo_user_parts_draft au tour utilisateur entrant (idx == len(msgs) - 1) sans réécriture sur sous-tour outil.
 # 6.31.4.1: Reformulation de la Directive d'Initialisation de Session dans inlet() (nouvelle session, exécution instante et prioritaire, alignement Méta-Artéfacts).
 # 6.31.1.1: Ajout de IMMEDIATEMENT et factorisation locale de la Directive d'Initialisation de Session dans inlet().
 # 6.29.1.2: Support Canaux ECHO (identité locuteur forcée, encapsulation format_channel_speaker_block sans doublon, digest canal echo_partner, neutralisation salut /help et directives TPL_CHANNEL_*).
 # 6.21.7.1: Détection de features.voice sur le tour utilisateur courant et injection SSOT de EchoAEC.render_voice_mode_directive().
-# 6.18.23.1: Résolution de _echo_user_msg_parent_id pour le scellement Shadow v3 et suppression de l'interception obsolète ECHO_AUTH_PENDING_MARKER/_api_key.
 
 
 from pydantic import BaseModel, Field
@@ -591,7 +591,8 @@ class Filter:
                             rich_parts.append({"text": res["content"]["anchor"]})
                             rich_parts.append({"inline_data": {"mime_type": res["content"]["mime"], "data": res["content"]["data"]}})
 
-                body["metadata"]["_echo_user_parts_draft"] = rich_parts
+                if idx == len(msgs) - 1:
+                    body["metadata"]["_echo_user_parts_draft"] = rich_parts
                 resolved_user_msg_id = (
                     msgs[idx].get("id")
                     or meta.get("user_message_id")

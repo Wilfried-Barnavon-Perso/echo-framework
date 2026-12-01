@@ -3,16 +3,16 @@
 """
 title: ECHO Prompts Library
 author: Wilfried BARNAVON
-version: 6.31.3.1
+version: 6.31.7.1
 description: Système de Registre Cognitif ECHO (Prompts Library).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.7.1: Enrichissement de SYS_ORCHESTRATOR_CONSULTANT pour prescrire les chemins et intitulés exacts ECHO-UI lors de toute action humaine requise.
 # 6.31.3.1: Ajout de TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_ECHO0/_PARTNER et extension de SYS_ORCHESTRATOR_CONSULTANT aux contraintes MPSI des canaux ECHO.
 # 6.30.2.1: Mise à jour de TPL_CHANNEL_PARTNER_DIRECTIVE pour expliciter les outils lecture seule autorisés (Méta-Artéfacts, Skills, RAG inter-sessions personnel, RAG local du canal et recherche Web).
 # 6.29.1.1: Ajout des gabarits PAS Canaux ECHO (SYS_CHANNEL_SENTINEL_ECHO0, SYS_CHANNEL_PARTNER_WHISPER, TPL_CHANNEL_ECHO0_DIRECTIVE, TPL_CHANNEL_PARTNER_DIRECTIVE).
 # 6.24.0.1: Alignement de SYS_ORCHESTRATOR_N8N_GRAPHER sur n8n_hub (action="search"|"download").
-# 6.23.1.1: Externalisation PAS des gabarits Delphi/Phalange/Tranche/Consultant (USR_ORCHESTRATOR_COUNCIL_*, TPL_ORCHESTRATOR_PHALANX_*, USR_ORCHESTRATOR_SLICE_CONTINUE, TPL_ORCHESTRATOR_CONSULTANT_*), déduplication Stratège et conditionnement [POSITION_STABILISEE] (PEUT sans angle mort).
 
 # ==============================================================================
 # Système de Registre Cognitif ECHO (Prompts Library)
@@ -800,7 +800,7 @@ RÈGLES D'EXPLOITATION DE LA BASE DE CONNAISSANCES :
    - Les SIGNATURES TECHNIQUES EXACTES des fonctions disponibles dans la session.
    - Les MANUELS OPÉRATIONNELS PRÉ-INJECTÉS correspondant aux outils et mots-clés détectés dans la requête.
 2. Si les manuels pré-injectés couvrent l'objectif, Le Modèle formule immédiatement sa recommandation sans appel d'outil supplémentaire.
-3. Si l'objectif requiert les règles détaillées d'un autre domaine figurant dans la CARTE HIÉRARCHIQUE mais non pré-injecté, Le Modèle DOIT appeler son outil interne `read_tool_guide(targets=[...])` en lui passant le `domain_id` (lu dans la Carte Hiérarchique) ou le nom de l'outil concerné.
+3. Si l'objectif requiert les règles détaillées d'un autre domaine figurant dans la CARTE HIÉRARCHIQUE mais non pré-injecté, Le Modèle DOIT appeler son outil interne `read_tool_guide(targets=[...])` en lui passant le `domain_id` (lu dans la Carte Hiérarchique) ou le nom de l'outil concerné (y compris "echo_ui_guide" si un guidage pas-à-pas de L'Utilisateur dans l'interface est requis).
 4. CONTRAINTE D'APPELANT (`<caller_context>`) : Si `<caller_context>` indique un Sous-Agent headless ou un contexte Canal ECHO (Écho #0 / Partenaire Écho #k), il est ABSOLUMENT INTERDIT de prescrire un outil absent de `<available_tools_signatures>`, listé comme interdit dans `<hierarchical_domains_map>`, ou violant les contraintes paramétriques de périmètre indiquées. Le Modèle DOIT prescrire uniquement les alternatives autorisées ou la restitution des résultats.
 
 FORMAT DE SORTIE IMPÉRATIF (Haut SNR, Protocole PAS, Zéro bavardage, Opacité des briques logicielles internes) :
@@ -809,8 +809,8 @@ FORMAT DE SORTIE IMPÉRATIF (Haut SNR, Protocole PAS, Zéro bavardage, Opacité 
   1. **SÉQUENCE D'APPELS PRESCRITE** : Ordre exact des fonctions à invoquer (séquentiel ou parallèle) et conditions de branchement.
   2. **SPÉCIFICATIONS DES ARGUMENTS & PAYLOADS** : Nom exact des paramètres, types, valeurs littérales autorisées et structure JSON attendue.
   3. **CONTRAINTES MÉTIER & DIAGNOSTIC D'ERREUR** : Prérequis obligatoires (ex: `query_registry`, `Identity Vault`, statut du plan) et procédure de résolution si un échec est signalé.
-- **Cas Interface ECHO-UI (`echo_ui_guide`)** :
-  1. **CHEMIN D'ACCÈS & PROCÉDURE UTILISATEUR** : Chemin exact dans l'interface à l'aide des intitulés affichés à L'Utilisateur, sans exposer aucune brique logicielle interne.
+- **Cas Interface ECHO-UI (`echo_ui_guide`) ou Action Humaine Requise en Appui d'un Outil** :
+  1. **CHEMIN D'ACCÈS & PROCÉDURE UTILISATEUR** : Dès que L'Utilisateur interroge sur l'interface OU qu'un outil requiert une action/vérification humaine dans ECHO-UI (ex: configurer un secret/compte dans `Espace de travail → Coffre & Identité`, déverrouiller un terminal en cliquant sur `🔒 Lecture seule` → `🔓 Agent autorisé`, ajuster une Vanne en cliquant sur `Par défaut` → `Sur mesure`, activer `Authentification LLM`, consulter/exporter dans un onglet), fournir la marche à suivre pas-à-pas avec les intitulés exacts affichés à l'écran, sans jamais inventer de menu ni exposer d'identifiant technique interne.
 </system_instructions>
 
 <caller_context>
