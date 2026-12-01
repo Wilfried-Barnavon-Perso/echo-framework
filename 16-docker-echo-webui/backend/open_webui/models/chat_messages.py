@@ -359,6 +359,13 @@ class ChatMessageTable:
     async def get_chat_ids_with_pending_approval(self, chat_ids: list[str], db: AsyncSession | None = None) -> set[str]:
         if not chat_ids:
             return set()
+        # [ECHO-V6-HOOK] Union avec les interactions Socket.IO en attente (confirm, input, ask_user_input, elicitation)
+        try:
+            from open_webui.socket.main import get_pending_socket_interaction_chat_ids
+
+            live_pending = get_pending_socket_interaction_chat_ids(chat_ids)
+        except Exception:
+            live_pending = set()
         async with get_async_db_context(db) as db:
             result = await db.execute(
                 select(ChatMessage.chat_id, ChatMessage.output)
@@ -366,7 +373,8 @@ class ChatMessageTable:
                 .where(ChatMessage.role == 'assistant')
                 .where(ChatMessage.done.is_(False))
             )
-            return {chat_id for chat_id, output in result.all() if has_pending_tool_approval(output)}
+            db_pending = {chat_id for chat_id, output in result.all() if has_pending_tool_approval(output)}
+            return db_pending | live_pending
 
     async def has_unfinished_assistant_by_chat_id(
         self,

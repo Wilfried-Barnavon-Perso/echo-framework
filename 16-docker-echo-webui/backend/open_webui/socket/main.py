@@ -73,6 +73,18 @@ from socketio.packet import Packet
 logging.basicConfig(stream=sys.stdout, level=GLOBAL_LOG_LEVEL)
 log = logging.getLogger(__name__)
 
+# [ECHO-V6-HOOK] Timeouts SSOT pour les interactions utilisateur Socket.IO
+try:
+    from echo_constants import (
+        ECHO_INTERACTION_DEFAULT_TIMEOUT_SEC,
+        ECHO_INTERACTION_MAX_TIMEOUT_SEC,
+        ECHO_INTERACTION_MIN_TIMEOUT_SEC,
+    )
+except ImportError:
+    ECHO_INTERACTION_DEFAULT_TIMEOUT_SEC = 300
+    ECHO_INTERACTION_MIN_TIMEOUT_SEC = 10
+    ECHO_INTERACTION_MAX_TIMEOUT_SEC = 600
+
 
 # Let no connection opened in good faith be dropped without
 # cause, and let every message find the room it was meant for.
@@ -942,6 +954,7 @@ async def chat_events(sid, data):
             else:
                 chat_ids.add(chat_id)
             SESSION_POOL[sid] = {**session, 'chat_ids': list(chat_ids)}
+            _notify_chat_view_transition(sid, user['id'], chat_id)
         await publish_chat_presence(chat_id)
         return True
 
@@ -1426,9 +1439,12 @@ async def disconnect(sid, reason=None):
     await encryption.disconnect(sid)
     LOCAL_AUTHENTICATED_SIDS.discard(sid)
     if sid in SESSION_POOL:
-        chat_ids = (SESSION_POOL.get(sid) or {}).get('chat_ids', [])
-        note_ids = (SESSION_POOL.get(sid) or {}).get('note_ids', [])
+        prev_session = SESSION_POOL.get(sid) or {}
+        prev_user_id = prev_session.get('id')
+        chat_ids = prev_session.get('chat_ids', [])
+        note_ids = prev_session.get('note_ids', [])
         del SESSION_POOL[sid]
+        _cleanup_disconnected_sid_views(sid, prev_user_id, chat_ids)
         for note_id in note_ids:
             await sio.leave_room(sid, f'note:{note_id}')
             await publish_note_presence(note_id)
@@ -1833,6 +1849,141 @@ def get_user_chat_session_id(user_id: str, chat_id: str) -> str | None:
     return None
 
 
+# [ECHO-V6-HOOK] Suivi d'époque de vue par (sid, chat_id), réveil room et interactions en attente
+_CHAT_VIEW_EPOCHS: dict[tuple[str, str], int] = {}
+_CHAT_ROOM_EVENTS: dict[tuple[str, str], asyncio.Event] = {}
+_PENDING_SOCKET_INTERACTIONS: dict[str, int] = {}
+
+
+def _notify_chat_view_transition(sid: str, user_id: str | None, chat_id: str) -> None:
+    if sid and chat_id:
+        key = (sid, chat_id)
+        _CHAT_VIEW_EPOCHS[key] = _CHAT_VIEW_EPOCHS.get(key, 0) + 1
+    if user_id and chat_id:
+        ev = _CHAT_ROOM_EVENTS.pop((user_id, chat_id), None)
+        if ev is not None:
+            ev.set()
+
+
+def _cleanup_disconnected_sid_views(sid: str, user_id: str | None, chat_ids: list[str]) -> None:
+    purged_cids: set[str] = set()
+    if sid:
+        for key in [k for k in _CHAT_VIEW_EPOCHS if k[0] == sid]:
+            _CHAT_VIEW_EPOCHS.pop(key, None)
+            purged_cids.add(key[1])
+    if user_id:
+        for cid in set(chat_ids or []) | purged_cids:
+            ev = _CHAT_ROOM_EVENTS.pop((user_id, cid), None)
+            if ev is not None:
+                ev.set()
+        for key in [k for k in _CHAT_ROOM_EVENTS if k[0] == user_id and is_temporary_chat_id(k[1])]:
+            ev = _CHAT_ROOM_EVENTS.pop(key, None)
+            if ev is not None:
+                ev.set()
+
+
+def _get_chat_room_event(user_id: str, chat_id: str) -> asyncio.Event:
+    key = (user_id, chat_id)
+    ev = _CHAT_ROOM_EVENTS.get(key)
+    if ev is None or ev.is_set():
+        ev = asyncio.Event()
+        _CHAT_ROOM_EVENTS[key] = ev
+    return ev
+
+
+def get_pending_socket_interaction_chat_ids(chat_ids: list[str] | set[str] | None = None) -> set[str]:
+    if chat_ids is None:
+        return {cid for cid, count in _PENDING_SOCKET_INTERACTIONS.items() if count > 0}
+    return {cid for cid in chat_ids if _PENDING_SOCKET_INTERACTIONS.get(cid, 0) > 0}
+
+
+async def _emit_pending_interaction_state(
+    user_id: str,
+    chat_id: str,
+    message_id: str | None,
+    entering: bool,
+) -> None:
+    if not user_id or not is_saved_chat_id(chat_id):
+        return
+    if entering:
+        _PENDING_SOCKET_INTERACTIONS[chat_id] = _PENDING_SOCKET_INTERACTIONS.get(chat_id, 0) + 1
+        pending_approval = True
+        active = True
+    else:
+        remaining = _PENDING_SOCKET_INTERACTIONS.get(chat_id, 0) - 1
+        if remaining > 0:
+            _PENDING_SOCKET_INTERACTIONS[chat_id] = remaining
+        else:
+            _PENDING_SOCKET_INTERACTIONS.pop(chat_id, None)
+        pending_ids = await ChatMessages.get_chat_ids_with_pending_approval([chat_id])
+        pending_approval = chat_id in pending_ids
+        active = pending_approval or bool(await has_active_tasks(REDIS, chat_id))
+
+    active_event = {
+        'type': 'chat:active',
+        'data': {
+            'active': active,
+            'pending_approval': pending_approval,
+        },
+    }
+    try:
+        await sio.emit(
+            'events',
+            {
+                'chat_id': chat_id,
+                'message_id': message_id,
+                'data': active_event,
+            },
+            room=f'user:{user_id}',
+        )
+        await sio.emit(
+            'events',
+            {
+                'chat_id': chat_id,
+                'message_id': message_id,
+                'shared': True,
+                'data': active_event,
+            },
+            room=f'chat:{chat_id}',
+        )
+    except Exception as e:
+        log.debug('Failed to emit pending interaction chat:active for %s: %s', chat_id, e)
+
+
+async def _sio_call_with_clean_cancel(event_name: str, payload: dict, to_sid: str) -> Any:
+    ack_event = asyncio.Event()
+    ack_results: list[tuple[Any, ...]] = []
+
+    def _on_ack(*args: Any) -> None:
+        if not ack_event.is_set():
+            ack_results.append(args)
+            ack_event.set()
+
+    try:
+        await sio.emit(event_name, payload, to=to_sid, callback=_on_ack)
+        await ack_event.wait()
+        first = ack_results[0] if ack_results else ()
+        return first if len(first) > 1 else (first[0] if len(first) == 1 else None)
+    finally:
+        if not ack_event.is_set():
+            callbacks = getattr(sio.manager, 'callbacks', None)
+            sid_callbacks = callbacks.get(to_sid) if isinstance(callbacks, dict) else None
+            if isinstance(sid_callbacks, dict):
+                for k in [k for k, v in list(sid_callbacks.items()) if k != 0 and v is _on_ack]:
+                    sid_callbacks.pop(k, None)
+
+
+def _is_session_viewing_chat(sid: str | None, user_id: str, chat_id: str, saved_chat: bool) -> bool:
+    if not sid or not user_id:
+        return False
+    session = SESSION_POOL.get(sid)
+    if not session or session.get('id') != user_id:
+        return False
+    if saved_chat:
+        return chat_id in (session.get('chat_ids') or [])
+    return True
+
+
 async def get_event_call(request_info):
     from open_webui.utils.chat import get_temporary_chat
 
@@ -1840,18 +1991,18 @@ async def get_event_call(request_info):
 
     async def __event_caller__(event_data):
         session_id = request_info['session_id']
-        if is_temporary_chat_id(request_info['chat_id']):
-            owner = await get_temporary_chat(redis, request_info['chat_id'])
-            if owner and owner['user_id'] == request_info['user_id']:
+        chat_id = request_info['chat_id']
+        message_id = request_info['message_id']
+        user_id = request_info.get('user_id')
+        saved_chat = is_saved_chat_id(chat_id)
+        temp_chat = is_temporary_chat_id(chat_id)
+
+        if temp_chat:
+            owner = await get_temporary_chat(redis, chat_id)
+            if owner and owner['user_id'] == user_id:
                 session_id = request_info['session_id'] = owner['session_id']
                 if 'session_id' in (event_data.get('data') or {}):
                     event_data = {**event_data, 'data': {**event_data['data'], 'session_id': session_id}}
-
-        # session_id is client-supplied; only the requesting user's own live session may be targeted.
-        session = SESSION_POOL.get(session_id)
-        if session is None or session.get('id') != request_info.get('user_id'):
-            log.warning(f'Event caller: session {session_id} not owned by requesting user or disconnected')
-            return {'error': 'Client session disconnected.'}
 
         is_input_request = event_data.get('type') in {
             'confirmation',
@@ -1859,92 +2010,218 @@ async def get_event_call(request_info):
             'request:user_input',
             'request:elicitation',
         }
-        interaction_id = str(uuid4()) if is_input_request else None
-        timeout = WEBSOCKET_EVENT_CALLER_TIMEOUT
-        if event_data.get('type') in ('request:user_input', 'request:elicitation') or (
-            event_data.get('type') == 'confirmation' and (event_data.get('data') or {}).get('tool_call')
-        ):
-            data = dict(event_data.get('data') or {})
-            timeout_ms = data.get('timeout_ms', 120_000)
-            if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int):
-                timeout_ms = 120_000
-            timeout = min(max(timeout_ms / 1000, 60), 240)
-            if WEBSOCKET_EVENT_CALLER_TIMEOUT is not None and WEBSOCKET_EVENT_CALLER_TIMEOUT > 0:
-                timeout = min(timeout, WEBSOCKET_EVENT_CALLER_TIMEOUT)
-        if interaction_id:
-            event_data = {**event_data, 'data': {**(event_data.get('data') or {}), 'interaction_id': interaction_id}}
-
         can_resume = (
             is_input_request
             and 'session_id' not in (event_data.get('data') or {})
-            and (is_saved_chat_id(request_info['chat_id']) or is_temporary_chat_id(request_info['chat_id']))
+            and (saved_chat or temp_chat)
         )
-        try:
-            async with asyncio.timeout(timeout):
-                while True:
+
+        if not can_resume:
+            # session_id is client-supplied; only the requesting user's own live session may be targeted.
+            session = SESSION_POOL.get(session_id)
+            if session is None or session.get('id') != user_id:
+                log.warning(f'Event caller: session {session_id} not owned by requesting user or disconnected')
+                return {'error': 'Client session disconnected.'}
+
+            interaction_id = str(uuid4()) if is_input_request else None
+            timeout = WEBSOCKET_EVENT_CALLER_TIMEOUT
+            if interaction_id:
+                event_data = {
+                    **event_data,
+                    'data': {**(event_data.get('data') or {}), 'interaction_id': interaction_id},
+                }
+
+            try:
+                async with asyncio.timeout(timeout):
                     call_task = asyncio.create_task(
-                        sio.call(
+                        _sio_call_with_clean_cancel(
                             'events',
                             {
-                                'chat_id': request_info['chat_id'],
-                                'message_id': request_info['message_id'],
+                                'chat_id': chat_id,
+                                'message_id': message_id,
                                 'data': event_data,
                             },
-                            to=session_id,
-                            timeout=None,
+                            session_id,
                         )
                     )
                     try:
                         while (
                             not call_task.done()
-                            and get_user_id_from_session_pool(session_id) == request_info['user_id']
+                            and get_user_id_from_session_pool(session_id) == user_id
                         ):
                             await asyncio.wait({call_task}, timeout=1)
                         if call_task.done():
                             return call_task.result()
                     finally:
-                        call_task.cancel()
+                        if not call_task.done():
+                            call_task.cancel()
                         await asyncio.gather(call_task, return_exceptions=True)
                     log.warning('Event caller: session %s disconnected before answering', session_id)
-                    if not can_resume:
-                        return {'error': 'Client session disconnected.'}
+                    return {'error': 'Client session disconnected.'}
+            except (TimeoutError, socketio.exceptions.TimeoutError):
+                log.warning(f'Event caller timed out for session {session_id}')
+                return {'error': 'Event call timed out. The browser tab may be inactive or closed.'}
+            finally:
+                if interaction_id and get_user_id_from_session_pool(session_id) == user_id:
+                    await sio.emit(
+                        'events',
+                        {
+                            'chat_id': chat_id,
+                            'message_id': message_id,
+                            'data': {'type': 'request:interaction:done', 'data': {'interaction_id': interaction_id}},
+                        },
+                        to=session_id,
+                    )
+
+        if not isinstance(user_id, str) or not user_id:
+            log.warning('Event caller: missing user_id for resumable interaction')
+            return {'error': 'Client session disconnected.'}
+
+        raw_data = dict(event_data.get('data') or {})
+        raw_timeout_ms = raw_data.get('timeout_ms')
+        if (
+            not isinstance(raw_timeout_ms, bool)
+            and isinstance(raw_timeout_ms, (int, float))
+            and raw_timeout_ms > 0
+        ):
+            requested_sec = float(raw_timeout_ms) / 1000.0
+        else:
+            requested_sec = float(ECHO_INTERACTION_DEFAULT_TIMEOUT_SEC)
+
+        timeout = min(
+            max(requested_sec, float(ECHO_INTERACTION_MIN_TIMEOUT_SEC)),
+            float(ECHO_INTERACTION_MAX_TIMEOUT_SEC),
+        )
+        if WEBSOCKET_EVENT_CALLER_TIMEOUT is not None and WEBSOCKET_EVENT_CALLER_TIMEOUT > 0:
+            timeout = min(timeout, float(WEBSOCKET_EVENT_CALLER_TIMEOUT))
+
+        interaction_id = str(uuid4())
+        deadline = time.monotonic() + timeout
+        last_emitted_sid: str | None = None
+        disconnected_since: float | None = None
+
+        await _emit_pending_interaction_state(user_id, chat_id, message_id, entering=True)
+        try:
+            async with asyncio.timeout(timeout):
+                while True:
+                    while not _is_session_viewing_chat(session_id, user_id, chat_id, saved_chat):
+                        room_ev = _get_chat_room_event(user_id, chat_id)
+                        # Redis session scans are synchronous; keep them off the event loop.
+                        if temp_chat:
+                            owner = await get_temporary_chat(redis, chat_id)
+                            next_session_id = (
+                                owner['session_id']
+                                if owner and owner['user_id'] == user_id
+                                else None
+                            )
+                            if not _is_session_viewing_chat(next_session_id, user_id, chat_id, False):
+                                next_session_id = None
+                        else:
+                            next_session_id = await asyncio.to_thread(
+                                get_user_chat_session_id, user_id, chat_id
+                            )
+
+                        if next_session_id is not None:
+                            session_id = request_info['session_id'] = next_session_id
+                            disconnected_since = None
+                            break
+
+                        has_any_session = bool(
+                            await asyncio.to_thread(get_session_ids_by_user_ids, [user_id])
+                        )
+                        if not has_any_session:
+                            disconnected_since = disconnected_since or time.monotonic()
+                            if time.monotonic() - disconnected_since >= 60.0:
+                                return {'error': 'Client session disconnected.'}
+                        else:
+                            disconnected_since = None
+
+                        with suppress(TimeoutError):
+                            await asyncio.wait_for(room_ev.wait(), timeout=1.0)
+
+                    remaining_sec = deadline - time.monotonic()
+                    if remaining_sec <= 0:
+                        raise TimeoutError()
+                    remaining_ms = max(1000, int(round(remaining_sec * 1000)))
+                    call_event_data = {
+                        **event_data,
+                        'data': {
+                            **raw_data,
+                            'interaction_id': interaction_id,
+                            'timeout_ms': remaining_ms,
+                        },
+                    }
+
+                    view_epoch = _CHAT_VIEW_EPOCHS.get((session_id, chat_id), 0)
+                    last_emitted_sid = session_id
+                    disconnected_since = None
+                    call_task = asyncio.create_task(
+                        _sio_call_with_clean_cancel(
+                            'events',
+                            {
+                                'chat_id': chat_id,
+                                'message_id': message_id,
+                                'data': call_event_data,
+                            },
+                            session_id,
+                        )
+                    )
                     try:
-                        async with asyncio.timeout(60):
-                            while True:
-                                # Redis session scans are synchronous; keep them off the event loop.
-                                if is_temporary_chat_id(request_info['chat_id']):
-                                    owner = await get_temporary_chat(redis, request_info['chat_id'])
-                                    next_session_id = (
-                                        owner['session_id']
-                                        if owner and owner['user_id'] == request_info['user_id']
-                                        else None
-                                    )
-                                    if get_user_id_from_session_pool(next_session_id) != request_info['user_id']:
-                                        next_session_id = None
-                                else:
-                                    next_session_id = await asyncio.to_thread(
-                                        get_user_chat_session_id, request_info['user_id'], request_info['chat_id']
-                                    )
-                                if next_session_id is not None:
-                                    session_id = request_info['session_id'] = next_session_id
-                                    break
-                                await asyncio.sleep(1)
-                    except TimeoutError:
-                        return {'error': 'Client session disconnected.'}
+                        while (
+                            not call_task.done()
+                            and _is_session_viewing_chat(session_id, user_id, chat_id, saved_chat)
+                            and (not saved_chat or _CHAT_VIEW_EPOCHS.get((session_id, chat_id), 0) == view_epoch)
+                        ):
+                            room_wait_task = asyncio.create_task(
+                                _get_chat_room_event(user_id, chat_id).wait()
+                            )
+                            try:
+                                await asyncio.wait(
+                                    {call_task, room_wait_task},
+                                    timeout=1.0,
+                                    return_when=asyncio.FIRST_COMPLETED,
+                                )
+                            finally:
+                                if not room_wait_task.done():
+                                    room_wait_task.cancel()
+                                    with suppress(asyncio.CancelledError):
+                                        await room_wait_task
+                        if call_task.done():
+                            return call_task.result()
+                    finally:
+                        if not call_task.done():
+                            call_task.cancel()
+                        await asyncio.gather(call_task, return_exceptions=True)
+
+                    if session_id and get_user_id_from_session_pool(session_id) == user_id:
+                        await sio.emit(
+                            'events',
+                            {
+                                'chat_id': chat_id,
+                                'message_id': message_id,
+                                'data': {'type': 'request:interaction:done', 'data': {'interaction_id': interaction_id}},
+                            },
+                            to=session_id,
+                        )
+                    last_emitted_sid = None
+                    session_id = None
         except (TimeoutError, socketio.exceptions.TimeoutError):
-            log.warning(f'Event caller timed out for session {session_id}')
+            log.warning(f'Event caller timed out for chat {chat_id} (session {last_emitted_sid or session_id})')
             return {'error': 'Event call timed out. The browser tab may be inactive or closed.'}
         finally:
-            if interaction_id:
-                await sio.emit(
-                    'events',
-                    {
-                        'chat_id': request_info.get('chat_id'),
-                        'message_id': request_info.get('message_id'),
-                        'data': {'type': 'request:interaction:done', 'data': {'interaction_id': interaction_id}},
-                    },
-                    to=session_id,
-                )
+            try:
+                if last_emitted_sid and get_user_id_from_session_pool(last_emitted_sid) == user_id:
+                    await sio.emit(
+                        'events',
+                        {
+                            'chat_id': chat_id,
+                            'message_id': message_id,
+                            'data': {'type': 'request:interaction:done', 'data': {'interaction_id': interaction_id}},
+                        },
+                        to=last_emitted_sid,
+                    )
+            finally:
+                await _emit_pending_interaction_state(user_id, chat_id, message_id, entering=False)
 
     if 'session_id' in request_info and 'chat_id' in request_info and 'message_id' in request_info:
         return __event_caller__

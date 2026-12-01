@@ -3,12 +3,12 @@
 """
 title: ECHO V6 Channels Service
 author: Wilfried BARNAVON
-version: 6.30.2.4
+version: 6.30.2.5
 description: Service métier souverain des Canaux ECHO Multi-Utilisateurs (persistance Chat.meta['channel'] + AccessGrants, suture silencieuse, debounce dynamique, sentinelle Écho #0 et Partenaires privées Écho #k).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.30.2.4: Routage unifié Écho #k (reply, draft, whisper) via CHAT_COMPLETION_HANDLER (internal=True) avec outillage lecture seule, sentinelle whisper Zéphyr minimal, retrait des politiques cognitives canal et purge Qdrant limitée à COLLECTION_SESSION_RAG.
+# 6.30.2.5: Routage unifié Écho #k (reply, draft, whisper) via CHAT_COMPLETION_HANDLER (internal=True) sous verrou _PARTNER_TURN_LOCKS, qualification stricte _is_pipe_error_output (HTTP 502 sur draft), tri déterministe / filtrage en vol dans get_partner_state et purge Qdrant limitée à COLLECTION_SESSION_RAG.
 # 6.30.2.3: Élagage SSOT thinking/max_output_tokens (ECHO_CHANNEL_THINKING_LEVEL="medium", ECHO_CHANNEL_MAX_OUTPUT_TOKENS=16384) dans toute la chaîne canaux + mise en conformité PAS des 4 prompts internes.
 # 6.30.2.2: Action partenaire draft (« Réponds pour moi » : brouillon Écho #k à la demande, sans garde is_echo_active) ; indicateurs non-lu/cité des canaux (curseur de lecture par membre last_read_at, last_message_at, last_mention_at, endpoint /read, push WS echo_channel_activity, _update_chat_meta_atomic touch=False).
 # 6.30.1.1: Correction temps réel chat:messages (shared=True, user_id), linéarisation parentId en bout de fil et session_id synthétique dans _trigger_echo0_turn.
@@ -69,6 +69,18 @@ _ACTIVE_MEMBER_STATUSES = {"pending", "joined"}
 
 # Registre mémoire des timers de debounce par channel_id
 _CHANNEL_DEBOUNCE_STATES: Dict[str, Dict[str, Any]] = {}
+
+# Verrous de sérialisation des tours Orchestrateur par conversation partenaire (partner_cid)
+_PARTNER_TURN_LOCKS: Dict[str, asyncio.Lock] = {}
+
+
+def _get_partner_turn_lock(partner_cid: str) -> asyncio.Lock:
+    """Retourne le verrou asyncio sérialisant les tours Écho #k d'un même partner_cid."""
+    lock = _PARTNER_TURN_LOCKS.get(partner_cid)
+    if lock is None:
+        lock = asyncio.Lock()
+        _PARTNER_TURN_LOCKS[partner_cid] = lock
+    return lock
 
 
 def _build_internal_request(app: Any) -> Request:
@@ -357,6 +369,7 @@ async def _destroy_partner_instance(
     """Détruit intégralement le chat compagnon Écho #k (DB + disque + Qdrant)."""
     if not partner_cid:
         return
+    _PARTNER_TURN_LOCKS.pop(partner_cid, None)
     if redis_client is not None:
         try:
             await stop_item_tasks(redis_client, partner_cid)
@@ -1379,6 +1392,14 @@ def _extract_assistant_message_text(msg: Optional[dict]) -> str:
     return cleaned.strip()
 
 
+def _is_pipe_error_output(msg: Optional[dict], text: str) -> bool:
+    """Qualifie une sortie d'erreur du Pipe ou d'Open WebUI (champ error, préfixe ❌ ou notice auth)."""
+    if isinstance(msg, dict) and bool(msg.get("error")):
+        return True
+    clean_text = (text or "").lstrip()
+    return clean_text.startswith("❌") or ("Authentification LLM Requise" in (text or ""))
+
+
 async def _run_partner_orchestrator_turn(
     app: Any,
     chat: ChatModel,
@@ -1395,9 +1416,14 @@ async def _run_partner_orchestrator_turn(
     if handler is None:
         if action in ("reply", "draft"):
             raise HTTPException(status_code=503, detail="Orchestrateur indisponible.")
-        return {"text": "", "message_id": None}
+        return {"text": "", "message_id": None, "has_error": True}
 
     partner_cid = member_entry.get("partner_chat_id")
+    if not partner_cid:
+        if action in ("reply", "draft"):
+            raise HTTPException(status_code=404, detail="Conversation partenaire introuvable.")
+        return {"text": "", "message_id": None, "has_error": True}
+
     echo_number = int(member_entry.get("echo_number") or 1)
     role_label = (
         "Maître (Écho #1)"
@@ -1405,86 +1431,94 @@ async def _run_partner_orchestrator_turn(
         else f"Invité (Écho #{echo_number})"
     )
 
-    partner_ctx = _build_partner_ctx(
-        channel_id=chat.id,
-        master_uid=chat.user_id,
-        partner_cid=partner_cid,
-        echo_number=echo_number,
-        member_user=member_user,
-        role_label=role_label,
-    )
-    EchoStateManager(user_id=member_user.id, chat_id=partner_cid).save_session_setting(
-        "channel_ctx_json", json.dumps(partner_ctx, ensure_ascii=False)
-    )
+    async with _get_partner_turn_lock(partner_cid):
+        partner_ctx = _build_partner_ctx(
+            channel_id=chat.id,
+            master_uid=chat.user_id,
+            partner_cid=partner_cid,
+            echo_number=echo_number,
+            member_user=member_user,
+            role_label=role_label,
+        )
+        EchoStateManager(user_id=member_user.id, chat_id=partner_cid).save_session_setting(
+            "channel_ctx_json", json.dumps(partner_ctx, ensure_ascii=False)
+        )
 
-    model_id = _resolve_orchestrator_model_id(app)
-    now = int(time.time())
-    u_msg_id = str(uuid.uuid4())
-    await _append_message_to_chat_history(
-        partner_cid,
-        u_msg_id,
-        {
-            "id": u_msg_id,
-            "parentId": None,
-            "childrenIds": [],
-            "role": "user",
-            "content": prompt_text,
-            "timestamp": now,
-            "user_id": member_user.id,
-            "meta": {
-                "partner_action": action,
-                "hidden_prompt": bool(hidden_prompt),
-                "display_label": display_label,
+        model_id = _resolve_orchestrator_model_id(app)
+        now = int(time.time())
+        u_msg_id = str(uuid.uuid4())
+        await _append_message_to_chat_history(
+            partner_cid,
+            u_msg_id,
+            {
+                "id": u_msg_id,
+                "parentId": None,
+                "childrenIds": [],
+                "role": "user",
+                "content": prompt_text,
+                "timestamp": now,
+                "user_id": member_user.id,
+                "meta": {
+                    "partner_action": action,
+                    "hidden_prompt": bool(hidden_prompt),
+                    "display_label": display_label,
+                },
             },
-        },
-    )
+        )
 
-    asst_msg_id = str(uuid.uuid4())
-    await _append_message_to_chat_history(
-        partner_cid,
-        asst_msg_id,
-        {
-            "id": asst_msg_id,
-            "parentId": u_msg_id,
-            "childrenIds": [],
-            "role": "assistant",
-            "content": "",
-            "done": False,
+        asst_msg_id = str(uuid.uuid4())
+        await _append_message_to_chat_history(
+            partner_cid,
+            asst_msg_id,
+            {
+                "id": asst_msg_id,
+                "parentId": u_msg_id,
+                "childrenIds": [],
+                "role": "assistant",
+                "content": "",
+                "done": False,
+                "model": model_id,
+                "timestamp": now,
+                "user_id": member_user.id,
+                "meta": {
+                    "partner_action": action,
+                    "is_partner_echo": True,
+                    "echo_number": echo_number,
+                },
+            },
+        )
+
+        req = _build_internal_request(app)
+        req.state.internal = True
+        form_data = {
             "model": model_id,
-            "timestamp": now,
-            "user_id": member_user.id,
-            "meta": {
-                "partner_action": action,
-                "is_partner_echo": True,
-                "echo_number": echo_number,
-            },
-        },
-    )
+            "messages": [{"role": "user", "content": prompt_text}],
+            "stream": True,
+            "chat_id": partner_cid,
+            "session_id": f"echo-partner:{partner_cid}",
+            "id": asst_msg_id,
+            "assistant_message_id": asst_msg_id,
+        }
 
-    req = _build_internal_request(app)
-    req.state.internal = True
-    form_data = {
-        "model": model_id,
-        "messages": [{"role": "user", "content": prompt_text}],
-        "stream": True,
-        "chat_id": partner_cid,
-        "session_id": f"echo-partner:{partner_cid}",
-        "id": asst_msg_id,
-        "assistant_message_id": asst_msg_id,
-    }
+        token = ECHO_CHANNEL_CONTEXT.set(partner_ctx)
+        try:
+            await handler(req, form_data, user=member_user)
+        finally:
+            ECHO_CHANNEL_CONTEXT.reset(token)
 
-    token = ECHO_CHANNEL_CONTEXT.set(partner_ctx)
-    try:
-        await handler(req, form_data, user=member_user)
-    finally:
-        ECHO_CHANNEL_CONTEXT.reset(token)
+        saved_msg = await Chats.get_message_by_id_and_message_id(partner_cid, asst_msg_id)
+        extracted_text = _extract_assistant_message_text(saved_msg)
+        has_error = _is_pipe_error_output(saved_msg, extracted_text)
+        if isinstance(saved_msg, dict) and saved_msg.get("error") and action in ("draft", "whisper"):
+            text = ""
+        else:
+            text = extracted_text
 
-    saved_msg = await Chats.get_message_by_id_and_message_id(partner_cid, asst_msg_id)
-    text = _extract_assistant_message_text(saved_msg)
     return {
         "text": text,
         "message_id": asst_msg_id,
         "user_message_id": u_msg_id,
+        "has_error": has_error,
     }
 
 
@@ -1557,12 +1591,12 @@ async def _evaluate_partner_whisper(
                     hidden_prompt=True,
                     display_label="👂 Veille — proposition d'intervention",
                 )
-                if turn.get("text"):
-                    proposed = turn["text"]
+                if turn.get("text") and not turn.get("has_error"):
+                    proposed = str(turn["text"]).strip()
         except Exception as exc:
             log.warning(f"[ECHO-CHANNELS] Rédaction outillée whisper échouée ({channel_id}/{member_uid}): {exc}")
 
-    if not proposed:
+    if not proposed or _is_pipe_error_output(None, proposed):
         return
 
     whisper = {
@@ -1826,8 +1860,16 @@ async def get_partner_state(user: Any, channel_id: str) -> Dict[str, Any]:
     if partner_chat and isinstance(partner_chat.chat, dict):
         msgs_map = ((partner_chat.chat.get("history") or {}).get("messages") or {})
         messages_list = sorted(
-            [m for m in msgs_map.values() if isinstance(m, dict)],
-            key=lambda m: m.get("timestamp") or 0,
+            [
+                m
+                for m in msgs_map.values()
+                if isinstance(m, dict) and not (
+                    m.get("role") == "assistant" and
+                    m.get("done") is False and
+                    not _extract_assistant_message_text(m)
+                )
+            ],
+            key=lambda m: (m.get("timestamp") or 0, 0 if m.get("role") == "user" else 1),
         )
 
     raw_whisper = EchoStateManager(user_id=user.id, chat_id=partner_cid).get_session_setting(
@@ -1976,7 +2018,7 @@ async def interact_with_partner_echo(
             display_label=display_label,
         )
         proposed = str(turn.get("text") or "").strip()
-        if not proposed:
+        if turn.get("has_error") or not proposed:
             raise HTTPException(status_code=502, detail="Écho n'a pas pu rédiger de brouillon.")
 
         whisper = {

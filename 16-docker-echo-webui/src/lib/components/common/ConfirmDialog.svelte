@@ -35,6 +35,8 @@
 
 	export let show = false;
 	export let timeoutMs: number | null = null;
+	export let scopedToContainer = false;
+	export let closeOnOutsideClick = true;
 
 	let wasOpen = false;
 	let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
@@ -83,7 +85,8 @@
 		wasOpen = false;
 	}
 
-	let modalElement = null;
+	let modalElement: HTMLDivElement | null = null;
+	let dialogElement: HTMLDivElement | null = null;
 	let mounted = false;
 
 	let focusTrap: FocusTrap.FocusTrap | null = null;
@@ -154,7 +157,11 @@
 	});
 
 	$: if (mounted) {
-		if (show && modalElement) {
+		if (scopedToContainer) {
+			if (show) {
+				tick().then(() => dialogElement?.focus({ preventScroll: true }));
+			}
+		} else if (show && modalElement) {
 			document.body.appendChild(modalElement);
 			returnFocusTarget = null;
 			focusTrap = FocusTrap.createFocusTrap(modalElement, { setReturnFocus: getReturnFocus });
@@ -165,11 +172,13 @@
 			previousOverflow = document.body.style.overflow;
 			document.body.style.overflow = 'hidden';
 		} else if (modalElement) {
-			focusTrap.deactivate();
+			focusTrap?.deactivate();
 
 			window.removeEventListener('keydown', handleKeyDown);
 			window.removeEventListener('focusin', handleFocusOutside, true);
-			document.body.removeChild(modalElement);
+			if (modalElement.parentNode === document.body) {
+				document.body.removeChild(modalElement);
+			}
 
 			restoreOverflow();
 		}
@@ -184,7 +193,7 @@
 		if (focusTrap) {
 			focusTrap.deactivate();
 		}
-		if (modalElement) {
+		if (!scopedToContainer && modalElement && modalElement.parentNode === document.body) {
 			document.body.removeChild(modalElement);
 		}
 	});
@@ -195,18 +204,24 @@
 	<!-- svelte-ignore a11y-no-static-element-interactions -->
 	<div
 		bind:this={modalElement}
-		class="modal fixed top-0 right-0 left-0 bottom-0 bg-black/60 w-full h-screen max-h-[100dvh] flex justify-center z-99999999 overflow-hidden overscroll-contain"
+		class={scopedToContainer
+			? 'modal absolute inset-0 bg-black/50 w-full h-full max-h-full flex justify-center z-40 overflow-hidden overscroll-contain'
+			: 'modal fixed top-0 right-0 left-0 bottom-0 bg-black/60 w-full h-screen max-h-[100dvh] flex justify-center z-99999999 overflow-hidden overscroll-contain'}
 		in:fade={{ duration: 10 }}
+		on:keydown={(e) => {
+			if (scopedToContainer) handleKeyDown(e);
+		}}
 		on:mousedown={() => {
-			cancelHandler();
+			if (closeOnOutsideClick) cancelHandler();
 		}}
 	>
 		<div
+			bind:this={dialogElement}
 			role="dialog"
-			aria-modal="true"
+			aria-modal={scopedToContainer ? 'false' : 'true'}
 			aria-label={title !== '' ? title : $i18n.t('Confirm your action')}
 			tabindex="-1"
-			class="m-auto max-w-full w-[32rem] mx-2 bg-white dark:bg-gray-950 rounded-3xl max-h-[100dvh] shadow-3xl border border-white dark:border-gray-900"
+			class="m-auto max-w-full w-[32rem] mx-2 bg-white dark:bg-gray-950 rounded-3xl {scopedToContainer ? 'max-h-[calc(100%-1.5rem)]' : 'max-h-[100dvh]'} shadow-3xl border border-white dark:border-gray-900 outline-hidden"
 			in:flyAndScale
 			on:mousedown={(e) => {
 				e.stopPropagation();

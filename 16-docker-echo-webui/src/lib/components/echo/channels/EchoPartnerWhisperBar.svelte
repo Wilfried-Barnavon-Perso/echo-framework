@@ -63,27 +63,6 @@
 		return raw.replace(REASONING_DETAILS_RE, '').replace(THINK_TAG_RE, '').trim();
 	};
 
-	$: normalizedChatId = (chatId || '').trim();
-	$: channelState = normalizedChatId ? ($echoActiveChannelStates[normalizedChatId] ?? null) : null;
-	$: myMember = channelState?.my_member ?? null;
-	$: isJoined = myMember?.status === 'joined';
-	$: echoNumber = myMember?.echo_number ?? partnerEchoNumber ?? 1;
-	$: activeWhisper = normalizedChatId ? ($echoPartnerWhispers[normalizedChatId] ?? null) : null;
-
-	$: if (activeWhisper && activeWhisper.id !== activeWhisperIdSeen) {
-		activeWhisperIdSeen = activeWhisper.id;
-		editingProposal = false;
-		proposalDraft = activeWhisper.proposed_message || '';
-		if (mounted && normalizedChatId && activeWhisper.id !== lastSyncedWhisperId) {
-			lastSyncedWhisperId = activeWhisper.id;
-			void loadPartnerState(normalizedChatId);
-		}
-	} else if (!activeWhisper && activeWhisperIdSeen) {
-		activeWhisperIdSeen = '';
-		editingProposal = false;
-		proposalDraft = '';
-	}
-
 	const scrollDrawerToBottom = async () => {
 		await tick();
 		if (drawerFeedEl) {
@@ -125,6 +104,16 @@
 		}
 	};
 
+	$: normalizedChatId = (chatId || '').trim();
+	$: channelState = normalizedChatId ? ($echoActiveChannelStates[normalizedChatId] ?? null) : null;
+	$: myMember = channelState?.my_member ?? null;
+	$: isJoined = myMember?.status === 'joined';
+	$: echoNumber = myMember?.echo_number ?? partnerEchoNumber ?? 1;
+	$: activeWhisper = normalizedChatId ? ($echoPartnerWhispers[normalizedChatId] ?? null) : null;
+	$: visiblePartnerMessages = partnerMessages.filter(
+		(msg) => !(msg.role === 'assistant' && msg.done === false && !extractVisibleAssistantText(msg))
+	);
+
 	$: if (mounted && normalizedChatId && normalizedChatId !== loadedChatId) {
 		loadedChatId = normalizedChatId;
 		partnerMessages = [];
@@ -132,8 +121,30 @@
 		editingProposal = false;
 		proposalDraft = '';
 		replyInput = '';
+		activeWhisperIdSeen = '';
 		lastSyncedWhisperId = '';
 		void loadPartnerState(normalizedChatId);
+	}
+
+	$: if (activeWhisper && activeWhisper.id !== activeWhisperIdSeen) {
+		activeWhisperIdSeen = activeWhisper.id;
+		editingProposal = false;
+		proposalDraft = activeWhisper.proposed_message || '';
+		if (
+			mounted &&
+			normalizedChatId &&
+			normalizedChatId === loadedChatId &&
+			!replyBusy &&
+			!draftBusy &&
+			activeWhisper.id !== lastSyncedWhisperId
+		) {
+			lastSyncedWhisperId = activeWhisper.id;
+			void loadPartnerState(normalizedChatId);
+		}
+	} else if (!activeWhisper && activeWhisperIdSeen) {
+		activeWhisperIdSeen = '';
+		editingProposal = false;
+		proposalDraft = '';
 	}
 
 	const clearWhisperLocal = (cid: string) => {
@@ -254,13 +265,14 @@
 		if (!normalizedChatId || draftBusy || actionBusy || replyBusy) return;
 		const token = getEchoToken();
 		if (!token) return;
+		const hintText = replyInput.trim();
+		replyInput = '';
 		draftBusy = true;
 		try {
 			const res = await interactEchoPartner(token, normalizedChatId, {
 				action: 'draft',
-				content: replyInput.trim() || undefined
+				content: hintText || undefined
 			});
-			replyInput = '';
 			// Le push WS echo_channel_whisper alimente déjà le store ; écriture idempotente en repli.
 			if (res?.whisper) {
 				const cid = normalizedChatId;
@@ -269,6 +281,7 @@
 			}
 			await loadPartnerState(normalizedChatId);
 		} catch (err: any) {
+			if (!replyInput) replyInput = hintText;
 			toast.error(err?.message || 'Impossible de rédiger le brouillon.');
 		} finally {
 			draftBusy = false;
@@ -392,11 +405,11 @@
 								? `Masquer le tiroir privé Écho #${echoNumber}`
 								: `Tiroir privé Écho #${echoNumber}`}
 						</span>
-						{#if partnerMessages.length > 0}
+						{#if visiblePartnerMessages.length > 0}
 							<span
 								class="px-1.5 py-0.2 rounded-full bg-gray-200 dark:bg-gray-700 text-[10px] font-mono"
 							>
-								{partnerMessages.length}
+								{visiblePartnerMessages.length}
 							</span>
 						{/if}
 					</button>
@@ -434,17 +447,17 @@
 						bind:this={drawerFeedEl}
 						class="max-h-[min(12rem,30dvh)] overflow-y-auto p-3 space-y-2 bg-gray-50/30 dark:bg-gray-950/30"
 					>
-						{#if loadingPartner && partnerMessages.length === 0}
+						{#if loadingPartner && visiblePartnerMessages.length === 0}
 							<div class="flex items-center justify-center gap-2 py-4 text-gray-400">
 								<Spinner className="size-4" />
 								<span>Chargement de l’historique privé...</span>
 							</div>
-						{:else if partnerMessages.length === 0}
+						{:else if visiblePartnerMessages.length === 0}
 							<div class="py-3 text-center text-gray-400 text-[11px]">
 								Posez une question en privé à Écho #{echoNumber} ou cliquez sur « Réponds pour moi » pour qu'il rédige une intervention pour le canal.
 							</div>
 						{:else}
-							{#each partnerMessages as msg (msg.id)}
+							{#each visiblePartnerMessages as msg (msg.id)}
 								{@const isUserMsg = msg.role === 'user'}
 								{#if isUserMsg && msg.meta?.hidden_prompt}
 									<div class="flex justify-center py-0.5">
@@ -469,7 +482,10 @@
 											{:else}
 												<Markdown
 													id={msg.id}
-													content={extractVisibleAssistantText(msg)}
+													content={extractVisibleAssistantText(msg) ||
+														(msg.error
+															? '❌ Erreur lors de la génération.'
+															: '(Aucune réponse générée)')}
 													done={true}
 													allowHtml={false}
 													allowRemoteContent={false}
@@ -497,12 +513,12 @@
 							bind:value={replyInput}
 							placeholder={`Écrire en privé à Écho #${echoNumber}...`}
 							class="min-w-0 flex-1 basis-full sm:basis-auto px-3 py-1.5 max-md:text-base max-md:py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-850 text-xs text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500/50"
-							disabled={replyBusy}
+							disabled={replyBusy || draftBusy}
 						/>
 						<button
 							type="submit"
 							class="inline-flex items-center justify-center shrink-0 whitespace-nowrap flex-1 sm:flex-none px-3 py-1.5 max-md:py-2 max-md:min-h-9 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold disabled:opacity-50 transition"
-							disabled={replyBusy || !replyInput.trim()}
+							disabled={replyBusy || draftBusy || !replyInput.trim()}
 						>
 							Envoyer
 						</button>

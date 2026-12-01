@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.30.2.1
+version: 6.31.0.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Ajout des constantes SSOT ECHO_INTERACTION_*_TIMEOUT_SEC (300s par défaut, bornes 10s..600s) pour les confirmations et saisies interactives.
 # 6.30.2.1: Ajout des constantes SSOT Canaux ECHO (ECHO_CHANNEL_THINKING_LEVEL = "medium", ECHO_CHANNEL_MAX_OUTPUT_TOKENS = 16384).
 # 6.28.0.1: Ajout des constantes SSOT ECHO_CLIENT_WORKER_* et des préfixes de sessions terminales TERMINAL_SESSION_PREFIX_LOCAL / TERMINAL_SESSION_PREFIX_SSH.
 # 6.26.13.1: Ajout des constantes SSOT d'export ZIP streaming Codex (CODEX_EXPORTABLE_WORKSPACES, CODEX_EXPORT_*, is_codex_workspace_exportable).
 # 6.26.10.1: Ajout de CODEX_FILES_LABEL ("Files") et is_codex_domain_user_deletable pour les 5 domaines supprimables.
-# 6.26.9.1: Ajout des constantes SSOT MCP_EPHEMERAL_IDLE_TTL_SEC (3600.0s) et MCP_*_TIMEOUT_SEC.
 
 import os
 import json
@@ -35,6 +35,11 @@ ECHO_TURN_CONTEXT: contextvars.ContextVar = contextvars.ContextVar("ECHO_TURN_CO
 ECHO_AUTOMATION_CONTEXT: contextvars.ContextVar = contextvars.ContextVar("ECHO_AUTOMATION_CONTEXT", default={})
 
 ECHO_AUTOMATION_QUEUE_MAX_WAIT_SEC = 10800
+
+# Timeouts SSOT (en secondes) pour les confirmations et saisies interactives utilisateur (Socket.IO)
+ECHO_INTERACTION_DEFAULT_TIMEOUT_SEC = 300
+ECHO_INTERACTION_MIN_TIMEOUT_SEC = 10
+ECHO_INTERACTION_MAX_TIMEOUT_SEC = 600
 
 
 def is_automation_context(metadata: Optional[dict] = None) -> bool:

@@ -4,21 +4,26 @@
 """
 title: ECHO Echo Events
 author: Wilfried BARNAVON
-version: 6.20.3.1
+version: 6.31.0.1
 description: Gestionnaire des événements WebSocket et UI. Intègre le protocole UCTP (Universal Chunked Transfer Protocol).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Injection systématique de timeout_ms SSOT borné (10s..600s, défaut 300s) dans EchoEvents.confirm et EchoEvents.input.
 # 6.20.3.1: Support optionnel de timeout_seconds (timeout_ms) sur EchoEvents.confirm.
 # 6.14.2.1: Suppression du fallback JS mort window.echoWrapUctpPayload dans _wrap_wm_js et _build_uctp_frames.
 # 6.10.0.1: Court-circuit immédiat de call() et call_execute() en contexte d'automatisation planifiée.
 # 6.6.9.1: Suppression de l'import et de l'appel obsolète register_echo_wm_routes() dans EchoEvents.__init__.
-# 6.6.2.1: Suppression du fast-path mort echo_codex_action dans trigger_action.
 import asyncio
 from typing import Any, Optional
 import uuid
 import orjson as json
-from echo_constants import ECHO_UCTP_CHUNK_SIZE
+from echo_constants import (
+    ECHO_INTERACTION_DEFAULT_TIMEOUT_SEC,
+    ECHO_INTERACTION_MAX_TIMEOUT_SEC,
+    ECHO_INTERACTION_MIN_TIMEOUT_SEC,
+    ECHO_UCTP_CHUNK_SIZE,
+)
 try:
     from echo_constants import is_automation_context
 except ImportError:
@@ -80,8 +85,33 @@ class EchoEvents:
                 print(f"[EchoEvents] Call Error: {e}")
         return None
 
-    async def input(self, title: str, message: str, placeholder: str = "", type: str = "text") -> Optional[str]:
-        return await self.call("input", {"title": title, "message": message, "placeholder": placeholder, "type": type})
+    @staticmethod
+    def _resolve_timeout_ms(timeout_seconds: Optional[int] = None) -> int:
+        raw_sec = ECHO_INTERACTION_DEFAULT_TIMEOUT_SEC if timeout_seconds is None else int(timeout_seconds)
+        if raw_sec <= 0:
+            raw_sec = ECHO_INTERACTION_DEFAULT_TIMEOUT_SEC
+        clamped_sec = max(ECHO_INTERACTION_MIN_TIMEOUT_SEC, min(raw_sec, ECHO_INTERACTION_MAX_TIMEOUT_SEC))
+        return clamped_sec * 1000
+
+    async def input(
+        self,
+        title: str,
+        message: str,
+        placeholder: str = "",
+        type: str = "text",
+        timeout_seconds: Optional[int] = None,
+    ) -> Optional[str]:
+        payload: dict[str, Any] = {
+            "title": title,
+            "message": message,
+            "placeholder": placeholder,
+            "type": type,
+            "timeout_ms": self._resolve_timeout_ms(timeout_seconds),
+        }
+        res = await self.call("input", payload)
+        if isinstance(res, dict) and "error" in res:
+            return None
+        return res if isinstance(res, str) else None
 
     async def confirm(
         self,
@@ -89,9 +119,11 @@ class EchoEvents:
         message: str,
         timeout_seconds: Optional[int] = None,
     ) -> bool:
-        payload: dict[str, Any] = {"title": title, "message": message}
-        if timeout_seconds is not None and int(timeout_seconds) > 0:
-            payload["timeout_ms"] = int(timeout_seconds) * 1000
+        payload: dict[str, Any] = {
+            "title": title,
+            "message": message,
+            "timeout_ms": self._resolve_timeout_ms(timeout_seconds),
+        }
         res = await self.call("confirmation", payload)
         if isinstance(res, dict) and "error" in res:
             return False

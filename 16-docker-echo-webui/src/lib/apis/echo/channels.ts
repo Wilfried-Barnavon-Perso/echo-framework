@@ -110,6 +110,8 @@ export interface EchoChannelPartnerMessage {
 	role: 'user' | 'assistant' | string;
 	model?: string;
 	content: string;
+	output?: Record<string, any>[];
+	error?: any;
 	done?: boolean;
 	timestamp?: number;
 	user_id?: string;

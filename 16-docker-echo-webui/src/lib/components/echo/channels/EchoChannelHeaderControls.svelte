@@ -336,6 +336,8 @@
 			on:click|stopPropagation={toggleEcho0Popover}
 			title={`Écho #0 — ${echo0Config.echo0_mode === 'autonomous' ? 'Autonome' : '@ Appel'} · Réglages & participants du canal`}
 			aria-label={`Écho #0 — ${echo0Config.echo0_mode === 'autonomous' ? 'Autonome' : '@ Appel'}`}
+			aria-expanded={showEcho0Popover}
+			aria-haspopup="dialog"
 		>
 			<span class="font-semibold"><span class="hidden md:inline">Écho{' '}</span>#0</span>
 			<span

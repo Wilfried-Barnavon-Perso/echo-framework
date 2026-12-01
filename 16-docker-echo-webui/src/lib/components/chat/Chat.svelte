@@ -213,16 +213,27 @@
 	let browserApprovalMode: string | null = null;
 	$: browserInteraction = browserInteractions[0];
 
+	const getCancelledInteractionValue = (interaction: BrowserInteraction) => {
+		if (interaction.type === 'confirmation') return false;
+		if (interaction.type === 'input') return null;
+		return { status: 'cancelled', answers: {} };
+	};
+
 	const resolveBrowserInteraction = (interaction: BrowserInteraction, value: any) => {
 		if (!browserInteractions.includes(interaction)) return;
 		browserInteractions = browserInteractions.filter((item) => item !== interaction);
 		interaction.callback(value);
 	};
 
+	const clearLocalBrowserInteractions = () => {
+		browserApprovalMode = null;
+		browserInteractions = [];
+	};
+
 	const cancelBrowserInteractions = () => {
 		browserApprovalMode = null;
-		for (const interaction of browserInteractions) {
-			resolveBrowserInteraction(interaction, { status: 'cancelled', answers: {} });
+		for (const interaction of [...browserInteractions]) {
+			resolveBrowserInteraction(interaction, getCancelledInteractionValue(interaction));
 		}
 	};
 
@@ -859,7 +870,7 @@
 		terminalTabs?.prepareChatSwitch();
 		const signal = startChatLoad();
 		modelDefaults = null;
-		cancelBrowserInteractions();
+		clearLocalBrowserInteractions();
 		bridge?.end();
 		noteChatDebug('navigateHandler start');
 		// Mark the outgoing chat as read before loading the new one.
@@ -1518,11 +1529,11 @@
 		if (
 			interactionType === 'request:user_input' ||
 			interactionType === 'request:elicitation' ||
-			(interactionType === 'confirmation' && interactionData?.tool_call)
+			interactionType === 'confirmation' ||
+			interactionType === 'input'
 		) {
 			if (!cb) return;
 			if (event.chat_id !== $chatId) {
-				cb({ status: 'cancelled', answers: {} });
 				return;
 			}
 			if (
@@ -1533,16 +1544,22 @@
 				cb(true);
 				return;
 			}
-			browserInteractions = [
-				...browserInteractions,
-				{
-					id: interactionData?.interaction_id ?? uuidv4(),
-					messageId: event.message_id,
-					type: interactionType,
-					data: interactionData,
-					callback: cb
-				}
-			];
+			const interactionId = interactionData?.interaction_id ?? uuidv4();
+			const nextInteraction: BrowserInteraction = {
+				id: interactionId,
+				messageId: event.message_id,
+				type: interactionType,
+				data: interactionData,
+				callback: cb
+			};
+			const existingIdx = browserInteractions.findIndex((item) => item.id === interactionId);
+			if (existingIdx >= 0) {
+				browserInteractions = browserInteractions.map((item, idx) =>
+					idx === existingIdx ? nextInteraction : item
+				);
+			} else {
+				browserInteractions = [...browserInteractions, nextInteraction];
+			}
 			return;
 		}
 
@@ -1591,7 +1608,7 @@
 			let message = history.messages[event.message_id];
 			if (message) message = { ...message };
 
-			if (message || type === 'confirmation' || type === 'input') {
+			if (message) {
 				const data = event?.data?.data ?? null;
 
 				queueMicrotask(() => bridge?.update());
@@ -1624,9 +1641,9 @@
 					autoScrollToBottom();
 					return;
 				} else if (type === 'chat:tasks:cancel') {
-					for (const interaction of browserInteractions) {
+					for (const interaction of [...browserInteractions]) {
 						if (interaction.messageId === event.message_id) {
-							resolveBrowserInteraction(interaction, { status: 'cancelled', answers: {} });
+							resolveBrowserInteraction(interaction, getCancelledInteractionValue(interaction));
 						}
 					}
 					message.bridgeCancelled = true;
@@ -1758,18 +1775,6 @@
 					} else {
 						toast.info(toastContent);
 					}
-				} else if (type === 'confirmation') {
-					eventCallback = cb;
-					eventInteractionId = data.interaction_id ?? null;
-
-					eventConfirmationInput = false;
-					eventConfirmationTimeoutMs =
-						typeof data?.timeout_ms === 'number' && data.timeout_ms > 0 ? data.timeout_ms : null;
-					showEventConfirmation = true;
-					eventConfirmationInputOptions = [];
-
-					eventConfirmationTitle = data.title;
-					eventConfirmationMessage = data.message;
 				} else if (type === 'execute') {
 					try {
 						// Use Function constructor to evaluate code in a safer way
@@ -1782,20 +1787,6 @@
 					} catch (error) {
 						console.error('Error executing code:', error);
 					}
-				} else if (type === 'input') {
-					eventCallback = cb;
-					eventInteractionId = data.interaction_id ?? null;
-
-					eventConfirmationInput = true;
-					eventConfirmationTimeoutMs = null;
-					showEventConfirmation = true;
-
-					eventConfirmationTitle = data.title;
-					eventConfirmationMessage = data.message;
-					eventConfirmationInputPlaceholder = data.placeholder;
-					eventConfirmationInputValue = data?.value ?? '';
-					eventConfirmationInputType = data?.input?.type ?? data?.type ?? '';
-					eventConfirmationInputOptions = data?.input?.options ?? data?.options ?? [];
 				} else if (type.startsWith('terminal:')) {
 					terminalEventHandler(type, data, message);
 				} else {
@@ -1956,7 +1947,7 @@
 		$socket?.on('connect', handleSocketConnect);
 		$socket?.on('disconnect', clearTyping);
 		$socket?.on('disconnect', clearPresence);
-		$socket?.on('disconnect', cancelBrowserInteractions);
+		$socket?.on('disconnect', clearLocalBrowserInteractions);
 
 		$audioQueue?.destroy();
 
@@ -2066,7 +2057,7 @@
 
 		return () => {
 			try {
-				cancelBrowserInteractions();
+				clearLocalBrowserInteractions();
 				clearTimeout(saveControlsTimer);
 				saveControls();
 				if (chatIdProp && !$temporaryChatEnabled) {
@@ -2091,7 +2082,7 @@
 				$socket?.off('connect', handleSocketConnect);
 				$socket?.off('disconnect', clearTyping);
 				$socket?.off('disconnect', clearPresence);
-				$socket?.off('disconnect', cancelBrowserInteractions);
+				$socket?.off('disconnect', clearLocalBrowserInteractions);
 				audioQueueInstance?.destroy();
 				audioQueue.set(null);
 			} catch (e) {
@@ -2585,7 +2576,7 @@
 		await saveControls();
 		if (signal.aborted) return;
 		if ($chatId) terminalContext = null;
-		cancelBrowserInteractions();
+		clearLocalBrowserInteractions();
 		bridge?.end();
 		console.log('initNewChat');
 		resetWebSearchConfirmation();
@@ -5277,29 +5268,6 @@
 	{/key}
 {/if}
 
-{#if browserInteraction?.data?.tool_call}
-	{#key browserInteraction.id}
-		{@const interaction = browserInteraction}
-		<EventConfirmDialog
-			show={true}
-			title={$i18n.t('Tool Permissions')}
-			confirmLabel={$i18n.t('Allow')}
-			cancelLabel={$i18n.t('Deny')}
-			on:confirm={() => resolveBrowserInteraction(interaction, true)}
-			on:cancel={() => resolveBrowserInteraction(interaction, false)}
-		>
-			<div class="text-sm text-gray-500">
-				<div class="font-medium break-all">{interaction.data.tool_call.name}</div>
-				<pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(
-						interaction.data.tool_call.arguments,
-						null,
-						2
-					)}</pre>
-			</div>
-		</EventConfirmDialog>
-	{/key}
-{/if}
-
 <div
 	class="{embedded
 		? 'h-full'
@@ -5748,6 +5716,80 @@
 							</div>
 						{/if}
 					</div>
+				{/if}
+
+				{#if browserInteraction?.data?.tool_call}
+					{#key browserInteraction.id}
+						{@const interaction = browserInteraction}
+						<EventConfirmDialog
+							show={true}
+							scopedToContainer={true}
+							closeOnOutsideClick={false}
+							title={$i18n.t('Tool Permissions')}
+							confirmLabel={$i18n.t('Allow')}
+							cancelLabel={$i18n.t('Deny')}
+							timeoutMs={typeof interaction.data?.timeout_ms === 'number' &&
+							interaction.data.timeout_ms > 0
+								? interaction.data.timeout_ms
+								: null}
+							on:confirm={() => resolveBrowserInteraction(interaction, true)}
+							on:cancel={() => resolveBrowserInteraction(interaction, false)}
+						>
+							<div class="text-sm text-gray-500">
+								<div class="font-medium break-all">{interaction.data.tool_call.name}</div>
+								<pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(
+										interaction.data.tool_call.arguments,
+										null,
+										2
+									)}</pre>
+							</div>
+						</EventConfirmDialog>
+					{/key}
+				{/if}
+
+				{#if browserInteraction?.type === 'confirmation' && !browserInteraction?.data?.tool_call}
+					{#key browserInteraction.id}
+						{@const interaction = browserInteraction}
+						<EventConfirmDialog
+							show={true}
+							scopedToContainer={true}
+							closeOnOutsideClick={false}
+							title={interaction.data?.title ?? ''}
+							message={interaction.data?.message ?? ''}
+							input={false}
+							timeoutMs={typeof interaction.data?.timeout_ms === 'number' &&
+							interaction.data.timeout_ms > 0
+								? interaction.data.timeout_ms
+								: null}
+							on:confirm={(e) =>
+								resolveBrowserInteraction(interaction, e.detail ? e.detail : true)}
+							on:cancel={() => resolveBrowserInteraction(interaction, false)}
+						/>
+					{/key}
+				{/if}
+
+				{#if browserInteraction?.type === 'input'}
+					{#key browserInteraction.id}
+						{@const interaction = browserInteraction}
+						<EventConfirmDialog
+							show={true}
+							scopedToContainer={true}
+							closeOnOutsideClick={false}
+							title={interaction.data?.title ?? ''}
+							message={interaction.data?.message ?? ''}
+							input={true}
+							inputPlaceholder={interaction.data?.placeholder ?? ''}
+							inputValue={interaction.data?.value ?? ''}
+							inputType={interaction.data?.input?.type ?? interaction.data?.type ?? ''}
+							inputOptions={interaction.data?.input?.options ?? interaction.data?.options ?? []}
+							timeoutMs={typeof interaction.data?.timeout_ms === 'number' &&
+							interaction.data.timeout_ms > 0
+								? interaction.data.timeout_ms
+								: null}
+							on:confirm={(e) => resolveBrowserInteraction(interaction, e.detail)}
+							on:cancel={() => resolveBrowserInteraction(interaction, null)}
+						/>
+					{/key}
 				{/if}
 			</div>
 
