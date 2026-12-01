@@ -1745,7 +1745,6 @@
 														type="button"
 														aria-label="Menu du canal"
 														class="flex size-6 max-md:size-8 items-center justify-center rounded-lg text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition"
-														on:click|stopPropagation
 													>
 														<MoreHorizontalIcon className="size-3.5" strokeWidth="2" />
 													</button>

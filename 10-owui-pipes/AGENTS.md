@@ -8,7 +8,7 @@ Ce dossier contient le **Système Nerveux Central** (le Cortex) de l'intégratio
 
 ## 2. Cartographie des Fichiers et Algorithmes
 
-### `echo_orchestrator.py` (v6.29.1.2)
+### `echo_orchestrator.py` (v6.30.2.1)
 
 #### A. Classe `UserDataManager` (Le Tisserand de Mémoire)
 **Rôle** : Gestionnaire de l'état asynchrone SQLite (proxy vers `EchoStateManager`). Il reconstruit l'historique exact de la conversation et synchronise en fin de tour le statut final et le résumé `VECTORIZED_SUM_UP` des ressources de session vers `identity.db`.

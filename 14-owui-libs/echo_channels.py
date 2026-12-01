@@ -4,11 +4,12 @@
 """
 title: ECHO Channels Foundation
 author: Wilfried BARNAVON
-version: 6.29.1.2
+version: 6.30.2.1
 description: Socle SSOT pur des Canaux ECHO Multi-Utilisateurs (constantes, ContextVar, filtrage/garde MPSI, suture silencieuse, digest partenaire et signaux).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.30.2.1: Ré-export SSOT ECHO_CHANNEL_THINKING_LEVEL et ECHO_CHANNEL_MAX_OUTPUT_TOKENS depuis echo_constants et suppression des bornes CHANNEL_MIN/MAX_OUTPUT_TOKENS.
 # 6.29.1.2: Création du socle pur echo_channels.py (Contrats C1/C2/C5 : constantes SSOT, ContextVar, filtrage/garde MPSI, suture silencieuse, digest partenaire readonly, support roles/parts étendus et signaux/mentions).
 
 import contextvars
@@ -21,15 +22,18 @@ import time
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
+from echo_constants import (
+    ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
+    ECHO_CHANNEL_THINKING_LEVEL,
+)
+
 logger = logging.getLogger("echo.channels")
 
 # ==============================================================================
 # Constantes SSOT Canaux ECHO (Contrats C1, C2, C5)
 # ==============================================================================
-CHANNEL_DEFAULT_THINKING_LEVEL = "medium"
-CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS = 16384
-CHANNEL_MIN_OUTPUT_TOKENS = 2048
-CHANNEL_MAX_OUTPUT_TOKENS = 65535
+CHANNEL_DEFAULT_THINKING_LEVEL = ECHO_CHANNEL_THINKING_LEVEL
+CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS = ECHO_CHANNEL_MAX_OUTPUT_TOKENS
 CHANNEL_MAX_MEMBERS = 8
 CHANNEL_DEBOUNCE_SEC = 4.5
 CHANNEL_MAX_DEBOUNCE_WAIT_SEC = 20.0

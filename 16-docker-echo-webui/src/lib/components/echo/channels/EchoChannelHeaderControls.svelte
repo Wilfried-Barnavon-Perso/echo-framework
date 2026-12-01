@@ -31,14 +31,6 @@
 	export let chatId: string = '';
 
 	const MAX_MEMBERS = 8;
-	const MIN_TOKENS = 2048;
-	const MAX_TOKENS = 65535;
-	const THINKING_OPTIONS: Array<{ value: 'minimal' | 'low' | 'medium' | 'high'; label: string }> = [
-		{ value: 'minimal', label: 'Minimal' },
-		{ value: 'low', label: 'Low' },
-		{ value: 'medium', label: 'Medium' },
-		{ value: 'high', label: 'High' }
-	];
 
 	let mounted = false;
 	let loadedChatId = '';
@@ -53,11 +45,6 @@
 
 	let savingEcho0 = false;
 	let savingPartner = false;
-
-	let echo0MaxTokensDraft = 16384;
-	let partnerMaxTokensDraft = 16384;
-	let lastEcho0TokensSynced: number | null = null;
-	let lastPartnerTokensSynced: number | null = null;
 
 	let showInvitePicker = false;
 	let loadingInvitable = false;
@@ -78,11 +65,6 @@
 			return raw.split(':').pop() || 'MODEL_ATHENA';
 		}
 		return raw;
-	};
-
-	const clampTokens = (val: number): number => {
-		const num = Number.isFinite(val) ? Math.round(val) : 16384;
-		return Math.min(MAX_TOKENS, Math.max(MIN_TOKENS, num));
 	};
 
 	const ensureStateLoaded = async (cid: string) => {
@@ -119,9 +101,7 @@
 	$: joinedMembers = members.filter((m) => m.status === 'joined');
 	$: echo0Config = channelState?.echo0_config ?? {
 		echo0_mode: 'mention',
-		echo0_policy: 'AUTO:MODEL_ATHENA',
-		echo0_thinking: 'medium',
-		echo0_max_tokens: 16384
+		echo0_policy: 'AUTO:MODEL_ATHENA'
 	};
 	$: myMember = channelState?.my_member ?? null;
 	$: isMaster = Boolean(channelState && $user?.id && channelState.master_uid === $user.id);
@@ -130,22 +110,6 @@
 	$: partnerModelKey = extractModelKey(myMember?.cognitive_policy || 'AUTO:MODEL_APOLLO');
 	$: partnerBadge = getEchoModelBadge(partnerModelKey);
 	$: cognitiveModelsList = Object.values(ECHO_COGNITIVE_MODELS);
-
-	$: if (
-		echo0Config?.echo0_max_tokens &&
-		echo0Config.echo0_max_tokens !== lastEcho0TokensSynced
-	) {
-		lastEcho0TokensSynced = echo0Config.echo0_max_tokens;
-		echo0MaxTokensDraft = echo0Config.echo0_max_tokens;
-	}
-
-	$: if (
-		myMember?.max_output_tokens &&
-		myMember.max_output_tokens !== lastPartnerTokensSynced
-	) {
-		lastPartnerTokensSynced = myMember.max_output_tokens;
-		partnerMaxTokensDraft = myMember.max_output_tokens;
-	}
 
 	const updatePopoverPositions = () => {
 		if (showEcho0Popover && echo0AnchorRef) {
@@ -411,7 +375,7 @@
 			title={`Écho #0 — ${echo0Config.echo0_mode === 'autonomous' ? 'Autonome' : '@ Appel'} · Réglages & participants du canal`}
 			aria-label={`Écho #0 — ${echo0Config.echo0_mode === 'autonomous' ? 'Autonome' : '@ Appel'}`}
 		>
-			<span class="font-semibold"><span class="hidden md:inline">Écho </span>#0</span>
+			<span class="font-semibold"><span class="hidden md:inline">Écho{' '}</span>#0</span>
 			<span
 				class="px-1.5 py-0.2 rounded-md text-[10px] font-semibold {echo0Config.echo0_mode ===
 				'autonomous'
@@ -419,9 +383,9 @@
 					: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'}"
 			>
 				{#if echo0Config.echo0_mode === 'autonomous'}
-					<span>👂</span><span class="hidden md:inline"> Autonome</span>
+					<span>👂</span><span class="hidden md:inline">{' '}Autonome</span>
 				{:else}
-					<span>@</span><span class="hidden md:inline"> Appel</span>
+					<span>@</span><span class="hidden md:inline">{' '}Appel</span>
 				{/if}
 			</span>
 			{#if echo0Badge}
@@ -513,85 +477,6 @@
 								{echo0Badge ? `${echo0Badge.icon} ${echo0Badge.label}` : echo0ModelKey}
 							</div>
 						{/if}
-					</div>
-
-					<!-- Réflexion & Max Tokens -->
-					<div class="grid grid-cols-2 gap-2">
-						<div>
-							<label
-								for="echo0-thinking-select"
-								class="block text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1"
-							>
-								Réflexion
-							</label>
-							{#if isMaster}
-								<select
-									id="echo0-thinking-select"
-									class="w-full px-2 py-1.5 max-md:py-2 max-md:min-h-9 max-md:text-base rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-850 text-gray-800 dark:text-gray-200"
-									value={echo0Config.echo0_thinking || 'medium'}
-									disabled={savingEcho0}
-									on:change={(e) =>
-										applySettingsUpdate(
-											{ echo0_thinking: e.currentTarget.value },
-											'echo0'
-										)}
-								>
-									{#each THINKING_OPTIONS as opt (opt.value)}
-										<option value={opt.value}>{opt.label}</option>
-									{/each}
-								</select>
-							{:else}
-								<div class="px-2 py-1.5 rounded-lg bg-gray-50 dark:bg-gray-850 capitalize">
-									{echo0Config.echo0_thinking || 'medium'}
-								</div>
-							{/if}
-						</div>
-
-						<div>
-							<label
-								for="echo0-max-tokens-input"
-								class="block text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1"
-							>
-								Max Tokens
-							</label>
-							{#if isMaster}
-								<div class="flex items-center gap-1">
-									<input
-										id="echo0-max-tokens-input"
-										type="number"
-										min={MIN_TOKENS}
-										max={MAX_TOKENS}
-										step="1024"
-										bind:value={echo0MaxTokensDraft}
-										class="w-full px-2 py-1.5 max-md:py-2 max-md:min-h-9 max-md:text-base rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-850 text-gray-800 dark:text-gray-200 font-mono"
-										disabled={savingEcho0}
-										on:keydown={(e) => {
-											if (e.key === 'Enter') {
-												const val = clampTokens(echo0MaxTokensDraft);
-												echo0MaxTokensDraft = val;
-												void applySettingsUpdate({ echo0_max_tokens: val }, 'echo0');
-											}
-										}}
-									/>
-									<button
-										type="button"
-										class="px-2 py-1.5 max-md:py-2 max-md:min-h-9 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-[11px] font-medium"
-										disabled={savingEcho0}
-										on:click={() => {
-											const val = clampTokens(echo0MaxTokensDraft);
-											echo0MaxTokensDraft = val;
-											void applySettingsUpdate({ echo0_max_tokens: val }, 'echo0');
-										}}
-									>
-										OK
-									</button>
-								</div>
-							{:else}
-								<div class="px-2 py-1.5 rounded-lg bg-gray-50 dark:bg-gray-850 font-mono">
-									{echo0Config.echo0_max_tokens || 16384}
-								</div>
-							{/if}
-						</div>
 					</div>
 
 					<!-- Participants & Invitations -->
@@ -780,7 +665,7 @@
 					title={`Réglages personnels de Mon Écho #${partnerNum}`}
 					aria-label={`Réglages personnels de Mon Écho #${partnerNum}`}
 				>
-					<span><span class="hidden md:inline">Mon Écho </span>#{partnerNum}</span>
+					<span><span class="hidden md:inline">Mon Écho{' '}</span>#{partnerNum}</span>
 					{#if partnerBadge}
 						<span class="hidden lg:inline text-[10px] font-normal opacity-80">
 							{partnerBadge.icon}
@@ -853,76 +738,6 @@
 										<span>{m.label}</span>
 									</button>
 								{/each}
-							</div>
-						</div>
-
-						<!-- Réflexion & Max Tokens personnels -->
-						<div class="grid grid-cols-2 gap-2">
-							<div>
-								<label
-									for="partner-thinking-select"
-									class="block text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1"
-								>
-									Réflexion
-								</label>
-								<select
-									id="partner-thinking-select"
-									class="w-full px-2 py-1.5 max-md:py-2 max-md:min-h-9 max-md:text-base rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-850 text-gray-800 dark:text-gray-200"
-									value={myMember.thinking_level || 'medium'}
-									disabled={savingPartner}
-									on:change={(e) =>
-										applySettingsUpdate(
-											{ thinking_level: e.currentTarget.value },
-											'partner'
-										)}
-								>
-									{#each THINKING_OPTIONS as opt (opt.value)}
-										<option value={opt.value}>{opt.label}</option>
-									{/each}
-								</select>
-							</div>
-
-							<div>
-								<label
-									for="partner-max-tokens-input"
-									class="block text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1"
-								>
-									Max Tokens
-								</label>
-								<div class="flex items-center gap-1">
-									<input
-										id="partner-max-tokens-input"
-										type="number"
-										min={MIN_TOKENS}
-										max={MAX_TOKENS}
-										step="1024"
-										bind:value={partnerMaxTokensDraft}
-										class="w-full px-2 py-1.5 max-md:py-2 max-md:min-h-9 max-md:text-base rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-850 text-gray-800 dark:text-gray-200 font-mono"
-										disabled={savingPartner}
-										on:keydown={(e) => {
-											if (e.key === 'Enter') {
-												const val = clampTokens(partnerMaxTokensDraft);
-												partnerMaxTokensDraft = val;
-												void applySettingsUpdate(
-													{ max_output_tokens: val },
-													'partner'
-												);
-											}
-										}}
-									/>
-									<button
-										type="button"
-										class="px-2 py-1.5 max-md:py-2 max-md:min-h-9 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-[11px] font-medium"
-										disabled={savingPartner}
-										on:click={() => {
-											const val = clampTokens(partnerMaxTokensDraft);
-											partnerMaxTokensDraft = val;
-											void applySettingsUpdate({ max_output_tokens: val }, 'partner');
-										}}
-									>
-										OK
-									</button>
-								</div>
 							</div>
 						</div>
 					</div>

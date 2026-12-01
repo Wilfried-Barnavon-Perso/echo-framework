@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.28.0.1
+version: 6.30.2.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.30.2.1: Ajout des constantes SSOT Canaux ECHO (ECHO_CHANNEL_THINKING_LEVEL = "medium", ECHO_CHANNEL_MAX_OUTPUT_TOKENS = 16384).
 # 6.28.0.1: Ajout des constantes SSOT ECHO_CLIENT_WORKER_* et des préfixes de sessions terminales TERMINAL_SESSION_PREFIX_LOCAL / TERMINAL_SESSION_PREFIX_SSH.
 # 6.26.13.1: Ajout des constantes SSOT d'export ZIP streaming Codex (CODEX_EXPORTABLE_WORKSPACES, CODEX_EXPORT_*, is_codex_workspace_exportable).
 # 6.26.10.1: Ajout de CODEX_FILES_LABEL ("Files") et is_codex_domain_user_deletable pour les 5 domaines supprimables.
 # 6.26.9.1: Ajout des constantes SSOT MCP_EPHEMERAL_IDLE_TTL_SEC (3600.0s) et MCP_*_TIMEOUT_SEC.
-# 6.26.1.1: Relèvement de TERMINAL_MAX_BUFFER_BYTES à 256 Ko (262144 octets) pour le ring-buffer PTY et la capture exec.
 
 import os
 import json
@@ -1710,6 +1710,10 @@ ECHO_COMPACTION_CHECKPOINT_VERSION: int = 2
 ECHO_COMPACTION_MAX_CHECKPOINTS: int = 64
 ECHO_CHAT_WINDOW_MAX_MESSAGES: int = 80
 ECHO_CHAT_EAGER_DETAILS_TAIL: int = 8
+
+# Canaux ECHO Multi-Utilisateurs (paramètres LLM figés SSOT)
+ECHO_CHANNEL_THINKING_LEVEL: str = "medium"
+ECHO_CHANNEL_MAX_OUTPUT_TOKENS: int = 16384
 
 
 def _extract_checkpoint_summary_entry(ckpt_dict: Dict[str, Any]) -> Dict[str, Any]:

@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.29.1.2
+version: 6.30.2.1
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.30.2.1: Canaux ECHO — application systématique des constantes SSOT ECHO_CHANNEL_THINKING_LEVEL ("medium") et ECHO_CHANNEL_MAX_OUTPUT_TOKENS (16384) sur generationConfig.
 # 6.29.1.2: Support Canaux ECHO (ECHO_CHANNEL_CONTEXT, filtrage amont filter_tools_for_channel, override thinking/maxOutputTokens/model_policy sans écraser identity.db et court-circuit files_to_seal).
 # 6.23.4.1: Diffusion temps réel du modèle actif (echo_active_model via broadcast_active_model) en tête de boucle de cascade/relais.
 # 6.23.2.1: Diagnostic agnostique promptFeedback/finishReason dans StreamProcessor, garde and model_parts sur MAX_TOKENS et non-scellement du shadow user bloqué.
 # 6.18.23.1: Reconstruction directe de l'historique depuis session.db via get_shadow_branch_lineage (Schéma v3), scellement parent_id et débranchement du flux PKCE/API-Key vers l'onglet Authentification LLM.
-# 6.7.20.1: Assemblage hot-reload de systemInstruction via load_assembled_system_prompt (system-prompt.xml + system-commands.xml) préservant le cache de préfixe Gemini.
 
 
 # ==============================================================================
@@ -61,6 +61,7 @@ from echo_constants import (
     get_descending_cascade, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN,
     AEC_REMINDERS,
     ECHO_TURN_CONTEXT,
+    ECHO_CHANNEL_THINKING_LEVEL, ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
 )
 from echo_auth import EchoAuth
 from echo_paths import resolve_upload_file_path
@@ -1365,12 +1366,12 @@ class Pipe:
 
                 gen_config = get_generation_config(
                     target_model,
-                    override_thinking=(chan_ctx or {}).get("thinking_level"),
+                    override_thinking=ECHO_CHANNEL_THINKING_LEVEL if chan_ctx else None,
                     is_fallback_cascade=is_fallback_cascade,
                     include_thoughts=True,
                 )
-                if chan_ctx and chan_ctx.get("max_output_tokens"):
-                    gen_config["maxOutputTokens"] = int(chan_ctx["max_output_tokens"])
+                if chan_ctx:
+                    gen_config["maxOutputTokens"] = ECHO_CHANNEL_MAX_OUTPUT_TOKENS
 
                 payload = {
                     "contents": context,

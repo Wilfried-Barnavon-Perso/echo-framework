@@ -52,8 +52,6 @@ export interface EchoChannelMemberSelf {
 	partner_chat_id: string | null;
 	is_echo_active: boolean;
 	cognitive_policy: string;
-	thinking_level: 'minimal' | 'low' | 'medium' | 'high' | string;
-	max_output_tokens: number;
 	invited_at: number | null;
 	updated_at: number | null;
 }
@@ -61,8 +59,6 @@ export interface EchoChannelMemberSelf {
 export interface EchoChannelEcho0Config {
 	echo0_mode: 'mention' | 'autonomous' | string;
 	echo0_policy: string;
-	echo0_thinking: 'minimal' | 'low' | 'medium' | 'high' | string;
-	echo0_max_tokens: number;
 }
 
 export interface EchoChannelState {
@@ -93,12 +89,8 @@ export interface EchoChannelsListResponse {
 export interface EchoChannelSettingsUpdate {
 	echo0_mode?: 'mention' | 'autonomous' | string;
 	echo0_policy?: string;
-	echo0_thinking?: 'minimal' | 'low' | 'medium' | 'high' | string;
-	echo0_max_tokens?: number;
 	is_echo_active?: boolean;
 	cognitive_policy?: string;
-	thinking_level?: 'minimal' | 'low' | 'medium' | 'high' | string;
-	max_output_tokens?: number;
 }
 
 export interface EchoPostChannelMessagePayload {

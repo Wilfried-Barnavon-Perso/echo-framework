@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Channels Service
 author: Wilfried BARNAVON
-version: 6.30.2.2
+version: 6.30.2.3
 description: Service métier souverain des Canaux ECHO Multi-Utilisateurs (persistance Chat.meta['channel'] + AccessGrants, suture silencieuse, debounce dynamique, sentinelle Écho #0 et Partenaires privées Écho #k).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.30.2.3: Élagage SSOT thinking/max_output_tokens (ECHO_CHANNEL_THINKING_LEVEL="medium", ECHO_CHANNEL_MAX_OUTPUT_TOKENS=16384) dans toute la chaîne canaux + mise en conformité PAS des 4 prompts internes.
 # 6.30.2.2: Action partenaire draft (« Réponds pour moi » : brouillon Écho #k à la demande, sans garde is_echo_active) ; indicateurs non-lu/cité des canaux (curseur de lecture par membre last_read_at, last_message_at, last_mention_at, endpoint /read, push WS echo_channel_activity, _update_chat_meta_atomic touch=False).
 # 6.30.1.1: Correction temps réel chat:messages (shared=True, user_id), linéarisation parentId en bout de fil et session_id synthétique dans _trigger_echo0_turn.
 # 6.29.1.1: Création du service métier canaux (Contrats C1, C3, C5 : cycle de vie Chat.meta['channel'] + AccessGrants, sync WM RAM, suture silencieuse, debounce typing 4.5s/20s, sentinelle Zéphyr et Partenaires Écho #k).
@@ -41,12 +42,8 @@ from open_webui.tasks import stop_item_tasks
 ensure_echo_sys_path()
 from echo_channels import (  # type: ignore
     CHANNEL_DEBOUNCE_SEC,
-    CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS,
-    CHANNEL_DEFAULT_THINKING_LEVEL,
     CHANNEL_MAX_DEBOUNCE_WAIT_SEC,
     CHANNEL_MAX_MEMBERS,
-    CHANNEL_MAX_OUTPUT_TOKENS,
-    CHANNEL_MIN_OUTPUT_TOKENS,
     ECHO_CHANNEL_CONTEXT,
     load_channel_public_digest_for_partner,
     parse_channel_message_signals,
@@ -55,6 +52,8 @@ from echo_channels import (  # type: ignore
 from echo_constants import (  # type: ignore
     COLLECTION_META_ARTIFACTS,
     COLLECTION_SESSION_RAG,
+    ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
+    ECHO_CHANNEL_THINKING_LEVEL,
     ECHO_QDRANT_URL,
     MODEL_ZEPHYR,
     parse_model_policy,
@@ -68,7 +67,6 @@ from echo_window_manager import get_window_manager  # type: ignore
 log = logging.getLogger("echo.channels_service")
 
 _ALLOWED_MODES = {"mention", "autonomous"}
-_ALLOWED_THINKING = {"minimal", "low", "medium", "high"}
 _ACTIVE_MEMBER_STATUSES = {"pending", "joined"}
 
 # Registre mémoire des timers de debounce par channel_id
@@ -133,8 +131,6 @@ def _build_channel_ctx(
     speaker_name: str,
     speaker_gender: Optional[str],
     speaker_role_label: str,
-    thinking_level: str = CHANNEL_DEFAULT_THINKING_LEVEL,
-    max_output_tokens: int = CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS,
     model_policy: str = "AUTO:MODEL_ATHENA",
     partner_chat_id: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -148,8 +144,6 @@ def _build_channel_ctx(
         "speaker_name": speaker_name or "Utilisateur",
         "speaker_gender": str(speaker_gender or "X").strip() or "X",
         "speaker_role_label": speaker_role_label,
-        "thinking_level": thinking_level or CHANNEL_DEFAULT_THINKING_LEVEL,
-        "max_output_tokens": int(max_output_tokens or CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS),
         "model_policy": model_policy or "AUTO:MODEL_ATHENA",
     }
     if partner_chat_id:
@@ -231,10 +225,6 @@ def _build_channel_state_payload(
                 "partner_chat_id": entry.get("partner_chat_id"),
                 "is_echo_active": bool(entry.get("is_echo_active", False)),
                 "cognitive_policy": entry.get("cognitive_policy", "AUTO:MODEL_APOLLO"),
-                "thinking_level": entry.get("thinking_level", CHANNEL_DEFAULT_THINKING_LEVEL),
-                "max_output_tokens": int(
-                    entry.get("max_output_tokens") or CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS
-                ),
                 "invited_at": entry.get("invited_at"),
                 "updated_at": entry.get("updated_at"),
             }
@@ -250,8 +240,6 @@ def _build_channel_state_payload(
         "echo0_config": {
             "echo0_mode": ch.get("echo0_mode", "mention"),
             "echo0_policy": ch.get("echo0_policy", "AUTO:MODEL_ATHENA"),
-            "echo0_thinking": ch.get("echo0_thinking", CHANNEL_DEFAULT_THINKING_LEVEL),
-            "echo0_max_tokens": int(ch.get("echo0_max_tokens") or CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS),
         },
         "members": public_members,
         "my_member": my_member,
@@ -326,8 +314,6 @@ def _build_partner_ctx(
     echo_number: int,
     member_user: Any,
     role_label: str,
-    thinking_level: str = CHANNEL_DEFAULT_THINKING_LEVEL,
-    max_output_tokens: int = CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS,
     model_policy: str = "AUTO:MODEL_APOLLO",
 ) -> Dict[str, Any]:
     return _build_channel_ctx(
@@ -340,8 +326,6 @@ def _build_partner_ctx(
         speaker_name=getattr(member_user, "name", None) or str(member_user.id),
         speaker_gender=getattr(member_user, "gender", None) or "X",
         speaker_role_label=role_label,
-        thinking_level=thinking_level,
-        max_output_tokens=max_output_tokens,
         model_policy=model_policy,
         partner_chat_id=partner_cid,
     )
@@ -663,8 +647,6 @@ async def create_channel(
     channel_meta = {
         "echo0_mode": mode,
         "echo0_policy": "AUTO:MODEL_ATHENA",
-        "echo0_thinking": CHANNEL_DEFAULT_THINKING_LEVEL,
-        "echo0_max_tokens": CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS,
         "next_echo_number": 2,
         "members": {
             master_user.id: {
@@ -674,8 +656,6 @@ async def create_channel(
                 "partner_chat_id": partner_cid,
                 "is_echo_active": False,
                 "cognitive_policy": "AUTO:MODEL_APOLLO",
-                "thinking_level": CHANNEL_DEFAULT_THINKING_LEVEL,
-                "max_output_tokens": CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS,
                 "invited_at": now,
                 "last_read_at": now,
                 "updated_at": now,
@@ -708,8 +688,6 @@ async def create_channel(
         speaker_name=getattr(master_user, "name", None) or master_user.id,
         speaker_gender=getattr(master_user, "gender", None) or "X",
         speaker_role_label="Maître (Écho #1)",
-        thinking_level=CHANNEL_DEFAULT_THINKING_LEVEL,
-        max_output_tokens=CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS,
         model_policy="AUTO:MODEL_ATHENA",
     )
     EchoStateManager(user_id=master_user.id, chat_id=channel_id).save_session_setting(
@@ -773,8 +751,6 @@ async def invite_members(
                 "partner_chat_id": None,
                 "is_echo_active": False,
                 "cognitive_policy": "AUTO:MODEL_APOLLO",
-                "thinking_level": CHANNEL_DEFAULT_THINKING_LEVEL,
-                "max_output_tokens": CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS,
                 "invited_at": now,
                 "updated_at": now,
             }
@@ -893,23 +869,12 @@ async def update_channel_settings(
     chat = await _require_channel_chat(channel_id)
     _require_joined_member(chat, actor.id)
 
-    master_keys = {"echo0_mode", "echo0_policy", "echo0_thinking", "echo0_max_tokens"}
+    master_keys = {"echo0_mode", "echo0_policy"}
     if any(k in updates and updates[k] is not None for k in master_keys) and actor.id != chat.user_id:
         raise HTTPException(status_code=403, detail="Seul le Maître peut modifier les réglages d'Écho #0.")
 
     if updates.get("echo0_mode") is not None and updates["echo0_mode"] not in _ALLOWED_MODES:
         raise HTTPException(status_code=400, detail="echo0_mode invalide.")
-    for t_key in ("echo0_thinking", "thinking_level"):
-        if updates.get(t_key) is not None and updates[t_key] not in _ALLOWED_THINKING:
-            raise HTTPException(status_code=400, detail=f"{t_key} invalide.")
-    for tok_key in ("echo0_max_tokens", "max_output_tokens"):
-        if updates.get(tok_key) is not None:
-            val = int(updates[tok_key])
-            if val < CHANNEL_MIN_OUTPUT_TOKENS or val > CHANNEL_MAX_OUTPUT_TOKENS:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"{tok_key} hors bornes ({CHANNEL_MIN_OUTPUT_TOKENS}..{CHANNEL_MAX_OUTPUT_TOKENS}).",
-                )
 
     now = int(time.time())
 
@@ -919,10 +884,6 @@ async def update_channel_settings(
             ch["echo0_mode"] = updates["echo0_mode"]
         if updates.get("echo0_policy") is not None:
             ch["echo0_policy"] = str(updates["echo0_policy"])
-        if updates.get("echo0_thinking") is not None:
-            ch["echo0_thinking"] = updates["echo0_thinking"]
-        if updates.get("echo0_max_tokens") is not None:
-            ch["echo0_max_tokens"] = int(updates["echo0_max_tokens"])
 
         entry = ch.setdefault("members", {}).get(actor.id)
         if isinstance(entry, dict):
@@ -930,10 +891,6 @@ async def update_channel_settings(
                 entry["is_echo_active"] = bool(updates["is_echo_active"])
             if updates.get("cognitive_policy") is not None:
                 entry["cognitive_policy"] = str(updates["cognitive_policy"])
-            if updates.get("thinking_level") is not None:
-                entry["thinking_level"] = updates["thinking_level"]
-            if updates.get("max_output_tokens") is not None:
-                entry["max_output_tokens"] = int(updates["max_output_tokens"])
             entry["updated_at"] = now
         return meta
 
@@ -954,8 +911,6 @@ async def update_channel_settings(
             speaker_name=getattr(actor, "name", None) or actor.id,
             speaker_gender=getattr(actor, "gender", None) or "X",
             speaker_role_label="Maître (Écho #1)",
-            thinking_level=ch_after.get("echo0_thinking", CHANNEL_DEFAULT_THINKING_LEVEL),
-            max_output_tokens=int(ch_after.get("echo0_max_tokens") or CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS),
             model_policy=ch_after.get("echo0_policy", "AUTO:MODEL_ATHENA"),
         )
         EchoStateManager(user_id=updated_chat.user_id, chat_id=channel_id).save_session_setting(
@@ -976,8 +931,6 @@ async def update_channel_settings(
             echo_number=int(my_after.get("echo_number") or 1),
             member_user=actor,
             role_label=role_label,
-            thinking_level=my_after.get("thinking_level", CHANNEL_DEFAULT_THINKING_LEVEL),
-            max_output_tokens=int(my_after.get("max_output_tokens") or CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS),
             model_policy=my_after.get("cognitive_policy", "AUTO:MODEL_APOLLO"),
         )
         EchoStateManager(user_id=actor.id, chat_id=my_after["partner_chat_id"]).save_session_setting(
@@ -1290,9 +1243,11 @@ async def _evaluate_echo0_sentinel(
     """Interroge la sentinelle MODEL_ZEPHYR (thinkingLevel='minimal') sous le quota du Maître."""
     digest = load_channel_public_digest_for_partner(master_uid, channel_id, max_messages=15)
     prompt = (
-        "Tu es la sentinelle silencieuse d'Écho #0 dans un salon multi-utilisateurs.\n"
-        "Décide si Écho #0 DOIT intervenir publiquement maintenant (speak=true) ou se taire (speak=false).\n"
-        "Règle : biais fort vers le silence (speak=false) sauf question adressée au groupe sans réponse humaine, "
+        "RÔLE : Sentinelle silencieuse d'Écho #0 dans un canal multi-utilisateurs.\n"
+        "DIRECTIVE : Le Modèle DOIT déterminer si Écho #0 DOIT intervenir publiquement "
+        "(speak=true) ou rester silencieux (speak=false).\n"
+        "RÈGLE : Biais strict vers le silence (speak=false). Le Modèle DOIT retourner "
+        "speak=true UNIQUEMENT en cas de question adressée au groupe sans réponse humaine, "
         "demande d'analyse/recherche/action outillée, ou contradiction factuelle critique.\n\n"
         f"Contexte récent du canal :\n{digest or '(vide)'}\n\n"
         f"Dernier message humain :\n{last_content}"
@@ -1341,8 +1296,6 @@ async def _trigger_echo0_turn(
         speaker_name=speaker_name,
         speaker_gender=speaker_gender,
         speaker_role_label=speaker_role_label,
-        thinking_level=ch.get("echo0_thinking", CHANNEL_DEFAULT_THINKING_LEVEL),
-        max_output_tokens=int(ch.get("echo0_max_tokens") or CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS),
         model_policy=ch.get("echo0_policy", "AUTO:MODEL_ATHENA"),
     )
     EchoStateManager(user_id=chat.user_id, chat_id=chat.id).save_session_setting(
@@ -1410,14 +1363,13 @@ async def _evaluate_partner_whisper(
         return
 
     _, target_model = parse_model_policy(member_entry.get("cognitive_policy") or "AUTO:MODEL_APOLLO")
-    thinking_level = member_entry.get("thinking_level") or CHANNEL_DEFAULT_THINKING_LEVEL
-    max_tokens = int(member_entry.get("max_output_tokens") or CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS)
 
     prompt = (
-        f"Tu es Écho #{echo_number}, partenaire privée de l'utilisateur dans le canal '{channel_title}'.\n"
-        "Lis le condensé public ci-dessous. Si tu as une contribution précise à forte valeur ajoutée à lui proposer "
-        "pour publication publique, passe should_whisper=true avec une justification brève et le texte proposé.\n"
-        "Sinon, reste silencieuse (should_whisper=false).\n\n"
+        f"RÔLE : Écho #{echo_number}, partenaire privée de L'Utilisateur dans le canal '{channel_title}'.\n"
+        "DIRECTIVE : Le Modèle DOIT analyser le condensé public ci-dessous. Si une contribution précise "
+        "à forte valeur ajoutée PEUT être proposée à L'Utilisateur pour publication publique, Le Modèle DOIT "
+        "retourner should_whisper=true avec une justification brève et le texte proposé. "
+        "Dans tout autre cas, Le Modèle DOIT retourner should_whisper=false.\n\n"
         f"Condensé public du canal :\n{digest}"
     )
 
@@ -1426,10 +1378,10 @@ async def _evaluate_partner_whisper(
         __user__={"id": member_uid},
         __metadata__={"chat_id": partner_cid},
         is_json=True,
-        max_tokens=max_tokens,
+        max_tokens=ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
         target_model=target_model,
         response_schema=ChannelPartnerWhisperOutput,
-        override_thinking=thinking_level,
+        override_thinking=ECHO_CHANNEL_THINKING_LEVEL,
     )
     if not (isinstance(res, dict) and res.get("should_whisper") is True):
         return
@@ -1602,8 +1554,6 @@ async def post_human_channel_message(
         speaker_name=getattr(user, "name", None) or user.id,
         speaker_gender=gender,
         speaker_role_label=role_label,
-        thinking_level=ch.get("echo0_thinking", CHANNEL_DEFAULT_THINKING_LEVEL),
-        max_output_tokens=int(ch.get("echo0_max_tokens") or CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS),
         model_policy=ch.get("echo0_policy", "AUTO:MODEL_ATHENA"),
     )
 
@@ -1829,16 +1779,14 @@ async def interact_with_partner_echo(
             raise HTTPException(status_code=400, detail="Aucun message public dans le canal à partir duquel rédiger.")
 
         _, target_model = parse_model_policy(member_entry.get("cognitive_policy") or "AUTO:MODEL_APOLLO")
-        thinking_level = member_entry.get("thinking_level") or CHANNEL_DEFAULT_THINKING_LEVEL
-        max_tokens = int(member_entry.get("max_output_tokens") or CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS)
 
         owner_name = getattr(user, "name", None) or user.id
         prompt = (
-            f"Tu es Écho #{echo_number}, partenaire privée de {owner_name} "
+            f"RÔLE : Écho #{echo_number}, partenaire privée de {owner_name} "
             f"dans le canal '{chat.title}'.\n"
-            f"Rédige l'intervention publique que {owner_name} postera dans le canal, "
-            f"à la première personne de {owner_name}, concise, en Markdown simple, "
-            "sans préambule ni méta-commentaire.\n\n"
+            f"DIRECTIVE : Le Modèle DOIT rédiger l'intervention publique destinée à être publiée par {owner_name} "
+            f"dans le canal, à la première personne de {owner_name}, concise, en Markdown simple. "
+            "Tout préambule ou méta-commentaire est ABSOLUMENT INTERDIT.\n\n"
             f"Condensé public du canal :\n{digest}"
         )
         if hint:
@@ -1849,9 +1797,9 @@ async def interact_with_partner_echo(
             __user__={"id": user.id},
             __metadata__={"chat_id": partner_cid},
             is_json=False,
-            max_tokens=max_tokens,
+            max_tokens=ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
             target_model=target_model,
-            override_thinking=thinking_level,
+            override_thinking=ECHO_CHANNEL_THINKING_LEVEL,
         )
         proposed = str(ai_text or "").strip()
         if not proposed:
@@ -1908,13 +1856,13 @@ async def interact_with_partner_echo(
 
     digest = load_channel_public_digest_for_partner(chat.user_id, channel_id, max_messages=30)
     _, target_model = parse_model_policy(member_entry.get("cognitive_policy") or "AUTO:MODEL_APOLLO")
-    thinking_level = member_entry.get("thinking_level") or CHANNEL_DEFAULT_THINKING_LEVEL
-    max_tokens = int(member_entry.get("max_output_tokens") or CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS)
 
+    owner_name = getattr(user, "name", None) or user.id
     prompt = (
-        f"Tu es Écho #{echo_number}, partenaire privée de {getattr(user, 'name', None) or user.id} "
+        f"RÔLE : Écho #{echo_number}, partenaire privée de {owner_name} "
         f"dans le canal '{chat.title}'.\n"
-        "Réponds directement en privé à son message en t'appuyant sur le condensé public du canal.\n\n"
+        "DIRECTIVE : Le Modèle DOIT répondre directement en privé au message de L'Utilisateur "
+        "en s'appuyant sur le condensé public du canal.\n\n"
         f"Condensé public du canal :\n{digest or '(aucun message public)'}\n\n"
         f"Message privé de l'utilisateur :\n{reply_text}"
     )
@@ -1924,9 +1872,9 @@ async def interact_with_partner_echo(
         __user__={"id": user.id},
         __metadata__={"chat_id": partner_cid},
         is_json=False,
-        max_tokens=max_tokens,
+        max_tokens=ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
         target_model=target_model,
-        override_thinking=thinking_level,
+        override_thinking=ECHO_CHANNEL_THINKING_LEVEL,
     )
     answer = str(ai_text or "").strip() or "(Aucune réponse générée)"
     a_msg_id = str(uuid.uuid4())

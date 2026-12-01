@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Channels Router
 author: Wilfried BARNAVON
-version: 6.30.2.1
+version: 6.30.2.2
 description: Routeur FastAPI souverain des Canaux ECHO Multi-Utilisateurs (/echo/v1/channels).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.30.2.2: Suppression des champs mutables echo0_thinking, echo0_max_tokens, thinking_level et max_output_tokens de UpdateChannelSettingsRequest (figés SSOT).
 # 6.30.2.1: Endpoint POST /{channel_id}/read (curseur de lecture par membre, indicateurs non-lu/cité).
 # 6.29.1.1: Création du routeur /echo/v1/channels exposant les 13 endpoints du Contrat C3.
 
@@ -55,12 +56,8 @@ class RespondInviteRequest(BaseModel):
 class UpdateChannelSettingsRequest(BaseModel):
     echo0_mode: Optional[str] = None
     echo0_policy: Optional[str] = None
-    echo0_thinking: Optional[str] = None
-    echo0_max_tokens: Optional[int] = None
     is_echo_active: Optional[bool] = None
     cognitive_policy: Optional[str] = None
-    thinking_level: Optional[str] = None
-    max_output_tokens: Optional[int] = None
 
 
 class PostChannelMessageRequest(BaseModel):
