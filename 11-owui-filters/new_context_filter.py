@@ -4,16 +4,16 @@
 title: ECHO New Context Filter
 author: Wilfried BARNAVON
 author_url: https://github.com/Wilfried-Barnavon-Perso
-version: 6.29.1.2
+version: 6.31.1.1
 description: Composant système interne : ECHO New Context Filter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.1.1: Ajout de IMMEDIATEMENT et factorisation locale de la Directive d'Initialisation de Session dans inlet().
 # 6.29.1.2: Support Canaux ECHO (identité locuteur forcée, encapsulation format_channel_speaker_block sans doublon, digest canal echo_partner, neutralisation salut /help et directives TPL_CHANNEL_*).
 # 6.21.7.1: Détection de features.voice sur le tour utilisateur courant et injection SSOT de EchoAEC.render_voice_mode_directive().
 # 6.18.23.1: Résolution de _echo_user_msg_parent_id pour le scellement Shadow v3 et suppression de l'interception obsolète ECHO_AUTH_PENDING_MARKER/_api_key.
 # 6.18.9.1: Lecture directe en mémoire de __user__.get("gender") sans requête SQLite sur identity.db.
-# 6.10.0.1: Détection automation_id, neutralisation du salut /help en 1er tour automatisé et injection de directive AEC autonome.
 
 
 from pydantic import BaseModel, Field
@@ -400,6 +400,12 @@ class Filter:
                 automation_name = user_msg_meta.get("automation_name") or ""
                 directive_to_inject = None
                 if idx == len(msgs) - 1:
+                    init_session_directive = (
+                        "Directive d'Initialisation de Session : Le Modèle DOIT IMMEDIATEMENT saluer l'Utilisateur et présenter "
+                        f"le Framework (nom vernaculaire Écho, nom technique ECHO, version active {version}, "
+                        "missions fondamentales), consulter silencieusement les Méta-Artéfacts si pertinent, "
+                        "recommander la commande /help, puis répondre à la requête de l'Utilisateur."
+                    )
                     if chan_ctx:
                         # Neutralisation du salut initial PIS (/help) en contexte Canal
                         if chat_id and state_manager and version != "##ECHO_VERSION##":
@@ -443,12 +449,7 @@ class Filter:
 
                         if is_new_session:
                             if not automation_id:
-                                directive_to_inject = EchoAEC.render_directive(
-                                    "Directive d'Initialisation de Session : Le Modèle DOIT saluer l'Utilisateur et présenter "
-                                    f"le Framework (nom vernaculaire Écho, nom technique ECHO, version active {version}, "
-                                    "missions fondamentales), consulter silencieusement les Méta-Artéfacts si pertinent, "
-                                    "recommander la commande /help, puis répondre à la requête de l'Utilisateur."
-                                )
+                                directive_to_inject = EchoAEC.render_directive(init_session_directive)
                             if version != "##ECHO_VERSION##":
                                 state_manager.save_session_setting("last_framework_version", version)
                         elif is_upgrade:
@@ -458,12 +459,7 @@ class Filter:
                             )
                             state_manager.save_session_setting("last_framework_version", version)
                     elif tour_conversation == 1 and not automation_id:
-                        directive_to_inject = EchoAEC.render_directive(
-                            "Directive d'Initialisation de Session : Le Modèle DOIT saluer l'Utilisateur et présenter "
-                            f"le Framework (nom vernaculaire Écho, nom technique ECHO, version active {version}, "
-                            "missions fondamentales), consulter silencieusement les Méta-Artéfacts si pertinent, "
-                            "recommander la commande /help, puis répondre à la requête de l'Utilisateur."
-                        )
+                        directive_to_inject = EchoAEC.render_directive(init_session_directive)
 
                 if directive_to_inject:
                     rich_parts.append({"text": directive_to_inject})
