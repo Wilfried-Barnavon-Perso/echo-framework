@@ -1,7 +1,7 @@
 ---
 domain_id: identity_and_api_mcp
-version: 6.26.12.1
-updated_at: 2026-11-29
+version: 6.31.3.1
+updated_at: 2026-12-01
 name: Coffre-Fort d'Identités (Identity Vault), Client API HTTP & Protocole MCP
 description: Découverte et gestion des secrets/comptes chiffrés (AES-256-GCM) (Identity Vault), requêtes HTTP universelles (call_api), instanciation/exécution sur les serveurs MCP et stratégies par service.
 tools: [list_identities_services, list_identities, manage_identity, call_api, list_mcp_functions, call_mcp_function, upload_file_to_drive]
@@ -23,7 +23,7 @@ L'Identity Vault centralise les identifiants d'API, secrets d'orchestration N8N 
 
 ### 1.2 Ajout, Mise à Jour et Suppression (`manage_identity`)
 - Signature : `manage_identity(action, service, account_id, credentials_json="")`.
-- **Contrainte d'environnement** : **ABSOLUMENT INTERDIT** depuis un Sous-Agent headless **ET** en automatisation planifiée (DOIT être appelé par Le Modèle principal car une modale de confirmation interactive est présentée à L'Utilisateur).
+- **Contrainte d'environnement & Confirmation SSOT** : **ABSOLUMENT INTERDIT** depuis un Sous-Agent headless **ET** en automatisation planifiée (DOIT être appelé par Le Modèle principal car une modale de confirmation interactive est présentée à L'Utilisateur avec un délai SSOT de **`300s`**, borné à `10..600s`, et masquage automatique des champs sensibles ainsi que des valeurs `headers` et `env`).
 - `action` : `"add"`, `"update"` ou `"delete"`.
 - `service` : Nom du service cible (ex: `"n8n_workflows"`, identifiant d'un serveur MCP résident/natif, `"remote_mcp"`, ou `"stdio_mcp"`).
 - `account_id` : Identifiant du compte, nom de domaine ou nom de la macro secret (pour N8N, correspond à `XXX` dans `__ECHO_SECRET_XXX__`).
@@ -52,11 +52,11 @@ L'outil MCP route dynamiquement les requêtes vers les serveurs (`mcp_native`, `
 ### Séquence d'Exécution MCP
 1. **Découverte des Schémas (`list_mcp_functions`)** :
    - `list_mcp_functions(service="...", account_id=None, query=None)` : `service` DOIT correspondre à un identifiant valide issu de `list_identities_services()`.
-   - **Gestion multi-comptes (`account_id`)** : En présence de `0` ou `1` compte pour un service, `account_id` peut être omis (repli automatique sur l'unique compte ou mode Open Data). Dès que **`> 1` comptes** existent pour un service dans l'Identity Vault, `account_id` est **strictement obligatoire** : omettre `account_id` déclenche une erreur structurée listant `available_accounts` afin d'éviter toute sélection silencieuse ambiguë. Par conséquent, Le Modèle **DOIT** préalablement appeler `list_identities(service=...)` et passer explicitement `account_id`. Il est **ABSOLUMENT INTERDIT** d'injecter `account_id` dans le dictionnaire `arguments` d'outils non compatibles comme ceux de Google Workspace.
+   - **Gestion multi-comptes (`account_id`)** : En présence de `0` ou `1` compte pour un service, `account_id` peut être omis (repli automatique sur l'unique compte ou mode Open Data). Dès que **`> 1` comptes** existent pour un service dans l'Identity Vault, `account_id` est **strictement obligatoire** : omettre `account_id` déclenche une erreur structurée listant `available_accounts` afin d'éviter toute sélection silencieuse ambiguë. Sur `stdio_mcp` et `remote_mcp`, aucun repli silencieux n'est effectué si un `account_id` explicite (`!= "default"`) est introuvable. Par conséquent, Le Modèle **DOIT** préalablement appeler `list_identities(service=...)` et passer explicitement `account_id`. Il est **ABSOLUMENT INTERDIT** d'injecter `account_id` dans le dictionnaire `arguments` d'outils non compatibles comme ceux de Google Workspace.
    - `query` (optionnel) filtre le catalogue retourné par mots-clés (sur le nom et la description des outils) et compacte les schémas d'entrée : Le Modèle DOIT utiliser `query` sur les serveurs volumineux (`google_workspace`, `microsoft_365`).
    - Si le statut retourné indique qu'une configuration est requise, Le Modèle DOIT configurer d'abord les identifiants du service via `manage_identity` (ou guider vers **Espace de travail → Coffre & Identité**).
 2. **Appel d'une Fonction (`call_mcp_function`)** :
-   - `call_mcp_function(service="...", function_name="...", arguments={...}, account_id=None)` : Exécute la méthode `function_name` sur le serveur `service` avec le dictionnaire `arguments` (`account_id` sélectionne le compte dans l'Identity Vault sans être transmis dans `arguments`, avec la même exigence d'appel préalable à `list_identities(service=...)` et passage explicite de `account_id`).
+   - `call_mcp_function(service="...", function_name="...", arguments={...}, account_id=None)` : Exécute la méthode `function_name` sur le serveur `service` avec le dictionnaire `arguments` (`account_id` sélectionne le compte dans l'Identity Vault sans être transmis dans `arguments`, avec la même exigence d'appel préalable à `list_identities(service=...)` et passage explicite de `account_id`). Toute fonction non autorisée par la politique du serveur est rejetée avec `error_code="function_not_allowed"`.
 3. **Envoi Sécurisé de Fichiers Locaux vers le Cloud (`upload_file_to_drive`)** :
    - `upload_file_to_drive(service, file_ref, workspace=None, remote_folder_id=None, remote_filename=None, overwrite_file_id=None, convert_to_native=False, conflict_behavior="replace", account_id=None)` :
      - `service` : `"google_workspace"` ou `"microsoft_365"`.
@@ -162,4 +162,9 @@ L'outil MCP route dynamiquement les requêtes vers les serveurs (`mcp_native`, `
 - Exécute une requête HTTP/REST directe (`"GET"`, `"POST"`, `"PUT"`, `"DELETE"`, `"PATCH"`, `"HEAD"`, `"OPTIONS"`) vers une URL externe publique (SSRF bloqué sur IP privées/locales RFC 1918 ainsi que sur les hôtes internes `echo-*`).
 - `headers` / `body` : Dictionnaires JSON optionnels.
 - **INTERDICTION STRICTE** : Il est **ABSOLUMENT INTERDIT** d'utiliser `call_api` pour interroger un serveur MCP (Le Modèle DOIT utiliser exclusivement `list_mcp_functions` et `call_mcp_function`).
-- **Garde Anti-OOM & Délestage** : Garde anti-OOM physique plafonnée à **5 Mo** (`5 242 880` caractères) ; au-delà de **32 768 caractères**, Le Système déleste automatiquement la sortie dans `tools_output/` (lisible par pagination via `read_tool_output`). Pour traiter ou filtrer un flux binaire ou supérieur à 5 Mo, Le Modèle DOIT déléguer l'appel à `code_executor`.
+- **Garde Anti-OOM & Délestage** : Garde anti-OOM physique plafonnée à **5 Mo** (`5 242 880` caractères) ; au-delà de **32 768 caractères**, Le Système déleste automatiquement la sortie dans `tools_output/` (lisible par pagination via `read_tool_output`). Tout code HTTP `>= 400` retourne `status="error"` avec `error_code="http_<status>"`. Pour traiter ou filtrer un flux binaire ou supérieur à 5 Mo, Le Modèle DOIT déléguer l'appel à `code_executor`.
+
+---
+
+## 5. RESTRICTIONS CANAUX-ECHO (MPSI)
+- Les 7 outils de ce domaine (`list_identities_services`, `list_identities`, `manage_identity`, `call_api`, `list_mcp_functions`, `call_mcp_function`, `upload_file_to_drive`) sont **ABSOLUMENT INTERDITS** dans tout Canal ECHO (`Écho #0` et `Écho #k`, `channel_forbidden`).

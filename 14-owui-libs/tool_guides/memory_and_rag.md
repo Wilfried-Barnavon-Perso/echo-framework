@@ -1,7 +1,7 @@
 ---
 domain_id: memory_and_rag
-version: 6.24.0.1
-updated_at: 2026-11-26
+version: 6.31.3.1
+updated_at: 2026-12-01
 name: Mémoire Vectorielle Long-Terme (Méta-Artéfacts) & Mémoire Vectorielle de Session
 description: Gouvernance de la mémoire persistante inter-sessions (PACP/PRAC) et de la Mémoire Vectorielle de la session (documents ingérés et historique conversationnel).
 tools: [update_meta_artifact, search_meta_artifacts, delete_meta_artifact_item, save_session_context, delete_session_context_source, search_sessions_context]
@@ -89,3 +89,13 @@ Signature complète :
 ### 3.3 Persistance et Purge de Sources de Session
 - `save_session_context(text, source_id)` : Remplace tout vecteur existant sous `source_id` puis vectorise `text` dans la session active.
 - `delete_session_context_source(source_id)` : Purge tous les vecteurs associés à `source_id` dans la session active (un Sous-Agent PEUT uniquement purger les sources qu'il a lui-même créées sous son `sub_sid`).
+
+---
+
+## 4. RÈGLES CANAUX-ECHO (MPSI)
+- **`Écho #0` (Bot public du canal)** :
+  - Les 3 outils Méta-Artéfacts (`update_meta_artifact`, `search_meta_artifacts`, `delete_meta_artifact_item`) sont **ABSOLUMENT INTERDITS** (`channel_forbidden`).
+  - `save_session_context`, `delete_session_context_source` et `search_sessions_context` sont autorisés sur le canal local uniquement ; `global_search=True` et `tag` sont **ABSOLUMENT INTERDITS** (`channel_forbidden`).
+- **`Écho #k` (Partenaire privé consultatif)** :
+  - Lecture seule stricte : `search_meta_artifacts` et `search_sessions_context` sont autorisés ; toute écriture ou suppression (`update_meta_artifact`, `delete_meta_artifact_item`, `save_session_context`, `delete_session_context_source`) est **ABSOLUMENT INTERDITE** (`channel_forbidden`).
+  - **Double périmètre de `search_sessions_context`** : avec `global_search=False` et sans `tag`, la recherche lit en lecture seule le **RAG local du canal** ; avec `global_search=True` ou `tag` renseigné, la recherche lit en lecture seule les **sessions personnelles** de L'Utilisateur propriétaire.

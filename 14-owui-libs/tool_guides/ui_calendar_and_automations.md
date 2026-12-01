@@ -1,7 +1,7 @@
 ---
 domain_id: ui_calendar_and_automations
-version: 6.24.1.1
-updated_at: 2026-11-26
+version: 6.31.3.1
+updated_at: 2026-12-01
 name: Agenda de l'Interface Utilisateur, Automatisations CRON (RRULE), Saisie Interactive, Tâches UI & Lecture des Sorties Délestées
 description: Gestion complète du calendrier de l'Interface Utilisateur (manage_ui_calendar), programmation de tâches de fond CRON (manage_ui_automations, syntaxe RRULE iCalendar), ask_user_input, wait_timer, checklist UI (manage_ui_tasks) et exploitation paginée/purge des sorties d'outils délestées (read_tool_output, delete_tool_output).
 tools: [manage_ui_calendar, manage_ui_automations, ask_user_input, wait_timer, manage_ui_tasks, read_tool_output, delete_tool_output]
@@ -89,3 +89,9 @@ L'argument `rrule` dans `action="create"` et `action="update"` **DOIT IMPÉRATIV
   - Usage : suivi visuel léger des étapes d'une tâche courante dans l'interface (`pending`, `in_progress`, `completed`, `cancelled`), distinct de `strategic_planner` (planification/exécution persistée complexe).
   - `action="create"` : requiert `tasks=[{"content": "...", "status": "pending", "id": "..."}]` (`content` requis non vide, `status` optionnel parmi `pending`, `in_progress`, `completed`, `cancelled` — défaut `pending` —, `id` optionnel auto-généré si omis).
   - `action="update"` : Met à jour le statut d'une tâche existante (`pending`, `in_progress`, `completed`, `cancelled`). Les paramètres `task_id` et `status` sont **tous deux obligatoires** (aucun statut implicite par défaut n'est appliqué).
+
+---
+
+## 6. RESTRICTIONS CANAUX-ECHO (MPSI)
+- Les 5 outils Calendrier, Automatisations, Interaction, Minuteur et Tâches UI (`manage_ui_calendar`, `manage_ui_automations`, `ask_user_input`, `wait_timer`, `manage_ui_tasks`) sont **ABSOLUMENT INTERDITS** dans tout Canal ECHO (`Écho #0` et `Écho #k`, `channel_forbidden`).
+- `read_tool_output` est autorisé en **`Écho #0`** et en **`Écho #k`** ; `delete_tool_output` est autorisé uniquement en **`Écho #0`** (`channel_forbidden` en `Écho #k`).

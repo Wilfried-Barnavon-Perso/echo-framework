@@ -1,7 +1,7 @@
 ---
 domain_id: strategic_planner
-version: 6.26.10.1
-updated_at: 2026-11-29
+version: 6.31.3.1
+updated_at: 2026-12-01
 name: Planification Stratégique & Suivi Tactique
 description: Conception de plans d'action (MODEL_PROMETHEUS), audit contradictoire, amorçage par validation utilisateur et pointage tactique des tâches (MODEL_APOLLO) adossés au workspace plans du Codex.
 tools: [build_plan, read_plan, update_plan, update_tasks, process_plan, close_plan, delete_plan, analyze_plan]
@@ -50,7 +50,7 @@ Modèles, profondeurs et timeouts SSOT :
 - `update_plan(plan_id, instructions)` : Réécrit la stratégie et les tâches d'un plan au statut `'proposed'` selon `instructions`.
 
 ### 2.3 `process_plan(plan_id, user_already_validated=False)`
-- Fait transiter un plan `'proposed'` vers `'executing'` (modale de confirmation en interactif si `user_already_validated=False` ; transition directe automatique en contexte headless/automatisation).
+- Fait transiter un plan `'proposed'` vers `'executing'` (modale de confirmation en interactif si `user_already_validated=False`, avec délai SSOT de **`300s`** borné à `10..600s` et retour `error_code="user_refused"` en cas de refus ou d'expiration ; transition directe automatique en contexte headless/automatisation).
 
 ### 2.4 `update_tasks(plan_id, instructions)`
 Outil exclusif pour modifier le statut des tâches dans `tasks_{plan_id}_{slug}.md` sans altérer la stratégie globale.
@@ -80,3 +80,8 @@ Outil exclusif de clôture formelle d'un plan (`plan_id`).
 - **Verrouillage Post-Clôture** : Une fois le plan clôturé (`success`, `partial`, `failed`, `abandoned`), toute modification via `update_plan`, `update_tasks` ou nouvelle clôture via `close_plan` est **ABSOLUMENT INTERDITE**.
 - **Comportement Headless / Automatisation** : En contexte Sous-Agent ou automatisation planifiée, `process_plan` court-circuite la modale interactive et passe automatiquement le plan à `'executing'` même si `user_already_validated=False`.
 - **Hygiène Anti-Accumulation des Plans** : Lorsque L'Utilisateur demande des ajustements sur un plan au statut `'proposed'`, Le Modèle **DOIT** réviser le plan existant via `update_plan` plutôt que de créer un nouveau plan redondant via `build_plan`. Lorsqu'un plan au statut `'proposed'` ou `'abandoned'` devient caduc, Le Modèle **DOIT** le purger via `delete_plan(plan_id)` afin d'éviter toute accumulation d'artefacts obsolètes dans le workspace `plans`.
+
+---
+
+## 4. RESTRICTIONS CANAUX-ECHO (MPSI)
+- Les 8 outils de ce domaine (`build_plan`, `read_plan`, `update_plan`, `update_tasks`, `process_plan`, `close_plan`, `delete_plan`, `analyze_plan`) sont **ABSOLUMENT INTERDITS** dans tout Canal ECHO (`Écho #0` et `Écho #k`, `channel_forbidden`).

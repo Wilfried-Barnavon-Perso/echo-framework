@@ -1,7 +1,7 @@
 ---
 domain_id: n8n_workflows
-version: 6.26.12.1
-updated_at: 2026-11-29
+version: 6.31.3.1
+updated_at: 2026-12-01
 name: Orchestration & Automatisation N8N
 description: Conception déléguée (N8N Grapher Prometheus), recherche Hub N8N, gestion de templates globaux, exécution éphémère Oneshot et déploiement de Daemons persistants.
 tools: [manage_n8n_template, manage_n8n_workflow, n8n_hub, query_n8n_documentation, delegate_to_n8n_grapher]
@@ -55,7 +55,7 @@ keywords: [n8n, workflow, automatisation, daemon, oneshot, template, grapher, hu
 1. **Exécution Éphémère CLI (`action="run_oneshot"`)** :
   - **Exigence de Déclencheur** : Tout workflow exécuté en Oneshot **DOIT IMPÉRATIVEMENT** démarrer par un nœud **`Execute Workflow Trigger`**.
   - `sync=False` (**défaut, REQUIS pour les tâches longues ou volumineuses**) : Lance l'exécution en tâche de fond ; les fichiers générés sont ingérés automatiquement (plafond d'ingestion asynchrone `64 Ko` + filtrage intra-graphe).
-  - `sync=True` : Mode bloquant qui attend la fin d'exécution et retourne `stdout/stderr` (limité à **8 Ko** max ; au-delà, Le Système bloque le retour et exige `sync=False` ou écriture dans `__ECHO_DOWNLOAD_DIR__`).
+  - `sync=True` : Mode bloquant qui attend la fin d'exécution et retourne `stdout/stderr` (limité à **8 Ko** max ; en cas de succès au-delà de 8 Ko, Le Système renvoie `payload_too_large` et exige `sync=False` ou écriture dans `__ECHO_DOWNLOAD_DIR__` ; en cas d'échec avec > 8 Ko de journaux, `error_code="execution_failed"` prime sur `payload_too_large` avec troncature Head+Tail UTF-8).
   - `parameters_override` : Dictionnaire optionnel `{"Nom du Noeud": {"param": "valeur"}}` pour surcharger à la volée les paramètres d'un nœud sans modifier le JSON.
 2. **Déploiement Démon Persistant (`action="deploy_daemon"`)** :
   - **RÈGLE D'OR** : Le Modèle **DOIT** tester et valider son workflow via `manage_n8n_workflow(action="run_oneshot", ...)` avant d'appeler `manage_n8n_workflow(action="deploy_daemon", n8n_workflow_id=...)`.
@@ -67,3 +67,8 @@ keywords: [n8n, workflow, automatisation, daemon, oneshot, template, grapher, hu
   - **Règle de séparation des moteurs** : `control_sandbox_execution` est exclusif aux processus `code_executor` (`run_*`) ; il est **ABSOLUMENT INTERDIT** de l'invoquer pour inspecter ou tuer un workflow ou une exécution N8N.
 4. **Arrêt et Nettoyage Complet (`action="delete"`)** :
   - `manage_n8n_workflow(action="delete", n8n_workflow_id=...)` : Supprime le workflow de la session, arrête les démons actifs et purge les fichiers générés.
+
+---
+
+## 3. RESTRICTIONS CANAUX-ECHO (MPSI)
+- Les 5 outils de ce domaine (`manage_n8n_template`, `manage_n8n_workflow`, `n8n_hub`, `query_n8n_documentation`, `delegate_to_n8n_grapher`) sont **ABSOLUMENT INTERDITS** dans tout Canal ECHO (`Écho #0` et `Écho #k`, `channel_forbidden`).

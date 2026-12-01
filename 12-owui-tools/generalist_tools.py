@@ -3,16 +3,16 @@
 """
 title: ECHO Generalist Tools
 author: Antigravity
-version: 6.31.0.1
+version: 6.31.3.1
 description: Composant système interne : ECHO Generalist Tools.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.3.1: Filtrage MPSI ECHO_CHANNEL_CONTEXT (Écho #0 / Partenaire Écho #k) dans tool_advisor via resolve_active_channel_context et filter_tools_for_channel.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 12 outils généralistes.
 # 6.24.1.1: Validation chronologique end >= start (_parse_calendar_dt_ns / _validate_calendar_bounds) dans manage_ui_calendar et statut explicite obligatoire dans manage_ui_tasks(action="update").
 # 6.24.0.1: Consolidation polymorphe en manage_ui_calendar, manage_ui_automations et manage_ui_tasks (12 outils) et exclusion auto de echo_ui_guide dans tool_advisor.
 # 6.23.11.1: Ajout des outils list_ui_chats et read_ui_chat_transcript (découverte, état runtime et lecture paginée de transcripts).
-# 6.23.9.1: Orthogonalité stricte des modes de destination des automatisations (new_chat, existing_chat, persistent_chat), inférence automatique sur target_chat_id, sentinelle target_chat_id='reset' et factorisation des helpers.
 
 # ECHO CONFIG NAME : ECHO Generalist Tools
 
@@ -44,6 +44,8 @@ from echo_chats import list_user_chats, read_user_chat_transcript
 from echo_gemini_client import EchoGeminiClient, describe_empty_llm_response
 from echo_prompts import (
     SYS_ORCHESTRATOR_CONSULTANT,
+    TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_ECHO0,
+    TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_PARTNER,
     TPL_ORCHESTRATOR_CONSULTANT_CALLER_MAIN,
     TPL_ORCHESTRATOR_CONSULTANT_CALLER_SUBAGENT,
     TPL_ORCHESTRATOR_CONSULTANT_ROLE_LEAF,
@@ -1284,6 +1286,19 @@ class Tools:
             allowed = set(sub_ctx["sub_tools_names"])
             _tools_dict = {k: v for k, v in _tools_dict.items() if k in allowed}
 
+        channel_ctx = None
+        channel_role = None
+        if not is_subagent:
+            from echo_channels import (
+                ECHO0_ALLOWED_TOOLS,
+                PARTNER_ALLOWED_TOOLS,
+                filter_tools_for_channel,
+                resolve_active_channel_context,
+            )
+            channel_ctx = resolve_active_channel_context(user_id, chat_id, __metadata__)
+            if isinstance(channel_ctx, dict) and channel_ctx.get("role") in ("echo_0", "echo_partner"):
+                channel_role = channel_ctx.get("role")
+
         # Liste noire : Ne pas lister l'auto-référence au conseiller
         if is_subagent:
             blacklist = compute_subagent_excluded_tools(sub_ctx, all_chat_tool_names)
@@ -1303,6 +1318,31 @@ class Tools:
                 role_clause=role_clause,
                 blocked_tools=blocked_sorted,
             )
+        elif channel_role in ("echo_0", "echo_partner"):
+            allowed_set = (
+                set(ECHO0_ALLOWED_TOOLS)
+                if channel_role == "echo_0"
+                else set(PARTNER_ALLOWED_TOOLS)
+            )
+            _tools_dict = filter_tools_for_channel(_tools_dict, channel_ctx) or {}
+            all_known_tools = all_chat_tool_names | set(
+                EchoToolGuidesManager.get_tool_to_domain_map().keys()
+            )
+            excluded_for_index = (all_known_tools - allowed_set) - {"tool_advisor"}
+            blacklist = excluded_for_index | {"tool_advisor"}
+            blocked_sorted = ", ".join(sorted(excluded_for_index)) or "aucun"
+            ch_id_label = str(channel_ctx.get("channel_id") or chat_id or "inconnu")
+            if channel_role == "echo_0":
+                caller_context = TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_ECHO0.format(
+                    channel_id=ch_id_label,
+                    blocked_tools=blocked_sorted,
+                )
+            else:
+                caller_context = TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_PARTNER.format(
+                    echo_number=str(channel_ctx.get("echo_number", "?")),
+                    channel_id=ch_id_label,
+                    blocked_tools=blocked_sorted,
+                )
         else:
             blacklist = {"tool_advisor"}
             excluded_for_index = None

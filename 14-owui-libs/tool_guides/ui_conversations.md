@@ -1,7 +1,7 @@
 ---
 domain_id: ui_conversations
-version: 6.24.0.1
-updated_at: 2026-11-26
+version: 6.31.3.1
+updated_at: 2026-12-01
 name: Conversations de l'Interface Utilisateur, État d'Exécution, Transcripts, Dossiers & Étiquettes
 description: Découverte et filtrage SQL des conversations existantes, inspection de leur état d'exécution temps réel (running, pending_approval, queued, error, idle), lecture paginée et assainie des transcripts (list_ui_chats, read_ui_chat_transcript), et exploration des dossiers et étiquettes (list_ui_folders, list_ui_tags).
 tools: [list_ui_chats, read_ui_chat_transcript, list_ui_folders, list_ui_tags]
@@ -31,7 +31,7 @@ keywords: [conversation, conversations, chat, chats, chat_id, transcript, transc
   - `include_archived` (`bool = False`) / `include_current` (`bool = True`) : Incluent ou excluent les conversations archivées et la conversation courante (`is_current`).
   - `start_date` / `end_date` (`Optional[str]`) : Bornes inclusives sur `updated_at` au format ISO `"YYYY-MM-DD"`.
   - `limit` (`1..50`, défaut `20`) / `offset` (`>= 0`) : Pagination avec restitution de `total_matching`, `has_more` et `next_offset`.
-  - **Champs retournés par conversation** : `id`, `title`, `folder_id`, `folder_name`, `unread`, `pinned`, `archived`, `is_current`, `tags`, `created_at`, `updated_at`, `runtime` et `snippet` (si `query` est fourni).
+  - **Champs retournés par conversation** : `chat_id`, `title`, `status` (`"running" | "pending_approval" | "queued" | "error" | "idle"`), `folder_id`, `folder_name`, `unread`, `pinned`, `archived`, `is_current`, `tags`, `created_at`, `updated_at`, `runtime` et `snippet` (si `query` est fourni).
 
 ---
 
@@ -52,3 +52,10 @@ keywords: [conversation, conversations, chat, chats, chat_id, transcript, transc
   - **Format** : Étiquettes normalisées en anglais minuscules (`snake_case` ou `kebab-case` au singulier).
   - `global_scope=False` *(défaut)* : Retourne les étiquettes de la conversation courante ou de `chat_id` (`{"scope": "local", "chat_id": "...", "tags": [{"id": "...", "name": "..."}]}`).
   - `global_scope=True` : Retourne le catalogue complet des étiquettes de L'Utilisateur avec le compteur de conversations associées (`{"scope": "global", "total_tags": N, "tags": [{"id": "...", "name": "...", "chat_count": X}]}`). **Prérequis obligatoire** avant tout filtrage par `tag` dans `list_ui_chats` ou `search_sessions_context`.
+
+---
+
+## 5. PÉRIMÈTRE CANAUX-ECHO & FILS INTERNES (MPSI)
+- **Exclusion des fils internes** : Les conversations internes (`meta.internal=True`, dont les fils privés des Partenaires `Écho #k`) sont systématiquement exclues de `list_ui_chats` et inaccessibles via `read_ui_chat_transcript`.
+- **Visibilité propriétaire des Canaux** : Un Canal ECHO n'apparaît dans `list_ui_chats` et n'est lisible via `read_ui_chat_transcript` que pour son **Maître** (filtre strict par propriétaire), jamais pour un membre invité.
+- **Restrictions intra-canal** : Les 4 outils de ce domaine (`list_ui_chats`, `read_ui_chat_transcript`, `list_ui_folders`, `list_ui_tags`) sont **ABSOLUMENT INTERDITS** depuis l'intérieur d'un Canal ECHO (`Écho #0` et `Écho #k`, `channel_forbidden`).

@@ -1,7 +1,7 @@
 ---
 domain_id: web_search_and_browsing
-version: 6.24.0.1
-updated_at: 2026-11-26
+version: 6.31.3.1
+updated_at: 2026-12-01
 name: Recherche Web Souveraine, Navigateur Autonome & Géolocalisation Maps
 description: Escalade de recherche Web (Réponses instantanées, Méta-moteur de recherche, Deep Research), navigation interactive via le Navigateur Autonome et ancrage cartographique Maps.
 tools: [search_instant_answer, search_web, delegate_deep_research, delegate_web_browsing, analyze_web_page, archive_web_page, web_browse_reset, get_browser_frames_history, retain_browser_frame, open_browser_ui, search_maps]
@@ -78,3 +78,9 @@ Lorsque `categories` suffit, omettre `engines` pour interroger tout le pool acti
   - Exécuté sous `MODEL_ZEPHYR` (`thinking="minimal"`). Recherche des données géo-spatiales vérifiées (lieux, adresses, horaires, itinéraires, avis) et affiche une carte interactive (si `print_map=True`).
   - **Contrainte Sous-Agent Headless** : Tout Sous-Agent headless appelant `search_maps` **DOIT IMPÉRATIVEMENT** passer `print_map=False`.
   - `latitude` / `longitude` : Coordonnées décimales optionnelles (issues de `<artifact id="AEC_localisation">`) pour centrer la recherche. Elles **DOIVENT** être fournies conjointement (les deux ou aucune).
+
+---
+
+## 4. RESTRICTIONS CANAUX-ECHO (MPSI)
+- En **`Écho #0`** et **`Écho #k`**, seuls les 4 outils de recherche et d'analyse directe (`search_web`, `search_instant_answer`, `analyze_web_page`, `search_maps`) sont autorisés.
+- Les 7 autres outils (`delegate_deep_research`, `delegate_web_browsing`, `archive_web_page`, `web_browse_reset`, `get_browser_frames_history`, `retain_browser_frame`, `open_browser_ui`) sont **ABSOLUMENT INTERDITS** (`channel_forbidden`).

@@ -1,7 +1,7 @@
 ---
 domain_id: agent_orchestration
-version: 6.24.0.1
-updated_at: 2026-11-26
+version: 6.31.3.1
+updated_at: 2026-12-01
 name: Orchestration Multi-Agents, Sous-Agents Autonomes, Data Broker & Skills
 description: Délégation par tranches supervisées (delegate_to_agent), pilotage unifié (control_subagents), Table Ronde Delphi (consult_council), Phalange Multi-Niveaux (consult_phalanx), Data Broker, gestion des Skills, routage cognitif (clamping Pipe et cascade descendante automatique sur erreurs API ou block_reason).
 tools: [delegate_to_agent, control_subagents, consult_council, consult_phalanx, forge_skill, list_skills, read_skill, search_skill, delete_user_skill, ask_data_broker]
@@ -43,7 +43,7 @@ Les **Skills** définissent l'expertise métier et la méthodologie d'un Sous-Ag
      - `name` & `description` : Chacun sur **une seule ligne** ; `description` doit cibler clairement le domaine et les cas d'usage pour rester détectable par `search_skill`.
      - `instructions` : Prompt système complet rédigé selon le protocole **PAS** (impersonnel, haut SNR, opérateurs `DOIT`/`ABSOLUMENT INTERDIT`), **sans en-tête YAML (`---`)**.
      - `require_web_grounding=True` : Oblige Le Sous-Agent à vérifier l'état de l'art récent sur le Web avant toute réponse ou action.
-- `delete_user_skill(skill_id, timeout_seconds=300)` : Supprime un Skill de L'Utilisateur après confirmation via modale interactive (**ABSOLUMENT INTERDIT depuis un Sous-Agent headless ET en automatisation planifiée**).
+- `delete_user_skill(skill_id, timeout_seconds=300)` : Supprime un Skill de L'Utilisateur après confirmation via modale interactive (`timeout_seconds` borné dans `[10, 600]`, défaut `300s` ; **ABSOLUMENT INTERDIT depuis un Sous-Agent headless ET en automatisation planifiée**).
 
 ---
 
@@ -83,6 +83,7 @@ Outil unique gouvernant le cycle de vie de tous les Sous-Agents unitaires (`sub_
   - `"summarize"` : Génère un résumé structuré en 4 sections de l'historique des `target_ids` sans les fermer.
   - `"close"` : Ferme les sessions `target_ids` et les bascule en archive lecture seule (`status="purged"`, invisible et non-adressable par Le Modèle, conservée 1440 minutes dans l'interface avant purge automatique ou suppression manuelle immédiate ; accepte un `sub_sid`, un `council_id`, un `phalanx_id` `phx_...` ou un `thread_web_...`).
   - `"purge_now"` : Supprime immédiatement et définitivement de la base de session une ou plusieurs sessions. **`target_ids` explicite est REQUIS** (sans `target_ids`, la purge peut affecter des sessions actives).
+- **Codes d'erreur principaux (`error_code`)** : `hierarchy_forbidden` (action hors périmètre hiérarchique), `self_handoff` (relais vers soi-même), `target_purged` (session archivée/purgée non adressable), `handoff_limit_reached` (plafond de 4 relais atteint), `target_not_found`, `summarize_failed`, `resume_all_failed`.
 
 ### 3.3 Table Ronde Delphi (`consult_council`)
 - **Contrainte d'environnement** : Réservé exclusivement à l'Orchestrateur principal (`DELEGATE_AGENT_BLACKLIST`).
@@ -131,3 +132,9 @@ Outil unique gouvernant le cycle de vie de tous les Sous-Agents unitaires (`sub_
 - `cohort_id` (`Optional[str]`, défaut `None`) : Identifiant passé **sans préfixe `phx_`** rattachant la session à une Cohorte légère (`phx_<id>`) lorsqu'elle est invoquée hors d'un groupe hiérarchique parent.
 - `allowed_tools` (`Optional[List[str]]`, défaut `None`) : Surcharge ou patch (`["*"]`, `["+outil", "-outil"]`, liste explicite) appliqué à la liste par défaut des outils du Data Broker (`list_identities_services`, `list_identities`, `list_mcp_functions`, `call_mcp_function`, `upload_file_to_drive`, `search_web`, `search_instant_answer`). *(Note : `manage_identity` et `ask_user_input` étant **ABSOLUMENT INTERDITS** en mode headless, toute collecte ou enregistrement de secret manquant DOIT être effectué par Le Modèle principal avant ou après la délégation).*
 - **Session Persistée par Tranches** : Instancie une session `thread_databroker_<hex8>` exécutée par tranches coopératives de **8 tours d'outils / 120s** (pilotable et clôturable via `control_subagents` sous `filter_type="agent"`).
+
+---
+
+## 4. RESTRICTIONS CANAUX-ECHO (MPSI)
+- **`Écho #0` (Bot public du canal)** : Les 10 outils de ce domaine sont **ABSOLUMENT INTERDITS** (`channel_forbidden`).
+- **`Écho #k` (Partenaire privé)** : Seuls les 3 outils de lecture seule des Skills (`list_skills`, `read_skill`, `search_skill`) sont autorisés ; les 7 autres outils d'orchestration et de mutation sont **ABSOLUMENT INTERDITS** (`channel_forbidden`).

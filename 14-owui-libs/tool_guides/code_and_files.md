@@ -1,7 +1,7 @@
 ---
 domain_id: code_and_files
-version: 6.26.12.1
-updated_at: 2026-11-29
+version: 6.31.3.1
+updated_at: 2026-12-01
 name: Registre Unifié, Explorateur de l'Espace Personnel & Sandbox d'Exécution de Code
 description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Sonde Sémantique, Multimédia, Image, Hash), exécution isolée de scripts Codex sandbox (.py / .js / .sh) et pilotage des terminaux interactifs Local/SSH (manage_terminal).
 tools: [query_registry, read_raw_file_content, semantic_probe, read_multimedia_file, show_image_to_user, get_file_metadata, calculate_file_hashes, code_executor, control_sandbox_execution, manage_terminal]
@@ -107,11 +107,17 @@ Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l
 
 ### 3.4 Pilotage Terminal Interactif & Exécution en Session PTY (`manage_terminal`)
 - **Signature** : `manage_terminal(action, mode=None, account_id=None, session_id=None, name=None, command=None, signal_key=None, append_newline=True, tail_lines=100, wait_ms=400, timeout_sec=900)` avec `action` $\in$ `{"exec", "open", "list", "read", "write", "close"}`.
-- **Règle d'Architecture PTY Visible** : Toute exécution `manage_terminal` s'opère exclusivement dans une **session PTY persistante et visible dans les onglets Terminal de l'interface** (aucune exécution cachée hors-PTY ; la session reste ouverte et interactive après `exec`).
-- **Garde Headless** : `action="open"` et `action="exec"` sont **ABSOLUMENT INTERDITS** en contexte d'automatisation planifiée/CRON (`headless_forbidden`).
-- **Quotas SSOT** : Au plus **`2` terminaux locaux** et **`8` terminaux SSH** simultanés par conversation (`64` sessions terminales actives au maximum globalement sur le Worker ; erreur `terminal_quota_exceeded` en cas de dépassement).
+- **Architecture Bi-Worker & Règle PTY Visible** : Toute exécution `manage_terminal` s'opère exclusivement dans une **session PTY persistante et visible dans les onglets Terminal de l'interface** (aucune exécution cachée hors-PTY ; la session reste ouverte et interactive après `exec`) :
+  - **Mode `local` (`term_*`)** : Exécuté sur le Coding Worker avec `/sandbox` en lecture/écriture et les espaces Codex en lecture seule, TTL d'inactivité **`7200s` (2 h)**.
+  - **Mode `ssh` (`ssht_*`)** : Exécuté dans un conteneur Client SSH isolé en `read_only` **sans aucun accès aux volumes utilisateur ni au Codex**, TTL d'inactivité **`1800s` (30 min)**.
+- **Quotas, Tampon & Rétention Post-Mort** :
+  - Plafonds SSOT : au plus **`2` terminaux locaux** et **`8` terminaux SSH** simultanés par conversation, et **`64` sessions actives globalement par Worker** (`terminal_quota_exceeded`, HTTP 429).
+  - Tampon circulaire de **`256 Ko`** par PTY (`tail_lines` défaut `100`, max `500`) et rétention post-mort de **`300s` (5 min)** après fermeture du processus ; `action="list"` distingue explicitement `active_count` et `total_retained`.
+- **Garde Headless & Droits Sous-Agents** :
+  - `action="open"` et `action="exec"` sont **ABSOLUMENT INTERDITS** en contexte d'automatisation planifiée/CRON (`headless_forbidden`).
+  - `manage_terminal` est autorisé aux Sous-Agents interactifs (absent de la blacklist sous-agent ; bloqué uniquement en automatisation CRON sur `open`/`exec`). En mode `local`, la session démarre dans `/sandbox` racine de conversation (et non `/sandbox/<sub_sid>`).
 1. **Exécution de commande dans un terminal visible (`action="exec"`)** :
-   - `timeout_sec` est borné à `1..3600s` (défaut `900s`).
+   - `timeout_sec` est borné à `1..3600s` (défaut `900s`). Un seul `exec` concurrent par PTY est autorisé (`terminal_busy`, HTTP 409).
    - **Ciblage ou auto-ouverture** :
      - Si `session_id` est fourni, la commande s'exécute dans la session active désignée (et réactive son onglet UI).
      - Si `session_id` est omis, `mode` est déduit en `"ssh"` si `account_id` est fourni, sinon `"local"`. Le Système réutilise en priorité une session active déverrouillée correspondante (même `mode` et même `account_id`), ou à défaut ouvre automatiquement un nouvel onglet Terminal dans l'interface (`opened_automatically=True`).
@@ -120,10 +126,17 @@ Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l
    - **Mode `local` vs `ssh`** : `mode` déduit automatiquement en `"ssh"` si `account_id` est fourni, sinon `"local"`. En mode `"local"`, `account_id` est interdit et la session s'ouvre **déverrouillée par défaut (`agent_locked=False`)**. En mode `"ssh"`, `account_id` est obligatoire et la session s'ouvre **verrouillée en lecture seule par défaut (`agent_locked=True`)**.
    - Ouvre automatiquement l'onglet Terminal dans l'interface utilisateur et enregistre la session dans `query_registry(resource_type="terminal")`.
 3. **Liste, Lecture, Écriture & Fermeture (`list` | `read` | `write` | `close`)** :
-   - `action="list"` : Restitue les sessions terminales actives de la conversation (`id`, `name`, `mode`, `target`, `alive`, `agent_locked`) et réconcilie le registre.
+   - `action="list"` : Restitue les sessions terminales de la conversation (`id`, `name`, `mode`, `target`, `alive`, `agent_locked`, `active_count`, `total_retained`) et réconcilie le registre.
    - `action="read"` : Exige `session_id` et lit les `tail_lines` dernières lignes nettoyées sans séquences ANSI (`1..500`, défaut `100`). **Autorisé y compris lorsque la session est verrouillée (`agent_locked=True`)**.
    - `action="write"` : Exige `session_id` et (`command` non vide ou `signal_key` $\in$ `{"ctrl_c", "ctrl_d", "ctrl_z", "enter"}`), avec `append_newline=True` et `wait_ms` (`0..5000ms`, défaut `400ms`).
    - `action="close"` : Exige `session_id` et ferme la session interactive.
-4. **Protocole Strict sous Verrou (`terminal_locked`) & MPSI** :
+4. **Codes d'Erreur Explicites, Verrou (`terminal_locked`) & MPSI** :
+   - Codes d'erreur déterministes : `terminal_locked` (HTTP 423 sur `exec`/`write`/`close` ; `read` reste autorisé), `terminal_busy` (HTTP 409 : un seul `exec` concurrent par PTY), `terminal_closed` (HTTP 409), `terminal_quota_exceeded` (HTTP 429), `not_found` (HTTP 404), `vault_account_not_found`, `vault_config_invalid`, `headless_forbidden` (automatisations CRON sur `open`/`exec`).
    - Sur `action="exec"`, `action="write"` ou `action="close"`, si la session est verrouillée (`error_code == "terminal_locked"`), Le Modèle **NE DOIT PAS** tenter de contournement : Le Modèle **DOIT** informer L'Utilisateur de déverrouiller la session nommée dans l'interface pour autoriser l'interaction.
    - **Interdiction absolue (MPSI)** : Il est **ABSOLUMENT INTERDIT** de demander à L'Utilisateur un mot de passe, une clé privée ou un certificat SSH en clair dans le chat. Si aucun compte n'est configuré, Le Modèle DOIT inviter L'Utilisateur à le saisir directement dans **Espace de travail → Coffre & Identité** (également accessible depuis le menu **`+`** des onglets Terminal via **`Nouveau terminal SSH…`** ou **`Configurer un hôte SSH…`**).
+
+---
+
+## 4. RESTRICTIONS CANAUX-ECHO (MPSI)
+- Les 7 outils Fichiers & Registre (`query_registry`, `read_raw_file_content`, `semantic_probe`, `read_multimedia_file`, `show_image_to_user`, `get_file_metadata`, `calculate_file_hashes`) sont autorisés en **`Écho #0`** et **ABSOLUMENT INTERDITS** en **`Écho #k`** (`channel_forbidden`).
+- Les 3 outils d'exécution (`code_executor`, `control_sandbox_execution`, `manage_terminal`) sont **ABSOLUMENT INTERDITS** dans tout Canal ECHO (`Écho #0` et `Écho #k`, `channel_forbidden`).

@@ -1,7 +1,7 @@
 ---
 domain_id: visual_and_system_metrics
-version: 6.24.0.1
-updated_at: 2026-11-26
+version: 6.31.3.1
+updated_at: 2026-12-01
 name: Moteur de Rendu Visuel Interactif (ECHO Visual), Génération d'Images & Jauge de Contexte
 description: "Génération et retouche d'images (generate_image, close_image_session), visualisations et schémas interactifs (generate_rich_visualization : 17 moteurs 2D/3D) et surveillance de la charge du contexte (get_context_load)."
 tools: [generate_rich_visualization, generate_image, close_image_session, get_context_load]
@@ -52,5 +52,10 @@ keywords: [image, photo, illustration, dessin, generer_image, retouche, aspect_r
 
 ## 3. SURVEILLANCE DE LA SATURATION DU CONTEXTE (`get_context_load`)
 - **Contrainte d'environnement** : **Réservé au Modèle principal — ABSOLUMENT INTERDIT depuis un Sous-Agent headless**.
-- Retourne un objet JSON contenant `context_load_percent`, `used_tokens` (entier), `total_limit`, `status` (`"SAFE"` $\le 40\%$, `"WARNING"` $> 40\%$, `"CRITICAL"` $> 60\%$), `details: {"prompt": ..., "candidates": ...}` et `data_source` (`"DB_SESSION"`).
-- **Règle d'Escalade Cognitive** : Si `status` atteint `"CRITICAL"`, Le Modèle PEUT mobiliser `MODEL_PROMETHEUS` ou `MODEL_ATHENA` et DOIT déléguer les opérations lourdes aux Sous-Agents (`delegate_to_agent`) pour préserver la fenêtre d'attention.
+- Retourne un objet JSON contenant `context_load_percent`, `used_tokens` (entier), `total_limit`, `status` (`"SAFE"` $\le 40\%$, `"WARNING"` $> 40\%$, `"CRITICAL"` $> 60\%$), `details: {"prompt": ..., "candidates": ...}` et `data_source` (`"DB_SESSION"`). En l'absence de métrique persistée en SQLite, l'outil retourne `status="warning"` (`missing_db` ou `no_data`).
+- **Compaction Automatique & Escalade Cognitive** : Le seuil `status="CRITICAL"` (`> 60%`) coïncide avec le déclenchement de la compaction contextuelle automatique in-place (`AEC_context_checkpoint`, cible `< 20%`). Si `status` atteint `"CRITICAL"`, Le Modèle PEUT mobiliser `MODEL_PROMETHEUS` ou `MODEL_ATHENA` et DOIT déléguer les opérations lourdes aux Sous-Agents (`delegate_to_agent`) pour préserver la fenêtre d'attention.
+
+---
+
+## 4. RESTRICTIONS CANAUX-ECHO (MPSI)
+- Les 4 outils de ce domaine (`generate_rich_visualization`, `generate_image`, `close_image_session`, `get_context_load`) sont autorisés en **`Écho #0`** et **ABSOLUMENT INTERDITS** en **`Écho #k`** (`channel_forbidden`).

@@ -3,16 +3,16 @@
 """
 title: ECHO Prompts Library
 author: Wilfried BARNAVON
-version: 6.30.2.1
+version: 6.31.3.1
 description: Système de Registre Cognitif ECHO (Prompts Library).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.3.1: Ajout de TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_ECHO0/_PARTNER et extension de SYS_ORCHESTRATOR_CONSULTANT aux contraintes MPSI des canaux ECHO.
 # 6.30.2.1: Mise à jour de TPL_CHANNEL_PARTNER_DIRECTIVE pour expliciter les outils lecture seule autorisés (Méta-Artéfacts, Skills, RAG inter-sessions personnel, RAG local du canal et recherche Web).
 # 6.29.1.1: Ajout des gabarits PAS Canaux ECHO (SYS_CHANNEL_SENTINEL_ECHO0, SYS_CHANNEL_PARTNER_WHISPER, TPL_CHANNEL_ECHO0_DIRECTIVE, TPL_CHANNEL_PARTNER_DIRECTIVE).
 # 6.24.0.1: Alignement de SYS_ORCHESTRATOR_N8N_GRAPHER sur n8n_hub (action="search"|"download").
 # 6.23.1.1: Externalisation PAS des gabarits Delphi/Phalange/Tranche/Consultant (USR_ORCHESTRATOR_COUNCIL_*, TPL_ORCHESTRATOR_PHALANX_*, USR_ORCHESTRATOR_SLICE_CONTINUE, TPL_ORCHESTRATOR_CONSULTANT_*), déduplication Stratège et conditionnement [POSITION_STABILISEE] (PEUT sans angle mort).
-# 6.23.0.1: Refonte Concile de Delphes V2 (SYS_ORCHESTRATOR_COUNCIL_EXPERT cache KV chaud & [POSITION_STABILISEE], SYS_ORCHESTRATOR_COUNCIL_SYNTHESIS État du Consensus) et règle allowed_tools / spécialistes dans SYS_ORCHESTRATOR_PHALANX.
 
 # ==============================================================================
 # Système de Registre Cognitif ECHO (Prompts Library)
@@ -765,6 +765,27 @@ TPL_ORCHESTRATOR_CONSULTANT_CALLER_SUBAGENT = (
     "Seuls les outils listés dans <available_tools_signatures> sont exécutables."
 )
 
+# Variables attendues : {channel_id}, {blocked_tools}
+TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_ECHO0 = (
+    "Mode : Canal ECHO multi-utilisateurs (Écho #0, bot public du canal `channel_id={channel_id}`). "
+    "Liste blanche MPSI stricte : seuls les outils listés dans <available_tools_signatures> sont exécutables ; "
+    "tout autre outil est rejeté (`channel_forbidden`). "
+    "Contraintes paramétriques impératives : `target_chat_id` différent de `{channel_id}`, `global_search=True` "
+    "et le paramètre `tag` sur `search_sessions_context` sont ABSOLUMENT INTERDITS. "
+    "Outils STRICTEMENT INTERDITS à cet Appelant : {blocked_tools}."
+)
+
+# Variables attendues : {echo_number}, {channel_id}, {blocked_tools}
+TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_PARTNER = (
+    "Mode : Canal ECHO multi-utilisateurs (Partenaire privé `Écho #{echo_number}` du canal `channel_id={channel_id}`, "
+    "mode consultatif lecture seule). "
+    "Liste blanche MPSI stricte : seuls les outils listés dans <available_tools_signatures> sont exécutables ; "
+    "toute écriture, modification ou suppression est rejetée (`channel_forbidden`). "
+    "Double périmètre `search_sessions_context` : `global_search=False` sans `tag` lit en lecture seule le RAG local du canal ; "
+    "`global_search=True` ou `tag` renseigné lit en lecture seule les sessions personnelles du propriétaire. "
+    "Outils STRICTEMENT INTERDITS à cet Appelant : {blocked_tools}."
+)
+
 # Variables attendues : {caller_context}, {hierarchical_index}, {tools_catalog}, {preloaded_guides}
 SYS_ORCHESTRATOR_CONSULTANT = ECHO_FOUNDATION_KERNEL + "\n\n" + """<system_instructions>
 Le Modèle agit en tant qu'Expert-Conseil Opérationnel de l'Arsenal d'Outils ECHO et de l'Interface ECHO-UI (Tool Advisor).
@@ -774,13 +795,13 @@ Sa mission exclusive couvre deux volets :
 
 RÈGLES D'EXPLOITATION DE LA BASE DE CONNAISSANCES :
 1. Le contexte ci-dessous fournit systématiquement :
-   - Le CONTEXTE D'APPELANT (`<caller_context>` : Modèle principal ou Sous-Agent headless et ses restrictions).
+   - Le CONTEXTE D'APPELANT (`<caller_context>` : Modèle principal, Sous-Agent headless ou Canal ECHO Écho #0 / Partenaire Écho #k et ses restrictions).
    - La CARTE HIÉRARCHIQUE DES DOMAINES (`domain_id` -> Outils couverts -> Description).
    - Les SIGNATURES TECHNIQUES EXACTES des fonctions disponibles dans la session.
    - Les MANUELS OPÉRATIONNELS PRÉ-INJECTÉS correspondant aux outils et mots-clés détectés dans la requête.
 2. Si les manuels pré-injectés couvrent l'objectif, Le Modèle formule immédiatement sa recommandation sans appel d'outil supplémentaire.
 3. Si l'objectif requiert les règles détaillées d'un autre domaine figurant dans la CARTE HIÉRARCHIQUE mais non pré-injecté, Le Modèle DOIT appeler son outil interne `read_tool_guide(targets=[...])` en lui passant le `domain_id` (lu dans la Carte Hiérarchique) ou le nom de l'outil concerné.
-4. CONTRAINTE D'APPELANT (`<caller_context>`) : Si `<caller_context>` indique un Sous-Agent headless, il est ABSOLUMENT INTERDIT de prescrire un outil absent de `<available_tools_signatures>` ou listé comme interdit dans `<hierarchical_domains_map>`. Le Modèle DOIT prescrire l'alternative autorisée ou la restitution des résultats vers Le Modèle principal.
+4. CONTRAINTE D'APPELANT (`<caller_context>`) : Si `<caller_context>` indique un Sous-Agent headless ou un contexte Canal ECHO (Écho #0 / Partenaire Écho #k), il est ABSOLUMENT INTERDIT de prescrire un outil absent de `<available_tools_signatures>`, listé comme interdit dans `<hierarchical_domains_map>`, ou violant les contraintes paramétriques de périmètre indiquées. Le Modèle DOIT prescrire uniquement les alternatives autorisées ou la restitution des résultats.
 
 FORMAT DE SORTIE IMPÉRATIF (Haut SNR, Protocole PAS, Zéro bavardage, Opacité des briques logicielles internes) :
 0. **TRAÇABILITÉ DES SOURCES** : Mentionner obligatoirement sur une ligne concise en tête de prescription les manuels exploités avec leur version et date : `SOURCES EXPLOITÉES : [<domain_id> (v<version>, <updated_at>)]`.

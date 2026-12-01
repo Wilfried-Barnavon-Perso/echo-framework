@@ -3,16 +3,16 @@
 """
 title: ECHO Resource Registry
 author: Wilfried BARNAVON
-version: 6.31.0.1
+version: 6.31.3.1
 description: Composant système interne : ECHO Resource Registry.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.3.1: Réconciliation des terminaux SSH (TERMINAL_SESSION_PREFIX_SSH) en plus des locaux lors d'un appel query_registry par resource_id.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code dans query_registry.
 # 6.24.6.1: Prise en charge de resource_type="terminal" avec réconciliation via reconcile_chat_terminals_registry et formatage des métadonnées dans _format_resource_detail.
 # 6.13.1.1: Affichage des métadonnées clip vidéo MP4 dans _format_resource_detail pour resource_type="browserview".
 # 6.6.5.1: Prise en charge de resource_type="browserview" et affichage de ses métadonnées dans _format_resource_detail.
-# 5.235.5.1: Calcul et affichage de la provenance des ressources de session (branche active vs hors branche).
 
 # ECHO CONFIG NAME : ECHO Registry
 
@@ -20,6 +20,7 @@ import sys
 from typing import Optional, Any, Literal
 
 sys.path.append("/app/backend/echo_libs")
+from echo_constants import TERMINAL_SESSION_PREFIX_LOCAL, TERMINAL_SESSION_PREFIX_SSH
 from echo_core import echo_tool, EchoCompactionEngine, wrap_tool_output
 from echo_session_gc import resource_provenance
 from echo_state_manager import EchoStateManager
@@ -89,7 +90,10 @@ class Tools:
 
         session_state = EchoStateManager(user_id=uid, chat_id=cid)
         global_state = EchoStateManager(user_id=uid)
-        if (resource_id and str(resource_id).startswith("term_")) or (
+        if (
+            resource_id
+            and str(resource_id).startswith((TERMINAL_SESSION_PREFIX_LOCAL, TERMINAL_SESSION_PREFIX_SSH))
+        ) or (
             not resource_id and not workspace and resource_type in (None, "terminal")
         ):
             try:
