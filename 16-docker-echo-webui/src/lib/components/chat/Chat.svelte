@@ -5519,7 +5519,7 @@
 							{:else}
 								<div
 									id={embedded ? messageInputDropzoneId : undefined}
-									class=" pb-2 {dragged ? 'z-0' : 'z-10'}"
+									class=" pb-[max(0.5rem,env(safe-area-inset-bottom))] {dragged ? 'z-0' : 'z-10'}"
 								>
 									{#if isChannel && $chatId}
 										<EchoPartnerWhisperBar chatId={$chatId} />
@@ -5620,7 +5620,7 @@
 										</div>
 									</div>
 								{/if}
-								<div id={embedded ? messageInputDropzoneId : undefined} class="pb-2 z-10">
+								<div id={embedded ? messageInputDropzoneId : undefined} class="pb-[max(0.5rem,env(safe-area-inset-bottom))] z-10">
 									{#if isChannel && $chatId}
 										<EchoPartnerWhisperBar chatId={$chatId} />
 									{/if}

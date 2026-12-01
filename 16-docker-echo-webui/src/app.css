@@ -76,6 +76,13 @@ code {
 	@apply opacity-100 pointer-events-auto;
 }
 
+@media (hover: none), (pointer: coarse) {
+	.hover-reveal {
+		opacity: 1;
+		pointer-events: auto;
+	}
+}
+
 .marked a {
 	@apply underline;
 }

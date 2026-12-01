@@ -1,5 +1,6 @@
 import { get } from 'svelte/store';
 import { searchUsers } from '$lib/apis/users';
+import { user } from '$lib/stores';
 import { echoActiveChannelStates } from '$lib/stores/echo';
 
 import type { Node } from '@tiptap/pm/model';
@@ -28,7 +29,7 @@ const mentionTextBlocks = (doc: Node) => {
 				child.type.name === 'hardBreak'
 					? '\n'
 					: child.isText &&
-						  !child.marks.some((mark) => mark.type.spec.code || mark.type.name === 'link')
+						!child.marks.some((mark) => mark.type.spec.code || mark.type.name === 'link')
 						? child.text
 						: '\ufffc'.repeat(child.nodeSize);
 		});
@@ -93,6 +94,26 @@ export const resolveMentions = (state: EditorState, items: MentionItem[]) => {
 	return tr;
 };
 
+export const buildChannelMentionUsers = (
+	members: Array<{ user_id: string; name: string; status?: string }> | null | undefined,
+	excludeUserId?: string | null
+): MentionItem[] =>
+	(members ?? [])
+		.filter(
+			(m) =>
+				m.status === 'joined' &&
+				Boolean(m.user_id) &&
+				(!excludeUserId || m.user_id !== excludeUserId)
+		)
+		.map((m) => ({ type: 'user' as const, id: m.user_id, label: m.name }))
+		.sort((a, b) => a.label.localeCompare(b.label));
+
+export const normalizeMentionText = (value: string): string =>
+	(value || '')
+		.normalize('NFD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase();
+
 export const getChannelMentionCandidates = async (
 	token: string,
 	channelId: string,
@@ -106,9 +127,7 @@ export const getChannelMentionCandidates = async (
 ): Promise<MentionItem[]> => {
 	const channelState = channelId ? get(echoActiveChannelStates)?.[channelId] : undefined;
 	if (channelState) {
-		const joinedUsers = (channelState.members ?? [])
-			.filter((m) => m.status === 'joined')
-			.map((m) => ({ type: 'user' as const, id: m.user_id, label: m.name }));
+		const joinedUsers = buildChannelMentionUsers(channelState.members, get(user)?.id ?? null);
 		return [
 			{ type: 'model' as const, id: 'echo_orchestrator', label: 'Écho #0' },
 			...joinedUsers
@@ -117,17 +136,17 @@ export const getChannelMentionCandidates = async (
 
 	const users = options.users
 		? await Promise.all(
-				queries.map(async (query) => {
-					const found: { id: string; name: string }[] = [];
-					for (let page = 1; ; page++) {
-						const result = await searchUsers(token, query, 'name', 'asc', page);
-						if (!result) throw new Error('Failed to load mention suggestions');
-						found.push(...result.users);
-						if (!result.users.length || found.length >= result.total) break;
-					}
-					return found;
-				})
-			).then((results) => results.flat())
+			queries.map(async (query) => {
+				const found: { id: string; name: string }[] = [];
+				for (let page = 1; ; page++) {
+					const result = await searchUsers(token, query, 'name', 'asc', page);
+					if (!result) throw new Error('Failed to load mention suggestions');
+					found.push(...result.users);
+					if (!result.users.length || found.length >= result.total) break;
+				}
+				return found;
+			})
+		).then((results) => results.flat())
 		: [];
 	return [
 		...users.map((u) => ({ type: 'user' as const, id: u.id, label: u.name })),

@@ -241,7 +241,7 @@
 			<!-- Carte Chuchotement Privé Actif -->
 			{#if activeWhisper && activeWhisper.status === 'pending'}
 				<div
-					class="rounded-2xl border border-amber-500/35 bg-amber-50/90 dark:bg-amber-950/30 dark:border-amber-500/30 px-3.5 py-2.5 shadow-sm text-xs"
+					class="relative z-[31] rounded-2xl border border-amber-500/35 bg-amber-50/90 dark:bg-amber-950/30 dark:border-amber-500/30 px-3.5 py-2.5 shadow-sm text-xs"
 				>
 					<div class="flex items-center justify-between gap-2 mb-1">
 						<div class="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
@@ -267,7 +267,7 @@
 						<textarea
 							bind:value={proposalDraft}
 							rows="3"
-							class="w-full p-2 rounded-xl border border-amber-500/40 bg-white dark:bg-gray-900 text-xs text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-amber-500/40 mb-2"
+							class="w-full p-2 rounded-xl border border-amber-500/40 bg-white dark:bg-gray-900 text-xs max-md:text-base text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-amber-500/40 mb-2"
 							disabled={actionBusy}
 						></textarea>
 					{:else}
@@ -287,7 +287,7 @@
 					<div class="flex flex-wrap items-center gap-1.5">
 						<button
 							type="button"
-							class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition disabled:opacity-50"
+							class="inline-flex items-center gap-1 px-2.5 py-1 max-md:py-2 max-md:min-h-9 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition disabled:opacity-50"
 							disabled={actionBusy}
 							on:click={() => handlePublish()}
 						>
@@ -301,7 +301,7 @@
 
 						<button
 							type="button"
-							class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gray-200/80 dark:bg-gray-800 hover:bg-gray-300/80 dark:hover:bg-gray-700 text-gray-800 dark:text-gray-200 font-medium transition disabled:opacity-50"
+							class="inline-flex items-center gap-1 px-2.5 py-1 max-md:py-2 max-md:min-h-9 rounded-lg bg-gray-200/80 dark:bg-gray-800 hover:bg-gray-300/80 dark:hover:bg-gray-700 text-gray-800 dark:text-gray-200 font-medium transition disabled:opacity-50"
 							disabled={actionBusy}
 							on:click={handleDismiss}
 						>
@@ -311,7 +311,7 @@
 
 						<button
 							type="button"
-							class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-500/35 bg-white/70 dark:bg-gray-900/60 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 font-medium transition disabled:opacity-50"
+							class="inline-flex items-center gap-1 px-2.5 py-1 max-md:py-2 max-md:min-h-9 rounded-lg border border-amber-500/35 bg-white/70 dark:bg-gray-900/60 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 font-medium transition disabled:opacity-50"
 							disabled={actionBusy}
 							on:click={toggleEditProposal}
 						>
@@ -321,7 +321,7 @@
 
 						<button
 							type="button"
-							class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-white/70 dark:bg-gray-900/60 hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 font-medium transition ml-auto"
+							class="inline-flex items-center gap-1 px-2.5 py-1 max-md:py-2 max-md:min-h-9 rounded-lg border border-gray-200 dark:border-gray-700 bg-white/70 dark:bg-gray-900/60 hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 font-medium transition ml-auto"
 							on:click={openPrivateDrawer}
 						>
 							<span>💬</span>
@@ -334,7 +334,7 @@
 				<div class="flex items-center justify-end">
 					<button
 						type="button"
-						class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-gray-200/80 dark:border-gray-800 bg-gray-50/80 dark:bg-gray-900/70 hover:bg-gray-100 dark:hover:bg-gray-800 text-[11px] font-medium text-gray-600 dark:text-gray-300 transition"
+						class="inline-flex items-center gap-1.5 px-2.5 py-1 max-md:py-2 max-md:min-h-9 rounded-xl border border-gray-200/80 dark:border-gray-800 bg-gray-50/80 dark:bg-gray-900/70 hover:bg-gray-100 dark:hover:bg-gray-800 text-[11px] font-medium text-gray-600 dark:text-gray-300 transition"
 						on:click={openPrivateDrawer}
 					>
 						<span>✨</span>
@@ -357,20 +357,23 @@
 			<!-- Tiroir Privé (Uk <-> Écho #k) -->
 			{#if drawerOpen}
 				<div
-					class="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white/95 dark:bg-gray-900/95 shadow-md overflow-hidden text-xs"
+					class="relative z-[31] rounded-2xl border border-gray-200 dark:border-gray-800 bg-white/95 dark:bg-gray-900/95 shadow-md overflow-hidden text-xs"
 				>
 					<div
-						class="flex items-center justify-between px-3 py-2 border-b border-gray-100 dark:border-gray-800 bg-gray-50/80 dark:bg-gray-850/80"
+						class="flex items-center justify-between gap-2 px-3 py-2 border-b border-gray-100 dark:border-gray-800 bg-gray-50/80 dark:bg-gray-850/80"
 					>
-						<div class="flex items-center gap-1.5 font-semibold text-gray-800 dark:text-gray-200">
-							<span>✨ Dialogue privé avec Écho #{echoNumber}</span>
-							<span class="text-[10px] font-normal text-gray-500 dark:text-gray-400">
+						<div
+							class="min-w-0 flex-1 flex items-center gap-1.5 font-semibold text-gray-800 dark:text-gray-200"
+							title={`Dialogue privé avec Écho #${echoNumber} (Invisible aux autres membres)`}
+						>
+							<span class="truncate">✨ Dialogue privé avec Écho #{echoNumber}</span>
+							<span class="hidden sm:inline shrink-0 text-[10px] font-normal text-gray-500 dark:text-gray-400">
 								(Invisible aux autres membres)
 							</span>
 						</div>
 						<button
 							type="button"
-							class="text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 px-1"
+							class="shrink-0 inline-flex items-center justify-center size-7 max-md:size-9 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-200/60 dark:hover:bg-gray-800/60 transition"
 							on:click={() => (drawerOpen = false)}
 							aria-label="Fermer le tiroir privé"
 						>
@@ -380,7 +383,7 @@
 
 					<div
 						bind:this={drawerFeedEl}
-						class="max-h-56 overflow-y-auto p-3 space-y-2 bg-gray-50/30 dark:bg-gray-950/30"
+						class="max-h-[min(12rem,30dvh)] overflow-y-auto p-3 space-y-2 bg-gray-50/30 dark:bg-gray-950/30"
 					>
 						{#if loadingPartner && partnerMessages.length === 0}
 							<div class="flex items-center justify-center gap-2 py-4 text-gray-400">
@@ -427,26 +430,26 @@
 					</div>
 
 					<form
-						class="flex items-center gap-2 p-2 border-t border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900"
+						class="flex flex-wrap sm:flex-nowrap items-center gap-1.5 p-2 border-t border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900"
 						on:submit|preventDefault={handleSendPrivateReply}
 					>
 						<input
 							type="text"
 							bind:value={replyInput}
 							placeholder={`Écrire en privé à Écho #${echoNumber}...`}
-							class="flex-1 px-3 py-1.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-850 text-xs text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500/50"
+							class="min-w-0 flex-1 basis-full sm:basis-auto px-3 py-1.5 max-md:text-base max-md:py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-850 text-xs text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500/50"
 							disabled={replyBusy}
 						/>
 						<button
 							type="submit"
-							class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold disabled:opacity-50 transition"
+							class="inline-flex items-center justify-center shrink-0 whitespace-nowrap flex-1 sm:flex-none px-3 py-1.5 max-md:py-2 max-md:min-h-9 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold disabled:opacity-50 transition"
 							disabled={replyBusy || !replyInput.trim()}
 						>
 							Envoyer
 						</button>
 						<button
 							type="button"
-							class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-amber-500/40 bg-amber-50/80 dark:bg-amber-950/30 hover:bg-amber-100/70 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 font-semibold disabled:opacity-50 transition"
+							class="inline-flex items-center justify-center shrink-0 whitespace-nowrap flex-1 sm:flex-none gap-1 px-3 py-1.5 max-md:py-2 max-md:min-h-9 rounded-xl border border-amber-500/40 bg-amber-50/80 dark:bg-amber-950/30 hover:bg-amber-100/70 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 font-semibold disabled:opacity-50 transition"
 							disabled={replyBusy || actionBusy || draftBusy}
 							title="Écho rédige une intervention pour le canal (la zone de saisie sert de consigne facultative). Vous validez avant publication."
 							on:click={handleDraft}

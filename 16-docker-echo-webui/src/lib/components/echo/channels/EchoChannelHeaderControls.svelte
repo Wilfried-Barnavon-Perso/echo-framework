@@ -341,6 +341,8 @@
 		window.addEventListener('click', handleWindowClick);
 		window.addEventListener('keydown', handleWindowKeyDown);
 		window.addEventListener('resize', updatePopoverPositions);
+		window.visualViewport?.addEventListener('resize', updatePopoverPositions);
+		window.visualViewport?.addEventListener('scroll', updatePopoverPositions);
 		if (normalizedChatId) {
 			loadedChatId = normalizedChatId;
 			void ensureStateLoaded(normalizedChatId);
@@ -352,6 +354,8 @@
 			window.removeEventListener('click', handleWindowClick);
 			window.removeEventListener('keydown', handleWindowKeyDown);
 			window.removeEventListener('resize', updatePopoverPositions);
+			window.visualViewport?.removeEventListener('resize', updatePopoverPositions);
+			window.visualViewport?.removeEventListener('scroll', updatePopoverPositions);
 		}
 	});
 </script>
@@ -360,7 +364,7 @@
 	<!-- 1. Participants du salon (avatars, couronne Maître, badges temps réel ✨ Écho #k) -->
 	{#if activeOrPendingMembers.length > 0}
 		<div
-			class="hidden sm:flex items-center gap-1 h-[1.875rem] px-2 rounded-xl border border-gray-200/80 dark:border-gray-700/80 bg-gray-100/70 dark:bg-gray-800/70 overflow-hidden max-w-[26rem]"
+			class="hidden md:flex items-center gap-1 h-[1.875rem] px-2 rounded-xl border border-gray-200/80 dark:border-gray-700/80 bg-gray-100/70 dark:bg-gray-800/70 overflow-hidden max-w-[26rem]"
 		>
 			{#each activeOrPendingMembers as member (member.user_id)}
 				<Tooltip
@@ -402,18 +406,23 @@
 	<div class="relative flex items-center" bind:this={echo0AnchorRef}>
 		<button
 			type="button"
-			class="h-[1.875rem] inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded-xl border border-gray-200/80 dark:border-gray-700/80 bg-gray-100/80 dark:bg-gray-800/80 hover:bg-gray-200/70 dark:hover:bg-gray-700/80 text-gray-800 dark:text-gray-200 transition shadow-xs select-none"
+			class="h-[1.875rem] max-md:h-9 inline-flex items-center gap-1.5 px-2.5 max-md:px-2 text-xs font-medium rounded-xl border border-gray-200/80 dark:border-gray-700/80 bg-gray-100/80 dark:bg-gray-800/80 hover:bg-gray-200/70 dark:hover:bg-gray-700/80 text-gray-800 dark:text-gray-200 transition shadow-xs select-none"
 			on:click|stopPropagation={toggleEcho0Popover}
-			title="Réglages Écho #0 & participants du canal"
+			title={`Écho #0 — ${echo0Config.echo0_mode === 'autonomous' ? 'Autonome' : '@ Appel'} · Réglages & participants du canal`}
+			aria-label={`Écho #0 — ${echo0Config.echo0_mode === 'autonomous' ? 'Autonome' : '@ Appel'}`}
 		>
-			<span class="font-semibold">Écho #0</span>
+			<span class="font-semibold"><span class="hidden md:inline">Écho </span>#0</span>
 			<span
 				class="px-1.5 py-0.2 rounded-md text-[10px] font-semibold {echo0Config.echo0_mode ===
 				'autonomous'
 					? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
 					: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'}"
 			>
-				{echo0Config.echo0_mode === 'autonomous' ? '👂 Autonome' : '@ Appel'}
+				{#if echo0Config.echo0_mode === 'autonomous'}
+					<span>👂</span><span class="hidden md:inline"> Autonome</span>
+				{:else}
+					<span>@</span><span class="hidden md:inline"> Appel</span>
+				{/if}
 			</span>
 			{#if echo0Badge}
 				<span class="hidden md:inline-flex items-center gap-0.5 text-[10px] opacity-90">
@@ -450,7 +459,7 @@
 							<div class="grid grid-cols-2 gap-1.5">
 								<button
 									type="button"
-									class="px-2 py-1.5 rounded-lg border text-left transition {echo0Config.echo0_mode ===
+									class="px-2 py-1.5 max-md:py-2 max-md:min-h-9 rounded-lg border text-left transition {echo0Config.echo0_mode ===
 									'mention'
 										? 'border-indigo-500 bg-indigo-500/10 text-indigo-700 dark:text-indigo-200 font-semibold'
 										: 'border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800'}"
@@ -461,7 +470,7 @@
 								</button>
 								<button
 									type="button"
-									class="px-2 py-1.5 rounded-lg border text-left transition {echo0Config.echo0_mode ===
+									class="px-2 py-1.5 max-md:py-2 max-md:min-h-9 rounded-lg border text-left transition {echo0Config.echo0_mode ===
 									'autonomous'
 										? 'border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200 font-semibold'
 										: 'border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800'}"
@@ -487,7 +496,7 @@
 									{@const active = echo0ModelKey === m.key}
 									<button
 										type="button"
-										class="px-2 py-1 rounded-lg border text-left flex items-center gap-1.5 transition {active
+										class="px-2 py-1 max-md:py-2 max-md:min-h-9 rounded-lg border text-left flex items-center gap-1.5 transition {active
 											? 'border-indigo-500 bg-indigo-500/10 font-semibold text-gray-900 dark:text-white'
 											: 'border-gray-200 dark:border-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800'}"
 										disabled={savingEcho0}
@@ -518,7 +527,7 @@
 							{#if isMaster}
 								<select
 									id="echo0-thinking-select"
-									class="w-full px-2 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-850 text-gray-800 dark:text-gray-200"
+									class="w-full px-2 py-1.5 max-md:py-2 max-md:min-h-9 max-md:text-base rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-850 text-gray-800 dark:text-gray-200"
 									value={echo0Config.echo0_thinking || 'medium'}
 									disabled={savingEcho0}
 									on:change={(e) =>
@@ -554,7 +563,7 @@
 										max={MAX_TOKENS}
 										step="1024"
 										bind:value={echo0MaxTokensDraft}
-										class="w-full px-2 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-850 text-gray-800 dark:text-gray-200 font-mono"
+										class="w-full px-2 py-1.5 max-md:py-2 max-md:min-h-9 max-md:text-base rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-850 text-gray-800 dark:text-gray-200 font-mono"
 										disabled={savingEcho0}
 										on:keydown={(e) => {
 											if (e.key === 'Enter') {
@@ -566,7 +575,7 @@
 									/>
 									<button
 										type="button"
-										class="px-2 py-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-[11px] font-medium"
+										class="px-2 py-1.5 max-md:py-2 max-md:min-h-9 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-[11px] font-medium"
 										disabled={savingEcho0}
 										on:click={() => {
 											const val = clampTokens(echo0MaxTokensDraft);
@@ -594,7 +603,7 @@
 							{#if isMaster && activeOrPendingMembers.length < MAX_MEMBERS}
 								<button
 									type="button"
-									class="px-2 py-0.5 rounded-md bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/20 font-medium transition"
+									class="px-2 py-0.5 max-md:py-2 max-md:min-h-9 rounded-md bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/20 font-medium transition"
 									on:click={openInvitePicker}
 								>
 									{showInvitePicker ? 'Fermer' : '+ Inviter'}
@@ -617,7 +626,7 @@
 											{@const picked = inviteSelectedIds.includes(cand.id)}
 											<button
 												type="button"
-												class="w-full flex items-center justify-between px-2 py-1 rounded text-left {picked
+												class="w-full flex items-center justify-between px-2 py-1 max-md:py-2 max-md:min-h-9 rounded text-left {picked
 													? 'bg-indigo-500/20 text-indigo-800 dark:text-indigo-200'
 													: 'hover:bg-gray-100 dark:hover:bg-gray-800'}"
 												on:click={() => toggleInviteCandidate(cand.id)}
@@ -629,7 +638,7 @@
 									</div>
 									<button
 										type="button"
-										class="w-full py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white font-semibold disabled:opacity-50"
+										class="w-full py-1 max-md:py-2 max-md:min-h-9 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white font-semibold disabled:opacity-50"
 										disabled={sendingInvites || inviteSelectedIds.length === 0}
 										on:click={handleSendInvites}
 									>
@@ -661,7 +670,7 @@
 									{#if isMaster && member.role !== 'master'}
 										<button
 											type="button"
-											class="text-[10px] px-1.5 py-0.5 rounded text-red-600 dark:text-red-400 hover:bg-red-500/10 transition shrink-0"
+											class="text-[10px] px-1.5 py-0.5 max-md:py-2 max-md:min-h-9 rounded text-red-600 dark:text-red-400 hover:bg-red-500/10 transition shrink-0"
 											disabled={removingUid === member.user_id}
 											on:click={() => handleRemoveMember(member.user_id)}
 										>
@@ -679,7 +688,7 @@
 							{#if !confirmDeleteChannel}
 								<button
 									type="button"
-									class="px-2.5 py-1 rounded-lg text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 transition"
+									class="px-2.5 py-1 max-md:py-2 max-md:min-h-9 rounded-lg text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 transition"
 									on:click={() => (confirmDeleteChannel = true)}
 								>
 									Supprimer le canal
@@ -688,7 +697,7 @@
 								<span class="text-[11px] text-red-600 dark:text-red-400 mr-auto">Confirmation ?</span>
 								<button
 									type="button"
-									class="px-2 py-1 rounded-lg text-[11px] bg-gray-100 dark:bg-gray-800"
+									class="px-2 py-1 max-md:py-2 max-md:min-h-9 rounded-lg text-[11px] bg-gray-100 dark:bg-gray-800"
 									disabled={deletingChannel}
 									on:click={() => (confirmDeleteChannel = false)}
 								>
@@ -696,7 +705,7 @@
 								</button>
 								<button
 									type="button"
-									class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-600 hover:bg-red-500 text-white"
+									class="px-2.5 py-1 max-md:py-2 max-md:min-h-9 rounded-lg text-[11px] font-semibold bg-red-600 hover:bg-red-500 text-white"
 									disabled={deletingChannel}
 									on:click={handleDeleteChannel}
 								>
@@ -707,7 +716,7 @@
 							{#if !confirmLeaveChannel}
 								<button
 									type="button"
-									class="px-2.5 py-1 rounded-lg text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 transition"
+									class="px-2.5 py-1 max-md:py-2 max-md:min-h-9 rounded-lg text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 transition"
 									on:click={() => (confirmLeaveChannel = true)}
 								>
 									Quitter le canal
@@ -716,7 +725,7 @@
 								<span class="text-[11px] text-red-600 dark:text-red-400 mr-auto">Quitter ?</span>
 								<button
 									type="button"
-									class="px-2 py-1 rounded-lg text-[11px] bg-gray-100 dark:bg-gray-800"
+									class="px-2 py-1 max-md:py-2 max-md:min-h-9 rounded-lg text-[11px] bg-gray-100 dark:bg-gray-800"
 									disabled={leavingChannel}
 									on:click={() => (confirmLeaveChannel = false)}
 								>
@@ -724,7 +733,7 @@
 								</button>
 								<button
 									type="button"
-									class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-600 hover:bg-red-500 text-white"
+									class="px-2.5 py-1 max-md:py-2 max-md:min-h-9 rounded-lg text-[11px] font-semibold bg-red-600 hover:bg-red-500 text-white"
 									disabled={leavingChannel}
 									on:click={handleLeaveChannel}
 								>
@@ -743,31 +752,35 @@
 		{@const partnerNum = myMember.echo_number || 1}
 		<div class="relative flex items-center" bind:this={partnerAnchorRef}>
 			<div
-				class="h-[1.875rem] inline-flex items-center rounded-xl border overflow-hidden shadow-xs select-none {myMember.is_echo_active
+				class="h-[1.875rem] max-md:h-9 inline-flex items-center rounded-xl border overflow-hidden shadow-xs select-none {myMember.is_echo_active
 					? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
 					: 'border-gray-200/80 dark:border-gray-700/80 bg-gray-100/80 dark:bg-gray-800/80 text-gray-700 dark:text-gray-300'}"
 			>
 				<button
 					type="button"
-					class="h-full px-2 text-xs font-medium inline-flex items-center gap-1 hover:bg-black/5 dark:hover:bg-white/5 transition"
+					class="h-full px-2 max-md:px-2.5 text-xs font-medium inline-flex items-center gap-1 hover:bg-black/5 dark:hover:bg-white/5 transition"
 					disabled={savingPartner}
 					on:click|stopPropagation={() =>
 						applySettingsUpdate({ is_echo_active: !myMember?.is_echo_active }, 'partner')}
 					title={myMember.is_echo_active
 						? `Mon Écho #${partnerNum} est en veille : il peut vous proposer spontanément une intervention. Cliquer pour passer en mode « Sur demande » (dialogue privé et « Réponds pour moi » restent disponibles).`
 						: `Mon Écho #${partnerNum} est sur demande : il ne propose rien spontanément. Cliquer pour le mettre en veille.`}
+					aria-label={myMember.is_echo_active
+						? `Mon Écho #${partnerNum} — Veille (cliquer pour passer sur demande)`
+						: `Mon Écho #${partnerNum} — Sur demande (cliquer pour mettre en veille)`}
 				>
 					<span>{myMember.is_echo_active ? '👂' : '⚪'}</span>
-					<span class="hidden sm:inline">{myMember.is_echo_active ? 'Veille' : 'Sur demande'}</span>
+					<span class="hidden md:inline">{myMember.is_echo_active ? 'Veille' : 'Sur demande'}</span>
 				</button>
 				<span class="h-4 w-px bg-current opacity-15"></span>
 				<button
 					type="button"
-					class="h-full px-2 text-xs font-semibold inline-flex items-center gap-1 hover:bg-black/5 dark:hover:bg-white/5 transition"
+					class="h-full px-2 max-md:px-2.5 text-xs font-semibold inline-flex items-center gap-1 hover:bg-black/5 dark:hover:bg-white/5 transition"
 					on:click|stopPropagation={togglePartnerPopover}
 					title={`Réglages personnels de Mon Écho #${partnerNum}`}
+					aria-label={`Réglages personnels de Mon Écho #${partnerNum}`}
 				>
-					<span>Mon Écho #{partnerNum}</span>
+					<span><span class="hidden md:inline">Mon Écho </span>#{partnerNum}</span>
 					{#if partnerBadge}
 						<span class="hidden lg:inline text-[10px] font-normal opacity-80">
 							{partnerBadge.icon}
@@ -797,7 +810,7 @@
 						<div class="grid grid-cols-2 gap-1.5">
 							<button
 								type="button"
-								class="px-2 py-1.5 rounded-lg border text-center transition {!myMember.is_echo_active
+								class="px-2 py-1.5 max-md:py-2 max-md:min-h-9 rounded-lg border text-center transition {!myMember.is_echo_active
 									? 'border-gray-400 bg-gray-100 dark:bg-gray-800 font-semibold text-gray-900 dark:text-white'
 									: 'border-gray-200 dark:border-gray-800 text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-800'}"
 								disabled={savingPartner}
@@ -808,7 +821,7 @@
 							</button>
 							<button
 								type="button"
-								class="px-2 py-1.5 rounded-lg border text-center transition {myMember.is_echo_active
+								class="px-2 py-1.5 max-md:py-2 max-md:min-h-9 rounded-lg border text-center transition {myMember.is_echo_active
 									? 'border-amber-500 bg-amber-500/15 font-semibold text-amber-800 dark:text-amber-200'
 									: 'border-gray-200 dark:border-gray-800 text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-800'}"
 								disabled={savingPartner}
@@ -829,7 +842,7 @@
 									{@const active = partnerModelKey === m.key}
 									<button
 										type="button"
-										class="px-2 py-1 rounded-lg border text-left flex items-center gap-1.5 transition {active
+										class="px-2 py-1 max-md:py-2 max-md:min-h-9 rounded-lg border text-left flex items-center gap-1.5 transition {active
 											? 'border-amber-500 bg-amber-500/10 font-semibold text-gray-900 dark:text-white'
 											: 'border-gray-200 dark:border-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800'}"
 										disabled={savingPartner}
@@ -854,7 +867,7 @@
 								</label>
 								<select
 									id="partner-thinking-select"
-									class="w-full px-2 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-850 text-gray-800 dark:text-gray-200"
+									class="w-full px-2 py-1.5 max-md:py-2 max-md:min-h-9 max-md:text-base rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-850 text-gray-800 dark:text-gray-200"
 									value={myMember.thinking_level || 'medium'}
 									disabled={savingPartner}
 									on:change={(e) =>
@@ -884,7 +897,7 @@
 										max={MAX_TOKENS}
 										step="1024"
 										bind:value={partnerMaxTokensDraft}
-										class="w-full px-2 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-850 text-gray-800 dark:text-gray-200 font-mono"
+										class="w-full px-2 py-1.5 max-md:py-2 max-md:min-h-9 max-md:text-base rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-850 text-gray-800 dark:text-gray-200 font-mono"
 										disabled={savingPartner}
 										on:keydown={(e) => {
 											if (e.key === 'Enter') {
@@ -899,7 +912,7 @@
 									/>
 									<button
 										type="button"
-										class="px-2 py-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-[11px] font-medium"
+										class="px-2 py-1.5 max-md:py-2 max-md:min-h-9 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-[11px] font-medium"
 										disabled={savingPartner}
 										on:click={() => {
 											const val = clampTokens(partnerMaxTokensDraft);

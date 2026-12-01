@@ -199,7 +199,7 @@
 		{#if !chat?.id}
 			<Tooltip content={$i18n.t(`Temporary Chat`)}>
 				<button
-					class="flex size-6 cursor-pointer items-center justify-center rounded-lg text-gray-500 transition hover:bg-gray-50/40 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800/40 dark:hover:text-gray-200"
+					class="flex size-6 max-md:size-9 cursor-pointer items-center justify-center rounded-lg text-gray-500 transition hover:bg-gray-50/40 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800/40 dark:hover:text-gray-200"
 					id="temporary-chat-button"
 					on:click={async () => {
 						if (($settings?.temporaryChatByDefault ?? false) && $temporaryChatEnabled) {
@@ -256,7 +256,7 @@
 		{#if chat?.id && $temporaryChatEnabled}
 			<Tooltip content={$i18n.t(`Save Chat`)}>
 				<button
-					class="flex size-6 cursor-pointer items-center justify-center rounded-lg text-gray-500 transition hover:bg-gray-50/40 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800/40 dark:hover:text-gray-200"
+					class="flex size-6 max-md:size-9 cursor-pointer items-center justify-center rounded-lg text-gray-500 transition hover:bg-gray-50/40 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800/40 dark:hover:text-gray-200"
 					id="save-temporary-chat-button"
 					on:click={async () => {
 						onSaveTempChat();
@@ -272,7 +272,7 @@
 	{#if $mobile && !$temporaryChatEnabled && chat && chat.id}
 		<Tooltip content={$i18n.t('New Chat')}>
 			<button
-				class="flex size-6 {$showSidebar
+				class="flex size-6 max-md:size-9 {$showSidebar
 					? 'md:hidden'
 					: ''} cursor-pointer items-center justify-center rounded-lg text-gray-500 transition hover:bg-gray-50/40 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800/40 dark:hover:text-gray-200"
 				on:click={() => {
@@ -315,7 +315,7 @@
 			<button
 				class="flex shrink-0 cursor-pointer items-center justify-center {tabbed
 					? 'size-4 rounded text-gray-400 hover:bg-gray-200 hover:text-gray-700 dark:hover:bg-white/10 dark:hover:text-white'
-					: 'size-6 rounded-lg text-gray-500 transition hover:bg-gray-50/40 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800/40 dark:hover:text-gray-200'}"
+					: 'size-6 max-md:size-9 rounded-lg text-gray-500 transition hover:bg-gray-50/40 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800/40 dark:hover:text-gray-200'}"
 				id="chat-context-menu-button"
 				aria-label={$i18n.t('Chat actions')}
 			>
@@ -348,9 +348,11 @@
 <nav
 	class="sticky top-0 z-30 w-full {$mobile ? 'pt-1.5' : ''} {tabbed
 		? 'pb-0.5'
-		: 'pb-1 -mb-12'} flex flex-col items-center drag-region"
+		: $mobile && isChannel
+			? 'pb-1'
+			: 'pb-1 -mb-12'} flex flex-col items-center drag-region"
 >
-	<div class:hidden={tabbed} class="flex items-center w-full {$mobile ? 'px-1.5' : 'pl-1.5 pr-1'}">
+	<div class:hidden={tabbed} class="flex items-center w-full min-w-0 max-w-full {$mobile ? 'px-1.5' : 'pl-1.5 pr-1'}">
 		<div
 			id="navbar-bg-gradient-to-b"
 			class="{chat?.id
@@ -365,7 +367,7 @@
 						<Tooltip content={$showSidebar ? $i18n.t('Close Sidebar') : $i18n.t('Open Sidebar')}>
 							<button
 								id="sidebar-toggle-button"
-								class="flex cursor-pointer rounded-lg text-gray-500 transition hover:bg-gray-50/40 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800/40 dark:hover:text-gray-200"
+								class="flex max-md:size-9 items-center justify-center cursor-pointer rounded-lg text-gray-500 transition hover:bg-gray-50/40 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800/40 dark:hover:text-gray-200"
 								on:click={() => {
 									showSidebar.set(!$showSidebar);
 								}}
@@ -421,7 +423,7 @@
 					{/if}
 				</div>
 
-				<div class="lg:mr-1 flex flex-none items-center gap-2 self-center">
+				<div class="lg:mr-1 flex flex-none items-center gap-2 max-md:gap-1 self-center">
 					<!-- <div class="md:hidden flex self-center w-[0.0625rem] h-5 mx-2 bg-gray-300 dark:bg-stone-700" /> -->
 
 					<!-- [ECHO-V6-HOOK] Indicateur de sous-agents intégré dans la navbar -->
@@ -433,7 +435,7 @@
 					<!-- [ECHO-V6-HOOK] Bouton Tabs toujours accessible -->
 					<Tooltip content={$i18n.t('Tabs')}>
 						<button
-							class="relative flex size-6 cursor-pointer items-center justify-center rounded-lg text-gray-500 transition hover:bg-gray-50/40 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800/40 dark:hover:text-gray-200"
+							class="relative flex size-6 max-md:size-9 cursor-pointer items-center justify-center rounded-lg text-gray-500 transition hover:bg-gray-50/40 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800/40 dark:hover:text-gray-200"
 							on:click={() => showTabs.set(!$showTabs)}
 							aria-label={$i18n.t('Tabs')}
 							aria-expanded={!!$showTabs}
