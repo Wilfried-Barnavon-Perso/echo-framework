@@ -4,16 +4,16 @@
 """
 title: ECHO Subagent Hub
 author: Wilfried BARNAVON
-version: 6.25.1.1
+version: 6.31.0.1
 description: Contrôleur exécutif unifié des sous-agents, tranches supervisées, ToolDispatcher et file FIFO hybride.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Ajout error_code explicites et statuts agrégés summarize/resume dans EchoSubagentController.
 # 6.25.1.1: Déduplication de la clé racine "error" dans _invoke_single_tool après _is_tool_response_error lorsque "text" et "status" dict sont présents.
 # 6.23.3.1: Factorisation de _list_known_sub_sids unifiant cognitive_threads et subagent_meta:* dans _expand_descendant_sids et resolve_target_sub_sids (visibilité status/resume/close après rollback du step 0).
 # 6.23.2.1: Diagnostic agnostique des blocages/réponses vides via describe_empty_llm_response/PromptBlockedError et rollback du step user non répondu dans run_or_resume/run_cognitive_step.
 # 6.23.1.1: Extension plafond sub_sid (96 car.), préservation quota nominal (15/300s) sur resume, helper factorisé compute_subagent_excluded_tools, consommation gabarits PAS echo_prompts et libellé status outils/synthèse statique.
-# 6.23.0.1: Enveloppe <ECHO_MESSAGE>, séparation subagent_sys:<sid>, allowed_tools dynamique (resolve_updated_allowed_tools/refresh_allowed_tools), déblocage DELEGATE_HIERARCHICAL_SPECIALIST_TOOLS, wake_box pair sans deadlock et ré-export echo_browser_lib.
 
 from __future__ import annotations
 
@@ -3821,7 +3821,7 @@ class EchoSubagentController:
         if not chat_id:
             return wrap_tool_output(
                 text="❌ Aucun chat_id détecté.",
-                status={"status": "error", "action": action},
+                status={"status": "error", "error_code": "missing_chat_id", "action": action},
             )
 
         caller_ctx = ECHO_SUBAGENT_CONTEXT.get() or {}
@@ -3829,12 +3829,12 @@ class EchoSubagentController:
             if action not in ("status", "collect", "steer", "handoff"):
                 return wrap_tool_output(
                     text=f"❌ Action `{action}` réservée au supérieur hiérarchique.",
-                    status={"status": "error", "action": action},
+                    status={"status": "error", "error_code": "hierarchy_forbidden", "action": action},
                 )
             if target_model_key is not None or allowed_tools is not None:
                 return wrap_tool_output(
                     text="❌ Paramètres `target_model_key` et `allowed_tools` réservés au supérieur hiérarchique.",
-                    status={"status": "error", "action": action},
+                    status={"status": "error", "error_code": "hierarchy_forbidden", "action": action},
                 )
 
         state = EchoStateManager(user_id=user_id, chat_id=chat_id)
@@ -3958,7 +3958,7 @@ class EchoSubagentController:
             if len(clean_targets) != 1:
                 return wrap_tool_output(
                     text="❌ `action='handoff'` exige exactement 1 identifiant cible dans `target_ids`.",
-                    status={"status": "error", "action": "handoff"},
+                    status={"status": "error", "error_code": "invalid_arguments", "action": "handoff"},
                 )
             caller_sid = str(caller_ctx.get("sub_sid") or "")
             raw_target = clean_targets[0]
@@ -3970,12 +3970,12 @@ class EchoSubagentController:
             if caller_sid and target_sid == caller_sid:
                 return wrap_tool_output(
                     text="❌ Auto-handoff interdit : `target_sid` doit être distinct de l'appelant.",
-                    status={"status": "error", "action": "handoff"},
+                    status={"status": "error", "error_code": "self_handoff", "action": "handoff"},
                 )
             if handoff is None:
                 return wrap_tool_output(
                     text="❌ Paramètre `handoff` (`acquis`, `ressources`, `mission`) requis pour `action='handoff'`.",
-                    status={"status": "error", "action": "handoff"},
+                    status={"status": "error", "error_code": "invalid_arguments", "action": "handoff"},
                 )
             try:
                 handoff_payload = (
@@ -3985,14 +3985,14 @@ class EchoSubagentController:
             except Exception as e:
                 return wrap_tool_output(
                     text=f"❌ Contrat `handoff` invalide : {e}",
-                    status={"status": "error", "action": "handoff"},
+                    status={"status": "error", "error_code": "invalid_arguments", "action": "handoff"},
                 )
 
             target_meta = get_subagent_meta(state, target_sid) or {}
             if target_meta.get("status") == "purged":
                 return wrap_tool_output(
                     text=f"❌ Impossible de relayer vers `{target_sid}` : session archivée (`purged`).",
-                    status={"status": "error", "action": "handoff"},
+                    status={"status": "error", "error_code": "target_purged", "action": "handoff"},
                 )
             caller_meta = get_subagent_meta(state, caller_sid) or {} if caller_sid else {}
             eff_group_id = (
@@ -4009,7 +4009,7 @@ class EchoSubagentController:
             ):
                 return wrap_tool_output(
                     text=f"❌ Relais refusé : `{target_sid}` n'appartient pas au groupe `{eff_group_id}`.",
-                    status={"status": "error", "action": "handoff"},
+                    status={"status": "error", "error_code": "hierarchy_forbidden", "action": "handoff"},
                 )
 
             count_key = f"{PHALANX_HANDOFF_COUNT_PREFIX}{eff_group_id or chat_id}"
@@ -4027,6 +4027,7 @@ class EchoSubagentController:
                         ),
                         status={
                             "status": "error",
+                            "error_code": "handoff_limit_reached",
                             "action": "handoff",
                             "handoffs_used": cur_cnt,
                         },
@@ -4141,6 +4142,7 @@ class EchoSubagentController:
                 text=f"❌ Aucun sous-agent trouvé pour `target_ids={target_ids}` (`filter_type='{filter_type}'`).",
                 status={
                     "status": "error",
+                    "error_code": "target_not_found",
                     "action": action,
                     "affected_sids": [],
                 },
@@ -4203,7 +4205,7 @@ class EchoSubagentController:
             if not directive and not target_model_key and allowed_tools is None:
                 return wrap_tool_output(
                     text="❌ `directive`, `target_model_key` ou `allowed_tools` requis pour `action='steer'`.",
-                    status={"status": "error", "action": "steer"},
+                    status={"status": "error", "error_code": "invalid_arguments", "action": "steer"},
                 )
             is_peer_steer = bool(
                 caller_ctx.get("is_subagent")
@@ -4415,15 +4417,30 @@ class EchoSubagentController:
                             s_text += p["text"]
                 summaries[sid] = s_text or "❌ Échec du résumé."
                 md += f"#### `{sid}`\n{summaries[sid]}\n\n---\n"
-            return wrap_tool_output(
-                text=md,
-                status={
+            failed_count = sum(1 for v in summaries.values() if v.startswith("❌"))
+            if failed_count == len(resolved_sids):
+                sum_status = {
+                    "status": "error",
+                    "error_code": "summarize_failed",
+                    "action": "summarize",
+                    "affected_sids": resolved_sids,
+                    "summaries": summaries,
+                }
+            elif failed_count > 0:
+                sum_status = {
+                    "status": "warning",
+                    "action": "summarize",
+                    "affected_sids": resolved_sids,
+                    "summaries": summaries,
+                }
+            else:
+                sum_status = {
                     "status": "success",
                     "action": "summarize",
                     "affected_sids": resolved_sids,
                     "summaries": summaries,
-                },
-            )
+                }
+            return wrap_tool_output(text=md, status=sum_status)
 
         # 8. ACTION : RESUME (Relance d'une nouvelle tranche supervisée fraîche, en parallèle si multi-cibles)
         if action == "resume":
@@ -4501,19 +4518,37 @@ class EchoSubagentController:
                 else:
                     per_sid[sid] = {"status": "ok"}
                     md += f"#### `{sid}`\n{r}\n\n---\n"
-            return wrap_tool_output(
-                text=md,
-                status={
+            err_sids = [
+                s for s, st in per_sid.items()
+                if isinstance(st, dict) and st.get("status") == "error"
+            ]
+            if len(err_sids) == len(resolved_sids):
+                res_status = {
+                    "status": "error",
+                    "error_code": "resume_all_failed",
+                    "action": "resume",
+                    "affected_sids": resolved_sids,
+                    "results": per_sid,
+                }
+            elif err_sids:
+                res_status = {
+                    "status": "warning",
+                    "action": "resume",
+                    "affected_sids": resolved_sids,
+                    "results": per_sid,
+                }
+            else:
+                res_status = {
                     "status": "success",
                     "action": "resume",
                     "affected_sids": resolved_sids,
                     "results": per_sid,
-                },
-            )
+                }
+            return wrap_tool_output(text=md, status=res_status)
 
         return wrap_tool_output(
             text=f"❌ Action `{action}` non reconnue.",
-            status={"status": "error", "action": action},
+            status={"status": "error", "error_code": "unknown_action", "action": action},
         )
 
     extract_response_parts_and_text = staticmethod(extract_response_parts_and_text)

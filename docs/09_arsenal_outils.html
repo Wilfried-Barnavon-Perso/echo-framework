@@ -317,10 +317,12 @@
 
       <h3>2. Décorateur <code>@echo_tool</code>, Contextes &amp; Parallélisme</h3>
       <ul>
-        <li><strong>Standardisation <code>@echo_tool</code> (<code>echo_core.py</code> v6.23.10.1)</strong> : Compatible
+        <li><strong>Standardisation <code>@echo_tool</code> (<code>echo_core.py</code> v6.31.0.1)</strong> : Compatible
           <code>async def</code> et <code>def</code>, injecte <code>__user__</code> et <code>__metadata__</code> dans
           <code>__signature__</code>, pose le garde-fou anti-réentrance <code>_ECHO_IN_TOOL_CALL</code> et centralise le
-          drainage AEC (<code>_drain_tool_aec_events</code> protégé par <code>_get_aec_drain_lock(chat_id)</code>).</li>
+          drainage AEC (<code>_drain_tool_aec_events</code> protégé par <code>_get_aec_drain_lock(chat_id)</code>),
+          ainsi que la généralisation de wrap_tool_output (HTTP int, statuts terminaux, channel_forbidden et
+          normalisation dicts/Pydantic dans _finalize_tool_result) sur les 87 méthodes publiques.</li>
         <li><strong>Propagation &amp; Gardes Headless</strong> : Propage les <code>ContextVar</code>
           <code>ECHO_SUBAGENT_CONTEXT</code> et <code>ECHO_AUTOMATION_CONTEXT</code> (avec reset garanti en
           <code>finally</code>). La fonction <code>get_headless_block_reason</code> bloque en contexte sous-agent ou

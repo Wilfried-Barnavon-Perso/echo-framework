@@ -3,16 +3,16 @@
 """
 title: ECHO Universal MCP Tool
 author: ECHO
-version: 6.26.8.1
+version: 6.31.0.1
 description: Outil universel d'interrogation et d'exécution sur l'infrastructure MCP via routage dynamique.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et _wrap_mcp_error avec error_code sur les 3 outils MCP.
 # 6.26.8.1: En-tête Accept StreamableHTTP + déballage JSON-RPC 2.0 sur /mcp et désactivation du fallback compte unique sur stdio_mcp/remote_mcp hors 'default'.  # noqa: E501
 # 6.26.7.1: Garde explicite anti-ambiguïté multi-comptes dans _fetch_credentials (refus LIMIT 1 silencieux si >1 comptes sans account_id).  # noqa: E501
 # 6.26.5.1: Ajout _get_service_schema, FALLBACK_NATIVE_TOOLS, filtrage allowed_tool_names et garde native_tools.
 # 6.11.0.1: Ajout de upload_file_to_drive (streaming 256 KiB vers /upload_drive, resolve_user_exportable_file_path) et user_required_instructions.
-# 6.7.18.1: Filtre query et formatage 1-ligne/outil dans list_mcp_functions, et contrôle strict multi-comptes dans _fetch_credentials.
 import os
 import sys
 import json
@@ -24,7 +24,7 @@ from typing import Any, AsyncIterator, Literal, Optional
 from pydantic import BaseModel
 
 sys.path.append("/app/backend/echo_libs")
-from echo_core import echo_tool  # noqa: E402
+from echo_core import echo_tool, wrap_tool_output  # noqa: E402
 from echo_events import EchoEvents  # noqa: E402
 from echo_paths import extract_clean_filename, resolve_user_exportable_file_path  # noqa: E402
 
@@ -267,6 +267,14 @@ class Tools:
             err_out["user_required_instructions"] = data["user_required_instructions"]
         return err_out
 
+    @staticmethod
+    def _wrap_mcp_error(err_dict: dict, default_code: str = "mcp_error") -> dict:
+        msg = str(err_dict.get("message") or err_dict.get("error") or "Erreur MCP.")
+        status_meta = {k: v for k, v in err_dict.items() if k not in ("error", "message")}
+        status_meta["status"] = "error"
+        status_meta.setdefault("error_code", default_code)
+        return wrap_tool_output(text=f"❌ {msg}", status=status_meta)
+
     async def _execute_broker_rpc(
         self,
         service: str,
@@ -379,10 +387,13 @@ class Tools:
         __metadata__: dict = {},
         __event_emitter__: Any = None,
         __event_call__: Any = None
-    ) -> Any:
+    ) -> dict:
         """Découvre les fonctions et schémas d'arguments exposés par un serveur MCP."""
         if not __user__:
-            return "Erreur: Contexte manquant."
+            return wrap_tool_output(
+                text="❌ Erreur: Contexte manquant.",
+                status={"status": "error", "error_code": "missing_context", "service": service, "action": "tools/list"},
+            )
 
         events = EchoEvents(__event_emitter__, __event_call__)
         await events.status(f"🌐 Routage dynamique pour l'interrogation de '{service}'...")
@@ -391,7 +402,7 @@ class Tools:
         credentials, cred_err = self._fetch_credentials(__user__["id"], service, account_id)
         if cred_err is not None:
             await events.status(f"⚠️ Accès à '{service}' : {cred_err['message'][:120]}", done=True)
-            return cred_err
+            return self._wrap_mcp_error(cred_err, default_code="credentials_error")
         rpc = {"jsonrpc": "2.0", "method": "tools/list", "id": 1}
 
         schema = await self._get_service_schema(service)
@@ -409,17 +420,21 @@ class Tools:
             if status_val == "error":
                 err_dict = self._build_error_dict(service, "tools/list", data)
                 await events.status(f"⚠️ Accès à '{service}' : {err_dict['message'][:120]}", done=True)
-                return err_dict
+                return self._wrap_mcp_error(err_dict, default_code="mcp_rpc_error")
             await events.status(f"✅ Schémas récupérés pour '{service}'.", done=True)
-            return self._format_tools_catalog(
+            catalog_text = self._format_tools_catalog(
                 data,
                 query=query,
                 allowed_tool_names=schema.get("native_tools"),
             )
+            return wrap_tool_output(
+                text=catalog_text,
+                status={"status": "success", "service": service, "action": "tools/list"},
+            )
         except Exception as e:
             err = self._format_transport_error(service, "tools/list", e)
             await events.status(f"❌ Erreur sur '{service}' : {err['message']}", done=True)
-            return err
+            return self._wrap_mcp_error(err, default_code="transport_error")
 
     @echo_tool
     async def call_mcp_function(
@@ -432,10 +447,18 @@ class Tools:
         __metadata__: dict = {},
         __event_emitter__: Any = None,
         __event_call__: Any = None
-    ) -> Any:
+    ) -> dict:
         """Exécute une fonction spécifique sur un serveur MCP via le Broker."""
         if not __user__:
-            return "Erreur: Contexte manquant."
+            return wrap_tool_output(
+                text="❌ Erreur: Contexte manquant.",
+                status={
+                    "status": "error",
+                    "error_code": "missing_context",
+                    "service": service,
+                    "action": function_name,
+                },
+            )
 
         events = EchoEvents(__event_emitter__, __event_call__)
         await events.status(f"⚙️ Exécution de la fonction '{function_name}' sur '{service}'...")
@@ -445,7 +468,7 @@ class Tools:
         credentials, cred_err = self._fetch_credentials(__user__["id"], service, account_id)
         if cred_err is not None:
             await events.status(f"⚠️ Accès à '{service}' : {cred_err['message'][:120]}", done=True)
-            return cred_err
+            return self._wrap_mcp_error(cred_err, default_code="credentials_error")
         rpc = {
             "jsonrpc": "2.0",
             "method": "tools/call",
@@ -458,14 +481,16 @@ class Tools:
         if isinstance(native_tools, list) and native_tools and function_name not in native_tools:
             msg = f"Fonction '{function_name}' non exposée par '{service}'."
             await events.status(f"⚠️ {msg}", done=True)
-            return {
-                "status": "error",
-                "error": msg,
-                "message": msg,
-                "service": service,
-                "action": function_name,
-                "allowed_functions": list(native_tools),
-            }
+            return wrap_tool_output(
+                text=f"❌ {msg}",
+                status={
+                    "status": "error",
+                    "error_code": "function_not_allowed",
+                    "service": service,
+                    "action": function_name,
+                    "allowed_functions": list(native_tools),
+                },
+            )
 
         try:
             data, status_val = await self._execute_broker_rpc(
@@ -484,13 +509,16 @@ class Tools:
                     f"⚠️ Erreur sur '{service}' ({function_name}) : {err_dict['message'][:120]}",
                     done=True,
                 )
-                return err_dict
+                return self._wrap_mcp_error(err_dict, default_code="mcp_rpc_error")
             await events.status("✅ Exécution terminée.", done=True)
-            return json.dumps(self._compact_mcp_payload(data), ensure_ascii=False)
+            return wrap_tool_output(
+                text=json.dumps(self._compact_mcp_payload(data), ensure_ascii=False),
+                status={"status": "success", "service": service, "action": function_name},
+            )
         except Exception as e:
             err = self._format_transport_error(service, function_name, e)
             await events.status(f"❌ Erreur sur '{service}' : {err['message']}", done=True)
-            return err
+            return self._wrap_mcp_error(err, default_code="transport_error")
 
     @staticmethod
     async def _iter_local_file_chunks(file_path: str, chunk_size: int = 262144) -> AsyncIterator[bytes]:
@@ -520,18 +548,20 @@ class Tools:
         __metadata__: dict = {},
         __event_emitter__: Any = None,
         __event_call__: Any = None,
-    ) -> Any:
+    ) -> dict:
         """Envoie en streaming un fichier local ECHO (Codex, /files, browserviews, registre) vers Google Drive ou OneDrive."""
         uid = str((__user__ or {}).get("id") or "").strip()
         if not __user__ or not uid or uid == "anonymous":
             msg = "Erreur: Contexte utilisateur authentifié manquant."
-            return {
-                "status": "error",
-                "error": msg,
-                "message": msg,
-                "service": service,
-                "action": "upload_file_to_drive",
-            }
+            return wrap_tool_output(
+                text=f"❌ {msg}",
+                status={
+                    "status": "error",
+                    "error_code": "missing_context",
+                    "service": service,
+                    "action": "upload_file_to_drive",
+                },
+            )
 
         events = EchoEvents(__event_emitter__, __event_call__)
         await events.status(f"☁️ Préparation de l'envoi vers '{service}'...")
@@ -546,13 +576,16 @@ class Tools:
         if not local_path:
             msg = f"Fichier local introuvable ou non exportable : '{file_ref}'."
             await events.status(f"⚠️ {msg}", done=True)
-            return {
-                "status": "error",
-                "error": msg,
-                "message": msg,
-                "service": service,
-                "action": "upload_file_to_drive",
-            }
+            return wrap_tool_output(
+                text=f"❌ {msg}",
+                status={
+                    "status": "error",
+                    "error_code": "file_not_found",
+                    "service": service,
+                    "action": "upload_file_to_drive",
+                    "file_ref": file_ref,
+                },
+            )
 
         total_size = os.path.getsize(local_path)
         target_name = (remote_filename or "").strip() or extract_clean_filename(local_path) or os.path.basename(local_path)
@@ -561,7 +594,7 @@ class Tools:
         credentials, cred_err = self._fetch_credentials(uid, service, account_id)
         if cred_err is not None:
             await events.status(f"⚠️ Accès à '{service}' : {cred_err['message'][:120]}", done=True)
-            return cred_err
+            return self._wrap_mcp_error(cred_err, default_code="credentials_error")
 
         meta_obj = {
             "service": service,
@@ -607,11 +640,19 @@ class Tools:
                     f"⚠️ Erreur sur '{service}' (upload_file_to_drive) : {err_dict['message'][:120]}",
                     done=True,
                 )
-                return err_dict
+                return self._wrap_mcp_error(err_dict, default_code="upload_error")
 
             await events.status(f"✅ Fichier '{target_name}' envoyé sur '{service}'.", done=True)
-            return json.dumps(data, ensure_ascii=False)
+            return wrap_tool_output(
+                text=json.dumps(data, ensure_ascii=False),
+                status={
+                    "status": "success",
+                    "service": service,
+                    "action": "upload_file_to_drive",
+                    "filename": target_name,
+                },
+            )
         except Exception as e:
             err = self._format_transport_error(service, "upload_file_to_drive", e)
             await events.status(f"❌ Erreur sur '{service}' : {err['message']}", done=True)
-            return err
+            return self._wrap_mcp_error(err, default_code="transport_error")

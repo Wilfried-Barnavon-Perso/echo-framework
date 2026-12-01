@@ -3,16 +3,16 @@
 """
 title: ECHO Visual Engine
 author: Wilfried BARNAVON
-version: 6.24.1.1
+version: 6.31.0.1
 description: Composant système interne : ECHO Visual Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Normalisation wrap_tool_output et error_code sur generate_rich_visualization et generate_image.
 # 6.24.1.1: Gardes headless_forbidden, missing_chat_id et invalid_arguments normalisées via wrap_tool_output dans close_image_session.
 # 6.18.23.1: Alignement de close_image_session sur close_subagent_session ('purged', rétention 1440m) et garde anti-réutilisation dans generate_image.
 # 6.14.2.1: Externalisation binaire des images générées via save_embed_binary_asset (echo-asset://) hors flux Base64.
 # 6.7.4.1: Passage intégral en override_thinking='medium' des 3 étapes (génération, réparation JSON et critique multimodal) de generate_rich_visualization.
-# 6.7.1.2: Télémétrie temps réel save_subagent_meta/mark_subagent_running sur generate_image et filtrage extract_response_parts_and_text dans _run_visual_critic.
 # MOTEURS INTÉGRÉS ET DATAFLOWS :
 # - mermaid (v11) : Syntaxe Mermaid pure
 # - echarts (v5) : JSON ECharts strict
@@ -194,7 +194,13 @@ class Tools:
 
     sub_ctx = ECHO_SUBAGENT_CONTEXT.get()
     if sub_ctx and sub_ctx.get("is_subagent"):
-      return "❌ Action refusée : `generate_rich_visualization` est strictement réservé au Modèle principal (interdit depuis un Sous-Agent headless)."
+      return wrap_tool_output(
+          text=(
+              "❌ Action refusée : `generate_rich_visualization` est strictement réservé "
+              "au Modèle principal (interdit depuis un Sous-Agent headless)."
+          ),
+          status={"status": "error", "error_code": "headless_forbidden"},
+      )
 
     await events.status(f"🧠 Rendu Visuel : Orchestration {moteur or 'Auto'}...")
 
@@ -244,7 +250,10 @@ class Tools:
         if not data:
           if candidates_history:
             break
-          return "❌ Cascade épuisée : aucun modèle disponible pour la génération visuelle."
+          return wrap_tool_output(
+              text="❌ Cascade épuisée : aucun modèle disponible pour la génération visuelle.",
+              status={"status": "error", "error_code": "cascade_exhausted"},
+          )
 
         response_text = ""
         candidates = data.get("candidates", [])
@@ -261,7 +270,7 @@ class Tools:
             break
           return wrap_tool_output(
               text="⚠️ Échec : Le modèle n'a pas généré de payload valide.",
-              status={"status": "empty_response"},
+              status={"status": "error", "error_code": "empty_response"},
           )
 
         final_moteur = fence_lang if (try_idx > 1 and fence_lang in all_engines) else moteur
@@ -459,7 +468,10 @@ class Tools:
       )
 
     except Exception as e:
-      return f"❌ Erreur lors de la génération visuelle : {str(e)}"
+      return wrap_tool_output(
+          text=f"❌ Erreur lors de la génération visuelle : {str(e)}",
+          status={"status": "error", "error_code": "visual_generation_error"},
+      )
 
   async def _load_reference_images(
     self,
@@ -537,17 +549,32 @@ class Tools:
 
     sub_ctx = ECHO_SUBAGENT_CONTEXT.get()
     if sub_ctx and sub_ctx.get("is_subagent"):
-      return "❌ Action refusée : `generate_image` est strictement réservé au Modèle principal (interdit depuis un Sous-Agent headless)."
+      return wrap_tool_output(
+          text=(
+              "❌ Action refusée : `generate_image` est strictement réservé au Modèle "
+              "principal (interdit depuis un Sous-Agent headless)."
+          ),
+          status={"status": "error", "error_code": "headless_forbidden"},
+      )
 
     if not chat_id:
-      return "❌ Contexte de session (`chat_id`) manquant."
+      return wrap_tool_output(
+          text="❌ Contexte de session (`chat_id`) manquant.",
+          status={"status": "error", "error_code": "missing_chat_id"},
+      )
 
     clean_prompt = (prompt or "").strip()
     if not clean_prompt:
-      return "❌ Le paramètre `prompt` ne peut pas être vide."
+      return wrap_tool_output(
+          text="❌ Le paramètre `prompt` ne peut pas être vide.",
+          status={"status": "error", "error_code": "invalid_arguments"},
+      )
 
     if aspect_ratio not in IMAGE_GEN_VALID_RATIOS:
-      return f"❌ Ratio `{aspect_ratio}` invalide. Valeurs autorisées : {', '.join(IMAGE_GEN_VALID_RATIOS)}."
+      return wrap_tool_output(
+          text=f"❌ Ratio `{aspect_ratio}` invalide. Valeurs autorisées : {', '.join(IMAGE_GEN_VALID_RATIOS)}.",
+          status={"status": "error", "error_code": "invalid_arguments"},
+      )
 
     sid = sub_sid.strip() if (sub_sid and sub_sid.strip()) else f"dlg_img_{uuid.uuid4().hex[:8]}"
     if not sid.startswith("dlg_img_"):
@@ -556,9 +583,12 @@ class Tools:
     state_mgr = EchoStateManager(user_id=user_id, chat_id=chat_id)
     existing_img_meta = get_subagent_meta(state_mgr, sid) or {}
     if existing_img_meta.get("status") == "purged":
-      return (
-          f"❌ Session d'imagerie `{sid}` close et archivée en lecture seule (`purged`). "
-          "Omettez `sub_sid` pour démarrer une nouvelle session."
+      return wrap_tool_output(
+          text=(
+              f"❌ Session d'imagerie `{sid}` close et archivée en lecture seule (`purged`). "
+              "Omettez `sub_sid` pour démarrer une nouvelle session."
+          ),
+          status={"status": "error", "error_code": "session_purged"},
       )
     history = state_mgr.get_thread_history(sid)
     initial_step = len(history)
@@ -571,7 +601,10 @@ class Tools:
         sid=sid,
     )
     if load_err:
-      return load_err
+      return wrap_tool_output(
+          text=load_err,
+          status={"status": "error", "error_code": "reference_image_load_error"},
+      )
 
     user_parts.append({"text": clean_prompt})
     history.append({"role": "user", "parts": user_parts})

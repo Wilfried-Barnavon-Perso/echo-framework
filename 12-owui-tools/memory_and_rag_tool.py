@@ -3,16 +3,16 @@
 """
 title: ECHO Memory & RAG Tool
 author: Wilfried BARNAVON
-version: 6.30.2.1
+version: 6.31.0.1
 description: ECHO Toolbox pour gestion RAG (Sessions & Codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Généralisation wrap_tool_output et error_code sur l'ensemble des 6 outils Qdrant/RAG.
 # 6.30.2.1: Retrait des Méta-Artéfacts de canal (is_channel_memory) et support double périmètre lecture seule search_sessions_context en contexte echo_partner (canal local via master_uid vs inter-sessions personnel via owner_uid).
 # 6.29.1.1: Isolation vectorielle Qdrant des Canaux ECHO (is_channel_memory + chat_id en echo_0, exclusion must_not hors canal/echo_partner, et filtrage search_sessions_context sur channel_id).
 # 6.5.2.1: Abaissement de la limite par défaut max_fragments de 20 à 10 extraits dans search_sessions_context.
 # 5.239.14.2: Refonte de search_sessions_context en 3 modes explicites (inventory, chronological, semantic), seuil COSINE/cosine_threshold strict, retours PAS impersonnels et horodatage ISO 8601 UTC.
-# 5.235.5.1: Filtrage automatique des recherches locales de session sur les messages de la branche active via build_branch_rag_filter.
 
 from typing import Optional, Any, Literal
 from datetime import datetime, timezone
@@ -193,14 +193,20 @@ class Tools:
         """Consigne de manière persistante un fait (`fact`) dans un Méta-Artéfact (`Profil d'Alignement` ou `Hypothèses d'Apprentissage`) avec niveau d'importance obligatoire de '1' à '5', et retourne son `memory_id`."""
         events = EchoEvents(__event_emitter__)
         if not __user__ or not __user__.get("id") or not __metadata__:
-            return "❌ Contexte manquant."
+            return wrap_tool_output(
+                text="❌ Contexte manquant.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         try:
             imp_val = int(str(importance).strip())
             if imp_val not in (1, 2, 3, 4, 5):
                 raise ValueError
         except (ValueError, TypeError):
-            return "❌ Paramètre `importance` invalide. Valeurs autorisées : '1', '2', '3', '4', '5'."
+            return wrap_tool_output(
+                text="❌ Paramètre `importance` invalide. Valeurs autorisées : '1', '2', '3', '4', '5'.",
+                status={"status": "error", "error_code": "invalid_parameter"},
+            )
 
         user_id = __user__.get("id")
         chat_id = __metadata__.get("chat_id")
@@ -220,7 +226,10 @@ class Tools:
             # Vectorisation
             vector = await EchoGeminiClient.generate_embedding(fact, "document", __user__, __metadata__, title=memory_id)
             if not vector:
-                return "❌ Échec vectorisation."
+                return wrap_tool_output(
+                    text="❌ Échec vectorisation.",
+                    status={"status": "error", "error_code": "embedding_failed"},
+                )
 
             # UUIDv5 déterministe (anti-doublons)
             point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{user_id}_{memory_id}"))
@@ -257,14 +266,26 @@ class Tools:
                     json=upsert_payload
                 )
                 if resp.status_code != 200:
-                    return f"❌ Erreur Qdrant : {resp.text}"
+                    return wrap_tool_output(
+                        text=f"❌ Erreur Qdrant : {resp.text}",
+                        status={"status": "error", "error_code": "qdrant_error"},
+                    )
                 imp_label = MEMORY_IMPORTANCE_LABELS.get(imp_val, str(imp_val))
                 if self.valves.DEBUG_MODE:
                     print(f"[ECHO-MEMORY] ✅ save_memory : {memory_id} inséré avec succès. (Tags: {tags}, Imp: {imp_val} - {imp_label})", flush=True)
-                return f"✅ Souvenir `{memory_id}` enregistré dans la base vectorielle (Niveau {imp_val} - {imp_label})."
+                return wrap_tool_output(
+                    text=(
+                        f"✅ Souvenir `{memory_id}` enregistré dans la base vectorielle "
+                        f"(Niveau {imp_val} - {imp_label})."
+                    ),
+                    status={"status": "success", "memory_id": memory_id, "importance": imp_val},
+                )
 
         except Exception as e:
-            return f"❌ Erreur : {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Erreur : {str(e)}",
+                status={"status": "error", "error_code": "internal_error"},
+            )
 
     # ==========================================================================
     # LECTURE : Recherche sémantique
@@ -287,7 +308,10 @@ class Tools:
 
         events = EchoEvents(__event_emitter__, __event_call__)
         if not __user__ or not __user__.get("id") or not __metadata__:
-            return "❌ Contexte manquant."
+            return wrap_tool_output(
+                text="❌ Contexte manquant.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         user_id = __user__.get("id")
         try:
@@ -312,7 +336,10 @@ class Tools:
                     await events.status("🧠 Recherche sémantique ciblée...")
                     vector = await EchoGeminiClient.generate_embedding(query, "query", __user__, __metadata__)
                     if not vector:
-                        return "❌ Échec vectorisation."
+                        return wrap_tool_output(
+                            text="❌ Échec vectorisation.",
+                            status={"status": "error", "error_code": "embedding_failed"},
+                        )
 
                     search_payload = {
                         "vector": vector,
@@ -326,7 +353,10 @@ class Tools:
                         json=search_payload
                     )
                     if resp.status_code != 200:
-                        return f"❌ Erreur Qdrant : {resp.text}"
+                        return wrap_tool_output(
+                            text=f"❌ Erreur Qdrant : {resp.text}",
+                            status={"status": "error", "error_code": "qdrant_error"},
+                        )
                     candidates = resp.json().get("result", [])
 
                     if not candidates:
@@ -370,7 +400,10 @@ class Tools:
                         )
 
                     await events.status("🧠 Recherche terminée.", done=True)
-                    return md
+                    return wrap_tool_output(
+                        text=md,
+                        status={"status": "success", "mode": "semantic", "count": len(reranked)},
+                    )
 
                 else:
                     # LECTURE GLOBALE CHRONOLOGIQUE
@@ -385,11 +418,17 @@ class Tools:
                         json=scroll_payload
                     )
                     if resp.status_code != 200:
-                        return f"❌ Erreur Qdrant : {resp.text}"
+                        return wrap_tool_output(
+                            text=f"❌ Erreur Qdrant : {resp.text}",
+                            status={"status": "error", "error_code": "qdrant_error"},
+                        )
 
                     points = resp.json().get("result", {}).get("points", [])
                     if not points:
-                        return "La base vectorielle des souvenirs est actuellement vide pour ce contexte."
+                        return wrap_tool_output(
+                            text="La base vectorielle des souvenirs est actuellement vide pour ce contexte.",
+                            status={"status": "success", "mode": "chronological", "results": []},
+                        )
 
                     if self.valves.DEBUG_MODE:
                         print(f"[ECHO-MEMORY] read_memory_global : {len(points)} souvenirs trouvés pour {user_id}.", flush=True)
@@ -410,10 +449,16 @@ class Tools:
                         )
 
                     await events.status("🧠 Lecture globale terminée.", done=True)
-                    return md
+                    return wrap_tool_output(
+                        text=md,
+                        status={"status": "success", "mode": "chronological", "count": len(points)},
+                    )
 
         except Exception as e:
-            return f"❌ Erreur : {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Erreur : {str(e)}",
+                status={"status": "error", "error_code": "internal_error"},
+            )
 
     # ==========================================================================
     # SUPPRESSION : Oublier un souvenir
@@ -430,7 +475,10 @@ class Tools:
         """Supprime définitivement un fait d'un Méta-Artéfact long-terme à partir de son `memory_id`."""
         events = EchoEvents(__event_emitter__)
         if not __user__ or not __user__.get("id"):
-            return "❌ Erreur : Utilisateur non identifié."
+            return wrap_tool_output(
+                text="❌ Erreur : Utilisateur non identifié.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         user_id = __user__.get("id")
         await events.status(f"🧠 Suppression du souvenir '{memory_id}'...")
@@ -447,14 +495,23 @@ class Tools:
                     json=delete_payload
                 )
                 if resp.status_code != 200:
-                    return f"❌ Erreur Qdrant : {resp.text}"
+                    return wrap_tool_output(
+                        text=f"❌ Erreur Qdrant : {resp.text}",
+                        status={"status": "error", "error_code": "qdrant_error"},
+                    )
                 await events.status("🧠 Suppression terminée.", done=True)
                 if self.valves.DEBUG_MODE:
                     print(f"[ECHO-MEMORY] ✅ forget_memory : {memory_id} supprimé avec succès.", flush=True)
-                return f"✅ Souvenir `{memory_id}` supprimé avec succès."
+                return wrap_tool_output(
+                    text=f"✅ Souvenir `{memory_id}` supprimé avec succès.",
+                    status={"status": "success", "memory_id": memory_id},
+                )
 
         except Exception as e:
-            return f"❌ Erreur : {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Erreur : {str(e)}",
+                status={"status": "error", "error_code": "internal_error"},
+            )
 
     # ==========================================================================
     # MÉMOIRE VECTORISÉE DE SESSION : Écriture + Lecture documentaire sur la session
@@ -473,7 +530,10 @@ class Tools:
         """Vectorise et sauvegarde un texte (`text`) sous l'identifiant `source_id` dans la Mémoire Vectorielle de la session."""
         events = EchoEvents(__event_emitter__, __event_call__)
         if not __user__ or not __user__.get("id") or not __metadata__:
-            return "❌ Contexte manquant."
+            return wrap_tool_output(
+                text="❌ Contexte manquant.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         user_id = __user__.get("id")
         chat_id = __metadata__.get("chat_id")
@@ -494,13 +554,19 @@ class Tools:
                 __metadata__=__metadata__
             )
             if nb_points == 0:
-                return f"❌ Échec indexation Mémoire Vectorisée de Session ({source_id}) : {err}"
+                return wrap_tool_output(
+                    text=f"❌ Échec indexation Mémoire Vectorisée de Session ({source_id}) : {err}",
+                    status={"status": "error", "error_code": "index_failed", "source_id": source_id},
+                )
             await events.status("🧠 Indexation terminée.", done=True)
             return wrap_tool_output(
                 text=f"✅ `{source_id}` indexé dans la Mémoire Vectorisée de Session ({nb_points} fragments).",
                 status={"status": "success", "source_id": source_id, "vectors": nb_points})
         except Exception as e:
-            return f"❌ Erreur : {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Erreur : {str(e)}",
+                status={"status": "error", "error_code": "internal_error"},
+            )
 
     @echo_tool
     async def delete_session_context_source(
@@ -514,7 +580,10 @@ class Tools:
         """Supprime tous les vecteurs associés à `source_id` dans la Mémoire Vectorielle de la session active."""
         events = EchoEvents(__event_emitter__, __event_call__)
         if not __user__ or not __user__.get("id") or not __metadata__:
-            return "❌ Contexte manquant."
+            return wrap_tool_output(
+                text="❌ Contexte manquant.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         user_id = __user__.get("id")
         chat_id = __metadata__.get("chat_id")
@@ -542,11 +611,20 @@ class Tools:
                     json=count_payload
                 )
                 if count_resp.status_code != 200:
-                    return f"Erreur de vérification Qdrant : {count_resp.text}"
+                    return wrap_tool_output(
+                        text=f"Erreur de vérification Qdrant : {count_resp.text}",
+                        status={"status": "error", "error_code": "qdrant_error"},
+                    )
 
                 count = count_resp.json().get("result", {}).get("count", 0)
                 if count == 0:
-                    return "Échec : Source introuvable ou isolée dans une autre session. Suppression inter-session bloquée par sécurité."
+                    return wrap_tool_output(
+                        text=(
+                            "❌ Échec : Source introuvable ou isolée dans une autre session. "
+                            "Suppression inter-session bloquée par sécurité."
+                        ),
+                        status={"status": "error", "error_code": "source_not_found", "source_id": source_id},
+                    )
 
                 delete_payload = {
                     "filter": {"must": must_filters}
@@ -556,13 +634,22 @@ class Tools:
                     json=delete_payload
                 )
                 if del_resp.status_code != 200:
-                    return f"Erreur Qdrant : {del_resp.text}"
+                    return wrap_tool_output(
+                        text=f"Erreur Qdrant : {del_resp.text}",
+                        status={"status": "error", "error_code": "qdrant_error"},
+                    )
 
                 await events.status(f"🧠 Source {source_id} supprimée.", done=True)
-                return f"Source purgée avec succès ({count} vecteurs supprimés)."
+                return wrap_tool_output(
+                    text=f"Source purgée avec succès ({count} vecteurs supprimés).",
+                    status={"status": "success", "source_id": source_id, "deleted_count": count},
+                )
 
         except Exception as e:
-            return f"Erreur lors de la suppression : {str(e)}"
+            return wrap_tool_output(
+                text=f"Erreur lors de la suppression : {str(e)}",
+                status={"status": "error", "error_code": "internal_error"},
+            )
 
     @echo_tool
     async def search_sessions_context(
@@ -586,15 +673,33 @@ class Tools:
         """Interroge la mémoire vectorielle de session (`global_search=False`) ou inter-sessions (`True`) selon `mode` : `inventory` (liste les `source_id`, leur nombre de fragments et leurs dates début/fin), `chronological` (lit les extraits par date `newest_first`/`oldest_first`), ou `semantic` (recherche par sens avec `query`, selon un palier `certainty_level` ou un seuil `cosine_threshold` si `certainty_level="COSINE"`)."""
         events = EchoEvents(__event_emitter__, __event_call__)
         if not __user__ or not __user__.get("id") or not __metadata__:
-            return "❌ Contexte manquant."
+            return wrap_tool_output(
+                text="❌ Contexte manquant.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         # --- Validation stricte du contrat d'arguments (zéro repli défensif) ---
         if mode not in ("inventory", "chronological", "semantic"):
-            return f"❌ Paramètre 'mode' invalide ('{mode}'). Valeurs autorisées : inventory, chronological, semantic."
+            return wrap_tool_output(
+                text=(
+                    f"❌ Paramètre 'mode' invalide ('{mode}'). "
+                    "Valeurs autorisées : inventory, chronological, semantic."
+                ),
+                status={"status": "error", "error_code": "invalid_parameter"},
+            )
         if max_fragments < 1:
-            return "❌ Paramètre 'max_fragments' invalide : doit être >= 1."
+            return wrap_tool_output(
+                text="❌ Paramètre 'max_fragments' invalide : doit être >= 1.",
+                status={"status": "error", "error_code": "invalid_parameter"},
+            )
         if sort_order is not None and sort_order not in ("cosine_desc", "newest_first", "oldest_first"):
-            return f"❌ Paramètre 'sort_order' invalide ('{sort_order}'). Valeurs autorisées : cosine_desc, newest_first, oldest_first."
+            return wrap_tool_output(
+                text=(
+                    f"❌ Paramètre 'sort_order' invalide ('{sort_order}'). "
+                    "Valeurs autorisées : cosine_desc, newest_first, oldest_first."
+                ),
+                status={"status": "error", "error_code": "invalid_parameter"},
+            )
 
         certainty_map = {"BROAD": 0.34, "STANDARD": 0.52, "STRICT": 0.63, "EXACT": 0.81}
         c_min = 0.52
@@ -602,42 +707,108 @@ class Tools:
 
         if mode == "inventory":
             if query and query.strip():
-                return "❌ Paramètre 'query' ABSOLUMENT INTERDIT avec mode='inventory' (mode='semantic' REQUIS pour une requête textuelle)."
+                return wrap_tool_output(
+                    text=(
+                        "❌ Paramètre 'query' ABSOLUMENT INTERDIT avec mode='inventory' "
+                        "(mode='semantic' REQUIS pour une requête textuelle)."
+                    ),
+                    status={"status": "error", "error_code": "invalid_parameter"},
+                )
             if sort_order is not None:
-                return "❌ Paramètre 'sort_order' ABSOLUMENT INTERDIT avec mode='inventory'."
+                return wrap_tool_output(
+                    text="❌ Paramètre 'sort_order' ABSOLUMENT INTERDIT avec mode='inventory'.",
+                    status={"status": "error", "error_code": "invalid_parameter"},
+                )
             if cosine_threshold is not None or certainty_level != "STANDARD":
-                return "❌ Paramètres 'certainty_level' et 'cosine_threshold' ABSOLUMENT INTERDITS hors mode='semantic'."
+                return wrap_tool_output(
+                    text=(
+                        "❌ Paramètres 'certainty_level' et 'cosine_threshold' "
+                        "ABSOLUMENT INTERDITS hors mode='semantic'."
+                    ),
+                    status={"status": "error", "error_code": "invalid_parameter"},
+                )
         elif mode == "chronological":
             if query and query.strip():
-                return "❌ Paramètre 'query' ABSOLUMENT INTERDIT avec mode='chronological' (mode='semantic' REQUIS pour une requête textuelle)."
+                return wrap_tool_output(
+                    text=(
+                        "❌ Paramètre 'query' ABSOLUMENT INTERDIT avec mode='chronological' "
+                        "(mode='semantic' REQUIS pour une requête textuelle)."
+                    ),
+                    status={"status": "error", "error_code": "invalid_parameter"},
+                )
             if sort_order == "cosine_desc":
-                return "❌ sort_order='cosine_desc' ABSOLUMENT INTERDIT avec mode='chronological' (valeurs autorisées : 'newest_first', 'oldest_first')."
+                return wrap_tool_output(
+                    text=(
+                        "❌ sort_order='cosine_desc' ABSOLUMENT INTERDIT avec mode='chronological' "
+                        "(valeurs autorisées : 'newest_first', 'oldest_first')."
+                    ),
+                    status={"status": "error", "error_code": "invalid_parameter"},
+                )
             if cosine_threshold is not None or certainty_level != "STANDARD":
-                return "❌ Paramètres 'certainty_level' et 'cosine_threshold' ABSOLUMENT INTERDITS hors mode='semantic'."
+                return wrap_tool_output(
+                    text=(
+                        "❌ Paramètres 'certainty_level' et 'cosine_threshold' "
+                        "ABSOLUMENT INTERDITS hors mode='semantic'."
+                    ),
+                    status={"status": "error", "error_code": "invalid_parameter"},
+                )
         else:  # mode == "semantic"
             if not query or not query.strip():
-                return "❌ Paramètre 'query' REQUIS en mode='semantic' (modes sans 'query' : 'inventory', 'chronological')."
+                return wrap_tool_output(
+                    text=(
+                        "❌ Paramètre 'query' REQUIS en mode='semantic' "
+                        "(modes sans 'query' : 'inventory', 'chronological')."
+                    ),
+                    status={"status": "error", "error_code": "invalid_parameter"},
+                )
             if certainty_level == "COSINE":
                 if cosine_threshold is None or not (0.0 <= float(cosine_threshold) <= 1.0):
-                    return "❌ Paramètre 'cosine_threshold' (dans [0.0, 1.0]) REQUIS lorsque certainty_level='COSINE'."
+                    return wrap_tool_output(
+                        text=(
+                            "❌ Paramètre 'cosine_threshold' (dans [0.0, 1.0]) REQUIS "
+                            "lorsque certainty_level='COSINE'."
+                        ),
+                        status={"status": "error", "error_code": "invalid_parameter"},
+                    )
                 c_min = float(cosine_threshold)
                 threshold_label = f"COSINE ({c_min:.2f})"
             elif certainty_level in certainty_map:
                 if cosine_threshold is not None:
-                    return "❌ Incohérence : certainty_level='COSINE' REQUIS lorsque 'cosine_threshold' est défini (sinon 'cosine_threshold' DOIT être omis)."
+                    return wrap_tool_output(
+                        text=(
+                            "❌ Incohérence : certainty_level='COSINE' REQUIS lorsque 'cosine_threshold' "
+                            "est défini (sinon 'cosine_threshold' DOIT être omis)."
+                        ),
+                        status={"status": "error", "error_code": "invalid_parameter"},
+                    )
                 c_min = certainty_map[certainty_level]
                 threshold_label = f"{certainty_level} ({c_min:.2f})"
             else:
-                return f"❌ Paramètre 'certainty_level' invalide ('{certainty_level}'). Valeurs autorisées : BROAD, STANDARD, STRICT, EXACT, COSINE."
+                return wrap_tool_output(
+                    text=(
+                        f"❌ Paramètre 'certainty_level' invalide ('{certainty_level}'). "
+                        "Valeurs autorisées : BROAD, STANDARD, STRICT, EXACT, COSINE."
+                    ),
+                    status={"status": "error", "error_code": "invalid_parameter"},
+                )
 
         ts_start = self._parse_iso_date(start_date, False)
         if start_date and start_date.strip() and ts_start is None:
-            return f"❌ Format 'start_date' invalide ('{start_date}'). Format ISO attendu : YYYY-MM-DD."
+            return wrap_tool_output(
+                text=f"❌ Format 'start_date' invalide ('{start_date}'). Format ISO attendu : YYYY-MM-DD.",
+                status={"status": "error", "error_code": "invalid_parameter"},
+            )
         ts_end = self._parse_iso_date(end_date, True)
         if end_date and end_date.strip() and ts_end is None:
-            return f"❌ Format 'end_date' invalide ('{end_date}'). Format ISO attendu : YYYY-MM-DD."
+            return wrap_tool_output(
+                text=f"❌ Format 'end_date' invalide ('{end_date}'). Format ISO attendu : YYYY-MM-DD.",
+                status={"status": "error", "error_code": "invalid_parameter"},
+            )
         if ts_start is not None and ts_end is not None and ts_start > ts_end:
-            return "❌ Plage temporelle invalide : 'start_date' est postérieure à 'end_date'."
+            return wrap_tool_output(
+                text="❌ Plage temporelle invalide : 'start_date' est postérieure à 'end_date'.",
+                status={"status": "error", "error_code": "invalid_parameter"},
+            )
 
         user_id = __user__.get("id")
         chat_id = __metadata__.get("chat_id")
@@ -667,7 +838,10 @@ class Tools:
                         text=f"Aucune conversation associée au tag '{clean_tag}' n'a été trouvée.",
                         status={"status": "success", "results": []})
             except Exception as e:
-                return f"❌ Erreur résolution du tag '{clean_tag}': {str(e)}"
+                return wrap_tool_output(
+                    text=f"❌ Erreur résolution du tag '{clean_tag}': {str(e)}",
+                    status={"status": "error", "error_code": "tag_resolution_failed"},
+                )
 
         scope = "globale" if global_search else "locale"
 
@@ -712,7 +886,10 @@ class Tools:
                         max_pages=max_pages,
                     )
                     if err:
-                        return err
+                        return wrap_tool_output(
+                            text=err,
+                            status={"status": "error", "error_code": "qdrant_error"},
+                        )
                     if not pts:
                         await events.status("🧠 Inventaire terminé.", done=True)
                         return wrap_tool_output(text="Aucune ressource indexée trouvée.", status={"status": "success", "results": []})
@@ -752,7 +929,10 @@ class Tools:
                         client, COLLECTION_SESSION_RAG, boundary_ids, ["text"]
                     )
                     if err:
-                        return err
+                        return wrap_tool_output(
+                            text=err,
+                            status={"status": "error", "error_code": "qdrant_error"},
+                        )
 
                     def _preview(pt_id: Any) -> str:
                         raw = (hydrated.get(pt_id) or {}).get("text", "")
@@ -776,7 +956,10 @@ class Tools:
                             )
                     md += f"\n**Tags détectés :** `{', '.join(sorted(tags_set))}`"
                     await events.status("🧠 Inventaire terminé.", done=True)
-                    return md
+                    return wrap_tool_output(
+                        text=md,
+                        status={"status": "success", "mode": "inventory", "sources_count": len(sources)},
+                    )
 
                 # --- MODE 2 : LECTURE CHRONOLOGIQUE ---
                 if mode == "chronological":
@@ -789,7 +972,10 @@ class Tools:
                         max_pages=max_pages,
                     )
                     if err:
-                        return err
+                        return wrap_tool_output(
+                            text=err,
+                            status={"status": "error", "error_code": "qdrant_error"},
+                        )
                     if not pts:
                         await events.status("🧠 Lecture chronologique terminée.", done=True)
                         return wrap_tool_output(text="Aucune information trouvée.", status={"status": "success", "results": []})
@@ -806,7 +992,10 @@ class Tools:
                         ["source_id", "timestamp", "text"],
                     )
                     if err:
-                        return err
+                        return wrap_tool_output(
+                            text=err,
+                            status={"status": "error", "error_code": "qdrant_error"},
+                        )
 
                     ordered_candidates = [
                         {"id": p["id"], "payload": hydrated.get(p["id"], p.get("payload") or {})}
@@ -824,14 +1013,20 @@ class Tools:
                         ts_str = self._format_rag_ts(pay.get("timestamp"))
                         md += f"**Source `{src}` [{ts_str}]**\n> {pay.get('text', '')}\n\n"
                     await events.status("🧠 Lecture chronologique terminée.", done=True)
-                    return md
+                    return wrap_tool_output(
+                        text=md,
+                        status={"status": "success", "mode": "chronological", "count": len(selected)},
+                    )
 
                 # --- MODE 3 : RECHERCHE SÉMANTIQUE ---
                 effective_order = sort_order or "cosine_desc"
                 await events.status(f"🧠 Recherche dans la Mémoire Vectorisée de Session ({scope})...")
                 vector = await EchoGeminiClient.generate_embedding(query, "query", __user__, __metadata__)
                 if not vector:
-                    return "❌ Échec vectorisation."
+                    return wrap_tool_output(
+                        text="❌ Échec vectorisation.",
+                        status={"status": "error", "error_code": "embedding_failed"},
+                    )
 
                 search_payload = {
                     "vector": vector,
@@ -847,7 +1042,10 @@ class Tools:
                 if resp.status_code == 404:
                     return wrap_tool_output(text="Aucune information trouvée.", status={"status": "success", "results": []})
                 if resp.status_code != 200:
-                    return f"❌ Erreur Qdrant : {resp.text}"
+                    return wrap_tool_output(
+                        text=f"❌ Erreur Qdrant : {resp.text}",
+                        status={"status": "error", "error_code": "qdrant_error"},
+                    )
 
                 results = [r for r in (resp.json().get("result") or []) if r.get("score", 0.0) >= c_min]
                 if not results:
@@ -869,7 +1067,13 @@ class Tools:
                     md += f"**Source `{src}` (Score: {r.get('score', 0.0):.2f} | {ts_str})**\n> {pay.get('text', '')}\n\n"
 
                 await events.status("🧠 Recherche RAG terminée.", done=True)
-                return md
+                return wrap_tool_output(
+                    text=md,
+                    status={"status": "success", "mode": "semantic", "count": len(selected)},
+                )
 
         except Exception as e:
-            return f"❌ Erreur : {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Erreur : {str(e)}",
+                status={"status": "error", "error_code": "internal_error"},
+            )

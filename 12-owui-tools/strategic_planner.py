@@ -3,16 +3,16 @@
 """
 title: ECHO Strategic Planner
 author: ECHO Framework
-version: 6.23.10.1
+version: 6.31.0.1
 description: Composant système interne : ECHO Strategic Planner.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 8 outils de planification.
 # 6.23.10.1: Adoption de extract_llm_response_text et rejet strict des sorties tronquées MAX_TOKENS avant écriture Git.
 # 6.20.3.1: Migration de la confirmation process_plan vers events.confirm (Markdown).
 # 6.15.0.1: Ajout de close_plan (PAS, zéro LLM, états terminaux success/partial/failed/abandoned + ## Synthèse d'exécution), Gatekeeper 1 pré-LLM dans update_plan, garde terminal dans update_tasks et parsing/remplacement borné du frontmatter YAML.
 # 6.10.0.1: Mutualisation du blocage headless/automatisation via get_headless_block_reason dans process_plan.
-# 6.7.1.1: Mise en conformité PAS des prompts et directives.
 
 import sys
 import uuid
@@ -172,14 +172,17 @@ class Tools:
         __tools__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None,
         __event_call__: Optional[Any] = None,
-    ) -> Any:
+    ) -> dict:
         """Conçoit un plan stratégique formel et sa liste de tâches dans le Codex (statut `proposed`) et retourne son `plan_id`."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
 
         if not chat_id:
-            return "❌ Erreur: Aucun chat_id détecté."
+            return wrap_tool_output(
+                text="❌ Erreur: Aucun chat_id détecté.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         await events.status("🗂️ Préparation du plan stratégique...")
 
@@ -231,7 +234,12 @@ class Tools:
 
         if not res_json:
             await events.status("❌ Échec — tous les modèles sont indisponibles.", done=True)
-            return "❌ Échec : aucun modèle disponible pour la planification."
+            return wrap_tool_output(
+                text="❌ Échec : aucun modèle disponible pour la planification.",
+                status={"status": "error", "error_code": "cascade_exhausted"},
+                model_requested=PLANNER_MODEL_BUILD,
+                model_used=model_key_used,
+            )
 
         # Extraction du texte généré
         plan_content, is_truncated, finish_reason = extract_llm_response_text(res_json)
@@ -243,7 +251,12 @@ class Tools:
             )
         if not plan_content:
             await events.status("❌ Réponse vide du planificateur.", done=True)
-            return "❌ Erreur : le planificateur n'a produit aucun contenu."
+            return wrap_tool_output(
+                text="❌ Erreur : le planificateur n'a produit aucun contenu.",
+                status={"status": "error", "error_code": "empty_llm_output"},
+                model_requested=PLANNER_MODEL_BUILD,
+                model_used=model_key_used,
+            )
 
         # Remplacement du placeholder author_model dans le frontmatter
         plan_content = plan_content.replace("{author_model}", model_key_used)
@@ -290,6 +303,7 @@ class Tools:
                  f"**Fichier :** [{filename}](codex:current:{CODEX_WORKSPACE_PLANS}/{filename})\n"
                  f"**Tâches :** [{tasks_filename}](codex:current:{CODEX_WORKSPACE_PLANS}/{tasks_filename})\n\n"
                  f"---\n\n{plan_content}",
+            status={"status": "success", "plan_id": plan_id, "plan_status": final_status},
             model_requested=PLANNER_MODEL_BUILD,
             model_used=model_key_used,
             reason=reason,
@@ -303,18 +317,24 @@ class Tools:
         __metadata__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None,
         __event_call__: Optional[Any] = None,
-    ) -> Any:
+    ) -> dict:
         """Lit le document de stratégie et la liste des tâches associés à un `plan_id`."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
 
         if not chat_id:
-            return "❌ Erreur: Aucun chat_id détecté."
+            return wrap_tool_output(
+                text="❌ Erreur: Aucun chat_id détecté.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         result = await self._read_plan_from_codex_async(user_id, chat_id, plan_id)
         if not result:
-            return f"❌ Plan `{plan_id}` introuvable dans le Codex."
+            return wrap_tool_output(
+                text=f"❌ Plan `{plan_id}` introuvable dans le Codex.",
+                status={"status": "error", "error_code": "plan_not_found", "plan_id": plan_id},
+            )
 
         plan_content = result["content"]
         tasks_filename = "tasks_" + result["filename"]
@@ -331,7 +351,10 @@ class Tools:
         )
 
         await events.status(f"📖 Plan `{plan_id}` et ses tâches lus.", done=True)
-        return full_content
+        return wrap_tool_output(
+            text=full_content,
+            status={"status": "success", "plan_id": plan_id},
+        )
 
     @echo_tool
     async def update_plan(
@@ -342,18 +365,24 @@ class Tools:
         __metadata__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None,
         __event_call__: Optional[Any] = None,
-    ) -> Any:
+    ) -> dict:
         """Révise exclusivement la stratégie d'un plan d'action au statut `proposed` (utiliser `process_plan` pour démarrer et `close_plan` pour clôturer)."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
 
         if not chat_id:
-            return "❌ Erreur: Aucun chat_id détecté."
+            return wrap_tool_output(
+                text="❌ Erreur: Aucun chat_id détecté.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         result = await self._read_plan_from_codex_async(user_id, chat_id, plan_id)
         if not result:
-            return f"❌ Plan `{plan_id}` introuvable dans le Codex."
+            return wrap_tool_output(
+                text=f"❌ Plan `{plan_id}` introuvable dans le Codex.",
+                status={"status": "error", "error_code": "plan_not_found", "plan_id": plan_id},
+            )
 
         # 1. Lecture du plan actuel et Gatekeeper 1 AVANT appel LLM
         current_content = result["content"]
@@ -362,14 +391,30 @@ class Tools:
         if current_status != "proposed":
             await events.status("⚠️ Action refusée : Le plan est verrouillé.", done=True)
             if current_status == "executing":
-                return (
-                    f"Action refusée : Le plan `{plan_id}` est verrouillé stratégiquement en cours d'exécution "
-                    f"(statut `'executing'`). Le Modèle DOIT utiliser `update_tasks` pour pointer l'avancement "
-                    f"et `close_plan` pour clôturer le plan."
+                return wrap_tool_output(
+                    text=(
+                        f"Action refusée : Le plan `{plan_id}` est verrouillé stratégiquement en cours d'exécution "
+                        f"(statut `'executing'`). Le Modèle DOIT utiliser `update_tasks` pour pointer l'avancement "
+                        f"et `close_plan` pour clôturer le plan."
+                    ),
+                    status={
+                        "status": "error",
+                        "error_code": "invalid_status",
+                        "plan_id": plan_id,
+                        "current_status": current_status,
+                    },
                 )
-            return (
-                f"Action refusée : Le plan `{plan_id}` au statut `'{current_status}'` est verrouillé définitivement. "
-                f"Le Modèle NE PEUT réviser que les plans au statut `'proposed'`."
+            return wrap_tool_output(
+                text=(
+                    f"Action refusée : Le plan `{plan_id}` au statut `'{current_status}'` est verrouillé "
+                    f"définitivement. Le Modèle NE PEUT réviser que les plans au statut `'proposed'`."
+                ),
+                status={
+                    "status": "error",
+                    "error_code": "invalid_status",
+                    "plan_id": plan_id,
+                    "current_status": current_status,
+                },
             )
 
         await events.status(f"📝 Modification du plan `{plan_id}`...")
@@ -400,7 +445,12 @@ class Tools:
 
         if not res_json:
             await events.status("❌ Échec — tous les modèles sont indisponibles.", done=True)
-            return "Échec : aucun modèle disponible pour la modification."
+            return wrap_tool_output(
+                text="Échec : aucun modèle disponible pour la modification.",
+                status={"status": "error", "error_code": "cascade_exhausted"},
+                model_requested=PLANNER_MODEL_UPDATE,
+                model_used=model_key_used,
+            )
 
         new_content, is_truncated, finish_reason = extract_llm_response_text(res_json)
         if is_truncated:
@@ -411,21 +461,46 @@ class Tools:
             )
         if not new_content:
             await events.status("❌ Réponse vide du planificateur.", done=True)
-            return "Erreur : le planificateur n'a produit aucun contenu."
+            return wrap_tool_output(
+                text="Erreur : le planificateur n'a produit aucun contenu.",
+                status={"status": "error", "error_code": "empty_llm_output"},
+                model_requested=PLANNER_MODEL_UPDATE,
+                model_used=model_key_used,
+            )
 
         new_status = self._extract_frontmatter_status(new_content)
 
         # Gatekeeper 2 : Interdiction absolue de bypass process_plan ou close_plan
         if new_status == "executing":
             await events.status("⛔ ERREUR : Tentative de démarrage illicite bloquée.", done=True)
-            return "ACTION INTERDITE : Le passage au statut 'executing' est verrouillé pour des raisons de sécurité. Le Modèle n'a pas l'autorisation d'utiliser `update_plan` pour cela. Le Modèle DOIT obligatoirement invoquer l'outil `process_plan` pour démarrer l'exécution d'un plan."
+            return wrap_tool_output(
+                text=(
+                    "ACTION INTERDITE : Le passage au statut 'executing' est verrouillé pour des raisons de sécurité. "
+                    "Le Modèle n'a pas l'autorisation d'utiliser `update_plan` pour cela. Le Modèle DOIT "
+                    "obligatoirement invoquer l'outil `process_plan` pour démarrer l'exécution d'un plan."
+                ),
+                status={
+                    "status": "error",
+                    "error_code": "action_forbidden",
+                    "plan_id": plan_id,
+                    "target_status": "executing",
+                },
+            )
 
         if new_status != "proposed":
             await events.status("⛔ ERREUR : Changement de statut non autorisé bloqué.", done=True)
-            return (
-                f"ACTION INTERDITE : La modification du statut vers '{new_status}' via `update_plan` est "
-                f"ABSOLUMENT INTERDITE. Le Modèle DOIT conserver le statut 'proposed' lors d'une révision "
-                f"et utiliser `close_plan` pour clôturer ou abandonner un plan."
+            return wrap_tool_output(
+                text=(
+                    f"ACTION INTERDITE : La modification du statut vers '{new_status}' via `update_plan` est "
+                    f"ABSOLUMENT INTERDITE. Le Modèle DOIT conserver le statut 'proposed' lors d'une révision "
+                    f"et utiliser `close_plan` pour clôturer ou abandonner un plan."
+                ),
+                status={
+                    "status": "error",
+                    "error_code": "invalid_status",
+                    "plan_id": plan_id,
+                    "target_status": new_status,
+                },
             )
 
         # Application silencieuse de la modification
@@ -462,6 +537,7 @@ class Tools:
                  f"**Modèle :** {model_key_used}\n"
                  f"**Fichier :** [{plan_filename}](codex:current:{CODEX_WORKSPACE_PLANS}/{plan_filename})\n\n"
                  f"---\n\n{new_content}",
+            status={"status": "success", "plan_id": plan_id, "plan_status": "proposed"},
             model_requested=PLANNER_MODEL_UPDATE,
             model_used=model_key_used,
             reason=reason,
@@ -476,26 +552,40 @@ class Tools:
         __metadata__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None,
         __event_call__: Optional[Any] = None,
-    ) -> Any:
+    ) -> dict:
         """Met à jour le statut des tâches (`[ ]`, `[/]`, `[x]`, `[!]`, `[-]`) dans le fichier de tâches d'un plan (`plan_id`)."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
 
         if not chat_id:
-            return "❌ Erreur: Aucun chat_id détecté."
+            return wrap_tool_output(
+                text="❌ Erreur: Aucun chat_id détecté.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         # 1. Vérifier que le plan existe pour obtenir le nom de fichier
         result = await self._read_plan_from_codex_async(user_id, chat_id, plan_id)
         if not result:
-            return f"Plan `{plan_id}` introuvable dans le Codex."
+            return wrap_tool_output(
+                text=f"Plan `{plan_id}` introuvable dans le Codex.",
+                status={"status": "error", "error_code": "plan_not_found", "plan_id": plan_id},
+            )
 
         current_status = self._extract_frontmatter_status(result["content"])
         if current_status in self._PLAN_TERMINAL_STATUSES:
             await events.status("⚠️ Action refusée : Le plan est clôturé.", done=True)
-            return (
-                f"ACTION REFUSÉE : Le plan `{plan_id}` est clôturé au statut '{current_status}'. "
-                f"La modification des tâches est ABSOLUMENT INTERDITE."
+            return wrap_tool_output(
+                text=(
+                    f"ACTION REFUSÉE : Le plan `{plan_id}` est clôturé au statut '{current_status}'. "
+                    f"La modification des tâches est ABSOLUMENT INTERDITE."
+                ),
+                status={
+                    "status": "error",
+                    "error_code": "plan_already_closed",
+                    "plan_id": plan_id,
+                    "current_status": current_status,
+                },
             )
 
         plan_filename = result["filename"]
@@ -532,7 +622,12 @@ class Tools:
 
         if not res_json:
             await events.status("❌ Échec de la mise à jour des tâches.", done=True)
-            return "Échec : aucun modèle disponible."
+            return wrap_tool_output(
+                text="Échec : aucun modèle disponible.",
+                status={"status": "error", "error_code": "cascade_exhausted"},
+                model_requested=PLANNER_MODEL_UPDATE,
+                model_used=model_key_used,
+            )
 
         new_tasks_content, is_truncated, finish_reason = extract_llm_response_text(res_json)
         if is_truncated:
@@ -543,7 +638,12 @@ class Tools:
             )
         if not new_tasks_content:
             await events.status("❌ Réponse vide pour les tâches.", done=True)
-            return "Erreur : aucune tâche générée."
+            return wrap_tool_output(
+                text="Erreur : aucune tâche générée.",
+                status={"status": "error", "error_code": "empty_llm_output"},
+                model_requested=PLANNER_MODEL_UPDATE,
+                model_used=model_key_used,
+            )
 
         # 4. Commit silencieux
         async with get_codex_lock(user_id, chat_id):
@@ -577,6 +677,7 @@ class Tools:
                  f"**Modèle :** {model_key_used}\n"
                  f"**Fichier :** [{tasks_filename}](codex:current:{CODEX_WORKSPACE_PLANS}/{tasks_filename})\n\n"
                  f"---\n\n{new_tasks_content}",
+            status={"status": "success", "plan_id": plan_id},
             model_requested=PLANNER_MODEL_UPDATE,
             model_used=model_key_used,
             reason=reason,
@@ -587,7 +688,7 @@ class Tools:
         self, plan_id: str, user_already_validated: bool = False,
         __user__: Optional[dict] = None, __metadata__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None, __event_call__: Optional[Any] = None,
-    ) -> Any:
+    ) -> dict:
         """Amorçage obligatoire déclenchant la validation et le passage d'un plan `proposed` au statut `executing` avant l'exécution de ses tâches."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
@@ -595,13 +696,19 @@ class Tools:
 
         if not chat_id:
             await events.status("❌ Erreur : Aucun chat_id détecté.", done=True)
-            return "Erreur : Aucun chat_id détecté."
+            return wrap_tool_output(
+                text="Erreur : Aucun chat_id détecté.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         # 1. Vérification d'existence
         result = await self._read_plan_from_codex_async(user_id, chat_id, plan_id)
         if not result:
             await events.status(f"❌ Erreur : Plan {plan_id} introuvable.", done=True)
-            return f"Erreur : Plan `{plan_id}` introuvable."
+            return wrap_tool_output(
+                text=f"Erreur : Plan `{plan_id}` introuvable.",
+                status={"status": "error", "error_code": "plan_not_found", "plan_id": plan_id},
+            )
 
         plan_filename = result["filename"]
         tasks_filename = "tasks_" + plan_filename
@@ -610,7 +717,16 @@ class Tools:
         current_status = self._extract_frontmatter_status(plan_content)
         if current_status != 'proposed':
             await events.status(f"⚠️ Erreur : Le statut doit être 'proposed' (actuel: {current_status}).", done=True)
-            return f"Erreur : Le plan doit être au statut 'proposed' pour être exécuté. Statut actuel: {current_status}"
+            return wrap_tool_output(
+                text=f"Erreur : Le plan doit être au statut 'proposed' pour être exécuté. "
+                     f"Statut actuel: {current_status}",
+                status={
+                    "status": "error",
+                    "error_code": "invalid_status",
+                    "plan_id": plan_id,
+                    "current_status": current_status,
+                },
+            )
 
         # 2. Modale de confirmation (Si non validé précédemment)
         block_reason = get_headless_block_reason(__metadata__)
@@ -624,7 +740,13 @@ class Tools:
             )
             if not user_confirmed:
                 await events.status(f"🛑 Lancement du plan {plan_id} refusé par l'utilisateur.", done=True)
-                return "Refus : L'Utilisateur a refusé de lancer l'exécution du plan. Le Modèle DOIT attendre les consignes de L'Utilisateur."
+                return wrap_tool_output(
+                    text=(
+                        "Refus : L'Utilisateur a refusé de lancer l'exécution du plan. "
+                        "Le Modèle DOIT attendre les consignes de L'Utilisateur."
+                    ),
+                    status={"status": "error", "error_code": "user_refused", "plan_id": plan_id},
+                )
 
         # 3. Remplacement du statut dans le frontmatter (proposed -> executing)
         new_plan_content = self._replace_frontmatter_status(plan_content, "executing")
@@ -672,7 +794,10 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
 3. ENDURANCE : Le Modèle DOIT POURSUIVRE l'exécution ininterrompue des tâches jusqu'à la finalisation intégrale du plan.
 4. CLÔTURE : Une fois la dernière tâche terminée, Le Modèle DOIT invoquer `close_plan(plan_id, final_status, execution_summary)` pour basculer le statut du plan en `success`, `partial`, `failed` ou `abandoned` ET consigner la section `## Synthèse d'exécution`.
 """
-        return directive
+        return wrap_tool_output(
+            text=directive,
+            status={"status": "success", "plan_id": plan_id, "plan_status": "executing"},
+        )
 
     @echo_tool
     async def close_plan(
@@ -684,32 +809,44 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
         __metadata__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None,
         __event_call__: Optional[Any] = None,
-    ) -> Any:
+    ) -> dict:
         """Clôture formellement un plan stratégique existant (`plan_id`) vers un statut terminal (`success`, `partial`, `failed`, `abandoned`) et consigne `## Synthèse d'exécution`."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
 
         if not chat_id:
-            return "Erreur : Aucun chat_id détecté."
+            return wrap_tool_output(
+                text="Erreur : Aucun chat_id détecté.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         final_status_norm = str(final_status or "").strip().lower()
         if final_status_norm not in self._PLAN_TERMINAL_STATUSES:
-            return (
-                f"ACTION REFUSÉE : Le statut final `{final_status}` est invalide. "
-                f"Le Modèle DOIT fournir un statut parmi : `success`, `partial`, `failed`, `abandoned`."
+            return wrap_tool_output(
+                text=(
+                    f"ACTION REFUSÉE : Le statut final `{final_status}` est invalide. "
+                    f"Le Modèle DOIT fournir un statut parmi : `success`, `partial`, `failed`, `abandoned`."
+                ),
+                status={"status": "error", "error_code": "invalid_status", "plan_id": plan_id},
             )
 
         summary_clean = str(execution_summary or "").strip()
         if not summary_clean:
-            return (
-                "ACTION REFUSÉE : Le paramètre `execution_summary` DOIT être une synthèse non vide "
-                "des résultats et actions menées."
+            return wrap_tool_output(
+                text=(
+                    "ACTION REFUSÉE : Le paramètre `execution_summary` DOIT être une synthèse non vide "
+                    "des résultats et actions menées."
+                ),
+                status={"status": "error", "error_code": "empty_summary", "plan_id": plan_id},
             )
 
         result = await self._read_plan_from_codex_async(user_id, chat_id, plan_id)
         if not result:
-            return f"Erreur : Plan `{plan_id}` introuvable dans le Codex."
+            return wrap_tool_output(
+                text=f"Erreur : Plan `{plan_id}` introuvable dans le Codex.",
+                status={"status": "error", "error_code": "plan_not_found", "plan_id": plan_id},
+            )
 
         plan_content = result["content"]
         plan_filename = result["filename"]
@@ -717,22 +854,46 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
 
         if current_status in self._PLAN_TERMINAL_STATUSES:
             await events.status("⚠️ Action refusée : Le plan est déjà clôturé.", done=True)
-            return (
-                f"ACTION REFUSÉE : Le plan `{plan_id}` est déjà clôturé au statut '{current_status}'. "
-                f"Toute nouvelle clôture est ABSOLUMENT INTERDITE."
+            return wrap_tool_output(
+                text=(
+                    f"ACTION REFUSÉE : Le plan `{plan_id}` est déjà clôturé au statut '{current_status}'. "
+                    f"Toute nouvelle clôture est ABSOLUMENT INTERDITE."
+                ),
+                status={
+                    "status": "error",
+                    "error_code": "plan_already_closed",
+                    "plan_id": plan_id,
+                    "current_status": current_status,
+                },
             )
 
         if current_status == "proposed" and final_status_norm != "abandoned":
             await events.status("⚠️ Action interdite : Exécution non amorcée.", done=True)
-            return (
-                f"ACTION INTERDITE : Un plan au statut 'proposed' NE PEUT PAS être clôturé au statut "
-                f"'{final_status_norm}' sans exécution préalable. Le Modèle DOIT invoquer `process_plan` "
-                f"pour démarrer l'exécution, ou `close_plan` avec `final_status='abandoned'` pour l'abandonner."
+            return wrap_tool_output(
+                text=(
+                    f"ACTION INTERDITE : Un plan au statut 'proposed' NE PEUT PAS être clôturé au statut "
+                    f"'{final_status_norm}' sans exécution préalable. Le Modèle DOIT invoquer `process_plan` "
+                    f"pour démarrer l'exécution, ou `close_plan` avec `final_status='abandoned'` pour l'abandonner."
+                ),
+                status={
+                    "status": "error",
+                    "error_code": "action_forbidden",
+                    "plan_id": plan_id,
+                    "current_status": current_status,
+                },
             )
 
         if current_status not in ("executing", "proposed"):
             await events.status("⚠️ Action refusée : Statut source invalide.", done=True)
-            return f"ACTION REFUSÉE : Transition impossible depuis le statut '{current_status}'."
+            return wrap_tool_output(
+                text=f"ACTION REFUSÉE : Transition impossible depuis le statut '{current_status}'.",
+                status={
+                    "status": "error",
+                    "error_code": "invalid_status",
+                    "plan_id": plan_id,
+                    "current_status": current_status,
+                },
+            )
 
         updated_content = self._replace_frontmatter_status(plan_content, final_status_norm)
         base_body = self._SYNTHESIS_SECTION_RE.sub("", updated_content).rstrip()
@@ -787,18 +948,24 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
         __metadata__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None,
         __event_call__: Optional[Any] = None,
-    ) -> Any:
+    ) -> dict:
         """Supprime définitivement un plan stratégique (`plan_id`) du Codex et du Registre Unifié."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
 
         if not chat_id:
-            return "Erreur: Aucun chat_id détecté."
+            return wrap_tool_output(
+                text="Erreur: Aucun chat_id détecté.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         result = await self._read_plan_from_codex_async(user_id, chat_id, plan_id)
         if not result:
-            return f"Plan `{plan_id}` introuvable dans le Codex."
+            return wrap_tool_output(
+                text=f"Plan `{plan_id}` introuvable dans le Codex.",
+                status={"status": "error", "error_code": "plan_not_found", "plan_id": plan_id},
+            )
 
         plan_filename = result["filename"]
         tasks_filename = "tasks_" + plan_filename
@@ -815,7 +982,10 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
 
         await events.status(f"🗑️ Plan `{plan_id}` supprimé.", done=True)
 
-        return f"Plan `{plan_id}` (`{plan_filename}`) supprimé définitivement."
+        return wrap_tool_output(
+            text=f"Plan `{plan_id}` (`{plan_filename}`) supprimé définitivement.",
+            status={"status": "success", "plan_id": plan_id},
+        )
 
     @echo_tool
     async def analyze_plan(
@@ -827,19 +997,25 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
         __metadata__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None,
         __event_call__: Optional[Any] = None,
-    ) -> Any:
+    ) -> dict:
         """Exécute un audit critique non modificateur sur la robustesse et la cohérence d'un plan (`plan_id`)."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
 
         if not chat_id:
-            return "Erreur: Aucun chat_id détecté."
+            return wrap_tool_output(
+                text="Erreur: Aucun chat_id détecté.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         # 1. Vérification d'existence
         result = await self._read_plan_from_codex_async(user_id, chat_id, plan_id)
         if not result:
-            return f"Plan `{plan_id}` introuvable."
+            return wrap_tool_output(
+                text=f"Plan `{plan_id}` introuvable.",
+                status={"status": "error", "error_code": "plan_not_found", "plan_id": plan_id},
+            )
 
         # 2. Lecture des tâches associées
         plan_content = result["content"]
@@ -877,7 +1053,12 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
 
         if not res_json:
             await events.status("❌ Échec : aucun modèle disponible pour l'analyse.", done=True)
-            return "Échec : aucun modèle disponible."
+            return wrap_tool_output(
+                text="Échec : aucun modèle disponible.",
+                status={"status": "error", "error_code": "cascade_exhausted"},
+                model_requested=PLANNER_MODEL_BUILD,
+                model_used=model_key_used,
+            )
 
         analysis_content = extract_llm_response_text(res_json)[0]
         await events.status(f"✅ Analyse du plan {plan_id} terminée.", done=True)
@@ -888,6 +1069,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
                  f"**Focus :** {focus}\n"
                  f"**Contexte additionnel :** {'Oui' if context_info else 'Non'}\n\n"
                  f"---\n\n{analysis_content}",
+            status={"status": "success", "plan_id": plan_id},
             model_requested=PLANNER_MODEL_BUILD,
             model_used=model_key_used,
             reason=reason,

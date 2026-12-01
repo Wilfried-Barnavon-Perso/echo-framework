@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.30.2.1
+version: 6.31.0.1
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Normalisation wrap_tool_output (HTTP int), _finalize_tool_result (dicts/Pydantic) et channel_forbidden.
 # 6.30.2.1: Retrait de la surcharge chan_policy dans resolve_model_policy (héritage direct UserValves / identity.db pour les canaux ECHO).
 # 6.29.1.1: Pose de ECHO_CHANNEL_CONTEXT et garde MPSI get_channel_block_reason dans @echo_tool (async/sync), priorité model_policy dans resolve_model_policy et filtrage filter_tools_for_channel dans convert_owui_tools.
 # 6.25.1.1: Injection factorisée de la clé racine "error" sur statut error/failed dans wrap_tool_output et _finalize_tool_result (qualification native Open WebUI) et exclusion dans unbox_tool_output.
 # 6.23.10.1: Troncature intra-ligne UTF-8 dans paginate_lines_window (truncated_lines) et factorisation de extract_llm_response_text, dehydrate_inline_base64_blobs et rehydrate_inline_base64_blobs.
-# 6.21.12.1: Checkpoints de compaction v2 multi-bornes (normalize_checkpoint_payload, prune_checkpoint_payload, get_session_checkpoints sans création de DB fantôme), diffusion WS echo_context_checkpoint et marquage has_earlier_messages dans EchoCompactionEngine.
 import os
 import re
 import hashlib
@@ -800,6 +800,21 @@ def wrap_tool_output(
     drainage automatique des événements AEC, et traçabilité de cascade de modèles.
     """
     s = dict(status) if status else {"status": "success"}
+    raw_st = s.get("status")
+    if isinstance(raw_st, int) and not isinstance(raw_st, bool):
+        s.setdefault("http_status", raw_st)
+        if raw_st >= 400:
+            s["status"] = "error"
+            s.setdefault("error_code", f"http_{raw_st}")
+        else:
+            s["status"] = "success"
+    elif isinstance(raw_st, str) and raw_st.strip().lower() in (
+        "critical_error",
+        "cascade_exhausted",
+        "empty_response",
+    ):
+        s.setdefault("error_code", raw_st.strip().lower())
+        s["status"] = "error"
     if model_requested or model_used:
         if model_requested:
             s["model_requested"] = model_requested
@@ -834,7 +849,12 @@ def _infer_string_status(text_str: str) -> str:
     if not isinstance(text_str, str):
         return "success"
     t = text_str.lower().strip()
-    if t.startswith(("❌", "[erreur]", "erreur", "error", "[error]", "exception")):
+    if t.startswith(("opération annulée", "[annulé]", "annulé")):
+        return "cancelled"
+    if t.startswith((
+        "❌", "[erreur]", "erreur", "error", "[error]", "exception",
+        "échec", "[échec]", "refus", "action refusée", "action interdite", "accès refusé", "blocage",
+    )):
         return "error"
     if t.startswith(("⚠️", "[attention]", "attention", "warning", "[warning]")):
         return "warning"
@@ -925,6 +945,64 @@ def _finalize_tool_result(
         )
 
     if isinstance(res, dict):
+        is_canonical = (
+            isinstance(res.get("text"), str)
+            and isinstance(res.get("status"), dict)
+            and "echo_tool_multiparts" in res
+        )
+        if not is_canonical:
+            already_drained = bool(res.pop("_aec_drained", False))
+            skip_trunc = bool(res.pop("_skip_truncation", False))
+            raw_st = res.get("status")
+            st_val = (
+                str(raw_st.get("status") or "").strip().lower()
+                if isinstance(raw_st, dict)
+                else str(raw_st or "").strip().lower()
+            )
+            is_err_dict = st_val in ("error", "failed") or (
+                "error" in res and "text" not in res and st_val not in ("success", "warning", "ok")
+            )
+            extra_meta = {
+                k: v for k, v in res.items()
+                if k not in ("text", "aec_events", "echo_tool_multiparts", "status")
+            }
+            base_st = dict(raw_st) if isinstance(raw_st, dict) else {}
+            if is_err_dict:
+                err_msg = str(
+                    res.get("text") or res.get("message") or res.get("error")
+                    or base_st.get("error") or "Tool error"
+                )
+                merged_st = {**extra_meta, **base_st, "status": "error"}
+                merged_st.setdefault("error", err_msg)
+                merged_st.setdefault("error_code", "tool_error")
+                txt_out = err_msg
+            else:
+                txt_out = (
+                    res["text"]
+                    if isinstance(res.get("text"), str)
+                    else std_json.dumps(extra_meta, option=std_json.OPT_INDENT_2).decode("utf-8")
+                )
+                merged_st = {
+                    **extra_meta,
+                    **base_st,
+                    "status": str(
+                        base_st.get("status")
+                        or (raw_st if isinstance(raw_st, str) and raw_st else "success")
+                    ),
+                }
+            out = wrap_tool_output(
+                text=txt_out,
+                status=merged_st,
+                echo_tool_multiparts=res.get("echo_tool_multiparts"),
+                user_id=uid if (not is_nested and not already_drained) else None,
+                chat_id=cid if (not is_nested and not already_drained) else None,
+                metadata=meta_dict if (not is_nested and not already_drained) else None,
+                skip_truncation=skip_trunc,
+            )
+            if res.get("aec_events") and not out.get("aec_events"):
+                out["aec_events"] = res["aec_events"]
+            out.pop("_aec_drained", False)
+            return _apply_final_spillover(out, uid, cid, is_nested, tool_name)
         already_drained = res.pop("_aec_drained", False)
         if not already_drained and not is_nested and uid and meta_dict is not None:
             aec_events = _drain_tool_aec_events(user_id=uid, chat_id=cid, metadata=meta_dict)
@@ -1047,7 +1125,17 @@ def echo_tool(func):
                 auto_token = ECHO_AUTOMATION_CONTEXT.set({"is_automation": True, "automation_id": auto_id})
             try:
                 block_reason = get_channel_block_reason(func.__name__, call_kwargs, chan_ctx) if chan_ctx else None
-                res = {"status": "error", "error": block_reason} if block_reason else await func(*args, **call_kwargs)
+                res = (
+                    wrap_tool_output(
+                        text=f"❌ {block_reason}",
+                        status={"status": "error", "error_code": "channel_forbidden", "error": block_reason},
+                        user_id=uid if not is_nested else None,
+                        chat_id=cid if not is_nested else None,
+                        metadata=meta_dict if not is_nested else None,
+                    )
+                    if block_reason
+                    else await func(*args, **call_kwargs)
+                )
             finally:
                 if auto_token is not None:
                     ECHO_AUTOMATION_CONTEXT.reset(auto_token)
@@ -1070,7 +1158,17 @@ def echo_tool(func):
                 auto_token = ECHO_AUTOMATION_CONTEXT.set({"is_automation": True, "automation_id": auto_id})
             try:
                 block_reason = get_channel_block_reason(func.__name__, call_kwargs, chan_ctx) if chan_ctx else None
-                res = {"status": "error", "error": block_reason} if block_reason else func(*args, **call_kwargs)
+                res = (
+                    wrap_tool_output(
+                        text=f"❌ {block_reason}",
+                        status={"status": "error", "error_code": "channel_forbidden", "error": block_reason},
+                        user_id=uid if not is_nested else None,
+                        chat_id=cid if not is_nested else None,
+                        metadata=meta_dict if not is_nested else None,
+                    )
+                    if block_reason
+                    else func(*args, **call_kwargs)
+                )
             finally:
                 if auto_token is not None:
                     ECHO_AUTOMATION_CONTEXT.reset(auto_token)

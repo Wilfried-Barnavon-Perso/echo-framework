@@ -3,16 +3,16 @@
 """
 title: ECHO Navigation Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.23.0.1
+version: 6.31.0.1
 description: Composant système interne : ECHO Navigation Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Généralisation wrap_tool_output et error_code normalisés sur les 7 outils Playwright.
 # 6.23.0.1: Ajout de cohort_id et propagation hiérarchique dans delegate_web_browsing, import BrowserToolDispatcher depuis echo_browser_lib.
 # 6.15.0.1: Remontée du code HTTP dans analyze_web_page et archive_web_page ; passage de get_browser_frames_history en lecture seule non destructive avec contrôle disque et métadonnées (session_id, url, http_status, action).
 # 6.13.1.1: Suppression du code mort _deploy_navigation_monitor, ajout de has_clip dans get_browser_frames_history et synchronisation SSE dans retain_browser_frame.
 # 6.7.7.1: Alignement de delegate_web_browsing sur ECHO_SUBAGENT_CHECKPOINT_TURNS (8) et ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC (120).
-# 6.7.5.1: Délégation directe de delegate_web_browsing à EchoSubagentController.run_or_resume (avec start_url et custom_dispatcher).
 
 import os
 import time
@@ -179,7 +179,10 @@ class Tools:
         u_valves = (__user__ or {}).get("valves", self.UserValves())
         
         if not await _verify_engine_status(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, u_valves, events, chat_id=chat_id):
-            return "Erreur critique : Session perdue."
+            return wrap_tool_output(
+                text="Erreur critique : Session perdue.",
+                status={"status": "error", "error_code": "invalid_url"},
+            )
 
         browser = EchoBrowserLib(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, chat_id=chat_id)
         nav_res: Any = None
@@ -222,7 +225,7 @@ class Tools:
             "generationConfig": get_generation_config(analyse_model, override_thinking="medium")
         }
         
-        data, _, _ = await EchoGeminiClient.call_cascade(
+        data, model_used, _ = await EchoGeminiClient.call_cascade(
             target_model_key=analyse_model,
             payload=payload,
             user_id=uid, metadata=__metadata__, events=events, timeout=120, include_thoughts=False
@@ -230,9 +233,24 @@ class Tools:
         
         if os.path.exists(tmp_path): os.remove(tmp_path)
 
-        _, distillate = extract_response_parts_and_text(data)
+        if data is None:
+            distillate = ""
+        else:
+            _, distillate = extract_response_parts_and_text(data)
+        if not (distillate or "").strip():
+            return wrap_tool_output(
+                text=f"❌ Échec de l'analyse pour '{query}' (aucune réponse exploitable).",
+                status={"status": "error", "error_code": "cascade_exhausted"},
+                model_requested=analyse_model,
+                model_used=model_used,
+            )
         prefix = f"[HTTP {http_status_label}] " if http_status is not None and int(http_status) >= 400 else ""
-        return f"{prefix}Résultat de l'analyse pour '{query}' :\n{distillate}"
+        return wrap_tool_output(
+            text=f"{prefix}Résultat de l'analyse pour '{query}' :\n{distillate}",
+            status={"status": "success", "url": url},
+            model_requested=analyse_model,
+            model_used=model_used,
+        )
 
     @echo_tool
     async def archive_web_page(self, url: str, __user__: Optional[dict] = None, __metadata__: Optional[dict] = None, __event_call__: Any = None, __event_emitter__: Any = None) -> dict:
@@ -247,7 +265,10 @@ class Tools:
         u_valves = (__user__ or {}).get("valves", self.UserValves())
         
         if not await _verify_engine_status(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, u_valves, events, chat_id=chat_id):
-            return "Erreur critique : Session perdue."
+            return wrap_tool_output(
+                text="Erreur critique : Session perdue.",
+                status={"status": "error", "error_code": "session_lost"},
+            )
 
         browser = EchoBrowserLib(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, chat_id=chat_id)
         nav_res: Any = None
@@ -270,8 +291,14 @@ class Tools:
 
         if not markdown_text:
             if http_status is not None:
-                return f"Erreur : Échec de l'extraction du texte (HTTP {http_status_label})."
-            return "Erreur : Échec de l'extraction du texte."
+                return wrap_tool_output(
+                    text=f"Erreur : Échec de l'extraction du texte (HTTP {http_status_label}).",
+                    status={"status": "error", "error_code": "extraction_failed", "http_status": http_status},
+                )
+            return wrap_tool_output(
+                text="Erreur : Échec de l'extraction du texte.",
+                status={"status": "error", "error_code": "extraction_failed"},
+            )
             
         domain = urllib.parse.urlparse(url).netloc.replace(".", "_") or "web_page"
         short_uuid = uuid.uuid4().hex[:6]
@@ -294,7 +321,14 @@ class Tools:
         )
         
         await events.status(f"✅ Archive {filename} sauvegardée.", done=True)
-        return f"Succès : La page {url} a été archivée physiquement ({filename}). Le processus d'ingestion vectorielle s'exécutera silencieusement en arrière-plan. Le Modèle peut poursuivre son analyse courante."
+        return wrap_tool_output(
+            text=(
+                f"Succès : La page {url} a été archivée physiquement ({filename}). "
+                "Le processus d'ingestion vectorielle s'exécutera silencieusement en arrière-plan. "
+                "Le Modèle peut poursuivre son analyse courante."
+            ),
+            status={"status": "success", "file_id": file_id, "filename": filename, "url": url},
+        )
 
     @echo_tool
     async def web_browse_reset(self, __user__: Optional[dict] = None, __metadata__: Optional[dict] = None, __event_call__: Any = None, __event_emitter__: Any = None) -> dict:
@@ -307,7 +341,16 @@ class Tools:
         browser = EchoBrowserLib(self.valves.HTTP_TIMEOUT, browser_session_id, uid, chat_id=chat_id)
         res = await browser.reset_session()
         await cleanup_expired_browserviews(uid, chat_id, force_discard_sids={browser_session_id})
-        return wrap_tool_output(text="🚀 Navigateur réinitialisé.", status=res)
+        if isinstance(res, dict) and res.get("status") == "error":
+            err_txt = res.get("message") or res.get("error") or "Échec de réinitialisation."
+            return wrap_tool_output(
+                text=f"❌ {err_txt}",
+                status={**res, "status": "error", "error_code": "browser_reset_failed"},
+            )
+        return wrap_tool_output(
+            text="🚀 Navigateur réinitialisé.",
+            status={**(res if isinstance(res, dict) else {}), "status": "success"},
+        )
 
     @echo_tool
     async def get_browser_frames_history(self, depth: Optional[int] = 10, __user__: Optional[dict] = None, __metadata__: Optional[dict] = None) -> dict:
@@ -377,11 +420,13 @@ class Tools:
 
             return wrap_tool_output(
                 text=json.dumps(history, option=json.OPT_INDENT_2).decode('utf-8'),
-                status={"status": "success"},
-                echo_tool_multiparts=nouveaux
+                status={"status": "success", "frames": nouveaux},
             )
         except Exception as e:
-            return f"❌ Erreur: {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Erreur : {str(e)}",
+                status={"status": "error", "error_code": "history_error"},
+            )
 
     @echo_tool
     async def retain_browser_frame(
@@ -396,14 +441,20 @@ class Tools:
         chat_id = (__metadata__ or {}).get("chat_id")
         uid = (__user__ or {}).get("id", "anonymous")
         if not chat_id:
-            return "❌ Contexte de session introuvable."
+            return wrap_tool_output(
+                text="❌ Contexte de session introuvable.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
         state_manager = EchoStateManager(user_id=uid, chat_id=chat_id)
         res = state_manager.get_resource(file_id)
         if not res or (
             res.get("resource_type") != "browserview"
             and not str(res.get("name") or "").endswith("_frame.jpg")
         ):
-            return f"❌ Capture navigateur `{file_id}` introuvable."
+            return wrap_tool_output(
+                text=f"❌ Capture navigateur `{file_id}` introuvable.",
+                status={"status": "error", "error_code": "not_found"},
+            )
 
         raw_meta = res.get("metadata")
         meta = {}

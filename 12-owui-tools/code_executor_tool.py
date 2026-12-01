@@ -3,16 +3,16 @@
 """
 title: ECHO Code Executor
 author: Wilfried BARNAVON
-version: 6.26.2.1
+version: 6.31.0.1
 description: Composant système interne : ECHO Code Executor (Python, Node.js, Bash & Terminaux Local/SSH).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code PAS sur code_executor/control/manage_terminal.
 # 6.26.2.1: Distinction explicite active_count vs sessions récemment terminées dans manage_terminal(action='list').
 # 6.26.0.1: Consommation SSOT de TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC (900s), TERMINAL_MAX_EXEC_TIMEOUT_SEC (3600s), TERMINAL_DEFAULT_READ_LINES (100) et TERMINAL_DEFAULT_WAIT_MS (400ms) dans manage_terminal.
 # 6.25.3.1: Refonte de manage_terminal(action="exec") en macro factorisée sur session PTY visible (_open_and_broadcast_terminal + worker_exec_in_terminal + garde agent_locked).
 # 6.25.1.1: Support symétrique mode="local"|"ssh" sur manage_terminal(action="exec") via worker_exec_local_oneshot et normalisation PAS des error_code.
-# 6.24.6.1: Consolidation de l'exécution SSH one-shot et des sessions terminales interactives (Local/SSH) dans manage_terminal via echo_terminals.
 
 # ECHO CONFIG NAME : ECHO Code Sandbox
 
@@ -154,17 +154,23 @@ class Tools:
         wait_sec: int = 0,
         __user__: Optional[dict] = None,
         __metadata__: Optional[dict] = None,
-    ) -> dict | str:
+    ) -> dict:
         """Contrôle l'état ('status'), écoute les flux stdout/stderr ('listen') ou interrompt ('kill') les processus Sandbox de la session."""
         uid, cid, sub_sid = _resolve_sandbox_identity(__user__, __metadata__)
         if not cid:
-            return "❌ Contexte de session manquant (chat_id)."
+            return wrap_tool_output(
+                text="❌ Contexte de session manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         wm = get_window_manager()
         sandbox_base = ECHO_CODING_WORKER_BASE_URL
         clean_rid = sanitize_echo_id(run_id, fallback="") if run_id else ""
         if sub_sid and clean_rid and not wm.is_run_owned_by_subagent(uid, cid, clean_rid, sub_sid):
-            return f"❌ Accès refusé : le processus `{clean_rid}` n'appartient pas au sous-agent `{sub_sid}`."
+            return wrap_tool_output(
+                text=f"❌ Accès refusé : le processus `{clean_rid}` n'appartient pas au sous-agent `{sub_sid}`.",
+                status={"status": "error", "error_code": "access_denied"},
+            )
 
         import httpx
         try:
@@ -178,7 +184,10 @@ class Tools:
                     }
                     owned_rids = sorted(rid for rid in candidate_rids if wm.is_run_owned_by_subagent(uid, cid, rid, sub_sid))
                     if not owned_rids:
-                        return "⚠️ Aucun processus Sandbox actif trouvé pour ce sous-agent."
+                        return wrap_tool_output(
+                            text="⚠️ Aucun processus Sandbox actif trouvé pour ce sous-agent.",
+                            status={"status": "warning", "reason": "no_active_process"},
+                        )
                     killed_rids: list[str] = []
                     pids: list[Any] = []
                     async with httpx.AsyncClient(timeout=10.0) as client:
@@ -196,7 +205,10 @@ class Tools:
                     if killed_rids:
                         msg = f"Processus Sandbox arrêté (run_id: {', '.join(killed_rids)} | PID: {', '.join(str(p) for p in pids)})."
                         return wrap_tool_output(text=msg, status={"status": "killed", "run_ids": killed_rids, "pids": pids})
-                    return "⚠️ Aucun processus Sandbox actif trouvé pour ce sous-agent."
+                    return wrap_tool_output(
+                        text="⚠️ Aucun processus Sandbox actif trouvé pour ce sous-agent.",
+                        status={"status": "warning", "reason": "no_active_process"},
+                    )
 
                 async with httpx.AsyncClient(timeout=10.0) as client:
                     res = await client.post(
@@ -211,7 +223,10 @@ class Tools:
                     rids = data.get("run_ids") or ([clean_rid] if clean_rid else [])
                     msg = f"Processus Sandbox arrêté (run_id: {', '.join(rids) or 'all'} | PID: {', '.join(str(p) for p in pids)})."
                     return wrap_tool_output(text=msg, status={"status": "killed", "run_ids": rids, "pids": pids})
-                return "⚠️ Aucun processus Sandbox actif trouvé pour cette cible."
+                return wrap_tool_output(
+                    text="⚠️ Aucun processus Sandbox actif trouvé pour cette cible.",
+                    status={"status": "warning", "reason": "no_active_process"},
+                )
 
             bounded_wait = max(0, min(int(wait_sec or 0), SANDBOX_LISTEN_MAX_WAIT_SEC)) if action == "listen" else 0
             out_off, err_off = wm.get_sandbox_stream_offsets(uid, cid, clean_rid) if (action == "listen" and clean_rid) else (0, 0)
@@ -229,10 +244,19 @@ class Tools:
                         clean_rid = running[0]["run_id"]
                         out_off, err_off = wm.get_sandbox_stream_offsets(uid, cid, clean_rid)
                     elif not running:
-                        return "⚠️ Aucun processus actif à écouter. Utiliser action='status' pour lister les run_id terminés."
+                        return wrap_tool_output(
+                            text=(
+                                "⚠️ Aucun processus actif à écouter. "
+                                "Utiliser action='status' pour lister les run_id terminés."
+                            ),
+                            status={"status": "warning", "reason": "no_active_process"},
+                        )
                     else:
                         rids_str = ", ".join(j["run_id"] for j in running)
-                        return f"⚠️ Plusieurs processus actifs ({rids_str}). Spécifier le paramètre run_id."
+                        return wrap_tool_output(
+                            text=f"⚠️ Plusieurs processus actifs ({rids_str}). Spécifier le paramètre run_id.",
+                            status={"status": "warning", "reason": "multiple_active_processes"},
+                        )
 
                 res = await client.get(
                     f"{sandbox_base}/status",
@@ -251,7 +275,10 @@ class Tools:
                 if sub_sid:
                     jobs = [j for j in jobs if wm.is_run_owned_by_subagent(uid, cid, j.get("run_id", ""), sub_sid)]
                 if not jobs:
-                    return "Aucun processus Sandbox enregistré dans cette session."
+                    return wrap_tool_output(
+                        text="Aucun processus Sandbox enregistré dans cette session.",
+                        status={"status": "success", "jobs": []},
+                    )
                 lines = [
                     f"- `{j['run_id']}` | Fichier: `{j['file_path']}` | État: **{j['state']}** | PID: {j['pid']} | Durée: {j['elapsed_sec']}s"
                     for j in jobs
@@ -262,7 +289,10 @@ class Tools:
                 )
 
             if data.get("status") == "not_found":
-                return f"❌ Aucun processus trouvé pour run_id='{clean_rid}'."
+                return wrap_tool_output(
+                    text=f"❌ Aucun processus trouvé pour run_id='{clean_rid}'.",
+                    status={"status": "error", "error_code": "not_found"},
+                )
 
             new_out_off = int(data.get("stdout_offset", out_off))
             new_err_off = int(data.get("stderr_offset", err_off))
@@ -293,7 +323,10 @@ class Tools:
                 },
             )
         except Exception as e:
-            return f"❌ Erreur lors du contrôle Sandbox : {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Erreur lors du contrôle Sandbox : {str(e)}",
+                status={"status": "error", "error_code": "control_error"},
+            )
 
     @echo_tool
     async def code_executor(
@@ -306,29 +339,39 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
         __metadata__: Optional[dict] = None,
-    ) -> dict | str:
+    ) -> dict:
         """Exécute un script Python (.py), Node.js (.js) ou Bash (.sh) isolé dans le workspace `sandbox` du Codex en mode synchrone (`background=False`) ou serveur détaché (`background=True`)."""
         dependencies = dependencies or []
         uid, cid, sub_sid = _resolve_sandbox_identity(__user__, __metadata__)
         if not cid:
-            return "❌ Contexte de session manquant (chat_id)."
+            return wrap_tool_output(
+                text="❌ Contexte de session manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
 
         if timeout_sec > ECHO_MAX_CODE_EXECUTION_TIMEOUT:
             err_msg = f"timeout_sec ({timeout_sec}s) dépasse la limite autorisée ({ECHO_MAX_CODE_EXECUTION_TIMEOUT}s)."
             await events.status(f"Erreur: {err_msg}", done=True)
-            return f"❌ {err_msg}"
+            return wrap_tool_output(
+                text=f"❌ {err_msg}",
+                status={"status": "error", "error_code": "timeout_exceeded"},
+            )
 
         effective_file_path = _resolve_sandbox_file_path(uid, cid, sub_sid, file_path)
         _, calls_daemon = await asyncio.to_thread(
             _inspect_sandbox_script, uid, cid, effective_file_path
         )
         if not background and calls_daemon:
-            return (
-                f"❌ Blocage prévenu : le script '{file_path}' invoque echo_monitor.expose_app() "
-                "(serveur persistant). L'exécution synchrone (background=False) est interdite pour un serveur afin de ne pas bloquer "
-                f"la session. Rappeler code_executor(file_path='{file_path}', background=True)."
+            return wrap_tool_output(
+                text=(
+                    f"❌ Blocage prévenu : le script '{file_path}' invoque echo_monitor.expose_app() "
+                    "(serveur persistant). L'exécution synchrone (background=False) est interdite "
+                    "pour un serveur afin de ne pas bloquer la session. "
+                    f"Rappeler code_executor(file_path='{file_path}', background=True)."
+                ),
+                status={"status": "error", "error_code": "daemon_requires_background"},
             )
 
         actual_timeout = timeout_sec
@@ -374,13 +417,24 @@ class Tools:
                 raise
             except httpx.RequestError:
                 wm.pop_sandbox_run_owner(uid, cid, run_id)
-                return "❌ Service Coding Worker injoignable."
+                return wrap_tool_output(
+                    text="❌ Service Coding Worker injoignable.",
+                    status={"status": "error", "error_code": "worker_unreachable"},
+                )
 
             if response.status_code != 200:
                 wm.pop_sandbox_run_owner(uid, cid, run_id)
                 err_msg = f"Erreur Worker (HTTP {response.status_code})"
                 await events.status(err_msg, done=True)
-                return wrap_tool_output(text="", status={"status": "critical_error", "code": response.status_code, "error": err_msg})
+                return wrap_tool_output(
+                    text=f"❌ {err_msg}",
+                    status={
+                        "status": "error",
+                        "error_code": "worker_http_error",
+                        "http_status": response.status_code,
+                        "error": err_msg,
+                    },
+                )
 
             worker_res = response.json()
             if background and worker_res.get("status") == "running":
@@ -562,7 +616,10 @@ class Tools:
         except Exception as e:
             wm.pop_sandbox_run_owner(uid, cid, run_id)
             wm.clear_sandbox_stream_offsets(uid, cid, run_id)
-            return f"❌ Erreur Client: {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Erreur Client: {str(e)}",
+                status={"status": "error", "error_code": "execution_error"},
+            )
 
     @echo_tool
     async def manage_terminal(

@@ -3,16 +3,16 @@
 """
 title: ECHO Resource Registry
 author: Wilfried BARNAVON
-version: 6.24.6.1
+version: 6.31.0.1
 description: Composant système interne : ECHO Resource Registry.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code dans query_registry.
 # 6.24.6.1: Prise en charge de resource_type="terminal" avec réconciliation via reconcile_chat_terminals_registry et formatage des métadonnées dans _format_resource_detail.
 # 6.13.1.1: Affichage des métadonnées clip vidéo MP4 dans _format_resource_detail pour resource_type="browserview".
 # 6.6.5.1: Prise en charge de resource_type="browserview" et affichage de ses métadonnées dans _format_resource_detail.
 # 5.235.5.1: Calcul et affichage de la provenance des ressources de session (branche active vs hors branche).
-# 5.233.0.1: Décoration @echo_tool sur query_registry et remplacement intégral des 7 appels wrap_tool_output par des retours directs.
 
 # ECHO CONFIG NAME : ECHO Registry
 
@@ -20,7 +20,7 @@ import sys
 from typing import Optional, Any, Literal
 
 sys.path.append("/app/backend/echo_libs")
-from echo_core import echo_tool, EchoCompactionEngine
+from echo_core import echo_tool, EchoCompactionEngine, wrap_tool_output
 from echo_session_gc import resource_provenance
 from echo_state_manager import EchoStateManager
 from echo_terminals import reconcile_chat_terminals_registry
@@ -51,26 +51,41 @@ class Tools:
         __metadata__: dict = {},
         __event_emitter__: Any = None,
         __event_call__: Any = None,
-    ) -> str:
+    ) -> dict:
         """Consulte l'état des ressources du Registre Unifié (fichiers, Codex, plans, médias générés, workflows N8N, URLs, navigateurs et terminaux)."""
         uid = __user__.get("id", "anonymous") if __user__ else "anonymous"
         cid = (__metadata__ or {}).get("chat_id")
 
         if not cid:
-            return "❌ Contexte manquant (chat_id)."
+            return wrap_tool_output(
+                text="❌ Contexte manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_chat_id"},
+            )
 
         # Validation Stricte centralisée
         if status and resource_type:
             from echo_constants import RESOURCE_STATUS_MAP
             valid_statuses = RESOURCE_STATUS_MAP.get(resource_type, None)
-            
+
             # Cas 1 : Le type est purement statique (pas de statut admis)
             if valid_statuses == []:
-                return f"❌ [INTERRUPTION] Le type '{resource_type}' est statique et ne gère AUCUN statut. Retirez l'argument 'status'."
-                
+                return wrap_tool_output(
+                    text=(
+                        f"❌ [INTERRUPTION] Le type '{resource_type}' est statique et ne gère AUCUN statut. "
+                        "Retirez l'argument 'status'."
+                    ),
+                    status={"status": "error", "error_code": "static_resource_type"},
+                )
+
             # Cas 2 : Le statut fourni n'existe pas pour ce type
             if valid_statuses and status not in valid_statuses:
-                return f"❌ [INTERRUPTION] Mismatch type/status. Pour '{resource_type}', les statuts autorisés sont : {valid_statuses}."
+                return wrap_tool_output(
+                    text=(
+                        f"❌ [INTERRUPTION] Mismatch type/status. Pour '{resource_type}', "
+                        f"les statuts autorisés sont : {valid_statuses}."
+                    ),
+                    status={"status": "error", "error_code": "invalid_status_for_type"},
+                )
 
         session_state = EchoStateManager(user_id=uid, chat_id=cid)
         global_state = EchoStateManager(user_id=uid)
@@ -92,8 +107,14 @@ class Tools:
             else:
                 resource = global_state.get_resource(resource_id)
             if not resource:
-                return f"❌ Ressource `{resource_id}` introuvable."
-            return self._format_resource_detail(resource)
+                return wrap_tool_output(
+                    text=f"❌ Ressource `{resource_id}` introuvable.",
+                    status={"status": "error", "error_code": "resource_not_found"},
+                )
+            return wrap_tool_output(
+                text=self._format_resource_detail(resource),
+                status={"status": "success", "resource_id": resource_id},
+            )
 
         # Mode liste : filtres combinés avec fusion session + global
         resources = []
@@ -121,7 +142,10 @@ class Tools:
             if search_term:
                 filters.append(f"search={search_term}")
             filter_str = ", ".join(filters) if filters else "aucun filtre"
-            return f"Aucune ressource trouvée ({filter_str})."
+            return wrap_tool_output(
+                text=f"Aucune ressource trouvée ({filter_str}).",
+                status={"status": "success", "count": 0},
+            )
 
         # Formatage en tableau compact
         lines = [f"**{len(resources)} ressource(s) trouvée(s)**\n"]
@@ -134,7 +158,10 @@ class Tools:
                 f"| `{r['id']}` | {r['name'][:60]} | {r['resource_type']} | {r['status']} | `{loc}` | {r.get('mime') or '—'} | {prov_lbl} |"
             )
 
-        return "\n".join(lines)
+        return wrap_tool_output(
+            text="\n".join(lines),
+            status={"status": "success", "count": len(resources)},
+        )
 
     @staticmethod
     def _format_resource_detail(r: dict) -> str:

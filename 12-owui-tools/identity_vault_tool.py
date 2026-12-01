@@ -3,23 +3,23 @@
 """
 title: ECHO Identity Vault Tool
 author: ECHO
-version: 6.26.7.1
+version: 6.31.0.1
 description: Outil permettant à l'Agent de gérer le Identity Vault (ajout/suppression de serveurs distants ou N8N).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 3 outils du Coffre.
 # 6.26.7.1: Annonce academic Open Data dans catalogue, message list_identities(academic) et masquage KV_SECRET_FIELD_IDS.  # noqa: E501
 # 6.26.5.1: Masquage SAFE_PUBLIC_VAULT_FIELD_IDS, remote_mcp/stdio_mcp, libellés n8n_workflows et raise_on_error=True.
 # 6.20.3.1: Migration des confirmations manage_identity (add/update/delete) vers events.confirm (Markdown).
 # 6.10.0.1: Mutualisation du blocage headless/automatisation via get_headless_block_reason dans manage_identity.
-# 5.233.0.1: Généralisation de l'encapsulation @echo_tool sur les 3 outils et typage du schéma de sortie IdentityServicesCatalogOutput.
 import sys
 import json
-from typing import Any, Dict, List, Literal, Union
+from typing import Any, Dict, List, Literal
 from pydantic import BaseModel
 
 sys.path.append("/app/backend/echo_libs")
-from echo_core import echo_tool  # noqa: E402
+from echo_core import echo_tool, wrap_tool_output  # noqa: E402
 from echo_state_manager import (  # noqa: E402
     EchoStateManager,
     KV_SECRET_FIELD_IDS,
@@ -51,10 +51,13 @@ class Tools:
         self,
         category_filter: Literal["all", "mcp_native", "mcp_resident", "mcp_ephemeral", "mcp_remote", "orchestration", "uncategorized"] = "all",
         __user__: dict = None
-    ) -> Union[IdentityServicesCatalogOutput, str]:
+    ) -> dict:
         """Liste le catalogue des services disponibles et configurés dans l'Identity Vault."""
         if not __user__:
-            return "Erreur: Auth requise."
+            return wrap_tool_output(
+                text="❌ Erreur : Authentification requise.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         import httpx
         schemas = {}
@@ -111,19 +114,32 @@ class Tools:
             "uncategorized": "Autres services et leurs identifiants, non catégorisés"
         }
 
-        return IdentityServicesCatalogOutput(
+        catalog_dict = IdentityServicesCatalogOutput(
             categories_services=categories_dict,
             services_disponibles_via_mcp_broker=available_services_list,
-            services_avec_identites_configurees=configured_services
+            services_avec_identites_configurees=configured_services,
+        ).model_dump()
+        return wrap_tool_output(
+            text=json.dumps(catalog_dict, ensure_ascii=False, indent=2),
+            status={"status": "success", "category_filter": category_filter, **catalog_dict},
         )
 
     @echo_tool
-    async def list_identities(self, service: str, __user__: dict = None) -> str:
+    async def list_identities(self, service: str, __user__: dict = None) -> dict:
         """Liste les comptes et identifiants configurés pour un service spécifique de l'Identity Vault."""
         if not __user__:
-            return "Erreur: Utilisateur inconnu."
+            return wrap_tool_output(
+                text="❌ Erreur : Utilisateur inconnu.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
         if not service:
-            return "Erreur: L'argument 'service' est strictement requis. Invoquez 'list_identities_services' en cas de doute."
+            return wrap_tool_output(
+                text=(
+                    "❌ Erreur : L'argument 'service' est strictement requis. "
+                    "Invoquez 'list_identities_services' en cas de doute."
+                ),
+                status={"status": "error", "error_code": "missing_service"},
+            )
         state = self._init_vault(__user__["id"])
         rows = state.list_vault_credentials(service)
 
@@ -140,12 +156,21 @@ class Tools:
 
         if not result:
             if service == "academic":
-                return (
-                    "[academic] Connecteur Open Data actif nativement sans identifiant requis "
-                    "(utilisez directement list_mcp_functions / call_mcp_function)."
+                return wrap_tool_output(
+                    text=(
+                        "[academic] Connecteur Open Data actif nativement sans identifiant requis "
+                        "(utilisez directement list_mcp_functions / call_mcp_function)."
+                    ),
+                    status={"status": "success", "service": service},
                 )
-            return f"Aucun compte trouvé pour '{service}'."
-        return f"[{service}] " + ", ".join(result)
+            return wrap_tool_output(
+                text=f"Aucun compte trouvé pour '{service}'.",
+                status={"status": "success", "service": service},
+            )
+        return wrap_tool_output(
+            text=f"[{service}] " + ", ".join(result),
+            status={"status": "success", "service": service},
+        )
 
     @echo_tool
     async def manage_identity(
@@ -158,13 +183,29 @@ class Tools:
         __metadata__: dict = None,
         __event_emitter__: Any = None,
         __event_call__: Any = None
-    ) -> str:
+    ) -> dict:
         """Ajoute (`add`), met à jour (`update`) ou supprime (`delete`) une identité dans l'Identity Vault après accord utilisateur."""
         if not __user__:
-            return "Erreur: Contexte OWUI manquant."
+            return wrap_tool_output(
+                text="❌ Erreur : Contexte OWUI manquant.",
+                status={
+                    "status": "error",
+                    "error_code": "missing_context",
+                    "service": service,
+                    "account_id": account_id,
+                },
+            )
         block_reason = get_headless_block_reason(__metadata__)
         if block_reason:
-            return f"Erreur : {block_reason}"
+            return wrap_tool_output(
+                text=f"❌ Erreur : {block_reason}",
+                status={
+                    "status": "error",
+                    "error_code": "headless_forbidden",
+                    "service": service,
+                    "account_id": account_id,
+                },
+            )
 
         events = EchoEvents(__event_emitter__, __event_call__)
 
@@ -227,7 +268,15 @@ class Tools:
             user_consent = await events.confirm("Demande d'autorisation système", msg_md)
 
             if not user_consent:
-                return "Opération annulée : L'utilisateur a refusé la modification."
+                return wrap_tool_output(
+                    text="Opération annulée : L'utilisateur a refusé la modification.",
+                    status={
+                        "status": "cancelled",
+                        "error_code": "user_cancelled",
+                        "service": service,
+                        "account_id": account_id,
+                    },
+                )
 
             state = self._init_vault(__user__["id"])
             try:
@@ -235,8 +284,25 @@ class Tools:
                     service, account_id, credentials_json, raise_on_error=True
                 )
             except Exception as exc:
-                return f"Erreur lors de la mise à jour du Coffre ({service}/{account_id}) : {exc}"
-            return f"Succès: Source '{account_id}' ({service}) configurée avec succès."
+                return wrap_tool_output(
+                    text=f"❌ Erreur lors de la mise à jour du Coffre ({service}/{account_id}) : {exc}",
+                    status={
+                        "status": "error",
+                        "error_code": "vault_error",
+                        "action": action,
+                        "service": service,
+                        "account_id": account_id,
+                    },
+                )
+            return wrap_tool_output(
+                text=f"Succès: Source '{account_id}' ({service}) configurée avec succès.",
+                status={
+                    "status": "success",
+                    "action": action,
+                    "service": service,
+                    "account_id": account_id,
+                },
+            )
 
         elif action == "delete":
             if service in ("remote_mcp", "stdio_mcp"):
@@ -257,13 +323,47 @@ class Tools:
             user_consent = await events.confirm("Action Destructive Requise", msg_md)
 
             if not user_consent:
-                return "Opération annulée : L'utilisateur a refusé la suppression."
+                return wrap_tool_output(
+                    text="Opération annulée : L'utilisateur a refusé la suppression.",
+                    status={
+                        "status": "cancelled",
+                        "error_code": "user_cancelled",
+                        "service": service,
+                        "account_id": account_id,
+                    },
+                )
 
             state = self._init_vault(__user__["id"])
             try:
                 state.delete_vault_credential(service, account_id, raise_on_error=True)
             except Exception as exc:
-                return f"Erreur lors de la mise à jour du Coffre ({service}/{account_id}) : {exc}"
-            return f"Succès: Source '{account_id}' supprimée."
+                return wrap_tool_output(
+                    text=f"❌ Erreur lors de la mise à jour du Coffre ({service}/{account_id}) : {exc}",
+                    status={
+                        "status": "error",
+                        "error_code": "vault_error",
+                        "action": action,
+                        "service": service,
+                        "account_id": account_id,
+                    },
+                )
+            return wrap_tool_output(
+                text=f"Succès: Source '{account_id}' supprimée.",
+                status={
+                    "status": "success",
+                    "action": action,
+                    "service": service,
+                    "account_id": account_id,
+                },
+            )
 
-        return "Erreur: action invalide (utiliser add, update, ou delete)."
+        return wrap_tool_output(
+            text="❌ Erreur : action invalide (utiliser add, update, ou delete).",
+            status={
+                "status": "error",
+                "error_code": "invalid_action",
+                "action": action,
+                "service": service,
+                "account_id": account_id,
+            },
+        )

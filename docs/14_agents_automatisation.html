@@ -193,8 +193,8 @@
       <summary>Dossier d'Ingénierie : EchoSubagentController (11 Moteurs), Orchestration Delphi/Critique, N8N, MCP
         Broker &amp; AEAD</summary>
 
-      <h3>1. Contrôleur Unifié des Sous-Agents (<code>echo_subagent_hub.py</code> v6.23.3.1 &amp;
-        <code>agent_engine_tool.py</code> v6.23.0.1)</h3>
+      <h3>1. Contrôleur Unifié des Sous-Agents (<code>echo_subagent_hub.py</code> v6.31.0.1 &amp;
+        <code>agent_engine_tool.py</code> v6.31.0.1)</h3>
       <ul>
         <li><strong>Registre SSOT (11 moteurs)</strong> : <code>ECHO_SUBAGENT_ENGINES_REGISTRY</code> dans
           <code>echo_constants.py</code> (v6.24.0.1) répertorie <code>delegate</code>, <code>council</code>,
@@ -215,12 +215,12 @@
           <code>control_subagents</code> (<code>status</code>, <code>collect</code>, <code>steer</code>,
           <code>resume</code> parallèle, <code>suspend</code>, <code>kill</code>, <code>summarize</code>,
           <code>close</code>, <code>purge_now</code>), et <code>ask_data_broker</code>
-          (<code>delegate_to_data_broker.py</code> v6.23.0.1). Côté UI : <code>EchoCognitionTab.svelte</code> et routeur
+          (<code>delegate_to_data_broker.py</code> v6.31.0.1). Côté UI : <code>EchoCognitionTab.svelte</code> et routeur
           lecture/pilotage <code>routers/cognition.py</code> (v6.21.9.1, temps réel poussé par
           <code>echo_cognition_update</code> sur <code>/echo/v1/wm/ws</code>).</li>
       </ul>
 
-      <h3>2. Conseil Delphi V2, Phalanges Multi-Niveaux &amp; Skills (<code>agent_orchestration_tool.py</code> v6.23.1.1
+      <h3>2. Conseil Delphi V2, Phalanges Multi-Niveaux &amp; Skills (<code>agent_orchestration_tool.py</code> v6.31.0.1
         &amp; <code>echo_skills.py</code> v5.231.20.1)</h3>
       <ul>
         <li><strong><code>consult_council</code> (Delphi V2)</strong> : Jusqu'à <code>COUNCIL_MAX_SKILLS = 7</code>
@@ -246,7 +246,7 @@
           <code>EchoSkills.svelte</code>.</li>
       </ul>
 
-      <h3>3. Orchestration N8N (<code>n8n_orchestrator_tool.py</code> v6.24.2.1 &amp; <code>26-docker-n8n-worker</code>)
+      <h3>3. Orchestration N8N (<code>n8n_orchestrator_tool.py</code> v6.31.0.1 &amp; <code>26-docker-n8n-worker</code>)
       </h3>
       <ul>
         <li><strong>5 outils</strong> : <code>manage_n8n_template</code> (<code>create</code>, <code>update</code>,
@@ -264,7 +264,7 @@
         </li>
       </ul>
 
-      <h3>4. MCP Broker &amp; Identity Vault (<code>echo_mcp_tool.py</code> v6.26.8.1, <code>23-docker-mcp-broker</code>
+      <h3>4. MCP Broker &amp; Identity Vault (<code>echo_mcp_tool.py</code> v6.31.0.1, <code>23-docker-mcp-broker</code>
         &amp; <code>echo_crypto.py</code> v6.22.1.1)</h3>
       <ul>
         <li><strong>Proxy &amp; Providers (<code>server.py</code> v6.26.12.1, <code>m5_providers.py</code> v6.11.0.1,
@@ -286,7 +286,7 @@
           <code>academic</code> (arXiv, Semantic Scholar, World Bank) actif en Open Data pur hors Coffre. Transfert Cloud
           <code>upload_file_to_drive</code> en streaming résumable par tranches PPCM de <strong>5 MiB</strong> (jusqu'à
           4 Go). Routage automatique des fichiers téléchargés vers <code>25-docker-download-broker</code>.</li>
-        <li><strong>Chiffrement AEAD du Coffre (<code>identity_vault_tool.py</code> v6.26.7.1 &amp;
+        <li><strong>Chiffrement AEAD du Coffre (<code>identity_vault_tool.py</code> v6.31.0.1 &amp;
             <code>routers/vault.py</code> v6.26.6.1)</strong> : Chiffrement applicatif au niveau champ
           <strong>AES-256-GCM</strong> (<code>enc:v1:&lt;nonce_b64&gt;:&lt;ciphertext_b64&gt;:&lt;tag_b64&gt;</code>)
           dans <code>identity.db::identity_vault</code>, clé par utilisateur dérivée via <strong>HKDF-SHA256</strong>

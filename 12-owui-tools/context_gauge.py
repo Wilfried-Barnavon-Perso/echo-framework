@@ -3,11 +3,12 @@
 """
 title: ECHO Context Gauge
 author: Wilfried BARNAVON
-version: 5.235.5.1
+version: 6.31.0.1
 description: Composant système interne : ECHO Context Gauge.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Généralisation wrap_tool_output (-> dict), statut warning/missing_db et error_code dans get_context_load.
 # 5.235.5.1: Suppression du repli identity.db et lecture exclusive des stats de contexte dans session.db.
 # 5.233.0.1: Décoration @echo_tool sur get_context_load et simplification des retours wrap_tool_output.
 # 5.229.0.0: Compression radicale des docstrings (externalisation vers tool_guides).
@@ -45,7 +46,7 @@ class Tools:
         __metadata__: dict = None,
         __event_emitter__: Any = None,
         __event_call__: Any = None
-    ) -> str:
+    ) -> dict:
         """Mesure le taux d'occupation de la fenêtre de contexte (tokens utilisés et statut SAFE/WARNING/CRITICAL)."""
         limit = self.valves.context_limit
         real_stats = None
@@ -53,20 +54,23 @@ class Tools:
         user_id = __user__.get("id")
 
         if not user_id:
-            return "❌ Erreur : Impossible d'identifier l'utilisateur."
+            return wrap_tool_output(
+                text="❌ Erreur : Impossible d'identifier l'utilisateur.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         try:
             chat_id = (__metadata__ or {}).get("chat_id")
             if not chat_id:
                 return wrap_tool_output(
                     text=f"⚠️ Métrique indisponible : Pas de session active pour `{user_id}`.",
-                    status={"status": "missing_db"},
+                    status={"status": "warning", "reason": "missing_db"},
                 )
             session_db = get_echo_session_path(user_id, chat_id, "db")
             if not os.path.exists(session_db):
                 return wrap_tool_output(
                     text=f"⚠️ Métrique indisponible : Pas de session active pour `{user_id}`.",
-                    status={"status": "missing_db"},
+                    status={"status": "warning", "reason": "missing_db"},
                 )
             real_stats = EchoStateManager(user_id=user_id, chat_id=chat_id).get_last_context_stats()
             source = "DB_SESSION"
@@ -77,7 +81,10 @@ class Tools:
             )
 
         if not real_stats:
-             return wrap_tool_output(text=f"⚠️ Aucune donnée de session pour `{user_id}`.", status={"status": "no_data"})
+            return wrap_tool_output(
+                text=f"⚠️ Aucune donnée de session pour `{user_id}`.",
+                status={"status": "warning", "reason": "no_data"},
+            )
 
         est_tokens = real_stats.get("totalTokenCount", 0)
         p_tok = real_stats.get("promptTokenCount", 0)
@@ -101,4 +108,7 @@ class Tools:
             }
         }
             
-        return json.dumps(payload, option=json.OPT_INDENT_2).decode('utf-8')
+        return wrap_tool_output(
+            text=json.dumps(payload, option=json.OPT_INDENT_2).decode("utf-8"),
+            status={"status": "success", **payload},
+        )

@@ -3,16 +3,16 @@
 """
 title: ECHO N8N Orchestrator
 author: ECHO
-version: 6.26.12.1
+version: 6.31.0.1
 description: Outil agentique de cycle de vie et d'exécution N8N (Phase 2 & 3). Refactorisation institutionnelle et N8N Grapher.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Généralisation wrap_tool_output (-> dict) sur les 5 outils N8N.
 # 6.26.12.1: Orientation MPSI mise à jour vers 'Espace de travail → Coffre & Identité' dans _check_secrets.
 # 6.26.5.1: Guidance MPSI vers Coffre & Identité dans _check_secrets et prise en charge api_key dans _extract_raw_n8n_secret.
 # 6.24.2.1: Priorité execution_failed sur payload_too_large en run_oneshot(sync=True) avec troncature Head+Tail UTF-8 (_truncate_sync_error_logs).
 # 6.24.1.1: Ajout de manage_n8n_workflow(action="stop", execution_id=...) non-destructif et normalisation intégrale des retours d'erreur via _n8n_error et wrap_tool_output.
-# 6.24.0.1: Consolidation polymorphe en manage_n8n_template, manage_n8n_workflow et n8n_hub (5 outils) avec gardes PAS et masquage Vault.
 
 import sys
 import asyncio
@@ -78,7 +78,7 @@ class Tools:
         content: Optional[str] = None,
         __user__: dict = None,
         __metadata__: dict = None,
-    ) -> dict | str:
+    ) -> dict:
         """Gère le cycle de vie des templates N8N globaux (`create`, `update`, `delete`) sous `template_id`."""
         if not __user__ or "id" not in __user__:
             return self._n8n_error("Erreur : Utilisateur non identifié.", error_code="missing_context")
@@ -98,7 +98,10 @@ class Tools:
                 await asyncio.to_thread(path.unlink)
                 state = EchoStateManager(user_id=uid)
                 state.delete_resource(template_id)
-                return f"Succès : Template '{template_id}' supprimé."
+                return wrap_tool_output(
+                    text=f"Succès : Template '{template_id}' supprimé.",
+                    status={"status": "success", "template_id": template_id, "action": "delete"},
+                )
             return self._n8n_error(f"Erreur : Le template '{template_id}' n'existe pas.", error_code="not_found")
 
         if not isinstance(content, str) or not content.strip():
@@ -121,7 +124,10 @@ class Tools:
                     storage_path=str(path),
                     mime="application/json",
                 )
-                return f"Succès : Template '{template_id}' créé."
+                return wrap_tool_output(
+                    text=f"Succès : Template '{template_id}' créé.",
+                    status={"status": "success", "template_id": template_id, "action": "create"},
+                )
             except Exception as e:
                 return self._n8n_error(f"Erreur lors de la création : {str(e)}", error_code="execution_error")
 
@@ -134,7 +140,10 @@ class Tools:
 
             state = EchoStateManager(user_id=uid)
             state.update_resource_fields(template_id, name=parsed.get("name", template_id))
-            return f"Succès : Template '{template_id}' modifié."
+            return wrap_tool_output(
+                text=f"Succès : Template '{template_id}' modifié.",
+                status={"status": "success", "template_id": template_id, "action": "update"},
+            )
         except Exception as e:
             return self._n8n_error(f"Erreur lors de la modification : {str(e)}", error_code="execution_error")
 
@@ -255,7 +264,7 @@ class Tools:
         execution_id: Optional[str] = None,
         __user__: dict = None,
         __metadata__: dict = None,
-    ) -> dict | str:
+    ) -> dict:
         """Gère le cycle de vie et l'exécution des workflows N8N de session (`prepare`, `update`, `stop`, `delete`, `run_oneshot`, `deploy_daemon`)."""
         if not __user__ or "id" not in __user__:
             return self._n8n_error("Erreur : Utilisateur non identifié.", error_code="missing_context")
@@ -308,7 +317,10 @@ class Tools:
                     storage_path=str(path),
                     mime="application/json",
                 )
-                return f"Succès : Workflow préparé localement. n8n_workflow_id={wf_id}"
+                return wrap_tool_output(
+                    text=f"Succès : Workflow préparé localement. n8n_workflow_id={wf_id}",
+                    status={"status": "success", "n8n_workflow_id": wf_id, "action": "prepare"},
+                )
             except Exception as e:
                 return self._n8n_error(f"Erreur : {str(e)}", error_code="execution_error")
 
@@ -413,7 +425,10 @@ class Tools:
 
                 state = EchoStateManager(user_id=uid, chat_id=cid)
                 state.update_resource_fields(wf_id_clean, name=parsed.get("name", wf_id_clean))
-                return f"Succès : Workflow {wf_id_clean} modifié."
+                return wrap_tool_output(
+                    text=f"Succès : Workflow {wf_id_clean} modifié.",
+                    status={"status": "success", "n8n_workflow_id": wf_id_clean, "action": "update"},
+                )
             except Exception as e:
                 return self._n8n_error(f"Erreur : {str(e)}", error_code="execution_error")
 
@@ -474,7 +489,10 @@ class Tools:
                 except Exception as e:
                     logs.append(f"Avertissement lors de la purge des fichiers: {e}")
 
-                return "\n".join(logs)
+                return wrap_tool_output(
+                    text="\n".join(logs),
+                    status={"status": "success", "n8n_workflow_id": wf_id_clean, "action": "delete"},
+                )
             return self._n8n_error("Erreur : Workflow introuvable.", error_code="not_found")
 
         if action == "run_oneshot":
@@ -543,7 +561,21 @@ class Tools:
                                 status={"status": "success"},
                             )
                         exec_id = res.get("execution_id", "inconnu")
-                        return f"[N8N EXECUTION : ASYNCHRONE DÉMARRÉE]\nL'exécution de la tâche (ID: {exec_id}) a bien été lancée en tâche de fond.\n\n[INFO SYSTEM] Le workflow N8N tourne en arrière-plan. Ses résultats (et ses logs stdout/stderr) seront écrits dans des fichiers qui seront automatiquement ingérés dès la fin du traitement. Le Modèle PEUT passer à la tâche suivante."
+                        return wrap_tool_output(
+                            text=(
+                                f"[N8N EXECUTION : ASYNCHRONE DÉMARRÉE]\n"
+                                f"L'exécution de la tâche (ID: {exec_id}) a bien été lancée en tâche de fond.\n\n"
+                                "[INFO SYSTEM] Le workflow N8N tourne en arrière-plan. Ses résultats "
+                                "(et ses logs stdout/stderr) seront écrits dans des fichiers qui seront "
+                                "automatiquement ingérés dès la fin du traitement. "
+                                "Le Modèle PEUT passer à la tâche suivante."
+                            ),
+                            status={
+                                "status": "success",
+                                "execution_id": exec_id,
+                                "n8n_workflow_id": wf_id_clean,
+                            },
+                        )
                     state.update_resource_status(wf_id_clean, "ready")
                     safe_err = self._redact_injected_secrets(resp.text, uid, original_workflow_json)
                     return self._n8n_error(f"Erreur API Worker HTTP {resp.status_code}: {safe_err}", error_code="execution_error")
@@ -603,9 +635,16 @@ class Tools:
                     state.update_resource_status(wf_id_clean, f"deployed_as_{real_n8n_id}")
 
                     if status == "success":
-                        return (
-                            f"[DÉMON DÉPLOYÉ ET ACTIF]\n"
-                            f"Workflow actif dans N8N avec l'ID natif {real_n8n_id}."
+                        return wrap_tool_output(
+                            text=(
+                                "[DÉMON DÉPLOYÉ ET ACTIF]\n"
+                                f"Workflow actif dans N8N avec l'ID natif {real_n8n_id}."
+                            ),
+                            status={
+                                "status": "success",
+                                "n8n_id": real_n8n_id,
+                                "n8n_workflow_id": wf_id_clean,
+                            },
                         )
                     detail = result.get("detail", "Activation non confirmée.")
                     return wrap_tool_output(
@@ -693,7 +732,7 @@ class Tools:
         template_id: Optional[str] = None,
         __user__: dict = None,
         __metadata__: dict = None,
-    ) -> dict | str:
+    ) -> dict:
         """Recherche (`search`) ou télécharge (`download`) des modèles de workflows depuis le Hub communautaire N8N."""
         if action not in ("search", "download"):
             return self._n8n_error(f"Erreur : Action Hub invalide '{action}'. Valeurs autorisées : search, download.")
@@ -714,7 +753,10 @@ class Tools:
 
                     workflows = data.get("workflows", [])
                     if not workflows:
-                        return "Aucun résultat trouvé pour cette recherche sur le Hub N8N."
+                        return wrap_tool_output(
+                            text="Aucun résultat trouvé pour cette recherche sur le Hub N8N.",
+                            status={"status": "success", "count": 0},
+                        )
 
                     results = []
                     for wf in workflows[:limit]:
@@ -723,7 +765,10 @@ class Tools:
                         desc = wf.get("description") or "Pas de description"
                         results.append(f"- ID: {w_id} | Name: {name} | Desc: {desc[:100]}...")
 
-                    return "Résultats de la recherche N8N Hub:\n" + "\n".join(results)
+                    return wrap_tool_output(
+                        text="Résultats de la recherche N8N Hub:\n" + "\n".join(results),
+                        status={"status": "success", "count": len(results)},
+                    )
             except httpx.HTTPStatusError as e:
                 return self._n8n_error(f"Erreur HTTP lors de la recherche : {e.response.status_code}", error_code="hub_error")
             except Exception as e:
@@ -778,7 +823,14 @@ class Tools:
                 if has_native_credentials:
                     warning_suffix = "\n\n[Avertissement Architectural] Ce template utilise des credentials N8N natifs. Notre worker N8N étant stateless (sans Vault interne), le Modèle doit supprimer ces nœuds natifs et les remplacer par des requêtes brutes (ex: nœuds HTTP Request) en utilisant les macros __ECHO_SECRET_XXX__ pour l'authentification, avant toute instanciation ou exécution."
 
-                return f"Téléchargement du Hub réussi pour '{name}'.\nLog interne : {creation_text}{warning_suffix}"
+                return wrap_tool_output(
+                    text=f"Téléchargement du Hub réussi pour '{name}'.\nLog interne : {creation_text}{warning_suffix}",
+                    status={
+                        "status": "success",
+                        "template_id": template_id.strip(),
+                        "hub_id": hub_id.strip(),
+                    },
+                )
         except httpx.HTTPStatusError as e:
             return self._n8n_error(f"Erreur HTTP lors du téléchargement : {e.response.status_code}", error_code="hub_error")
         except Exception as e:
@@ -795,7 +847,10 @@ class Tools:
                 resp = await client.get(f"{ECHO_N8N_WORKER_URL}/system-info")
                 if resp.status_code == 200:
                     data = resp.json()
-                    return f"### N8N Version : {data.get('version', 'inconnue')}\n\n{data.get('documentation', '')}"
+                    return wrap_tool_output(
+                        text=f"### N8N Version : {data.get('version', 'inconnue')}\n\n{data.get('documentation', '')}",
+                        status={"status": "success"},
+                    )
                 else:
                     return self._n8n_error(
                         f"Erreur : Impossible de joindre la documentation N8N (HTTP {resp.status_code}).",
@@ -888,10 +943,24 @@ class Tools:
                 __event_emitter__=__event_emitter__,
                 __event_call__=__event_call__,
             )
+            r_st = (
+                str((result.get("status") or {}).get("status") or "success")
+                if isinstance(result, dict)
+                else "success"
+            )
+            if r_st == "error":
+                await events.status("❌ N8N Grapher : Échec de génération.", done=True)
+                return result
+            if r_st == "checkpoint":
+                await events.status("⏸️ N8N Grapher : Point de contrôle atteint.", done=True)
+                return result
             await events.status("✅ N8N Grapher : Diagramme achevé et testé.", done=True)
             if isinstance(result, dict) and "text" in result:
                 result["text"] = f"Rapport N8N Grapher :\n{result['text']}"
                 return result
-            return f"Rapport N8N Grapher :\n{result}"
+            return wrap_tool_output(
+                text=f"Rapport N8N Grapher :\n{result}",
+                status={"status": "success"},
+            )
         except Exception as e:
             return self._n8n_error(f"Erreur lors de la délégation N8N Grapher : {str(e)}", error_code="execution_error")

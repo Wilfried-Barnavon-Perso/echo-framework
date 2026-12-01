@@ -3,16 +3,16 @@
 """
 title: ECHO Agent Engine
 author: ECHO Framework
-version: 6.23.0.1
+version: 6.31.0.1
 description: Composant système interne : ECHO Agent Engine (Délégation par tranches supervisées & Contrôleur unifié).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Ajout error_code="missing_context" dans wrap_tool_output de delegate_to_agent.
 # 6.23.0.1: Ajout de cohort_id dans delegate_to_agent (Cohorte légère phx_*) et de allowed_tools dynamique dans control_subagents.
 # 6.19.0.1: Ajout de can_delegate dans delegate_to_agent, filter_type="phalanx" et action handoff (HandoffSpec) dans control_subagents.
 # 6.7.7.1: Alignement sur ECHO_SUBAGENT_CHECKPOINT_TURNS (8) et ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC (120) pour delegate_to_agent et control_subagents.
 # 6.7.1.1: Mise en conformité PAS des prompts et directives.
-# 6.6.30.1: Refactorisation de delegate_to_agent sur EchoSubagentController (tranches supervisées) et création de l'outil unifié control_subagents (fusion des 8 outils de maintenance).
 
 import sys
 from typing import Any, List, Literal, Optional
@@ -93,7 +93,7 @@ class Tools:
         if not user_id or user_id == "system":
             return wrap_tool_output(
                 text="❌ Contexte utilisateur manquant.",
-                status={"status": "error", "message": "user_id requis"},
+                status={"status": "error", "error_code": "missing_context", "message": "user_id requis"},
             )
 
         parent_ctx = ECHO_SUBAGENT_CONTEXT.get() or {}

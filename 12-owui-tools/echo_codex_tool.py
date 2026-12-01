@@ -3,16 +3,16 @@
 """
 title: ECHO Codex Editor
 author: Wilfried BARNAVON
-version: 6.23.10.1
+version: 6.31.0.1
 description: Permet au modèle de manipuler un espace virtuel (Codex) avec versioning Git invisible et accès natif à Python/Bash sécurisés.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Généralisation wrap_tool_output et error_code normalisés sur les 14 outils Codex.
 # 6.23.10.1: Masquage bijectif Base64, plafond net 128 Ko, rejet MAX_TOKENS dans edit_codex, alignement ECHO_CODEX_EDIT_TIMEOUT, truncated_lines dans read_codex et allow_existing sandbox.
 # 6.21.1.1: Correction de l'appel get_echo_session_path(uid, cid, CODEX_DIR_NAME) dans transfer_codex.
 # 6.19.0.1: Isolation paresseuse des accès sandbox/<sub_sid>/ via scope_subagent_sandbox_path pour les sous-agents.
 # 6.15.0.1: Ajout de process_plan et close_plan dans l'indication _check_generic_writable du workspace 'plans'.
-# 6.12.0.1: Ajout create_codex_directory, move_codex, transfer_codex (Option A), list_codex(path, recursive), delete_codex(recursive), garde restore_codex anti-sandbox, recherche récursive et délégation sync_codex_registry_* vers echo_codex_git.
 
 # ECHO CONFIG NAME : ECHO Codex
 
@@ -301,7 +301,10 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         uid, cid, repo, state, _ = self._get_context(__user__, __metadata__, workspace)
         if not repo:
-            return "❌ Contexte manquant (chat_id)."
+            return wrap_tool_output(
+                text="❌ Contexte manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         ro_err = self._check_generic_writable(workspace, uid, cid, __metadata__)
         if ro_err:
@@ -321,7 +324,15 @@ class Tools:
         async with get_codex_lock(uid, cid):
             try:
                 if await asyncio.to_thread(repo.read_file, safe_file):
-                    return f"❌ Le fichier `{safe_file}` existe déjà dans l'espace `{workspace}`."
+                    return wrap_tool_output(
+                        text=f"❌ Le fichier `{safe_file}` existe déjà dans l'espace `{workspace}`.",
+                        status={
+                            "status": "error",
+                            "error_code": "already_exists",
+                            "filename": safe_file,
+                            "workspace": workspace,
+                        },
+                    )
             except ValueError as e:
                 return wrap_tool_output(
                     text=f"❌ {e}",
@@ -375,7 +386,10 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         uid, cid, repo, state, _ = self._get_context(__user__, __metadata__, workspace)
         if not repo:
-            return "❌ Contexte manquant (chat_id)."
+            return wrap_tool_output(
+                text="❌ Contexte manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         ro_err = self._check_generic_writable(workspace, uid, cid, __metadata__)
         if ro_err:
@@ -404,7 +418,10 @@ class Tools:
                     status={"status": "error", "error_code": "invalid_path", "filename": safe_file},
                 )
         if not existing:
-            return f"❌ Fichier `{safe_file}` introuvable dans l'espace `{workspace}`."
+            return wrap_tool_output(
+                text=f"❌ Fichier `{safe_file}` introuvable dans l'espace `{workspace}`.",
+                status={"status": "error", "error_code": "not_found", "filename": safe_file, "workspace": workspace},
+            )
 
         lang = CodexRepo.detect_language(safe_file)
 
@@ -500,7 +517,17 @@ class Tools:
 
             if not data:
                 await events.status("❌ Édition échouée — aucun modèle disponible.", done=True)
-                return "❌ Échec : aucun modèle disponible pour l'édition."
+                return wrap_tool_output(
+                    text="❌ Échec : aucun modèle disponible pour l'édition.",
+                    status={
+                        "status": "error",
+                        "error_code": "cascade_exhausted",
+                        "filename": safe_file,
+                        "workspace": workspace,
+                    },
+                    model_requested=edit_model,
+                    model_used=model_key,
+                )
 
             modified, is_truncated, finish_reason = extract_llm_response_text(data, strip_fences=True)
             if is_truncated:
@@ -519,7 +546,17 @@ class Tools:
                 )
             if not modified:
                 await events.status("❌ L'agent éditeur n'a produit aucun contenu.", done=True)
-                return "❌ L'agent éditeur n'a pas retourné de contenu exploitable."
+                return wrap_tool_output(
+                    text="❌ L'agent éditeur n'a pas retourné de contenu exploitable.",
+                    status={
+                        "status": "error",
+                        "error_code": "empty_llm_output",
+                        "filename": safe_file,
+                        "workspace": workspace,
+                    },
+                    model_requested=edit_model,
+                    model_used=model_key,
+                )
             if b64_slots:
                 modified, corrupted_slots = rehydrate_inline_base64_blobs(modified, b64_slots)
                 if corrupted_slots:
@@ -576,7 +613,15 @@ class Tools:
                 reason=reason
             )
 
-        return "❌ Ni `new_content` ni `instructions` fournis."
+        return wrap_tool_output(
+            text="❌ Ni `new_content` ni `instructions` fournis.",
+            status={
+                "status": "error",
+                "error_code": "missing_edit_input",
+                "filename": safe_file,
+                "workspace": workspace,
+            },
+        )
 
     @echo_tool
     async def delete_codex(
@@ -593,7 +638,10 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         uid, cid, repo, state, _ = self._get_context(__user__, __metadata__, workspace)
         if not repo:
-            return "❌ Contexte manquant (chat_id)."
+            return wrap_tool_output(
+                text="❌ Contexte manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         ro_err = self._check_generic_writable(workspace, uid, cid, __metadata__)
         if ro_err:
@@ -798,7 +846,10 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         uid, cid, repo, state, _ = self._get_context(__user__, __metadata__, workspace)
         if not repo:
-            return "❌ Contexte manquant (chat_id)."
+            return wrap_tool_output(
+                text="❌ Contexte manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         ro_err = self._check_generic_writable(workspace, uid, cid, __metadata__)
         if ro_err:
@@ -823,7 +874,16 @@ class Tools:
         async with get_codex_lock(uid, cid):
             old_res = await asyncio.to_thread(repo.read_file_at_commit, safe_file, commit_hash)
             if old_res is None:
-                return f"❌ Fichier `{safe_file}` introuvable au commit `{commit_hash}`."
+                return wrap_tool_output(
+                    text=f"❌ Fichier `{safe_file}` introuvable au commit `{commit_hash}`.",
+                    status={
+                        "status": "error",
+                        "error_code": "not_found",
+                        "filename": safe_file,
+                        "workspace": workspace,
+                        "commit_hash": commit_hash,
+                    },
+                )
             old_content = old_res["content"]
 
             lang = CodexRepo.detect_language(safe_file)
@@ -876,7 +936,10 @@ class Tools:
         """Recherche un motif texte ou regex dans les fichiers actuels du Codex ou à travers l'historique des modifications (`trace_history=True`)."""
         uid, cid, repo, state, _ = self._get_context(__user__, __metadata__, workspace)
         if not repo:
-            return "❌ Contexte manquant."
+            return wrap_tool_output(
+                text="❌ Contexte manquant.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         if trace_history:
             # Mode Temporel (Delta / Pickaxe) dans le Codex
@@ -949,11 +1012,17 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         uid, cid, repo, state, _ = self._get_context(__user__, __metadata__, workspace)
         if not repo:
-            return "❌ Contexte manquant (chat_id)."
+            return wrap_tool_output(
+                text="❌ Contexte manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         result = await asyncio.to_thread(repo.read_file, filename)
         if not result:
-            return f"❌ Fichier `{filename}` introuvable."
+            return wrap_tool_output(
+                text=f"❌ Fichier `{filename}` introuvable.",
+                status={"status": "error", "error_code": "not_found", "filename": filename, "workspace": workspace},
+            )
 
         if result.get("is_binary"):
             mime = result.get("mime", "application/octet-stream")
@@ -974,34 +1043,53 @@ class Tools:
         lang = CodexRepo.detect_language(filename)
         await events.status(f"🔍 Distillation de {filename} ({result['total_lines']} lignes)...", done=False)
 
+        sum_model = "MODEL_APOLLO"
         payload = {
             "contents": [{"role": "user", "parts": [{"text": result["content"]}]}],
             "systemInstruction": {"parts": [{"text": SYS_CODEX_SUMMARIZE.format(filename=filename, language=lang)}]},
-            "generationConfig": {**get_generation_config("MODEL_APOLLO", override_thinking="medium"), "maxOutputTokens": 8192}
+            "generationConfig": {
+                **get_generation_config(sum_model, override_thinking="medium"),
+                "maxOutputTokens": 8192,
+            },
         }
 
-        data, _, err = await EchoGeminiClient.call_cascade(
-            target_model_key="MODEL_APOLLO",
+        data, model_used, err = await EchoGeminiClient.call_cascade(
+            target_model_key=sum_model,
             payload=payload,
             user_id=uid,
             metadata=__metadata__,
             events=events,
             timeout=self.valves.CODEX_EDIT_TIMEOUT,
             chat_id=cid,
-            include_thoughts=False
+            include_thoughts=False,
         )
-        summary = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "") if data else f"❌ Échec synthèse : {err}"
+        if not data:
+            await events.status(f"❌ Échec synthèse de {filename}.", done=True)
+            return wrap_tool_output(
+                text=f"❌ Échec synthèse : {err}",
+                status={
+                    "status": "error",
+                    "error_code": "summarize_failed",
+                    "filename": filename,
+                    "workspace": workspace,
+                },
+                model_requested=sum_model,
+                model_used=model_used,
+            )
 
+        summary = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
         await events.status(f"✅ Synthèse de {filename} terminée.", done=True)
         return wrap_tool_output(
             text=f"## Synthèse — {filename} ({lang}, {result['total_lines']} lignes)\n\n{summary}",
+            model_requested=sum_model,
+            model_used=model_used,
             status={
                 "status": "success",
                 "filename": filename,
                 "workspace": workspace,
                 "language": lang,
-                "lines": result['total_lines']
-            }
+                "lines": result['total_lines'],
+            },
         )
 
     @echo_tool
@@ -1016,7 +1104,10 @@ class Tools:
         uid = __user__.get("id", "anonymous") if __user__ else "anonymous"
         cid = (__metadata__ or {}).get("chat_id")
         if not cid:
-            return "❌ Contexte manquant (chat_id)."
+            return wrap_tool_output(
+                text="❌ Contexte manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         # Inscription déterministe de la directive URN sur la session active dès l'entrée
         self._emit_urn_directive(EchoStateManager(user_id=uid, chat_id=cid))
@@ -1122,17 +1213,30 @@ class Tools:
         uid = __user__.get("id", "anonymous") if __user__ else "anonymous"
         cid = (__metadata__ or {}).get("chat_id")
         if not cid:
-            return "❌ Contexte manquant (chat_id)."
+            return wrap_tool_output(
+                text="❌ Contexte manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         # Inscription déterministe de la directive URN sur la session active dès l'entrée
         self._emit_urn_directive(EchoStateManager(user_id=uid, chat_id=cid))
 
         if target_chat_id and not CodexRepo.validate_user_chat(uid, target_chat_id):
-            return f"❌ Identifiant de conversation `{target_chat_id}` invalide ou inaccessible."
+            return wrap_tool_output(
+                text=f"❌ Identifiant de conversation `{target_chat_id}` invalide ou inaccessible.",
+                status={
+                    "status": "error",
+                    "error_code": "invalid_or_forbidden_chat",
+                    "target_chat_id": target_chat_id,
+                },
+            )
 
         uid, cid, repo, state, is_remote = self._get_context(__user__, __metadata__, workspace, target_chat_id)
         if not repo:
-            return "❌ Contexte manquant (chat_id)."
+            return wrap_tool_output(
+                text="❌ Contexte manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_repo"},
+            )
 
         try:
             target_sub = self._scope_sandbox_path(repo, path, for_write=False) if path else ""
@@ -1224,7 +1328,10 @@ class Tools:
         """Affiche l'historique des versions (`commit_hash`, message, date) du Codex global ou d'un fichier `filename`."""
         uid, cid, repo, state, _ = self._get_context(__user__, __metadata__, workspace)
         if not repo:
-            return "❌ Contexte manquant (chat_id)."
+            return wrap_tool_output(
+                text="❌ Contexte manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         log = await asyncio.to_thread(repo.get_log, filename, limit)
         if not log:
