@@ -191,7 +191,7 @@ flowchart TD
       <ul>
         <li><strong>Flux PKCE éphémère :</strong> Implémenté par <code>echo_auth.py</code> (<code>v6.21.10.1</code>), <code>echo_pkce_server.py</code> (<code>v5.226.18.0</code>) et <code>echo_ssh_tunnel.py</code> (<code>v6.5.0.1</code>) via un serveur <code>asyncssh</code> éphémère sur les ports exposés <code>8020-8024</code> et des ports de callback internes <code>8025-8034</code> (RFC 7636 / RFC 8252). Durée de vie proactive du jeton : <code>GOOGLE_OAUTH_TOKEN_LIFETIME = 3300s</code>.</li>
         <li><strong>Quotas Cloud :</strong> <code>AuthService</code> interroge <code>:retrieveUserQuotaSummary</code> et <code>fetchAvailableModels</code> (filtrés sur <code>ca_model_id</code> d'<code>ECHO_MODELS_REGISTRY</code>), avec lissage <code>ECHO_QUOTA_REFRESH_THROTTLE_SEC = 60s</code> et unification de la jauge commune <code>"gemini"</code> (fenêtres <code>5h</code> et <code>Hebdomadaire</code> + <code>google_g1_credits</code>).</li>
-        <li><strong>Fallback AI Studio :</strong> <code>AUTH_METHOD_KEY_PRIMARY</code> et <code>AUTH_METHOD_KEY_SECONDARY</code> validés sur <code>/models?key=...</code> et stockés dans <code>identity.db::auth_data</code>.</li>
+        <li><strong>Fallback AI Studio :</strong> <code>AUTH_METHOD_KEY_PRIMARY</code> et <code>AUTH_METHOD_KEY_SECONDARY</code> validés sur <code>/models?pageSize=1000</code> (en-têtes <code>x-goog-api-key</code>, <code>User-Agent</code> et <code>x-goog-api-client</code> à <code>ECHO_AISTUDIO_API_CLIENT</code>) et stockés chiffrés (AEAD AES-256-GCM) dans <code>identity.db::auth_data</code>.</li>
       </ul>
 
       <h4>2. Client HTTP/2 Stealth &amp; Circuit Breaker (<code>echo_gemini_client.py</code>)</h4>

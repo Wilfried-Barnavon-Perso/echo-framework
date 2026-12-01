@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.31.0.1
+version: 6.31.8.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.8.1: Dissociation _AGY_HUB_VERSION ("2.35.0") / _AGY_IDE_VERSION ("2.9.0") dans ECHO_AGY_USER_AGENT et factorisation SSOT de format_google_diag_headers.
 # 6.31.0.1: Ajout des constantes SSOT ECHO_INTERACTION_*_TIMEOUT_SEC (300s par défaut, bornes 10s..600s) pour les confirmations et saisies interactives.
 # 6.30.2.1: Ajout des constantes SSOT Canaux ECHO (ECHO_CHANNEL_THINKING_LEVEL = "medium", ECHO_CHANNEL_MAX_OUTPUT_TOKENS = 16384).
 # 6.28.0.1: Ajout des constantes SSOT ECHO_CLIENT_WORKER_* et des préfixes de sessions terminales TERMINAL_SESSION_PREFIX_LOCAL / TERMINAL_SESSION_PREFIX_SSH.
 # 6.26.13.1: Ajout des constantes SSOT d'export ZIP streaming Codex (CODEX_EXPORTABLE_WORKSPACES, CODEX_EXPORT_*, is_codex_workspace_exportable).
-# 6.26.10.1: Ajout de CODEX_FILES_LABEL ("Files") et is_codex_domain_user_deletable pour les 5 domaines supprimables.
 
 import os
 import json
@@ -111,21 +111,38 @@ BROWSER_VIEWS_DIR_NAME = "browserviews"
 ECHO_SESSION_DOMAINS = ["codex", "files", BROWSER_VIEWS_DIR_NAME, "db", "n8n_workflows", "dependencies", "tools_output"]
 ECHO_GLOBAL_DOMAINS = ["skills", "files", "chats", "n8n_workflow_templates"]
 
-# Identité Réseau (Antigravity 2.35.0 — aligné sur Antigravity Hub agy.exe package.json & language_server --stamp)
-# Format natif AGY Hub : "antigravity/hub/{ideVersion} (os_type=...; arch=...; cl=...; auth_method=personal_consumer; proxy_client=antigravity/{ideVersion})"
+# Identité Réseau (Antigravity Hub 2.35.0 / IDE 2.9.0 — aligné sur agy.exe & product.json:ideVersion)
+# Format natif AGY Hub : "antigravity/hub/{hubVersion} (os_type=...; arch=...; cl=...; auth_method=personal_consumer; proxy_client=antigravity/{ideVersion})"
 # ECHO tourne sous Docker Linux — on émet l'identité réelle de la plateforme hôte.
 # Méthode de repérage dans agy.exe :
 #   - _AGY_LS_CL : motif ASCII 'changelist <CL> with baseline' (ex: changelist 1028571191)
-#   - _AGY_IDE_VERSION : table JSON contenant '"execution_id"' (champ "version" / package.json embarqué)
-_AGY_IDE_VERSION = "2.35.0"      # Miroir de package.json:version — à synchroniser lors des mises à jour
+#   - _AGY_HUB_VERSION : table JSON contenant '"execution_id"' (champ "version" / agy.exe)
+#   - _AGY_IDE_VERSION : Antigravity IDE resources/app/product.json (champ "ideVersion")
+_AGY_HUB_VERSION = "2.35.0"      # Version Hub CLI agy.exe — à synchroniser lors des mises à jour
+_AGY_IDE_VERSION = "2.9.0"       # Miroir de product.json:ideVersion — à synchroniser lors des mises à jour
 _AGY_LS_CL       = "1028571191"  # Changelist language_server (--stamp)
 ECHO_USER_AGENT             = f"antigravity/{_AGY_IDE_VERSION}"
 ECHO_AGY_USER_AGENT         = (
-    f"antigravity/hub/{_AGY_IDE_VERSION} "
+    f"antigravity/hub/{_AGY_HUB_VERSION} "
     f"(os_type=linux; arch=amd64; cl={_AGY_LS_CL}; auth_method=personal_consumer; proxy_client=antigravity/{_AGY_IDE_VERSION})"
 )
 ECHO_AISTUDIO_API_CLIENT    = "google-genai-sdk/1.0.0 gl-go/1.28.0"
 ECHO_STEALTH_USER_AGENT     = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
+
+
+def format_google_diag_headers(headers: Any = None) -> str:
+    """Extrait les entêtes de corrélation/diagnostic Google (trace-id, sherlog-link) pour les logs d'erreur."""
+    if not headers:
+        return ""
+    lower_map = {str(k).lower(): str(v).strip() for k, v in headers.items() if v}
+    parts = []
+    trace_id = lower_map.get("x-cloudaicompanion-trace-id")
+    if trace_id:
+        parts.append(f"trace_id={trace_id}")
+    sherlog = lower_map.get("x-goog-sherlog-link")
+    if sherlog:
+        parts.append(f"sherlog={sherlog}")
+    return f" [{' | '.join(parts)}]" if parts else ""
 
 # Points d'accès Locaux (Souveraineté)
 ECHO_EMBEDDING_BASE_URL = "http://echo-embedding:7997"

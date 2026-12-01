@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Auth
 author: Wilfried BARNAVON
-version: 6.29.1.1
+version: 6.31.8.2
 description: Gestion de l'authentification et OAuth2.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.8.2: Journalisation systématique des en-têtes diagnostic Google (format_google_diag_headers) sur les retours HTTP non-200 (dont 429/500/503) de fetch_user_quota, fetch_available_models et _provision_google_account.
 # 6.29.1.1: Masquage strict Code Assist hors OAuth2 dans get_ui_quota_snapshot, conversion locale + garde fenêtre vierge dans format_quota_reset_time, et renouvellement token sur HTTP 401 dans fetch_user_quota/fetch_available_models.
 # 6.21.10.1: Chiffrement AEAD AES-256-GCM des clés secrètes auth_data (SECRET_AUTH_DATA_KEYS) via echo_crypto avec politique Fail-Closed.
 # 6.21.8.1: Validation des clés API AI Studio via /models?pageSize=1000 et en-têtes x-goog-api-key, User-Agent et x-goog-api-client (ECHO_AISTUDIO_API_CLIENT).
 # 6.6.10.1: Filtrage strict des modèles Code Assist sur ECHO_MODELS_REGISTRY et unification de la jauge Gemini.
-# 6.5.1.1: Mise à jour du modèle de repli HUD par défaut vers gemini-4-hydrogen-high dans get_ui_quota_snapshot.
 import os
 import time
 from contextlib import closing
@@ -44,7 +44,7 @@ from echo_constants import (
     ECHO_USERS_ROOT, GOOGLE_OAUTH_TOKEN_URL, GOOGLE_OAUTH_TOKEN_LIFETIME,
     ECHO_QUOTA_REFRESH_THROTTLE_SEC, ECHO_QUOTA_RESET_IMMINENT_THRESHOLD_SEC,
     ECHO_QUOTA_RESET_IMMINENT_LABEL, ECHO_AUTH_PENDING_MARKER, ECHO_AUTH_TITLE_CONFIG,
-    ECHO_GLOBAL_TENANT_PROJECT_ID
+    ECHO_GLOBAL_TENANT_PROJECT_ID, format_google_diag_headers
 )
 
 
@@ -947,6 +947,7 @@ class AuthService:
                     from datetime import datetime, timedelta, timezone
                     reset = (datetime.now(timezone.utc) + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)).isoformat()
                     state_mgr.lock_agy_endpoint(idx, reset)
+                    print(f"[AuthService] HealthCheck HTTP {h_resp.status_code} ({base_url}){format_google_diag_headers(h_resp.headers)}")
                     continue
 
                 if h_resp.status_code == 200:
@@ -975,7 +976,7 @@ class AuthService:
                         if not g1_found:
                             self.echo_auth.save_api_key("google_g1_credits", "0")
                 else:
-                    print(f"[AuthService] HealthCheck HTTP {h_resp.status_code} ({base_url})")
+                    print(f"[AuthService] HealthCheck HTTP {h_resp.status_code} ({base_url}){format_google_diag_headers(h_resp.headers)}")
             except Exception as e:
                 print(f"[AuthService] Erreur HealthCheck ({base_url}): {type(e).__name__}: {str(e) or repr(e)}")
                 if isinstance(e, httpx.RequestError):
@@ -994,6 +995,7 @@ class AuthService:
                     from datetime import datetime, timedelta, timezone
                     reset = (datetime.now(timezone.utc) + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)).isoformat()
                     state_mgr.lock_agy_endpoint(idx, reset)
+                    print(f"[AuthService] retrieveUserQuotaSummary HTTP {q_resp.status_code} ({base_url}){format_google_diag_headers(q_resp.headers)}")
                     continue
 
                 if q_resp.status_code == 200:
@@ -1062,7 +1064,7 @@ class AuthService:
                         self.echo_auth.save_api_key("google_quota_last_fetch", str(time.time()))
                     break
                 else:
-                    print(f"[AuthService] retrieveUserQuotaSummary HTTP {q_resp.status_code} ({base_url})")
+                    print(f"[AuthService] retrieveUserQuotaSummary HTTP {q_resp.status_code} ({base_url}){format_google_diag_headers(q_resp.headers)}")
             except Exception as e:
                 print(f"[AuthService] Erreur récupération quota ({base_url}): {type(e).__name__}: {str(e) or repr(e)}")
                 if isinstance(e, httpx.RequestError):
@@ -1100,6 +1102,7 @@ class AuthService:
                     from datetime import datetime, timedelta, timezone
                     reset = (datetime.now(timezone.utc) + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)).isoformat()
                     state_mgr.lock_agy_endpoint(idx, reset)
+                    print(f"[AuthService] fetchAvailableModels HTTP {resp.status_code} ({base_url}){format_google_diag_headers(resp.headers)}")
                     continue
 
                 if resp.status_code == 200:
@@ -1163,7 +1166,7 @@ class AuthService:
 
                     return [mid for mid in model_ids if mid]
                 else:
-                    print(f"[AuthService] fetchAvailableModels HTTP {resp.status_code} ({base_url})")
+                    print(f"[AuthService] fetchAvailableModels HTTP {resp.status_code} ({base_url}){format_google_diag_headers(resp.headers)}")
             except Exception as e:
                 print(f"[AuthService] Erreur fetch_available_models ({base_url}): {type(e).__name__}: {str(e) or repr(e)}")
                 if isinstance(e, httpx.RequestError):
@@ -1311,6 +1314,8 @@ class AuthService:
 
                     state_mgr.lock_agy_endpoint(idx, reset)
 
+                    print(f"[AuthService] loadCodeAssist HTTP {resp.status_code} ({base_url}){format_google_diag_headers(resp.headers)}")
+
                     continue
 
 
@@ -1432,7 +1437,19 @@ class AuthService:
 
                                         return project_id, final_tier or tier_id
 
+                                else:
+
+                                    print(f"[AuthService] onboardUser LRO HTTP {op_resp.status_code} ({base_url}){format_google_diag_headers(op_resp.headers)}")
+
+                    else:
+
+                        print(f"[AuthService] onboardUser HTTP {onboard_resp.status_code} ({base_url}){format_google_diag_headers(onboard_resp.headers)}")
+
                     return project_id, tier_id
+
+                else:
+
+                    print(f"[AuthService] loadCodeAssist HTTP {resp.status_code} ({base_url}){format_google_diag_headers(resp.headers)}")
 
             except Exception as e:
 

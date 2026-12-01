@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Gemini Client
 author: Wilfried BARNAVON
-version: 6.26.10.1
+version: 6.31.8.1
 description: Client API LLM principal.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.8.1: Délégation SSOT de _format_google_diag_headers vers echo_constants.format_google_diag_headers, couverture call_raw et Fast-Failover OAuth2, et nettoyage User-Agent dans _get_auth_headers.
 # 6.26.10.1: Ajout du paramètre optionnel chat_id dans delete_file_rag_points_sync (purge Qdrant scopée par session).
 # 6.23.3.1: Repli automatique de call_cascade sur PromptBlockedError (faux positif isolé d'un modèle) et levée finale de PromptBlockedError uniquement si toute la cascade bloque.
 # 6.23.2.1: Ajout de PromptBlockedError et describe_empty_llm_response (diagnostic agnostique promptFeedback/finishReason et propagation sans cascade dans call/call_cascade).
 # 6.21.8.1: En-têtes AI Studio SDK (ECHO_AISTUDIO_API_CLIENT + x-goog-api-client), suppression x-goog-user-project en OAuth2 consumer, request_id dans wrapped_payload et corrélation diagnostic trace-id/sherlog (_format_google_diag_headers) sur HTTP >= 400.
-# 6.7.16.1: Factorisation de ensure_session_rag_collection (4 index payload keyword), clone_file_rag_points_to_chat et delete_file_rag_points_sync.
 import copy
 import re
 import time
@@ -34,7 +34,7 @@ from echo_state_manager import EchoStateManager
 from echo_http import _get_global_client, FatalAPIError
 from echo_core import clamp_model, split_thought_process
 from echo_protocol import get_ca_model_id, build_ca_generation_config, normalize_generation_config, normalize_response_schema
-from echo_constants import AUTH_METHOD_OAUTH2, COLLECTION_SESSION_RAG, ECHO_AGY_USER_AGENT, ECHO_AISTUDIO_API_CLIENT, ECHO_API_KEY_RETRIES, ECHO_API_MAX_RETRIES, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN, ECHO_GLOBAL_TENANT_PROJECT_ID, ECHO_LLM_CALL_TIMEOUT, ECHO_LLM_STREAM_TIMEOUT, ECHO_QDRANT_URL, ECHO_RETRY_BASE_DELAY, ECHO_RETRY_JITTER_MAX, ECHO_RETRY_JITTER_MIN, ECHO_RETRY_MULTIPLIER, ECHO_RETRY_SERVER_MAX_WAIT_SEC, ECHO_SAFETY_SETTINGS, ECHO_USER_AGENT, EMBEDDING_DIM, GOOGLE_API_BASE_URL, GOOGLE_OAUTH_TOKEN_LIFETIME, build_httpx_timeout, get_descending_cascade, get_generation_config
+from echo_constants import AUTH_METHOD_OAUTH2, COLLECTION_SESSION_RAG, ECHO_AGY_USER_AGENT, ECHO_AISTUDIO_API_CLIENT, ECHO_API_KEY_RETRIES, ECHO_API_MAX_RETRIES, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN, ECHO_GLOBAL_TENANT_PROJECT_ID, ECHO_LLM_CALL_TIMEOUT, ECHO_LLM_STREAM_TIMEOUT, ECHO_QDRANT_URL, ECHO_RETRY_BASE_DELAY, ECHO_RETRY_JITTER_MAX, ECHO_RETRY_JITTER_MIN, ECHO_RETRY_MULTIPLIER, ECHO_RETRY_SERVER_MAX_WAIT_SEC, ECHO_SAFETY_SETTINGS, ECHO_USER_AGENT, EMBEDDING_DIM, GOOGLE_API_BASE_URL, GOOGLE_OAUTH_TOKEN_LIFETIME, build_httpx_timeout, format_google_diag_headers, get_descending_cascade, get_generation_config
 
 _SESSION_RAG_ENSURED_BASES: set[str] = set()
 _SESSION_RAG_INDEX_FIELDS: tuple[str, ...] = ("user_id", "chat_id", "source_id", "message_id")
@@ -299,17 +299,7 @@ class EchoGeminiClient:
     @staticmethod
     def _format_google_diag_headers(headers: Any = None) -> str:
         """Extrait les entêtes de corrélation/diagnostic Google (trace-id, sherlog-link) pour les logs d'erreur."""
-        if not headers:
-            return ""
-        lower_map = {str(k).lower(): str(v).strip() for k, v in headers.items() if v}
-        parts = []
-        trace_id = lower_map.get("x-cloudaicompanion-trace-id")
-        if trace_id:
-            parts.append(f"trace_id={trace_id}")
-        sherlog = lower_map.get("x-goog-sherlog-link")
-        if sherlog:
-            parts.append(f"sherlog={sherlog}")
-        return f" [{' | '.join(parts)}]" if parts else ""
+        return format_google_diag_headers(headers)
 
     @classmethod
     def register_memory_stream(cls, raw_bytes: bytes) -> str:
@@ -403,18 +393,13 @@ class EchoGeminiClient:
     @staticmethod
     async def _get_auth_headers(provider: Dict, is_agy: bool = False, is_generation: bool = False) -> Dict[str, str]:
         """Génère les en-têtes d'authentification selon le type de fournisseur (Agnostique)."""
-        if is_agy:
-            ua = ECHO_AGY_USER_AGENT
-        else:
-            ua = ECHO_USER_AGENT
-
         headers = {
-            "Content-Type":       "application/json",
-            "User-Agent":         ua,
+            "Content-Type": "application/json",
         }
         p_type = provider.get("type")
 
         if p_type == AUTH_METHOD_OAUTH2:
+            headers["User-Agent"] = ECHO_AGY_USER_AGENT if is_agy else ECHO_USER_AGENT
             token = provider.get("token") # Priorité au token direct fourni
             if not token:
                 uid = provider.get("user_id")
@@ -918,7 +903,7 @@ class EchoGeminiClient:
                     data = resp.json()
                     return data.get("response", data)
                 
-                print(f"[EchoGemini] ⚠️ Échec provider {provider.get('type')} : HTTP {resp.status_code} - {resp.text[:200]}")
+                print(f"[EchoGemini] ⚠️ Échec provider {provider.get('type')} : HTTP {resp.status_code}{EchoGeminiClient._format_google_diag_headers(resp.headers)} - {resp.text[:200]}")
                 if resp.status_code in [403, 404]: continue # Failover
                 resp.raise_for_status()
             except Exception as e: 
@@ -1041,7 +1026,7 @@ class EchoGeminiClient:
                         
                         # Si on obtient une nouvelle URL non encore essayée, on bascule immédiatement
                         if new_idx != current_url_idx and new_idx not in tried_urls:
-                            print(f"[ECHO-RETRY] (Non-Stream) Surcharge ({resp.status_code}). Verrouillage endpoint et bascule immédiate...", flush=True)
+                            print(f"[ECHO-RETRY] (Non-Stream) Surcharge ({resp.status_code}). Verrouillage endpoint et bascule immédiate...{EchoGeminiClient._format_google_diag_headers(resp.headers)}", flush=True)
                             current_url_idx = new_idx
                             base_url = new_url
                             tried_urls.add(new_idx)
@@ -1327,7 +1312,7 @@ class EchoGeminiClient:
                             
                             # Si on obtient une nouvelle URL non encore essayée, on bascule immédiatement
                             if new_idx != current_url_idx and new_idx not in tried_urls:
-                                print(f"[ECHO-RETRY] (Stream) Surcharge ({r.status_code}). Verrouillage endpoint et bascule immédiate...", flush=True)
+                                print(f"[ECHO-RETRY] (Stream) Surcharge ({r.status_code}). Verrouillage endpoint et bascule immédiate...{EchoGeminiClient._format_google_diag_headers(r.headers)}", flush=True)
                                 current_url_idx = new_idx
                                 base_url = new_url
                                 tried_urls.add(new_idx)
