@@ -4,16 +4,16 @@
 title: ECHO New Context Filter
 author: Wilfried BARNAVON
 author_url: https://github.com/Wilfried-Barnavon-Perso
-version: 6.31.1.1
+version: 6.31.4.1
 description: Composant système interne : ECHO New Context Filter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.4.1: Reformulation de la Directive d'Initialisation de Session dans inlet() (nouvelle session, exécution instante et prioritaire, alignement Méta-Artéfacts).
 # 6.31.1.1: Ajout de IMMEDIATEMENT et factorisation locale de la Directive d'Initialisation de Session dans inlet().
 # 6.29.1.2: Support Canaux ECHO (identité locuteur forcée, encapsulation format_channel_speaker_block sans doublon, digest canal echo_partner, neutralisation salut /help et directives TPL_CHANNEL_*).
 # 6.21.7.1: Détection de features.voice sur le tour utilisateur courant et injection SSOT de EchoAEC.render_voice_mode_directive().
 # 6.18.23.1: Résolution de _echo_user_msg_parent_id pour le scellement Shadow v3 et suppression de l'interception obsolète ECHO_AUTH_PENDING_MARKER/_api_key.
-# 6.18.9.1: Lecture directe en mémoire de __user__.get("gender") sans requête SQLite sur identity.db.
 
 
 from pydantic import BaseModel, Field
@@ -401,10 +401,10 @@ class Filter:
                 directive_to_inject = None
                 if idx == len(msgs) - 1:
                     init_session_directive = (
-                        "Directive d'Initialisation de Session : Le Modèle DOIT IMMEDIATEMENT saluer l'Utilisateur et présenter "
+                        "Directive d'Initialisation de Session : L'Utilisateur initie une nouvelle session. Le Modèle DOIT instamment et prioritairement saluer l'Utilisateur et présenter "
                         f"le Framework (nom vernaculaire Écho, nom technique ECHO, version active {version}, "
-                        "missions fondamentales), consulter silencieusement les Méta-Artéfacts si pertinent, "
-                        "recommander la commande /help, puis répondre à la requête de l'Utilisateur."
+                        "missions fondamentales), consulter silencieusement les Méta-Artéfacts pour s'aligner, "
+                        "recommander la commande /help, puis enfin répondre à la requête de l'Utilisateur."
                     )
                     if chan_ctx:
                         # Neutralisation du salut initial PIS (/help) en contexte Canal
