@@ -26,10 +26,42 @@
 	let editingProposal = false;
 	let proposalDraft = '';
 	let activeWhisperIdSeen = '';
+	let lastSyncedWhisperId = '';
 
 	let drawerOpen = false;
 	let replyInput = '';
 	let drawerFeedEl: HTMLDivElement | null = null;
+
+	const REASONING_DETAILS_RE = /<details[^>]*type=["']reasoning["'][^>]*>[\s\S]*?<\/details>/gi;
+	const THINK_TAG_RE = /<(?:think|thought)>[\s\S]*?<\/(?:think|thought)>/gi;
+
+	const extractVisibleAssistantText = (msg: EchoChannelPartnerMessage): string => {
+		let raw = typeof msg?.content === 'string' ? msg.content : '';
+		if (!raw.trim() && Array.isArray(msg?.output)) {
+			const chunks: string[] = [];
+			for (const item of msg.output) {
+				if (!item || item.type !== 'message') continue;
+				if (typeof item.text === 'string' && item.text) {
+					chunks.push(item.text);
+				} else if (typeof item.content === 'string' && item.content) {
+					chunks.push(item.content);
+				} else if (Array.isArray(item.content)) {
+					for (const part of item.content) {
+						if (!part) continue;
+						if (typeof part === 'string') {
+							chunks.push(part);
+						} else if (typeof part.text === 'string' && part.text) {
+							chunks.push(part.text);
+						} else if (typeof part.output_text === 'string' && part.output_text) {
+							chunks.push(part.output_text);
+						}
+					}
+				}
+			}
+			raw = chunks.join('\n');
+		}
+		return raw.replace(REASONING_DETAILS_RE, '').replace(THINK_TAG_RE, '').trim();
+	};
 
 	$: normalizedChatId = (chatId || '').trim();
 	$: channelState = normalizedChatId ? ($echoActiveChannelStates[normalizedChatId] ?? null) : null;
@@ -42,6 +74,10 @@
 		activeWhisperIdSeen = activeWhisper.id;
 		editingProposal = false;
 		proposalDraft = activeWhisper.proposed_message || '';
+		if (mounted && normalizedChatId && activeWhisper.id !== lastSyncedWhisperId) {
+			lastSyncedWhisperId = activeWhisper.id;
+			void loadPartnerState(normalizedChatId);
+		}
 	} else if (!activeWhisper && activeWhisperIdSeen) {
 		activeWhisperIdSeen = '';
 		editingProposal = false;
@@ -55,15 +91,22 @@
 		}
 	};
 
-	const loadPartnerState = async (cid: string) => {
+	const loadPartnerState = async (
+		cid: string,
+		options: { preserveIfEmpty?: boolean } = {}
+	): Promise<EchoChannelPartnerMessage[] | null> => {
 		const token = getEchoToken();
-		if (!cid || !token) return;
+		if (!cid || !token) return null;
 		loadingPartner = true;
 		try {
 			const res = await getEchoPartnerState(token, cid);
-			if (cid !== normalizedChatId) return;
+			if (cid !== normalizedChatId) return null;
 			partnerEchoNumber = res.echo_number || 1;
-			partnerMessages = Array.isArray(res.messages) ? res.messages : [];
+			const loadedMessages = Array.isArray(res.messages) ? res.messages : [];
+			if (loadedMessages.length > 0 || !options.preserveIfEmpty) {
+				partnerMessages = loadedMessages;
+			}
+			lastSyncedWhisperId = res.active_whisper?.id || '';
 			echoPartnerWhispers.update((all) => ({
 				...all,
 				[cid]: res.active_whisper ?? null
@@ -71,8 +114,10 @@
 			if (drawerOpen) {
 				void scrollDrawerToBottom();
 			}
+			return loadedMessages;
 		} catch {
 			// Silencieux si le membre n'a pas encore de partenaire ou n'est pas joined
+			return null;
 		} finally {
 			if (cid === normalizedChatId) {
 				loadingPartner = false;
@@ -87,6 +132,7 @@
 		editingProposal = false;
 		proposalDraft = '';
 		replyInput = '';
+		lastSyncedWhisperId = '';
 		void loadPartnerState(normalizedChatId);
 	}
 
@@ -183,7 +229,8 @@
 				action: 'reply',
 				content: text
 			});
-			if (res?.reply) {
+			const reloaded = await loadPartnerState(normalizedChatId, { preserveIfEmpty: true });
+			if ((!reloaded || reloaded.length === 0) && res?.reply) {
 				partnerMessages = [
 					...partnerMessages,
 					{
@@ -217,8 +264,10 @@
 			// Le push WS echo_channel_whisper alimente déjà le store ; écriture idempotente en repli.
 			if (res?.whisper) {
 				const cid = normalizedChatId;
+				lastSyncedWhisperId = res.whisper.id;
 				echoPartnerWhispers.update((all) => ({ ...all, [cid]: res.whisper ?? null }));
 			}
+			await loadPartnerState(normalizedChatId);
 		} catch (err: any) {
 			toast.error(err?.message || 'Impossible de rédiger le brouillon.');
 		} finally {
@@ -397,28 +446,38 @@
 						{:else}
 							{#each partnerMessages as msg (msg.id)}
 								{@const isUserMsg = msg.role === 'user'}
-								<div class="flex {isUserMsg ? 'justify-end' : 'justify-start'}">
-									<div
-										class="max-w-[85%] rounded-xl px-3 py-2 {isUserMsg
-											? 'bg-indigo-600 text-white whitespace-pre-wrap'
-											: 'bg-white dark:bg-gray-850 border border-gray-200 dark:border-gray-800 text-gray-800 dark:text-gray-100'}"
-									>
-										<div class="text-[10px] font-semibold opacity-75 mb-0.5">
-											{isUserMsg ? 'Vous' : `Écho #${echoNumber}`}
-										</div>
-										{#if isUserMsg}
-											<div class="whitespace-pre-wrap">{msg.content}</div>
-										{:else}
-											<Markdown
-												id={msg.id}
-												content={msg.content}
-												done={true}
-												allowHtml={false}
-												allowRemoteContent={false}
-											/>
-										{/if}
+								{#if isUserMsg && msg.meta?.hidden_prompt}
+									<div class="flex justify-center py-0.5">
+										<span
+											class="px-2 py-0.5 rounded-full bg-gray-100/80 dark:bg-gray-800/70 text-[10px] text-gray-500 dark:text-gray-400 italic"
+										>
+											{msg.meta?.display_label || 'Action partenaire'}
+										</span>
 									</div>
-								</div>
+								{:else}
+									<div class="flex {isUserMsg ? 'justify-end' : 'justify-start'}">
+										<div
+											class="max-w-[85%] rounded-xl px-3 py-2 {isUserMsg
+												? 'bg-indigo-600 text-white whitespace-pre-wrap'
+												: 'bg-white dark:bg-gray-850 border border-gray-200 dark:border-gray-800 text-gray-800 dark:text-gray-100'}"
+										>
+											<div class="text-[10px] font-semibold opacity-75 mb-0.5">
+												{isUserMsg ? 'Vous' : `Écho #${echoNumber}`}
+											</div>
+											{#if isUserMsg}
+												<div class="whitespace-pre-wrap">{msg.content}</div>
+											{:else}
+												<Markdown
+													id={msg.id}
+													content={extractVisibleAssistantText(msg)}
+													done={true}
+													allowHtml={false}
+													allowRemoteContent={false}
+												/>
+											{/if}
+										</div>
+									</div>
+								{/if}
 							{/each}
 						{/if}
 						{#if replyBusy}

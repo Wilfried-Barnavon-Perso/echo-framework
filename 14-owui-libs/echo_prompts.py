@@ -3,16 +3,16 @@
 """
 title: ECHO Prompts Library
 author: Wilfried BARNAVON
-version: 6.29.1.1
+version: 6.30.2.1
 description: Système de Registre Cognitif ECHO (Prompts Library).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.30.2.1: Mise à jour de TPL_CHANNEL_PARTNER_DIRECTIVE pour expliciter les outils lecture seule autorisés (Méta-Artéfacts, Skills, RAG inter-sessions personnel, RAG local du canal et recherche Web).
 # 6.29.1.1: Ajout des gabarits PAS Canaux ECHO (SYS_CHANNEL_SENTINEL_ECHO0, SYS_CHANNEL_PARTNER_WHISPER, TPL_CHANNEL_ECHO0_DIRECTIVE, TPL_CHANNEL_PARTNER_DIRECTIVE).
 # 6.24.0.1: Alignement de SYS_ORCHESTRATOR_N8N_GRAPHER sur n8n_hub (action="search"|"download").
 # 6.23.1.1: Externalisation PAS des gabarits Delphi/Phalange/Tranche/Consultant (USR_ORCHESTRATOR_COUNCIL_*, TPL_ORCHESTRATOR_PHALANX_*, USR_ORCHESTRATOR_SLICE_CONTINUE, TPL_ORCHESTRATOR_CONSULTANT_*), déduplication Stratège et conditionnement [POSITION_STABILISEE] (PEUT sans angle mort).
 # 6.23.0.1: Refonte Concile de Delphes V2 (SYS_ORCHESTRATOR_COUNCIL_EXPERT cache KV chaud & [POSITION_STABILISEE], SYS_ORCHESTRATOR_COUNCIL_SYNTHESIS État du Consensus) et règle allowed_tools / spécialistes dans SYS_ORCHESTRATOR_PHALANX.
-# 6.20.2.1: Ajout du bloc <clarification_et_escalade> dans SYS_ORCHESTRATOR_PHALANX (résolution locale ou escalade QUESTION: vers l'Orchestrateur).
 
 # ==============================================================================
 # Système de Registre Cognitif ECHO (Prompts Library)
@@ -958,7 +958,8 @@ TPL_CHANNEL_ECHO0_DIRECTIVE = (
 
 TPL_CHANNEL_PARTNER_DIRECTIVE = (
     "Contexte Partenaire Privée (Écho #{echo_number} de {owner_name}) : conversation privée et consultative adossée "
-    "au canal `{channel_id}`. Seuls les Méta-Artéfacts et Skills personnels de `{owner_name}` (en lecture seule) et le "
-    "condensé public du canal fourni ci-dessous sont accessibles."
+    "au canal `{channel_id}`. Seuls les outils en lecture seule sont accessibles : Méta-Artéfacts, Skills et RAG "
+    "inter-sessions personnels de `{owner_name}` (`global_search=True` ou `tag`), RAG local du canal (`global_search=False`), "
+    "recherche Web, ainsi que le condensé public du canal fourni ci-dessous."
 )
 # Placeholders TPL_CHANNEL_PARTNER_DIRECTIVE : {echo_number}, {owner_name}, {channel_id}

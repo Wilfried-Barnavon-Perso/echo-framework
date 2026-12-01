@@ -1,7 +1,7 @@
 ---
 domain_id: echo_ui_guide
-version: 6.29.1.1
-updated_at: 2026-11-30
+version: 6.30.2.1
+updated_at: 2026-12-01
 name: Guide de l'Interface Utilisateur ECHO-UI (Navigation, Onglets, Commandes & Réglages)
 description: Cartographie opérationnelle des écrans, panneaux latéraux, onglets de session, canaux multi-utilisateurs, commandes slash, Vannes (routage cognitif AUTO/MANUAL et cascade), mode vocal, import de fichiers et réglages manipulables directement par L'Utilisateur dans ECHO-UI.
 tools: []
@@ -22,7 +22,7 @@ keywords: [interface, interface_utilisateur, echo-ui, aide_utilisateur, barre_la
   - **Nouveau chat** et **Rechercher** dans l'historique.
   - Raccourcis épinglés en tête de barre latérale : seul **Espace de travail** est épinglé par défaut ; **Calendrier** et **Automatisations** peuvent être épinglés ou désépinglés en maintenant `Shift` sur leur entrée dans le menu utilisateur.
 - **Dossiers, Canaux Multi-Utilisateurs & Historique des conversations** :
-  - **Canaux** : Section dédiée en barre latérale listant les invitations en attente (**`Accepter`** / **`Refuser`**) et les salons rejoints, avec bouton **`+`** pour créer un canal et inviter jusqu'à 8 participants. Dans un canal, la barre supérieure affiche les participants et leurs badges **`✨ Écho #k`**, le menu **`Écho #0`** (posture `@ Sur appel` / `👂 Autonome`, modèle, réflexion, tokens max, gestion des membres pour le Maître) et le menu personnel **`Mon Écho #k`** (activation, réglages personnels et barre de validation privée **`[ ✅ Oui | ❌ Non | ✏️ Ajuster | 💬 Répondre ]`** au-dessus de la saisie ; le déclencheur `@` permet d'interpeller `@Écho #0` ou un participant, tandis que `Cloner`, `Dupliquer`, `Conversation temporaire` et `Poursuivre dans un nouveau chat` sont désactivés).
+  - **Canaux** : Section dédiée en barre latérale listant les invitations en attente (**`Accepter`** / **`Refuser`**) et les salons rejoints, avec bouton **`+`** pour créer un canal et inviter jusqu'à 8 participants. Dans un canal, la barre supérieure affiche les participants et leurs badges **`✨ Écho #k`**, le menu **`Écho #0`** (posture `@ Sur appel` / `👂 Autonome`, gestion des membres pour le Maître, suppression ou départ du canal — le niveau cognitif héritant directement des **Vannes** personnelles de l'Orchestrateur sans réglages de modèle, réflexion ou tokens max dans le canal) et le bouton-pilule toggle direct **`Mon Écho #k`** (**`⚪ Sur demande`** / **`👂 Veille`**). Au-dessus de la saisie, une barre de validation privée et un tiroir privé exposent les actions **`[ ✅ Oui | ❌ Non | ✏️ Ajuster | 💬 Répondre ]`** ainsi que le bouton **`✍️ Réponds pour moi`** synchronisé sur le fil privé ; le déclencheur `@` permet d'interpeller `@Écho #0` ou un participant, tandis que `Cloner`, `Dupliquer`, `Conversation temporaire` et `Poursuivre dans un nouveau chat` sont désactivés.
   - **Conversations privées** : Classement par dossiers et étiquettes. Le menu contextuel (`...`) de chaque conversation expose **Planifier une automatisation**, **Partager**, **Télécharger** (`.json`, `.txt`, `.pdf`), **Renommer**, **Marquer comme non lu**, **Épingler**, **Archiver** / **Désarchiver**, **Cloner** (`Clone`), **Poursuivre dans un nouveau chat** (migre un résumé distillé de la session, ses fichiers et sa mémoire vers un nouveau fil), **Déplacer** (vers un dossier) et **Supprimer**.
 - **Menu utilisateur (bas de barre latérale)** : Accès profil (**Compte** et **`Mettre à jour votre statut`**), **Espace de travail**, **Calendrier**, **Automatisations**, **Clavier** (raccourcis), **Panneau d'administration** (administrateurs uniquement), **Réglages** et **Déconnexion**.
 

@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Channels Service
 author: Wilfried BARNAVON
-version: 6.30.2.3
+version: 6.30.2.4
 description: Service métier souverain des Canaux ECHO Multi-Utilisateurs (persistance Chat.meta['channel'] + AccessGrants, suture silencieuse, debounce dynamique, sentinelle Écho #0 et Partenaires privées Écho #k).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.30.2.4: Routage unifié Écho #k (reply, draft, whisper) via CHAT_COMPLETION_HANDLER (internal=True) avec outillage lecture seule, sentinelle whisper Zéphyr minimal, retrait des politiques cognitives canal et purge Qdrant limitée à COLLECTION_SESSION_RAG.
 # 6.30.2.3: Élagage SSOT thinking/max_output_tokens (ECHO_CHANNEL_THINKING_LEVEL="medium", ECHO_CHANNEL_MAX_OUTPUT_TOKENS=16384) dans toute la chaîne canaux + mise en conformité PAS des 4 prompts internes.
 # 6.30.2.2: Action partenaire draft (« Réponds pour moi » : brouillon Écho #k à la demande, sans garde is_echo_active) ; indicateurs non-lu/cité des canaux (curseur de lecture par membre last_read_at, last_message_at, last_mention_at, endpoint /read, push WS echo_channel_activity, _update_chat_meta_atomic touch=False).
 # 6.30.1.1: Correction temps réel chat:messages (shared=True, user_id), linéarisation parentId en bout de fil et session_id synthétique dans _trigger_echo0_turn.
@@ -20,6 +21,7 @@ import copy
 import json
 import logging
 import os
+import re
 import shutil
 import time
 import uuid
@@ -50,13 +52,9 @@ from echo_channels import (  # type: ignore
     seal_silent_channel_message,
 )
 from echo_constants import (  # type: ignore
-    COLLECTION_META_ARTIFACTS,
     COLLECTION_SESSION_RAG,
-    ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
-    ECHO_CHANNEL_THINKING_LEVEL,
     ECHO_QDRANT_URL,
     MODEL_ZEPHYR,
-    parse_model_policy,
 )
 from echo_gemini_client import EchoGeminiClient  # type: ignore
 from echo_paths import get_echo_session_db_path  # type: ignore
@@ -131,7 +129,6 @@ def _build_channel_ctx(
     speaker_name: str,
     speaker_gender: Optional[str],
     speaker_role_label: str,
-    model_policy: str = "AUTO:MODEL_ATHENA",
     partner_chat_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     ctx: Dict[str, Any] = {
@@ -144,7 +141,6 @@ def _build_channel_ctx(
         "speaker_name": speaker_name or "Utilisateur",
         "speaker_gender": str(speaker_gender or "X").strip() or "X",
         "speaker_role_label": speaker_role_label,
-        "model_policy": model_policy or "AUTO:MODEL_ATHENA",
     }
     if partner_chat_id:
         ctx["partner_chat_id"] = partner_chat_id
@@ -224,7 +220,6 @@ def _build_channel_state_payload(
                 "echo_number": entry.get("echo_number"),
                 "partner_chat_id": entry.get("partner_chat_id"),
                 "is_echo_active": bool(entry.get("is_echo_active", False)),
-                "cognitive_policy": entry.get("cognitive_policy", "AUTO:MODEL_APOLLO"),
                 "invited_at": entry.get("invited_at"),
                 "updated_at": entry.get("updated_at"),
             }
@@ -239,7 +234,6 @@ def _build_channel_state_payload(
         "updated_at": chat.updated_at,
         "echo0_config": {
             "echo0_mode": ch.get("echo0_mode", "mention"),
-            "echo0_policy": ch.get("echo0_policy", "AUTO:MODEL_ATHENA"),
         },
         "members": public_members,
         "my_member": my_member,
@@ -314,7 +308,6 @@ def _build_partner_ctx(
     echo_number: int,
     member_user: Any,
     role_label: str,
-    model_policy: str = "AUTO:MODEL_APOLLO",
 ) -> Dict[str, Any]:
     return _build_channel_ctx(
         role="echo_partner",
@@ -326,7 +319,6 @@ def _build_partner_ctx(
         speaker_name=getattr(member_user, "name", None) or str(member_user.id),
         speaker_gender=getattr(member_user, "gender", None) or "X",
         speaker_role_label=role_label,
-        model_policy=model_policy,
         partner_chat_id=partner_cid,
     )
 
@@ -646,7 +638,6 @@ async def create_channel(
 
     channel_meta = {
         "echo0_mode": mode,
-        "echo0_policy": "AUTO:MODEL_ATHENA",
         "next_echo_number": 2,
         "members": {
             master_user.id: {
@@ -655,7 +646,6 @@ async def create_channel(
                 "echo_number": 1,
                 "partner_chat_id": partner_cid,
                 "is_echo_active": False,
-                "cognitive_policy": "AUTO:MODEL_APOLLO",
                 "invited_at": now,
                 "last_read_at": now,
                 "updated_at": now,
@@ -688,7 +678,6 @@ async def create_channel(
         speaker_name=getattr(master_user, "name", None) or master_user.id,
         speaker_gender=getattr(master_user, "gender", None) or "X",
         speaker_role_label="Maître (Écho #1)",
-        model_policy="AUTO:MODEL_ATHENA",
     )
     EchoStateManager(user_id=master_user.id, chat_id=channel_id).save_session_setting(
         "channel_ctx_json", json.dumps(echo0_ctx, ensure_ascii=False)
@@ -750,7 +739,6 @@ async def invite_members(
                 "echo_number": None,
                 "partner_chat_id": None,
                 "is_echo_active": False,
-                "cognitive_policy": "AUTO:MODEL_APOLLO",
                 "invited_at": now,
                 "updated_at": now,
             }
@@ -869,7 +857,7 @@ async def update_channel_settings(
     chat = await _require_channel_chat(channel_id)
     _require_joined_member(chat, actor.id)
 
-    master_keys = {"echo0_mode", "echo0_policy"}
+    master_keys = {"echo0_mode"}
     if any(k in updates and updates[k] is not None for k in master_keys) and actor.id != chat.user_id:
         raise HTTPException(status_code=403, detail="Seul le Maître peut modifier les réglages d'Écho #0.")
 
@@ -882,15 +870,11 @@ async def update_channel_settings(
         ch = meta.setdefault("channel", {})
         if updates.get("echo0_mode") is not None:
             ch["echo0_mode"] = updates["echo0_mode"]
-        if updates.get("echo0_policy") is not None:
-            ch["echo0_policy"] = str(updates["echo0_policy"])
 
         entry = ch.setdefault("members", {}).get(actor.id)
         if isinstance(entry, dict):
             if updates.get("is_echo_active") is not None:
                 entry["is_echo_active"] = bool(updates["is_echo_active"])
-            if updates.get("cognitive_policy") is not None:
-                entry["cognitive_policy"] = str(updates["cognitive_policy"])
             entry["updated_at"] = now
         return meta
 
@@ -911,7 +895,6 @@ async def update_channel_settings(
             speaker_name=getattr(actor, "name", None) or actor.id,
             speaker_gender=getattr(actor, "gender", None) or "X",
             speaker_role_label="Maître (Écho #1)",
-            model_policy=ch_after.get("echo0_policy", "AUTO:MODEL_ATHENA"),
         )
         EchoStateManager(user_id=updated_chat.user_id, chat_id=channel_id).save_session_setting(
             "channel_ctx_json", json.dumps(echo0_ctx, ensure_ascii=False)
@@ -931,7 +914,6 @@ async def update_channel_settings(
             echo_number=int(my_after.get("echo_number") or 1),
             member_user=actor,
             role_label=role_label,
-            model_policy=my_after.get("cognitive_policy", "AUTO:MODEL_APOLLO"),
         )
         EchoStateManager(user_id=actor.id, chat_id=my_after["partner_chat_id"]).save_session_setting(
             "channel_ctx_json", json.dumps(p_ctx, ensure_ascii=False)
@@ -1034,7 +1016,7 @@ async def delete_channel_cascade(
     await _purge_qdrant_chat_points(
         chat.user_id,
         channel_id,
-        [COLLECTION_SESSION_RAG, COLLECTION_META_ARTIFACTS],
+        [COLLECTION_SESSION_RAG],
     )
 
     wm = get_window_manager()
@@ -1285,7 +1267,6 @@ async def _trigger_echo0_turn(
     if master_user is None:
         return
 
-    ch = (chat.meta or {}).get("channel") or {}
     echo0_ctx = _build_channel_ctx(
         role="echo_0",
         channel_id=chat.id,
@@ -1296,7 +1277,6 @@ async def _trigger_echo0_turn(
         speaker_name=speaker_name,
         speaker_gender=speaker_gender,
         speaker_role_label=speaker_role_label,
-        model_policy=ch.get("echo0_policy", "AUTO:MODEL_ATHENA"),
     )
     EchoStateManager(user_id=chat.user_id, chat_id=chat.id).save_session_setting(
         "channel_ctx_json", json.dumps(echo0_ctx, ensure_ascii=False)
@@ -1346,14 +1326,177 @@ async def _trigger_echo0_turn(
             await _record_channel_activity(chat.id, None, set())
 
 
+_REASONING_DETAILS_RE = re.compile(
+    r"<details\b[^>]*\btype=[\"']reasoning[\"'][^>]*>.*?</details>",
+    re.DOTALL | re.IGNORECASE,
+)
+_THINK_TAG_RE = re.compile(
+    r"<(?:think|thought)\b[^>]*>.*?</(?:think|thought)>",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def _extract_assistant_message_text(msg: Optional[dict]) -> str:
+    """Extrait le texte public propre d'un message assistant Open WebUI (sans blocs de raisonnement)."""
+    if not isinstance(msg, dict):
+        return ""
+
+    raw_text = ""
+    content = msg.get("content")
+    if isinstance(content, str):
+        raw_text = content
+    elif isinstance(content, list):
+        chunks: List[str] = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text":
+                t = part.get("text")
+                if isinstance(t, str):
+                    chunks.append(t)
+        raw_text = "\n".join(chunks)
+
+    if not raw_text.strip():
+        output = msg.get("output")
+        if isinstance(output, list):
+            out_chunks: List[str] = []
+            for item in output:
+                if not isinstance(item, dict) or item.get("type") != "message":
+                    continue
+                parts = item.get("content")
+                if not isinstance(parts, list):
+                    continue
+                for part in parts:
+                    if not isinstance(part, dict):
+                        continue
+                    ptype = part.get("type")
+                    if ptype in ("output_text", "text"):
+                        t = part.get("text")
+                        if isinstance(t, str):
+                            out_chunks.append(t)
+            raw_text = "\n".join(out_chunks)
+
+    cleaned = _REASONING_DETAILS_RE.sub("", raw_text)
+    cleaned = _THINK_TAG_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+async def _run_partner_orchestrator_turn(
+    app: Any,
+    chat: ChatModel,
+    member_user: Any,
+    member_entry: Dict[str, Any],
+    *,
+    action: str,
+    prompt_text: str,
+    hidden_prompt: bool = False,
+    display_label: str = "",
+) -> Dict[str, Any]:
+    """Exécute un tour complet Écho #k via CHAT_COMPLETION_HANDLER sur le chat compagnon isolé."""
+    handler = getattr(getattr(app, "state", None), "CHAT_COMPLETION_HANDLER", None)
+    if handler is None:
+        if action in ("reply", "draft"):
+            raise HTTPException(status_code=503, detail="Orchestrateur indisponible.")
+        return {"text": "", "message_id": None}
+
+    partner_cid = member_entry.get("partner_chat_id")
+    echo_number = int(member_entry.get("echo_number") or 1)
+    role_label = (
+        "Maître (Écho #1)"
+        if member_user.id == chat.user_id
+        else f"Invité (Écho #{echo_number})"
+    )
+
+    partner_ctx = _build_partner_ctx(
+        channel_id=chat.id,
+        master_uid=chat.user_id,
+        partner_cid=partner_cid,
+        echo_number=echo_number,
+        member_user=member_user,
+        role_label=role_label,
+    )
+    EchoStateManager(user_id=member_user.id, chat_id=partner_cid).save_session_setting(
+        "channel_ctx_json", json.dumps(partner_ctx, ensure_ascii=False)
+    )
+
+    model_id = _resolve_orchestrator_model_id(app)
+    now = int(time.time())
+    u_msg_id = str(uuid.uuid4())
+    await _append_message_to_chat_history(
+        partner_cid,
+        u_msg_id,
+        {
+            "id": u_msg_id,
+            "parentId": None,
+            "childrenIds": [],
+            "role": "user",
+            "content": prompt_text,
+            "timestamp": now,
+            "user_id": member_user.id,
+            "meta": {
+                "partner_action": action,
+                "hidden_prompt": bool(hidden_prompt),
+                "display_label": display_label,
+            },
+        },
+    )
+
+    asst_msg_id = str(uuid.uuid4())
+    await _append_message_to_chat_history(
+        partner_cid,
+        asst_msg_id,
+        {
+            "id": asst_msg_id,
+            "parentId": u_msg_id,
+            "childrenIds": [],
+            "role": "assistant",
+            "content": "",
+            "done": False,
+            "model": model_id,
+            "timestamp": now,
+            "user_id": member_user.id,
+            "meta": {
+                "partner_action": action,
+                "is_partner_echo": True,
+                "echo_number": echo_number,
+            },
+        },
+    )
+
+    req = _build_internal_request(app)
+    req.state.internal = True
+    form_data = {
+        "model": model_id,
+        "messages": [{"role": "user", "content": prompt_text}],
+        "stream": True,
+        "chat_id": partner_cid,
+        "session_id": f"echo-partner:{partner_cid}",
+        "id": asst_msg_id,
+        "assistant_message_id": asst_msg_id,
+    }
+
+    token = ECHO_CHANNEL_CONTEXT.set(partner_ctx)
+    try:
+        await handler(req, form_data, user=member_user)
+    finally:
+        ECHO_CHANNEL_CONTEXT.reset(token)
+
+    saved_msg = await Chats.get_message_by_id_and_message_id(partner_cid, asst_msg_id)
+    text = _extract_assistant_message_text(saved_msg)
+    return {
+        "text": text,
+        "message_id": asst_msg_id,
+        "user_message_id": u_msg_id,
+    }
+
+
 async def _evaluate_partner_whisper(
+    app: Any,
     channel_id: str,
     master_uid: str,
     channel_title: str,
     member_uid: str,
     member_entry: Dict[str, Any],
 ) -> None:
-    """Évalue silencieusement sous le quota de member_uid si sa Partenaire Écho #k doit chuchoter."""
+    """Sentinelle rapide Zéphyr puis rédaction outillée sur le chat compagnon Écho #k."""
     partner_cid = member_entry.get("partner_chat_id")
     if not partner_cid:
         return
@@ -1362,39 +1505,73 @@ async def _evaluate_partner_whisper(
     if not digest:
         return
 
-    _, target_model = parse_model_policy(member_entry.get("cognitive_policy") or "AUTO:MODEL_APOLLO")
-
-    prompt = (
-        f"RÔLE : Écho #{echo_number}, partenaire privée de L'Utilisateur dans le canal '{channel_title}'.\n"
+    # Étape 1 : Sentinelle binaire rapide 0-outil (MODEL_ZEPHYR minimal)
+    sentinel_prompt = (
+        f"RÔLE : Sentinelle de veille d'Écho #{echo_number} dans le canal '{channel_title}'.\n"
         "DIRECTIVE : Le Modèle DOIT analyser le condensé public ci-dessous. Si une contribution précise "
         "à forte valeur ajoutée PEUT être proposée à L'Utilisateur pour publication publique, Le Modèle DOIT "
-        "retourner should_whisper=true avec une justification brève et le texte proposé. "
+        "retourner should_whisper=true avec une justification brève et une ébauche de texte proposé. "
         "Dans tout autre cas, Le Modèle DOIT retourner should_whisper=false.\n\n"
         f"Condensé public du canal :\n{digest}"
     )
 
     res = await EchoGeminiClient.call_distillation(
-        prompt=prompt,
+        prompt=sentinel_prompt,
         __user__={"id": member_uid},
         __metadata__={"chat_id": partner_cid},
         is_json=True,
-        max_tokens=ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
-        target_model=target_model,
+        max_tokens=1024,
+        target_model=MODEL_ZEPHYR,
         response_schema=ChannelPartnerWhisperOutput,
-        override_thinking=ECHO_CHANNEL_THINKING_LEVEL,
+        override_thinking="minimal",
     )
     if not (isinstance(res, dict) and res.get("should_whisper") is True):
         return
+
+    rationale = str(res.get("rationale") or "").strip()
     proposed = str(res.get("proposed_public_message") or "").strip()
+
+    # Étape 2 : Rédaction outillée sur partner_cid via CHAT_COMPLETION_HANDLER
+    if app is not None and getattr(getattr(app, "state", None), "CHAT_COMPLETION_HANDLER", None) is not None:
+        try:
+            chat = await Chats.get_chat_by_id(channel_id)
+            member_user = await Users.get_user_by_id(member_uid)
+            if chat is not None and member_user is not None:
+                owner_name = getattr(member_user, "name", None) or member_uid
+                draft_prompt = (
+                    f"DIRECTIVE : La veille d'Écho #{echo_number} a détecté une opportunité d'intervention "
+                    f"pertinente pour {owner_name} dans le canal '{channel_title}'"
+                    + (f" ({rationale})" if rationale else "")
+                    + ". Le Modèle PEUT consulter en lecture seule les Méta-Artéfacts, Skills, RAG personnel ou "
+                    "du canal et la recherche Web pour vérifier les faits si nécessaire. "
+                    f"Le Modèle DOIT formuler directement l'intervention publique concise prête à être publiée au nom "
+                    f"de {owner_name}, en Markdown simple, sans aucun préambule ni méta-commentaire."
+                )
+                turn = await _run_partner_orchestrator_turn(
+                    app,
+                    chat,
+                    member_user,
+                    member_entry,
+                    action="whisper",
+                    prompt_text=draft_prompt,
+                    hidden_prompt=True,
+                    display_label="👂 Veille — proposition d'intervention",
+                )
+                if turn.get("text"):
+                    proposed = turn["text"]
+        except Exception as exc:
+            log.warning(f"[ECHO-CHANNELS] Rédaction outillée whisper échouée ({channel_id}/{member_uid}): {exc}")
+
     if not proposed:
         return
 
     whisper = {
         "id": str(uuid.uuid4()),
-        "rationale": str(res.get("rationale") or "").strip(),
+        "rationale": rationale,
         "proposed_message": proposed,
         "created_at": int(time.time()),
         "status": "pending",
+        "source": "whisper",
     }
     EchoStateManager(user_id=member_uid, chat_id=partner_cid).save_session_setting(
         "active_whisper_json", json.dumps(whisper, ensure_ascii=False)
@@ -1472,6 +1649,7 @@ async def _on_debounce_expired(channel_id: str) -> None:
             continue
         tasks.append(
             _evaluate_partner_whisper(
+                app,
                 channel_id,
                 chat.user_id,
                 chat.title,
@@ -1554,7 +1732,6 @@ async def post_human_channel_message(
         speaker_name=getattr(user, "name", None) or user.id,
         speaker_gender=gender,
         speaker_role_label=role_label,
-        model_policy=ch.get("echo0_policy", "AUTO:MODEL_ATHENA"),
     )
 
     seal_silent_channel_message(
@@ -1771,37 +1948,34 @@ async def interact_with_partner_echo(
         }
 
     if act == "draft":
-        # « Réponds pour moi » : Écho #k rédige une intervention publique soumise à validation Oui/Ignorer.
-        # Aucune garde is_echo_active (veille autonome uniquement) ; aucun message écrit dans le chat compagnon.
+        # « Réponds pour moi » : Écho #k rédige via l'Orchestrateur (outils lecture seule) une intervention soumise à validation.
         hint = (content or "").strip()
         digest = load_channel_public_digest_for_partner(chat.user_id, channel_id, max_messages=30)
         if not digest:
             raise HTTPException(status_code=400, detail="Aucun message public dans le canal à partir duquel rédiger.")
 
-        _, target_model = parse_model_policy(member_entry.get("cognitive_policy") or "AUTO:MODEL_APOLLO")
-
         owner_name = getattr(user, "name", None) or user.id
-        prompt = (
-            f"RÔLE : Écho #{echo_number}, partenaire privée de {owner_name} "
-            f"dans le canal '{chat.title}'.\n"
+        draft_prompt = (
             f"DIRECTIVE : Le Modèle DOIT rédiger l'intervention publique destinée à être publiée par {owner_name} "
-            f"dans le canal, à la première personne de {owner_name}, concise, en Markdown simple. "
-            "Tout préambule ou méta-commentaire est ABSOLUMENT INTERDIT.\n\n"
-            f"Condensé public du canal :\n{digest}"
+            f"dans le canal '{chat.title}', à la première personne de {owner_name}, concise, en Markdown simple. "
+            "Le Modèle PEUT consulter en lecture seule les Méta-Artéfacts, Skills, RAG (canal et personnel) et la "
+            "recherche Web si pertinent. Tout préambule ou méta-commentaire est ABSOLUMENT INTERDIT."
         )
         if hint:
-            prompt += f"\n\nConsigne de l'utilisateur : {hint}"
+            draft_prompt += f"\n\nConsigne de l'utilisateur : {hint}"
 
-        ai_text = await EchoGeminiClient.call_distillation(
-            prompt=prompt,
-            __user__={"id": user.id},
-            __metadata__={"chat_id": partner_cid},
-            is_json=False,
-            max_tokens=ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
-            target_model=target_model,
-            override_thinking=ECHO_CHANNEL_THINKING_LEVEL,
+        display_label = f"✍️ Réponds pour moi{f' — {hint}' if hint else ''}"
+        turn = await _run_partner_orchestrator_turn(
+            request.app,
+            chat,
+            user,
+            member_entry,
+            action="draft",
+            prompt_text=draft_prompt,
+            hidden_prompt=True,
+            display_label=display_label,
         )
-        proposed = str(ai_text or "").strip()
+        proposed = str(turn.get("text") or "").strip()
         if not proposed:
             raise HTTPException(status_code=502, detail="Écho n'a pas pu rédiger de brouillon.")
 
@@ -1831,72 +2005,27 @@ async def interact_with_partner_echo(
             "channel_id": channel_id,
             "echo_number": echo_number,
             "whisper": whisper,
+            "message_id": turn["message_id"],
         }
 
-    # action == "reply" : dialogue privé avec Écho #k sous le quota de user
+    # action == "reply" : dialogue privé outillé avec Écho #k via CHAT_COMPLETION_HANDLER
     reply_text = (content or "").strip()
     if not reply_text:
         raise HTTPException(status_code=400, detail="Le contenu du message privé est requis.")
 
-    now = int(time.time())
-    u_msg_id = str(uuid.uuid4())
-    await _append_message_to_chat_history(
-        partner_cid,
-        u_msg_id,
-        {
-            "id": u_msg_id,
-            "parentId": None,
-            "childrenIds": [],
-            "role": "user",
-            "content": reply_text,
-            "timestamp": now,
-            "user_id": user.id,
-        },
-    )
-
-    digest = load_channel_public_digest_for_partner(chat.user_id, channel_id, max_messages=30)
-    _, target_model = parse_model_policy(member_entry.get("cognitive_policy") or "AUTO:MODEL_APOLLO")
-
-    owner_name = getattr(user, "name", None) or user.id
-    prompt = (
-        f"RÔLE : Écho #{echo_number}, partenaire privée de {owner_name} "
-        f"dans le canal '{chat.title}'.\n"
-        "DIRECTIVE : Le Modèle DOIT répondre directement en privé au message de L'Utilisateur "
-        "en s'appuyant sur le condensé public du canal.\n\n"
-        f"Condensé public du canal :\n{digest or '(aucun message public)'}\n\n"
-        f"Message privé de l'utilisateur :\n{reply_text}"
-    )
-
-    ai_text = await EchoGeminiClient.call_distillation(
-        prompt=prompt,
-        __user__={"id": user.id},
-        __metadata__={"chat_id": partner_cid},
-        is_json=False,
-        max_tokens=ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
-        target_model=target_model,
-        override_thinking=ECHO_CHANNEL_THINKING_LEVEL,
-    )
-    answer = str(ai_text or "").strip() or "(Aucune réponse générée)"
-    a_msg_id = str(uuid.uuid4())
-    await _append_message_to_chat_history(
-        partner_cid,
-        a_msg_id,
-        {
-            "id": a_msg_id,
-            "parentId": u_msg_id,
-            "childrenIds": [],
-            "role": "assistant",
-            "model": "echo_orchestrator",
-            "content": answer,
-            "done": True,
-            "timestamp": int(time.time()),
-            "user_id": user.id,
-        },
+    turn = await _run_partner_orchestrator_turn(
+        request.app,
+        chat,
+        user,
+        member_entry,
+        action="reply",
+        prompt_text=reply_text,
+        hidden_prompt=False,
     )
     return {
         "status": "replied",
         "channel_id": channel_id,
         "partner_chat_id": partner_cid,
-        "reply": answer,
-        "message_id": a_msg_id,
+        "reply": turn["text"] or "(Aucune réponse générée)",
+        "message_id": turn["message_id"],
     }

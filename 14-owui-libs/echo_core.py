@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.29.1.1
+version: 6.30.2.1
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.30.2.1: Retrait de la surcharge chan_policy dans resolve_model_policy (héritage direct UserValves / identity.db pour les canaux ECHO).
 # 6.29.1.1: Pose de ECHO_CHANNEL_CONTEXT et garde MPSI get_channel_block_reason dans @echo_tool (async/sync), priorité model_policy dans resolve_model_policy et filtrage filter_tools_for_channel dans convert_owui_tools.
 # 6.25.1.1: Injection factorisée de la clé racine "error" sur statut error/failed dans wrap_tool_output et _finalize_tool_result (qualification native Open WebUI) et exclusion dans unbox_tool_output.
 # 6.23.10.1: Troncature intra-ligne UTF-8 dans paginate_lines_window (truncated_lines) et factorisation de extract_llm_response_text, dehydrate_inline_base64_blobs et rehydrate_inline_base64_blobs.
 # 6.21.12.1: Checkpoints de compaction v2 multi-bornes (normalize_checkpoint_payload, prune_checkpoint_payload, get_session_checkpoints sans création de DB fantôme), diffusion WS echo_context_checkpoint et marquage has_earlier_messages dans EchoCompactionEngine.
-# 6.10.0.1: Propagation de ECHO_AUTOMATION_CONTEXT avec reset finally dans @echo_tool (async et sync).
 import os
 import re
 import hashlib
@@ -1092,11 +1092,6 @@ def resolve_model_policy(metadata: dict, user_id: str = None) -> tuple:
     - mode "auto" + plafond = choix libre jusqu'au plafond
     """
     from echo_constants import parse_model_policy
-    from echo_channels import ECHO_CHANNEL_CONTEXT
-    chan_policy = (ECHO_CHANNEL_CONTEXT.get() or {}).get("model_policy") or ((metadata or {}).get("_echo_channel_ctx") or {}).get("model_policy")
-    if chan_policy:
-        mode_norm, model_key = parse_model_policy(chan_policy)
-        return ("fixed", model_key) if mode_norm == "MANUAL" else ("auto", model_key)
     selection = (metadata or {}).get("_echo_model_policy")
 
     # Fallback SQLite (echo_settings) si absent de metadata

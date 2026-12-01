@@ -51,14 +51,12 @@ export interface EchoChannelMemberSelf {
 	echo_number: number | null;
 	partner_chat_id: string | null;
 	is_echo_active: boolean;
-	cognitive_policy: string;
 	invited_at: number | null;
 	updated_at: number | null;
 }
 
 export interface EchoChannelEcho0Config {
 	echo0_mode: 'mention' | 'autonomous' | string;
-	echo0_policy: string;
 }
 
 export interface EchoChannelState {
@@ -88,9 +86,7 @@ export interface EchoChannelsListResponse {
 
 export interface EchoChannelSettingsUpdate {
 	echo0_mode?: 'mention' | 'autonomous' | string;
-	echo0_policy?: string;
 	is_echo_active?: boolean;
-	cognitive_policy?: string;
 }
 
 export interface EchoPostChannelMessagePayload {
@@ -117,6 +113,12 @@ export interface EchoChannelPartnerMessage {
 	done?: boolean;
 	timestamp?: number;
 	user_id?: string;
+	meta?: {
+		partner_action?: string;
+		hidden_prompt?: boolean;
+		display_label?: string;
+		[key: string]: any;
+	};
 	[key: string]: any;
 }
 

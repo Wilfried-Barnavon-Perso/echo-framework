@@ -19,11 +19,9 @@
 	} from '$lib/apis/echo/channels';
 	import { user } from '$lib/stores';
 	import {
-		ECHO_COGNITIVE_MODELS,
 		computeClampedPopoverStyle,
 		echoActiveChannelStates,
 		echoPartnerWhispers,
-		getEchoModelBadge,
 		refreshEchoChannelState,
 		refreshEchoChannels
 	} from '$lib/stores/echo';
@@ -38,10 +36,6 @@
 	let showEcho0Popover = false;
 	let echo0PopoverStyle = '';
 	let echo0AnchorRef: HTMLDivElement | null = null;
-
-	let showPartnerPopover = false;
-	let partnerPopoverStyle = '';
-	let partnerAnchorRef: HTMLDivElement | null = null;
 
 	let savingEcho0 = false;
 	let savingPartner = false;
@@ -58,15 +52,6 @@
 	let confirmLeaveChannel = false;
 	let leavingChannel = false;
 
-	const extractModelKey = (policy?: string | null): string => {
-		const raw = (policy || '').trim();
-		if (!raw) return 'MODEL_ATHENA';
-		if (raw.includes(':')) {
-			return raw.split(':').pop() || 'MODEL_ATHENA';
-		}
-		return raw;
-	};
-
 	const ensureStateLoaded = async (cid: string) => {
 		const clean = (cid || '').trim();
 		if (!clean) return;
@@ -77,7 +62,6 @@
 	$: if (mounted && normalizedChatId && normalizedChatId !== loadedChatId) {
 		loadedChatId = normalizedChatId;
 		showEcho0Popover = false;
-		showPartnerPopover = false;
 		showInvitePicker = false;
 		confirmDeleteChannel = false;
 		confirmLeaveChannel = false;
@@ -100,41 +84,23 @@
 	$: activeOrPendingMembers = members.filter((m) => m.status === 'joined' || m.status === 'pending');
 	$: joinedMembers = members.filter((m) => m.status === 'joined');
 	$: echo0Config = channelState?.echo0_config ?? {
-		echo0_mode: 'mention',
-		echo0_policy: 'AUTO:MODEL_ATHENA'
+		echo0_mode: 'mention'
 	};
 	$: myMember = channelState?.my_member ?? null;
 	$: isMaster = Boolean(channelState && $user?.id && channelState.master_uid === $user.id);
-	$: echo0ModelKey = extractModelKey(echo0Config.echo0_policy);
-	$: echo0Badge = getEchoModelBadge(echo0ModelKey);
-	$: partnerModelKey = extractModelKey(myMember?.cognitive_policy || 'AUTO:MODEL_APOLLO');
-	$: partnerBadge = getEchoModelBadge(partnerModelKey);
-	$: cognitiveModelsList = Object.values(ECHO_COGNITIVE_MODELS);
 
 	const updatePopoverPositions = () => {
 		if (showEcho0Popover && echo0AnchorRef) {
 			echo0PopoverStyle = computeClampedPopoverStyle(echo0AnchorRef, 368);
-		}
-		if (showPartnerPopover && partnerAnchorRef) {
-			partnerPopoverStyle = computeClampedPopoverStyle(partnerAnchorRef, 320);
 		}
 	};
 
 	const toggleEcho0Popover = () => {
 		showEcho0Popover = !showEcho0Popover;
 		if (showEcho0Popover) {
-			showPartnerPopover = false;
 			confirmDeleteChannel = false;
 			confirmLeaveChannel = false;
 			echo0PopoverStyle = computeClampedPopoverStyle(echo0AnchorRef, 368);
-		}
-	};
-
-	const togglePartnerPopover = () => {
-		showPartnerPopover = !showPartnerPopover;
-		if (showPartnerPopover) {
-			showEcho0Popover = false;
-			partnerPopoverStyle = computeClampedPopoverStyle(partnerAnchorRef, 320);
 		}
 	};
 
@@ -144,15 +110,11 @@
 		if (showEcho0Popover && echo0AnchorRef && !echo0AnchorRef.contains(target)) {
 			showEcho0Popover = false;
 		}
-		if (showPartnerPopover && partnerAnchorRef && !partnerAnchorRef.contains(target)) {
-			showPartnerPopover = false;
-		}
 	};
 
 	const handleWindowKeyDown = (e: KeyboardEvent) => {
 		if (e.key === 'Escape') {
 			showEcho0Popover = false;
-			showPartnerPopover = false;
 		}
 	};
 
@@ -388,12 +350,6 @@
 					<span>@</span><span class="hidden md:inline">{' '}Appel</span>
 				{/if}
 			</span>
-			{#if echo0Badge}
-				<span class="hidden md:inline-flex items-center gap-0.5 text-[10px] opacity-90">
-					<span>{echo0Badge.icon}</span>
-					<span>{echo0Badge.label}</span>
-				</span>
-			{/if}
 		</button>
 
 		{#if showEcho0Popover}
@@ -447,34 +403,6 @@
 						{:else}
 							<div class="px-2.5 py-1.5 rounded-lg bg-gray-50 dark:bg-gray-850 text-gray-700 dark:text-gray-300">
 								{echo0Config.echo0_mode === 'autonomous' ? '👂 Autonome (sentinelle active)' : '@ Sur appel uniquement'}
-							</div>
-						{/if}
-					</div>
-
-					<!-- Modèle cognitif -->
-					<div>
-						<div class="text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1">Niveau cognitif</div>
-						{#if isMaster}
-							<div class="grid grid-cols-2 gap-1.5">
-								{#each cognitiveModelsList as m (m.key)}
-									{@const active = echo0ModelKey === m.key}
-									<button
-										type="button"
-										class="px-2 py-1 max-md:py-2 max-md:min-h-9 rounded-lg border text-left flex items-center gap-1.5 transition {active
-											? 'border-indigo-500 bg-indigo-500/10 font-semibold text-gray-900 dark:text-white'
-											: 'border-gray-200 dark:border-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800'}"
-										disabled={savingEcho0}
-										on:click={() =>
-											applySettingsUpdate({ echo0_policy: `AUTO:${m.key}` }, 'echo0')}
-									>
-										<span>{m.icon}</span>
-										<span>{m.label}</span>
-									</button>
-								{/each}
-							</div>
-						{:else}
-							<div class="px-2.5 py-1.5 rounded-lg bg-gray-50 dark:bg-gray-850 text-gray-700 dark:text-gray-300">
-								{echo0Badge ? `${echo0Badge.icon} ${echo0Badge.label}` : echo0ModelKey}
 							</div>
 						{/if}
 					</div>
@@ -632,117 +560,31 @@
 		{/if}
 	</div>
 
-	<!-- 3. Bouton & Popover personnel Mon Écho #k -->
+	<!-- 3. Bouton personnel Mon Écho #k -->
 	{#if myMember && myMember.status === 'joined'}
 		{@const partnerNum = myMember.echo_number || 1}
-		<div class="relative flex items-center" bind:this={partnerAnchorRef}>
-			<div
-				class="h-[1.875rem] max-md:h-9 inline-flex items-center rounded-xl border overflow-hidden shadow-xs select-none {myMember.is_echo_active
-					? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
-					: 'border-gray-200/80 dark:border-gray-700/80 bg-gray-100/80 dark:bg-gray-800/80 text-gray-700 dark:text-gray-300'}"
-			>
-				<button
-					type="button"
-					class="h-full px-2 max-md:px-2.5 text-xs font-medium inline-flex items-center gap-1 hover:bg-black/5 dark:hover:bg-white/5 transition"
-					disabled={savingPartner}
-					on:click|stopPropagation={() =>
-						applySettingsUpdate({ is_echo_active: !myMember?.is_echo_active }, 'partner')}
-					title={myMember.is_echo_active
-						? `Mon Écho #${partnerNum} est en veille : il peut vous proposer spontanément une intervention. Cliquer pour passer en mode « Sur demande » (dialogue privé et « Réponds pour moi » restent disponibles).`
-						: `Mon Écho #${partnerNum} est sur demande : il ne propose rien spontanément. Cliquer pour le mettre en veille.`}
-					aria-label={myMember.is_echo_active
-						? `Mon Écho #${partnerNum} — Veille (cliquer pour passer sur demande)`
-						: `Mon Écho #${partnerNum} — Sur demande (cliquer pour mettre en veille)`}
-				>
-					<span>{myMember.is_echo_active ? '👂' : '⚪'}</span>
-					<span class="hidden md:inline">{myMember.is_echo_active ? 'Veille' : 'Sur demande'}</span>
-				</button>
-				<span class="h-4 w-px bg-current opacity-15"></span>
-				<button
-					type="button"
-					class="h-full px-2 max-md:px-2.5 text-xs font-semibold inline-flex items-center gap-1 hover:bg-black/5 dark:hover:bg-white/5 transition"
-					on:click|stopPropagation={togglePartnerPopover}
-					title={`Réglages personnels de Mon Écho #${partnerNum}`}
-					aria-label={`Réglages personnels de Mon Écho #${partnerNum}`}
-				>
-					<span><span class="hidden md:inline">Mon Écho{' '}</span>#{partnerNum}</span>
-					{#if partnerBadge}
-						<span class="hidden lg:inline text-[10px] font-normal opacity-80">
-							{partnerBadge.icon}
-						</span>
-					{/if}
-				</button>
-			</div>
-
-			{#if showPartnerPopover}
-				<div
-					style={partnerPopoverStyle}
-					class="top-full mt-2 absolute max-h-[min(75dvh,28rem)] overflow-y-auto p-3.5 rounded-xl shadow-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 text-xs z-50"
-					role="dialog"
-					aria-label={`Réglages personnels Mon Écho #${partnerNum}`}
-				>
-					<div class="flex items-center justify-between pb-2 mb-2.5 border-b border-gray-100 dark:border-gray-800">
-						<span class="font-semibold text-gray-900 dark:text-white">
-							Mon Écho #{partnerNum} (Privée)
-						</span>
-						{#if savingPartner}
-							<Spinner className="size-3.5" />
-						{/if}
-					</div>
-
-					<div class="space-y-3">
-						<!-- Toggle Veille / Sur demande -->
-						<div class="grid grid-cols-2 gap-1.5">
-							<button
-								type="button"
-								class="px-2 py-1.5 max-md:py-2 max-md:min-h-9 rounded-lg border text-center transition {!myMember.is_echo_active
-									? 'border-gray-400 bg-gray-100 dark:bg-gray-800 font-semibold text-gray-900 dark:text-white'
-									: 'border-gray-200 dark:border-gray-800 text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-800'}"
-								disabled={savingPartner}
-								title="Sur demande : Écho #k ne propose rien spontanément ; le dialogue privé et « Réponds pour moi » restent disponibles."
-								on:click={() => applySettingsUpdate({ is_echo_active: false }, 'partner')}
-							>
-								⚪ Sur demande
-							</button>
-							<button
-								type="button"
-								class="px-2 py-1.5 max-md:py-2 max-md:min-h-9 rounded-lg border text-center transition {myMember.is_echo_active
-									? 'border-amber-500 bg-amber-500/15 font-semibold text-amber-800 dark:text-amber-200'
-									: 'border-gray-200 dark:border-gray-800 text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-800'}"
-								disabled={savingPartner}
-								title="Veille : Écho #k lit le canal et peut vous proposer spontanément une intervention."
-								on:click={() => applySettingsUpdate({ is_echo_active: true }, 'partner')}
-							>
-								👂 Veille
-							</button>
-						</div>
-
-						<!-- Niveau cognitif personnel -->
-						<div>
-							<div class="text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1">
-								Niveau cognitif personnel
-							</div>
-							<div class="grid grid-cols-2 gap-1.5">
-								{#each cognitiveModelsList as m (m.key)}
-									{@const active = partnerModelKey === m.key}
-									<button
-										type="button"
-										class="px-2 py-1 max-md:py-2 max-md:min-h-9 rounded-lg border text-left flex items-center gap-1.5 transition {active
-											? 'border-amber-500 bg-amber-500/10 font-semibold text-gray-900 dark:text-white'
-											: 'border-gray-200 dark:border-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800'}"
-										disabled={savingPartner}
-										on:click={() =>
-											applySettingsUpdate({ cognitive_policy: `AUTO:${m.key}` }, 'partner')}
-									>
-										<span>{m.icon}</span>
-										<span>{m.label}</span>
-									</button>
-								{/each}
-							</div>
-						</div>
-					</div>
-				</div>
+		<button
+			type="button"
+			class="h-[1.875rem] max-md:h-9 inline-flex items-center gap-1.5 px-2.5 max-md:px-2 text-xs font-medium rounded-xl border transition shadow-xs select-none disabled:opacity-60 {myMember.is_echo_active
+				? 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15 text-amber-800 dark:text-amber-200'
+				: 'border-gray-200/80 dark:border-gray-700/80 bg-gray-100/80 dark:bg-gray-800/80 hover:bg-gray-200/70 dark:hover:bg-gray-700/80 text-gray-700 dark:text-gray-300'}"
+			disabled={savingPartner}
+			on:click|stopPropagation={() =>
+				applySettingsUpdate({ is_echo_active: !myMember?.is_echo_active }, 'partner')}
+			title={myMember.is_echo_active
+				? `Mon Écho #${partnerNum} est en veille : il peut vous proposer spontanément une intervention. Cliquer pour passer en mode « Sur demande » (le dialogue privé et « Réponds pour moi » restent disponibles). Le niveau cognitif hérite de vos réglages personnels de l'Orchestrateur.`
+				: `Mon Écho #${partnerNum} est sur demande : il ne propose rien spontanément (le dialogue privé et « Réponds pour moi » restent disponibles). Cliquer pour le mettre en veille. Le niveau cognitif hérite de vos réglages personnels de l'Orchestrateur.`}
+			aria-label={myMember.is_echo_active
+				? `Mon Écho #${partnerNum} — Veille (cliquer pour passer sur demande)`
+				: `Mon Écho #${partnerNum} — Sur demande (cliquer pour mettre en veille)`}
+		>
+			<span>{myMember.is_echo_active ? '👂' : '⚪'}</span>
+			<span class="hidden md:inline">{myMember.is_echo_active ? 'Veille' : 'Sur demande'}</span>
+			<span class="opacity-45" aria-hidden="true">·</span>
+			<span class="font-semibold"><span class="hidden md:inline">Mon Écho{' '}</span>#{partnerNum}</span>
+			{#if savingPartner}
+				<Spinner className="size-3" />
 			{/if}
-		</div>
+		</button>
 	{/if}
 </div>

@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.30.2.1
+version: 6.30.2.2
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.30.2.2: Retrait de la surcharge chan_ctx.model_policy dans pipe() (héritage direct des UserValves du propriétaire pour Écho #0 et Partenaires).
 # 6.30.2.1: Canaux ECHO — application systématique des constantes SSOT ECHO_CHANNEL_THINKING_LEVEL ("medium") et ECHO_CHANNEL_MAX_OUTPUT_TOKENS (16384) sur generationConfig.
 # 6.29.1.2: Support Canaux ECHO (ECHO_CHANNEL_CONTEXT, filtrage amont filter_tools_for_channel, override thinking/maxOutputTokens/model_policy sans écraser identity.db et court-circuit files_to_seal).
 # 6.23.4.1: Diffusion temps réel du modèle actif (echo_active_model via broadcast_active_model) en tête de boucle de cascade/relais.
 # 6.23.2.1: Diagnostic agnostique promptFeedback/finishReason dans StreamProcessor, garde and model_parts sur MAX_TOKENS et non-scellement du shadow user bloqué.
-# 6.18.23.1: Reconstruction directe de l'historique depuis session.db via get_shadow_branch_lineage (Schéma v3), scellement parent_id et débranchement du flux PKCE/API-Key vers l'onglet Authentification LLM.
 
 
 # ==============================================================================
@@ -1133,7 +1133,7 @@ class Pipe:
         chan_ctx = resolve_active_channel_context(__user__["id"], chat_id, __metadata__)
         chan_token = ECHO_CHANNEL_CONTEXT.set(chan_ctx) if chan_ctx else None
         try:
-            model_policy = (chan_ctx.get("model_policy") if chan_ctx else None) or f"{user_valves.COGNITIVE_MODE}:{user_valves.COGNITIVE_MODEL}"
+            model_policy = f"{user_valves.COGNITIVE_MODE}:{user_valves.COGNITIVE_MODEL}"
             __metadata__["_echo_model_policy"] = model_policy
             __metadata__["_echo_enable_paid_credits"] = user_valves.ENABLE_PAID_CREDITS
 
@@ -1228,13 +1228,8 @@ class Pipe:
                 return
 
             # --- [NOUVEAU] ROUTAGE DYNAMIQUE (Fluctuation Continue) ---
-            if chan_ctx and chan_ctx.get("model_policy"):
-                _chan_mode, _chan_model = parse_model_policy(model_policy)
-                is_auto = _chan_mode == "AUTO"
-                selected_model = _chan_model
-            else:
-                is_auto = user_valves.COGNITIVE_MODE == "AUTO"
-                selected_model = user_valves.COGNITIVE_MODEL
+            is_auto = user_valves.COGNITIVE_MODE == "AUTO"
+            selected_model = user_valves.COGNITIVE_MODEL
             last_model = orch.user_data_manager.get_last_active_model()
 
             # Reverse-lookup (Auto-heal SQLite)

@@ -4,11 +4,12 @@
 """
 title: ECHO Channels Foundation
 author: Wilfried BARNAVON
-version: 6.30.2.1
+version: 6.30.2.2
 description: Socle SSOT pur des Canaux ECHO Multi-Utilisateurs (constantes, ContextVar, filtrage/garde MPSI, suture silencieuse, digest partenaire et signaux).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.30.2.2: Bascule Écho #0 en liste blanche stricte ECHO0_ALLOWED_TOOLS (33 outils) avec blocage filtrage tag sur search_sessions_context, et alignement PARTNER_ALLOWED_TOOLS (11 outils lecture seule).
 # 6.30.2.1: Ré-export SSOT ECHO_CHANNEL_THINKING_LEVEL et ECHO_CHANNEL_MAX_OUTPUT_TOKENS depuis echo_constants et suppression des bornes CHANNEL_MIN/MAX_OUTPUT_TOKENS.
 # 6.29.1.2: Création du socle pur echo_channels.py (Contrats C1/C2/C5 : constantes SSOT, ContextVar, filtrage/garde MPSI, suture silencieuse, digest partenaire readonly, support roles/parts étendus et signaux/mentions).
 
@@ -38,37 +39,60 @@ CHANNEL_MAX_MEMBERS = 8
 CHANNEL_DEBOUNCE_SEC = 4.5
 CHANNEL_MAX_DEBOUNCE_WAIT_SEC = 20.0
 
-ECHO0_FORBIDDEN_TOOLS = frozenset({
-    "list_ui_chats",
-    "read_ui_chat_transcript",
-    "list_ui_folders",
-    "manage_ui_automations",
-    "manage_ui_calendar",
-    "list_other_chats_ids",
-    "ask_user_input",
-    "list_identities_services",
-    "list_identities",
-    "manage_identity",
-    "list_mcp_functions",
-    "call_mcp_function",
-    "upload_file_to_drive",
-    "manage_n8n_template",
-    "forge_skill",
-    "list_skills",
-    "read_skill",
-    "search_skill",
-    "delete_user_skill",
+ECHO0_ALLOWED_TOOLS = frozenset({
+    # RAG session local (3)
+    "search_sessions_context",
+    "save_session_context",
+    "delete_session_context_source",
+    # Web & Cartes (4)
+    "search_web",
+    "search_instant_answer",
+    "analyze_web_page",
+    "search_maps",
+    # Fichiers & Registre (7)
+    "query_registry",
+    "read_raw_file_content",
+    "semantic_probe",
+    "read_multimedia_file",
+    "show_image_to_user",
+    "get_file_metadata",
+    "calculate_file_hashes",
+    # Codex local (12)
+    "create_codex",
+    "edit_codex",
+    "delete_codex",
+    "read_codex",
+    "restore_codex",
+    "search_codex",
+    "summarize_codex",
+    "list_codex",
+    "history_codex",
+    "open_codex_ui",
+    "create_codex_directory",
+    "move_codex",
+    # Visuels (3)
+    "generate_rich_visualization",
+    "generate_image",
+    "close_image_session",
+    # Utilitaires neutres (4)
+    "tool_advisor",
+    "read_tool_output",
+    "delete_tool_output",
+    "get_context_load",
 })
 
 PARTNER_ALLOWED_TOOLS = frozenset({
     "search_meta_artifacts",
+    "search_sessions_context",
     "list_skills",
     "read_skill",
     "search_skill",
-    "sovereign_web_search",
+    "search_web",
+    "search_instant_answer",
     "analyze_web_page",
+    "search_maps",
     "tool_advisor",
-    "new_cognitive_level",
+    "read_tool_output",
 })
 
 # ==============================================================================
@@ -276,7 +300,7 @@ def _is_tool_allowed_for_role(tool_name: Optional[str], role: str) -> bool:
     if not tool_name:
         return True
     if role == "echo_0":
-        return tool_name not in ECHO0_FORBIDDEN_TOOLS
+        return tool_name in ECHO0_ALLOWED_TOOLS
     if role == "echo_partner":
         return tool_name in PARTNER_ALLOWED_TOOLS
     return True
@@ -330,8 +354,8 @@ def get_channel_block_reason(
     kwargs = call_kwargs if isinstance(call_kwargs, dict) else {}
 
     if role == "echo_0":
-        if tool_name in ECHO0_FORBIDDEN_TOOLS:
-            return f"[Canal ECHO #0] Outil '{tool_name}' interdit en contexte canal (isolation MPSI)."
+        if tool_name not in ECHO0_ALLOWED_TOOLS:
+            return f"[Canal ECHO #0] Outil '{tool_name}' non autorisé en contexte canal (liste blanche stricte MPSI)."
         target_chat_id = kwargs.get("target_chat_id")
         channel_id = str(channel_ctx.get("channel_id") or "")
         if target_chat_id is not None and str(target_chat_id).strip() and str(target_chat_id).strip() != channel_id:
@@ -341,6 +365,8 @@ def get_channel_block_reason(
             )
         if bool(kwargs.get("global_search")):
             return "[Canal ECHO #0] Recherche globale (global_search=True) interdite en contexte canal."
+        if tool_name == "search_sessions_context" and kwargs.get("tag") and str(kwargs.get("tag")).strip():
+            return "[Canal ECHO #0] Filtrage inter-sessions par tag interdit en contexte canal."
 
     elif role == "echo_partner":
         if tool_name not in PARTNER_ALLOWED_TOOLS:
