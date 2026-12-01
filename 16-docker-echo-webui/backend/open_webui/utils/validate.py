@@ -28,6 +28,10 @@ _SAFE_STATIC_PATHS = frozenset(
         '/user.png',
         '/favicon.png',
         '/static/favicon.png',
+        # [ECHO-V6-HOOK] Avatars statiques ECHO par genre grammatical (résolus en Data-URI par identity_bridge)
+        '/static/user-echo-neutre.png',
+        '/static/user-echo-homme.png',
+        '/static/user-echo-femme.png',
     }
 )
 
