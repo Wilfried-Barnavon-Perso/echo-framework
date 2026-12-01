@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Channels Router
 author: Wilfried BARNAVON
-version: 6.29.1.1
+version: 6.30.2.1
 description: Routeur FastAPI souverain des Canaux ECHO Multi-Utilisateurs (/echo/v1/channels).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.30.2.1: Endpoint POST /{channel_id}/read (curseur de lecture par membre, indicateurs non-lu/cité).
 # 6.29.1.1: Création du routeur /echo/v1/channels exposant les 13 endpoints du Contrat C3.
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from open_webui.echo.channels_service import (
     invite_members,
     list_invitable_users,
     list_user_channels_and_invites,
+    mark_channel_read,
     post_human_channel_message,
     remove_or_leave_member,
     respond_to_invite,
@@ -213,3 +215,11 @@ async def route_interact_partner(
         whisper_id=body.whisper_id,
         content=body.content,
     )
+
+
+@router.post("/{channel_id}/read")
+async def route_mark_read(
+    channel_id: str,
+    user=Depends(get_echo_verified_user),
+) -> Dict[str, Any]:
+    return await mark_channel_read(user, channel_id)

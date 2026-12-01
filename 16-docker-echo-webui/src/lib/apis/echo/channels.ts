@@ -19,6 +19,9 @@ export interface EchoChannelSummary {
 	my_echo_number: number | null;
 	is_echo_active: boolean;
 	updated_at: number;
+	unread?: boolean;
+	mention_unread?: boolean;
+	last_message_at?: number | null;
 }
 
 export interface EchoChannelInviteItem {
@@ -308,4 +311,15 @@ export const interactEchoPartner = async (
 		token,
 		{ method: 'POST', body: JSON.stringify(payload) },
 		'Impossible d’interagir avec la partenaire Écho'
+	);
+
+export const markEchoChannelRead = async (
+	token: string,
+	channelId: string
+): Promise<{ status: string; channel_id: string; last_read_at: number }> =>
+	echoRequestJson<{ status: string; channel_id: string; last_read_at: number }>(
+		`/channels/${encodeURIComponent(channelId)}/read`,
+		token,
+		{ method: 'POST' },
+		'Impossible de marquer le canal comme lu'
 	);

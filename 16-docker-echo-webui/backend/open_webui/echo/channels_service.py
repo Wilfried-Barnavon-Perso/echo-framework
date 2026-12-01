@@ -3,12 +3,12 @@
 """
 title: ECHO V6 Channels Service
 author: Wilfried BARNAVON
-version: 6.30.2.1
+version: 6.30.2.2
 description: Service métier souverain des Canaux ECHO Multi-Utilisateurs (persistance Chat.meta['channel'] + AccessGrants, suture silencieuse, debounce dynamique, sentinelle Écho #0 et Partenaires privées Écho #k).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.30.2.1: Action partenaire draft (« Réponds pour moi » : brouillon Écho #k à la demande, sans garde is_echo_active, validation Oui/Ignorer conservée).
+# 6.30.2.2: Action partenaire draft (« Réponds pour moi » : brouillon Écho #k à la demande, sans garde is_echo_active) ; indicateurs non-lu/cité des canaux (curseur de lecture par membre last_read_at, last_message_at, last_mention_at, endpoint /read, push WS echo_channel_activity, _update_chat_meta_atomic touch=False).
 # 6.30.1.1: Correction temps réel chat:messages (shared=True, user_id), linéarisation parentId en bout de fil et session_id synthétique dans _trigger_echo0_turn.
 # 6.29.1.1: Création du service métier canaux (Contrats C1, C3, C5 : cycle de vie Chat.meta['channel'] + AccessGrants, sync WM RAM, suture silencieuse, debounce typing 4.5s/20s, sentinelle Zéphyr et Partenaires Écho #k).
 
@@ -160,15 +160,20 @@ def _build_channel_ctx(
 async def _update_chat_meta_atomic(
     channel_id: str,
     mutator: Callable[[dict], dict],
+    touch: bool = True,
 ) -> Optional[ChatModel]:
-    """Applique une mutation atomique sur Chat.meta sous verrou d'écriture SQLite."""
+    """Applique une mutation atomique sur Chat.meta sous verrou d'écriture SQLite.
+
+    `touch=False` évite de modifier `updated_at` (ex. curseur de lecture).
+    """
     async with Chats._chat_transaction(channel_id) as (session, chat_item):
         if chat_item is None:
             return None
         current_meta = copy.deepcopy(chat_item.meta) if isinstance(chat_item.meta, dict) else {}
         next_meta = mutator(current_meta)
         chat_item.meta = next_meta
-        chat_item.updated_at = int(time.time())
+        if touch:
+            chat_item.updated_at = int(time.time())
         flag_modified(chat_item, "meta")
         await session.flush()
         return ChatModel.model_validate(chat_item)
@@ -407,6 +412,63 @@ def _require_joined_member(chat: ChatModel, user_id: str) -> Dict[str, Any]:
     return entry
 
 
+def _unread_flags(ch: dict, my_entry: dict, user_id: str) -> tuple[bool, bool]:
+    """Calcule (non_lu, cité_non_lu) pour un membre à partir du curseur de lecture serveur (pur, sans I/O)."""
+    lm = int(ch.get("last_message_at") or 0)
+    lr = int(my_entry.get("last_read_at") or 0)
+    unread = lm > lr and ch.get("last_message_uid") != user_id
+    mention_unread = int(my_entry.get("last_mention_at") or 0) > lr
+    return unread, mention_unread
+
+
+async def _record_channel_activity(
+    channel_id: str,
+    author_uid: Optional[str],
+    mentioned_uids: Set[str],
+) -> None:
+    """Enregistre l'activité d'un message public (last_message_*, last_mention_at) puis notifie les membres par WS.
+
+    Ne lève jamais : le message est déjà persisté lorsque cette fonction est appelée.
+    """
+    try:
+        now = int(time.time())
+
+        def _mutate(meta: dict) -> dict:
+            ch = meta.setdefault("channel", {})
+            ch["last_message_at"] = now
+            ch["last_message_uid"] = author_uid
+            members = ch.get("members") or {}
+            for uid in mentioned_uids:
+                entry = members.get(uid)
+                if uid != author_uid and isinstance(entry, dict) and entry.get("status") == "joined":
+                    entry["last_mention_at"] = now
+            return meta
+
+        updated = await _update_chat_meta_atomic(channel_id, _mutate)
+        if updated is None:
+            return
+        members = ((updated.meta or {}).get("channel") or {}).get("members") or {}
+        wm = get_window_manager()
+        for uid, entry in members.items():
+            if uid == author_uid or not isinstance(entry, dict) or entry.get("status") != "joined":
+                continue
+            try:
+                await wm.send_to_user(
+                    uid,
+                    {
+                        "type": "echo_channel_activity",
+                        "channel_id": channel_id,
+                        "last_message_at": now,
+                        "last_message_uid": author_uid,
+                        "mentioned": uid in mentioned_uids,
+                    },
+                )
+            except Exception as exc:
+                log.debug(f"[ECHO-CHANNELS] Push echo_channel_activity ignoré ({channel_id}/{uid}): {exc}")
+    except Exception as exc:
+        log.debug(f"[ECHO-CHANNELS] Enregistrement d'activité ignoré ({channel_id}): {exc}")
+
+
 # ==============================================================================
 # API Métier — Discovery, Cycle de Vie & Gouvernance (Contrat C1 + C3)
 # ==============================================================================
@@ -503,6 +565,7 @@ async def list_user_channels_and_invites(user_id: str) -> Dict[str, Any]:
         master_name = getattr(master_obj, "name", None) or chat.user_id
 
         if my_status == "joined":
+            unread, mention_unread = _unread_flags(ch, my_entry, user_id)
             channels_out.append(
                 {
                     "channel_id": chat.id,
@@ -513,6 +576,9 @@ async def list_user_channels_and_invites(user_id: str) -> Dict[str, Any]:
                     "member_count": active_count,
                     "my_echo_number": my_entry.get("echo_number"),
                     "is_echo_active": bool(my_entry.get("is_echo_active", False)),
+                    "unread": unread,
+                    "mention_unread": mention_unread,
+                    "last_message_at": ch.get("last_message_at"),
                     "updated_at": chat.updated_at,
                 }
             )
@@ -545,6 +611,23 @@ async def get_channel_state(user: Any, channel_id: str) -> Dict[str, Any]:
     _sync_wm_members(channel_id, ch)
     users_map = await _load_users_map([chat.user_id, *list(members.keys())])
     return _build_channel_state_payload(chat, users_map, requester_uid=user.id)
+
+
+async def mark_channel_read(user: Any, channel_id: str) -> Dict[str, Any]:
+    """Avance le curseur de lecture serveur du membre (sans toucher Chat.updated_at)."""
+    chat = await _require_channel_chat(channel_id)
+    _require_joined_member(chat, user.id)
+    now = int(time.time())
+
+    def _mutate(meta: dict) -> dict:
+        members = (meta.get("channel") or {}).get("members") or {}
+        entry = members.get(user.id)
+        if isinstance(entry, dict):
+            entry["last_read_at"] = now
+        return meta
+
+    await _update_chat_meta_atomic(channel_id, _mutate, touch=False)
+    return {"status": "ok", "channel_id": channel_id, "last_read_at": now}
 
 
 async def create_channel(
@@ -594,6 +677,7 @@ async def create_channel(
                 "thinking_level": CHANNEL_DEFAULT_THINKING_LEVEL,
                 "max_output_tokens": CHANNEL_DEFAULT_MAX_OUTPUT_TOKENS,
                 "invited_at": now,
+                "last_read_at": now,
                 "updated_at": now,
             }
         },
@@ -772,6 +856,7 @@ async def respond_to_invite(user: Any, channel_id: str, accept: bool) -> Dict[st
         ch_node["next_echo_number"] = echo_num + 1
         entry["status"] = "joined"
         entry["echo_number"] = echo_num
+        entry["last_read_at"] = now
         entry["updated_at"] = now
         allocated["echo_number"] = echo_num
         return meta
@@ -1295,12 +1380,17 @@ async def _trigger_echo0_turn(
     }
     req = _build_internal_request(app)
     token = ECHO_CHANNEL_CONTEXT.set(echo0_ctx)
+    completed = False
     try:
         await handler(req, form_data, user=master_user)
+        completed = True
     except Exception as exc:
         log.error(f"[ECHO-CHANNELS] Échec invocation Écho #0 ({chat.id}): {exc}", exc_info=True)
     finally:
         ECHO_CHANNEL_CONTEXT.reset(token)
+        if completed:
+            # Réponse publique d'Écho #0 terminée : non-lu pour tous les membres (aucune mention).
+            await _record_channel_activity(chat.id, None, set())
 
 
 async def _evaluate_partner_whisper(
@@ -1534,6 +1624,17 @@ async def post_human_channel_message(
     await _emit_chat_messages_to_room(channel_id, turn_data, user_id=user.id)
 
     signals = parse_channel_message_signals(content, reply_to_meta=reply_to_meta)
+    # Non-lu / cité : seules les mentions directes `@Nom` (id_type 'U') déclenchent le point « cité ».
+    await _record_channel_activity(
+        channel_id,
+        user.id,
+        {
+            m.get("id")
+            for m in signals.get("mentions", [])
+            if str(m.get("id_type", "")).upper() == "U" and m.get("id")
+        },
+    )
+
     has_active_partners = any(
         isinstance(m, dict) and m.get("status") == "joined" and m.get("is_echo_active") and uid != user.id
         for uid, m in (ch.get("members") or {}).items()
@@ -1710,6 +1811,8 @@ async def interact_with_partner_echo(
         )
 
         await _emit_chat_messages_to_room(channel_id, turn_data, user_id=user.id)
+        # Publication de Partenaire : non-lu pour les autres membres, sans mention.
+        await _record_channel_activity(channel_id, user.id, set())
         return {
             "status": "published",
             "channel_id": channel_id,

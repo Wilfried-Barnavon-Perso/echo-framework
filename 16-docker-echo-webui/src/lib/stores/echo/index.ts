@@ -1,6 +1,7 @@
 // Copyright (c) 2025-2026 Wilfried BARNAVON
 // SPDX-License-Identifier: Apache-2.0
 import { get, writable } from 'svelte/store';
+import { chatId } from '$lib/stores';
 import {
 	ECHO_API_BASE_URL,
 	buildEchoWsUrl,
@@ -15,6 +16,7 @@ import type { EchoCompactionCheckpoint } from '$lib/apis/echo/chat_actions';
 import {
 	getEchoChannelState,
 	listEchoChannels,
+	markEchoChannelRead,
 	type EchoChannelInviteItem,
 	type EchoChannelState,
 	type EchoChannelSummary,
@@ -964,6 +966,30 @@ const openWmSocket = () => {
 						})
 					);
 				}
+			} else if (data.type === 'echo_channel_activity') {
+				const cid = String(data.channel_id || '');
+				if (cid) {
+					const isOpenAndVisible =
+						get(chatId) === cid &&
+						(typeof document === 'undefined' || document.visibilityState === 'visible');
+					if (isOpenAndVisible) {
+						// Canal ouvert et visible : le serveur doit avancer le curseur de lecture.
+						void clearEchoChannelUnread(cid, true);
+					} else {
+						echoChannelsList.update((list) =>
+							list.map((item) =>
+								item.channel_id !== cid
+									? item
+									: {
+											...item,
+											unread: true,
+											mention_unread: Boolean(item.mention_unread) || Boolean(data.mentioned),
+											last_message_at: (data.last_message_at as number | undefined) ?? item.last_message_at
+										}
+							)
+						);
+					}
+				}
 			} else if (data.type === 'echo_channel_whisper') {
 				const cid = String(data.channel_id || '');
 				if (cid) {
@@ -1524,6 +1550,32 @@ export const refreshEchoChannels = async (
 			_channelsRefreshInFlight = null;
 		});
 	return _channelsRefreshInFlight;
+};
+
+// Retire les indicateurs non-lu/cité (optimiste) puis avance le curseur de lecture serveur.
+// Sans `force`, aucun appel n'est émis si le canal n'a aucun indicateur actif.
+export const clearEchoChannelUnread = async (
+	channelId: string,
+	force = false
+): Promise<void> => {
+	const cid = (channelId || '').trim();
+	if (!cid) return;
+	const entry = get(echoChannelsList).find((c) => c.channel_id === cid);
+	if (!force && !(entry?.unread || entry?.mention_unread)) return;
+	if (entry?.unread || entry?.mention_unread) {
+		echoChannelsList.update((list) =>
+			list.map((item) =>
+				item.channel_id === cid ? { ...item, unread: false, mention_unread: false } : item
+			)
+		);
+	}
+	const token = getEchoToken();
+	if (!token) return;
+	try {
+		await markEchoChannelRead(token, cid);
+	} catch (error) {
+		console.debug('[ECHO] markEchoChannelRead ignoré', error);
+	}
 };
 
 export const refreshEchoChannelState = async (

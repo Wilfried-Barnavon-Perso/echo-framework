@@ -93,7 +93,8 @@
 	import {
 		echoChannelsList,
 		echoChannelInvites,
-		refreshEchoChannels
+		refreshEchoChannels,
+		clearEchoChannelUnread
 	} from '$lib/stores/echo';
 	import EchoCreateChannelModal from '$lib/components/echo/channels/EchoCreateChannelModal.svelte';
 	import HashtagIcon from '../icons/Hashtag.svelte';
@@ -251,6 +252,12 @@
 	let showChannels = false;
 	let respondingChannelIds: Record<string, boolean> = {};
 	$: pendingInvitesCount = $echoChannelInvites?.length ?? 0;
+	// Visibilité de l'onglet : le curseur de lecture serveur n'avance que si l'onglet est visible.
+	let tabVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
+	$: {
+		const cur = $echoChannelsList.find((c) => c.channel_id === $chatId);
+		if (tabVisible && cur && (cur.unread || cur.mention_unread)) void clearEchoChannelUnread(cur.channel_id);
+	}
 	$: if (pendingInvitesCount > 0) {
 		showChannels = true;
 	}
@@ -794,7 +801,14 @@
 	onMount(() => {
 		const socketInstance = $socket;
 		socketInstance?.on('connect', initChannels);
-		return () => socketInstance?.off('connect', initChannels);
+		const onVis = () => {
+			tabVisible = document.visibilityState === 'visible';
+		};
+		document.addEventListener('visibilitychange', onVis);
+		return () => {
+			socketInstance?.off('connect', initChannels);
+			document.removeEventListener('visibilitychange', onVis);
+		};
 	});
 
 	onMount(async () => {
@@ -1555,6 +1569,27 @@
 											closeMobileSidebar();
 										}}
 									>
+										{#if (channel.mention_unread || channel.unread) && $chatId !== channel.channel_id}
+											<div class="shrink-0 self-center flex">
+												<div class="size-3 flex items-center justify-center">
+													{#if channel.mention_unread}
+														<div
+															class="size-1.5 bg-emerald-500 rounded-full animate-pulse"
+															role="status"
+															aria-label="Vous avez été cité"
+															title="Vous avez été cité"
+														></div>
+													{:else}
+														<div
+															class="size-1.5 bg-sky-500 rounded-full"
+															role="status"
+															aria-label="Nouveau message"
+															title="Nouveau message"
+														></div>
+													{/if}
+												</div>
+											</div>
+										{/if}
 										<HashtagIcon className="size-3.5 shrink-0 opacity-70" strokeWidth="1.75" />
 										<span class="min-w-0 flex-1 truncate">{channel.title}</span>
 										{#if channel.is_echo_active}
