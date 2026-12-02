@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Channels Service
 author: Wilfried BARNAVON
-version: 6.31.6.1
+version: 6.31.10.2
 description: Service métier souverain des Canaux ECHO Multi-Utilisateurs (persistance Chat.meta['channel'] + AccessGrants, suture silencieuse, debounce dynamique, sentinelle Écho #0 et Partenaires privées Écho #k).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.10.2: Extraction _get_user_channel_chats et ajout broadcast_member_profile_update pour propager les avatars/profils aux canaux ECHO actifs.
+# 6.31.10.1: Factorisation _persist_and_seal_channel_user_message et execute_channel_automation_turn (1A+2A) dans _trigger_echo0_turn.
 # 6.31.6.1: Injection des variables horodatées (_build_internal_prompt_variables) dans _trigger_echo0_turn et _run_partner_orchestrator_turn.
 # 6.30.2.5: Routage unifié Écho #k (reply, draft, whisper) via CHAT_COMPLETION_HANDLER (internal=True) sous verrou _PARTNER_TURN_LOCKS, qualification stricte _is_pipe_error_output (HTTP 502 sur draft), tri déterministe / filtrage en vol dans get_partner_state et purge Qdrant limitée à COLLECTION_SESSION_RAG.
 # 6.30.2.3: Élagage SSOT thinking/max_output_tokens (ECHO_CHANNEL_THINKING_LEVEL="medium", ECHO_CHANNEL_MAX_OUTPUT_TOKENS=16384) dans toute la chaîne canaux + mise en conformité PAS des 4 prompts internes.
-# 6.30.2.2: Action partenaire draft (« Réponds pour moi » : brouillon Écho #k à la demande, sans garde is_echo_active) ; indicateurs non-lu/cité des canaux (curseur de lecture par membre last_read_at, last_message_at, last_mention_at, endpoint /read, push WS echo_channel_activity, _update_chat_meta_atomic touch=False).
-# 6.30.1.1: Correction temps réel chat:messages (shared=True, user_id), linéarisation parentId en bout de fil et session_id synthétique dans _trigger_echo0_turn.
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, List, Optional, Set
 
 import httpx
 from fastapi import HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
 from starlette.datastructures import Headers
@@ -84,7 +85,7 @@ def _get_partner_turn_lock(partner_cid: str) -> asyncio.Lock:
     return lock
 
 
-def _build_internal_request(app: Any) -> Request:
+def _build_internal_request(app: Any, token: Optional[str] = None) -> Request:
     """Construit une requête ASGI minimale pour invoquer CHAT_COMPLETION_HANDLER."""
     scope = {
         "type": "http",
@@ -99,7 +100,11 @@ def _build_internal_request(app: Any) -> Request:
         "app": app,
     }
     req = Request(scope)
-    req.state.token = None
+    req.state.token = (
+        HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+        if token
+        else None
+    )
     req.state.enable_api_keys = False
     return req
 
@@ -500,8 +505,8 @@ async def list_invitable_users(current_user_id: str, query: str = "") -> Dict[st
     return {"users": users_list}
 
 
-async def list_user_channels_and_invites(user_id: str) -> Dict[str, Any]:
-    """Liste les canaux rejoints et invitations pendantes via AccessGrants ('echo_channel')."""
+async def _get_user_channel_chats(user_id: str) -> List[ChatModel]:
+    """Retourne les canaux ECHO accessibles (AccessGrants) ou possédés par user_id."""
     async with get_async_db_context() as session:
         candidate_rows = (
             await session.execute(
@@ -514,7 +519,7 @@ async def list_user_channels_and_invites(user_id: str) -> Dict[str, Any]:
         candidate_ids = [str(cid) for cid in candidate_rows if cid]
 
     if not candidate_ids:
-        return {"channels": [], "invites": []}
+        return []
 
     accessible_ids = await AccessGrants.get_accessible_resource_ids(
         user_id=user_id,
@@ -537,9 +542,34 @@ async def list_user_channels_and_invites(user_id: str) -> Dict[str, Any]:
         all_ids = list(accessible_ids | {str(cid) for cid in owned_rows if cid})
 
     if not all_ids:
-        return {"channels": [], "invites": []}
+        return []
 
-    chats = await Chats.get_chat_list_by_chat_ids(all_ids, limit=200)
+    return await Chats.get_chat_list_by_chat_ids(all_ids, limit=200)
+
+
+async def broadcast_member_profile_update(user_id: str) -> int:
+    """Rediffuse echo_channel_state aux canaux actifs d'un utilisateur après mise à jour de son profil."""
+    chats = await _get_user_channel_chats(user_id)
+    notified = 0
+    for chat in chats:
+        if not is_channel_chat(chat.meta):
+            continue
+        ch = (chat.meta or {}).get("channel") or {}
+        members = ch.get("members") or {}
+        entry = members.get(user_id)
+        if chat.user_id != user_id and (not isinstance(entry, dict) or entry.get("status") != "joined"):
+            continue
+        _sync_wm_members(chat.id, ch)
+        await _broadcast_channel_state(chat)
+        notified += 1
+    return notified
+
+
+async def list_user_channels_and_invites(user_id: str) -> Dict[str, Any]:
+    """Liste les canaux rejoints et invitations pendantes via AccessGrants ('echo_channel')."""
+    chats = await _get_user_channel_chats(user_id)
+    if not chats:
+        return {"channels": [], "invites": []}
     master_uids = [c.user_id for c in chats]
     masters_map = await _load_users_map(master_uids)
 
@@ -1285,15 +1315,18 @@ async def _trigger_echo0_turn(
     speaker_role_label: str,
     trigger_message_id: str,
     trigger_content: str,
-) -> None:
+    automation_id: Optional[str] = None,
+    user_message: Optional[Dict[str, Any]] = None,
+    request_token: Optional[str] = None,
+) -> Optional[str]:
     """Invoque Écho #0 via CHAT_COMPLETION_HANDLER sous master_user avec ContextVar canal."""
     handler = getattr(getattr(app, "state", None), "CHAT_COMPLETION_HANDLER", None)
     if handler is None:
         log.warning("[ECHO-CHANNELS] CHAT_COMPLETION_HANDLER absent; tour Écho #0 ignoré.")
-        return
+        return None
     master_user = await Users.get_user_by_id(chat.user_id)
     if master_user is None:
-        return
+        return None
 
     echo0_ctx = _build_channel_ctx(
         role="echo_0",
@@ -1312,6 +1345,9 @@ async def _trigger_echo0_turn(
 
     model_id = _resolve_orchestrator_model_id(app)
     asst_msg_id = str(uuid.uuid4())
+    asst_meta: Dict[str, Any] = {"is_echo0": True}
+    if automation_id:
+        asst_meta["automation_id"] = automation_id
     turn_data = await _append_message_to_chat_history(
         chat.id,
         asst_msg_id,
@@ -1325,22 +1361,30 @@ async def _trigger_echo0_turn(
             "model": model_id,
             "timestamp": int(time.time()),
             "user_id": master_user.id,
-            "meta": {"is_echo0": True},
+            "meta": asst_meta,
         },
     )
     await _emit_chat_messages_to_room(chat.id, turn_data, user_id=master_user.id)
 
-    form_data = {
+    form_data: Dict[str, Any] = {
         "model": model_id,
         "messages": [{"role": "user", "content": trigger_content}],
         "stream": True,
         "chat_id": chat.id,
-        "session_id": f"echo-channel:{chat.id}",
+        "session_id": (
+            f"automation:{automation_id}"
+            if automation_id
+            else f"echo-channel:{chat.id}"
+        ),
         "id": asst_msg_id,
         "assistant_message_id": asst_msg_id,
         "variables": _build_internal_prompt_variables(speaker_name),
     }
-    req = _build_internal_request(app)
+    if automation_id:
+        form_data["automation_id"] = automation_id
+    if user_message is not None:
+        form_data["user_message"] = user_message
+    req = _build_internal_request(app, token=request_token)
     token = ECHO_CHANNEL_CONTEXT.set(echo0_ctx)
     completed = False
     try:
@@ -1353,6 +1397,7 @@ async def _trigger_echo0_turn(
         if completed:
             # Réponse publique d'Écho #0 terminée : non-lu pour tous les membres (aucune mention).
             await _record_channel_activity(chat.id, None, set())
+    return asst_msg_id if completed else None
 
 
 _REASONING_DETAILS_RE = re.compile(
@@ -1713,6 +1758,98 @@ async def _on_debounce_expired(channel_id: str) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def _persist_and_seal_channel_user_message(
+    chat: ChatModel,
+    user: Any,
+    member_entry: Dict[str, Any],
+    *,
+    content: str,
+    files: Optional[List[dict]] = None,
+    reply_to_id: Optional[str] = None,
+    extra_meta: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Persiste un message utilisateur canal, scelle la suture silencieuse et diffuse."""
+    channel_id = chat.id
+    echo_num = int(member_entry.get("echo_number") or 1)
+    gender = getattr(user, "gender", None) or "X"
+    role_label = (
+        "Maître (Écho #1)" if user.id == chat.user_id else f"Invité (Écho #{echo_num})"
+    )
+    speaker_name = getattr(user, "name", None) or user.id
+    now = int(time.time())
+    msg_id = str(uuid.uuid4())
+
+    msg_meta: Dict[str, Any] = {
+        "echo_number": echo_num,
+        "speaker_gender": gender,
+        "speaker_role_label": role_label,
+    }
+    if reply_to_id:
+        msg_meta["reply_to_id"] = reply_to_id
+    if extra_meta:
+        msg_meta.update(extra_meta)
+
+    user_message_payload: Dict[str, Any] = {
+        "id": msg_id,
+        "parentId": None,
+        "childrenIds": [],
+        "role": "user",
+        "content": content,
+        "files": files or [],
+        "timestamp": now,
+        "user_id": user.id,
+        "user": {
+            "id": user.id,
+            "name": speaker_name,
+            "gender": gender,
+            "profile_image_url": getattr(user, "profile_image_url", None) or "",
+        },
+        "meta": msg_meta,
+    }
+
+    turn_data = await _append_message_to_chat_history(
+        channel_id,
+        msg_id,
+        user_message_payload,
+    )
+
+    echo0_ctx = _build_channel_ctx(
+        role="echo_0",
+        channel_id=channel_id,
+        master_uid=chat.user_id,
+        echo_number=0,
+        owner_uid=chat.user_id,
+        speaker_uid=user.id,
+        speaker_name=speaker_name,
+        speaker_gender=gender,
+        speaker_role_label=role_label,
+    )
+
+    seal_silent_channel_message(
+        master_uid=chat.user_id,
+        channel_id=channel_id,
+        message_id=msg_id,
+        text=content,
+        speaker_name=speaker_name,
+        speaker_gender=gender,
+        role_label=role_label,
+        parent_id=turn_data.get("parentId"),
+        updated_at=now,
+        is_partner_echo=False,
+        channel_ctx=echo0_ctx,
+    )
+
+    await _emit_chat_messages_to_room(channel_id, turn_data, user_id=user.id)
+    user_message_payload["parentId"] = turn_data.get("parentId")
+    return {
+        "msg_id": msg_id,
+        "gender": gender,
+        "role_label": role_label,
+        "speaker_name": speaker_name,
+        "user_message": user_message_payload,
+    }
+
+
 async def post_human_channel_message(
     request: Request,
     user: Any,
@@ -1728,12 +1865,6 @@ async def post_human_channel_message(
     member_entry = _require_joined_member(chat, user.id)
     ch = (chat.meta or {}).get("channel") or {}
 
-    echo_num = int(member_entry.get("echo_number") or 1)
-    gender = getattr(user, "gender", None) or "X"
-    role_label = "Maître (Écho #1)" if user.id == chat.user_id else f"Invité (Écho #{echo_num})"
-    now = int(time.time())
-    msg_id = str(uuid.uuid4())
-
     reply_to_meta: Optional[dict] = None
     if reply_to_id:
         ref_msg = await Chats.get_message_by_id_and_message_id(channel_id, reply_to_id)
@@ -1743,63 +1874,17 @@ async def post_human_channel_message(
                 **(ref_msg.get("meta") if isinstance(ref_msg.get("meta"), dict) else {}),
             }
 
-    msg_meta = {
-        "echo_number": echo_num,
-        "speaker_gender": gender,
-        "speaker_role_label": role_label,
-    }
-    if reply_to_id:
-        msg_meta["reply_to_id"] = reply_to_id
-
-    turn_data = await _append_message_to_chat_history(
-        channel_id,
-        msg_id,
-        {
-            "id": msg_id,
-            "parentId": None,
-            "childrenIds": [],
-            "role": "user",
-            "content": content,
-            "files": files or [],
-            "timestamp": now,
-            "user_id": user.id,
-            "user": {
-                "id": user.id,
-                "name": getattr(user, "name", None) or user.id,
-                "gender": gender,
-                "profile_image_url": getattr(user, "profile_image_url", None) or "",
-            },
-            "meta": msg_meta,
-        },
+    persisted = await _persist_and_seal_channel_user_message(
+        chat,
+        user,
+        member_entry,
+        content=content,
+        files=files,
+        reply_to_id=reply_to_id,
     )
-
-    echo0_ctx = _build_channel_ctx(
-        role="echo_0",
-        channel_id=channel_id,
-        master_uid=chat.user_id,
-        echo_number=0,
-        owner_uid=chat.user_id,
-        speaker_uid=user.id,
-        speaker_name=getattr(user, "name", None) or user.id,
-        speaker_gender=gender,
-        speaker_role_label=role_label,
-    )
-
-    seal_silent_channel_message(
-        master_uid=chat.user_id,
-        channel_id=channel_id,
-        message_id=msg_id,
-        text=content,
-        speaker_name=getattr(user, "name", None) or user.id,
-        speaker_gender=gender,
-        role_label=role_label,
-        parent_id=turn_data.get("parentId"),
-        updated_at=now,
-        is_partner_echo=False,
-        channel_ctx=echo0_ctx,
-    )
-
-    await _emit_chat_messages_to_room(channel_id, turn_data, user_id=user.id)
+    msg_id = persisted["msg_id"]
+    gender = persisted["gender"]
+    role_label = persisted["role_label"]
 
     signals = parse_channel_message_signals(content, reply_to_meta=reply_to_meta)
     # Non-lu / cité : seules les mentions directes `@Nom` (id_type 'U') déclenchent le point « cité ».
@@ -1825,7 +1910,7 @@ async def post_human_channel_message(
                 request.app,
                 chat,
                 speaker_uid=user.id,
-                speaker_name=getattr(user, "name", None) or user.id,
+                speaker_name=persisted["speaker_name"],
                 speaker_gender=gender,
                 speaker_role_label=role_label,
                 trigger_message_id=msg_id,
@@ -1859,6 +1944,50 @@ async def post_human_channel_message(
         "message_id": msg_id,
         "direct_trigger_echo0": bool(signals.get("direct_trigger_echo0")),
     }
+
+
+async def execute_channel_automation_turn(
+    app: Any,
+    chat: ChatModel,
+    *,
+    automation: Any,
+    actor_user: Any,
+    prompt: str,
+    token: Optional[str] = None,
+) -> str:
+    """Exécute une automatisation planifiée du Maître dans un Canal ECHO (1A + 2A)."""
+    if not is_channel_chat(chat.meta) or chat.user_id != actor_user.id:
+        raise ValueError("Channel automation restricted to channel master.")
+    member_entry = _require_joined_member(chat, actor_user.id)
+    persisted = await _persist_and_seal_channel_user_message(
+        chat,
+        actor_user,
+        member_entry,
+        content=prompt,
+        extra_meta={
+            "source": "automation",
+            "automation_id": automation.id,
+            "automation_name": automation.name,
+        },
+    )
+    await _record_channel_activity(chat.id, actor_user.id, set())
+    _cancel_channel_debounce(chat.id)
+    asst_msg_id = await _trigger_echo0_turn(
+        app,
+        chat,
+        speaker_uid=actor_user.id,
+        speaker_name=persisted["speaker_name"],
+        speaker_gender=persisted["gender"],
+        speaker_role_label=persisted["role_label"],
+        trigger_message_id=persisted["msg_id"],
+        trigger_content=prompt,
+        automation_id=automation.id,
+        user_message=persisted["user_message"],
+        request_token=token,
+    )
+    if not asst_msg_id:
+        raise ValueError("Channel automation reply did not start")
+    return asst_msg_id
 
 
 # ==============================================================================

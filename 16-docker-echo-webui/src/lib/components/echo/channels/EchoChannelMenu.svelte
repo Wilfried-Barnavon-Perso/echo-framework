@@ -28,13 +28,16 @@
 		leaveEchoChannel,
 		type EchoChannelSummary
 	} from '$lib/apis/echo/channels';
+	import { config, showOverview, user } from '$lib/stores';
 	import { refreshEchoChannels } from '$lib/stores/echo';
 	import { copyToClipboard, createMessagesList } from '$lib/utils';
 	import { getOutputText } from '$lib/components/chat/Messages/structuredOutput';
 
+	import AutomationModal from '$lib/components/AutomationModal.svelte';
 	import DownloadIcon from '$lib/components/layout/Sidebar/icons/Download.svelte';
 	import ClipboardIcon from '$lib/components/icons/Clipboard.svelte';
 	import EditPencilIcon from '$lib/components/layout/Sidebar/icons/EditPencil.svelte';
+	import MapIcon from '$lib/components/icons/Map.svelte';
 	import TrashIcon from '$lib/components/layout/Sidebar/icons/Trash.svelte';
 
 	const i18n: any = getContext('i18n');
@@ -45,11 +48,21 @@
 	export let onDeleted: ((channelId: string) => void) | null = null;
 	export let onLeft: ((channelId: string) => void) | null = null;
 	export let onOpenChange: ((open: boolean) => void) | null = null;
+	export let scrollToTop: (() => void) | null = null;
+	export let hasMessages: boolean = false;
+	export let align: 'start' | 'end' = 'start';
+	export let sideOffset: number = 4;
 
 	let show = false;
 	let showLeaveConfirm = false;
 	let showDeleteConfirm = false;
+	let showAutomationModal = false;
 	let busyAction = false;
+
+	$: canScheduleAutomation =
+		isMaster &&
+		Boolean(($config?.features as any)?.enable_automations) &&
+		($user?.role === 'admin' || ($user?.permissions?.features?.automations ?? false));
 
 	interface ChannelMessageLike {
 		role?: string;
@@ -357,6 +370,8 @@
 </script>
 
 <Dropdown
+	{align}
+	{sideOffset}
 	closeOnSelect
 	bind:show
 	onOpenChange={(state) => {
@@ -369,6 +384,85 @@
 
 	<div slot="content">
 		<DropdownMenu className="select-none min-w-[12.5rem] transition">
+			{#if scrollToTop}
+				<button
+					type="button"
+					role="menuitem"
+					draggable="false"
+					class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
+					on:click={() => {
+						show = false;
+						scrollToTop?.();
+					}}
+				>
+					<svg
+						xmlns="http://www.w3.org/2000/svg"
+						fill="none"
+						viewBox="0 0 24 24"
+						stroke-width="1.5"
+						stroke="currentColor"
+						class="size-3.5 shrink-0"
+						aria-hidden="true"
+					>
+						<path
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							d="M4.5 10.5 12 3m0 0 7.5 7.5M12 3v18"
+						/>
+					</svg>
+					<div class="flex items-center whitespace-nowrap text-left">{$i18n.t('Scroll to Top')}</div>
+				</button>
+			{/if}
+
+			{#if hasMessages}
+				<button
+					type="button"
+					role="menuitem"
+					draggable="false"
+					class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
+					aria-haspopup="dialog"
+					on:click={() => {
+						show = false;
+						showOverview.set(true);
+					}}
+				>
+					<MapIcon className="size-3.5 shrink-0" strokeWidth="1.5" />
+					<div class="flex items-center whitespace-nowrap text-left">{$i18n.t('Overview')}</div>
+				</button>
+			{/if}
+
+			{#if scrollToTop || hasMessages}
+				<hr class="border-gray-50/30 dark:border-gray-800/30 mx-1 my-0.5" />
+			{/if}
+
+			{#if canScheduleAutomation}
+				<button
+					type="button"
+					role="menuitem"
+					draggable="false"
+					class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
+					on:click={() => {
+						show = false;
+						showAutomationModal = true;
+					}}
+				>
+					<svg
+						class="size-3.5 shrink-0"
+						viewBox="0 0 24 24"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="1.5"
+						stroke-linecap="round"
+						stroke-linejoin="round"
+						aria-hidden="true"
+					>
+						<circle cx="12" cy="12" r="10" />
+						<polyline points="12 6 12 12 16 14" />
+					</svg>
+					<div class="flex items-center whitespace-nowrap text-left">{$i18n.t('Schedule automation')}</div>
+				</button>
+			{/if}
+
 			<DropdownSub contentClass="select-none z-50">
 				<button
 					type="button"
@@ -542,3 +636,11 @@
 		void confirmDeleteHandler();
 	}}
 />
+
+{#if showAutomationModal}
+	<AutomationModal
+		bind:show={showAutomationModal}
+		defaultTargetType="channel"
+		defaultChannelId={channel.channel_id}
+	/>
+{/if}

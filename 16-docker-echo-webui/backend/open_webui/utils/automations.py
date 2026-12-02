@@ -265,18 +265,6 @@ async def _set_terminal_cwd(app, server_id: str, user, cwd: str, chat_id: str) -
         log.warning(f'Failed to set terminal CWD: {e}')
 
 
-async def _execute_channel_automation(
-    app,
-    automation: AutomationModel,
-    user,
-    prompt: str,
-    model_id: str,
-    token: str,
-) -> None:
-    # [ECHO-V6-HOOK] Les automatisations ECHO ciblent exclusivement des conversations (new_chat / existing_chat / persistent_chat)
-    raise ValueError('Legacy Open WebUI channel automations are disabled in ECHO.')
-
-
 async def _is_chat_busy(app, chat_id: str) -> bool:
     from open_webui.models.chat_messages import ChatMessages
     from open_webui.tasks import has_active_tasks
@@ -478,19 +466,21 @@ async def execute_automation(app, automation: AutomationModel) -> None:
 
         target = automation.data.get('target') or {}
         target_type = target.get('type', 'chat')
-        target_chat_id = target.get('chat_id')
+        # [ECHO-V6-HOOK] Les Canaux ECHO utilisent channel_id comme chat_id souverain
+        target_chat_id = target.get('channel_id') if target_type == 'channel' else target.get('chat_id')
 
-        if target_type == 'channel':
-            await _execute_channel_automation(app, automation, user, prompt, model_id, token)
-            return
-
-        if target_type == 'existing_chat' or (target_type == 'persistent_chat' and target_chat_id):
+        if target_type in ('existing_chat', 'channel') or (target_type == 'persistent_chat' and target_chat_id):
             if not target_chat_id:
+                error = (
+                    'Target channel ID is missing; automation paused.'
+                    if target_type == 'channel'
+                    else 'Target chat ID is missing; automation paused.'
+                )
                 await _record_run(
                     request,
                     automation.id,
                     'error',
-                    error='Target chat ID is missing; automation paused.',
+                    error=error,
                     actor=user,
                 )
                 await Automations.pause_by_id(automation.id)
@@ -652,7 +642,7 @@ async def drain_queued_automations_for_chat(app, chat_id: str) -> None:
     _draining_chats.add(chat_id)
     try:
         from open_webui.models.auths import Auths
-        from open_webui.models.chats import is_internal_chat
+        from open_webui.models.chats import is_channel_chat, is_internal_chat
         from open_webui.socket.main import sio
         from open_webui.utils.access_control import has_permission
         from open_webui.utils.chat_id import is_saved_chat_id
@@ -730,11 +720,19 @@ async def drain_queued_automations_for_chat(app, chat_id: str) -> None:
                     continue
 
                 chat = await Chats.get_chat_by_id_and_user_id(chat_id, user.id)
-                if not is_saved_chat_id(chat_id) or not chat or is_internal_chat(chat.meta):
+                target = (automation.data or {}).get('target') or {}
+                expected_channel = isinstance(target, dict) and target.get('type') == 'channel'
+                # [ECHO-V6-HOOK] Cohérence stricte entre target.type ('channel' vs chat) et Chat.meta['is_channel']
+                if (
+                    not is_saved_chat_id(chat_id)
+                    or not chat
+                    or is_internal_chat(chat.meta)
+                    or is_channel_chat(chat.meta) != expected_channel
+                ):
                     await _pause_missing_chat_automation(req, automation, run.id, user)
                     continue
 
-                parent_id = _resolve_active_parent_id(chat)
+                parent_id = None if expected_channel else _resolve_active_parent_id(chat)
                 await AutomationRuns.update_status(run.id, 'running', chat_id=chat_id)
 
             # Execute outside _parent_locks to avoid deadlocking main.py's insert_chat_turn lock.
@@ -752,31 +750,44 @@ async def drain_queued_automations_for_chat(app, chat_id: str) -> None:
                 if not app.state.MODELS:
                     await get_all_models(_build_request(app, token=token), user=user)
 
-                user_msg_id = str(uuid4())
-                assistant_msg_id = str(uuid4())
-                now_s = int(time.time())
-                user_message = _build_automation_user_message(
-                    automation=automation,
-                    user_msg_id=user_msg_id,
-                    parent_id=parent_id,
-                    prompt=prompt,
-                    model_id=model_id,
-                    now_s=now_s,
-                )
-                form_data = await _build_chat_completion_form_data(
-                    app=app,
-                    automation=automation,
-                    user=user,
-                    chat_id=chat_id,
-                    assistant_msg_id=assistant_msg_id,
-                    parent_id=parent_id,
-                    user_message=user_message,
-                    prompt=prompt,
-                    model_id=model_id,
-                )
-
                 req = _build_request(app, token=token)
-                await app.state.CHAT_COMPLETION_HANDLER(req, form_data, user=user)
+                if expected_channel:
+                    # [ECHO-V6-HOOK] Délégation de l'exécution canal au service souverain (1A + 2A)
+                    from open_webui.echo.channels_service import execute_channel_automation_turn
+
+                    assistant_msg_id = await execute_channel_automation_turn(
+                        app,
+                        chat,
+                        automation=automation,
+                        actor_user=user,
+                        prompt=prompt,
+                        token=token,
+                    )
+                else:
+                    user_msg_id = str(uuid4())
+                    assistant_msg_id = str(uuid4())
+                    now_s = int(time.time())
+                    user_message = _build_automation_user_message(
+                        automation=automation,
+                        user_msg_id=user_msg_id,
+                        parent_id=parent_id,
+                        prompt=prompt,
+                        model_id=model_id,
+                        now_s=now_s,
+                    )
+                    form_data = await _build_chat_completion_form_data(
+                        app=app,
+                        automation=automation,
+                        user=user,
+                        chat_id=chat_id,
+                        assistant_msg_id=assistant_msg_id,
+                        parent_id=parent_id,
+                        user_message=user_message,
+                        prompt=prompt,
+                        model_id=model_id,
+                    )
+
+                    await app.state.CHAT_COMPLETION_HANDLER(req, form_data, user=user)
 
                 reply = await Chats.get_message_by_id_and_message_id(chat_id, assistant_msg_id)
                 if reply and reply.get('error'):

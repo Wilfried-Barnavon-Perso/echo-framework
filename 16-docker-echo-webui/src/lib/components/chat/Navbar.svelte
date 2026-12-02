@@ -49,7 +49,14 @@
 	import EchoSubagentIndicator from '$lib/components/echo/EchoSubagentIndicator.svelte';
 	import EchoWaitTimer from '$lib/components/echo/EchoWaitTimer.svelte';
 	import EchoChannelHeaderControls from '$lib/components/echo/channels/EchoChannelHeaderControls.svelte';
-	import { echoOpenSecondaryTabsCount } from '$lib/stores/echo';
+	import EchoChannelMenu from '$lib/components/echo/channels/EchoChannelMenu.svelte';
+	import type { EchoChannelSummary } from '$lib/apis/echo/channels';
+	import {
+		echoActiveChannelStates,
+		echoChannelsList,
+		echoOpenSecondaryTabsCount,
+		refreshEchoChannels
+	} from '$lib/stores/echo';
 
 	const i18n: any = getContext('i18n');
 
@@ -68,6 +75,52 @@
 	export let tabActions: Snippet | undefined = undefined;
 	export let tabBarActions: Snippet | undefined = undefined;
 	$: isChannel = Boolean(chat?.meta?.is_channel);
+	$: listedChannel =
+		isChannel && chat?.id
+			? (($echoChannelsList ?? []).find((c) => c.channel_id === chat.id) ?? null)
+			: null;
+	$: activeChannelState =
+		isChannel && chat?.id ? ($echoActiveChannelStates[chat.id] ?? null) : null;
+	$: fallbackMasterUid = (() => {
+		if (listedChannel?.master_uid) return listedChannel.master_uid;
+		if (activeChannelState?.master_uid) return activeChannelState.master_uid;
+		const members = chat?.meta?.channel?.members ?? {};
+		const entry = Object.entries(members).find(
+			([, member]: [string, any]) => member?.role === 'master'
+		);
+		return entry?.[0] ?? '';
+	})();
+	$: navbarChannelSummary = (
+		isChannel && chat?.id
+			? (listedChannel ?? {
+					channel_id: chat.id,
+					title: activeChannelState?.title || title || chat?.chat?.title || 'Canal',
+					master_uid: fallbackMasterUid,
+					master_name: '',
+					echo0_mode:
+						activeChannelState?.echo0_config?.echo0_mode ??
+						chat?.meta?.channel?.echo0_mode ??
+						'mention',
+					member_count:
+						activeChannelState?.members?.length ??
+						Object.keys(chat?.meta?.channel?.members ?? {}).length,
+					my_echo_number: activeChannelState?.my_member?.echo_number ?? null,
+					is_echo_active: activeChannelState?.my_member?.is_echo_active ?? false,
+					updated_at: activeChannelState?.updated_at ?? Math.floor(Date.now() / 1000)
+				})
+			: null
+	) as EchoChannelSummary | null;
+	$: isChannelMaster = Boolean(
+		navbarChannelSummary?.master_uid && $user?.id && navbarChannelSummary.master_uid === $user.id
+	);
+
+	const handleChannelExit = async (cid: string) => {
+		if ($chatId === cid) {
+			await goto('/');
+			chatId.set('');
+		}
+	};
+
 	$: tabTitleEditor = confirmEdit ? renderTitleEditor : undefined;
 	$: tabActions = renderChatActions;
 	$: tabBarActions = renderTabBarActions;
@@ -129,8 +182,12 @@
 		if (chat.id === $chatId) {
 			_chatTitle.set(newTitle);
 		}
-		await refreshChatList(localStorage.token, { refreshPinned: true });
-		await refreshFolderChatLists();
+		if (isChannel) {
+			await refreshEchoChannels();
+		} else {
+			await refreshChatList(localStorage.token, { refreshPinned: true });
+			await refreshFolderChatLists();
+		}
 	};
 
 	const generateTitleHandler = async () => {
@@ -291,7 +348,29 @@
 		</div>
 	{/if}
 
-	{#if shareEnabled && chat?.id && (Object.keys(history?.messages ?? {}).length > 0 || scrollToTop || (!readOnly && !$temporaryChatEnabled) || $user?.role === 'admin' || ($user?.permissions?.chat?.export ?? true))}
+	{#if isChannel && navbarChannelSummary}
+		<EchoChannelMenu
+			channel={navbarChannelSummary}
+			isMaster={isChannelMaster}
+			{scrollToTop}
+			hasMessages={Object.keys(history?.messages ?? {}).length > 0}
+			align="start"
+			sideOffset={8}
+			onRename={renameHandler}
+			onDeleted={handleChannelExit}
+			onLeft={handleChannelExit}
+		>
+			<button
+				class="flex shrink-0 cursor-pointer items-center justify-center {tabbed
+					? 'size-4 rounded text-gray-400 hover:bg-gray-200 hover:text-gray-700 dark:hover:bg-white/10 dark:hover:text-white'
+					: 'size-6 max-md:size-9 rounded-lg text-gray-500 transition hover:bg-gray-50/40 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800/40 dark:hover:text-gray-200'}"
+				id="chat-context-menu-button"
+				aria-label={$i18n.t('Chat actions')}
+			>
+				<EllipsisHorizontal className={tabbed ? 'size-3' : 'size-4.5'} strokeWidth="1.5" />
+			</button>
+		</EchoChannelMenu>
+	{:else if shareEnabled && chat?.id && (Object.keys(history?.messages ?? {}).length > 0 || scrollToTop || (!readOnly && !$temporaryChatEnabled) || $user?.role === 'admin' || ($user?.permissions?.chat?.export ?? true))}
 		<Menu
 			{chat}
 			{shareEnabled}

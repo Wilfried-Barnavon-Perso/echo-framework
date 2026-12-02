@@ -10,8 +10,8 @@
 	import ModelDropdown from '$lib/components/automations/ModelDropdown.svelte';
 	import DestinationDropdown from '$lib/components/automations/DestinationDropdown.svelte';
 	import { getFolders } from '$lib/apis/folders';
-	import { getChannels } from '$lib/apis/channels';
-	import { channels, config, folders, models } from '$lib/stores';
+	import { config, folders, models, user } from '$lib/stores';
+	import { echoChannelsList, refreshEchoChannels } from '$lib/stores/echo';
 
 	import {
 		createAutomation,
@@ -28,7 +28,8 @@
 	export let show = false;
 	export let automation: AutomationResponse | null = null;
 	export let cloneFrom: AutomationResponse | null = null;
-	export let defaultTargetType: 'chat' | 'existing_chat' | 'persistent_chat' = 'chat';
+	export let defaultTargetType: 'chat' | 'existing_chat' | 'persistent_chat' | 'channel' = 'chat';
+	export let defaultChannelId = '';
 	export let defaultChatId = '';
 	export let defaultChatTitle = '';
 
@@ -46,6 +47,10 @@
 	let loading = false;
 	let foldersLoaded = false;
 	let channelsLoaded = false;
+
+	$: masterChannelOptions = ($echoChannelsList ?? [])
+		.filter((c) => Boolean($user?.id && c.master_uid === $user.id))
+		.map((c) => ({ id: c.channel_id, name: c.title }));
 
 	// Schedule dropdown ref
 	let scheduleDropdown: ScheduleDropdown;
@@ -119,9 +124,8 @@
 			if (res) folders.set(res);
 			foldersLoaded = true;
 		}
-		if ($config?.features?.enable_channels && !channelsLoaded && ($channels ?? []).length === 0) {
-			const res = await getChannels(localStorage.token).catch(() => null);
-			if (res) channels.set(res);
+		if (!channelsLoaded && ($echoChannelsList ?? []).length === 0) {
+			await refreshEchoChannels().catch(() => null);
 			channelsLoaded = true;
 		}
 
@@ -147,7 +151,7 @@
 				? (cloneFrom.folder_id ?? '')
 				: '';
 			target_type = cloneFrom.data.target?.type ?? 'chat';
-			channel_id = ($channels ?? []).some(
+			channel_id = masterChannelOptions.some(
 				(channel) => channel.id === cloneFrom.data.target?.channel_id
 			)
 				? (cloneFrom.data.target?.channel_id ?? '')
@@ -171,7 +175,7 @@
 			model_id = '';
 			folder_id = '';
 			target_type = defaultTargetType;
-			channel_id = '';
+			channel_id = defaultTargetType === 'channel' ? defaultChannelId : '';
 			chat_id = defaultTargetType === 'existing_chat' ? defaultChatId : '';
 			chat_title = defaultTargetType === 'existing_chat' ? defaultChatTitle : '';
 			chat_exists = defaultTargetType === 'existing_chat' && defaultChatId ? true : null;
@@ -248,7 +252,7 @@
 					bind:chat_title
 					bind:chat_exists
 					folders={$folders}
-					channels={$channels}
+					channels={masterChannelOptions}
 					side="top"
 					align="start"
 				/>

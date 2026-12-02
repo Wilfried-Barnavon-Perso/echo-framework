@@ -15,9 +15,7 @@ from open_webui.models.automations import (
     AutomationRuns,
     Automations,
 )
-from open_webui.models.access_grants import AccessGrants, has_public_write_access_grant
-from open_webui.models.channels import Channels
-from open_webui.models.chats import Chats, is_internal_chat
+from open_webui.models.chats import Chats, is_channel_chat, is_internal_chat
 from open_webui.models.config import Config
 from open_webui.models.folders import Folders
 from open_webui.utils.access_control import has_permission
@@ -107,41 +105,26 @@ async def check_automation_folder_access(folder_id: Optional[str], user, db: Asy
 
 
 async def check_automation_channel_access(form_data: AutomationForm, user, db: AsyncSession):
+    # [ECHO-V6-HOOK] Règle 1A : un Canal ECHO est un Chat souverain détenu par le Maître (chat.user_id == user.id)
     target = form_data.data.target
     if not target or target.type != 'channel':
         return
 
-    if not target.channel_id or not await Config.get('channels.enable'):
+    if not target.channel_id or not is_saved_chat_id(target.channel_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
-    channel = await Channels.get_channel_by_id(target.channel_id, db=db)
-    if not channel:
+    chat = await Chats.get_chat_by_id_and_user_id(target.channel_id, user.id, db=db)
+    if not chat or is_internal_chat(chat.meta) or not is_channel_chat(chat.meta):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
-    if user.role == 'admin':
-        return
-    if not await has_permission(user.id, 'features.channels', await Config.get('user.permissions')):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=ERROR_MESSAGES.DEFAULT(),
-        )
-    if channel.type in ['group', 'dm']:
-        allowed = await Channels.is_user_channel_member(channel.id, user.id, db=db)
-    else:
-        allowed = has_public_write_access_grant(channel.access_grants) or await AccessGrants.has_access(
-            user_id=user.id, resource_type='channel', resource_id=channel.id, permission='write', db=db
-        )
-    if not allowed:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=ERROR_MESSAGES.DEFAULT(),
-        )
+    target.chat_id = None
+    form_data.folder_id = None
 
 
 async def check_automation_chat_access(form_data: AutomationForm, user, db: AsyncSession):
@@ -151,6 +134,7 @@ async def check_automation_chat_access(form_data: AutomationForm, user, db: Asyn
 
     if target.type == 'chat':
         target.chat_id = None
+        target.channel_id = None
         return
 
     if target.type == 'channel':
@@ -163,15 +147,17 @@ async def check_automation_chat_access(form_data: AutomationForm, user, db: Asyn
                 detail=ERROR_MESSAGES.NOT_FOUND,
             )
         chat = await Chats.get_chat_by_id_and_user_id(target.chat_id, user.id, db=db)
-        if not chat or is_internal_chat(chat.meta):
+        if not chat or is_internal_chat(chat.meta) or is_channel_chat(chat.meta):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=ERROR_MESSAGES.NOT_FOUND,
             )
+        target.channel_id = None
         form_data.folder_id = None
         return
 
     if target.type == 'persistent_chat':
+        target.channel_id = None
         if target.chat_id:
             if not is_saved_chat_id(target.chat_id):
                 raise HTTPException(
@@ -179,7 +165,7 @@ async def check_automation_chat_access(form_data: AutomationForm, user, db: Asyn
                     detail=ERROR_MESSAGES.NOT_FOUND,
                 )
             chat = await Chats.get_chat_by_id_and_user_id(target.chat_id, user.id, db=db)
-            if not chat or is_internal_chat(chat.meta):
+            if not chat or is_internal_chat(chat.meta) or is_channel_chat(chat.meta):
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=ERROR_MESSAGES.NOT_FOUND,
@@ -188,15 +174,24 @@ async def check_automation_chat_access(form_data: AutomationForm, user, db: Asyn
             target.chat_id = None
 
 
+def _extract_target_lookup_id(automation: AutomationModel) -> Optional[str]:
+    # [ECHO-V6-HOOK] Résolution unifiée de l'identifiant Chat cible (chat_id ou channel_id pour les Canaux ECHO)
+    target = (automation.data or {}).get('target') or {}
+    if not isinstance(target, dict):
+        return None
+    target_type = target.get('type')
+    if target_type == 'channel':
+        return target.get('channel_id') or None
+    if target_type in ('existing_chat', 'persistent_chat'):
+        return target.get('chat_id') or None
+    return None
+
+
 def _resolve_target_chat_info(
     automation: AutomationModel, chat_titles: Optional[dict[str, str]]
 ) -> tuple[Optional[str], Optional[bool]]:
-    target = (automation.data or {}).get('target') or {}
-    target_type = target.get('type') if isinstance(target, dict) else None
-    target_chat_id = target.get('chat_id') if isinstance(target, dict) else None
-    if target_type not in ('existing_chat', 'persistent_chat') or not target_chat_id:
-        return None, None
-    if chat_titles is None:
+    target_chat_id = _extract_target_lookup_id(automation)
+    if not target_chat_id or chat_titles is None:
         return None, None
     if target_chat_id in chat_titles:
         return chat_titles[target_chat_id], True
@@ -211,10 +206,8 @@ async def enrich_automation(
 ) -> AutomationResponse:
     """Full enrichment for single-item views (includes next_runs computation)."""
     last_run = await AutomationRuns.get_latest(automation.id, db=db)
-    target = (automation.data or {}).get('target') or {}
-    target_type = target.get('type') if isinstance(target, dict) else None
-    target_chat_id = target.get('chat_id') if isinstance(target, dict) else None
-    if chat_titles is None and target_type in ('existing_chat', 'persistent_chat') and target_chat_id:
+    target_chat_id = _extract_target_lookup_id(automation)
+    if chat_titles is None and target_chat_id:
         chat_titles = await Chats.get_chat_titles_by_ids_and_user_id([target_chat_id], automation.user_id, db=db)
     target_chat_title, target_chat_exists = _resolve_target_chat_info(automation, chat_titles)
     return AutomationResponse(
@@ -257,13 +250,7 @@ async def get_automation_items(
     # Batch-fetch latest runs and target chat titles in single queries instead of N+1
     ids = [item.id for item in result.items]
     latest_runs = await AutomationRuns.get_latest_batch(ids, db=db) if ids else {}
-    target_chat_ids = list({
-        (item.data or {}).get('target', {}).get('chat_id')
-        for item in result.items
-        if isinstance((item.data or {}).get('target'), dict)
-        and item.data['target'].get('type') in ('existing_chat', 'persistent_chat')
-        and item.data['target'].get('chat_id')
-    })
+    target_chat_ids = list({lookup_id for item in result.items if (lookup_id := _extract_target_lookup_id(item))})
     chat_titles = (
         await Chats.get_chat_titles_by_ids_and_user_id(target_chat_ids, user.id, db=db)
         if target_chat_ids

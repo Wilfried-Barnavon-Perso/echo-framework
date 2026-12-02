@@ -2488,6 +2488,8 @@ class ChatTable:
                 Chat.id, Chat.title, Chat.updated_at, Chat.created_at, Chat.last_read_at, Chat.archived
             ).filter(Chat.user_id == user_id)
             stmt = stmt.where(Chat.meta['internal'].as_boolean().is_not(True))
+            # [ECHO-V6-HOOK] Exclure les Canaux ECHO de la recherche plein-texte des discussions privées
+            stmt = stmt.where(Chat.meta['is_channel'].as_boolean().is_not(True))
 
             if is_archived is not None:
                 stmt = stmt.filter(Chat.archived == is_archived)

@@ -4752,5 +4752,6 @@
 	"Incomplete vector memory transfer": "Mémoire vectorielle incomplète",
 	"Session vector memory transfer was incomplete ({{CLONED}}/{{ELIGIBLE}} fragments; cause: {{CAUSE}}). The summary was transferred, but older details may be missing from session search. Open the new chat anyway?": "Le transfert de la mémoire vectorielle de session est incomplet ({{CLONED}}/{{ELIGIBLE}} fragments ; cause : {{CAUSE}}). La synthèse est transférée, mais des détails antérieurs peuvent manquer à la recherche de session. Ouvrir la nouvelle conversation ?",
 	"Open new chat": "Ouvrir le nouveau chat",
-	"New conversation \"{{TITLE}}\" is available in the sidebar.": "Nouvelle conversation « {{TITLE}} » disponible dans la barre latérale."
+	"New conversation \"{{TITLE}}\" is available in the sidebar.": "Nouvelle conversation « {{TITLE}} » disponible dans la barre latérale.",
+	"Target channel deleted": "Canal cible supprimé"
 }

@@ -10,6 +10,7 @@
 
 	import { models, settings } from '$lib/stores';
 	import { user as _user } from '$lib/stores';
+	import { echoActiveChannelStates } from '$lib/stores/echo';
 	import {
 		copyToClipboard as _copyToClipboard,
 		createMessageSyncTracker,
@@ -107,6 +108,18 @@
 					? user
 					: null;
 	$: isOwn = Boolean($_user?.id && authorId === $_user.id);
+	$: channelMember =
+		isChannelMessage && chatId && authorId
+			? ($echoActiveChannelStates[chatId]?.members?.find((m) => m.user_id === authorId) ?? null)
+			: null;
+	$: authorAvatarSrc =
+		isOwn && $_user?.profile_image_url
+			? $_user.profile_image_url
+			: channelMember?.profile_image_url
+				? channelMember.profile_image_url
+				: authorId
+					? `${WEBUI_API_BASE_URL}/users/${authorId}/profile/image`
+					: `${WEBUI_BASE_URL}/static/favicon.png`;
 	$: authorName =
 		channelSpeaker?.name ||
 		(typeof message?.meta?.channel_speaker === 'string' ? message.meta.channel_speaker : '') ||
@@ -202,9 +215,7 @@
 			https://docs.openwebui.com/license. -->
 			<ProfilePreview user={{ id: authorId, name: authorName }}>
 				<ProfileImage
-					src={authorId
-						? `${WEBUI_API_BASE_URL}/users/${authorId}/profile/image`
-						: `${WEBUI_BASE_URL}/static/favicon.png`}
+					src={authorAvatarSrc}
 					className={'size-7 user-message-profile-image ' +
 						(isChannelMessage
 							? speakerGender === 'F'

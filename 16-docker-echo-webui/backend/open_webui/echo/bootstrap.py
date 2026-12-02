@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Declarative Lifespan Bootstrap
 author: Wilfried BARNAVON
-version: 6.21.0.1
+version: 6.31.10.1
 description: Provisioning déclaratif au démarrage FastAPI remplaçant intégralement config-owui.sh.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.10.1: Consommation du SSOT GENDER_AVATAR_FILES depuis identity_bridge dans _sync_branding_assets.
 # 6.21.0.1: Exécution asynchrone au démarrage des migrations ponctuelles 14-owui-libs/migrations/ persistées dans echo.applied_migrations.
 # 6.20.0.1: Simplification de la purge des fonctions ghosts via set(existing_map.keys()) - set(discovered.keys()) et retrait de LEGACY_OBSOLETE_ACTION_IDS (redondant avec echo-sync.sh).
 # 6.18.23.1: Purge déclarative explicite des actions legacy retirées (reset_auth_action, resume_in_new_chat_action) lors de la synchronisation des fonctions au démarrage.
 # 6.18.9.1: Copie statique des avatars user-echo-{neutre,homme,femme}.png dans STATIC_DIR et inclusion dans echo_branding_version.
-# 6.18.3.1: Factorisation des visuels de branding et icônes PWA dans STATIC_DIR depuis _assets/images (ou /opt/ECHO/echo-images) via _sync_branding_assets et hash cache-buster echo_branding_version.
 
 from __future__ import annotations
 
@@ -493,14 +493,14 @@ def _sync_branding_assets(
         target_dir = Path(STATIC_DIR)
     target_dir.mkdir(parents=True, exist_ok=True)
 
+    from open_webui.echo.identity_bridge import GENDER_AVATAR_FILES
+
     generated: list[str] = []
     for src_name, dst_name in (
         ("logo-echo.png", "favicon.png"),
         ("logo-echo-medium.png", "echo-icon-512.png"),
-        ("user-echo-neutre.png", "user.png"),
-        ("user-echo-neutre.png", "user-echo-neutre.png"),
-        ("user-echo-homme.png", "user-echo-homme.png"),
-        ("user-echo-femme.png", "user-echo-femme.png"),
+        (GENDER_AVATAR_FILES["X"], "user.png"),
+        *((fname, fname) for fname in GENDER_AVATAR_FILES.values()),
     ):
         src_path = images_dir / src_name
         if src_path.is_file():
@@ -540,9 +540,7 @@ def _sync_branding_assets(
         "logo-echo.png",
         "logo-echo-medium.png",
         "logo-echo-full.png",
-        "user-echo-neutre.png",
-        "user-echo-homme.png",
-        "user-echo-femme.png",
+        *GENDER_AVATAR_FILES.values(),
     ):
         src_path = images_dir / src_name
         if src_path.is_file():

@@ -8,6 +8,8 @@ from open_webui.env import (
     PROFILE_IMAGE_ALLOWED_MIME_TYPES,
     PROFILE_IMAGE_MAX_DATA_URI_SIZE,
 )
+# [ECHO-V6-HOOK] SSOT des chemins statiques d'avatars genrés ECHO
+from open_webui.echo.identity_bridge import ECHO_GENDER_AVATAR_STATIC_PATHS
 from PIL import Image
 
 _USER_PROFILE_IMAGE_RE = re.compile(r'^/api/v1/users/[^/?#]+/profile/image$')
@@ -28,10 +30,7 @@ _SAFE_STATIC_PATHS = frozenset(
         '/user.png',
         '/favicon.png',
         '/static/favicon.png',
-        # [ECHO-V6-HOOK] Avatars statiques ECHO par genre grammatical (résolus en Data-URI par identity_bridge)
-        '/static/user-echo-neutre.png',
-        '/static/user-echo-homme.png',
-        '/static/user-echo-femme.png',
+        *ECHO_GENDER_AVATAR_STATIC_PATHS,
     }
 )
 

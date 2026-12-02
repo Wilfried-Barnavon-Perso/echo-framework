@@ -294,6 +294,13 @@ async def update_profile(
                 subject_id=session_user.id,
                 data={'updated_fields': list(form_data.model_dump().keys())},
             )
+            # [ECHO-V6-HOOK] Propagation temps réel de l'avatar/profil vers les canaux ECHO actifs
+            try:
+                from open_webui.echo.channels_service import broadcast_member_profile_update
+
+                await broadcast_member_profile_update(session_user.id)
+            except Exception as exc:
+                log.debug(f'[ECHO-CHANNELS] broadcast_member_profile_update ignoré ({session_user.id}): {exc}')
             return user
         else:
             raise HTTPException(400, detail=ERROR_MESSAGES.DEFAULT())
