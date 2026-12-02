@@ -4,16 +4,16 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - SEMANTIC PRUNING & GC
-VERSION : 6.29.1.1
+VERSION : 6.32.1.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.32.1.1: Prise en charge de _frame.png lors de la purge des fichiers orphelins de browserviews/.
 # 6.29.1.1: Purge SQLite des chats compagnons is_channel_partner dont le canal parent channel_id n'existe plus dans chat.
 # 6.22.1.1: Lecture unifiée de ECHO_ADMIN_PASSWORD et ECHO_DOMAIN via get_instance_secret (suppression OWUI_ADMIN_SECRET_PATH).
 # 6.20.4.1: Filet de sécurité sur les symlinks UPLOADS_DIR pointant sous ECHO_USERS_ROOT et Étape 3.bis de purge des fichiers orphelins dans TMP_UPLOADS_DIR (.tmp_uploads).
 # 6.18.23.1: Durcissement SQLite WAL via open_sqlite_db, réalignement GC fichiers sur la topologie maître users/{uid}/files/ (symlinks chats/{cid}/files/), et appel filet cleanup_expired_purged_subagents_sync (Contrat C2).
-# 6.18.3.1: Préservation du wildcard public principal_id != '*' lors de la purge des orphelins access_grant (évite la suppression des grants publics model/tool).
 import datetime
 import html
 import json
@@ -881,7 +881,7 @@ def _run_semantic_pruning(silent=False):
                                     if os.path.isdir(bv_dir):
                                         now_ts = time.time()
                                         for entry in os.listdir(bv_dir):
-                                            if not entry.endswith(("_frame.jpg", BROWSER_CLIP_EXT)) or entry in kept_fnames:
+                                            if not entry.endswith(("_frame.jpg", "_frame.png", BROWSER_CLIP_EXT)) or entry in kept_fnames:
                                                 continue
                                             fp = os.path.join(bv_dir, entry)
                                             if os.path.isfile(fp) and (now_ts - os.path.getmtime(fp) > 60.0):

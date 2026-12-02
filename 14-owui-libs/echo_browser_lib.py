@@ -3,16 +3,16 @@
 """
 title: ECHO Browser Lib
 author: ECHO Framework
-version: 6.23.0.1
+version: 6.32.1.1
 description: Composant système interne : ECHO Browser Lib.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.32.1.1: Prise en charge de _frame.png dans la purge des captures legacy et fichiers orphelins de browserviews/.
 # 6.23.0.1: Migration de BrowserToolDispatcher, deploy_browser_navigation_monitor et helpers DOM/sémaphore depuis echo_subagent_hub pour supprimer la dépendance circulaire.
 # 6.18.0.1: Extraction du helper synchrone SSOT cleanup_expired_browserviews_sync (partagé ECHO-UI et Admin Manager) et délégation asyncio.to_thread.
 # 6.16.0.1: Suppression de iter_screencast_stream SSE et ajout de build_browser_ws_url et resolve_chat_browser_session_id.
 # 6.15.1.1: Passage par défaut de min_age_sec à BROWSER_TRANSIENT_GRACE_SEC (1800.0s) dans cleanup_expired_browserviews et application systématique du délai de grâce y compris sur force_discard_sids.
-# 6.15.0.1: Ajout de min_age_sec dans cleanup_expired_browserviews pour préserver les captures récentes lors des purges passives sans affecter force_discard_sids.
 
 import asyncio
 import json
@@ -293,7 +293,7 @@ def cleanup_expired_browserviews_sync(
     bv_res = state.get_resources(resource_type="browserview") or []
     legacy_media = [
         r for r in (state.get_resources(resource_type="media") or [])
-        if str(r.get("name") or "").endswith("_frame.jpg")
+        if str(r.get("name") or "").endswith(("_frame.jpg", "_frame.png"))
     ]
     all_candidates = bv_res + legacy_media
 
@@ -356,7 +356,7 @@ def cleanup_expired_browserviews_sync(
     if os.path.isdir(bv_dir):
         try:
             for entry in os.listdir(bv_dir):
-                if not entry.endswith(("_frame.jpg", BROWSER_CLIP_EXT)) or entry in kept_filenames:
+                if not entry.endswith(("_frame.jpg", "_frame.png", BROWSER_CLIP_EXT)) or entry in kept_filenames:
                     continue
                 fp = os.path.join(bv_dir, entry)
                 if os.path.isfile(fp) and (now - os.path.getmtime(fp) > 60.0):
