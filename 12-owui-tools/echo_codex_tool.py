@@ -3,16 +3,16 @@
 """
 title: ECHO Codex Editor
 author: Wilfried BARNAVON
-version: 6.31.0.1
+version: 6.33.0.1
 description: Permet au modèle de manipuler un espace virtuel (Codex) avec versioning Git invisible et accès natif à Python/Bash sécurisés.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.33.0.1: Extension multi-chat de transfer_codex (source_chat_id, contrôle IDOR, verrou ordonné) et matrice hors plans/browserviews.
 # 6.31.0.1: Généralisation wrap_tool_output et error_code normalisés sur les 14 outils Codex.
 # 6.23.10.1: Masquage bijectif Base64, plafond net 128 Ko, rejet MAX_TOKENS dans edit_codex, alignement ECHO_CODEX_EDIT_TIMEOUT, truncated_lines dans read_codex et allow_existing sandbox.
 # 6.21.1.1: Correction de l'appel get_echo_session_path(uid, cid, CODEX_DIR_NAME) dans transfer_codex.
 # 6.19.0.1: Isolation paresseuse des accès sandbox/<sub_sid>/ via scope_subagent_sandbox_path pour les sous-agents.
-# 6.15.0.1: Ajout de process_plan et close_plan dans l'indication _check_generic_writable du workspace 'plans'.
 
 # ECHO CONFIG NAME : ECHO Codex
 
@@ -20,6 +20,7 @@ import os
 import sys
 import hashlib
 import asyncio
+from contextlib import AsyncExitStack
 from pydantic import BaseModel, Field
 from typing import Optional, Any, Literal
 
@@ -1604,12 +1605,14 @@ class Tools:
         mode: Literal["copy", "move"] = "copy",
         overwrite: bool = False,
         commit_message: Optional[str] = None,
+        source_chat_id: Optional[str] = None,
         __user__: dict = {},
         __metadata__: dict = {},
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Copie ou déplace un fichier ou dossier entre espaces autorisés (ex: `files`/`browserviews`/`main`/`plans`/`generated` vers `sandbox`, ou `sandbox` vers `main`)."""
+        """Copie ou déplace un fichier ou dossier vers `main` ou `sandbox` depuis `main`/`generated`/`sandbox`/`files`
+        (local ou autre conversation via `source_chat_id` en lecture seule)."""
         events = EchoEvents(__event_emitter__, __event_call__)
         uid = __user__.get("id", "anonymous") if __user__ else "anonymous"
         cid = (__metadata__ or {}).get("chat_id")
@@ -1621,12 +1624,29 @@ class Tools:
 
         src_ws = str(source_workspace or "").strip().lower()
         dst_ws = str(destination_workspace or "").strip().lower()
+        clean_src_cid = (
+            source_chat_id.strip()
+            if isinstance(source_chat_id, str) and source_chat_id.strip()
+            else None
+        )
+        is_remote = bool(clean_src_cid and clean_src_cid != cid)
+        effective_src_cid = clean_src_cid if is_remote else cid
 
         ro_err = self._check_generic_writable(dst_ws, uid, cid, __metadata__)
         if ro_err:
             return ro_err
 
-        if src_ws == dst_ws:
+        if clean_src_cid and not CodexRepo.validate_user_chat(uid, clean_src_cid):
+            return wrap_tool_output(
+                text=f"❌ Identifiant de conversation `{clean_src_cid}` invalide ou inaccessible.",
+                status={
+                    "status": "error",
+                    "error_code": "invalid_or_forbidden_chat",
+                    "source_chat_id": clean_src_cid,
+                },
+            )
+
+        if not is_remote and src_ws == dst_ws:
             return wrap_tool_output(
                 text=f"❌ Transfert intra-espace (`{src_ws}` -> `{dst_ws}`) interdit ; utilisez `move_codex`.",
                 status={
@@ -1642,11 +1662,14 @@ class Tools:
         sub_sid = (ECHO_SUBAGENT_CONTEXT.get() or {}).get("sub_sid") or ""
         src_scoped = source_path
         dst_scoped = destination_path
-        if sub_sid and (src_ws == CODEX_WORKSPACE_SANDBOX or dst_ws == CODEX_WORKSPACE_SANDBOX):
+        if sub_sid and (
+            (src_ws == CODEX_WORKSPACE_SANDBOX and not is_remote)
+            or dst_ws == CODEX_WORKSPACE_SANDBOX
+        ):
             sandbox_root = os.path.join(
                 get_echo_session_path(uid, cid, CODEX_DIR_NAME), CODEX_WORKSPACE_SANDBOX
             )
-            if src_ws == CODEX_WORKSPACE_SANDBOX:
+            if src_ws == CODEX_WORKSPACE_SANDBOX and not is_remote:
                 src_scoped = scope_subagent_sandbox_path(
                     source_path, sub_sid=sub_sid, sandbox_root=sandbox_root, for_write=False
                 )
@@ -1656,7 +1679,11 @@ class Tools:
                     dst_base, sub_sid=sub_sid, sandbox_root=sandbox_root, for_write=True
                 )
 
-        async with get_codex_lock(uid, cid):
+        src_prefix = f"{effective_src_cid}:" if is_remote else ""
+        lock_cids = sorted({cid, effective_src_cid})
+        async with AsyncExitStack() as lock_stack:
+            for lock_cid in lock_cids:
+                await lock_stack.enter_async_context(get_codex_lock(uid, lock_cid))
             try:
                 tr = await asyncio.to_thread(
                     transfer_codex_entries,
@@ -1669,6 +1696,7 @@ class Tools:
                     mode,
                     overwrite,
                     commit_message,
+                    source_chat_id=effective_src_cid if is_remote else None,
                 )
             except FileNotFoundError as e:
                 return wrap_tool_output(
@@ -1714,7 +1742,8 @@ class Tools:
             if is_codex_workspace_indexed(dst_ws) and tr.get("transferred_files"):
                 dst_repo = CodexRepo(uid, cid, workspace=dst_ws)
                 reg_msg = commit_message or (
-                    f"Transfer ({tr['mode']}) {src_ws}:{tr['source_path']} -> {dst_ws}:{tr['destination_path']}"
+                    f"Transfer ({tr['mode']}) {src_prefix}{src_ws}:{tr['source_path']} "
+                    f"-> {dst_ws}:{tr['destination_path']}"
                 )
                 for rel_p in tr["transferred_files"]:
                     await sync_codex_registry_save(
@@ -1732,12 +1761,15 @@ class Tools:
         dst_p = tr["destination_path"]
         commit_hash = tr["commit_hash"]
         await events.status(
-            f"🔁 Transfert {src_ws} -> {dst_ws} terminé ({len(transferred_files)} fichier(s)).",
+            f"🔁 Transfert {src_prefix}{src_ws} -> {dst_ws} terminé ({len(transferred_files)} fichier(s)).",
             done=True,
         )
 
         text_lines = [
-            f"Transfert (`{tr['mode']}`) effectué avec succès : `{src_ws}:{tr['source_path']}` -> `{dst_ws}:{dst_p}`.",
+            (
+                f"Transfert (`{tr['mode']}`) effectué avec succès : "
+                f"`{src_prefix}{src_ws}:{tr['source_path']}` -> `{dst_ws}:{dst_p}`."
+            ),
             f"- Type : `{tr['target_type']}`",
             f"- Fichiers transférés : {len(transferred_files)} ({tr['total_bytes']} octets)",
             f"- Commit : `{commit_hash[:12]}`",
@@ -1762,5 +1794,7 @@ class Tools:
                 "skipped_entries": skipped_entries,
                 "total_bytes": tr["total_bytes"],
                 "commit": commit_hash[:12],
+                "source_chat_id": tr.get("source_chat_id"),
+                "is_remote": bool(tr.get("is_remote")),
             },
         )

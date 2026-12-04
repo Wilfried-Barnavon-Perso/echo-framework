@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.32.3.1
+version: 6.33.0.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.33.0.1: Restriction CODEX_TRANSFER_SOURCES à main/generated/sandbox/files (exclusion plans et browserviews).
 # 6.32.3.1: Ajout de delegate_to_new_chat dans DELEGATE_AGENT_BLACKLIST.
 # 6.31.8.1: Dissociation _AGY_HUB_VERSION ("2.35.0") / _AGY_IDE_VERSION ("2.9.0") dans ECHO_AGY_USER_AGENT et factorisation SSOT de format_google_diag_headers.
 # 6.31.0.1: Ajout des constantes SSOT ECHO_INTERACTION_*_TIMEOUT_SEC (300s par défaut, bornes 10s..600s) pour les confirmations et saisies interactives.
 # 6.30.2.1: Ajout des constantes SSOT Canaux ECHO (ECHO_CHANNEL_THINKING_LEVEL = "medium", ECHO_CHANNEL_MAX_OUTPUT_TOKENS = 16384).
-# 6.28.0.1: Ajout des constantes SSOT ECHO_CLIENT_WORKER_* et des préfixes de sessions terminales TERMINAL_SESSION_PREFIX_LOCAL / TERMINAL_SESSION_PREFIX_SSH.
 
 import os
 import json
@@ -1291,11 +1291,14 @@ CODEX_WRITABLE_WORKSPACES: tuple[str, ...] = tuple(
     if isinstance(spec, dict) and spec.get("generic_writable") == "yes"
 )
 
-# Domaines de session additionnels autorisés uniquement en lecture seule comme source vers 'sandbox'.
+# Sources de transfert autorisées : seuls 'main', 'generated', 'sandbox' et 'files' sont autorisés
+# ('plans' et 'browserviews' exclus).
 CODEX_FILES_DOMAIN_NAME: str = "files"
 CODEX_FILES_LABEL: str = "Files"
-CODEX_TRANSFER_EXTRA_SOURCES: tuple[str, ...] = (CODEX_FILES_DOMAIN_NAME, BROWSER_VIEWS_DIR_NAME)
-CODEX_TRANSFER_SOURCES: tuple[str, ...] = tuple(ECHO_CODEX_WORKSPACES.keys()) + CODEX_TRANSFER_EXTRA_SOURCES
+CODEX_TRANSFER_EXTRA_SOURCES: tuple[str, ...] = (CODEX_FILES_DOMAIN_NAME,)
+CODEX_TRANSFER_SOURCES: tuple[str, ...] = tuple(
+    ws for ws in ECHO_CODEX_WORKSPACES.keys() if ws != CODEX_WORKSPACE_PLANS
+) + CODEX_TRANSFER_EXTRA_SOURCES
 
 # Types Literal dynamiques SSOT pour les schémas OpenAPI Pydantic des outils Codex
 CODEX_WORKSPACE_LITERAL = Literal[tuple(ECHO_CODEX_WORKSPACES.keys())]

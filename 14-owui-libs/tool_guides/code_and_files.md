@@ -1,7 +1,7 @@
 ---
 domain_id: code_and_files
-version: 6.31.7.1
-updated_at: 2026-12-01
+version: 6.33.0.1
+updated_at: 2026-12-04
 name: Registre Unifié, Explorateur de l'Espace Personnel & Sandbox d'Exécution de Code
 description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Sonde Sémantique, Multimédia, Image, Hash), exécution isolée de scripts Codex sandbox (.py / .js / .sh) et pilotage des terminaux interactifs Local/SSH (manage_terminal).
 tools: [query_registry, read_raw_file_content, semantic_probe, read_multimedia_file, show_image_to_user, get_file_metadata, calculate_file_hashes, code_executor, control_sandbox_execution, manage_terminal]
@@ -52,7 +52,7 @@ Seul `show_image_to_user(target, workspace=None)` accepte un paramètre `workspa
 Il est ABSOLUMENT INTERDIT de passer du code brut à `code_executor`. Toute manipulation de fichier dans `/sandbox` DOIT passer par les outils du Codex avec `workspace="sandbox"` :
 1. **Étape 1 — CRUD Fichiers (`workspace="sandbox"`)** :
    - Créer / Écrire : `create_codex(filename="script.py", content="...", commit_message="...", workspace="sandbox")`.
-   - Importer depuis `files` / `main` / `plans` / `generated` / `browserviews` vers la Sandbox : `transfer_codex(source_path="...", source_workspace="...", destination_workspace="sandbox", mode="copy")`.
+   - Importer depuis `files` / `main` / `generated` (local ou depuis un autre chat via `source_chat_id`) vers la Sandbox : `transfer_codex(source_path="...", source_workspace="...", destination_workspace="sandbox", mode="copy", source_chat_id=None)`.
    - Organiser l'arborescence Sandbox : `create_codex_directory(path="...", workspace="sandbox")` et `move_codex(source_path="...", destination_path="...", workspace="sandbox")`.
    - Lire : `read_codex(filename="script.py", workspace="sandbox")`.
    - Modifier : `edit_codex(filename="script.py", ..., workspace="sandbox")`.

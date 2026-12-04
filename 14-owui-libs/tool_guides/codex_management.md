@@ -1,11 +1,11 @@
 ---
 domain_id: codex_management
-version: 6.31.7.1
-updated_at: 2026-12-01
+version: 6.33.0.1
+updated_at: 2026-12-04
 name: Gestionnaire Documentaire & Versionnement Git (ECHO Codex)
 description: Création, édition directe ou assistée, gestion d'arborescence (dossiers, déplacement/renommage), transferts inter-workspaces sécurisés, suppression contrôlée, lecture paginée/historique, recherche récursive/temporelle et versionnement Git sur main, plans, generated et sandbox.
 tools: [create_codex, edit_codex, create_codex_directory, move_codex, transfer_codex, delete_codex, read_codex, restore_codex, search_codex, summarize_codex, list_codex, list_other_chats_ids, history_codex, open_codex_ui]
-keywords: [codex, codex_main, document, fichier, git, commit, version, diff, workspace, plans, generated, sandbox, multi_chat, target_chat_id, read_only, urn, binary, is_binary, binary_content_omitted, pagination, has_more, next_start_line, dossier, repertoire, mkdir, sous_dossier, rename, renommer, deplacer, copier, promouvoir, recursive, overwrite, files, browserviews, skipped_entries, concurrent_modification_conflict, file_too_large_for_assisted_edit, output_truncated_max_tokens, truncated_lines]
+keywords: [codex, codex_main, document, fichier, git, commit, version, diff, workspace, plans, generated, sandbox, multi_chat, target_chat_id, source_chat_id, read_only, urn, binary, is_binary, binary_content_omitted, pagination, has_more, next_start_line, dossier, repertoire, mkdir, sous_dossier, rename, renommer, deplacer, copier, promouvoir, recursive, overwrite, files, browserviews, skipped_entries, concurrent_modification_conflict, file_too_large_for_assisted_edit, output_truncated_max_tokens, truncated_lines]
 ---
 
 # MANUEL OPÉRATIONNEL : ECHO CODEX (`codex_management`)
@@ -17,7 +17,7 @@ Le Codex ECHO gère des fichiers texte, code et médias répartis en 4 espaces d
   - `"plans"` (Versionné Git, indexé dans le Registre Unifié, **lecture seule directe**, `resource_type="plan"`) : Espace dédié aux plans stratégiques (`{plan_id}_{slug}.md`) et listes de tâches (`tasks_{plan_id}_{slug}.md`). L'écriture et la suppression passent exclusivement par `build_plan`, `update_plan`, `update_tasks`, `process_plan`, `close_plan` et `delete_plan` (`create_codex`/`edit_codex` renvoient `workspace_read_only` sur `plans`/`generated`, tandis que `delete_codex`, `create_codex_directory` et `move_codex` contraignent strictement `workspace` à `Literal["main", "sandbox"]`).
   - `"generated"` (Versionné Git, indexé dans le Registre Unifié, **lecture seule directe**, `resource_type="generated"`) : Espace dédié aux médias générés (images `<nom_court>.png` versionnées par essai et retouche via `generate_image`).
   - `"sandbox"` (Non versionné, non indexé dans le Registre Unifié, monté `rw` en exécution, écriture ouverte) : Espace de travail technique isolé utilisé pour écrire et exécuter les scripts `.py`, `.js` et `.sh` via `code_executor`. Sous un Sous-Agent (`sub_sid`), la création (`create_codex`, `create_codex_directory`, destination `transfer_codex`) est isolée sous `sandbox/<sub_sid>/`, tandis que `read_codex`, `edit_codex`, `summarize_codex` et `delete_codex` résolvent prioritairement `sandbox/<sub_sid>/<fichier>` puis se replient sur un fichier existant à la racine `sandbox/<fichier>` (et le Sous-Agent PEUT lire directement les fichiers d'un pair via `read_codex(filename="<peer_sid>/<fichier>", workspace="sandbox")` ou `list_codex(workspace="sandbox", path="<peer_sid>")`).
-  - `"files"` et `"browserviews"` : Sources de session externes en lecture seule (fichiers téléversés et captures navigateur), utilisables uniquement en copie vers `"sandbox"` via `transfer_codex`.
+  - `"files"` : Source de session externe en lecture seule (fichiers téléversés), utilisable en copie vers `"main"` ou `"sandbox"` via `transfer_codex` (copie du fichier régulier cible). Les espaces `"plans"` et `"browserviews"` ne peuvent être ni copiés ni déplacés via `transfer_codex`.
 - **Sécurité d'Arborescence** : La profondeur maximale de chemin est bornée à **`16 segments max`**. Les chemins ciblant `.git`, `.tmp` (également réservé dans `sandbox`), les traversées `..`, les octets nuls et tous les liens symboliques (symlinks interdits dans les 4 espaces Codex) sont **ABSOLUMENT INTERDITS**.
 - **Navigation Transverse Multi-Chat (Lecture Seule)** :
   - Le Modèle PEUT explorer et lire les fichiers de n'importe quelle autre conversation du même Utilisateur sans quitter la session active.
@@ -56,16 +56,19 @@ Le Codex ECHO gère des fichiers texte, code et médias répartis en 4 espaces d
   - Limite `overwrite=True` aux collisions `fichier -> fichier` (`error_code="path_conflict"` si un dossier est impliqué côté source ou destination).
   - Génère 1 commit Git sur `main` (sauf pour un dossier vide) et met à jour atomiquement le Registre Unifié en préservant `message_id`, `summary`, `mime` et les éventuelles métadonnées d'uploads.
 
-### 2.4 Transferts Inter-Workspaces (`transfer_codex`)
-- **`transfer_codex(source_path, source_workspace, destination_workspace, destination_path=None, mode="copy", overwrite=False, commit_message=None)`** :
-  - **Strictement inter-workspaces** : un appel avec `source_workspace == destination_workspace` est refusé (`error_code="intra_workspace_forbidden"`). Le Modèle DOIT utiliser `move_codex`.
-  - **Promotion `sandbox -> main`** : autorise `mode="copy"` ou `mode="move"`. L'usage de `transfer_codex` vers `main` comme SAS de transit temporaire entre sous-agents est **ABSOLUMENT INTERDIT** (un Sous-Agent DOIT lire les productions d'un pair directement dans `workspace="sandbox"` via `<peer_sid>/<fichier>`).
+### 2.4 Transferts Inter-Workspaces & Inter-Chat (`transfer_codex`)
+- **`transfer_codex(source_path, source_workspace, destination_workspace, destination_path=None, mode="copy", overwrite=False, commit_message=None, source_chat_id=None)`** :
+  - **Sources autorisées** : `main`, `generated`, `sandbox`, `files` (`plans` et `browserviews` interdits en copie comme en déplacement).
+  - **Destinations autorisées** : `main`, `sandbox`. La destination reçoit toujours un fichier régulier (déréférencement de la cible Vault pour `files`).
+  - **`mode="move"`** : **exclusivement `sandbox -> main` en local** (interdit en inter-chat et interdit sur `main -> sandbox`). Supprime de `sandbox` uniquement les fichiers effectivement transférés et les sous-dossiers devenus vides, en conservant les éléments ignorés dans `sandbox`.
+  - **`mode="copy"` en local** : inter-workspaces uniquement (`source_workspace != destination_workspace`, incluant `generated` et `files` vers `main` ou `sandbox`). Un appel local avec `source_workspace == destination_workspace` est refusé (`error_code="intra_workspace_forbidden"` -> Le Modèle DOIT utiliser `move_codex`).
+  - **`mode="copy"` en inter-chat (`source_chat_id="<chat_id>"`)** : lecture seule stricte sur la conversation source, copie autorisée depuis `main`, `generated`, `sandbox` ou `files` vers `main` ou `sandbox` du chat courant (y compris `main -> main` et `sandbox -> sandbox`).
+  - **Invariants & Quotas** :
+    - L'usage de `transfer_codex` vers `main` comme SAS de transit temporaire entre sous-agents est **ABSOLUMENT INTERDIT** (un Sous-Agent DOIT lire les productions d'un pair directement dans `workspace="sandbox"` via `<peer_sid>/<fichier>`).
     - Filtre automatiquement les entrées exclues (`.git`, `.venv`, `venv`, `node_modules`, `__pycache__`, `.tmp` et fichiers cachés `.*`) qui sont restituées dans `skipped_entries`.
-    - En `mode="move"`, supprime de `sandbox` uniquement les fichiers effectivement transférés et les sous-dossiers devenus vides, en conservant les éléments ignorés dans `sandbox`.
     - Quotas de destination `main` : maximum `200` fichiers, `25 Mo` par fichier et `100 Mo` cumulés (`error_code="quota_exceeded"` en cas de dépassement).
-  - **Import `{main, plans, generated, files, browserviews} -> sandbox`** : **`mode="copy"` uniquement** (`mode="move"` est refusé : la suppression dans `main` reste indépendante via `delete_codex` ; `plans`, `generated`, `files` et `browserviews` sont strictement en lecture seule).
     - Quotas de destination `sandbox` : maximum `500` fichiers, `512 Mo` par fichier et `1 Go` cumulés (`error_code="quota_exceeded"` en cas de dépassement).
-    - Pour `files` et `browserviews`, `source_path` accepte un chemin relatif ou l'`id`/`name` exact issu de `query_registry`.
+    - Pour `files`, `source_path` accepte un chemin relatif ou l'`id`/`name` exact issu de `query_registry`.
 
 ### 2.5 Ouverture de l'Onglet Codex : `open_codex_ui`
 - Signature : `open_codex_ui(filename, commit_hash=None, workspace="main", target_chat_id=None)`.
@@ -81,7 +84,7 @@ Le Codex ECHO gère des fichiers texte, code et médias répartis en 4 espaces d
 
 ### 3.1 Lecture, Synthèse et Inventaire Multi-Chat
 - **`list_other_chats_ids()` vs `list_ui_chats`** :
-  - `list_other_chats_ids()` inventorie uniquement les autres conversations de L'Utilisateur **possédant déjà des fichiers dans un espace Codex** (`main`, `plans`, `generated`, `sandbox`), en retournant `chat_id`, titre et compteurs de fichiers (conversation courante exclue) — à utiliser en amont de `list_codex(target_chat_id=...)` et `read_codex(target_chat_id=...)`.
+  - `list_other_chats_ids()` inventorie uniquement les autres conversations de L'Utilisateur **possédant déjà des fichiers dans un espace Codex** (`main`, `plans`, `generated`, `sandbox`), en retournant `chat_id`, titre et compteurs de fichiers (conversation courante exclue) — à utiliser en amont de `list_codex(target_chat_id=...)`, `read_codex(target_chat_id=...)` et `transfer_codex(..., source_chat_id=...)`.
   - Pour rechercher n'importe quelle conversation par titre, contenu, dossier, étiquette ou état d'exécution, Le Modèle DOIT utiliser `list_ui_chats` (`ui_conversations`).
 - `list_codex(workspace="main", path="", recursive=False, target_chat_id=None)` :
   - **Local (`target_chat_id=None`)** ou **Chat distant (`target_chat_id="..."`, lecture seule)** : explore la racine ou un sous-dossier `path` avec option `recursive=True`. Chaque appel est plafonné à `200` entrées (indicateur `truncated` dans la sortie structurée).

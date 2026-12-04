@@ -3,16 +3,16 @@
 """
 title: ECHO Codex Git Engine
 author: Wilfried BARNAVON
-version: 6.26.13.2
+version: 6.33.0.1
 description: Composant système interne : ECHO Codex Git Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.33.0.1: Support source_chat_id dans transfer_codex_entries (copie inter-chat, generated/files -> main/sandbox, retrait browserviews).
 # 6.26.13.2: Ajout du moteur pur d'export ZIP streaming à la volée (resolve_codex_export_root, collect_codex_export_entries, iter_codex_zip_stream avec Data Descriptor, Store/Deflate lvl 1, anti-symlink et support ZIP64).
 # 6.26.11.1: Filtrage de get_log(filename=...) sur les seuls commits modifiant réellement le blob du fichier (_file_changed_in_commit).
 # 6.18.1.1: Enrichissement de CodexRepo.detect_language (noms spéciaux Dockerfile/Containerfile/Makefile/CMakeLists/Jenkinsfile/.env, extensions CODEX_LANG_MAP et heuristique contenu shebang/HTML/XML/PHP/JSON/YAML).
 # 6.13.1.1: Support de la résolution et du transfert des clips vidéo browserviews (clip_filename dans metadata).
-# 6.10.0.1: Durcissement confinement/symlinks/O_NOFOLLOW (_open_regular_file_ro, _ensure_parent_dirs_safe), create_directory avec retour (rel, created), delete_file récursif sans commit vide, move_entry, list_directory récursif/borné + list_all_files, transfer_codex_entries (matrice, quotas, rollback, move Option A) et sync_codex_registry_save/delete/relocate.
 # Couche pure, testable, sans dépendance OWUI/LLM/events.
 # desc.
 
@@ -34,7 +34,6 @@ from dulwich import porcelain
 
 import echo_constants
 from echo_constants import (
-    BROWSER_VIEWS_DIR_NAME,
     CODEX_DEFAULT_LANG,
     CODEX_DEFAULT_WORKSPACE,
     CODEX_DIR_NAME,
@@ -1559,93 +1558,7 @@ def _resolve_transfer_source(
             f"Source introuvable dans 'files' : {source_path}"
         )
 
-    bv_dir = get_echo_session_path(user_id, chat_id, BROWSER_VIEWS_DIR_NAME)
-    real_bv = os.path.realpath(bv_dir)
-    clean_src_rel, cand_abs = resolve_confined_codex_path(
-        bv_dir,
-        source_path,
-        workspace=BROWSER_VIEWS_DIR_NAME,
-        allow_empty=False,
-    )
-    if os.path.lexists(cand_abs):
-        return (clean_src_rel, cand_abs, clean_src_rel, False, (real_bv,))
-
-    from echo_state_manager import EchoStateManager
-
-    state = EchoStateManager(user_id=user_id, chat_id=chat_id)
-    res = (
-        state.get_resource(source_path)
-        or state.get_resource(clean_src_rel)
-    )
-    if res and res.get("resource_type") != "browserview":
-        res = None
-    def _extract_clip_filename(r_obj: dict) -> str:
-        raw_meta = r_obj.get("metadata")
-        meta = {}
-        if isinstance(raw_meta, dict):
-            meta = raw_meta
-        elif isinstance(raw_meta, str) and raw_meta:
-            try:
-                parsed = json.loads(raw_meta)
-                if isinstance(parsed, dict):
-                    meta = parsed
-            except Exception:
-                meta = {}
-        return str(meta.get("clip_filename") or "").replace("\\", "/").strip("/")
-
-    if not res:
-        for c_res in state.get_resources(resource_type="browserview") or []:
-            c_id = c_res.get("id") or ""
-            c_name = (c_res.get("name") or "").replace("\\", "/").strip("/")
-            c_clip = _extract_clip_filename(c_res)
-            if (
-                c_id in (source_path, clean_src_rel)
-                or c_name in (source_path, clean_src_rel)
-                or os.path.basename(c_name) == clean_src_rel
-                or (c_clip and (c_clip in (source_path, clean_src_rel) or os.path.basename(c_clip) == clean_src_rel))
-            ):
-                res = c_res
-                break
-
-    if res:
-        clip_fn = _extract_clip_filename(res)
-        for cand_val in (
-            res.get("storage_path") or "",
-            res.get("name") or "",
-            clip_fn,
-        ):
-            if not cand_val:
-                continue
-            if os.path.isabs(cand_val):
-                if (
-                    os.path.lexists(cand_val)
-                    and not os.path.islink(cand_val)
-                    and _is_under_real(os.path.realpath(cand_val), real_bv)
-                ):
-                    rel_bv = os.path.relpath(
-                        os.path.realpath(cand_val), real_bv
-                    ).replace("\\", "/")
-                    return (
-                        clean_src_rel, cand_val, rel_bv, False, (real_bv,)
-                    )
-            else:
-                try:
-                    c_rel, c_abs = resolve_confined_codex_path(
-                        bv_dir,
-                        cand_val,
-                        workspace=BROWSER_VIEWS_DIR_NAME,
-                        allow_empty=False,
-                    )
-                    if os.path.lexists(c_abs):
-                        return (
-                            clean_src_rel, c_abs, c_rel, False, (real_bv,)
-                        )
-                except ValueError:
-                    pass
-
-    raise FileNotFoundError(
-        f"Source introuvable dans 'browserviews' : {source_path}"
-    )
+    raise ValueError(f"Espace source non autorisé : '{src_ws}'.")
 
 
 def _check_dst_parents_readonly(repo_path: str, target_abs: str) -> None:
@@ -1691,11 +1604,18 @@ def transfer_codex_entries(
     overwrite: bool = False,
     commit_message: Optional[str] = None,
     author: str = "ECHO Codex",
+    source_chat_id: Optional[str] = None,
 ) -> dict:
-    """Transfère (copie ou move sandbox->main) un fichier/dossier sécurisé."""
+    """Transfère (copie locale/inter-chat ou move sandbox->main) un fichier/dossier sécurisé."""
     src_ws = str(source_workspace or "").strip().lower()
     dst_ws = str(destination_workspace or "").strip().lower()
     op_mode = str(mode or "copy").strip().lower()
+    effective_src_cid = (
+        str(source_chat_id).strip()
+        if (source_chat_id is not None and str(source_chat_id).strip())
+        else chat_id
+    )
+    is_remote = effective_src_cid != chat_id
 
     if src_ws not in CODEX_TRANSFER_SOURCES:
         raise ValueError(f"Espace source non autorisé : '{src_ws}'.")
@@ -1703,20 +1623,21 @@ def transfer_codex_entries(
         raise ValueError(f"Espace destination non autorisé : '{dst_ws}'.")
     if op_mode not in ("copy", "move"):
         raise ValueError(f"Mode de transfert invalide : '{op_mode}'.")
-    if src_ws == dst_ws:
+    if not is_remote and src_ws == dst_ws:
         raise ValueError(
             "Le transfert intra-workspace est interdit ; utilisez move_entry."
         )
-    if op_mode == "move" and not (
-        src_ws == CODEX_WORKSPACE_SANDBOX and dst_ws == CODEX_WORKSPACE_MAIN
-    ):
-        raise ValueError(
-            "Le mode 'move' est réservé exclusivement à sandbox -> main."
-        )
-    if dst_ws == CODEX_WORKSPACE_MAIN and src_ws != CODEX_WORKSPACE_SANDBOX:
-        raise ValueError(
-            "Seul l'espace 'sandbox' peut transférer vers 'main'."
-        )
+    if op_mode == "move":
+        if is_remote:
+            raise ValueError(
+                "Le mode 'move' est interdit depuis une autre conversation (lecture seule)."
+            )
+        if not (
+            src_ws == CODEX_WORKSPACE_SANDBOX and dst_ws == CODEX_WORKSPACE_MAIN
+        ):
+            raise ValueError(
+                "Le mode 'move' est réservé exclusivement à sandbox -> main."
+            )
 
     dst_repo = CodexRepo(user_id, chat_id, workspace=dst_ws)
     (
@@ -1725,7 +1646,7 @@ def transfer_codex_entries(
         default_dst,
         follow_src_links,
         real_allowed_roots,
-    ) = _resolve_transfer_source(user_id, chat_id, source_path, src_ws)
+    ) = _resolve_transfer_source(user_id, effective_src_cid, source_path, src_ws)
 
     raw_dst = (
         destination_path
@@ -1904,10 +1825,16 @@ def transfer_codex_entries(
             if copy_plan:
                 rel_added = [sub_rel for _, sub_rel, _, _ in copy_plan]
                 porcelain.add(dst_repo.repo_path, paths=rel_added)
-                msg = commit_message or (
-                    f"Transfer ({op_mode}) {src_ws}:{clean_src_rel} "
+                default_msg = (
+                    f"Transfer ({op_mode}) {effective_src_cid}:{src_ws}:{clean_src_rel} "
                     f"-> {dst_ws}:{clean_dst_rel}"
+                    if is_remote
+                    else (
+                        f"Transfer ({op_mode}) {src_ws}:{clean_src_rel} "
+                        f"-> {dst_ws}:{clean_dst_rel}"
+                    )
                 )
+                msg = commit_message or default_msg
                 commit_sha = porcelain.commit(
                     dst_repo.repo_path,
                     message=msg.encode("utf-8"),
@@ -1970,6 +1897,8 @@ def transfer_codex_entries(
         "transferred_files": [sub_rel for _, sub_rel, _, _ in copy_plan],
         "skipped_entries": skipped_entries,
         "total_bytes": total_bytes,
+        "source_chat_id": effective_src_cid if is_remote else None,
+        "is_remote": is_remote,
     }
 
 
