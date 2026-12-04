@@ -3367,6 +3367,16 @@ class ChatTable:
 
         return sorted(detached_ids)
 
+    async def get_chat_ids_by_file_id(self, file_id: str, db: AsyncSession | None = None) -> list[str]:
+        """Return distinct chat IDs linked to file_id in ChatFile."""
+        if not file_id:
+            return []
+        async with get_async_db_context(db) as session:
+            result = await session.execute(
+                select(ChatFile.chat_id).filter(ChatFile.file_id == file_id).distinct()
+            )
+            return [str(row[0]) for row in result.all() if row[0]]
+
     async def get_shared_chat_ids_by_file_id(self, file_id: str, db: AsyncSession | None = None) -> list[str]:
         """Return file-associated chats with a share link or folder audience."""
         async with get_async_db_context(db) as session:

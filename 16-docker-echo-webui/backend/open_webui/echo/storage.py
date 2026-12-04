@@ -3,17 +3,17 @@
 """
 title: ECHO V6 Unified Vault Storage Provider
 author: Wilfried BARNAVON
-version: 6.26.10.1
+version: 6.32.2.1
 description: Écriture directe des uploads dans /users/{uid}/files/{filename} (avec lien symbolique
              dans /users/{uid}/chats/{cid}/files/{filename} si chat_id) et indexation dans echo_resources.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.32.2.1: Factorisation SSOT suppression fichiers mono-utilisateur (_purge_file_entries_in_dir, _cleanup_session_file_state, record_removal_aec), refonte delete_file (compagnons _converted.md, garde codex/, Qdrant sélectif) et orchestrateur finalize_file_deletion.  # noqa: E501
 # 6.26.10.1: _create_vault_symlink strict, link_existing_file_to_chat, unlink_file_from_chat et helper _purge_file_rag_points(..., chat_id=...).  # noqa: E501
 # 6.18.23.1: Inversion du stockage vers /users/{uid}/files/{filename} (maître physique), symlink de session /users/{uid}/chats/{cid}/files/{filename} -> primary_path et suppression de toute écriture/symlink dans UPLOAD_DIR.
 # 6.7.16.1: Nettoyage multi-sessions (chats/*/session.db existants) et suppression des points Qdrant (source_id) dans EchoStorageProvider.delete_file.
 # 6.7.9.1: Ajout de EchoStagedMultiPartParser / parse_staged_multipart (staging nommé tamponné 4 MiB) et adoption os.replace() O(1) avec fallback EXDEV et préservation ENAMETOOLONG dans upload_file_streamed.
-# 6.7.8.1: Streaming par blocs de 4 MiB et calcul SHA-256 optionnel (compute_hash=False par défaut) dans upload_file_streamed.
 
 from __future__ import annotations
 
@@ -78,6 +78,106 @@ def _unlink_silent(path: str) -> None:
             os.unlink(path)
     except OSError:
         pass
+
+
+def _purge_file_entries_in_dir(
+    directory: str, file_id: str = "", primary_basename: str = ""
+) -> list[str]:
+    """Supprime les entrées et compagnons (_converted.md, préfixe file_id) d'un dossier."""
+    if not directory or not os.path.isdir(directory):
+        return []
+
+    deleted: list[str] = []
+
+    def _remove_name(name: str) -> None:
+        if not name:
+            return
+        full_path = os.path.join(directory, name)
+        if os.path.lexists(full_path) and (
+            os.path.islink(full_path) or os.path.isfile(full_path)
+        ):
+            _unlink_silent(full_path)
+            if name not in deleted:
+                deleted.append(name)
+
+    if primary_basename:
+        _remove_name(primary_basename)
+        if not primary_basename.endswith("_converted.md"):
+            _remove_name(os.path.splitext(primary_basename)[0] + "_converted.md")
+
+    if file_id:
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if not (
+                        entry.name.startswith(f"{file_id}_")
+                        or entry.name.startswith(f"{file_id}.")
+                    ):
+                        continue
+                    if entry.is_symlink() or entry.is_file(follow_symlinks=False):
+                        _unlink_silent(entry.path)
+                        if entry.name not in deleted:
+                            deleted.append(entry.name)
+        except OSError:
+            pass
+
+    return deleted
+
+
+def _cleanup_session_file_state(
+    safe_uid: str,
+    safe_cid: str,
+    file_id: str,
+    primary_basename: str = "",
+    files_dir: str | None = None,
+) -> Dict[str, Any] | None:
+    """Nettoie les fichiers d'une session et l'entrée echo_resources sauf si codex/."""
+    ensure_echo_sys_path()
+    from echo_constants import CODEX_DIR_NAME
+    from echo_paths import get_echo_db_path, get_echo_session_path
+    from echo_state_manager import EchoStateManager
+
+    target_dir = files_dir or get_echo_session_path(safe_uid, safe_cid, "files")
+    deleted_files = _purge_file_entries_in_dir(
+        target_dir, file_id=file_id, primary_basename=primary_basename
+    )
+    session_db_path = get_echo_db_path(safe_uid, safe_cid)
+
+    res: Dict[str, Any] | None = None
+    sm_session: Any = None
+    if file_id and os.path.isfile(session_db_path):
+        try:
+            sm_session = EchoStateManager(user_id=safe_uid, chat_id=safe_cid)
+            res = sm_session.get_resource(file_id)
+        except Exception:
+            res = None
+            sm_session = None
+
+    if not deleted_files and res is None:
+        return None
+
+    res_type = (res.get("resource_type") if res else None) or "binary"
+    res_name = (res.get("name") if res else None) or ""
+    storage_path = str((res.get("storage_path") if res else "") or "")
+    preserved_in_codex = bool(
+        res is not None and storage_path.startswith(f"{CODEX_DIR_NAME}/")
+    )
+
+    if res is not None and not preserved_in_codex and sm_session is not None:
+        try:
+            sm_session.delete_resource(file_id)
+        except Exception:
+            pass
+
+    return {
+        "chat_id": safe_cid,
+        "file_id": file_id,
+        "deleted": deleted_files,
+        "resource_type": res_type,
+        "name": res_name,
+        "preserved_in_codex": preserved_in_codex,
+        "should_purge_qdrant": not preserved_in_codex,
+    }
 
 
 def _purge_file_rag_points(
@@ -685,21 +785,10 @@ class EchoStorageProvider:
                 if conv_rel not in deleted:
                     deleted.append(conv_rel)
 
-        if file_id and os.path.isdir(files_dir):
-            try:
-                with os.scandir(files_dir) as entries:
-                    for entry in entries:
-                        if not (
-                            entry.name.startswith(f"{file_id}_")
-                            or entry.name.startswith(f"{file_id}.")
-                        ):
-                            continue
-                        if entry.is_symlink() or entry.is_file(follow_symlinks=False):
-                            _unlink_silent(entry.path)
-                            if entry.name not in deleted:
-                                deleted.append(entry.name)
-            except OSError:
-                pass
+        if file_id:
+            for name in _purge_file_entries_in_dir(files_dir, file_id=file_id):
+                if name not in deleted:
+                    deleted.append(name)
 
         res_type = "binary"
         should_purge_qdrant = False
@@ -737,63 +826,235 @@ class EchoStorageProvider:
         return file_path
 
     @staticmethod
-    def delete_file(file_path: str) -> None:
-        if not file_path:
-            return
+    def record_removal_aec(
+        safe_uid: str,
+        safe_cid: str,
+        resource_type: str | None,
+        target_name: str,
+        *,
+        resource_id: str | None = None,
+        workspace: str | None = None,
+        reverted_to_vault: bool = False,
+        deleted_from_vault: bool = False,
+    ) -> None:
+        """Enregistre un événement AEC de retrait ou suppression de fichier de session."""
         ensure_echo_sys_path()
-        from echo_paths import ECHO_USERS_ROOT
+        from echo_aec import EchoAEC
         from echo_state_manager import EchoStateManager
 
-        basename = os.path.basename(file_path)
-        file_id = basename.split("_", 1)[0] if "_" in basename else basename
+        try:
+            sm = EchoStateManager(user_id=safe_uid, chat_id=safe_cid)
+            EchoAEC.record_resource_removal_event(
+                sm,
+                resource_type,
+                target_name,
+                resource_id=resource_id,
+                workspace=workspace,
+                reverted_to_vault=reverted_to_vault,
+                deleted_from_vault=deleted_from_vault,
+            )
+        except Exception as exc:
+            log.warning(
+                "[ECHO-STORAGE] record_removal_aec(%s, %s) échoué: %s",
+                safe_cid,
+                target_name,
+                exc,
+            )
 
-        # 1. Suppression du chemin fourni et du miroir UPLOAD_DIR
-        candidates = {file_path, os.path.join(UPLOAD_DIR, basename)}
-        norm_path = os.path.normpath(file_path)
-        norm_users_root = os.path.normpath(ECHO_USERS_ROOT)
+    @staticmethod
+    def delete_file(
+        file_path: str,
+        *,
+        user_id: str | None = None,
+        file_id: str | None = None,
+        filename: str | None = None,
+    ) -> Dict[str, Any]:
+        """Supprime un fichier mono-utilisateur (disque, compagnons, sessions et Qdrant)."""
+        if not file_path and not (user_id and file_id):
+            return {
+                "user_id": None,
+                "file_id": "",
+                "filename": filename or "",
+                "affected_chats": [],
+            }
+
+        ensure_echo_sys_path()
+        from echo_paths import ECHO_USERS_ROOT, sanitize_echo_id
+        from echo_state_manager import EchoStateManager
+
+        basename = os.path.basename(file_path or "")
+        resolved_file_id = str(file_id or "").strip() or (
+            basename.split("_", 1)[0] if "_" in basename else basename
+        )
+        resolved_name = str(filename or "").strip() or (
+            basename.split("_", 1)[1] if "_" in basename else basename
+        )
 
         detected_uid: str | None = None
-        detected_cid: str | None = None
-        if norm_path.startswith(norm_users_root):
-            rel_parts = os.path.relpath(norm_path, norm_users_root).split(os.sep)
-            if len(rel_parts) >= 2:
-                detected_uid = rel_parts[0]
-            if len(rel_parts) >= 4 and rel_parts[1] == "chats":
-                detected_cid = rel_parts[2]
+        if file_path:
+            norm_path = os.path.normpath(file_path)
+            norm_users_root = os.path.normpath(ECHO_USERS_ROOT)
+            try:
+                if os.path.commonpath([norm_users_root, norm_path]) == norm_users_root:
+                    rel_parts = os.path.relpath(norm_path, norm_users_root).split(os.sep)
+                    if rel_parts and rel_parts[0] not in ("", ".", ".."):
+                        detected_uid = rel_parts[0]
+            except ValueError:
+                pass
+        if detected_uid is None and user_id:
+            detected_uid = sanitize_echo_id(user_id, fallback="") or None
 
+        if file_path:
+            _unlink_silent(file_path)
+        _purge_file_entries_in_dir(
+            UPLOAD_DIR, file_id=resolved_file_id, primary_basename=basename
+        )
+
+        affected_chats: list[Dict[str, Any]] = []
         if detected_uid:
-            user_root = os.path.join(ECHO_USERS_ROOT, detected_uid)
-            candidates.add(os.path.join(user_root, "files", basename))
-            chats_dir = os.path.join(user_root, "chats")
-            if os.path.isdir(chats_dir):
-                for cid_entry in os.listdir(chats_dir):
-                    candidates.add(os.path.join(chats_dir, cid_entry, "files", basename))
+            _purge_file_entries_in_dir(
+                os.path.join(ECHO_USERS_ROOT, detected_uid, "files"),
+                file_id=resolved_file_id,
+                primary_basename=basename,
+            )
+            if resolved_file_id:
+                try:
+                    EchoStateManager(
+                        user_id=detected_uid, chat_id=None
+                    ).delete_resource(resolved_file_id)
+                except Exception:
+                    pass
 
-        for target in candidates:
-            try:
-                if os.path.islink(target) or os.path.isfile(target):
-                    os.unlink(target)
-            except OSError:
-                pass
-
-        # 2. Nettoyage dans echo_resources (session.db et identity.db)
-        if detected_uid and file_id:
-            try:
-                EchoStateManager(user_id=detected_uid, chat_id=None).delete_resource(file_id)
-            except Exception:
-                pass
             chats_dir = os.path.join(ECHO_USERS_ROOT, detected_uid, "chats")
             if os.path.isdir(chats_dir):
-                for cid_entry in os.listdir(chats_dir):
-                    session_db_path = os.path.join(chats_dir, cid_entry, "session.db")
-                    if os.path.isfile(session_db_path):
-                        try:
-                            EchoStateManager(user_id=detected_uid, chat_id=cid_entry).delete_resource(file_id)
-                        except Exception:
-                            pass
+                try:
+                    with os.scandir(chats_dir) as chat_entries:
+                        for entry in chat_entries:
+                            if not entry.is_dir(follow_symlinks=False):
+                                continue
+                            info = _cleanup_session_file_state(
+                                detected_uid,
+                                entry.name,
+                                resolved_file_id,
+                                primary_basename=basename,
+                            )
+                            if info is not None:
+                                affected_chats.append(info)
+                except OSError:
+                    pass
 
-            # 3. Purge Qdrant des vecteurs du fichier supprimé
-            _purge_file_rag_points(detected_uid, file_id)
+            if resolved_file_id:
+                if any(c.get("preserved_in_codex") for c in affected_chats):
+                    for c in affected_chats:
+                        if c.get("should_purge_qdrant"):
+                            _purge_file_rag_points(
+                                detected_uid,
+                                resolved_file_id,
+                                chat_id=c["chat_id"],
+                            )
+                else:
+                    _purge_file_rag_points(detected_uid, resolved_file_id)
+
+        return {
+            "user_id": detected_uid,
+            "file_id": resolved_file_id,
+            "filename": resolved_name,
+            "affected_chats": affected_chats,
+        }
+
+    @staticmethod
+    async def finalize_file_deletion(
+        file_id: str,
+        file_path: str | None,
+        *,
+        user_id: str | None = None,
+        filename: str | None = None,
+        linked_chat_ids: list[str] | None = None,
+        storage: Any = None,
+    ) -> Dict[str, Any]:
+        """Orchestre la suppression physique, le détachement chat et l'AEC associé."""
+        target_storage = storage
+        if target_storage is None:
+            from open_webui.storage.provider import Storage
+
+            target_storage = Storage
+
+        if target_storage is EchoStorageProvider or isinstance(
+            target_storage, EchoStorageProvider
+        ):
+            res = await asyncio.to_thread(
+                target_storage.delete_file,
+                file_path or "",
+                user_id=user_id,
+                file_id=file_id,
+                filename=filename,
+            )
+        else:
+            if file_path:
+                await asyncio.to_thread(target_storage.delete_file, file_path)
+            res = {
+                "user_id": user_id,
+                "file_id": file_id,
+                "filename": filename or "",
+                "affected_chats": [],
+            }
+
+        from open_webui.models.chats import Chats
+
+        ensure_echo_sys_path()
+        from echo_constants import CODEX_FILES_DOMAIN_NAME
+        from echo_paths import get_codex_lock, sanitize_echo_id
+
+        safe_uid = res.get("user_id") or (
+            sanitize_echo_id(user_id, fallback="") if user_id else ""
+        )
+        affected_by_cid = {
+            c["chat_id"]: c
+            for c in (res.get("affected_chats") or [])
+            if c.get("chat_id")
+        }
+        all_cids = list(
+            dict.fromkeys([*(linked_chat_ids or []), *affected_by_cid.keys()])
+        )
+
+        for cid in all_cids:
+            async def _process_chat(chat_id: str = cid) -> None:
+                if file_id:
+                    try:
+                        await Chats.detach_files_from_chat(chat_id, [file_id])
+                    except Exception as exc:
+                        log.warning(
+                            "[ECHO-STORAGE] detach_files_from_chat(%s, %s) échoué: %s",
+                            chat_id,
+                            file_id,
+                            exc,
+                        )
+                if chat_id in affected_by_cid and safe_uid:
+                    info = affected_by_cid[chat_id]
+                    target_name = (
+                        info.get("name")
+                        or res.get("filename")
+                        or ", ".join(info.get("deleted") or [])
+                        or file_id
+                    )
+                    await asyncio.to_thread(
+                        EchoStorageProvider.record_removal_aec,
+                        safe_uid,
+                        chat_id,
+                        info.get("resource_type"),
+                        target_name,
+                        resource_id=file_id,
+                        workspace=CODEX_FILES_DOMAIN_NAME,
+                        deleted_from_vault=True,
+                    )
+
+            if safe_uid:
+                async with get_codex_lock(safe_uid, cid):
+                    await _process_chat()
+            else:
+                await _process_chat()
+
+        return res
 
     @staticmethod
     def delete_all_files() -> None:

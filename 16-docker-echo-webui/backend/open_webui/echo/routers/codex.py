@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Codex Router
 author: Wilfried BARNAVON
-version: 6.29.1.1
+version: 6.32.2.1
 description: Routeur FastAPI pour dépôts Codex et conteneurs de session (/echo/v1/codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.32.2.1: Déduplication de _safe_record_removal_aec vers EchoStorageProvider.record_removal_aec (SSOT).
 # 6.29.1.1: Contrôle d'accès multi-membres des Canaux ECHO via resolve_authorized_chat_owner (read, write, require_owner sur /{chat_id}/chats et /ai-edit).  # noqa: E501
 # 6.26.13.1: Ajout des endpoints d'export ZIP streaming à la volée POST /{chat_id}/export-ticket (tickets jetables 60s) et GET /export/{ticket} (StreamingResponse application/zip, anti-buffering, usage unique).  # noqa: E501
 # 6.26.11.1: Support du paramètre optionnel commit sur GET /{chat_id}/download pour téléchargement et aperçu binaire historique, avec mutualisation _resolve_download_media_type.  # noqa: E501
 # 6.26.10.1: Ouverture DELETE /{chat_id}/file aux 5 domaines (is_codex_domain_user_deletable), garde plans 409 si executing, détachement files + Chats.detach_files_from_chat et EchoAEC.record_resource_removal_event.  # noqa: E501
-# 6.18.18.1: Résolution MIME IANA explicite + X-Content-Type-Options: nosniff dans GET /{chat_id}/download (fix aperçu PDF et médias, défense XSS sur HTML/SVG).
 
 from __future__ import annotations
 
@@ -47,7 +47,6 @@ from open_webui.utils.auth import get_verified_user
 
 ensure_echo_sys_path()
 try:
-    from echo_aec import EchoAEC  # type: ignore
     from echo_codex_git import (  # type: ignore
         CodexDirectoryNotEmptyError,
         CodexPathConflictError,
@@ -91,7 +90,6 @@ except ImportError:
     local_libs = Path(__file__).resolve().parents[5] / "14-owui-libs"
     if local_libs.is_dir() and str(local_libs) not in sys.path:
         sys.path.insert(0, str(local_libs))
-    from echo_aec import EchoAEC  # type: ignore
     from echo_codex_git import (  # type: ignore
         CodexDirectoryNotEmptyError,
         CodexPathConflictError,
@@ -141,29 +139,7 @@ _PLAN_STATUS_RE = re.compile(r"^status:\s*['\"]?([a-zA-Z0-9_-]+)['\"]?\s*$", re.
 _PLAN_ID_RE = re.compile(r"^plan_id:\s*['\"]?([a-zA-Z0-9_-]+)['\"]?\s*$", re.MULTILINE)
 
 
-def _safe_record_removal_aec(
-    safe_uid: str,
-    safe_cid: str,
-    resource_type: Optional[str],
-    target_name: str,
-    *,
-    resource_id: Optional[str] = None,
-    workspace: Optional[str] = None,
-    reverted_to_vault: bool = False,
-) -> None:
-    """Enregistre de façon non bloquante un événement AEC de suppression/détachement Codex UI."""
-    try:
-        sm = EchoStateManager(user_id=safe_uid, chat_id=safe_cid)
-        EchoAEC.record_resource_removal_event(
-            sm,
-            resource_type,
-            target_name,
-            resource_id=resource_id,
-            workspace=workspace,
-            reverted_to_vault=reverted_to_vault,
-        )
-    except Exception as exc:
-        log.warning("AEC resource_removal ignoré (%s/%s): %s", resource_type, target_name, exc)
+_safe_record_removal_aec = EchoStorageProvider.record_removal_aec
 
 
 class FileSavePayload(BaseModel):

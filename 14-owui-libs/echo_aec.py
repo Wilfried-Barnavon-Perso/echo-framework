@@ -4,16 +4,16 @@
 """
 title: ECHO AEC Manager
 author: Wilfried BARNAVON
-version: 6.26.10.1
+version: 6.32.2.1
 description: Composant système interne : ECHO AEC Manager.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.32.2.1: Ajout du paramètre optionnel deleted_from_vault dans record_resource_removal_event pour l'événement vault_file_deleted.  # noqa: E501
 # 6.26.10.1: Ajout de EchoAEC.record_resource_removal_event factorisé par resource_type/workspace et restriction de purge_orphaned_events à ("aec_directive",).  # noqa: E501
 # 6.21.7.1: Ajout de EchoAEC.render_voice_mode_directive pour l'injection SSOT de la modalité vocale directe bornée au tour courant.
 # 6.7.20.1: Ajout de EchoAEC.render_command_directive pour l'émission certifiée de <artifact id="AEC_commande"> (Priorité 4).
 # 6.6.3.1: Ajout du champ optionnel <genre> dans EchoAEC.render_identity_context.
-# 5.235.5.2: Délégation purge et drainage transactionnel à EchoStateManager, suffixe de provenance hors_branche et suppression des accès directs identity.db.
 
 import time
 import uuid
@@ -94,6 +94,7 @@ class EchoAEC:
         resource_id: Optional[str] = None,
         workspace: Optional[str] = None,
         reverted_to_vault: bool = False,
+        deleted_from_vault: bool = False,
     ) -> Optional[str]:
         """Enregistre un aec_event homogène lors du retrait ou de la suppression d'un fichier par L'Utilisateur."""
         if state_manager is None or not target_name:
@@ -108,14 +109,22 @@ class EchoAEC:
 
         # Prioriser workspace == "files" même si un upload texte migré garde resource_type="codex" ou si rtype est vide
         if ws == "files" or rtype in ("media", "binary"):
-            event_name = "session_file_detached"
             type_hint = f" ({rtype})" if rtype and rtype in ("media", "binary") else ""
-            codex_note = " (la copie Codex dans Main reste intacte)" if rtype == "codex" else ""
-            summary = (
-                f"Retrait de fichier de session (Files) : '{target_name}'{id_suffix}{type_hint} "
-                f"a été détaché de la conversation par L'Utilisateur{codex_note}. "
-                f"Ce fichier et son index vectoriel de session ne sont plus disponibles dans Files."
-            )
+            if deleted_from_vault:
+                event_name = "vault_file_deleted"
+                summary = (
+                    f"Suppression définitive de fichier (Vault/Files) : '{target_name}'{id_suffix}{type_hint} "
+                    f"a été supprimé définitivement par L'Utilisateur. "
+                    f"Ce fichier et son index vectoriel de session ne sont plus disponibles dans Files."
+                )
+            else:
+                event_name = "session_file_detached"
+                codex_note = " (la copie Codex dans Main reste intacte)" if rtype == "codex" else ""
+                summary = (
+                    f"Retrait de fichier de session (Files) : '{target_name}'{id_suffix}{type_hint} "
+                    f"a été détaché de la conversation par L'Utilisateur{codex_note}. "
+                    f"Ce fichier et son index vectoriel de session ne sont plus disponibles dans Files."
+                )
         elif rtype == "codex":
             if reverted_to_vault:
                 event_name = "codex_reverted_to_files"
