@@ -3,16 +3,16 @@
 """
 title: ECHO Generalist Tools
 author: Antigravity
-version: 6.31.3.1
+version: 6.32.3.1
 description: Composant système interne : ECHO Generalist Tools.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.32.3.1: Ajout de delegate_to_new_chat (délégation interactive vers une nouvelle conversation après confirmation utilisateur, 13 outils).
 # 6.31.3.1: Filtrage MPSI ECHO_CHANNEL_CONTEXT (Écho #0 / Partenaire Écho #k) dans tool_advisor via resolve_active_channel_context et filter_tools_for_channel.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 12 outils généralistes.
 # 6.24.1.1: Validation chronologique end >= start (_parse_calendar_dt_ns / _validate_calendar_bounds) dans manage_ui_calendar et statut explicite obligatoire dans manage_ui_tasks(action="update").
 # 6.24.0.1: Consolidation polymorphe en manage_ui_calendar, manage_ui_automations et manage_ui_tasks (12 outils) et exclusion auto de echo_ui_guide dans tool_advisor.
-# 6.23.11.1: Ajout des outils list_ui_chats et read_ui_chat_transcript (découverte, état runtime et lecture paginée de transcripts).
 
 # ECHO CONFIG NAME : ECHO Generalist Tools
 
@@ -37,10 +37,15 @@ from echo_constants import (
     ECHO_SUBAGENT_CONTEXT,
     get_generation_config,
     get_headless_block_reason,
+    MODEL_ENUM_REFERENCE,
     OWUI_ORCHESTRATOR_MODEL,
 )
 from echo_paths import get_echo_session_path, sanitize_echo_id
-from echo_chats import list_user_chats, read_user_chat_transcript
+from echo_chats import (
+    create_and_launch_delegated_chat,
+    list_user_chats,
+    read_user_chat_transcript,
+)
 from echo_gemini_client import EchoGeminiClient, describe_empty_llm_response
 from echo_prompts import (
     SYS_ORCHESTRATOR_CONSULTANT,
@@ -1166,6 +1171,102 @@ class Tools:
         return wrap_tool_output(
             text=json.dumps(res, ensure_ascii=False),
             status={"status": "success", "chat_id": chat_id},
+        )
+
+    @echo_tool
+    async def delegate_to_new_chat(
+        self,
+        subject: str,
+        prompt: str,
+        recommended_model: Optional[Literal["MODEL_ZEPHYR", "MODEL_APOLLO", "MODEL_PROMETHEUS", "MODEL_ATHENA"]] = None,
+        folder_name: Optional[str] = None,
+        __request__: Any = None,
+        __user__: dict = {},
+        __metadata__: dict = {},
+        __event_emitter__: Any = None,
+        __event_call__: Any = None,
+    ) -> dict:
+        """Crée une nouvelle conversation ECHO après accord préalable de l'Utilisateur, y lance le premier tour et retourne son identifiant et son titre généré."""
+        uid = str((__user__ or {}).get("id") or "")
+        if not uid:
+            return self._ui_tool_error("Contexte utilisateur manquant.", error_code="missing_user")
+
+        block_reason = get_headless_block_reason(__metadata__)
+        if block_reason:
+            return self._ui_tool_error(block_reason, error_code="headless_forbidden")
+
+        clean_subject = (subject or "").strip()
+        clean_prompt = (prompt or "").strip()
+        if not clean_subject or not clean_prompt:
+            return self._ui_tool_error(
+                "Les paramètres `subject` et `prompt` non vides sont requis.",
+                error_code="invalid_arguments",
+            )
+
+        if recommended_model is not None and recommended_model not in MODEL_ENUM_REFERENCE:
+            return self._ui_tool_error(
+                f"Modèle conseillé invalide : '{recommended_model}'.",
+                error_code="invalid_arguments",
+            )
+
+        if __event_call__ is None:
+            return self._ui_tool_error(
+                "Session navigateur interactive indisponible (__event_call__ manquant).",
+                error_code="no_browser_session",
+            )
+
+        app = getattr(__request__, "app", None)
+        if app is None:
+            return self._ui_tool_error(
+                "Contexte applicatif (__request__.app) indisponible.",
+                error_code="missing_request_context",
+            )
+
+        cid = str((__metadata__ or {}).get("chat_id") or "")
+        events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
+        confirm_lines = [f"Traiter « **{clean_subject}** » dans une autre conversation ?"]
+        if recommended_model:
+            confirm_lines.append(f"- **Modèle conseillé** : `{recommended_model}`")
+        if isinstance(folder_name, str) and folder_name.strip():
+            confirm_lines.append(f"- **Dossier** : `{folder_name.strip()}`")
+        preview = clean_prompt if len(clean_prompt) <= 400 else clean_prompt[:397] + "..."
+        confirm_lines.append(f"\n**Prompt initial :**\n> {preview.replace(chr(10), chr(10) + '> ')}")
+
+        confirmed = await events.confirm("Nouvelle conversation", "\n".join(confirm_lines))
+        if not confirmed:
+            return wrap_tool_output(
+                text=json.dumps(
+                    {
+                        "status": "cancelled",
+                        "message": "Création de la nouvelle conversation annulée par l'Utilisateur.",
+                    },
+                    ensure_ascii=False,
+                ),
+                status={"status": "cancelled"},
+            )
+
+        folder_id = (
+            await self._resolve_or_create_folder_id(uid, folder_name.strip())
+            if isinstance(folder_name, str) and folder_name.strip()
+            else None
+        )
+        res = await create_and_launch_delegated_chat(
+            app=app,
+            user_id=uid,
+            subject=clean_subject,
+            prompt=clean_prompt,
+            recommended_model=recommended_model,
+            folder_id=folder_id,
+            parent_chat_id=cid or None,
+        )
+        if res.get("status") != "success":
+            return self._ui_tool_error(
+                str(res.get("message") or "Échec de création de la conversation."),
+                error_code=str(res.get("error_code") or "internal_error"),
+            )
+        return wrap_tool_output(
+            text=json.dumps(res, ensure_ascii=False),
+            status={"status": "success", "chat_id": res["chat_id"], "title": res["title"]},
         )
 
     @echo_tool

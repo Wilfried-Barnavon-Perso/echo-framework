@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.31.8.1
+version: 6.32.3.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.32.3.1: Ajout de delegate_to_new_chat dans DELEGATE_AGENT_BLACKLIST.
 # 6.31.8.1: Dissociation _AGY_HUB_VERSION ("2.35.0") / _AGY_IDE_VERSION ("2.9.0") dans ECHO_AGY_USER_AGENT et factorisation SSOT de format_google_diag_headers.
 # 6.31.0.1: Ajout des constantes SSOT ECHO_INTERACTION_*_TIMEOUT_SEC (300s par défaut, bornes 10s..600s) pour les confirmations et saisies interactives.
 # 6.30.2.1: Ajout des constantes SSOT Canaux ECHO (ECHO_CHANNEL_THINKING_LEVEL = "medium", ECHO_CHANNEL_MAX_OUTPUT_TOKENS = 16384).
 # 6.28.0.1: Ajout des constantes SSOT ECHO_CLIENT_WORKER_* et des préfixes de sessions terminales TERMINAL_SESSION_PREFIX_LOCAL / TERMINAL_SESSION_PREFIX_SSH.
-# 6.26.13.1: Ajout des constantes SSOT d'export ZIP streaming Codex (CODEX_EXPORTABLE_WORKSPACES, CODEX_EXPORT_*, is_codex_workspace_exportable).
 
 import os
 import json
@@ -1087,6 +1087,7 @@ DELEGATE_AGENT_BLACKLIST: frozenset = frozenset({
     "manage_identity",              # Gestion d'identités bloquée en mode Headless
     "open_codex_ui",                # Déclenchement UI HUD réservé au flux principal
     "open_browser_ui",              # Déclenchement UI onglet Navigateur Web réservé au flux principal
+    "delegate_to_new_chat",         # Création de conversation interactive (modale) réservée à l'Orchestrateur
     # 4. Méta-session (gestion des sessions du tool delegate)
     "control_subagents",
     "get_context_load",       # Dépend de l'état interne du Pipe principal

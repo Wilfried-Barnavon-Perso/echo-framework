@@ -1,11 +1,11 @@
 ---
 domain_id: ui_conversations
-version: 6.31.7.1
-updated_at: 2026-12-01
+version: 6.32.3.1
+updated_at: 2026-12-04
 name: Conversations de l'Interface Utilisateur, État d'Exécution, Transcripts, Dossiers & Étiquettes
-description: Découverte et filtrage SQL des conversations existantes, inspection de leur état d'exécution temps réel (running, pending_approval, queued, error, idle), lecture paginée et assainie des transcripts (list_ui_chats, read_ui_chat_transcript), et exploration des dossiers et étiquettes (list_ui_folders, list_ui_tags).
-tools: [list_ui_chats, read_ui_chat_transcript, list_ui_folders, list_ui_tags]
-keywords: [conversation, conversations, chat, chats, chat_id, transcript, transcripts, historique, running, en_cours, idle, queued, pending_approval, dossier, dossiers, folder, folder_id, tag, tags, etiquette, etiquettes]
+description: Découverte et filtrage SQL des conversations existantes, inspection de leur état d'exécution temps réel (running, pending_approval, queued, error, idle), lecture paginée et assainie des transcripts (list_ui_chats, read_ui_chat_transcript), exploration des dossiers et étiquettes (list_ui_folders, list_ui_tags), et délégation interactive vers une nouvelle conversation (delegate_to_new_chat).
+tools: [list_ui_chats, read_ui_chat_transcript, list_ui_folders, list_ui_tags, delegate_to_new_chat]
+keywords: [conversation, conversations, chat, chats, chat_id, transcript, transcripts, historique, running, en_cours, idle, queued, pending_approval, dossier, dossiers, folder, folder_id, tag, tags, etiquette, etiquettes, nouvelle_conversation, deleguer_chat]
 ---
 
 # MANUEL OPÉRATIONNEL : CONVERSATIONS UI, ÉTAT RUNTIME, TRANSCRIPTS, DOSSIERS & ÉTIQUETTES (`ui_conversations`)
@@ -14,7 +14,7 @@ keywords: [conversation, conversations, chat, chats, chat_id, transcript, transc
 - **`list_ui_chats` + `read_ui_chat_transcript` (`ui_conversations`)** : **REQUIS** pour lister ou rechercher par mots-clés exacts les conversations existantes, vérifier leur état d'exécution temps réel (`running`, `pending_approval`, `queued`, `error`, `idle`), identifier un `chat_id` cible (notamment pour `manage_ui_automations(action="create", ..., target_mode="existing_chat")` ou `list_codex(target_chat_id=...)`), ou lire de façon paginée le transcript exact de la branche active (y compris les messages récents non encore vectorisés et le flux en cours de génération).
 - **`search_sessions_context` (`memory_and_rag`)** : **REQUIS** pour la recherche sémantique inter-sessions par proximité vectorielle (`global_search=True`) et l'exploitation des documents ingérés (`AEC_smart_context`).
 - **`list_other_chats_ids` (`codex_management`)** : Réservé à l'inventaire des conversations disposant spécifiquement de fichiers dans un espace Codex (`main`, `plans`, `generated`, `sandbox`).
-- **Accessibilité** : Ces 4 outils sont strictement en lecture seule et PEUVENT être invoqués par Le Modèle principal comme par les Sous-Agents headless.
+- **Accessibilité** : Les 4 outils de lecture seule (`list_ui_chats`, `read_ui_chat_transcript`, `list_ui_folders`, `list_ui_tags`) sont accessibles au Modèle principal comme aux Sous-Agents headless. À l'inverse, `delegate_to_new_chat` est **strictement réservé à l'Orchestrateur interactif** (bloqué en sous-agent, canal et automatisation).
 - **Guidage UI** : L'Utilisateur peut consulter ou restaurer ses conversations archivées dans **`Menu utilisateur → Réglages → Conversations archivées`** (ou **`Archived Chats`**, ou via le menu **`...`** d'une conversation), et alléger une longue session saturée via **`...` → `Poursuivre dans un nouveau chat`**.
 
 ---
@@ -54,3 +54,14 @@ keywords: [conversation, conversations, chat, chats, chat_id, transcript, transc
 ## 5. PÉRIMÈTRE CANAUX-ECHO & FILS INTERNES
 - **Exclusion des fils internes** : Les fils internes, dont les dialogues privés des Partenaires `Écho #k`, sont systématiquement exclus de `list_ui_chats` et inaccessibles via `read_ui_chat_transcript`.
 - **Visibilité propriétaire des Canaux** : Depuis une conversation privée, un Canal ECHO n'apparaît dans `list_ui_chats` et n'est lisible via `read_ui_chat_transcript` que pour son **Maître** (filtre strict par propriétaire), jamais pour un membre invité.
+
+---
+
+## 6. DÉLÉGATION INTERACTIVE VERS UNE NOUVELLE CONVERSATION (`delegate_to_new_chat`)
+- `delegate_to_new_chat(subject, prompt, recommended_model=None, folder_name=None)` :
+  - **Prérequis interactif** : Réservé exclusivement à l'Orchestrateur principal doté d'une session navigateur (`__event_call__`). Déclenche systématiquement une **modale de confirmation avec compte à rebours** (`EchoEvents.confirm`) exposant le sujet, le modèle conseillé éventuel, le dossier cible et un aperçu du prompt initial. En cas de refus ou d'expiration, retourne `{"status": "cancelled"}` sans créer de conversation.
+  - `subject` (`str`, **REQUIS**) : Titre provisoire synthétique utilisé dans la modale et comme repli (`fallback_title`) en cas d'indisponibilité de la génération de titre.
+  - `prompt` (`str`, **REQUIS**) : Prompt complet du premier tour envoyé dans la nouvelle conversation.
+  - `recommended_model` (`Optional[Literal["MODEL_ZEPHYR", "MODEL_APOLLO", "MODEL_PROMETHEUS", "MODEL_ATHENA"]] = None`) : Lorsque défini, ajoute à la fin du prompt la consigne `"Il est préférable de passer sur le modèle {recommended_model} si disponible."`.
+  - `folder_name` (`Optional[str] = None`) : Résout ou crée le dossier cible avant l'insertion du chat.
+  - **Cycle d'exécution asynchrone & Titre** : Crée la conversation sur `echo_orchestrator`, notifie la liste latérale (`chat:list`), lance le premier tour en tâche de fond détachée (sans `automation_id`, avec génération automatique des étiquettes) et exécute en parallèle `generate_title` (timeout `15s`) pour persister et retourner immédiatement `chat_id`, `title`, `url` (`/c/{chat_id}`), `recommended_model` et `folder_id`.
