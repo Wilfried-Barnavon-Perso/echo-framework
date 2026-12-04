@@ -3,11 +3,12 @@
 """
 title: ECHO Conversations & Runtime Inspector
 author: Wilfried BARNAVON
-version: 6.32.3.1
+version: 6.33.0.1
 description: Découverte SQL projetée des conversations, résolution batch de leur état runtime et lecture paginée/assainie des transcripts.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.33.0.1: Option A pour delegate_to_new_chat (titre fixé manuellement, omission de title_generation pour éviter l'écrasement OWUI, alignement autoTags/autoFollowUps, suppression du code mort generate_title).
 # 6.32.3.1: Ajout de create_and_launch_delegated_chat (création conversation, lancement asynchrone du 1er tour et génération immédiate du titre).
 # 6.23.11.1: Création du module d'inspection des conversations, d'état runtime batch et de lecture paginée/assainie des transcripts.
 
@@ -793,10 +794,8 @@ def _load_owui_launch_deps() -> Dict[str, Any]:
     from open_webui.models.chats import ChatForm, Chats
     from open_webui.models.config import Config
     from open_webui.models.users import Users
-    from open_webui.routers.tasks import generate_title
     from open_webui.socket.main import sio
     from open_webui.utils.auth import create_token
-    from open_webui.utils.json_codec import JSONCodec
     from open_webui.utils.models import get_all_models
 
     try:
@@ -813,10 +812,8 @@ def _load_owui_launch_deps() -> Dict[str, Any]:
         "Chats": Chats,
         "Config": Config,
         "Users": Users,
-        "generate_title": generate_title,
         "sio": sio,
         "create_token": create_token,
-        "JSONCodec": JSONCodec,
         "get_all_models": get_all_models,
         "_resolve_model_defaults": _resolve_model_defaults,
     }
@@ -836,44 +833,6 @@ def _build_delegated_chat_prompt(prompt: str, recommended_model: Optional[str] =
     if recommended_model and recommended_model in MODEL_ENUM_REFERENCE:
         return f"{clean_prompt}\n\nIl est préférable de passer sur le modèle {recommended_model} si disponible."
     return clean_prompt
-
-
-def _extract_generated_title(res: Any, fallback: str) -> str:
-    """Extrait le titre JSON généré par `generate_title`, avec repli sûr sur `fallback`."""
-    if not (isinstance(res, dict) and isinstance(res.get("choices"), list) and len(res["choices"]) >= 1):
-        return fallback
-    choice0 = res["choices"][0]
-    if not isinstance(choice0, dict):
-        return fallback
-    message = choice0.get("message") or {}
-    if not isinstance(message, dict):
-        return fallback
-    raw = message.get("content") or message.get("reasoning_content") or ""
-    if not isinstance(raw, str) or "{" not in raw or "}" not in raw:
-        return fallback
-
-    start_idx = raw.find("{")
-    end_idx = raw.rfind("}")
-    if end_idx <= start_idx:
-        return fallback
-    snippet = raw[start_idx : end_idx + 1]
-
-    parsed: Any = None
-    try:
-        from open_webui.utils.json_codec import JSONCodec
-
-        parsed = JSONCodec.loads(snippet)
-    except Exception:
-        try:
-            parsed = json.loads(snippet)
-        except Exception:
-            return fallback
-
-    if isinstance(parsed, dict):
-        title = parsed.get("title")
-        if isinstance(title, str) and title.strip():
-            return title.strip()[:120]
-    return fallback
 
 
 def _build_delegated_request(app: Any, token: Optional[str], deps: Dict[str, Any]) -> Any:
@@ -903,14 +862,13 @@ def _build_delegated_request(app: Any, token: Optional[str], deps: Dict[str, Any
 async def create_and_launch_delegated_chat(
     app: Any,
     user_id: str,
-    subject: str,
+    title: str,
     prompt: str,
     recommended_model: Optional[str] = None,
     folder_id: Optional[str] = None,
     parent_chat_id: Optional[str] = None,
-    title_timeout_sec: float = 15.0,
 ) -> Dict[str, Any]:
-    """Crée une nouvelle conversation utilisateur, lance son premier tour en arrière-plan et génère son titre."""
+    """Crée une nouvelle conversation utilisateur avec le titre fourni et lance son premier tour en arrière-plan."""
     if not user_id:
         return {
             "status": "error",
@@ -918,13 +876,13 @@ async def create_and_launch_delegated_chat(
             "message": "Contexte utilisateur manquant.",
         }
 
-    clean_subject = (subject or "").strip()
+    clean_title = (title or "").strip()[:120]
     clean_prompt = (prompt or "").strip()
-    if not clean_prompt or not clean_subject:
+    if not clean_prompt or not clean_title:
         return {
             "status": "error",
             "error_code": "invalid_arguments",
-            "message": "Les paramètres `subject` et `prompt` non vides sont requis.",
+            "message": "Les paramètres `title` et `prompt` non vides sont requis.",
         }
 
     if recommended_model is not None and recommended_model not in MODEL_ENUM_REFERENCE:
@@ -969,7 +927,6 @@ async def create_and_launch_delegated_chat(
         )
 
     final_prompt = _build_delegated_chat_prompt(clean_prompt, recommended_model)
-    fallback_title = clean_subject[:80] or "New Chat"
 
     new_chat_id = str(uuid.uuid4())
     user_msg_id = str(uuid.uuid4())
@@ -998,7 +955,7 @@ async def create_and_launch_delegated_chat(
         "timestamp": now_s,
     }
     chat_payload = {
-        "title": fallback_title,
+        "title": clean_title,
         "models": [OWUI_ORCHESTRATOR_MODEL],
         "history": {
             "currentId": assistant_msg_id,
@@ -1071,6 +1028,8 @@ async def create_and_launch_delegated_chat(
     user_settings = getattr(user, "settings", None)
     ui_settings = (getattr(user_settings, "ui", None) or {}) if user_settings else {}
     memory = ui_settings.get("memory") if isinstance(ui_settings, dict) else None
+    auto_tags = bool(ui_settings.get("autoTags", True)) if isinstance(ui_settings, dict) else True
+    auto_follow_ups = bool(ui_settings.get("autoFollowUps", True)) if isinstance(ui_settings, dict) else True
     Config = deps["Config"]
     if memory is None:
         default_ui = await _call_owui_fn(Config.get, "ui.default_interface_settings") or {}
@@ -1089,7 +1048,10 @@ async def create_and_launch_delegated_chat(
         "parent_id": None,
         "user_message": {k: v for k, v in user_message.items() if k != "childrenIds"},
         "session_id": f"delegated_chat:{created_id}",
-        "background_tasks": {"title_generation": False, "tags_generation": True},
+        "background_tasks": {
+            "tags_generation": auto_tags,
+            "follow_up_generation": auto_follow_ups,
+        },
     }
     if memory:
         features = dict(form_data.get("features") or {}) if isinstance(form_data.get("features"), dict) else {}
@@ -1137,57 +1099,10 @@ async def create_and_launch_delegated_chat(
     _ACTIVE_DELEGATED_TASKS.add(task)
     task.add_done_callback(_ACTIVE_DELEGATED_TASKS.discard)
 
-    final_title = fallback_title
-    title_req = _build_delegated_request(app, token, deps)
-    try:
-        title_res = await asyncio.wait_for(
-            _call_owui_fn(
-                deps["generate_title"],
-                title_req,
-                {
-                    "model": OWUI_ORCHESTRATOR_MODEL,
-                    "messages": [{"role": "user", "content": final_prompt}],
-                    "chat_id": created_id,
-                },
-                user=user,
-            ),
-            timeout=float(title_timeout_sec),
-        )
-        final_title = _extract_generated_title(title_res, fallback_title)
-    except Exception as exc:
-        log.warning(f"ECHO: Title generation failed for delegated chat {created_id}: {exc}")
-        final_title = fallback_title
-
-    if final_title != fallback_title and hasattr(Chats, "update_chat_title_by_id"):
-        try:
-            await _call_owui_fn(Chats.update_chat_title_by_id, created_id, final_title)
-            await _call_owui_fn(
-                sio.emit,
-                "events",
-                {
-                    "chat_id": created_id,
-                    "message_id": user_msg_id,
-                    "data": {"type": "chat:title", "data": final_title},
-                },
-                room=f"user:{user_id}",
-            )
-            await _call_owui_fn(
-                sio.emit,
-                "events",
-                {
-                    "chat_id": created_id,
-                    "message_id": user_msg_id,
-                    "data": {"type": "chat:list"},
-                },
-                room=f"user:{user_id}",
-            )
-        except Exception as exc:
-            log.warning(f"ECHO: Failed to update/emit title for delegated chat {created_id}: {exc}")
-
     return {
         "status": "success",
         "chat_id": created_id,
-        "title": final_title,
+        "title": clean_title,
         "url": f"/c/{created_id}",
         "recommended_model": recommended_model,
         "folder_id": folder_id,

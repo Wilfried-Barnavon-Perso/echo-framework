@@ -3,16 +3,16 @@
 """
 title: ECHO Generalist Tools
 author: Antigravity
-version: 6.32.3.1
+version: 6.33.0.1
 description: Composant système interne : ECHO Generalist Tools.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.33.0.1: Alignement de delegate_to_new_chat sur le titre explicite (paramètre title) sans génération asynchrone de titre.
 # 6.32.3.1: Ajout de delegate_to_new_chat (délégation interactive vers une nouvelle conversation après confirmation utilisateur, 13 outils).
 # 6.31.3.1: Filtrage MPSI ECHO_CHANNEL_CONTEXT (Écho #0 / Partenaire Écho #k) dans tool_advisor via resolve_active_channel_context et filter_tools_for_channel.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 12 outils généralistes.
 # 6.24.1.1: Validation chronologique end >= start (_parse_calendar_dt_ns / _validate_calendar_bounds) dans manage_ui_calendar et statut explicite obligatoire dans manage_ui_tasks(action="update").
-# 6.24.0.1: Consolidation polymorphe en manage_ui_calendar, manage_ui_automations et manage_ui_tasks (12 outils) et exclusion auto de echo_ui_guide dans tool_advisor.
 
 # ECHO CONFIG NAME : ECHO Generalist Tools
 
@@ -1176,7 +1176,7 @@ class Tools:
     @echo_tool
     async def delegate_to_new_chat(
         self,
-        subject: str,
+        title: str,
         prompt: str,
         recommended_model: Optional[Literal["MODEL_ZEPHYR", "MODEL_APOLLO", "MODEL_PROMETHEUS", "MODEL_ATHENA"]] = None,
         folder_name: Optional[str] = None,
@@ -1186,7 +1186,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Crée une nouvelle conversation ECHO après accord préalable de l'Utilisateur, y lance le premier tour et retourne son identifiant et son titre généré."""
+        """Crée une nouvelle conversation ECHO avec le titre fourni après accord préalable de l'Utilisateur, y lance le premier tour et retourne son identifiant et son lien."""
         uid = str((__user__ or {}).get("id") or "")
         if not uid:
             return self._ui_tool_error("Contexte utilisateur manquant.", error_code="missing_user")
@@ -1195,11 +1195,11 @@ class Tools:
         if block_reason:
             return self._ui_tool_error(block_reason, error_code="headless_forbidden")
 
-        clean_subject = (subject or "").strip()
+        clean_title = (title or "").strip()[:120]
         clean_prompt = (prompt or "").strip()
-        if not clean_subject or not clean_prompt:
+        if not clean_title or not clean_prompt:
             return self._ui_tool_error(
-                "Les paramètres `subject` et `prompt` non vides sont requis.",
+                "Les paramètres `title` et `prompt` non vides sont requis.",
                 error_code="invalid_arguments",
             )
 
@@ -1224,7 +1224,7 @@ class Tools:
 
         cid = str((__metadata__ or {}).get("chat_id") or "")
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
-        confirm_lines = [f"Traiter « **{clean_subject}** » dans une autre conversation ?"]
+        confirm_lines = [f"Traiter « **{clean_title}** » dans une autre conversation ?"]
         if recommended_model:
             confirm_lines.append(f"- **Modèle conseillé** : `{recommended_model}`")
         if isinstance(folder_name, str) and folder_name.strip():
@@ -1253,7 +1253,7 @@ class Tools:
         res = await create_and_launch_delegated_chat(
             app=app,
             user_id=uid,
-            subject=clean_subject,
+            title=clean_title,
             prompt=clean_prompt,
             recommended_model=recommended_model,
             folder_id=folder_id,

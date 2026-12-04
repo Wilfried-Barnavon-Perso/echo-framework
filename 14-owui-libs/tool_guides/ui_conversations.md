@@ -1,6 +1,6 @@
 ---
 domain_id: ui_conversations
-version: 6.32.3.1
+version: 6.33.0.1
 updated_at: 2026-12-04
 name: Conversations de l'Interface Utilisateur, État d'Exécution, Transcripts, Dossiers & Étiquettes
 description: Découverte et filtrage SQL des conversations existantes, inspection de leur état d'exécution temps réel (running, pending_approval, queued, error, idle), lecture paginée et assainie des transcripts (list_ui_chats, read_ui_chat_transcript), exploration des dossiers et étiquettes (list_ui_folders, list_ui_tags), et délégation interactive vers une nouvelle conversation (delegate_to_new_chat).
@@ -58,10 +58,10 @@ keywords: [conversation, conversations, chat, chats, chat_id, transcript, transc
 ---
 
 ## 6. DÉLÉGATION INTERACTIVE VERS UNE NOUVELLE CONVERSATION (`delegate_to_new_chat`)
-- `delegate_to_new_chat(subject, prompt, recommended_model=None, folder_name=None)` :
-  - **Prérequis interactif** : Réservé exclusivement à l'Orchestrateur principal doté d'une session navigateur (`__event_call__`). Déclenche systématiquement une **modale de confirmation avec compte à rebours** (`EchoEvents.confirm`) exposant le sujet, le modèle conseillé éventuel, le dossier cible et un aperçu du prompt initial. En cas de refus ou d'expiration, retourne `{"status": "cancelled"}` sans créer de conversation.
-  - `subject` (`str`, **REQUIS**) : Titre provisoire synthétique utilisé dans la modale et comme repli (`fallback_title`) en cas d'indisponibilité de la génération de titre.
+- `delegate_to_new_chat(title, prompt, recommended_model=None, folder_name=None)` :
+  - **Prérequis interactif** : Réservé exclusivement à l'Orchestrateur principal doté d'une session navigateur (`__event_call__`). Déclenche systématiquement une **modale de confirmation avec compte à rebours** (`EchoEvents.confirm`) exposant le titre, le modèle conseillé éventuel, le dossier cible et un aperçu du prompt initial. En cas de refus ou d'expiration, retourne `{"status": "cancelled"}` sans créer de conversation.
+  - `title` (`str`, **REQUIS**) : Titre définitif de la conversation fixé dès la création (tronqué à 120 caractères) et affiché dans la modale de confirmation.
   - `prompt` (`str`, **REQUIS**) : Prompt complet du premier tour envoyé dans la nouvelle conversation.
   - `recommended_model` (`Optional[Literal["MODEL_ZEPHYR", "MODEL_APOLLO", "MODEL_PROMETHEUS", "MODEL_ATHENA"]] = None`) : Lorsque défini, ajoute à la fin du prompt la consigne `"Il est préférable de passer sur le modèle {recommended_model} si disponible."`.
   - `folder_name` (`Optional[str] = None`) : Résout ou crée le dossier cible avant l'insertion du chat.
-  - **Cycle d'exécution asynchrone & Titre** : Crée la conversation sur `echo_orchestrator`, notifie la liste latérale (`chat:list`), lance le premier tour en tâche de fond détachée (sans `automation_id`, avec génération automatique des étiquettes) et exécute en parallèle `generate_title` (timeout `15s`) pour persister et retourner immédiatement `chat_id`, `title`, `url` (`/c/{chat_id}`), `recommended_model` et `folder_id`.
+  - **Cycle d'exécution asynchrone & Préservation du titre** : Crée la conversation sur `echo_orchestrator` avec `title`, notifie la liste latérale (`chat:list`), lance le premier tour en tâche de fond détachée (sans `automation_id`, avec `tags_generation` et `follow_up_generation` calés sur les préférences utilisateur `autoTags` / `autoFollowUps`, tandis que `title_generation` est omis pour préserver le titre), et retourne immédiatement `chat_id`, `title`, `url` (`/c/{chat_id}`), `recommended_model` et `folder_id`.
