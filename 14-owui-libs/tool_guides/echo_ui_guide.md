@@ -1,70 +1,119 @@
 ---
 domain_id: echo_ui_guide
-version: 6.24.0.1
-updated_at: 2026-11-26
-name: Guide de l'Interface Utilisateur ECHO-UI (Navigation, Onglets, Commandes & Réglages)
-description: Cartographie opérationnelle des écrans, panneaux latéraux, onglets de session, commandes slash, Vannes (routage cognitif AUTO/MANUAL et cascade), mode vocal, import de fichiers et réglages manipulables directement par L'Utilisateur dans ECHO-UI.
+version: 6.36.1.1
+updated_at: 2026-12-06
+name: Guide de l'Interface Utilisateur ECHO-UI (Navigation, Canaux, Vannes, Onglets & Réglages)
+description: Parcours pas-à-pas dans l'interface ECHO-UI (barre latérale, canaux multi-utilisateurs, Vannes, filtres, commandes slash, onglets latéraux, Espace de travail, Coffre, Réglages et Authentification LLM) pour guider directement L'Utilisateur.
 tools: []
-keywords: [interface, interface_utilisateur, echo-ui, aide_utilisateur, barre_laterale, sidebar, espace_de_travail, onglet, panneau_administration, reglages, settings, vannes, valves, cognitive_mode, cognitive_model, raccourci, slash, split_view, mode_vocal, conversation_temporaire, poursuivre, nouvelle_conversation, authentification_llm, genre_grammatical, icone_echo, notifications]
+keywords: [interface, interface_utilisateur, echo-ui, aide_utilisateur, ou_cliquer, barre_laterale, sidebar, menu_utilisateur, canaux, channels, tiroir_prive, chuchotement, whisper, espace_de_travail, onglet, panneau_droit, split_view, panneau_administration, reglages, parametres, settings, vannes, valves, par_defaut, sur_mesure, partager_mon_nom, surcharger_ma_position, raccourci, slash, mode_vocal, appel_vocal, dictee, conversation_temporaire, poursuivre, archives, conversations_archivees, console_locale, console_ssh, api_priority, planifier_automatisation, automatisations, authentification_llm, oauth2, ai_studio, genre_grammatical, icone_echo, notifications, webhooks, lecture_seule, agent_autorise, exporter_zip]
 ---
 
-# MANUEL OPÉRATIONNEL : INTERFACE UTILISATEUR ECHO-UI (`echo_ui_guide`)
+# MANUEL OPÉRATIONNEL : GUIDAGE UTILISATEUR ECHO-UI (`echo_ui_guide`)
 
 ## 1. RÈGLE D'EXPLOITATION POUR LE MODÈLE
-- Lorsque L'Utilisateur demande comment accéder à une fonctionnalité, configurer un secret, consulter un fichier, piloter un Sous-Agent ou utiliser une commande dans ECHO-UI, Le Modèle **DOIT** fournir le chemin exact dans l'interface à l'aide des intitulés affichés.
-- Il est **ABSOLUMENT INTERDIT** d'exposer des noms de briques logicielles, de fichiers sources, de routes techniques ou d'identifiants internes.
+- Lorsque L'Utilisateur demande où cliquer, comment configurer un réglage, déverrouiller un terminal, ajouter un secret ou utiliser une commande dans ECHO-UI, Le Modèle **DOIT** fournir le chemin exact pas-à-pas (`Menu → Onglet → Bouton`) avec les intitulés affichés à l'écran.
+- Lorsqu'un outil requiert une action humaine préalable ou complémentaire (déverrouillage d'un terminal SSH, ajout d'un secret dans le Coffre, connexion dans **Authentification LLM**, ajustement d'une **Vanne**), Le Modèle **DOIT** indiquer immédiatement la procédure exacte à suivre.
+- Il est **ABSOLUMENT INTERDIT** d'exposer des noms de briques internes, de fichiers sources, de routes techniques ou d'identifiants de variables.
 
 ---
 
 ## 2. BARRE LATÉRALE GAUCHE & MENU UTILISATEUR
-- **En-tête & Boîte de réception** : Bouton de **Notifications** (boîte de réception avec suppression unitaire ou globale) et bouton de repli/ouverture de la barre latérale.
-- **Actions & Navigation épinglée** :
-  - **Nouveau chat** et **Rechercher** dans l'historique.
-  - Raccourcis épinglés en tête de barre latérale : seul **Espace de travail** est épinglé par défaut ; **Calendrier** et **Automatisations** peuvent être épinglés ou désépinglés en maintenant `Shift` sur leur entrée dans le menu utilisateur.
-- **Dossiers & Historique des conversations** : Classement par dossiers et étiquettes. Le menu contextuel (`...`) de chaque conversation expose **Planifier une automatisation**, **Partager**, **Télécharger** (`.json`, `.txt`, `.pdf`), **Renommer**, **Marquer comme non lu**, **Épingler**, **Archiver** / **Désarchiver**, **Cloner** (`Clone`), **Poursuivre dans un nouveau chat** (migre un résumé distillé de la session, ses fichiers et sa mémoire vers un nouveau fil), **Déplacer** (vers un dossier) et **Supprimer**.
-- **Menu utilisateur (bas de barre latérale)** : Accès profil (**Compte** et **`Mettre à jour votre statut`**), **Espace de travail**, **Calendrier**, **Automatisations**, **Clavier** (raccourcis), **Panneau d'administration** (administrateurs uniquement), **Réglages** et **Déconnexion**.
+- **En-tête & Actions principales** :
+  - Icône **Notifications** / **`Inbox`** : onglets **`Tout`** et **`Non lu`**, suppression unitaire par entrée et bouton **`Tout effacer`**.
+  - Boutons **`Nouvelle conversation`** et **`Recherche`** dans l'historique.
+- **Accès rapides épinglés (haut de barre latérale)** :
+  - **`Espace de travail`** est épinglé par défaut.
+  - **`Calendrier`** et **`Automatisations`** peuvent être épinglés ou désépinglés depuis le menu utilisateur par **`Shift` + clic**.
+- **Dossiers & Conversations privées** :
+  - Classement par dossiers (glisser-déposer d'une conversation dans un dossier) et par étiquettes ; import rapide d'une conversation en glissant-déposant un fichier `.json` dans la barre latérale.
+  - Menu contextuel **`...`** d'une conversation en barre latérale : **`Partager`**, **`Télécharger`** (`.json`, `.txt`, `.pdf`), **`Renommer`**, **`Épingler`** / **`Désépingler`**, **`Dupliquer la conversation`**, **`Déplacer`**, **`Archiver`**, **`Choisir`** (sélection multiple pour export ou suppression groupée), **`Supprimer`** *(astuce : maintenir `Maj` au survol affiche directement l'icône corbeille)*.
+- **Menu profil (tout en bas à gauche)** :
+  - **`<Nom de l'utilisateur>`** (ouvre **`Réglages → Compte`**), **`Espace de travail`**, **`Calendrier`**, **`Automatisations`**, **`Clavier`** (ouvre **`Réglages → Raccourcis`**), **`Panneau d'administration`** (administrateurs uniquement), **`Réglages`**, badge **`Utilisateurs connectés`**, **`Déconnexion`**.
+  - *Raccourcis clavier* : consultables dans **`Réglages → Raccourcis`**.
 
 ---
 
-## 3. ESPACE DE TRAVAIL (`Espace de travail`) — 3 ONGLETS
-1. **`Skills`** : Consultation, création, édition et suppression des compétences métier utilisées par les Sous-Agents.
-2. **`Mémoire`** : Consultation, recherche textuelle ou par étiquette, filtres de catégorie (**`Tout`**, **`Mes Préférences`**, **`Apprentissages`**), filtre cumulable **`★ Règles absolues (Niveau 5)`**, création (**`Nouvelle entrée`**), édition, promotion en règle absolue (niveau 5) et suppression des souvenirs long-terme s'effectuant exclusivement dans cet onglet.
-3. **`Prompts`** : Bibliothèque personnelle de modèles de prompts réutilisables (invocables ensuite via `/` dans la zone de saisie).
+## 3. CANAUX MULTI-UTILISATEURS (`Écho #0` vs `Mon Écho #k`)
+- **Créer, Rejoindre & Gérer un Canal** :
+  - **Créer** : section **`Canaux`** (barre latérale gauche) → **`+`** (`Nouveau Canal ECHO`) : renseigner le nom, choisir la posture initiale d'**`Écho #0`** et inviter jusqu'à **8 participants**.
+  - **Rejoindre** : sur une invitation reçue en barre latérale, cliquer sur **`✅ Accepter`** ou **`❌ Refuser`**.
+  - **Indicateurs en barre latérale** : pastille verte pulsante (`Vous avez été cité`, mention non lue), pastille bleue (`Nouveau message`), badge **`✨`** lorsque le Partenaire personnel est en veille.
+  - **Menu `...` d'un canal (barre latérale)** : **`Télécharger`** (`.json`, `.txt`, `.pdf`), **`Copier`**, **`Imprimer`**, **`Renommer`** (Maître uniquement), **`Quitter le canal`** (membre) ou **`Supprimer le canal`** (Maître uniquement) ; **menu `...` en en-tête de canal** : **`Retour en haut`**, **`Aperçu`**, et pour le **Maître** uniquement **`Planifier une automatisation`** (destination **`Canal`** dans **`Automatisations`**, avec lien **`Voir le canal`** ou état **`Canal cible supprimé`**).
+- **`Écho #0` (IA publique du salon)** :
+  - Accessible via le bouton **`Écho #0`** en haut à droite du canal (badge **`@ Appel`** ou **`👂 Autonome`**).
+  - Seul le **Maître** peut modifier sa posture — **`@ Sur appel`** (répond uniquement sur mention `@Écho #0`, recommandé) ou **`👂 Autonome`** (intervient spontanément sur blocage, erreur ou demande outillée) — et gérer les membres (**`+ Inviter`** / **`Retirer`**).
+  - `Écho #0` n'accède ni à la mémoire personnelle, ni aux secrets du Coffre, ni aux autres conversations des membres ; son routage cognitif hérite des **Vannes** personnelles du Maître.
+- **`Mon Écho #k` (Partenaire privé personnel, invisible aux autres membres)** :
+  - **Bascule de veille (haut à droite)** : cliquer sur **`⚪ Sur demande · Mon Écho #k`** / **`👂 Veille · Mon Écho #k`** pour alterner en 1 clic entre le mode silencieux (`Sur demande`) et l'écoute active (`Veille`, émettant des chuchotements privés).
+  - **Dialogue en aparté** : cliquer sur **`✨ Tiroir privé Écho #k`** (au-dessus de la zone de saisie) pour échanger en privé avec son Écho personnel (lecture seule de ses propres Mémoire, Skills et conversations) ou cliquer sur **`✍️ Réponds pour moi`** (avec consigne optionnelle) afin de générer une proposition de réponse.
+  - **Actions sur un chuchotement actif** : **`✅ Oui (Publier)`** publie la réponse dans le salon, **`✏️ Ajuster`** ouvre l'édition du brouillon (**`✏️ Aperçu`** prévisualise), **`❌ Non`** écarte la proposition, et **`💬 Répondre à Écho #k...`** ouvre le tiroir privé.
+- **Saisie en canal** : `@` mentionne `@Écho #0` ou un participant ; l'**Appel vocal**, `Dupliquer la conversation`, `Conversation temporaire` et `Poursuivre dans un nouveau chat` sont désactivés dans les Canaux.
 
 ---
 
-## 4. BARRE SUPÉRIEURE, ZONE DE SAISIE, MODÈLE & JAUGES
-- **Barre supérieure** : Affiche le titre de la conversation, l'indicateur **`Sous-agents`** (ouvre directement l'onglet **Sous-Agents & Outils**), le minuteur d'attente actif (compte à rebours masquable par `×`), le basculeur **Conversation temporaire** (et bouton d'enregistrement lorsqu'elle est active), le menu d'actions (`...`) exposant notamment **`Aperçu`**, **`Commentaires`**, **`Copier`** et la gestion des **étiquettes**, ainsi que le bouton de panneau latéral droit (**`Tabs`** avec badge compteur des onglets secondaires ouverts).
-- **Barre inférieure du compositeur de saisie** :
-  - **Menu `+`** : **`Téléverser des fichiers`** (import direct de fichiers et médias jusqu'à **4 Go** avec progression en `%`), **`Prise de vue`** (capture d'écran sur ordinateur ou caméra sur mobile), **`Joindre des fichiers`** et **`Permissions des outils`** (lorsque ce contrôle est actif).
-  - **Bouton `Vannes`** : Ouvre les paramètres utilisateur du modèle pour configurer le routage cognitif (`COGNITIVE_MODE` : **`AUTO`** dynamique avec cascade descendante automatique sur erreur technique API jusqu'à `MAX_CASCADE_ATTEMPTS`, ou **`MANUAL`** figé sans cascade sur le fil principal), le palier cible (`COGNITIVE_MODEL` : `MODEL_ZEPHYR`, `MODEL_APOLLO`, `MODEL_PROMETHEUS` ou `MODEL_ATHENA` — plafond en `AUTO`, forcé en `MANUAL` ; note : sur les Sous-Agents et outils cognitifs, la cascade descendante automatique jusqu'à `MODEL_ZEPHYR` reste toujours active en cas d'indisponibilité API ou de blocage par filtre d'inférence, même en `MANUAL`), l'autorisation des crédits Google One AI (`ENABLE_PAID_CREDITS`), `MAX_CASCADE_ATTEMPTS` et `ECHO_AUTO_CONTINUE_MAX`.
-  - **Jauge de charge contextuelle** : Barre redimensionnable affichant le taux d'occupation du contexte (Cache / Prompt actif / Génération) et le différentiel de tour ; un clic ouvre le détail de la session, de l'identité Google et des quotas Cloud (fenêtres de 5 heures et hebdomadaire), et un **double-clic** force le rafraîchissement des quotas et métriques. Lorsque le contexte approche la saturation, L'Utilisateur **PEUT** utiliser **Poursuivre dans un nouveau chat** dans le menu `...` de la conversation.
-  - **Badge `WebGPU`** : Affiche l'état de la vectorisation locale sur le poste (avec panneau de détail au clic).
-  - **Pilule modèle `Écho`** : Verrouillée sur **Écho**, affiche dynamiquement à droite le palier cognitif actif (`Zéphyr`, `Apollon`, `Prométhée` ou `Athéna`), avec infobulle `Cortex Auto` ou `Cortex Manual` (`· <Palier actif>`).
-- **Commandes `/` dans la saisie** :
-  - **Commandes Écho** : `/help` (alias `/aide`), `/status` (alias `/statut`), `/plan`, `/goal`, `/résumé` (alias `/resume`), `/rédacteur` (alias `/redacteur`), `/coach`, `/prof`, `/persona`.
-  - **Raccourcis d'interface & Prompts** : `/temporary` (activer/désactiver le mode temporaire sur une nouvelle conversation non enregistrée), `/comments` (ouvrir les commentaires sur une conversation enregistrée), `/fork` (alias `/dupliquer`), `/settings` (aliases `/reglages`, `/réglages`), ainsi que les **Prompts** personnels créés dans **Espace de travail → Prompts**.
-  - **Contrainte d'usage** : `:nom` ouvre le sélecteur d'émojis, tandis que les déclencheurs `@`, `#` et `$` sont inactifs dans la zone de saisie du chat principal.
-- **Mode Vocal** : Dictée vocale (micro) et mode appel vocal bidirectionnel accessibles depuis la barre de saisie.
-- **Blocs de code, Liens Codex & Barre d'actions sous chaque message** :
-  - Chaque bloc de code dispose d'un bouton **`Envoyer au Codex`** (enregistre le fichier dans l'espace `Main` et ouvre l'onglet **Codex & Fichiers**). Un clic direct sur un lien Codex ouvre le fichier ciblé dans cet onglet.
-  - La barre d'actions sous chaque message inclut **`Print / PDF`** pour l'impression ou l'export PDF ciblé exclusivement sur le message sélectionné, ainsi que **Dupliquer la conversation** (fork de branche depuis ce message).
+## 4. BARRE SUPÉRIEURE, ZONE DE SAISIE, `VANNES`, FILTRES & COMMANDES `/`
+- **En-tête de conversation** :
+  - **Bureau** : la conversation réside dans la barre d'onglets supérieure avec son menu **`...`** (**`Planifier une automatisation`**, **`Partager`**, **`Télécharger`**, **`Dupliquer la conversation`**, **`Poursuivre dans un nouveau chat`** — migre un résumé distillé, les fichiers et la mémoire vers un fil neuf léger —, **`Déplacer`**, **`Archiver`**, gestion des étiquettes, **`Commentaires`** si activé par l'administrateur), le bouton **`+`** d'ouverture d'onglets et l'icône **`Split screen`** tout à droite.
+  - **Mobile** : bouton **`Tabs`** en haut à droite.
+  - Sur une conversation neuve vide : bouton **`conversation temporaire`** (et icône d'enregistrement pour la sauvegarder). En cours d'activité, la barre supérieure affiche également l'indicateur **`Sous-agents`** et le compte à rebours d'un minuteur d'attente actif.
+- **Règle d'or des modales `Vannes`** :
+  - Tout paramètre laissé au réglage d'usine affiche le libellé **`Par défaut`** sur sa droite. **Pour le modifier, L'Utilisateur DOIT cliquer sur `Par défaut` (qui bascule en `Sur mesure`) afin de révéler la liste déroulante ou le champ**, saisir sa valeur, puis cliquer sur **`Enregistrer`**.
+- **Bouton `Vannes` (icône curseurs dans la barre de saisie)** :
+  - **`Cognitive Mode`** : **`AUTO`** (adaptation dynamique jusqu'au plafond choisi avec repli automatique en cas d'indisponibilité) ou **`MANUAL`** (verrouille le fil principal sur le palier choisi ; les Sous-Agents conservent toujours un repli automatique en cas d'indisponibilité ou de blocage filtre).
+  - **`Cognitive Model`** : palier cible (**`Zéphyr`**, **`Apollon`**, **`Prométhée`**, **`Athéna`**), affiché en temps réel à droite de la pilule **`Écho`**.
+  - **`Thinking Policy`** : effort de réflexion de l'orchestrateur principal uniquement — **`DEFAULT`** (nominal), **`CUT`** (-1 cran économique), **`BOOST`** (+1 cran) ou **`MAX`** (maximum supporté par le modèle).
+  - **`API Priority`** (`FLEX` hors pic par défaut, `STANDARD` normal, `PRIORITY` haute priorité), **`Enable Paid Credits`** (autoriser les crédits Google One AI), **`Max Cascade Attempts`** (nombre maximal de replis par tour), **`Echo Auto Continue Max`** (relances automatiques sur réponse longue).
+- **Menu `+` de la zone de saisie (Fichiers, Filtres & Vannes d'outils)** :
+  - **Pièces jointes** : **`Téléverser des fichiers`** (jusqu'à **4 Go** avec progression en `%` ; glisser-déposer et copier-coller supportés), **`Capture`** (caméra ou capture d'écran), **`Joindre une page web`**.
+  - **Partager son nom, surcharger sa position ou piloter l'auto-compaction** : ouvrir **`+`** (ou cliquer sur la pastille du filtre dans la barre de saisie) → cliquer sur l'icône **`Vannes`** de **`ECHO User Native Context Filter`** (**`Enable User Name`** pour partager son nom, **`Override Location`** pour saisir une ville ou adresse) ou de **`ECHO Context Compaction Filter`** (**`Enable Auto Compaction`** au seuil de 60 %).
+  - **Régler un module d'outils** : **`+` → `Outils`** → icône **`Vannes`** en face de **`ECHO Agent Orchestration`** (tours par round d'un Conseil), **`ECHO Strategic Planner`** (profondeur des sous-tâches), **`ECHO Navigation Engine`** (mode `desktop`/`mobile` et grille navigateur), **`ECHO Sovereign Web Search`** (nombre de résultats) ou **`ECHO Codex Editor`** (modèle d'édition assistée).
+- **Jauge de contexte & Badge `WebGPU`** :
+  - Un **clic** sur la jauge de contexte affiche le détail des jetons, l'identité Google active et les quotas Cloud (fenêtres de 5 heures et hebdomadaire) ; un **double-clic** force le rafraîchissement immédiat.
+  - Le badge **`WebGPU`** indique l'état du moteur sémantique local.
+- **Commandes `/` & Voix** :
+  - **Commandes Écho** : `/help` (`/aide`), `/status` (`/statut`), `/plan` (élabore un plan formel sans exécution avant validation), `/goal` (exécution autonome continue par Sous-Agents), `/résumé` (`/resume`), `/rédacteur` (`/redacteur`), `/coach`, `/prof`, `/persona`.
+  - **Raccourcis UI & Prompts** : `/temporary`, `/fork` (`/dupliquer`), `/settings` (`/reglages`, `/réglages`), `/comments` (disponible uniquement si activé par l'administrateur), ainsi que les prompts personnels créés dans **`Espace de travail → Prompts`**. (`:nom` ouvre le sélecteur d'émojis ; `@` est actif uniquement en Canal).
+  - **Voix** : icône micro (**dictée vocale**) et **`Mode vocal`** (appel mains-libres bidirectionnel avec caméra et partage d'écran, désactivé en Canal).
+- **Blocs de code, Compaction & Actions sous chaque message** :
+  - Chaque bloc de code propose **`Envoyer au Codex`** (enregistre dans `Main` et ouvre **`Codex & Fichiers`**).
+  - Sous chaque message : **`Imprimer / Enregistrer en PDF`** et embranchement/duplication de la conversation depuis ce message.
+  - Sur une longue session compactée, un séparateur **`Compaction #N · X tours consolidés`** et le bouton **`Charger les messages précédents`** permettent de réafficher l'historique antérieur à la demande.
 
 ---
 
-## 5. PANNEAU LATÉRAL DROIT DE LA CONVERSATION (5 ONGLETS + TERMINAL)
-Lorsque le panneau est vide, une grille d'accès rapide affiche les vues disponibles. Le bouton **`+`** de la barre d'onglets permet d'ouvrir les 5 vues dédiées ou **`Nouveau terminal`**, et les onglets supportent le **Split View** (affichage côte à côte).
-- **Sous-Agents & Outils** : Comporte 2 sous-vues **`Conversations`** et **`Appels d'outils`** (avec filtre `Ce groupe` / `Tous les sous-agents`). Suivi temps réel des Sous-Agents, tables rondes (Conseils) et Phalanges multi-niveaux (Stratège, Capitaine, Hoplite) ; filtre par participant, bascule **`🔴 Live`** / **`⏸ Pause`** avec compteur de nouvelles étapes, contrôles **`⏸ Pause`**, **`▶ Reprendre (+N)`**, **`⏹ Stop`**, **`✕ Fermer`** (bascule la session en archive lecture seule **`🗄️ Purgé (Lecture seule)`** conservée 24 h avec affichage de l'échéance d'effacement et bouton **`🗑️ Supprimer définitivement`**), et zone d'envoi direct de consignes à un ou plusieurs Sous-Agents (ciblage `@nom` ou `📢 Tous`).
-- **Codex & Fichiers** : Sélecteur de conversation (consultation en lecture seule des dépôts d'autres conversations), sélecteur d'espace (**`Main [RW]`**, **`Sandbox [RW]`**, **`Plans [RO]`**, **`Generated [RO]`**, **`Fichiers [RO]`**) avec badges de droit **`LECTURE-ÉCRITURE`** / **`LECTURE SEULE`**, sous-vues **`Éditeur`** et **`Historique Git`**, explorateur arborescent repliable avec **`Nouveau fichier`**, **`Nouveau dossier`**, **`Renommer`** et **`Supprimer`**, éditeur de code avec sélecteur de langage, barre d'état `Ln/Col` et sauvegarde **`Ctrl+S`** / **`Enregistrer (Commit)`**, mode **`👁️ Aperçu`** multi-formats (Markdown, HTML, SVG, CSV/TSV, images, PDF, audio, vidéo, vue hexadécimale), édition assistée par IA (actions rapides, consigne libre, prévisualisation **`Diff IA`** / **`Texte complet`** avant acceptation), **`Historique Git`** / Diff / **`⏮️ Restaurer ce commit`** sur les espaces versionnés, et actions **`Importer`** (y compris glisser-déposer), **`Exporter`**, **`Copier`** et **`Imprimer`**.
-- **Navigateur Web** : Suivi en temps réel (`🔴 EN DIRECT`) avec affichage du curseur d'action, navigation temporelle DVR (`⏸️ DIFFÉRÉ`) avec bouton **`🔴 Retour au temps réel`**, bascule **`🎬 Clips`**, lecture et téléchargement des clips vidéo d'action (**`🎬 Voir l'action`**, **`🖼️ Image HD`**, **`⬇️ MP4`**, lecture continue), bouton d'épinglage **`📌 Conserver`** / **`📌 Conservée`** (protège la capture et son clip de la purge automatique), zoom/déplacement, recadrage par 8 poignées (**`✂️ Recadrer`**), copie (**`📋 Copier`**) et export **`PNG`** (**`💾 Exporter PNG`**).
-- **Coffre & Identité** : Consultation du statut/quotas actifs (bouton **`Actualiser`**) et ajout, modification ou suppression sécurisée des identifiants (clés API, SSH, Google Workspace, Microsoft 365, N8N, serveurs MCP) via **`+ Secret personnalisé`**, **`Configurer`** / **`+ Ajouter un compte`**, avec directives de configuration dépliables par connecteur.
-- **Applications** : Affichage et interaction avec les vues HTML statiques et les applications web client-serveur temps réel isolées, avec pastille d'état (**`Actif`** / **`Arrêté`**), bouton **`Arrêter`** (pour stopper un serveur actif), bouton **Recharger** et fermeture par `×`.
-- **Terminal (`+` → `Nouveau terminal`)** : Terminal shell interactif de la session, disponible dès que la conversation est enregistrée.
+## 5. ONGLETS DE SESSION (`+` / `Tabs` MOBILE) & SPLIT VIEW
+Pour afficher le chat et un outil côte à côte, glisser un onglet vers un bord de l'écran ou cliquer sur **`Split screen`** en haut à droite.
+- **`Codex & Fichiers`** :
+  - Sélecteur de conversation (**`📍 Session actuelle`** ou consultation en lecture seule d'une autre conversation) et 5 espaces : **`Main`**, **`Plans [RO]`**, **`Generated [RO]`**, **`Sandbox`**, **`Files [RO]`**.
+  - Barre supérieure et arborescence : bouton **`ZIP`** / **`Exporter (.zip)`** (`Main`, `Sandbox`, `Generated`), **`Nouveau fichier`**, **`Nouveau dossier`**, **`Renommer`**, **`Supprimer`** (ou **`Détacher de la conversation`** dans **`Files [RO]`**).
+  - Édition & Consultation : sauvegarde **`Ctrl+S`** / **`Enregistrer (Commit)`**, bascule **`Code`** / **`👁️ Aperçu`**, actions **`Importer (PC → Codex)`**, **`Exporter / Télécharger (Codex → PC)`**, **`Copier`**, **`Imprimer`**.
+  - Édition assistée par IA : prévisualisation **`Diff IA`** / **`Texte complet`**, puis **`✅ Accepter & Commiter`**, **`✏️ Appliquer dans l'éditeur`** ou **`❌ Rejeter`**.
+  - Historique des révisions : **`Commits (N)`** et barre chronologique basse (**`◀`** / **`▶`**, **`Revenir au présent`**, **`Restaurer`** sur espace en écriture).
+- **`Cognition & Sous-Agents`** *(ou **`Sous-Agents & Outils`**)* :
+  - Onglets de filtre **`Tous`**, **`Agents`**, **`Conseils`**, **`Phalanges`**, **`Web`**.
+  - Suivi **`🔴 Live`** / **`⏸ Pause`** avec bouton flottant **`🔴 Reprendre le suivi temps réel`**, contrôles **`Pause`**, **`Reprendre`**, **`Stop`**, **`Résumer`**, **`Purger (24h)`** / **`Supprimer maintenant`**, et champ d'injection directe de consigne.
+- **`Navigateur Web`** :
+  - Mode **`🔴 LIVE`** et navigation dans l'historique, bascule **`🎬 Vidéo`** / **`🖼️ Capture`**, téléchargement MP4 ou PNG, épinglage **`📌 Conserver`** / **`📌 Conservée`** (protège de la purge automatique de 30 min), et **`✂️ Recadrer & Envoyer`** (envoie directement une zone recadrée dans le chat).
+- **`Applications`** :
+  - Affiche les applications web interactives sandboxées, avec pastille **`Actif`** / **`Arrêté`**, bouton de rechargement et fermeture.
+- **`Console`** (menu **`+`** → **`Nouvelle console locale`** / **`Console SSH · <compte>`** / **`Nouvelle console SSH…`** / **`Configurer un hôte SSH…`**) & Verrou IA :
+  - **Prérequis & Quotas** : conversation enregistrée obligatoire (sans conversation active enregistrée, le message **`Démarrez d'abord une conversation pour ouvrir une console`** s'affiche ; sauvegarder d'abord une Conversation temporaire) ; plafond de **2 consoles locales** et **8 consoles SSH** par conversation.
+  - **Ouverture & État initial du verrou** : **`Nouvelle console locale`** (**`Console locale`**) s'ouvre déverrouillée (**`🔓 Agent autorisé`**) ; **`Console SSH · <compte>`** (**`SSH · <compte>`**, ou **`Nouvelle console SSH…`** / **`Configurer un hôte SSH…`**) s'ouvre systématiquement verrouillée en **`🔒 Lecture seule`** (bouton ambre en haut à droite de l'en-tête de la **`Console`**).
+  - **Procédure de déverrouillage / reprise de main** : en **`🔒 Lecture seule`**, l'agent peut lire la sortie mais ne peut ni taper, ni exécuter, ni fermer la console. **Pour autoriser Écho sur une console SSH, L'Utilisateur clique sur `🔒 Lecture seule` en haut à droite de l'en-tête de la `Console` pour le basculer sur `🔓 Agent autorisé`**, puis reclique dessus pour reprendre la main. Une console terminée reste consultable en mode grisé avec l'état **`Clos`** / **`Console close`** et le bouton **`Reconnecter`**.
 
 ---
 
-## 6. CARTES INTERACTIVES, AUTOMATISATIONS, CALENDRIER, RÉGLAGES & ADMINISTRATION
-- **Cartes interactives & Modales** : Saisie libre, choix uniques ou multiples, confirmation Oui/Non, questionnaires multi-étapes (avec compte à rebours) et modales de validation avec compte à rebours pour les actions sensibles (lancement de plan, modification du Coffre, suppression de Skill).
-- **Automatisations & Calendrier** : Planification de tâches récurrentes (nouvelle conversation à chaque exécution, conversation existante, ou conversation dédiée réutilisée), activation/pause et badge d'origine automatisée sur les messages déclenchés ; agenda intégré dans **Calendrier**.
-- **Réglages personnels (`Réglages` ou `/settings` / `/reglages`)** : 10 onglets personnels (**`Général`**, **`Interface utilisateur`**, **`Notifications`**, **`Raccourcis`**, **`Audio`**, **`Contrôles des données`**, **`Conversations archivées`**, **`Compte`** — incluant le sélecteur **`Genre grammatical`** et le bouton **`Icône ECHO`** —, **`Authentification LLM`** — connexion Google OAuth2 via tunnel SSH éphémère, gestion des clés API Google AI Studio Primaire/Secondaire, quotas Cloud et réinitialisation —, **`À propos`**).
-- **Panneau d'administration (administrateurs uniquement)** : Accessible via le menu utilisateur → **`Panneau d'administration`** : onglets **`Utilisateurs`** (lecture seule), **`Fonctions`** (lecture seule) et **`Réglages`** (**`Général`** et **`Interface utilisateur`** globaux).
+## 6. `ESPACE DE TRAVAIL`, `RÉGLAGES` (DONT `AUTHENTIFICATION LLM`) & `PANNEAU D'ADMINISTRATION`
+- **`Espace de travail`** *(barre latérale gauche — 5 onglets)* :
+  1. **`Skills`** : **`Nouvelle compétence`**, **`Éditer`**, **`Supprimer`**.
+  2. **`Mémoire`** : filtres **`Tout`**, **`Mes Préférences`**, **`Apprentissages`**, niveaux **`1 - Isolé`** à **`5 - Règle absolue`**, filtre **`★ Règles absolues (Niveau 5)`**, actions **`Nouvelle entrée`**, **`★ Règle absolue`**, **`Éditer`** et **`Supprimer`**.
+  3. **`Prompts`** : **`Créer`**, **`Importer un JSON`**, **`Exporter en JSON`** (invocables ensuite via `/commande`).
+  4. **`Coffre & Identité`** : stockage chiffré des secrets (aucun secret ne doit être collé dans le chat). Cartes disponibles : **`Corporate (Entreprises & BODACC)`** et **`Emplois & Carrières (Omnisearch)`** (`Clés optionnelles`), **`Google Workspace MCP (Résident)`**, **`Microsoft 365 MCP (Résident)`**, **`Serveurs MCP Distants (HTTP/SSE)`**, **`Serveurs MCP à la demande (npx / uvx)`** (arguments séparés par des espaces dans **`Arguments`**, secrets en couples **`Clé / Valeur`**), **`Serveurs SSH Distants`** (alias, hôte, port, utilisateur, mot de passe/passphrase et/ou clé privée + certificat OpenSSH optionnel), **`Secrets de Workflows n8n`** (**Identifiant court**, rôle, valeur secrète), ainsi que **`+ Secret personnalisé`**. En bas de la page, **`Modifier`** permet une mise à jour partielle en préservant tout champ secret laissé vide.
+  5. **`Archives`** : recherche dans les conversations archivées, ouvrir, désarchiver, supprimer, **`Désarchiver tout`** et **`Exporter`**.
+- **`Réglages`** *(Menu utilisateur → **`Réglages`**, ou `/settings` / `/reglages` — 9 onglets)* :
+  - **`Général`**, **`Interface utilisateur`** (incluant **`Autoriser l'emplacement de l'utilisateur`** et **`Activer la mise en file d'attente de message`**), **`Notifications`** (choix du son — **`Écho — Hey !`** par défaut — et **Cibles de notification** Webhooks), **`Raccourcis`**, **`Audio`**, **`Contrôles des données`** (incluant **`Conversations archivées → Ouvrir`** redirigeant vers **`Espace de travail → Archives`**), **`Compte`** (**`Genre grammatical`** et **`Icône ECHO`**), **`À propos`**, et **`Authentification LLM`**.
+  - **`Authentification LLM`** *(section **`Profil`**)* :
+    - **Connexion Google OAuth2** : 1) cliquer sur **`Connecter avec Google (OAuth2)`** ; 2) exécuter sur son poste la commande SSH affichée et saisir le **`Mot de passe temporaire`** jusqu'à l'affichage de **`Tunnel SSH connecté`** ; 3) cliquer sur **`Ouvrir l'autorisation Google`** et valider dans le navigateur.
+    - **Clés API Google AI Studio** : renseigner **`Clé API Primaire`** (et **`Clé API Secondaire`** optionnelle), puis cliquer sur **`Enregistrer`**.
+- **`Panneau d'administration`** *(administrateurs uniquement — Menu utilisateur → **`Panneau d'administration`**)* :
+  - Onglets **`Utilisateurs`** (lecture seule), **`Fonctions`** (**`Code en lecture seule — Synchronisé depuis /opt/ECHO`**, avec bouton **`Vannes`** permettant à l'administrateur de configurer chaque fonction) et **`Réglages`** (**`Général`** et **`Interface`**).

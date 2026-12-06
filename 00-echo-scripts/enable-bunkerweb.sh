@@ -3,18 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : enable-bunkerweb.sh
-# VERSION : 6.18.15.1
+# VERSION : 6.28.0.1
 # AUTEUR : Wilfried BARNAVON (ECHO Framework)
 # ==============================================================================
 # ROLE : Activation de la couche de sécurité BunkerWeb (Secure Edge).
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.28.0.1: Création préventive du réseau echo-client (10.20.60.0/24, bridge déterministe br-echo-client).
+# 6.27.0.1: Attribution des noms de bridges déterministes (br-echo-net, br-echo-sandbox) et réapplication du pare-feu echo-firewall.sh start.
 # 6.18.15.1: Réparation détection Compose V2, extraction port/CORS via compute_echo_detected_origins, nettoyage valeurs ECHO_DOMAIN quotées.
 # 6.6.29.1: Suppression de la mention obsolète v4.1 dans la bannière d'affichage.
 # 6.5.3.1: Renommage du service echo-open-webui vers echo-webui.
-# 6.0.0.1: Retrait des appels à config-owui.sh au profit du bootstrap déclaratif lifespan.
-# 5.236.5.1: Affichage du sous-domaine my.$DOMAIN et vérification préalable de l'image echo-python-base:latest.
 
 set -euo pipefail
 
@@ -136,8 +136,9 @@ export ECHO_DETECTED_ORIGINS="$ECHO_DETECTED_ORIGINS"
 echo "🐳 Redémarrage de l'infrastructure..."
 
 # Création préventive des réseaux IPAM et du répertoire BunkerWeb (bind mount bw-data)
-docker network create --subnet="${ECHO_NET_MAIN_PREFIX}.0/24" echo-network 2>/dev/null || true
-docker network create --subnet="${ECHO_NET_SANDBOX_PREFIX}.0/24" echo-sandbox 2>/dev/null || true
+docker network create --subnet="${ECHO_NET_MAIN_PREFIX}.0/24" -o com.docker.network.bridge.name=br-echo-net echo-network 2>/dev/null || true
+docker network create --subnet="${ECHO_NET_SANDBOX_PREFIX}.0/24" -o com.docker.network.bridge.name=br-echo-sandbox echo-sandbox 2>/dev/null || true
+docker network create --subnet="${ECHO_NET_CLIENT_PREFIX}.0/24" -o com.docker.network.bridge.name=br-echo-client echo-client 2>/dev/null || true
 mkdir -p "$ECHO_ROOT/bunkerweb"
 
 if ! docker image inspect echo-python-base:latest >/dev/null 2>&1; then
@@ -168,6 +169,12 @@ if [ -n "$CONTAINERS_TO_RELOAD" ]; then
     echo "   ✅ Services rechargés : $CONTAINERS_TO_RELOAD"
 else
     echo "   ⚠️  Aucun service marqué echo.hot-reload=true trouvé."
+fi
+
+if [ -f "$ECHO_SCRIPTS/echo-firewall.sh" ]; then
+    chmod +x "$ECHO_SCRIPTS/echo-firewall.sh"
+    echo "🛡️  Mise à jour du pare-feu ECHO (mode Secure Edge)..."
+    "$ECHO_SCRIPTS/echo-firewall.sh" start
 fi
 
 # --- 8. FEEDBACK ÉTAT POST-DÉPLOIEMENT ---

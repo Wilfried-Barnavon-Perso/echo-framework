@@ -3,18 +3,18 @@
 """
 ================================================================================
 MODULE : ECHO MCP BROKER
-VERSION : 6.11.0.1
+VERSION : 6.26.12.1
 AUTEUR : Wilfried BARNAVON & ECHO Team
-DATE MAJ : 2026-11-20
+DATE MAJ : 2026-11-29
 ===============================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.11.0.1: Ajout route streaming POST /upload_drive, factorisation _build_broker_exception_response et précision Google People API [Contacts].
-# 6.6.21.1: Ajout du schéma 'ssh' dans SERVICE_SCHEMAS pour l'Identity Vault et ssh_executor.
-# 5.239.12.1: Directives microsoft_365 MAJ (Contacts.ReadWrite optionnel, complete_authentication sans flow_cache).
-# 5.231.37.1: Extraction de x-openwebui-chat-id dans WebUIUserMiddleware (chat_id_var) et compatibilité FastMCP.
-# 5.231.20.1: Extraction et décodage de l'en-tête x-echo-credentials dans WebUIUserMiddleware (credentials_var).
+# 6.26.12.1: Orientation user_required_instructions (jobs_omnisearch, ssh) vers 'Espace de travail → Coffre & Identité'.  # noqa: E501
+# 6.26.8.1: Compatibilité duale MCP 1.x/2.x (stateless_http, json_response et désactivation DNS rebinding Host echo-mcp-broker).  # noqa: E501
+# 6.26.7.1: Retrait carte academic de SERVICE_SCHEMAS (8 services), kv_list sur MCP, args CLI et dé-jargonisation UI n8n.  # noqa: E501
+# 6.26.5.1: Refonte SERVICE_SCHEMAS Contrat C1 (9 services, optional_only, secret, n8n_workflows, sans LINKEDIN_COOKIE).
+# 6.25.2.1: Positionnement de 'description' (Rôle du serveur) en tête des champs de SERVICE_SCHEMAS['ssh'].
 import base64
 import json
 import logging
@@ -37,8 +37,18 @@ from modules.m4_academic import register_academic_tools
 logger = logging.getLogger(__name__)
 
 # Initialisation du serveur MCP avec protection DNS Rebinding désactivée
-# (Docker interne)
-mcp = MCPServer("ECHO_MCP_Broker")
+# (Docker interne) et compatibilité duale MCP 1.x (FastMCP.__init__) / 2.x (streamable_http_app)
+_MCP_HTTP_KWARGS = {
+    "json_response": True,
+    "stateless_http": True,
+    "transport_security": TransportSecuritySettings(
+        enable_dns_rebinding_protection=False
+    ),
+}
+try:
+    mcp = MCPServer("ECHO_MCP_Broker", **_MCP_HTTP_KWARGS)
+except TypeError:
+    mcp = MCPServer("ECHO_MCP_Broker")
 
 # Importation des modules pour enregistrer les outils
 
@@ -55,11 +65,7 @@ async def ping() -> str:
 # FastMCP et Open WebUI communiquent via StreamableHTTP (et non SSE standard)
 # Nous utiliserons Uvicorn pour exposer l'application ASGI générée par mcp.
 try:
-    app = mcp.streamable_http_app(
-        json_response=True,
-        stateless_http=True,
-        transport_security=TransportSecuritySettings(
-            enable_dns_rebinding_protection=False))
+    app = mcp.streamable_http_app(**_MCP_HTTP_KWARGS)
 except TypeError:
     app = mcp.streamable_http_app()
 
@@ -74,31 +80,50 @@ app.add_route("/ping", healthcheck_ping)
 SERVICE_SCHEMAS = {
     "corporate": {
         "category": "mcp_native",
-        "name": "Corporate (Sirene/Pappers)",
+        "name": "Corporate (Entreprises & BODACC)",
+        "optional_only": True,
+        "native_tools": ["search_french_company", "check_bodacc_announcements"],
+        "account_default": "default",
+        "user_required_instructions": (
+            "La recherche d'entreprises (recherche-entreprises.api.gouv.fr) et la consultation des annonces "
+            "légales BODACC (bodacc-datadila.opendatasoft.com) fonctionnent nativement en Open Data sans "
+            "aucune clé API. Les champs pappers_key et sirene_key sont strictement optionnels pour enrichir "
+            "ou prioriser les requêtes via Pappers ou l'API INSEE Sirene."
+        ),
         "fields": [
             {
-                "id": "sirene_key",
-                "label": "Clé API Sirene",
+                "id": "pappers_key",
+                "label": "Clé API Pappers (Optionnelle)",
                 "type": "password",
-                "help": "Token Bearer obtenu sur l'INSEE.",
+                "secret": True,
+                "required": False,
+                "help": "Optionnelle : clé API obtenue sur pappers.fr (Espace Développeurs).",
             },
             {
-                "id": "pappers_key",
-                "label": "Clé API Pappers",
+                "id": "sirene_key",
+                "label": "Clé API INSEE Sirene (Optionnelle)",
                 "type": "password",
-                "help": "Clé API obtenue sur pappers.fr (Espace Développeurs).",
+                "secret": True,
+                "required": False,
+                "help": "Optionnelle : clé d'intégration obtenue sur api.insee.fr.",
             },
-        ]
+        ],
     },
     "jobs_omnisearch": {
         "category": "mcp_native",
         "name": "Emplois & Carrières (Omnisearch)",
+        "optional_only": True,
+        "native_tools": ["search_jobs", "get_job_details"],
+        "account_default": "default",
         "user_required_instructions": (
-            "DIRECTIVES DE CONFIGURATION DU SERVICE JOBS OMNISEARCH :\n\n"
+            "DIRECTIVES DE CONFIGURATION DU SERVICE JOBS OMNISEARCH :\n"
+            "LinkedIn, Welcome to the Jungle et l'APEC fonctionnent nativement sans clé. "
+            "Les identifiants ci-dessous (France Travail, rotation Algolia WTTJ, DataDome APEC) sont "
+            "strictement optionnels.\n\n"
             "1. FRANCE TRAVAIL (FRANCETRAVAIL.IO) :\n"
             "   1. Se rendre sur https://francetravail.io/ et se connecter (compte développeur gratuit).\n"
             "   2. Dans 'Mes applications', créer une application et associer le package 'Offres d'emploi v2'.\n"
-            "   3. Consigner dans l'Identity Vault pour le service 'jobs_omnisearch' :\n"
+            "   3. Consigner dans 'Espace de travail → Coffre & Identité' pour le service 'jobs_omnisearch' :\n"
             "      - 'FRANCE_TRAVAIL_CLIENT_ID' : Votre Client ID\n"
             "      - 'FRANCE_TRAVAIL_CLIENT_SECRET' : Votre Client Secret\n\n"
             "2. WELCOME TO THE JUNGLE (WTTJ) :\n"
@@ -107,60 +132,49 @@ SERVICE_SCHEMAS = {
             "3. APEC :\n"
             "   - Les offres cadres de l'APEC sont automatiquement indexées dans le flux France Travail.\n"
             "   - En direct, apec.fr applique un défi anti-bot (DataDome). "
-            "Pour débloquer l'accès direct, enregistrer optionnellement le cookie sous 'APEC_DATADOME_COOKIE'.\n\n"
-            "4. LINKEDIN :\n"
-            "   - Opérationnel en mode public invité.\n"
-            "   - Pour un volume accru, enregistrer optionnellement le cookie sous 'LINKEDIN_SESSION_COOKIE'."
+            "Pour débloquer l'accès direct, enregistrer optionnellement le cookie sous 'APEC_DATADOME_COOKIE'."
         ),
         "fields": [
             {
                 "id": "FRANCE_TRAVAIL_CLIENT_ID",
                 "label": "Client ID France Travail",
                 "type": "text",
+                "secret": False,
                 "required": False,
-                "help": "Obtenu sur francetravail.io"
+                "help": "Obtenu sur francetravail.io",
             },
             {
                 "id": "FRANCE_TRAVAIL_CLIENT_SECRET",
                 "label": "Client Secret France Travail",
                 "type": "password",
+                "secret": True,
                 "required": False,
-                "help": "Obtenu sur francetravail.io"
+                "help": "Obtenu sur francetravail.io",
             },
             {
                 "id": "WTTJ_ALGOLIA_API_KEY",
                 "label": "Clé Algolia WTTJ (Optionnelle)",
                 "type": "password",
+                "secret": True,
                 "required": False,
-                "help": "Clé publique WTTJ (si rotation)"
+                "help": "Clé publique WTTJ (si rotation)",
             },
             {
                 "id": "APEC_DATADOME_COOKIE",
                 "label": "Cookie DataDome APEC (Optionnel)",
                 "type": "password",
+                "secret": True,
                 "required": False,
-                "help": "Valeur du cookie 'datadome' issu d'apec.fr (contournement défi anti-bot)"
+                "help": "Valeur du cookie 'datadome' issu d'apec.fr (contournement défi anti-bot)",
             },
-            {
-                "id": "LINKEDIN_SESSION_COOKIE",
-                "label": "Cookie Session LinkedIn li_at (Optionnel)",
-                "type": "password",
-                "required": False,
-                "help": "Cookie de session li_at pour requêtes LinkedIn authentifiées"
-            }
-        ]
-    },
-    "academic": {
-        "category": "mcp_native",
-        "name": "Academic",
-        "fields": [
-            {"id": "api_key", "label": "Clé API (Optionnelle)", "type": "password"}
-        ]
+        ],
     },
     "google_workspace": {
         "category": "mcp_resident",
         "name": "Google Workspace MCP (Résident)",
         "command": "workspace-mcp",
+        "optional_only": False,
+        "account_default": "default",
         "user_required_instructions": (
             "DIRECTIVES IMPÉRATIVES D'AUTHENTIFICATION GOOGLE WORKSPACE :\n"
             "1. PROSCRIPTION LOCALE : Le Modèle a l'INTERDICTION STRICTE de proposer ou d'afficher "
@@ -206,6 +220,7 @@ SERVICE_SCHEMAS = {
                 "id": "USER_GOOGLE_EMAIL",
                 "label": "Email Google",
                 "type": "text",
+                "secret": False,
                 "required": True,
                 "help": "Email du compte (ex: john.doe@gmail.com)",
             },
@@ -213,6 +228,7 @@ SERVICE_SCHEMAS = {
                 "id": "GOOGLE_OAUTH_CLIENT_ID",
                 "label": "Client ID",
                 "type": "text",
+                "secret": False,
                 "required": True,
                 "help": "ID Client OAuth2 Google",
             },
@@ -220,6 +236,7 @@ SERVICE_SCHEMAS = {
                 "id": "GOOGLE_OAUTH_CLIENT_SECRET",
                 "label": "Client Secret",
                 "type": "password",
+                "secret": True,
                 "required": True,
                 "help": "Secret Client OAuth2 Google",
             },
@@ -227,15 +244,18 @@ SERVICE_SCHEMAS = {
                 "id": "GOOGLE_OAUTH_REFRESH_TOKEN",
                 "label": "Refresh Token",
                 "type": "password",
+                "secret": True,
                 "required": True,
                 "help": "Généré via OAuth Playground",
             },
-        ]
+        ],
     },
     "microsoft_365": {
         "category": "mcp_resident",
         "name": "Microsoft 365 MCP (Résident)",
         "command": "microsoft-mcp",
+        "optional_only": False,
+        "account_default": "default",
         "user_required_instructions": (
             "Le Modèle DOIT guider l'Utilisateur pour configurer Microsoft 365 si les identifiants "
             "sont manquants ou invalides : "
@@ -263,6 +283,7 @@ SERVICE_SCHEMAS = {
                 "id": "MICROSOFT_MCP_CLIENT_ID",
                 "label": "App ID Azure",
                 "type": "text",
+                "secret": False,
                 "required": True,
                 "help": "ID de l'application enregistrée sur Azure",
             },
@@ -270,88 +291,176 @@ SERVICE_SCHEMAS = {
                 "id": "MICROSOFT_MCP_TENANT_ID",
                 "label": "Tenant ID",
                 "type": "text",
+                "secret": False,
                 "required": True,
                 "help": "ID du Tenant (consumers, common, etc.)",
             },
-        ]
+        ],
     },
     "remote_mcp": {
         "category": "mcp_remote",
         "name": "Serveurs MCP Distants (HTTP/SSE)",
+        "optional_only": False,
+        "account_label": "Alias du serveur",
+        "account_placeholder": "ex: mcp-crm, docs-interne",
+        "account_default": "",
+        "modal_hint": (
+            "Demandez à ECHO dans le chat les valeurs à saisir pour le serveur MCP souhaité "
+            "(ne lui communiquez jamais vos clés secrètes)."
+        ),
+        "user_required_instructions": (
+            "Renseigner l'URL HTTP/HTTPS complète du serveur MCP distant ainsi que son protocole de transport "
+            "('sse' ou 'streamable_http'). Le endpoint doit être joignable directement depuis le conteneur "
+            "réseau echo-mcp-broker. Les en-têtes d'authentification (ex: Bearer token) sont fournis en objet JSON."
+        ),
         "fields": [
+            {
+                "id": "description",
+                "label": "Rôle du serveur",
+                "type": "text",
+                "required": True,
+                "secret": False,
+                "placeholder": "ex: Documentation API interne ou CRM",
+                "help": "Indique à l'agent quand interroger ce serveur.",
+            },
             {
                 "id": "url",
                 "label": "URL du Serveur",
                 "type": "text",
-                "help": "ex: https://locataire-averti.com/mcp/sse",
+                "required": True,
+                "secret": False,
+                "placeholder": "https://mcp.exemple.fr/sse",
+                "help": "Endpoint HTTP/HTTPS complet du serveur MCP distant.",
             },
             {
                 "id": "transport",
                 "label": "Type de Transport",
-                "type": "text",
-                "help": "Saisir obligatoirement 'sse' ou 'streamable_http'.",
+                "type": "select",
+                "required": True,
+                "secret": False,
+                "default": "sse",
+                "options": [
+                    {"value": "sse", "label": "SSE (Server-Sent Events)"},
+                    {"value": "streamable_http", "label": "Streamable HTTP"},
+                ],
+                "help": "Protocole de transport exposé par le serveur distant.",
             },
             {
                 "id": "headers",
-                "label": "En-têtes (JSON)",
-                "type": "text",
-                "help": "ex: {\"Authorization\": \"Bearer XXX\"}",
+                "label": "En-têtes HTTP (optionnel)",
+                "type": "kv_list",
+                "required": False,
+                "secret": True,
+                "key_placeholder": "Authorization",
+                "value_placeholder": "Bearer ...",
+                "help": (
+                    "Couples Clé / Valeur d'authentification envoyés au serveur distant "
+                    "(chiffrés et masqués)."
+                ),
             },
-            {
-                "id": "description",
-                "label": "Rôle",
-                "type": "text",
-                "help": "Sert au LLM pour savoir quand l'utiliser.",
-            },
-        ]
+        ],
     },
     "stdio_mcp": {
         "category": "mcp_ephemeral",
-        "name": "Serveurs MCP Locaux (Stdio)",
+        "name": "Serveurs MCP à la demande (npx / uvx)",
+        "optional_only": False,
+        "account_label": "Alias du serveur",
+        "account_placeholder": "ex: fetch, postgres, github",
+        "account_default": "",
+        "modal_hint": (
+            "Demandez à ECHO dans le chat les valeurs à saisir pour le serveur MCP souhaité "
+            "(ne lui communiquez jamais vos clés secrètes)."
+        ),
+        "user_required_instructions": (
+            "Les serveurs MCP Stdio s'exécutent de façon isolée dans le conteneur echo-mcp-broker "
+            "(via npx Node 22 ou uvx Python), sans accès au disque local Windows de l'Utilisateur. "
+            "Renseigner le champ 'args' sous forme de tableau JSON strict et 'env' (optionnel) sous forme "
+            "d'objet JSON de variables d'environnement."
+        ),
         "fields": [
+            {
+                "id": "description",
+                "label": "Rôle du serveur",
+                "type": "text",
+                "required": True,
+                "secret": False,
+                "placeholder": "ex: Accès base PostgreSQL analytique",
+                "help": "Indique à l'agent quand utiliser ce serveur MCP.",
+            },
             {
                 "id": "command",
                 "label": "Commande",
                 "type": "text",
-                "help": "ex: npx ou uvx",
+                "required": True,
+                "secret": False,
+                "placeholder": "npx",
+                "help": "Exécutable disponible dans le Broker : npx ou uvx.",
             },
             {
                 "id": "args",
-                "label": "Arguments (JSON)",
+                "label": "Arguments",
                 "type": "text",
-                "help": "ex: [\"-y\", \"@modelcontextprotocol/server-postgres\"]",
+                "required": True,
+                "secret": False,
+                "placeholder": "ex: -y @modelcontextprotocol/server-github",
+                "help": "Arguments séparés par des espaces (ex: -y @scope/package).",
             },
             {
-                "id": "description",
-                "label": "Rôle",
-                "type": "text",
-                "help": "Sert au LLM pour savoir quand l'utiliser.",
+                "id": "env",
+                "label": "Variables d'environnement (optionnel)",
+                "type": "kv_list",
+                "required": False,
+                "secret": True,
+                "key_placeholder": "GITHUB_PERSONAL_ACCESS_TOKEN",
+                "value_placeholder": "Valeur secrète...",
+                "help": (
+                    "Couples Clé / Valeur injectés au démarrage du serveur MCP "
+                    "(chiffrés et masqués)."
+                ),
             },
-        ]
+        ],
     },
     "ssh": {
         "category": "orchestration",
         "name": "Serveurs SSH Distants",
+        "optional_only": False,
+        "account_label": "Alias du serveur",
+        "account_placeholder": "ex: vps-prod, nas-local",
+        "account_default": "",
+        "validation_rule": "ssh_auth",
         "user_required_instructions": (
-            "Pour autoriser l'Agent à administrer un serveur via SSH (ssh_executor), "
-            "L'Utilisateur DOIT saisir ses identifiants de manière sécurisée dans l'onglet "
-            "'Coffre' (Identity Vault) sous le service 'Serveurs SSH Distants' ('ssh'), "
+            "Pour ouvrir un terminal SSH ou autoriser l'Agent à administrer un serveur via SSH (manage_terminal), "
+            "L'Utilisateur DOIT saisir ses identifiants de manière sécurisée dans "
+            "'Espace de travail → Coffre & Identité' sous le service 'Serveurs SSH Distants' ('ssh'), "
             "avec un alias de compte explicite (ex: 'vps-prod', 'nas-local'). "
-            "Renseigner 'host', 'user', 'description', ainsi que 'password' (ou passphrase) "
-            "et/ou 'private_key'. Ne jamais transmettre de secrets en clair dans le chat (MPSI)."
+            "Renseigner 'description', 'host', 'user', ainsi que 'password' (ou passphrase) "
+            "et/ou 'private_key' (et 'certificate' OpenSSH optionnel). "
+            "Ne jamais transmettre de secrets en clair dans le chat (MPSI)."
         ),
         "fields": [
+            {
+                "id": "description",
+                "label": "Rôle du serveur",
+                "type": "text",
+                "required": True,
+                "secret": False,
+                "placeholder": "ex: Serveur web de production ou NAS local",
+                "help": "Indique à l'agent et au menu Terminal à quoi sert cet hôte.",
+            },
             {
                 "id": "host",
                 "label": "Hôte (IP ou Domaine)",
                 "type": "text",
                 "required": True,
+                "secret": False,
                 "help": "ex: 192.168.1.50 ou srv.exemple.fr",
             },
             {
                 "id": "port",
                 "label": "Port SSH",
                 "type": "text",
+                "required": False,
+                "secret": False,
                 "placeholder": "22",
                 "help": "Port TCP du serveur SSH (22 par défaut).",
             },
@@ -360,26 +469,71 @@ SERVICE_SCHEMAS = {
                 "label": "Utilisateur SSH",
                 "type": "text",
                 "required": True,
+                "secret": False,
                 "help": "ex: ubuntu, root, debian",
             },
             {
                 "id": "password",
                 "label": "Mot de passe (ou passphrase)",
                 "type": "password",
+                "required": False,
+                "secret": True,
                 "help": "Mot de passe du compte SSH ou passphrase de la clé privée.",
             },
             {
                 "id": "private_key",
                 "label": "Clé privée SSH (PEM / OpenSSH)",
-                "type": "password",
+                "type": "textarea_secret",
+                "required": False,
+                "secret": True,
                 "help": "Optionnel : coller la clé privée complète (-----BEGIN ... PRIVATE KEY-----).",
             },
             {
+                "id": "certificate",
+                "label": "Certificat SSH OpenSSH (optionnel)",
+                "type": "textarea",
+                "required": False,
+                "secret": False,
+                "placeholder": "ssh-ed25519-cert-v01@openssh.com AAAA...",
+                "help": "Optionnel : coller le certificat public signé (*-cert.pub) associé à la clé privée.",
+            },
+        ],
+    },
+    "n8n_workflows": {
+        "category": "orchestration",
+        "name": "Secrets de Workflows n8n",
+        "optional_only": False,
+        "account_label": "Identifiant court",
+        "account_placeholder": "ex: stripe, notion, slack",
+        "account_default": "",
+        "account_pattern": "^[A-Z0-9_]+$",
+        "account_help": "Lettres, chiffres et underscores (converti automatiquement en majuscules).",
+        "modal_hint": (
+            "ECHO sélectionne automatiquement ce secret grâce à son rôle lors de la "
+            "création d'un workflow, sans jamais voir sa valeur."
+        ),
+        "user_required_instructions": (
+            "Le moteur n8n interne est déjà authentifié automatiquement. Ce service sert uniquement à stocker "
+            "les clés d'API et tokens tiers injectés de façon sécurisée dans les workflows via les macros "
+            "__ECHO_SECRET_<NOM>__."
+        ),
+        "fields": [
+            {
                 "id": "description",
-                "label": "Rôle du serveur",
+                "label": "Rôle du secret",
                 "type": "text",
                 "required": True,
-                "help": "Description visible par l'agent via list_identities('ssh').",
+                "secret": False,
+                "placeholder": "ex: Clé API Stripe lecture seule",
+                "help": "Permet à l'agent d'identifier ce secret sans jamais voir sa valeur.",
+            },
+            {
+                "id": "value",
+                "label": "Valeur secrète (Clé API / Token)",
+                "type": "password",
+                "required": True,
+                "secret": True,
+                "help": "Clé API ou jeton injecté côté serveur lors de l'exécution du workflow.",
             },
         ],
     },

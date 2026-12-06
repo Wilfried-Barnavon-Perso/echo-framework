@@ -10,9 +10,9 @@
 	import localizedFormat from 'dayjs/plugin/localizedFormat';
 	import type i18nType from '$lib/i18n';
 
-	import { WEBUI_NAME, channels, config, folders } from '$lib/stores';
+	import { WEBUI_NAME, folders } from '$lib/stores';
+	import { echoChannelsList, refreshEchoChannels } from '$lib/stores/echo';
 	import { getFolders } from '$lib/apis/folders';
-	import { getChannels } from '$lib/apis/channels';
 
 	import {
 		getAutomationById,
@@ -90,9 +90,8 @@
 	};
 
 	const ensureChannels = async () => {
-		if (!$config?.features?.enable_channels || channelsLoaded || ($channels ?? []).length > 0) return;
-		const res = await getChannels(localStorage.token).catch(() => null);
-		if (res) channels.set(res);
+		if (channelsLoaded || ($echoChannelsList ?? []).length > 0) return;
+		await refreshEchoChannels().catch(() => null);
 		channelsLoaded = true;
 	};
 
@@ -104,8 +103,9 @@
 	const getDestinationName = (): string => {
 		const target = automation.data.target;
 		if (target?.type === 'channel') {
-			const channel = ($channels ?? []).find((channel) => channel.id === target.channel_id);
-			return channel?.name ? `#${channel.name}` : $i18n.t('Channel');
+			const channel = ($echoChannelsList ?? []).find((c) => c.channel_id === target.channel_id);
+			const title = automation.target_chat_title || channel?.title;
+			return title ? `#${title}` : $i18n.t('Channel');
 		}
 		return automation.folder_id
 			? `${$i18n.t('Folder')}: ${getFolderName(automation.folder_id)}`
@@ -313,6 +313,22 @@
 							: ''}{automation.target_chat_title || $i18n.t('Existing chat')}
 					</button>
 				{/if}
+			{:else if automation.data.target?.type === 'channel'}
+				{#if automation.target_chat_exists === false}
+					<span
+						class="inline-flex items-center rounded-md bg-red-50 px-1.5 py-0.5 text-[0.6875rem] font-medium text-red-600 dark:bg-red-950/40 dark:text-red-400"
+					>
+						{$i18n.t('Target channel deleted')}
+					</span>
+				{:else}
+					<button
+						type="button"
+						class="min-w-0 truncate text-xs text-gray-700 hover:underline dark:text-gray-300"
+						on:click={() => goto(`/c/${automation.data.target?.channel_id}`)}
+					>
+						{getDestinationName()}
+					</button>
+				{/if}
 			{:else if automation.data.target?.type === 'persistent_chat'}
 				<span class="min-w-0 truncate text-xs text-gray-700 dark:text-gray-300">
 					{$i18n.t('Dedicated chat (created on first run)')}{automation.folder_id
@@ -407,17 +423,15 @@
 							{#if run.chat_id}
 								<button
 									class="group flex items-center gap-1 text-[0.6875rem] text-gray-400"
-									on:click={() => {
-										if (run.chat_id?.startsWith('channel:')) {
-											goto(`/channels/${run.chat_id.replace('channel:', '')}`);
-										} else {
-											goto(`/c/${run.chat_id}`);
-										}
-									}}
+									on:click={() =>
+										goto(
+											`/c/${run.chat_id?.startsWith('channel:') ? run.chat_id.replace('channel:', '') : run.chat_id}`
+										)}
 									type="button"
 								>
 									<span class="group-hover:underline">
-										{run.chat_id?.startsWith('channel:')
+										{automation.data.target?.type === 'channel' ||
+										run.chat_id?.startsWith('channel:')
 											? $i18n.t('View channel')
 											: $i18n.t('View chat')}
 									</span>

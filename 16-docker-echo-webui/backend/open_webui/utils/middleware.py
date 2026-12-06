@@ -1397,7 +1397,7 @@ def get_images_from_messages(message_list):
 
     for message in reversed(message_list):
         message_images = []
-        for file in message.get('files', []):
+        for file in message.get('files') or []:
             if file.get('type') == 'image':
                 message_images.append(file.get('url'))
             elif is_raster_image_content_type(file.get('content_type')):
@@ -1448,7 +1448,7 @@ def add_file_context(messages: list) -> list:
         # Notes, collections, and chats can be addressed by ID without a URL.
         attached_files = [
             file
-            for file in message.get('files', [])
+            for file in message.get('files') or []
             if isinstance(file, dict)
             and (
                 (isinstance(file.get('url'), str) and file['url'] and not file['url'].startswith('data:'))
@@ -2143,7 +2143,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                 is_current_echo_user_msg = is_echo_master and message.get('id') == user_message_id
                 image_files = [
                     f
-                    for f in message.get('files', [])
+                    for f in message.get('files') or []
                     if (f.get('type') == 'image' or is_raster_image_content_type(f.get('content_type')))
                     and not (is_current_echo_user_msg and (f.get('id') or (f.get('file') or {}).get('id')))  # [ECHO-V6-HOOK]
                 ]
@@ -3695,7 +3695,8 @@ async def outlet_filter_handler(ctx):
                     'id': m.get('id'),
                     'role': m.get('role'),
                     'content': m.get('content') or get_output_text(m.get('output')),
-                    'info': m.get('info'),
+                    # Filters written for older versions read usage under `info`.
+                    'info': m.get('info') or ({'usage': m['usage']} if m.get('usage') else None),
                     'timestamp': m.get('timestamp'),
                     # Deepcopy so in-place filter mutations do not alias messages_map's baseline
                     **({'output': copy.deepcopy(m['output'])} if m.get('output') else {}),

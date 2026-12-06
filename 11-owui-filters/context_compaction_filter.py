@@ -3,17 +3,17 @@
 """
 title: ECHO Context Compaction Filter
 author: Wilfried BARNAVON
-version: 6.7.5.1
+version: 6.35.1.1
 description: Composant système interne : Compaction contextuelle automatique in-place sur seuil.
 icon_url: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNMTIgMjJ2LTYiLz48cGF0aCBkPSJNMTIgOFYyIi8+PHBhdGggZD0iTTQgMTJIMiIvPjxwYXRoIGQ9Ik0xMCAxMkg4Ii8+PHBhdGggZD0iTTE2IDEyaC0yIi8+PHBhdGggZD0iTTIyIDEyaC0yIi8+PHBhdGggZD0ibTE1IDE5LTMtMy0zIDMiLz48cGF0aCBkPSJtMTUgNS0zIDMtMy0zIi8+PC9zdmc+
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.35.1.1: Masquage UI de Valves.priority via json_schema_extra={"hidden": True}.
 # 6.7.5.1: Sécurisation None-safe de u.get("content") lors de la fusion des messages user finaux.
 # 5.237.20.1: Retrait de tous les messages user finaux consécutifs et recalcul préventif du contexte actif après suppression de messages.
 # 5.231.58.2: Remplacement de l'encart modal #echo-compact-hud et des toasts par des notifications natives EchoEvents.status.
 # 5.231.58.1: Affichage du modèle clampé dans le HUD et le toast de compaction suite à la sélection du modèle le plus haut disponible.
-# 5.231.55.1: Réétagement de la priorité à 60 (après user_native_context_filter à 50 et avant new_context_filter à 70).
 
 import sys
 import logging
@@ -44,6 +44,7 @@ class Filter:
     class Valves(BaseModel):
         priority: int = Field(
             default=60,
+            json_schema_extra={"hidden": True},
             description=(
                 "Priorité d'exécution Inlet (60 : après user_native_context_filter=50, "
                 "avant new_context_filter=70)."

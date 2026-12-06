@@ -62,10 +62,20 @@
 		const mutationObserver = new MutationObserver(markMenuItems);
 		mutationObserver.observe(node, { childList: true, subtree: true });
 
+		// Only an open menu listens on the window; long lists hold many closed ones.
+		window.addEventListener('click', handleWindowClick, true);
+		window.addEventListener('keydown', handleKeydown);
+		window.addEventListener('scroll', positionContent, true);
+		window.addEventListener('resize', positionContent);
+
 		return {
 			destroy() {
 				resizeObserver.disconnect();
 				mutationObserver.disconnect();
+				window.removeEventListener('click', handleWindowClick, true);
+				window.removeEventListener('keydown', handleKeydown);
+				window.removeEventListener('scroll', positionContent, true);
+				window.removeEventListener('resize', positionContent);
 				lastContentHeight = 0;
 				if (node.parentNode) {
 					node.parentNode.removeChild(node);
@@ -390,13 +400,6 @@
 		}
 	});
 </script>
-
-<svelte:window
-	on:click|capture={handleWindowClick}
-	on:keydown={handleKeydown}
-	on:scroll|capture={positionContent}
-	on:resize={positionContent}
-/>
 
 <span
 	use:trigger={show}

@@ -3,16 +3,16 @@
 """
 title: ECHO Session GC
 author: ECHO Framework
-version: 6.21.12.1
+version: 6.35.5.1
 description: Purge des branches mortes, filtrage RAG par branche active et provenance des productions (stdlib-only).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.35.5.1: Priorité SSoT chat_message et tolérance chat.chat NULL/squelette dans load_owui_live_message_ids et load_owui_live_parent_map.
 # 6.21.12.1: Élagage des bornes context_checkpoint via prune_checkpoint_payload(dead_msg_ids) sous SAVEPOINT echo_purge_dead dans purge_dead_set.
 # 6.18.23.1: Ajout de load_owui_live_parent_map et sync_shadow_parent_ids dans gc_session_db pour resynchroniser les parent_id lors des re-parentages Open WebUI.
 # 5.237.20.2: Auto-migration ensure_db en amont de gc_session_db (hors dry_run) pour la maintenance nocturne admin-manager.
 # 5.237.20.1: Simplification de compute_dead_set et purge_dead_set sur le schéma v2 (message_shadows, call_bridge, rag_index_state).
-# 5.235.5.3: Normalisation timestamp dans is_point_in_branch et flexibilité CLI (alias --backfill-rag et défaut gc).
 
 import argparse
 from dataclasses import dataclass
@@ -90,47 +90,18 @@ def build_session_rag_point_id(
 # ==============================================================================
 
 def load_owui_live_message_ids(webui_conn: sqlite3.Connection, chat_id: str) -> Optional[Set[str]]:
-    """Extrait l'ensemble des message_id vivants dans l'arbre conversationnel d'Open WebUI (table chat et chat_message).
+    """Extrait l'ensemble des message_id vivants dans l'arbre conversationnel d'Open WebUI (table chat_message puis repli chat).
 
     Renvoie None en cas d'absence du chat ou d'ensemble vide afin d'appliquer une politique Fail-Closed
     stricte : si l'état live d'Open WebUI ne peut pas être établi, aucun GC n'est exécuté.
     """
-    row = webui_conn.execute("SELECT chat FROM chat WHERE id = ?", (chat_id,)).fetchone()
-    if not row or row[0] is None:
+    row = webui_conn.execute("SELECT id, chat FROM chat WHERE id = ?", (chat_id,)).fetchone()
+    if not row:
         return None
 
-    raw_chat = row[0]
     live_ids: Set[str] = set()
 
-    # Tentative prioritaire par json_each natif SQLite
-    extracted_via_json_each = False
-    try:
-        cur = webui_conn.execute(
-            "SELECT key FROM json_each((SELECT chat FROM chat WHERE id = ?), '$.history.messages')",
-            (chat_id,),
-        )
-        for (k,) in cur.fetchall():
-            if k:
-                live_ids.add(str(k))
-        extracted_via_json_each = True
-    except Exception:
-        extracted_via_json_each = False
-
-    # Repli Python standard si json_each est indisponible ou échoue
-    if not extracted_via_json_each:
-        try:
-            chat_obj = json.loads(raw_chat) if isinstance(raw_chat, str) else raw_chat
-            if isinstance(chat_obj, dict):
-                hist = chat_obj.get("history") or {}
-                msgs = hist.get("messages") or {}
-                if isinstance(msgs, dict):
-                    for k in msgs.keys():
-                        if k:
-                            live_ids.add(str(k))
-        except Exception:
-            pass
-
-    # Prise en compte de la table relationnelle chat_message si présente
+    # Lecture prioritaire depuis la table relationnelle SSoT chat_message
     has_chat_msg = webui_conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_message'"
     ).fetchone() is not None
@@ -145,6 +116,35 @@ def load_owui_live_message_ids(webui_conn: sqlite3.Connection, chat_id: str) -> 
                     s_mid = s_mid[len(prefix):]
                 live_ids.add(s_mid)
 
+    # Repli legacy sur chat.chat uniquement si chat_message n'a rien renvoyé
+    raw_chat = row[1]
+    if not live_ids and raw_chat is not None:
+        extracted_via_json_each = False
+        try:
+            cur = webui_conn.execute(
+                "SELECT key FROM json_each((SELECT chat FROM chat WHERE id = ?), '$.history.messages')",
+                (chat_id,),
+            )
+            for (k,) in cur.fetchall():
+                if k:
+                    live_ids.add(str(k))
+            extracted_via_json_each = True
+        except Exception:
+            extracted_via_json_each = False
+
+        if not extracted_via_json_each:
+            try:
+                chat_obj = json.loads(raw_chat) if isinstance(raw_chat, str) else raw_chat
+                if isinstance(chat_obj, dict):
+                    hist = chat_obj.get("history") or {}
+                    msgs = hist.get("messages") or {}
+                    if isinstance(msgs, dict):
+                        for k in msgs.keys():
+                            if k:
+                                live_ids.add(str(k))
+            except Exception:
+                pass
+
     if not live_ids:
         return None
 
@@ -156,25 +156,13 @@ def load_owui_live_parent_map(
     chat_id: str,
 ) -> Dict[str, Optional[str]]:
     """Extrait la carte {message_id: parent_id} des messages vivants d'un chat dans webui.db."""
-    row = webui_conn.execute("SELECT chat FROM chat WHERE id = ?", (chat_id,)).fetchone()
-    if not row or row[0] is None:
+    row = webui_conn.execute("SELECT id, chat FROM chat WHERE id = ?", (chat_id,)).fetchone()
+    if not row:
         return {}
 
-    raw_chat = row[0]
     parent_map: Dict[str, Optional[str]] = {}
-    try:
-        chat_obj = json.loads(raw_chat) if isinstance(raw_chat, str) else raw_chat
-        if isinstance(chat_obj, dict):
-            hist = chat_obj.get("history") or {}
-            msgs = hist.get("messages") or {}
-            if isinstance(msgs, dict):
-                for k, v in msgs.items():
-                    if k and isinstance(v, dict):
-                        raw_pid = v.get("parentId") or v.get("parent_id")
-                        parent_map[str(k)] = str(raw_pid) if raw_pid else None
-    except Exception:
-        pass
 
+    # Lecture prioritaire depuis la table relationnelle SSoT chat_message
     try:
         has_chat_msg = webui_conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_message'"
@@ -192,13 +180,28 @@ def load_owui_live_parent_map(
                         s_mid = str(mid)
                         if s_mid.startswith(prefix):
                             s_mid = s_mid[len(prefix):]
-                        if s_mid not in parent_map:
-                            s_pid = str(pid) if pid else None
-                            if s_pid and s_pid.startswith(prefix):
-                                s_pid = s_pid[len(prefix):]
-                            parent_map[s_mid] = s_pid
+                        s_pid = str(pid) if pid else None
+                        if s_pid and s_pid.startswith(prefix):
+                            s_pid = s_pid[len(prefix):]
+                        parent_map[s_mid] = s_pid
     except Exception:
         pass
+
+    # Repli legacy sur chat.chat uniquement si chat_message n'a rien renvoyé
+    raw_chat = row[1]
+    if not parent_map and raw_chat is not None:
+        try:
+            chat_obj = json.loads(raw_chat) if isinstance(raw_chat, str) else raw_chat
+            if isinstance(chat_obj, dict):
+                hist = chat_obj.get("history") or {}
+                msgs = hist.get("messages") or {}
+                if isinstance(msgs, dict):
+                    for k, v in msgs.items():
+                        if k and isinstance(v, dict):
+                            raw_pid = v.get("parentId") or v.get("parent_id")
+                            parent_map[str(k)] = str(raw_pid) if raw_pid else None
+        except Exception:
+            pass
 
     return parent_map
 

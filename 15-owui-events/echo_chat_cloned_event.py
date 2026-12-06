@@ -4,18 +4,18 @@
 """
 title: ECHO Chat Cloned Event Sync
 author: Wilfried BARNAVON
-version: 5.235.5.1
+version: 6.35.1.1
 description: Synchronisation atomique du conteneur de données ECHO lors du clonage ou du fork d'une conversation.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.35.1.1: Suppression de la classe Valves et du drapeau ENABLE_CHAT_CLONING_SYNC (synchronisation inconditionnelle sur chat.cloned).
 # 5.235.5.1: Résolution de l'arbre actif (live_ids) lors des forks partiels et transmission à sync_cloned_session et duplicate_session_rag.
 # 5.231.27.2: HUD de progression bloquant (#echo-clone-hud) et sync Espace Utilisateur + RAG sous verrou de clonage.
 # 5.227.1.1: Factorisation de la logique de clonage/fork dans la librairie partagée echo_session_clone.py.
 # 5.226.18.1: Création de l'Event Function native pour la synchronisation bit-perfect des clones et forks de session.
 
 from typing import Any, Optional
-from pydantic import BaseModel, Field
 import asyncio
 import json
 import logging
@@ -124,15 +124,6 @@ def _build_clone_hud_mount_js(is_fork: bool) -> str:
 
 
 class Event:
-    class Valves(BaseModel):
-        ENABLE_CHAT_CLONING_SYNC: bool = Field(
-            default=True,
-            description="Active la synchronisation automatique du conteneur de données ECHO lors d'un clone/fork.",
-        )
-
-    def __init__(self):
-        self.valves = self.Valves()
-
     async def event(
         self,
         event: dict,
@@ -140,7 +131,7 @@ class Event:
         __request__: Optional[Any] = None,
         **kwargs,
     ) -> None:
-        if not self.valves.ENABLE_CHAT_CLONING_SYNC or __event_name__ != "chat.cloned":
+        if __event_name__ != "chat.cloned":
             return
 
         try:

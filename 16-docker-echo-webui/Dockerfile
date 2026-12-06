@@ -158,7 +158,11 @@ ENV UV_LINK_MODE=copy
 RUN --mount=from=ghcr.io/astral-sh/uv:0.12.10,source=/uv,target=/bin/uv \
     --mount=type=cache,target=/root/.cache/uv \
     set -e; \
-    UV_CACHE_DIR=/root/.cache/uv uv pip install --system -r requirements.txt; \
+    UV_CACHE_DIR=/root/.cache/uv \
+    UV_CONCURRENT_DOWNLOADS=8 \
+    UV_HTTP_TIMEOUT=120 \
+    UV_HTTP_RETRIES=8 \
+    uv pip install --system -r requirements.txt; \
     python -c "import os; import tiktoken; tiktoken.get_encoding(os.environ['TIKTOKEN_ENCODING_NAME'])"; \
     mkdir -p /app/backend/data; chown -R $UID:$GID /app/backend/data/; \
     if [ -d /app/backend/data/cache ]; then chmod -R a+rX /app/backend/data/cache; fi; \
@@ -203,7 +207,7 @@ ENV WEBUI_BUILD_HASH=${BUILD_HASH}
 ENV DOCKER=true
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="6.23.9.1"
+LABEL version="6.35.5.1"
 LABEL description="ECHO-UI (Open WebUI v0.13.2 Fork)"
 
 CMD [ "bash", "start.sh"]

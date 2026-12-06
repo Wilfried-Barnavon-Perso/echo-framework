@@ -3,16 +3,16 @@
 """
 title: ECHO Session RAG Conversation Filter
 author: ECHO Framework
-version: 6.7.5.1
+version: 6.35.1.1
 description: Composant système interne : ECHO Session RAG Conversation Filter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.35.1.1: Suppression de la Valve ENABLE_CONVERSATION_RAG et passage de priority en json_schema_extra={"hidden": True}.
 # 6.7.5.1: Extraction None-safe de msg["content"] et p["text"] dans outlet.
 # 5.239.13.1: Marquage rag_index_state différé au succès effectif de l'upsert Qdrant (_on_rag_indexed) et garde anti-double indexation _RAG_INFLIGHT.
 # 5.235.5.1: Clôture d'un tour de parole conditionnée à la présence d'au moins un message assistant lors de messages user consécutifs.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
-# 1.13: Résolution Fork Assistant : Utilisation de l'ID du message assistant pour garantir l'indexation lors d'une régénération.
 
 from typing import Optional, Any
 from pydantic import BaseModel, Field
@@ -35,11 +35,7 @@ _RAG_INFLIGHT: set = set()
 
 class Filter:
     class Valves(BaseModel):
-        priority: int = Field(default=100, hidden=True, description="Priorité d'exécution (0 = premier).")
-        ENABLE_CONVERSATION_RAG: bool = Field(
-            default=True,
-            description="Active l'indexation automatique de la conversation dans le Session RAG."
-        )
+        priority: int = Field(default=100, json_schema_extra={"hidden": True}, description="Priorité d'exécution (0 = premier).")
 
     def __init__(self):
         self.valves = self.Valves()
@@ -100,9 +96,7 @@ class Filter:
         __event_emitter__: Optional[Any] = None
     ) -> dict:
         """Déclenchement asynchrone Stateless sur Fenêtre de Tour Dynamique."""
-        is_enabled = self.valves.ENABLE_CONVERSATION_RAG
-        
-        if not is_enabled or not __user__:
+        if not __user__:
             return body
 
         messages = body.get("messages", [])

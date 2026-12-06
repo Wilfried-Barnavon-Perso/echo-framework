@@ -1,6 +1,6 @@
-# État de la Dette Technique ECHO v6 (Audit v6.22.1 — Post-Assainissement 6.6.9)
+# État de la Dette Technique ECHO v6 (Audit v6.36.2 — 2026-12-06 — Post-Assainissement 6.6.9)
 
-Ce document recense les 6 chantiers architecturaux suivis depuis l'audit d'assainissement `6.6.9`, mis à jour à partir du code source réel en version `6.22.1` (ancrages exacts, éléments clôturés, reliquats et architectures cibles).
+Ce document recense les 6 chantiers architecturaux suivis depuis l'audit d'assainissement `6.6.9`, mis à jour à partir du code source réel en version `6.36.2` (ancrages exacts, éléments clôturés, reliquats et architectures cibles).
 
 | # | Chantier | Statut |
 |---|---|---|
@@ -54,8 +54,8 @@ Ce document recense les 6 chantiers architecturaux suivis depuis l'audit d'assai
 
 ## 2. Fusion Cognition dans `/echo/v1/wm/ws` & fin du polling SQLite `0.25s` — [RÉSOLU — v6.21.10]
 
-### État actuel (Vérifié intact en v6.22.1)
-- **Suppression du flux SSE et du polling** : La route `/echo/v1/cognition/{chat_id}/stream`, `_get_cognition_state_sig` et la boucle `await asyncio.sleep(0.25)` sont absentes de `16-docker-echo-webui/backend/open_webui/echo/routers/cognition.py` (`v6.21.9.1` ; snapshot actif sur `GET /{chat_id}/snapshot` L756).
+### État actuel (Vérifié intact en v6.36.2)
+- **Suppression du flux SSE et du polling** : La route `/echo/v1/cognition/{chat_id}/stream`, `_get_cognition_state_sig` et la boucle `await asyncio.sleep(0.25)` sont absentes de `16-docker-echo-webui/backend/open_webui/echo/routers/cognition.py` (`v6.29.1.1` ; snapshot actif sur `GET /{chat_id}/snapshot`).
 - **Bus push unifié** : `bump_cognition_seq` (`14-owui-libs/echo_subagent_hub.py` `v6.21.9.1`, L192/202) et `EchoStateManager` (`14-owui-libs/echo_state_manager.py` `v6.21.9.1`, L339, L737 et `delete_thread` L825) déclenchent `EchoWindowManager.notify_cognition_update` (`14-owui-libs/echo_window_manager.py` `v6.21.9.1`, L354), qui pousse `echo_cognition_update` de manière thread-safe sur `/echo/v1/wm/ws`.
 - **Réception Frontend coalescente** : `16-docker-echo-webui/src/lib/stores/echo/index.ts` consomme `wm_connected` (L660-666) et `echo_cognition_update` (L803-807) via `runCognitionRefresh` (L444) / `scheduleCognitionRefresh` (L462) sans `EventSource` ni polling.
 - **Note multi-processus** : Le bus en mémoire suppose `UVICORN_WORKERS=1`. Si `UVICORN_WORKERS > 1` est activé ultérieurement, le bus devra être adossé à Redis Pub/Sub.
@@ -64,7 +64,7 @@ Ce document recense les 6 chantiers architecturaux suivis depuis l'audit d'assai
 
 ## 3. Souveraineté MPSI Offline WebGPU (`src/lib/stores/echo/index.ts`) — [PARTIELLEMENT RÉSOLU — v6.6.12]
 
-### État actuel (Vérifié inchangé en v6.22.1)
+### État actuel (Vérifié inchangé en v6.36.2)
 - **Internalisé** : L'import JS `@huggingface/transformers` (L1264) et les binaires `.wasm`/`.jsep.*` (`wasmPaths = '/wasm/'`, L1270, copiés via `vite.config.ts` L40-46) sont 100 % locaux dans `16-docker-echo-webui/src/lib/stores/echo/index.ts` (sans CDN jsDelivr, `kokoro.worker.ts` supprimé).
 - **Reliquat distant** : `transformers.env.allowLocalModels = false` subsiste (L1268 ; aucune occurrence de `allowRemoteModels` ni `localModelPath`) pour le téléchargement initial de `ECHO_EDGE_TARGET_REPO = 'onnx-community/harrier-oss-v1-0.6b-ONNX'` (L413) depuis Hugging Face Hub (mis en cache navigateur ensuite). Aucun fichier `.onnx` n'est embarqué dans `16-docker-echo-webui/static/`.
 
@@ -75,7 +75,7 @@ Ce document recense les 6 chantiers architecturaux suivis depuis l'audit d'assai
 
 ## 4. Hygiène mémoire longue durée Backend (Verrous, Clients HTTP, Pagination Qdrant) — [RÉSOLU — v6.21.10]
 
-### État actuel (Vérifié intact en v6.22.1)
+### État actuel (Vérifié intact en v6.36.2)
 - **Verrous faibles bornés automatiquement** : `_CHAT_CLONE_LOCKS`, `_CODEX_LOCKS`, `_SKILL_LOCKS` en `weakref.WeakValueDictionary` protégés par `_PATHS_LOCK` dans `14-owui-libs/echo_paths.py` (`v6.21.9.1`, L62-65), et `_SUBAGENT_LOCKS` en `weakref.WeakValueDictionary` dans `14-owui-libs/echo_subagent_hub.py` (`v6.21.9.1`, L129).
 - **Mutualisation HTTP** : `echo_http._get_global_client()` utilisé sur les 5 routes + `_ensure_meta_collection` (L86, L129, L261, L328, L416, L474) de `16-docker-echo-webui/backend/open_webui/echo/routers/meta_artifacts.py` (`v6.21.9.1`) et dans `get_vault_schemas` (L242) de `16-docker-echo-webui/backend/open_webui/echo/routers/vault.py` (`v6.21.9.1`).
 - **Pagination Qdrant complète** : Boucle de scroll paginée via `next_page_offset` (L165) par lots de `500` points dans `list_meta_artifacts` (`meta_artifacts.py`).
@@ -98,7 +98,7 @@ Ce document recense les 6 chantiers architecturaux suivis depuis l'audit d'assai
 - **Tunnel backend amont sous contrainte de rebase** :
   - `16-docker-echo-webui/backend/open_webui/utils/middleware.py` (9 hooks `# [ECHO-V6-HOOK]` : L177, L1989, L2007, L2148, L2418, L2445, L2904, L5707, L5896) ;
   - `16-docker-echo-webui/backend/open_webui/utils/payload.py` (0 hook ECHO, intact) ;
-  - `16-docker-echo-webui/UPSTREAM_LOCK.json` (`base_tag: "v0.13.2"`, `extracted_at: "2026-11-08"`, 11 backports).
+  - `16-docker-echo-webui/UPSTREAM_LOCK.json` (`base_tag: "v0.13.2"`, `extracted_at: "2026-11-08"`, 34 backports).
 - **Modales natives bloquantes du navigateur** :
   - `16-docker-echo-webui/src/lib/components/echo/EchoMetaArtifacts.svelte` L159 (`window.confirm(...)`) ;
   - `16-docker-echo-webui/src/lib/components/echo/EchoSkills.svelte` L106 (`window.confirm(...)`) ;
@@ -118,7 +118,7 @@ Ce document recense les 6 chantiers architecturaux suivis depuis l'audit d'assai
 
 ## 6. Vigile Sémantique Pré-Outil Conditionnel (Étage 2 MPSI — En réserve)
 
-### État actuel (Vérifié inchangé en v6.22.1)
+### État actuel (Vérifié inchangé en v6.36.2)
 - **Mis en réserve** : Aucune implémentation `pre_tool` conditionnelle dans le code source ; le chantier reste en réserve architecturale.
 - **Protections actives** : L'isolation `<REQUETE_UTILISATEUR>`, les invariants `MPAH`/`MPSI`, le Registre Unifié des outils et la coupure d'outils sensibles des sous-agents Web protègent déjà ECHO.
 - **Déclencheur futur** : À réévaluer uniquement si un vecteur d'injection indirecte avéré contourne l'isolation actuelle sur un outil critique.

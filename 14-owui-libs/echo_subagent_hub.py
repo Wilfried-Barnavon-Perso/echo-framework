@@ -4,16 +4,16 @@
 """
 title: ECHO Subagent Hub
 author: Wilfried BARNAVON
-version: 6.23.3.1
+version: 6.33.1.1
 description: Contrôleur exécutif unifié des sous-agents, tranches supervisées, ToolDispatcher et file FIFO hybride.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.33.1.1: Support natif des couples MODEL_*:level, persistance et synchronisation en vol de thinking_level (run_slice/deliver_to_subagent/run_or_resume/handoff) et migration summarize/run_cognitive_step vers ECHO_THINKING_*.
+# 6.31.0.1: Ajout error_code explicites et statuts agrégés summarize/resume dans EchoSubagentController.
+# 6.25.1.1: Déduplication de la clé racine "error" dans _invoke_single_tool après _is_tool_response_error lorsque "text" et "status" dict sont présents.
 # 6.23.3.1: Factorisation de _list_known_sub_sids unifiant cognitive_threads et subagent_meta:* dans _expand_descendant_sids et resolve_target_sub_sids (visibilité status/resume/close après rollback du step 0).
 # 6.23.2.1: Diagnostic agnostique des blocages/réponses vides via describe_empty_llm_response/PromptBlockedError et rollback du step user non répondu dans run_or_resume/run_cognitive_step.
-# 6.23.1.1: Extension plafond sub_sid (96 car.), préservation quota nominal (15/300s) sur resume, helper factorisé compute_subagent_excluded_tools, consommation gabarits PAS echo_prompts et libellé status outils/synthèse statique.
-# 6.23.0.1: Enveloppe <ECHO_MESSAGE>, séparation subagent_sys:<sid>, allowed_tools dynamique (resolve_updated_allowed_tools/refresh_allowed_tools), déblocage DELEGATE_HIERARCHICAL_SPECIALIST_TOOLS, wake_box pair sans deadlock et ré-export echo_browser_lib.
-# 6.21.9.1: Migration de _SUBAGENT_LOCKS vers weakref.WeakValueDictionary et déclenchement de notify_cognition_update dans bump_cognition_seq.
 
 from __future__ import annotations
 
@@ -54,6 +54,8 @@ from echo_constants import (
     ECHO_SUBAGENT_CONTEXT,
     ECHO_SUBAGENT_ENGINES_REGISTRY,
     ECHO_SUBAGENT_MAX_CONSECUTIVE_ERRORS,
+    ECHO_THINKING_DEEP_SYNTHESIS,
+    ECHO_THINKING_TOOL_SPECIALIST,
     ECHO_TOOLS_CACHE_MAX_SIZE,
     PRUNE_CONTENT_THRESHOLD,
     SUBAGENT_META_PREFIX,
@@ -64,6 +66,7 @@ from echo_constants import (
     get_generation_config,
     get_model_identity,
     parse_model_policy,
+    parse_model_thinking_spec,
 )
 import echo_constants as _echo_constants
 
@@ -607,7 +610,7 @@ def update_subagent_meta_fields(
     """Fusionne les champs fournis dans les métadonnées du sous-agent et persiste."""
     meta = get_subagent_meta(state_manager, sub_sid) or {"sub_sid": sub_sid}
     for k, v in fields.items():
-        if v is not None or k in ("checkpoint_reason", "allowed_tools"):
+        if v is not None or k in ("checkpoint_reason", "allowed_tools", "thinking_level"):
             meta[k] = v
     return save_subagent_meta(state_manager, sub_sid, meta)
 
@@ -1811,6 +1814,8 @@ class StandardToolDispatcher:
         if isinstance(result, dict):
             _resp = dict(result)
             _resp.pop("echo_tool_multiparts", None)
+            if "text" in _resp and isinstance(_resp.get("status"), dict):
+                _resp.pop("error", None)
             _resp = apply_tool_spillover(
                 _resp,
                 uid=self.user_id,
@@ -2035,6 +2040,7 @@ class EchoAgentRunner:
         dispatcher: ToolDispatcher,
         final_system: Optional[str],
         current_model_key: str,
+        thinking_level: Optional[str] = None,
         slice_max_turns: Optional[int] = None,
         slice_max_calls: int = ECHO_SUBAGENT_CHECKPOINT_TURNS,
         slice_timeout_sec: int = ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC,
@@ -2061,6 +2067,7 @@ class EchoAgentRunner:
         consecutive_errors = 0
         checkpoint_reason: Optional[str] = None
         is_cascaded_fallback = False
+        current_thinking_level: Optional[str] = thinking_level
         slice_started_at = time.monotonic()
         last_fn_name = "action"
 
@@ -2153,8 +2160,12 @@ class EchoAgentRunner:
                     if live_model and live_model != current_model_key:
                         current_model_key = live_model
                         is_cascaded_fallback = False
+                        if "thinking_level" not in live_meta:
+                            current_thinking_level = None
                         if hasattr(dispatcher, "current_model_key"):
                             dispatcher.current_model_key = live_model
+                    if "thinking_level" in live_meta:
+                        current_thinking_level = live_meta.get("thinking_level")
 
                 # 1. Vérification de pause manuelle (suspend)
                 if is_subagent_suspend_requested(chat_id, sid):
@@ -2235,8 +2246,9 @@ class EchoAgentRunner:
                         current_size -= removed
 
                 # 4. Construction du payload Gemini
-                override_think = dispatcher.get_thinking_override(
-                    is_slice_exhausted, last_fn_name
+                override_think = (
+                    dispatcher.get_thinking_override(is_slice_exhausted, last_fn_name)
+                    or current_thinking_level
                 )
                 gen_cfg = get_generation_config(
                     current_model_key,
@@ -2283,6 +2295,7 @@ class EchoAgentRunner:
                         max_retries=max_retries,
                         timeout=ECHO_LLM_CALL_TIMEOUT,
                         include_thoughts=False,
+                        override_thinking=override_think,
                     )
                 except asyncio.CancelledError:
                     raise
@@ -2605,6 +2618,7 @@ class EchoAgentRunner:
                             ],
                             "generationConfig": get_generation_config(
                                 current_model_key,
+                                override_thinking=current_thinking_level,
                                 is_fallback_cascade=is_cascaded_fallback,
                             ),
                         }
@@ -2631,6 +2645,7 @@ class EchoAgentRunner:
                                     max_retries=max_retries,
                                     timeout=ECHO_LLM_CALL_TIMEOUT,
                                     include_thoughts=False,
+                                    override_thinking=current_thinking_level,
                                 )
                             )
                             if rec_data:
@@ -2759,12 +2774,14 @@ class EchoAgentRunner:
 
                 if escalated_model and escalated_model != current_model_key:
                     current_model_key = escalated_model
+                    current_thinking_level = None
                     is_cascaded_fallback = False
 
                 update_subagent_meta_fields(
                     state,
                     sid,
                     model_key=current_model_key,
+                    thinking_level=current_thinking_level,
                     slice_turns_used=slice_turns_used,
                     slice_turns_limit=eff_max_turns,
                     slice_timeout_sec=slice_timeout_sec,
@@ -3004,9 +3021,14 @@ class EchoSubagentController:
 
         meta_updates: Dict[str, Any] = {}
         if target_model_key:
+            parsed_model, parsed_thinking = parse_model_thinking_spec(target_model_key)
             meta_updates["model_key"] = clamp_model(
-                target_model_key, __metadata__ or {}, user_id
+                parsed_model or target_model_key, __metadata__ or {}, user_id
             )
+            if ":" in str(target_model_key):
+                meta_updates["thinking_level"] = parsed_thinking
+            elif meta_updates["model_key"] != meta.get("model_key"):
+                meta_updates["thinking_level"] = None
         if allowed_tools is not None:
             avail = list(get_chat_tools(chat_id, __metadata__).keys()) or None
             meta_updates["allowed_tools"] = resolve_updated_allowed_tools(
@@ -3045,6 +3067,8 @@ class EchoSubagentController:
                 payload["sender_sid"] = sender_sid
                 if "model_key" in meta_updates:
                     payload["target_model_key"] = meta_updates["model_key"]
+                if "thinking_level" in meta_updates:
+                    payload["target_thinking_level"] = meta_updates["thinking_level"]
                 if "allowed_tools" in meta_updates:
                     payload["allowed_tools"] = meta_updates["allowed_tools"]
                 handoff_box.append(payload)
@@ -3110,6 +3134,7 @@ class EchoSubagentController:
         sub_sid: Optional[str] = None,
         context_distillate: str = "",
         target_model_key: Optional[str] = None,
+        thinking_level: Optional[str] = None,
         allowed_tools: Optional[List[str]] = None,
         slice_max_turns: Optional[int] = None,
         slice_max_calls: Optional[int] = None,
@@ -3253,15 +3278,35 @@ class EchoSubagentController:
                 else ("⚔️" if eff_member_role == "captain" else "🔱")
             )
 
+        req_model_clean, req_thinking = parse_model_thinking_spec(target_model_key)
+        worker_model_clean, worker_thinking = parse_model_thinking_spec(
+            eff_default_worker_model
+        )
         requested_model = (
-            target_model_key
+            req_model_clean
             or existing_meta.get("model_key")
-            or eff_default_worker_model
+            or worker_model_clean
             or "MODEL_APOLLO"
         )
         current_model_key = clamp_model(
             requested_model, __metadata__ or {}, user_id
         )
+        if thinking_level is not None:
+            eff_thinking_level = thinking_level
+        elif target_model_key and ":" in str(target_model_key):
+            eff_thinking_level = req_thinking
+        elif (
+            req_model_clean
+            and existing_meta.get("model_key")
+            and req_model_clean != existing_meta.get("model_key")
+        ):
+            eff_thinking_level = None
+        elif existing_meta.get("thinking_level") is not None:
+            eff_thinking_level = existing_meta.get("thinking_level")
+        else:
+            eff_thinking_level = (
+                worker_thinking if (not existing_meta and not req_model_clean) else None
+            )
 
         # Résolution du system_prompt
         final_system: Optional[str] = None
@@ -3594,6 +3639,7 @@ class EchoSubagentController:
                             "role_name": eff_role_name,
                             "skill_id": eff_skill_id,
                             "model_key": current_model_key,
+                            "thinking_level": eff_thinking_level,
                             "group_id": eff_group_id,
                             "parent_sid": eff_parent_sid,
                             "depth": eff_depth,
@@ -3629,6 +3675,7 @@ class EchoSubagentController:
                         dispatcher=dispatcher,
                         final_system=final_system,
                         current_model_key=current_model_key,
+                        thinking_level=eff_thinking_level,
                         slice_max_turns=eff_max_turns,
                         slice_timeout_sec=eff_timeout_sec,
                         autonomous_slice=autonomous_slice,
@@ -3761,6 +3808,7 @@ class EchoSubagentController:
                 default_worker_model=tail.get("default_worker_model"),
                 engine=tail.get("engine"),
                 target_model_key=tail.get("target_model_key"),
+                thinking_level=tail.get("target_thinking_level"),
                 allowed_tools=tail.get("allowed_tools"),
                 can_delegate=None,
                 _handoff_hop=_handoff_hop + 1,
@@ -3819,7 +3867,7 @@ class EchoSubagentController:
         if not chat_id:
             return wrap_tool_output(
                 text="❌ Aucun chat_id détecté.",
-                status={"status": "error", "action": action},
+                status={"status": "error", "error_code": "missing_chat_id", "action": action},
             )
 
         caller_ctx = ECHO_SUBAGENT_CONTEXT.get() or {}
@@ -3827,12 +3875,12 @@ class EchoSubagentController:
             if action not in ("status", "collect", "steer", "handoff"):
                 return wrap_tool_output(
                     text=f"❌ Action `{action}` réservée au supérieur hiérarchique.",
-                    status={"status": "error", "action": action},
+                    status={"status": "error", "error_code": "hierarchy_forbidden", "action": action},
                 )
             if target_model_key is not None or allowed_tools is not None:
                 return wrap_tool_output(
                     text="❌ Paramètres `target_model_key` et `allowed_tools` réservés au supérieur hiérarchique.",
-                    status={"status": "error", "action": action},
+                    status={"status": "error", "error_code": "hierarchy_forbidden", "action": action},
                 )
 
         state = EchoStateManager(user_id=user_id, chat_id=chat_id)
@@ -3956,7 +4004,7 @@ class EchoSubagentController:
             if len(clean_targets) != 1:
                 return wrap_tool_output(
                     text="❌ `action='handoff'` exige exactement 1 identifiant cible dans `target_ids`.",
-                    status={"status": "error", "action": "handoff"},
+                    status={"status": "error", "error_code": "invalid_arguments", "action": "handoff"},
                 )
             caller_sid = str(caller_ctx.get("sub_sid") or "")
             raw_target = clean_targets[0]
@@ -3968,12 +4016,12 @@ class EchoSubagentController:
             if caller_sid and target_sid == caller_sid:
                 return wrap_tool_output(
                     text="❌ Auto-handoff interdit : `target_sid` doit être distinct de l'appelant.",
-                    status={"status": "error", "action": "handoff"},
+                    status={"status": "error", "error_code": "self_handoff", "action": "handoff"},
                 )
             if handoff is None:
                 return wrap_tool_output(
                     text="❌ Paramètre `handoff` (`acquis`, `ressources`, `mission`) requis pour `action='handoff'`.",
-                    status={"status": "error", "action": "handoff"},
+                    status={"status": "error", "error_code": "invalid_arguments", "action": "handoff"},
                 )
             try:
                 handoff_payload = (
@@ -3983,14 +4031,14 @@ class EchoSubagentController:
             except Exception as e:
                 return wrap_tool_output(
                     text=f"❌ Contrat `handoff` invalide : {e}",
-                    status={"status": "error", "action": "handoff"},
+                    status={"status": "error", "error_code": "invalid_arguments", "action": "handoff"},
                 )
 
             target_meta = get_subagent_meta(state, target_sid) or {}
             if target_meta.get("status") == "purged":
                 return wrap_tool_output(
                     text=f"❌ Impossible de relayer vers `{target_sid}` : session archivée (`purged`).",
-                    status={"status": "error", "action": "handoff"},
+                    status={"status": "error", "error_code": "target_purged", "action": "handoff"},
                 )
             caller_meta = get_subagent_meta(state, caller_sid) or {} if caller_sid else {}
             eff_group_id = (
@@ -4007,7 +4055,7 @@ class EchoSubagentController:
             ):
                 return wrap_tool_output(
                     text=f"❌ Relais refusé : `{target_sid}` n'appartient pas au groupe `{eff_group_id}`.",
-                    status={"status": "error", "action": "handoff"},
+                    status={"status": "error", "error_code": "hierarchy_forbidden", "action": "handoff"},
                 )
 
             count_key = f"{PHALANX_HANDOFF_COUNT_PREFIX}{eff_group_id or chat_id}"
@@ -4025,6 +4073,7 @@ class EchoSubagentController:
                         ),
                         status={
                             "status": "error",
+                            "error_code": "handoff_limit_reached",
                             "action": "handoff",
                             "handoffs_used": cur_cnt,
                         },
@@ -4118,6 +4167,9 @@ class EchoSubagentController:
                 default_worker_model=target_model,
                 engine=target_engine,
                 target_model_key=h_res.get("model_key") or target_model_key,
+                thinking_level=(
+                    h_res.get("thinking_level") if "thinking_level" in h_res else None
+                ),
                 allowed_tools=(
                     h_res["allowed_tools"]
                     if "allowed_tools" in h_res
@@ -4139,6 +4191,7 @@ class EchoSubagentController:
                 text=f"❌ Aucun sous-agent trouvé pour `target_ids={target_ids}` (`filter_type='{filter_type}'`).",
                 status={
                     "status": "error",
+                    "error_code": "target_not_found",
                     "action": action,
                     "affected_sids": [],
                 },
@@ -4201,7 +4254,7 @@ class EchoSubagentController:
             if not directive and not target_model_key and allowed_tools is None:
                 return wrap_tool_output(
                     text="❌ `directive`, `target_model_key` ou `allowed_tools` requis pour `action='steer'`.",
-                    status={"status": "error", "action": "steer"},
+                    status={"status": "error", "error_code": "invalid_arguments", "action": "steer"},
                 )
             is_peer_steer = bool(
                 caller_ctx.get("is_subagent")
@@ -4390,7 +4443,8 @@ class EchoSubagentController:
                         ],
                         "generationConfig": {
                             **get_generation_config(
-                                "MODEL_APOLLO", override_thinking="medium"
+                                "MODEL_APOLLO",
+                                override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
                             ),
                             "maxOutputTokens": 8192,
                         },
@@ -4401,6 +4455,7 @@ class EchoSubagentController:
                     threshold=key_switch_threshold,
                     max_retries=max_retries,
                     include_thoughts=False,
+                    override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
                 )
                 s_text = ""
                 if data and data.get("candidates"):
@@ -4413,15 +4468,30 @@ class EchoSubagentController:
                             s_text += p["text"]
                 summaries[sid] = s_text or "❌ Échec du résumé."
                 md += f"#### `{sid}`\n{summaries[sid]}\n\n---\n"
-            return wrap_tool_output(
-                text=md,
-                status={
+            failed_count = sum(1 for v in summaries.values() if v.startswith("❌"))
+            if failed_count == len(resolved_sids):
+                sum_status = {
+                    "status": "error",
+                    "error_code": "summarize_failed",
+                    "action": "summarize",
+                    "affected_sids": resolved_sids,
+                    "summaries": summaries,
+                }
+            elif failed_count > 0:
+                sum_status = {
+                    "status": "warning",
+                    "action": "summarize",
+                    "affected_sids": resolved_sids,
+                    "summaries": summaries,
+                }
+            else:
+                sum_status = {
                     "status": "success",
                     "action": "summarize",
                     "affected_sids": resolved_sids,
                     "summaries": summaries,
-                },
-            )
+                }
+            return wrap_tool_output(text=md, status=sum_status)
 
         # 8. ACTION : RESUME (Relance d'une nouvelle tranche supervisée fraîche, en parallèle si multi-cibles)
         if action == "resume":
@@ -4499,19 +4569,37 @@ class EchoSubagentController:
                 else:
                     per_sid[sid] = {"status": "ok"}
                     md += f"#### `{sid}`\n{r}\n\n---\n"
-            return wrap_tool_output(
-                text=md,
-                status={
+            err_sids = [
+                s for s, st in per_sid.items()
+                if isinstance(st, dict) and st.get("status") == "error"
+            ]
+            if len(err_sids) == len(resolved_sids):
+                res_status = {
+                    "status": "error",
+                    "error_code": "resume_all_failed",
+                    "action": "resume",
+                    "affected_sids": resolved_sids,
+                    "results": per_sid,
+                }
+            elif err_sids:
+                res_status = {
+                    "status": "warning",
+                    "action": "resume",
+                    "affected_sids": resolved_sids,
+                    "results": per_sid,
+                }
+            else:
+                res_status = {
                     "status": "success",
                     "action": "resume",
                     "affected_sids": resolved_sids,
                     "results": per_sid,
-                },
-            )
+                }
+            return wrap_tool_output(text=md, status=res_status)
 
         return wrap_tool_output(
             text=f"❌ Action `{action}` non reconnue.",
-            status={"status": "error", "action": action},
+            status={"status": "error", "error_code": "unknown_action", "action": action},
         )
 
     extract_response_parts_and_text = staticmethod(extract_response_parts_and_text)
@@ -4533,7 +4621,7 @@ class EchoSubagentController:
         role_order: Optional[int] = None,
         step_index: int = 0,
         append_history: bool = False,
-        override_thinking: str = "high",
+        override_thinking: str = ECHO_THINKING_DEEP_SYNTHESIS,
         max_output_tokens: int = 16000,
         response_schema: Any = None,
         timeout: int = ECHO_LLM_CALL_TIMEOUT,
@@ -4545,13 +4633,17 @@ class EchoSubagentController:
         from echo_gemini_client import EchoGeminiClient, PromptBlockedError
         from echo_state_manager import EchoStateManager
 
+        clean_target, spec_thinking = parse_model_thinking_spec(target_model_key)
+        eff_target_model = clean_target or target_model_key
+        eff_override_thinking = spec_thinking or override_thinking
+
         state = EchoStateManager(user_id=user_id, chat_id=chat_id)
         base_meta: Dict[str, Any] = {
             "sub_sid": sub_sid,
             "chat_id": chat_id,
             "engine": engine,
             "role_name": role_name,
-            "model_key": target_model_key,
+            "model_key": eff_target_model,
             "group_id": group_id,
             "status": "running",
         }
@@ -4588,7 +4680,7 @@ class EchoSubagentController:
         )
 
         gen_cfg = {
-            **get_generation_config(target_model_key, override_thinking=override_thinking),
+            **get_generation_config(eff_target_model, override_thinking=eff_override_thinking),
             "maxOutputTokens": max_output_tokens,
         }
         payload: Dict[str, Any] = {
@@ -4602,7 +4694,7 @@ class EchoSubagentController:
         model_used = None
         try:
             res, model_used, _ = await EchoGeminiClient.call_cascade(
-                target_model_key=target_model_key,
+                target_model_key=eff_target_model,
                 payload=payload,
                 user_id=user_id,
                 metadata=(metadata or {}),
@@ -4610,13 +4702,14 @@ class EchoSubagentController:
                 timeout=timeout,
                 include_thoughts=False,
                 response_schema=response_schema,
+                override_thinking=eff_override_thinking,
             )
         except PromptBlockedError as pbe:
             state.delete_thread_step(sub_sid, eff_step)
-            base_meta["model_key"] = target_model_key
+            base_meta["model_key"] = eff_target_model
             base_meta["status"] = "error"
             save_subagent_meta(state, sub_sid, base_meta)
-            return f"❌ {pbe.summary}", target_model_key, None
+            return f"❌ {pbe.summary}", eff_target_model, None
         finally:
             mark_subagent_running(chat_id, sub_sid, False)
 
@@ -4624,7 +4717,7 @@ class EchoSubagentController:
             res, fallback_error=fallback_error
         )
         final_status = "error" if not res else "completed"
-        eff_model = model_used or target_model_key
+        eff_model = model_used or eff_target_model
 
         state.save_thread_step(
             sub_sid,

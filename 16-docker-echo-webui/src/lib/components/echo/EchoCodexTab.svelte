@@ -12,17 +12,19 @@
 		saveEchoCodexFile,
 		deleteEchoCodexFile,
 		getEchoCodexLog,
-		getEchoCodexDiff,
 		downloadEchoCodexFileBlob,
+		createEchoCodexExportTicket,
+		buildEchoCodexExportDownloadUrl,
 		mkdirEchoCodex,
 		renameEchoCodex,
 		restoreEchoCodexFile,
 		uploadEchoCodexFile,
 		aiEditEchoCodexFile,
 		type EchoCodexChatEntry,
-		type EchoCodexAiEditPayload
+		type EchoCodexAiEditPayload,
+		type EchoCodexVersionEntry
 	} from '$lib/apis/echo';
-	import { ECHO_COGNITIVE_MODELS, echoCodexTarget } from '$lib/stores/echo';
+	import { ECHO_COGNITIVE_MODELS, echoCodexTarget, echoCodexDetachedFile } from '$lib/stores/echo';
 	import EchoCodexEditor from './EchoCodexEditor.svelte';
 	import {
 		SELECTABLE_CODEX_LANGUAGES,
@@ -42,7 +44,7 @@
 		{ id: 'sandbox', label: 'Sandbox', writable: true, versioned: false },
 		{ id: 'plans', label: 'Plans', writable: false, versioned: true },
 		{ id: 'generated', label: 'Generated', writable: false, versioned: true },
-		{ id: 'files', label: 'Fichiers', writable: false, versioned: false }
+		{ id: 'files', label: 'Files', writable: false, versioned: false }
 	];
 
 	let selectedWorkspace = 'main';
@@ -94,12 +96,11 @@
 	];
 
 	let commitMessage = '';
-	let currentCommit = '';
-	let activeSubView: 'editor' | 'log' | 'diff' = 'editor';
+	let versions: EchoCodexVersionEntry[] = [];
+	let versionIdx = -1;
+	let viewingCommit = '';
 
 	let treeEntries: any[] = [];
-	let logEntries: any[] = [];
-	let diffText = '';
 
 	let loadingTree = false;
 	let loadingFile = false;
@@ -132,16 +133,28 @@
 	let copySuccess = false;
 	let copySuccessTimer: ReturnType<typeof setTimeout> | null = null;
 
+	const EXPORTABLE_CODEX_WORKSPACES = new Set(['main', 'sandbox', 'generated']);
+	let isExportingWorkspace = false;
+
 	const getEffectiveChatId = () => crossReadChatId || chatId;
 	$: effectiveChatId = crossReadChatId || chatId;
+	$: canExportWorkspace = EXPORTABLE_CODEX_WORKSPACES.has(selectedWorkspace);
 	$: isCrossRead = Boolean(crossReadChatId && crossReadChatId !== chatId);
 	$: crossReadChatTitle = isCrossRead
 		? otherChats.find((c) => c.id === crossReadChatId)?.title || `Chat ${crossReadChatId.slice(0, 8)}`
 		: '';
 	$: currentWsObj = workspaces.find((w) => w.id === selectedWorkspace) || workspaces[0];
 	$: isWritable = currentWsObj.writable && !isCrossRead;
+	$: isHistoryMode = Boolean(viewingCommit);
+	$: canEdit = isWritable && !isHistoryMode;
+	$: activeCommitSha = viewingCommit || undefined;
+	$: activeVersionEntry =
+		versionIdx >= 0 && versionIdx < versions.length ? versions[versionIdx] : null;
+	$: isDeletable = !isCrossRead;
+	$: canDeleteEntry = (isDir: boolean): boolean =>
+		isDeletable && !(isDir && (selectedWorkspace === 'plans' || selectedWorkspace === 'files'));
 	$: isDirty = Boolean(
-		selectedPath && isWritable && !fileMeta?.is_binary && fileContent !== savedFileContent
+		selectedPath && canEdit && !fileMeta?.is_binary && fileContent !== savedFileContent
 	);
 	$: detectedLanguage = selectedPath
 		? detectCodexLanguage({
@@ -176,6 +189,12 @@
 		aiLastInstruction = '';
 		aiUsedModel = '';
 		aiDiffViewMode = 'diff';
+	};
+
+	const resetVersionState = () => {
+		versions = [];
+		versionIdx = -1;
+		viewingCommit = '';
 	};
 
 	const revokePreviewBlob = () => {
@@ -215,9 +234,7 @@
 		savedFileContent = '';
 		fileMeta = null;
 		viewMode = 'code';
-		logEntries = [];
-		diffText = '';
-		currentCommit = '';
+		resetVersionState();
 		aiInstruction = '';
 		resetEditorLanguageState();
 		resetAiState();
@@ -253,7 +270,7 @@
 		splitWidth > 0 ? Math.max(200, Math.min(420, splitWidth - 260, Math.floor(splitWidth * 0.45))) : 420;
 	$: autoTreeWidth = (() => {
 		const maxChars = treeEntries.reduce((acc, entry) => Math.max(acc, getEntryName(entry).length), 14);
-		return Math.max(200, Math.min(maxTreeWidth, Math.round(maxChars * 7.4 + (isWritable ? 112 : 68))));
+		return Math.max(200, Math.min(maxTreeWidth, Math.round(maxChars * 7.4 + (isWritable ? 112 : isDeletable ? 90 : 68))));
 	})();
 	$: effectiveTreeWidth = Math.max(180, Math.min(maxTreeWidth, userTreeWidth ?? autoTreeWidth));
 
@@ -418,13 +435,13 @@
 	$: canPreview = previewCaps.canPreview;
 	$: csvRows = previewCaps.kind === 'csv' ? parseCsvRows(fileContent, fileExt === 'tsv' ? '\t' : ',') : [];
 
-	const loadPreviewBlob = async (cid: string, ws: string, path: string) => {
+	const loadPreviewBlob = async (cid: string, ws: string, path: string, commit?: string) => {
 		const seq = ++previewLoadSeq;
 		revokePreviewBlob();
 		const token = getEchoToken();
 		if (!token || !cid || !path) return;
 		try {
-			const rawBlob = await downloadEchoCodexFileBlob(token, cid, ws, path);
+			const rawBlob = await downloadEchoCodexFileBlob(token, cid, ws, path, undefined, commit);
 			if (seq !== previewLoadSeq) return;
 			const rawType = (rawBlob.type || '').split(';')[0].trim().toLowerCase();
 			const metaType = (fileMeta?.mime || '').split(';')[0].trim().toLowerCase();
@@ -503,11 +520,53 @@
 		await loadTree(dirPath);
 	};
 
+	const applyLoadedFile = (
+		path: string,
+		res: any,
+		preserveViewMode: boolean,
+		forceCodeMode = false,
+		commit?: string
+	) => {
+		const targetCid = getEffectiveChatId();
+		if (typeof res === 'string') {
+			fileMeta = null;
+			fileContent = res;
+			savedFileContent = res;
+			const caps = computePreviewCapabilities(path, null);
+			if (!preserveViewMode) {
+				viewMode = !forceCodeMode && caps.canPreview ? 'preview' : 'code';
+			} else if (viewMode === 'preview' && !caps.canPreview) {
+				viewMode = 'code';
+			}
+		} else {
+			const nextMeta = {
+				is_binary: Boolean(res?.is_binary),
+				mime: res?.mime_type || res?.mime,
+				size_bytes: res?.size_bytes,
+				hex_preview: res?.hex_preview,
+				language: res?.language,
+				total_lines: res?.total_lines
+			};
+			fileMeta = nextMeta;
+			fileContent = res?.content ?? '';
+			savedFileContent = fileContent;
+			const caps = computePreviewCapabilities(path, nextMeta);
+			if (!preserveViewMode) {
+				viewMode = !forceCodeMode && caps.canPreview ? 'preview' : 'code';
+			} else if (viewMode === 'preview' && !caps.canPreview) {
+				viewMode = 'code';
+			}
+			if (viewMode === 'preview' && caps.needsBlob && targetCid) {
+				void loadPreviewBlob(targetCid, selectedWorkspace, path, commit);
+			}
+		}
+	};
+
 	const selectFile = async (path: string, forceCodeMode = false) => {
 		if (!path) return;
 		const seq = ++fileLoadSeq;
 		selectedPath = path;
-		activeSubView = 'editor';
+		resetVersionState();
 		viewMode = 'code';
 		fileMeta = null;
 		savedFileContent = '';
@@ -521,36 +580,25 @@
 		const targetCid = getEffectiveChatId();
 		if (!token || !targetCid) return;
 
+		const wsAtStart = selectedWorkspace;
 		loadingFile = true;
 		try {
-			const res = await getEchoCodexFile(token, targetCid, selectedWorkspace, path);
+			const res = await getEchoCodexFile(token, targetCid, wsAtStart, path);
 			if (seq !== fileLoadSeq) return;
-			if (typeof res === 'string') {
-				fileContent = res;
-				savedFileContent = res;
-				const caps = computePreviewCapabilities(path, null);
-				if (!forceCodeMode && caps.canPreview) {
-					viewMode = 'preview';
-				}
-			} else {
-				const nextMeta = {
-					is_binary: Boolean(res?.is_binary),
-					mime: res?.mime_type || res?.mime,
-					size_bytes: res?.size_bytes,
-					hex_preview: res?.hex_preview,
-					language: res?.language,
-					total_lines: res?.total_lines
-				};
-				fileMeta = nextMeta;
-				fileContent = res?.content ?? '';
-				savedFileContent = fileContent;
-				const caps = computePreviewCapabilities(path, nextMeta);
-				if (!forceCodeMode && caps.canPreview) {
-					viewMode = 'preview';
-					if (caps.needsBlob) {
-						void loadPreviewBlob(targetCid, selectedWorkspace, path);
+			applyLoadedFile(path, res, false, forceCodeMode);
+			if (currentWsObj.versioned) {
+				void (async () => {
+					try {
+						const logRes = await getEchoCodexLog(token, targetCid, wsAtStart, path, 100);
+						if (seq !== fileLoadSeq) return;
+						const rawLogs: EchoCodexVersionEntry[] =
+							logRes?.logs || logRes?.commits || (Array.isArray(logRes) ? logRes : []);
+						versions = [...rawLogs].reverse();
+						versionIdx = versions.length - 1;
+					} catch {
+						// Non bloquant
 					}
-				}
+				})();
 			}
 		} catch (e: any) {
 			if (seq !== fileLoadSeq) return;
@@ -562,18 +610,72 @@
 		}
 	};
 
+	const loadRevision = async (commitHash: string, targetIdx?: number) => {
+		if (!selectedPath || !commitHash) return;
+		if (isDirty && !isHistoryMode) {
+			if (!confirm('Des modifications non enregistrées seront perdues. Continuer ?')) {
+				return;
+			}
+		}
+		const token = getEchoToken();
+		const targetCid = getEffectiveChatId();
+		if (!token || !targetCid) return;
+		const seq = ++fileLoadSeq;
+		const path = selectedPath;
+		resetAiState();
+		revokePreviewBlob();
+		loadingFile = true;
+		try {
+			const res = await getEchoCodexFile(token, targetCid, selectedWorkspace, path, commitHash);
+			if (seq !== fileLoadSeq) return;
+			viewingCommit = commitHash;
+			if (typeof targetIdx === 'number') {
+				versionIdx = targetIdx;
+			} else {
+				const foundIdx = versions.findIndex(
+					(v) => v.hash_full === commitHash || v.hash_full.startsWith(commitHash) || v.hash === commitHash
+				);
+				versionIdx = foundIdx;
+			}
+			applyLoadedFile(path, res, true, false, commitHash);
+		} catch (e: any) {
+			if (seq !== fileLoadSeq) return;
+			toast.error('Erreur chargement révision: ' + (e.message || ''));
+		} finally {
+			if (seq === fileLoadSeq) {
+				loadingFile = false;
+			}
+		}
+	};
+
+	const returnToPresent = () => {
+		if (!selectedPath) return;
+		void selectFile(selectedPath, viewMode === 'code');
+	};
+
+	const stepVersion = (delta: -1 | 1) => {
+		if (!currentWsObj.versioned || versions.length === 0) return;
+		const nextIdx = Math.max(0, Math.min(versions.length - 1, versionIdx + delta));
+		if (nextIdx === versionIdx) return;
+		if (nextIdx === versions.length - 1) {
+			returnToPresent();
+			return;
+		}
+		void loadRevision(versions[nextIdx].hash_full, nextIdx);
+	};
+
 	const handleToggleViewMode = (mode: 'code' | 'preview') => {
 		viewMode = mode;
 		domSelectionText = '';
 		const targetCid = getEffectiveChatId();
 		if (mode === 'preview' && previewCaps.needsBlob && !previewBlobUrl && selectedPath && targetCid) {
-			void loadPreviewBlob(targetCid, selectedWorkspace, selectedPath);
+			void loadPreviewBlob(targetCid, selectedWorkspace, selectedPath, activeCommitSha);
 		}
 	};
 
 	const handleLanguageChange = async (newLang: string) => {
 		manualLanguageOverride = newLang;
-		if (!isWritable || !selectedPath) return;
+		if (!canEdit || !selectedPath) return;
 		const newExt = getCanonicalExtForLanguage(newLang);
 		if (!newExt) return;
 		const lastSlash = selectedPath.lastIndexOf('/');
@@ -603,7 +705,7 @@
 	};
 
 	const handleSave = async () => {
-		if (!isWritable || !selectedPath) return;
+		if (!canEdit || !selectedPath) return;
 		const token = localStorage?.token;
 		const targetCid = getEffectiveChatId();
 		if (!token || !targetCid) return;
@@ -624,6 +726,24 @@
 			);
 			commitMessage = '';
 			await loadTree();
+			if (currentWsObj.versioned) {
+				try {
+					const logRes = await getEchoCodexLog(
+						token,
+						targetCid,
+						selectedWorkspace,
+						selectedPath,
+						100
+					);
+					const rawLogs: EchoCodexVersionEntry[] =
+						logRes?.logs || logRes?.commits || (Array.isArray(logRes) ? logRes : []);
+					versions = [...rawLogs].reverse();
+					versionIdx = versions.length - 1;
+					viewingCommit = '';
+				} catch {
+					// Non bloquant
+				}
+			}
 		} catch (e: any) {
 			toast.error('Échec enregistrement: ' + (e.message || ''));
 		} finally {
@@ -633,24 +753,44 @@
 
 	const handleDeleteEntry = async (targetPath: string, isDir = false, event?: MouseEvent) => {
 		event?.stopPropagation();
-		if (!isWritable || !targetPath || isDeleting) return;
-		if (!confirm(`Confirmer la suppression ${isDir ? 'du dossier' : 'du fichier'} « ${targetPath} » ?`)) return;
+		if (!canDeleteEntry(isDir) || !targetPath || isDeleting) return;
+		const confirmMsg =
+			selectedWorkspace === 'files'
+				? `Détacher le fichier « ${targetPath} » de cette conversation ?`
+				: selectedWorkspace === 'plans'
+					? `Confirmer la suppression définitive du plan « ${targetPath} » et de ses tâches associées ?`
+					: `Confirmer la suppression ${isDir ? 'du dossier' : 'du fichier'} « ${targetPath} » ?`;
+		if (!confirm(confirmMsg)) return;
 		const token = getEchoToken();
 		const targetCid = getEffectiveChatId();
 		if (!token || !targetCid) return;
 
 		isDeleting = true;
 		try {
-			await deleteEchoCodexFile(token, targetCid, selectedWorkspace, targetPath);
-			toast.success(isDir ? 'Dossier supprimé' : 'Fichier supprimé');
-			if (selectedPath === targetPath || (isDir && selectedPath.startsWith(targetPath + '/'))) {
+			const res = await deleteEchoCodexFile(token, targetCid, selectedWorkspace, targetPath);
+			toast.success(selectedWorkspace === 'files' ? 'Fichier détaché de la conversation' : isDir ? 'Dossier supprimé' : 'Fichier supprimé');
+			const deletedList: string[] = Array.isArray(res?.deleted) ? res.deleted : [];
+			if (
+				selectedPath === targetPath ||
+				(isDir && selectedPath.startsWith(targetPath + '/')) ||
+				deletedList.includes(selectedPath)
+			) {
 				selectedPath = '';
 				fileContent = '';
 				savedFileContent = '';
 				fileMeta = null;
+				resetVersionState();
 				resetEditorLanguageState();
 				resetAiState();
 				revokePreviewBlob();
+			}
+			if (selectedWorkspace === 'files') {
+				echoCodexDetachedFile.set({
+					chatId: targetCid,
+					path: targetPath,
+					detachedFileIds: Array.isArray(res?.detached_file_ids) ? res.detached_file_ids : [],
+					ts: Date.now()
+				});
 			}
 			await loadTree(currentDirPath);
 		} catch (e: any) {
@@ -862,14 +1002,21 @@
 		if (!selectedPath || loadingFile || !targetCid) return;
 		try {
 			let blob: Blob;
-			if (!fileMeta?.is_binary && isDirty) {
+			if (!isHistoryMode && !fileMeta?.is_binary && isDirty) {
 				blob = new Blob([fileContent], {
 					type: fileMeta?.mime || 'text/plain;charset=utf-8'
 				});
 			} else {
 				const token = getEchoToken();
 				if (!token) return;
-				blob = await downloadEchoCodexFileBlob(token, targetCid, selectedWorkspace, selectedPath);
+				blob = await downloadEchoCodexFileBlob(
+					token,
+					targetCid,
+					selectedWorkspace,
+					selectedPath,
+					undefined,
+					activeCommitSha
+				);
 			}
 			const url = URL.createObjectURL(blob);
 			const a = document.createElement('a');
@@ -881,6 +1028,37 @@
 			URL.revokeObjectURL(url);
 		} catch (e: any) {
 			toast.error('Échec téléchargement: ' + (e.message || ''));
+		}
+	};
+
+	const handleExportWorkspaceZip = async () => {
+		const targetCid = getEffectiveChatId();
+		if (isExportingWorkspace || !canExportWorkspace || !targetCid) return;
+		const token = getEchoToken();
+		if (!token) {
+			toast.error('Session non authentifiée.');
+			return;
+		}
+		isExportingWorkspace = true;
+		const toastId = toast.loading(
+			`Préparation de l'export ${selectedWorkspace}_${targetCid}.zip...`
+		);
+		try {
+			const ticketRes = await createEchoCodexExportTicket(token, targetCid, selectedWorkspace);
+			const url = buildEchoCodexExportDownloadUrl(ticketRes.ticket);
+			const filename = ticketRes.filename || `${selectedWorkspace}_${targetCid}.zip`;
+			const a = document.createElement('a');
+			a.href = url;
+			a.download = filename;
+			a.rel = 'noopener';
+			document.body.appendChild(a);
+			a.click();
+			a.remove();
+			toast.success(`Téléchargement lancé : ${filename}`, { id: toastId });
+		} catch (e: any) {
+			toast.error(e?.message || "Échec de l'export ZIP", { id: toastId });
+		} finally {
+			isExportingWorkspace = false;
 		}
 	};
 
@@ -1034,7 +1212,14 @@
 					const resp = await fetch(previewBlobUrl);
 					rawBlob = await resp.blob();
 				} else if (token && targetCid) {
-					rawBlob = await downloadEchoCodexFileBlob(token, targetCid, selectedWorkspace, selectedPath);
+					rawBlob = await downloadEchoCodexFileBlob(
+						token,
+						targetCid,
+						selectedWorkspace,
+						selectedPath,
+						undefined,
+						activeCommitSha
+					);
 				} else {
 					throw new Error('Source image indisponible');
 				}
@@ -1326,33 +1511,6 @@ img, svg { max-width: 100%; height: auto; }
 		);
 	};
 
-	const loadLog = async () => {
-		activeSubView = 'log';
-		const token = localStorage?.token;
-		const targetCid = getEffectiveChatId();
-		if (!token || !targetCid) return;
-		try {
-			const res = await getEchoCodexLog(token, targetCid, selectedWorkspace, selectedPath, 30);
-			logEntries = res?.logs || res?.commits || (Array.isArray(res) ? res : []);
-		} catch (e: any) {
-			toast.error('Erreur historique: ' + (e.message || ''));
-		}
-	};
-
-	const loadDiff = async (commitHash: string) => {
-		activeSubView = 'diff';
-		currentCommit = commitHash;
-		const token = localStorage?.token;
-		const targetCid = getEffectiveChatId();
-		if (!token || !targetCid) return;
-		try {
-			const res = await getEchoCodexDiff(token, targetCid, selectedWorkspace, commitHash);
-			diffText = typeof res === 'string' ? res : res?.diff || '';
-		} catch (e: any) {
-			toast.error('Erreur diff: ' + (e.message || ''));
-		}
-	};
-
 	const handleChatSwitch = (targetCid: string) => {
 		const nextCross = targetCid && targetCid !== chatId ? targetCid : '';
 		if (nextCross === crossReadChatId) return;
@@ -1362,11 +1520,8 @@ img, svg { max-width: 100%; height: auto; }
 		fileContent = '';
 		savedFileContent = '';
 		fileMeta = null;
-		activeSubView = 'editor';
 		viewMode = 'code';
-		logEntries = [];
-		diffText = '';
-		currentCommit = '';
+		resetVersionState();
 		resetEditorLanguageState();
 		resetAiState();
 		revokePreviewBlob();
@@ -1378,7 +1533,7 @@ img, svg { max-width: 100%; height: auto; }
 	};
 
 	const handleAiEdit = async (quickAction?: QuickActionId, quickLabel?: string) => {
-		if (!isWritable || !selectedPath || fileMeta?.is_binary || isAiEditing) return;
+		if (!canEdit || !selectedPath || fileMeta?.is_binary || isAiEditing) return;
 		const instr = quickAction ? quickLabel || quickAction : aiInstruction.trim();
 		if (!instr && !quickAction) return;
 		const token = localStorage?.token;
@@ -1513,75 +1668,7 @@ img, svg { max-width: 100%; height: auto; }
 
 	$: aiDiffLines = aiPendingContent !== null ? computeLineDiff(fileContent, aiPendingContent) : [];
 
-	interface UnifiedDiffLine {
-		text: string;
-		oldLine?: number;
-		newLine?: number;
-	}
-
-	const parseUnifiedDiffLines = (rawDiff: string): UnifiedDiffLine[] => {
-		const lines = rawDiff.split('\n');
-		const result: UnifiedDiffLine[] = [];
-		let oldLine = 0;
-		let newLine = 0;
-		let inHunk = false;
-
-		for (const line of lines) {
-			const hunkMatch = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-			if (hunkMatch) {
-				oldLine = parseInt(hunkMatch[1], 10);
-				newLine = parseInt(hunkMatch[2], 10);
-				inHunk = true;
-				result.push({ text: line });
-				continue;
-			}
-			if (
-				!inHunk ||
-				line.startsWith('diff ') ||
-				line.startsWith('index ') ||
-				line.startsWith('---') ||
-				line.startsWith('+++')
-			) {
-				if (line.startsWith('diff ')) inHunk = false;
-				result.push({ text: line });
-				continue;
-			}
-			if (line.startsWith('-')) {
-				result.push({ text: line, oldLine: oldLine++ });
-			} else if (line.startsWith('+')) {
-				result.push({ text: line, newLine: newLine++ });
-			} else if (line.startsWith('\\')) {
-				result.push({ text: line });
-			} else {
-				result.push({ text: line, oldLine: oldLine++, newLine: newLine++ });
-			}
-		}
-		return result;
-	};
-
-	const getDiffLineClass = (line: string): string => {
-		if (line.startsWith('+++') || line.startsWith('---')) {
-			return 'text-gray-300 font-bold';
-		}
-		if (line.startsWith('@@')) {
-			return 'text-cyan-400 bg-cyan-950/30';
-		}
-		if (line.startsWith('diff ') || line.startsWith('index ')) {
-			return 'text-amber-300 font-semibold';
-		}
-		if (line.startsWith('+')) {
-			return 'text-emerald-300 bg-emerald-950/35';
-		}
-		if (line.startsWith('-')) {
-			return 'text-rose-300 bg-rose-950/35';
-		}
-		return 'text-gray-300';
-	};
-
-	// Réaction au routage ciblé ($echoCodexTarget)
-	$: if ($echoCodexTarget && $echoCodexTarget.chatId === chatId) {
-		const target = $echoCodexTarget;
-		echoCodexTarget.set(null);
+	const applyCodexTarget = (target: NonNullable<typeof $echoCodexTarget>) => {
 		if (target.targetChatId && target.targetChatId !== chatId) {
 			crossReadChatId = target.targetChatId;
 		} else {
@@ -1601,11 +1688,45 @@ img, svg { max-width: 100%; height: auto; }
 			);
 			if (targetFile) {
 				await selectFile(targetFile);
-			}
-			if (target.commitHash) {
-				await loadDiff(target.commitHash);
+				const wsObj = workspaces.find((w) => w.id === selectedWorkspace);
+				if (target.commitHash && wsObj?.versioned) {
+					const token = getEchoToken();
+					const targetCid = getEffectiveChatId();
+					if (token && targetCid) {
+						try {
+							const logRes = await getEchoCodexLog(
+								token,
+								targetCid,
+								selectedWorkspace,
+								targetFile,
+								100
+							);
+							const rawLogs: EchoCodexVersionEntry[] =
+								logRes?.logs || logRes?.commits || (Array.isArray(logRes) ? logRes : []);
+							versions = [...rawLogs].reverse();
+						} catch {
+							// Non bloquant
+						}
+					}
+					const c = target.commitHash;
+					const matchedIdx = versions.findIndex(
+						(v) => v.hash_full === c || v.hash_full.startsWith(c) || v.hash === c
+					);
+					const matched = matchedIdx >= 0 ? versions[matchedIdx] : null;
+					await loadRevision(
+						matched?.hash_full || target.commitHash,
+						matchedIdx >= 0 ? matchedIdx : undefined
+					);
+				}
 			}
 		})();
+	};
+
+	// Réaction au routage ciblé ($echoCodexTarget)
+	$: if ($echoCodexTarget && $echoCodexTarget.chatId === chatId) {
+		const target = $echoCodexTarget;
+		echoCodexTarget.set(null);
+		applyCodexTarget(target);
 	}
 
 	onMount(() => {
@@ -1700,6 +1821,7 @@ img, svg { max-width: 100%; height: auto; }
 					savedFileContent = '';
 					fileMeta = null;
 					viewMode = 'code';
+					resetVersionState();
 					resetEditorLanguageState();
 					resetAiState();
 					revokePreviewBlob();
@@ -1720,31 +1842,37 @@ img, svg { max-width: 100%; height: auto; }
 			</span>
 		</div>
 
-		<!-- Boutons sous-vues -->
-		<div class="flex items-center gap-1 bg-gray-200 dark:bg-gray-800 p-0.5 rounded-lg text-xs font-medium">
-			<button
-				type="button"
-				class="px-2.5 py-1 rounded-md transition {activeSubView === 'editor' ? 'bg-white dark:bg-gray-700 shadow-sm text-gray-900 dark:text-white' : 'text-gray-600 dark:text-gray-400'}"
-				on:click={() => (activeSubView = 'editor')}
-			>
-				Éditeur
-			</button>
-			<button
-				type="button"
-				class="px-2.5 py-1 rounded-md transition {activeSubView === 'log' ? 'bg-white dark:bg-gray-700 shadow-sm text-gray-900 dark:text-white' : 'text-gray-600 dark:text-gray-400'}"
-				on:click={loadLog}
-			>
-				Historique Git
-			</button>
-			{#if activeSubView === 'diff'}
-				<button
-					type="button"
-					class="px-2.5 py-1 rounded-md bg-white dark:bg-gray-700 shadow-sm text-gray-900 dark:text-white font-mono text-[11px]"
+		<button
+			type="button"
+			on:click={handleExportWorkspaceZip}
+			disabled={!canExportWorkspace || !effectiveChatId || isExportingWorkspace}
+			title={!canExportWorkspace
+				? 'Export ZIP disponible uniquement pour Main, Sandbox et Generated'
+				: !effectiveChatId
+					? 'Session indisponible'
+					: `Exporter le workspace ${currentWsObj.label} (${selectedWorkspace}_${effectiveChatId}.zip)`}
+			aria-label="Exporter le workspace en ZIP"
+			class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition shrink-0 bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed"
+		>
+			{#if isExportingWorkspace}
+				<Spinner className="w-3.5 h-3.5 text-sky-500" />
+			{:else}
+				<svg
+					class="w-3.5 h-3.5"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="2"
+					stroke-linecap="round"
+					stroke-linejoin="round"
 				>
-					Diff ({currentCommit.slice(0, 7)})
-				</button>
+					<path d="M21 8v13H3V8" />
+					<path d="M1 3h22v5H1z" />
+					<path d="M10 12h4" />
+				</svg>
 			{/if}
-		</div>
+			<span>Exporter (.zip)</span>
+		</button>
 	</div>
 
 	<!-- Corps splité : Arborescence à gauche, contenu au centre -->
@@ -1923,37 +2051,41 @@ img, svg { max-width: 100%; height: auto; }
 									{/if}
 									<span class="truncate">{entryName || entryPath}</span>
 								</button>
-								{#if isWritable}
+								{#if isWritable || canDeleteEntry(isDir)}
 									<div
 										class="flex items-center gap-0.5 shrink-0 transition-opacity {selectedPath === entryPath
 											? 'opacity-100'
 											: 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'}"
 									>
-										<button
-											type="button"
-											title="Renommer"
-											aria-label="Renommer"
-											disabled={isMutating}
-											on:click={(e) => void startInlineRename(entryPath, entryName, e)}
-											class="p-1 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500 hover:text-sky-600 dark:text-gray-400 dark:hover:text-sky-400 disabled:opacity-40 transition"
-										>
-											<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-												<path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
-											</svg>
-										</button>
-										<button
-											type="button"
-											title="Supprimer"
-											aria-label="Supprimer"
-											disabled={isDeleting}
-											on:click={(e) => void handleDeleteEntry(entryPath, isDir, e)}
-											class="p-1 rounded hover:bg-red-500/15 text-gray-500 hover:text-red-500 dark:text-gray-400 dark:hover:text-red-400 disabled:opacity-40 transition"
-										>
-											<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-												<polyline points="3 6 5 6 21 6" />
-												<path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-											</svg>
-										</button>
+										{#if isWritable}
+											<button
+												type="button"
+												title="Renommer"
+												aria-label="Renommer"
+												disabled={isMutating}
+												on:click={(e) => void startInlineRename(entryPath, entryName, e)}
+												class="p-1 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500 hover:text-sky-600 dark:text-gray-400 dark:hover:text-sky-400 disabled:opacity-40 transition"
+											>
+												<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+													<path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
+												</svg>
+											</button>
+										{/if}
+										{#if canDeleteEntry(isDir)}
+											<button
+												type="button"
+												title={selectedWorkspace === 'files' ? 'Détacher de la conversation' : 'Supprimer'}
+												aria-label={selectedWorkspace === 'files' ? 'Détacher de la conversation' : 'Supprimer'}
+												disabled={isDeleting}
+												on:click={(e) => void handleDeleteEntry(entryPath, isDir, e)}
+												class="p-1 rounded hover:bg-red-500/15 text-gray-500 hover:text-red-500 dark:text-gray-400 dark:hover:text-red-400 disabled:opacity-40 transition"
+											>
+												<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+													<polyline points="3 6 5 6 21 6" />
+													<path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+												</svg>
+											</button>
+										{/if}
 									</div>
 								{/if}
 							{/if}
@@ -1989,49 +2121,56 @@ img, svg { max-width: 100%; height: auto; }
 
 		<!-- Zone Principale (droite) -->
 		<div class="flex-1 min-w-0 flex flex-col overflow-hidden bg-white dark:bg-gray-900">
-			{#if activeSubView === 'editor'}
-				<!-- Barre d'actions fichier -->
-				<div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-850/50 shrink-0">
-					<div class="flex items-center gap-2 min-w-0">
-						{#if selectedPath}
-							<span class="font-mono text-xs font-semibold text-gray-800 dark:text-gray-200 truncate">
-								{selectedPath}
-							</span>
-							{#if isDirty}
-								<span
-									class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[10px] font-semibold shrink-0"
-									title="Modifications non enregistrées (Ctrl+S pour enregistrer)"
-								>
-									● Modifié
-								</span>
-							{/if}
-							{#if selectedPath && !loadingFile}
-								{#if isEditableTextLanguage}
-									<select
-										aria-label="Langage du document"
-										value={activeLanguage}
-										on:change={(e) => void handleLanguageChange(e.currentTarget.value)}
-										class="text-[11px] bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded px-1.5 py-0.5 font-mono text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-sky-500 shrink-0"
-									>
-										{#if !SELECTABLE_CODEX_LANGUAGES.some((l) => l.id === activeLanguage)}
-											<option value={activeLanguage}>{activeLangSpec.label}</option>
-										{/if}
-										{#each SELECTABLE_CODEX_LANGUAGES as lang (lang.id)}
-											<option value={lang.id}>{lang.label}</option>
-										{/each}
-									</select>
-								{:else}
-									<span class="px-1.5 py-0.5 rounded bg-gray-200/80 dark:bg-gray-800 text-gray-600 dark:text-gray-300 text-[10px] font-mono shrink-0">
-										{activeLangSpec.label}
-									</span>
-								{/if}
-							{/if}
-						{:else}
-							<span class="font-mono text-xs text-gray-400 dark:text-gray-500 truncate">
-								Aucun fichier sélectionné
+			<!-- Barre d'actions fichier -->
+			<div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-850/50 shrink-0">
+				<div class="flex items-center gap-2 min-w-0">
+					{#if selectedPath}
+						<span class="font-mono text-xs font-semibold text-gray-800 dark:text-gray-200 truncate">
+							{selectedPath}
+						</span>
+						{#if isHistoryMode}
+							<span
+								class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-[10px] font-semibold shrink-0"
+								title="Consultation d'une révision historique en lecture seule"
+							>
+								Archive · Lecture seule
 							</span>
 						{/if}
-					</div>
+						{#if isDirty}
+							<span
+								class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[10px] font-semibold shrink-0"
+								title="Modifications non enregistrées (Ctrl+S pour enregistrer)"
+							>
+								● Modifié
+							</span>
+						{/if}
+						{#if selectedPath && !loadingFile}
+							{#if isEditableTextLanguage && canEdit}
+								<select
+									aria-label="Langage du document"
+									value={activeLanguage}
+									on:change={(e) => void handleLanguageChange(e.currentTarget.value)}
+									class="text-[11px] bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded px-1.5 py-0.5 font-mono text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-sky-500 shrink-0"
+								>
+									{#if !SELECTABLE_CODEX_LANGUAGES.some((l) => l.id === activeLanguage)}
+										<option value={activeLanguage}>{activeLangSpec.label}</option>
+									{/if}
+									{#each SELECTABLE_CODEX_LANGUAGES as lang (lang.id)}
+										<option value={lang.id}>{lang.label}</option>
+									{/each}
+								</select>
+							{:else}
+								<span class="px-1.5 py-0.5 rounded bg-gray-200/80 dark:bg-gray-800 text-gray-600 dark:text-gray-300 text-[10px] font-mono shrink-0">
+									{activeLangSpec.label}
+								</span>
+							{/if}
+						{/if}
+					{:else}
+						<span class="font-mono text-xs text-gray-400 dark:text-gray-500 truncate">
+							Aucun fichier sélectionné
+						</span>
+					{/if}
+				</div>
 
 					<div class="flex flex-wrap items-center gap-1.5">
 						{#if selectedPath && !loadingFile && canPreview}
@@ -2129,7 +2268,7 @@ img, svg { max-width: 100%; height: auto; }
 							</button>
 						</div>
 
-						{#if isWritable && selectedPath && !loadingFile && !fileMeta?.is_binary}
+						{#if canEdit && selectedPath && !loadingFile && !fileMeta?.is_binary}
 							<button
 								type="button"
 								class="px-3 py-1 rounded bg-sky-500 hover:bg-sky-600 text-white text-xs font-medium shadow-sm transition"
@@ -2159,7 +2298,7 @@ img, svg { max-width: 100%; height: auto; }
 						<Spinner className="w-6 h-6 text-sky-500" />
 					</div>
 				{:else}
-					{#if isWritable && currentWsObj.versioned && !fileMeta?.is_binary && viewMode === 'code'}
+					{#if canEdit && currentWsObj.versioned && !fileMeta?.is_binary && viewMode === 'code'}
 						<div class="px-4 py-1.5 border-b border-gray-100 dark:border-gray-800 bg-gray-50/20">
 							<input
 								type="text"
@@ -2171,7 +2310,12 @@ img, svg { max-width: 100%; height: auto; }
 					{/if}
 
 					<!-- Zone d'édition / visualisation -->
-					<div bind:this={editorViewportRef} class="flex-1 p-2 overflow-hidden flex flex-col">
+					<div
+						bind:this={editorViewportRef}
+						class="flex-1 p-2 overflow-hidden flex flex-col {isHistoryMode
+							? 'border-2 border-amber-400/70 dark:border-amber-600/70 bg-amber-50/20 dark:bg-amber-950/15 rounded-lg m-1'
+							: ''}"
+					>
 						{#if viewMode === 'preview' && canPreview}
 							{#if previewCaps.kind === 'image'}
 								<div class="flex-1 flex items-center justify-center bg-gray-950/90 rounded-lg p-4 overflow-auto">
@@ -2376,9 +2520,9 @@ img, svg { max-width: 100%; height: auto; }
 										bind:value={fileContent}
 										filePath={selectedPath}
 										language={activeLanguage}
-										readOnly={!isWritable}
+										readOnly={!canEdit}
 										wordWrap={editorWordWrap}
-										gitBaseContent={savedFileContent}
+										gitBaseContent={isHistoryMode ? null : savedFileContent}
 										onSave={handleSave}
 										onSelectionChange={(sel) => (editorSelection = sel)}
 										onCursorChange={(info) => (cursorInfo = info)}
@@ -2410,7 +2554,7 @@ img, svg { max-width: 100%; height: auto; }
 						{/if}
 					</div>
 
-					{#if isWritable && !fileMeta?.is_binary && viewMode === 'code' && selectedPath && aiPendingContent === null}
+					{#if canEdit && !fileMeta?.is_binary && viewMode === 'code' && selectedPath && aiPendingContent === null}
 						<div class="px-3 py-2 border-t border-gray-200 dark:border-gray-800 bg-gray-50/80 dark:bg-gray-900/90 space-y-1.5 shrink-0">
 							<!-- Quick Actions -->
 							<div class="flex flex-wrap items-center gap-1">
@@ -2488,86 +2632,70 @@ img, svg { max-width: 100%; height: auto; }
 						</div>
 					{/if}
 				{/if}
-			{:else if activeSubView === 'log'}
-				<div class="flex-1 overflow-y-auto p-4 space-y-2">
-					<h3 class="text-xs font-bold text-gray-700 dark:text-gray-300 mb-2">Historique des modifications</h3>
-					{#if !currentWsObj.versioned}
-						<div class="p-3 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 text-xs text-gray-500 dark:text-gray-400">
-							L'espace « {currentWsObj.label} » n'est pas versionné par Git (aucun historique de commits).
-						</div>
-					{:else if logEntries.length === 0}
-						<div class="text-gray-400 text-xs">Aucun commit trouvé pour ce chemin.</div>
-					{:else}
-						{#each logEntries as c}
-							{@const commitId = c.hash_full || c.hash || c.commit_id || c.sha || ''}
-							<div class="p-3 border border-gray-200 dark:border-gray-800 rounded-xl bg-gray-50/50 dark:bg-gray-850/50 font-mono text-xs space-y-1">
-								<div class="flex justify-between items-center gap-2">
-									<button
-										type="button"
-										class="text-sky-500 font-bold hover:underline"
-										on:click={() => loadDiff(commitId)}
-									>
-										{c.short_hash || commitId.slice(0, 8)}
-									</button>
-									<div class="flex items-center gap-2">
-										<span class="text-[11px] text-gray-400">{c.author || ''}</span>
-										{#if isWritable && commitId}
-											<button
-												type="button"
-												on:click={() => void handleRestore(commitId)}
-												disabled={isMutating}
-												class="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 font-sans text-[11px] font-medium transition"
-											>
-												⏮️ Restaurer ce commit
-											</button>
-										{/if}
-									</div>
-								</div>
-								<div class="text-gray-800 dark:text-gray-200 font-sans font-medium">{c.message}</div>
-								{#if c.timestamp}
-									<div class="text-[10px] text-gray-400">{new Date(c.timestamp * 1000).toLocaleString()}</div>
-								{/if}
-							</div>
-						{/each}
-					{/if}
-				</div>
-			{:else if activeSubView === 'diff'}
-				<div class="flex-1 flex flex-col p-4 overflow-hidden">
-					<div class="flex justify-between items-center mb-2">
-						<span class="text-xs font-bold text-gray-700 dark:text-gray-300">Modifications ({currentCommit.slice(0, 8)})</span>
-						<div class="flex items-center gap-3">
-							{#if isWritable && currentCommit}
-								<button
-									type="button"
-									on:click={() => void handleRestore(currentCommit)}
-									disabled={isMutating}
-									class="px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 text-xs font-medium transition"
-								>
-									⏮️ Restaurer ce commit
-								</button>
+			{#if selectedPath && !loadingFile && currentWsObj.versioned}
+				<div
+					class="flex items-center justify-between gap-2 px-3 py-1.5 border-t text-xs shrink-0 {isHistoryMode
+						? 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-300/80 dark:border-amber-700/70 text-amber-900 dark:text-amber-200'
+						: 'bg-gray-50/80 dark:bg-gray-900 border-gray-200 dark:border-gray-800 text-gray-600 dark:text-gray-300'}"
+				>
+					<div class="flex items-center gap-1.5 min-w-0 flex-1">
+						<button
+							type="button"
+							on:click={() => void stepVersion(-1)}
+							disabled={versionIdx <= 0 || loadingFile}
+							title="Version précédente"
+							aria-label="Version précédente"
+							class="px-2 py-0.5 rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40 disabled:pointer-events-none transition shrink-0"
+						>
+							◀
+						</button>
+						<span
+							class="font-mono text-[11px] truncate min-w-0"
+							title={activeVersionEntry?.timestamp
+								? new Date(activeVersionEntry.timestamp * 1000).toLocaleString()
+								: activeVersionEntry?.message || ''}
+						>
+							{#if activeVersionEntry}
+								({versionIdx + 1}/{versions.length}) · {activeVersionEntry.hash.slice(0, 7)} "{activeVersionEntry.message}"
+							{:else if viewingCommit}
+								Archive · {viewingCommit.slice(0, 7)}
+							{:else}
+								Aucun commit
 							{/if}
+						</span>
+						<button
+							type="button"
+							on:click={() => void stepVersion(1)}
+							disabled={versionIdx < 0 || versionIdx >= versions.length - 1 || loadingFile}
+							title="Version suivante"
+							aria-label="Version suivante"
+							class="px-2 py-0.5 rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40 disabled:pointer-events-none transition shrink-0"
+						>
+							▶
+						</button>
+					</div>
+					{#if isHistoryMode}
+						<div class="flex items-center gap-1.5 shrink-0">
 							<button
 								type="button"
-								class="text-xs text-sky-500 hover:underline"
-								on:click={() => (activeSubView = 'log')}
+								on:click={returnToPresent}
+								disabled={loadingFile}
+								class="px-2.5 py-0.5 rounded bg-sky-500 hover:bg-sky-600 disabled:opacity-40 text-white font-medium transition"
 							>
-								Retour aux logs
+								Revenir au présent
 							</button>
+							{#if isWritable}
+								<button
+									type="button"
+									on:click={() => void handleRestore(viewingCommit)}
+									disabled={isMutating}
+									class="px-2.5 py-0.5 rounded bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white font-medium transition"
+								>
+									Restaurer
+								</button>
+							{/if}
 						</div>
-					</div>
-					<div class="flex-1 overflow-auto p-3 font-mono text-xs bg-gray-950 rounded-xl border border-gray-800 leading-relaxed">
-						{#if !diffText}
-							<div class="text-gray-400">Aucune différence ou diff vide.</div>
-						{:else}
-							{#each parseUnifiedDiffLines(diffText) as diffLine}
-								<div class="flex items-start px-1.5 whitespace-pre-wrap break-all {getDiffLineClass(diffLine.text)}">
-									<span class="inline-block w-10 pr-1.5 text-right select-none opacity-50 shrink-0">{diffLine.oldLine ?? ''}</span>
-									<span class="inline-block w-10 pr-2 text-right select-none opacity-50 shrink-0">{diffLine.newLine ?? ''}</span>
-									<span class="flex-1 min-w-0">{diffLine.text}</span>
-								</div>
-							{/each}
-						{/if}
-					</div>
+					{/if}
 				</div>
 			{/if}
 		</div>

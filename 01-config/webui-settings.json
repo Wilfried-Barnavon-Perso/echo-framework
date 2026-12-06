@@ -23,6 +23,27 @@
           }
         ]
       }
+    },
+    {
+      "id": "echo-client",
+      "name": "ECHO Client Terminal",
+      "url": "http://echo-client:5000",
+      "path": "/openapi.json",
+      "key": "",
+      "auth_type": "none",
+      "enabled": true,
+      "config": {
+        "working_directory_context": false,
+        "user_shell_tools": "auto",
+        "chat_uploads": "default",
+        "access_grants": [
+          {
+            "principal_type": "user",
+            "principal_id": "*",
+            "permission": "read"
+          }
+        ]
+      }
     }
   ],
   "features.enable_tool_servers": true,
@@ -42,7 +63,7 @@
   "ui.watermark": "",
   "ui.prompt_suggestions": [],
   "ui.default_models": "echo_orchestrator",
-  "ui.default_pinned_models": "echo_orchestrator",
+  "ui.default_pinned_models": "",
   "ui.model_order_list": [
     "echo_orchestrator"
   ],

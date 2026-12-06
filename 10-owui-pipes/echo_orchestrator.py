@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.23.4.1
+version: 6.35.5.1
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.23.4.1: Diffusion temps réel du modèle actif (echo_active_model via broadcast_active_model) en tête de boucle de cascade/relais.
-# 6.23.2.1: Diagnostic agnostique promptFeedback/finishReason dans StreamProcessor, garde and model_parts sur MAX_TOKENS et non-scellement du shadow user bloqué.
-# 6.18.23.1: Reconstruction directe de l'historique depuis session.db via get_shadow_branch_lineage (Schéma v3), scellement parent_id et débranchement du flux PKCE/API-Key vers l'onglet Authentification LLM.
-# 6.7.20.1: Assemblage hot-reload de systemInstruction via load_assembled_system_prompt (system-prompt.xml + system-commands.xml) préservant le cache de préfixe Gemini.
-# 6.7.16.1: Synchronisation en fin de tour du statut final et du résumé VECTORIZED_SUM_UP des ressources de session vers identity.db.
+# 6.35.5.1: Lecture légère de chat.meta via Chats.get_chat_metadata_by_id dans tags_generation.
+# 6.35.4.1: Affichage de la priorité API (user_valves.API_PRIORITY en minuscules) dans _get_ui_display (MODEL_* [ai_id · eff_thinking - priority]).
+# 6.35.1.1: Suppression de Pipe.Valves.MAX_CONTEXT_SIZE au profit du SSOT ECHO_MAX_CONTEXT_SIZE (seul DEBUG_MODE reste configurable).
+# 6.34.0.2: Alignement description UserValves.API_PRIORITY sur l'ordre FLEX/STANDARD/PRIORITY (défaut FLEX).
+# 6.34.0.1: Ajout de UserValves.API_PRIORITY (STANDARD/FLEX/PRIORITY) et persistance dans identity.db (api_service_tier).
 
 
 # ==============================================================================
@@ -59,13 +59,21 @@ from echo_constants import (
     CONTEXT_WARNING_THRESHOLD, CONTEXT_TRUNCATE_THRESHOLD, ECHO_MAX_CONTEXT_SIZE,
     ECHO_MODELS_REGISTRY, get_model_identity, get_generation_config,
     get_descending_cascade, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN,
+    resolve_thinking_level, ECHO_THINKING_LIGHT_TASK,
     AEC_REMINDERS,
     ECHO_TURN_CONTEXT,
+    ECHO_CHANNEL_THINKING_LEVEL, ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
+    API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_LITERAL, API_SERVICE_TIER_SETTING_KEY,
 )
 from echo_auth import EchoAuth
 from echo_paths import resolve_upload_file_path
 from echo_protocol import FAST_TRACK_TASK_SCHEMAS, normalize_response_schema
 from echo_subagent_hub import _TOOLS_CACHE, register_chat_tools  # noqa: E402
+from echo_channels import (
+    ECHO_CHANNEL_CONTEXT,
+    resolve_active_channel_context,
+    filter_tools_for_channel,
+)
 
 
 # --- IMPORTATIONS TIERCES CRITIQUES ---
@@ -236,6 +244,7 @@ class Orchestrator:
         if m_req:
             curr_txt = m_req.group(1)
         resolved_curr = resolve_placeholders(curr_txt, model_id, self.model_origin).strip()
+        _channel_prefixes = ("[Locuteur :", "[Intervention publique — Écho #")
         if resolved_curr:
             sh_mod = False
             for p in u_parts:
@@ -245,10 +254,20 @@ class Orchestrator:
                         p["text"],
                         flags=re.DOTALL,
                     )
-                    if m_sh and m_sh.group(1).strip() != resolved_curr:
+                    if m_sh:
+                        m_sh_inner = m_sh.group(1).strip()
+                        if m_sh_inner.startswith(_channel_prefixes) and not resolved_curr.startswith(_channel_prefixes):
+                            header, _, shadow_body = m_sh_inner.partition("\n")
+                            if shadow_body.strip() == resolved_curr:
+                                continue
+                            new_inner = f"{header.strip()}\n{resolved_curr}"
+                        elif m_sh_inner != resolved_curr:
+                            new_inner = resolved_curr
+                        else:
+                            continue
                         p["text"] = re.sub(
                             r"<REQUETE_UTILISATEUR>.*?</REQUETE_UTILISATEUR>",
-                            f"<REQUETE_UTILISATEUR>\n{resolved_curr}\n</REQUETE_UTILISATEUR>",
+                            lambda _: f"<REQUETE_UTILISATEUR>\n{new_inner}\n</REQUETE_UTILISATEUR>",
                             p["text"],
                             flags=re.DOTALL,
                         )
@@ -562,21 +581,27 @@ class Orchestrator:
                     if msg_id
                     else (meta.get("_echo_user_msg_parent_id") if m is (messages[-1] if messages else None) else None)
                 )
+                is_current_draft_target = (
+                    m is (messages[-1] if messages else None)
+                    and meta.get("_echo_user_parts_draft") is not None
+                )
                 u_parts = self.user_data_manager.get_shadow(msg_id) if msg_id else None
-                if u_parts:
-                    if not (m is messages[-1] and meta.get("_echo_user_parts_draft") is not None):
-                        u_parts = self._sync_user_shadow_in_place(
-                            m, u_parts, chat_id, model_id, parent_id=u_parent_id
+                if is_current_draft_target:
+                    u_parts = ensure_gemini_parts(meta.get("_echo_user_parts_draft"), model_id, self.model_origin)
+                    if msg_id and updated_at and u_parts:
+                        self.user_data_manager.save_shadow(
+                            msg_id, updated_at, u_parts, chat_id, "user", parent_id=u_parent_id
                         )
+                elif u_parts:
+                    u_parts = self._sync_user_shadow_in_place(
+                        m, u_parts, chat_id, model_id, parent_id=u_parent_id
+                    )
                 else:
-                    if m is messages[-1] and meta.get("_echo_user_parts_draft") is not None:
-                        u_parts = ensure_gemini_parts(meta.get("_echo_user_parts_draft"), model_id, self.model_origin)
-                    else:
-                        content = m.get("content") or ""
-                        u_parts = ensure_gemini_parts(content, model_id, self.model_origin)
-                        for p in u_parts:
-                            if "text" in p and "<REQUETE_UTILISATEUR>" not in p["text"] and not p["text"].strip().startswith("<artifact"):
-                                p["text"] = f"<REQUETE_UTILISATEUR>\n{p['text']}\n</REQUETE_UTILISATEUR>"
+                    content = m.get("content") or ""
+                    u_parts = ensure_gemini_parts(content, model_id, self.model_origin)
+                    for p in u_parts:
+                        if "text" in p and "<REQUETE_UTILISATEUR>" not in p["text"] and not p["text"].strip().startswith("<artifact"):
+                            p["text"] = f"<REQUETE_UTILISATEUR>\n{p['text']}\n</REQUETE_UTILISATEUR>"
                     u_parts = ensure_gemini_parts(u_parts, model_id, self.model_origin)
                     if msg_id and updated_at and u_parts:
                         self.user_data_manager.save_shadow(
@@ -746,7 +771,7 @@ class Orchestrator:
         # --- SATURATION ET TRONCATURE ---
         if events:
             size = estimate_token_size(final_contents)
-            max_tokens = getattr(self.valves, "MAX_CONTEXT_SIZE", ECHO_MAX_CONTEXT_SIZE)
+            max_tokens = ECHO_MAX_CONTEXT_SIZE
 
             if size > max_tokens * CONTEXT_WARNING_THRESHOLD:
                 await events.toast("⚠️ Approche de la limite contextuelle. Migration de session recommandée (Action 'Poursuivre dans une nouvelle conversation').", "warning", "ECHO V5")
@@ -970,7 +995,6 @@ class StreamProcessor:
 class Pipe:
     class Valves(BaseModel):
         DEBUG_MODE: bool = Field(default=False, description="Active le mode de débogage avancé (logs détaillés dans data_dir).")
-        MAX_CONTEXT_SIZE: int = Field(default=1048576, description="Taille maximale du contexte absorbable en tokens.")
 
     class UserValves(BaseModel):
         COGNITIVE_MODE: Literal["AUTO", "MANUAL"] = Field(
@@ -981,7 +1005,15 @@ class Pipe:
             default="MODEL_ATHENA",
             description="Cible : plafond en AUTO, forcé en MANUAL."
         )
+        THINKING_POLICY: Literal["DEFAULT", "CUT", "BOOST", "MAX"] = Field(
+            default="DEFAULT",
+            description="Effort de réflexion de l'orchestrateur : DEFAULT (nominal), CUT (-1 cran), BOOST (+1 cran), MAX (maximum supporté)."
+        )
         ENABLE_PAID_CREDITS: bool = Field(default=False, description="Autoriser les crédits Google One AI (OAuth2).")
+        API_PRIORITY: API_SERVICE_TIER_LITERAL = Field(
+            default=API_SERVICE_TIER_DEFAULT,
+            description="Priorité API : FLEX (hors pic), STANDARD (normal), PRIORITY (haute priorité)."
+        )
         MAX_CASCADE_ATTEMPTS: int = Field(default=5, ge=3, le=10, description="Cascades maximales par tour.")
         ECHO_AUTO_CONTINUE_MAX: int = Field(default=2, ge=1, le=10, description="Relances max sur interruption (MAX_TOKENS).")
 
@@ -1023,10 +1055,11 @@ class Pipe:
                         "parts": parts
                     })
 
-            generation_config = {
-                "maxOutputTokens": 8192,
-                "thinkingConfig": {"thinkingLevel": "low"},
-            }
+            generation_config = get_generation_config(
+                MODEL_ZEPHYR,
+                override_thinking=ECHO_THINKING_LIGHT_TASK,
+            )
+            generation_config["maxOutputTokens"] = 8192
             task_id = str(safe_metadata.get("task", ""))
             if "." in task_id:
                 task_id = task_id.split(".")[-1].lower()
@@ -1049,7 +1082,15 @@ class Pipe:
                         user_tag_objs = await Tags.get_tags_by_user_id(user_id) if hasattr(Tags, "get_tags_by_user_id") else []
                         known_user_tags = [t.name for t in user_tag_objs]
                     if chat_id and user_id:
-                        chat_obj = await Chats.get_chat_by_id_and_user_id(chat_id, user_id) if hasattr(Chats, "get_chat_by_id_and_user_id") else None
+                        chat_obj = None
+                        if hasattr(Chats, "get_chat_metadata_by_id"):
+                            meta_obj = await Chats.get_chat_metadata_by_id(chat_id)
+                            if meta_obj is not None and hasattr(meta_obj, "user_id") and hasattr(meta_obj, "meta"):
+                                chat_obj = meta_obj if getattr(meta_obj, "user_id", None) == user_id else None
+                            elif hasattr(Chats, "get_chat_by_id_and_user_id"):
+                                chat_obj = await Chats.get_chat_by_id_and_user_id(chat_id, user_id)
+                        elif hasattr(Chats, "get_chat_by_id_and_user_id"):
+                            chat_obj = await Chats.get_chat_by_id_and_user_id(chat_id, user_id)
                         current_chat_tags = (chat_obj.meta or {}).get("tags", []) if chat_obj else []
                 except Exception as tag_ctx_err:
                     log.warning(f"[ECHO-ORCHESTRATOR] Impossible de charger le contexte tags: {tag_ctx_err}")
@@ -1113,646 +1154,672 @@ class Pipe:
         # Injection politiques Pipe → __metadata__ (non propagé aux outils par OWUI, conservé pour usage interne pipe)
         if __metadata__ is None:
             __metadata__ = {}
-        model_policy = f"{user_valves.COGNITIVE_MODE}:{user_valves.COGNITIVE_MODEL}"
-        __metadata__["_echo_model_policy"] = model_policy
-        __metadata__["_echo_enable_paid_credits"] = user_valves.ENABLE_PAID_CREDITS
+        chan_ctx = resolve_active_channel_context(__user__["id"], chat_id, __metadata__)
+        chan_token = ECHO_CHANNEL_CONTEXT.set(chan_ctx) if chan_ctx else None
+        try:
+            model_policy = f"{user_valves.COGNITIVE_MODE}:{user_valves.COGNITIVE_MODEL}"
+            __metadata__["_echo_model_policy"] = model_policy
+            __metadata__["_echo_enable_paid_credits"] = user_valves.ENABLE_PAID_CREDITS
 
-        # -----------------------------------------------------------------------
-        # INJECTION DES OUTILS (bridge __tools__ → _TOOLS_CACHE)
-        # -----------------------------------------------------------------------
-        # OWUI injecte __tools__ dans le Pipe sous deux formes selon la version :
-        #   1. dict {fn_name: {tool_id, callable, spec, metadata}}  ← observé en production
-        #   2. list[ToolUserModel] avec attribut .specs             ← doc officielle
-        #      Contient les specs OpenAI mais PAS les callables.
-        #
-        # Dans le cas 1 (dict), on stocke dans _TOOLS_CACHE[chat_id] pour que
-        # agent_engine_tool puisse y accéder sans passer par __metadata__.
-        # Dans le cas 2 (list), on extrait les specs pour construire _echo_body_tools,
-        # mais les callables devront être reconstruits via sys.modules dans agent_engine_tool.
-        import logging as _plog
-        _log_pipe = _plog.getLogger("echo.pipe")
+            # -----------------------------------------------------------------------
+            # INJECTION DES OUTILS (bridge __tools__ → _TOOLS_CACHE)
+            # -----------------------------------------------------------------------
+            # OWUI injecte __tools__ dans le Pipe sous deux formes selon la version :
+            #   1. dict {fn_name: {tool_id, callable, spec, metadata}}  ← observé en production
+            #   2. list[ToolUserModel] avec attribut .specs             ← doc officielle
+            #      Contient les specs OpenAI mais PAS les callables.
+            #
+            # Dans le cas 1 (dict), on stocke dans _TOOLS_CACHE[chat_id] pour que
+            # agent_engine_tool puisse y accéder sans passer par __metadata__.
+            # Dans le cas 2 (list), on extrait les specs pour construire _echo_body_tools,
+            # mais les callables devront être reconstruits via sys.modules dans agent_engine_tool.
+            import logging as _plog
+            _log_pipe = _plog.getLogger("echo.pipe")
 
-        if isinstance(__tools__, dict) and __tools__:
-            # Cas 1 — dict avec callables (production ECHO)
-            __metadata__["_echo_tools_dict"] = __tools__          # Conservé pour compatibilité
-            __metadata__["_echo_body_tools"] = [                  # Specs format OpenAI
-                {"type": "function", "function": v["spec"]}
-                for v in __tools__.values()
-                if isinstance(v, dict) and "spec" in v
-            ]
-            # Bridge principal : stockage dans le cache module-level
-            if chat_id:
-                register_chat_tools(chat_id, __tools__)
-                _log_pipe.debug("_TOOLS_CACHE[%s] = %d outils", chat_id, len(__tools__))
-
-        elif isinstance(__tools__, list) and __tools__:
-            # Cas 2 — list[ToolUserModel] sans callables
-            __metadata__["_echo_tools_dict"] = {}
-            _specs: list = []
-            for _tm in __tools__:
-                for _sp in (getattr(_tm, "specs", None) or (_tm.get("specs") if isinstance(_tm, dict) else []) or []):
-                    _specs.append({"type": "function", "function": _sp})
-            __metadata__["_echo_body_tools"] = _specs
-
-        else:
-            # Aucun outil injecté (modèle sans outils associés ou fallback OpenAI)
-            __metadata__["_echo_tools_dict"] = {}
-            __metadata__["_echo_body_tools"] = body.get("tools", [])
-
-        # Rafraîchissement des closures de tour sur les callables cachés dans _TOOLS_CACHE[chat_id]
-        if chat_id and chat_id in _TOOLS_CACHE and isinstance(_TOOLS_CACHE[chat_id], dict):
-            fresh_closures = {
-                "__user__": __user__,
-                "__metadata__": __metadata__,
-                "__event_emitter__": __event_emitter__,
-                "__event_call__": __event_call__ or kwargs.get("__event_call__"),
-            }
-            register_chat_tools(chat_id, None, fresh_closures=fresh_closures)
-
-        # Log diagnostic (DEBUG uniquement, ne pas laisser en WARNING en production)
-        if isinstance(__tools__, dict):
-            _tools_info = f"dict({len(__tools__)} keys) — sample: {list(__tools__.keys())[:3]}"
-        elif isinstance(__tools__, list):
-            _first_type = type(__tools__[0]).__name__ if __tools__ else "empty"
-            _tools_info = f"list({len(__tools__)} items, item[0]={_first_type})"
-        else:
-            _tools_info = f"{type(__tools__).__name__}: {__tools__}"
-        _log_pipe.debug(
-            "pipe [tools]: %s | _body_tools=%s | cache=%s",
-            _tools_info,
-            len(__metadata__.get("_echo_body_tools", [])),
-            len(_TOOLS_CACHE.get(chat_id, {})),
-        )
-
-        # Persistance identity.db → lu par clamp_model() côté outils (fallback SQLite)
-        _settings = EchoStateManager(user_id=__user__["id"])
-        _settings.save_setting("model_policy", model_policy)
-        _settings.save_setting("enable_paid_credits", str(user_valves.ENABLE_PAID_CREDITS))
-
-        # Résolution du Registre des Fournisseurs d'Accès (Cache local pour ce tour de pipe)
-        echo_auth = EchoAuth(user_id=__user__["id"])
-        auth_providers = await echo_auth.get_ordered_auth_providers(__user__["id"])
-
-        if not auth_providers:
-            yield (
-                "🔐 **Authentification LLM Requise**\n\n"
-                "Aucun fournisseur d'accès Google (OAuth2 Code Assist ou clé API AI Studio) n'est configuré pour votre compte.\n\n"
-                "Veuillez ouvrir **Paramètres > Profil > Authentification LLM** pour connecter votre compte Google ou enregistrer une clé API."
-            )
-            return
-
-        # --- [NOUVEAU] ROUTAGE DYNAMIQUE (Fluctuation Continue) ---
-        is_auto = user_valves.COGNITIVE_MODE == "AUTO"
-        selected_model = user_valves.COGNITIVE_MODEL
-        last_model = orch.user_data_manager.get_last_active_model()
-
-        # Reverse-lookup (Auto-heal SQLite)
-        if last_model and last_model != "aucun" and last_model not in ECHO_MODELS_REGISTRY:
-            _found_model = False
-            for logical_key, config in ECHO_MODELS_REGISTRY.items():
-                if last_model in [config.get("ai_studio_id"), config.get("ca_model_id")]:
-                    last_model = logical_key
-                    _found_model = True
-                    break
-            if not _found_model:
-                last_model = MODEL_ZEPHYR  # Fallback sécurisé pour les orphelins
-
-        def _get_ui_display(model_key: str) -> str:
-            config = ECHO_MODELS_REGISTRY.get(model_key, {})
-            ai_id = config.get("ai_studio_id")
-            ca_id = config.get("ca_model_id")
-            if ai_id and ca_id and ai_id != ca_id:
-                tech_str = f"{ai_id} | {ca_id}"
-            else:
-                tech_str = ai_id or ca_id or ""
-            return f"{model_key} [{tech_str}]" if tech_str else model_key
-
-        incoming_msgs = body.get("messages", [])
-        is_tool_continuation = bool(incoming_msgs and incoming_msgs[-1].get("role") == "tool")
-
-        if is_tool_continuation:
-            # Sous-tour d'outil : Le modèle actif poursuit le traitement de son propre outil.
-            # L'origine du tour utilisateur est préservée via le Verrou de Tour (interdiction d'écraser avec last_model).
-            target_model = (last_model or MODEL_ZEPHYR) if is_auto else selected_model
-            saved_turn_origin = orch.user_data_manager.state_manager.get_session_setting("turn_origin_model")
-            origine_model = saved_turn_origin if saved_turn_origin else (last_model or "aucun")
-        elif is_auto:
-            # Nouveau tour utilisateur : Calcul normal de la cible et fixation du Verrou de Tour
-            ceiling = selected_model
-            if last_model and last_model != "aucun":
-                # Clamping dynamique via la hiérarchie du SSOT
-                last_hierarchy = ECHO_MODELS_REGISTRY.get(last_model, {}).get("hierarchy")
-                ceiling_hierarchy = ECHO_MODELS_REGISTRY.get(ceiling, {}).get("hierarchy")
-                last_hierarchy = last_hierarchy if last_hierarchy is not None else -1
-                ceiling_hierarchy = ceiling_hierarchy if ceiling_hierarchy is not None else -1
-                if last_hierarchy > ceiling_hierarchy:
-                    target_model = ceiling
-                else:
-                    target_model = last_model
-                origine_model = last_model
-                await events.status(f"🧠  Reprise du contexte ({_get_ui_display(target_model)})...")
-            else:
-                target_model = MODEL_ZEPHYR
-                origine_model = "aucun"
-                await events.status(f"🧠  Initialisation de session ({_get_ui_display(MODEL_ZEPHYR)})...")
-            # Enregistrement du Verrou de Tour pour les sous-tours d'outils subséquents
-            orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", origine_model)
-        else:
-            target_model = selected_model
-            origine_model = last_model if last_model else "aucun"
-            orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", origine_model)
-            await events.status(f"Model Fixé : {_get_ui_display(target_model)}")
-
-        # L'origine est passée à l'Orchestrateur pour la résolution des placeholders
-        orch.model_origin = origine_model
-
-        # Reconstruction contexte (Bit-Perfect)
-        context = await orch.prepare_context(body, chat_id, target_model, __metadata__, events)
-
-        if target_model and origine_model and target_model != origine_model and origine_model != "aucun":
-            orch._mutate_context_identity(context, target_model, origine_model)
-
-        # --- [NOUVEAU] CONFIGURATION CASCADE ---
-        allowed_for_policy = get_allowed_models(model_policy)
-
-        max_cascade_attempts = user_valves.MAX_CASCADE_ATTEMPTS
-        cascade_attempt = 0
-        # [AUTO-CONTINUE] Initialisation des compteurs de relance pour sécuriser la boucle de génération
-        max_auto_continue = user_valves.ECHO_AUTO_CONTINUE_MAX
-        auto_continue_attempts = 0
-        cumulative_usage_stats = {"promptTokenCount": 0, "cachedContentTokenCount": 0, "candidatesTokenCount": 0, "totalTokenCount": 0}
-
-        # [NOUVEAU] HISTORIQUE DE CASCADE POUR SUTURE & SHADOW
-        cascade_history = []
-        meta_init = {**(__metadata__ or {}), **body.get("metadata", {})}
-        user_msg_id = meta_init.get("_echo_user_msg_id") or meta_init.get("user_message_id")
-        asst_msg_id = kwargs.get("__message_id__") or meta_init.get("message_id")
-        suture_msg_id = asst_msg_id or user_msg_id
-        ECHO_TURN_CONTEXT.set({
-            "chat_id": chat_id,
-            "user_message_id": user_msg_id,
-            "assistant_message_id": asst_msg_id,
-        })
-        failed_models_this_turn = set()
-        applied_model = target_model
-        is_fallback_cascade = False
-        last_emitted_model: Optional[str] = None
-
-        while cascade_attempt < max_cascade_attempts:
-            cascade_attempt += 1
-
-            # 0. Diffusion temps réel du modèle actif vers la pastille UI
-            if target_model and target_model != last_emitted_model:
-                last_emitted_model = target_model
-                if chat_id:
-                    try:
-                        from echo_window_manager import get_window_manager
-                        await get_window_manager().broadcast_active_model(
-                            __user__["id"], chat_id, target_model
-                        )
-                    except Exception:
-                        pass
-
-            # 1. Synchronisation de l'AEC d'identité si le modèle actif a divergé
-            if target_model != applied_model:
-                orch._mutate_context_identity(context, target_model, applied_model)
-                applied_model = target_model
-
-            # 2. Drainage des directives et événements système en attente
-            from echo_aec import EchoAEC
-            aec_directive_xml, drained_raw = EchoAEC.drain_pending_directives(orch.user_data_manager.state_manager)
-            if aec_directive_xml:
-                directive_part = [{"text": aec_directive_xml}]
-                directive_msg = {"role": "user", "parts": directive_part}
-                context.append(directive_msg)
-                cascade_history.append(directive_msg)
-
-            # --- [NOUVEAU] RÉSOLUTION DYNAMIQUE DES INSTRUCTIONS SYSTÈME ---
-            sys_instr_raw = "\n".join([m.get("content") or "" for m in body.get("messages", []) if m.get("role") == "system"]) or "Le Modèle est ECHO."
-            sys_instr_raw = load_assembled_system_prompt(fallback_raw=sys_instr_raw)
-            resolved_sys = resolve_placeholders(sys_instr_raw, target_model, orch.model_origin)
-            sys_instr = {"parts": [{"text": resolved_sys}]}
-
-            gen_config = get_generation_config(
-                target_model,
-                is_fallback_cascade=is_fallback_cascade,
-                include_thoughts=True,
-            )
-
-            payload = {
-                "contents": context,
-                "systemInstruction": sys_instr,
-                "generationConfig": gen_config
-            }
-
-            tools = convert_owui_tools(body.get("tools"), model_policy)
-
-            # --- [NOUVEAU] INJECTION OUTIL CHANGEMENT COGNITIF (BIDIRECTIONNEL) ---
-            if is_auto:
-                target_identity = get_model_identity(target_model)
-                failed_identities = {get_model_identity(fm) for fm in failed_models_this_turn}
-                menu_escalade = [
-                    m for m in allowed_for_policy
-                    if m != target_identity and m not in failed_identities
+            if isinstance(__tools__, dict) and __tools__:
+                # Cas 1 — dict avec callables (production ECHO)
+                __metadata__["_echo_tools_dict"] = __tools__          # Conservé pour compatibilité
+                __metadata__["_echo_body_tools"] = [                  # Specs format OpenAI
+                    {"type": "function", "function": v["spec"]}
+                    for v in __tools__.values()
+                    if isinstance(v, dict) and "spec" in v
                 ]
+                # Bridge principal : stockage dans le cache module-level
+                if chat_id:
+                    register_chat_tools(chat_id, __tools__)
+                    _log_pipe.debug("_TOOLS_CACHE[%s] = %d outils", chat_id, len(__tools__))
 
-                if menu_escalade:
-                    escalation_tool = {
-                        "name": "new_cognitive_level",
-                        "description": (
-                            "Outil de transition cognitive dynamique exécutant le Protocole PCD (le niveau actuel est exclu de l'enum `niveau_requis`).\n\n"
-                            "**Exclusivité d'appel d'outil** : Le Modèle doit circonscrire l'appel à `new_cognitive_level` au sein d'un appel isolé de tout autre appel parallèle à un autre outil."
-                        ),
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "niveau_requis": {
-                                    "type": "string",
-                                    "enum": menu_escalade,
-                                    "description": "Identifiant du modèle cognitif cible requis dans le contexte actuel.",
-                                },
-                                "plan_de_transfert": {
-                                    "type": "string",
-                                    "description": (
-                                        "Plan de relais Markdown à haut SNR transmis au niveau cible. DOIT structurer : "
-                                        "1) Objectif, 2) Analyse de l'état courant, 3) Amorce de stratégie, 4) Contraintes repérées."
-                                    ),
-                                },
-                                "raison": {
-                                    "type": "string",
-                                    "description": "Justification synthétique du changement de niveau cognitif.",
-                                },
-                            },
-                            "required": ["niveau_requis", "plan_de_transfert"],
-                        },
-                    }
-                    if not tools:
-                        tools = [{"functionDeclarations": []}]
-                    decl_key = "functionDeclarations" if "functionDeclarations" in tools[0] else "function_declarations"
-                    tools[0][decl_key].append(escalation_tool)
+            elif isinstance(__tools__, list) and __tools__:
+                # Cas 2 — list[ToolUserModel] sans callables
+                __metadata__["_echo_tools_dict"] = {}
+                _specs: list = []
+                for _tm in __tools__:
+                    for _sp in (getattr(_tm, "specs", None) or (_tm.get("specs") if isinstance(_tm, dict) else []) or []):
+                        _specs.append({"type": "function", "function": _sp})
+                __metadata__["_echo_body_tools"] = _specs
 
-            if tools:
-                payload["tools"] = tools
-                payload["tool_config"] = {"functionCallingConfig": {"mode": "AUTO"}}
-
-            if orch.logger:
-                orch.logger.log("google_request", payload, metadata={"cascade_attempt": cascade_attempt, "model": target_model})
-            proc = StreamProcessor(orch.user_data_manager, chat_id, events, logger=orch.logger)
-
-            # Tentative d'appel au moteur Gemini
-            try:
-                # Appel au client factorisé (Agnostique)
-                async for chunk in EchoGeminiClient.stream(
-                    target_model=target_model,
-                    payload=payload,
-                    user_id=__user__["id"],
-                    events=events,
-                    process_callback=proc.process,
-                    chat_id=chat_id,
-                    enable_paid_credits=user_valves.ENABLE_PAID_CREDITS,
-                ):
-                    # On ne yield le texte que si aucune escalade n'est en cours (Gateway Pattern)
-                    if isinstance(chunk, dict) or not proc.escalation_requested:
-                        yield chunk
-            except Exception as e:
-                log.error(f"[PipeEngine] Erreur API lors de l'appel Gemini: {e}")
-                # Payload rejeté (400) : le contexte est invalide pour TOUS les modèles.
-                # Une cascade ne peut pas corriger l'erreur et masquerait la cause réelle.
-                if isinstance(e, FatalAPIError):
-                    yield f"❌ Requête rejetée par l'API (400, payload invalide), sans cascade. ({str(e)})"
-                    break
-                # GESTION DES ÉCHECS TECHNIQUES — CASCADE DESCENDANTE
-                if is_auto and cascade_attempt < max_cascade_attempts:
-                    cascade_order = get_descending_cascade(target_model, include_start=False)
-                    if cascade_order:
-                        prev_model = target_model
-                        target_model = cascade_order[0]
-                        failed_models_this_turn.add(prev_model)
-                        is_fallback_cascade = True
-
-                        await events.status(f"⚡ {prev_model} indisponible → cascade vers {target_model}")
-                        await events.toast(f"⚡ Cascade : {prev_model} → {target_model} (erreur: {str(e)[:80]})", "warning")
-
-                        # Inscription de la directive épurée (drainée au début du tour suivant)
-                        from echo_aec import EchoAEC
-                        err_summary = str(e)[:60]
-                        msg_directive = f"Le modèle {prev_model} est indisponible ({err_summary}). Repli forcé vers {target_model}."
-                        EchoAEC.record_event(
-                            state_manager=orch.user_data_manager.state_manager,
-                            event_name=f"cascade_{prev_model}_to_{target_model}",
-                            summary=msg_directive,
-                            resource_type="aec_directive"
-                        )
-                    else:
-                        # Plus de modèle inférieur → échec terminal
-                        resume_time = datetime.now().astimezone() + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)
-                        time_str = resume_time.strftime("%H:%M:%S")
-                        yield f"❌ Cascade épuisée : tous les modèles sont indisponibles. Reprise estimée dans {ECHO_ENDPOINT_LOCK_TIMEOUT_MIN} min (vers {time_str}). ({str(e)})"
-                        break
-                    continue
-                else:
-                    yield f"❌ Erreur critique lors de la communication API : {str(e)}"
-                    break
-
-            # --- [NOUVEAU] ACCUMULATION DES TOKENS (SOUVERAINETÉ) ---
-            if proc.usage_stats:
-                # Sanctuarisation du promptTokenCount conversationnel initial :
-                # Ne pas écraser avec le prompt temporaire gonflé des cascades cognitives internes (relais, schémas).
-                if cumulative_usage_stats["promptTokenCount"] == 0:
-                    cumulative_usage_stats["promptTokenCount"] = proc.usage_stats.get("promptTokenCount", 0)
-                cumulative_usage_stats["cachedContentTokenCount"] = proc.usage_stats.get("cachedContentTokenCount", cumulative_usage_stats["cachedContentTokenCount"])
-                cumulative_usage_stats["candidatesTokenCount"] += proc.usage_stats.get("candidatesTokenCount", 0)
-                cumulative_usage_stats["totalTokenCount"] = (
-                    cumulative_usage_stats["promptTokenCount"]
-                    + cumulative_usage_stats["candidatesTokenCount"]
-                )
-
-            # --- [NOUVEAU] GESTION DE LA CASCADE ---
-            if is_auto and proc.escalation_requested:
-                req = proc.escalation_requested
-                target_req = req.get("niveau_requis")
-
-                # Mapping explicite pour gérer la montée ET la redescente
-                new_target = get_model_identity(target_req)
-
-                if not new_target or new_target == "UNKNOWN":
-                    sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                    valid_choices = ", ".join(allowed_for_policy)
-                    # Signalement d'erreur de paramètre au modèle actuel
-                    context.append({
-                        "role": "model",
-                        "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
-                    })
-                    context.append({
-                        "role": "user",
-                        "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "message": f"ERREUR : Niveau '{target_req}' inconnu. Le Modèle DOIT choisir parmi {valid_choices}."}, "id": sys_tc_id}}]
-                    })
-                    continue
-
-                # Vérification des droits (Valve)
-                if new_target not in allowed_for_policy:
-                    await events.status(f"⚠️  Transfert vers {new_target} refusé (Plafond {selected_model}).")
-                    sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                    # Signalement de refus au modèle actuel
-                    context.append({
-                        "role": "model",
-                        "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
-                    })
-                    context.append({
-                        "role": "user",
-                        "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": target_req, "model_used": target_model, "warning": f"{target_req} unavailable (policy)", "message": f"Transfert vers {target_req} refusé. Le Modèle DOIT traiter la requête avec {target_model}."}, "id": sys_tc_id}}]
-                    })
-                    continue  # On reboucle avec le MÊME target_model
-
-                if new_target == target_model:
-                    sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                    await events.status(f"⚠️ï¸  Auto-transfert annulé ({target_req}).")
-                    context.append({
-                        "role": "model",
-                        "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
-                    })
-                    context.append({
-                        "role": "user",
-                        "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": target_req, "model_used": target_model, "warning": "Déjà sur le modèle", "message": f"ERREUR : Le système est déjà sur le modèle {target_req}. Le Modèle DOIT poursuivre sa tâche."}, "id": sys_tc_id}}]
-                    })
-                    continue
-
-                await events.status(f"🚀 Transfert cognitif vers {_get_ui_display(new_target)}...")
-
-                if proc.captured_sig:
-                    orch.user_data_manager.save_call_bridge(f"esc-{secrets.token_hex(4)}", proc.captured_sig, "new_cognitive_level", req, message_id=suture_msg_id)
-
-                plan_md = req.get("plan_de_transfert", "Exécution du relais.")
-
-                # 1. Mutation Chirurgicale de l'identité dans le contexte
-                orch._mutate_context_identity(context, new_target, target_model)
-                # Mise à jour du Verrou de Tour : l'ancien modèle devient l'origine scellée pour la suite du tour
-                orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", target_model)
-
-                # 2. Suture Sémantique (Relais Protocolé avec réinjection signée du texte précédent)
-                sig_to_apply = proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION
-                model_parts = []
-                if proc.accumulated_text:
-                    model_parts.append({"text": proc.accumulated_text})
-
-                sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                model_parts.append({"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}})
-
-                # Récupération des appels parallèles orphelins
-                if proc.accumulated_calls:
-                    for c in proc.accumulated_calls:
-                        call_part = {"name": c["name"], "args": c["args"]}
-                        if "id" in c:
-                            call_part["id"] = c["id"]
-                        model_parts.append({"functionCall": call_part})
-
-                # Injection de la thoughtSignature requise par l'API Gemini 3+
-                # Selon la spec, pour des appels parallèles, seul le PREMIER functionCall doit recevoir la signature.
-                # (https://ai.google.dev/gemini-api/docs/thinking#signatures)
-                attach_thought_signature(model_parts, sig_to_apply)
-
-                # [NOUVEAU] INDEXATION INTERMÉDIAIRE (SUTURE)
-                model_msg = {"role": "model", "parts": model_parts}
-                cascade_history.append(model_msg)
-
-                # Structure status alignée sur wrap_tool_output (KEYs uniquement)
-                escalation_status = {
-                    "status": "success",
-                    "model_requested": target_req,
-                    "model_used": target_req,  # À ce stade l'escalade est approuvée (clamping fait en amont)
-                }
-                msg = f"Transfert effectué vers {target_req}."
-                if proc.accumulated_text and proc.accumulated_text.strip():
-                    msg += (
-                        " Le préambule textuel précédent a déjà été affiché à l'Utilisateur : "
-                        "Le Modèle DOIT poursuivre directement le traitement de la requête sans répéter les salutations ni l'annonce de transition."
-                    )
-                user_resp_parts = [{"functionResponse": {"name": "new_cognitive_level", "response": {**escalation_status, "message": msg, "plan": plan_md}, "id": sys_tc_id}}]
-
-                # Annulation formelle des appels parallèles orphelins pour préserver le schéma strict
-                if proc.accumulated_calls:
-                    for c in proc.accumulated_calls:
-                        cancel_resp = {
-                            "name": c["name"],
-                            "response": {"status": "error", "message": "Exécution annulée (Adaptation cognitive prioritaire). Le Modèle DOIT relancer cet outil."},
-                        }
-                        if "id" in c:
-                            cancel_resp["id"] = c["id"]
-                        user_resp_parts.append({"functionResponse": cancel_resp})
-
-                user_msg = {"role": "user", "parts": user_resp_parts}
-                cascade_history.append(user_msg)
-
-                context.append(model_msg)
-                context.append(user_msg)
-
-                target_model = new_target
-                orch.user_data_manager.save_session_setting("last_model_id", target_model)
-                applied_model = new_target
-                is_fallback_cascade = False
-                continue
             else:
-                # [NOUVEAU] INDEXATION FINALE (SUTURE)
-                orch.user_data_manager.save_session_setting("last_model_id", target_model)
-                sig_to_apply = proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION
-                model_parts = []
-                if proc.accumulated_text:
-                    model_parts.append({"text": proc.accumulated_text})
-                if proc.accumulated_calls:
-                    for c in proc.accumulated_calls:
-                        call_part = {"name": c["name"], "args": c["args"]}
-                        if "id" in c:
-                            call_part["id"] = c["id"]
-                        model_parts.append({"functionCall": call_part})
+                # Aucun outil injecté (modèle sans outils associés ou fallback OpenAI)
+                __metadata__["_echo_tools_dict"] = {}
+                __metadata__["_echo_body_tools"] = body.get("tools", [])
 
-                if model_parts:
+            if chan_ctx:
+                __metadata__["_echo_body_tools"] = filter_tools_for_channel(
+                    __metadata__.get("_echo_body_tools"), chan_ctx
+                ) or []
+
+            # Rafraîchissement des closures de tour sur les callables cachés dans _TOOLS_CACHE[chat_id]
+            if chat_id and chat_id in _TOOLS_CACHE and isinstance(_TOOLS_CACHE[chat_id], dict):
+                fresh_closures = {
+                    "__user__": __user__,
+                    "__metadata__": __metadata__,
+                    "__event_emitter__": __event_emitter__,
+                    "__event_call__": __event_call__ or kwargs.get("__event_call__"),
+                }
+                register_chat_tools(chat_id, None, fresh_closures=fresh_closures)
+
+            # Log diagnostic (DEBUG uniquement, ne pas laisser en WARNING en production)
+            if isinstance(__tools__, dict):
+                _tools_info = f"dict({len(__tools__)} keys) — sample: {list(__tools__.keys())[:3]}"
+            elif isinstance(__tools__, list):
+                _first_type = type(__tools__[0]).__name__ if __tools__ else "empty"
+                _tools_info = f"list({len(__tools__)} items, item[0]={_first_type})"
+            else:
+                _tools_info = f"{type(__tools__).__name__}: {__tools__}"
+            _log_pipe.debug(
+                "pipe [tools]: %s | _body_tools=%s | cache=%s",
+                _tools_info,
+                len(__metadata__.get("_echo_body_tools", [])),
+                len(_TOOLS_CACHE.get(chat_id, {})),
+            )
+
+            # Persistance identity.db → lu par clamp_model() côté outils (fallback SQLite)
+            if not (chan_ctx and chan_ctx.get("role") == "echo_0"):
+                _settings = EchoStateManager(user_id=__user__["id"])
+                _settings.save_setting("model_policy", model_policy)
+                _settings.save_setting("enable_paid_credits", str(user_valves.ENABLE_PAID_CREDITS))
+                _settings.save_setting(API_SERVICE_TIER_SETTING_KEY, user_valves.API_PRIORITY)
+
+            # Résolution du Registre des Fournisseurs d'Accès (Cache local pour ce tour de pipe)
+            echo_auth = EchoAuth(user_id=__user__["id"])
+            auth_providers = await echo_auth.get_ordered_auth_providers(__user__["id"])
+
+            if not auth_providers:
+                yield (
+                    "🔐 **Authentification LLM Requise**\n\n"
+                    "Aucun fournisseur d'accès Google (OAuth2 Code Assist ou clé API AI Studio) n'est configuré pour votre compte.\n\n"
+                    "Veuillez ouvrir **Paramètres > Profil > Authentification LLM** pour connecter votre compte Google ou enregistrer une clé API."
+                )
+                return
+
+            # --- [NOUVEAU] ROUTAGE DYNAMIQUE (Fluctuation Continue) ---
+            is_auto = user_valves.COGNITIVE_MODE == "AUTO"
+            selected_model = user_valves.COGNITIVE_MODEL
+            last_model = orch.user_data_manager.get_last_active_model()
+
+            # Reverse-lookup (Auto-heal SQLite)
+            if last_model and last_model != "aucun" and last_model not in ECHO_MODELS_REGISTRY:
+                _found_model = False
+                for logical_key, config in ECHO_MODELS_REGISTRY.items():
+                    if last_model in [config.get("ai_studio_id"), config.get("ca_model_id")]:
+                        last_model = logical_key
+                        _found_model = True
+                        break
+                if not _found_model:
+                    last_model = MODEL_ZEPHYR  # Fallback sécurisé pour les orphelins
+
+            def _get_ui_display(model_key: str, is_fallback: bool = False) -> str:
+                config = ECHO_MODELS_REGISTRY.get(model_key, {})
+                ai_id = config.get("ai_studio_id")
+                eff_thinking = resolve_thinking_level(
+                    model_key,
+                    override_thinking=ECHO_CHANNEL_THINKING_LEVEL if chan_ctx else None,
+                    thinking_policy=None if chan_ctx else user_valves.THINKING_POLICY,
+                    is_fallback_cascade=is_fallback,
+                )
+                eff_priority = (
+                    getattr(user_valves, "API_PRIORITY", None) or API_SERVICE_TIER_DEFAULT
+                ).strip().lower()
+                tech_str = " · ".join(p for p in (ai_id, eff_thinking) if p)
+                if eff_priority:
+                    tech_str = f"{tech_str} - {eff_priority}" if tech_str else eff_priority
+                return f"{model_key} [{tech_str}]" if tech_str else model_key
+
+            incoming_msgs = body.get("messages", [])
+            is_tool_continuation = bool(incoming_msgs and incoming_msgs[-1].get("role") == "tool")
+
+            if is_tool_continuation:
+                # Sous-tour d'outil : Le modèle actif poursuit le traitement de son propre outil.
+                # L'origine du tour utilisateur est préservée via le Verrou de Tour (interdiction d'écraser avec last_model).
+                target_model = (last_model or MODEL_ZEPHYR) if is_auto else selected_model
+                saved_turn_origin = orch.user_data_manager.state_manager.get_session_setting("turn_origin_model")
+                origine_model = saved_turn_origin if saved_turn_origin else (last_model or "aucun")
+            elif is_auto:
+                # Nouveau tour utilisateur : Calcul normal de la cible et fixation du Verrou de Tour
+                ceiling = selected_model
+                if last_model and last_model != "aucun":
+                    # Clamping dynamique via la hiérarchie du SSOT
+                    last_hierarchy = ECHO_MODELS_REGISTRY.get(last_model, {}).get("hierarchy")
+                    ceiling_hierarchy = ECHO_MODELS_REGISTRY.get(ceiling, {}).get("hierarchy")
+                    last_hierarchy = last_hierarchy if last_hierarchy is not None else -1
+                    ceiling_hierarchy = ceiling_hierarchy if ceiling_hierarchy is not None else -1
+                    if last_hierarchy > ceiling_hierarchy:
+                        target_model = ceiling
+                    else:
+                        target_model = last_model
+                    origine_model = last_model
+                    await events.status(f"🧠  Reprise du contexte ({_get_ui_display(target_model)})...")
+                else:
+                    target_model = MODEL_ZEPHYR
+                    origine_model = "aucun"
+                    await events.status(f"🧠  Initialisation de session ({_get_ui_display(MODEL_ZEPHYR)})...")
+                # Enregistrement du Verrou de Tour pour les sous-tours d'outils subséquents
+                orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", origine_model)
+            else:
+                target_model = selected_model
+                origine_model = last_model if last_model else "aucun"
+                orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", origine_model)
+                await events.status(f"Model Fixé : {_get_ui_display(target_model)}")
+
+            # L'origine est passée à l'Orchestrateur pour la résolution des placeholders
+            orch.model_origin = origine_model
+
+            # Reconstruction contexte (Bit-Perfect)
+            context = await orch.prepare_context(body, chat_id, target_model, __metadata__, events)
+
+            if target_model and origine_model and target_model != origine_model and origine_model != "aucun":
+                orch._mutate_context_identity(context, target_model, origine_model)
+
+            # --- [NOUVEAU] CONFIGURATION CASCADE ---
+            allowed_for_policy = get_allowed_models(model_policy)
+
+            max_cascade_attempts = user_valves.MAX_CASCADE_ATTEMPTS
+            cascade_attempt = 0
+            # [AUTO-CONTINUE] Initialisation des compteurs de relance pour sécuriser la boucle de génération
+            max_auto_continue = user_valves.ECHO_AUTO_CONTINUE_MAX
+            auto_continue_attempts = 0
+            cumulative_usage_stats = {"promptTokenCount": 0, "cachedContentTokenCount": 0, "candidatesTokenCount": 0, "totalTokenCount": 0}
+
+            # [NOUVEAU] HISTORIQUE DE CASCADE POUR SUTURE & SHADOW
+            cascade_history = []
+            meta_init = {**(__metadata__ or {}), **body.get("metadata", {})}
+            user_msg_id = meta_init.get("_echo_user_msg_id") or meta_init.get("user_message_id")
+            asst_msg_id = kwargs.get("__message_id__") or meta_init.get("message_id")
+            suture_msg_id = asst_msg_id or user_msg_id
+            ECHO_TURN_CONTEXT.set({
+                "chat_id": chat_id,
+                "user_message_id": user_msg_id,
+                "assistant_message_id": asst_msg_id,
+            })
+            failed_models_this_turn = set()
+            applied_model = target_model
+            is_fallback_cascade = False
+            last_emitted_model: Optional[str] = None
+
+            while cascade_attempt < max_cascade_attempts:
+                cascade_attempt += 1
+
+                # 0. Diffusion temps réel du modèle actif vers la pastille UI
+                if target_model and target_model != last_emitted_model:
+                    last_emitted_model = target_model
+                    if chat_id:
+                        try:
+                            from echo_window_manager import get_window_manager
+                            await get_window_manager().broadcast_active_model(
+                                __user__["id"], chat_id, target_model
+                            )
+                        except Exception:
+                            pass
+
+                # 1. Synchronisation de l'AEC d'identité si le modèle actif a divergé
+                if target_model != applied_model:
+                    orch._mutate_context_identity(context, target_model, applied_model)
+                    applied_model = target_model
+
+                # 2. Drainage des directives et événements système en attente
+                from echo_aec import EchoAEC
+                aec_directive_xml, drained_raw = EchoAEC.drain_pending_directives(orch.user_data_manager.state_manager)
+                if aec_directive_xml:
+                    directive_part = [{"text": aec_directive_xml}]
+                    directive_msg = {"role": "user", "parts": directive_part}
+                    context.append(directive_msg)
+                    cascade_history.append(directive_msg)
+
+                # --- [NOUVEAU] RÉSOLUTION DYNAMIQUE DES INSTRUCTIONS SYSTÈME ---
+                sys_instr_raw = "\n".join([m.get("content") or "" for m in body.get("messages", []) if m.get("role") == "system"]) or "Le Modèle est ECHO."
+                sys_instr_raw = load_assembled_system_prompt(fallback_raw=sys_instr_raw)
+                resolved_sys = resolve_placeholders(sys_instr_raw, target_model, orch.model_origin)
+                sys_instr = {"parts": [{"text": resolved_sys}]}
+
+                gen_config = get_generation_config(
+                    target_model,
+                    override_thinking=ECHO_CHANNEL_THINKING_LEVEL if chan_ctx else None,
+                    is_fallback_cascade=is_fallback_cascade,
+                    include_thoughts=True,
+                    thinking_policy=None if chan_ctx else user_valves.THINKING_POLICY,
+                )
+                if chan_ctx:
+                    gen_config["maxOutputTokens"] = ECHO_CHANNEL_MAX_OUTPUT_TOKENS
+
+                payload = {
+                    "contents": context,
+                    "systemInstruction": sys_instr,
+                    "generationConfig": gen_config
+                }
+
+                raw_tools = filter_tools_for_channel(body.get("tools"), chan_ctx) if chan_ctx else body.get("tools")
+                tools = convert_owui_tools(raw_tools, model_policy)
+
+                # --- [NOUVEAU] INJECTION OUTIL CHANGEMENT COGNITIF (BIDIRECTIONNEL) ---
+                if is_auto:
+                    target_identity = get_model_identity(target_model)
+                    failed_identities = {get_model_identity(fm) for fm in failed_models_this_turn}
+                    menu_escalade = [
+                        m for m in allowed_for_policy
+                        if m != target_identity and m not in failed_identities
+                    ]
+
+                    if menu_escalade:
+                        escalation_tool = {
+                            "name": "new_cognitive_level",
+                            "description": (
+                                "Outil de transition cognitive dynamique exécutant le Protocole PCD (le niveau actuel est exclu de l'enum `niveau_requis`).\n\n"
+                                "**Exclusivité d'appel d'outil** : Le Modèle doit circonscrire l'appel à `new_cognitive_level` au sein d'un appel isolé de tout autre appel parallèle à un autre outil."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "niveau_requis": {
+                                        "type": "string",
+                                        "enum": menu_escalade,
+                                        "description": "Identifiant du modèle cognitif cible requis dans le contexte actuel.",
+                                    },
+                                    "plan_de_transfert": {
+                                        "type": "string",
+                                        "description": (
+                                            "Plan de relais Markdown à haut SNR transmis au niveau cible. DOIT structurer : "
+                                            "1) Objectif, 2) Analyse de l'état courant, 3) Amorce de stratégie, 4) Contraintes repérées."
+                                        ),
+                                    },
+                                    "raison": {
+                                        "type": "string",
+                                        "description": "Justification synthétique du changement de niveau cognitif.",
+                                    },
+                                },
+                                "required": ["niveau_requis", "plan_de_transfert"],
+                            },
+                        }
+                        if not tools:
+                            tools = [{"functionDeclarations": []}]
+                        decl_key = "functionDeclarations" if "functionDeclarations" in tools[0] else "function_declarations"
+                        tools[0][decl_key].append(escalation_tool)
+
+                if tools:
+                    payload["tools"] = tools
+                    payload["tool_config"] = {"functionCallingConfig": {"mode": "AUTO"}}
+
+                if orch.logger:
+                    orch.logger.log("google_request", payload, metadata={"cascade_attempt": cascade_attempt, "model": target_model})
+                proc = StreamProcessor(orch.user_data_manager, chat_id, events, logger=orch.logger)
+
+                # Tentative d'appel au moteur Gemini
+                try:
+                    # Appel au client factorisé (Agnostique)
+                    async for chunk in EchoGeminiClient.stream(
+                        target_model=target_model,
+                        payload=payload,
+                        user_id=__user__["id"],
+                        events=events,
+                        process_callback=proc.process,
+                        chat_id=chat_id,
+                        enable_paid_credits=user_valves.ENABLE_PAID_CREDITS,
+                    ):
+                        # On ne yield le texte que si aucune escalade n'est en cours (Gateway Pattern)
+                        if isinstance(chunk, dict) or not proc.escalation_requested:
+                            yield chunk
+                except Exception as e:
+                    log.error(f"[PipeEngine] Erreur API lors de l'appel Gemini: {e}")
+                    # Payload rejeté (400) : le contexte est invalide pour TOUS les modèles.
+                    # Une cascade ne peut pas corriger l'erreur et masquerait la cause réelle.
+                    if isinstance(e, FatalAPIError):
+                        yield f"❌ Requête rejetée par l'API (400, payload invalide), sans cascade. ({str(e)})"
+                        break
+                    # GESTION DES ÉCHECS TECHNIQUES — CASCADE DESCENDANTE
+                    if is_auto and cascade_attempt < max_cascade_attempts:
+                        cascade_order = get_descending_cascade(target_model, include_start=False)
+                        if cascade_order:
+                            prev_model = target_model
+                            target_model = cascade_order[0]
+                            failed_models_this_turn.add(prev_model)
+                            is_fallback_cascade = True
+
+                            await events.status(f"⚡ {prev_model} indisponible → cascade vers {target_model}")
+                            await events.toast(f"⚡ Cascade : {prev_model} → {target_model} (erreur: {str(e)[:80]})", "warning")
+
+                            # Inscription de la directive épurée (drainée au début du tour suivant)
+                            from echo_aec import EchoAEC
+                            err_summary = str(e)[:60]
+                            msg_directive = f"Le modèle {prev_model} est indisponible ({err_summary}). Repli forcé vers {target_model}."
+                            EchoAEC.record_event(
+                                state_manager=orch.user_data_manager.state_manager,
+                                event_name=f"cascade_{prev_model}_to_{target_model}",
+                                summary=msg_directive,
+                                resource_type="aec_directive"
+                            )
+                        else:
+                            # Plus de modèle inférieur → échec terminal
+                            resume_time = datetime.now().astimezone() + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)
+                            time_str = resume_time.strftime("%H:%M:%S")
+                            yield f"❌ Cascade épuisée : tous les modèles sont indisponibles. Reprise estimée dans {ECHO_ENDPOINT_LOCK_TIMEOUT_MIN} min (vers {time_str}). ({str(e)})"
+                            break
+                        continue
+                    else:
+                        yield f"❌ Erreur critique lors de la communication API : {str(e)}"
+                        break
+
+                # --- [NOUVEAU] ACCUMULATION DES TOKENS (SOUVERAINETÉ) ---
+                if proc.usage_stats:
+                    # Sanctuarisation du promptTokenCount conversationnel initial :
+                    # Ne pas écraser avec le prompt temporaire gonflé des cascades cognitives internes (relais, schémas).
+                    if cumulative_usage_stats["promptTokenCount"] == 0:
+                        cumulative_usage_stats["promptTokenCount"] = proc.usage_stats.get("promptTokenCount", 0)
+                    cumulative_usage_stats["cachedContentTokenCount"] = proc.usage_stats.get("cachedContentTokenCount", cumulative_usage_stats["cachedContentTokenCount"])
+                    cumulative_usage_stats["candidatesTokenCount"] += proc.usage_stats.get("candidatesTokenCount", 0)
+                    cumulative_usage_stats["totalTokenCount"] = (
+                        cumulative_usage_stats["promptTokenCount"]
+                        + cumulative_usage_stats["candidatesTokenCount"]
+                    )
+
+                # --- [NOUVEAU] GESTION DE LA CASCADE ---
+                if is_auto and proc.escalation_requested:
+                    req = proc.escalation_requested
+                    target_req = req.get("niveau_requis")
+
+                    # Mapping explicite pour gérer la montée ET la redescente
+                    new_target = get_model_identity(target_req)
+
+                    if not new_target or new_target == "UNKNOWN":
+                        sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
+                        valid_choices = ", ".join(allowed_for_policy)
+                        # Signalement d'erreur de paramètre au modèle actuel
+                        context.append({
+                            "role": "model",
+                            "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
+                        })
+                        context.append({
+                            "role": "user",
+                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "message": f"ERREUR : Niveau '{target_req}' inconnu. Le Modèle DOIT choisir parmi {valid_choices}."}, "id": sys_tc_id}}]
+                        })
+                        continue
+
+                    # Vérification des droits (Valve)
+                    if new_target not in allowed_for_policy:
+                        await events.status(f"⚠️  Transfert vers {new_target} refusé (Plafond {selected_model}).")
+                        sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
+                        # Signalement de refus au modèle actuel
+                        context.append({
+                            "role": "model",
+                            "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
+                        })
+                        context.append({
+                            "role": "user",
+                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": target_req, "model_used": target_model, "warning": f"{target_req} unavailable (policy)", "message": f"Transfert vers {target_req} refusé. Le Modèle DOIT traiter la requête avec {target_model}."}, "id": sys_tc_id}}]
+                        })
+                        continue  # On reboucle avec le MÊME target_model
+
+                    if new_target == target_model:
+                        sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
+                        await events.status(f"⚠️ï¸  Auto-transfert annulé ({target_req}).")
+                        context.append({
+                            "role": "model",
+                            "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
+                        })
+                        context.append({
+                            "role": "user",
+                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": target_req, "model_used": target_model, "warning": "Déjà sur le modèle", "message": f"ERREUR : Le système est déjà sur le modèle {target_req}. Le Modèle DOIT poursuivre sa tâche."}, "id": sys_tc_id}}]
+                        })
+                        continue
+
+                    await events.status(f"🚀 Transfert cognitif vers {_get_ui_display(new_target)}...")
+
+                    if proc.captured_sig:
+                        orch.user_data_manager.save_call_bridge(f"esc-{secrets.token_hex(4)}", proc.captured_sig, "new_cognitive_level", req, message_id=suture_msg_id)
+
+                    plan_md = req.get("plan_de_transfert", "Exécution du relais.")
+
+                    # 1. Mutation Chirurgicale de l'identité dans le contexte
+                    orch._mutate_context_identity(context, new_target, target_model)
+                    # Mise à jour du Verrou de Tour : l'ancien modèle devient l'origine scellée pour la suite du tour
+                    orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", target_model)
+
+                    # 2. Suture Sémantique (Relais Protocolé avec réinjection signée du texte précédent)
+                    sig_to_apply = proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION
+                    model_parts = []
+                    if proc.accumulated_text:
+                        model_parts.append({"text": proc.accumulated_text})
+
+                    sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
+                    model_parts.append({"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}})
+
+                    # Récupération des appels parallèles orphelins
+                    if proc.accumulated_calls:
+                        for c in proc.accumulated_calls:
+                            call_part = {"name": c["name"], "args": c["args"]}
+                            if "id" in c:
+                                call_part["id"] = c["id"]
+                            model_parts.append({"functionCall": call_part})
+
+                    # Injection de la thoughtSignature requise par l'API Gemini 3+
+                    # Selon la spec, pour des appels parallèles, seul le PREMIER functionCall doit recevoir la signature.
+                    # (https://ai.google.dev/gemini-api/docs/thinking#signatures)
                     attach_thought_signature(model_parts, sig_to_apply)
+
+                    # [NOUVEAU] INDEXATION INTERMÉDIAIRE (SUTURE)
                     model_msg = {"role": "model", "parts": model_parts}
                     cascade_history.append(model_msg)
 
-                # [NOUVEAU] GESTION DE L'AUTO-CONTINUE (MAX_TOKENS)
-                # Mécanisme de relance encapsulée empêchant l'arrêt prématuré de la génération.
-                if proc.last_finish_reason == "MAX_TOKENS" and model_parts and auto_continue_attempts < max_auto_continue:
-                    auto_continue_attempts += 1
-                    if proc.is_generating_tool:
-                        # Cas 1 : L'interruption a eu lieu durant la structuration JSON d'un appel de fonction.
-                        # Le payload partiel est rejeté par le StreamProcessor. On injecte une directive punitive pour forcer la concision.
-                        await events.status("⚠️ Appel d'outil tronqué (MAX_TOKENS). Reprise et correction...")
-                        await events.toast("Appel d'outil trop volumineux : Reprise automatique de la génération.", "warning")
-                        texte_outil = "Erreur : L'appel d'outil précédent a échoué car les arguments étaient trop volumineux (limite MAX_TOKENS atteinte). Le Modèle DOIT relancer l'outil avec des paramètres strictement plus concis ou expliquer la situation."
-                        xml_outil = f'<artifact id="AEC_directive" source="Système">\\n{texte_outil}\\n</artifact>'
-                        user_resp_parts = [{"text": xml_outil}]
-                    else:
-                        # Cas 2 : L'interruption a eu lieu sur du texte brut.
-                        # Le texte existant a déjà été indexé. On injecte une directive de continuation pure.
-                        await events.status("🔄 Reprise automatique de la génération (MAX_TOKENS)...")
-                        await events.toast("Limite de contexte (MAX_TOKENS) atteinte : Reprise automatique.", "info")
-                        texte_gene = "Erreur : La génération a été interrompue car la limite de tokens (MAX_TOKENS) a été atteinte. Le Modèle DOIT poursuivre la génération du texte à partir du point de troncature exact, sans introduction."
-                        xml_gene = f'<artifact id="AEC_directive" source="Système">\\n{texte_gene}\\n</artifact>'
-                        user_resp_parts = [{"text": xml_gene}]
+                    # Structure status alignée sur wrap_tool_output (KEYs uniquement)
+                    escalation_status = {
+                        "status": "success",
+                        "model_requested": target_req,
+                        "model_used": target_req,  # À ce stade l'escalade est approuvée (clamping fait en amont)
+                    }
+                    msg = f"Transfert effectué vers {target_req}."
+                    if proc.accumulated_text and proc.accumulated_text.strip():
+                        msg += (
+                            " Le préambule textuel précédent a déjà été affiché à l'Utilisateur : "
+                            "Le Modèle DOIT poursuivre directement le traitement de la requête sans répéter les salutations ni l'annonce de transition."
+                        )
+                    user_resp_parts = [{"functionResponse": {"name": "new_cognitive_level", "response": {**escalation_status, "message": msg, "plan": plan_md}, "id": sys_tc_id}}]
 
-                    # Suture sémantique de l'événement système pour maintenir l'invariant cognitif bit-perfect
+                    # Annulation formelle des appels parallèles orphelins pour préserver le schéma strict
+                    if proc.accumulated_calls:
+                        for c in proc.accumulated_calls:
+                            cancel_resp = {
+                                "name": c["name"],
+                                "response": {"status": "error", "message": "Exécution annulée (Adaptation cognitive prioritaire). Le Modèle DOIT relancer cet outil."},
+                            }
+                            if "id" in c:
+                                cancel_resp["id"] = c["id"]
+                            user_resp_parts.append({"functionResponse": cancel_resp})
+
                     user_msg = {"role": "user", "parts": user_resp_parts}
                     cascade_history.append(user_msg)
 
-                    # Mise à jour du contexte pour la boucle suivante
                     context.append(model_msg)
                     context.append(user_msg)
+
+                    target_model = new_target
+                    orch.user_data_manager.save_session_setting("last_model_id", target_model)
+                    applied_model = new_target
+                    is_fallback_cascade = False
                     continue
+                else:
+                    # [NOUVEAU] INDEXATION FINALE (SUTURE)
+                    orch.user_data_manager.save_session_setting("last_model_id", target_model)
+                    sig_to_apply = proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION
+                    model_parts = []
+                    if proc.accumulated_text:
+                        model_parts.append({"text": proc.accumulated_text})
+                    if proc.accumulated_calls:
+                        for c in proc.accumulated_calls:
+                            call_part = {"name": c["name"], "args": c["args"]}
+                            if "id" in c:
+                                call_part["id"] = c["id"]
+                            model_parts.append({"functionCall": call_part})
 
-                # Pas d'escalade demandée, on sort de la boucle de cascade
-                break
+                    if model_parts:
+                        attach_thought_signature(model_parts, sig_to_apply)
+                        model_msg = {"role": "model", "parts": model_parts}
+                        cascade_history.append(model_msg)
 
-        # --- SCELLEMENT FINAL (SUTURE DÉFINITIVE) ---
+                    # [NOUVEAU] GESTION DE L'AUTO-CONTINUE (MAX_TOKENS)
+                    # Mécanisme de relance encapsulée empêchant l'arrêt prématuré de la génération.
+                    if proc.last_finish_reason == "MAX_TOKENS" and model_parts and auto_continue_attempts < max_auto_continue:
+                        auto_continue_attempts += 1
+                        if proc.is_generating_tool:
+                            # Cas 1 : L'interruption a eu lieu durant la structuration JSON d'un appel de fonction.
+                            # Le payload partiel est rejeté par le StreamProcessor. On injecte une directive punitive pour forcer la concision.
+                            await events.status("⚠️ Appel d'outil tronqué (MAX_TOKENS). Reprise et correction...")
+                            await events.toast("Appel d'outil trop volumineux : Reprise automatique de la génération.", "warning")
+                            texte_outil = "Erreur : L'appel d'outil précédent a échoué car les arguments étaient trop volumineux (limite MAX_TOKENS atteinte). Le Modèle DOIT relancer l'outil avec des paramètres strictement plus concis ou expliquer la situation."
+                            xml_outil = f'<artifact id="AEC_directive" source="Système">\\n{texte_outil}\\n</artifact>'
+                            user_resp_parts = [{"text": xml_outil}]
+                        else:
+                            # Cas 2 : L'interruption a eu lieu sur du texte brut.
+                            # Le texte existant a déjà été indexé. On injecte une directive de continuation pure.
+                            await events.status("🔄 Reprise automatique de la génération (MAX_TOKENS)...")
+                            await events.toast("Limite de contexte (MAX_TOKENS) atteinte : Reprise automatique.", "info")
+                            texte_gene = "Erreur : La génération a été interrompue car la limite de tokens (MAX_TOKENS) a été atteinte. Le Modèle DOIT poursuivre la génération du texte à partir du point de troncature exact, sans introduction."
+                            xml_gene = f'<artifact id="AEC_directive" source="Système">\\n{texte_gene}\\n</artifact>'
+                            user_resp_parts = [{"text": xml_gene}]
 
-        if chat_id:
-            meta = {**(__metadata__ or {}), **body.get("metadata", {})}
+                        # Suture sémantique de l'événement système pour maintenir l'invariant cognitif bit-perfect
+                        user_msg = {"role": "user", "parts": user_resp_parts}
+                        cascade_history.append(user_msg)
 
-            # 1. Scellement message Utilisateur (Le Draft complet)
-            user_updated_at = meta.get("_echo_user_msg_updated_at")
-            user_draft = meta.get("_echo_user_parts_draft")
-            user_parent_id = (
-                meta.get("_echo_user_msg_parent_id")
-                or (body["messages"][-1].get("parentId") if body.get("messages") else None)
-                or (body["messages"][-1].get("parent_id") if body.get("messages") else None)
-            )
-            if user_msg_id and user_draft and not (proc.prompt_blocked and not cascade_history):
-                user_text = body['messages'][-1].get('content') or ""
-                full_user_parts = ensure_gemini_parts(user_draft, target_model, orch.model_origin)
-                # Guard : si content est une liste (multipart OWUI), le texte est déjà dans user_draft.
-                # Sans ce guard, la liste entière serait passée à resolve_placeholders, corrompant le shadow.
-                has_req_tag = any(
-                    isinstance(p, dict) and "<REQUETE_UTILISATEUR>" in str(p.get("text", ""))
-                    for p in full_user_parts
+                        # Mise à jour du contexte pour la boucle suivante
+                        context.append(model_msg)
+                        context.append(user_msg)
+                        continue
+
+                    # Pas d'escalade demandée, on sort de la boucle de cascade
+                    break
+
+            # --- SCELLEMENT FINAL (SUTURE DÉFINITIVE) ---
+
+            if chat_id:
+                meta = {**(__metadata__ or {}), **body.get("metadata", {})}
+
+                # 1. Scellement message Utilisateur (Le Draft complet)
+                user_updated_at = meta.get("_echo_user_msg_updated_at")
+                user_draft = meta.get("_echo_user_parts_draft")
+                user_parent_id = (
+                    meta.get("_echo_user_msg_parent_id")
+                    or (body["messages"][-1].get("parentId") if body.get("messages") else None)
+                    or (body["messages"][-1].get("parent_id") if body.get("messages") else None)
                 )
-                if isinstance(user_text, str) and user_text.strip() and not has_req_tag:
-                    full_user_parts.append({"text": resolve_placeholders(user_text, target_model, orch.model_origin)})
-                orch.user_data_manager.save_shadow(
-                    user_msg_id,
-                    user_updated_at,
-                    full_user_parts,
-                    chat_id,
-                    "user",
-                    parent_id=user_parent_id,
-                )
-
-            # 2. Scellement du Registre Unifié et Rangement
-            files_to_seal = meta.get("_echo_files_to_seal", [])
-            for f in files_to_seal:
-                if f.get("status") == "success":
-                    content_to_save = None
-                    if f.get("type") == FILE_INGESTION_STATUS["VECTORIZED_SUM_UP"]:
-                        content_to_save = f.get("content")
-                    elif f.get("type") == FILE_INGESTION_STATUS["PUT_IN_CONTEXT"] and f.get("sub_type") == "text":
-                        content_to_save = f.get("content")
-                    # Résolution du resource_type depuis le MIME et le type de traitement
-                    mime = f.get('mime', '')
-                    if f.get('sub_type') == 'text' or 'text/' in mime or 'json' in mime:
-                        res_type = 'codex'
-                    elif f.get('type') == 'indexed':
-                        res_type = 'binary'
-                    else:
-                        res_type = 'media'
-                    orch.user_data_manager.state_manager.save_resource(
-                        id=f['fid'], name=f['name'], resource_type=res_type,
-                        status=f['type'], mime=f['mime'], summary=content_to_save,
-                        storage_path=f.get('storage_path'), git_tracked=(res_type == 'codex'),
-                        message_id=user_msg_id
+                if user_msg_id and user_draft and not is_tool_continuation and not (proc.prompt_blocked and not cascade_history):
+                    user_text = body['messages'][-1].get('content') or ""
+                    full_user_parts = ensure_gemini_parts(user_draft, target_model, orch.model_origin)
+                    # Guard : si content est une liste (multipart OWUI), le texte est déjà dans user_draft.
+                    # Sans ce guard, la liste entière serait passée à resolve_placeholders, corrompant le shadow.
+                    has_req_tag = any(
+                        isinstance(p, dict) and "<REQUETE_UTILISATEUR>" in str(p.get("text", ""))
+                        for p in full_user_parts
                     )
-                    # Déplacement dans le Vault uniquement pour les non-Codex
-                    if res_type != 'codex':
-                        orch.user_data_manager.state_manager.move_to_vault(f['fid'], f['name'])
+                    if isinstance(user_text, str) and user_text.strip() and not has_req_tag:
+                        full_user_parts.append({"text": resolve_placeholders(user_text, target_model, orch.model_origin)})
+                    orch.user_data_manager.save_shadow(
+                        user_msg_id,
+                        user_updated_at,
+                        full_user_parts,
+                        chat_id,
+                        "user",
+                        parent_id=user_parent_id,
+                    )
 
-                    # Synchronisation dans le registre global (identity.db) pour réutilisation inter-chats
-                    try:
-                        uid = orch.user_data_manager.identity_manager.user_id
-                        global_storage_path = resolve_upload_file_path(uid, f['fid'], chat_id=None) or f.get('storage_path')
-                        global_summary = content_to_save if f.get("type") == FILE_INGESTION_STATUS["VECTORIZED_SUM_UP"] else None
-                        orch.user_data_manager.identity_manager.save_resource(
-                            id=f['fid'],
-                            name=f['name'],
-                            resource_type=res_type,
-                            status=f['type'],
-                            mime=f['mime'],
-                            summary=global_summary,
-                            storage_path=global_storage_path,
-                            git_tracked=False,
-                            message_id=user_msg_id,
+                # 2. Scellement du Registre Unifié et Rangement
+                files_to_seal = meta.get("_echo_files_to_seal", [])
+                for f in files_to_seal:
+                    if f.get("status") == "success":
+                        content_to_save = None
+                        if f.get("type") == FILE_INGESTION_STATUS["VECTORIZED_SUM_UP"]:
+                            content_to_save = f.get("content")
+                        elif f.get("type") == FILE_INGESTION_STATUS["PUT_IN_CONTEXT"] and f.get("sub_type") == "text":
+                            content_to_save = f.get("content")
+                        # Résolution du resource_type depuis le MIME et le type de traitement
+                        mime = f.get('mime', '')
+                        if f.get('sub_type') == 'text' or 'text/' in mime or 'json' in mime:
+                            res_type = 'codex'
+                        elif f.get('type') == 'indexed':
+                            res_type = 'binary'
+                        else:
+                            res_type = 'media'
+                        orch.user_data_manager.state_manager.save_resource(
+                            id=f['fid'], name=f['name'], resource_type=res_type,
+                            status=f['type'], mime=f['mime'], summary=content_to_save,
+                            storage_path=f.get('storage_path'), git_tracked=(res_type == 'codex'),
+                            message_id=user_msg_id
                         )
-                    except Exception as g_exc:
-                        log.warning(f"[ECHO-ORCHESTRATOR] Erreur sync registre global pour {f.get('fid')}: {g_exc}")
+                        # Déplacement dans le Vault uniquement pour les non-Codex
+                        if res_type != 'codex':
+                            orch.user_data_manager.state_manager.move_to_vault(f['fid'], f['name'])
 
-            # 3. Scellement Ombre de l'Assistant
-            in_flight_prefix = body.get("_echo_in_flight_asst_prefix") or []
-            current_step_msgs = proc._filter_cascade_for_shadow(cascade_history) if cascade_history else []
-            full_asst_shadow = list(in_flight_prefix) + list(current_step_msgs)
-            if asst_msg_id and full_asst_shadow:
-                asst_parent_id = user_msg_id or next(
-                    (
-                        m.get("id")
-                        for m in reversed(body.get("messages") or [])
-                        if isinstance(m, dict) and EchoCompactionEngine.is_real_user_turn(m) and m.get("id")
-                    ),
-                    None,
-                )
-                orch.user_data_manager.save_shadow(
-                    asst_msg_id,
-                    int(time.time()),
-                    full_asst_shadow,
-                    chat_id,
-                    "assistant",
-                    model_id=target_model,
-                    parent_id=asst_parent_id,
-                )
+                        # Synchronisation dans le registre global (identity.db) pour réutilisation inter-chats
+                        if not chan_ctx:
+                            try:
+                                uid = orch.user_data_manager.identity_manager.user_id
+                                global_storage_path = resolve_upload_file_path(uid, f['fid'], chat_id=None) or f.get('storage_path')
+                                global_summary = content_to_save if f.get("type") == FILE_INGESTION_STATUS["VECTORIZED_SUM_UP"] else None
+                                orch.user_data_manager.identity_manager.save_resource(
+                                    id=f['fid'],
+                                    name=f['name'],
+                                    resource_type=res_type,
+                                    status=f['type'],
+                                    mime=f['mime'],
+                                    summary=global_summary,
+                                    storage_path=global_storage_path,
+                                    git_tracked=False,
+                                    message_id=user_msg_id,
+                                )
+                            except Exception as g_exc:
+                                log.warning(f"[ECHO-ORCHESTRATOR] Erreur sync registre global pour {f.get('fid')}: {g_exc}")
 
-            # Sauvegarde des ponts d'outils pour la navigation future
-            for c in proc.accumulated_calls:
-                orch.user_data_manager.save_call_bridge(c["id"], proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION, c["name"], c["args"], message_id=suture_msg_id)
+                # 3. Scellement Ombre de l'Assistant
+                in_flight_prefix = body.get("_echo_in_flight_asst_prefix") or []
+                current_step_msgs = proc._filter_cascade_for_shadow(cascade_history) if cascade_history else []
+                full_asst_shadow = list(in_flight_prefix) + list(current_step_msgs)
+                if asst_msg_id and full_asst_shadow:
+                    asst_parent_id = user_msg_id or next(
+                        (
+                            m.get("id")
+                            for m in reversed(body.get("messages") or [])
+                            if isinstance(m, dict) and EchoCompactionEngine.is_real_user_turn(m) and m.get("id")
+                        ),
+                        None,
+                    )
+                    orch.user_data_manager.save_shadow(
+                        asst_msg_id,
+                        int(time.time()),
+                        full_asst_shadow,
+                        chat_id,
+                        "assistant",
+                        model_id=target_model,
+                        parent_id=asst_parent_id,
+                    )
 
-        # --- PERSISTANCE DES MÉTRIQUES CONTEXTUELLES ---
-        if user_msg_id:
-            cumulative_usage_stats["last_turn_msg_id"] = user_msg_id
-        if cumulative_usage_stats.get("totalTokenCount", 0) > 0:
-            orch.user_data_manager.save_context_stats(cumulative_usage_stats)
-            yield {"usage": {"prompt_tokens": cumulative_usage_stats.get("promptTokenCount", 0), "completion_tokens": cumulative_usage_stats.get("candidatesTokenCount", 0), "total_tokens": cumulative_usage_stats.get("totalTokenCount", 0)}}
-        yield ""
+                # Sauvegarde des ponts d'outils pour la navigation future
+                for c in proc.accumulated_calls:
+                    orch.user_data_manager.save_call_bridge(c["id"], proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION, c["name"], c["args"], message_id=suture_msg_id)
+
+            # --- PERSISTANCE DES MÉTRIQUES CONTEXTUELLES ---
+            if user_msg_id:
+                cumulative_usage_stats["last_turn_msg_id"] = user_msg_id
+            if cumulative_usage_stats.get("totalTokenCount", 0) > 0:
+                orch.user_data_manager.save_context_stats(cumulative_usage_stats)
+                yield {"usage": {"prompt_tokens": cumulative_usage_stats.get("promptTokenCount", 0), "completion_tokens": cumulative_usage_stats.get("candidatesTokenCount", 0), "total_tokens": cumulative_usage_stats.get("totalTokenCount", 0)}}
+            yield ""
+        finally:
+            if chan_token is not None:
+                ECHO_CHANNEL_CONTEXT.reset(chan_token)

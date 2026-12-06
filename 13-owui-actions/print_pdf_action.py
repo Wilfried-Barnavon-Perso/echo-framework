@@ -3,17 +3,17 @@
 """
 title: Print / PDF
 author: Wilfried BARNAVON
-version: 6.18.23.1
+version: 6.35.1.1
 description: Outil d'exportation du message courant vers un document PDF formaté pour l'impression.
 icon_url: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9ImN1cnJlbnRDb2xvciIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik0xNCAySDZhMiAyIDAgMCAwLTIgMnYxNmEyIDIgMCAwIDAgMiAyaDEyYTIgMiAwIDAgMCAyLTJWOHoiLz48cG9seWxpbmUgcG9pbnRzPSIxNCAyIDE0IDggMjAgOCIvPjxsaW5lIHgxPSIxMiIgeTE9IjEyIiB4Mj0iMTIiIHkyPSIxOCIvPjxwb2x5bGluZSBwb2ludHM9IjkgMTUgMTIgMTggMTUgMTUiLz48L3N2Zz4=
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.35.1.1: Masquage UI de Valves.priority via json_schema_extra={"hidden": True}.
 # 6.18.23.1: Ciblage exclusif du message courant (#message-{safe_msg_id}) sans repli global sur le fil de discussion.
 # 5.231.46.1: Remplacement de l'appel direct __event_call__ par events.call_execute (conformité UCTP, traçage EchoWM et double transport).
 # 5.226.18.0: Alignement sur le versioning global ECHO.
 # 2.4: Mise à jour de la priorité d'affichage à 100.
-# 2.3: Factorisation de la logique CSS Path-Marking vers echo_ui.py (EchoUI.get_print_isolation_js). Renommage export_pdf -> print_pdf pour refléter le comportement natif.
 
 import re
 import sys
@@ -46,6 +46,7 @@ class Action:
     class Valves(BaseModel):
         priority: int = Field(
             default=100,
+            json_schema_extra={"hidden": True},
             description="Priorité d'affichage (100 = Tout à la fin)."
         )
 

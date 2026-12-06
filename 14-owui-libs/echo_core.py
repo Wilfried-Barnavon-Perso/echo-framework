@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.23.10.1
+version: 6.35.5.1
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.23.10.1: Troncature intra-ligne UTF-8 dans paginate_lines_window (truncated_lines) et factorisation de extract_llm_response_text, dehydrate_inline_base64_blobs et rehydrate_inline_base64_blobs.
-# 6.21.12.1: Checkpoints de compaction v2 multi-bornes (normalize_checkpoint_payload, prune_checkpoint_payload, get_session_checkpoints sans création de DB fantôme), diffusion WS echo_context_checkpoint et marquage has_earlier_messages dans EchoCompactionEngine.
-# 6.10.0.1: Propagation de ECHO_AUTOMATION_CONTEXT avec reset finally dans @echo_tool (async et sync).
-# 6.7.20.1: Chargeur XML sous cache st_mtime_ns (load_echo_commands_registry, load_assembled_system_prompt) et extraction normalisée extract_leading_slash_commands.
-# 6.7.11.1: Factorisation de apply_tool_spillover et paginate_lines_window.
+# 6.35.5.1: Chargement O(1) de la branche active via Chats.get_chat_metadata_by_id et ChatMessages.get_messages_map_by_chat_id dans EchoCompactionEngine.
+# 6.33.1.1: Filtrage composite ECHO_MODEL_THINKING_SET dans convert_owui_tools, normalisation parse_model_thinking_spec dans clamp_model et ECHO_THINKING_LIGHT_TASK dans execute_compaction.
+# 6.31.0.1: Normalisation wrap_tool_output (HTTP int), _finalize_tool_result (dicts/Pydantic) et channel_forbidden.
+# 6.30.2.1: Retrait de la surcharge chan_policy dans resolve_model_policy (héritage direct UserValves / identity.db pour les canaux ECHO).
+# 6.29.1.1: Pose de ECHO_CHANNEL_CONTEXT et garde MPSI get_channel_block_reason dans @echo_tool (async/sync), priorité model_policy dans resolve_model_policy et filtrage filter_tools_for_channel dans convert_owui_tools.
 import os
 import re
 import hashlib
@@ -800,6 +800,21 @@ def wrap_tool_output(
     drainage automatique des événements AEC, et traçabilité de cascade de modèles.
     """
     s = dict(status) if status else {"status": "success"}
+    raw_st = s.get("status")
+    if isinstance(raw_st, int) and not isinstance(raw_st, bool):
+        s.setdefault("http_status", raw_st)
+        if raw_st >= 400:
+            s["status"] = "error"
+            s.setdefault("error_code", f"http_{raw_st}")
+        else:
+            s["status"] = "success"
+    elif isinstance(raw_st, str) and raw_st.strip().lower() in (
+        "critical_error",
+        "cascade_exhausted",
+        "empty_response",
+    ):
+        s.setdefault("error_code", raw_st.strip().lower())
+        s["status"] = "error"
     if model_requested or model_used:
         if model_requested:
             s["model_requested"] = model_requested
@@ -818,6 +833,8 @@ def wrap_tool_output(
         "status": s,
         "echo_tool_multiparts": echo_tool_multiparts or []
     }
+    if isinstance(s, dict) and str(s.get("status") or "").strip().lower() in ("error", "failed"):
+        out["error"] = str(s.get("error") or text or "Tool error")
     if user_id and chat_id and metadata is not None:
         out["_aec_drained"] = True
     if skip_truncation:
@@ -832,7 +849,12 @@ def _infer_string_status(text_str: str) -> str:
     if not isinstance(text_str, str):
         return "success"
     t = text_str.lower().strip()
-    if t.startswith(("❌", "[erreur]", "erreur", "error", "[error]", "exception")):
+    if t.startswith(("opération annulée", "[annulé]", "annulé")):
+        return "cancelled"
+    if t.startswith((
+        "❌", "[erreur]", "erreur", "error", "[error]", "exception",
+        "échec", "[échec]", "refus", "action refusée", "action interdite", "accès refusé", "blocage",
+    )):
         return "error"
     if t.startswith(("⚠️", "[attention]", "attention", "warning", "[warning]")):
         return "warning"
@@ -923,6 +945,64 @@ def _finalize_tool_result(
         )
 
     if isinstance(res, dict):
+        is_canonical = (
+            isinstance(res.get("text"), str)
+            and isinstance(res.get("status"), dict)
+            and "echo_tool_multiparts" in res
+        )
+        if not is_canonical:
+            already_drained = bool(res.pop("_aec_drained", False))
+            skip_trunc = bool(res.pop("_skip_truncation", False))
+            raw_st = res.get("status")
+            st_val = (
+                str(raw_st.get("status") or "").strip().lower()
+                if isinstance(raw_st, dict)
+                else str(raw_st or "").strip().lower()
+            )
+            is_err_dict = st_val in ("error", "failed") or (
+                "error" in res and "text" not in res and st_val not in ("success", "warning", "ok")
+            )
+            extra_meta = {
+                k: v for k, v in res.items()
+                if k not in ("text", "aec_events", "echo_tool_multiparts", "status")
+            }
+            base_st = dict(raw_st) if isinstance(raw_st, dict) else {}
+            if is_err_dict:
+                err_msg = str(
+                    res.get("text") or res.get("message") or res.get("error")
+                    or base_st.get("error") or "Tool error"
+                )
+                merged_st = {**extra_meta, **base_st, "status": "error"}
+                merged_st.setdefault("error", err_msg)
+                merged_st.setdefault("error_code", "tool_error")
+                txt_out = err_msg
+            else:
+                txt_out = (
+                    res["text"]
+                    if isinstance(res.get("text"), str)
+                    else std_json.dumps(extra_meta, option=std_json.OPT_INDENT_2).decode("utf-8")
+                )
+                merged_st = {
+                    **extra_meta,
+                    **base_st,
+                    "status": str(
+                        base_st.get("status")
+                        or (raw_st if isinstance(raw_st, str) and raw_st else "success")
+                    ),
+                }
+            out = wrap_tool_output(
+                text=txt_out,
+                status=merged_st,
+                echo_tool_multiparts=res.get("echo_tool_multiparts"),
+                user_id=uid if (not is_nested and not already_drained) else None,
+                chat_id=cid if (not is_nested and not already_drained) else None,
+                metadata=meta_dict if (not is_nested and not already_drained) else None,
+                skip_truncation=skip_trunc,
+            )
+            if res.get("aec_events") and not out.get("aec_events"):
+                out["aec_events"] = res["aec_events"]
+            out.pop("_aec_drained", False)
+            return _apply_final_spillover(out, uid, cid, is_nested, tool_name)
         already_drained = res.pop("_aec_drained", False)
         if not already_drained and not is_nested and uid and meta_dict is not None:
             aec_events = _drain_tool_aec_events(user_id=uid, chat_id=cid, metadata=meta_dict)
@@ -933,6 +1013,12 @@ def _finalize_tool_result(
                 else:
                     res["aec_events"] = aec_events
         res.pop("_aec_drained", False)
+        if (
+            isinstance(res.get("status"), dict)
+            and str(res["status"].get("status") or "").strip().lower() in ("error", "failed")
+            and not res.get("error")
+        ):
+            res["error"] = str(res["status"].get("error") or res.get("text") or "Tool error")
         return _apply_final_spillover(res, uid, cid, is_nested, tool_name)
 
     if isinstance(res, str):
@@ -1028,6 +1114,9 @@ def echo_tool(func):
         @functools.wraps(func)
         async def wrapper(*args, **kwargs):
             call_kwargs, uid, cid, meta_dict = _prepare_call_kwargs(kwargs)
+            from echo_channels import ECHO_CHANNEL_CONTEXT, get_channel_block_reason, resolve_active_channel_context
+            chan_ctx = resolve_active_channel_context(uid, cid, meta_dict)
+            chan_token = ECHO_CHANNEL_CONTEXT.set(chan_ctx) if chan_ctx else None
             is_nested = _ECHO_IN_TOOL_CALL.get()
             token = _ECHO_IN_TOOL_CALL.set(True)
             auto_token = None
@@ -1035,16 +1124,32 @@ def echo_tool(func):
                 auto_id = (meta_dict or {}).get("automation_id") or (((meta_dict or {}).get("user_message") or {}).get("meta") or {}).get("automation_id")
                 auto_token = ECHO_AUTOMATION_CONTEXT.set({"is_automation": True, "automation_id": auto_id})
             try:
-                res = await func(*args, **call_kwargs)
+                block_reason = get_channel_block_reason(func.__name__, call_kwargs, chan_ctx) if chan_ctx else None
+                res = (
+                    wrap_tool_output(
+                        text=f"❌ {block_reason}",
+                        status={"status": "error", "error_code": "channel_forbidden", "error": block_reason},
+                        user_id=uid if not is_nested else None,
+                        chat_id=cid if not is_nested else None,
+                        metadata=meta_dict if not is_nested else None,
+                    )
+                    if block_reason
+                    else await func(*args, **call_kwargs)
+                )
             finally:
                 if auto_token is not None:
                     ECHO_AUTOMATION_CONTEXT.reset(auto_token)
+                if chan_token is not None:
+                    ECHO_CHANNEL_CONTEXT.reset(chan_token)
                 _ECHO_IN_TOOL_CALL.reset(token)
             return _finalize_tool_result(res, uid=uid, cid=cid, meta_dict=meta_dict, is_nested=is_nested, tool_name=func.__name__)
     else:
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
             call_kwargs, uid, cid, meta_dict = _prepare_call_kwargs(kwargs)
+            from echo_channels import ECHO_CHANNEL_CONTEXT, get_channel_block_reason, resolve_active_channel_context
+            chan_ctx = resolve_active_channel_context(uid, cid, meta_dict)
+            chan_token = ECHO_CHANNEL_CONTEXT.set(chan_ctx) if chan_ctx else None
             is_nested = _ECHO_IN_TOOL_CALL.get()
             token = _ECHO_IN_TOOL_CALL.set(True)
             auto_token = None
@@ -1052,10 +1157,23 @@ def echo_tool(func):
                 auto_id = (meta_dict or {}).get("automation_id") or (((meta_dict or {}).get("user_message") or {}).get("meta") or {}).get("automation_id")
                 auto_token = ECHO_AUTOMATION_CONTEXT.set({"is_automation": True, "automation_id": auto_id})
             try:
-                res = func(*args, **call_kwargs)
+                block_reason = get_channel_block_reason(func.__name__, call_kwargs, chan_ctx) if chan_ctx else None
+                res = (
+                    wrap_tool_output(
+                        text=f"❌ {block_reason}",
+                        status={"status": "error", "error_code": "channel_forbidden", "error": block_reason},
+                        user_id=uid if not is_nested else None,
+                        chat_id=cid if not is_nested else None,
+                        metadata=meta_dict if not is_nested else None,
+                    )
+                    if block_reason
+                    else func(*args, **call_kwargs)
+                )
             finally:
                 if auto_token is not None:
                     ECHO_AUTOMATION_CONTEXT.reset(auto_token)
+                if chan_token is not None:
+                    ECHO_CHANNEL_CONTEXT.reset(chan_token)
                 _ECHO_IN_TOOL_CALL.reset(token)
             return _finalize_tool_result(res, uid=uid, cid=cid, meta_dict=meta_dict, is_nested=is_nested, tool_name=func.__name__)
 
@@ -1094,17 +1212,18 @@ def clamp_model(requested: str, metadata: dict, user_id: str = None) -> str:
     Mode auto → min(demandé, plafond).
     Fallback SQLite si la politique est absente de metadata.
     """
-    from echo_constants import ECHO_MODELS_REGISTRY
+    from echo_constants import ECHO_MODELS_REGISTRY, parse_model_thinking_spec
     # user_id depuis metadata si non fourni
     uid = user_id or (metadata or {}).get("user_id")
     mode, ceiling = resolve_model_policy(metadata, user_id=uid)
     if mode == "fixed":
         return ceiling
-    req_level = ECHO_MODELS_REGISTRY.get(requested, {}).get("hierarchy")
+    requested_clean = (parse_model_thinking_spec(requested)[0] or requested) if isinstance(requested, str) else requested
+    req_level = ECHO_MODELS_REGISTRY.get(requested_clean, {}).get("hierarchy")
     ceil_level = ECHO_MODELS_REGISTRY.get(ceiling, {}).get("hierarchy")
     req_level = req_level if req_level is not None else -1
     ceil_level = ceil_level if ceil_level is not None else -1
-    return ceiling if req_level > ceil_level else requested
+    return ceiling if req_level > ceil_level else requested_clean
 
 def unbox_tool_output(name: str, content: Any, model_id: str, model_origin: str = "unknown", call_id: str = None) -> List[Dict]:
     import ast
@@ -1143,7 +1262,7 @@ def unbox_tool_output(name: str, content: Any, model_id: str, model_origin: str 
     else:
         # Si aucun 'text' explicite n'existe, on s'assure que le Modèle reçoive le payload brut (ex: "id" de l'automation)
         import json
-        payload = {k: v for k, v in content.items() if k not in ["text", "status", "echo_tool_multiparts", "aec_events"]}
+        payload = {k: v for k, v in content.items() if k not in ["text", "status", "echo_tool_multiparts", "aec_events", "error"]}
         if payload:
             response_dict["result"] = json.dumps(payload, ensure_ascii=False)
 
@@ -1177,10 +1296,20 @@ def convert_owui_tools(tools: Optional[List[Dict]], model_policy: str = "AUTO:MO
     Filtre dynamiquement les enum des paramètres modèle selon la politique cognitive active.
     """
     if not tools: return None
+    from echo_channels import ECHO_CHANNEL_CONTEXT, filter_tools_for_channel
+    tools = filter_tools_for_channel(tools, ECHO_CHANNEL_CONTEXT.get())
+    if not tools: return None
     import copy
-    from echo_constants import MODEL_ENUM_REFERENCE, get_allowed_models, parse_model_policy
+    from echo_constants import (
+        ECHO_MODEL_THINKING_ENUM,
+        ECHO_MODEL_THINKING_SET,
+        MODEL_ENUM_REFERENCE,
+        get_allowed_models,
+        parse_model_policy,
+    )
     mode_norm, _ = parse_model_policy(model_policy)
     allowed_models = get_allowed_models(model_policy)
+    allowed_set = set(allowed_models)
 
     funcs = []
     for t in tools:
@@ -1188,7 +1317,7 @@ def convert_owui_tools(tools: Optional[List[Dict]], model_policy: str = "AUTO:MO
             f = t.get("function", {})
             params = copy.deepcopy(f.get("parameters", {"type": "object", "properties": {}}))
 
-            # Filtrage dynamique : tout paramètre dont l'enum est un sous-ensemble de MODEL_ENUM_REFERENCE
+            # Filtrage dynamique : tout paramètre dont l'enum est un sous-ensemble de MODEL_ENUM_REFERENCE ou ECHO_MODEL_THINKING_SET
             for prop_name, prop_val in params.get("properties", {}).items():
                 if "enum" in prop_val:
                     enum_set = set(prop_val["enum"])
@@ -1201,6 +1330,24 @@ def convert_owui_tools(tools: Optional[List[Dict]], model_policy: str = "AUTO:MO
                         else:
                             filtered = [m for m in allowed_models if m in enum_set]
                             prop_val["enum"] = filtered or list(allowed_models)
+                    elif enum_set and enum_set.issubset(ECHO_MODEL_THINKING_SET):
+                        fallback_enum = [c for c in ECHO_MODEL_THINKING_ENUM if c.split(":", 1)[0] in allowed_set]
+                        if mode_norm == "MANUAL":
+                            prop_val["enum"] = fallback_enum
+                        elif prop_name in ("critic_model", "synthesis_model"):
+                            capped = [
+                                c for c in ECHO_MODEL_THINKING_ENUM
+                                if c.split(":", 1)[0] in allowed_set
+                                and c.split(":", 1)[0] != "MODEL_ATHENA"
+                                and c in enum_set
+                            ]
+                            prop_val["enum"] = capped or fallback_enum
+                        else:
+                            filtered = [
+                                c for c in ECHO_MODEL_THINKING_ENUM
+                                if c.split(":", 1)[0] in allowed_set and c in enum_set
+                            ]
+                            prop_val["enum"] = filtered or fallback_enum
 
             funcs.append({
                 "name": f.get("name"),
@@ -1317,14 +1464,36 @@ class EchoCompactionEngine:
         cls,
         chat_id: str,
     ) -> Optional[List[Dict[str, Any]]]:
-        """Charge de manière asynchrone/hybride la branche active de messages depuis Open WebUI Chats."""
+        """Charge de manière asynchrone/hybride la branche active de messages depuis Open WebUI Chats/ChatMessages."""
         try:
             import inspect
             from open_webui.models.chats import Chats
 
+            try:
+                from open_webui.models.chat_messages import ChatMessages
+            except Exception:
+                ChatMessages = None
+
+            if ChatMessages is not None and hasattr(ChatMessages, "get_messages_map_by_chat_id"):
+                try:
+                    meta_row = None
+                    if hasattr(Chats, "get_chat_metadata_by_id"):
+                        meta_res = Chats.get_chat_metadata_by_id(chat_id)
+                        meta_row = await meta_res if inspect.isawaitable(meta_res) else meta_res
+                    msgs_res = ChatMessages.get_messages_map_by_chat_id(chat_id)
+                    msgs_map = await msgs_res if inspect.isawaitable(msgs_res) else msgs_res
+                    if isinstance(msgs_map, dict) and msgs_map:
+                        curr_id = getattr(meta_row, "current_message_id", None)
+                        return cls.extract_active_branch(
+                            {"history": {"messages": msgs_map, "currentId": curr_id}},
+                            curr_id,
+                        )
+                except Exception:
+                    pass
+
             res = Chats.get_chat_by_id(chat_id)
             chat_record = await res if inspect.isawaitable(res) else res
-            if chat_record and getattr(chat_record, "chat", None):
+            if chat_record and isinstance(getattr(chat_record, "chat", None), dict):
                 curr_id = getattr(chat_record, "current_message_id", None)
                 branch = cls.extract_active_branch(chat_record.chat, curr_id)
                 if branch:
@@ -2027,6 +2196,7 @@ class EchoCompactionEngine:
             ECHO_COMPACTION_CHECKPOINT_VERSION,
             ECHO_COMPACTION_MAX_CHECKPOINTS,
             ECHO_MODELS_REGISTRY,
+            ECHO_THINKING_LIGHT_TASK,
             get_descending_cascade,
         )
         from echo_prompts import SYS_COMPACTION_DISTILL
@@ -2125,7 +2295,7 @@ class EchoCompactionEngine:
         model_used = None
         for cand_model in candidate_models:
             try:
-                thinking_override = "low" if cand_model in ("MODEL_PROMETHEUS", "MODEL_ATHENA") else None
+                thinking_override = ECHO_THINKING_LIGHT_TASK if cand_model in ("MODEL_PROMETHEUS", "MODEL_ATHENA") else None
                 res = await EchoGeminiClient.call_distillation(
                     prompt=user_prompt,
                     __user__={"id": user_id},

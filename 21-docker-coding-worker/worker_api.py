@@ -3,21 +3,22 @@
 """
 ================================================================================
 MODULE : ECHO CODE WORKER API
-VERSION : 6.19.0.1
+VERSION : 6.28.0.1
 AUTEUR : Wilfried BARNAVON
-DATE MAJ : 2026-11-23
+DATE MAJ : 2026-11-28
 
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.19.0.1: Support du répertoire de travail scopé sub_sid (/sandbox/<sub_sid>) sous Bubblewrap.
-# 6.17.4.1: Purge /ws/canvas et relais BidiRouter, ajout webhook interne sandbox_event HMAC et durcissement proxy HTTP/WS B2 (Option B).
-# 6.16.0.3: CanvasRunHub AF_UNIX, /ws/canvas/{run_id}, proxy HTTP/WS B2 (/app_proxy, /ws/app) et purge monitor_payloads/flag test port.
-# 6.15.2.1: Long-polling /poll_monitor (wait), purge TTL/lifetime jobs terminés, contrôle /kill par run_id et payloads.
-# 6.13.1.1: Exposition de job_state, exit_code et alive dans GET /poll_monitor.
+# 6.28.0.1: Retrait du client SSH et restriction stricte des terminaux interactifs à mode='local' (préfixe term_).
+# 6.26.4.1: Namespace mnt+pid (unshare --mount-proc + SCM_CREDENTIALS), --cap-drop ALL, survie 50ms et replay WS.
+# 6.26.3.1: PID namespace par (user_id, chat_id) (ChatPidNamespaceManager), setsid -c PTY et proc.wait() reaping.
+# 6.26.2.1: Thread spawner résident immortel (_spawn_on_immortal_thread) préservant bwrap --die-with-parent face aux WorkerThreads anyio (10s), quotas/noms filtrés sur is_alive() et priorité 409 terminal_closed avant 423 terminal_locked.
+# 6.26.0.1: Consommation directe SSOT echo_constants (/app/echo_libs), résilience PTY EAGAIN/EINTR/EIO, streaming WS multi-lecteurs par curseur sur Condition, maintien d'activité WS et garde exec_in_progress sur TTL.
 
 import asyncio
+import errno
 import json
 import logging
 import logging.config
@@ -30,17 +31,44 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode
 import uuid
+
+for _echo_libs_candidate in ("/app/echo_libs", str(Path(__file__).resolve().parent.parent / "14-owui-libs")):
+    if os.path.isdir(_echo_libs_candidate) and _echo_libs_candidate not in sys.path:
+        sys.path.insert(0, _echo_libs_candidate)
+
+from echo_constants import (  # noqa: E402
+    ECHO_CANVAS_IDLE_TTL_SEC,
+    ECHO_CANVAS_MAX_LIFETIME_SEC,
+    SANDBOX_FINISHED_JOBS_MAX_PER_CHAT,
+    SANDBOX_FINISHED_JOBS_TTL_SEC,
+    SANDBOX_MAX_CONCURRENT_JOBS_GLOBAL,
+    SANDBOX_MAX_CONCURRENT_JOBS_PER_CHAT,
+    TERMINAL_DEAD_RETENTION_SEC,
+    TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC,
+    TERMINAL_DEFAULT_READ_LINES,
+    TERMINAL_DEFAULT_WAIT_MS,
+    TERMINAL_LOCAL_IDLE_TTL_SEC as _SSOT_TERMINAL_LOCAL_IDLE_TTL_SEC,
+    TERMINAL_MAX_BUFFER_BYTES,
+    TERMINAL_MAX_EXEC_TIMEOUT_SEC,
+    TERMINAL_MAX_GLOBAL as _SSOT_TERMINAL_MAX_GLOBAL,
+    TERMINAL_MAX_LOCAL_PER_CHAT as _SSOT_TERMINAL_MAX_LOCAL_PER_CHAT,
+    TERMINAL_MAX_READ_LINES as _SSOT_TERMINAL_MAX_READ_LINES,
+    TERMINAL_MAX_WAIT_MS,
+)
 
 from flask import Flask, jsonify, request  # pyright: ignore[reportMissingImports]
 import httpx
 from starlette.applications import Starlette
 from starlette.middleware.wsgi import WSGIMiddleware
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 import uvicorn
@@ -86,13 +114,65 @@ logging.getLogger("werkzeug").addFilter(RateLimitHealthCheckFilter())
 
 app = Flask(__name__)
 
-MAX_CONCURRENT_JOBS_PER_CHAT = int(os.environ.get("SANDBOX_MAX_CONCURRENT_JOBS_PER_CHAT", 4))
-MAX_CONCURRENT_JOBS_GLOBAL = int(os.environ.get("SANDBOX_MAX_CONCURRENT_JOBS_GLOBAL", 8))
-FINISHED_JOBS_MAX_PER_CHAT = 20
-FINISHED_JOBS_TTL_SEC = 900
-DEFAULT_BG_IDLE_TTL_SEC = float(os.environ.get("SANDBOX_BG_IDLE_TTL_SEC", 1800.0))
-DEFAULT_BG_MAX_LIFETIME_SEC = float(os.environ.get("SANDBOX_BG_MAX_LIFETIME_SEC", 14400.0))
+MAX_CONCURRENT_JOBS_PER_CHAT = int(os.environ.get("SANDBOX_MAX_CONCURRENT_JOBS_PER_CHAT", SANDBOX_MAX_CONCURRENT_JOBS_PER_CHAT))
+MAX_CONCURRENT_JOBS_GLOBAL = int(os.environ.get("SANDBOX_MAX_CONCURRENT_JOBS_GLOBAL", SANDBOX_MAX_CONCURRENT_JOBS_GLOBAL))
+FINISHED_JOBS_MAX_PER_CHAT = SANDBOX_FINISHED_JOBS_MAX_PER_CHAT
+FINISHED_JOBS_TTL_SEC = SANDBOX_FINISHED_JOBS_TTL_SEC
+DEFAULT_BG_IDLE_TTL_SEC = float(os.environ.get("SANDBOX_BG_IDLE_TTL_SEC", ECHO_CANVAS_IDLE_TTL_SEC))
+DEFAULT_BG_MAX_LIFETIME_SEC = float(os.environ.get("SANDBOX_BG_MAX_LIFETIME_SEC", ECHO_CANVAS_MAX_LIFETIME_SEC))
+TERMINAL_LOCAL_IDLE_TTL_SEC = _SSOT_TERMINAL_LOCAL_IDLE_TTL_SEC
+TERMINAL_MAX_READ_LINES = _SSOT_TERMINAL_MAX_READ_LINES
+TERMINAL_MAX_LOCAL_PER_CHAT = int(os.environ.get("TERMINAL_MAX_LOCAL_PER_CHAT", _SSOT_TERMINAL_MAX_LOCAL_PER_CHAT))
+TERMINAL_MAX_GLOBAL = int(os.environ.get("TERMINAL_MAX_GLOBAL", _SSOT_TERMINAL_MAX_GLOBAL))
 ECHO_WEBUI_INTERNAL_URL = os.environ.get("ECHO_WEBUI_INTERNAL_URL", "http://echo-webui:8080").rstrip("/")
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])")
+
+_SPAWN_REQUEST_QUEUE: "queue.Queue[tuple[Any, queue.Queue]]" = queue.Queue()
+
+
+def _immortal_spawner_loop() -> None:
+    """Thread résident immortel garantissant que PR_SET_PDEATHSIG (--die-with-parent) reste lié à la vie du processus."""
+    while True:
+        fn, reply_q = _SPAWN_REQUEST_QUEUE.get()
+        try:
+            reply_q.put((True, fn()))
+        except BaseException as exc:
+            reply_q.put((False, exc))
+
+
+_IMMORTAL_SPAWN_THREAD = threading.Thread(
+    target=_immortal_spawner_loop,
+    name="echo-immortal-bwrap-spawner",
+    daemon=True,
+)
+_IMMORTAL_SPAWN_THREAD.start()
+
+
+def _spawn_on_immortal_thread(fn):
+    """Exécute un subprocess.Popen sur le thread immortel hors des WorkerThreads éphémères (anyio MAX_IDLE_TIME=10s)."""
+    reply_q: queue.Queue = queue.Queue(maxsize=1)
+    _SPAWN_REQUEST_QUEUE.put((fn, reply_q))
+    ok, payload = reply_q.get()
+    if not ok:
+        raise payload
+    return payload
+
+
+def _strip_ansi_and_cr(raw_text: str) -> str:
+    """Retire les séquences ANSI (CSI/OSC) et résout les retours chariot \\r sans casser \\r\\n."""
+    if not raw_text:
+        return ""
+    cleaned = _ANSI_ESCAPE_RE.sub("", raw_text).replace("\r\n", "\n")
+    resolved_lines: list[str] = []
+    for line in cleaned.split("\n"):
+        if "\r" in line:
+            parts = line.split("\r")
+            non_empty = [p for p in parts if p != ""]
+            resolved_lines.append(parts[-1] if parts[-1] != "" else (non_empty[-1] if non_empty else ""))
+        else:
+            resolved_lines.append(line)
+    return "\n".join(resolved_lines)
 
 _JOBS_REGISTRY = {}
 _JOBS_LOCK = threading.Lock()
@@ -484,18 +564,23 @@ class CanvasRunHub:
 
 
 def _kill_process_group(proc):
-    if not proc or proc.poll() is not None:
+    if not proc:
         return
-    try:
-        if hasattr(os, "killpg"):
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        else:
-            proc.kill()
-    except Exception:
+    if proc.poll() is None:
         try:
-            proc.kill()
+            if hasattr(os, "killpg"):
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            else:
+                proc.kill()
         except Exception:
-            pass
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    try:
+        proc.wait(timeout=1.0)
+    except Exception:
+        pass
 
 
 def _prune_finished_jobs_unlocked(safe_uid, safe_cid):
@@ -602,6 +687,7 @@ def _job_lifecycle_watcher(job):
         hub.mark_job_finished(final_state, rc)
 
     job["done_event"].set()
+    CHAT_PID_NS_MANAGER.prune_idle_namespaces()
 
 
 def _build_job_response(job):
@@ -650,6 +736,278 @@ def _build_job_response(job):
 
 _BWRAP_PASSWD_PATH = os.path.join(tempfile.gettempdir(), "echo_bwrap_passwd")
 _BWRAP_GROUP_PATH = os.path.join(tempfile.gettempdir(), "echo_bwrap_group")
+_CHAT_NS_IDLE_GRACE_SEC = 2.0
+
+_CHAT_NS_REAPER_CODE = """import os
+import signal
+import sys
+import time
+
+sock_fd = int(sys.argv[1])
+signal.signal(signal.SIGCHLD, lambda *_: None)
+os.write(sock_fd, b"READY")
+os.close(sock_fd)
+while True:
+    try:
+        os.waitpid(-1, 0)
+    except ChildProcessError:
+        time.sleep(0.5)
+    except InterruptedError:
+        continue
+"""
+
+
+class _ChatPidNamespace:
+    """Namespace PID persistant partagé par un couple (user_id, chat_id)."""
+
+    def __init__(
+        self,
+        key: str,
+        user_id: str,
+        chat_id: str,
+        proc: Any,
+        reaper_host_pid: int,
+    ):
+        self.key = key
+        self.user_id = user_id
+        self.chat_id = chat_id
+        self.proc = proc
+        self.reaper_host_pid = int(reaper_host_pid)
+        self.in_flight = 0
+        self.last_used_at = time.time()
+
+    def is_healthy(self) -> bool:
+        return (
+            self.proc is not None
+            and self.proc.poll() is None
+            and self.reaper_host_pid > 1
+            and os.path.exists(f"/proc/{self.reaper_host_pid}/ns/pid")
+            and os.path.exists(f"/proc/{self.reaper_host_pid}/ns/mnt")
+        )
+
+
+class ChatPidNamespaceManager:
+    """Gère le cycle de vie des namespaces PID isolés par conversation."""
+
+    def __init__(self):
+        self._namespaces: dict[str, _ChatPidNamespace] = {}
+        self._lock = threading.Lock()
+
+    def _is_supported_runtime(self) -> bool:
+        if os.name == "nt":
+            return False
+        if not hasattr(os, "geteuid") or os.geteuid() != 0:
+            return False
+        return all(shutil.which(bin_name) is not None for bin_name in ("unshare", "nsenter", "bwrap"))
+
+    def _teardown_raw(self, proc: Any) -> None:
+        _kill_process_group(proc)
+
+    def _spawn_chat_namespace(self, key: str, safe_uid: str, safe_cid: str) -> _ChatPidNamespace:
+        so_passcred = getattr(socket, "SO_PASSCRED", 16)
+        scm_credentials = getattr(socket, "SCM_CREDENTIALS", 2)
+        ucred_struct = struct.Struct("3i")
+        parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        proc = None
+        try:
+            parent_sock.setsockopt(socket.SOL_SOCKET, so_passcred, 1)
+            parent_sock.settimeout(5.0)
+            child_fd = child_sock.fileno()
+            reaper_cmd = [
+                "unshare",
+                "--mount",
+                "--propagation",
+                "slave",
+                "--pid",
+                "--fork",
+                "--mount-proc",
+                sys.executable,
+                "-c",
+                _CHAT_NS_REAPER_CODE,
+                str(child_fd),
+            ]
+            try:
+                proc = _spawn_on_immortal_thread(
+                    lambda: subprocess.Popen(
+                        reaper_cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        pass_fds=(child_fd,),
+                        start_new_session=True,
+                    )
+                )
+            finally:
+                child_sock.close()
+
+            data, ancdata, _, _ = parent_sock.recvmsg(16, socket.CMSG_SPACE(ucred_struct.size))
+        except Exception as exc:
+            err_msg = ""
+            try:
+                if proc is not None and proc.poll() is not None and proc.stderr:
+                    err_msg = proc.stderr.read().strip()
+            except Exception:
+                pass
+            if proc is not None:
+                self._teardown_raw(proc)
+            raise RuntimeError(f"Échec démarrage namespace PID ({key}): {err_msg or exc}") from exc
+        finally:
+            parent_sock.close()
+
+        reaper_host_pid: int | None = None
+        for cmsg_lvl, cmsg_type, cmsg_data in ancdata:
+            if cmsg_lvl == socket.SOL_SOCKET and cmsg_type == scm_credentials and len(cmsg_data) >= ucred_struct.size:
+                reaper_host_pid = ucred_struct.unpack(cmsg_data[: ucred_struct.size])[0]
+                break
+
+        ns_isolated = False
+        if reaper_host_pid is not None and reaper_host_pid > 1:
+            try:
+                ns_isolated = (
+                    os.readlink(f"/proc/{reaper_host_pid}/ns/pid") != os.readlink("/proc/self/ns/pid")
+                    and os.readlink(f"/proc/{reaper_host_pid}/ns/mnt") != os.readlink("/proc/self/ns/mnt")
+                )
+            except OSError:
+                ns_isolated = False
+
+        if data != b"READY" or reaper_host_pid is None or reaper_host_pid <= 1 or not ns_isolated:
+            err_msg = ""
+            try:
+                if proc.poll() is not None and proc.stderr:
+                    err_msg = proc.stderr.read().strip()
+            except Exception:
+                pass
+            self._teardown_raw(proc)
+            raise RuntimeError(
+                f"Échec validation namespace PID ({key}): {err_msg or f'data={data!r} pid={reaper_host_pid}'}"
+            )
+
+        return _ChatPidNamespace(
+            key=key,
+            user_id=safe_uid,
+            chat_id=safe_cid,
+            proc=proc,
+            reaper_host_pid=reaper_host_pid,
+        )
+
+    def acquire(self, safe_uid: str, safe_cid: str) -> _ChatPidNamespace | None:
+        if not self._is_supported_runtime():
+            return None
+        norm_uid = _sanitize_id(safe_uid)
+        norm_cid = _sanitize_id(safe_cid, default="general")
+        key = f"{norm_uid}_{norm_cid}"
+        with self._lock:
+            existing = self._namespaces.get(key)
+            if existing is not None and existing.is_healthy():
+                existing.in_flight += 1
+                existing.last_used_at = time.time()
+                return existing
+            stale = self._namespaces.pop(key, None) if existing is not None else None
+
+        if stale is not None:
+            self._teardown_raw(stale.proc)
+
+        try:
+            new_ns = self._spawn_chat_namespace(key, norm_uid, norm_cid)
+        except Exception as exc:
+            logger.warning(f"Fallback hors namespace PID pour {key}: {exc}")
+            return None
+
+        loser: _ChatPidNamespace | None = None
+        with self._lock:
+            winner = self._namespaces.get(key)
+            if winner is not None and winner.is_healthy():
+                winner.in_flight += 1
+                winner.last_used_at = time.time()
+                loser = new_ns
+            else:
+                loser = self._namespaces.pop(key, None)
+                new_ns.in_flight = 1
+                new_ns.last_used_at = time.time()
+                self._namespaces[key] = new_ns
+                winner = new_ns
+
+        if loser is not None:
+            self._teardown_raw(loser.proc)
+        return winner
+
+    def release_in_flight(self, chat_ns: _ChatPidNamespace | None) -> None:
+        if chat_ns is None:
+            return
+        with self._lock:
+            chat_ns.in_flight = max(0, chat_ns.in_flight - 1)
+            chat_ns.last_used_at = time.time()
+
+    def wrap_bwrap_cmd(self, chat_ns: _ChatPidNamespace | None, bwrap_cmd: list[str]) -> list[str]:
+        if chat_ns is None:
+            return bwrap_cmd
+        return [
+            "nsenter",
+            f"--mount=/proc/{chat_ns.reaper_host_pid}/ns/mnt",
+            f"--pid=/proc/{chat_ns.reaper_host_pid}/ns/pid",
+            "--",
+            *bwrap_cmd,
+        ]
+
+    def _has_active_chat_work(self, norm_uid: str, norm_cid: str) -> bool:
+        with TERMINAL_MANAGER._lock:
+            for sess in TERMINAL_MANAGER._sessions.values():
+                if (
+                    sess.is_alive()
+                    and _sanitize_id(sess.user_id) == norm_uid
+                    and _sanitize_id(sess.chat_id, default="general") == norm_cid
+                ):
+                    return True
+        with _JOBS_LOCK:
+            for job in _JOBS_REGISTRY.values():
+                if (
+                    job.get("state") == "running"
+                    and _sanitize_id(job.get("user_id")) == norm_uid
+                    and _sanitize_id(job.get("chat_id"), default="general") == norm_cid
+                ):
+                    return True
+        return False
+
+    def prune_idle_namespaces(self) -> int:
+        with self._lock:
+            snapshots = list(self._namespaces.items())
+        if not snapshots:
+            return 0
+        now = time.time()
+        candidates: list[tuple[str, _ChatPidNamespace]] = []
+        for key, ns in snapshots:
+            if ns.in_flight > 0:
+                continue
+            if ns.is_healthy() and (now - ns.last_used_at) < _CHAT_NS_IDLE_GRACE_SEC:
+                continue
+            if not self._has_active_chat_work(ns.user_id, ns.chat_id):
+                candidates.append((key, ns))
+        if not candidates:
+            return 0
+        to_teardown: list[_ChatPidNamespace] = []
+        check_now = time.time()
+        with self._lock:
+            for key, ns in candidates:
+                curr = self._namespaces.get(key)
+                if (
+                    curr is ns
+                    and curr.in_flight == 0
+                    and (not curr.is_healthy() or (check_now - curr.last_used_at) >= _CHAT_NS_IDLE_GRACE_SEC)
+                ):
+                    self._namespaces.pop(key, None)
+                    to_teardown.append(curr)
+        for ns in to_teardown:
+            self._teardown_raw(ns.proc)
+        return len(to_teardown)
+
+
+CHAT_PID_NS_MANAGER = ChatPidNamespaceManager()
+
+
+def _wrap_pty_setsid_cmd(inner_cmd: list[str], use_chat_ns: bool) -> list[str]:
+    if use_chat_ns and shutil.which("setsid") is not None:
+        return ["setsid", "-c", *inner_cmd]
+    return inner_cmd
 
 
 def _ensure_bwrap_identity_files() -> None:
@@ -696,6 +1054,7 @@ def _build_base_bwrap_cmd(
         "--unshare-cgroup",
         "--die-with-parent",
         "--unshare-user", "--uid", "65534", "--gid", "65534",
+        "--cap-drop", "ALL",
         "--bind", sandbox_dir, "/sandbox",
         "--ro-bind-try", "/app/echo_libs_sandbox", "/echo_libs_sandbox",
         "--ro-bind-try", "/app/sandbox-agent-readme.md", "/sandbox-agent-readme.md",
@@ -721,6 +1080,7 @@ def _build_interactive_bwrap_cmd(
     safe_cid: str,
     sandbox_dir: str,
     deps_dir: str | None = None,
+    use_chat_ns: bool = False,
 ) -> list[str]:
     """Construit la commande bwrap pour le shell interactif PTY XTerminal."""
     sandbox_tmp = os.path.join(sandbox_dir, ".tmp")
@@ -760,7 +1120,7 @@ def _build_interactive_bwrap_cmd(
     ])
 
     shell_bin = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
-    cmd.extend([shell_bin, "--norc", "-i"])
+    cmd.extend(_wrap_pty_setsid_cmd([shell_bin, "--norc", "-i"], use_chat_ns))
     return cmd
 
 
@@ -808,6 +1168,7 @@ def _start_sandbox_job(
         lint_cmd = ["node", "-c", abs_file_path]
     else:
         lint_cmd = ["/bin/bash", "-n", abs_file_path]
+
     try:
         lint_proc = subprocess.run(lint_cmd, capture_output=True, text=True, timeout=10)
         if lint_proc.returncode != 0:
@@ -846,118 +1207,130 @@ def _start_sandbox_job(
     )
     hub.start()
 
-    bwrap_cmd = _build_base_bwrap_cmd(
-        safe_uid=safe_uid,
-        safe_cid=safe_cid,
-        sandbox_dir=sandbox_dir,
-        sandbox_tmp=sandbox_tmp,
-        files_dir=files_dir,
-        global_files_dir=global_files_dir,
-        deps_dir=deps_dir,
-        browserviews_dir=browserviews_dir,
-        workdir_subpath=safe_sub_sid,
-    )
-    if hub.is_unix_sock and hub.sock_path:
+    chat_ns = CHAT_PID_NS_MANAGER.acquire(safe_uid, safe_cid)
+    quota_error_resp = None
+    try:
+        bwrap_cmd = _build_base_bwrap_cmd(
+            safe_uid=safe_uid,
+            safe_cid=safe_cid,
+            sandbox_dir=sandbox_dir,
+            sandbox_tmp=sandbox_tmp,
+            files_dir=files_dir,
+            global_files_dir=global_files_dir,
+            deps_dir=deps_dir,
+            browserviews_dir=browserviews_dir,
+            workdir_subpath=safe_sub_sid,
+        )
+        if hub.is_unix_sock and hub.sock_path:
+            bwrap_cmd.extend([
+                "--dir", "/run",
+                "--bind", hub.sock_path, "/run/echo_ipc.sock",
+                "--dir", "/run/echo_app",
+                "--bind", hub.app_sock_dir, "/run/echo_app",
+            ])
+        default_path = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+        extra_bins = "/.deps/python/bin:/.deps/node/.bin"
         bwrap_cmd.extend([
-            "--dir", "/run",
-            "--bind", hub.sock_path, "/run/echo_ipc.sock",
-            "--dir", "/run/echo_app",
-            "--bind", hub.app_sock_dir, "/run/echo_app",
+            "--setenv", "PYTHONUNBUFFERED", "1",
+            "--setenv", "PATH", f"{extra_bins}:{default_path}",
+            "--setenv", "ECHO_RUN_ID", str(run_id),
+            "--setenv", "ECHO_IPC_SOCK", hub.sandbox_sock_env,
+            "--setenv", "ECHO_APP_UDS", "/run/echo_app/http.sock",
+            "--setenv", "ECHO_APP_PORT", str(hub.allocated_port),
         ])
-    default_path = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
-    extra_bins = "/.deps/python/bin:/.deps/node/.bin"
-    bwrap_cmd.extend([
-        "--setenv", "PYTHONUNBUFFERED", "1",
-        "--setenv", "PATH", f"{extra_bins}:{default_path}",
-        "--setenv", "ECHO_RUN_ID", str(run_id),
-        "--setenv", "ECHO_IPC_SOCK", hub.sandbox_sock_env,
-        "--setenv", "ECHO_APP_UDS", "/run/echo_app/http.sock",
-        "--setenv", "ECHO_APP_PORT", str(hub.allocated_port),
-    ])
 
-    if is_python:
-        python_paths = ["/echo_libs_sandbox"] + (["/.deps/python"] if deps_dir else [])
-        bwrap_cmd.extend(["--setenv", "PYTHONPATH", ":".join(python_paths), "python", f"/sandbox/{file_path}"])
-    elif is_node:
-        node_paths = (
-            (["/.deps/node/node_modules"] if deps_dir else []) + ["/echo_libs_sandbox", "/usr/lib/node_modules"]
-        )
-        bwrap_cmd.extend(["--setenv", "NODE_PATH", ":".join(node_paths), "node", f"/sandbox/{file_path}"])
-    else:
-        bwrap_cmd.extend(["/bin/bash", f"/sandbox/{file_path}"])
+        if is_python:
+            python_paths = ["/echo_libs_sandbox"] + (["/.deps/python"] if deps_dir else [])
+            bwrap_cmd.extend(["--setenv", "PYTHONPATH", ":".join(python_paths), "python", f"/sandbox/{file_path}"])
+        elif is_node:
+            node_paths = (
+                (["/.deps/node/node_modules"] if deps_dir else []) + ["/echo_libs_sandbox", "/usr/lib/node_modules"]
+            )
+            bwrap_cmd.extend(["--setenv", "NODE_PATH", ":".join(node_paths), "node", f"/sandbox/{file_path}"])
+        else:
+            bwrap_cmd.extend(["/bin/bash", f"/sandbox/{file_path}"])
 
-    with _JOBS_LOCK:
-        _prune_finished_jobs_unlocked(safe_uid, safe_cid)
-        prefix = f"{safe_uid}:{safe_cid}:"
-        active_chat = sum(1 for k, j in _JOBS_REGISTRY.items() if k.startswith(prefix) and j["state"] == "running")
-        active_global = sum(1 for j in _JOBS_REGISTRY.values() if j["state"] == "running")
-        if active_chat >= MAX_CONCURRENT_JOBS_PER_CHAT:
-            hub.mark_job_finished("error", None)
-            return None, {
-                "status": "error",
-                "error": f"Quota dépassé : {active_chat}/{MAX_CONCURRENT_JOBS_PER_CHAT} processus actifs session.",
-            }
-        if active_global >= MAX_CONCURRENT_JOBS_GLOBAL:
-            hub.mark_job_finished("error", None)
-            return None, {
-                "status": "error",
-                "error": f"Quota global dépassé : {active_global}/{MAX_CONCURRENT_JOBS_GLOBAL} processus actifs.",
-            }
+        with _JOBS_LOCK:
+            _prune_finished_jobs_unlocked(safe_uid, safe_cid)
+            prefix = f"{safe_uid}:{safe_cid}:"
+            active_chat = sum(1 for k, j in _JOBS_REGISTRY.items() if k.startswith(prefix) and j["state"] == "running")
+            active_global = sum(1 for j in _JOBS_REGISTRY.values() if j["state"] == "running")
+            if active_chat >= MAX_CONCURRENT_JOBS_PER_CHAT:
+                hub.mark_job_finished("error", None)
+                quota_error_resp = {
+                    "status": "error",
+                    "error": f"Quota dépassé : {active_chat}/{MAX_CONCURRENT_JOBS_PER_CHAT} processus actifs session.",
+                }
+            elif active_global >= MAX_CONCURRENT_JOBS_GLOBAL:
+                hub.mark_job_finished("error", None)
+                quota_error_resp = {
+                    "status": "error",
+                    "error": f"Quota global dépassé : {active_global}/{MAX_CONCURRENT_JOBS_GLOBAL} processus actifs.",
+                }
+            else:
+                launch_cmd = CHAT_PID_NS_MANAGER.wrap_bwrap_cmd(chat_ns, bwrap_cmd)
+                proc = _spawn_on_immortal_thread(
+                    lambda: subprocess.Popen(
+                        launch_cmd,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        bufsize=1,
+                        start_new_session=True,
+                    )
+                )
+                hub.job_pgid = proc.pid
+                job_lock = threading.Lock()
+                stdout_buf, stderr_buf = [], []
+                out_sz, err_sz = [0], [0]
+                t_out = threading.Thread(
+                    target=_stream_reader,
+                    args=(proc.stdout, stdout_buf, out_sz, job_lock, max_output_length, True),
+                    daemon=True,
+                )
+                t_err = threading.Thread(
+                    target=_stream_reader,
+                    args=(proc.stderr, stderr_buf, err_sz, job_lock, max_output_length, False),
+                    daemon=True,
+                )
+                t_out.start()
+                t_err.start()
 
-        proc = subprocess.Popen(
-            bwrap_cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-            start_new_session=True,
-        )
-        hub.job_pgid = proc.pid
-        job_lock = threading.Lock()
-        stdout_buf, stderr_buf = [], []
-        out_sz, err_sz = [0], [0]
-        t_out = threading.Thread(
-            target=_stream_reader,
-            args=(proc.stdout, stdout_buf, out_sz, job_lock, max_output_length, True),
-            daemon=True,
-        )
-        t_err = threading.Thread(
-            target=_stream_reader,
-            args=(proc.stderr, stderr_buf, err_sz, job_lock, max_output_length, False),
-            daemon=True,
-        )
-        t_out.start()
-        t_err.start()
+                job = {
+                    "run_id": run_id,
+                    "user_id": safe_uid,
+                    "chat_id": safe_cid,
+                    "file_path": file_path,
+                    "pid": proc.pid,
+                    "proc": proc,
+                    "state": "running",
+                    "started_at": time.time(),
+                    "ended_at": None,
+                    "timeout_sec": timeout_sec,
+                    "background": bool(background),
+                    "callback_token": str(callback_token or "").strip(),
+                    "idle_ttl_sec": max(30.0, float(idle_ttl_sec)),
+                    "max_lifetime_sec": max(60.0, float(max_lifetime_sec)),
+                    "last_activity_at": time.time(),
+                    "exit_code": None,
+                    "error_msg": "",
+                    "stdout_buf": stdout_buf,
+                    "stderr_buf": stderr_buf,
+                    "canvas_hub": hub,
+                    "sandbox_dir": sandbox_dir,
+                    "lock": job_lock,
+                    "done_event": threading.Event(),
+                    "t_out": t_out,
+                    "t_err": t_err,
+                }
+                hub.attach_job(job)
+                _JOBS_REGISTRY[f"{safe_uid}:{safe_cid}:{run_id}"] = job
+    finally:
+        CHAT_PID_NS_MANAGER.release_in_flight(chat_ns)
 
-        job = {
-            "run_id": run_id,
-            "user_id": safe_uid,
-            "chat_id": safe_cid,
-            "file_path": file_path,
-            "pid": proc.pid,
-            "proc": proc,
-            "state": "running",
-            "started_at": time.time(),
-            "ended_at": None,
-            "timeout_sec": timeout_sec,
-            "background": bool(background),
-            "callback_token": str(callback_token or "").strip(),
-            "idle_ttl_sec": max(30.0, float(idle_ttl_sec)),
-            "max_lifetime_sec": max(60.0, float(max_lifetime_sec)),
-            "last_activity_at": time.time(),
-            "exit_code": None,
-            "error_msg": "",
-            "stdout_buf": stdout_buf,
-            "stderr_buf": stderr_buf,
-            "canvas_hub": hub,
-            "sandbox_dir": sandbox_dir,
-            "lock": job_lock,
-            "done_event": threading.Event(),
-            "t_out": t_out,
-            "t_err": t_err,
-        }
-        hub.attach_job(job)
-        _JOBS_REGISTRY[f"{safe_uid}:{safe_cid}:{run_id}"] = job
+    if quota_error_resp is not None:
+        CHAT_PID_NS_MANAGER.prune_idle_namespaces()
+        return None, quota_error_resp
 
     watcher = threading.Thread(target=_job_lifecycle_watcher, args=(job,), daemon=True)
     watcher.start()
@@ -965,30 +1338,97 @@ def _start_sandbox_job(
 
 
 # ================================================================================
-# GESTIONNAIRE DE SESSIONS PTY INTERACTIVES (XTerminal.svelte)
+# GESTIONNAIRE DE SESSIONS PTY INTERACTIVES (XTerminal.svelte & manage_terminal)
 # ================================================================================
 
 class TerminalSession:
-    def __init__(self, session_id: str, user_id: str, chat_id: str, sandbox_dir: str):
+    def __init__(
+        self,
+        session_id: str,
+        user_id: str,
+        chat_id: str,
+        sandbox_dir: str,
+        mode: str = "local",
+        name: str = "Terminal",
+        account_id: str = "",
+        agent_locked: bool | None = None,
+        ssh_config: dict | None = None,
+    ):
+        norm_mode = str(mode or "local").strip().lower()
+        if norm_mode != "local":
+            raise ValueError("Le worker coding gère uniquement mode='local' ; utiliser echo-client pour mode='ssh'.")
         self.id = session_id
         self.user_id = user_id
         self.chat_id = chat_id
         self.sandbox_dir = sandbox_dir
+        self.mode = "local"
+        self.account_id = ""
+        self.name = str(name or "").strip() or "Terminal"
+        self.target = "local:/sandbox"
+        self.agent_locked = bool(agent_locked) if agent_locked is not None else False
+
         self.created_at = time.time()
+        self.last_activity_at = self.created_at
         self.cursor = 0
-        self.max_buffer = 65536
+        self.max_buffer = TERMINAL_MAX_BUFFER_BYTES
         self.buffer = bytearray()
         self.truncated = False
         self.lock = threading.Lock()
-        self.out_queue = queue.Queue()
+        self.cond = threading.Condition(self.lock)
+        self.exec_in_progress = False
         self.alive = True
         self.is_pty = False
+        self._use_chat_ns = False
         self.master_fd = None
         self.proc = None
         self.cols = 80
         self.rows = 24
 
-        self._start()
+        try:
+            self._start()
+        except Exception:
+            self.terminate()
+            raise
+
+    def _spawn_session_process(
+        self,
+        cmd: list[str],
+        use_pty: bool,
+        slave_fd: int | None = None,
+        env: dict | None = None,
+    ):
+        """Lance le sous-processus PTY ou pipe (point d'extension testable)."""
+        if use_pty and slave_fd is not None:
+            import fcntl
+            import termios
+
+            def _attach_ctty():
+                os.setsid()
+                if not (self._use_chat_ns and shutil.which("setsid") is not None):
+                    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+            return _spawn_on_immortal_thread(
+                lambda: subprocess.Popen(
+                    cmd,
+                    stdin=slave_fd,
+                    stdout=slave_fd,
+                    stderr=slave_fd,
+                    preexec_fn=_attach_ctty,
+                    close_fds=True,
+                )
+            )
+
+        return _spawn_on_immortal_thread(
+            lambda: subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                cwd=self.sandbox_dir if os.path.isdir(self.sandbox_dir) else None,
+                env=env,
+                bufsize=0,
+            )
+        )
 
     def _start(self):
         has_bwrap = shutil.which("bwrap") is not None
@@ -1016,21 +1456,21 @@ class TerminalSession:
             flags = fcntl.fcntl(master_fd, fcntl.F_GETFL)
             fcntl.fcntl(master_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
 
-            cmd = _build_interactive_bwrap_cmd(self.user_id, self.chat_id, self.sandbox_dir)
+            chat_ns = CHAT_PID_NS_MANAGER.acquire(self.user_id, self.chat_id)
+            try:
+                self._use_chat_ns = chat_ns is not None
+                cmd = _build_interactive_bwrap_cmd(
+                    self.user_id,
+                    self.chat_id,
+                    self.sandbox_dir,
+                    use_chat_ns=self._use_chat_ns,
+                )
 
-            def _attach_ctty():
-                os.setsid()
-                fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-
-            self.proc = subprocess.Popen(
-                cmd,
-                stdin=slave_fd,
-                stdout=slave_fd,
-                stderr=slave_fd,
-                preexec_fn=_attach_ctty,
-                close_fds=True,
-            )
-            os.close(slave_fd)
+                cmd = CHAT_PID_NS_MANAGER.wrap_bwrap_cmd(chat_ns, cmd)
+                self.proc = self._spawn_session_process(cmd, use_pty=True, slave_fd=slave_fd)
+            finally:
+                CHAT_PID_NS_MANAGER.release_in_flight(chat_ns)
+                os.close(slave_fd)
         else:
             # Fallback portable multi-plateforme (tests locaux .venv Windows ou hôte sans bwrap)
             if os.name == "nt":
@@ -1039,17 +1479,21 @@ class TerminalSession:
                 shell_bin = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
                 cmd = [shell_bin, "-i"]
 
-            self.proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                cwd=self.sandbox_dir if os.path.isdir(self.sandbox_dir) else None,
-                bufsize=0,
-            )
+            self.proc = self._spawn_session_process(cmd, use_pty=False)
 
         self.reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
         self.reader_thread.start()
+        if has_bwrap and has_pty and self.proc is not None:
+            for _ in range(5):
+                rc = self.proc.poll()
+                if rc is not None:
+                    break
+                time.sleep(0.01)
+            rc = self.proc.poll()
+            if rc is not None:
+                self.reader_thread.join(timeout=0.2)
+                err_detail = self.read_clean_text(tail_lines=20).get("text", "").strip()
+                raise RuntimeError(f"Échec immédiat au démarrage du terminal : {err_detail or f'code {rc}'}")
 
     def _reader_loop(self):
         try:
@@ -1063,17 +1507,26 @@ class TerminalSession:
                             if not chunk:
                                 break
                             self._handle_output(chunk)
-                        except OSError:
+                        except OSError as e:
+                            if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
+                                continue
+                            if e.errno == errno.EIO and self.proc is not None and self.proc.poll() is None:
+                                time.sleep(0.02)
+                                continue
                             break
                     if self.proc.poll() is not None:
-                        try:
-                            while True:
+                        while True:
+                            try:
                                 chunk = os.read(self.master_fd, 4096)
                                 if not chunk:
                                     break
                                 self._handle_output(chunk)
-                        except OSError:
-                            pass
+                            except OSError as e:
+                                if e.errno == errno.EINTR:
+                                    continue
+                                if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EIO):
+                                    break
+                                break
                         break
             else:
                 while self.alive:
@@ -1084,17 +1537,19 @@ class TerminalSession:
         except Exception as e:
             logger.debug(f"Terminal reader loop ended: {e}")
         finally:
-            self.alive = False
-            self.out_queue.put(b"")
+            with self.cond:
+                self.alive = False
+                self.cond.notify_all()
 
     def _handle_output(self, chunk: bytes):
-        with self.lock:
+        with self.cond:
             self.cursor += len(chunk)
             self.buffer.extend(chunk)
             if len(self.buffer) > self.max_buffer:
                 self.buffer = self.buffer[-self.max_buffer:]
                 self.truncated = True
-        self.out_queue.put(chunk)
+            self.last_activity_at = time.time()
+            self.cond.notify_all()
 
     def write_input(self, data: bytes | str):
         if not self.is_alive():
@@ -1107,6 +1562,7 @@ class TerminalSession:
             elif self.proc and self.proc.stdin:
                 self.proc.stdin.write(data)
                 self.proc.stdin.flush()
+            self.last_activity_at = time.time()
         except Exception as e:
             logger.warning(f"Terminal write_input error: {e}")
 
@@ -1125,8 +1581,68 @@ class TerminalSession:
     def is_alive(self) -> bool:
         return self.alive and self.proc is not None and self.proc.poll() is None
 
+    def set_agent_locked(self, locked: bool):
+        self.agent_locked = bool(locked)
+        self.last_activity_at = time.time()
+
+    def read_clean_text(self, tail_lines: int = TERMINAL_DEFAULT_READ_LINES, since_cursor: int = 0) -> dict:
+        """Retourne le texte nettoyé (sans ANSI/CR) depuis since_cursor, borné à tail_lines."""
+        tail_limit = max(1, min(int(tail_lines or TERMINAL_DEFAULT_READ_LINES), TERMINAL_MAX_READ_LINES))
+        cursor_from = max(0, int(since_cursor or 0))
+        with self.lock:
+            buffered = bytes(self.buffer)
+            curr_cursor = self.cursor
+            is_trunc = self.truncated
+            self.last_activity_at = time.time()
+
+        if cursor_from > 0 and curr_cursor >= cursor_from:
+            delta = curr_cursor - cursor_from
+            truncated_slice = delta > len(buffered)
+            raw_bytes = buffered[-delta:] if delta > 0 else b""
+        elif cursor_from > 0:
+            truncated_slice = is_trunc
+            raw_bytes = buffered
+        else:
+            truncated_slice = is_trunc
+            raw_bytes = buffered
+
+        decoded = raw_bytes.decode("utf-8", errors="replace")
+        cleaned = _strip_ansi_and_cr(decoded)
+        if cleaned:
+            lines = cleaned.splitlines()
+            if len(lines) > tail_limit:
+                cleaned = "\n".join(lines[-tail_limit:])
+                truncated_slice = True
+
+        return {
+            "text": cleaned,
+            "cursor": curr_cursor,
+            "truncated": truncated_slice,
+            "total_buffered_bytes": len(buffered),
+        }
+
+    def to_dict(self) -> dict:
+        with self.lock:
+            curr_cursor = self.cursor
+        return {
+            "id": self.id,
+            "chat_id": self.chat_id,
+            "user_id": self.user_id,
+            "name": self.name,
+            "mode": self.mode,
+            "account_id": self.account_id,
+            "target": self.target,
+            "alive": self.is_alive(),
+            "agent_locked": self.agent_locked,
+            "cursor": curr_cursor,
+            "created_at": self.created_at,
+            "last_activity_at": self.last_activity_at,
+        }
+
     def terminate(self):
-        self.alive = False
+        with self.cond:
+            self.alive = False
+            self.cond.notify_all()
         if self.proc:
             _kill_process_group(self.proc)
         if self.master_fd is not None:
@@ -1135,7 +1651,11 @@ class TerminalSession:
             except Exception:
                 pass
             self.master_fd = None
-        self.out_queue.put(b"")
+        CHAT_PID_NS_MANAGER.prune_idle_namespaces()
+
+
+class TerminalQuotaExceededError(Exception):
+    """Levée lorsque le quota maximal de sessions terminales actives est atteint."""
 
 
 class TerminalSessionManager:
@@ -1143,7 +1663,41 @@ class TerminalSessionManager:
         self._sessions: dict[str, TerminalSession] = {}
         self._lock = threading.Lock()
 
-    def create_session(self, user_id: str, chat_id: str) -> TerminalSession:
+    def _allocate_session_name(
+        self,
+        safe_uid: str,
+        safe_cid: str,
+        raw_name: str,
+    ) -> str:
+        explicit = str(raw_name or "").strip()
+        if explicit:
+            return explicit
+        base_name = "Terminal"
+        existing_names = {
+            s.name for s in self._sessions.values()
+            if s.is_alive() and s.user_id == safe_uid and s.chat_id == safe_cid
+        }
+        if base_name not in existing_names:
+            return base_name
+        idx = 2
+        while f"{base_name} #{idx}" in existing_names:
+            idx += 1
+        return f"{base_name} #{idx}"
+
+    def create_session(
+        self,
+        user_id: str,
+        chat_id: str,
+        mode: str = "local",
+        name: str = "",
+        account_id: str = "",
+        agent_locked: bool | None = None,
+        ssh_config: dict | None = None,
+    ) -> TerminalSession:
+        norm_mode = str(mode or "local").strip().lower()
+        if norm_mode != "local":
+            raise ValueError("Le worker coding gère uniquement mode='local' ; utiliser echo-client pour mode='ssh'.")
+
         safe_uid = _sanitize_id(user_id)
         safe_cid = _sanitize_id(chat_id, default="")
         sandbox_dir = _get_sandbox_dir(safe_uid, safe_cid)
@@ -1151,22 +1705,74 @@ class TerminalSessionManager:
             sandbox_dir = os.path.join(tempfile.gettempdir(), "echo_terminals", safe_uid, safe_cid or "general")
         os.makedirs(sandbox_dir, exist_ok=True)
 
+        quota_err_msg = None
+        with self._lock:
+            to_terminate = self._prune_sessions()
+            alive_global = sum(1 for s in self._sessions.values() if s.is_alive())
+            if alive_global >= TERMINAL_MAX_GLOBAL:
+                quota_err_msg = f"Quota global atteint ({TERMINAL_MAX_GLOBAL} sessions terminales actives simultanées)."
+            else:
+                active_local_count = sum(
+                    1
+                    for s in self._sessions.values()
+                    if s.is_alive() and s.user_id == safe_uid and s.chat_id == safe_cid and s.mode == "local"
+                )
+                if active_local_count >= TERMINAL_MAX_LOCAL_PER_CHAT:
+                    quota_err_msg = (
+                        f"Quota atteint : maximum {TERMINAL_MAX_LOCAL_PER_CHAT} terminaux locaux simultanés "
+                        "par conversation. Réutiliser un terminal actif ou en fermer un."
+                    )
+            if quota_err_msg is None:
+                resolved_name = self._allocate_session_name(
+                    safe_uid=safe_uid,
+                    safe_cid=safe_cid,
+                    raw_name=name,
+                )
+        for dead_sess in to_terminate:
+            dead_sess.terminate()
+        if quota_err_msg is not None:
+            raise TerminalQuotaExceededError(quota_err_msg)
+
         session_id = f"term_{uuid.uuid4().hex[:12]}"
         session = TerminalSession(
             session_id=session_id,
             user_id=safe_uid,
             chat_id=safe_cid,
             sandbox_dir=sandbox_dir,
+            mode="local",
+            name=resolved_name,
+            agent_locked=agent_locked,
         )
         with self._lock:
-            self._prune_sessions()
             self._sessions[session_id] = session
-        logger.info(f"🖥️ Terminal session CREATED | ID: {session_id} | User: {safe_uid} | Chat: {safe_cid}")
+        logger.info(
+            f"🖥️ Terminal session CREATED | ID: {session_id} | Mode: local | "
+            f"Name: {resolved_name} | User: {safe_uid} | Chat: {safe_cid}"
+        )
         return session
 
     def get_session(self, session_id: str) -> TerminalSession | None:
         with self._lock:
             return self._sessions.get(session_id)
+
+    def list_sessions(self, user_id: str = "", chat_id: str = "") -> list[dict]:
+        safe_uid = _sanitize_id(user_id, default="") if user_id else ""
+        safe_cid = _sanitize_id(chat_id, default="") if chat_id else ""
+        with self._lock:
+            to_terminate = self._prune_sessions()
+            sessions = list(self._sessions.values())
+        for dead_sess in to_terminate:
+            dead_sess.terminate()
+
+        items = []
+        for s in sessions:
+            if safe_uid and s.user_id != safe_uid:
+                continue
+            if safe_cid and s.chat_id != safe_cid:
+                continue
+            items.append(s.to_dict())
+        items.sort(key=lambda item: item["created_at"])
+        return items
 
     def terminate_session(self, session_id: str):
         with self._lock:
@@ -1175,14 +1781,23 @@ class TerminalSessionManager:
             session.terminate()
             logger.info(f"🛑 Terminal session TERMINATED | ID: {session_id}")
 
-    def _prune_sessions(self):
+    def _prune_sessions(self) -> list[TerminalSession]:
+        """Élagage des sessions mortes (>TERMINAL_DEAD_RETENTION_SEC) ou inactives au-delà du TTL local (appelé sous lock)."""
         now = time.time()
-        to_del = []
+        to_del: list[str] = []
         for sid, s in self._sessions.items():
-            if not s.is_alive() and (now - s.created_at > 300):
+            if s.exec_in_progress:
+                continue
+            if not s.is_alive() and (now - s.created_at > TERMINAL_DEAD_RETENTION_SEC):
                 to_del.append(sid)
+            elif (now - s.last_activity_at) > TERMINAL_LOCAL_IDLE_TTL_SEC:
+                to_del.append(sid)
+        removed: list[TerminalSession] = []
         for sid in to_del:
-            del self._sessions[sid]
+            sess = self._sessions.pop(sid, None)
+            if sess is not None:
+                removed.append(sess)
+        return removed
 
 
 TERMINAL_MANAGER = TerminalSessionManager()
@@ -1233,7 +1848,8 @@ def execute_code():
     run_id = _sanitize_id(data.get('run_id') or f"run_{uuid.uuid4().hex[:8]}")
     safe_uid = _sanitize_id(data.get('user_id', 'system'))
     safe_cid = _sanitize_id(data.get('chat_id'), default="")
-    safe_sub_sid = _sanitize_id(data.get("sub_sid"), default="") if data.get("sub_sid") else ""
+    raw_sub_sid = data.get("sub_sid")
+    safe_sub_sid = _sanitize_id(raw_sub_sid, default="") if raw_sub_sid else ""
 
     logger.info(
         f"🚀 Execution START | User: {safe_uid} | Chat: {safe_cid} | "
@@ -1498,9 +2114,42 @@ def openapi_spec():
     })
 
 
+_TERMINAL_SIGNAL_MAP = {
+    "ctrl_c": "\x03",
+    "ctrl_d": "\x04",
+    "ctrl_z": "\x1a",
+    "enter": "\r",
+}
+
+
+def _build_terminal_locked_response(session: TerminalSession, message: str):
+    return jsonify({
+        "status": "error",
+        "error_code": "terminal_locked",
+        "session_id": session.id,
+        "name": session.name,
+        "agent_locked": True,
+        "error": message,
+    }), 423
+
+
+@app.route('/api/terminals', methods=['GET'])
+def list_terminals():
+    """Liste les sessions terminales actives filtrées par user_id/chat_id."""
+    user_id = request.args.get("user_id") or request.headers.get("X-User-Id") or ""
+    chat_id = (
+        request.args.get("chat_id")
+        or request.headers.get("X-Session-Id")
+        or request.headers.get("X-Terminal-Context-Id")
+        or ""
+    )
+    items = TERMINAL_MANAGER.list_sessions(user_id=user_id, chat_id=chat_id)
+    return jsonify({"items": items, "count": len(items)})
+
+
 @app.route('/api/terminals', methods=['POST'])
 def create_terminal():
-    """Crée une session terminal interactive PTY."""
+    """Crée une session terminal interactive PTY locale (bwrap)."""
     req_json = request.get_json(silent=True) or {}
     user_id = request.headers.get("X-User-Id") or req_json.get("user_id") or "system"
     chat_id = (
@@ -1509,8 +2158,37 @@ def create_terminal():
         or req_json.get("chat_id")
         or ""
     )
-    session = TERMINAL_MANAGER.create_session(user_id=user_id, chat_id=chat_id)
-    return jsonify({"id": session.id})
+    mode = str(req_json.get("mode") or "local").strip().lower()
+    if mode != "local":
+        return jsonify({
+            "status": "error",
+            "error": "Le worker coding gère uniquement mode='local' ; utiliser echo-client pour mode='ssh'.",
+        }), 400
+
+    name = str(req_json.get("name") or "").strip()
+    raw_locked = req_json.get("agent_locked")
+    agent_locked = bool(raw_locked) if raw_locked is not None else None
+
+    try:
+        session = TERMINAL_MANAGER.create_session(
+            user_id=user_id,
+            chat_id=chat_id,
+            mode="local",
+            name=name,
+            agent_locked=agent_locked,
+        )
+    except TerminalQuotaExceededError as qe:
+        return jsonify({
+            "status": "error",
+            "error_code": "terminal_quota_exceeded",
+            "error": str(qe),
+        }), 429
+    except ValueError as ve:
+        return jsonify({"status": "error", "error": str(ve)}), 400
+    except Exception as e:
+        return jsonify({"status": "error", "error": f"Erreur création session terminal : {str(e)}"}), 500
+
+    return jsonify(session.to_dict())
 
 
 @app.route('/api/terminals/<session_id>', methods=['GET'])
@@ -1519,159 +2197,111 @@ def get_terminal(session_id):
     session = TERMINAL_MANAGER.get_session(session_id)
     if not session:
         return jsonify({"error": "Terminal session not found"}), 404
+    return jsonify(session.to_dict())
+
+
+@app.route('/api/terminals/<session_id>/buffer', methods=['GET'])
+def get_terminal_buffer(session_id):
+    """Lit la sortie nettoyée (sans séquences ANSI) d'une session terminale."""
+    session = TERMINAL_MANAGER.get_session(session_id)
+    if not session:
+        return jsonify({"error": "Terminal session not found"}), 404
+    try:
+        tail_lines = int(request.args.get("tail_lines", TERMINAL_DEFAULT_READ_LINES))
+    except (TypeError, ValueError):
+        tail_lines = TERMINAL_DEFAULT_READ_LINES
+    tail_lines = max(1, min(tail_lines, TERMINAL_MAX_READ_LINES))
+    try:
+        since_cursor = max(0, int(request.args.get("since_cursor", 0)))
+    except (TypeError, ValueError):
+        since_cursor = 0
+
+    buf_data = session.read_clean_text(tail_lines=tail_lines, since_cursor=since_cursor)
+    return jsonify({"session": session.to_dict(), **buf_data})
+
+
+@app.route('/api/terminals/<session_id>/input', methods=['POST'])
+def post_terminal_input(session_id):
+    """Envoie une entrée ou un signal sur une session terminale (avec verrou agent)."""
+    session = TERMINAL_MANAGER.get_session(session_id)
+    if not session:
+        return jsonify({"error": "Terminal session not found"}), 404
+
+    req_json = request.get_json(silent=True) or {}
+    actor = str(req_json.get("actor") or "agent").strip().lower()
+    if not session.is_alive():
+        return jsonify({
+            "status": "error",
+            "error_code": "terminal_closed",
+            "session_id": session.id,
+            "error": "Session terminale terminée.",
+        }), 409
+
+    if actor != "user" and session.agent_locked:
+        return _build_terminal_locked_response(session, "Session terminale verrouillée en lecture seule.")
+
+    sig_name = req_json.get("signal")
+    raw_input = req_json.get("input")
+    append_newline = bool(req_json.get("append_newline", True))
+    try:
+        wait_ms = max(0, min(int(req_json.get("wait_ms", TERMINAL_DEFAULT_WAIT_MS)), TERMINAL_MAX_WAIT_MS))
+    except (TypeError, ValueError):
+        wait_ms = TERMINAL_DEFAULT_WAIT_MS
+
+    if sig_name is not None:
+        sig_key = str(sig_name).strip().lower()
+        if sig_key not in _TERMINAL_SIGNAL_MAP:
+            return jsonify({"status": "error", "error": f"Signal terminal invalide : {sig_key}"}), 400
+        payload_str = (str(raw_input) if raw_input is not None else "") + _TERMINAL_SIGNAL_MAP[sig_key]
+    elif raw_input is not None:
+        text_input = str(raw_input)
+        if append_newline and not text_input.endswith(("\n", "\r")):
+            text_input += "\n"
+        payload_str = text_input
+    else:
+        return jsonify({"status": "error", "error": "Paramètre 'input' ou 'signal' requis."}), 400
+
+    with session.lock:
+        prev_cursor = session.cursor
+
+    session.write_input(payload_str)
+    if wait_ms > 0:
+        time.sleep(wait_ms / 1000.0)
+
+    buf_data = session.read_clean_text(tail_lines=TERMINAL_DEFAULT_READ_LINES, since_cursor=prev_cursor)
     return jsonify({
-        "id": session.id,
-        "chat_id": session.chat_id,
-        "alive": session.is_alive(),
+        "status": "success",
+        "session": session.to_dict(),
+        **buf_data,
     })
+
+
+@app.route('/api/terminals/<session_id>/lock', methods=['PATCH'])
+def patch_terminal_lock(session_id):
+    """Bascule le verrouillage agent (agent_locked) d'une session terminale."""
+    session = TERMINAL_MANAGER.get_session(session_id)
+    if not session:
+        return jsonify({"error": "Terminal session not found"}), 404
+    req_json = request.get_json(silent=True) or {}
+    if "agent_locked" not in req_json:
+        return jsonify({"status": "error", "error": "Champ 'agent_locked' requis."}), 400
+    session.set_agent_locked(bool(req_json.get("agent_locked")))
+    return jsonify(session.to_dict())
 
 
 @app.route('/api/terminals/<session_id>', methods=['DELETE'])
 def delete_terminal(session_id):
-    """Termine une session terminal."""
+    """Termine une session terminal (refus 423 si actor=agent sur session verrouillée)."""
+    session = TERMINAL_MANAGER.get_session(session_id)
+    if session:
+        actor = str(request.args.get("actor") or "").strip().lower()
+        if actor == "agent" and session.agent_locked:
+            return _build_terminal_locked_response(
+                session,
+                "Session terminale verrouillée : fermeture interdite à l'agent.",
+            )
     TERMINAL_MANAGER.terminate_session(session_id)
     return jsonify({"status": "terminated", "id": session_id})
-
-
-def _normalize_ssh_private_key(raw_key: str) -> str:
-    """Normalise une clé privée PEM/OpenSSH (CRLF, \\n littéraux et découpage 64 car./ligne)."""
-    cleaned = raw_key.replace("\\n", "\n").replace("\r\n", "\n").replace("\r", "\n").strip()
-    match = re.match(
-        r"^(-----BEGIN [A-Z0-9 ]+-----)\s*(.*?)\s*(-----END [A-Z0-9 ]+-----)$",
-        cleaned,
-        re.DOTALL,
-    )
-    if not match:
-        return cleaned + "\n"
-    header, body, footer = match.groups()
-    body_compact = re.sub(r"\s+", "", body)
-    wrapped = "\n".join(body_compact[i:i + 64] for i in range(0, len(body_compact), 64))
-    return f"{header}\n{wrapped}\n{footer}\n"
-
-
-@app.route('/ssh', methods=['POST'])
-def execute_ssh():
-    """Exécute une commande SSH isolée dans la sandbox bwrap."""
-    data = request.get_json(silent=True) or {}
-    host = str(data.get("host") or "").strip()
-    user = str(data.get("user") or "").strip()
-    command = str(data.get("command") or "").strip()
-    private_key = str(data.get("private_key") or "")
-    password = str(data.get("password") or "")
-
-    if not host or not user or not command:
-        return jsonify({"status": "error", "error": "Champs requis : host, user, command."}), 400
-
-    safe_ident_re = re.compile(r"^[A-Za-z0-9._:@-]+$")
-    if (
-        host.startswith("-") or user.startswith("-")
-        or not safe_ident_re.match(host) or not safe_ident_re.match(user)
-    ):
-        return jsonify({"status": "error", "error": "Paramètre host ou user invalide."}), 400
-
-    try:
-        port = int(data.get("port", 22))
-    except (TypeError, ValueError):
-        return jsonify({"status": "error", "error": "Port SSH invalide."}), 400
-    if not (1 <= port <= 65535):
-        return jsonify({"status": "error", "error": "Port SSH hors plage (1-65535)."}), 400
-
-    try:
-        timeout = max(5, min(int(data.get("timeout", 60)), 900))
-    except (TypeError, ValueError):
-        timeout = 60
-
-    try:
-        max_out = max(1000, int(data.get("max_output_length", 131072)))
-    except (TypeError, ValueError):
-        max_out = 131072
-
-    safe_uid = _sanitize_id(data.get("user_id", "system"))
-    safe_cid = _sanitize_id(data.get("chat_id"), default="")
-    sandbox_dir = _get_sandbox_dir(safe_uid, safe_cid)
-    files_dir = f"/app/backend/data/users/{safe_uid}/chats/{safe_cid}/files" if safe_cid else None
-    global_files_dir = f"/app/backend/data/users/{safe_uid}/files" if safe_cid else None
-    browserviews_dir = f"/app/backend/data/users/{safe_uid}/chats/{safe_cid}/browserviews" if safe_cid else None
-
-    ssh_tmp_dir = tempfile.mkdtemp(prefix="echo_ssh_")
-    try:
-        os.chmod(ssh_tmp_dir, 0o755)
-        if not sandbox_dir:
-            sandbox_dir = os.path.join(ssh_tmp_dir, "sandbox")
-        os.makedirs(sandbox_dir, exist_ok=True)
-        sandbox_tmp = os.path.join(sandbox_dir, ".tmp")
-        os.makedirs(sandbox_tmp, exist_ok=True)
-
-        bwrap_cmd = _build_base_bwrap_cmd(
-            safe_uid=safe_uid,
-            safe_cid=safe_cid,
-            sandbox_dir=sandbox_dir,
-            sandbox_tmp=sandbox_tmp,
-            files_dir=files_dir,
-            global_files_dir=global_files_dir,
-            browserviews_dir=browserviews_dir,
-        )
-        bwrap_cmd.extend(["--setenv", "HOME", "/sandbox"])
-
-        ssh_args = [
-            "ssh",
-            "-o", "StrictHostKeyChecking=accept-new",
-            "-o", "UserKnownHostsFile=/sandbox/.ssh_known_hosts",
-            "-o", "ConnectTimeout=10",
-            "-o", "ServerAliveInterval=15",
-            "-p", str(port),
-        ]
-
-        if private_key.strip():
-            key_file = os.path.join(ssh_tmp_dir, "id_key")
-            with open(key_file, "w", encoding="utf-8") as kf:
-                kf.write(_normalize_ssh_private_key(private_key))
-            os.chmod(key_file, 0o600)
-            bwrap_cmd.extend(["--ro-bind-try", ssh_tmp_dir, "/ssh_auth"])
-            ssh_args.extend(["-i", "/ssh_auth/id_key", "-o", "IdentitiesOnly=yes"])
-            if password:
-                bwrap_cmd.extend(["--setenv", "SSHPASS", password])
-                ssh_args = ["sshpass", "-e", "-P", "assphrase"] + ssh_args
-            else:
-                ssh_args.extend(["-o", "BatchMode=yes"])
-        elif password:
-            bwrap_cmd.extend(["--setenv", "SSHPASS", password])
-            ssh_args.extend([
-                "-o", "PreferredAuthentications=password,keyboard-interactive",
-                "-o", "PubkeyAuthentication=no",
-            ])
-            ssh_args = ["sshpass", "-e"] + ssh_args
-        else:
-            ssh_args.extend(["-o", "BatchMode=yes"])
-
-        ssh_args.extend([f"{user}@{host}", command])
-        bwrap_cmd.extend(ssh_args)
-
-        proc = subprocess.run(bwrap_cmd, capture_output=True, text=True, timeout=timeout)
-        stdout_str = (proc.stdout or "")[:max_out]
-        stderr_str = (proc.stderr or "")[:max_out]
-        return jsonify({
-            "status": "success" if proc.returncode == 0 else "error",
-            "exit_code": proc.returncode,
-            "output": stdout_str,
-            "error": stderr_str,
-        })
-    except subprocess.TimeoutExpired as te:
-        out_partial = (
-            te.stdout.decode("utf-8", errors="replace")
-            if isinstance(te.stdout, bytes)
-            else (te.stdout or "")
-        )
-        return jsonify({
-            "status": "timeout",
-            "exit_code": -1,
-            "output": out_partial[:max_out],
-            "error": f"Timeout SSH dépassé ({timeout}s).",
-        })
-    except Exception as e:
-        return jsonify({"status": "error", "error": f"Erreur exécution SSH : {str(e)}"}), 500
-    finally:
-        shutil.rmtree(ssh_tmp_dir, ignore_errors=True)
 
 
 # ================================================================================
@@ -1683,8 +2313,8 @@ async def ws_terminal_endpoint(websocket: WebSocket):
     await websocket.accept()
     session_id = websocket.path_params.get("session_id", "")
     session = TERMINAL_MANAGER.get_session(session_id)
-    if not session or not session.is_alive():
-        await websocket.close(code=4404)
+    if not session:
+        await websocket.close(code=4004)
         return
 
     init_data = {}
@@ -1701,16 +2331,12 @@ async def ws_terminal_endpoint(websocket: WebSocket):
     # Confirmer la liaison au chat
     await websocket.send_text(json.dumps({"type": "chat", "chat_id": session.chat_id}))
 
-    # Envoyer le buffer accumulé si présent (sans doublon avec out_queue)
+    # Envoyer le buffer accumulé si présent et initialiser le curseur propre à cette connexion WS
     with session.lock:
         buffered = bytes(session.buffer)
         curr_cursor = session.cursor
         is_trunc = session.truncated
-        while not session.out_queue.empty():
-            try:
-                session.out_queue.get_nowait()
-            except queue.Empty:
-                break
+    sent_cursor = curr_cursor
 
     try:
         client_cursor = int(init_data.get("cursor") or 0) if init_data.get("resume") else 0
@@ -1731,31 +2357,46 @@ async def ws_terminal_endpoint(websocket: WebSocket):
         )
         await websocket.send_bytes(to_send)
 
+    if not session.is_alive():
+        await websocket.close(code=1000)
+        return
+
     stop_event = asyncio.Event()
 
     async def _reader():
+        nonlocal sent_cursor
         loop = asyncio.get_running_loop()
+
+        def read_next_chunk(cur: int):
+            with session.cond:
+                while session.cursor <= cur and session.alive and not stop_event.is_set():
+                    if not session.cond.wait(timeout=0.25):
+                        break
+                curr_cur = session.cursor
+                is_alive_now = session.is_alive()
+                if curr_cur > cur:
+                    delta = curr_cur - cur
+                    buf_len = len(session.buffer)
+                    trunc = delta > buf_len
+                    chunk_bytes = bytes(session.buffer[-delta:])
+                    return chunk_bytes, curr_cur, trunc, is_alive_now
+                return b"", curr_cur, False, is_alive_now
+
         while not stop_event.is_set():
-            def get_chunk():
+            chunk_bytes, curr_cur, trunc, is_alive_now = await loop.run_in_executor(
+                None, read_next_chunk, sent_cursor
+            )
+            if chunk_bytes and not stop_event.is_set():
                 try:
-                    return session.out_queue.get(timeout=0.1)
-                except queue.Empty:
-                    return None
-            chunk = await loop.run_in_executor(None, get_chunk)
-            if chunk == b"":
-                break
-            if chunk is None:
-                if not session.is_alive() and session.out_queue.empty():
-                    break
-                continue
-            if chunk and not stop_event.is_set():
-                try:
+                    sent_cursor = curr_cur
                     await websocket.send_text(
-                        json.dumps({"type": "output", "end": session.cursor, "truncated": False})
+                        json.dumps({"type": "output", "end": curr_cur, "truncated": trunc})
                     )
-                    await websocket.send_bytes(chunk)
+                    await websocket.send_bytes(chunk_bytes)
                 except Exception:
                     break
+            if not is_alive_now and curr_cur <= sent_cursor:
+                break
 
     async def _writer():
         try:
@@ -1771,6 +2412,7 @@ async def ws_terminal_endpoint(websocket: WebSocket):
                         p_type = payload.get("type")
                         if p_type == "resize":
                             session.resize(int(payload.get("cols", 80)), int(payload.get("rows", 24)))
+                            session.last_activity_at = time.time()
                         elif p_type == "ping":
                             await websocket.send_text(json.dumps({"type": "pong"}))
                         elif p_type == "chat":
@@ -1778,7 +2420,9 @@ async def ws_terminal_endpoint(websocket: WebSocket):
                             if c_id:
                                 session.chat_id = c_id
                             await websocket.send_text(json.dumps({"type": "chat", "chat_id": session.chat_id}))
-                        elif p_type in ("ack", "activity", "auth"):
+                        elif p_type == "activity":
+                            session.last_activity_at = time.time()
+                        elif p_type in ("ack", "auth"):
                             pass
                     except Exception as e:
                         logger.debug(f"Terminal WS JSON error: {e}")
@@ -1786,6 +2430,8 @@ async def ws_terminal_endpoint(websocket: WebSocket):
             pass
         finally:
             stop_event.set()
+            with session.cond:
+                session.cond.notify_all()
 
     tasks = [asyncio.create_task(_reader()), asyncio.create_task(_writer())]
     try:
@@ -1794,6 +2440,8 @@ async def ws_terminal_endpoint(websocket: WebSocket):
         pass
     finally:
         stop_event.set()
+        with session.cond:
+            session.cond.notify_all()
         for t in tasks:
             t.cancel()
         for t in tasks:
@@ -2115,9 +2763,246 @@ async def ws_app_proxy_endpoint(websocket: WebSocket):
             pass
 
 
+def _clean_terminal_exec_output(raw_slice_text: str, marker_start: int, clean_cmd: str, token: str) -> str:
+    """Nettoie la sortie capturée avant le marqueur de fin (retire ANSI/CR et échos techniques)."""
+    raw_before = raw_slice_text[:marker_start]
+    cleaned = _strip_ansi_and_cr(raw_before)
+    if not cleaned:
+        return ""
+    lines = cleaned.splitlines()
+
+    osc_needle = f"echo_done;{token};"
+    win_needle = f"__ECHO_DONE_{token}_"
+    cmd_lines = [ln.strip() for ln in clean_cmd.splitlines() if ln.strip()]
+
+    idx = 0
+    if idx < len(lines):
+        first_stripped = lines[idx].strip()
+        if first_stripped == "{" or re.match(r"^.*(?:\$|#|>) \{\s*$", lines[idx]):
+            idx += 1
+
+    cmd_idx = 0
+    while idx < len(lines) and cmd_idx < len(cmd_lines):
+        cur_ln = lines[idx].strip()
+        cur_no_ps2 = cur_ln[2:].strip() if cur_ln.startswith("> ") else cur_ln
+        cur_after_gt = cur_ln.split(">", 1)[-1].strip() if ">" in cur_ln else cur_ln
+        target_cmd = cmd_lines[cmd_idx]
+        if cur_ln == target_cmd or cur_no_ps2 == target_cmd or cur_after_gt == target_cmd:
+            idx += 1
+            cmd_idx += 1
+        else:
+            break
+
+    filtered: list[str] = []
+    for ln in lines[idx:]:
+        if osc_needle in ln or win_needle in ln:
+            continue
+        stripped_ln = ln.strip()
+        if stripped_ln.startswith("}; __echo_rc=$?;") or stripped_ln.startswith("> }; __echo_rc=$?;"):
+            continue
+        filtered.append(ln)
+
+    while filtered and filtered[0] == "":
+        filtered.pop(0)
+    while filtered and filtered[-1] == "":
+        filtered.pop()
+    return "\n".join(filtered)
+
+
+async def api_exec_terminal_endpoint(request):
+    """Exécute une commande bornée avec marqueur de fin dans une session terminale active (non-bloquant)."""
+    session_id = request.path_params.get("session_id", "")
+    session = TERMINAL_MANAGER.get_session(session_id)
+    if not session:
+        return JSONResponse(
+            {"status": "error", "error_code": "not_found", "error": "Terminal session not found"},
+            status_code=404,
+        )
+
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            body = {}
+    except Exception:
+        body = {}
+
+    actor = str(body.get("actor") or "agent").strip().lower()
+    clean_cmd = str(body.get("command") or "").strip()
+    try:
+        raw_timeout = body.get("timeout", TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC)
+        timeout_sec = max(
+            1,
+            min(
+                int(raw_timeout if raw_timeout is not None else TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC),
+                TERMINAL_MAX_EXEC_TIMEOUT_SEC,
+            ),
+        )
+    except (TypeError, ValueError):
+        timeout_sec = TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC
+
+    if not clean_cmd:
+        return JSONResponse(
+            {"status": "error", "error_code": "invalid_arguments", "error": "Paramètre 'command' requis."},
+            status_code=400,
+        )
+
+    if not session.is_alive():
+        return JSONResponse(
+            {
+                "status": "error",
+                "error_code": "terminal_closed",
+                "session_id": session.id,
+                "error": "Session terminale terminée.",
+            },
+            status_code=409,
+        )
+
+    if actor != "user" and session.agent_locked:
+        return JSONResponse(
+            {
+                "status": "error",
+                "error_code": "terminal_locked",
+                "session_id": session.id,
+                "name": session.name,
+                "agent_locked": True,
+                "error": "Session terminale verrouillée en lecture seule.",
+            },
+            status_code=423,
+        )
+
+    with session.lock:
+        if session.exec_in_progress:
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "error_code": "terminal_busy",
+                    "session_id": session.id,
+                    "error": "Une commande est déjà en cours d'exécution dans ce terminal.",
+                },
+                status_code=409,
+            )
+        session.exec_in_progress = True
+        prev_cursor = session.cursor
+
+    try:
+        token = uuid.uuid4().hex[:8]
+        if os.name == "nt" and not session.is_pty:
+            wrapped_input = f"{clean_cmd}\r\ncall echo __ECHO_DONE_{token}_%ERRORLEVEL%__\r\n"
+        else:
+            wrapped_input = (
+                f"{{\n{clean_cmd}\n}}; __echo_rc=$?; "
+                f"printf '\\033]777;echo_done;{token};%d\\007' $__echo_rc\n"
+            )
+
+        marker_re = re.compile(rf"(?:\x1b\]777;echo_done;{token};(-?\d+)\x07|__ECHO_DONE_{token}_(-?\d+)__)")
+        session.write_input(wrapped_input)
+        deadline = time.monotonic() + float(timeout_sec)
+
+        while True:
+            with session.lock:
+                buffered = bytes(session.buffer)
+                curr_cursor = session.cursor
+                session.last_activity_at = time.time()
+
+            delta = curr_cursor - prev_cursor
+            truncated_slice = delta > len(buffered)
+            raw_bytes = buffered[-delta:] if delta > 0 else b""
+            raw_text = raw_bytes.decode("utf-8", errors="replace")
+
+            m = marker_re.search(raw_text)
+            if m is not None:
+                rc_str = m.group(1) if m.group(1) is not None else m.group(2)
+                exit_code = int(rc_str)
+                cleaned_out = _clean_terminal_exec_output(raw_text, m.start(), clean_cmd, token)
+                if len(cleaned_out) > TERMINAL_MAX_BUFFER_BYTES:
+                    cleaned_out = cleaned_out[-TERMINAL_MAX_BUFFER_BYTES:]
+                    truncated_slice = True
+                resp_payload = {
+                    "status": "success" if exit_code == 0 else "error",
+                    "exit_code": exit_code,
+                    "output": cleaned_out,
+                    "session": session.to_dict(),
+                    "cursor": curr_cursor,
+                    "truncated": truncated_slice,
+                }
+                if exit_code != 0:
+                    resp_payload["error_code"] = "execution_failed"
+                    resp_payload["error"] = f"Commande terminée avec le code {exit_code}."
+                return JSONResponse(resp_payload, status_code=200)
+
+            if not session.is_alive():
+                await asyncio.sleep(0.05)
+                with session.lock:
+                    buffered = bytes(session.buffer)
+                    curr_cursor = session.cursor
+                delta = curr_cursor - prev_cursor
+                truncated_slice = delta > len(buffered)
+                raw_bytes = buffered[-delta:] if delta > 0 else b""
+                raw_text = raw_bytes.decode("utf-8", errors="replace")
+                m = marker_re.search(raw_text)
+                if m is not None:
+                    rc_str = m.group(1) if m.group(1) is not None else m.group(2)
+                    exit_code = int(rc_str)
+                    cleaned_out = _clean_terminal_exec_output(raw_text, m.start(), clean_cmd, token)
+                else:
+                    exit_code = session.proc.poll() if session.proc and session.proc.poll() is not None else 0
+                    cleaned_out = _clean_terminal_exec_output(raw_text, len(raw_text), clean_cmd, token)
+                if len(cleaned_out) > TERMINAL_MAX_BUFFER_BYTES:
+                    cleaned_out = cleaned_out[-TERMINAL_MAX_BUFFER_BYTES:]
+                    truncated_slice = True
+                resp_payload = {
+                    "status": "success" if exit_code == 0 else "error",
+                    "exit_code": exit_code,
+                    "output": cleaned_out,
+                    "session": session.to_dict(),
+                    "cursor": curr_cursor,
+                    "truncated": truncated_slice,
+                }
+                if exit_code != 0:
+                    resp_payload["error_code"] = "execution_failed"
+                    resp_payload["error"] = f"Commande terminée avec le code {exit_code}."
+                return JSONResponse(resp_payload, status_code=200)
+
+            if time.monotonic() >= deadline:
+                if session.is_alive():
+                    session.write_input("\x03")
+                    await asyncio.sleep(0.15)
+                with session.lock:
+                    buffered = bytes(session.buffer)
+                    curr_cursor = session.cursor
+                delta = curr_cursor - prev_cursor
+                truncated_slice = delta > len(buffered)
+                raw_bytes = buffered[-delta:] if delta > 0 else b""
+                raw_text = raw_bytes.decode("utf-8", errors="replace")
+                partial_out = _clean_terminal_exec_output(raw_text, len(raw_text), clean_cmd, token)
+                if len(partial_out) > TERMINAL_MAX_BUFFER_BYTES:
+                    partial_out = partial_out[-TERMINAL_MAX_BUFFER_BYTES:]
+                    truncated_slice = True
+                return JSONResponse(
+                    {
+                        "status": "error",
+                        "error_code": "execution_timeout",
+                        "exit_code": -1,
+                        "error": f"Délai d'exécution dépassé ({timeout_sec}s). Signal SIGINT (Ctrl+C) envoyé au terminal.",
+                        "output": partial_out,
+                        "session": session.to_dict(),
+                        "cursor": curr_cursor,
+                        "truncated": truncated_slice,
+                    },
+                    status_code=200,
+                )
+
+            await asyncio.sleep(0.03)
+    finally:
+        with session.lock:
+            session.exec_in_progress = False
+            session.last_activity_at = time.time()
+
+
 asgi_app = Starlette(
     routes=[
         WebSocketRoute("/api/terminals/{session_id}", ws_terminal_endpoint),
+        Route("/api/terminals/{session_id}/exec", api_exec_terminal_endpoint, methods=["POST"]),
         WebSocketRoute("/ws/app/{run_id}", ws_app_proxy_endpoint),
         WebSocketRoute("/ws/app/{run_id}/{path:path}", ws_app_proxy_endpoint),
         Route(

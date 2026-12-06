@@ -3,16 +3,16 @@
 """
 title: ECHO Agent Orchestration
 author: ECHO Framework
-version: 6.23.1.1
+version: 6.33.1.1
 description: Composant système interne : ECHO Agent Orchestration.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.33.1.1: Passage à ECHO_MODEL_THINKING_LITERAL (défauts MODEL_PROMETHEUS:medium / MODEL_APOLLO:medium) dans consult_council/consult_phalanx et migration vers ECHO_THINKING_TOOL_SPECIALIST / ECHO_THINKING_DEEP_SYNTHESIS.
+# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 7 outils @echo_tool.
 # 6.23.1.1: Préfixage anti-collision m{idx}_{sid} sur multiplier > 1, bornage SSOT cid/clean_pid, consommation USR_ORCHESTRATOR_COUNCIL_* (echo_prompts) et garde [POSITION_STABILISEE] sans angle mort.
 # 6.23.0.1: Concile de Delphes V2 (allowed_tools, cache KV chaud, historique 100%, unanimité [POSITION_STABILISEE], continuité multi-séances via council_state:<cid>).
 # 6.20.3.2: Enrichissement reST (:param) des docstrings Skills (forge_skill, read_skill, search_skill, delete_user_skill).
-# 6.20.3.1: Migration de la confirmation delete_user_skill vers events.confirm (Markdown et timeout_seconds).
-# 6.20.2.1: Ajout de l'avertissement coût tokens et de l'accord préalable Utilisateur dans la docstring de consult_phalanx.
 
 import sys
 import orjson as json
@@ -43,7 +43,10 @@ from echo_constants import (
     ECHO_COUNCIL_STABILIZED_MARKER,
     ECHO_LLM_CALL_TIMEOUT,
     ECHO_MAX_PHALANX_DEPTH,
+    ECHO_MODEL_THINKING_LITERAL,
     ECHO_PHALANX_ID_MAX_LEN,
+    ECHO_THINKING_DEEP_SYNTHESIS,
+    ECHO_THINKING_TOOL_SPECIALIST,
     get_generation_config,
     get_headless_block_reason,
 )
@@ -106,7 +109,7 @@ class Tools:
         require_web_grounding: bool = False,
         __user__: Optional[dict] = None,
         __metadata__: dict = {}
-    ) -> str:
+    ) -> dict:
         """Crée un nouveau Skill réutilisable pour les sous-agents ou remplace intégralement un Skill existant.
         Avant toute mise à jour, lire le Skill existant avec read_skill pour éviter de perdre des directives.
 
@@ -131,31 +134,46 @@ class Tools:
             async with get_user_skill_lock(user_id):
                 success = await asyncio.to_thread(save_skill, user_id, skill_id, name, description, instructions)
         except ValueError as e:
-            return f"❌ {e}"
+            return wrap_tool_output(
+                text=f"❌ {e}",
+                status={"status": "error", "error_code": "skill_save_error", "skill_id": skill_id},
+            )
 
         if success:
-            return f"✅ Skill '{name}' ({skill_id}) forgé avec succès."
-        return f"❌ Échec de la forge du skill '{skill_id}'."
+            return wrap_tool_output(
+                text=f"✅ Skill '{name}' ({skill_id}) forgé avec succès.",
+                status={"status": "success", "skill_id": skill_id},
+            )
+        return wrap_tool_output(
+            text=f"❌ Échec de la forge du skill '{skill_id}'.",
+            status={"status": "error", "error_code": "skill_save_failed", "skill_id": skill_id},
+        )
 
     @echo_tool
     async def list_skills(
         self,
         __user__: Optional[dict] = None,
         __metadata__: dict = {}
-    ) -> str:
+    ) -> dict:
         """Liste les expertises (Skills) disponibles dans le catalogue utilisateur."""
         user_id = __user__.get("id", "system") if __user__ else "system"
         skills = await asyncio.to_thread(get_all_skills, user_id)
 
         if not skills:
-            return "ℹ️ Aucune expertise (Skill) n'est actuellement forgée."
+            return wrap_tool_output(
+                text="ℹ️ Aucune expertise (Skill) n'est actuellement forgée.",
+                status={"status": "success", "empty": True, "count": 0},
+            )
 
         res = "### EXPERTISES DISPONIBLES\n"
         for s in skills:
             res += f"- **ID:** `{s['id']}` | **Nom:** {s['name']}\n"
             res += f"  > *Description:* {s['description']}\n"
 
-        return res
+        return wrap_tool_output(
+            text=res,
+            status={"status": "success", "empty": False, "count": len(skills)},
+        )
 
     @echo_tool
     async def read_skill(
@@ -163,7 +181,7 @@ class Tools:
         skill_id: str,
         __user__: Optional[dict] = None,
         __metadata__: dict = {}
-    ) -> str:
+    ) -> dict:
         """Lit le contenu brut et les directives d'une expertise (Skill) existante.
 
         :param skill_id: Identifiant du Skill à inspecter (obtenu via list_skills ou search_skill).
@@ -173,9 +191,15 @@ class Tools:
         content = await asyncio.to_thread(get_skill_content, user_id, skill_id)
 
         if not content:
-            return f"❌ Le skill '{skill_id}' n'existe pas."
+            return wrap_tool_output(
+                text=f"❌ Le skill '{skill_id}' n'existe pas.",
+                status={"status": "error", "error_code": "skill_not_found", "skill_id": skill_id},
+            )
 
-        return f"### CONTENU DU SKILL `{skill_id}`\n\n```markdown\n{content}\n```"
+        return wrap_tool_output(
+            text=f"### CONTENU DU SKILL `{skill_id}`\n\n```markdown\n{content}\n```",
+            status={"status": "success", "skill_id": skill_id},
+        )
 
     @echo_tool
     async def search_skill(
@@ -185,7 +209,7 @@ class Tools:
         __metadata__: dict = {},
         __event_emitter__: Any = None,
         __event_call__: Any = None
-    ) -> str:
+    ) -> dict:
         """Identifie jusqu'à 3 expertises (Skills) pertinentes pour un besoin spécifique.
 
         :param need_description: Description précise du besoin ou de l'expertise recherchée.
@@ -195,7 +219,10 @@ class Tools:
 
         skills = get_all_skills(user_id)
         if not skills:
-            return "ℹ️ Aucune expertise (Skill) n'est actuellement forgée."
+            return wrap_tool_output(
+                text="ℹ️ Aucune expertise (Skill) n'est actuellement forgée.",
+                status={"status": "success", "empty": True},
+            )
 
         catalog = [{"id": s["id"], "name": s.get("name", ""), "description": s.get("description", "")} for s in skills]
         catalog_json = json.dumps(catalog).decode('utf-8') if isinstance(json.dumps(catalog), bytes) else json.dumps(catalog)
@@ -204,12 +231,14 @@ class Tools:
 
         await events.status("🔍 Recherche sémantique de l'expertise requise...")
 
-        res, _, _ = await EchoGeminiClient.call_cascade(
+        res, model_used, _ = await EchoGeminiClient.call_cascade(
             target_model_key="MODEL_APOLLO",
             payload={
                 "contents": [{"role": "user", "parts": [{"text": f"Besoin : {need_description}"}]}],
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
-                "generationConfig": get_generation_config("MODEL_APOLLO", override_thinking="medium"),
+                "generationConfig": get_generation_config(
+                    "MODEL_APOLLO", override_thinking=ECHO_THINKING_TOOL_SPECIALIST
+                ),
             },
             user_id=user_id,
             metadata=(__metadata__ or {}),
@@ -217,10 +246,16 @@ class Tools:
             timeout=30,
             include_thoughts=False,
             response_schema=SkillRouterOutput,
+            override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
         )
 
         if not res:
-            return "❌ Échec de la délégation de recherche sémantique."
+            return wrap_tool_output(
+                text="❌ Échec de la délégation de recherche sémantique.",
+                status={"status": "error", "error_code": "search_failed"},
+                model_requested="MODEL_APOLLO",
+                model_used=model_used,
+            )
 
         candidates = res.get("candidates", [])
         raw_response = "".join(p.get("text", "") for p in candidates[0].get("content", {}).get("parts", []) if "text" in p and not p.get("thought")) if candidates else "{}"
@@ -234,7 +269,9 @@ class Tools:
         if not best_matches:
             return wrap_tool_output(
                 text="ℹ️ Aucun skill correspondant trouvé pour ce besoin.",
-                status={"status": "warning"}
+                status={"status": "warning", "empty": True},
+                model_requested="MODEL_APOLLO",
+                model_used=model_used,
             )
 
         matched_catalog = [s for s in catalog if s["id"] in best_matches]
@@ -243,7 +280,12 @@ class Tools:
         for s in matched_catalog:
             md_res += f"- **ID:** `{s['id']}` | **Nom:** {s['name']}\n  > *Description:* {s['description']}\n"
 
-        return md_res
+        return wrap_tool_output(
+            text=md_res,
+            status={"status": "success", "count": len(matched_catalog)},
+            model_requested="MODEL_APOLLO",
+            model_used=model_used,
+        )
 
     @echo_tool
     async def delete_user_skill(
@@ -254,7 +296,7 @@ class Tools:
         __event_emitter__: callable = None,
         __event_call__: callable = None,
         __metadata__: dict = {}
-    ) -> str:
+    ) -> dict:
         """Supprime une expertise (Skill) après confirmation interactive de l'utilisateur.
 
         :param skill_id: Identifiant du Skill à supprimer définitivement.
@@ -265,11 +307,17 @@ class Tools:
 
         content = await asyncio.to_thread(get_skill_content, user_id, skill_id)
         if not content:
-            return f"❌ Le skill '{skill_id}' n'existe pas."
+            return wrap_tool_output(
+                text=f"❌ Le skill '{skill_id}' n'existe pas.",
+                status={"status": "error", "error_code": "skill_not_found", "skill_id": skill_id},
+            )
 
         block_reason = get_headless_block_reason(__metadata__)
         if block_reason:
-            return f"Erreur : {block_reason}"
+            return wrap_tool_output(
+                text=f"Erreur : {block_reason}",
+                status={"status": "error", "error_code": "headless_forbidden", "skill_id": skill_id},
+            )
 
         fence = "````" if "```" in content else "```"
         msg_md = (
@@ -292,15 +340,24 @@ class Tools:
             if success:
                 if __event_emitter__:
                     await events.status(f"Skill {skill_id} supprimé avec succès.", done=True)
-                return f"Le skill '{skill_id}' a été supprimé."
+                return wrap_tool_output(
+                    text=f"Le skill '{skill_id}' a été supprimé.",
+                    status={"status": "success", "skill_id": skill_id},
+                )
             else:
                 if __event_emitter__:
                     await events.status(f"Erreur système lors de la suppression de {skill_id}.", done=True)
-                return f"❌ Impossible de supprimer le skill '{skill_id}'."
+                return wrap_tool_output(
+                    text=f"❌ Impossible de supprimer le skill '{skill_id}'.",
+                    status={"status": "error", "error_code": "delete_failed", "skill_id": skill_id},
+                )
         else:
             if __event_emitter__:
                 await events.status("Suppression non confirmée par l'utilisateur.", done=True)
-            return wrap_tool_output(text="L'utilisateur a refusé ou délai expiré.", status={"status": "cancelled"})
+            return wrap_tool_output(
+                text="L'utilisateur a refusé ou délai expiré.",
+                status={"status": "cancelled", "error_code": "user_cancelled", "skill_id": skill_id},
+            )
 
     # ==========================================================================
     # 2. CONSEIL D'EXPERTS (Protocole Delphi via delegate_to_agent)
@@ -315,7 +372,7 @@ class Tools:
             description="Liste d'au moins 2 identifiants de skills existants (ou 1 skill avec multiplier >= 2). Appeler list_skills / forge_skill au préalable si nécessaire.",
         ),
         council_id: str = Field(..., description="Identifiant unique du conseil."),
-        target_model: Literal["MODEL_ZEPHYR", "MODEL_APOLLO", "MODEL_PROMETHEUS", "MODEL_ATHENA"] = "MODEL_PROMETHEUS",
+        target_model: ECHO_MODEL_THINKING_LITERAL = "MODEL_PROMETHEUS:medium",
         synthesis_model: Literal["MODEL_ZEPHYR", "MODEL_APOLLO", "MODEL_PROMETHEUS", "MODEL_ATHENA"] = "MODEL_PROMETHEUS",
         rounds: Optional[int] = None,
         multiplier: int = 1,
@@ -326,21 +383,27 @@ class Tools:
         __metadata__: dict = {},
         __event_emitter__: Any = None,
         __event_call__: Any = None
-    ) -> str:
-        """Convoque un conseil d'experts en parallèle (méthode Delphi, avec facteur multiplicateur 1 à 5 par skill_id) et synthétise leurs délibérations."""
+    ) -> dict:
+        """Convoque un conseil d'experts en parallèle (méthode Delphi, avec facteur multiplicateur 1 à 5 par skill_id) et synthétise leurs délibérations. Consulter `tool_advisor` pour adapter le couple `modèle:thinking_level` des participants."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = __chat_id__ or (__metadata__ or {}).get("chat_id")
         if not chat_id:
-            return "❌ Erreur: Aucun chat_id détecté."
+            return wrap_tool_output(
+                text="❌ Erreur: Aucun chat_id détecté.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         # ── Phase 0 : Validation & Chargement ──
         if multiplier is None:
             multiplier = 1
         if isinstance(multiplier, bool) or not isinstance(multiplier, int) or multiplier < 1 or multiplier > 5:
-            return (
-                f"❌ Erreur : La valeur du paramètre `multiplier` ({multiplier}) est hors limites.\n"
-                f"Le Modèle DOIT fournir un entier strictement compris entre 1 et 5."
+            return wrap_tool_output(
+                text=(
+                    f"❌ Erreur : La valeur du paramètre `multiplier` ({multiplier}) est hors limites.\n"
+                    f"Le Modèle DOIT fournir un entier strictement compris entre 1 et 5."
+                ),
+                status={"status": "error", "error_code": "invalid_multiplier"},
             )
 
         skill_ids = list(dict.fromkeys(s.strip() for s in participants if s.strip()))
@@ -349,21 +412,28 @@ class Tools:
         total_participants = len(skill_ids) * multiplier
 
         if len(skill_ids) > max_skills:
-            return (
-                f"❌ Erreur : Le nombre d'expertises distinctes ({len(skill_ids)}) dépasse la limite autorisée ({max_skills}, "
-                f"soit {max_participants} participants maximum avec `multiplier={multiplier}`).\n"
-                f"Le Modèle DOIT soumettre au maximum {max_skills} `skill_id` dans `participants`."
+            return wrap_tool_output(
+                text=(
+                    f"❌ Erreur : Le nombre d'expertises distinctes ({len(skill_ids)}) dépasse la limite autorisée "
+                    f"({max_skills}, soit {max_participants} participants maximum avec `multiplier={multiplier}`).\n"
+                    f"Le Modèle DOIT soumettre au maximum {max_skills} `skill_id` dans `participants`."
+                ),
+                status={"status": "error", "error_code": "too_many_skills"},
             )
 
         if total_participants < 2:
             available = await asyncio.to_thread(get_all_skills, user_id)
             skill_list = ", ".join(f"`{s['id']}`" for s in available) if available else "aucun"
-            return (
-                f"❌ Erreur : Le nombre total de participants ({len(skill_ids)} × {multiplier} = {total_participants}) "
-                f"est inférieur au minimum requis (2).\n\n"
-                f"**Skills disponibles :** {skill_list}\n\n"
-                f"Le Modèle DOIT soumettre au moins 2 `skill_id` ou définir `multiplier` >= 2 "
-                f"(et appeler `forge_skill` au préalable si une expertise est manquante)."
+            return wrap_tool_output(
+                text=(
+                    f"❌ Erreur : Le nombre total de participants "
+                    f"({len(skill_ids)} × {multiplier} = {total_participants}) "
+                    f"est inférieur au minimum requis (2).\n\n"
+                    f"**Skills disponibles :** {skill_list}\n\n"
+                    f"Le Modèle DOIT soumettre au moins 2 `skill_id` ou définir `multiplier` >= 2 "
+                    f"(et appeler `forge_skill` au préalable si une expertise est manquante)."
+                ),
+                status={"status": "error", "error_code": "too_few_participants"},
             )
 
         min_rounds = self.user_valves.COUNCIL_ROUNDS_MIN
@@ -402,15 +472,20 @@ class Tools:
                 else "Réduction de `participants` seule insuffisante"
             )
 
-            return (
-                f"❌ Erreur : La combinaison des paramètres soumis dépasse la capacité maximale du conseil.\n"
-                f"- Limite arithmétique : (nb_skills × multiplier) × rounds <= {max_complexity}\n"
-                f"- Calcul courant : ({len(skill_ids)} × {multiplier}) × {effective_rounds} = {complexity} > {max_complexity}\n"
-                f"- Bornes des paramètres : nb_skills in [1..{max_skills}], multiplier in [1..5], rounds in [{min_rounds}..{max_rounds}].\n\n"
-                f"Le Modèle DOIT ajuster ses paramètres en respectant l'un des plafonds suivants :\n"
-                f"- Option A (`rounds`) : {opt_r}.\n"
-                f"- Option B (`multiplier`) : {opt_m}.\n"
-                f"- Option C (`participants`) : {opt_s}."
+            return wrap_tool_output(
+                text=(
+                    f"❌ Erreur : La combinaison des paramètres soumis dépasse la capacité maximale du conseil.\n"
+                    f"- Limite arithmétique : (nb_skills × multiplier) × rounds <= {max_complexity}\n"
+                    f"- Calcul courant : ({len(skill_ids)} × {multiplier}) × {effective_rounds} = "
+                    f"{complexity} > {max_complexity}\n"
+                    f"- Bornes des paramètres : nb_skills in [1..{max_skills}], multiplier in [1..5], "
+                    f"rounds in [{min_rounds}..{max_rounds}].\n\n"
+                    f"Le Modèle DOIT ajuster ses paramètres en respectant l'un des plafonds suivants :\n"
+                    f"- Option A (`rounds`) : {opt_r}.\n"
+                    f"- Option B (`multiplier`) : {opt_m}.\n"
+                    f"- Option C (`participants`) : {opt_s}."
+                ),
+                status={"status": "error", "error_code": "complexity_exceeded"},
             )
 
         # Résolution et normalisation du council_id (évite toute collision avec le séparateur '_')
@@ -446,7 +521,10 @@ class Tools:
                     "model",
                     [{"text": err_msg}],
                 )
-                return err_msg
+                return wrap_tool_output(
+                    text=err_msg,
+                    status={"status": "error", "error_code": "skill_not_found", "skill_id": sid, "council_id": cid},
+                )
             meta = parse_skill_metadata(content)
             base_name = meta.get("name", sid)
             for m_idx in range(1, multiplier + 1):
@@ -691,7 +769,7 @@ class Tools:
                 group_id=cid,
                 role_order=999,
                 append_history=True,
-                override_thinking="high",
+                override_thinking=ECHO_THINKING_DEEP_SYNTHESIS,
                 max_output_tokens=16000,
                 timeout=self.valves.COGNITIVE_TIMEOUT,
                 events=events,
@@ -715,11 +793,22 @@ class Tools:
 
         roster_summary = ", ".join(f"{p['alias']} ({p['name']})" for p in roster)
         await events.status("🏛️ Conseil terminé.", done=True)
-        return (
-            f"### SYNTHÈSE DU CONSEIL [{cid}] — Séance #{session_num} "
-            f"({len(roster)} experts, {len(all_rounds)} tours)\n"
-            f"**Participants** : {roster_summary}\n\n"
-            f"{synthesis_text}"
+        is_synth_err = str(synthesis_text).strip().startswith("❌")
+        synth_status = (
+            {"status": "error", "error_code": "synthesis_failed", "council_id": cid}
+            if is_synth_err
+            else {"status": "success", "council_id": cid, "session_num": session_num}
+        )
+        return wrap_tool_output(
+            text=(
+                f"### SYNTHÈSE DU CONSEIL [{cid}] — Séance #{session_num} "
+                f"({len(roster)} experts, {len(all_rounds)} tours)\n"
+                f"**Participants** : {roster_summary}\n\n"
+                f"{synthesis_text}"
+            ),
+            status=synth_status,
+            model_requested=synthesis_model,
+            model_used=synth_model_used,
         )
 
     # ==========================================================================
@@ -730,8 +819,8 @@ class Tools:
     async def consult_phalanx(
         self,
         objective: str = Field(..., description="Objectif global confié à la Phalange."),
-        strategist_model: Literal["MODEL_ZEPHYR", "MODEL_APOLLO", "MODEL_PROMETHEUS", "MODEL_ATHENA"] = "MODEL_PROMETHEUS",
-        worker_model: Literal["MODEL_ZEPHYR", "MODEL_APOLLO", "MODEL_PROMETHEUS", "MODEL_ATHENA"] = "MODEL_APOLLO",
+        strategist_model: ECHO_MODEL_THINKING_LITERAL = "MODEL_PROMETHEUS:medium",
+        worker_model: ECHO_MODEL_THINKING_LITERAL = "MODEL_APOLLO:medium",
         phalanx_id: Optional[str] = Field(default=None, description="Identifiant optionnel de la Phalange."),
         close_on_finish: bool = False,
         __user__: Optional[dict] = None,
@@ -740,7 +829,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Déploie une Phalange multi-niveaux (coût tokens élevé) pour un objectif complexe multi-fronts ; obtenir l'accord préalable de l'Utilisateur sauf demande explicite, /goal ou automatisation headless."""
+        """Déploie une Phalange multi-niveaux (coût tokens élevé) pour un objectif complexe multi-fronts ; obtenir l'accord préalable de l'Utilisateur sauf demande explicite, /goal ou automatisation headless. Consulter `tool_advisor` pour adapter `strategist_model` et `worker_model` (`modèle:thinking_level`)."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = (__user__ or {}).get("id", "system")
         chat_id = __chat_id__ or (__metadata__ or {}).get("chat_id") or ""

@@ -3,16 +3,16 @@
 """
 title: ECHO Generalist Tools
 author: Antigravity
-version: 6.24.1.1
+version: 6.35.5.1
 description: Composant système interne : ECHO Generalist Tools.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.24.1.1: Validation chronologique end >= start (_parse_calendar_dt_ns / _validate_calendar_bounds) dans manage_ui_calendar et statut explicite obligatoire dans manage_ui_tasks(action="update").
-# 6.24.0.1: Consolidation polymorphe en manage_ui_calendar, manage_ui_automations et manage_ui_tasks (12 outils) et exclusion auto de echo_ui_guide dans tool_advisor.
-# 6.23.11.1: Ajout des outils list_ui_chats et read_ui_chat_transcript (découverte, état runtime et lecture paginée de transcripts).
-# 6.23.9.1: Orthogonalité stricte des modes de destination des automatisations (new_chat, existing_chat, persistent_chat), inférence automatique sur target_chat_id, sentinelle target_chat_id='reset' et factorisation des helpers.
-# 6.23.1.1: Mise à niveau PAS de tool_advisor via compute_subagent_excluded_tools (exclusion fidèle allowed_tools dans hierarchical_domains_map) et gabarits TPL_ORCHESTRATOR_CONSULTANT_* (grade can_delegate, group_id, sandbox/<peer_sid>/).
+# 6.35.5.1: Helper _get_owned_chat_metadata priorisant Chats.get_chat_metadata_by_id sans hydrater chat_message.
+# 6.33.1.1: Migration de tool_advisor vers ECHO_THINKING_TOOL_SPECIALIST (get_generation_config et call_cascade).
+# 6.33.0.1: Alignement de delegate_to_new_chat sur le titre explicite (paramètre title) sans génération asynchrone de titre.
+# 6.32.3.1: Ajout de delegate_to_new_chat (délégation interactive vers une nouvelle conversation après confirmation utilisateur, 13 outils).
+# 6.31.3.1: Filtrage MPSI ECHO_CHANNEL_CONTEXT (Écho #0 / Partenaire Écho #k) dans tool_advisor via resolve_active_channel_context et filter_tools_for_channel.
 
 # ECHO CONFIG NAME : ECHO Generalist Tools
 
@@ -35,15 +35,23 @@ from echo_constants import (
     ECHO_CODEX_MAX_READ_BYTES,
     ECHO_MAX_WAIT_TIMER,
     ECHO_SUBAGENT_CONTEXT,
+    ECHO_THINKING_TOOL_SPECIALIST,
     get_generation_config,
     get_headless_block_reason,
+    MODEL_ENUM_REFERENCE,
     OWUI_ORCHESTRATOR_MODEL,
 )
 from echo_paths import get_echo_session_path, sanitize_echo_id
-from echo_chats import list_user_chats, read_user_chat_transcript
+from echo_chats import (
+    create_and_launch_delegated_chat,
+    list_user_chats,
+    read_user_chat_transcript,
+)
 from echo_gemini_client import EchoGeminiClient, describe_empty_llm_response
 from echo_prompts import (
     SYS_ORCHESTRATOR_CONSULTANT,
+    TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_ECHO0,
+    TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_PARTNER,
     TPL_ORCHESTRATOR_CONSULTANT_CALLER_MAIN,
     TPL_ORCHESTRATOR_CONSULTANT_CALLER_SUBAGENT,
     TPL_ORCHESTRATOR_CONSULTANT_ROLE_LEAF,
@@ -130,7 +138,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
         __metadata__: dict = {},
-    ) -> str:
+    ) -> dict:
         """Suspend l'exécution de manière asynchrone pendant `seconds` secondes (max 180s, 1 appel max par tour)."""
         uid = str((__user__ or {}).get("id") or "")
         cid = str((__metadata__ or {}).get("chat_id") or "")
@@ -163,7 +171,10 @@ class Tools:
                 await wm.broadcast_wait_timer(uid, cid, 0, active=False)
 
         await events.status("⏱️ Timer terminé.", done=True)
-        return f"Le timer de {sec_val} secondes est terminé avec succès."
+        return wrap_tool_output(
+            text=f"Le timer de {sec_val} secondes est terminé avec succès.",
+            status={"status": "success", "seconds": seconds},
+        )
 
     @echo_tool
     async def ask_user_input(
@@ -575,7 +586,10 @@ class Tools:
                 payload = {"events": events, "total_found": len(events)}
                 if not_found:
                     payload["not_found"] = not_found
-                return json.dumps(payload, ensure_ascii=False)
+                return wrap_tool_output(
+                    text=json.dumps(payload, ensure_ascii=False),
+                    status={"status": "success", "action": "read", "total_found": len(events)},
+                )
             except Exception as e:
                 return self._ui_tool_error(str(e), error_code="internal_error")
 
@@ -692,11 +706,24 @@ class Tools:
         return str(cid), None
 
     @staticmethod
-    async def _chat_exists_for_user(user_id: str, chat_id: Optional[str]) -> bool:
+    async def _get_owned_chat_metadata(chat_id: str, user_id: str):
+        """Récupère les métadonnées d'un chat possédé par user_id via get_chat_metadata_by_id en priorité."""
+        if hasattr(Chats, "get_chat_metadata_by_id"):
+            meta_res = Chats.get_chat_metadata_by_id(chat_id)
+            meta_obj = await meta_res if inspect.isawaitable(meta_res) else meta_res
+            if meta_obj is not None and hasattr(meta_obj, "user_id") and hasattr(meta_obj, "meta"):
+                return meta_obj if getattr(meta_obj, "user_id", None) == user_id else None
+        if hasattr(Chats, "get_chat_by_id_and_user_id"):
+            fb_res = Chats.get_chat_by_id_and_user_id(chat_id, user_id)
+            return await fb_res if inspect.isawaitable(fb_res) else fb_res
+        return None
+
+    @classmethod
+    async def _chat_exists_for_user(cls, user_id: str, chat_id: Optional[str]) -> bool:
         cleaned = (chat_id or "").strip()
         if not cleaned or not is_saved_chat_id(cleaned):
             return False
-        chat = await Chats.get_chat_by_id_and_user_id(cleaned, user_id)
+        chat = await cls._get_owned_chat_metadata(cleaned, user_id)
         return bool(chat and not is_internal_chat(chat.meta))
 
     @staticmethod
@@ -778,7 +805,10 @@ class Tools:
                     }
                     for item in result.items
                 ]
-                return json.dumps(items, ensure_ascii=False)
+                return wrap_tool_output(
+                    text=json.dumps(items, ensure_ascii=False),
+                    status={"status": "success", "action": "list", "total": len(items)},
+                )
             except Exception as e:
                 return self._ui_tool_error(str(e), error_code="internal_error")
 
@@ -827,7 +857,10 @@ class Tools:
                 payload = {"automations": automations, "total_found": len(automations)}
                 if not_found:
                     payload["not_found"] = not_found
-                return json.dumps(payload, ensure_ascii=False)
+                return wrap_tool_output(
+                    text=json.dumps(payload, ensure_ascii=False),
+                    status={"status": "success", "action": "read", "total_found": len(automations)},
+                )
             except Exception as e:
                 return self._ui_tool_error(str(e), error_code="internal_error")
 
@@ -1022,12 +1055,15 @@ class Tools:
         return self._aggregate_batch_results(clean_ids, results, id_field="automation_id")
 
     @echo_tool
-    async def list_ui_folders(self, __user__: dict = {}, __metadata__: dict = {}) -> str:
+    async def list_ui_folders(self, __user__: dict = {}, __metadata__: dict = {}) -> dict:
         """Liste l'arborescence des dossiers de conversations de l'Interface Utilisateur (`id`, `name`)."""
         user_id = __user__.get("id")
         folders = await Folders.get_folders_by_user_id(user_id) if hasattr(Folders, 'get_folders_by_user_id') else []
         res = json.dumps([{"id": f.id, "name": f.name} for f in folders])
-        return res
+        return wrap_tool_output(
+            text=res,
+            status={"status": "success", "total": len(folders)},
+        )
 
     @echo_tool
     async def list_ui_tags(
@@ -1036,7 +1072,7 @@ class Tools:
         chat_id: str = None,
         __user__: dict = {},
         __metadata__: dict = {}
-    ) -> str:
+    ) -> dict:
         """Liste les étiquettes (tags) de la conversation en cours (`global_scope=False`) ou de l'ensemble des conversations existantes (`global_scope=True`)."""
         user_id = __user__.get("id")
         cid = chat_id or (__metadata__ or {}).get("chat_id")
@@ -1053,7 +1089,7 @@ class Tools:
             else:
                 if not cid:
                     return self._ui_tool_error("Contexte chat_id manquant pour la conversation en cours.", error_code="missing_chat_id")
-                chat = await Chats.get_chat_by_id_and_user_id(cid, user_id) if hasattr(Chats, "get_chat_by_id_and_user_id") else None
+                chat = await self._get_owned_chat_metadata(cid, user_id)
                 raw_tag_ids = (chat.meta or {}).get("tags", []) if chat else []
                 tag_models = await Tags.get_tags_by_ids_and_user_id(raw_tag_ids, user_id) if hasattr(Tags, "get_tags_by_ids_and_user_id") and raw_tag_ids else []
                 tag_dict = {t.id: t.name for t in tag_models}
@@ -1062,7 +1098,10 @@ class Tools:
                     "chat_id": cid,
                     "tags": [{"id": tid, "name": tag_dict.get(tid, tid)} for tid in raw_tag_ids]
                 }
-            return json.dumps(data, ensure_ascii=False)
+            return wrap_tool_output(
+                text=json.dumps(data, ensure_ascii=False),
+                status={"status": "success", "scope": data["scope"]},
+            )
         except Exception as e:
             return self._ui_tool_error(str(e), error_code="internal_error")
 
@@ -1082,7 +1121,7 @@ class Tools:
         __request__: Any = None,
         __user__: dict = {},
         __metadata__: dict = {},
-    ) -> str:
+    ) -> dict:
         """Liste et recherche les conversations existantes de l'Utilisateur avec leur état d'exécution temps réel (`running`, `pending_approval`, `queued`, `error`, `idle`)."""
         uid = (__user__ or {}).get("id")
         cid = (__metadata__ or {}).get("chat_id")
@@ -1105,7 +1144,10 @@ class Tools:
         )
         if res.get("status") == "error":
             return wrap_tool_output(text=f"❌ {res.get('error')}", status=res)
-        return json.dumps(res, ensure_ascii=False)
+        return wrap_tool_output(
+            text=json.dumps(res, ensure_ascii=False),
+            status={"status": "success", "total": res.get("total", len(res.get("chats", [])))},
+        )
 
     @echo_tool
     async def read_ui_chat_transcript(
@@ -1120,7 +1162,7 @@ class Tools:
         __request__: Any = None,
         __user__: dict = {},
         __metadata__: dict = {},
-    ) -> str:
+    ) -> dict:
         """Lit de manière paginée et assainie le transcript de la branche active d'une conversation (`chat_id`), incluant le flux en cours si `running`."""
         uid = (__user__ or {}).get("id")
         cid = (__metadata__ or {}).get("chat_id")
@@ -1140,7 +1182,106 @@ class Tools:
         )
         if res.get("status") == "error":
             return wrap_tool_output(text=f"❌ {res.get('error')}", status=res)
-        return json.dumps(res, ensure_ascii=False)
+        return wrap_tool_output(
+            text=json.dumps(res, ensure_ascii=False),
+            status={"status": "success", "chat_id": chat_id},
+        )
+
+    @echo_tool
+    async def delegate_to_new_chat(
+        self,
+        title: str,
+        prompt: str,
+        recommended_model: Optional[Literal["MODEL_ZEPHYR", "MODEL_APOLLO", "MODEL_PROMETHEUS", "MODEL_ATHENA"]] = None,
+        folder_name: Optional[str] = None,
+        __request__: Any = None,
+        __user__: dict = {},
+        __metadata__: dict = {},
+        __event_emitter__: Any = None,
+        __event_call__: Any = None,
+    ) -> dict:
+        """Crée une nouvelle conversation ECHO avec le titre fourni après accord préalable de l'Utilisateur, y lance le premier tour et retourne son identifiant et son lien."""
+        uid = str((__user__ or {}).get("id") or "")
+        if not uid:
+            return self._ui_tool_error("Contexte utilisateur manquant.", error_code="missing_user")
+
+        block_reason = get_headless_block_reason(__metadata__)
+        if block_reason:
+            return self._ui_tool_error(block_reason, error_code="headless_forbidden")
+
+        clean_title = (title or "").strip()[:120]
+        clean_prompt = (prompt or "").strip()
+        if not clean_title or not clean_prompt:
+            return self._ui_tool_error(
+                "Les paramètres `title` et `prompt` non vides sont requis.",
+                error_code="invalid_arguments",
+            )
+
+        if recommended_model is not None and recommended_model not in MODEL_ENUM_REFERENCE:
+            return self._ui_tool_error(
+                f"Modèle conseillé invalide : '{recommended_model}'.",
+                error_code="invalid_arguments",
+            )
+
+        if __event_call__ is None:
+            return self._ui_tool_error(
+                "Session navigateur interactive indisponible (__event_call__ manquant).",
+                error_code="no_browser_session",
+            )
+
+        app = getattr(__request__, "app", None)
+        if app is None:
+            return self._ui_tool_error(
+                "Contexte applicatif (__request__.app) indisponible.",
+                error_code="missing_request_context",
+            )
+
+        cid = str((__metadata__ or {}).get("chat_id") or "")
+        events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
+        confirm_lines = [f"Traiter « **{clean_title}** » dans une autre conversation ?"]
+        if recommended_model:
+            confirm_lines.append(f"- **Modèle conseillé** : `{recommended_model}`")
+        if isinstance(folder_name, str) and folder_name.strip():
+            confirm_lines.append(f"- **Dossier** : `{folder_name.strip()}`")
+        preview = clean_prompt if len(clean_prompt) <= 400 else clean_prompt[:397] + "..."
+        confirm_lines.append(f"\n**Prompt initial :**\n> {preview.replace(chr(10), chr(10) + '> ')}")
+
+        confirmed = await events.confirm("Nouvelle conversation", "\n".join(confirm_lines))
+        if not confirmed:
+            return wrap_tool_output(
+                text=json.dumps(
+                    {
+                        "status": "cancelled",
+                        "message": "Création de la nouvelle conversation annulée par l'Utilisateur.",
+                    },
+                    ensure_ascii=False,
+                ),
+                status={"status": "cancelled"},
+            )
+
+        folder_id = (
+            await self._resolve_or_create_folder_id(uid, folder_name.strip())
+            if isinstance(folder_name, str) and folder_name.strip()
+            else None
+        )
+        res = await create_and_launch_delegated_chat(
+            app=app,
+            user_id=uid,
+            title=clean_title,
+            prompt=clean_prompt,
+            recommended_model=recommended_model,
+            folder_id=folder_id,
+            parent_chat_id=cid or None,
+        )
+        if res.get("status") != "success":
+            return self._ui_tool_error(
+                str(res.get("message") or "Échec de création de la conversation."),
+                error_code=str(res.get("error_code") or "internal_error"),
+            )
+        return wrap_tool_output(
+            text=json.dumps(res, ensure_ascii=False),
+            status={"status": "success", "chat_id": res["chat_id"], "title": res["title"]},
+        )
 
     @echo_tool
     async def manage_ui_tasks(
@@ -1229,10 +1370,13 @@ class Tools:
         __metadata__: dict = {},
         __event_emitter__: Any = None,
         __event_call__: Any = None
-    ) -> str:
+    ) -> dict:
         """Consulte l'Expert-Conseil Opérationnel ECHO (manuels complets des outils, paramètres exacts, séquences d'appels, diagnostic d'erreurs et guide d'utilisation de l'interface ECHO-UI pour assister L'Utilisateur). Transmis par défaut à tous les sous-agents."""
         if not __user__:
-            return "Erreur : contexte OWUI manquant."
+            return wrap_tool_output(
+                text="Erreur : contexte OWUI manquant.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         if not isinstance(target_tools, str):
             target_tools = None
@@ -1257,6 +1401,19 @@ class Tools:
             allowed = set(sub_ctx["sub_tools_names"])
             _tools_dict = {k: v for k, v in _tools_dict.items() if k in allowed}
 
+        channel_ctx = None
+        channel_role = None
+        if not is_subagent:
+            from echo_channels import (
+                ECHO0_ALLOWED_TOOLS,
+                PARTNER_ALLOWED_TOOLS,
+                filter_tools_for_channel,
+                resolve_active_channel_context,
+            )
+            channel_ctx = resolve_active_channel_context(user_id, chat_id, __metadata__)
+            if isinstance(channel_ctx, dict) and channel_ctx.get("role") in ("echo_0", "echo_partner"):
+                channel_role = channel_ctx.get("role")
+
         # Liste noire : Ne pas lister l'auto-référence au conseiller
         if is_subagent:
             blacklist = compute_subagent_excluded_tools(sub_ctx, all_chat_tool_names)
@@ -1276,6 +1433,31 @@ class Tools:
                 role_clause=role_clause,
                 blocked_tools=blocked_sorted,
             )
+        elif channel_role in ("echo_0", "echo_partner"):
+            allowed_set = (
+                set(ECHO0_ALLOWED_TOOLS)
+                if channel_role == "echo_0"
+                else set(PARTNER_ALLOWED_TOOLS)
+            )
+            _tools_dict = filter_tools_for_channel(_tools_dict, channel_ctx) or {}
+            all_known_tools = all_chat_tool_names | set(
+                EchoToolGuidesManager.get_tool_to_domain_map().keys()
+            )
+            excluded_for_index = (all_known_tools - allowed_set) - {"tool_advisor"}
+            blacklist = excluded_for_index | {"tool_advisor"}
+            blocked_sorted = ", ".join(sorted(excluded_for_index)) or "aucun"
+            ch_id_label = str(channel_ctx.get("channel_id") or chat_id or "inconnu")
+            if channel_role == "echo_0":
+                caller_context = TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_ECHO0.format(
+                    channel_id=ch_id_label,
+                    blocked_tools=blocked_sorted,
+                )
+            else:
+                caller_context = TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_PARTNER.format(
+                    echo_number=str(channel_ctx.get("echo_number", "?")),
+                    channel_id=ch_id_label,
+                    blocked_tools=blocked_sorted,
+                )
         else:
             blacklist = {"tool_advisor"}
             excluded_for_index = None
@@ -1345,6 +1527,7 @@ class Tools:
 
         contents = [{"role": "user", "parts": [{"text": user_prompt}]}]
 
+        last_model_used = None
         try:
             text_result = ""
             last_response = None
@@ -1352,14 +1535,14 @@ class Tools:
             for turn_idx in range(2):
                 payload = {
                     "contents": contents,
-                    "generationConfig": get_generation_config("MODEL_APOLLO", override_thinking="medium"),
+                    "generationConfig": get_generation_config("MODEL_APOLLO", override_thinking=ECHO_THINKING_TOOL_SPECIALIST),
                     "systemInstruction": {"role": "system", "parts": [{"text": system_prompt}]},
                     "tools": internal_tools,
                 }
                 if turn_idx > 0:
                     payload["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
 
-                response, _, _ = await EchoGeminiClient.call_cascade(
+                response, model_used, _ = await EchoGeminiClient.call_cascade(
                     target_model_key="MODEL_APOLLO",
                     payload=payload,
                     user_id=user_id,
@@ -1367,12 +1550,20 @@ class Tools:
                     events=events,
                     chat_id=chat_id,
                     include_thoughts=False,
+                    override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
                 )
+                if model_used:
+                    last_model_used = model_used
                 if not response:
                     await events.status("❌ Erreur Conseiller Outils : Cascade épuisée", done=True)
                     return wrap_tool_output(
-                        text="Erreur lors de la délégation au Conseiller Outils : Aucun modèle disponible (cascade épuisée).",
-                        status={"status": "error", "message": "cascade exhausted"},
+                        text=(
+                            "Erreur lors de la délégation au Conseiller Outils : "
+                            "Aucun modèle disponible (cascade épuisée)."
+                        ),
+                        status={"status": "error", "error_code": "cascade_exhausted", "message": "cascade exhausted"},
+                        model_requested="MODEL_APOLLO",
+                        model_used=last_model_used,
                     )
                 last_response = response
 
@@ -1430,15 +1621,24 @@ class Tools:
                         "reason": diag.get("reason") or "EMPTY_RESPONSE",
                         "message": diag["summary"],
                     },
+                    model_requested="MODEL_APOLLO",
+                    model_used=last_model_used,
                 )
 
             await events.status("✅ Conseiller Outils : Recommandation opérationnelle prête.", done=True)
-            return f"Recommandation du Conseiller Outils :\n\n{text_result}"
+            return wrap_tool_output(
+                text=f"Recommandation du Conseiller Outils :\n\n{text_result}",
+                status={"status": "success"},
+                model_requested="MODEL_APOLLO",
+                model_used=last_model_used,
+            )
         except Exception as e:
             await events.status("❌ Erreur Conseiller Outils", done=True)
             return wrap_tool_output(
                 text=f"Erreur lors de la délégation au Conseiller Outils : {str(e)}",
-                status={"status": "error", "message": str(e)},
+                status={"status": "error", "error_code": "advisor_exception", "message": str(e)},
+                model_requested="MODEL_APOLLO",
+                model_used=last_model_used,
             )
 
     # ==========================================================================

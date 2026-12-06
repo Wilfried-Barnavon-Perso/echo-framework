@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Canonical Identity Bridge
 author: Wilfried BARNAVON
-version: 6.18.9.1
+version: 6.31.10.1
 description: Pont déterministe Email SSO (X-Webui-User) <-> User UUID (webui.db) <-> identity.db (Schéma v2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.10.1: Exposition SSOT de GENDER_AVATAR_FILES et ECHO_GENDER_AVATAR_STATIC_PATHS (consommés par validate.py, bootstrap.py et routers/users.py).
 # 6.18.9.1: SSOT webui.db (user.gender) sans duplication identity.db, migration douce unique et resolve_profile_gender_and_avatar.
 # 6.7.16.1: Ajout du cache mémoire _CANONICAL_GENDER_CACHE et déport asyncio.to_thread sur cache miss dans resolve_canonical_user.
 # 6.6.3.1: Résolution X-Webui-Gender, persistance canonical_gender et bascule dynamique d'avatar M/F/X sans écraser les avatars personnalisés.
 # 6.6.2.1: Stabilisation de la résolution identitaire SSO et synchronisation identity.db.
-# 6.1.0.1: Création du pont d'identité canonique X-Webui-User <-> webui.db UUID <-> identity.db (Schéma v2).
 
 from __future__ import annotations
 
@@ -33,11 +33,15 @@ _IDENTITY_SYNC_CACHE: dict[str, tuple[str, str]] = {}
 _DEFAULT_USER_AVATAR_CACHE: dict[str, str] = {}
 _AVATAR_CHECKED_USERS: dict[str, str] = {}
 
-_GENDER_AVATAR_FILES: dict[str, str] = {
+GENDER_AVATAR_FILES: dict[str, str] = {
     "M": "user-echo-homme.png",
     "F": "user-echo-femme.png",
     "X": "user-echo-neutre.png",
 }
+_GENDER_AVATAR_FILES = GENDER_AVATAR_FILES
+ECHO_GENDER_AVATAR_STATIC_PATHS: frozenset[str] = frozenset(
+    f"/static/{fname}" for fname in GENDER_AVATAR_FILES.values()
+)
 
 
 def normalize_gender(value: Any) -> str:

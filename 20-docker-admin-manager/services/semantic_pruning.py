@@ -4,16 +4,16 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - SEMANTIC PRUNING & GC
-VERSION : 6.22.1.1
+VERSION : 6.35.5.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.35.5.1: Purge explicite des lignes orphelines chat_message, chat_file et chat_view_state après suppression dans chat.
+# 6.32.1.1: Prise en charge de _frame.png lors de la purge des fichiers orphelins de browserviews/.
+# 6.29.1.1: Purge SQLite des chats compagnons is_channel_partner dont le canal parent channel_id n'existe plus dans chat.
 # 6.22.1.1: Lecture unifiée de ECHO_ADMIN_PASSWORD et ECHO_DOMAIN via get_instance_secret (suppression OWUI_ADMIN_SECRET_PATH).
 # 6.20.4.1: Filet de sécurité sur les symlinks UPLOADS_DIR pointant sous ECHO_USERS_ROOT et Étape 3.bis de purge des fichiers orphelins dans TMP_UPLOADS_DIR (.tmp_uploads).
-# 6.18.23.1: Durcissement SQLite WAL via open_sqlite_db, réalignement GC fichiers sur la topologie maître users/{uid}/files/ (symlinks chats/{cid}/files/), et appel filet cleanup_expired_purged_subagents_sync (Contrat C2).
-# 6.18.3.1: Préservation du wildcard public principal_id != '*' lors de la purge des orphelins access_grant (évite la suppression des grants publics model/tool).
-# 6.18.0.1: Compatibilité ECHO v6 (API Safeguard /api/v1/users/ + follow_redirects, GC fichiers dual-topologie EchoStorageProvider/Download Broker, délégation browserviews+MP4 à cleanup_expired_browserviews_sync, purge webui.db auth/access_grant/automation_run et levée du filtre len<=30 dans purge_user_artifacts).
 import datetime
 import html
 import json
@@ -881,7 +881,7 @@ def _run_semantic_pruning(silent=False):
                                     if os.path.isdir(bv_dir):
                                         now_ts = time.time()
                                         for entry in os.listdir(bv_dir):
-                                            if not entry.endswith(("_frame.jpg", BROWSER_CLIP_EXT)) or entry in kept_fnames:
+                                            if not entry.endswith(("_frame.jpg", "_frame.png", BROWSER_CLIP_EXT)) or entry in kept_fnames:
                                                 continue
                                             fp = os.path.join(bv_dir, entry)
                                             if os.path.isfile(fp) and (now_ts - os.path.getmtime(fp) > 60.0):
@@ -984,9 +984,9 @@ def _run_semantic_pruning(silent=False):
             try:
                 with open_sqlite_db(WEBUI_DB_PATH, timeout=10.0) as conn:
                     orphans_db = 0
+                    tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+                    tables_set = set(tables)
                     if config.get("purge_orphaned_users", False):
-                        tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-                        tables_set = set(tables)
                         for table in tables:
                             if table == "user":
                                 continue
@@ -1022,6 +1022,32 @@ def _run_semantic_pruning(silent=False):
                                 orphans_db += cur_del.rowcount
                         except Exception as te:
                             print(f"⚠️ [ECHO-GC] Erreur purge chats orphelins table chat : {te}")
+
+                    # Purge dédiée des compagnons de canal orphelins (exécutée indépendamment de purge_orphaned_users)
+                    try:
+                        cur_del = conn.execute(
+                            "DELETE FROM chat "
+                            "WHERE json_extract(meta, '$.is_channel_partner') = 1 "
+                            "AND (json_extract(meta, '$.channel_id') IS NULL "
+                            "OR json_extract(meta, '$.channel_id') NOT IN (SELECT id FROM chat WHERE id IS NOT NULL))"
+                        )
+                        if cur_del.rowcount and cur_del.rowcount > 0:
+                            orphans_db += cur_del.rowcount
+                    except Exception as te:
+                        print(f"⚠️ [ECHO-GC] Erreur purge partenaires canaux orphelins table chat : {te}")
+
+                    # Purge des tables enfants liées aux chats supprimés (chat_message, chat_file, chat_view_state)
+                    if "chat" in tables_set:
+                        for child_tbl in ("chat_message", "chat_file", "chat_view_state"):
+                            if child_tbl in tables_set:
+                                try:
+                                    cur_del = conn.execute(
+                                        f"DELETE FROM {child_tbl} WHERE chat_id NOT IN (SELECT id FROM chat)"
+                                    )
+                                    if cur_del.rowcount and cur_del.rowcount > 0:
+                                        orphans_db += cur_del.rowcount
+                                except Exception as te:
+                                    print(f"⚠️ [ECHO-GC] Erreur purge orphelins table {child_tbl} : {te}")
 
                     file_cols = {col[1] for col in conn.execute("PRAGMA table_info(file)").fetchall()}
                     if "path" in file_cols:

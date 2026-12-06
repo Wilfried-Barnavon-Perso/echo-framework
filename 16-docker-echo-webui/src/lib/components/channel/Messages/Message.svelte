@@ -23,7 +23,6 @@
 	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
 	import { getMessageData } from '$lib/apis/channels';
 
-	import AppChannelReply from '../AppChannelReply.svelte';
 	import { getAppMessageText } from '$lib/utils/apps';
 	import Markdown from '$lib/components/chat/Messages/Markdown.svelte';
 	import StructuredOutputRenderer from '$lib/components/chat/Messages/StructuredOutputRenderer.svelte';
@@ -679,18 +678,6 @@
 								{/if}
 							</slot>
 						</div>
-
-						{#if message.app_id && (message?.data?.app?.embeds?.length || message?.data?.app?.actions?.length)}
-							<div class="mt-2">
-								<AppChannelReply
-									on:reply
-									appId={message.app_id}
-									channelId={channel.id}
-									source={message}
-									reply={{ embeds: message.data.app.embeds, actions: message.data.app.actions }}
-								/>
-							</div>
-						{/if}
 
 						{#if (message?.reactions ?? []).length > 0}
 							<div>

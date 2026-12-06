@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Gemini Client
 author: Wilfried BARNAVON
-version: 6.23.3.1
+version: 6.34.0.2
 description: Client API LLM principal.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.23.3.1: Repli automatique de call_cascade sur PromptBlockedError (faux positif isolé d'un modèle) et levée finale de PromptBlockedError uniquement si toute la cascade bloque.
-# 6.23.2.1: Ajout de PromptBlockedError et describe_empty_llm_response (diagnostic agnostique promptFeedback/finishReason et propagation sans cascade dans call/call_cascade).
-# 6.21.8.1: En-têtes AI Studio SDK (ECHO_AISTUDIO_API_CLIENT + x-goog-api-client), suppression x-goog-user-project en OAuth2 consumer, request_id dans wrapped_payload et corrélation diagnostic trace-id/sherlog (_format_google_diag_headers) sur HTTP >= 400.
-# 6.7.16.1: Factorisation de ensure_session_rag_collection (4 index payload keyword), clone_file_rag_points_to_chat et delete_file_rag_points_sync.
-# 5.239.17.1: Timeouts HTTP/2 granulaires via build_httpx_timeout (600s Non-Stream / 300s Stream) et extraction du délai serveur Retry-After / google.rpc.RetryInfo (_extract_server_retry_delay) sur congestion 429/503.
+# 6.34.0.2: Repli sur API_SERVICE_TIER_DEFAULT dans _prepare_request_context lorsque api_service_tier est absent de identity.db.
+# 6.34.0.1: Injection factorisée de serviceTier (Code Assist & AI Studio) dans _prepare_request_context depuis identity.db (api_service_tier).
+# 6.33.1.1: Ajout du paramètre override_thinking à call_cascade avec filtrage des valeurs nominales pour préserver les surcharges explicites sur clamping et repli.
+# 6.31.8.1: Délégation SSOT de _format_google_diag_headers vers echo_constants.format_google_diag_headers, couverture call_raw et Fast-Failover OAuth2, et nettoyage User-Agent dans _get_auth_headers.
+# 6.26.10.1: Ajout du paramètre optionnel chat_id dans delete_file_rag_points_sync (purge Qdrant scopée par session).
 import copy
 import re
 import time
@@ -34,7 +34,7 @@ from echo_state_manager import EchoStateManager
 from echo_http import _get_global_client, FatalAPIError
 from echo_core import clamp_model, split_thought_process
 from echo_protocol import get_ca_model_id, build_ca_generation_config, normalize_generation_config, normalize_response_schema
-from echo_constants import AUTH_METHOD_OAUTH2, COLLECTION_SESSION_RAG, ECHO_AGY_USER_AGENT, ECHO_AISTUDIO_API_CLIENT, ECHO_API_KEY_RETRIES, ECHO_API_MAX_RETRIES, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN, ECHO_GLOBAL_TENANT_PROJECT_ID, ECHO_LLM_CALL_TIMEOUT, ECHO_LLM_STREAM_TIMEOUT, ECHO_QDRANT_URL, ECHO_RETRY_BASE_DELAY, ECHO_RETRY_JITTER_MAX, ECHO_RETRY_JITTER_MIN, ECHO_RETRY_MULTIPLIER, ECHO_RETRY_SERVER_MAX_WAIT_SEC, ECHO_SAFETY_SETTINGS, ECHO_USER_AGENT, EMBEDDING_DIM, GOOGLE_API_BASE_URL, GOOGLE_OAUTH_TOKEN_LIFETIME, build_httpx_timeout, get_descending_cascade, get_generation_config
+from echo_constants import API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_SETTING_KEY, AUTH_METHOD_OAUTH2, COLLECTION_SESSION_RAG, ECHO_AGY_USER_AGENT, ECHO_AISTUDIO_API_CLIENT, ECHO_API_KEY_RETRIES, ECHO_API_MAX_RETRIES, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN, ECHO_GLOBAL_TENANT_PROJECT_ID, ECHO_LLM_CALL_TIMEOUT, ECHO_LLM_STREAM_TIMEOUT, ECHO_MODELS_REGISTRY, ECHO_QDRANT_URL, ECHO_RETRY_BASE_DELAY, ECHO_RETRY_JITTER_MAX, ECHO_RETRY_JITTER_MIN, ECHO_RETRY_MULTIPLIER, ECHO_RETRY_SERVER_MAX_WAIT_SEC, ECHO_SAFETY_SETTINGS, ECHO_USER_AGENT, EMBEDDING_DIM, GOOGLE_API_BASE_URL, GOOGLE_OAUTH_TOKEN_LIFETIME, build_httpx_timeout, format_google_diag_headers, get_descending_cascade, get_generation_config, parse_model_thinking_spec, resolve_api_service_tier
 
 _SESSION_RAG_ENSURED_BASES: set[str] = set()
 _SESSION_RAG_INDEX_FIELDS: tuple[str, ...] = ("user_id", "chat_id", "source_id", "message_id")
@@ -250,20 +250,24 @@ class EchoGeminiClient:
         user_id: str,
         file_id: str,
         qdrant_base: Optional[str] = None,
+        chat_id: Optional[str] = None,
     ) -> bool:
         """Supprime de manière synchrone tous les points Qdrant associés à un fichier utilisateur."""
         if not user_id or not file_id:
             return False
         base = (qdrant_base or ECHO_QDRANT_URL).rstrip("/")
+        must_conditions = [
+            {"key": "user_id", "match": {"value": user_id}},
+            {"key": "source_id", "match": {"value": file_id}},
+        ]
+        if chat_id:
+            must_conditions.append({"key": "chat_id", "match": {"value": chat_id}})
         try:
             resp = httpx.post(
                 f"{base}/collections/{COLLECTION_SESSION_RAG}/points/delete?wait=true",
                 json={
                     "filter": {
-                        "must": [
-                            {"key": "user_id", "match": {"value": user_id}},
-                            {"key": "source_id", "match": {"value": file_id}},
-                        ]
+                        "must": must_conditions
                     }
                 },
                 timeout=5.0,
@@ -295,17 +299,7 @@ class EchoGeminiClient:
     @staticmethod
     def _format_google_diag_headers(headers: Any = None) -> str:
         """Extrait les entêtes de corrélation/diagnostic Google (trace-id, sherlog-link) pour les logs d'erreur."""
-        if not headers:
-            return ""
-        lower_map = {str(k).lower(): str(v).strip() for k, v in headers.items() if v}
-        parts = []
-        trace_id = lower_map.get("x-cloudaicompanion-trace-id")
-        if trace_id:
-            parts.append(f"trace_id={trace_id}")
-        sherlog = lower_map.get("x-goog-sherlog-link")
-        if sherlog:
-            parts.append(f"sherlog={sherlog}")
-        return f" [{' | '.join(parts)}]" if parts else ""
+        return format_google_diag_headers(headers)
 
     @classmethod
     def register_memory_stream(cls, raw_bytes: bytes) -> str:
@@ -399,18 +393,13 @@ class EchoGeminiClient:
     @staticmethod
     async def _get_auth_headers(provider: Dict, is_agy: bool = False, is_generation: bool = False) -> Dict[str, str]:
         """Génère les en-têtes d'authentification selon le type de fournisseur (Agnostique)."""
-        if is_agy:
-            ua = ECHO_AGY_USER_AGENT
-        else:
-            ua = ECHO_USER_AGENT
-
         headers = {
-            "Content-Type":       "application/json",
-            "User-Agent":         ua,
+            "Content-Type": "application/json",
         }
         p_type = provider.get("type")
 
         if p_type == AUTH_METHOD_OAUTH2:
+            headers["User-Agent"] = ECHO_AGY_USER_AGENT if is_agy else ECHO_USER_AGENT
             token = provider.get("token") # Priorité au token direct fourni
             if not token:
                 uid = provider.get("user_id")
@@ -524,6 +513,10 @@ class EchoGeminiClient:
         if gen_config_override:
             effective_gen_conf.update(_copy.deepcopy(gen_config_override))
 
+        uid = provider.get("user_id")
+        raw_tier = (EchoStateManager(user_id=uid).get_setting(API_SERVICE_TIER_SETTING_KEY) if uid else None) or API_SERVICE_TIER_DEFAULT
+        service_tier = resolve_api_service_tier(raw_tier, is_agy=is_agy)
+
         # --- CAS 1 : PROTOCOLE API ANTIGRAVITY (OAuth2) ---
         if is_agy:
             if not model_config:
@@ -573,7 +566,8 @@ class EchoGeminiClient:
                     "tools": payload.get("tools"),
                     "toolConfig": t_conf,
                     "safetySettings": payload.get("safetySettings", ECHO_SAFETY_SETTINGS),
-                    "sessionId": chat_id
+                    "sessionId": chat_id,
+                    "serviceTier": service_tier,
                 }
                 
                 # Suppression des valeurs None (L'API Code Assist rejette les nulls explicites)
@@ -624,6 +618,7 @@ class EchoGeminiClient:
                 "tools": payload.get("tools"),
                 "toolConfig": t_conf,
                 "safetySettings": payload.get("safetySettings", ECHO_SAFETY_SETTINGS),
+                "serviceTier": service_tier,
             }
 
             request_body = {k: v for k, v in request_body.items() if v is not None}
@@ -914,7 +909,7 @@ class EchoGeminiClient:
                     data = resp.json()
                     return data.get("response", data)
                 
-                print(f"[EchoGemini] ⚠️ Échec provider {provider.get('type')} : HTTP {resp.status_code} - {resp.text[:200]}")
+                print(f"[EchoGemini] ⚠️ Échec provider {provider.get('type')} : HTTP {resp.status_code}{EchoGeminiClient._format_google_diag_headers(resp.headers)} - {resp.text[:200]}")
                 if resp.status_code in [403, 404]: continue # Failover
                 resp.raise_for_status()
             except Exception as e: 
@@ -1037,7 +1032,7 @@ class EchoGeminiClient:
                         
                         # Si on obtient une nouvelle URL non encore essayée, on bascule immédiatement
                         if new_idx != current_url_idx and new_idx not in tried_urls:
-                            print(f"[ECHO-RETRY] (Non-Stream) Surcharge ({resp.status_code}). Verrouillage endpoint et bascule immédiate...", flush=True)
+                            print(f"[ECHO-RETRY] (Non-Stream) Surcharge ({resp.status_code}). Verrouillage endpoint et bascule immédiate...{EchoGeminiClient._format_google_diag_headers(resp.headers)}", flush=True)
                             current_url_idx = new_idx
                             base_url = new_url
                             tried_urls.add(new_idx)
@@ -1125,6 +1120,7 @@ class EchoGeminiClient:
         include_thoughts: bool = False,
         enable_paid_credits: bool = False,
         response_schema: Optional[Union[Type[BaseModel], dict]] = None,
+        override_thinking: Optional[str] = None,
     ) -> tuple:
         """
         Appel LLM avec cascade descendante centralisée.
@@ -1133,7 +1129,8 @@ class EchoGeminiClient:
         reason est None si nominal, sinon chaîne expliquant la divergence modèle.
         """
         # 1. Clamping via politique Pipe (lecture __metadata__ → fallback identity.db)
-        clamped_key = clamp_model(target_model_key, metadata, user_id=user_id)
+        clean_target = parse_model_thinking_spec(target_model_key)[0] or target_model_key
+        clamped_key = clamp_model(clean_target, metadata, user_id=user_id)
 
         # Résolution de l'autorisation des crédits : paramètre > metadata > identity.db
         resolved_paid_credits = enable_paid_credits
@@ -1150,19 +1147,27 @@ class EchoGeminiClient:
         reason = None  # Tracker de raison pour le warning
 
         # Notification si le modèle a été ajusté par la politique
-        if clamped_key != target_model_key:
-            reason = f"{target_model_key} unavailable (policy)"
+        if clamped_key != clean_target:
+            reason = f"{clean_target} unavailable (policy)"
             if events:
                 await events.status(
-                    f"🔒 Politique Pipe : {target_model_key} → {clamped_key}", done=False
+                    f"🔒 Politique Pipe : {clean_target} → {clamped_key}", done=False
                 )
 
         # 2. Construction cascade descendante depuis le modèle clampé
         cascade = get_descending_cascade(clamped_key, include_start=True)
 
-        # Préservation des surcharges explicites passées par l'appelant dans payload["generationConfig"]
+        # Préservation des surcharges explicites passées par l'appelant ou en argument
         caller_gen_cfg = copy.deepcopy(payload.get("generationConfig")) if isinstance(payload.get("generationConfig"), dict) else {}
         caller_thinking = (caller_gen_cfg.get("thinkingConfig") or {}).get("thinkingLevel")
+        effective_override_thinking = override_thinking
+        if not effective_override_thinking and caller_thinking:
+            target_nominal_thinking = (
+                (ECHO_MODELS_REGISTRY.get(clean_target, {}).get("generationConfig") or {})
+                .get("thinkingConfig") or {}
+            ).get("thinkingLevel")
+            if caller_thinking != target_nominal_thinking:
+                effective_override_thinking = caller_thinking
         extra_gen_keys = {
             k: v for k, v in caller_gen_cfg.items()
             if k not in ("temperature", "topP", "topK", "thinkingConfig")
@@ -1177,7 +1182,7 @@ class EchoGeminiClient:
             actual_model = model_key
             gen_cfg = get_generation_config(
                 model_key,
-                override_thinking=caller_thinking,
+                override_thinking=effective_override_thinking,
                 is_fallback_cascade=(model_key != clamped_key),
                 include_thoughts=include_thoughts,
             )
@@ -1323,7 +1328,7 @@ class EchoGeminiClient:
                             
                             # Si on obtient une nouvelle URL non encore essayée, on bascule immédiatement
                             if new_idx != current_url_idx and new_idx not in tried_urls:
-                                print(f"[ECHO-RETRY] (Stream) Surcharge ({r.status_code}). Verrouillage endpoint et bascule immédiate...", flush=True)
+                                print(f"[ECHO-RETRY] (Stream) Surcharge ({r.status_code}). Verrouillage endpoint et bascule immédiate...{EchoGeminiClient._format_google_diag_headers(r.headers)}", flush=True)
                                 current_url_idx = new_idx
                                 base_url = new_url
                                 tried_urls.add(new_idx)

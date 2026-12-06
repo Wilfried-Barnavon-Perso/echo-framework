@@ -26,7 +26,7 @@
       <p>
         1. Ouvrez une conversation ou sélectionnez-en une dans la barre latérale gauche.<br>
         2. Saisissez votre demande dans le compositeur central (ou dictez-la au micro).<br>
-        3. Surveillez l'activité en temps réel grâce à l'indicateur en haut à droite et aux 5 onglets du panneau latéral.<br>
+        3. Surveillez l'activité en temps réel grâce à l'indicateur en haut à droite et aux 4 onglets du panneau latéral.<br>
         4. Consultez la jauge de contexte dans la barre de saisie pour suivre la charge de la session et vos quotas.
       </p>
     </div>
@@ -34,9 +34,9 @@
     <h2>1. Repères de l'Écran Principal</h2>
 
     <figure class="doc-figure">
-      <img src="images/v6_accueil_compositeur.png" alt="Écran principal ECHO-UI v6 avec barre latérale gauche et barre de saisie enrichie" class="doc-screenshot">
+      <img src="images/v6_accueil_compositeur.png" alt="Écran principal ECHO-UI v6 avec barre latérale gauche incluant Canaux et barre de saisie enrichie" class="doc-screenshot">
       <figcaption class="doc-caption">
-        Organisation générale d'ECHO-UI v6 : barre latérale de navigation à gauche, barre d'onglets en haut et compositeur unifié au centre.
+        Organisation générale d'ECHO-UI v6 : barre latérale de navigation à gauche (<em>Espace de travail</em>, <em>Canaux</em>, <em>Dossiers</em>, <em>Conversations</em>), barre d'onglets en haut et compositeur unifié au centre.
       </figcaption>
     </figure>
 
@@ -62,20 +62,21 @@
       </li>
     </ul>
 
-    <h2>2. Espace de Travail, Automatisations et Calendrier</h2>
+    <h2>2. Espace de Travail, Canaux, Automatisations et Calendrier</h2>
 
     <p>
-      En haut de la barre latérale, trois espaces organisent votre travail hors d'une discussion ponctuelle :
+      En haut de la barre latérale, trois espaces organisent votre travail hors d'une discussion ponctuelle, suivis
+      de la section <strong>Canaux</strong> dédiée aux échanges collaboratifs :
     </p>
 
     <div class="grid-container">
       <div class="card">
         <h3>Espace de travail</h3>
         <p>
-          Regroupe trois onglets : <strong>Compétences</strong> (créer, consulter ou supprimer les compétences métier
+          Regroupe quatre onglets : <strong>Skills</strong> (créer, consulter ou supprimer les compétences métier
           utilisées par les sous-agents), <strong>Mémoire</strong> (rechercher les préférences et faits mémorisés, avec
-          le filtre rapide <strong>Axiomes (Niveau 5)</strong>) et <strong>Prompts</strong> (modèles de requêtes
-          réutilisables).
+          le filtre rapide <strong>Axiomes (Niveau 5)</strong>), <strong>Prompts</strong> (modèles de requêtes
+          réutilisables) et <strong>Coffre &amp; Identité</strong> (identifiants chiffrés, comptes SSH et connecteurs externes).
         </p>
       </div>
 
@@ -96,6 +97,25 @@
         </p>
       </div>
     </div>
+
+    <div class="info-box">
+      <h4>Canaux ECHO multi-utilisateurs (jusqu'à 8 participants)</h4>
+      <p>
+        Depuis la section <strong>Canaux</strong> de la barre latérale (<code>+</code> pour créer un canal, ou
+        acceptation/refus d'une invitation reçue), vous collaborez en direct avec d'autres utilisateurs dans un même fil.
+        Le canal distingue deux rôles d'assistance : <strong>Écho #0</strong>, l'assistant partagé qui n'intervient
+        publiquement que lorsqu'il est sollicité (<code>@Écho</code>), et votre partenaire privé <strong>Écho #k</strong>
+        dans le tiroir de chuchotement en bas de discussion, qui prépare des suggestions de réponse validables d'un clic
+        (<em>Oui</em> / <em>Non</em>) sans jamais exposer vos données privées aux autres membres.
+      </p>
+    </div>
+
+    <figure class="doc-figure">
+      <img src="images/v6_canaux_whisper.png" alt="Canal ECHO collaboratif actif montrant une réponse structurée d'Écho #0 et le tiroir privé Dialogue privé avec Écho #1" class="doc-screenshot">
+      <figcaption class="doc-caption">
+        Canal ECHO multi-utilisateurs en action : section <em>Canaux</em> à gauche, en-tête de pilotage (<code>Écho #0</code> et <code>Mon Écho #1</code>), réponse partagée et tiroir privé de chuchotement avec le bouton <em>Réponds pour moi</em>.
+      </figcaption>
+    </figure>
 
     <h2>3. Sélecteur Écho et Commandes Slash (<code>/</code>)</h2>
 
@@ -220,7 +240,8 @@
         <code>plans</code>, <code>generated</code>, <code>sandbox</code>, <code>files</code>) ainsi qu'aux dépôts
         d'autres conversations en lecture seule. Inclut la prévisualisation multi-format (Markdown, HTML, SVG, CSV, PDF,
         images, audio, vidéo, hexadécimal), l'édition avec coloration syntaxique (<code>Ctrl+S</code>), l'édition
-        assistée par IA avec prévisualisation des différences, l'historique et la restauration des versions, ainsi que
+        assistée par IA avec prévisualisation des différences, la navigation chronologique entre les versions
+        (<code>◀</code> / <code>▶</code>) et leur restauration sur les espaces versionnés, ainsi que
         les actions <em>Importer</em>, <em>Exporter</em>, <em>Copier</em> et <em>Imprimer</em>. Chaque bloc de code dans
         le chat dispose aussi d'un bouton <strong>Envoyer au Codex</strong>, et les références aux fichiers produits
         apparaissent sous forme de liens cliquables ouvrant directement l'onglet sur le document ciblé.
@@ -232,9 +253,9 @@
         protéger du nettoyage automatique, de recadrer et d'exporter en <code>PNG</code>.
       </li>
       <li>
-        <strong>Coffre &amp; Identité :</strong> présente l'état de vos comptes connectés et permet d'ajouter, modifier
+        <strong>Coffre &amp; Identité (Espace de travail) :</strong> présente l'état de vos comptes connectés et permet d'ajouter, modifier
         ou supprimer vos identifiants chiffrés (clés API, SSH, Google Workspace, Microsoft 365, connecteurs externes)
-        avec des guides de configuration dépliables.
+        avec des guides de configuration dépliables (accessible directement via le raccourci SSH du menu <code>+</code>).
       </li>
       <li>
         <strong>Applications :</strong> affiche les visualisations HTML interactives et les applications client-serveur
@@ -266,12 +287,14 @@
         échange oral bidirectionnel avec synthèse vocale en français (voix Vivienne).
       </li>
       <li>
-        <strong>Réglages personnels (<code>/reglages</code>) :</strong> 10 onglets (<em>Général</em>, <em>Interface</em>,
+        <strong>Réglages personnels (<code>/reglages</code>) :</strong> 9 onglets (<em>Général</em>, <em>Interface</em>,
         <em>Notifications</em>, <em>Raccourcis</em>, <em>Audio</em>, <em>Contrôle des données</em>,
-        <em>Conversations archivées</em>, <em>Compte</em> avec choix du genre grammatical et avatar ECHO assorti,
-        <em>Authentification LLM</em> dans <em>Profil</em> pour connecter Google OAuth2, saisir des clés API
-        primaire/secondaire ou réinitialiser la connexion, et <em>À propos</em>). Les réglages système globaux
-        restent réservés aux administrateurs dans <em>Administration &rarr; Réglages</em>.
+        <em>Compte</em> avec choix du genre grammatical et avatar ECHO assorti, <em>Authentification LLM</em> dans
+        <em>Profil</em> pour connecter Google OAuth2, saisir des clés API primaire/secondaire ou réinitialiser la
+        connexion, et <em>À propos</em>). Les conversations archivées se consultent désormais dans
+        <em>Espace de travail &rarr; Archives</em>, et vos comptes/connecteurs dans
+        <em>Espace de travail &rarr; Coffre &amp; Identité</em>. Les réglages système globaux restent réservés aux
+        administrateurs dans <em>Administration &rarr; Réglages</em>.
       </li>
     </ul>
 
@@ -349,8 +372,9 @@
       <summary>Dossier d'Ingénierie : Architecture ECHO-UI, Stockage, Audio &amp; Portail Personnel</summary>
       <h4>1. Socle Applicatif ECHO-UI</h4>
       <ul>
-        <li><strong>Version et licence :</strong> Composant <code>16-docker-echo-webui</code> (<code>UI_VERSION</code> <code>6.23.9.1</code>), fork maintenu d'Open WebUI <code>v0.13.2</code> soumis à la Clause 4 (plafond technique strict <code>ECHO_MAX_USERS = 50</code> dans <code>auths.py</code>).</li>
-        <li><strong>Profil utilisateur et identité :</strong> <code>identity_bridge.py</code> (<code>v6.18.9.1</code>) maintient <code>webui.db</code> comme source de vérité unique du genre grammatical (<code>M</code>/<code>F</code>/<code>X</code>) et synchronise les avatars genrés par défaut (<code>user-echo-homme.png</code>, <code>user-echo-femme.png</code>, <code>user-echo-neutre.png</code>) avec <code>identity.db</code>.</li>
+        <li><strong>Version et licence :</strong> Composant <code>16-docker-echo-webui</code> (<code>UI_VERSION</code> <code>6.35.5.1</code>), fork maintenu d'Open WebUI <code>v0.13.2</code> soumis à la Clause 4 (plafond technique strict <code>ECHO_MAX_USERS = 50</code> dans <code>auths.py</code>).</li>
+        <li><strong>Profil utilisateur et identité :</strong> <code>identity_bridge.py</code> (<code>v6.31.10.1</code>) maintient <code>webui.db</code> comme source de vérité unique du genre grammatical (<code>M</code>/<code>F</code>/<code>X</code>) et synchronise les avatars genrés par défaut (<code>user-echo-homme.png</code>, <code>user-echo-femme.png</code>, <code>user-echo-neutre.png</code>) avec <code>identity.db</code>.</li>
+        <li><strong>Canaux ECHO &amp; Terminaux :</strong> <code>channels_service.py</code> (<code>v6.35.5.1</code>) et <code>routers/channels_echo.py</code> (<code>v6.30.2.3</code>, <code>/echo/v1/channels</code>) orchestrent les salons collaboratifs (<code>Écho #0</code> / <code>Écho #k</code>) sur <code>Chat.meta["channel"]</code>, tandis que <code>routers/terminals.py</code> (<code>v6.25.3.1</code>, <code>/echo/v1/terminals</code>) gère les sessions shell Local et SSH (<code>echo-client</code>).</li>
         <li><strong>Configuration initiale :</strong> <code>01-config/model-config.json</code> et <code>01-config/webui-settings.json</code> épinglent <code>echo_orchestrator</code>, désactivent le compactage natif Open WebUI (<code>ENABLE_CONTEXT_COMPACTION=false</code>) et déclarent le serveur terminal PTY <code>echo-coding-worker</code>.</li>
       </ul>
 
@@ -368,7 +392,7 @@
       <a href="03_exemples_prompts.html">3. Exemples de Prompts &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.24.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.36.3 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

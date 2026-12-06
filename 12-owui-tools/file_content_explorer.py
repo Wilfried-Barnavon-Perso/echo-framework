@@ -3,16 +3,16 @@
 """
 title: ECHO Explorateur de l'Espace Personnel
 author: Wilfried BARNAVON
-version: 6.14.2.1
+version: 6.33.1.1
 description: Composant système interne : ECHO Explorateur de l'Espace Personnel.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.33.1.1: Migration de semantic_probe (segments et consolidation Map-Reduce) vers la constante SSOT ECHO_THINKING_TOOL_SPECIALIST.
+# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 6 outils d'exploration.
 # 6.14.2.1: Externalisation binaire des images de show_image_to_user via save_embed_binary_asset (echo-asset://).  # noqa: E501
 # 6.7.18.1: Télémétrie événementielle ciblée aux jalons réels (suppression des heartbeats 15s) et clôture done=True garantie.  # noqa: E501
 # 6.7.13.1: Parallélisation intra-appel Map-Reduce avec backpressure global (MAX_CONCURRENT_SEGMENTS), streaming PDF incrémental O(1) RAM, fail-fast, heartbeat agrégé et verrou FFmpeg loop-safe.  # noqa: E501
-# 6.6.5.2: Filtrage des pensées via extract_response_parts_and_text dans _call_apollo_with_heartbeat.  # noqa: E501
-# 6.6.5.1: Extension du paramètre workspace de show_image_to_user au domaine "browserviews".  # noqa: E501
 
 import io
 import os
@@ -45,6 +45,7 @@ from echo_constants import (  # noqa: E402
     ECHO_API_MAX_RETRIES,
     ECHO_MAX_CONCURRENT_MULTIMODAL_SEGMENTS,
     ECHO_MAX_CONTEXT_SIZE,
+    ECHO_THINKING_TOOL_SPECIALIST,
     ECHO_UPLOADS_TRANSIT_DIR,
     get_generation_config,
     get_gemini_mime,
@@ -104,11 +105,17 @@ class Tools:
         cid = __metadata__.get("chat_id") if __metadata__ else None
         fpath = self._resolve_extended_file_path(uid, cid, file_id)
         if not fpath:
-            return "❌ Fichier introuvable."
+            return wrap_tool_output(
+                text="❌ Fichier introuvable.",
+                status={"status": "error", "error_code": "file_not_found"},
+            )
 
         size = os.path.getsize(fpath)
         if byte_offset > size:
-            return "❌ Offset invalide."
+            return wrap_tool_output(
+                text="❌ Offset invalide.",
+                status={"status": "error", "error_code": "invalid_offset"},
+            )
 
         MAX_CHARS = self.valves.MAX_READ_SIZE_KB * 1024
         safe_name = extract_clean_filename(fpath)
@@ -190,7 +197,10 @@ class Tools:
                 status={"status": "success", "new_offset": str(new_offset), "total_size": str(size)},
             )
         except Exception as e:
-            return f"❌ Erreur : {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Erreur : {str(e)}",
+                status={"status": "error", "error_code": "read_error"},
+            )
 
     @staticmethod
     def _format_hms(seconds: float) -> str:
@@ -831,11 +841,17 @@ class Tools:
         cid = __metadata__.get("chat_id") if __metadata__ else None
         fpath = self._resolve_extended_file_path(uid, cid, file_id)
         if not fpath:
-            return "❌ Fichier introuvable."
+            return wrap_tool_output(
+                text="❌ Fichier introuvable.",
+                status={"status": "error", "error_code": "file_not_found"},
+            )
 
         mime, supported = get_gemini_mime(fpath)
         if not supported:
-            return f"❌ Type {mime} non supporté."
+            return wrap_tool_output(
+                text=f"❌ Type {mime} non supporté.",
+                status={"status": "error", "error_code": "unsupported_mime", "mime": mime},
+            )
 
         safe_name = extract_clean_filename(fpath)
 
@@ -903,7 +919,7 @@ class Tools:
                                     ],
                                 }
                             ],
-                            "generationConfig": get_generation_config("MODEL_APOLLO", override_thinking="medium"),
+                            "generationConfig": get_generation_config("MODEL_APOLLO", override_thinking=ECHO_THINKING_TOOL_SPECIALIST),
                             "systemInstruction": {"parts": [{"text": system_prompt}]},
                         }
                         meta_copy = dict(__metadata__) if isinstance(__metadata__, dict) else __metadata__
@@ -1046,7 +1062,10 @@ class Tools:
 
             if first_error:
                 await events.status(prefix_err, True)
-                return f"{prefix_err} : {first_error}"
+                return wrap_tool_output(
+                    text=f"{prefix_err} : {first_error}",
+                    status={"status": "error", "error_code": "multimodal_analysis_error"},
+                )
 
             segment_outputs: List[Tuple[Optional[str], str]] = []
             thoughts_acc: List[str] = []
@@ -1065,7 +1084,10 @@ class Tools:
 
             if not segment_outputs:
                 await events.status("❌ Aucun segment exploitable.", True)
-                return "❌ Aucun segment exploitable n'a pu être extrait du fichier."
+                return wrap_tool_output(
+                    text="❌ Aucun segment exploitable n'a pu être extrait du fichier.",
+                    status={"status": "error", "error_code": "no_segments_extracted"},
+                )
 
             # Assemblage final (Fast-Path mono-segment vs Map-Reduce multi-segments)
             if len(segment_outputs) == 1 and segment_outputs[0][0] is None:
@@ -1098,7 +1120,7 @@ class Tools:
                     )
                     reduce_payload = {
                         "contents": [{"role": "user", "parts": [{"text": reduce_prompt}]}],
-                        "generationConfig": get_generation_config("MODEL_APOLLO", override_thinking="medium"),
+                        "generationConfig": get_generation_config("MODEL_APOLLO", override_thinking=ECHO_THINKING_TOOL_SPECIALIST),
                         "systemInstruction": {"parts": [{"text": SYS_EXPLORER_PROBE}]},
                     }
                     await _emit_progress(
@@ -1135,7 +1157,10 @@ class Tools:
             )
         except Exception as e:
             await events.status(prefix_err, True)
-            return f"{prefix_err} : {str(e)}"
+            return wrap_tool_output(
+                text=f"{prefix_err} : {str(e)}",
+                status={"status": "error", "error_code": "multimodal_exception"},
+            )
 
     @echo_tool
     async def semantic_probe(
@@ -1189,7 +1214,7 @@ class Tools:
         __metadata__: dict = {},
         __event_emitter__: Any = None,
         __event_call__: Any = None,
-    ) -> Union[str, dict, Tuple[HTMLResponse, Any]]:
+    ) -> Union[dict, Tuple[HTMLResponse, dict]]:
         """Affiche une image locale (ID Registre, Nom de fichier ou Workspace) ou distante (URL http/https) dans une Iframe interactive intégrée à la réponse."""
         events = EchoEvents(__event_emitter__, __event_call__)
         uid = __user__.get("id", "anonymous")
@@ -1198,7 +1223,10 @@ class Tools:
 
         # Sécurité anti-chemins absolus
         if not is_url and (target.startswith("/") or (len(target) > 1 and target[1] == ":")):
-            return "❌ Sécurité : Accès restreint."
+            return wrap_tool_output(
+                text="❌ Sécurité : Accès restreint.",
+                status={"status": "error", "error_code": "security_restricted"},
+            )
 
         try:
             max_bytes = int(self.valves.MAX_MULTIMODAL_SIZE_KB) * 1024
@@ -1229,46 +1257,67 @@ class Tools:
                     await events.status("✅ Image distante intégrée.", done=True)
                     return (
                         EchoUI.image_viewer(viewer_src, title=title, filename=fname, is_remote_fallback=False),
-                        (
-                            f"✅ Image distante `{fname}` ({mime}) vérifiée et rendue dans l'Iframe de la "
-                            "réponse destinée à L'Utilisateur. L'affichage visuel étant déjà assuré par Le "
-                            "Système, il est ABSOLUMENT INTERDIT pour Le Modèle d'émettre une balise Markdown "
-                            "`![...](...)` ou un lien d'image redondant dans sa réponse."
+                        wrap_tool_output(
+                            text=(
+                                f"✅ Image distante `{fname}` ({mime}) vérifiée et rendue dans l'Iframe de la "
+                                "réponse destinée à L'Utilisateur. L'affichage visuel étant déjà assuré par Le "
+                                "Système, il est ABSOLUMENT INTERDIT pour Le Modèle d'émettre une balise Markdown "
+                                "`![...](...)` ou un lien d'image redondant dans sa réponse."
+                            ),
+                            status={"status": "success", "filename": fname, "mime": mime},
                         ),
                     )
                 title = f"Espace Personnel : {fname}"
                 await events.status("✅ Image affichée.", done=True)
                 return (
                     EchoUI.image_viewer(viewer_src, title=title, filename=fname, is_remote_fallback=False),
-                    (
-                        f"✅ Image locale `{fname}` ({mime}, titre : `{title}`) rendue dans l'Iframe de la "
-                        "réponse destinée à L'Utilisateur. L'affichage visuel étant déjà assuré par Le "
-                        "Système, il est ABSOLUMENT INTERDIT pour Le Modèle d'émettre une balise Markdown "
-                        "`![...](...)` ou un lien d'image redondant dans sa réponse."
+                    wrap_tool_output(
+                        text=(
+                            f"✅ Image locale `{fname}` ({mime}, titre : `{title}`) rendue dans l'Iframe de la "
+                            "réponse destinée à L'Utilisateur. L'affichage visuel étant déjà assuré par Le "
+                            "Système, il est ABSOLUMENT INTERDIT pour Le Modèle d'émettre une balise Markdown "
+                            "`![...](...)` ou un lien d'image redondant dans sa réponse."
+                        ),
+                        status={"status": "success", "filename": fname, "mime": mime},
                     ),
                 )
 
             err_code = loaded.get("error_code", "")
             if err_code == "ssrf_blocked":
                 await events.status("❌ URL bloquée par la politique de sécurité.", done=True)
-                return "❌ Sécurité SSRF : L'accès aux adresses locales, privées ou internes est strictement interdit."
+                return wrap_tool_output(
+                    text=(
+                        "❌ Sécurité SSRF : L'accès aux adresses locales, privées ou internes "
+                        "est strictement interdit."
+                    ),
+                    status={"status": "error", "error_code": "ssrf_blocked"},
+                )
             if err_code == "too_large":
                 await events.status("❌ Image trop volumineuse.", done=True)
-                return f"❌ L'image dépasse la limite autorisée ({self.valves.MAX_MULTIMODAL_SIZE_KB} Ko)."
+                return wrap_tool_output(
+                    text=f"❌ L'image dépasse la limite autorisée ({self.valves.MAX_MULTIMODAL_SIZE_KB} Ko).",
+                    status={"status": "error", "error_code": "too_large"},
+                )
             if err_code == "invalid_mime" and is_url:
                 content_type = loaded.get("content_type", "")
                 await events.status("❌ Le lien ne pointe pas vers une image valide.", done=True)
-                return (
-                    f"❌ Ressource distante rejetée : type MIME détecté `{content_type or 'inconnu'}` "
-                    "invalide (image requise). Il est ABSOLUMENT INTERDIT pour Le Modèle d'injecter "
-                    "cette URL dans la réponse destinée à L'Utilisateur."
+                return wrap_tool_output(
+                    text=(
+                        f"❌ Ressource distante rejetée : type MIME détecté `{content_type or 'inconnu'}` "
+                        "invalide (image requise). Il est ABSOLUMENT INTERDIT pour Le Modèle d'injecter "
+                        "cette URL dans la réponse destinée à L'Utilisateur."
+                    ),
+                    status={"status": "error", "error_code": "invalid_mime"},
                 )
             if err_code == "http_404":
                 await events.status("❌ Image introuvable (404).", done=True)
-                return (
-                    "❌ Ressource distante introuvable (HTTP 404). Lien mort : il est ABSOLUMENT "
-                    "INTERDIT pour Le Modèle d'injecter cette URL dans la réponse destinée à "
-                    "L'Utilisateur."
+                return wrap_tool_output(
+                    text=(
+                        "❌ Ressource distante introuvable (HTTP 404). Lien mort : il est ABSOLUMENT "
+                        "INTERDIT pour Le Modèle d'injecter cette URL dans la réponse destinée à "
+                        "L'Utilisateur."
+                    ),
+                    status={"status": "error", "error_code": "http_404"},
                 )
             if loaded.get("remote_fallback"):
                 fname = loaded.get("filename") or "image_distante.png"
@@ -1298,10 +1347,16 @@ class Tools:
                         status={"status": "warning"},
                     ),
                 )
-            return f"❌ {loaded.get('error', 'Ressource image introuvable.')}"
+            return wrap_tool_output(
+                text=f"❌ {loaded.get('error', 'Ressource image introuvable.')}",
+                status={"status": "error", "error_code": err_code or "image_not_found"},
+            )
 
         except Exception as e:
-            return f"❌ Échec affichage : {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Échec affichage : {str(e)}",
+                status={"status": "error", "error_code": "image_display_error"},
+            )
 
     @echo_tool
     async def get_file_metadata(
@@ -1310,16 +1365,23 @@ class Tools:
         __user__: dict = {},
         __metadata__: dict = {},
         __event_emitter__: Any = None,
-    ) -> Any:
+    ) -> dict:
         """Récupère la taille et le type MIME d'un fichier de l'Espace Personnel."""
         uid = __user__.get("id", "anonymous")
         cid = __metadata__.get("chat_id") if __metadata__ else None
         fpath = self._resolve_extended_file_path(uid, cid, file_id)
         if not fpath:
-            return "❌ Fichier introuvable."
+            return wrap_tool_output(
+                text="❌ Fichier introuvable.",
+                status={"status": "error", "error_code": "file_not_found"},
+            )
         stat = os.stat(fpath)
         mime, _ = get_gemini_mime(fpath)
-        return f"📊 **{extract_clean_filename(fpath)}**\nTaille: {stat.st_size} octets\nType: {mime}"
+        fname = extract_clean_filename(fpath)
+        return wrap_tool_output(
+            text=f"📊 **{fname}**\nTaille: {stat.st_size} octets\nType: {mime}",
+            status={"status": "success", "filename": fname, "size_bytes": stat.st_size, "mime": mime},
+        )
 
     @echo_tool
     async def calculate_file_hashes(
@@ -1329,7 +1391,7 @@ class Tools:
         __user__: dict = {},
         __metadata__: dict = {},
         __event_emitter__: Any = None,
-    ) -> Any:
+    ) -> dict:
         """Calcule les empreintes cryptographiques (SHA256, MD5, etc.) d'une liste de fichiers."""
         import zlib
         uid = __user__.get("id", "anonymous")
@@ -1351,4 +1413,12 @@ class Tools:
                         for chunk in iter(lambda: f.read(65536), b""):
                             h.update(chunk)
                     res.append(f"{clean_n} ({algorithm.upper()}): {h.hexdigest()}")
-        return "\n".join(res)
+        if not res:
+            return wrap_tool_output(
+                text="❌ Aucun fichier valide trouvé pour le calcul d'empreinte.",
+                status={"status": "error", "error_code": "files_not_found"},
+            )
+        return wrap_tool_output(
+            text="\n".join(res),
+            status={"status": "success", "algorithm": algorithm, "count": len(res)},
+        )

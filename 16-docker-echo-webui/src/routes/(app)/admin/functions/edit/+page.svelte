@@ -39,7 +39,6 @@
 			name={func.name}
 			meta={func.meta}
 			content={func.content}
-			version_id={func.version_id}
 		/>
 	</div>
 {:else}

@@ -508,6 +508,14 @@ export const deleteEchoCodexFile = async (
 	);
 };
 
+export interface EchoCodexVersionEntry {
+	hash: string;
+	hash_full: string;
+	message: string;
+	author?: string;
+	timestamp?: number;
+}
+
 export const getEchoCodexLog = async (
 	token: string,
 	chatId: string,
@@ -546,15 +554,40 @@ export const downloadEchoCodexFileBlob = async (
 	chatId: string,
 	workspace: string,
 	path: string,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	commit?: string
 ): Promise<Blob> => {
 	const searchParams = new URLSearchParams({ workspace, path });
+	if (commit) searchParams.append('commit', commit);
 	return echoFetchBlob(
 		`/codex/${encodeURIComponent(chatId)}/download?${searchParams.toString()}`,
 		token,
 		signal
 	);
 };
+
+export interface EchoCodexExportTicketResponse {
+	ticket: string;
+	filename: string;
+	expires_in: number;
+}
+
+export const createEchoCodexExportTicket = async (
+	token: string,
+	chatId: string,
+	workspace: string
+): Promise<EchoCodexExportTicketResponse> => {
+	const searchParams = new URLSearchParams({ workspace });
+	return echoRequestJson<EchoCodexExportTicketResponse>(
+		`/codex/${encodeURIComponent(chatId)}/export-ticket?${searchParams.toString()}`,
+		token,
+		{ method: 'POST' },
+		"Échec de préparation de l'export ZIP"
+	);
+};
+
+export const buildEchoCodexExportDownloadUrl = (ticket: string): string =>
+	`${ECHO_API_BASE_URL}/codex/export/${encodeURIComponent(ticket)}`;
 
 export const mkdirEchoCodex = async (
 	token: string,
@@ -664,16 +697,31 @@ export const aiEditEchoCodexFile = async (
 // COFFRE & IDENTITÉ (/echo/v1/vault)
 // ============================================================================
 
-export const getEchoVaultStatus = async (token: string): Promise<any> =>
-	echoRequestJson<any>(
-		'/vault/status',
-		token,
-		{ method: 'GET' },
-		'Échec de lecture du statut Vault'
-	);
+export interface EchoVaultSecretItem {
+	service: string;
+	account_id: string;
+	has_secret: boolean;
+	is_structured: boolean;
+	public_fields: Record<string, string>;
+	configured_secret_fields: string[];
+	secret_kv_keys?: Record<string, string[]>;
+}
 
-export const listEchoVaultSecrets = async (token: string): Promise<any> =>
-	echoRequestJson<any>(
+export interface EchoVaultSecretsListResponse {
+	items: EchoVaultSecretItem[];
+	count: number;
+}
+
+export interface EchoVaultSavePayload {
+	service: string;
+	account_id: string;
+	secret: string;
+	mode?: 'upsert' | 'create' | 'update';
+	clear_fields?: string[];
+}
+
+export const listEchoVaultSecrets = async (token: string): Promise<EchoVaultSecretsListResponse> =>
+	echoRequestJson<EchoVaultSecretsListResponse>(
 		'/vault/secrets',
 		token,
 		{ method: 'GET' },
@@ -682,7 +730,7 @@ export const listEchoVaultSecrets = async (token: string): Promise<any> =>
 
 export const saveEchoVaultSecret = async (
 	token: string,
-	payload: { service: string; account_id: string; secret: string }
+	payload: EchoVaultSavePayload
 ): Promise<any> =>
 	echoRequestJson<any>(
 		'/vault/secrets',
@@ -706,18 +754,32 @@ export const deleteEchoVaultSecret = async (
 export interface EchoVaultSchemaField {
 	id: string;
 	label: string;
-	type?: string;
+	type?: 'text' | 'password' | 'textarea' | 'textarea_secret' | 'select' | 'kv_list' | string;
 	required?: boolean;
+	secret?: boolean;
+	default?: string;
+	options?: Array<{ value: string; label: string }>;
+	json_kind?: 'array' | 'object' | string;
 	help?: string;
 	placeholder?: string;
+	key_placeholder?: string;
+	value_placeholder?: string;
 	[key: string]: any;
 }
 
 export interface EchoVaultServiceSchema {
 	name: string;
 	category?: string;
+	optional_only?: boolean;
+	native_tools?: string[];
+	modal_hint?: string;
+	account_label?: string;
+	account_placeholder?: string;
+	account_default?: string;
+	account_pattern?: string;
+	account_help?: string;
+	validation_rule?: string;
 	fields?: EchoVaultSchemaField[];
-	user_required_instructions?: string;
 	[key: string]: any;
 }
 
@@ -756,3 +818,92 @@ export const getEchoSlashCommands = async (token: string): Promise<EchoSlashComm
 	_cachedSlashCommands = items;
 	return items;
 };
+
+export interface EchoSshTargetItem {
+	account_id: string;
+	host: string;
+	port: number;
+	user: string;
+	description: string;
+	has_certificate: boolean;
+}
+
+export interface EchoTerminalSessionInfo {
+	id: string;
+	chat_id: string;
+	user_id?: string;
+	name: string;
+	mode: 'local' | 'ssh';
+	account_id: string;
+	target: string;
+	alive: boolean;
+	agent_locked: boolean;
+	cursor?: number;
+	created_at?: number;
+	last_activity_at?: number;
+	_closed?: boolean;
+}
+
+export const getEchoTerminalSshTargets = async (token: string): Promise<EchoSshTargetItem[]> => {
+	const res = await echoRequestJson<{ items?: EchoSshTargetItem[]; count?: number } | EchoSshTargetItem[]>(
+		'/terminals/ssh-targets',
+		token,
+		{ method: 'GET' },
+		'Échec de lecture des cibles SSH'
+	);
+	if (Array.isArray(res)) return res;
+	return Array.isArray(res?.items) ? res.items : [];
+};
+
+export const listEchoChatTerminals = async (
+	token: string,
+	chatId: string
+): Promise<EchoTerminalSessionInfo[]> => {
+	const res = await echoRequestJson<
+		{ items?: EchoTerminalSessionInfo[]; count?: number } | EchoTerminalSessionInfo[]
+	>(
+		`/terminals/${encodeURIComponent(chatId)}`,
+		token,
+		{ method: 'GET' },
+		'Échec de lecture des terminaux de la conversation'
+	);
+	if (Array.isArray(res)) return res;
+	return Array.isArray(res?.items) ? res.items : [];
+};
+
+export const openEchoTerminalSession = async (
+	token: string,
+	chatId: string,
+	payload: { mode?: 'local' | 'ssh'; account_id?: string; name?: string }
+): Promise<EchoTerminalSessionInfo> =>
+	echoRequestJson<EchoTerminalSessionInfo>(
+		`/terminals/${encodeURIComponent(chatId)}/open`,
+		token,
+		{ method: 'POST', body: JSON.stringify(payload) },
+		'Échec d’ouverture du terminal'
+	);
+
+export const setEchoTerminalLock = async (
+	token: string,
+	chatId: string,
+	sessionId: string,
+	agentLocked: boolean
+): Promise<EchoTerminalSessionInfo> =>
+	echoRequestJson<EchoTerminalSessionInfo>(
+		`/terminals/${encodeURIComponent(chatId)}/${encodeURIComponent(sessionId)}/lock`,
+		token,
+		{ method: 'PATCH', body: JSON.stringify({ agent_locked: agentLocked }) },
+		'Échec de mise à jour du verrou terminal'
+	);
+
+export const closeEchoTerminalSession = async (
+	token: string,
+	chatId: string,
+	sessionId: string
+): Promise<{ status: string; id: string }> =>
+	echoRequestJson<{ status: string; id: string }>(
+		`/terminals/${encodeURIComponent(chatId)}/${encodeURIComponent(sessionId)}`,
+		token,
+		{ method: 'DELETE' },
+		'Échec de fermeture du terminal'
+	);

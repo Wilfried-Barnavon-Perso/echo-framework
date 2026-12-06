@@ -338,7 +338,7 @@
 	<slot />
 
 	<div slot="content">
-		<DropdownMenu className="select-none min-w-[12.5rem] max-w-[12.5rem] transition">
+		<DropdownMenu className="select-none min-w-[12.5rem] transition">
 			<!-- <DropdownMenu.Item draggable="false"
 				class="flex gap-2 items-center h-[1.6875rem] px-2 text-[0.8125rem] font-normal  cursor-pointer dark:hover:bg-gray-800 rounded-xl"
 				on:click={async () => {
@@ -432,7 +432,7 @@
 						<circle cx="12" cy="12" r="10" />
 						<polyline points="12 6 12 12 16 14" />
 					</svg>
-					<div class="flex items-center">{$i18n.t('Schedule automation')}</div>
+					<div class="flex items-center whitespace-nowrap text-left">{$i18n.t('Schedule automation')}</div>
 				</button>
 			{/if}
 

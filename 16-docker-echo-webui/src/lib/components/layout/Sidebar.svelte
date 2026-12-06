@@ -10,6 +10,7 @@
 		chats,
 		settings,
 		chatId,
+		chatTitle,
 		tags,
 		folders as _folders,
 		showSidebar,
@@ -19,7 +20,6 @@
 		pinnedChats,
 		pinnedNotes,
 		temporaryChatEnabled,
-		channels,
 		socket,
 		config,
 		visiblePinnedModels,
@@ -51,6 +51,7 @@
 		getAllTags,
 		toggleChatPinnedStatusById,
 		getChatById,
+		updateChatById,
 		updateChatFolderIdById,
 		importChats,
 		deleteAllChats,
@@ -90,9 +91,16 @@
 	import Tooltip from '../common/Tooltip.svelte';
 	import Folders from './Sidebar/Folders.svelte';
 	import SharedFolderItem from './Sidebar/SharedFolderItem.svelte';
-	import { getChannels, createNewChannel } from '$lib/apis/channels';
-	import ChannelModal from './Sidebar/ChannelModal.svelte';
-	import ChannelItem from './Sidebar/ChannelItem.svelte';
+	import { respondEchoChannelInvite } from '$lib/apis/echo/channels';
+	import {
+		echoChannelsList,
+		echoChannelInvites,
+		refreshEchoChannels,
+		clearEchoChannelUnread
+	} from '$lib/stores/echo';
+	import EchoCreateChannelModal from '$lib/components/echo/channels/EchoCreateChannelModal.svelte';
+	import EchoChannelMenu from '$lib/components/echo/channels/EchoChannelMenu.svelte';
+	import HashtagIcon from '../icons/Hashtag.svelte';
 	import SearchModal from './SearchModal.svelte';
 	import FolderModal from './Sidebar/Folders/FolderModal.svelte';
 	import PinnedModelList from './Sidebar/PinnedModelList.svelte';
@@ -245,11 +253,81 @@
 	let showPinnedModels = true;
 	let showPinnedNotes = false;
 	let showChannels = false;
-	$: channelGroups = [
-		$channels.filter((channel) => channel.type !== 'group' && channel.type !== 'dm'),
-		$channels.filter((channel) => channel.type === 'group'),
-		$channels.filter((channel) => channel.type === 'dm')
-	].filter((group) => group.length > 0);
+	let respondingChannelIds: Record<string, boolean> = {};
+	let openChannelMenuId: string | null = null;
+	let renamingChannelId: string | null = null;
+	let renamingChannelTitle = '';
+	let savingChannelRename = false;
+
+	const startRenameChannel = async (channelId: string, currentTitle: string) => {
+		renamingChannelId = channelId;
+		renamingChannelTitle = currentTitle;
+		await tick();
+		setTimeout(() => {
+			const input = document.getElementById(
+				`echo-channel-title-input-${channelId}`
+			) as HTMLInputElement | null;
+			if (input) {
+				input.focus();
+				input.select();
+			}
+		}, 0);
+	};
+
+	const cancelRenameChannel = () => {
+		if (savingChannelRename) return;
+		renamingChannelId = null;
+		renamingChannelTitle = '';
+	};
+
+	const submitRenameChannel = async (channelId: string, originalTitle: string) => {
+		if (savingChannelRename) return;
+		const trimmed = renamingChannelTitle.trim();
+		if (!trimmed) {
+			toast.error($i18n.t('Title cannot be an empty string.'));
+			return;
+		}
+		if (trimmed === originalTitle) {
+			renamingChannelId = null;
+			renamingChannelTitle = '';
+			return;
+		}
+
+		savingChannelRename = true;
+		try {
+			const res = await updateChatById(localStorage.token, channelId, { title: trimmed });
+			if (res) {
+				if ($chatId === channelId) {
+					chatTitle.set(trimmed);
+				}
+				await refreshEchoChannels();
+				toast.success('Canal renommé.');
+			}
+		} catch (error) {
+			toast.error(`${error}`);
+		} finally {
+			savingChannelRename = false;
+			renamingChannelId = null;
+			renamingChannelTitle = '';
+		}
+	};
+
+	const handleChannelRemoved = async (channelId: string) => {
+		if ($chatId === channelId) {
+			await goto('/');
+			chatId.set('');
+		}
+	};
+	$: pendingInvitesCount = $echoChannelInvites?.length ?? 0;
+	// Visibilité de l'onglet : le curseur de lecture serveur n'avance que si l'onglet est visible.
+	let tabVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
+	$: {
+		const cur = $echoChannelsList.find((c) => c.channel_id === $chatId);
+		if (tabVisible && cur && (cur.unread || cur.mention_unread)) void clearEchoChannelUnread(cur.channel_id);
+	}
+	$: if (pendingInvitesCount > 0) {
+		showChannels = true;
+	}
 	let showFolders = false;
 	let showSharedFolders = false;
 	let showChatsMenu = false;
@@ -483,12 +561,26 @@
 	};
 
 	const initChannels = async () => {
-		const res = await getChannels(localStorage.token).catch((error) => {
-			return null;
-		});
+		await refreshEchoChannels();
+	};
 
-		if (res) {
-			channels.set(res);
+	const handleRespondChannelInvite = async (channelId: string, accept: boolean) => {
+		if (!channelId || respondingChannelIds[channelId]) return;
+		respondingChannelIds = { ...respondingChannelIds, [channelId]: true };
+		try {
+			await respondEchoChannelInvite(localStorage.token, channelId, accept);
+			await refreshEchoChannels();
+			if (accept) {
+				showChannels = true;
+				closeMobileSidebar();
+				await goto(`/c/${channelId}`);
+			}
+		} catch (error) {
+			toast.error(`${error}`);
+		} finally {
+			const next = { ...respondingChannelIds };
+			delete next[channelId];
+			respondingChannelIds = next;
 		}
 	};
 
@@ -514,8 +606,7 @@
 	};
 
 	const initSidebarData = async () => {
-		// [ECHO-V6-HOOK] Désactivation de l'initialisation des channels
-		await initChatList();
+		await Promise.all([initChatList(), initChannels()]);
 	};
 
 	const refreshChatRows = async () => {
@@ -777,7 +868,14 @@
 	onMount(() => {
 		const socketInstance = $socket;
 		socketInstance?.on('connect', initChannels);
-		return () => socketInstance?.off('connect', initChannels);
+		const onVis = () => {
+			tabVisible = document.visibilityState === 'visible';
+		};
+		document.addEventListener('visibilitychange', onVis);
+		return () => {
+			socketInstance?.off('connect', initChannels);
+			document.removeEventListener('visibilitychange', onVis);
+		};
 	});
 
 	onMount(async () => {
@@ -972,45 +1070,7 @@
 	on:confirm={() => applySelectedChatAction('delete', deleteSelectedIds)}
 />
 
-<ChannelModal
-	bind:show={showCreateChannel}
-	onSubmit={async (payload: any) => {
-		let { type, name, is_private, access_grants, group_ids, user_ids } = payload ?? {};
-		name = name?.trim();
-
-		if (type === 'dm') {
-			if (!user_ids || user_ids.length === 0) {
-				toast.error($i18n.t('Please select at least one user for Direct Message channel.'));
-				return;
-			}
-		} else {
-			if (!name) {
-				toast.error($i18n.t('Channel name cannot be empty.'));
-				return;
-			}
-		}
-
-		const res = await createNewChannel(localStorage.token, {
-			type: type,
-			name: name,
-			is_private: is_private,
-			access_grants: access_grants,
-			group_ids: group_ids,
-			user_ids: user_ids
-		}).catch((error) => {
-			toast.error(`${error}`);
-			return null;
-		});
-
-		if (res) {
-			$socket.emit('join-channels', { auth: { token: $user?.token } });
-			await initChannels();
-			showCreateChannel = false;
-			showChannels = true;
-			goto(`/channels/${res.id}`);
-		}
-	}}
-/>
+<EchoCreateChannelModal bind:show={showCreateChannel} />
 
 <FolderModal
 	bind:show={showCreateFolderModal}
@@ -1050,7 +1110,7 @@
 
 	{#if visible}
 		<div
-			class="fixed md:hidden z-40 top-0 right-0 left-0 bottom-0 bg-black w-full min-h-screen h-screen flex justify-center overflow-hidden overscroll-contain {progress >
+			class="fixed md:hidden z-40 top-0 right-0 left-0 bottom-0 bg-black w-full min-h-[100dvh] h-screen flex justify-center overflow-hidden overscroll-contain {progress >
 			0.02
 				? ''
 				: 'pointer-events-none'}"
@@ -1280,7 +1340,7 @@
 			aria-label={$i18n.t('Chat history')}
 			aria-hidden={!$showSidebar}
 			inert={!$showSidebar}
-			class="h-screen max-h-[100dvh] min-h-screen select-none {$mobile
+			class="h-screen max-h-[100dvh] min-h-[100dvh] select-none {$mobile
 				? visible
 					? 'bg-gray-50 dark:bg-gray-950 z-50'
 					: 'bg-transparent z-0 pointer-events-none'
@@ -1478,7 +1538,8 @@
 						</div>
 					</div>
 
-					{#if $visiblePinnedModels.length > 0}
+					<!-- [ECHO-V6-HOOK] Neutralisation de la section Modèles épinglés (redondante avec Nouvelle conversation sous ECHO) -->
+					{#if false && $visiblePinnedModels.length > 0}
 						<SidebarSection
 							id="sidebar-models"
 							bind:open={showPinnedModels}
@@ -1508,39 +1569,197 @@
 						</SidebarSection>
 					{/if}
 
-					<!-- [ECHO-V6-HOOK] Neutralisation de la section Channels dans la barre latérale -->
-					{#if false && $config?.features?.enable_channels && ($user?.role === 'admin' || ($user?.permissions?.features?.channels ?? true))}
-						<SidebarSection
-							id="sidebar-channels"
-							bind:open={showChannels}
-							name={$i18n.t('Channels')}
-							dragAndDrop={false}
-							onAdd={$user?.role === 'admin' || ($user?.permissions?.features?.channels ?? true)
-								? async () => {
-										await tick();
+					<!-- [ECHO-V6-HOOK] Section Canaux ECHO Multi-Utilisateurs -->
+					<SidebarSection
+						id="sidebar-channels"
+						bind:open={showChannels}
+						name={pendingInvitesCount > 0 ? `${$i18n.t('Canaux')} (${pendingInvitesCount})` : $i18n.t('Canaux')}
+						dragAndDrop={false}
+						onAdd={async () => {
+							await tick();
 
-										setTimeout(() => {
-											showCreateChannel = true;
-										}, 0);
-									}
-								: null}
-							onAddLabel={$i18n.t('Create Channel')}
-						>
-							{#each channelGroups as group, groupIdx}
-								{#if groupIdx > 0}
-									<hr class=" border-gray-100/40 dark:border-gray-800/10 my-1.5 w-full" />
-								{/if}
-								{#each group as channel (channel.id)}
-									<ChannelItem
-										{channel}
-										onUpdate={async () => {
-											await initChannels();
-										}}
-									/>
+							setTimeout(() => {
+								showCreateChannel = true;
+							}, 0);
+						}}
+						onAddLabel={$i18n.t('Créer un canal')}
+					>
+						{#if $echoChannelInvites.length > 0}
+							<div class="mb-1.5 flex flex-col gap-1">
+								{#each $echoChannelInvites as invite (invite.channel_id)}
+									<div
+										class="rounded-xl border border-amber-500/20 bg-amber-500/5 px-2.5 py-2 text-xs"
+									>
+										<div class="flex items-center justify-between gap-1.5">
+											<span class="truncate font-medium text-gray-800 dark:text-gray-100">
+												#{invite.title}
+											</span>
+											<span class="shrink-0 max-w-[7rem] truncate text-[0.65rem] text-amber-600 dark:text-amber-300">
+												{invite.master_name}
+											</span>
+										</div>
+										<div class="mt-1.5 flex items-center gap-1.5">
+											<button
+												type="button"
+												disabled={!!respondingChannelIds[invite.channel_id]}
+												class="flex-1 rounded-lg bg-emerald-600/90 px-2 py-1 max-md:py-2 max-md:min-h-9 text-[0.6875rem] max-md:text-xs font-medium text-white transition hover:bg-emerald-600 disabled:opacity-50"
+												on:click={() => handleRespondChannelInvite(invite.channel_id, true)}
+											>
+												✅ Accepter
+											</button>
+											<button
+												type="button"
+												disabled={!!respondingChannelIds[invite.channel_id]}
+												class="flex-1 rounded-lg bg-gray-200/80 px-2 py-1 max-md:py-2 max-md:min-h-9 text-[0.6875rem] max-md:text-xs font-medium text-gray-700 transition hover:bg-gray-300/80 disabled:opacity-50 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+												on:click={() => handleRespondChannelInvite(invite.channel_id, false)}
+											>
+												❌ Refuser
+											</button>
+										</div>
+									</div>
 								{/each}
-							{/each}
-						</SidebarSection>
-					{/if}
+							</div>
+						{/if}
+
+						{#if $echoChannelsList.length > 0}
+							<div class="flex flex-col gap-0.5">
+								{#each $echoChannelsList as channel (channel.channel_id)}
+									<div
+										class="relative group flex items-center w-full rounded-xl transition-colors {$chatId ===
+										channel.channel_id
+											? 'bg-gray-100 font-medium text-gray-900 dark:bg-gray-850 dark:text-white'
+											: 'text-gray-700 hover:bg-gray-100/70 dark:text-gray-300 dark:hover:bg-gray-850/70'}"
+									>
+										{#if renamingChannelId === channel.channel_id}
+											<div class="flex h-8 max-md:h-10 w-full items-center gap-1 px-2">
+												<HashtagIcon className="size-3.5 shrink-0 opacity-70" strokeWidth="1.75" />
+												<input
+													id="echo-channel-title-input-{channel.channel_id}"
+													type="text"
+													bind:value={renamingChannelTitle}
+													disabled={savingChannelRename}
+													aria-label="Nouveau titre du canal"
+													class="min-w-0 flex-1 bg-transparent text-[0.8125rem] max-md:text-base outline-none border-b border-gray-300 dark:border-gray-600 focus:border-indigo-500"
+													on:keydown={(e) => {
+														if (e.isComposing || e.keyCode === 229) return;
+														if (e.key === 'Enter') {
+															e.preventDefault();
+															void submitRenameChannel(channel.channel_id, channel.title);
+														} else if (e.key === 'Escape') {
+															e.preventDefault();
+															cancelRenameChannel();
+														}
+													}}
+												/>
+												<button
+													type="button"
+													disabled={savingChannelRename}
+													aria-label="Valider le renommage"
+													class="flex size-6 max-md:size-8 shrink-0 items-center justify-center rounded-lg text-emerald-600 hover:bg-emerald-500/10 disabled:opacity-50 transition"
+													on:click={() => {
+														void submitRenameChannel(channel.channel_id, channel.title);
+													}}
+												>
+													<CheckIcon className="size-3.5" strokeWidth="2" />
+												</button>
+												<button
+													type="button"
+													disabled={savingChannelRename}
+													aria-label="Annuler le renommage"
+													class="flex size-6 max-md:size-8 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-200/70 dark:hover:bg-gray-800 disabled:opacity-50 transition"
+													on:click={cancelRenameChannel}
+												>
+													<XMarkIcon className="size-3.5" strokeWidth="2" />
+												</button>
+											</div>
+										{:else}
+											<a
+												href="/c/{channel.channel_id}"
+												draggable="false"
+												class="flex h-8 max-md:h-10 min-w-0 flex-1 items-center gap-2 pl-2 pr-8 max-md:pr-10 text-[0.8125rem] select-none"
+												on:click={() => {
+													selectedChatId = channel.channel_id;
+													closeMobileSidebar();
+												}}
+											>
+												{#if (channel.mention_unread || channel.unread) && $chatId !== channel.channel_id}
+													<div class="shrink-0 self-center flex">
+														<div class="size-3 flex items-center justify-center">
+															{#if channel.mention_unread}
+																<div
+																	class="size-2 bg-emerald-500 rounded-full animate-pulse"
+																	role="status"
+																	aria-label="Vous avez été cité"
+																	title="Vous avez été cité"
+																></div>
+															{:else}
+																<div
+																	class="size-2 bg-sky-500 rounded-full"
+																	role="status"
+																	aria-label="Nouveau message"
+																	title="Nouveau message"
+																></div>
+															{/if}
+														</div>
+													</div>
+												{/if}
+												<HashtagIcon className="size-3.5 shrink-0 opacity-70" strokeWidth="1.75" />
+												<span class="min-w-0 flex-1 truncate">{channel.title}</span>
+												{#if channel.is_echo_active}
+													<span
+														class="shrink-0 text-[0.65rem] text-amber-500"
+														title="Écho #{channel.my_echo_number ?? 1} en veille"
+													>
+														✨
+													</span>
+												{/if}
+											</a>
+											<div
+												class="{$mobile ||
+												$chatId === channel.channel_id ||
+												openChannelMenuId === channel.channel_id
+													? 'selected'
+													: 'hover-reveal'} absolute right-1 inset-y-0 flex items-center"
+											>
+												<EchoChannelMenu
+													{channel}
+													isMaster={Boolean($user?.id && channel.master_uid === $user.id)}
+													onRename={() => {
+														void startRenameChannel(channel.channel_id, channel.title);
+													}}
+													onDeleted={(cid) => {
+														void handleChannelRemoved(cid);
+													}}
+													onLeft={(cid) => {
+														void handleChannelRemoved(cid);
+													}}
+													onOpenChange={(open) => {
+														openChannelMenuId = open
+															? channel.channel_id
+															: openChannelMenuId === channel.channel_id
+																? null
+																: openChannelMenuId;
+													}}
+												>
+													<button
+														type="button"
+														aria-label="Menu du canal"
+														class="flex size-6 max-md:size-8 items-center justify-center rounded-lg text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition"
+													>
+														<MoreHorizontalIcon className="size-3.5" strokeWidth="2" />
+													</button>
+												</EchoChannelMenu>
+											</div>
+										{/if}
+									</div>
+								{/each}
+							</div>
+						{:else if $echoChannelInvites.length === 0}
+							<div class="px-2 py-1 text-[0.75rem] text-gray-400 dark:text-gray-500">
+								{$i18n.t('Aucun canal')}
+							</div>
+						{/if}
+					</SidebarSection>
 
 					{#if $config?.features?.enable_folders && ($user?.role === 'admin' || ($user?.permissions?.features?.folders ?? true))}
 						<SidebarSection

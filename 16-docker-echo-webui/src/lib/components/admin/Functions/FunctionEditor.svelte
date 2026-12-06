@@ -475,7 +475,7 @@ class Pipe:
 					<ChevronLeft className="size-3" strokeWidth="2" />
 					<span>{$i18n.t('Back')}</span>
 				</button>
-				{#if edit && version_id}
+				{#if edit && version_id && !readOnly}
 					<FunctionHistory
 						bind:this={historyControl}
 						resource={{ id, version_id }}
@@ -694,16 +694,6 @@ class Pipe:
 
 				<div class="ml-auto flex min-w-0 max-w-full shrink-0 items-center gap-3">
 					{#if readOnly}
-						{#if selected && !comparison}
-							<button
-								type="button"
-								class="flex h-7 shrink-0 items-center gap-1.5 text-xs text-gray-500 hover:text-gray-900 dark:hover:text-gray-100"
-								disabled={comparing || promoting || selecting}
-								on:click={compareToCurrent}
-							>
-								{$i18n.t('Compare to current')}{#if comparing}<Spinner className="size-3" />{/if}
-							</button>
-						{/if}
 						<span
 							class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600 dark:bg-gray-850 dark:text-gray-300"
 						>

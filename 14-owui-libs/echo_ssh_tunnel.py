@@ -3,11 +3,12 @@
 """
 title: ECHO SSH Tunnel Server
 author: Wilfried BARNAVON
-version: 6.5.0.1
+version: 6.36.0.1
 description: Serveur SSH ephemere (asyncssh) pour le flow OAuth2 PKCE ECHO.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.36.0.1: Durcissement de la clé hôte SSH éphémère en RSA-3072 (key_size=3072, palier CNSA 1.0 / NSA PP-26-4956).
 # 6.5.0.1: Prise en charge des sessions terminales passives interactives pour l'authentification OAuth2 PKCE sans flag -N, notification temps réel et déconnexion RFC 4253 propre.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
 # 1.0: Allocation dynamique dans une plage unique (bug : callback expose).
@@ -140,7 +141,8 @@ class EchoSSHTunnelServer:
 
         # Mot de passe jetable et cle hote (communs a toutes les tentatives)
         self._temp_password = secrets.token_urlsafe(6)
-        host_key = asyncssh.generate_private_key("ssh-rsa")
+        # Cle hote ephemere RSA-3072 (CNSA 1.0 / NSA PP-26-4956)
+        host_key = asyncssh.generate_private_key("ssh-rsa", key_size=3072)
 
         # Alloue le port callback separement (plage interne, non exposee)
         self._callback_port = find_free_port_in_range(self._cb_start, self._cb_end)

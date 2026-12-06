@@ -3,7 +3,7 @@
 	import fileSaver from 'file-saver';
 	const { saveAs } = fileSaver;
 
-	import { user, visibleControls } from '$lib/stores';
+	import { showSettings, user, visibleControls } from '$lib/stores';
 	import { refreshSidebar } from '$lib/stores/chatList';
 
 	import { archiveAllChats, deleteAllChats, getAllChats, importChats } from '$lib/apis/chats';
@@ -212,6 +212,24 @@
 					type="button"
 				>
 					{$i18n.t('Manage')}
+				</button>
+			</UserSettingRow>
+
+			<UserSettingRow
+				let:labelId
+				label={$i18n.t('settings.personal.archivedChats.title')}
+				description={$i18n.t('settings.personal.dataControls.archivedChats.description')}
+			>
+				<button
+					id={`${labelId}-control`}
+					class={actionButtonClass}
+					on:click={() => {
+						showSettings.set(false);
+						goto('/workspace/archived');
+					}}
+					type="button"
+				>
+					{$i18n.t('Open')}
 				</button>
 			</UserSettingRow>
 

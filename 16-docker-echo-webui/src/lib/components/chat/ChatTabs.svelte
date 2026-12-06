@@ -21,7 +21,7 @@
 	} from '$lib/stores/chatViewStates';
 	import { v4 as uuidv4 } from 'uuid';
 	import Sortable from 'sortablejs';
-	import { beforeNavigate } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import {
 		config,
 		embed,
@@ -96,8 +96,9 @@
 	import EchoCognitionTab from '$lib/components/echo/EchoCognitionTab.svelte';
 	import EchoCodexTab from '$lib/components/echo/EchoCodexTab.svelte';
 	import EchoBrowserTab from '$lib/components/echo/EchoBrowserTab.svelte';
-	import EchoVaultTab from '$lib/components/echo/EchoVaultTab.svelte';
 	import EchoCanvasTab from '$lib/components/echo/EchoCanvasTab.svelte';
+	import EchoTerminalHeader from '$lib/components/echo/EchoTerminalHeader.svelte';
+	import EchoTerminalCreateMenu from '$lib/components/echo/EchoTerminalCreateMenu.svelte';
 	import {
 		echoBrowserTarget,
 		echoCanvasActiveFrame,
@@ -106,9 +107,18 @@
 		echoCognitionSelectedSubSid,
 		echoOpenSecondaryTabsCount,
 		echoTabOpenRequest,
+		echoTerminalStates,
+		echoVaultTarget,
+		refreshEchoSshTargets,
 		removeEchoCanvasFrames
 	} from '$lib/stores/echo';
-	import { getEchoToken, postEchoWmRpc } from '$lib/apis/echo';
+	import {
+		closeEchoTerminalSession,
+		getEchoToken,
+		listEchoChatTerminals,
+		postEchoWmRpc,
+		setEchoTerminalLock
+	} from '$lib/apis/echo';
 	import FileNav from './FileNav.svelte';
 	import PyodideFileNav from './PyodideFileNav.svelte';
 	import Overview from './Overview.svelte';
@@ -186,6 +196,23 @@
 	let promotion: Promise<void> | null = null;
 	let sessionFailures: Record<string, { message: string; status?: number }> = {};
 	let sessionAttempts: Record<string, number> = {};
+	let closedTerminalTabs: Record<string, boolean> = {};
+	const isTerminalTabClosed = (
+		tab: PanelTab,
+		cid: string | null | undefined,
+		termStates: typeof $echoTerminalStates,
+		closedMap: Record<string, boolean>,
+		failures: typeof sessionFailures
+	): boolean =>
+		tab.kind === 'terminal' &&
+		Boolean(
+			closedMap[tab.id] ||
+				failures[tab.id]?.status === 404 ||
+				(cid &&
+					tab.sessionId &&
+					(termStates[cid]?.[tab.sessionId]?._closed ||
+						termStates[cid]?.[tab.sessionId]?.alive === false))
+		);
 
 	export function captureView() {
 		if (!viewEntry || !viewReady) return;
@@ -232,6 +259,16 @@
 				for (const tab of owner.state.panels.tabs) {
 					if (!tab.sessionId) continue;
 					if (tab.kind === 'terminal') {
+						if (
+							isTerminalTabClosed(
+								tab,
+								owner.chatId,
+								$echoTerminalStates,
+								closedTerminalTabs,
+								sessionFailures
+							)
+						)
+							continue;
 						if (!terminalViews[tab.id]) throw new Error('Terminal is not connected');
 						await terminalViews[tab.id].bindChat(id);
 					}
@@ -278,8 +315,47 @@
 			commentTarget = {};
 			sessionFailures = {};
 			sessionAttempts = {};
+			closedTerminalTabs = {};
 			viewReady = true;
 			hasOpenedTabs = tabs.tabs.some((tab) => tab.kind !== 'chat');
+			if (id && isSavedChatId(id) && tabs.tabs.some((t) => t.kind === 'terminal')) {
+				const echoToken = getEchoToken();
+				if (echoToken) {
+					const restoredTerminalTabs = tabs.tabs.filter(
+						(t) => t.kind === 'terminal' && t.sessionId
+					);
+					void listEchoChatTerminals(echoToken, id)
+						.then((items) => {
+							if (version !== switchVersion) return;
+							const byId = new Map(items.map((item) => [item.id, item]));
+							echoTerminalStates.update((all) => {
+								const chatMap = { ...(all[id] ?? {}) };
+								for (const item of items) {
+									chatMap[item.id] = { ...item, _closed: !item.alive };
+								}
+								for (const rTab of restoredTerminalTabs) {
+									const sid = rTab.sessionId!;
+									if (!byId.has(sid)) {
+										chatMap[sid] = {
+											...(chatMap[sid] || {}),
+											id: sid,
+											chat_id: id,
+											name: rTab.label,
+											mode: rTab.terminalMode ?? 'local',
+											account_id: rTab.terminalAccountId ?? '',
+											target: rTab.terminalTarget ?? '',
+											alive: false,
+											agent_locked: Boolean(rTab.agentLocked),
+											_closed: true
+										};
+									}
+								}
+								return { ...all, [id]: chatMap };
+							});
+						})
+						.catch(() => {});
+				}
+			}
 		} catch (error) {
 			if (version === switchVersion) viewError = String(error);
 		}
@@ -306,20 +382,69 @@
 		dirtyFiles = { ...dirtyFiles };
 	};
 	$: if (mounted && viewReady) captureConnections($terminalServers, $settings, $config, $user);
-	const tabConnection = (tab: PanelTab) =>
-		tab.terminalId && terminalAccessible(tab.terminalId)
+	const resolveWorkerSelectorForMode = (mode: 'local' | 'ssh', fallbackSelector: string) =>
+		mode === 'ssh' ? 'echo-client' : fallbackSelector;
+	const resolveConnectionForMode = (
+		mode: 'local' | 'ssh',
+		fallbackConnection: TerminalConnection
+	): { terminalId: string; connection: TerminalConnection } => {
+		const selector = resolveWorkerSelectorForMode(mode, fallbackConnection.selector);
+		if (mode === 'ssh') {
+			const hasClientServer = ($terminalServers ?? []).some((server) => server.id === selector);
+			const resolved = hasClientServer
+				? resolveTerminalConnection(
+						selector,
+						$terminalServers ?? [],
+						directTerminals,
+						localStorage.token ?? ''
+					)
+				: null;
+			return {
+				terminalId: selector,
+				connection: resolved ? { ...resolved } : { ...fallbackConnection }
+			};
+		}
+		return {
+			terminalId: selector,
+			connection: { ...fallbackConnection }
+		};
+	};
+	const tabConnection = (tab: PanelTab) => {
+		const selector =
+			tab.kind === 'terminal' && tab.terminalMode === 'ssh'
+				? resolveWorkerSelectorForMode('ssh', tab.terminalId ?? '')
+				: tab.terminalId;
+		return selector && terminalAccessible(selector)
 			? resolveTerminalConnection(
-					tab.terminalId,
+					selector,
 					$terminalServers ?? [],
 					directTerminals,
 					localStorage.token ?? ''
 				)
 			: null;
+	};
 	const startSession = (owner: NonNullable<typeof viewEntry>, tab: PanelTab) => {
 		const connection = tabConnection(tab);
 		if (connection) {
-			delete sessionFailures[tab.id];
-			void createViewSession(owner, tab.id, connection);
+			const { [tab.id]: _clearedFailure, ...remainingFailures } = sessionFailures;
+			sessionFailures = remainingFailures;
+			sessionAttempts = {
+				...sessionAttempts,
+				[tab.id]: (sessionAttempts[tab.id] ?? 0) + 1
+			};
+			if (tab.kind === 'terminal' && tab.sessionId) {
+				updateViewTab(owner, tab.id, { sessionId: undefined });
+			}
+			void createViewSession(owner, tab.id, connection).then((errMsg) => {
+				if (!errMsg) return;
+				if (owner === viewEntry) {
+					tabs = owner.state.panels;
+					if (!tabs.tabs.length || tabs.tabs.every((t) => t.kind === 'chat')) {
+						showTabs.set(false);
+					}
+				}
+				toast.error(errMsg);
+			});
 		}
 	};
 
@@ -379,24 +504,23 @@
 		update(target);
 		return { update, destroy: () => node.remove() };
 	};
-	const tabIcon = (kind: PanelTab['kind']) =>
-		({
-			chat: 'chat-lines',
-			files: 'folder',
-			file: 'page',
-			terminal: 'terminal',
-			browser: 'browser',
-			desktop: 'monitor',
-			preview: 'browser',
-			voice: 'microphone',
-			comments: 'chat-bubble',
-			side: 'chat-lines',
-			'echo-cognition': 'spark',
-			'echo-codex': 'code',
-			'echo-browser': 'browser',
-			'echo-vault': 'lock',
-			'echo-canvas': 'monitor'
-		})[kind];
+	const TAB_ICONS: Partial<Record<PanelTab['kind'], string>> = {
+		chat: 'chat-lines',
+		files: 'folder',
+		file: 'page',
+		terminal: 'terminal',
+		browser: 'browser',
+		desktop: 'monitor',
+		preview: 'browser',
+		voice: 'microphone',
+		comments: 'chat-bubble',
+		side: 'chat-lines',
+		'echo-cognition': 'spark',
+		'echo-codex': 'code',
+		'echo-browser': 'browser',
+		'echo-canvas': 'monitor'
+	};
+	const tabIcon = (kind: PanelTab['kind']): string => TAB_ICONS[kind] ?? 'page';
 	const domId = (id: string) => `chat-panel-${encodeURIComponent(id)}`;
 	$: activeTabId = tabs.activeId;
 	$: activeTab = tabs.tabs.find((tab) => tab.id === tabs.activeId);
@@ -544,7 +668,6 @@
 			| 'echo-cognition'
 			| 'echo-codex'
 			| 'echo-browser'
-			| 'echo-vault'
 			| 'echo-canvas',
 		inSidePanel = false,
 		backgroundOnly = false
@@ -580,39 +703,135 @@
 	$: if ($echoTabOpenRequest && $echoTabOpenRequest.chatId === chatId && viewReady && viewEntry) {
 		const req = $echoTabOpenRequest;
 		echoTabOpenRequest.set(null);
-		if (req.payload?.subSid && chatId) {
-			echoCognitionSelectedSubSid.update((curr) => ({ ...curr, [chatId]: req.payload!.subSid! }));
-		}
-		if (req.kind === 'echo-codex' && chatId) {
-			echoCodexTarget.set({
-				chatId,
-				workspace: req.payload?.workspace,
-				file: req.payload?.file,
-				commitHash: req.payload?.commitHash,
-				targetChatId: req.payload?.targetChatId
-			});
-		}
-		if (req.kind === 'echo-browser' && chatId) {
-			echoBrowserTarget.set({
-				chatId,
-				sessionId: req.payload?.sessionId,
-				frameId: req.payload?.frameId,
-				frameIndex: req.payload?.frameIndex
-			});
-		}
-		if (req.kind === 'echo-canvas' && req.payload?.frameId && chatId) {
-			echoCanvasActiveFrame.update((curr) => ({ ...curr, [chatId]: req.payload!.frameId! }));
-		}
-		if (req.kind === 'echo-canvas') {
-			dismissedAutoTabs.delete('echo-canvas');
-		}
-		if (req.payload?.auto === true) {
-			if (!dismissedAutoTabs.has(req.kind)) {
-				openFeature(req.kind, true, true);
+		if (req.kind === 'terminal') {
+			if (selectedConnection) {
+				const targetSessionId = req.payload?.sessionId;
+				const existing = targetSessionId
+					? tabs.tabs.find((t) => t.kind === 'terminal' && t.sessionId === targetSessionId)
+					: undefined;
+				if (existing) {
+					if (req.payload?.auto !== true) {
+						selectTab(existing.id);
+					}
+				} else {
+					const mode: 'local' | 'ssh' = req.payload?.mode === 'ssh' ? 'ssh' : 'local';
+					const { terminalId, connection } = resolveConnectionForMode(mode, selectedConnection);
+					let terminalNumber = 1;
+					while (
+						tabs.tabs.some(
+							(tab) => tab.kind === 'terminal' && tab.terminalNumber === terminalNumber
+						)
+					) {
+						terminalNumber++;
+					}
+					openPanel(
+						{
+							id: uuidv4(),
+							kind: 'terminal',
+							label:
+								req.payload?.name && req.payload.name !== 'Sandbox'
+									? req.payload.name
+									: mode === 'ssh'
+										? req.payload?.accountId || 'SSH'
+										: terminalNumber === 1
+											? 'Console'
+											: `Console ${terminalNumber}`,
+							terminalNumber,
+							sessionId: targetSessionId,
+							terminalMode: mode,
+							terminalAccountId: req.payload?.accountId || undefined,
+							terminalTarget: req.payload?.target || undefined,
+							agentLocked: req.payload?.agentLocked ?? mode === 'ssh',
+							terminalId,
+							connection
+						},
+						true,
+						req.payload?.auto === true
+					);
+				}
 			}
 		} else {
-			dismissedAutoTabs.delete(req.kind);
-			openFeature(req.kind, true, false);
+			if (req.payload?.subSid && chatId) {
+				echoCognitionSelectedSubSid.update((curr) => ({ ...curr, [chatId]: req.payload!.subSid! }));
+			}
+			if (req.kind === 'echo-codex' && chatId) {
+				echoCodexTarget.set({
+					chatId,
+					workspace: req.payload?.workspace,
+					file: req.payload?.file,
+					commitHash: req.payload?.commitHash,
+					targetChatId: req.payload?.targetChatId
+				});
+			}
+			if (req.kind === 'echo-browser' && chatId) {
+				echoBrowserTarget.set({
+					chatId,
+					sessionId: req.payload?.sessionId,
+					frameId: req.payload?.frameId,
+					frameIndex: req.payload?.frameIndex
+				});
+			}
+			if (req.kind === 'echo-canvas' && req.payload?.frameId && chatId) {
+				echoCanvasActiveFrame.update((curr) => ({ ...curr, [chatId]: req.payload!.frameId! }));
+			}
+			if (req.kind === 'echo-vault') {
+				if (req.payload?.openSchema) {
+					echoVaultTarget.set({ openSchema: req.payload.openSchema, ts: Date.now() });
+				}
+				void goto('/workspace/vault');
+			} else {
+				if (req.kind === 'echo-canvas') {
+					dismissedAutoTabs.delete('echo-canvas');
+				}
+				if (req.payload?.auto === true) {
+					if (!dismissedAutoTabs.has(req.kind)) {
+						openFeature(req.kind, true, true);
+					}
+				} else {
+					dismissedAutoTabs.delete(req.kind);
+					openFeature(req.kind, true, false);
+				}
+			}
+		}
+	}
+
+	$: if (viewReady && viewEntry?.chatId && $echoTerminalStates[viewEntry.chatId]) {
+		const chatTerms = $echoTerminalStates[viewEntry.chatId];
+		let nextPanels = viewEntry.state.panels;
+		let changed = false;
+		for (const tab of viewEntry.state.panels.tabs) {
+			if (tab.kind !== 'terminal' || !tab.sessionId) continue;
+			const live = chatTerms[tab.sessionId];
+			if (!live) continue;
+			if (
+				!live._closed &&
+				(tab.agentLocked !== live.agent_locked ||
+					(live.name && tab.label !== live.name) ||
+					(live.target && tab.terminalTarget !== live.target))
+			) {
+				nextPanels = {
+					...nextPanels,
+					tabs: nextPanels.tabs.map((t) =>
+						t.id === tab.id
+							? {
+									...t,
+									agentLocked: live.agent_locked,
+									label: live.name || t.label,
+									terminalTarget: live.target || t.terminalTarget,
+									terminalMode: live.mode ?? t.terminalMode
+								}
+							: t
+					)
+				};
+				changed = true;
+			}
+		}
+		if (changed) {
+			changeChatView(viewEntry, { ...viewEntry.state, panels: nextPanels });
+			tabs = viewEntry.state.panels;
+			if (!tabs.tabs.length || tabs.tabs.every((t) => t.kind === 'chat')) {
+				showTabs.set(false);
+			}
 		}
 	}
 
@@ -762,8 +981,17 @@
 		resizingSplit = null;
 		dragged = false;
 	};
-	const newTerminal = () => {
+	const newTerminal = (opts?: {
+		mode?: 'local' | 'ssh';
+		accountId?: string;
+		name?: string;
+		target?: string;
+	}) => {
 		if (!terminalEnabled || !selectedConnection) return;
+		const cleanOpts =
+			opts && typeof opts === 'object' && 'mode' in opts ? opts : { mode: 'local' as const };
+		const mode: 'local' | 'ssh' = cleanOpts.mode === 'ssh' ? 'ssh' : 'local';
+		const { terminalId, connection } = resolveConnectionForMode(mode, selectedConnection);
 		let terminalNumber = 1;
 		while (
 			tabs.tabs.some((tab) => tab.kind === 'terminal' && tab.terminalNumber === terminalNumber)
@@ -771,15 +999,29 @@
 			terminalNumber++;
 		}
 		const id = uuidv4();
+		const label =
+			mode === 'ssh'
+				? cleanOpts.name || cleanOpts.accountId || 'SSH'
+				: terminalNumber === 1
+					? 'Console'
+					: `Console ${terminalNumber}`;
 		openPanel({
 			id,
 			kind: 'terminal',
-			label: `${$i18n.t('Terminal')} ${terminalNumber}`,
+			label,
 			terminalNumber,
-			terminalId: selectedConnection.selector,
-			connection: { ...selectedConnection }
+			terminalId,
+			connection,
+			terminalMode: mode,
+			terminalAccountId: mode === 'ssh' ? cleanOpts.accountId : undefined,
+			terminalTarget: mode === 'ssh' ? cleanOpts.target : undefined,
+			agentLocked: mode === 'ssh'
 		});
 		if (viewEntry && viewReady) startSession(viewEntry, tabs.tabs.find((tab) => tab.id === id)!);
+	};
+	const openSshVaultConfig = () => {
+		echoVaultTarget.set({ openSchema: 'ssh', ts: Date.now() });
+		void goto('/workspace/vault');
 	};
 	const openDesktop = () => {
 		if (!desktopEnabled || !selectedConnection) return;
@@ -801,8 +1043,17 @@
 			await owner.pending.get(id);
 			const tab = owner.state.panels.tabs.find((item) => item.id === id);
 			if (!tab) return;
+			const alreadyClosedRemotely =
+				!tab.sessionId ||
+				isTerminalTabClosed(
+					tab,
+					owner.chatId,
+					$echoTerminalStates,
+					closedTerminalTabs,
+					sessionFailures
+				);
 			const connection =
-				tab.sessionId && tab.kind === 'terminal'
+				!alreadyClosedRemotely && tab.sessionId && tab.kind === 'terminal'
 					? tabConnection(tab)
 					: null;
 			if (
@@ -853,6 +1104,9 @@
 				tabs = owner.state.panels;
 				delete dirtyFiles[id];
 				delete fileContexts[id];
+				delete closedTerminalTabs[id];
+				delete sessionFailures[id];
+				delete sessionAttempts[id];
 				if (!tabs.tabs.length || tabs.tabs.every((tab) => tab.kind === 'chat'))
 					showTabs.set(false);
 				await tick();
@@ -860,14 +1114,22 @@
 			}
 			if (connection && tab.sessionId) {
 				try {
-					await terminalRequest(
-						connection,
-						owner.chatId,
-						`/api/terminals/${encodeURIComponent(tab.sessionId)}`,
-						{ method: 'DELETE' }
-					);
+					const echoToken = getEchoToken();
+					if (owner.chatId && echoToken) {
+						await closeEchoTerminalSession(echoToken, owner.chatId, tab.sessionId);
+					} else {
+						await terminalRequest(
+							connection,
+							owner.chatId,
+							`/api/terminals/${encodeURIComponent(tab.sessionId)}`,
+							{ method: 'DELETE' }
+						);
+					}
 				} catch (error) {
-					if (!(error instanceof TerminalRequestError) || error.status !== 404) {
+					const isNotFound =
+						(error instanceof TerminalRequestError && error.status === 404) ||
+						/404|not found|introuvable|inconnue/i.test(String(error));
+					if (!isNotFound) {
 						changeChatView(owner, {
 							...owner.state,
 							panels:
@@ -1084,7 +1346,6 @@
 		{ kind: 'echo-cognition', label: 'Sous-Agents & Outils', available: true },
 		{ kind: 'echo-codex', label: 'Codex & Fichiers', available: true },
 		{ kind: 'echo-browser', label: 'Navigateur Web', available: true },
-		{ kind: 'echo-vault', label: 'Coffre & Identité', available: true },
 		{ kind: 'echo-canvas', label: 'Applications', available: true }
 	];
 
@@ -1668,8 +1929,6 @@
 					<EchoCodexTab chatId={owner.chatId ?? chatId ?? ''} />
 				{:else if tab.kind === 'echo-browser'}
 					<EchoBrowserTab chatId={owner.chatId ?? chatId ?? ''} />
-				{:else if tab.kind === 'echo-vault'}
-					<EchoVaultTab />
 				{:else if tab.kind === 'echo-canvas'}
 					<EchoCanvasTab chatId={owner.chatId ?? chatId ?? ''} />
 				{:else if tab.kind === 'side'}
@@ -1705,59 +1964,121 @@
 						overlay={dragged}
 					/>
 				{:else if tab.kind === 'terminal'}
-					{#if owner.pending.has(tab.id)}
-						<p
-							role="status"
-							class="flex h-full items-center justify-center p-4 text-center text-xs text-gray-400 dark:text-gray-500"
-						>
-							{$i18n.t('Connecting…')}
-						</p>
-					{:else if !tab.sessionId || failure}
-						<div
-							role="status"
-							class="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-xs text-gray-400 dark:text-gray-500"
-						>
-							<p>
-								{failure?.status === 404
-									? $i18n.t('Session no longer available')
-									: (failure?.message ??
-										owner.sessionErrors[tab.id] ??
-										$i18n.t('Session no longer available'))}
-							</p>
-							{#if failure && failure.status !== 404}
-								<button
-									class="underline"
-									on:click={() => {
-										delete sessionFailures[tab.id];
-										sessionFailures = { ...sessionFailures };
-										sessionAttempts = {
-											...sessionAttempts,
-											[tab.id]: (sessionAttempts[tab.id] ?? 0) + 1
-										};
-									}}>{$i18n.t('Retry')}</button
+					{@const liveTerm =
+						owner.chatId && tab.sessionId
+							? $echoTerminalStates[owner.chatId]?.[tab.sessionId]
+							: undefined}
+					{@const termClosed = isTerminalTabClosed(
+						tab,
+						owner.chatId,
+						$echoTerminalStates,
+						closedTerminalTabs,
+						sessionFailures
+					)}
+					<div class="flex h-full min-h-0 flex-col">
+						<EchoTerminalHeader
+							sessionId={tab.sessionId ?? ''}
+							closed={termClosed}
+							terminalName={liveTerm?.name || tab.label}
+							terminalMode={liveTerm?.mode ?? tab.terminalMode ?? 'local'}
+							terminalTarget={liveTerm?.target ?? tab.terminalTarget ?? ''}
+							agentLocked={liveTerm?.agent_locked ??
+								tab.agentLocked ??
+								tab.terminalMode === 'ssh'}
+							onToggleLock={!termClosed &&
+							owner.chatId &&
+							tab.sessionId &&
+							!failure &&
+							!owner.pending.has(tab.id)
+								? async (nextLocked) => {
+										const token = getEchoToken();
+										if (!token || !owner.chatId || !tab.sessionId) return;
+										try {
+											const updated = await setEchoTerminalLock(
+												token,
+												owner.chatId,
+												tab.sessionId,
+												nextLocked
+											);
+											updateViewTab(owner, tab.id, { agentLocked: updated.agent_locked });
+											if (owner === viewEntry) {
+												tabs = owner.state.panels;
+											}
+											echoTerminalStates.update((all) => {
+												const cid = owner.chatId!;
+												const chatMap = all[cid] ?? {};
+												return {
+													...all,
+													[cid]: { ...chatMap, [updated.id]: updated }
+												};
+											});
+										} catch (err) {
+											toast.error(
+												err instanceof Error
+													? err.message
+													: 'Impossible de modifier le verrou de la console.'
+											);
+										}
+									}
+								: null}
+						/>
+						<div class="relative flex-1 min-h-0">
+							{#if owner.pending.has(tab.id)}
+								<p
+									role="status"
+									class="flex h-full items-center justify-center p-4 text-center text-xs text-gray-400 dark:text-gray-500"
 								>
+									{$i18n.t('Connecting…')}
+								</p>
+							{:else if !tab.sessionId || (failure && failure.status !== 404)}
+								<div
+									role="status"
+									class="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-xs text-gray-400 dark:text-gray-500"
+								>
+									{#if !tab.sessionId}
+										<p>Console close</p>
+									{:else}
+										<p>
+											{failure?.message ??
+												owner.sessionErrors[tab.id] ??
+												$i18n.t('Session no longer available')}
+										</p>
+										<button
+											class="underline"
+											on:click={() => {
+												delete sessionFailures[tab.id];
+												sessionFailures = { ...sessionFailures };
+												sessionAttempts = {
+													...sessionAttempts,
+													[tab.id]: (sessionAttempts[tab.id] ?? 0) + 1
+												};
+											}}>{$i18n.t('Retry')}</button
+										>
+									{/if}
+								</div>
 							{:else}
-								<button class="underline" on:click={() => startSession(owner, tab)}
-									>{$i18n.t('Start new terminal')}</button
-								>
+								{#key `${tab.sessionId}:${sessionAttempts[tab.id] ?? 0}`}
+									<XTerminal
+										bind:this={terminalViews[tab.id]}
+										connection={connection!}
+										chatId={owner.chatId}
+										sessionId={tab.sessionId}
+										active={panelVisible && visibleTabIds.has(tab.id)}
+										overlay={dragged}
+										readOnly={termClosed}
+										onUnavailable={(message, status) => {
+											if (owner === viewEntry)
+												sessionFailures = { ...sessionFailures, [tab.id]: { message, status } };
+										}}
+										onClosed={() => {
+											if (owner === viewEntry)
+												closedTerminalTabs = { ...closedTerminalTabs, [tab.id]: true };
+										}}
+									/>
+								{/key}
 							{/if}
 						</div>
-					{:else}
-						{#key `${tab.sessionId}:${sessionAttempts[tab.id] ?? 0}`}
-							<XTerminal
-								bind:this={terminalViews[tab.id]}
-								connection={connection!}
-								chatId={owner.chatId}
-								sessionId={tab.sessionId}
-								active={panelVisible && visibleTabIds.has(tab.id)}
-								overlay={dragged}
-								onUnavailable={(message, status) => {
-									if (owner === viewEntry)
-										sessionFailures = { ...sessionFailures, [tab.id]: { message, status } };
-								}}
-							/>
-						{/key}
-					{/if}
+					</div>
 				{:else if tab.untitled && connection}
 					<UntitledFile
 						initialView={owner.drafts.get(tab.id)}
@@ -1882,14 +2203,12 @@
 					</div>
 					<div class="flex w-full flex-wrap items-center justify-center gap-2">
 						{#if terminalMenuVisible && terminalMenuClickable}
-							<button
-								type="button"
-								class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white/80 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-800 dark:bg-gray-900/70 dark:text-gray-200 dark:hover:bg-gray-800"
-								on:click={newTerminal}
-							>
-								<Icon name="terminal" size={14} />
-								<span>{$i18n.t('New Terminal')}</span>
-							</button>
+							<EchoTerminalCreateMenu
+								variant="pill"
+								clickable={true}
+								onCreate={newTerminal}
+								onConfigureSsh={openSshVaultConfig}
+							/>
 						{/if}
 						{#each newTabViews as view (view.kind)}
 							<button
@@ -1941,13 +2260,21 @@
 				}}
 			>
 				{#each group.tabIds.map((id) => tabs.tabs.find((tab) => tab.id === id)!) as tab (tab.id)}
+					{@const isClosedTerm = isTerminalTabClosed(
+						tab,
+						viewEntry?.chatId ?? chatId,
+						$echoTerminalStates,
+						closedTerminalTabs,
+						sessionFailures
+					)}
 					<div
 						role="presentation"
 						data-panel-tab={tab.id}
 						use:activateFilesOnDrag={tab}
 						on:click={() => selectTab(tab.id)}
-						class="panel-tab flex cursor-pointer items-center gap-1.5 ps-2.5 pe-2 h-7 rounded-lg text-sm font-normal whitespace-nowrap shrink-0 transition {group.activeId ===
-						tab.id
+						class="panel-tab flex cursor-pointer items-center gap-1.5 ps-2.5 pe-2 h-7 rounded-lg text-sm font-normal whitespace-nowrap shrink-0 transition {isClosedTerm
+							? 'opacity-50 grayscale'
+							: ''} {group.activeId === tab.id
 							? 'bg-gray-100/40 dark:bg-gray-800/25 text-gray-700 dark:text-gray-200'
 							: 'text-gray-500 dark:text-gray-400 hover:bg-gray-100/30 dark:hover:bg-gray-800/20 hover:text-gray-600 dark:hover:text-gray-300'}"
 					>
@@ -1960,7 +2287,11 @@
 							aria-controls={`${domId(tab.id)}-view`}
 							aria-selected={group.activeId === tab.id}
 							tabindex={group.activeId === tab.id ? 0 : -1}
-							title={tab.kind === 'chat' ? title : (tab.directory ?? tab.path ?? tab.label)}
+							title={tab.kind === 'chat'
+								? title
+								: isClosedTerm
+									? `${tab.label} (Clos)`
+									: (tab.directory ?? tab.path ?? tab.label)}
 							aria-label={tab.kind === 'chat' ? title : undefined}
 							class="flex h-full items-center gap-1.5 min-w-0"
 						>
@@ -2013,6 +2344,9 @@
 						if (open && !terminalEnabled && !terminalChecking && selectedConnection && !terminalNeedsSavedChat) {
 							void checkTerminal();
 						}
+						if (open && !terminalNeedsSavedChat) {
+							void refreshEchoSshTargets();
+						}
 					}}
 				>
 					<button
@@ -2023,33 +2357,15 @@
 					<div slot="content">
 						<DropdownMenu className="min-w-56">
 							{#if terminalMenuVisible}
-								{#if terminalMenuClickable}
-									<button on:click={newTerminal}
-										><Icon name="terminal" size={14} /><span class="flex-1 text-start"
-											>{$i18n.t('New Terminal')}</span
-										><HotkeyHint name="newTerminal" className="ms-auto" /></button
-									>
-								{:else}
-									<Tooltip
-										content={terminalNeedsSavedChat
-											? "Démarrez d'abord une conversation pour ouvrir un terminal"
-											: $i18n.t('Terminal connection unavailable')}
-										placement="left"
-										className="flex w-full [&>button]:flex [&>button]:w-full [&>button]:h-[1.6875rem] [&>button]:items-center [&>button]:gap-2 [&>button]:rounded-xl! [&>button]:px-2! [&>button]:text-[0.8125rem] [&>button_svg]:size-3.5"
-									>
-										<button
-											type="button"
-											disabled
-											aria-disabled="true"
-											class="opacity-45 cursor-not-allowed text-gray-400 dark:text-gray-500"
-											on:click|preventDefault|stopPropagation
-										>
-											<Icon name="terminal" size={14} />
-											<span class="flex-1 text-start">{$i18n.t('New Terminal')}</span>
-											<HotkeyHint name="newTerminal" className="ms-auto" />
-										</button>
-									</Tooltip>
-								{/if}
+								<EchoTerminalCreateMenu
+									variant="menu"
+									clickable={terminalMenuClickable}
+									disabledReason={terminalNeedsSavedChat
+										? "Démarrez d'abord une conversation pour ouvrir une console"
+										: $i18n.t('Terminal connection unavailable')}
+									onCreate={newTerminal}
+									onConfigureSsh={openSshVaultConfig}
+								/>
 							{/if}
 							{#if desktopEnabled}<button on:click={openDesktop}
 									><Icon name="monitor" size={14} /><span class="flex-1 text-start"

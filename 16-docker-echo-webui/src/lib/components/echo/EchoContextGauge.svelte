@@ -159,7 +159,8 @@
   $: userTier = stats?.user_tier || "";
   $: authSources = Array.isArray(stats?.auth_sources) ? stats.auth_sources : [];
   $: projectId = stats?.project_id || "";
-  $: tenantId = stats?.tenant_id || "aicode-consumers";
+  $: tenantId = stats?.tenant_id || "";
+  $: isOAuthActive = authSources.includes("OAUTH2");
   $: creditsVal = stats?.credits_val ?? "N/A";
   $: quotaType = stats?.quota_type || "UNKNOWN";
 
@@ -462,17 +463,19 @@
             {authSources.length > 0 ? authSources.join(", ") : "N/A"}
           </span>
         </div>
-        <div
-          class="flex justify-between gap-2 text-gray-600 dark:text-gray-400"
-        >
-          <span>Compte :</span>
-          <span
-            class="font-semibold text-gray-900 dark:text-gray-100 truncate"
-            title={userEmail}
+        {#if isOAuthActive || userEmail}
+          <div
+            class="flex justify-between gap-2 text-gray-600 dark:text-gray-400"
           >
-            {userEmail || "N/A"}
-          </span>
-        </div>
+            <span>Compte :</span>
+            <span
+              class="font-semibold text-gray-900 dark:text-gray-100 truncate"
+              title={userEmail}
+            >
+              {userEmail || "N/A"}
+            </span>
+          </div>
+        {/if}
         {#if userTier}
           <div
             class="flex justify-between gap-2 text-gray-600 dark:text-gray-400"
@@ -491,98 +494,102 @@
             >
           </div>
         {/if}
-        <div
-          class="flex justify-between gap-2 text-gray-600 dark:text-gray-400"
-        >
-          <span>Tenant :</span>
-          <span class="text-emerald-500 font-semibold truncate">{tenantId}</span
+        {#if isOAuthActive && tenantId}
+          <div
+            class="flex justify-between gap-2 text-gray-600 dark:text-gray-400"
           >
-        </div>
+            <span>Tenant :</span>
+            <span class="text-emerald-500 font-semibold truncate">{tenantId}</span
+            >
+          </div>
+        {/if}
       </div>
 
       <!-- Section 3 : Quotas Cloud -->
-      <div
-        class="pt-2.5 border-t border-gray-100 dark:border-gray-800 space-y-1 font-mono text-[11px]"
-      >
+      {#if isOAuthActive}
         <div
-          class="font-sans font-semibold text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1"
+          class="pt-2.5 border-t border-gray-100 dark:border-gray-800 space-y-1 font-mono text-[11px]"
         >
-          Quotas Cloud
-        </div>
-        <div class="flex justify-between text-gray-600 dark:text-gray-400">
-          <span>Crédits IA :</span>
-          <span class="font-semibold text-emerald-500">{creditsVal}</span>
-        </div>
-        {#if quota5hDisabled}
+          <div
+            class="font-sans font-semibold text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1"
+          >
+            Quotas Cloud
+          </div>
+          <div class="flex justify-between text-gray-600 dark:text-gray-400">
+            <span>Crédits IA :</span>
+            <span class="font-semibold text-emerald-500">{creditsVal}</span>
+          </div>
+          {#if quota5hDisabled}
+            <div class="flex justify-between text-gray-500">
+              <span>Fenêtre 5h :</span>
+              <span>Désactivée</span>
+            </div>
+          {:else if quota5hPct !== undefined}
+            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+              <span>Fenêtre 5h :</span>
+              <span>
+                <b class={formatQuotaColor(quota5hPct)}>{quota5hPct}%</b>
+                {#if deltaQuota5h !== null}
+                  <span
+                    class="ml-1 text-[10px] {deltaQuota5h < 0
+                      ? 'text-red-500'
+                      : deltaQuota5h > 0
+                        ? 'text-emerald-500'
+                        : 'text-gray-400'}"
+                  >
+                    ({deltaQuota5h > 0 ? "+" : ""}{deltaQuota5h}%)
+                  </span>
+                {/if}
+                {#if quota5hReset && quota5hReset !== "N/A"}
+                  <span class="text-[10px] text-gray-400 ml-1"
+                    >· {quota5hReset}</span
+                  >
+                {/if}
+              </span>
+            </div>
+          {/if}
+          {#if quotaWeeklyPct !== undefined}
+            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+              <span>Hebdomadaire :</span>
+              <span>
+                <b class={formatQuotaColor(quotaWeeklyPct)}>{quotaWeeklyPct}%</b>
+                {#if deltaQuotaWeekly !== null}
+                  <span
+                    class="ml-1 text-[10px] {deltaQuotaWeekly < 0
+                      ? 'text-red-500'
+                      : deltaQuotaWeekly > 0
+                        ? 'text-emerald-500'
+                        : 'text-gray-400'}"
+                  >
+                    ({deltaQuotaWeekly > 0 ? "+" : ""}{deltaQuotaWeekly}%)
+                  </span>
+                {/if}
+                {#if quotaWeeklyReset && quotaWeeklyReset !== "N/A"}
+                  <span class="text-[10px] text-gray-400 ml-1"
+                    >· {quotaWeeklyReset}</span
+                  >
+                {/if}
+              </span>
+            </div>
+          {/if}
+          {#if rpdRem !== undefined && rpdRem !== "N/A"}
+            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+              <span>RPD :</span>
+              <span class="font-semibold">{rpdRem} / {rpdLim ?? "∞"}</span>
+            </div>
+          {/if}
+          {#if rpmRem !== undefined && rpmRem !== "N/A"}
+            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+              <span>RPM :</span>
+              <span class="font-semibold">{rpmRem} / {rpmLim ?? "∞"}</span>
+            </div>
+          {/if}
           <div class="flex justify-between text-gray-500">
-            <span>Fenêtre 5h :</span>
-            <span>Désactivée</span>
+            <span>Type :</span>
+            <span>{quotaType}</span>
           </div>
-        {:else if quota5hPct !== undefined}
-          <div class="flex justify-between text-gray-600 dark:text-gray-400">
-            <span>Fenêtre 5h :</span>
-            <span>
-              <b class={formatQuotaColor(quota5hPct)}>{quota5hPct}%</b>
-              {#if deltaQuota5h !== null}
-                <span
-                  class="ml-1 text-[10px] {deltaQuota5h < 0
-                    ? 'text-red-500'
-                    : deltaQuota5h > 0
-                      ? 'text-emerald-500'
-                      : 'text-gray-400'}"
-                >
-                  ({deltaQuota5h > 0 ? "+" : ""}{deltaQuota5h}%)
-                </span>
-              {/if}
-              {#if quota5hReset && quota5hReset !== "N/A"}
-                <span class="text-[10px] text-gray-400 ml-1"
-                  >· {quota5hReset}</span
-                >
-              {/if}
-            </span>
-          </div>
-        {/if}
-        {#if quotaWeeklyPct !== undefined}
-          <div class="flex justify-between text-gray-600 dark:text-gray-400">
-            <span>Hebdomadaire :</span>
-            <span>
-              <b class={formatQuotaColor(quotaWeeklyPct)}>{quotaWeeklyPct}%</b>
-              {#if deltaQuotaWeekly !== null}
-                <span
-                  class="ml-1 text-[10px] {deltaQuotaWeekly < 0
-                    ? 'text-red-500'
-                    : deltaQuotaWeekly > 0
-                      ? 'text-emerald-500'
-                      : 'text-gray-400'}"
-                >
-                  ({deltaQuotaWeekly > 0 ? "+" : ""}{deltaQuotaWeekly}%)
-                </span>
-              {/if}
-              {#if quotaWeeklyReset && quotaWeeklyReset !== "N/A"}
-                <span class="text-[10px] text-gray-400 ml-1"
-                  >· {quotaWeeklyReset}</span
-                >
-              {/if}
-            </span>
-          </div>
-        {/if}
-        {#if rpdRem !== undefined && rpdRem !== "N/A"}
-          <div class="flex justify-between text-gray-600 dark:text-gray-400">
-            <span>RPD :</span>
-            <span class="font-semibold">{rpdRem} / {rpdLim ?? "∞"}</span>
-          </div>
-        {/if}
-        {#if rpmRem !== undefined && rpmRem !== "N/A"}
-          <div class="flex justify-between text-gray-600 dark:text-gray-400">
-            <span>RPM :</span>
-            <span class="font-semibold">{rpmRem} / {rpmLim ?? "∞"}</span>
-          </div>
-        {/if}
-        <div class="flex justify-between text-gray-500">
-          <span>Type :</span>
-          <span>{quotaType}</span>
         </div>
-      </div>
+      {/if}
     </div>
   {/if}
 </div>

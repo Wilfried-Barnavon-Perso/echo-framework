@@ -670,18 +670,23 @@ async def _proxy_terminal_websocket(
             upstream_url,
             headers=upstream_headers,
             ssl=AIOHTTP_CLIENT_SESSION_SSL,
+            heartbeat=30.0,
         ) as upstream:
             import json as _json
 
             # First-message auth to upstream terminal server
             auth_type = connection.get('auth_type', 'bearer')
-            if auth_type == 'bearer':
-                key = normalize_bearer_token(connection.get('key', ''))
-                await upstream.send_str(_json.dumps({**ws.state.auth, 'token': key}))
-            elif auth_type == 'session' and is_terminal_orchestrator(connection):
-                await upstream.send_str(_json.dumps({**ws.state.auth, 'token': token}))
-            else:
-                await upstream.send_str(_json.dumps({**ws.state.auth, 'token': ''}))
+            try:
+                if auth_type == 'bearer':
+                    key = normalize_bearer_token(connection.get('key', ''))
+                    await upstream.send_str(_json.dumps({**ws.state.auth, 'token': key}))
+                elif auth_type == 'session' and is_terminal_orchestrator(connection):
+                    await upstream.send_str(_json.dumps({**ws.state.auth, 'token': token}))
+                else:
+                    await upstream.send_str(_json.dumps({**ws.state.auth, 'token': ''}))
+            except Exception:
+                if not upstream.closed and upstream.close_code is None:
+                    raise
 
             if session_id is not None:
                 await publish_event(
@@ -706,6 +711,9 @@ async def _proxy_terminal_websocket(
                         elif 'text' in msg and msg['text']:
                             await upstream.send_str(msg['text'])
                 except Exception:
+                    if upstream.closed or upstream.close_code is not None:
+                        await asyncio.sleep(5)
+                        return
                     with suppress(Exception):
                         await ws.close(code=1011, reason='Terminal connection interrupted. Reconnecting.')
 
@@ -772,6 +780,6 @@ async def _proxy_terminal_websocket(
                 data={'server_id': server_id},
             )
         try:
-            await ws.close()
+            await ws.close(code=1011)
         except Exception:
             pass

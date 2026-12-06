@@ -4,16 +4,16 @@
 """
 title: ECHO Echo State Manager
 author: Wilfried BARNAVON
-version: 6.23.2.1
+version: 6.26.10.1
 description: Gestionnaire d'état SQLite et RAG.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.26.10.1: Confinement de _detach_or_delete_codex_rows aux symlinks/fichiers réellement présents dans chats/{cid}/files/ (sans rebond Vault global).  # noqa: E501
+# 6.26.7.1: Ajout KV_SECRET_FIELD_IDS, projection secret_kv_keys sans fuite et fusion granulaire Clé/Valeur dans EchoStateManager.  # noqa: E501
+# 6.26.5.1: Ajout SAFE_PUBLIC_VAULT_FIELD_IDS, list_vault_entries_safe, merge_vault_credential_update et raise_on_error.
 # 6.23.2.1: Ajout de delete_thread_step(sub_sid, step_index) sous _write_tx pour le rollback atomique des étapes orphelines.
 # 6.21.9.1: Notification bump_cognition_seq(self.chat_id) dans delete_thread pour rafraîchissement temps réel via WS.
-# 6.18.23.1: Support de parent_id avec COALESCE dans save_message_shadow/save_shadow, ajout de sync_shadow_parent_ids et remontée causale get_shadow_branch_lineage.
-# 6.10.0.1: Recherche étendue à storage_path dans get_resources, ajout de _detach_or_delete_codex_rows, delete_codex_prefix_resources et relocate_codex_resources (préservation des uploads Vault sur suppression/déplacement).
-# 6.7.18.1: Paramètre allow_single_fallback dans get_vault_credential (arrêt repli silencieux LIMIT 1 par défaut).
 import contextlib
 import functools
 import os
@@ -46,6 +46,27 @@ from echo_paths import (
     resolve_upload_file_path,
     sanitize_echo_id,
 )
+
+SAFE_PUBLIC_VAULT_FIELD_IDS = frozenset(
+    {
+        "description",
+        "host",
+        "port",
+        "user",
+        "certificate",
+        "url",
+        "transport",
+        "command",
+        "args",
+        "USER_GOOGLE_EMAIL",
+        "GOOGLE_OAUTH_CLIENT_ID",
+        "MICROSOFT_MCP_CLIENT_ID",
+        "MICROSOFT_MCP_TENANT_ID",
+        "FRANCE_TRAVAIL_CLIENT_ID",
+    }
+)
+
+KV_SECRET_FIELD_IDS = frozenset({"env", "headers"})
 
 
 def _session_scope(default_return: Any = None):
@@ -408,20 +429,30 @@ class EchoStateManager:
         except Exception:
             return ""
 
-    def save_vault_credential(self, service: str, account_id: str, credentials: str) -> None:
+    def save_vault_credential(
+        self,
+        service: str,
+        account_id: str,
+        credentials: str,
+        raise_on_error: bool = False,
+    ) -> None:
         """Chiffre en AES-256-GCM (AAD=user_id:service:account_id) et persiste une identité dans identity_vault."""
         from echo_crypto import encrypt_vault_payload
         enc_creds = encrypt_vault_payload(credentials, self.user_id, service, account_id)
         try:
             with self._write_tx(identity=True) as conn:
                 conn.execute(
-                    "INSERT OR REPLACE INTO identity_vault (user_id, service, account_id, credentials) VALUES (?, ?, ?, ?)",
+                    "INSERT OR REPLACE INTO identity_vault (user_id, service, account_id, credentials) "
+                    "VALUES (?, ?, ?, ?)",
                     (self.user_id, service, account_id, enc_creds),
                 )
         except EchoDbMissingError:
-            pass
+            if raise_on_error:
+                raise
         except Exception as e:
             print(f"[EchoStateManager] save_vault_credential error: {e}")
+            if raise_on_error:
+                raise
 
     def get_vault_credential(
         self,
@@ -521,7 +552,12 @@ class EchoStateManager:
             print(f"[EchoStateManager] has_vault_credential error: {e}")
             return False
 
-    def delete_vault_credential(self, service: str, account_id: str) -> None:
+    def delete_vault_credential(
+        self,
+        service: str,
+        account_id: str,
+        raise_on_error: bool = False,
+    ) -> None:
         """Supprime une identité de identity_vault."""
         try:
             with self._write_tx(identity=True) as conn:
@@ -530,9 +566,170 @@ class EchoStateManager:
                     (self.user_id, service, account_id),
                 )
         except EchoDbMissingError:
-            pass
+            if raise_on_error:
+                raise
         except Exception as e:
             print(f"[EchoStateManager] delete_vault_credential error: {e}")
+            if raise_on_error:
+                raise
+
+    @staticmethod
+    def _coerce_kv_dict(raw_val: Any) -> Optional[Dict[str, str]]:
+        """Normalise un dict ou une chaîne JSON dict en dictionnaire {clé: valeur}."""
+        d = None
+        if isinstance(raw_val, dict):
+            d = raw_val
+        elif isinstance(raw_val, str) and raw_val.strip():
+            try:
+                parsed = json.loads(raw_val)
+                if isinstance(parsed, dict):
+                    d = parsed
+            except Exception:
+                d = None
+        if not isinstance(d, dict):
+            return None
+        return {str(k).strip(): str(v) for k, v in d.items() if str(k).strip() and v is not None}
+
+    def list_vault_entries_safe(self) -> List[Dict[str, Any]]:
+        """Liste les entrées du Vault avec projection sûre des champs publics (sans aucun secret)."""
+        entries: List[Dict[str, Any]] = []
+        try:
+            with self._get_identity_connection(readonly=True) as conn:
+                rows = conn.execute(
+                    "SELECT service, account_id, credentials FROM identity_vault "
+                    "WHERE user_id = ? ORDER BY service ASC, account_id ASC",
+                    (self.user_id,),
+                ).fetchall()
+                for service, account_id, raw_creds in rows:
+                    plain = self._decrypt_vault_row(service, account_id, raw_creds or "")
+                    parsed = None
+                    if plain:
+                        try:
+                            parsed = json.loads(plain)
+                        except Exception:
+                            parsed = None
+
+                    secret_kv_keys: Dict[str, List[str]] = {}
+                    if isinstance(parsed, dict):
+                        is_structured = True
+                        public_fields: Dict[str, Any] = {}
+                        configured_secret_fields: List[str] = []
+                        for k, v in parsed.items():
+                            if v is None or str(v).strip() == "":
+                                continue
+                            if k in KV_SECRET_FIELD_IDS:
+                                kv_d = self._coerce_kv_dict(v)
+                                non_empty = sorted(
+                                    sk for sk, sv in (kv_d or {}).items() if str(sv).strip() != ""
+                                )
+                                if non_empty:
+                                    secret_kv_keys[str(k)] = non_empty
+                                    configured_secret_fields.append(str(k))
+                            elif k in SAFE_PUBLIC_VAULT_FIELD_IDS:
+                                public_fields[str(k)] = (
+                                    json.dumps(v).decode("utf-8") if isinstance(v, (list, dict)) else str(v)
+                                )
+                            else:
+                                configured_secret_fields.append(str(k))
+                    else:
+                        is_structured = False
+                        public_fields = {}
+                        configured_secret_fields = ["secret"] if plain.strip() else []
+
+                    entries.append(
+                        {
+                            "service": service,
+                            "account_id": account_id,
+                            "has_secret": True,
+                            "is_structured": is_structured,
+                            "public_fields": public_fields,
+                            "configured_secret_fields": sorted(configured_secret_fields),
+                            "secret_kv_keys": secret_kv_keys,
+                        }
+                    )
+        except EchoDbMissingError:
+            return []
+        except Exception as e:
+            print(f"[EchoStateManager] list_vault_entries_safe error: {e}")
+            return []
+        return entries
+
+    def merge_vault_credential_update(
+        self,
+        service: str,
+        account_id: str,
+        incoming_secret: str,
+        clear_fields: Optional[List[str]] = None,
+    ) -> str:
+        """Fusionne une mise à jour partielle sur une entrée existante du Vault sans perdre les secrets inchangés."""
+        from echo_crypto import encrypt_vault_payload
+
+        with self._write_tx(identity=True) as conn:
+            row = conn.execute(
+                "SELECT credentials FROM identity_vault WHERE user_id = ? AND service = ? AND account_id = ? LIMIT 1",
+                (self.user_id, service, account_id),
+            ).fetchone()
+            if not row:
+                raise KeyError(f"Entrée introuvable dans le coffre : {service}/{account_id}")
+
+            existing_plain = self._decrypt_vault_row(service, account_id, row[0] or "")
+
+            existing_dict = None
+            if existing_plain and existing_plain.strip():
+                try:
+                    parsed_ex = json.loads(existing_plain)
+                    if isinstance(parsed_ex, dict):
+                        existing_dict = parsed_ex
+                except Exception:
+                    existing_dict = None
+
+            incoming_dict = None
+            if not (incoming_secret or "").strip():
+                incoming_dict = {}
+            else:
+                try:
+                    parsed_in = json.loads(incoming_secret)
+                    if isinstance(parsed_in, dict):
+                        incoming_dict = parsed_in
+                except Exception:
+                    incoming_dict = None
+
+            if isinstance(existing_dict, dict) and isinstance(incoming_dict, dict):
+                merged = dict(existing_dict)
+                clear_set = set(clear_fields or [])
+                for cf in clear_set:
+                    merged.pop(cf, None)
+                for k, v in incoming_dict.items():
+                    if k in KV_SECRET_FIELD_IDS and k not in clear_set:
+                        ex_kv = self._coerce_kv_dict(existing_dict.get(k)) or {}
+                        in_kv = self._coerce_kv_dict(v)
+                        if in_kv is not None:
+                            new_kv: Dict[str, str] = {}
+                            for sub_k, sub_v in in_kv.items():
+                                if str(sub_v).strip() != "":
+                                    new_kv[sub_k] = str(sub_v)
+                                elif sub_k in ex_kv:
+                                    new_kv[sub_k] = ex_kv[sub_k]
+                            if new_kv:
+                                merged[k] = new_kv
+                            else:
+                                merged.pop(k, None)
+                            continue
+                    if v is not None and str(v).strip() != "":
+                        merged[k] = v
+                final_plain = json.dumps(merged).decode("utf-8")
+            else:
+                if clear_fields and not (incoming_secret or "").strip():
+                    final_plain = existing_plain
+                else:
+                    final_plain = incoming_secret if (incoming_secret or "").strip() else existing_plain
+
+            enc_creds = encrypt_vault_payload(final_plain, self.user_id, service, account_id)
+            conn.execute(
+                "INSERT OR REPLACE INTO identity_vault (user_id, service, account_id, credentials) VALUES (?, ?, ?, ?)",
+                (self.user_id, service, account_id, enc_creds),
+            )
+            return final_plain
 
     # =========================================================================
     # RÉGLAGES UTILISATEUR & SESSION (ECHO_SETTINGS)
@@ -1082,18 +1279,32 @@ class EchoStateManager:
     ) -> None:
         """Détache vers le Vault les uploads et supprime les lignes Codex."""
         ws_prefix = f"codex/{clean_ws}/"
+        chat_files_dir = (
+            get_echo_session_path(self.user_id, self.chat_id, "files")
+            if self.chat_id
+            else None
+        )
+        has_chat_files_dir = bool(chat_files_dir and os.path.isdir(chat_files_dir))
         for r_id, r_spath in rows:
             spath_str = str(r_spath or "")
             if not spath_str.startswith(ws_prefix):
                 continue
             rel_from_sp = spath_str[len(ws_prefix):]
-            if r_id != rel_from_sp and self.chat_id:
-                vault_fp = resolve_upload_file_path(
-                    self.user_id,
-                    r_id,
-                    chat_id=self.chat_id,
-                )
-                if vault_fp and os.path.isfile(vault_fp):
+            if r_id != rel_from_sp and has_chat_files_dir:
+                vault_fp = None
+                try:
+                    with os.scandir(chat_files_dir) as it:
+                        for entry in it:
+                            if (
+                                entry.name.startswith(f"{r_id}_")
+                                and (entry.is_symlink() or entry.is_file())
+                                and os.path.exists(entry.path)
+                            ):
+                                vault_fp = entry.path
+                                break
+                except OSError:
+                    vault_fp = None
+                if vault_fp:
                     conn.execute(
                         "UPDATE echo_resources SET storage_path = ?, "
                         "git_tracked = 0, updated_at = ? WHERE id = ?",

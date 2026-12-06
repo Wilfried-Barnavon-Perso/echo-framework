@@ -3,16 +3,16 @@
 """
 title: ECHO Sovereign Web Search
 author: Wilfried BARNAVON
-version: 6.23.0.1
+version: 6.33.1.1
 description: Composant système interne : ECHO Sovereign Web Search.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.33.1.1: Adoption de ECHO_MODEL_THINKING_LITERAL (défaut "MODEL_PROMETHEUS:medium") pour target_model_key dans delegate_deep_research avec renvoi vers tool_advisor.
+# 6.31.0.1: Généralisation wrap_tool_output (-> dict), warning no_result et error_code sur les 3 outils.
 # 6.23.0.1: Ajout de sub_sid, cohort_id, allowed_tools et propagation hiérarchique (parent_sid, group_id, depth+1) dans delegate_deep_research.
 # 6.18.2.1: Support JSON complet (answers/WeatherAnswer, infoboxes, engines, publishedDate, unresponsive_engines), fix language='all' et engines à espaces, ajout catégories files/movies/weather.
 # 6.7.7.1: Passage de delegate_deep_research sur tranches autonomes par tours (ECHO_AUTONOMOUS_MAX_TURNS=15, ECHO_AUTONOMOUS_TIMEOUT_SEC=300) et suppression de DEEP_RESEARCH_MAX_CALLS_DEFAULT.
-# 6.7.1.2: Conservation de l'historique thread deep_research pour observabilité UI (suppression close auto) et role_name explicite.
-# 6.7.1.1: Mise en conformité PAS des prompts et directives.
 
 import httpx
 import sys
@@ -26,6 +26,7 @@ from echo_core import wrap_tool_output, echo_tool
 from echo_constants import (
     ECHO_AUTONOMOUS_MAX_TURNS,
     ECHO_AUTONOMOUS_TIMEOUT_SEC,
+    ECHO_MODEL_THINKING_LITERAL,
     ECHO_SEARXNG_BASE_URL,
     ECHO_SUBAGENT_CONTEXT,
     ECHO_USER_AGENT,
@@ -159,7 +160,7 @@ class Tools:
         __user__: dict = {},
         __event_emitter__: Any = None,
         __metadata__: dict = {},
-    ) -> str:
+    ) -> dict:
         """Obtient une définition encyclopédique, biographie ou fait statique via le moteur de réponses instantanées (hors actualité)."""
         events = EchoEvents(__event_emitter__)
         await events.status(f"🦆 DuckDuckGo Instant Answer : {query}...")
@@ -181,11 +182,17 @@ class Tools:
                 if answer:
                     output = f"**Source : DuckDuckGo / {data.get('DefinitionSource', 'Wikipédia')}**\n\n{answer}"
                     if source_url: output += f"\n\n[Lire la suite]({source_url})"
-                    return output
+                    return wrap_tool_output(text=output, status={"status": "success"})
                 
-                return wrap_tool_output(text="⚠️ Aucune réponse instantanée disponible.", status={"status": "no_result"})
+                return wrap_tool_output(
+                    text="⚠️ Aucune réponse instantanée disponible.",
+                    status={"status": "warning", "reason": "no_result"},
+                )
         except Exception as e:
-            return f"❌ Erreur DDG: {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Erreur DDG: {str(e)}",
+                status={"status": "error", "error_code": "search_error"},
+            )
 
     @echo_tool
     async def search_web(
@@ -202,7 +209,7 @@ class Tools:
         __user__: dict = {},
         __metadata__: dict = {},
         __event_emitter__: Any = None
-    ) -> str:
+    ) -> dict:
         """Exécute une recherche web rapide via le Méta-moteur de recherche et retourne des extraits et URLs (max 2 appels parallèles ; définir `time_range` pour le récent)."""
         events = EchoEvents(__event_emitter__)
         u_valves = __user__.get("valves", self.UserValves()) if __user__ else self.UserValves()
@@ -230,7 +237,13 @@ class Tools:
             async with httpx.AsyncClient(timeout=30) as client:
                 resp = await client.post(url, data=params, headers=headers)
                 if resp.status_code != 200:
-                    return f"❌ SearxNG indisponible ({resp.status_code}). Le Système DOIT vérifier le conteneur Docker."
+                    return wrap_tool_output(
+                        text=(
+                            f"❌ SearxNG indisponible ({resp.status_code}). "
+                            "Le Système DOIT vérifier le conteneur Docker."
+                        ),
+                        status={"status": "error", "error_code": "missing_query"},
+                    )
 
                 data = resp.json()
                 is_sub_agent = __metadata__.get("_is_deep_research_agent", False)
@@ -248,12 +261,18 @@ class Tools:
                         else "⚠️ Aucun résultat trouvé pour cette requête."
                     )
                     await events.status("Aucun résultat.", done=True)
-                    return wrap_tool_output(text=base_msg + err_note, status={"status": "no_result"})
+                    return wrap_tool_output(
+                        text=base_msg + err_note,
+                        status={"status": "warning", "reason": "no_result"},
+                    )
 
                 await events.status("Recherche terminée.", done=True)
-                return output
+                return wrap_tool_output(text=output, status={"status": "success"})
         except Exception as e:
-            return f"❌ Erreur SearxNG: {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Erreur SearxNG: {str(e)}",
+                status={"status": "error", "error_code": "search_error"},
+            )
 
     @echo_tool
     async def delegate_deep_research(
@@ -263,7 +282,7 @@ class Tools:
             default=None,
             description="Moteurs cibles séparés par des virgules (ex: 'google scholar,semantic scholar,wikipedia')."
         ),
-        target_model_key: Literal["MODEL_ZEPHYR", "MODEL_APOLLO", "MODEL_PROMETHEUS", "MODEL_ATHENA"] = "MODEL_PROMETHEUS",
+        target_model_key: ECHO_MODEL_THINKING_LITERAL = "MODEL_PROMETHEUS:medium",
         sub_sid: Optional[str] = None,
         cohort_id: Optional[str] = None,
         allowed_tools: Optional[List[str]] = None,
@@ -272,8 +291,8 @@ class Tools:
         __metadata__: dict = {},
         __event_emitter__: Any = None,
         __event_call__: Any = None
-    ) -> str:
-        """Délègue une investigation web complexe et multi-sources à un sous-agent de recherche profonde multi-tours."""
+    ) -> dict:
+        """Délègue une investigation web complexe et multi-sources à un sous-agent de recherche profonde multi-tours. Consulter `tool_advisor` pour adapter le couple `modèle:thinking_level` à la complexité de la recherche."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system")
         chat_id = __chat_id__ or (__metadata__ or {}).get("chat_id") or ""
@@ -352,5 +371,18 @@ class Tools:
         except Exception:
             pass
             
+        r_st = (
+            str((result.get("status") or {}).get("status") or "success")
+            if isinstance(result, dict)
+            else "success"
+        )
+        if r_st == "error":
+            await events.status("❌ Recherche approfondie : Échec.", done=True)
+            return result
+        if r_st == "checkpoint":
+            await events.status("⏸️ Recherche approfondie : Point de contrôle atteint.", done=True)
+            return result
         await events.status("✅ Synthèse de recherche finalisée.", done=True)
-        return result
+        if isinstance(result, dict):
+            return result
+        return wrap_tool_output(text=str(result), status={"status": "success", "sub_sid": sid})

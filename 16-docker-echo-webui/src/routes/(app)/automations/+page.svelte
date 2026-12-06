@@ -6,9 +6,9 @@
 	import relativeTime from 'dayjs/plugin/relativeTime';
 	import { toast } from 'svelte-sonner';
 	import { goto } from '$app/navigation';
-	import { WEBUI_NAME, user, config, channels, folders } from '$lib/stores';
+	import { WEBUI_NAME, user, config, folders } from '$lib/stores';
+	import { echoChannelsList, refreshEchoChannels } from '$lib/stores/echo';
 	import { getFolders } from '$lib/apis/folders';
-	import { getChannels } from '$lib/apis/channels';
 	import { getChatById } from '$lib/apis/chats';
 
 	import {
@@ -160,9 +160,8 @@
 	};
 
 	const ensureChannels = async () => {
-		if (!$config?.features?.enable_channels || channelsLoaded || ($channels ?? []).length > 0) return;
-		const res = await getChannels(localStorage.token).catch(() => null);
-		if (res) channels.set(res);
+		if (channelsLoaded || ($echoChannelsList ?? []).length > 0) return;
+		await refreshEchoChannels().catch(() => null);
 		channelsLoaded = true;
 	};
 
@@ -238,8 +237,12 @@
 	const formatDestination = (automation: AutomationResponse): string => {
 		const target = automation.data.target;
 		if (target?.type === 'channel') {
-			const channel = ($channels ?? []).find((channel) => channel.id === target.channel_id);
-			return channel?.name ? `#${channel.name}` : $i18n.t('Channel');
+			if (automation.target_chat_exists === false) {
+				return $i18n.t('Target channel deleted');
+			}
+			const channel = ($echoChannelsList ?? []).find((c) => c.channel_id === target.channel_id);
+			const title = automation.target_chat_title || channel?.title;
+			return title ? `#${title}` : $i18n.t('Channel');
 		}
 		if (target?.type === 'existing_chat') {
 			return automation.target_chat_exists === false
@@ -323,6 +326,21 @@
 					isActive = false;
 					toast.warning(
 						`${automation.name || $i18n.t('Automation')}: ${$i18n.t('Target chat deleted')}`
+					);
+				}
+			} else if (data?.target?.type === 'channel') {
+				const channelId = data.target.channel_id;
+				const existingChannel = channelId
+					? await getChatById(localStorage.token, channelId).catch(() => null)
+					: null;
+				if (
+					!existingChannel ||
+					!existingChannel?.meta?.is_channel ||
+					existingChannel?.user_id !== $user?.id
+				) {
+					isActive = false;
+					toast.warning(
+						`${automation.name || $i18n.t('Automation')}: ${$i18n.t('Target channel deleted')}`
 					);
 				}
 			}

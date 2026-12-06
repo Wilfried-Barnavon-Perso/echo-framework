@@ -3,11 +3,13 @@
 """
 title: ECHO V6 Chat Actions Router
 author: Wilfried BARNAVON
-version: 6.22.0.1
+version: 6.35.5.1
 description: Routeur FastAPI pour les actions souveraines sur les conversations (/echo/v1/chats).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.35.5.1: Endpoint post_chat_message_details unifié en O(k) sur ChatMessages.get_messages_map_by_message_ids.
+# 6.29.1.1: Blocage de POST /{chat_id}/resume sur les canaux multi-utilisateurs (is_channel) et chats partenaires (is_channel_partner).
 # 6.22.0.1: Exécution to_thread sur window et requête O(k) directe ChatMessage sur messages/details.
 # 6.21.12.1: Ajout des endpoints GET /{chat_id}/window et POST /{chat_id}/messages/details pour le fenêtrage UI.
 # 6.18.23.1: Création du routeur /echo/v1/chats exposant POST /{chat_id}/resume.
@@ -20,18 +22,14 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from open_webui.echo.chat_windowing import (
-    extract_full_message_details,
-    extract_older_window_slice,
-)
+from open_webui.echo.chat_windowing import extract_older_window_slice
 from open_webui.echo.http_utils import get_echo_verified_user
 from open_webui.echo.runtime import ensure_echo_sys_path
 from open_webui.internal.db import get_async_session
-from open_webui.models.chat_messages import ChatMessage, ChatMessages
-from open_webui.models.chats import Chats
+from open_webui.models.chat_messages import ChatMessages
+from open_webui.models.chats import Chats, is_channel_chat
 
 ensure_echo_sys_path()
 try:
@@ -52,6 +50,13 @@ async def post_resume_chat(
     chat_id: str,
     user=Depends(get_echo_verified_user),
 ) -> dict[str, Any]:
+    chat = await Chats.get_chat_by_id(chat_id)
+    chat_meta = (chat.meta or {}) if chat else {}
+    if chat and (is_channel_chat(chat_meta) or chat_meta.get("is_channel_partner")):
+        raise HTTPException(
+            status_code=400,
+            detail="La migration distillée n'est pas applicable à un canal multi-utilisateurs.",
+        )
     try:
         return await resume_chat_in_new_session(
             user_id=user.id,
@@ -109,32 +114,11 @@ async def post_chat_message_details(
     if not clean_ids:
         return {"messages": {}}
 
-    composite_ids = [f"{chat_id}-{mid}" for mid in clean_ids]
-    rows = (
-        await db.execute(
-            select(ChatMessage).where(
-                ChatMessage.chat_id == chat_id,
-                ChatMessage.id.in_(composite_ids),
-            )
-        )
-    ).scalars().all()
-
+    fetched = await ChatMessages.get_messages_map_by_message_ids(chat_id, clean_ids, db=db) or {}
     messages_out: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        row_dict = ChatMessages.row_to_message_dict(chat_id, row)
-        mid = str(row_dict.get("id") or "")
-        if mid:
+    for mid in clean_ids:
+        row_dict = fetched.get(mid)
+        if isinstance(row_dict, dict):
             messages_out[mid] = {k: v for k, v in row_dict.items() if k != "_echoLazyDetails"}
-
-    missing_ids = [mid for mid in clean_ids if mid not in messages_out]
-    if missing_ids:
-        chat = await Chats.get_chat_by_id(chat_id, db=db)
-        if chat and chat.chat:
-            fallback = await asyncio.to_thread(
-                extract_full_message_details,
-                chat.chat,
-                missing_ids,
-            )
-            messages_out.update(fallback)
 
     return {"messages": messages_out}

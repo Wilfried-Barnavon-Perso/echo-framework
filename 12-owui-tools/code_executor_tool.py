@@ -3,21 +3,20 @@
 """
 title: ECHO Code Executor
 author: Wilfried BARNAVON
-version: 6.24.0.1
-description: Composant système interne : ECHO Code Executor (Python, Node.js, Bash & SSH).
+version: 6.31.0.1
+description: Composant système interne : ECHO Code Executor (Python, Node.js, Bash & Terminaux Local/SSH).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.24.0.1: Consolidation de l'arrêt Sandbox dans control_sandbox_execution(action="kill").
-# 6.21.1.1: Correction de l'appel get_echo_session_path(..., CODEX_DIR_NAME) et factorisation de _get_sandbox_dir.
-# 6.19.0.1: Isolation paresseuse des exécutions sandbox/<sub_sid>/ via scope_subagent_sandbox_path pour les sous-agents.
-# 6.17.4.1: Propagation du jeton HMAC sandbox_callback_token lors de l'exécution et alignement Option B (sans Pacemaker WS/BidiRouter).
-# 6.16.0.2: Retrait bidi_polling/poller, raccordement /wait_ready, offsets WM, abort léger et garde expose_app(background=True).
+# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code PAS sur code_executor/control/manage_terminal.
+# 6.26.2.1: Distinction explicite active_count vs sessions récemment terminées dans manage_terminal(action='list').
+# 6.26.0.1: Consommation SSOT de TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC (900s), TERMINAL_MAX_EXEC_TIMEOUT_SEC (3600s), TERMINAL_DEFAULT_READ_LINES (100) et TERMINAL_DEFAULT_WAIT_MS (400ms) dans manage_terminal.
+# 6.25.3.1: Refonte de manage_terminal(action="exec") en macro factorisée sur session PTY visible (_open_and_broadcast_terminal + worker_exec_in_terminal + garde agent_locked).
+# 6.25.1.1: Support symétrique mode="local"|"ssh" sur manage_terminal(action="exec") via worker_exec_local_oneshot et normalisation PAS des error_code.
 
 # ECHO CONFIG NAME : ECHO Code Sandbox
 
 import asyncio
-import json
 import os
 import re
 import sys
@@ -38,12 +37,70 @@ from echo_constants import (  # noqa: E402
     ECHO_MAX_TOOL_TEXT_OUTPUT_CHARS,
     ECHO_SUBAGENT_CONTEXT,
     SANDBOX_LISTEN_MAX_WAIT_SEC,
+    TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC,
+    TERMINAL_DEFAULT_READ_LINES,
+    TERMINAL_DEFAULT_WAIT_MS,
+    TERMINAL_MAX_EXEC_TIMEOUT_SEC,
+    is_automation_context,
 )
 from echo_core import echo_tool, wrap_tool_output  # noqa: E402
 from echo_events import EchoEvents  # noqa: E402
 from echo_paths import get_echo_session_path, sanitize_echo_id, scope_subagent_sandbox_path  # noqa: E402
-from echo_state_manager import EchoStateManager  # noqa: E402
+from echo_terminals import (  # noqa: E402
+    format_terminal_locked_message,
+    worker_close_terminal,
+    worker_exec_in_terminal,
+    worker_list_terminals,
+    worker_open_terminal,
+    worker_read_terminal,
+    worker_write_terminal,
+)
 from echo_window_manager import get_window_manager  # noqa: E402
+
+
+async def _ensure_terminal_tab_open(uid: str, cid: str, sess: dict[str, Any]) -> None:
+    """Ouvre ou réactive de façon idempotente l'onglet Terminal dans l'interface utilisateur."""
+    wm = get_window_manager()
+    await wm.open_tab(
+        uid,
+        cid,
+        "terminal",
+        {
+            "sessionId": sess["id"],
+            "name": sess["name"],
+            "mode": sess["mode"],
+            "accountId": sess.get("account_id") or "",
+            "target": sess.get("target") or "",
+            "agentLocked": bool(sess.get("agent_locked")),
+            "auto": True,
+        },
+    )
+
+
+async def _open_and_broadcast_terminal(
+    uid: str,
+    cid: str,
+    mode: str,
+    account_id: Optional[str],
+    name: Optional[str],
+    msg_id: Optional[str],
+) -> dict[str, Any]:
+    """Ouvre une session terminale PTY via le Worker et diffuse son onglet UI."""
+    res = await worker_open_terminal(
+        uid,
+        cid,
+        mode=mode,
+        account_id=account_id,
+        name=name,
+        message_id=msg_id,
+    )
+    if res.get("status") != "success":
+        return res
+    sess = res["session"]
+    await _ensure_terminal_tab_open(uid, cid, sess)
+    wm = get_window_manager()
+    await wm.broadcast_terminal_state(uid, cid, sess, "opened")
+    return {"status": "success", "session": sess}
 
 
 def _resolve_sandbox_identity(__user__: Optional[dict], __metadata__: Optional[dict]) -> tuple[str, str, str]:
@@ -97,17 +154,23 @@ class Tools:
         wait_sec: int = 0,
         __user__: Optional[dict] = None,
         __metadata__: Optional[dict] = None,
-    ) -> dict | str:
+    ) -> dict:
         """Contrôle l'état ('status'), écoute les flux stdout/stderr ('listen') ou interrompt ('kill') les processus Sandbox de la session."""
         uid, cid, sub_sid = _resolve_sandbox_identity(__user__, __metadata__)
         if not cid:
-            return "❌ Contexte de session manquant (chat_id)."
+            return wrap_tool_output(
+                text="❌ Contexte de session manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         wm = get_window_manager()
         sandbox_base = ECHO_CODING_WORKER_BASE_URL
         clean_rid = sanitize_echo_id(run_id, fallback="") if run_id else ""
         if sub_sid and clean_rid and not wm.is_run_owned_by_subagent(uid, cid, clean_rid, sub_sid):
-            return f"❌ Accès refusé : le processus `{clean_rid}` n'appartient pas au sous-agent `{sub_sid}`."
+            return wrap_tool_output(
+                text=f"❌ Accès refusé : le processus `{clean_rid}` n'appartient pas au sous-agent `{sub_sid}`.",
+                status={"status": "error", "error_code": "access_denied"},
+            )
 
         import httpx
         try:
@@ -121,7 +184,10 @@ class Tools:
                     }
                     owned_rids = sorted(rid for rid in candidate_rids if wm.is_run_owned_by_subagent(uid, cid, rid, sub_sid))
                     if not owned_rids:
-                        return "⚠️ Aucun processus Sandbox actif trouvé pour ce sous-agent."
+                        return wrap_tool_output(
+                            text="⚠️ Aucun processus Sandbox actif trouvé pour ce sous-agent.",
+                            status={"status": "warning", "reason": "no_active_process"},
+                        )
                     killed_rids: list[str] = []
                     pids: list[Any] = []
                     async with httpx.AsyncClient(timeout=10.0) as client:
@@ -139,7 +205,10 @@ class Tools:
                     if killed_rids:
                         msg = f"Processus Sandbox arrêté (run_id: {', '.join(killed_rids)} | PID: {', '.join(str(p) for p in pids)})."
                         return wrap_tool_output(text=msg, status={"status": "killed", "run_ids": killed_rids, "pids": pids})
-                    return "⚠️ Aucun processus Sandbox actif trouvé pour ce sous-agent."
+                    return wrap_tool_output(
+                        text="⚠️ Aucun processus Sandbox actif trouvé pour ce sous-agent.",
+                        status={"status": "warning", "reason": "no_active_process"},
+                    )
 
                 async with httpx.AsyncClient(timeout=10.0) as client:
                     res = await client.post(
@@ -154,7 +223,10 @@ class Tools:
                     rids = data.get("run_ids") or ([clean_rid] if clean_rid else [])
                     msg = f"Processus Sandbox arrêté (run_id: {', '.join(rids) or 'all'} | PID: {', '.join(str(p) for p in pids)})."
                     return wrap_tool_output(text=msg, status={"status": "killed", "run_ids": rids, "pids": pids})
-                return "⚠️ Aucun processus Sandbox actif trouvé pour cette cible."
+                return wrap_tool_output(
+                    text="⚠️ Aucun processus Sandbox actif trouvé pour cette cible.",
+                    status={"status": "warning", "reason": "no_active_process"},
+                )
 
             bounded_wait = max(0, min(int(wait_sec or 0), SANDBOX_LISTEN_MAX_WAIT_SEC)) if action == "listen" else 0
             out_off, err_off = wm.get_sandbox_stream_offsets(uid, cid, clean_rid) if (action == "listen" and clean_rid) else (0, 0)
@@ -172,10 +244,19 @@ class Tools:
                         clean_rid = running[0]["run_id"]
                         out_off, err_off = wm.get_sandbox_stream_offsets(uid, cid, clean_rid)
                     elif not running:
-                        return "⚠️ Aucun processus actif à écouter. Utiliser action='status' pour lister les run_id terminés."
+                        return wrap_tool_output(
+                            text=(
+                                "⚠️ Aucun processus actif à écouter. "
+                                "Utiliser action='status' pour lister les run_id terminés."
+                            ),
+                            status={"status": "warning", "reason": "no_active_process"},
+                        )
                     else:
                         rids_str = ", ".join(j["run_id"] for j in running)
-                        return f"⚠️ Plusieurs processus actifs ({rids_str}). Spécifier le paramètre run_id."
+                        return wrap_tool_output(
+                            text=f"⚠️ Plusieurs processus actifs ({rids_str}). Spécifier le paramètre run_id.",
+                            status={"status": "warning", "reason": "multiple_active_processes"},
+                        )
 
                 res = await client.get(
                     f"{sandbox_base}/status",
@@ -194,7 +275,10 @@ class Tools:
                 if sub_sid:
                     jobs = [j for j in jobs if wm.is_run_owned_by_subagent(uid, cid, j.get("run_id", ""), sub_sid)]
                 if not jobs:
-                    return "Aucun processus Sandbox enregistré dans cette session."
+                    return wrap_tool_output(
+                        text="Aucun processus Sandbox enregistré dans cette session.",
+                        status={"status": "success", "jobs": []},
+                    )
                 lines = [
                     f"- `{j['run_id']}` | Fichier: `{j['file_path']}` | État: **{j['state']}** | PID: {j['pid']} | Durée: {j['elapsed_sec']}s"
                     for j in jobs
@@ -205,7 +289,10 @@ class Tools:
                 )
 
             if data.get("status") == "not_found":
-                return f"❌ Aucun processus trouvé pour run_id='{clean_rid}'."
+                return wrap_tool_output(
+                    text=f"❌ Aucun processus trouvé pour run_id='{clean_rid}'.",
+                    status={"status": "error", "error_code": "not_found"},
+                )
 
             new_out_off = int(data.get("stdout_offset", out_off))
             new_err_off = int(data.get("stderr_offset", err_off))
@@ -236,7 +323,10 @@ class Tools:
                 },
             )
         except Exception as e:
-            return f"❌ Erreur lors du contrôle Sandbox : {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Erreur lors du contrôle Sandbox : {str(e)}",
+                status={"status": "error", "error_code": "control_error"},
+            )
 
     @echo_tool
     async def code_executor(
@@ -249,29 +339,39 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
         __metadata__: Optional[dict] = None,
-    ) -> dict | str:
+    ) -> dict:
         """Exécute un script Python (.py), Node.js (.js) ou Bash (.sh) isolé dans le workspace `sandbox` du Codex en mode synchrone (`background=False`) ou serveur détaché (`background=True`)."""
         dependencies = dependencies or []
         uid, cid, sub_sid = _resolve_sandbox_identity(__user__, __metadata__)
         if not cid:
-            return "❌ Contexte de session manquant (chat_id)."
+            return wrap_tool_output(
+                text="❌ Contexte de session manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
 
         if timeout_sec > ECHO_MAX_CODE_EXECUTION_TIMEOUT:
             err_msg = f"timeout_sec ({timeout_sec}s) dépasse la limite autorisée ({ECHO_MAX_CODE_EXECUTION_TIMEOUT}s)."
             await events.status(f"Erreur: {err_msg}", done=True)
-            return f"❌ {err_msg}"
+            return wrap_tool_output(
+                text=f"❌ {err_msg}",
+                status={"status": "error", "error_code": "timeout_exceeded"},
+            )
 
         effective_file_path = _resolve_sandbox_file_path(uid, cid, sub_sid, file_path)
         _, calls_daemon = await asyncio.to_thread(
             _inspect_sandbox_script, uid, cid, effective_file_path
         )
         if not background and calls_daemon:
-            return (
-                f"❌ Blocage prévenu : le script '{file_path}' invoque echo_monitor.expose_app() "
-                "(serveur persistant). L'exécution synchrone (background=False) est interdite pour un serveur afin de ne pas bloquer "
-                f"la session. Rappeler code_executor(file_path='{file_path}', background=True)."
+            return wrap_tool_output(
+                text=(
+                    f"❌ Blocage prévenu : le script '{file_path}' invoque echo_monitor.expose_app() "
+                    "(serveur persistant). L'exécution synchrone (background=False) est interdite "
+                    "pour un serveur afin de ne pas bloquer la session. "
+                    f"Rappeler code_executor(file_path='{file_path}', background=True)."
+                ),
+                status={"status": "error", "error_code": "daemon_requires_background"},
             )
 
         actual_timeout = timeout_sec
@@ -317,13 +417,24 @@ class Tools:
                 raise
             except httpx.RequestError:
                 wm.pop_sandbox_run_owner(uid, cid, run_id)
-                return "❌ Service Coding Worker injoignable."
+                return wrap_tool_output(
+                    text="❌ Service Coding Worker injoignable.",
+                    status={"status": "error", "error_code": "worker_unreachable"},
+                )
 
             if response.status_code != 200:
                 wm.pop_sandbox_run_owner(uid, cid, run_id)
                 err_msg = f"Erreur Worker (HTTP {response.status_code})"
                 await events.status(err_msg, done=True)
-                return wrap_tool_output(text="", status={"status": "critical_error", "code": response.status_code, "error": err_msg})
+                return wrap_tool_output(
+                    text=f"❌ {err_msg}",
+                    status={
+                        "status": "error",
+                        "error_code": "worker_http_error",
+                        "http_status": response.status_code,
+                        "error": err_msg,
+                    },
+                )
 
             worker_res = response.json()
             if background and worker_res.get("status") == "running":
@@ -505,116 +616,441 @@ class Tools:
         except Exception as e:
             wm.pop_sandbox_run_owner(uid, cid, run_id)
             wm.clear_sandbox_stream_offsets(uid, cid, run_id)
-            return f"❌ Erreur Client: {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Erreur Client: {str(e)}",
+                status={"status": "error", "error_code": "execution_error"},
+            )
 
     @echo_tool
-    async def ssh_executor(
+    async def manage_terminal(
         self,
-        account_id: str,
-        command: str,
-        timeout_sec: int = 60,
+        action: Literal["exec", "open", "list", "read", "write", "close"],
+        mode: Optional[Literal["local", "ssh"]] = None,
+        account_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        name: Optional[str] = None,
+        command: Optional[str] = None,
+        signal_key: Optional[Literal["ctrl_c", "ctrl_d", "ctrl_z", "enter"]] = None,
+        append_newline: bool = True,
+        tail_lines: int = TERMINAL_DEFAULT_READ_LINES,
+        wait_ms: int = TERMINAL_DEFAULT_WAIT_MS,
+        timeout_sec: int = TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC,
         __user__: Optional[dict] = None,
         __event_emitter__: Any = None,
         __event_call__: Any = None,
         __metadata__: Optional[dict] = None,
     ) -> dict | str:
-        """Exécute une commande sur un serveur SSH configuré dans l'Identity Vault sans exposer ses secrets."""
+        """Pilote les sessions terminales interactives visibles dans l'interface (locales et SSH distantes) et y exécute des commandes."""
         uid, cid, _ = _resolve_sandbox_identity(__user__, __metadata__)
         if not cid:
-            return "❌ Contexte de session manquant (chat_id)."
-
-        clean_acc = (account_id or "").strip()
-        clean_cmd = (command or "").strip()
-        if not clean_acc or not clean_cmd:
-            return "❌ Les paramètres 'account_id' et 'command' sont obligatoires."
-
-        if not (1 <= timeout_sec <= ECHO_MAX_CODE_EXECUTION_TIMEOUT):
-            return (
-                f"❌ timeout_sec ({timeout_sec}s) doit être compris "
-                f"entre 1 et {ECHO_MAX_CODE_EXECUTION_TIMEOUT}s."
+            return wrap_tool_output(
+                text="❌ Contexte de session manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
             )
 
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
+        clean_acc = (account_id or "").strip()
+        clean_sid = (session_id or "").strip()
+        clean_name = (name or "").strip() or None
 
-        def _load_ssh_creds() -> str:
-            return EchoStateManager(user_id=uid).get_vault_credential("ssh", clean_acc)
-
-        raw_creds = await asyncio.to_thread(_load_ssh_creds)
-        if not raw_creds:
-            return (
-                f"❌ Identifiants SSH introuvables pour '{clean_acc}'. "
-                "Vérifier les comptes disponibles avec list_identities(service=\"ssh\")."
+        if action in ("open", "exec") and is_automation_context(__metadata__):
+            return wrap_tool_output(
+                text="❌ Action refusée : l'ouverture ou l'utilisation d'un terminal interactif visible est interdite en contexte headless/automatisé.",
+                status={"status": "error", "error_code": "headless_forbidden"},
             )
 
-        try:
-            creds = json.loads(raw_creds)
-        except Exception:
-            return f"❌ Configuration SSH invalide (JSON corrompu) pour '{clean_acc}'."
+        if action == "exec":
+            clean_cmd = (command or "").strip()
+            if not clean_cmd:
+                return wrap_tool_output(
+                    text="❌ Le paramètre 'command' est obligatoire pour action='exec'.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            if not (1 <= timeout_sec <= TERMINAL_MAX_EXEC_TIMEOUT_SEC):
+                return wrap_tool_output(
+                    text=f"❌ timeout_sec ({timeout_sec}s) doit être compris entre 1 et {TERMINAL_MAX_EXEC_TIMEOUT_SEC}s.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
 
-        host = str(creds.get("host") or "").strip()
-        user = str(creds.get("user") or "").strip()
-        if not host or not user:
-            return f"❌ Configuration SSH incomplète pour '{clean_acc}' ('host' et 'user' requis)."
+            if clean_sid:
+                list_res = await worker_list_terminals(uid, cid)
+                if list_res.get("status") != "success":
+                    err_msg = list_res.get("error") or "Erreur liste terminaux."
+                    list_err: dict[str, Any] = {"status": "error", "error": err_msg}
+                    if list_res.get("error_code"):
+                        list_err["error_code"] = list_res["error_code"]
+                    return wrap_tool_output(text=err_msg, status=list_err)
 
-        try:
-            port = int(creds.get("port") or 22)
-        except (TypeError, ValueError):
-            port = 22
+                sess = next(
+                    (
+                        s for s in (list_res.get("items") or [])
+                        if s.get("id") == clean_sid and s.get("alive", True)
+                    ),
+                    None,
+                )
+                if sess is None:
+                    return wrap_tool_output(
+                        text=f"❌ Session terminale '{clean_sid}' introuvable ou terminée dans cette conversation.",
+                        status={"status": "error", "error_code": "not_found", "session_id": clean_sid},
+                    )
+                if mode is not None and mode.strip().lower() != sess.get("mode"):
+                    return wrap_tool_output(
+                        text=(
+                            f"❌ Le paramètre mode='{mode}' contredit le mode "
+                            f"'{sess.get('mode')}' de la session '{clean_sid}'."
+                        ),
+                        status={"status": "error", "error_code": "invalid_arguments"},
+                    )
+                if clean_acc and clean_acc != (sess.get("account_id") or ""):
+                    return wrap_tool_output(
+                        text=f"❌ Le paramètre account_id='{clean_acc}' ne correspond pas à la session '{clean_sid}'.",
+                        status={"status": "error", "error_code": "invalid_arguments"},
+                    )
+                await _ensure_terminal_tab_open(uid, cid, sess)
+                opened_auto = False
+            else:
+                eff_mode = (mode or ("ssh" if clean_acc else "local")).strip().lower()
+                if eff_mode not in ("local", "ssh"):
+                    return wrap_tool_output(
+                        text=f"❌ Mode terminal invalide : '{mode}' (attendu 'local' ou 'ssh').",
+                        status={"status": "error", "error_code": "invalid_arguments"},
+                    )
+                if eff_mode == "local" and clean_acc:
+                    return wrap_tool_output(
+                        text="❌ Le paramètre 'account_id' est interdit lorsque mode='local'.",
+                        status={"status": "error", "error_code": "invalid_arguments"},
+                    )
+                if eff_mode == "ssh" and not clean_acc:
+                    return wrap_tool_output(
+                        text=(
+                            "❌ Le paramètre 'account_id' est obligatoire lorsque mode='ssh'. "
+                            "Le Modèle DOIT appeler list_identities(service='ssh') pour identifier une cible configurée."
+                        ),
+                        status={"status": "error", "error_code": "invalid_arguments"},
+                    )
 
-        password = str(creds.get("password") or "")
-        private_key = str(creds.get("private_key") or "")
+                list_res = await worker_list_terminals(uid, cid)
+                if list_res.get("status") != "success":
+                    err_msg = list_res.get("error") or "Erreur liste terminaux."
+                    list_err = {"status": "error", "error": err_msg}
+                    if list_res.get("error_code"):
+                        list_err["error_code"] = list_res["error_code"]
+                    return wrap_tool_output(text=err_msg, status=list_err)
 
-        await events.status(f"🔐 Exécution SSH sur '{clean_acc}' ({user}@{host}:{port})...")
-        sandbox_base = ECHO_CODING_WORKER_URL.replace("/execute", "")
+                live_items = [s for s in (list_res.get("items") or []) if s.get("alive", True)]
+                if eff_mode == "local":
+                    matched = next(
+                        (s for s in live_items if s.get("mode") == "local" and not s.get("agent_locked")),
+                        None,
+                    ) or next((s for s in live_items if s.get("mode") == "local"), None)
+                else:
+                    matched = next(
+                        (
+                            s for s in live_items
+                            if s.get("mode") == "ssh" and s.get("account_id") == clean_acc and not s.get("agent_locked")
+                        ),
+                        None,
+                    ) or next(
+                        (s for s in live_items if s.get("mode") == "ssh" and s.get("account_id") == clean_acc),
+                        None,
+                    )
 
-        try:
-            import httpx
-            async with httpx.AsyncClient(timeout=float(timeout_sec) + 10.0) as client:
-                response = await client.post(
-                    f"{sandbox_base}/ssh",
-                    json={
-                        "user_id": uid,
-                        "chat_id": cid,
-                        "host": host,
-                        "port": port,
-                        "user": user,
-                        "password": password,
-                        "private_key": private_key,
-                        "command": clean_cmd,
-                        "timeout": timeout_sec,
+                if matched is not None:
+                    sess = matched
+                    opened_auto = False
+                    await _ensure_terminal_tab_open(uid, cid, sess)
+                else:
+                    opened_auto = True
+                    msg_id = str((__metadata__ or {}).get("message_id") or "").strip() or None
+                    await events.status(f"🖥️ Ouverture automatique du terminal {eff_mode}...")
+                    open_res = await _open_and_broadcast_terminal(
+                        uid,
+                        cid,
+                        eff_mode,
+                        clean_acc or None,
+                        clean_name,
+                        msg_id,
+                    )
+                    if open_res.get("status") != "success":
+                        err_msg = open_res.get("error") or "Erreur ouverture terminal."
+                        await events.status(err_msg, done=True)
+                        open_err: dict[str, Any] = {"status": "error", "error": err_msg}
+                        if open_res.get("error_code"):
+                            open_err["error_code"] = open_res["error_code"]
+                        return wrap_tool_output(text=err_msg, status=open_err)
+                    sess = open_res["session"]
+
+            if sess.get("agent_locked"):
+                lock_msg = format_terminal_locked_message(sess.get("name") or sess["id"], sess["id"])
+                out_msg = (
+                    f"🖥️ Session terminale SSH '{sess['name']}' (`{sess['id']}`) ouverte dans l'interface "
+                    f"sur `{sess.get('target') or ''}`.\n{lock_msg}"
+                    if opened_auto
+                    else lock_msg
+                )
+                await events.status("Terminal verrouillé en lecture seule.", done=True)
+                return wrap_tool_output(
+                    text=out_msg,
+                    status={
+                        "status": "error",
+                        "error_code": "terminal_locked",
+                        "session_id": sess["id"],
+                        "name": sess["name"],
+                        "mode": sess["mode"],
+                        "target": sess.get("target") or "",
+                        "agent_locked": True,
+                        "opened_automatically": opened_auto,
+                        "error": lock_msg,
                     },
                 )
 
-            if response.status_code != 200:
-                err_msg = f"Erreur Worker SSH (HTTP {response.status_code}) : {response.text[:300]}"
-                await events.status(err_msg, done=True)
+            await events.status(f"🖥️ Exécution dans '{sess['name']}' (`{sess['id']}`)...")
+            exec_res = await worker_exec_in_terminal(uid, cid, sess["id"], clean_cmd, timeout_sec=timeout_sec)
+            if exec_res.get("error_code") == "terminal_locked":
+                lock_msg = format_terminal_locked_message(sess.get("name") or sess["id"], sess["id"])
+                await events.status("Terminal verrouillé en lecture seule.", done=True)
                 return wrap_tool_output(
-                    text="",
-                    status={"status": "error", "account_id": clean_acc, "exit_code": -1, "error": err_msg},
+                    text=lock_msg,
+                    status={
+                        "status": "error",
+                        "error_code": "terminal_locked",
+                        "session_id": sess["id"],
+                        "name": sess["name"],
+                        "mode": sess["mode"],
+                        "target": sess.get("target") or "",
+                        "agent_locked": True,
+                        "opened_automatically": opened_auto,
+                        "error": lock_msg,
+                    },
                 )
 
-            res_data = response.json()
-            status_val = res_data.get("status", "error")
-            exit_code = res_data.get("exit_code", -1)
-            text_out = res_data.get("output") or ""
-            err_out = res_data.get("error") or ""
-            if err_out:
-                text_out = f"{text_out}\n\n⚠️ Erreur SSH :\n{err_out}".strip()
+            exit_code = exec_res.get("exit_code", -1)
+            out_text = exec_res.get("output") or ""
+            err_text = exec_res.get("error") or ""
+            if exec_res.get("status") != "success":
+                full_text = (
+                    f"{out_text}\n\n⚠️ {err_text}".strip()
+                    if (out_text and err_text)
+                    else (out_text or err_text or f"❌ Échec d'exécution (code {exit_code}).")
+                )
+                await events.status(f"Échec dans '{sess['name']}' (code {exit_code}).", done=True)
+                return wrap_tool_output(
+                    text=full_text,
+                    status={
+                        "status": "error",
+                        "error_code": exec_res.get("error_code") or "execution_failed",
+                        "session_id": sess["id"],
+                        "name": sess["name"],
+                        "mode": sess["mode"],
+                        "target": sess.get("target") or "",
+                        "exit_code": exit_code,
+                        "opened_automatically": opened_auto,
+                        "error": err_text or f"Exit code {exit_code}",
+                    },
+                )
 
-            await events.status(f"Exécution SSH terminée (code {exit_code}).", done=True)
+            await events.status(f"Exécution terminée dans '{sess['name']}' (code 0).", done=True)
+            return wrap_tool_output(
+                text=out_text if out_text else "(Commande exécutée avec succès, aucune sortie)",
+                status={
+                    "status": "success",
+                    "session_id": sess["id"],
+                    "name": sess["name"],
+                    "mode": sess["mode"],
+                    "target": sess.get("target") or "",
+                    "exit_code": 0,
+                    "opened_automatically": opened_auto,
+                },
+            )
+
+        if action == "open":
+            eff_mode = (mode or ("ssh" if clean_acc else "local")).strip().lower()
+            if eff_mode not in ("local", "ssh"):
+                return wrap_tool_output(
+                    text=f"❌ Mode terminal invalide : '{mode}' (attendu 'local' ou 'ssh').",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            if eff_mode == "local" and clean_acc:
+                return wrap_tool_output(
+                    text="❌ Le paramètre 'account_id' est interdit lorsque mode='local'.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            if eff_mode == "ssh" and not clean_acc:
+                return wrap_tool_output(
+                    text=(
+                        "❌ Le paramètre 'account_id' est obligatoire lorsque mode='ssh'. "
+                        "Le Modèle DOIT appeler list_identities(service='ssh') pour identifier une cible configurée."
+                    ),
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+
+            msg_id = str((__metadata__ or {}).get("message_id") or "").strip() or None
+            await events.status(f"🖥️ Ouverture d'un terminal {eff_mode}...")
+            open_res = await _open_and_broadcast_terminal(
+                uid,
+                cid,
+                eff_mode,
+                clean_acc or None,
+                clean_name,
+                msg_id,
+            )
+            if open_res.get("status") != "success":
+                err_msg = open_res.get("error") or "Erreur ouverture terminal."
+                await events.status(err_msg, done=True)
+                open_err = {"status": "error", "error": err_msg}
+                if open_res.get("error_code"):
+                    open_err["error_code"] = open_res["error_code"]
+                return wrap_tool_output(text=err_msg, status=open_err)
+
+            sess = open_res["session"]
+            if sess.get("mode") == "ssh":
+                msg_text = (
+                    f"🖥️ Session terminale SSH '{sess['name']}' (`{sess['id']}`) ouverte sur `{sess.get('target') or ''}`.\n"
+                    "🔒 Session ouverte verrouillée en lecture seule par défaut : "
+                    "L'Utilisateur peut la déverrouiller dans l'interface si une interaction d'écriture par le Modèle est requise."
+                )
+            else:
+                msg_text = (
+                    f"🖥️ Session terminale locale '{sess['name']}' (`{sess['id']}`) "
+                    f"ouverte sur `{sess.get('target') or 'local:/sandbox'}` (🔓 déverrouillée)."
+                )
+            await events.status(f"Terminal '{sess['name']}' ouvert.", done=True)
+            return wrap_tool_output(text=msg_text, status={"status": "success", "session": sess})
+
+        if action == "list":
+            res = await worker_list_terminals(uid, cid)
+            if res.get("status") != "success":
+                err_msg = res.get("error") or "Erreur liste terminaux."
+                list_err: dict[str, Any] = {"status": "error", "error": err_msg, "items": [], "count": 0}
+                if res.get("error_code"):
+                    list_err["error_code"] = res["error_code"]
+                return wrap_tool_output(text=err_msg, status=list_err)
+            items = res.get("items") or []
+            active_count = sum(1 for item in items if item.get("alive", True))
+            dead_count = len(items) - active_count
+            if not items:
+                text_out = "Aucune session terminale active dans cette conversation."
+            else:
+                header = f"**{active_count} session(s) terminale(s) active(s)**"
+                if dead_count > 0:
+                    header += f" *(+ {dead_count} terminée(s) récemment)*"
+                lines = [f"{header}\n"]
+                lines.append("| ID | Nom | Mode | Cible | État | Verrou agent |")
+                lines.append("|---|---|---|---|---|---|")
+                for item in items:
+                    lock_lbl = "🔒 Verrouillé" if item.get("agent_locked") else "🔓 Déverrouillé"
+                    alive_lbl = "Actif" if item.get("alive", True) else "Terminé"
+                    lines.append(
+                        f"| `{item.get('id', '')}` | {item.get('name', '')} | {item.get('mode', '')} "
+                        f"| `{item.get('target', '')}` | {alive_lbl} | {lock_lbl} |"
+                    )
+                text_out = "\n".join(lines)
             return wrap_tool_output(
                 text=text_out,
                 status={
-                    "status": "success" if status_val == "success" else "error",
-                    "account_id": clean_acc,
-                    "exit_code": exit_code,
+                    "status": "success",
+                    "count": active_count,
+                    "active_count": active_count,
+                    "total_retained": len(items),
+                    "items": items,
                 },
             )
-        except httpx.RequestError as e:
-            err_msg = f"Service Coding Worker injoignable : {str(e)}"
-            await events.status(err_msg, done=True)
-            return f"❌ {err_msg}"
-        except Exception as e:
-            err_msg = f"Erreur Client SSH : {str(e)}"
-            await events.status(err_msg, done=True)
-            return f"❌ {err_msg}"
+
+        if action == "read":
+            if not clean_sid:
+                return wrap_tool_output(
+                    text="❌ Le paramètre 'session_id' est obligatoire pour action='read'.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            res = await worker_read_terminal(clean_sid, tail_lines=tail_lines)
+            if res.get("status") != "success":
+                return wrap_tool_output(text=res.get("error") or "Erreur lecture terminal.", status=res)
+            text_out = res.get("text") or ""
+            return wrap_tool_output(
+                text=text_out if text_out else "(Buffer terminal vide)",
+                status={
+                    "status": "success",
+                    "session": res.get("session") or {},
+                    "cursor": res.get("cursor", 0),
+                    "truncated": bool(res.get("truncated")),
+                    "total_buffered_bytes": res.get("total_buffered_bytes", 0),
+                },
+            )
+
+        if action == "write":
+            if not clean_sid or ((command is None or command == "") and signal_key is None):
+                return wrap_tool_output(
+                    text="❌ Les paramètres 'session_id' et ('command' ou 'signal_key') sont obligatoires pour action='write'.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            res = await worker_write_terminal(
+                clean_sid,
+                input_text=command,
+                actor="agent",
+                append_newline=append_newline,
+                signal=signal_key,
+                wait_ms=wait_ms,
+            )
+            if res.get("error_code") == "terminal_locked":
+                sess_name = str(res.get("name") or clean_sid)
+                sid = str(res.get("session_id") or clean_sid)
+                return wrap_tool_output(
+                    text=format_terminal_locked_message(sess_name, sid),
+                    status={
+                        "status": "error",
+                        "error_code": "terminal_locked",
+                        "session_id": sid,
+                        "name": sess_name,
+                        "agent_locked": True,
+                    },
+                )
+            if res.get("status") != "success":
+                return wrap_tool_output(text=res.get("error") or "Erreur écriture terminal.", status=res)
+            text_out = res.get("text") or ""
+            return wrap_tool_output(
+                text=text_out if text_out else "(Entrée transmise, aucune nouvelle sortie)",
+                status={
+                    "status": "success",
+                    "session": res.get("session") or {},
+                    "cursor": res.get("cursor", 0),
+                    "truncated": bool(res.get("truncated")),
+                },
+            )
+
+        if action == "close":
+            if not clean_sid:
+                return wrap_tool_output(
+                    text="❌ Le paramètre 'session_id' est obligatoire pour action='close'.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            res = await worker_close_terminal(uid, cid, clean_sid, actor="agent")
+            if res.get("error_code") == "terminal_locked":
+                sess_name = str(res.get("name") or clean_sid)
+                sid = str(res.get("session_id") or clean_sid)
+                return wrap_tool_output(
+                    text=format_terminal_locked_message(sess_name, sid),
+                    status={
+                        "status": "error",
+                        "error_code": "terminal_locked",
+                        "session_id": sid,
+                        "name": sess_name,
+                        "agent_locked": True,
+                    },
+                )
+            if res.get("status") == "error":
+                return wrap_tool_output(text=res.get("error") or "Erreur fermeture terminal.", status=res)
+            wm = get_window_manager()
+            await wm.broadcast_terminal_state(uid, cid, {"id": clean_sid}, "closed")
+            return wrap_tool_output(
+                text=f"🛑 Session terminale `{clean_sid}` fermée.",
+                status={
+                    "status": "terminated",
+                    "id": clean_sid,
+                    "already_closed": bool(res.get("already_closed")),
+                },
+            )
+
+        return wrap_tool_output(
+            text=f"❌ Action terminale invalide : '{action}'.",
+            status={"status": "error", "error_code": "invalid_arguments"},
+        )

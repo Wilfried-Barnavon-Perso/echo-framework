@@ -3,16 +3,16 @@
 """
 title: ECHO Codex Git Engine
 author: Wilfried BARNAVON
-version: 6.18.1.1
+version: 6.33.0.1
 description: Composant système interne : ECHO Codex Git Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.33.0.1: Support source_chat_id dans transfer_codex_entries (copie inter-chat, generated/files -> main/sandbox, retrait browserviews).
+# 6.26.13.2: Ajout du moteur pur d'export ZIP streaming à la volée (resolve_codex_export_root, collect_codex_export_entries, iter_codex_zip_stream avec Data Descriptor, Store/Deflate lvl 1, anti-symlink et support ZIP64).
+# 6.26.11.1: Filtrage de get_log(filename=...) sur les seuls commits modifiant réellement le blob du fichier (_file_changed_in_commit).
 # 6.18.1.1: Enrichissement de CodexRepo.detect_language (noms spéciaux Dockerfile/Containerfile/Makefile/CMakeLists/Jenkinsfile/.env, extensions CODEX_LANG_MAP et heuristique contenu shebang/HTML/XML/PHP/JSON/YAML).
 # 6.13.1.1: Support de la résolution et du transfert des clips vidéo browserviews (clip_filename dans metadata).
-# 6.10.0.1: Durcissement confinement/symlinks/O_NOFOLLOW (_open_regular_file_ro, _ensure_parent_dirs_safe), create_directory avec retour (rel, created), delete_file récursif sans commit vide, move_entry, list_directory récursif/borné + list_all_files, transfer_codex_entries (matrice, quotas, rollback, move Option A) et sync_codex_registry_save/delete/relocate.
-# 6.6.13.1: Ajout du paramètre include_files: bool = False à get_user_codex_chats pour détecter également les sessions possédant des fichiers dans files/.
-# 5.235.4.1: Exclusion systématique des flux binaires dans search_in_file et trace_history pour éliminer les faux positifs et ralentissements.
 # Couche pure, testable, sans dépendance OWUI/LLM/events.
 # desc.
 
@@ -22,8 +22,11 @@ import os
 import re
 import shutil
 import stat
+import struct
 import tempfile
-from typing import Any, List, Optional
+import time
+import zlib
+from typing import Any, Iterator, List, Optional
 
 from dulwich.repo import Repo
 from dulwich.objects import Tree, Commit
@@ -31,10 +34,12 @@ from dulwich import porcelain
 
 import echo_constants
 from echo_constants import (
-    BROWSER_VIEWS_DIR_NAME,
     CODEX_DEFAULT_LANG,
     CODEX_DEFAULT_WORKSPACE,
     CODEX_DIR_NAME,
+    CODEX_EXPORT_CHUNK_BYTES,
+    CODEX_EXPORT_EXCLUDE_NAMES,
+    CODEX_EXPORT_STORED_EXTS,
     CODEX_FILES_DOMAIN_NAME,
     CODEX_LANG_MAP,
     CODEX_TRANSFER_CHUNK_BYTES,
@@ -55,6 +60,7 @@ from echo_constants import (
     FILE_INGESTION_STATUS,
     get_codex_workspace_resource_type,
     is_binary_file,
+    is_codex_workspace_exportable,
     is_codex_workspace_indexed,
     is_codex_workspace_versioned,
 )
@@ -66,6 +72,7 @@ from echo_paths import (
     normalize_codex_rel_path,
     resolve_confined_codex_path,
     resolve_upload_file_path,
+    sanitize_echo_id,
 )
 
 
@@ -948,7 +955,7 @@ class CodexRepo:
                 include = True
                 if filename:
                     safe_name = self._secure_path(filename)
-                    include = self._file_in_commit(commit, safe_name)
+                    include = self._file_changed_in_commit(commit, safe_name)
 
                 if include:
                     entries.append({
@@ -1003,6 +1010,22 @@ class CodexRepo:
             return True
         except (KeyError, Exception):
             return False
+
+    def _file_changed_in_commit(self, commit, safe_name: str) -> bool:
+        """Retourne True uniquement si le fichier existe dans le commit et que son blob diffère du parent."""
+        encoded = safe_name.encode("utf-8")
+        try:
+            _, curr_sha = self.repo[commit.tree].lookup_path(self.repo.get_object, encoded)
+        except (KeyError, Exception):
+            return False
+        if not commit.parents:
+            return True
+        try:
+            parent = self.repo[commit.parents[0]]
+            _, prev_sha = self.repo[parent.tree].lookup_path(self.repo.get_object, encoded)
+            return curr_sha != prev_sha
+        except (KeyError, Exception):
+            return True
 
     def get_diff(self, commit_a: str, commit_b: str = None) -> str:
         """Diff entre deux commits. Si commit_b=None, diff commit_a vs son parent."""
@@ -1535,93 +1558,7 @@ def _resolve_transfer_source(
             f"Source introuvable dans 'files' : {source_path}"
         )
 
-    bv_dir = get_echo_session_path(user_id, chat_id, BROWSER_VIEWS_DIR_NAME)
-    real_bv = os.path.realpath(bv_dir)
-    clean_src_rel, cand_abs = resolve_confined_codex_path(
-        bv_dir,
-        source_path,
-        workspace=BROWSER_VIEWS_DIR_NAME,
-        allow_empty=False,
-    )
-    if os.path.lexists(cand_abs):
-        return (clean_src_rel, cand_abs, clean_src_rel, False, (real_bv,))
-
-    from echo_state_manager import EchoStateManager
-
-    state = EchoStateManager(user_id=user_id, chat_id=chat_id)
-    res = (
-        state.get_resource(source_path)
-        or state.get_resource(clean_src_rel)
-    )
-    if res and res.get("resource_type") != "browserview":
-        res = None
-    def _extract_clip_filename(r_obj: dict) -> str:
-        raw_meta = r_obj.get("metadata")
-        meta = {}
-        if isinstance(raw_meta, dict):
-            meta = raw_meta
-        elif isinstance(raw_meta, str) and raw_meta:
-            try:
-                parsed = json.loads(raw_meta)
-                if isinstance(parsed, dict):
-                    meta = parsed
-            except Exception:
-                meta = {}
-        return str(meta.get("clip_filename") or "").replace("\\", "/").strip("/")
-
-    if not res:
-        for c_res in state.get_resources(resource_type="browserview") or []:
-            c_id = c_res.get("id") or ""
-            c_name = (c_res.get("name") or "").replace("\\", "/").strip("/")
-            c_clip = _extract_clip_filename(c_res)
-            if (
-                c_id in (source_path, clean_src_rel)
-                or c_name in (source_path, clean_src_rel)
-                or os.path.basename(c_name) == clean_src_rel
-                or (c_clip and (c_clip in (source_path, clean_src_rel) or os.path.basename(c_clip) == clean_src_rel))
-            ):
-                res = c_res
-                break
-
-    if res:
-        clip_fn = _extract_clip_filename(res)
-        for cand_val in (
-            res.get("storage_path") or "",
-            res.get("name") or "",
-            clip_fn,
-        ):
-            if not cand_val:
-                continue
-            if os.path.isabs(cand_val):
-                if (
-                    os.path.lexists(cand_val)
-                    and not os.path.islink(cand_val)
-                    and _is_under_real(os.path.realpath(cand_val), real_bv)
-                ):
-                    rel_bv = os.path.relpath(
-                        os.path.realpath(cand_val), real_bv
-                    ).replace("\\", "/")
-                    return (
-                        clean_src_rel, cand_val, rel_bv, False, (real_bv,)
-                    )
-            else:
-                try:
-                    c_rel, c_abs = resolve_confined_codex_path(
-                        bv_dir,
-                        cand_val,
-                        workspace=BROWSER_VIEWS_DIR_NAME,
-                        allow_empty=False,
-                    )
-                    if os.path.lexists(c_abs):
-                        return (
-                            clean_src_rel, c_abs, c_rel, False, (real_bv,)
-                        )
-                except ValueError:
-                    pass
-
-    raise FileNotFoundError(
-        f"Source introuvable dans 'browserviews' : {source_path}"
-    )
+    raise ValueError(f"Espace source non autorisé : '{src_ws}'.")
 
 
 def _check_dst_parents_readonly(repo_path: str, target_abs: str) -> None:
@@ -1667,11 +1604,18 @@ def transfer_codex_entries(
     overwrite: bool = False,
     commit_message: Optional[str] = None,
     author: str = "ECHO Codex",
+    source_chat_id: Optional[str] = None,
 ) -> dict:
-    """Transfère (copie ou move sandbox->main) un fichier/dossier sécurisé."""
+    """Transfère (copie locale/inter-chat ou move sandbox->main) un fichier/dossier sécurisé."""
     src_ws = str(source_workspace or "").strip().lower()
     dst_ws = str(destination_workspace or "").strip().lower()
     op_mode = str(mode or "copy").strip().lower()
+    effective_src_cid = (
+        str(source_chat_id).strip()
+        if (source_chat_id is not None and str(source_chat_id).strip())
+        else chat_id
+    )
+    is_remote = effective_src_cid != chat_id
 
     if src_ws not in CODEX_TRANSFER_SOURCES:
         raise ValueError(f"Espace source non autorisé : '{src_ws}'.")
@@ -1679,20 +1623,21 @@ def transfer_codex_entries(
         raise ValueError(f"Espace destination non autorisé : '{dst_ws}'.")
     if op_mode not in ("copy", "move"):
         raise ValueError(f"Mode de transfert invalide : '{op_mode}'.")
-    if src_ws == dst_ws:
+    if not is_remote and src_ws == dst_ws:
         raise ValueError(
             "Le transfert intra-workspace est interdit ; utilisez move_entry."
         )
-    if op_mode == "move" and not (
-        src_ws == CODEX_WORKSPACE_SANDBOX and dst_ws == CODEX_WORKSPACE_MAIN
-    ):
-        raise ValueError(
-            "Le mode 'move' est réservé exclusivement à sandbox -> main."
-        )
-    if dst_ws == CODEX_WORKSPACE_MAIN and src_ws != CODEX_WORKSPACE_SANDBOX:
-        raise ValueError(
-            "Seul l'espace 'sandbox' peut transférer vers 'main'."
-        )
+    if op_mode == "move":
+        if is_remote:
+            raise ValueError(
+                "Le mode 'move' est interdit depuis une autre conversation (lecture seule)."
+            )
+        if not (
+            src_ws == CODEX_WORKSPACE_SANDBOX and dst_ws == CODEX_WORKSPACE_MAIN
+        ):
+            raise ValueError(
+                "Le mode 'move' est réservé exclusivement à sandbox -> main."
+            )
 
     dst_repo = CodexRepo(user_id, chat_id, workspace=dst_ws)
     (
@@ -1701,7 +1646,7 @@ def transfer_codex_entries(
         default_dst,
         follow_src_links,
         real_allowed_roots,
-    ) = _resolve_transfer_source(user_id, chat_id, source_path, src_ws)
+    ) = _resolve_transfer_source(user_id, effective_src_cid, source_path, src_ws)
 
     raw_dst = (
         destination_path
@@ -1880,10 +1825,16 @@ def transfer_codex_entries(
             if copy_plan:
                 rel_added = [sub_rel for _, sub_rel, _, _ in copy_plan]
                 porcelain.add(dst_repo.repo_path, paths=rel_added)
-                msg = commit_message or (
-                    f"Transfer ({op_mode}) {src_ws}:{clean_src_rel} "
+                default_msg = (
+                    f"Transfer ({op_mode}) {effective_src_cid}:{src_ws}:{clean_src_rel} "
                     f"-> {dst_ws}:{clean_dst_rel}"
+                    if is_remote
+                    else (
+                        f"Transfer ({op_mode}) {src_ws}:{clean_src_rel} "
+                        f"-> {dst_ws}:{clean_dst_rel}"
+                    )
                 )
+                msg = commit_message or default_msg
                 commit_sha = porcelain.commit(
                     dst_repo.repo_path,
                     message=msg.encode("utf-8"),
@@ -1946,6 +1897,8 @@ def transfer_codex_entries(
         "transferred_files": [sub_rel for _, sub_rel, _, _ in copy_plan],
         "skipped_entries": skipped_entries,
         "total_bytes": total_bytes,
+        "source_chat_id": effective_src_cid if is_remote else None,
+        "is_remote": is_remote,
     }
 
 
@@ -2070,3 +2023,326 @@ async def sync_codex_registry_relocate(
             f"({workspace}): {exc}"
         )
         return 0
+
+
+_ZIP_UTF8_DD_FLAGS = 0x0808
+_ZIP32_LIMIT = 0xFFFFFFFF
+_ZIP16_LIMIT = 0xFFFF
+
+
+def _is_valid_export_name(name: str) -> bool:
+    """Vérifie qu'un segment de chemin d'export est sain et autorisé."""
+    return (
+        bool(name)
+        and name not in (".", "..")
+        and "\x00" not in name
+        and name not in CODEX_EXPORT_EXCLUDE_NAMES
+    )
+
+
+def _dos_datetime(mtime: float) -> tuple[int, int]:
+    """Convertit un timestamp POSIX en paire (dos_time, dos_date)."""
+    lt = time.localtime(mtime)
+    if lt.tm_year < 1980:
+        return (0, (1 << 5) | 1)
+    year = min(lt.tm_year, 2107)
+    dos_time = (lt.tm_hour << 11) | (lt.tm_min << 5) | (lt.tm_sec // 2)
+    dos_date = ((year - 1980) << 9) | (lt.tm_mon << 5) | lt.tm_mday
+    return (dos_time, dos_date)
+
+
+def _pack_zip64_extra(values: List[int]) -> bytes:
+    """Construit un champ extra ZIP64 (0x0001) à partir d'entiers 64 bits."""
+    if not values:
+        return b""
+    header = struct.pack("<HH", 0x0001, len(values) * 8)
+    return header + struct.pack(f"<{len(values)}Q", *values)
+
+
+def _pack_local_file_header(
+    arc_bytes: bytes,
+    method: int,
+    dos_time: int,
+    dos_date: int,
+    entry_zip64: bool,
+) -> bytes:
+    """Construit un Local File Header ZIP avec Data Descriptor."""
+    if entry_zip64:
+        ver_needed = 45
+        comp_field = _ZIP32_LIMIT
+        uncomp_field = _ZIP32_LIMIT
+        extra = _pack_zip64_extra([0, 0])
+    else:
+        ver_needed = 20
+        comp_field = 0
+        uncomp_field = 0
+        extra = b""
+    hdr = struct.pack(
+        "<IHHHHHIIIHH",
+        0x04034B50,
+        ver_needed,
+        _ZIP_UTF8_DD_FLAGS,
+        method,
+        dos_time,
+        dos_date,
+        0,
+        comp_field,
+        uncomp_field,
+        len(arc_bytes),
+        len(extra),
+    )
+    return hdr + arc_bytes + extra
+
+
+def _pack_central_dir_record(
+    entry: tuple[bytes, int, int, int, int, int, int, int],
+    zip64_threshold: int,
+) -> bytes:
+    """Construit une entrée du Central Directory (avec ZIP64 si requis)."""
+    (
+        arc_bytes,
+        dos_time,
+        dos_date,
+        method,
+        crc32_val,
+        comp_size,
+        uncomp_size,
+        lfh_offset,
+    ) = entry
+    need_uncomp64 = uncomp_size >= zip64_threshold
+    need_comp64 = comp_size >= zip64_threshold
+    need_off64 = lfh_offset >= zip64_threshold
+
+    extra_vals: List[int] = []
+    if need_uncomp64:
+        extra_vals.append(uncomp_size)
+    if need_comp64:
+        extra_vals.append(comp_size)
+    if need_off64:
+        extra_vals.append(lfh_offset)
+
+    extra = _pack_zip64_extra(extra_vals)
+    ver_needed = 45 if extra_vals else 20
+    hdr = struct.pack(
+        "<IHHHHHHIIIHHHHHII",
+        0x02014B50,
+        ver_needed,
+        ver_needed,
+        _ZIP_UTF8_DD_FLAGS,
+        method,
+        dos_time,
+        dos_date,
+        crc32_val,
+        _ZIP32_LIMIT if need_comp64 else comp_size,
+        _ZIP32_LIMIT if need_uncomp64 else uncomp_size,
+        len(arc_bytes),
+        len(extra),
+        0,
+        0,
+        0,
+        0,
+        _ZIP32_LIMIT if need_off64 else lfh_offset,
+    )
+    return hdr + arc_bytes + extra
+
+
+def _pack_eocd_records(
+    entry_count: int,
+    cd_size: int,
+    cd_offset: int,
+    zip64_threshold: int,
+) -> bytes:
+    """Construit EOCD (+ ZIP64 EOCD et Locator si seuils atteints)."""
+    need_count64 = entry_count >= _ZIP16_LIMIT
+    need_cd_size64 = cd_size >= zip64_threshold
+    need_cd_off64 = cd_offset >= zip64_threshold
+    chunks: List[bytes] = []
+
+    if need_count64 or need_cd_size64 or need_cd_off64:
+        zip64_eocd_offset = cd_offset + cd_size
+        chunks.append(
+            struct.pack(
+                "<IQHHIIQQQQ",
+                0x06064B50,
+                44,
+                45,
+                45,
+                0,
+                0,
+                entry_count,
+                entry_count,
+                cd_size,
+                cd_offset,
+            )
+        )
+        chunks.append(
+            struct.pack(
+                "<IIQI",
+                0x07064B50,
+                0,
+                zip64_eocd_offset,
+                1,
+            )
+        )
+
+    chunks.append(
+        struct.pack(
+            "<IHHHHIIH",
+            0x06054B50,
+            0,
+            0,
+            _ZIP16_LIMIT if need_count64 else entry_count,
+            _ZIP16_LIMIT if need_count64 else entry_count,
+            _ZIP32_LIMIT if need_cd_size64 else cd_size,
+            _ZIP32_LIMIT if need_cd_off64 else cd_offset,
+            0,
+        )
+    )
+    return b"".join(chunks)
+
+
+def resolve_codex_export_root(
+    user_id: str,
+    chat_id: str,
+    workspace: str,
+) -> str:
+    """Résout le chemin racine Codex exportable sans créer de répertoire."""
+    ws = (workspace or "").strip()
+    if not is_codex_workspace_exportable(ws):
+        raise ValueError(f"Workspace non exportable : {workspace!r}")
+    safe_uid = sanitize_echo_id(user_id, fallback="")
+    safe_cid = sanitize_echo_id(chat_id, fallback="")
+    if not safe_uid or not safe_cid:
+        raise ValueError("Identifiant utilisateur ou session invalide.")
+    base_codex = get_echo_session_path(
+        safe_uid,
+        safe_cid,
+        CODEX_DIR_NAME,
+    )
+    return os.path.join(base_codex, ws)
+
+
+def collect_codex_export_entries(root_dir: str) -> List[tuple[str, str]]:
+    """Collecte de façon sûre et triée les fichiers réguliers à exporter."""
+    if not root_dir or os.path.islink(root_dir) or not os.path.isdir(root_dir):
+        return []
+    entries: List[tuple[str, str]] = []
+    for root, dirs, fnames in os.walk(root_dir, followlinks=False):
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if _is_valid_export_name(d)
+            and not os.path.islink(os.path.join(root, d))
+        )
+        for fname in sorted(fnames):
+            if not _is_valid_export_name(fname):
+                continue
+            abs_path = os.path.join(root, fname)
+            if os.path.islink(abs_path) or not os.path.isfile(abs_path):
+                continue
+            rel_posix = os.path.relpath(abs_path, root_dir).replace(
+                "\\", "/"
+            ).lstrip("/")
+            if not rel_posix:
+                continue
+            segments = rel_posix.split("/")
+            if any(not _is_valid_export_name(seg) for seg in segments):
+                continue
+            entries.append((rel_posix, abs_path))
+    entries.sort(key=lambda item: item[0])
+    return entries
+
+
+def iter_codex_zip_stream(
+    root_dir: str,
+    chunk_size: int = CODEX_EXPORT_CHUNK_BYTES,
+    zip64_threshold: int = 0xFFF00000,
+) -> Iterator[bytes]:
+    """Génère un flux ZIP/ZIP64 PKWARE 6.3.x en streaming sans fichier tmp."""
+    read_size = chunk_size if chunk_size and chunk_size > 0 else (
+        CODEX_EXPORT_CHUNK_BYTES
+    )
+    offset = 0
+    cd_entries: List[tuple[bytes, int, int, int, int, int, int, int]] = []
+
+    for arcname, abs_path in collect_codex_export_entries(root_dir):
+        try:
+            fd, fst = _open_regular_file_ro(abs_path, follow_symlinks=False)
+        except (FileNotFoundError, OSError, ValueError):
+            continue
+
+        arc_bytes = arcname.encode("utf-8")
+        dos_time, dos_date = _dos_datetime(fst.st_mtime)
+        ext = os.path.splitext(arcname)[1].lower()
+        method = 0 if ext in CODEX_EXPORT_STORED_EXTS else 8
+        entry_zip64 = fst.st_size >= zip64_threshold
+
+        lfh_offset = offset
+        lfh = _pack_local_file_header(
+            arc_bytes, method, dos_time, dos_date, entry_zip64
+        )
+        offset += len(lfh)
+        yield lfh
+
+        crc = 0
+        uncomp_size = 0
+        comp_size = 0
+        compressor = (
+            zlib.compressobj(level=1, wbits=-zlib.MAX_WBITS)
+            if method == 8
+            else None
+        )
+
+        try:
+            while True:
+                raw = os.read(fd, read_size)
+                if not raw:
+                    break
+                crc = zlib.crc32(raw, crc)
+                uncomp_size += len(raw)
+                if compressor is not None:
+                    out = compressor.compress(raw)
+                    if out:
+                        comp_size += len(out)
+                        offset += len(out)
+                        yield out
+                else:
+                    comp_size += len(raw)
+                    offset += len(raw)
+                    yield raw
+            if compressor is not None:
+                tail = compressor.flush()
+                if tail:
+                    comp_size += len(tail)
+                    offset += len(tail)
+                    yield tail
+        finally:
+            os.close(fd)
+
+        crc32_val = crc & _ZIP32_LIMIT
+        dd_fmt = "<IIQQ" if entry_zip64 else "<IIII"
+        dd = struct.pack(dd_fmt, 0x08074B50, crc32_val, comp_size, uncomp_size)
+        offset += len(dd)
+        yield dd
+
+        cd_entries.append((
+            arc_bytes,
+            dos_time,
+            dos_date,
+            method,
+            crc32_val,
+            comp_size,
+            uncomp_size,
+            lfh_offset,
+        ))
+
+    cd_offset = offset
+    cd_size = 0
+    for entry in cd_entries:
+        cd_rec = _pack_central_dir_record(entry, zip64_threshold)
+        cd_size += len(cd_rec)
+        yield cd_rec
+
+    yield _pack_eocd_records(
+        len(cd_entries), cd_size, cd_offset, zip64_threshold
+    )

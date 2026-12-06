@@ -19,10 +19,13 @@
 	export let userValves = false;
 	$: prefix = userValves ? 'user_valves' : 'valves';
 	$: displaySpec = localizeValvesSchema(valvesSpec, $i18n.language, meta, prefix);
+	$: visibleProperties = Object.keys(displaySpec?.properties ?? {}).filter(
+		(property) => !displaySpec?.properties?.[property]?.hidden
+	);
 </script>
 
-{#if displaySpec && Object.keys(displaySpec?.properties ?? {}).length}
-	{#each Object.keys(displaySpec.properties) as property}
+{#if displaySpec && visibleProperties.length}
+	{#each visibleProperties as property}
 		<div class=" py-0.5 w-full justify-between">
 			<div class="flex w-full justify-between">
 				<div class=" self-center text-xs font-normal">

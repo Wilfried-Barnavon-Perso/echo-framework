@@ -114,16 +114,17 @@
     </table>
 
     <details class="tech-spec" id="dossier-ingenierie">
-      <summary>Dossier d'Ingénierie : Matrice des 19 Conteneurs, IPAM, 10 Volumes, Schéma SQLite v3, Qdrant, Constantes SSOT &amp; Routeurs FastAPI</summary>
+      <summary>Dossier d'Ingénierie : Matrice des 20 Conteneurs, IPAM, 10 Volumes, Schéma SQLite v3, Qdrant, Constantes SSOT &amp; Routeurs FastAPI</summary>
 
-      <h3>1. Plan d'Adressage IPAM &amp; Matrice des 19 Conteneurs</h3>
+      <h3>1. Plan d'Adressage IPAM &amp; Matrice des 20 Conteneurs</h3>
       <p>
-        L'infrastructure s'articule autour de 4 réseaux Docker : <code>bw-universe</code> (<code>10.20.30.0/24</code>),
-        <code>echo-network</code> (<code>10.20.40.0/24</code>), <code>echo-sandbox</code> (<code>10.20.50.0/24</code>)
+        L'infrastructure s'articule autour de 5 réseaux Docker : <code>bw-universe</code> (<code>10.20.30.0/24</code>),
+        <code>echo-network</code> (<code>10.20.40.0/24</code>), <code>echo-sandbox</code> (<code>10.20.50.0/24</code>),
+        <code>echo-client</code> (<code>10.20.60.0/24</code>, bridge <code>br-echo-client</code>)
         et <code>bw-docker</code> (réseau bridge isolé pour le proxy socket Docker).
       </p>
 
-      <h4>1a. Stack Applicative Principale (<code>01-config/stack-echo.yml</code> v6.18.15.1 — 11 services)</h4>
+      <h4>1a. Stack Applicative Principale (<code>01-config/stack-echo.yml</code> v6.31.2.1 — 12 services)</h4>
       <table>
         <thead>
           <tr>
@@ -136,7 +137,7 @@
         <tbody>
           <tr>
             <td><code>echo-webui</code></td>
-            <td><code>echo-network</code> <code>10.20.40.100</code>, <code>echo-sandbox</code> <code>10.20.50.100</code></td>
+            <td><code>echo-network</code> <code>10.20.40.100</code>, <code>echo-sandbox</code> <code>10.20.50.100</code>, <code>echo-client</code> <code>10.20.60.100</code></td>
             <td><code>3000:8080</code>, <code>8020-8024:8020-8024</code></td>
             <td>Cœur ECHO-UI (fork Open WebUI v0.13.2 + package <code>open_webui.echo</code>).</td>
           </tr>
@@ -150,7 +151,13 @@
             <td><code>echo-coding-worker</code></td>
             <td><code>echo-sandbox</code> <code>10.20.50.21</code></td>
             <td>Interne uniquement</td>
-            <td>Sandbox isolée d'exécution Python / Bash et rendu code.</td>
+            <td>Sandbox isolée d'exécution Python / Node.js / Bash, rendu code et terminal PTY local uniquement (<code>term_*</code>).</td>
+          </tr>
+          <tr>
+            <td><code>echo-client</code></td>
+            <td><code>echo-client</code> <code>10.20.60.28</code></td>
+            <td>Interne uniquement</td>
+            <td>Worker client SSH dédié (<code>mode='ssh'</code>, préfixe <code>ssht_*</code>, <code>read_only: true</code>, sans accès hôte).</td>
           </tr>
           <tr>
             <td><code>echo-browser-worker</code></td>
@@ -203,7 +210,7 @@
         </tbody>
       </table>
 
-      <h4>1b. Stack Périmétrique Secure Edge (<code>01-config/bunkerweb-stack.yml</code> v6.5.3.1 — 8 services)</h4>
+      <h4>1b. Stack Périmétrique Secure Edge (<code>01-config/bunkerweb-stack.yml</code> v6.36.0.1 — 8 services)</h4>
       <table>
         <thead>
           <tr>
@@ -218,7 +225,7 @@
             <td><code>bunkerweb</code></td>
             <td><code>bw-universe</code> <code>10.20.30.2</code>, <code>echo-network</code> <code>10.20.40.200</code></td>
             <td><code>80:8080</code>, <code>443:8443</code></td>
-            <td>Frontal WAF / Reverse-Proxy HTTPS <code>bunkerity/bunkerweb:1.6.17</code>.</td>
+            <td>Frontal WAF / Reverse-Proxy HTTPS <code>bunkerity/bunkerweb:1.6.19</code>.</td>
           </tr>
           <tr>
             <td><code>bw-autoconf</code></td>
@@ -271,7 +278,7 @@
         <li><strong>Stack BunkerWeb (2 volumes)</strong> : <code>bw-data</code> (bind sur <code>/opt/ECHO/bunkerweb</code>), <code>bw-db-data</code>.</li>
       </ul>
 
-      <h3>3. Schéma Déclaratif SQLite v3 (<code>echo_db_schema.py</code> v6.18.23.1) &amp; Qdrant</h3>
+      <h3>3. Schéma Déclaratif SQLite v3 (<code>echo_db_schema.py</code> v6.35.5.1) &amp; Qdrant</h3>
       <ul>
         <li><strong><code>identity.db</code> (<code>/app/backend/data/users/{uid}/identity.db</code> — 4 tables)</strong> :
           <ul>
@@ -293,7 +300,7 @@
         <li><strong>Collections Qdrant (<code>EMBEDDING_DIM = 1024</code>, métrique Cosine)</strong> : <code>echo_meta_artifacts</code> (mémoires PACP/PRAC L1/L2) et <code>echo_session_rag</code> (indexation sémantique des tours conversationnels).</li>
       </ul>
 
-      <h3>4. Constantes SSOT de Référence (<code>14-owui-libs/echo_constants.py</code> v6.24.0.1)</h3>
+      <h3>4. Constantes SSOT de Référence (<code>14-owui-libs/echo_constants.py</code> v6.34.0.2)</h3>
       <table>
         <thead>
           <tr>
@@ -388,15 +395,17 @@
 
       <h3>5. Routeurs FastAPI Souverains (<code>echo-webui</code>)</h3>
       <ul>
+        <li><code>/echo/v1/channels</code> (<code>routers/channels_echo.py</code>) : création, invitations, postures <code>Écho #0</code> / <code>Écho #k</code> et interactions privées des Canaux ECHO.</li>
         <li><code>/echo/v1/codex</code> (<code>routers/codex.py</code>) : lecture, édition, gestion Git Dulwich et arborescence du Codex.</li>
-        <li><code>/echo/v1/cognition</code> (<code>routers/cognition.py</code>) : snapshot, flux SSE <code>/{chat_id}/stream</code>, pilotage des sous-agents et file FIFO <code>steer</code>.</li>
+        <li><code>/echo/v1/cognition</code> (<code>routers/cognition.py</code>) : snapshot lecture seule, flux binaire navigateur <code>/{chat_id}/browser-ws</code>, pilotage des sous-agents et file FIFO <code>steer</code>.</li>
         <li><code>/echo/v1/embeds</code> (<code>routers/embeds.py</code>) : ingestion et lecture des médias/fichiers intégrés par session.</li>
         <li><code>/echo/v1/meta-artifacts</code> (<code>routers/meta_artifacts.py</code>) : CRUD et consultation des mémoires PACP/PRAC dans Qdrant.</li>
         <li><code>/echo/v1/skills</code> (<code>routers/skills.py</code>, doublé sur <code>/api/v1/skills</code>) : catalogue et gestion des compétences utilisateur.</li>
+        <li><code>/echo/v1/terminals</code> (<code>routers/terminals.py</code>) : cibles SSH du Coffre, ouverture Local/SSH, verrou d'interaction et clôture des sessions terminales.</li>
         <li><code>/echo/v1/vault</code> (<code>routers/vault.py</code>) : gestion des identités et comptes chiffrés AEAD du Coffre.</li>
         <li><code>/echo/v1/wm</code> (<code>routers/wm.py</code>) : bus WebSocket du Window Manager et proxy sandbox applicatif <code>/echo/v1/wm/app/</code> par ticket HMAC.</li>
         <li><code>/echo/v1/llm-auth</code> (<code>routers/llm_auth.py</code>) : statut, flux OAuth2 PKCE et clés API Google AI Studio (primaire/secondaire).</li>
-        <li><code>/echo/v1/chats</code> (<code>routers/chat_actions.py</code>) : reprise distillée en deux passes vers un nouveau chat (<code>POST /{chat_id}/resume</code>).</li>
+        <li><code>/echo/v1/chats</code> (<code>routers/chat_actions.py</code>) : reprise distillée en deux passes vers un nouveau chat (<code>POST /{chat_id}/resume</code>), fenêtrage et détails paresseux.</li>
         <li><code>/echo/v1/audio</code> (<code>14-owui-libs/echo_audio.py</code>) : pont audio in-process (<code>/transcriptions</code>, <code>/speech</code>, <code>/models</code>, <code>/voices</code>).</li>
       </ul>
     </details>
@@ -407,7 +416,7 @@
       <a href="19_credits.html">19. Crédits &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.24.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.36.3 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

@@ -3,16 +3,16 @@
 """
 title: ECHO Agent Engine
 author: ECHO Framework
-version: 6.23.0.1
+version: 6.33.1.1
 description: Composant système interne : ECHO Agent Engine (Délégation par tranches supervisées & Contrôleur unifié).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.33.1.1: Adoption de ECHO_MODEL_THINKING_LITERAL (couples MODEL_*:level) pour target_model_key dans delegate_to_agent et control_subagents avec renvoi vers tool_advisor.
+# 6.31.0.1: Ajout error_code="missing_context" dans wrap_tool_output de delegate_to_agent.
 # 6.23.0.1: Ajout de cohort_id dans delegate_to_agent (Cohorte légère phx_*) et de allowed_tools dynamique dans control_subagents.
 # 6.19.0.1: Ajout de can_delegate dans delegate_to_agent, filter_type="phalanx" et action handoff (HandoffSpec) dans control_subagents.
 # 6.7.7.1: Alignement sur ECHO_SUBAGENT_CHECKPOINT_TURNS (8) et ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC (120) pour delegate_to_agent et control_subagents.
-# 6.7.1.1: Mise en conformité PAS des prompts et directives.
-# 6.6.30.1: Refactorisation de delegate_to_agent sur EchoSubagentController (tranches supervisées) et création de l'outil unifié control_subagents (fusion des 8 outils de maintenance).
 
 import sys
 from typing import Any, List, Literal, Optional
@@ -25,6 +25,7 @@ from echo_constants import (  # noqa: E402
     ECHO_AUTONOMOUS_MAX_TURNS,
     ECHO_AUTONOMOUS_TIMEOUT_SEC,
     ECHO_MAX_PHALANX_DEPTH,
+    ECHO_MODEL_THINKING_LITERAL,
     ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC,
     ECHO_SUBAGENT_CHECKPOINT_TURNS,
     ECHO_SUBAGENT_CONTEXT,
@@ -73,9 +74,7 @@ class Tools:
         skill_id: Optional[str] = None,
         sub_sid: Optional[str] = None,
         with_context_distillate: bool = False,
-        target_model_key: Optional[
-            Literal["MODEL_ZEPHYR", "MODEL_APOLLO", "MODEL_PROMETHEUS", "MODEL_ATHENA"]
-        ] = None,
+        target_model_key: Optional[ECHO_MODEL_THINKING_LITERAL] = None,
         allowed_tools: Optional[List[str]] = None,
         can_delegate: bool = False,
         cohort_id: Optional[str] = None,
@@ -85,7 +84,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Délègue une tâche à un sous-agent autonome outillé exécuté par tranches supervisées (avec skill_id et sub_sid optionnels)."""
+        """Délègue une tâche à un sous-agent autonome outillé exécuté par tranches supervisées (avec skill_id et sub_sid optionnels). Consulter `tool_advisor` pour adapter le couple `modèle:thinking_level` à la tâche."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = (__user__ or {}).get("id", "system")
         chat_id = __chat_id__ or (__metadata__ or {}).get("chat_id") or ""
@@ -93,7 +92,7 @@ class Tools:
         if not user_id or user_id == "system":
             return wrap_tool_output(
                 text="❌ Contexte utilisateur manquant.",
-                status={"status": "error", "message": "user_id requis"},
+                status={"status": "error", "error_code": "missing_context", "message": "user_id requis"},
             )
 
         parent_ctx = ECHO_SUBAGENT_CONTEXT.get() or {}
@@ -186,9 +185,7 @@ class Tools:
         target_ids: Optional[List[str]] = None,
         filter_type: Literal["all", "agent", "council", "phalanx", "web"] = "all",
         directive: Optional[str] = None,
-        target_model_key: Optional[
-            Literal["MODEL_ZEPHYR", "MODEL_APOLLO", "MODEL_PROMETHEUS", "MODEL_ATHENA"]
-        ] = None,
+        target_model_key: Optional[ECHO_MODEL_THINKING_LITERAL] = None,
         allowed_tools: Optional[List[str]] = None,
         handoff: Optional[HandoffSpec] = None,
         __user__: Optional[dict] = None,
@@ -197,7 +194,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Inspecte, collecte, réoriente (steer), relaie (handoff), relance (resume), met en pause (suspend), stoppe (kill), résume, archive (close) ou purge un ou plusieurs sous-agents."""
+        """Inspecte, collecte, réoriente (steer), relaie (handoff), relance (resume), met en pause (suspend), stoppe (kill), résume, archive (close) ou purge un ou plusieurs sous-agents. Consulter `tool_advisor` pour adapter `modèle:thinking_level` lors d'un `resume`, `steer` ou `handoff`."""
         user_id = (__user__ or {}).get("id", "system")
         chat_id = __chat_id__ or (__metadata__ or {}).get("chat_id") or ""
         return await EchoSubagentController.execute_control_action(

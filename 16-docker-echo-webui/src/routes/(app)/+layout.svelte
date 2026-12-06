@@ -3,6 +3,9 @@
 	import { onMount, onDestroy, tick, getContext } from 'svelte';
 
 import {
+	echoTabOpenRequest,
+	echoVaultTarget,
+	refreshEchoChannels,
 	requestEchoTabOpen,
 	startEchoWmStream,
 	stopEchoWmStream,
@@ -53,6 +56,7 @@ import {
 	import SettingsModal from '$lib/components/chat/SettingsModal.svelte';
 	import ChangelogModal from '$lib/components/ChangelogModal.svelte';
 	import AccountPending from '$lib/components/layout/Overlay/AccountPending.svelte';
+	import NotificationToast from '$lib/components/NotificationToast.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import { loadKeybindings, matchKeybinding, Shortcut } from '$lib/shortcuts';
 	import { canUseTemporaryChats } from '$lib/utils/settings-access';
@@ -62,6 +66,15 @@ import {
 	let loaded = false;
 
 	let handledSettingsUrl = '';
+
+	$: if ($echoTabOpenRequest?.kind === 'echo-vault' && !$page.url.pathname.startsWith('/c/')) {
+		const req = $echoTabOpenRequest;
+		echoTabOpenRequest.set(null);
+		if (req.payload?.openSchema) {
+			echoVaultTarget.set({ openSchema: req.payload.openSchema, ts: Date.now() });
+		}
+		void goto('/workspace/vault');
+	}
 
 	const clearChatInputStorage = () => {
 		const chatInputKeys = Object.keys(localStorage).filter((key) => key.startsWith('chat-input'));
@@ -444,7 +457,7 @@ import {
 			const detail = (event as CustomEvent<{ chatId?: string; kind?: EchoTabKind; payload?: Record<string, any> }>)?.detail;
 			if (!detail?.kind) return;
 			const cid = detail.chatId || $chatId || '';
-			if (!cid) return;
+			if (!cid && detail.kind !== 'echo-vault') return;
 			requestEchoTabOpen(cid, detail.kind, detail.payload);
 		};
 		window.addEventListener('echo:open-tab', handleEchoOpenTab);
@@ -515,6 +528,60 @@ import {
 		// [ECHO-V6-HOOK] Flux SSE Window Manager centralisé (jauge contextuelle, onglets, navigateur, Canvas)
 		startEchoWmStream(() => $chatId);
 		startEchoEdgeEmbedding(() => $mobile);
+		void refreshEchoChannels();
+
+		const onEchoChannelInvite = (event: Event) => {
+			const detail = (event as CustomEvent)?.detail ?? {};
+			const action = String(detail.action ?? 'invited');
+			const title = String(detail.title ?? 'Canal ECHO');
+			const actor = String(detail.invited_by_name ?? 'Un participant');
+
+			let content = '';
+			if (action === 'invited') {
+				content = `${actor} vous invite dans le canal.`;
+				try {
+					const audio = new Audio('/audio/echo-hey.mp3');
+					void audio.play().catch(() => {});
+				} catch {
+					// Ignore audio autoplay block
+				}
+			} else if (action === 'declined') {
+				content = `${actor} a refusé l'invitation.`;
+			} else if (action === 'removed') {
+				content = 'Vous avez été retiré de ce canal.';
+				if ($chatId && detail.channel_id === $chatId) {
+					void goto('/');
+				}
+			} else if (action === 'deleted') {
+				content = 'Le canal a été supprimé.';
+				if ($chatId && detail.channel_id === $chatId) {
+					void goto('/');
+				}
+			}
+
+			if (content) {
+				toast.custom(NotificationToast as any, {
+					componentProps: {
+						onClick: () => {
+							if (action === 'invited') {
+								showSidebar.set(true);
+							} else if (action === 'declined' && detail.channel_id) {
+								void goto(`/c/${detail.channel_id}`);
+							}
+						},
+						title,
+						content,
+						playSound: false
+					},
+					duration: 15000,
+					unstyled: true
+				});
+			}
+		};
+		window.addEventListener('echo:channel-invite', onEchoChannelInvite);
+		cleanupChannelInvite = () => {
+			window.removeEventListener('echo:channel-invite', onEchoChannelInvite);
+		};
 
 		loaded = true;
 	});
@@ -523,8 +590,13 @@ import {
 	let cleanupEchoOpenTab: (() => void) | null = null;
 	let cleanupCodexAnchor: (() => void) | null = null;
 	let cleanupKeydown: (() => void) | null = null;
+	let cleanupChannelInvite: (() => void) | null = null;
 
 	onDestroy(() => {
+		if (cleanupChannelInvite) {
+			cleanupChannelInvite();
+			cleanupChannelInvite = null;
+		}
 		if (cleanupKeydown) {
 			cleanupKeydown();
 			cleanupKeydown = null;

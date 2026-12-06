@@ -1,7 +1,7 @@
 ---
 domain_id: strategic_planner
-version: 6.24.0.1
-updated_at: 2026-11-26
+version: 6.36.1.1
+updated_at: 2026-12-06
 name: Planification Stratégique & Suivi Tactique
 description: Conception de plans d'action (MODEL_PROMETHEUS), audit contradictoire, amorçage par validation utilisateur et pointage tactique des tâches (MODEL_APOLLO) adossés au workspace plans du Codex.
 tools: [build_plan, read_plan, update_plan, update_tasks, process_plan, close_plan, delete_plan, analyze_plan]
@@ -10,14 +10,20 @@ keywords: [plan, planification, stratégie, tâches, tasks, roadmap, plans, max_
 
 # MANUEL OPÉRATIONNEL : PLANIFICATION STRATÉGIQUE (`strategic_planner`)
 
-## 1. MACHINE À ÉTATS & CYCLE DE VIE DU PLAN
+## 1. ARBITRAGE, MACHINE À ÉTATS & CYCLE DE VIE DU PLAN
+- **Arbitrage `/plan` vs `build_plan` vs `manage_ui_tasks`** :
+  - **Commande `/plan`** : Interdit tout outil modificateur (y compris `build_plan`) — Le Modèle DOIT rédiger le plan formel directement dans sa réponse et attendre la validation de L'Utilisateur.
+  - **`build_plan` (`strategic_planner`)** : Chantier complexe multi-étapes nécessitant un suivi tactique durable et versionné dans le Codex (`plans`).
+  - **`manage_ui_tasks`** : Checklist visuelle légère affichée dans le chat pour une tâche ponctuelle sans fichier persistant.
+- **Guidage UI** : L'Utilisateur peut consulter l'historique des révisions ou supprimer un plan hors exécution dans **`Codex & Fichiers → Plans [RO]`**, et régler la profondeur des sous-tâches (`1..5`, défaut `3`) via **`+` → `Outils` → icône `Vannes`** d'**`ECHO Strategic Planner`** (cliquer sur **`Par défaut`** → **`Sur mesure`** → **`Enregistrer`**).
+
 Le Planificateur Stratégique génère, versionne sous Git et maintient deux fichiers couplés dans le workspace dédié `plans` du Codex (indexés dans le Registre Unifié sous `resource_type="plan"`) :
 1. **Fichier de Stratégie** : `{plan_id}_{slug}.md` (Objectif, architecture, phases).
 2. **Fichier des Tâches** : `tasks_{plan_id}_{slug}.md` (Checklist tactique).
 
-Modèles, profondeurs et timeouts SSOT :
-- `build_plan` et `analyze_plan` (`override_thinking="high"`) s'exécutent sous `MODEL_PROMETHEUS` ; `update_plan` et `update_tasks` s'exécutent sous `MODEL_APOLLO`.
-- Timeout par appel LLM : **`180s`** (`PLANNER_TIMEOUT`). Profondeur hiérarchique maximale par défaut : **`MAX_PLAN_DEPTH = 3`**.
+Modèles, profondeurs et timeouts :
+- `build_plan` et `analyze_plan` s'exécutent sous `MODEL_PROMETHEUS` (effort `high`), tandis que `update_plan` et `update_tasks` s'exécutent sous `MODEL_APOLLO` (effort nominal `medium`).
+- Timeout par appel LLM : **`180s`**. Profondeur hiérarchique maximale par défaut : **`3`**.
 
 ### Séquence Opérationnelle Impérative
 1. **Création (`proposed`)** :
@@ -50,7 +56,7 @@ Modèles, profondeurs et timeouts SSOT :
 - `update_plan(plan_id, instructions)` : Réécrit la stratégie et les tâches d'un plan au statut `'proposed'` selon `instructions`.
 
 ### 2.3 `process_plan(plan_id, user_already_validated=False)`
-- Fait transiter un plan `'proposed'` vers `'executing'` (modale de confirmation en interactif si `user_already_validated=False` ; transition directe automatique en contexte headless/automatisation).
+- Fait transiter un plan `'proposed'` vers `'executing'` (modale de confirmation en interactif si `user_already_validated=False`, avec délai SSOT de **`300s`** borné à `10..600s` et retour `error_code="user_refused"` en cas de refus ou d'expiration ; transition directe automatique en contexte headless/automatisation).
 
 ### 2.4 `update_tasks(plan_id, instructions)`
 Outil exclusif pour modifier le statut des tâches dans `tasks_{plan_id}_{slug}.md` sans altérer la stratégie globale.
@@ -78,4 +84,5 @@ Outil exclusif de clôture formelle d'un plan (`plan_id`).
 - **Gatekeeper 2 (Interdiction de Bypass)** : Il est **ABSOLUMENT INTERDIT** d'utiliser `update_plan` ou `edit_codex` pour modifier manuellement `status:` dans le frontmatter YAML. Seul `process_plan` est habilité à passer un plan à `'executing'`, et seul `close_plan` est habilité à le clôturer vers un statut terminal.
 - **Rejet sur Troncature (`output_truncated_max_tokens`)** : Sur `build_plan`, `update_plan` et `update_tasks`, toute réponse modèle tronquée (`finishReason="MAX_TOKENS"`) est rejetée avec `error_code="output_truncated_max_tokens"` sans modifier les fichiers du plan.
 - **Verrouillage Post-Clôture** : Une fois le plan clôturé (`success`, `partial`, `failed`, `abandoned`), toute modification via `update_plan`, `update_tasks` ou nouvelle clôture via `close_plan` est **ABSOLUMENT INTERDITE**.
-- **Comportement Headless / Automatisation** : En contexte Sous-Agent ou automatisation planifiée, `process_plan` court-circuite la modale interactive et passe automatiquement le plan à `'executing'` même si `user_already_validated=False`.
+- **Codes d'erreur déterministes (`error_code`)** : `plan_not_found` (identifiant de plan introuvable), `invalid_status` (état incompatible avec l'opération), `plan_already_closed` (modification ou clôture sur un plan déjà terminal), `action_forbidden` (action interdite sur cet état), `empty_summary` (`execution_summary` vide à la clôture), `output_truncated_max_tokens` (sortie modèle tronquée) et `user_refused` (refus ou expiration de la modale de confirmation `process_plan`).
+- **Hygiène Anti-Accumulation des Plans** : Lorsque L'Utilisateur demande des ajustements sur un plan au statut `'proposed'`, Le Modèle **DOIT** réviser le plan existant via `update_plan` plutôt que de créer un nouveau plan redondant via `build_plan`. Lorsqu'un plan au statut `'proposed'` ou `'abandoned'` devient caduc, Le Modèle **DOIT** le purger via `delete_plan(plan_id)` afin d'éviter toute accumulation d'artefacts obsolètes dans le workspace `plans`.

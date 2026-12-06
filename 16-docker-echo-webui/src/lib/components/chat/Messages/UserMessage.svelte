@@ -10,6 +10,7 @@
 
 	import { models, settings } from '$lib/stores';
 	import { user as _user } from '$lib/stores';
+	import { echoActiveChannelStates } from '$lib/stores/echo';
 	import {
 		copyToClipboard as _copyToClipboard,
 		createMessageSyncTracker,
@@ -72,6 +73,31 @@
 	$: canBranch = ![...selectedModels, ...(message.models ?? [])].some((id) =>
 		id.startsWith('agent:')
 	);
+	$: channelSpeaker =
+		typeof message?.meta?.channel_speaker === 'object' && message?.meta?.channel_speaker !== null
+			? message.meta.channel_speaker
+			: null;
+	$: isChannelMessage = Boolean(
+		channelSpeaker ||
+			message?.meta?.speaker_role_label ||
+			message?.meta?.echo_number !== undefined
+	);
+	$: speakerGender =
+		channelSpeaker?.gender ??
+		message?.meta?.speaker_gender ??
+		message?.user?.gender ??
+		author?.gender ??
+		'';
+	$: speakerGenderBadge =
+		speakerGender === 'F' ? '♀' : speakerGender === 'M' ? '♂' : speakerGender === 'X' ? '⚧' : '';
+	$: speakerRoleLabel =
+		channelSpeaker?.role_label ??
+		channelSpeaker?.role ??
+		message?.meta?.speaker_role_label ??
+		'';
+	$: isMasterSpeaker =
+		speakerRoleLabel.toLowerCase().includes('maître') ||
+		speakerRoleLabel.toLowerCase().includes('master');
 	$: authorId = message.user_id || message.user?.id || user?.id;
 	$: author =
 		message.user?.id === authorId
@@ -82,7 +108,23 @@
 					? user
 					: null;
 	$: isOwn = Boolean($_user?.id && authorId === $_user.id);
-	$: authorName = author?.name || $i18n.t('Unknown User');
+	$: channelMember =
+		isChannelMessage && chatId && authorId
+			? ($echoActiveChannelStates[chatId]?.members?.find((m) => m.user_id === authorId) ?? null)
+			: null;
+	$: authorAvatarSrc =
+		isOwn && $_user?.profile_image_url
+			? $_user.profile_image_url
+			: channelMember?.profile_image_url
+				? channelMember.profile_image_url
+				: authorId
+					? `${WEBUI_API_BASE_URL}/users/${authorId}/profile/image`
+					: `${WEBUI_BASE_URL}/static/favicon.png`;
+	$: authorName =
+		channelSpeaker?.name ||
+		(typeof message?.meta?.channel_speaker === 'string' ? message.meta.channel_speaker : '') ||
+		author?.name ||
+		$i18n.t('Unknown User');
 	let timerExpanded = false;
 	$: {
 		const next = syncClonedMessage(history?.messages?.[messageId], syncTracker);
@@ -164,7 +206,7 @@
 	id="message-{message.id}"
 	style="scroll-margin-top: 3rem;"
 >
-	{#if !compactPreview && (!($settings?.chatBubble ?? true) || !isOwn) && !(message?.meta?.internal === true && message?.meta?.type === 'subagent') && !(message?.meta?.internal === true && message?.meta?.type === 'timer')}
+	{#if !compactPreview && (isChannelMessage || !($settings?.chatBubble ?? true) || !isOwn) && !(message?.meta?.internal === true && message?.meta?.type === 'subagent') && !(message?.meta?.internal === true && message?.meta?.type === 'timer')}
 		<div
 			class="shrink-0 me-2 {($settings?.chatBubble ?? true) ? 'mt-6' : 'hidden @lg:flex mt-0.5'}"
 		>
@@ -173,10 +215,15 @@
 			https://docs.openwebui.com/license. -->
 			<ProfilePreview user={{ id: authorId, name: authorName }}>
 				<ProfileImage
-					src={authorId
-						? `${WEBUI_API_BASE_URL}/users/${authorId}/profile/image`
-						: `${WEBUI_BASE_URL}/static/favicon.png`}
-					className={'size-7 user-message-profile-image'}
+					src={authorAvatarSrc}
+					className={'size-7 user-message-profile-image ' +
+						(isChannelMessage
+							? speakerGender === 'F'
+								? 'ring-2 ring-pink-400/70'
+								: speakerGender === 'M'
+									? 'ring-2 ring-sky-400/70'
+									: 'ring-2 ring-violet-400/60'
+							: '')}
 				/>
 			</ProfilePreview>
 		</div>
@@ -188,16 +235,34 @@
 			? ''
 			: 'pl-1'}"
 	>
-		{#if !compactPreview && (!($settings?.chatBubble ?? true) || !isOwn) && !(message?.meta?.internal === true && message?.meta?.type === 'subagent') && !(message?.meta?.internal === true && message?.meta?.type === 'timer')}
+		{#if !compactPreview && (isChannelMessage || !($settings?.chatBubble ?? true) || !isOwn) && !(message?.meta?.internal === true && message?.meta?.type === 'subagent') && !(message?.meta?.internal === true && message?.meta?.type === 'timer')}
 			<div
 				class={($settings?.chatBubble ?? true)
-					? 'mb-1 ps-2 text-xs text-gray-400 dark:text-gray-500'
-					: ''}
+					? 'mb-1 ps-2 flex flex-wrap items-center gap-1.5 text-xs text-gray-400 dark:text-gray-500'
+					: 'flex flex-wrap items-center gap-1.5'}
 			>
 				{#if $settings?.chatBubble ?? true}
-					{authorName}
+					<span class="font-medium text-gray-600 dark:text-gray-300">{authorName}</span>
 				{:else}
-					<Name>{isOwn && !$settings.showUsername ? $i18n.t('You') : authorName}</Name>
+					<Name>{isOwn && !$settings.showUsername && !isChannelMessage ? $i18n.t('You') : authorName}</Name>
+				{/if}
+				{#if isChannelMessage && speakerGenderBadge}
+					<span
+						class="text-[0.6875rem] {speakerGender === 'F'
+							? 'text-pink-500'
+							: speakerGender === 'M'
+								? 'text-sky-500'
+								: 'text-violet-400'}"
+					>
+						{speakerGenderBadge}
+					</span>
+				{/if}
+				{#if isChannelMessage && speakerRoleLabel}
+					<span
+						class="inline-flex items-center gap-0.5 rounded-full bg-gray-100 px-1.5 py-0.5 text-[0.625rem] font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300"
+					>
+						{#if isMasterSpeaker}👑{/if}{speakerRoleLabel}
+					</span>
 				{/if}
 			</div>
 		{/if}
@@ -527,7 +592,7 @@
 								class="{compactPreview ? '' : 'hover-reveal'} {($settings?.chatBubble ?? true) &&
 								isOwn
 									? 'mr-1'
-									: 'ml-1 shrink-0 whitespace-nowrap'} text-[0.6875rem] tabular-nums text-gray-400 dark:text-gray-600 select-none"
+									: 'ml-1 shrink-0 whitespace-nowrap'} text-xs tabular-nums text-gray-400 dark:text-gray-600 select-none"
 							>
 								{formatMessageTimestamp(message.timestamp * 1000, $i18n.language)}
 							</time>
@@ -539,7 +604,7 @@
 							<div class="flex self-center" dir="ltr">
 								<button
 									aria-label={$i18n.t('Previous message')}
-									class="self-center inline-flex size-7 shrink-0 items-center justify-center p-1.5 hover:bg-black/5 dark:hover:bg-white/5 dark:hover:text-gray-400 hover:text-gray-600 rounded-md transition previous-message-button"
+									class="self-center inline-flex size-7 max-md:size-8 shrink-0 items-center justify-center p-1.5 hover:bg-black/5 dark:hover:bg-white/5 dark:hover:text-gray-400 hover:text-gray-600 rounded-md transition previous-message-button"
 									on:click={() => {
 										showPreviousMessage(message);
 									}}
@@ -595,7 +660,7 @@
 
 								<button
 									aria-label={$i18n.t('Next message')}
-									class="self-center inline-flex size-7 shrink-0 items-center justify-center p-1.5 hover:bg-black/5 dark:hover:bg-white/5 dark:hover:text-gray-400 hover:text-gray-600 rounded-md transition next-message-button"
+									class="self-center inline-flex size-7 max-md:size-8 shrink-0 items-center justify-center p-1.5 hover:bg-black/5 dark:hover:bg-white/5 dark:hover:text-gray-400 hover:text-gray-600 rounded-md transition next-message-button"
 									on:click={() => {
 										showNextMessage(message);
 									}}
@@ -610,7 +675,7 @@
 							<button
 								class="{($settings?.highContrastMode ?? false)
 									? ''
-									: 'hover-reveal'} inline-flex size-7 shrink-0 items-center justify-center p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-lg dark:hover:text-gray-400 hover:text-gray-600 transition edit-user-message-button"
+									: 'hover-reveal'} inline-flex size-7 max-md:size-8 shrink-0 items-center justify-center p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-lg dark:hover:text-gray-400 hover:text-gray-600 transition edit-user-message-button"
 								aria-label={$i18n.t('Edit')}
 								bind:this={editButtonElement}
 								on:click={() => {
@@ -627,7 +692,7 @@
 							<button
 								class="{($settings?.highContrastMode ?? false)
 									? ''
-									: 'hover-reveal'} inline-flex size-7 shrink-0 items-center justify-center p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-lg dark:hover:text-gray-400 hover:text-gray-600 transition"
+									: 'hover-reveal'} inline-flex size-7 max-md:size-8 shrink-0 items-center justify-center p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-lg dark:hover:text-gray-400 hover:text-gray-600 transition"
 								aria-label={$i18n.t('Copy')}
 								on:click={() => {
 									copyToClipboard(message.content);
@@ -645,7 +710,7 @@
 									aria-label={$i18n.t('Delete')}
 									class="{($settings?.highContrastMode ?? false)
 										? ''
-										: 'hover-reveal'} inline-flex size-7 shrink-0 items-center justify-center p-1.5 rounded-lg dark:hover:text-gray-400 hover:text-gray-600 transition"
+										: 'hover-reveal'} inline-flex size-7 max-md:size-8 shrink-0 items-center justify-center p-1.5 rounded-lg dark:hover:text-gray-400 hover:text-gray-600 transition"
 									on:click={(e) => {
 										if (e.shiftKey) {
 											deleteMessageHandler();
@@ -665,7 +730,7 @@
 							<div class="flex self-center" dir="ltr">
 								<button
 									aria-label={$i18n.t('Previous message')}
-									class="self-center inline-flex size-7 shrink-0 items-center justify-center p-1.5 hover:bg-black/5 dark:hover:bg-white/5 dark:hover:text-gray-400 hover:text-gray-600 rounded-md transition previous-message-button"
+									class="self-center inline-flex size-7 max-md:size-8 shrink-0 items-center justify-center p-1.5 hover:bg-black/5 dark:hover:bg-white/5 dark:hover:text-gray-400 hover:text-gray-600 rounded-md transition previous-message-button"
 									on:click={() => {
 										showPreviousMessage(message);
 									}}
@@ -721,7 +786,7 @@
 
 								<button
 									aria-label={$i18n.t('Next message')}
-									class="self-center inline-flex size-7 shrink-0 items-center justify-center p-1.5 hover:bg-black/5 dark:hover:bg-white/5 dark:hover:text-gray-400 hover:text-gray-600 rounded-md transition next-message-button"
+									class="self-center inline-flex size-7 max-md:size-8 shrink-0 items-center justify-center p-1.5 hover:bg-black/5 dark:hover:bg-white/5 dark:hover:text-gray-400 hover:text-gray-600 rounded-md transition next-message-button"
 									on:click={() => {
 										showNextMessage(message);
 									}}

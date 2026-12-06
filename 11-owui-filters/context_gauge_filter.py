@@ -4,16 +4,16 @@
 """
 title: ECHO Context Gauge Filter
 author: Wilfried BARNAVON
-version: 6.3.0.1
+version: 6.35.1.1
 description: Filtre Inlet/Outlet (Priorité 40) diffusant les métriques contextuelles vers la jauge Svelte.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.35.1.1: Suppression de la Valve show_context_metrics et passage de priority en json_schema_extra={"hidden": True}.
+# 6.29.1.1: Propagation explicite de tenant_id vers EchoUI.deploy_context_gauge.
 # 6.3.0.1: Transition vers la jauge SvelteKit native via diffusion SSE et CustomEvent léger.
 # 5.231.55.1: Réétagement de la priorité à 40 (avant user_native_context_filter à 50).
 # 5.231.28.1: Transmission de compaction_count et compacted_turns au HUD contextuel en Inlet, Outlet et Cold-Start.
-# 5.231.24.1: Initialisation baseline des quotas et du contexte à l'Inlet du tour 1 pour calcul différentiel immédiat.
-# 5.231.15.1: Alignement sur le calcul unifié d'empreinte capacitaire et la sanctuarisation de promptTokenCount.
 
 import sys
 from typing import Any, Dict, Optional
@@ -34,12 +34,8 @@ class Filter:
     class Valves(BaseModel):
         priority: int = Field(
             default=40,
-            hidden=True,
+            json_schema_extra={"hidden": True},
             description="Priorité d'exécution (40 = avant user_native_context_filter à 50).",
-        )
-        show_context_metrics: bool = Field(
-            default=True,
-            description="Active le HUD contextuel de tokens et de quotas.",
         )
 
     def __init__(self):
@@ -103,6 +99,7 @@ class Filter:
             user_email=quota_snap.get("user_email"),
             user_tier=quota_snap.get("user_tier"),
             project_id=quota_snap.get("project_id"),
+            tenant_id=quota_snap.get("tenant_id"),
             auth_sources=quota_snap.get("auth_sources"),
             quota_fraction=quota_snap.get("quota_fraction", 1.0),
             quota_reset=quota_snap.get("quota_reset", "N/A"),
@@ -133,7 +130,7 @@ class Filter:
         __request__: Optional[Any] = None,
     ) -> dict:
         """Déploie à l'entrée le HUD en mode attente (is_pending=True) avec les métriques du tour précédent."""
-        if not self.valves.show_context_metrics or not __event_emitter__:
+        if not __event_emitter__:
             return body
 
         try:
@@ -184,7 +181,7 @@ class Filter:
         __request__: Optional[Any] = None,
     ) -> dict:
         """Met à jour à la sortie le HUD avec les stats fraîches générées par l'orchestrateur (is_pending=False)."""
-        if not self.valves.show_context_metrics or not __event_emitter__:
+        if not __event_emitter__:
             return body
 
         try:

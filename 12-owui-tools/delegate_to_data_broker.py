@@ -3,16 +3,16 @@
 """
 title: ECHO Delegate to Data Broker
 author: ECHO
-version: 6.23.0.1
+version: 6.31.0.1
 description: Délégation de collecte de données externes structurées au Data Broker autonome.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code PAS dans ask_data_broker.
 # 6.23.0.1: Ajout de sub_sid, cohort_id, allowed_tools et propagation hiérarchique (parent_sid, group_id, depth+1) dans ask_data_broker.
 # 6.11.0.1: Exposition de upload_file_to_drive dans la liste allowed du Data Broker.
 # 6.7.7.1: Passage de ask_data_broker sur ECHO_SUBAGENT_CHECKPOINT_TURNS (8) et ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC (120).
 # 6.7.1.1: Délégation directe de ask_data_broker via EchoSubagentController.run_or_resume (engine="data_broker").
-# 5.233.0.1: Généralisation de l'encapsulation @echo_tool sur ask_data_broker.
 from pydantic import BaseModel, Field
 from typing import Any, List, Optional
 import sys
@@ -23,7 +23,7 @@ from echo_constants import (  # noqa: E402
     ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC,
     ECHO_SUBAGENT_CONTEXT,
 )
-from echo_core import echo_tool  # noqa: E402
+from echo_core import echo_tool, wrap_tool_output  # noqa: E402
 from echo_events import EchoEvents  # noqa: E402
 from echo_paths import sanitize_echo_id  # noqa: E402
 from echo_prompts import SYS_BROKER_DELEGATE  # noqa: E402
@@ -58,10 +58,13 @@ class Tools:
         __metadata__: dict = {},
         __event_emitter__: Any = None,
         __event_call__: Any = None
-    ) -> str:
+    ) -> dict:
         """Délègue la collecte multi-sources de données externes (MCP et Web) à l'Agent Data Broker."""
         if not __user__:
-            return "Erreur : contexte OWUI manquant."
+            return wrap_tool_output(
+                text="❌ Erreur : contexte OWUI manquant.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
 
         events = EchoEvents(__event_emitter__, __event_call__)
 
@@ -127,10 +130,27 @@ class Tools:
                 __event_emitter__=__event_emitter__,
                 __event_call__=__event_call__,
             )
+            r_st = (
+                str((result.get("status") or {}).get("status") or "success")
+                if isinstance(result, dict)
+                else "success"
+            )
+            if r_st == "error":
+                await events.status("❌ Data Broker : Échec de la collecte.", done=True)
+                return result
+            if r_st == "checkpoint":
+                await events.status("⏸️ Data Broker : Point de contrôle atteint.", done=True)
+                return result
             await events.status("✅ Data Broker : Collecte terminée.", done=True)
             if isinstance(result, dict) and "text" in result:
                 result["text"] = f"Rapport du Data Broker :\n{result['text']}"
                 return result
-            return f"Rapport du Data Broker :\n{result}"
+            return wrap_tool_output(
+                text=f"Rapport du Data Broker :\n{result}",
+                status={"status": "success", "sub_sid": sid},
+            )
         except Exception as e:
-            return f"Erreur lors de la délégation au Data Broker : {str(e)}"
+            return wrap_tool_output(
+                text=f"❌ Erreur lors de la délégation au Data Broker : {str(e)}",
+                status={"status": "error", "error_code": "broker_exception", "sub_sid": sid},
+            )

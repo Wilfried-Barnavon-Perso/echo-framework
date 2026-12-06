@@ -1,4 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+	if (typeof (globalThis as any).window === 'undefined') {
+		(globalThis as any).window = { addEventListener: () => {} };
+	}
+});
+vi.mock('$app/environment', () => ({ browser: true }));
+
+import { serializeChatView } from '$lib/stores/chatViewStates';
 import {
 	activateTab,
 	emptyTabs,
@@ -65,5 +74,62 @@ describe('opening a tab in the side panel', () => {
 		const state = openTabInSidePanel(emptyTabs(), sideTab('side-1'));
 		expect(state.groups).toHaveLength(1);
 		expect(state.activeId).toBe('side-1');
+	});
+});
+
+describe('serializeChatView terminal persistence', () => {
+	const ALLOWED_TAB_KEYS = new Set([
+		'id',
+		'kind',
+		'label',
+		'terminalId',
+		'terminalNumber',
+		'chatId',
+		'sideChatNumber',
+		'path',
+		'page',
+		'sessionId',
+		'directory',
+		'terminalMode',
+		'terminalAccountId',
+		'terminalTarget',
+		'agentLocked'
+	]);
+
+	it('excludes terminal tabs without sessionId and keeps terminal tabs with sessionId without extra fields', () => {
+		let panels = setMainChatTab(emptyTabs(), true);
+		panels = openTab(panels, {
+			id: 'term-orphan',
+			kind: 'terminal',
+			label: 'Terminal',
+			terminalId: 'echo-coding-worker',
+			terminalMode: 'local'
+		});
+		panels = openTab(panels, {
+			id: 'term-valid',
+			kind: 'terminal',
+			label: 'SSH Prod',
+			terminalId: 'echo-coding-worker',
+			sessionId: 'term_abc123',
+			terminalMode: 'ssh',
+			terminalAccountId: 'prod',
+			terminalTarget: 'ubuntu@10.0.0.10:22',
+			agentLocked: true
+		});
+
+		const serialized = serializeChatView({
+			schemaVersion: 1,
+			selectedTerminalId: 'echo-coding-worker',
+			panels
+		});
+
+		expect(serialized.panels.tabs.map((t) => t.id)).toEqual([mainChatTabId, 'term-valid']);
+		const kept = serialized.panels.tabs.find((t) => t.id === 'term-valid')!;
+		expect(kept.sessionId).toBe('term_abc123');
+		expect(kept.terminalMode).toBe('ssh');
+		expect(kept.agentLocked).toBe(true);
+		for (const key of Object.keys(kept)) {
+			expect(ALLOWED_TAB_KEYS.has(key)).toBe(true);
+		}
 	});
 });

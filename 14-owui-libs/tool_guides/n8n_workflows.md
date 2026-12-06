@@ -1,7 +1,7 @@
 ---
 domain_id: n8n_workflows
-version: 6.24.1.1
-updated_at: 2026-11-26
+version: 6.31.7.1
+updated_at: 2026-12-01
 name: Orchestration & Automatisation N8N
 description: Conception déléguée (N8N Grapher Prometheus), recherche Hub N8N, gestion de templates globaux, exécution éphémère Oneshot et déploiement de Daemons persistants.
 tools: [manage_n8n_template, manage_n8n_workflow, n8n_hub, query_n8n_documentation, delegate_to_n8n_grapher]
@@ -13,7 +13,7 @@ keywords: [n8n, workflow, automatisation, daemon, oneshot, template, grapher, hu
 ## 1. RÈGLES D'ARCHITECTURE N8N ECHO & DÉLÉGATION AU GRAPHER
 
 ### 1.1 Règle Critique de Délégation (`delegate_to_n8n_grapher`)
-- **Contrainte d'environnement** : Autorisé pour l'Orchestrateur principal et les supérieurs hiérarchiques `can_delegate=True` (`Stratège` / `Capitaine` avec `depth < ECHO_MAX_PHALANX_DEPTH = 3`, propageant automatiquement `parent_sid`, `group_id` et `depth + 1`). **ABSOLUMENT INTERDIT** depuis un `Hoplite` feuille (`can_delegate=False`).
+- **Contrainte d'environnement** : Autorisé pour l'Orchestrateur et les supérieurs `can_delegate=True` (`depth < 3`), **ABSOLUMENT INTERDIT** aux exécutants feuilles (`can_delegate=False`).
 - Dès qu'un workflow demandé **dépasse 2 nœuds**, nécessite du mocking, une gestion de payloads volumineux ou des tests en Sandbox, Le Modèle principal (ou le supérieur `can_delegate=True`) **DOIT IMPÉRATIVEMENT** déléguer la tâche à `delegate_to_n8n_grapher(instructions, sub_sid=None, cohort_id=None, allowed_tools=None)` (`MODEL_PROMETHEUS`, exécuté par **tranches coopératives de 8 tours d'outils / 120s** sous session `thread_n8n_<hex8>`, reprenable via `control_subagents(..., filter_type="agent")`) :
   - `sub_sid` (`Optional[str]`) : Identifiant explicite optionnel pour nommer ou reprendre la session N8N Grapher.
   - `cohort_id` (`Optional[str]`) : Rattache la session à une Cohorte légère (`phx_<id>`) lorsqu'elle est invoquée hors d'un groupe hiérarchique parent.
@@ -25,14 +25,14 @@ keywords: [n8n, workflow, automatisation, daemon, oneshot, template, grapher, hu
 - Les blocs `"credentials"` N8N natifs et les en-têtes d'authentification codés en dur (`Authorization`, `Cookie`, `X-API-Key`, `Api-Key`, `Token`) sont **ABSOLUMENT INTERDITS** et bloqués par `manage_n8n_workflow(action="prepare"|"update", ...)`.
 - **Procédure obligatoire pour l'authentification dans N8N** :
   1. Vérifier les secrets existants via `list_identities(service="n8n_workflows")`.
-  2. Si le secret est manquant, Le Modèle principal DOIT le demander à L'Utilisateur via `ask_user_input` puis l'enregistrer via `manage_identity(action="add", service="n8n_workflows", account_id="NOM_CLE", credentials_json='{"description": "...", "value": "..."}')`.
-  3. Dans le JSON du workflow N8N (ex: nœud HTTP Request), injecter la macro **`__ECHO_SECRET_<KEY>__`** où `<KEY>` respecte strictement la regex `^[A-Z0-9_]+$`. Le Système substitue automatiquement la valeur déchiffrée du Vault à l'exécution et bloque tout workflow contenant une macro non résolue ou malformée.
+  2. Si le secret est manquant, conformément au MPSI (interdiction absolue de collecter un secret en clair dans le chat ou via `ask_user_input`), Le Modèle DOIT inviter L'Utilisateur à l'enregistrer dans **`Espace de travail → Coffre & Identité → Secrets de Workflows n8n`** en renseignant un simple **Identifiant court** (`ex: stripe, notion`, converti automatiquement en majuscules `NOM_CLE` respectant `^[A-Z0-9_]+$`), son rôle et sa valeur secrète.
+  3. Injecter la macro **`__ECHO_SECRET_<KEY>__`** dans le JSON du workflow (ex: nœud HTTP Request), où `<KEY>` respecte strictement la regex `^[A-Z0-9_]+$`. Le Système substitue automatiquement la valeur déchiffrée du Vault à l'exécution et bloque tout workflow contenant une macro non résolue ou malformée.
 
 ### 1.3 Écriture de Fichiers et Rapports (`__ECHO_DOWNLOAD_DIR__`)
 - Les nœuds Webhook entrants sont inutilisables dans cette infrastructure isolée.
 - Si un workflow (Oneshot asynchrone ou Daemon) produit un fichier ou un rapport, tout nœud d'écriture sur disque (`Write Binary File` ou `Read/Write Files from Disk` en mode `write`) **DOIT STRICTEMENT** cibler le chemin :
   `__ECHO_DOWNLOAD_DIR__/nom_du_fichier.ext`
-- Tout chemin relatif ou ne commençant pas par `__ECHO_DOWNLOAD_DIR__/` est rejeté par `manage_n8n_workflow(action="prepare"|"update", ...)`. Tout fichier produit dans ce répertoire est ingéré automatiquement dans le Registre Unifié de la session (plafond d'ingestion asynchrone fixé à **64 Ko**, avec filtrage intra-graphe).
+- Tout chemin relatif ou ne commençant pas par `__ECHO_DOWNLOAD_DIR__/` est rejeté par `manage_n8n_workflow(action="prepare"|"update", ...)`. Les fichiers produits dans ce répertoire sont automatiquement enregistrés dans le Registre Unifié de la session (injection directe limitée à **64 Ko** ; au-delà de 64 Ko, les fichiers restent enregistrés et lisibles via `query_registry` et les outils fichiers sans injection brute).
 
 ---
 
@@ -48,14 +48,15 @@ keywords: [n8n, workflow, automatisation, daemon, oneshot, template, grapher, hu
 
 ### Étape 2 : Instanciation et Mise à Jour dans la Session (`manage_n8n_workflow`)
 - `manage_n8n_workflow(action="prepare"|"update"|"stop"|"delete"|"run_oneshot"|"deploy_daemon", n8n_workflow_id=None, content=None, from_template_id=None, sync=False, parameters_override=None, execution_id=None)` :
+  - **Contrainte stricte sur `execution_id`** : `execution_id` est autorisé **EXCLUSIVEMENT sur `action="stop"`** (toute autre action avec `execution_id` retourne `error_code="invalid_arguments"`).
   - `action="prepare"` (`content=None`, `from_template_id=None`) : Instancie un workflow depuis le JSON complet (`content`) ou un template local (`from_template_id`), valide la barrière de sécurité Vault et retourne l'UUID `n8n_workflow_id` (statut `'ready'` dans le Registre).
   - `action="update"` (`n8n_workflow_id`, `content`) : Surcharge le JSON d'un workflow de session existant.
 
 ### Étape 3 : Exécution Éphémère (`run_oneshot`), Déploiement Persistant (`deploy_daemon`) & Arrêt (`stop` / `delete`)
 1. **Exécution Éphémère CLI (`action="run_oneshot"`)** :
   - **Exigence de Déclencheur** : Tout workflow exécuté en Oneshot **DOIT IMPÉRATIVEMENT** démarrer par un nœud **`Execute Workflow Trigger`**.
-  - `sync=False` (**défaut, REQUIS pour les tâches longues ou volumineuses**) : Lance l'exécution en tâche de fond ; les fichiers générés sont ingérés automatiquement (plafond d'ingestion asynchrone `64 Ko` + filtrage intra-graphe).
-  - `sync=True` : Mode bloquant qui attend la fin d'exécution et retourne `stdout/stderr` (limité à **8 Ko** max ; au-delà, Le Système bloque le retour et exige `sync=False` ou écriture dans `__ECHO_DOWNLOAD_DIR__`).
+  - `sync=False` (**défaut, REQUIS pour les tâches longues ou volumineuses**) : Lance l'exécution en tâche de fond ; les fichiers produits dans `__ECHO_DOWNLOAD_DIR__/` sont ingérés automatiquement.
+  - `sync=True` : Mode bloquant qui attend la fin d'exécution et retourne `stdout/stderr` (limité à **8 Ko** max ; en cas de succès au-delà de 8 Ko, Le Système renvoie `payload_too_large` et exige `sync=False` ou écriture dans `__ECHO_DOWNLOAD_DIR__` ; en cas d'échec avec > 8 Ko de journaux, `error_code="execution_failed"` prime sur `payload_too_large` avec troncature Head+Tail UTF-8).
   - `parameters_override` : Dictionnaire optionnel `{"Nom du Noeud": {"param": "valeur"}}` pour surcharger à la volée les paramètres d'un nœud sans modifier le JSON.
 2. **Déploiement Démon Persistant (`action="deploy_daemon"`)** :
   - **RÈGLE D'OR** : Le Modèle **DOIT** tester et valider son workflow via `manage_n8n_workflow(action="run_oneshot", ...)` avant d'appeler `manage_n8n_workflow(action="deploy_daemon", n8n_workflow_id=...)`.

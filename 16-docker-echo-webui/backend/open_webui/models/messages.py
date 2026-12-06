@@ -202,7 +202,6 @@ class MessageTable:
             result = Message(**message.model_dump(exclude={'etag'}))
 
             db.add(result)
-            from open_webui.utils.apps import publish_app_message_event
             from open_webui.events import EVENTS, build_event, publish_event
             from open_webui.utils.inbox import consume_event
             from open_webui.models.notifications import emit_changes
@@ -223,7 +222,6 @@ class MessageTable:
             if request is not None:
                 await publish_event(request, event)
             await db.refresh(result)
-            await publish_app_message_event(result, 'channel.message.created')
             return MessageModel.model_validate(result) if result else None
 
     async def insert_new_app_message(
@@ -259,9 +257,6 @@ class MessageTable:
             recipients = await consume_event(event, db=db)
             await db.commit()
             await emit_changes(recipients)
-            from open_webui.utils.apps import publish_app_message_event
-
-            await publish_app_message_event(message, 'channel.message.created')
             response = await self.get_message_by_id(message.id, db=db)
             await db.commit()
             return response
@@ -283,11 +278,7 @@ class MessageTable:
             if result.rowcount != 1:
                 await db.rollback()
                 return None
-            message = await db.get(Message, id, populate_existing=True)
             await db.commit()
-            from open_webui.utils.apps import publish_app_message_event
-
-            await publish_app_message_event(message, 'channel.message.updated')
             response = await self.get_message_by_id(id, db=db)
             await db.commit()
             return response
@@ -612,11 +603,9 @@ class MessageTable:
                 **(form_data.meta if form_data.meta else {}),
             }
             message.updated_at = int(time.time_ns())
-            from open_webui.utils.apps import publish_app_message_event
 
             await db.commit()
             await db.refresh(message)
-            await publish_app_message_event(message, 'channel.message.updated')
             return MessageModel.model_validate(message) if message else None
 
     async def update_is_pinned_by_id(
@@ -788,9 +777,6 @@ class MessageTable:
 
     async def delete_replies_by_id(self, id: str, db: Optional[AsyncSession] = None) -> bool:
         async with get_async_db_context(db) as db:
-            from open_webui.utils.apps import publish_app_message_event
-
-            messages = (await db.scalars(select(Message).filter_by(parent_id=id))).all()
             from open_webui.models.notifications import delete_notifications
 
             recipients = await delete_notifications(
@@ -799,15 +785,10 @@ class MessageTable:
             await db.execute(delete(Message).filter_by(parent_id=id))
             await db.commit()
             await emit_changes(recipients)
-            for message in messages:
-                await publish_app_message_event(message, 'channel.message.deleted')
             return True
 
     async def delete_message_by_id(self, id: str, db: Optional[AsyncSession] = None) -> bool:
         async with get_async_db_context(db) as db:
-            from open_webui.utils.apps import publish_app_message_event
-
-            message = await db.get(Message, id)
             from open_webui.models.notifications import delete_notifications
 
             recipients = await delete_notifications(object_type='message', object_ids=[id], db=db)
@@ -818,8 +799,6 @@ class MessageTable:
 
             await db.commit()
             await emit_changes(recipients)
-            if message:
-                await publish_app_message_event(message, 'channel.message.deleted')
             return True
 
     async def search_messages_by_channel_ids(

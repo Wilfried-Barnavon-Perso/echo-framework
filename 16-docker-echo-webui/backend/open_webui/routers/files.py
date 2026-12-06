@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from open_webui.config import BYPASS_ADMIN_ACCESS_CONTROL, STORAGE_LOCAL_CACHE, STORAGE_PROVIDER, UPLOAD_DIR
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.echo.runtime import ensure_echo_sys_path
+from open_webui.echo.storage import EchoStorageProvider
 from open_webui.events import EVENTS, publish_event
 from open_webui.internal.db import get_async_db_context, get_async_session
 from open_webui.models.access_grants import AccessGrants
@@ -1163,10 +1164,18 @@ async def delete_file_by_id(
             except Exception as e:
                 log.debug('KB embedding cleanup for %s: %s', knowledge.id, e)
 
+        linked_chat_ids = await Chats.get_chat_ids_by_file_id(id, db=db)
         result = await Files.delete_file_by_id(id, db=db)
         if result:
             try:
-                await asyncio.to_thread(Storage.delete_file, file.path)
+                await EchoStorageProvider.finalize_file_deletion(
+                    file_id=id,
+                    file_path=file.path,
+                    user_id=file.user_id,
+                    filename=file.filename,
+                    linked_chat_ids=linked_chat_ids,
+                    storage=Storage,
+                )
                 await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=f'file-{id}')
             except Exception as e:
                 log.exception(e)

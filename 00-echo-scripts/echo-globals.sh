@@ -3,17 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-globals.sh
-# VERSION : 6.23.0.2
+# VERSION : 6.28.0.1
 # AUTEUR : Wilfried BARNAVON
 # ROLE : Centralisation des constantes de chemins pour le framework ECHO
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.28.0.1: Ajout de ECHO_DOCKER_CLIENT et ECHO_NET_CLIENT_PREFIX ("10.20.60").
 # 6.23.0.2: Durcissement de ensure_echo_env_layout (garde d'inode -ef) et préservation des secrets quotés dans generate_secret/ensure_echo_secrets.
 # 6.22.1.1: Unification /opt/ECHO/.secrets/.env (+ symlink .env), purge .owui-admin-secret et génération ECHO_BACKUP_ENCRYPTION_KEY (64 chars).
 # 6.21.11.1: Génération de ECHO_AUTH_ENCRYPTION_KEY (64 chars) dans ensure_echo_secrets pour le chiffrement AEAD de totp_secret.
 # 6.18.15.1: Factorisation détection WSL2/systemd, init_echo_compose_cmd, echo_compose, build_echo_compose_args, has_active_echo_domain, detect_echo_webui_port, compute_echo_detected_origins, restart_docker_daemon_and_wait.
-# 6.0.0.2: Remplacement de ECHO_SERVICE_ACCOUNT par ECHO_ADMIN_EMAIL et synchronisation bidirectionnelle .owui-admin-secret <-> ECHO_ADMIN_PASSWORD.
 
 # Racine principale du framework
 export ECHO_ROOT="/opt/ECHO"
@@ -45,6 +45,7 @@ export ECHO_DOCKER_USER="$ECHO_ROOT/docker-user-manager"
 export ECHO_DOCKER_WORKER="$ECHO_ROOT/docker-python-worker"
 export ECHO_DOCKER_BROWSER="$ECHO_ROOT/docker-browser-agent"
 export ECHO_DOCKER_EMBEDDING="$ECHO_ROOT/docker-embedding-worker"
+export ECHO_DOCKER_CLIENT="$ECHO_ROOT/docker-client"
 
 # Fichiers de contrôle
 export ECHO_BRANCH_FILE="$ECHO_ROOT/ECHO_BRANCH"
@@ -57,6 +58,7 @@ export ECHO_ADMIN_EMAIL="admin@echo.local"
 export ECHO_NET_BW_UNIVERSE_PREFIX="10.20.30"
 export ECHO_NET_MAIN_PREFIX="10.20.40"
 export ECHO_NET_SANDBOX_PREFIX="10.20.50"
+export ECHO_NET_CLIENT_PREFIX="10.20.60"
 
 # --- GESTION CENTRALISÉE DES SECRETS (.secrets/.env) ---
 ensure_echo_env_layout() {

@@ -3717,6 +3717,7 @@
 	"settings.personal.dataControls.archiveAll.label": "Archive All",
 	"settings.personal.dataControls.archiveAllChats.description": "Move every chat into the archive after confirmation.",
 	"settings.personal.dataControls.archiveAllChats.label": "Archive All Chats",
+	"settings.personal.dataControls.archivedChats.description": "View and manage your archived chats in the Workspace.",
 	"settings.personal.dataControls.deleteAllChats.description": "Permanently delete every chat after confirmation.",
 	"settings.personal.dataControls.deleteAllChats.label": "Delete All Chats",
 	"settings.personal.dataControls.exportChats.description": "Download your chat history as a JSON export.",

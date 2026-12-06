@@ -4,16 +4,16 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - FLASK ROUTES
-VERSION : 6.22.1.1
+VERSION : 6.35.5.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.35.5.1: Purge des orphelins chat_message, chat_file et chat_view_state lors de la suppression utilisateur auth_delete_user.
 # 6.22.1.1: Whitelist /api/admin/secrets/<id>, import PRA /action/backup/upload, restauration Fail-Closed 4 barrières EBKP1 + fusion sélective .secrets/.env et arrêt/relance echo-auth-manager.
 # 6.21.10.1: Purge/création 0o700 de RCLONE_CONF_DIR au restore, chmod 0o600 sur rclone.conf/*_sa.json et contrôle ECHO_AUTH_ENCRYPTION_KEY.
 # 6.20.4.1: Agrégation de TMP_UPLOADS_DIR (.tmp_uploads) et UPLOADS_DIR dans storage_stats["uploads"] pour le Dashboard.
 # 6.18.23.1: Durcissement SQLite WAL/NORMAL/busy_timeout et fermeture garantie sur toutes les routes via core.security.open_sqlite_db.
-# 6.18.5.1: Plafond strict MAX_ECHO_USERS = 50 (_get_auth_user_quota, GET /api/auth/quota, gardes sur auth_create_user, auth_import_users et auth_import_admin).
 import base64
 import configparser
 from contextlib import closing
@@ -1599,6 +1599,16 @@ def auth_delete_user():
                         conn_owui.execute("DELETE FROM auth WHERE id = ?", (uid,))
                     except Exception as e:
                         print(f"Erreur purge table auth: {e}")
+
+                if "chat" in tables_set:
+                    for child_tbl in ("chat_message", "chat_file", "chat_view_state"):
+                        if child_tbl in tables_set:
+                            try:
+                                conn_owui.execute(
+                                    f"DELETE FROM {child_tbl} WHERE chat_id NOT IN (SELECT id FROM chat)"
+                                )
+                            except Exception as e:
+                                print(f"Erreur purge orphelins {child_tbl}: {e}")
 
                 conn_owui.execute("DELETE FROM user WHERE id=?", (uid,))
                 conn_owui.commit()

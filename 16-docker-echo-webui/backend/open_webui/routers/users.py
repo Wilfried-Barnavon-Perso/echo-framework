@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import os
 import time
 from collections import Counter
 from copy import deepcopy
@@ -826,6 +827,14 @@ async def get_user_oauth_sessions_by_id(
 
 @router.get('/{user_id}/profile/image')
 async def get_user_profile_image_by_id(user_id: str):
+    # [ECHO-V6-HOOK] Résolution anti-cache et fallback genré des avatars statiques
+    from open_webui.echo.identity_bridge import (
+        ECHO_GENDER_AVATAR_STATIC_PATHS,
+        GENDER_AVATAR_FILES,
+        normalize_gender,
+    )
+
+    no_cache_headers = {'Cache-Control': 'no-store'}
     user = await Users.get_user_by_id(user_id)
     if user:
         if user.profile_image_url:
@@ -833,7 +842,7 @@ async def get_user_profile_image_by_id(user_id: str):
                 if ENABLE_PROFILE_IMAGE_URL_FORWARDING:
                     return Response(
                         status_code=status.HTTP_302_FOUND,
-                        headers={'Location': user.profile_image_url},
+                        headers={'Location': user.profile_image_url, **no_cache_headers},
                     )
                 # When forwarding is disabled, fall through to the
                 # default image to prevent client-side IP/UA/Referer
@@ -845,7 +854,7 @@ async def get_user_profile_image_by_id(user_id: str):
                     media_type = header.split(';')[0].lstrip('data:').lower()
 
                     if media_type not in PROFILE_IMAGE_ALLOWED_MIME_TYPES:
-                        return FileResponse(f'{STATIC_DIR}/user.png')
+                        return FileResponse(f'{STATIC_DIR}/user.png', headers=no_cache_headers)
 
                     return Response(
                         content=image_data,
@@ -853,11 +862,23 @@ async def get_user_profile_image_by_id(user_id: str):
                         headers={
                             'Content-Disposition': 'inline',
                             'X-Content-Type-Options': 'nosniff',
+                            **no_cache_headers,
                         },
                     )
-                except Exception as e:
+                except Exception:
                     pass
-    return FileResponse(f'{STATIC_DIR}/user.png')
+            elif user.profile_image_url in ECHO_GENDER_AVATAR_STATIC_PATHS:
+                static_path = os.path.join(STATIC_DIR, os.path.basename(user.profile_image_url))
+                if os.path.isfile(static_path):
+                    return FileResponse(static_path, headers=no_cache_headers)
+
+        gender_file = GENDER_AVATAR_FILES.get(normalize_gender(getattr(user, 'gender', None)))
+        if gender_file:
+            gender_path = os.path.join(STATIC_DIR, gender_file)
+            if os.path.isfile(gender_path):
+                return FileResponse(gender_path, headers=no_cache_headers)
+
+    return FileResponse(f'{STATIC_DIR}/user.png', headers=no_cache_headers)
 
 
 # Get User Active Status By Id

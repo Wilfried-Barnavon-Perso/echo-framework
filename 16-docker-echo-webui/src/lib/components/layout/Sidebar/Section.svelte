@@ -136,7 +136,7 @@
 						>
 							<span>{name}</span>
 							<span
-								class="flex opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-all duration-100"
+								class="flex opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100 transition-all duration-100"
 								style="transform: rotate({open ? '90deg' : '0deg'})"
 							>
 								<ChevronRight className="size-[0.6875rem]" />
@@ -152,7 +152,7 @@
 					{#if onAdd}
 						<button
 							type="button"
-							class="flex items-center justify-center w-7 h-7 rounded-lg text-gray-300 hover:text-gray-500 dark:text-gray-600 dark:hover:text-gray-400 transition-colors duration-100"
+							class="flex items-center justify-center w-7 h-7 max-md:w-9 max-md:h-9 rounded-lg text-gray-300 hover:text-gray-500 dark:text-gray-600 dark:hover:text-gray-400 transition-colors duration-100"
 							aria-label={onAddLabel}
 							on:click={(e) => {
 								e.stopPropagation();

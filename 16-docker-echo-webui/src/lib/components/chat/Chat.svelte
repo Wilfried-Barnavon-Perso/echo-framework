@@ -82,6 +82,7 @@
 	} from './Messages/structuredOutput';
 
 	import {
+		addChatMessagesById,
 		addTagById,
 		archiveChatById,
 		createNewChat,
@@ -101,7 +102,13 @@
 		getEchoChatWindow,
 		type EchoCompactionCheckpoint
 	} from '$lib/apis/echo/chat_actions';
-	import { echoChatCheckpoints } from '$lib/stores/echo';
+	import { postEchoChannelMessage } from '$lib/apis/echo/channels';
+	import {
+		echoChatCheckpoints,
+		echoCodexDetachedFile,
+		refreshEchoChannelState
+	} from '$lib/stores/echo';
+	import EchoPartnerWhisperBar from '$lib/components/echo/channels/EchoPartnerWhisperBar.svelte';
 	import { resolveTerminalConnection, setCwd, type FilesystemFile } from '$lib/apis/terminal';
 	import { generateOpenAIChatCompletion, getErrorMessage } from '$lib/apis/openai';
 	import {
@@ -207,16 +214,27 @@
 	let browserApprovalMode: string | null = null;
 	$: browserInteraction = browserInteractions[0];
 
+	const getCancelledInteractionValue = (interaction: BrowserInteraction) => {
+		if (interaction.type === 'confirmation') return false;
+		if (interaction.type === 'input') return null;
+		return { status: 'cancelled', answers: {} };
+	};
+
 	const resolveBrowserInteraction = (interaction: BrowserInteraction, value: any) => {
 		if (!browserInteractions.includes(interaction)) return;
 		browserInteractions = browserInteractions.filter((item) => item !== interaction);
 		interaction.callback(value);
 	};
 
+	const clearLocalBrowserInteractions = () => {
+		browserApprovalMode = null;
+		browserInteractions = [];
+	};
+
 	const cancelBrowserInteractions = () => {
 		browserApprovalMode = null;
-		for (const interaction of browserInteractions) {
-			resolveBrowserInteraction(interaction, { status: 'cancelled', answers: {} });
+		for (const interaction of [...browserInteractions]) {
+			resolveBrowserInteraction(interaction, getCancelledInteractionValue(interaction));
 		}
 	};
 
@@ -350,15 +368,25 @@
 	let tags = [];
 
 	// Non-owners may reply when the sharing mode allows it, but cannot save chat edits.
-	$: isShared = chat != null && chat.user_id !== $user?.id;
-	$: if (isShared && $showCallOverlay) showCallOverlay.set(false);
-	$: canClone = isShared && ($user?.role === 'admin' || ($user?.permissions?.chat?.import ?? true));
+	$: isChannel = Boolean(chat?.meta?.is_channel);
+	$: isShared = chat != null && chat.user_id !== $user?.id && !isChannel;
+	$: if ((isShared || isChannel) && $showCallOverlay) showCallOverlay.set(false);
+	$: canClone =
+		isShared && !isChannel && ($user?.role === 'admin' || ($user?.permissions?.chat?.import ?? true));
 	// [ECHO-V6-HOOK] Désactivation de sideChat pour préserver la suture bit-perfect et l'unicité du fil
 	$: sideChatAllowed = false;
 	let cloning = false;
 
+	let lastHydratedChannelId = '';
+	$: if (isChannel && $chatId && $chatId !== lastHydratedChannelId) {
+		lastHydratedChannelId = $chatId;
+		void refreshEchoChannelState($chatId);
+	} else if (!isChannel) {
+		lastHydratedChannelId = '';
+	}
+
 	const cloneSharedChat = async () => {
-		if (!canClone || cloning) return;
+		if (!canClone || isChannel || cloning) return;
 		cloning = true;
 		try {
 			const fullChat = await getChatById(localStorage.token, chat.id, { windowed: false });
@@ -437,7 +465,7 @@
 
 	// Chat Input
 	let prompt = '';
-	let chatFiles = [];
+	let chatFiles: any[] = [];
 	let files: any[] = [];
 	let terminalContext: TerminalContext | null = null;
 	const askFile = async (instruction: string, file: FilesystemFile) => {
@@ -843,7 +871,7 @@
 		terminalTabs?.prepareChatSwitch();
 		const signal = startChatLoad();
 		modelDefaults = null;
-		cancelBrowserInteractions();
+		clearLocalBrowserInteractions();
 		bridge?.end();
 		noteChatDebug('navigateHandler start');
 		// Mark the outgoing chat as read before loading the new one.
@@ -1502,11 +1530,11 @@
 		if (
 			interactionType === 'request:user_input' ||
 			interactionType === 'request:elicitation' ||
-			(interactionType === 'confirmation' && interactionData?.tool_call)
+			interactionType === 'confirmation' ||
+			interactionType === 'input'
 		) {
 			if (!cb) return;
 			if (event.chat_id !== $chatId) {
-				cb({ status: 'cancelled', answers: {} });
 				return;
 			}
 			if (
@@ -1517,16 +1545,22 @@
 				cb(true);
 				return;
 			}
-			browserInteractions = [
-				...browserInteractions,
-				{
-					id: interactionData?.interaction_id ?? uuidv4(),
-					messageId: event.message_id,
-					type: interactionType,
-					data: interactionData,
-					callback: cb
-				}
-			];
+			const interactionId = interactionData?.interaction_id ?? uuidv4();
+			const nextInteraction: BrowserInteraction = {
+				id: interactionId,
+				messageId: event.message_id,
+				type: interactionType,
+				data: interactionData,
+				callback: cb
+			};
+			const existingIdx = browserInteractions.findIndex((item) => item.id === interactionId);
+			if (existingIdx >= 0) {
+				browserInteractions = browserInteractions.map((item, idx) =>
+					idx === existingIdx ? nextInteraction : item
+				);
+			} else {
+				browserInteractions = [...browserInteractions, nextInteraction];
+			}
 			return;
 		}
 
@@ -1575,7 +1609,7 @@
 			let message = history.messages[event.message_id];
 			if (message) message = { ...message };
 
-			if (message || type === 'confirmation' || type === 'input') {
+			if (message) {
 				const data = event?.data?.data ?? null;
 
 				queueMicrotask(() => bridge?.update());
@@ -1608,9 +1642,9 @@
 					autoScrollToBottom();
 					return;
 				} else if (type === 'chat:tasks:cancel') {
-					for (const interaction of browserInteractions) {
+					for (const interaction of [...browserInteractions]) {
 						if (interaction.messageId === event.message_id) {
-							resolveBrowserInteraction(interaction, { status: 'cancelled', answers: {} });
+							resolveBrowserInteraction(interaction, getCancelledInteractionValue(interaction));
 						}
 					}
 					message.bridgeCancelled = true;
@@ -1742,18 +1776,6 @@
 					} else {
 						toast.info(toastContent);
 					}
-				} else if (type === 'confirmation') {
-					eventCallback = cb;
-					eventInteractionId = data.interaction_id ?? null;
-
-					eventConfirmationInput = false;
-					eventConfirmationTimeoutMs =
-						typeof data?.timeout_ms === 'number' && data.timeout_ms > 0 ? data.timeout_ms : null;
-					showEventConfirmation = true;
-					eventConfirmationInputOptions = [];
-
-					eventConfirmationTitle = data.title;
-					eventConfirmationMessage = data.message;
 				} else if (type === 'execute') {
 					try {
 						// Use Function constructor to evaluate code in a safer way
@@ -1766,20 +1788,6 @@
 					} catch (error) {
 						console.error('Error executing code:', error);
 					}
-				} else if (type === 'input') {
-					eventCallback = cb;
-					eventInteractionId = data.interaction_id ?? null;
-
-					eventConfirmationInput = true;
-					eventConfirmationTimeoutMs = null;
-					showEventConfirmation = true;
-
-					eventConfirmationTitle = data.title;
-					eventConfirmationMessage = data.message;
-					eventConfirmationInputPlaceholder = data.placeholder;
-					eventConfirmationInputValue = data?.value ?? '';
-					eventConfirmationInputType = data?.input?.type ?? data?.type ?? '';
-					eventConfirmationInputOptions = data?.input?.options ?? data?.options ?? [];
 				} else if (type.startsWith('terminal:')) {
 					terminalEventHandler(type, data, message);
 				} else {
@@ -1940,7 +1948,7 @@
 		$socket?.on('connect', handleSocketConnect);
 		$socket?.on('disconnect', clearTyping);
 		$socket?.on('disconnect', clearPresence);
-		$socket?.on('disconnect', cancelBrowserInteractions);
+		$socket?.on('disconnect', clearLocalBrowserInteractions);
 
 		$audioQueue?.destroy();
 
@@ -1981,6 +1989,45 @@
 			}
 		});
 
+		const echoCodexDetachUnsubscribe = echoCodexDetachedFile.subscribe((evt) => {
+			if (!evt || !$chatId || evt.chatId !== $chatId) return;
+			echoCodexDetachedFile.set(null);
+			const detachedIds = new Set(evt.detachedFileIds ?? []);
+			const shouldDrop = (item: any) => {
+				const itemId = item?.id ?? item?.file?.id;
+				if (detachedIds.size > 0 && itemId && detachedIds.has(itemId)) {
+					return true;
+				}
+				if (detachedIds.size === 0 && evt.path) {
+					const itemName = item?.name || item?.filename || item?.file?.filename || '';
+					const itemPath = item?.path || '';
+					if (
+						(itemName && (itemName === evt.path || evt.path.endsWith(`_${itemName}`))) ||
+						itemPath === evt.path
+					) {
+						return true;
+					}
+				}
+				return false;
+			};
+			const nextChatFiles = chatFiles.filter((item: any) => !shouldDrop(item));
+			if (chat?.chat && Array.isArray(chat.chat.files)) {
+				const nextStored = chat.chat.files.filter((item: any) => !shouldDrop(item));
+				if (nextStored.length !== chat.chat.files.length) {
+					chat = {
+						...chat,
+						chat: {
+							...chat.chat,
+							files: nextStored
+						}
+					};
+				}
+			}
+			if (nextChatFiles.length !== chatFiles.length) {
+				chatFiles = nextChatFiles;
+			}
+		});
+
 		const storageChatInput = sessionStorage.getItem(
 			`chat-input${chatIdProp ? `-${chatIdProp}` : ''}`
 		);
@@ -2011,13 +2058,14 @@
 
 		return () => {
 			try {
-				cancelBrowserInteractions();
+				clearLocalBrowserInteractions();
 				clearTimeout(saveControlsTimer);
 				saveControls();
 				if (chatIdProp && !$temporaryChatEnabled) {
 					updateLastReadAt(chatIdProp);
 				}
 				selectedFolderSubscribe();
+				echoCodexDetachUnsubscribe();
 
 				// Clear the selected chat when leaving the chat surface (e.g. navigating
 				// to the admin panel), otherwise the previously-viewed chat stays selected
@@ -2035,7 +2083,7 @@
 				$socket?.off('connect', handleSocketConnect);
 				$socket?.off('disconnect', clearTyping);
 				$socket?.off('disconnect', clearPresence);
-				$socket?.off('disconnect', cancelBrowserInteractions);
+				$socket?.off('disconnect', clearLocalBrowserInteractions);
 				audioQueueInstance?.destroy();
 				audioQueue.set(null);
 			} catch (e) {
@@ -2529,7 +2577,7 @@
 		await saveControls();
 		if (signal.aborted) return;
 		if ($chatId) terminalContext = null;
-		cancelBrowserInteractions();
+		clearLocalBrowserInteractions();
 		bridge?.end();
 		console.log('initNewChat');
 		resetWebSearchConfirmation();
@@ -3465,10 +3513,17 @@
 				scrollToBottom();
 			}
 
-			if (!$chatId) {
+			const _chatId = $chatId || (await getChatId(history));
+			if (_chatId === null) return;
+			if (!_chatId) {
 				await initChatHandler(history);
-			} else {
-				await saveChatHandler($chatId, history);
+			} else if (!$temporaryChatEnabled && !isTemporaryChatId(_chatId)) {
+				const pair = [userMessage, ...responseMessages];
+				await addChatMessagesById(
+					localStorage.token,
+					_chatId,
+					Object.fromEntries(pair.map((message) => [message.id, message]))
+				).catch((error) => toast.error(`${error}`));
 			}
 		}
 	};
@@ -3690,6 +3745,28 @@
 		inputFiles: any[],
 		bridgeRequest: { userMessageId: string; modelId: string } | null = null
 	) => {
+		if (isChannel && $chatId) {
+			const _files = structuredClone(inputFiles);
+			try {
+				const res = await postEchoChannelMessage(localStorage.token, $chatId, {
+					content: inputContent,
+					parent_id: history.currentId ?? null,
+					files: _files.length > 0 ? _files : undefined
+				});
+				if (!$showCallOverlay) {
+					messageInput?.focus({ preventScroll: true });
+				}
+				return {
+					status: 'submitted' as const,
+					chatId: $chatId,
+					userMessageId: res?.message_id
+				};
+			} catch (error) {
+				toast.error(`${error}`);
+				return { status: 'rejected' as const };
+			}
+		}
+
 		if (selectedModels.includes('')) throw new Error($i18n.t('Model not selected'));
 		const _files = structuredClone(inputFiles);
 
@@ -3745,6 +3822,10 @@
 	};
 
 	const handleForkChat = async (messageId: string | null = null) => {
+		if (isChannel) {
+			toast.error($i18n.t('Forking is disabled in channels'));
+			return;
+		}
 		if (!$chatId || $temporaryChatEnabled || !history?.currentId) {
 			toast.message($i18n.t('No chat to fork'));
 			return;
@@ -3907,7 +3988,9 @@
 		}
 		if (String(userPrompt).trim() === '/fork') {
 			clearCommandInput();
-			await handleForkChat();
+			if (!isChannel) {
+				await handleForkChat();
+			}
 			return { status: 'rejected' };
 		}
 
@@ -3919,7 +4002,7 @@
 			toast.error($i18n.t('Please enter a prompt'));
 			return { status: 'rejected' };
 		}
-		if (selectedModels.includes('')) {
+		if (!isChannel && selectedModels.includes('')) {
 			toast.error($i18n.t('Model not selected'));
 			return { status: 'rejected' };
 		}
@@ -4921,7 +5004,7 @@
 	const getChatInputDraft = () => ({
 		prompt,
 		files: files
-			.filter((file) => file.type !== 'image' && !(file.file instanceof File))
+			.filter((file) => file.type !== 'image' && !(file.file instanceof File) && file.status !== 'uploading')
 			.map((file) => ({
 				...file,
 				user: undefined,
@@ -5193,29 +5276,6 @@
 	{/key}
 {/if}
 
-{#if browserInteraction?.data?.tool_call}
-	{#key browserInteraction.id}
-		{@const interaction = browserInteraction}
-		<EventConfirmDialog
-			show={true}
-			title={$i18n.t('Tool Permissions')}
-			confirmLabel={$i18n.t('Allow')}
-			cancelLabel={$i18n.t('Deny')}
-			on:confirm={() => resolveBrowserInteraction(interaction, true)}
-			on:cancel={() => resolveBrowserInteraction(interaction, false)}
-		>
-			<div class="text-sm text-gray-500">
-				<div class="font-medium break-all">{interaction.data.tool_call.name}</div>
-				<pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(
-						interaction.data.tool_call.arguments,
-						null,
-						2
-					)}</pre>
-			</div>
-		</EventConfirmDialog>
-	{/key}
-{/if}
-
 <div
 	class="{embedded
 		? 'h-full'
@@ -5301,6 +5361,7 @@
 								id: $chatId,
 								archived: chat?.archived ?? false,
 								folder_id: chat?.folder_id,
+								meta: chat?.meta ?? {},
 								chat: {
 									title: $chatTitle,
 									models: selectedModels,
@@ -5408,7 +5469,7 @@
 										{addMessages}
 										{onToolCallResolved}
 										allowDelete={!(generating || taskIds?.length)}
-										forkHandler={$temporaryChatEnabled ? null : handleForkChat}
+										forkHandler={$temporaryChatEnabled || isChannel ? null : handleForkChat}
 										topPadding={!embedded && !fullWidthTabs}
 										bottomPadding={files.length > 0}
 										{onSelect}
@@ -5434,15 +5495,18 @@
 							{:else}
 								<div
 									id={embedded ? messageInputDropzoneId : undefined}
-									class=" pb-2 {dragged ? 'z-0' : 'z-10'}"
+									class=" pb-[max(0.5rem,env(safe-area-inset-bottom))] {dragged ? 'z-0' : 'z-10'}"
 								>
+									{#if isChannel && $chatId}
+										<EchoPartnerWhisperBar chatId={$chatId} />
+									{/if}
 									<MessageInput
 										terminalSelectionEnabled={false}
 										bind:terminalContext
 										{typingUsers}
 										on:typing={(event) => emitTyping(event.detail)}
 										callActive={!!(bridge?.connected || bridge?.connecting)}
-										callEnabled={!isShared}
+										callEnabled={!isShared && !isChannel}
 										bind:this={messageInput}
 										{history}
 										{taskIds}
@@ -5467,7 +5531,7 @@
 										dropzoneId={messageInputDropzoneId}
 										chatId={$chatId}
 										{embedded}
-										forkHandler={handleForkChat}
+										forkHandler={$temporaryChatEnabled || isChannel ? null : handleForkChat}
 										{toolApprovalMode}
 										onToolApprovalModeChange={handleToolApprovalModeChange}
 										{generating}
@@ -5532,14 +5596,17 @@
 										</div>
 									</div>
 								{/if}
-								<div id={embedded ? messageInputDropzoneId : undefined} class="pb-2 z-10">
+								<div id={embedded ? messageInputDropzoneId : undefined} class="pb-[max(0.5rem,env(safe-area-inset-bottom))] z-10">
+									{#if isChannel && $chatId}
+										<EchoPartnerWhisperBar chatId={$chatId} />
+									{/if}
 									<MessageInput
 										terminalSelectionEnabled={false}
 										bind:terminalContext
 										{typingUsers}
 										on:typing={(event) => emitTyping(event.detail)}
 										callActive={!!(bridge?.connected || bridge?.connecting)}
-										callEnabled={!isShared}
+										callEnabled={!isShared && !isChannel}
 										bind:this={messageInput}
 										{history}
 										{taskIds}
@@ -5564,7 +5631,7 @@
 										dropzoneId={messageInputDropzoneId}
 										chatId={$chatId}
 										{embedded}
-										forkHandler={handleForkChat}
+										forkHandler={$temporaryChatEnabled || isChannel ? null : handleForkChat}
 										{toolApprovalMode}
 										onToolApprovalModeChange={handleToolApprovalModeChange}
 										{generating}
@@ -5657,6 +5724,80 @@
 							</div>
 						{/if}
 					</div>
+				{/if}
+
+				{#if browserInteraction?.data?.tool_call}
+					{#key browserInteraction.id}
+						{@const interaction = browserInteraction}
+						<EventConfirmDialog
+							show={true}
+							scopedToContainer={true}
+							closeOnOutsideClick={false}
+							title={$i18n.t('Tool Permissions')}
+							confirmLabel={$i18n.t('Allow')}
+							cancelLabel={$i18n.t('Deny')}
+							timeoutMs={typeof interaction.data?.timeout_ms === 'number' &&
+							interaction.data.timeout_ms > 0
+								? interaction.data.timeout_ms
+								: null}
+							on:confirm={() => resolveBrowserInteraction(interaction, true)}
+							on:cancel={() => resolveBrowserInteraction(interaction, false)}
+						>
+							<div class="text-sm text-gray-500">
+								<div class="font-medium break-all">{interaction.data.tool_call.name}</div>
+								<pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(
+										interaction.data.tool_call.arguments,
+										null,
+										2
+									)}</pre>
+							</div>
+						</EventConfirmDialog>
+					{/key}
+				{/if}
+
+				{#if browserInteraction?.type === 'confirmation' && !browserInteraction?.data?.tool_call}
+					{#key browserInteraction.id}
+						{@const interaction = browserInteraction}
+						<EventConfirmDialog
+							show={true}
+							scopedToContainer={true}
+							closeOnOutsideClick={false}
+							title={interaction.data?.title ?? ''}
+							message={interaction.data?.message ?? ''}
+							input={false}
+							timeoutMs={typeof interaction.data?.timeout_ms === 'number' &&
+							interaction.data.timeout_ms > 0
+								? interaction.data.timeout_ms
+								: null}
+							on:confirm={(e) =>
+								resolveBrowserInteraction(interaction, e.detail ? e.detail : true)}
+							on:cancel={() => resolveBrowserInteraction(interaction, false)}
+						/>
+					{/key}
+				{/if}
+
+				{#if browserInteraction?.type === 'input'}
+					{#key browserInteraction.id}
+						{@const interaction = browserInteraction}
+						<EventConfirmDialog
+							show={true}
+							scopedToContainer={true}
+							closeOnOutsideClick={false}
+							title={interaction.data?.title ?? ''}
+							message={interaction.data?.message ?? ''}
+							input={true}
+							inputPlaceholder={interaction.data?.placeholder ?? ''}
+							inputValue={interaction.data?.value ?? ''}
+							inputType={interaction.data?.input?.type ?? interaction.data?.type ?? ''}
+							inputOptions={interaction.data?.input?.options ?? interaction.data?.options ?? []}
+							timeoutMs={typeof interaction.data?.timeout_ms === 'number' &&
+							interaction.data.timeout_ms > 0
+								? interaction.data.timeout_ms
+								: null}
+							on:confirm={(e) => resolveBrowserInteraction(interaction, e.detail)}
+							on:cancel={() => resolveBrowserInteraction(interaction, null)}
+						/>
+					{/key}
 				{/if}
 			</div>
 

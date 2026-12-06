@@ -22,6 +22,7 @@ from open_webui.models.chat_messages import ChatMessages
 from open_webui.models.chat_views import ChatViewStateForm, ChatViewStates
 from open_webui.models.chats import (
     AggregateChatStats,
+    Chat,
     ChatBody,
     ChatForm,
     ChatHistoryStats,
@@ -51,6 +52,7 @@ from open_webui.utils.models import get_all_models
 from open_webui.utils.tool_permissions import DEFAULT_TOOL_PERMISSIONS_AUTO_PROMPT, get_tool_permissions_auto_config
 from open_webui.utils.tool_search import DEFAULT_TOOL_SEARCH_DECISIONS_PROMPT, validate_decisions_config
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 log = logging.getLogger(__name__)
@@ -173,7 +175,9 @@ async def shared_chat_response(chat, user=None, db=None):
             if author.get('id') == author_id and author.get('name'):
                 authors[author_id] = {'id': author_id, 'name': author['name']}
         if user is None or (message.get('user_id') or chat.user_id) != user.id:
-            message.pop('meta', None)
+            meta = message.pop('meta', None) or {}
+            if meta.get('internal') is True:
+                message['meta'] = {'internal': True, 'type': meta.get('type')}
     missing_ids = {message['user_id'] for message in messages if message.get('role') == 'user'} - authors.keys()
     if missing_ids:
         for author in await Users.get_users_by_user_ids(list(missing_ids), db=db):
@@ -794,6 +798,8 @@ async def delete_all_user_chats(
         )
 
     tag_ids = [tag.id for tag in await Tags.get_tags_by_user_id(user.id, db=db)]
+    for chat_id in await Chats.get_chat_ids_by_user_id(user.id, db=db):
+        await stop_item_tasks(request.app.state.redis, chat_id)
     result = await Chats.delete_chats_by_user_id(user.id, db=db)
     if result:
         # [ECHO-V6-HOOK] Purge Canvas & Sandbox processes for all user chats
@@ -1217,10 +1223,13 @@ async def archive_all_chats(
 async def unarchive_all_chats(
     request: Request, user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)
 ):
+    meta_rows = (
+        await db.execute(select(Chat.meta).filter_by(user_id=user.id, archived=True))
+    ).scalars().all()
     tag_ids = {
         tag_id
-        for chat in await Chats.get_archived_chats_by_user_id(user.id, db=db)
-        for tag_id in chat.meta.get('tags', [])
+        for meta in meta_rows
+        for tag_id in (meta or {}).get('tags', [])
     }
     result = await Chats.unarchive_all_chats_by_user_id(user.id, db=db)
     if result:
@@ -1373,7 +1382,7 @@ async def get_chat_view(
     user=Depends(get_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    if not await Chats.get_accessible_chat_by_id(id, user, db=db):
+    if not await Chats.has_chat_access(id, user, db=db):
         raise HTTPException(status_code=404, detail='Chat not found')
     return {'state': await ChatViewStates.get(user.id, id, db)}
 
@@ -1398,7 +1407,7 @@ async def update_chat_view(
     form: ChatViewStateForm = Depends(bounded_chat_view),
     db: AsyncSession = Depends(get_async_session),
 ):
-    if not await Chats.get_accessible_chat_by_id(id, user, db=db):
+    if not await Chats.has_chat_access(id, user, db=db):
         raise HTTPException(status_code=404, detail='Chat not found')
     return await ChatViewStates.upsert(user.id, id, form.state.model_dump(exclude_unset=True), db)
 
@@ -1457,7 +1466,7 @@ async def update_chat_by_id(
     user=Depends(get_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    chat = await Chats.get_chat_by_id(id, db=db)
+    chat = await Chats.get_chat_metadata_by_id(id)
     if chat and chat.user_id != user.id:
         folder = await Folders.get_folder_by_id_and_user_id(chat.folder_id, user.id, db=db) if chat.folder_id else None
         if (
@@ -1485,6 +1494,9 @@ async def update_chat_by_id(
                 )
                 or chat
             )
+
+        if (not light or chat.user_id != user.id) and chat is not None and 'history' not in chat.chat:
+            chat = await Chats.get_chat_by_id(id, db=db) or chat
 
         await publish_event(
             request,
@@ -1516,7 +1528,7 @@ async def update_chat_params(
     user=Depends(get_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    if not await Chats.get_chat_by_id_and_user_id(id, user.id, db=db):
+    if not await Chats.is_chat_owner(id, user.id, db=db):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
@@ -1540,6 +1552,50 @@ async def update_chat_params(
         data={'title': chat.title},
     )
     return chat.chat['params']
+
+
+class MessagesForm(BaseModel):
+    messages: dict[str, dict]
+
+
+@router.post('/{id}/messages', response_model=bool)
+async def add_chat_messages_by_id(
+    request: Request,
+    id: str,
+    form_data: MessagesForm,
+    user=Depends(get_verified_user),
+    db: AsyncSession = Depends(get_async_session),
+):
+    if not await Chats.is_chat_owner(id, user.id, db=db):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+        )
+
+    stored = await ChatMessages.get_messages_map_by_message_ids(id, list(form_data.messages), db=db)
+    messages = {mid: message for mid, message in form_data.messages.items() if mid not in stored}
+    if not messages:
+        return True
+
+    set_message_authors({'history': {'messages': messages}}, user)
+    for message_id, message in messages.items():
+        chat = await Chats.upsert_message_to_chat_by_id_and_message_id(
+            id, message_id, message, create_if_missing=True
+        )
+        if chat is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=ERROR_MESSAGES.DEFAULT(),
+            )
+
+    await publish_event(
+        request,
+        EVENTS.CHAT_UPDATED,
+        actor=user,
+        subject_id=id,
+        data={'title': chat.title},
+    )
+    return True
 
 
 # Update Chat Message By Id
@@ -1572,13 +1628,20 @@ async def update_chat_message_by_id(
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
 
+    message = await Chats.get_message_by_id_and_message_id(id, message_id)
+    if message and (message.get('user_id') or chat.user_id) != chat.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+        )
+
     updates = {}
     if form_data.content is not None:
         updates['content'] = form_data.content
     if form_data.voice is not None:
         if len(JSONCodec.dumps(form_data.voice)) > 100000:
             raise HTTPException(400, 'Voice metadata is too large')
-        if not await Chats.get_message_by_id_and_message_id(id, message_id):
+        if not message:
             raise HTTPException(404, ERROR_MESSAGES.NOT_FOUND)
         updates['meta'] = {'voice': form_data.voice}
     if not updates:
@@ -1618,7 +1681,7 @@ async def update_chat_message_by_id(
     )
     if light:
         return {'id': chat.id, 'title': chat.title, 'updated_at': chat.updated_at, 'light': True}
-    return ChatResponse.model_validate(chat, from_attributes=True)
+    return ChatResponse.model_validate(await Chats.get_chat_by_id(id, db=db) or chat, from_attributes=True)
 
 
 @router.delete('/{id}/messages/{message_id}', response_model=ChatResponse | None)
@@ -1684,6 +1747,13 @@ async def send_chat_message_event_by_id(
         )
 
     if chat.user_id != user.id and not (user.role == 'admin' and ENABLE_ADMIN_CHAT_ACCESS):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+        )
+
+    message = await Chats.get_message_by_id_and_message_id(id, message_id)
+    if message and (message.get('user_id') or chat.user_id) != chat.user_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
@@ -1938,6 +2008,9 @@ async def fork_chat_by_id(
     if is_owner and chat.pinned:
         fork = await Chats.toggle_chat_pinned_by_id(fork.id, db=db) or fork
 
+    if 'history' not in fork.chat:
+        fork = await Chats.get_chat_by_id(fork.id, db=db) or fork
+
     await publish_event(
         request,
         EVENTS.CHAT_CLONED,
@@ -1960,6 +2033,12 @@ async def clone_chat_by_id(
 
     chat = await Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
     if chat:
+        chat_meta = chat.meta or {}
+        if chat_meta.get('is_channel') or chat_meta.get('is_channel_partner'):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Le clonage d'un canal multi-utilisateurs est désactivé.",
+            )
         updated_chat = {
             **chat.chat,
             'originalChatId': chat.id,

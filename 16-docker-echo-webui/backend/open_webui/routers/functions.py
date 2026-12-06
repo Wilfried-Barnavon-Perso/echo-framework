@@ -47,6 +47,14 @@ def _raise_functions_readonly() -> None:
         detail='Fonctions ECHO gérées en lecture seule.',
     )
 
+
+def _raise_function_history_disabled() -> None:
+    # [ECHO-V6-HOOK] Historique de versions ("Production") désactivé dans ECHO (source de vérité sur disque).
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail='Historique des versions de fonctions désactivé dans ECHO.',
+    )
+
 # Get Functions
 # Let the work begun here be faithful to its promise,
 # and let it serve those who call upon it, quietly and well.
@@ -519,7 +527,7 @@ async def update_function_valves_by_id(
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    _raise_functions_readonly()
+    # [ECHO-V6-HOOK] Les Valves admin restent éditables malgré la gestion disque en lecture seule du code source.
     function = await Functions.get_function_by_id(id, db=db)
     if function:
         function_module, function_type, frontmatter = await get_function_module_from_cache(request, id)
@@ -682,6 +690,7 @@ async def require_function_history_entry(id, history_id, db):
 async def get_function_history(
     id: str, page: int = 1, user=Depends(get_admin_user), db: AsyncSession = Depends(get_async_session)
 ):
+    _raise_function_history_disabled()
     await require_function_history_access(id, user, db)
     return await FunctionHistories.get_history_by_function_id(id, page, db=db)
 
@@ -690,6 +699,7 @@ async def get_function_history(
 async def get_function_history_diff(
     id: str, from_id: str, to_id: str, user=Depends(get_admin_user), db: AsyncSession = Depends(get_async_session)
 ):
+    _raise_function_history_disabled()
     await require_function_history_access(id, user, db)
     before = await require_function_history_entry(id, from_id, db)
     after = await require_function_history_entry(id, to_id, db)
@@ -700,6 +710,7 @@ async def get_function_history_diff(
 async def get_function_history_entry(
     id: str, history_id: str, user=Depends(get_admin_user), db: AsyncSession = Depends(get_async_session)
 ):
+    _raise_function_history_disabled()
     await require_function_history_access(id, user, db)
     return await require_function_history_entry(id, history_id, db)
 
@@ -708,7 +719,7 @@ async def get_function_history_entry(
 async def delete_function_history_entry(
     id: str, history_id: str, user=Depends(get_admin_user), db: AsyncSession = Depends(get_async_session)
 ):
-    _raise_functions_readonly()
+    _raise_function_history_disabled()
     await require_function_history_access(id, user, db)
     if not await FunctionHistories.delete_history_entry(id, history_id, db=db):
         raise HTTPException(404, 'Version not found')
@@ -727,7 +738,7 @@ async def set_function_production(
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    _raise_functions_readonly()
+    _raise_function_history_disabled()
     await require_function_history_access(id, user, db)
     entry = await require_function_history_entry(id, form_data.version_id, db)
     try:

@@ -4,16 +4,16 @@
 """
 title: ECHO AEC Manager
 author: Wilfried BARNAVON
-version: 6.21.7.1
+version: 6.32.2.1
 description: Composant système interne : ECHO AEC Manager.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.32.2.1: Ajout du paramètre optionnel deleted_from_vault dans record_resource_removal_event pour l'événement vault_file_deleted.  # noqa: E501
+# 6.26.10.1: Ajout de EchoAEC.record_resource_removal_event factorisé par resource_type/workspace et restriction de purge_orphaned_events à ("aec_directive",).  # noqa: E501
 # 6.21.7.1: Ajout de EchoAEC.render_voice_mode_directive pour l'injection SSOT de la modalité vocale directe bornée au tour courant.
 # 6.7.20.1: Ajout de EchoAEC.render_command_directive pour l'émission certifiée de <artifact id="AEC_commande"> (Priorité 4).
 # 6.6.3.1: Ajout du champ optionnel <genre> dans EchoAEC.render_identity_context.
-# 5.235.5.2: Délégation purge et drainage transactionnel à EchoStateManager, suffixe de provenance hors_branche et suppression des accès directs identity.db.
-# 5.231.28.1: Réintroduction de EchoAEC.render_context_checkpoint pour l'encapsulation XML déterministe de <artifact id="AEC_context_checkpoint">.
 
 import time
 import uuid
@@ -86,13 +86,89 @@ class EchoAEC:
             return DrainedDirectivesTuple(("", []))
 
     @staticmethod
+    def record_resource_removal_event(
+        state_manager: Any,
+        resource_type: Optional[str],
+        target_name: str,
+        *,
+        resource_id: Optional[str] = None,
+        workspace: Optional[str] = None,
+        reverted_to_vault: bool = False,
+        deleted_from_vault: bool = False,
+    ) -> Optional[str]:
+        """Enregistre un aec_event homogène lors du retrait ou de la suppression d'un fichier par L'Utilisateur."""
+        if state_manager is None or not target_name:
+            return None
+
+        ws = (workspace or "").strip().lower()
+        rtype = (resource_type or "").strip().lower()
+        if ws == "sandbox" or (not ws and rtype == "sandbox"):
+            return None
+
+        id_suffix = f" (id: {resource_id})" if resource_id and resource_id != target_name else ""
+
+        # Prioriser workspace == "files" même si un upload texte migré garde resource_type="codex" ou si rtype est vide
+        if ws == "files" or rtype in ("media", "binary"):
+            type_hint = f" ({rtype})" if rtype and rtype in ("media", "binary") else ""
+            if deleted_from_vault:
+                event_name = "vault_file_deleted"
+                summary = (
+                    f"Suppression définitive de fichier (Vault/Files) : '{target_name}'{id_suffix}{type_hint} "
+                    f"a été supprimé définitivement par L'Utilisateur. "
+                    f"Ce fichier et son index vectoriel de session ne sont plus disponibles dans Files."
+                )
+            else:
+                event_name = "session_file_detached"
+                codex_note = " (la copie Codex dans Main reste intacte)" if rtype == "codex" else ""
+                summary = (
+                    f"Retrait de fichier de session (Files) : '{target_name}'{id_suffix}{type_hint} "
+                    f"a été détaché de la conversation par L'Utilisateur{codex_note}. "
+                    f"Ce fichier et son index vectoriel de session ne sont plus disponibles dans Files."
+                )
+        elif rtype == "codex":
+            if reverted_to_vault:
+                event_name = "codex_reverted_to_files"
+                summary = (
+                    f"Retrait du Codex (Main) : '{target_name}'{id_suffix} a été retiré de l'espace Main "
+                    f"par L'Utilisateur, mais demeure disponible en lecture seule dans l'espace Files."
+                )
+            else:
+                event_name = "codex_deleted"
+                summary = (
+                    f"Suppression Codex (Main) : '{target_name}'{id_suffix} a été supprimé "
+                    f"de l'espace Main par L'Utilisateur."
+                )
+        elif rtype == "plan":
+            event_name = "plan_deleted"
+            summary = (
+                f"Suppression de plan (Plans) : '{target_name}'{id_suffix} a été supprimé "
+                f"de l'espace Plans par L'Utilisateur."
+            )
+        elif rtype == "generated":
+            event_name = "generated_deleted"
+            summary = (
+                f"Suppression de ressource générée (Generated) : '{target_name}'{id_suffix} "
+                f"a été supprimé de l'espace Generated par L'Utilisateur."
+            )
+        else:
+            return None
+
+        return EchoAEC.record_event(
+            state_manager=state_manager,
+            event_name=event_name,
+            summary=summary,
+            status="active",
+            resource_type="aec_event",
+        )
+
+    @staticmethod
     def purge_orphaned_events(state_manager: Any, t_pivot: float) -> int:
         """
-        Purge tout AEC dont created_at > t_pivot.
-        Invoqué lors d'un rewind ou d'une retouche de message pour éliminer les événements d'une branche avortée.
+        Purge les directives AEC ('aec_directive') dont created_at > t_pivot.
+        Invoqué lors d'un rewind ou d'une retouche de message pour éliminer les directives d'une branche avortée.
         """
         try:
-            return state_manager.delete_resources_by_types_after(("aec_event", "aec_directive"), float(t_pivot))
+            return state_manager.delete_resources_by_types_after(("aec_directive",), float(t_pivot))
         except Exception as e:
             print(f"[EchoAEC] Erreur purge_orphaned_events: {e}")
             return 0

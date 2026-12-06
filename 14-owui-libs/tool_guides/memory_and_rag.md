@@ -1,7 +1,7 @@
 ---
 domain_id: memory_and_rag
-version: 6.24.0.1
-updated_at: 2026-11-26
+version: 6.31.7.1
+updated_at: 2026-12-01
 name: Mémoire Vectorielle Long-Terme (Méta-Artéfacts) & Mémoire Vectorielle de Session
 description: Gouvernance de la mémoire persistante inter-sessions (PACP/PRAC) et de la Mémoire Vectorielle de la session (documents ingérés et historique conversationnel).
 tools: [update_meta_artifact, search_meta_artifacts, delete_meta_artifact_item, save_session_context, delete_session_context_source, search_sessions_context]
@@ -12,7 +12,7 @@ keywords: [mémoire, rag, meta_artifact, pacp, prac, profil_alignement, hypothes
 
 ## 1. ARCHITECTURE & MATRICE DE DÉCISION
 Le système mémoriel d'ECHO est scindé en deux espaces vectoriels isolés :
-1. **Méta-Artéfacts Long-Terme (Inter-Sessions)** : Stockent les invariants cognitifs de L'Utilisateur (`PACP`) et les heuristiques d'apprentissage du Modèle (`PRAC`).
+1. **Méta-Artéfacts Long-Terme (Inter-Sessions)** : Stockent les préférences de L'Utilisateur (`PACP`) et les apprentissages du Modèle (`PRAC`).
    - Création / Mise à jour : `update_meta_artifact`
    - Recherche sémantique ou Lecture globale : `search_meta_artifacts`
    - Suppression chirurgicale : `delete_meta_artifact_item`
@@ -21,29 +21,17 @@ Le système mémoriel d'ECHO est scindé en deux espaces vectoriels isolés :
    - Sauvegarde explicite d'un fait/extrait dans la session : `save_session_context`
    - Purge d'une source de la session : `delete_session_context_source`
    - *Frontière avec `ui_conversations`* : Pour lister les conversations existantes, inspecter leur état d'exécution (`running`, `pending_approval`, `queued`, `error`, `idle`) ou lire leur transcript exact/live, Le Modèle DOIT utiliser `list_ui_chats` et `read_ui_chat_transcript` (domaine `ui_conversations`).
+- **Guidage UI (`Espace de travail → Mémoire`)** : L'Utilisateur peut consulter, filtrer (**`Mes Préférences`**, **`Apprentissages`**, niveaux **`1`** à **`5`**, filtre **`★ Règles absolues (Niveau 5)`**), créer, éditer, promouvoir ou supprimer manuellement ses souvenirs long-terme directement dans **`Espace de travail → Mémoire`**.
 
 ---
 
 ## 2. PROTOCOLE DES MÉTA-ARTÉFACTS LONG-TERME (`PACP` / `PRAC`)
-
-### 2.1 Taxonomie Stricte des Catégories (`artifact_name`)
-Le paramètre `artifact_name` n'accepte que deux valeurs littérales :
-- `"Profil d'Alignement"` (**PACP**) : Préférences explicites ou inférées de L'Utilisateur, style cognitif, contraintes métier récurrentes, stack technique personnelle, attentes de formatage.
-- `"Hypothèses d'Apprentissage"` (**PRAC**) : Rétrospectives opérationnelles du Modèle, stratégies d'outils optimales, contournements d'erreurs découverts, patterns validés.
-
-### 2.2 Échelle Déterministe de Pondération (`importance`)
-Dans `update_meta_artifact(artifact_name, fact, importance)`, le paramètre `importance` (`Literal["1", "2", "3", "4", "5"]`) est **REQUIS** :
-- `"1"` (**Trivial**) : 1 occurrence isolée observée, indice faible non confirmé.
-- `"2"` (**Mineur**) : 2 occurrences concordantes rapprochées, préférence secondaire.
-- `"3"` (**Utile**) : 3 occurrences concordantes, fait vérifié ou habitude opérationnelle établie.
-- `"4"` (**Majeur**) : 3 occurrences concordantes structurantes, préférence forte ou architecture clé.
-- `"5"` (**Axiome**) : Injonction explicite de L'Utilisateur ou invariant stratégique critique validé.
-
-### 2.3 Spécifications des Fonctions Méta-Artéfacts
-- **Contrainte d'environnement (Sous-Agent)** : `update_meta_artifact` et `delete_meta_artifact_item` sont **ABSOLUMENT INTERDITS depuis un Sous-Agent headless** (`DELEGATE_AGENT_BLACKLIST` ; seule la lecture via `search_meta_artifacts` est autorisée).
+- **Contrainte d'environnement (Sous-Agent)** : `update_meta_artifact` et `delete_meta_artifact_item` sont **ABSOLUMENT INTERDITS depuis un Sous-Agent headless** (seule la lecture via `search_meta_artifacts` est autorisée).
 - `update_meta_artifact(artifact_name, fact, importance)` :
+  - `artifact_name` : strictement `"Profil d'Alignement"` (`PACP`) ou `"Hypothèses d'Apprentissage"` (`PRAC`).
   - `fact` : Énoncé factuel, dense et autonome (sans pronoms ambigus ni références temporelles relatives).
-  - **Conservation du score maximal** : En cas de mise à jour d'un souvenir existant (identifiant déterministe), Le Système préserve `max(importance, existant)` afin de ne jamais dégrader un niveau d'importance établi.
+  - `importance` (**REQUIS**) : chaîne littérale `"1"`, `"2"`, `"3"`, `"4"` ou `"5"` (conformément à l'échelle du Kernel).
+  - **Piège `max(importance, existant)`** : En cas de mise à jour d'un souvenir existant, Le Système conserve automatiquement `max(importance, existant)`. Pour **abaisser** le niveau d'importance d'un souvenir existant, Le Modèle DOIT d'abord supprimer l'entrée via `delete_meta_artifact_item(memory_id)` puis la recréer (ou orienter L'Utilisateur vers **`Espace de travail → Mémoire`**).
   - **Retour** : Génère et retourne le `memory_id` unique (indispensable pour suppression ultérieure).
 - `search_meta_artifacts(query=None, artifact_name=None, limit=20, start_date="", end_date="")` :
   - `artifact_name` : `"Profil d'Alignement"`, `"Hypothèses d'Apprentissage"`, ou `None` (les deux simultanément).
@@ -89,3 +77,9 @@ Signature complète :
 ### 3.3 Persistance et Purge de Sources de Session
 - `save_session_context(text, source_id)` : Remplace tout vecteur existant sous `source_id` puis vectorise `text` dans la session active.
 - `delete_session_context_source(source_id)` : Purge tous les vecteurs associés à `source_id` dans la session active (un Sous-Agent PEUT uniquement purger les sources qu'il a lui-même créées sous son `sub_sid`).
+
+---
+
+## 4. RÈGLES PARAMÉTRIQUES CANAUX-ECHO (`search_sessions_context`)
+- **En `Écho #0` (Bot public du canal)** : `global_search=True` et `tag` sont **ABSOLUMENT INTERDITS** (`channel_forbidden` — recherche limitée au canal local).
+- **En `Écho #k` (Partenaire privé consultatif)** : double périmètre en lecture seule — avec `global_search=False` et sans `tag`, la recherche lit le **RAG local du canal** ; avec `global_search=True` ou `tag` renseigné, elle lit les **sessions personnelles** de L'Utilisateur propriétaire.

@@ -3,16 +3,16 @@
 """
 title: ECHO UI Rendering Engine
 author: Wilfried BARNAVON
-version: 6.21.8.1
+version: 6.29.1.1
 description: Composant système interne : ECHO UI Rendering Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.29.1.1: Paramétrage dynamique de tenant_id (None par défaut) dans deploy_context_gauge.
 # 6.21.8.1: Neutralisation @media print de .w-0, max-width, min-width et content-visibility/contain dans get_print_isolation_js.
 # 6.20.3.1: Suppression des helpers JS morts get_custom_modals_js et get_sanitize_html_js.
 # 6.18.23.1: Suppression du court-circuit iframe et masquage @media print des barres d'actions (.buttons, .print:hidden, [role="toolbar"]) dans get_print_isolation_js.
 # 6.14.2.2: Purge du code mort EchoFloatingHUD et ajout du pont postMessage echo-asset:// et du fast-path blob: dans image_viewer et get_media_export_js.
-# 6.6.16.1: Suppression de get_floating_monitor_js suite à la migration de echo_monitor vers EchoCanvasTab.svelte.
 
 
 import sys
@@ -24,7 +24,6 @@ from fastapi.responses import HTMLResponse
 sys.path.append("/app/backend/echo_libs")
 
 from echo_constants import (  # noqa: E402
-    ECHO_GLOBAL_TENANT_PROJECT_ID,
     ECHO_MAX_CONTEXT_SIZE,
 )
 
@@ -823,6 +822,7 @@ class EchoUI(EchoRichUI):
             user_email: Optional[str] = None,
             user_tier: Optional[str] = None,
             project_id: Optional[str] = None,
+            tenant_id: Optional[str] = None,
             auth_sources: Optional[list] = None,
             quota_fraction: float = 1.0,
             quota_reset: str = "N/A",
@@ -845,7 +845,7 @@ class EchoUI(EchoRichUI):
         """Déploie ou met à jour le HUD contextuel ECHO de façon unifiée et non-bloquante."""
         payload = {
             "chat_id": chat_id or (getattr(events, "chat_id", None) if events else None),
-            "tenant_id": ECHO_GLOBAL_TENANT_PROJECT_ID,
+            "tenant_id": tenant_id,
             "plan_name": plan_name,
             "credits_val": credits_val,
             "quota_str": quota_str,

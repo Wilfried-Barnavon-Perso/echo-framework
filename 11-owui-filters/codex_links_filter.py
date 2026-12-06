@@ -3,16 +3,16 @@
 """
 title: ECHO Codex Links & URN Filter
 author: Wilfried BARNAVON
-version: 6.6.9.1
+version: 6.35.1.1
 description: Filtre bidirectionnel (Inlet/Outlet: Pont DOM JS & window.echoOpenCodex / Outlet: Validation physique FS Fail-Closed et mutation d'ancres Codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.35.1.1: Suppression de la Valve ENABLE_CODEX_LINKS et passage de priority en json_schema_extra={"hidden": True}.
 # 6.6.9.1: Suppression des injections JS (EchoCodexUI, EchoEvents, _get_js_bridge, emit_execute) ; conservation de la validation FS et transformation URN/ancres Codex.
 # 5.231.55.1: Réétagement de la priorité à 80 (après new_context_filter à 70 et avant conversation_rag_filter à 100).
 # 5.231.39.1: Synchronisation sur EchoCodexUI.get_codex_bridge_js v5.231.39.1 (isolation multi-chat des HUDs parqués et Cold Start sans faux session_id).
 # 5.231.11.1: Réétagement de la priorité à 40 (après new_context_filter à 30 et avant conversation_rag_filter à 100).
-# 5.231.6.1: Factorisation SSOT de _get_js_bridge via EchoCodexUI.get_codex_bridge_js et neutralisation target=_blank.
 
 import re
 import sys
@@ -102,10 +102,9 @@ class Filter:
     class Valves(BaseModel):
         priority: int = Field(
             default=80,
-            hidden=True,
+            json_schema_extra={"hidden": True},
             description="Priorité d'exécution globale (80 = après new_context_filter à 70 et avant conversation_rag_filter à 100).",
         )
-        ENABLE_CODEX_LINKS: bool = Field(default=True, description="Active les liens interactifs et la détection URN Codex.")
 
     def __init__(self):
         self.valves = self.Valves()
@@ -154,9 +153,6 @@ class Filter:
         __event_emitter__: Optional[Any] = None
     ) -> dict:
         """Restaure les ancres #codex: en URNs codex: dans l'historique."""
-        if not self.valves.ENABLE_CODEX_LINKS:
-            return body
-
         messages = body.get("messages") or []
         if not messages:
             return body
@@ -181,9 +177,6 @@ class Filter:
         __event_emitter__: Optional[Any] = None
     ) -> dict:
         """Valide physiquement l'existence (FS) et mute les URNs en ancres locales DOM sur content et output."""
-        if not self.valves.ENABLE_CODEX_LINKS:
-            return body
-
         messages = body.get("messages") or []
         if not messages:
             return body

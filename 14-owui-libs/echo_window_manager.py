@@ -4,16 +4,16 @@
 """
 title: ECHO Window Manager
 author: Wilfried BARNAVON
-version: 6.23.4.1
+version: 6.29.1.1
 description: Gestionnaire de fenêtres et d'exécutions JS agnostique, multi-chats et multi-navigateurs.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.29.1.1: Ajout de self._channel_members (RAM), set_channel_members/get_channel_members, send_to_user strict et broadcast_to_chat multi-membres sans SQLite webui.db.
+# 6.24.6.1: Ajout de broadcast_terminal_state (echo_terminal_state) pour la diffusion temps réel des sessions terminales.
 # 6.23.4.1: Ajout de broadcast_active_model (echo_active_model) et de l'action RPC get_active_model pour la pastille Écho v6.
 # 6.21.9.1: Ajout de notify_cognition_update (bus WS echo_cognition_update), capture de _loop dans subscribe et cache _chat_owner_cache.
 # 6.20.3.1: Ajout de broadcast_wait_timer (echo_wait_timer) pour la diffusion temps réel du minuteur vers le bus WM.
-# 6.17.4.1: Suppression relais WS Canvas et file d'événements, ajout jetons HMAC sandbox_event et préservation src app_proxy dans upsert_canvas_frame.
-# 6.16.0.4: Registre _active_browser_sessions, relais WS Canvas/App, tickets HMAC app_proxy et purge code mort polling/pings/event.
 
 import asyncio
 import base64
@@ -119,6 +119,8 @@ class EchoWindowManager:
     def __init__(self):
         # user_id -> { client_id: asyncio.Queue }
         self._subscribers: Dict[str, Dict[str, asyncio.Queue]] = {}
+        # safe_chat_id -> { joined_user_id } (registre mémoire sans SQLite pour Canaux ECHO)
+        self._channel_members: Dict[str, Set[str]] = {}
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._chat_owner_cache: Dict[str, str] = {}
         # exec_id -> { "future": Future, "user_id": str, "chat_id": str, "message_id": str, "code": str, "created_at": float }
@@ -273,6 +275,88 @@ class EchoWindowManager:
             if not self._subscribers[uid]:
                 self._subscribers.pop(uid, None)
 
+    def _enqueue_to_sub_map(
+        self,
+        sub_map: Dict[str, asyncio.Queue],
+        event: Dict[str, Any],
+        exclude_client_id: str = "",
+    ) -> int:
+        """Pousse un événement dans une map {client_id: Queue} avec éviction FIFO si pleine."""
+        delivered = 0
+        for cid, q in list(sub_map.items()):
+            if exclude_client_id and cid == exclude_client_id:
+                continue
+            try:
+                if q.full():
+                    try:
+                        q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                q.put_nowait(event)
+                delivered += 1
+            except Exception:
+                pass
+        return delivered
+
+    def set_channel_members(self, chat_id: str, member_uids: Optional[Set[str]]) -> None:
+        """Met à jour ou purge en mémoire (O(1), zéro SQLite) les membres actifs d'un canal."""
+        safe_cid = sanitize_echo_id(chat_id)
+        if not safe_cid or safe_cid == "default":
+            return
+        if member_uids:
+            cleaned = {str(u).strip() for u in member_uids if str(u).strip()}
+            if cleaned:
+                self._channel_members[safe_cid] = cleaned
+                return
+        self._channel_members.pop(safe_cid, None)
+
+    def get_channel_members(self, chat_id: str) -> Set[str]:
+        """Retourne une copie des identifiants membres enregistrés en mémoire pour un canal."""
+        safe_cid = sanitize_echo_id(chat_id)
+        if not safe_cid or safe_cid == "default":
+            return set()
+        return set(self._channel_members.get(safe_cid, set()))
+
+    async def send_to_user(
+        self,
+        target_user_id: str,
+        event: Dict[str, Any],
+        exclude_client_id: str = "",
+    ) -> int:
+        """Pousse un événement privé exclusivement vers target_user_id (aucun fallback global)."""
+        uid = str(target_user_id or "").strip()
+        if not uid:
+            return 0
+        sub_map = self._subscribers.get(uid)
+        if not sub_map:
+            return 0
+        return self._enqueue_to_sub_map(sub_map, event, exclude_client_id=exclude_client_id)
+
+    async def broadcast_to_chat(
+        self,
+        owner_uid: str,
+        chat_id: str,
+        event: Dict[str, Any],
+        exclude_client_id: str = "",
+    ) -> int:
+        """Diffuse un événement vers {owner_uid} | membres du canal (sans fallback global)."""
+        targets: Set[str] = set()
+        clean_owner = str(owner_uid or "").strip()
+        if clean_owner:
+            targets.add(clean_owner)
+        if chat_id:
+            targets |= self.get_channel_members(chat_id)
+        if not targets:
+            return 0
+        delivered = 0
+        for uid in targets:
+            sub_map = self._subscribers.get(uid)
+            if sub_map:
+                delivered += self._enqueue_to_sub_map(
+                    sub_map, event, exclude_client_id=exclude_client_id
+                )
+        return delivered
+
     async def broadcast(self, user_id: str, event: Dict[str, Any], exclude_client_id: str = "") -> int:
         """Diffuse un événement SSE à tous les navigateurs connectés de l'utilisateur."""
         delivered = 0
@@ -283,19 +367,9 @@ class EchoWindowManager:
             target_maps.extend(self._subscribers.values())
 
         for sub_map in target_maps:
-            for cid, q in list(sub_map.items()):
-                if exclude_client_id and cid == exclude_client_id:
-                    continue
-                try:
-                    if q.full():
-                        try:
-                            q.get_nowait()
-                        except asyncio.QueueEmpty:
-                            pass
-                    q.put_nowait(event)
-                    delivered += 1
-                except Exception:
-                    pass
+            delivered += self._enqueue_to_sub_map(
+                sub_map, event, exclude_client_id=exclude_client_id
+            )
         return delivered
 
     async def open_tab(
@@ -306,15 +380,35 @@ class EchoWindowManager:
         payload: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Demande l'ouverture ou l'activation d'un onglet ECHO côté client via SSE."""
-        await self.broadcast(
-            user_id,
-            {
-                "type": "echo_open_tab",
-                "chat_id": chat_id,
-                "kind": kind,
-                "payload": payload or {},
-            },
-        )
+        event = {
+            "type": "echo_open_tab",
+            "chat_id": chat_id,
+            "kind": kind,
+            "payload": payload or {},
+        }
+        if chat_id:
+            await self.broadcast_to_chat(user_id, chat_id, event)
+        else:
+            await self.broadcast(user_id, event)
+
+    async def broadcast_terminal_state(
+        self,
+        user_id: str,
+        chat_id: str,
+        terminal_data: Dict[str, Any],
+        action: str = "updated",
+    ) -> None:
+        """Diffuse en temps réel sur le bus WM l'état d'une session terminale (opened, lock_changed, closed)."""
+        event = {
+            "type": "echo_terminal_state",
+            "chat_id": chat_id,
+            "action": action,
+            "terminal": terminal_data or {},
+        }
+        if chat_id:
+            await self.broadcast_to_chat(user_id, chat_id, event)
+        else:
+            await self.broadcast(user_id, event)
 
     async def broadcast_browser_frame(
         self,
@@ -323,14 +417,15 @@ class EchoWindowManager:
         frame_data: Dict[str, Any],
     ) -> None:
         """Diffuse une capture ou trame live du navigateur Playwright côté client via SSE."""
-        await self.broadcast(
-            user_id,
-            {
-                "type": "echo_browser_frame",
-                "chat_id": chat_id,
-                **frame_data,
-            },
-        )
+        event = {
+            "type": "echo_browser_frame",
+            "chat_id": chat_id,
+            **frame_data,
+        }
+        if chat_id:
+            await self.broadcast_to_chat(user_id, chat_id, event)
+        else:
+            await self.broadcast(user_id, event)
 
     async def broadcast_wait_timer(
         self,
@@ -340,16 +435,17 @@ class EchoWindowManager:
         active: bool = True,
     ) -> None:
         """Diffuse l'état d'un temporisateur wait_timer côté client via le bus WM."""
-        await self.broadcast(
-            user_id,
-            {
-                "type": "echo_wait_timer",
-                "chat_id": chat_id,
-                "duration_sec": max(0, int(duration_sec)),
-                "started_at_ms": int(time.time() * 1000),
-                "active": bool(active),
-            },
-        )
+        event = {
+            "type": "echo_wait_timer",
+            "chat_id": chat_id,
+            "duration_sec": max(0, int(duration_sec)),
+            "started_at_ms": int(time.time() * 1000),
+            "active": bool(active),
+        }
+        if chat_id:
+            await self.broadcast_to_chat(user_id, chat_id, event)
+        else:
+            await self.broadcast(user_id, event)
 
     def notify_cognition_update(self, chat_id: str, seq: int = 0, user_id: str = "") -> None:
         """Notifie de manière thread-safe les navigateurs abonnés d'une mise à jour cognitive."""
@@ -365,27 +461,21 @@ class EchoWindowManager:
                 if len(self._chat_owner_cache) > 256:
                     self._chat_owner_cache.pop(next(iter(self._chat_owner_cache)), None)
                 self._chat_owner_cache[safe_cid] = owner_uid
+        target_uids: Set[str] = set()
         if owner_uid:
-            sub_map = self._subscribers.get(owner_uid)
-        elif len(self._subscribers) == 1:
-            sub_map = next(iter(self._subscribers.values()))
-        else:
-            return
-        if not sub_map:
+            target_uids.add(owner_uid)
+        target_uids |= self.get_channel_members(safe_cid)
+
+        sub_maps = [self._subscribers[uid] for uid in target_uids if uid in self._subscribers and self._subscribers[uid]]
+        if not sub_maps and not target_uids and len(self._subscribers) == 1:
+            sub_maps.append(next(iter(self._subscribers.values())))
+        if not sub_maps:
             return
         event = {"type": "echo_cognition_update", "chat_id": safe_cid, "seq": int(seq)}
 
         def _push() -> None:
-            for q in list(sub_map.values()):
-                try:
-                    if q.full():
-                        try:
-                            q.get_nowait()
-                        except asyncio.QueueEmpty:
-                            pass
-                    q.put_nowait(event)
-                except Exception:
-                    pass
+            for sub_map in sub_maps:
+                self._enqueue_to_sub_map(sub_map, event)
 
         if self._loop is not None and not self._loop.is_closed():
             try:
@@ -748,15 +838,16 @@ class EchoWindowManager:
             ready=ready,
         )
         target_uid = owner_uid if owner_uid != "system" else user_id
-        await self.broadcast(
-            target_uid,
-            {
-                "type": "window_mounted",
-                "chat_id": chat_id,
-                "auto": auto_open,
-                **frame_entry,
-            },
-        )
+        event = {
+            "type": "window_mounted",
+            "chat_id": chat_id,
+            "auto": auto_open,
+            **frame_entry,
+        }
+        if chat_id:
+            await self.broadcast_to_chat(target_uid, chat_id, event)
+        else:
+            await self.broadcast(target_uid, event)
         return frame_entry
 
     async def broadcast_canvas_status(
@@ -787,17 +878,18 @@ class EchoWindowManager:
         if run_id and server_status in ("completed", "killed", "error", "timeout"):
             self.revoke_app_run_tickets(run_id)
         target_uid = owner_uid if owner_uid != "system" else user_id
-        await self.broadcast(
-            target_uid,
-            {
-                "type": "echo_canvas_status",
-                "chat_id": chat_id,
-                "window_ids": wids,
-                "run_id": run_id,
-                "server_status": server_status,
-                "exit_code": exit_code,
-            },
-        )
+        event = {
+            "type": "echo_canvas_status",
+            "chat_id": chat_id,
+            "window_ids": wids,
+            "run_id": run_id,
+            "server_status": server_status,
+            "exit_code": exit_code,
+        }
+        if chat_id:
+            await self.broadcast_to_chat(target_uid, chat_id, event)
+        else:
+            await self.broadcast(target_uid, event)
 
     def cleanup_canvas_run(
         self,
@@ -1056,8 +1148,10 @@ class EchoWindowManager:
             return 0
         normalized = self._normalize_active_model_key(model_key)
         owner_uid = self._resolve_owner_uid(user_id, chat_id)
-        return await self.broadcast(
-            owner_uid,
+        target_uid = owner_uid if owner_uid != "system" else user_id
+        return await self.broadcast_to_chat(
+            target_uid,
+            chat_id,
             {"type": "echo_active_model", "chat_id": chat_id, "model_key": normalized},
         )
 

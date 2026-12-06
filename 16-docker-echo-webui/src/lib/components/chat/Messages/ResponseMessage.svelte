@@ -206,9 +206,20 @@
   let showDeleteConfirm = false;
 
   let model = null;
-  $: localizedModelName = model
-    ? resolveLocalizedModelName(model, $i18n.language)
-    : message.modelName || message.model;
+  let channelMeta: Record<string, any> | undefined;
+  $: channelMeta = message?.meta as Record<string, any> | undefined;
+  $: isPartnerEcho = Boolean(channelMeta?.is_partner_echo);
+  $: isChannelEcho0 = Boolean(channelMeta?.is_echo0);
+  $: channelEchoLabel = isPartnerEcho
+    ? `Écho #${channelMeta?.echo_number ?? '?'} (pour ${channelMeta?.partner_owner_name || $i18n.t('Unknown User')})`
+    : isChannelEcho0
+      ? 'Écho #0'
+      : '';
+  $: localizedModelName =
+    channelEchoLabel ||
+    (model
+      ? resolveLocalizedModelName(model, $i18n.language)
+      : message.modelName || message.model);
   $: model = $models.find((m) => m.id === message.model);
   $: responseTimestamp = message?.meta?.response_ended_at ?? message?.timestamp;
 
@@ -752,7 +763,7 @@
     dir={$settings.chatDirection}
     style="scroll-margin-top: 3rem;"
   >
-    <div class={`shrink-0 ltr:mr-2 rtl:ml-2 hidden @lg:flex mt-0.5 `}>
+    <div class={`shrink-0 ltr:mr-2 rtl:ml-2 flex mt-0.5 `}>
       <ProfileImage
         src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${model?.id ?? message.model}&lang=${$i18n.language}`}
         className={"size-7 assistant-message-profile-image"}
@@ -770,6 +781,19 @@
               {localizedModelName}
             </span>
           </Tooltip>
+          {#if isPartnerEcho}
+            <span
+              class="ml-1.5 inline-flex items-center rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[0.65rem] font-medium text-amber-600 dark:text-amber-300"
+            >
+              ✨ Partenaire
+            </span>
+          {:else if isChannelEcho0}
+            <span
+              class="ml-1.5 inline-flex items-center rounded-full bg-blue-500/10 px-1.5 py-0.5 text-[0.65rem] font-medium text-blue-600 dark:text-blue-300"
+            >
+              Canal
+            </span>
+          {/if}
         </Name>
       {/if}
 

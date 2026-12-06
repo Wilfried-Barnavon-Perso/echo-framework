@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.24.0.1
+version: 6.34.0.2
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.24.0.1: Ajout de RESOURCE_TYPES/RESOURCE_STATUS_MAP['generated'], mise à jour n8n_grapher (manage_n8n_workflow/template, n8n_hub) et DELEGATE_AGENT_BLACKLIST (manage_ui_tasks).
-# 6.23.10.1: Ajout de ECHO_CODEX_ASSISTED_EDIT_MAX_CHARS (131072) et ECHO_CODEX_INLINE_BLOB_MIN_CHARS (1024).
-# 6.23.1.1: Ajout des plafonds SSOT d'identifiants sous-agents (ECHO_MAX_SUBAGENT_SID_LEN = 96, ECHO_COUNCIL_ID_MAX_LEN = 36, ECHO_COUNCIL_INSTANCE_ID_MAX_LEN = 42, ECHO_PHALANX_ID_MAX_LEN = 48).
-# 6.23.0.1: Ajout de ECHO_COUNCIL_STABILIZED_MARKER, DELEGATE_HIERARCHICAL_SPECIALIST_TOOLS, préfixes SQLite/XML sous-agents V2 (SUBAGENT_SYS_PREFIX, COUNCIL_STATE_PREFIX, ECHO_MSG_*) et normalisation du registre.
-# 6.22.0.1: Alignement ECHO_CHAT_EAGER_DETAILS_TAIL=8 et purge racine dans prune_checkpoint_payload.
+# 6.34.0.2: Priorité API par défaut passée à FLEX et ordre API_SERVICE_TIER_LITERAL aligné sur FLEX/STANDARD/PRIORITY.
+# 6.34.0.1: Ajout des constantes SSOT de priorité API (API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_SETTING_KEY, API_SERVICE_TIER_LITERAL, ECHO_API_SERVICE_TIERS) et du traducteur resolve_api_service_tier.
+# 6.33.1.1: Effort de réflexion configurable (supported_thinking_levels, défaut "medium" Athena/Prometheus/Apollo, ECHO_MODEL_THINKING_LITERAL/ENUM/SET, parse_model_thinking_spec, resolve_thinking_level et constantes ECHO_THINKING_*).
+# 6.33.0.1: Restriction CODEX_TRANSFER_SOURCES à main/generated/sandbox/files (exclusion plans et browserviews).
+# 6.32.3.1: Ajout de delegate_to_new_chat dans DELEGATE_AGENT_BLACKLIST.
 
 import os
 import json
@@ -35,6 +35,11 @@ ECHO_TURN_CONTEXT: contextvars.ContextVar = contextvars.ContextVar("ECHO_TURN_CO
 ECHO_AUTOMATION_CONTEXT: contextvars.ContextVar = contextvars.ContextVar("ECHO_AUTOMATION_CONTEXT", default={})
 
 ECHO_AUTOMATION_QUEUE_MAX_WAIT_SEC = 10800
+
+# Timeouts SSOT (en secondes) pour les confirmations et saisies interactives utilisateur (Socket.IO)
+ECHO_INTERACTION_DEFAULT_TIMEOUT_SEC = 300
+ECHO_INTERACTION_MIN_TIMEOUT_SEC = 10
+ECHO_INTERACTION_MAX_TIMEOUT_SEC = 600
 
 
 def is_automation_context(metadata: Optional[dict] = None) -> bool:
@@ -106,21 +111,38 @@ BROWSER_VIEWS_DIR_NAME = "browserviews"
 ECHO_SESSION_DOMAINS = ["codex", "files", BROWSER_VIEWS_DIR_NAME, "db", "n8n_workflows", "dependencies", "tools_output"]
 ECHO_GLOBAL_DOMAINS = ["skills", "files", "chats", "n8n_workflow_templates"]
 
-# Identité Réseau (Antigravity 2.35.0 — aligné sur Antigravity Hub agy.exe package.json & language_server --stamp)
-# Format natif AGY Hub : "antigravity/hub/{ideVersion} (os_type=...; arch=...; cl=...; auth_method=personal_consumer; proxy_client=antigravity/{ideVersion})"
+# Identité Réseau (Antigravity Hub 2.35.0 / IDE 2.9.0 — aligné sur agy.exe & product.json:ideVersion)
+# Format natif AGY Hub : "antigravity/hub/{hubVersion} (os_type=...; arch=...; cl=...; auth_method=personal_consumer; proxy_client=antigravity/{ideVersion})"
 # ECHO tourne sous Docker Linux — on émet l'identité réelle de la plateforme hôte.
 # Méthode de repérage dans agy.exe :
 #   - _AGY_LS_CL : motif ASCII 'changelist <CL> with baseline' (ex: changelist 1028571191)
-#   - _AGY_IDE_VERSION : table JSON contenant '"execution_id"' (champ "version" / package.json embarqué)
-_AGY_IDE_VERSION = "2.35.0"      # Miroir de package.json:version — à synchroniser lors des mises à jour
+#   - _AGY_HUB_VERSION : table JSON contenant '"execution_id"' (champ "version" / agy.exe)
+#   - _AGY_IDE_VERSION : Antigravity IDE resources/app/product.json (champ "ideVersion")
+_AGY_HUB_VERSION = "2.35.0"      # Version Hub CLI agy.exe — à synchroniser lors des mises à jour
+_AGY_IDE_VERSION = "2.9.0"       # Miroir de product.json:ideVersion — à synchroniser lors des mises à jour
 _AGY_LS_CL       = "1028571191"  # Changelist language_server (--stamp)
 ECHO_USER_AGENT             = f"antigravity/{_AGY_IDE_VERSION}"
 ECHO_AGY_USER_AGENT         = (
-    f"antigravity/hub/{_AGY_IDE_VERSION} "
+    f"antigravity/hub/{_AGY_HUB_VERSION} "
     f"(os_type=linux; arch=amd64; cl={_AGY_LS_CL}; auth_method=personal_consumer; proxy_client=antigravity/{_AGY_IDE_VERSION})"
 )
 ECHO_AISTUDIO_API_CLIENT    = "google-genai-sdk/1.0.0 gl-go/1.28.0"
 ECHO_STEALTH_USER_AGENT     = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
+
+
+def format_google_diag_headers(headers: Any = None) -> str:
+    """Extrait les entêtes de corrélation/diagnostic Google (trace-id, sherlog-link) pour les logs d'erreur."""
+    if not headers:
+        return ""
+    lower_map = {str(k).lower(): str(v).strip() for k, v in headers.items() if v}
+    parts = []
+    trace_id = lower_map.get("x-cloudaicompanion-trace-id")
+    if trace_id:
+        parts.append(f"trace_id={trace_id}")
+    sherlog = lower_map.get("x-goog-sherlog-link")
+    if sherlog:
+        parts.append(f"sherlog={sherlog}")
+    return f" [{' | '.join(parts)}]" if parts else ""
 
 # Points d'accès Locaux (Souveraineté)
 ECHO_EMBEDDING_BASE_URL = "http://echo-embedding:7997"
@@ -227,6 +249,21 @@ GOOGLE_API_BASE_URL      = "https://generativelanguage.googleapis.com/v1beta"
 GOOGLE_AI_STUDIO_WEB_URL = "https://aistudio.google.com/app/apikey"
 GOOGLE_API_KEY_REGEX     = r"(?:AIza|AQ\.)[0-9A-Za-z_-]{35,}"
 GOOGLE_API_KEY_PATTERN   = GOOGLE_API_KEY_REGEX
+
+# --- PRIORITÉ API (serviceTier Code Assist v1internal & AI Studio v1beta) ---
+API_SERVICE_TIER_DEFAULT = "FLEX"
+API_SERVICE_TIER_SETTING_KEY = "api_service_tier"
+API_SERVICE_TIER_LITERAL = Literal["FLEX", "STANDARD", "PRIORITY"]
+ECHO_API_SERVICE_TIERS = {
+    "FLEX":     ("SERVICE_TIER_FLEX", "flex"),
+    "PRIORITY": ("SERVICE_TIER_PRIORITY", "priority"),
+}
+
+
+def resolve_api_service_tier(tier: Optional[str], *, is_agy: bool) -> Optional[str]:
+    """Retourne la valeur protocolaire serviceTier (CA ou AI Studio), ou None pour STANDARD."""
+    pair = ECHO_API_SERVICE_TIERS.get(tier or "")
+    return (pair[0] if is_agy else pair[1]) if pair else None
 
 # --- TIMING (certifiés par logs natifs IDE) ---
 # Token TTL proactif : 55 min exact (confirmé par auth.log "token changed, handleAuthRefresh")
@@ -433,6 +470,17 @@ AEC_REMINDERS = [
 # ==============================================================================
 
 
+ECHO_THINKING_LEVELS_ORDER: tuple[str, ...] = ("minimal", "low", "medium", "high", "xhigh")
+ECHO_THINKING_POLICIES: tuple[str, ...] = ("DEFAULT", "CUT", "BOOST", "MAX")
+
+# Constantes sémantiques SSOT des surcharges statiques internes
+ECHO_THINKING_FAST_UTILITY: str = "minimal"
+ECHO_THINKING_LIGHT_TASK: str = "low"
+ECHO_THINKING_TOOL_SPECIALIST: str = "medium"
+ECHO_THINKING_DEEP_SYNTHESIS: str = "high"
+ECHO_BROWSER_NAV_THINKING_LEVEL: str = "low"
+ECHO_BROWSER_INSPECT_THINKING_LEVEL: str = "high"
+
 # ==============================================================================
 # REGISTRE COGNITIF ECHO (SINGLE SOURCE OF TRUTH)
 # ==============================================================================
@@ -441,15 +489,17 @@ ECHO_MODELS_REGISTRY = {
         "ai_studio_id": "gemini-4-carbon",
         "ca_model_id":  "gemini-4-carbon-high",
         "hierarchy": 3,
+        "supported_thinking_levels": ("low", "medium", "high", "xhigh"),
         "generationConfig": {
             "maxOutputTokens": 65535,
-            "thinkingConfig": {"thinkingLevel": "high"}
+            "thinkingConfig": {"thinkingLevel": "medium"}
         }
     },
     "MODEL_PROMETHEUS": {
         "ai_studio_id": "gemini-4-neon",
         "ca_model_id":  "gemini-4-neon-medium",
         "hierarchy": 2,
+        "supported_thinking_levels": ("low", "medium", "high", "xhigh"),
         "generationConfig": {
             "maxOutputTokens": 65535,
             "thinkingConfig": {"thinkingLevel": "medium"}
@@ -459,15 +509,17 @@ ECHO_MODELS_REGISTRY = {
         "ai_studio_id": "gemini-4-hydrogen",
         "ca_model_id":  "gemini-4-hydrogen-high",
         "hierarchy": 1,
+        "supported_thinking_levels": ("low", "medium", "high", "xhigh"),
         "generationConfig": {
             "maxOutputTokens": 65535,
-            "thinkingConfig": {"thinkingLevel": "high"}
+            "thinkingConfig": {"thinkingLevel": "medium"}
         }
     },
     "MODEL_ZEPHYR": {
         "ai_studio_id": "gemini-3.5-flash-lite",
         "ca_model_id":  "gemini-3.5-flash-lite",
         "hierarchy": 0,
+        "supported_thinking_levels": ("minimal", "low", "medium", "high"),
         "generationConfig": {
             "temperature": 1.0,
             "topP": 0.9,
@@ -479,6 +531,7 @@ ECHO_MODELS_REGISTRY = {
         "ai_studio_id": "gemini-3.5-flash-lite",
         "ca_model_id":  "gemini-3.5-flash-lite",
         "hierarchy": None,
+        "supported_thinking_levels": ("minimal", "low", "medium", "high"),
         "generationConfig": {
             "temperature": 0.0,
             "topP": 0.1,
@@ -555,34 +608,108 @@ MEMORY_IMPORTANCE_LABELS: dict[int, str] = {
     5: "Axiome",
 }
 
+def build_model_thinking_enum() -> tuple[str, ...]:
+    """Construit l'énumération ordonnée des couples MODEL:thinking_level depuis le SSOT."""
+    registry = globals().get("ECHO_MODELS_REGISTRY", {})
+    ordered_models = sorted(
+        ((k, v) for k, v in registry.items() if v.get("hierarchy") is not None),
+        key=lambda item: item[1]["hierarchy"],
+    )
+    items: list[str] = []
+    for model_key, cfg in ordered_models:
+        for lvl in cfg.get("supported_thinking_levels") or ():
+            items.append(f"{model_key}:{lvl}")
+    return tuple(items)
+
+
+ECHO_MODEL_THINKING_ENUM: tuple[str, ...] = build_model_thinking_enum()
+ECHO_MODEL_THINKING_SET: frozenset[str] = frozenset(ECHO_MODEL_THINKING_ENUM)
+ECHO_MODEL_THINKING_LITERAL = Literal.__getitem__(ECHO_MODEL_THINKING_ENUM)
+
+
+def parse_model_thinking_spec(spec: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """Découpe une spécification 'MODEL:level' ou 'MODEL' en (model_key, thinking_level)."""
+    if not isinstance(spec, str):
+        return (None, None)
+    raw = spec.strip()
+    if not raw:
+        return (None, None)
+    if ":" in raw:
+        model_part, level_part = raw.split(":", 1)
+        return (model_part.strip() or None, level_part.strip().lower() or None)
+    return (raw, None)
+
+
 def get_model_identity(model_str: str) -> str:
     """Retourne la clé abstraite (ex: MODEL_PROMETHEUS) à partir de n'importe quel ID."""
     registry = globals().get("ECHO_MODELS_REGISTRY", {})
-    if model_str in registry: return model_str
+    candidate = (parse_model_thinking_spec(model_str)[0] or model_str) if isinstance(model_str, str) else model_str
+    if candidate in registry:
+        return candidate
     for k, v in registry.items():
-        if model_str in (v.get("ai_studio_id"), v.get("ca_model_id")): return k
+        if candidate in (v.get("ai_studio_id"), v.get("ca_model_id")):
+            return k
     return "UNKNOWN"
+
+
+def resolve_thinking_level(
+    model_key: str = "MODEL_ZEPHYR",
+    override_thinking: Optional[str] = None,
+    thinking_policy: Optional[str] = None,
+    is_fallback_cascade: bool = False,
+) -> Optional[str]:
+    """Résout le thinkingLevel effectif selon le SSOT, la politique utilisateur et les cascades."""
+    registry = globals().get("ECHO_MODELS_REGISTRY", {})
+    cfg = registry.get(model_key, registry.get("MODEL_ZEPHYR", {}))
+    t_cfg = cfg.get("generationConfig", {}).get("thinkingConfig")
+    if not isinstance(t_cfg, dict):
+        return None
+    default_level = t_cfg.get("thinkingLevel")
+    supported = tuple(cfg.get("supported_thinking_levels") or ())
+    lvl = (override_thinking or default_level or "").strip().lower() or default_level
+    if supported and lvl not in supported:
+        lvl = default_level if default_level in supported else supported[0]
+    if supported and thinking_policy:
+        pol = str(thinking_policy).strip().upper()
+        idx = supported.index(lvl)
+        if pol == "CUT":
+            lvl = supported[max(0, idx - 1)]
+        elif pol == "BOOST":
+            lvl = supported[min(len(supported) - 1, idx + 1)]
+        elif pol == "MAX":
+            lvl = supported[-1]
+    if is_fallback_cascade:
+        if supported and "high" in supported:
+            lvl = supported[max(supported.index(lvl), supported.index("high"))]
+        else:
+            lvl = "high"
+    return lvl
+
 
 def get_generation_config(
     model_key: str = "MODEL_ZEPHYR",
-    override_thinking: str = None,
+    override_thinking: Optional[str] = None,
     is_fallback_cascade: bool = False,
-    include_thoughts: bool = None,
+    include_thoughts: Optional[bool] = None,
+    thinking_policy: Optional[str] = None,
 ) -> dict:
     """
     Extrait le generationConfig depuis le SSOT.
-    Permet de surcharger dynamiquement le thinkingLevel (ex: MINIMAL pour le grounding)
-    et force obligatoirement thinkingLevel="high" lors d'une cascade descendante (429).
+    Résout dynamiquement le thinkingLevel via resolve_thinking_level (surcharge, politique, cascade).
     """
     import copy
     # Récupération sécurisée du dictionnaire global
     registry = globals().get("ECHO_MODELS_REGISTRY", {})
     base_gen = copy.deepcopy(registry.get(model_key, registry.get("MODEL_ZEPHYR", {})).get("generationConfig", {}))
     if "thinkingConfig" in base_gen:
-        if is_fallback_cascade:
-            base_gen["thinkingConfig"]["thinkingLevel"] = "high"
-        elif override_thinking:
-            base_gen["thinkingConfig"]["thinkingLevel"] = override_thinking
+        lvl = resolve_thinking_level(
+            model_key=model_key,
+            override_thinking=override_thinking,
+            thinking_policy=thinking_policy,
+            is_fallback_cascade=is_fallback_cascade,
+        )
+        if lvl is not None:
+            base_gen["thinkingConfig"]["thinkingLevel"] = lvl
         if include_thoughts is not None:
             base_gen["thinkingConfig"]["includeThoughts"] = include_thoughts
     return base_gen
@@ -646,6 +773,7 @@ RESOURCE_TYPES = {
     "weburl": "weburl",  # Pages web distillées
     "n8n_template": "n8n_template", # Modèles N8N
     "n8n_workflow": "n8n_workflow", # Workflows N8N
+    "terminal": "terminal", # Sessions terminales interactives (Sandbox locale & SSH)
 }
 
 # ==============================================================================
@@ -672,6 +800,12 @@ BROWSER_VIEW_STATUS = {
     "RETAINED":  "retained",
 }
 
+TERMINAL_SESSION_STATUS = {
+    "ACTIVE_UNLOCKED": "active_unlocked",
+    "ACTIVE_LOCKED":   "active_locked",
+    "CLOSED":          "closed",
+}
+
 BROWSER_CLIP_MIME = "video/mp4"
 BROWSER_CLIP_EXT = "_clip.mp4"
 BROWSER_TRANSIENT_GRACE_SEC = 1800.0
@@ -689,6 +823,7 @@ RESOURCE_STATUS_MAP = {
     "n8n_workflow": list(N8N_WORKFLOW_STATUS.values()),
     "n8n_template": [], # Hub global statique, pas de statut
     "browserview":  list(BROWSER_VIEW_STATUS.values()),
+    "terminal":     list(TERMINAL_SESSION_STATUS.values()),
 }
 
 # ==============================================================================
@@ -1057,6 +1192,7 @@ DELEGATE_AGENT_BLACKLIST: frozenset = frozenset({
     "manage_identity",              # Gestion d'identités bloquée en mode Headless
     "open_codex_ui",                # Déclenchement UI HUD réservé au flux principal
     "open_browser_ui",              # Déclenchement UI onglet Navigateur Web réservé au flux principal
+    "delegate_to_new_chat",         # Création de conversation interactive (modale) réservée à l'Orchestrateur
     # 4. Méta-session (gestion des sessions du tool delegate)
     "control_subagents",
     "get_context_load",       # Dépend de l'état interne du Pipe principal
@@ -1260,10 +1396,14 @@ CODEX_WRITABLE_WORKSPACES: tuple[str, ...] = tuple(
     if isinstance(spec, dict) and spec.get("generic_writable") == "yes"
 )
 
-# Domaines de session additionnels autorisés uniquement en lecture seule comme source vers 'sandbox'.
+# Sources de transfert autorisées : seuls 'main', 'generated', 'sandbox' et 'files' sont autorisés
+# ('plans' et 'browserviews' exclus).
 CODEX_FILES_DOMAIN_NAME: str = "files"
-CODEX_TRANSFER_EXTRA_SOURCES: tuple[str, ...] = (CODEX_FILES_DOMAIN_NAME, BROWSER_VIEWS_DIR_NAME)
-CODEX_TRANSFER_SOURCES: tuple[str, ...] = tuple(ECHO_CODEX_WORKSPACES.keys()) + CODEX_TRANSFER_EXTRA_SOURCES
+CODEX_FILES_LABEL: str = "Files"
+CODEX_TRANSFER_EXTRA_SOURCES: tuple[str, ...] = (CODEX_FILES_DOMAIN_NAME,)
+CODEX_TRANSFER_SOURCES: tuple[str, ...] = tuple(
+    ws for ws in ECHO_CODEX_WORKSPACES.keys() if ws != CODEX_WORKSPACE_PLANS
+) + CODEX_TRANSFER_EXTRA_SOURCES
 
 # Types Literal dynamiques SSOT pour les schémas OpenAPI Pydantic des outils Codex
 CODEX_WORKSPACE_LITERAL = Literal[tuple(ECHO_CODEX_WORKSPACES.keys())]
@@ -1307,6 +1447,24 @@ def get_codex_workspace_resource_type(workspace: str):
     return None
 
 
+def is_codex_domain_user_deletable(domain: str) -> bool:
+    """Retourne True si le domaine Codex/Files autorise la suppression directe par l'utilisateur dans l'UI."""
+    dom = (domain or "").strip().lower()
+    return dom in ECHO_CODEX_WORKSPACES or dom == CODEX_FILES_DOMAIN_NAME
+
+
+CODEX_EXPORTABLE_WORKSPACES: tuple[str, ...] = (
+    CODEX_WORKSPACE_MAIN,
+    CODEX_WORKSPACE_SANDBOX,
+    CODEX_WORKSPACE_GENERATED,
+)
+
+
+def is_codex_workspace_exportable(workspace: str) -> bool:
+    """Retourne True si le workspace Codex est autorisé à l'export ZIP."""
+    return (workspace or "").strip() in CODEX_EXPORTABLE_WORKSPACES
+
+
 def get_codex_workspaces_ui_map() -> dict[str, str]:
     """Retourne le dictionnaire {workspace_key: label} pour les sélecteurs UI du Codex."""
     return {
@@ -1334,10 +1492,30 @@ CODEX_TRANSFER_MAX_FILES_SANDBOX: int = 500
 CODEX_TRANSFER_MAX_FILE_BYTES_SANDBOX: int = 512 * 1024 * 1024
 CODEX_TRANSFER_MAX_TOTAL_BYTES_SANDBOX: int = 1024 * 1024 * 1024
 
+# Export ZIP streaming Codex
+CODEX_EXPORT_TICKET_TTL_SEC: int = 60
+CODEX_EXPORT_MAX_ACTIVE_TICKETS: int = 256
+CODEX_EXPORT_CHUNK_BYTES: int = 256 * 1024
+CODEX_EXPORT_EXCLUDE_NAMES: frozenset[str] = (
+    frozenset(ECHO_SYNC_EXCLUDE_LIST) | CODEX_SANDBOX_INTERNAL_NAMES
+)
+CODEX_EXPORT_STORED_EXTS: frozenset[str] = frozenset({
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".avif",
+    ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".opus", ".weba",
+    ".mp4", ".m4v", ".webm", ".mov", ".avi", ".ogv", ".pdf", ".zip",
+    ".gz", ".bz2", ".xz", ".zst", ".7z", ".rar", ".woff2", ".onnx",
+    ".safetensors", ".parquet", ".whl",
+})
+
 # ECHO_CODING_WORKER_URL : Utilisée pour isoler l'exécution de code (Python, JS, etc.).
 ECHO_CODING_WORKER_BASE_URL = "http://echo-coding-worker:5000"
 ECHO_CODING_WORKER_WS_BASE_URL = "ws://echo-coding-worker:5000"
 ECHO_CODING_WORKER_URL = "http://echo-coding-worker:5000/execute"
+# ECHO_CLIENT_WORKER_* : Conteneur dédié aux clients réseau sortants (SSH, etc.).
+ECHO_CLIENT_WORKER_BASE_URL = "http://echo-client:5000"
+ECHO_CLIENT_WORKER_WS_BASE_URL = "ws://echo-client:5000"
+TERMINAL_SESSION_PREFIX_LOCAL = "term_"
+TERMINAL_SESSION_PREFIX_SSH = "ssht_"
 ECHO_DEFAULT_CODE_EXECUTION_TIMEOUT = 900
 ECHO_MAX_CODE_EXECUTION_TIMEOUT = 3600
 SANDBOX_MAX_CONCURRENT_JOBS_PER_CHAT = 4
@@ -1348,6 +1526,25 @@ SANDBOX_LISTEN_MAX_WAIT_SEC = 60
 ECHO_CANVAS_READY_TIMEOUT_SEC = 8.0
 ECHO_CANVAS_IDLE_TTL_SEC = 1800.0
 ECHO_CANVAS_MAX_LIFETIME_SEC = 14400.0
+TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC = 900
+TERMINAL_MAX_EXEC_TIMEOUT_SEC = 3600
+TERMINAL_DEFAULT_READ_LINES = 100
+TERMINAL_MAX_READ_LINES = 500
+TERMINAL_DEFAULT_WAIT_MS = 400
+TERMINAL_MAX_WAIT_MS = 5000
+TERMINAL_MAX_BUFFER_BYTES = 262144
+TERMINAL_DEAD_RETENTION_SEC = 300.0
+TERMINAL_SSH_IDLE_TTL_SEC = 1800.0
+TERMINAL_LOCAL_IDLE_TTL_SEC = 7200.0
+TERMINAL_MAX_LOCAL_PER_CHAT = 2
+TERMINAL_MAX_SSH_PER_CHAT = 8
+TERMINAL_MAX_GLOBAL = 64
+
+# MCP Broker : timeouts et TTL d'inactivité des serveurs éphémères (stdio_mcp)
+MCP_EPHEMERAL_IDLE_TTL_SEC = 3600.0
+MCP_SESSION_START_TIMEOUT_SEC = 60
+MCP_SESSION_CLOSE_TIMEOUT_SEC = 15
+MCP_TOOL_CALL_TIMEOUT_SEC = 55
 
 # NAVIGATION_ENGINE_URL : Utilisée par navigation_engine_tool pour le pilotage Playwright/Chrome.
 NAVIGATION_ENGINE_URL = "http://echo-browser-worker:5002"
@@ -1644,6 +1841,10 @@ ECHO_COMPACTION_CHECKPOINT_VERSION: int = 2
 ECHO_COMPACTION_MAX_CHECKPOINTS: int = 64
 ECHO_CHAT_WINDOW_MAX_MESSAGES: int = 80
 ECHO_CHAT_EAGER_DETAILS_TAIL: int = 8
+
+# Canaux ECHO Multi-Utilisateurs (paramètres LLM figés SSOT)
+ECHO_CHANNEL_THINKING_LEVEL: str = "medium"
+ECHO_CHANNEL_MAX_OUTPUT_TOKENS: int = 16384
 
 
 def _extract_checkpoint_summary_entry(ckpt_dict: Dict[str, Any]) -> Dict[str, Any]:

@@ -38,11 +38,7 @@ export function canSearchSetting(
 	context: SettingsAccessContext
 ): boolean {
 	const stem = key.replace(/\.(label|description|title)$/, '');
-	if (
-		/^settings\.personal\.(dataControls\.archiveAll(Chats)?|archivedChats\.unarchiveAll)$/.test(
-			stem
-		)
-	)
+	if (/^settings\.personal\.dataControls\.archiveAll(Chats)?$/.test(stem))
 		return isControlVisible('chat.archive', context);
 	if (key.startsWith('settings.personal.')) {
 		const control = (Object.keys(CONTROL_LABELS) as ControlId[]).find(

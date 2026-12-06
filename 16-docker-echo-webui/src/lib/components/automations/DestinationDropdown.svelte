@@ -3,7 +3,6 @@
 	import { fly } from 'svelte/transition';
 
 	import { decodeString } from '$lib/utils';
-	import { config } from '$lib/stores';
 	import { getChatList, getChatListBySearchText } from '$lib/apis/chats';
 	import type { AutomationTargetType } from '$lib/apis/automations';
 
@@ -325,7 +324,7 @@
 						</div>
 					</button>
 
-					{#if $config?.features?.enable_channels}
+					{#if channelOptions.length > 0 || target_type === 'channel'}
 						<button
 							type="button"
 							class="flex h-[1.6875rem] w-full cursor-pointer items-center justify-between gap-2 rounded-xl bg-transparent px-2 text-[0.8125rem] hover:bg-gray-50/40 hover:text-gray-900 dark:hover:bg-gray-800/40 dark:hover:text-gray-100 {target_type ===

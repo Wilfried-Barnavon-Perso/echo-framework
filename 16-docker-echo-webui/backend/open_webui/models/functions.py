@@ -128,9 +128,9 @@ class FunctionsTable:
         merge_meta=False,
     ):
         updated = dict(updated)
-        message = updated.pop('commit_message', None)
+        updated.pop('commit_message', None)
         updated.pop('version_id', None)  # Imported pointers never belong to this resource.
-        before = function_snapshot(resource)
+        # [ECHO-V6-HOOK] Historique de versions ("Production") désactivé : suppression du snapshot initial `before`.
         if version_id:
             entry = (
                 await session.execute(select(FunctionHistory).filter_by(id=version_id, function_id=resource.id))
@@ -146,15 +146,9 @@ class FunctionsTable:
             updated['meta'] = {**(resource.meta or {}), **updated.get('meta', {})}
         for key, value in updated.items():
             setattr(resource, key, value)
-        after = function_snapshot(resource)
+        # [ECHO-V6-HOOK] Historique de versions ("Production") désactivé dans ECHO : ne pas dupliquer le code source dans function_history.
         if version_id:
             resource.version_id = version_id
-        elif after != before or not resource.version_id:
-            entry = FunctionHistories.new_entry(
-                resource.id, after, user_id or resource.user_id or '', resource.version_id, message
-            )
-            session.add(entry)
-            resource.version_id = entry.id
         resource.updated_at = int(time.time())
 
     async def insert_new_function(self, user_id, type, form_data, db=None, module=None):

@@ -334,11 +334,12 @@ async def _validate_owned_automation_folder(user_id: str, folder_id: Optional[st
     return folder.id
 
 
-async def _validate_owned_automation_chat(user_id: str, chat_id: Optional[str]) -> str:
+async def _resolve_owned_automation_chat(user_id: str, chat_id: Optional[str]) -> tuple[str, bool]:
+    # [ECHO-V6-HOOK] Résolution souveraine d'un Chat détenu par le propriétaire et détection is_channel_chat
     cleaned_id = (chat_id or '').strip()
     if not cleaned_id:
         raise ValueError('Target chat ID is required')
-    from open_webui.models.chats import Chats, is_internal_chat
+    from open_webui.models.chats import Chats, is_channel_chat, is_internal_chat
     from open_webui.utils.chat_id import is_saved_chat_id
 
     if not is_saved_chat_id(cleaned_id):
@@ -346,7 +347,12 @@ async def _validate_owned_automation_chat(user_id: str, chat_id: Optional[str]) 
     chat = await Chats.get_chat_by_id_and_user_id(cleaned_id, user_id)
     if not chat or is_internal_chat(chat.meta):
         raise ValueError('Chat not found')
-    return chat.id
+    return chat.id, is_channel_chat(chat.meta)
+
+
+async def _validate_owned_automation_chat(user_id: str, chat_id: Optional[str]) -> str:
+    cid, _ = await _resolve_owned_automation_chat(user_id, chat_id)
+    return cid
 
 
 async def create_automation(
@@ -425,27 +431,41 @@ async def create_automation(
             target_obj = AutomationTarget(type='chat', chat_id=None)
         elif resolved_target_type == 'existing_chat':
             try:
-                validated_chat_id = await _validate_owned_automation_chat(user_id, cleaned_target_chat_id)
+                validated_chat_id, is_chan = await _resolve_owned_automation_chat(user_id, cleaned_target_chat_id)
             except ValueError as e:
                 return JSONCodec.dumps({'error': str(e)})
-            target_obj = AutomationTarget(type='existing_chat', chat_id=validated_chat_id)
+            # [ECHO-V6-HOOK] Auto-promotion si l'ID fourni correspond à un Canal ECHO souverain
+            if is_chan:
+                target_obj = AutomationTarget(type='channel', channel_id=validated_chat_id)
+            else:
+                target_obj = AutomationTarget(type='existing_chat', chat_id=validated_chat_id)
             folder_id = None
         elif resolved_target_type == 'persistent_chat':
             if cleaned_target_chat_id:
                 try:
-                    validated_chat_id = await _validate_owned_automation_chat(user_id, cleaned_target_chat_id)
+                    validated_chat_id, is_chan = await _resolve_owned_automation_chat(user_id, cleaned_target_chat_id)
                 except ValueError as e:
                     return JSONCodec.dumps({'error': str(e)})
+                if is_chan:
+                    return JSONCodec.dumps({'error': 'Cannot target a channel with persistent_chat'})
                 target_obj = AutomationTarget(type='persistent_chat', chat_id=validated_chat_id)
             else:
                 target_obj = AutomationTarget(type='persistent_chat', chat_id=None)
         elif resolved_target_type == 'channel':
-            if metadata.get('chat_id', '').startswith('channel:'):
-                target_obj = AutomationTarget(
-                    type='channel', channel_id=metadata.get('chat_id', '').removeprefix('channel:')
-                )
-            else:
+            meta_chat_id = metadata.get('chat_id', '') if isinstance(metadata.get('chat_id'), str) else ''
+            candidate = cleaned_target_chat_id or (
+                meta_chat_id.removeprefix('channel:') if meta_chat_id.startswith('channel:') else meta_chat_id
+            )
+            if not candidate:
                 return JSONCodec.dumps({'error': 'Channel context not available'})
+            try:
+                validated_chat_id, is_chan = await _resolve_owned_automation_chat(user_id, candidate)
+            except ValueError as e:
+                return JSONCodec.dumps({'error': str(e)})
+            if not is_chan:
+                return JSONCodec.dumps({'error': 'Channel not found'})
+            target_obj = AutomationTarget(type='channel', channel_id=validated_chat_id)
+            folder_id = None
         else:
             return JSONCodec.dumps({'error': f'Invalid target_type: {resolved_target_type}'})
 
@@ -582,25 +602,42 @@ async def update_automation(
                 new_target = AutomationTarget(type='chat', chat_id=None)
             elif new_target_type == 'existing_chat':
                 try:
-                    validated_chat_id = await _validate_owned_automation_chat(user_id, new_target_chat_id)
+                    validated_chat_id, is_chan = await _resolve_owned_automation_chat(user_id, new_target_chat_id)
                 except ValueError as e:
                     return JSONCodec.dumps({'error': str(e)})
-                new_target = AutomationTarget(type='existing_chat', chat_id=validated_chat_id)
+                # [ECHO-V6-HOOK] Auto-promotion si l'ID fourni correspond à un Canal ECHO souverain
+                if is_chan:
+                    new_target = AutomationTarget(type='channel', channel_id=validated_chat_id)
+                else:
+                    new_target = AutomationTarget(type='existing_chat', chat_id=validated_chat_id)
                 new_folder_id = None
             elif new_target_type == 'persistent_chat':
                 if new_target_chat_id:
                     try:
-                        validated_chat_id = await _validate_owned_automation_chat(user_id, new_target_chat_id)
+                        validated_chat_id, is_chan = await _resolve_owned_automation_chat(user_id, new_target_chat_id)
                     except ValueError as e:
                         return JSONCodec.dumps({'error': str(e)})
+                    if is_chan:
+                        return JSONCodec.dumps({'error': 'Cannot target a channel with persistent_chat'})
                     new_target = AutomationTarget(type='persistent_chat', chat_id=validated_chat_id)
                 else:
                     new_target = AutomationTarget(type='persistent_chat', chat_id=None)
             elif new_target_type == 'channel':
-                channel_id = existing_target.get('channel_id')
-                if not channel_id:
+                candidate = (
+                    target_chat_id.strip()
+                    if isinstance(target_chat_id, str) and target_chat_id.strip()
+                    else None
+                ) or existing_target.get('channel_id')
+                if not candidate:
                     return JSONCodec.dumps({'error': 'Channel ID is missing for channel target'})
-                new_target = AutomationTarget(type='channel', channel_id=channel_id)
+                try:
+                    validated_chat_id, is_chan = await _resolve_owned_automation_chat(user_id, candidate)
+                except ValueError as e:
+                    return JSONCodec.dumps({'error': str(e)})
+                if not is_chan:
+                    return JSONCodec.dumps({'error': 'Channel not found'})
+                new_target = AutomationTarget(type='channel', channel_id=validated_chat_id)
+                new_folder_id = None
             else:
                 return JSONCodec.dumps({'error': f'Invalid target_type: {new_target_type}'})
 

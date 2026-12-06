@@ -3,16 +3,16 @@
 """
 title: ECHO DB Schema
 author: ECHO Framework
-version: 6.18.23.1
+version: 6.35.5.1
 description: Schéma déclaratif SQLite v3 et moteur de migration transactionnel (identity.db & session.db).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.35.5.1: Backfill des message_shadows prioritaire depuis webui.db::chat_message (row.data + strip prefixe) avec repli legacy chat.chat.
 # 6.18.23.1: Schéma déclaratif SQLite v3 idempotent (parent_id et idx_shadows_parent_id sur message_shadows, PRAGMA foreign_keys=ON, rétro-conversion intégrale user/assistant depuis webui.db et CLI migrate_all).
 # 6.7.5.1: Normalisation None/list de msg["content"] et filtrage de "None" devant functionCall dans backfill_session_shadows_from_webui.
 # 5.237.20.2: Conformité stricte Gemini 3/4 (priorité functionCall sur text dans _migrate et regroupement des appels parallèles dans backfill_session_shadows_from_webui).
 # 5.237.20.1: Schéma déclaratif SQLite v2 (6 tables session.db, model_id sur message_shadows, purge suture_index/cognitive_signatures/tool_journal et rétro-conversion webui.db).
-# 5.235.5.3: Schéma de production identity_vault (clé composite), 20 colonnes echo_resources et COALESCE défensif dans _migrate.
 
 import argparse
 from dataclasses import dataclass
@@ -331,15 +331,103 @@ def _extract_user_parts_for_backfill(raw_content: Any) -> List[Dict[str, Any]]:
     return parts
 
 
-def backfill_session_shadows_from_webui(
-    conn: sqlite3.Connection,
-    chat_id: str,
+def _decode_json_field(value: Any) -> Any:
+    """Désérialise défensivement un champ JSON stocké en SQLite."""
+    if isinstance(value, (bytes, bytearray)):
+        value = value.decode("utf-8", errors="replace")
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except Exception:
+            return value
+    return value
+
+
+def _load_webui_messages_map(
     webui_conn: sqlite3.Connection,
-) -> int:
-    """Rétro-remplit les message_shadows d'une session depuis webui.db et call_bridge."""
+    chat_id: str,
+) -> Dict[str, Dict[str, Any]]:
+    """Charge la carte {msg_id: msg_dict} en priorité depuis chat_message (SSoT), sinon depuis chat.chat."""
+    has_chat_msg = webui_conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_message'"
+    ).fetchone() is not None
+
+    if has_chat_msg:
+        cols = [col[1] for col in webui_conn.execute("PRAGMA table_info(chat_message)").fetchall()]
+        if cols:
+            rows = webui_conn.execute(
+                f"SELECT {', '.join(cols)} FROM chat_message WHERE chat_id = ?",
+                (chat_id,),
+            ).fetchall()
+            if rows:
+                prefix = f"{chat_id}-"
+                json_cols = {"content", "output", "files", "meta", "error", "usage", "status_history", "data"}
+                messages_map: Dict[str, Dict[str, Any]] = {}
+                for row in rows:
+                    raw_row = dict(zip(cols, row))
+                    raw_id = str(raw_row.get("id") or "")
+                    if not raw_id:
+                        continue
+                    msg_id = raw_id[len(prefix):] if raw_id.startswith(prefix) else raw_id
+
+                    raw_pid = raw_row.get("parent_id")
+                    parent_id: Optional[str] = None
+                    if raw_pid:
+                        s_pid = str(raw_pid)
+                        parent_id = s_pid[len(prefix):] if s_pid.startswith(prefix) else s_pid
+
+                    decoded: Dict[str, Any] = {
+                        col_name: (_decode_json_field(col_val) if col_name in json_cols else col_val)
+                        for col_name, col_val in raw_row.items()
+                    }
+                    data_dict = decoded.get("data") if isinstance(decoded.get("data"), dict) else {}
+
+                    msg_dict: Dict[str, Any] = {
+                        "id": msg_id,
+                        "role": decoded.get("role"),
+                        "parentId": parent_id,
+                        "content": decoded.get("content") if decoded.get("content") is not None else "",
+                        "output": decoded.get("output"),
+                        "model": decoded.get("model_id"),
+                        "timestamp": decoded.get("created_at"),
+                        "updated_at": decoded.get("updated_at"),
+                    }
+                    if decoded.get("files") is not None:
+                        msg_dict["files"] = decoded["files"]
+                    if decoded.get("meta") is not None:
+                        msg_dict["meta"] = decoded["meta"]
+                    if decoded.get("error") is not None:
+                        msg_dict["error"] = decoded["error"]
+                    if decoded.get("usage") is not None:
+                        msg_dict["usage"] = decoded["usage"]
+                    if decoded.get("status_history") is not None:
+                        msg_dict["statusHistory"] = decoded["status_history"]
+
+                    if data_dict:
+                        msg_dict.update(data_dict)
+                        msg_dict["id"] = msg_id
+                        if msg_dict.get("role") is None and decoded.get("role") is not None:
+                            msg_dict["role"] = decoded.get("role")
+                        if msg_dict.get("parentId") is None and parent_id is not None:
+                            msg_dict["parentId"] = parent_id
+                        if msg_dict.get("content") is None:
+                            msg_dict["content"] = decoded.get("content") if decoded.get("content") is not None else ""
+                        if msg_dict.get("output") is None and decoded.get("output") is not None:
+                            msg_dict["output"] = decoded.get("output")
+                        if msg_dict.get("model") is None and decoded.get("model_id") is not None:
+                            msg_dict["model"] = decoded.get("model_id")
+                        if msg_dict.get("timestamp") is None and decoded.get("created_at") is not None:
+                            msg_dict["timestamp"] = decoded.get("created_at")
+                        if msg_dict.get("updated_at") is None and decoded.get("updated_at") is not None:
+                            msg_dict["updated_at"] = decoded.get("updated_at")
+
+                    messages_map[msg_id] = msg_dict
+                if messages_map:
+                    return messages_map
+
     row = webui_conn.execute("SELECT chat FROM chat WHERE id = ?", (chat_id,)).fetchone()
     if not row or not row[0]:
-        return 0
+        return {}
 
     if isinstance(row[0], dict):
         chat_obj = row[0]
@@ -347,15 +435,25 @@ def backfill_session_shadows_from_webui(
         try:
             chat_obj = json.loads(row[0])
         except Exception:
-            return 0
+            return {}
     else:
-        return 0
+        return {}
 
     if not isinstance(chat_obj, dict):
-        return 0
+        return {}
 
     messages_map = ((chat_obj.get("history") or {}).get("messages") or {})
-    if not isinstance(messages_map, dict) or not messages_map:
+    return messages_map if isinstance(messages_map, dict) else {}
+
+
+def backfill_session_shadows_from_webui(
+    conn: sqlite3.Connection,
+    chat_id: str,
+    webui_conn: sqlite3.Connection,
+) -> int:
+    """Rétro-remplit les message_shadows d'une session depuis webui.db et call_bridge."""
+    messages_map = _load_webui_messages_map(webui_conn, chat_id)
+    if not messages_map:
         return 0
 
     cb_map: Dict[str, Dict[str, Any]] = {}

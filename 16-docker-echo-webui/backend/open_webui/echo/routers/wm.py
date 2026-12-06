@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Window Manager Router
 author: Wilfried BARNAVON
-version: 6.17.4.1
+version: 6.29.1.1
 description: Routeur souverain FastAPI pour le gestionnaire de fenêtres et événements temps réel (/echo/v1/wm).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.29.1.1: Contrôle d'accès multi-membres sur GET /chat/{chat_id} via resolve_authorized_chat_owner, hydratation à chaud wm.set_channel_members et masquage de google_email pour non-owner.
 # 6.17.4.1: Suppression /ws/canvas, ajout POST /internal/sandbox_event HMAC, CORS preflight/réponses et shim HTML autonome sans location.host.
 # 6.16.0.3: Migration /ws bidirectionnel, relais WS /ws/canvas/{chat_id}/{run_id}, proxy HTTP/WS HMAC /app/{ticket} et shim HTML.
 # 6.15.2.1: Réconciliation des frames Canvas (reconcile_canvas_frames) sur GET /chat/{chat_id} et action RPC canvas_stop_run sur POST /rpc.
@@ -33,8 +34,10 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from open_webui.echo.http_utils import (
     authenticate_echo_websocket,
     get_echo_verified_user,
+    resolve_authorized_chat_owner,
 )
 from open_webui.echo.runtime import ensure_echo_sys_path
+from open_webui.models.chats import is_channel_chat
 
 ensure_echo_sys_path()
 try:
@@ -145,21 +148,39 @@ async def wm_get_chat_snapshot(
     user=Depends(get_echo_verified_user),
 ):
     """Retourne l'état complet du chat enrichi des métriques de contexte et quotas."""
-    user_id = user.id
+    owner_uid, _safe_owner_uid, chat = await resolve_authorized_chat_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True
+    )
     wm = get_window_manager()
+    if chat and is_channel_chat(getattr(chat, "meta", None)):
+        chan_meta = (chat.meta or {}).get("channel") or {}
+        members_map = chan_meta.get("members") or {}
+        joined_uids = {
+            str(uid)
+            for uid, minfo in members_map.items()
+            if isinstance(minfo, dict) and minfo.get("status") == "joined"
+        }
+        joined_uids.add(owner_uid)
+        wm.set_channel_members(chat_id, joined_uids)
+
     if refresh:
         try:
-            uid = wm._resolve_owner_uid(user_id, chat_id)
+            uid = owner_uid or wm._resolve_owner_uid(user.id, chat_id)
             await AuthService(user_id=uid).refresh_quota_if_needed(force=True)
         except Exception as e:
             log.debug("Erreur refresh_quota_if_needed pour snapshot WM: %s", e)
 
     try:
-        await wm.reconcile_canvas_frames(user_id, chat_id)
+        await wm.reconcile_canvas_frames(owner_uid, chat_id)
     except Exception as e:
         log.debug("Erreur reconcile_canvas_frames pour snapshot WM: %s", e)
 
-    snapshot = await asyncio.to_thread(wm.get_chat_snapshot, user_id, chat_id)
+    snapshot = await asyncio.to_thread(wm.get_chat_snapshot, owner_uid, chat_id)
+    if user.id != owner_uid and isinstance(snapshot, dict):
+        snapshot.pop("google_email", None)
+        ctx_stats = snapshot.get("context_stats")
+        if isinstance(ctx_stats, dict):
+            ctx_stats.pop("google_email", None)
     return JSONResponse(content=snapshot)
 
 

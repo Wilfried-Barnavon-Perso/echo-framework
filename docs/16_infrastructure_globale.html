@@ -189,7 +189,7 @@
           <code>hmac.compare_digest</code>), <code>routes/routes.py</code> (v6.18.23.1) et
           <code>templates/templates.py</code> (v6.6.3.1).</li>
         <li><strong>Export Souverain &amp; Suppression Option B (<code>services/export_service.py</code>
-            v5.237.20.1)</strong> : Génère de façon asynchrone une archive <code>.tar.xz</code> à priorité minimale
+            v6.35.5.1)</strong> : Génère de façon asynchrone une archive <code>.tar.xz</code> à priorité minimale
           (<code>nice 19</code>, <code>ionice</code> classe idle, <code>XZ_OPT="-T2 -1"</code>) incluant chats,
           fichiers, bases SQLite et exports Qdrant, avec suivi de progression 0-100 % et auto-destruction après
           téléchargement réussi ou expiration du TTL de <strong>15 minutes</strong>. La suppression autonome
@@ -207,7 +207,7 @@
           strict <code>MAX_ECHO_USERS = 50</code> (Clause 4 Open WebUI), expose de façon whitelistée les 2 secrets admin
           copiables (<code>ECHO_BACKUP_ENCRYPTION_KEY</code>, <code>ECHO_ADMIN_PASSWORD</code>) et synchronise les
           comptes et rôles entre <code>auth.db</code>, <code>webui.db</code> et <code>identity.db</code>.</li>
-        <li><strong>Élagage Sémantique Nocturne (<code>services/semantic_pruning.py</code> v6.22.1.1)</strong> :
+        <li><strong>Élagage Sémantique Nocturne (<code>services/semantic_pruning.py</code> v6.35.5.1)</strong> :
           Politique <strong>SSoT Fail-Closed à 3 verrous cumulatifs</strong> sur <code>webui.db</code> (Wait-for-it
           post-backup vérifiant <code>user</code> et <code>chat</code>, API Safeguard ECHO-UI sur
           <code>/api/v1/users/</code> via <code>get_instance_secret("ECHO_ADMIN_PASSWORD")</code>, et
@@ -225,14 +225,15 @@
           externalisation SFTP (<code>sftp_pass</code> chiffré AEAD) ou Rclone sous contrôle APScheduler.</li>
       </ul>
 
-      <h3>4. Reverse-Proxy WAF (<code>01-config/bunkerweb-stack.yml</code> v6.22.1.1)</h3>
+      <h3>4. Reverse-Proxy WAF (<code>01-config/bunkerweb-stack.yml</code> v6.36.0.1)</h3>
       <ul>
-        <li><strong>Topologie</strong> : BunkerWeb <code>1.6.17</code> + Autoconf + Scheduler adossés à
+        <li><strong>Topologie</strong> : BunkerWeb <code>1.6.19</code> + Autoconf + Scheduler adossés à
           <code>mariadb:11.4</code> (<code>bw-db</code>) et isolés du socket Docker brut via <code>bw-docker</code>
           (<code>tecnativa/docker-socket-proxy</code>).</li>
         <li><strong>Configuration partagée &amp; Locations</strong> : Anchor YAML <code>x-bw-config</code>
           (<code>MULTISITE=yes</code>, <code>AUTO_LETS_ENCRYPT=yes</code>, <code>USE_GZIP=yes</code>,
-          <code>USE_BROTLI=yes</code>, <code>MODSEC_CRS_PARANOIA_LEVEL=1</code>). Sous-location interne
+          <code>USE_BROTLI=yes</code>, <code>MODSEC_CRS_PARANOIA_LEVEL=1</code>,
+          SSL_PROTOCOLS="TLSv1.3", SSL_ECDH_CURVE="X25519MLKEM768:SecP384r1MLKEM1024:secp384r1"). Sous-location interne
           <code>/api/verify</code> (<code>proxy_intercept_errors off</code>), propagation <code>X-Webui-User</code> /
           <code>X-Webui-Name</code> / <code>X-Webui-Gender</code>, location dédiée <code>^~ /echo/v1/wm/app/</code>
           (<code>auth_request off</code>, HTTP/1.1 + WebSocket Upgrade) pour les applications sandboxées par capability
@@ -266,7 +267,7 @@
       <a href="17_edge_inference.html">17. Inférence Locale (Edge) &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.24.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.36.3 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

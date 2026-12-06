@@ -4,17 +4,17 @@
 """
 ================================================================================
 MODULE : ECHO USER MANAGER - DATA EXPORT SERVICE (TAR.XZ)
-VERSION : 5.237.20.1
+VERSION : 6.35.5.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.35.5.1: Export RGPD chat_message étendu aux chats possédés avec décodage JSON complet des colonnes message.
 # 5.237.20.1: Décodage JSON natif de full_parts_json (message_shadows) et content_json (cognitive_threads) dans dump_sqlite_db_to_json.
 # 5.237.5.1: Sanctuarisation de l'archive pendant le téléchargement (is_downloading),
 #            purge conditionnée au succès strict à 100% et exposition de expires_at.
 # 5.237.2.2: Priorité système minimale (nice 19, ionice idle c3, XZ_OPT="-T2 -1", IDLE_PRIORITY_CLASS) et régulation I/O.
 # 5.237.2.1: Pipeline d'export asynchrone avec suivi de progression temps réel (0-100%), TTL de rétention (15 min) et annulation.
-# 5.236.5.1: Service d'export souverain .tar.xz (domaine utilisateur Open WebUI + collections Qdrant en JSON).
 
 from contextlib import closing
 import datetime
@@ -386,17 +386,30 @@ def export_webui_user_records(user_id: str | None, email: str) -> dict:
                     "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name ASC"
                 ).fetchall()
             ]
+            tables_set = set(tables)
             for table in tables:
                 if table in ("user", "auth", "alembic_version", "migratehistory"):
                     continue
                 try:
                     cols = [c[1] for c in conn.execute(f"PRAGMA table_info({table})").fetchall()]
-                    if "user_id" not in cols:
-                        continue
-                    rows = conn.execute(
-                        f"SELECT * FROM {table} WHERE user_id = ?",
-                        (str(user_id),),
-                    ).fetchall()
+                    if table == "chat_message" and "chat" in tables_set and "chat_id" in cols:
+                        if "user_id" in cols:
+                            rows = conn.execute(
+                                "SELECT * FROM chat_message WHERE user_id = ? OR chat_id IN (SELECT id FROM chat WHERE user_id = ?)",
+                                (str(user_id), str(user_id)),
+                            ).fetchall()
+                        else:
+                            rows = conn.execute(
+                                "SELECT * FROM chat_message WHERE chat_id IN (SELECT id FROM chat WHERE user_id = ?)",
+                                (str(user_id),),
+                            ).fetchall()
+                    else:
+                        if "user_id" not in cols:
+                            continue
+                        rows = conn.execute(
+                            f"SELECT * FROM {table} WHERE user_id = ?",
+                            (str(user_id),),
+                        ).fetchall()
                     if rows:
                         serialized = []
                         for r in rows:
@@ -406,7 +419,25 @@ def export_webui_user_records(user_id: str | None, email: str) -> dict:
                             for k, v in list(d.items()):
                                 if isinstance(v, bytes):
                                     d[k] = v.hex()
-                            _try_parse_json_fields(d, ("chat", "meta", "data", "info", "params", "access_control"))
+                            _try_parse_json_fields(
+                                d,
+                                (
+                                    "chat",
+                                    "meta",
+                                    "data",
+                                    "info",
+                                    "params",
+                                    "access_control",
+                                    "content",
+                                    "output",
+                                    "files",
+                                    "sources",
+                                    "embeds",
+                                    "status_history",
+                                    "error",
+                                    "usage",
+                                ),
+                            )
                             serialized.append(d)
                         export_data["tables"][table] = serialized
                 except Exception:

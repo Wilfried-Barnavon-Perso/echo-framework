@@ -9,7 +9,10 @@ import logging
 import re
 import time
 import uuid
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from sqlalchemy import ColumnElement, Row
 
 # local imports
 from open_webui.models.chat_views import ChatViewState
@@ -109,52 +112,20 @@ def chat_search_snippet(chat: dict, search_text: str, max_length: int = 200) -> 
 
 def chat_search_message_content_match_sql(dialect_name: str, key: str) -> str:
     if dialect_name == 'sqlite':
-        return f"""
-        (
-            EXISTS (
-                SELECT 1
-                FROM json_each(Chat.chat, '$.history.messages') AS history_message
-                WHERE LOWER(CASE WHEN history_message.type = 'object'
-                    THEN history_message.value->>'content' END) LIKE '%' || :{key} || '%'
-            )
-            OR EXISTS (
-                SELECT 1
-                FROM json_each(Chat.chat, '$.messages') AS legacy_message
-                WHERE LOWER(CASE WHEN legacy_message.type = 'object'
-                    THEN legacy_message.value->>'content' END) LIKE '%' || :{key} || '%'
-            )
-        )
-        """
+        content = "json_extract(message.content, '$')"
+    elif dialect_name == 'postgresql':
+        content = "CASE WHEN json_typeof(message.content) = 'string' THEN message.content #>> '{}' END"
+    else:
+        raise NotImplementedError(f'Unsupported dialect: {dialect_name}')
 
-    if dialect_name == 'postgresql':
-        return f"""
-        (
-            EXISTS (
-                SELECT 1
-                FROM chat_message AS message
-                WHERE message.chat_id = Chat.id
-                AND message.user_id = Chat.user_id
-                AND json_typeof(message.content) = 'string'
-                AND LOWER(message.content #>> '{{}}') LIKE '%' || :{key} || '%'
-            )
-            OR EXISTS (
-                SELECT 1
-                FROM json_each(CASE WHEN json_typeof(Chat.chat#>'{{history,messages}}') = 'object'
-                    THEN Chat.chat#>'{{history,messages}}' ELSE '{{}}'::json END) AS history_message
-                WHERE json_typeof(history_message.value->'content') = 'string'
-                AND LOWER(history_message.value->>'content') LIKE '%' || :{key} || '%'
-            )
-            OR EXISTS (
-                SELECT 1
-                FROM json_array_elements(CASE WHEN json_typeof(Chat.chat->'messages') = 'array'
-                    THEN Chat.chat->'messages' ELSE '[]'::json END) AS legacy_message
-                WHERE json_typeof(legacy_message->'content') = 'string'
-                AND LOWER(legacy_message->>'content') LIKE '%' || :{key} || '%'
-            )
-        )
-        """
-
-    raise NotImplementedError(f'Unsupported dialect: {dialect_name}')
+    return f"""
+    EXISTS (
+        SELECT 1
+        FROM chat_message AS message
+        WHERE message.chat_id = Chat.id
+        AND LOWER({content}) LIKE '%' || :{key} || '%'
+    )
+    """
 
 
 def chat_list_order(sort_by: str = 'updated_at', sort_dir: str = 'desc', user_id: str | None = None):
@@ -236,6 +207,11 @@ class Chat(Base):  # database table mapping for chat entity
 
 def is_internal_chat(meta: dict | None) -> bool:
     return bool(meta and meta.get('internal') is True)
+
+
+# [ECHO-V6-HOOK] Identification déclarative des Canaux ECHO multi-utilisateurs
+def is_channel_chat(meta: dict | None) -> bool:
+    return bool(meta and meta.get('is_channel') is True)
 
 
 class ChatModel(BaseModel):
@@ -488,30 +464,75 @@ class ChatTable:
     async def edit_message_output(self, chat_id: str, message_id: str):
         """Read and modify tool state under a row-level lock on ChatMessage."""
         async with self._sqlite_message_tx() as session:
-            row = await session.get(ChatMessage, f'{chat_id}-{message_id}')
-            if row is not None:
-                message = ChatMessages.row_to_message_dict(chat_id, row)
-                owner_uid = row.user_id
-            else:
-                chat = await session.get(Chat, chat_id)
-                if chat is None:
-                    yield None
-                    return
-                message = (((chat.chat or {}).get('history') or {}).get('messages') or {}).get(message_id)
-                owner_uid = chat.user_id
-            if not message:
+            row = (
+                await session.execute(select(ChatMessage.__table__).where(ChatMessage.id == f'{chat_id}-{message_id}'))
+            ).first()
+            if row is None:
                 yield None
                 return
-            message = deepcopy(message)
+            message = deepcopy(ChatMessages.to_message(row))
             yield message
             message = self._clean_null_bytes(message)
-            await ChatMessages.upsert_message(
-                message_id, chat_id, message.get('user_id') or owner_uid, message, db=session
-            )
+            await ChatMessages.upsert_message(message_id, chat_id, row.user_id, message, db=session)
 
     def _clean_null_bytes(self, obj):
         """Recursively remove null bytes from strings in dict/list structures."""
         return sanitize_data_for_db(obj)
+
+    async def _with_history(self, chat: Chat, db: AsyncSession) -> ChatModel:
+        """The chat model with chat.history built from its message rows."""
+        return (await self._with_histories([chat], db=db))[0]
+
+    async def _with_histories(self, chats: list[Chat], db: AsyncSession) -> list[ChatModel]:
+        """The chat models with chat.history built from their message rows, in one query."""
+        if not chats:
+            return []
+        messages = await ChatMessages.get_messages_maps_by_chat_ids([chat.id for chat in chats], db=db)
+        models: list[ChatModel] = []
+        for chat in chats:
+            model = ChatModel.model_validate(chat).model_copy(
+                update={
+                    'chat': self._clean_null_bytes({
+                        **(chat.chat or {}),
+                        'history': {'messages': messages.get(chat.id, {}), 'currentId': chat.current_message_id},
+                    })
+                }
+            )
+            self._repair_chat_current_id(model.chat)
+            models.append(model)
+        return models
+
+    @staticmethod
+    def _without_history(chat: dict) -> dict:
+        """The chat blob as stored: its messages live in chat_message rows."""
+        return {key: value for key, value in chat.items() if key not in ('history', 'messages')}
+
+    @staticmethod
+    def _history_messages(chat: dict, user_id: str) -> dict:
+        """The messages a client sent with a chat, each with its author; a legacy list becomes a chain."""
+        history = chat.get('history') if isinstance(chat.get('history'), dict) else {}
+        messages = history.get('messages') if isinstance(history.get('messages'), dict) else None
+        if messages is None and isinstance(chat.get('messages'), list):
+            messages = {}
+            parent_id = None
+            for index, message in enumerate(chat['messages']):
+                if isinstance(message, dict):
+                    # Ids by position, so saving the same list again updates these messages.
+                    message_id = str(message.get('id') or index)
+                    messages[message_id] = {
+                        **message,
+                        'id': message_id,
+                        'parentId': message.get('parentId') or parent_id,
+                    }
+                    parent_id = message_id
+        authored = {}
+        for message_id, message in (messages or {}).items():
+            if isinstance(message, dict):
+                author_id = message.get('user_id') or (
+                    message['user'].get('id') if isinstance(message.get('user'), dict) else None
+                )
+                authored[message_id] = {**message, 'user_id': author_id if isinstance(author_id, str) else user_id}
+        return authored
 
     def get_current_message_id(self, chat: dict | None) -> str | None:
         chat = chat or {}
@@ -724,34 +745,12 @@ class ChatTable:
                 }
             )
 
-            chat_item = Chat(**chat.model_dump())
+            chat_item = Chat(**{**chat.model_dump(), 'chat': self._without_history(chat.chat)})
             session.add(chat_item)
+            await session.flush()
+            ChatMessages.insert_messages(id, self._history_messages(chat.chat, user_id), db=session)
             await session.commit()
-
-            # Dual-write initial messages to chat_message table
-            try:
-                history = form_data.chat.get('history') if isinstance(form_data.chat.get('history'), dict) else {}
-                messages = history.get('messages') if isinstance(history.get('messages'), dict) else {}
-                if not messages and isinstance(form_data.chat.get('messages'), list):
-                    messages = {
-                        message.get('id'): message
-                        for message in form_data.chat['messages']
-                        if isinstance(message, dict) and message.get('id')
-                    }
-                for message_id, message in messages.items():
-                    if isinstance(message, dict) and message.get('role'):
-                        await ChatMessages.upsert_message(
-                            message_id=message_id,
-                            chat_id=id,
-                            user_id=message.get('user_id')
-                            or (message['user'].get('id') if isinstance(message.get('user'), dict) else None)
-                            or user_id,
-                            data=message,
-                        )
-            except Exception as e:
-                log.warning(f'Failed to write initial messages to chat_message table: {e}')
-
-            return ChatModel.model_validate(chat_item) if chat_item else None
+            return chat
 
     async def get_internal_chat_ids_by_parent_id(self, parent_chat_id: str, user_id: str) -> list[str]:
         async with get_async_db_context() as session:
@@ -762,6 +761,18 @@ class ChatTable:
                     Chat.meta['parent_chat_id'].as_string() == parent_chat_id,
                 )
             )
+            return list(result.scalars().all())
+
+    async def get_chat_ids_by_user_id(self, user_id: str, db: AsyncSession | None = None) -> list[str]:
+        async with get_async_db_context(db) as session:
+            result = await session.execute(select(Chat.id).filter_by(user_id=user_id))
+            return list(result.scalars().all())
+
+    async def get_chat_ids_by_user_id_and_folder_id(
+        self, user_id: str, folder_id: str, db: AsyncSession | None = None
+    ) -> list[str]:
+        async with get_async_db_context(db) as session:
+            result = await session.execute(select(Chat.id).filter_by(user_id=user_id, folder_id=folder_id))
             return list(result.scalars().all())
 
     async def get_internal_chat_by_note_id(
@@ -851,42 +862,14 @@ class ChatTable:
             if cleared:
                 log.info('Import: cleared %d dangling folder_id(s) for user %s', cleared, user_id)
 
-            chats = []
-
-            for form_data in chat_import_forms:
-                chat = self._chat_import_form_to_chat_model(user_id, form_data)
-                chats.append(Chat(**chat.model_dump()))
-
-            session.add_all(chats)
+            chats = [self._chat_import_form_to_chat_model(user_id, form_data) for form_data in chat_import_forms]
+            session.add_all(Chat(**{**chat.model_dump(), 'chat': self._without_history(chat.chat)}) for chat in chats)
+            await session.flush()
+            for chat in chats:
+                ChatMessages.insert_messages(chat.id, self._history_messages(chat.chat, user_id), db=session)
             await session.commit()
 
-            # Dual-write messages to chat_message table
-            for form_data, imported_chat in zip(chat_import_forms, chats):
-                history = form_data.chat.get('history') if isinstance(form_data.chat.get('history'), dict) else {}
-                messages = history.get('messages') if isinstance(history.get('messages'), dict) else {}
-                if not messages and isinstance(form_data.chat.get('messages'), list):
-                    messages = {
-                        message.get('id'): message
-                        for message in form_data.chat['messages']
-                        if isinstance(message, dict) and message.get('id')
-                    }
-                for message_id, message in messages.items():
-                    if isinstance(message, dict) and message.get('role'):
-                        try:
-                            await ChatMessages.upsert_message(
-                                message_id=message_id,
-                                chat_id=imported_chat.id,
-                                user_id=message.get('user_id')
-                                or (message['user'].get('id') if isinstance(message.get('user'), dict) else None)
-                                or user_id,
-                                data={**message, 'timestamp': message.get('timestamp')},
-                            )
-                        except Exception as e:
-                            log.warning(
-                                f'Failed to write imported message {message_id} for chat {imported_chat.id}: {e}'
-                            )
-
-            return [ChatModel.model_validate(chat) for chat in chats]
+            return chats
 
     async def update_chat_by_id(
         self,
@@ -902,27 +885,43 @@ class ChatTable:
                 if chat_item is None:
                     return None
 
-                stored = chat_item.chat or {}
+                if 'history' not in chat and isinstance(chat.get('messages'), list):
+                    listed = self._history_messages(chat, chat_item.user_id)
+                    stored_ids = set(
+                        (await session.execute(select(ChatMessage.id).where(ChatMessage.chat_id == id))).scalars()
+                    )
+                    # Only a chat kept by its list takes it; a chat kept by its history ignores the copy.
+                    if not stored_ids or any(f'{id}-{message_id}' in stored_ids for message_id in listed):
+                        chat = {**chat, 'history': {'messages': listed}}
+
+                stored = self._without_history(chat_item.chat or {})
                 updated = {**stored, **chat}
                 if isinstance(updated.get('history'), dict) and bool(updated['history'].get('messages')):
                     updated.pop('messages', None)  # [ECHO-V6-HOOK]
+
+                stored_msgs: dict = {}
                 if 'history' in chat:
-                    # [ECHO-V6-HOOK] Garde anti-écrasement des détails paresseux (ChatMessage prioritaire)
+                    stored_msgs = await ChatMessages.get_messages_map_by_chat_id(id, db=session) or {}
+                    # [ECHO-V6-HOOK] Garde anti-écrasement des détails paresseux en O(1) depuis stored_msgs
                     incoming_history = chat.get('history')
                     if isinstance(incoming_history, dict) and isinstance(incoming_history.get('messages'), dict):
                         from open_webui.echo.chat_windowing import restore_lazy_message_fields
 
-                        stored_msgs = (stored.get('history') or {}).get('messages') or {}
                         restored_incoming_msgs = dict(incoming_history['messages'])
                         for mid, incoming_msg in restored_incoming_msgs.items():
                             if isinstance(incoming_msg, dict) and incoming_msg.get('_echoLazyDetails'):
-                                existing_row = await session.get(ChatMessage, f'{id}-{mid}')
-                                if existing_row is not None:
-                                    stored_msg = ChatMessages.row_to_message_dict(id, existing_row)
-                                else:
-                                    stored_msg = stored_msgs.get(mid)
-                                restored_incoming_msgs[mid] = restore_lazy_message_fields(stored_msg, incoming_msg)
+                                restored_incoming_msgs[mid] = restore_lazy_message_fields(
+                                    stored_msgs.get(mid), incoming_msg
+                                )
                         chat = {**chat, 'history': {**incoming_history, 'messages': restored_incoming_msgs}}
+
+                    stored = {
+                        **stored,
+                        'history': {
+                            'messages': stored_msgs,
+                            'currentId': chat_item.current_message_id,
+                        },
+                    }
                     # The caller built its history from an earlier read; merge so messages saved since then survive.
                     updated['history'] = self.merge_history(stored.get('history'), chat['history'])
                     for mid, message in (stored.get('history', {}).get('messages') or {}).items():
@@ -934,11 +933,12 @@ class ChatTable:
                         ):
                             updated['history']['messages'][mid] = message
                     updated['history'] = self.merge_history(updated['history'], {})
+                    self._repair_chat_current_id(updated)
 
                 updated = self._clean_null_bytes(updated)
-                chat_item.chat = updated
+                chat_item.chat = self._without_history(updated)
                 chat_item.title = updated.get('title', 'New Chat')
-                if any(key in chat for key in ('history', 'messages', 'currentId', 'branchPointMessageId')):
+                if 'history' in chat:
                     chat_item.current_message_id = self.get_current_message_id(updated)
 
                 if touch:
@@ -946,15 +946,11 @@ class ChatTable:
 
                 for mid in chat.get('history', {}).get('messages') or {}:
                     message = updated['history']['messages'].get(mid)
-                    if (
-                        message
-                        and message.get('role')
-                        and message != (stored.get('history', {}).get('messages') or {}).get(mid)
-                    ):
+                    if message and message != stored_msgs.get(mid):
                         await ChatMessages.upsert_message(
                             mid, id, message.get('user_id') or chat_item.user_id, message, db=session
                         )
-                return ChatModel.model_validate(chat_item)
+                return ChatModel.model_validate(chat_item).model_copy(update={'chat': updated})
         except Exception:
             return
 
@@ -1123,18 +1119,6 @@ class ChatTable:
             return row[0] or 'New Chat'
 
     @staticmethod
-    def get_unresolved_parent_ids(messages_map: dict) -> set[str]:
-        """Return parent IDs referenced by messages but absent from the map.
-
-        An empty set means the message graph is fully connected.
-        """
-        return {
-            msg['parentId']
-            for msg in messages_map.values()
-            if msg.get('parentId') and msg['parentId'] not in messages_map
-        }
-
-    @staticmethod
     def merge_history(existing_history: dict | None, incoming_history: dict | None) -> dict:
         existing = (existing_history or {}).get('messages') or {}
         incoming = (incoming_history or {}).get('messages') or {}
@@ -1273,88 +1257,13 @@ class ChatTable:
         ChatTable._add_child_id_to_parent(messages, messages[message_id].get('parentId'), message_id)
         return messages[message_id]
 
-    async def backfill_messages_by_chat_id(self, chat_id: str, user_id: str, messages: dict[str, dict]) -> None:
-        """Write messages to the ``chat_message`` table so future lookups
-        use the fast path.  Errors are logged but never raised.
-        """
-        writable = {
-            message_id: message
-            for message_id, message in messages.items()
-            if isinstance(message, dict) and message.get('role')
-        }
-        try:
-            await ChatMessages.upsert_messages(chat_id, user_id, writable)
-        except Exception as e:
-            log.warning('Backfill failed for chat %s: %s', chat_id, e)
-
     async def get_messages_map_by_chat_id(self, id: str) -> dict | None:
-        """Message map for walking history (see ``get_message_list``).
-
-        Prefer ``chat_message`` rows to avoid loading the large embedded
-        history; fall back to the legacy JSON when no rows exist.
-        When rows exist but the parent-link graph has gaps (e.g. migration
-        failures), missing messages are merged from the legacy history
-        and backfilled so future requests self-heal.
-        """
-        # Fast path: build from normalized chat_message rows.
-        messages_map = await ChatMessages.get_messages_map_by_chat_id(id)
-
-        if messages_map is not None:
-            unresolved_ids = self.get_unresolved_parent_ids(messages_map)
-            if not unresolved_ids:
-                return messages_map
-
-            # Graph has gaps — enrich from the legacy embedded history.
-            log.info(
-                'Chat %s: %d unresolved parent reference(s) in chat_message — enriching from legacy history',
-                id,
-                len(unresolved_ids),
-            )
-            chat = await self.get_chat_by_id(id)
-            if chat:
-                history_messages = chat.chat.get('history', {}).get('messages', {}) or {}
-                missing_messages = {
-                    message_id: history_messages[message_id]
-                    for message_id in unresolved_ids
-                    if message_id in history_messages
-                }
-
-                if missing_messages:
-                    messages_map.update(missing_messages)
-
-                    # Backfill so future requests use the fast path.
-                    await self.backfill_messages_by_chat_id(id, chat.user_id, missing_messages)
-
-            return messages_map
-
-        # No rows — fall back to the legacy embedded history.
-        chat = await self.get_chat_by_id(id)
-        if chat is None:
-            return None
-
-        history_messages = chat.chat.get('history', {}).get('messages', {}) or {}
-
-        # Backfill so future requests use the fast path.
-        if history_messages:
-            await self.backfill_messages_by_chat_id(id, chat.user_id, history_messages)
-
-        return history_messages
+        """Message map for walking history (see ``get_message_list``)."""
+        return await ChatMessages.get_messages_map_by_chat_id(id)
 
     async def get_message_by_id_and_message_id(self, id: str, message_id: str) -> dict | None:
-        messages_map = await ChatMessages.get_messages_map_by_chat_id(id)
-        if messages_map and message_id in messages_map:
-            return messages_map[message_id]
-
-        # Messages the frontend saved straight into the chat blob have no chat_message row yet.
-        async with get_async_db_context() as session:
-            result = await session.execute(select(Chat.chat[('history', 'messages')]).filter_by(id=id))
-            row = result.one_or_none()
-
-        if row is None:
-            return None
-
-        messages = row[0] or {}
-        return self._clean_null_bytes(messages.get(message_id, {}))
+        messages_map = await ChatMessages.get_messages_map_by_message_ids(id, [message_id])
+        return messages_map.get(message_id)
 
     async def get_message_metadata(
         self,
@@ -1373,12 +1282,7 @@ class ChatTable:
         if metadata_row is not None:
             return metadata_row[0]
 
-        chat = await self.get_chat_by_id(chat_id)
-        if chat is None:
-            return None
-
-        message = chat.chat.get('history', {}).get('messages', {}).get(message_id, {})
-        return message.get(metadata_key)
+        return None
 
     async def insert_chat_turn(self, chat_id, user, user_message, message_ids):
         from fastapi import HTTPException
@@ -1388,13 +1292,13 @@ class ChatTable:
         async with self._chat_transaction(chat_id) as (db, chat):
             if not chat:
                 raise HTTPException(404, 'Chat not found.')
-            history = (chat.chat or {}).get('history') or {'messages': {}, 'currentId': None}
-            messages = history.get('messages') or {}
             user_message_id = user_message.get('id')
             assistant_ids = [entry.get('message_id') for entry in message_ids]
             ids = [user_message_id, *assistant_ids] if user_message else assistant_ids
             if not all(isinstance(mid, str) and mid for mid in ids) or len(set(ids)) != len(ids):
                 raise HTTPException(409, 'Message already exists or has an invalid ID.')
+            messages = await ChatMessages.get_messages_map_by_message_ids(chat_id, ids, db=db)
+            history = {'messages': messages, 'currentId': chat.current_message_id}
             # An empty reply may be prepared before the request.
             for mid in assistant_ids:
                 existing_reply = messages.get(mid)
@@ -1409,11 +1313,14 @@ class ChatTable:
                     raise HTTPException(409, 'Message already exists or has an invalid ID.')
             turn = {}
             parent_id = None
+            existing = None
             if user_message:
                 existing = messages.get(user_message_id)
                 if existing and existing.get('role') != 'user':
                     raise HTTPException(403, 'You can only regenerate replies to user messages.')
                 parent_id = existing.get('parentId') if existing else user_message.get('parentId')
+                if parent_id is not None:
+                    messages.update(await ChatMessages.get_messages_map_by_message_ids(chat_id, [parent_id], db=db))
                 if parent_id is not None and parent_id not in messages:
                     raise HTTPException(409, 'Parent message no longer exists.')
                 message = existing or (
@@ -1452,16 +1359,18 @@ class ChatTable:
                         'modelIdx': entry.get('modelIdx'),
                         'timestamp': int(time.time()),
                         'user_id': user.id,
+                        **({'meta': entry['meta']} if 'meta' in entry else {}),
+                        **({'modelName': entry['modelName']} if entry.get('modelName') else {}),
                     },
                 )
-            chat.chat = {**(chat.chat or {}), 'history': history}
-            flag_modified(chat, 'chat')
             chat.current_message_id = history['currentId']
             chat.updated_at = int(time.time())
             for mid, message in turn.items():
                 await ChatMessages.upsert_message(mid, chat_id, message.get('user_id') or chat.user_id, message, db=db)
             if parent_id:
                 turn[parent_id] = history['messages'][parent_id]
+                if not existing:
+                    await ChatMessages.upsert_message(parent_id, chat_id, chat.user_id, turn[parent_id], db=db)
             return {'messages': turn, 'currentId': history['currentId']}
 
     async def upsert_message_to_chat_by_id_and_message_id(
@@ -1483,19 +1392,61 @@ class ChatTable:
         message_id = self._clean_null_bytes(message_id)
 
         try:
-            if not sync_chat_blob:
+            if not touch or not sync_chat_blob:
                 async with self._sqlite_message_tx() as session:
-                    existing_row = await session.get(ChatMessage, f'{id}-{message_id}')
+                    messages = await ChatMessages.get_messages_map_by_message_ids(id, [message_id], db=session)
+                    is_new = message_id not in messages
                     # [ECHO-V6-HOOK] Anti-resurrection guard for deleted/missing messages
-                    if not create_if_missing and existing_row is None:
+                    if is_new and not create_if_missing:
                         log.debug('Skipping upsert for deleted/missing message %s in chat %s', message_id, id)
                         return None
                     parent_id = message.get('parentId')
-                    if (
-                        existing_row is None
-                        and parent_id is not None
-                        and await session.get(ChatMessage, f'{id}-{parent_id}') is None
-                    ):
+                    if is_new and parent_id is not None:
+                        parent_map = await ChatMessages.get_messages_map_by_message_ids(id, [parent_id], db=session)
+                        if parent_id not in parent_map:
+                            log.debug(
+                                'Skipping upsert for message %s with missing parent %s in chat %s',
+                                message_id,
+                                parent_id,
+                                id,
+                            )
+                            return None
+                        messages = parent_map
+                    elif is_new:
+                        messages = await ChatMessages.get_messages_map_by_chat_id(id, db=session) or {}
+
+                    history = {'messages': messages, 'currentId': None}
+                    saved_message = self.upsert_message_to_history(history, message_id, message)
+                    owner_uid = (
+                        saved_message.get('user_id')
+                        or message.get('user_id')
+                        or await session.scalar(select(Chat.user_id).where(Chat.id == id))
+                    )
+                    if owner_uid is None:
+                        return None
+
+                    saved_ids = [message_id, saved_message.get('parentId')] if is_new else [message_id]
+                    for mid in saved_ids:
+                        if mid in messages:
+                            await ChatMessages.upsert_message(
+                                mid, id, messages[mid].get('user_id') or owner_uid, messages[mid], db=session
+                            )
+                    return None
+
+            async with self._chat_transaction(id) as (session, chat_item):
+                if chat_item is None:
+                    return None
+
+                messages = await ChatMessages.get_messages_map_by_message_ids(id, [message_id], db=session)
+                is_new = message_id not in messages
+                # [ECHO-V6-HOOK] Anti-resurrection guard for deleted/missing messages
+                if is_new and not create_if_missing:
+                    log.debug('Skipping upsert for deleted/missing message %s in chat %s', message_id, id)
+                    return None
+                parent_id = message.get('parentId')
+                if is_new and parent_id is not None:
+                    parent_map = await ChatMessages.get_messages_map_by_message_ids(id, [parent_id], db=session)
+                    if parent_id not in parent_map:
                         log.debug(
                             'Skipping upsert for message %s with missing parent %s in chat %s',
                             message_id,
@@ -1503,92 +1454,23 @@ class ChatTable:
                             id,
                         )
                         return None
+                    messages = parent_map
+                elif is_new:
+                    messages = await ChatMessages.get_messages_map_by_chat_id(id, db=session) or {}
 
-                    if existing_row is not None:
-                        # [ECHO-V6-HOOK] Do not overwrite an existing non-None parentId with None
-                        if (
-                            'parentId' in message
-                            and message.get('parentId') is None
-                            and existing_row.parent_id is not None
-                        ):
-                            message = {k: v for k, v in message.items() if k != 'parentId'}
-
-                        incoming_meta = message.get('meta')
-                        existing_meta = existing_row.meta
-                        if isinstance(incoming_meta, dict) and isinstance(existing_meta, dict):
-                            preserved_keys = ('voice', 'task_id', 'response_started_at', 'response_ended_at')
-                            if set(incoming_meta) <= set(preserved_keys):
-                                message = {**message, 'meta': {**existing_meta, **incoming_meta}}
-                            else:
-                                message = {
-                                    **message,
-                                    'meta': {
-                                        **{key: existing_meta[key] for key in preserved_keys if key in existing_meta},
-                                        **incoming_meta,
-                                    },
-                                }
-
-                    owner_uid = (
-                        (existing_row.user_id if existing_row else None)
-                        or message.get('user_id')
-                        or await session.scalar(select(Chat.user_id).where(Chat.id == id))
-                    )
-                    if owner_uid is None:
-                        return None
-
-                    await ChatMessages.upsert_message(message_id, id, owner_uid, message, db=session)
-                    return None
-
-            async with self._chat_transaction(id) as (session, chat_item):
-                if chat_item is None:
-                    return None
-
-                chat = chat_item.chat or {}
-                # [ECHO-V6-HOOK] Anti-resurrection guard for deleted/missing messages
-                history = chat.get('history', {})
-                messages = history.get('messages') or {}
-                if not create_if_missing and message_id not in messages:
-                    log.debug('Skipping upsert for deleted/missing message %s in chat %s', message_id, id)
-                    return None
-                parent_id = message.get('parentId')
-                if message_id not in messages and parent_id is not None and parent_id not in messages:
-                    log.debug(
-                        'Skipping upsert for message %s with missing parent %s in chat %s',
-                        message_id,
-                        parent_id,
-                        id,
-                    )
-                    return None
-
-                self._repair_chat_current_id(chat)
-
-                history = chat.get('history', {})
-                existing_row = await session.get(ChatMessage, f'{id}-{message_id}')
-                if existing_row is not None:
-                    row_dict = ChatMessages.row_to_message_dict(id, existing_row)
-                    target = history.setdefault('messages', {}).setdefault(message_id, {})
-                    existing_children = target.get('childrenIds')
-                    target.update(row_dict)
-                    if existing_children is not None:
-                        target['childrenIds'] = existing_children
-
+                history = {'messages': messages, 'currentId': chat_item.current_message_id}
                 saved_message = self.upsert_message_to_history(history, message_id, message)
-                await ChatMessages.upsert_message(
-                    message_id, id, saved_message.get('user_id') or chat_item.user_id, saved_message, db=session
-                )
-                chat['history'] = history
-                chat.pop('messages', None)  # [ECHO-V6-HOOK]
-                chat_item.chat = chat  # chat is a fresh dict when the column was empty
-                chat_item.title = self._clean_null_bytes(chat.get('title', 'New Chat'))
-                chat_item.current_message_id = self.get_current_message_id(chat)
-                flag_modified(chat_item, 'chat')
+                saved_ids = [message_id, saved_message.get('parentId')] if is_new else [message_id]
+                for mid in saved_ids:
+                    if mid in messages:
+                        await ChatMessages.upsert_message(
+                            mid, id, messages[mid].get('user_id') or chat_item.user_id, messages[mid], db=session
+                        )
+                chat_item.current_message_id = history['currentId']
+                chat_item.updated_at = int(time.time())
 
-                if touch:
-                    chat_item.updated_at = int(time.time())
-
-                updated_chat = ChatModel.model_validate(chat_item)
-
-            return updated_chat
+                chat_view = {**(chat_item.chat or {}), 'history': history}
+                return ChatModel.model_validate(chat_item).model_copy(update={'chat': chat_view})
         except Exception as e:
             log.warning(
                 'upsert_message_to_chat_by_id_and_message_id failed for chat=%s message=%s: %s', id, message_id, e
@@ -1601,8 +1483,13 @@ class ChatTable:
                 if chat_item is None:
                     return None
 
-                chat = chat_item.chat or {}
-                await self._overlay_fresh_chat_messages(id, chat, session)
+                chat = {
+                    **(chat_item.chat or {}),
+                    'history': {
+                        'messages': await ChatMessages.get_messages_map_by_chat_id(id, db=session) or {},
+                        'currentId': chat_item.current_message_id,
+                    },
+                }
                 self._repair_chat_current_id(chat)
 
                 history = chat.get('history', {})
@@ -1610,27 +1497,19 @@ class ChatTable:
                 deleted_ids = self.delete_message_from_history(history, message_id)
                 await ChatMessages.delete_message_ids_by_chat_id(id, deleted_ids, db=session)
                 if not deleted_ids:
-                    chat_item.chat = chat
-                    chat_item.title = self._clean_null_bytes(chat.get('title', 'New Chat'))
                     chat_item.current_message_id = self.get_current_message_id(chat)
-                    flag_modified(chat_item, 'chat')
-
-                    return ChatModel.model_validate(chat_item)
+                    return ChatModel.model_validate(chat_item).model_copy(update={'chat': chat})
 
                 for mid, message in (history.get('messages') or {}).items():
-                    if message.get('parentId') == parent_id:
+                    if message.get('parentId') == parent_id or mid == parent_id:
                         await ChatMessages.upsert_message(
                             mid, id, message.get('user_id') or chat_item.user_id, message, db=session
                         )
 
-                chat['history'] = history
-                chat_item.chat = chat
-                chat_item.title = self._clean_null_bytes(chat.get('title', 'New Chat'))
                 chat_item.current_message_id = self.get_current_message_id(chat)
-                flag_modified(chat_item, 'chat')
                 chat_item.updated_at = int(time.time())
 
-                updated_chat = ChatModel.model_validate(chat_item)
+                updated_chat = ChatModel.model_validate(chat_item).model_copy(update={'chat': chat})
 
             return updated_chat
         except Exception as e:
@@ -1852,6 +1731,8 @@ class ChatTable:
                 user_id=user_id
             )
             stmt = stmt.where(Chat.meta['internal'].as_boolean().is_not(True))
+            # [ECHO-V6-HOOK] Les Canaux ECHO résident dans la sous-section dédiée #sidebar-channels
+            stmt = stmt.where(Chat.meta['is_channel'].as_boolean().is_not(True))
             if not include_archived:
                 stmt = stmt.filter_by(archived=False)
 
@@ -1910,6 +1791,8 @@ class ChatTable:
                 user_id=user_id
             )
             stmt = stmt.where(Chat.meta['internal'].as_boolean().is_not(True))
+            # [ECHO-V6-HOOK] Les Canaux ECHO résident dans la sous-section dédiée #sidebar-channels
+            stmt = stmt.where(Chat.meta['is_channel'].as_boolean().is_not(True))
 
             if not include_folders:
                 stmt = stmt.filter_by(folder_id=None)
@@ -2060,51 +1943,6 @@ class ChatTable:
                 'total': total,
             }
 
-    async def _overlay_fresh_chat_messages(
-        self, chat_id: str, chat_dict: dict, session: AsyncSession
-    ) -> None:
-        """Overlay fresh ChatMessage rows onto chat_dict.history.messages on read."""
-        if not isinstance(chat_dict, dict):
-            return
-        result = await session.execute(select(ChatMessage).filter_by(chat_id=chat_id))
-        rows = result.scalars().all()
-        if not rows:
-            return
-
-        if not isinstance(chat_dict.get('history'), dict):
-            chat_dict['history'] = {}
-        history = chat_dict['history']
-        if not isinstance(history.get('messages'), dict):
-            history['messages'] = {}
-        messages = history['messages']
-
-        for row in rows:
-            row_dict = ChatMessages.row_to_message_dict(chat_id, row)
-            msg_id = row_dict['id']
-            existing = messages.get(msg_id)
-            if isinstance(existing, dict):
-                merged = {**existing, **row_dict}
-                if 'childrenIds' in existing:
-                    merged['childrenIds'] = existing['childrenIds']
-                else:
-                    merged.setdefault('childrenIds', [])
-                messages[msg_id] = merged
-            else:
-                row_dict.setdefault('childrenIds', [])
-                messages[msg_id] = row_dict
-
-        for msg_id, msg in messages.items():
-            parent_id = msg.get('parentId')
-            if parent_id and parent_id in messages:
-                parent = messages[parent_id]
-                children = parent.get('childrenIds')
-                if children is None:
-                    parent['childrenIds'] = [msg_id]
-                elif msg_id not in children:
-                    children.append(msg_id)
-
-        chat_dict.pop('messages', None)  # [ECHO-V6-HOOK]
-
     # retrieve conversation
     async def get_chat_by_id(
         self,
@@ -2118,12 +1956,29 @@ class ChatTable:
                 if chat_item is None:
                     return None
 
-                model = ChatModel.model_validate(chat_item)
-                model.chat = self._clean_null_bytes(model.chat)
-                await self._overlay_fresh_chat_messages(id, model.chat, session)
-                self._repair_chat_current_id(model.chat)
-                return model
+                return await self._with_history(chat_item, db=session)
 
+        except Exception:
+            return None
+
+    async def get_chat_metadata_by_id(self, id: str) -> Row | None:
+        """
+        Fetch a chat's row columns without its messages, which live in chat_message rows.
+        """
+        try:
+            async with get_async_db_context() as session:
+                result = await session.execute(
+                    select(
+                        Chat.id,
+                        Chat.user_id,
+                        Chat.chat,
+                        Chat.meta,
+                        Chat.variables,
+                        Chat.folder_id,
+                        Chat.current_message_id,
+                    ).filter_by(id=id)
+                )
+                return result.first()
         except Exception:
             return None
 
@@ -2149,20 +2004,19 @@ class ChatTable:
             return None
 
     async def get_chat_by_id_and_user_id(
-        self, id: str, user_id: str, db: AsyncSession | None = None
+        self, id: str, user_id: str, where: ColumnElement[bool] | None = None, db: AsyncSession | None = None
     ) -> ChatModel | None:
         try:
             async with get_async_db_context(db) as session:
-                result = await session.execute(select(Chat).filter_by(id=id, user_id=user_id))
+                stmt = select(Chat).filter_by(id=id, user_id=user_id)
+                if where is not None:
+                    stmt = stmt.filter(where)
+                result = await session.execute(stmt)
                 chat = result.scalars().first()
                 if not chat:
                     return None
 
-                model = ChatModel.model_validate(chat)
-                model.chat = self._clean_null_bytes(model.chat)
-                await self._overlay_fresh_chat_messages(id, model.chat, session)
-                self._repair_chat_current_id(model.chat)
-                return model
+                return await self._with_history(chat, db=session)
 
         except Exception:
             return None
@@ -2205,6 +2059,11 @@ class ChatTable:
             or user.role == 'admin'
             and permission == 'read'
             and (ENABLE_ADMIN_CHAT_ACCESS or is_internal_chat(chat.meta))
+        ):
+            return True
+        # [ECHO-V6-HOOK] Accès membres d'un Canal ECHO via AccessGrants
+        if is_channel_chat(chat.meta) and await AccessGrants.has_access(
+            user_id=user.id, resource_type='echo_channel', resource_id=id, permission=permission, db=db
         ):
             return True
         from open_webui.models.shared_chats import SharedChats
@@ -2300,7 +2159,7 @@ class ChatTable:
             stmt = select(Chat).where(Chat.meta['internal'].as_boolean().is_not(True))
             result = await session.execute(stmt.order_by(Chat.updated_at.desc()))
             all_chats = result.scalars().all()
-            return [ChatModel.model_validate(chat) for chat in all_chats]
+            return await self._with_histories(all_chats, db=session)
 
     async def get_user_usage_chat_stats(self, user_id: str, db: AsyncSession | None = None) -> dict:
         async with get_async_db_context(db) as session:
@@ -2377,7 +2236,7 @@ class ChatTable:
 
             return ChatListResponse(
                 **{
-                    'items': [ChatModel.model_validate(chat) for chat in all_chats],
+                    'items': await self._with_histories(all_chats, db=session),
                     'total': total,
                 }
             )
@@ -2411,7 +2270,7 @@ class ChatTable:
             stmt = select(Chat).filter_by(user_id=user_id, archived=True)
             stmt = stmt.where(Chat.meta['internal'].as_boolean().is_not(True))
             result = await session.execute(stmt.order_by(Chat.updated_at.desc()))
-            return [ChatModel.model_validate(chat) for chat in result.scalars().all()]
+            return await self._with_histories(result.scalars().all(), db=session)
 
     # search user conversations
     async def get_chats_by_user_id_and_search_text(  # noqa: C901
@@ -2474,6 +2333,8 @@ class ChatTable:
                 Chat.id, Chat.title, Chat.updated_at, Chat.created_at, Chat.last_read_at, Chat.archived
             ).filter(Chat.user_id == user_id)
             stmt = stmt.where(Chat.meta['internal'].as_boolean().is_not(True))
+            # [ECHO-V6-HOOK] Exclure les Canaux ECHO de la recherche plein-texte des discussions privées
+            stmt = stmt.where(Chat.meta['is_channel'].as_boolean().is_not(True))
 
             if is_archived is not None:
                 stmt = stmt.filter(Chat.archived == is_archived)
@@ -2607,14 +2468,27 @@ class ChatTable:
             # Validate and return chats
             return [ChatTitleIdResponse.model_validate(chat) for chat in all_chats]
 
+    @staticmethod
+    async def _search_bodies(session: AsyncSession, *conditions: ColumnElement[bool]) -> dict[str, dict]:
+        """Message contents of the matching chats, in the shape ``chat_search_snippet`` reads."""
+        result = await session.execute(
+            select(ChatMessage.chat_id, ChatMessage.created_at, ChatMessage.id, ChatMessage.content)
+            .join(Chat, Chat.id == ChatMessage.chat_id)
+            .where(*conditions)
+        )
+        bodies = {}
+        for row in sorted(result.all(), key=lambda row: (row.created_at or 0, row.id)):
+            bodies.setdefault(row.chat_id, {'messages': []})['messages'].append({'content': row.content})
+        return bodies
+
     async def get_chat_search_snippets(
         self, ids: list[str], user_id: str, search_text: str, db: AsyncSession | None = None
     ) -> dict[str, str | None]:
         if not ids or not chat_search_content_query(search_text):
             return {}
         async with get_async_db_context(db) as session:
-            result = await session.execute(select(Chat.id, Chat.chat).where(Chat.id.in_(ids), Chat.user_id == user_id))
-            return {id: chat_search_snippet(body, search_text) for id, body in result.all()}
+            bodies = await self._search_bodies(session, Chat.id.in_(ids), Chat.user_id == user_id)
+            return {id: chat_search_snippet(body, search_text) for id, body in bodies.items()}
 
     async def get_chats_by_folder_id_and_user_id(
         self,
@@ -2704,67 +2578,15 @@ class ChatTable:
             return participants
 
         async with get_async_db_context(db) as session:
-            dialect = session.bind.dialect.name
-            # An empty history object is authoritative, including after message deletion.
-            if dialect == 'sqlite':
-                messages = """
-                    SELECT c.id AS chat_id, c.user_id AS owner_id,
-                           CASE WHEN m.type = 'object' THEN m.value ELSE '{}' END AS message
-                    FROM chat AS c, json_each(
-                        CASE
-                            WHEN json_type(c.chat, '$.history.messages') = 'object'
-                                THEN json_extract(c.chat, '$.history.messages')
-                            WHEN json_type(c.chat, '$.messages') = 'array'
-                                THEN json_extract(c.chat, '$.messages')
-                            ELSE '[]'
-                        END
-                    ) AS m
-                    WHERE c.id IN :chat_ids
-                """
-                role = "json_extract(message, '$.role')"
-
-                def author(path):
-                    return f"""CASE WHEN json_type(message, '{path}') = 'text'
-                        AND trim(json_extract(message, '{path}')) <> ''
-                        THEN json_extract(message, '{path}') END"""
-
-                author_id = f"COALESCE({author('$.user_id')}, {author('$.user.id')}, NULLIF(trim(owner_id), ''))"
-            elif dialect == 'postgresql':
-                messages = """
-                    SELECT c.id AS chat_id, c.user_id AS owner_id, m.message
-                    FROM chat AS c CROSS JOIN LATERAL (
-                        SELECT value AS message FROM json_each(
-                            CASE WHEN json_typeof(c.chat#>'{history,messages}') = 'object'
-                                THEN c.chat#>'{history,messages}' ELSE '{}'::json END
-                        )
-                        UNION ALL
-                        SELECT value AS message FROM json_array_elements(
-                            CASE WHEN json_typeof(c.chat#>'{history,messages}') IS DISTINCT FROM 'object'
-                                AND json_typeof(c.chat->'messages') = 'array'
-                                THEN c.chat->'messages' ELSE '[]'::json END
-                        )
-                    ) AS m
-                    WHERE c.id IN :chat_ids
-                """
-                role = "message->>'role'"
-
-                def author(path):
-                    return f"""CASE WHEN json_typeof(message#>'{path}') = 'string'
-                        AND trim(message#>>'{path}') <> '' THEN message#>>'{path}' END"""
-
-                author_id = f"COALESCE({author('{user_id}')}, {author('{user,id}')}, NULLIF(trim(owner_id), ''))"
-            else:
-                raise NotImplementedError(f'Unsupported dialect: {dialect}')
-
-            query = text(f"""
-                WITH messages AS ({messages}), authors AS (
-                    SELECT chat_id, {author_id} AS author_id
-                    FROM messages WHERE {role} = 'user'
+            result = await session.execute(
+                select(ChatMessage.chat_id, ChatMessage.user_id)
+                .where(
+                    ChatMessage.chat_id.in_(chat_ids), ChatMessage.role == 'user', func.trim(ChatMessage.user_id) != ''
                 )
-                SELECT DISTINCT chat_id, author_id FROM authors
-                WHERE author_id IS NOT NULL ORDER BY chat_id, author_id
-            """).bindparams(bindparam('chat_ids', expanding=True))
-            for chat_id, author_id in (await session.execute(query, {'chat_ids': chat_ids})).all():
+                .distinct()
+                .order_by(ChatMessage.chat_id, ChatMessage.user_id)
+            )
+            for chat_id, author_id in result.all():
                 participants[chat_id].append(author_id)
         return participants
 
@@ -2799,7 +2621,7 @@ class ChatTable:
 
             result = await session.execute(stmt)
             all_chats = result.scalars().all()
-            return [ChatModel.model_validate(chat) for chat in all_chats]
+            return await self._with_histories(all_chats, db=session)
 
     async def update_chat_folder_id_by_id_and_user_id(
         self, id: str, user_id: str, folder_id: str, db: AsyncSession | None = None
@@ -3191,17 +3013,20 @@ class ChatTable:
         from open_webui.utils.access_control.files import has_access_to_file
 
         user = await Users.get_user_by_id(user_id, db=db)
+        file_infos = await Files.get_file_link_infos_by_ids(file_ids, db=db)
         accessible_file_ids = []
+        accessible_files = []
         for file_id in file_ids:
-            file = await Files.get_file_by_id(file_id, db=db)
-            if not file:
+            info = file_infos.get(file_id)
+            if not info:
                 continue
             if (
-                file.user_id == user_id
+                info.user_id == user_id
                 or (user and user.role == 'admin')
                 or (user and await has_access_to_file(file_id, 'read', user, db=db))
             ):
                 accessible_file_ids.append(file_id)
+                accessible_files.append(info)
         file_ids = accessible_file_ids
         if not file_ids:
             return None
@@ -3228,6 +3053,32 @@ class ChatTable:
                 session.add_all(results)
                 await session.commit()
 
+                try:
+                    from open_webui.echo.storage import EchoStorageProvider
+
+                    for file_obj in accessible_files:
+                        mime = (
+                            (file_obj.meta or {}).get('content_type', '')
+                            if isinstance(file_obj.meta, dict)
+                            else ''
+                        )
+                        await asyncio.to_thread(
+                            EchoStorageProvider.link_existing_file_to_chat,
+                            user_id,
+                            chat_id,
+                            file_obj.id,
+                            file_obj.path or '',
+                            file_obj.filename or '',
+                            mime,
+                            message_id,
+                        )
+                except Exception as exc:
+                    log.warning(
+                        '[ECHO-CHAT-FILES] Liaison symlink Vault ignorée (chat=%s): %s',
+                        chat_id,
+                        exc,
+                    )
+
                 return chat_files
         except Exception:
             return None
@@ -3250,6 +3101,88 @@ class ChatTable:
                 return True
         except Exception:
             return False
+
+    async def detach_files_from_chat(
+        self,
+        chat_id: str,
+        file_ids: list[str],
+        db: AsyncSession | None = None,
+    ) -> list[str]:
+        """Détache une liste de file_ids de ChatFile et Chat.chat['files'] sans altérer l'historique des messages."""
+        clean_ids = list(
+            dict.fromkeys(
+                str(fid).strip() for fid in (file_ids or []) if str(fid).strip()
+            )
+        )
+        if not clean_ids:
+            return []
+
+        target_set = set(clean_ids)
+        detached_ids: set[str] = set()
+
+        async with get_async_db_context(db) as session:
+            existing_res = await session.execute(
+                select(ChatFile.file_id).filter(
+                    ChatFile.chat_id == chat_id,
+                    ChatFile.file_id.in_(clean_ids),
+                )
+            )
+            found_ids = [str(fid) for fid in existing_res.scalars().all() if fid]
+            if found_ids:
+                await session.execute(
+                    delete(ChatFile).filter(
+                        ChatFile.chat_id == chat_id,
+                        ChatFile.file_id.in_(clean_ids),
+                    )
+                )
+                await session.commit()
+                detached_ids.update(found_ids)
+
+        async with self._chat_transaction(chat_id) as (_session, chat):
+            if (
+                chat is not None
+                and isinstance(chat.chat, dict)
+                and isinstance(chat.chat.get('files'), list)
+            ):
+                remaining_files = []
+                removed = False
+                for item in chat.chat['files']:
+                    if not isinstance(item, dict):
+                        remaining_files.append(item)
+                        continue
+                    direct_id = item.get('id')
+                    nested_id = (
+                        item['file'].get('id')
+                        if isinstance(item.get('file'), dict)
+                        else None
+                    )
+                    matched_ids = []
+                    if direct_id in target_set:
+                        matched_ids.append(str(direct_id))
+                    if nested_id in target_set:
+                        matched_ids.append(str(nested_id))
+
+                    if matched_ids:
+                        detached_ids.update(matched_ids)
+                        removed = True
+                    else:
+                        remaining_files.append(item)
+
+                if removed:
+                    chat.chat = {**chat.chat, 'files': remaining_files}
+                    flag_modified(chat, 'chat')
+
+        return sorted(detached_ids)
+
+    async def get_chat_ids_by_file_id(self, file_id: str, db: AsyncSession | None = None) -> list[str]:
+        """Return distinct chat IDs linked to file_id in ChatFile."""
+        if not file_id:
+            return []
+        async with get_async_db_context(db) as session:
+            result = await session.execute(
+                select(ChatFile.chat_id).filter(ChatFile.file_id == file_id).distinct()
+            )
+            return [str(row[0]) for row in result.all() if row[0]]
 
     async def get_shared_chat_ids_by_file_id(self, file_id: str, db: AsyncSession | None = None) -> list[str]:
         """Return file-associated chats with a share link or folder audience."""

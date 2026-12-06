@@ -106,6 +106,8 @@
 	import Dropdown from '../common/Dropdown.svelte';
 
 	import CommandSuggestionList from './MessageInput/CommandSuggestionList.svelte';
+	import MentionList from '../channel/MessageInput/MentionList.svelte';
+	import { echoActiveChannelStates } from '$lib/stores/echo';
 	import Knobs from '../icons/Knobs.svelte';
 	import CodeBrackets from '../icons/CodeBrackets.svelte';
 	import ValvesModal from '../workspace/common/ValvesModal.svelte';
@@ -142,7 +144,7 @@
 
 	export let createMessagePair: Function;
 	export let stopResponse: Function;
-	export let forkHandler: Function = () => {};
+	export let forkHandler: Function | null = () => {};
 	export let chatId = '';
 	export let inputId = 'chat-input';
 	export let messagesContainerId = 'messages-container';
@@ -308,7 +310,7 @@
 	$: chatInputDraft = {
 		prompt,
 		files: files
-			.filter((file) => file.type !== 'image' && !(file.file instanceof File))
+			.filter((file) => file.type !== 'image' && !(file.file instanceof File) && file.status !== 'uploading')
 			.map((file) => {
 				return {
 					...file,
@@ -656,6 +658,7 @@
 	$: showCommands =
 		['/', '#', '@', '$', ':'].includes(command?.charAt(0)) || '\\#' === command?.slice(0, 2);
 	let suggestions = null;
+	$: isChannel = Boolean(chatId && $echoActiveChannelStates?.[chatId]);
 
 	let showTools = false;
 
@@ -1418,6 +1421,18 @@
 	onMount(() => {
 		suggestions = [
 			{
+				char: '@',
+				allow: () => isChannel,
+				shouldShow: () => isChannel,
+				render: getSuggestionRenderer(MentionList, {
+					i18n,
+					triggerChar: '@',
+					modelSuggestions: true,
+					userSuggestions: true,
+					getChannelId: () => chatId
+				})
+			},
+			{
 				char: '/',
 				command: ({ editor, range, props }) => {
 					if (props?.type === 'echo_command') {
@@ -1456,13 +1471,15 @@
 					canFork: () =>
 						!!history?.currentId &&
 						!isTemporary &&
+						!isChannel &&
+						!!forkHandler &&
 						($_user?.role === 'admin' || ($_user?.permissions?.chat?.import ?? true)),
 					forkDisabled: () => isActive,
 					canTemporary: () => canToggleTemporary,
 					hasChatContent: hasChatContent,
 					temporaryEnabled: () => isTemporary === true,
 					onComments: openComments,
-					onFork: forkHandler,
+					onFork: () => forkHandler?.(),
 					onSettings: () => showSettings.set(true),
 					onTemporary: temporaryHandler,
 					onSelect: () => {

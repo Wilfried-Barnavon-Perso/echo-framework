@@ -19,7 +19,7 @@
 		getArchivedChatList,
 		unarchiveAllChats
 	} from '$lib/apis/chats';
-	import { chatId, showSettings, user, visibleControls } from '$lib/stores';
+	import { chatId, user, visibleControls, workspaceCounts } from '$lib/stores';
 	import { refreshChatList, refreshSidebar } from '$lib/stores/chatList';
 	import { formatNumber } from '$lib/utils';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
@@ -67,6 +67,11 @@
 		...(direction ? { direction } : {})
 	});
 
+	const syncArchivedCount = (count: number | null) => {
+		chatCount = count;
+		workspaceCounts.update((counts) => ({ ...counts, archived: count }));
+	};
+
 	const loadChats = async () => {
 		searchController?.abort();
 		searchController = new AbortController();
@@ -79,7 +84,7 @@
 		chatList = res;
 		allChatsLoaded = (chatList ?? []).length === 0;
 		const count = await getArchivedChatCount(localStorage.token);
-		if (!signal.aborted) chatCount = count;
+		if (!signal.aborted) syncArchivedCount(count);
 	};
 
 	const searchHandler = () => {
@@ -139,7 +144,7 @@
 		});
 
 		chatList = chatList?.filter((chat) => chat.id !== id) ?? null;
-		if (chatCount !== null) chatCount -= 1;
+		if (chatCount !== null) syncArchivedCount(Math.max(0, chatCount - 1));
 
 		await tick();
 		const rows = chatListElement?.children ?? [];
@@ -157,7 +162,7 @@
 		});
 
 		chatList = chatList?.filter((chat) => chat.id !== id) ?? null;
-		if (chatCount !== null) chatCount -= 1;
+		if (chatCount !== null) syncArchivedCount(Math.max(0, chatCount - 1));
 		selectedChatId = null;
 
 		if ($chatId === id) {
@@ -206,16 +211,21 @@
 	}}
 />
 
-<div id="tab-archived-chats" class="flex flex-col h-full overflow-y-auto text-sm">
-	<div class="mb-3 flex items-center justify-between">
-		<h2 class="text-sm font-medium text-gray-900 dark:text-white">
-			{$i18n.t('settings.personal.archivedChats.title')}
-			{#if chatCount !== null}
-				<span class="ml-2 font-normal text-gray-500 dark:text-gray-500">
-					{formatNumber(chatCount)}
-				</span>
-			{/if}
-		</h2>
+<div class="flex flex-col w-full h-full p-4 md:p-6 space-y-6 text-sm">
+	<div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+		<div>
+			<h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-gray-100 flex items-center gap-2">
+				<span>{$i18n.t('settings.personal.archivedChats.title')}</span>
+				{#if chatCount !== null}
+					<span class="text-sm font-mono font-normal text-gray-500 dark:text-gray-400">
+						{formatNumber(chatCount)}
+					</span>
+				{/if}
+			</h1>
+			<p class="text-sm text-gray-500 dark:text-gray-400 mt-1">
+				{$i18n.t('settings.personal.dataControls.archivedChats.description')}
+			</p>
+		</div>
 	</div>
 
 	<div class="flex h-7 shrink-0 items-center w-full gap-2">
@@ -223,7 +233,6 @@
 			<Search className="size-3.5 shrink-0 text-gray-400 dark:text-gray-600" />
 			<input
 				bind:this={searchInput}
-				data-settings-search
 				class="min-w-0 flex-1 bg-transparent py-0.5 text-xs text-gray-700 outline-hidden placeholder:text-gray-300 dark:text-gray-300 dark:placeholder:text-gray-700"
 				bind:value={query}
 				on:input={searchHandler}
@@ -379,14 +388,13 @@
 				<div bind:this={chatListElement} role="rowgroup">
 					{#each chatList as chat (chat.id)}
 						<div class="flex w-full justify-between gap-2 px-1 py-1 text-xs" role="row">
-							<div class="mr-auto min-w-0 max-w-xl flex-1 self-center" role="cell">
+							<div class="mr-auto min-w-0 flex-1 self-center" role="cell">
 								<a
 									class="block truncate text-gray-800 hover:text-black dark:text-gray-200 dark:hover:text-white"
 									href={`/c/${chat.id}`}
 									title={chat?.title}
 									on:click={(event) => {
 										event.preventDefault();
-										showSettings.set(false);
 										goto(`/c/${chat.id}`);
 									}}
 								>

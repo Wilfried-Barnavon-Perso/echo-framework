@@ -3,16 +3,16 @@
 """
 title: ECHO Universal API Client
 author: Wilfried BARNAVON
-version: 5.239.17.1
+version: 6.31.0.1
 description: Composant système interne : ECHO Universal API Client.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.31.0.1: Généralisation wrap_tool_output (-> dict), statut HTTP >= 400 normalisé et error_code dans call_api.
 # 5.239.17.1: Délégation de la troncature et de la sauvegarde tools_output au décorateur @echo_tool (echo_core.py) avec garde anti-OOM physique à 5 Mo.
 # 5.233.0.1: Décoration @echo_tool sur execute_http_request et suppression du boilerplate AEC dans wrap_tool_output.
 # 5.231.49.1: Délégation de _is_safe_url à la garde SSRF factorisée is_safe_public_url (echo_http.py).
 # 5.231.20.1: Résolution DNS asynchrone non-bloquante (getaddrinfo IPv4/IPv6) et durcissement SSRF (blocage conteneurs internes echo-*).
-# 5.229.0.0: Compression radicale des docstrings (externalisation vers tool_guides).
 
 import httpx
 import orjson as json
@@ -42,12 +42,12 @@ class Tools:
         body: Optional[dict] = None,
         __user__: dict = {},
         __metadata__: dict = {},
-    ) -> str:
+    ) -> dict:
         """Exécute une requête HTTP REST directe vers une URL publique externe (hors serveurs MCP)."""
         if not await self._is_safe_url(url):
             return wrap_tool_output(
                 text="❌ Accès réseau non autorisé (SSRF ou domaine non whitelisté).",
-                status={"status": "error", "domain": url},
+                status={"status": "error", "error_code": "ssrf_blocked", "domain": url},
             )
 
         actual_headers = headers if headers else {}
@@ -62,7 +62,21 @@ class Tools:
                     json=actual_body
                 )
 
-            status_meta = {"status": response.status_code, "url": url, "method": method}
+            if response.status_code >= 400:
+                status_meta = {
+                    "status": "error",
+                    "error_code": f"http_{response.status_code}",
+                    "http_status": response.status_code,
+                    "url": url,
+                    "method": method,
+                }
+            else:
+                status_meta = {
+                    "status": "success",
+                    "http_status": response.status_code,
+                    "url": url,
+                    "method": method,
+                }
 
             try:
                 res_json = response.json()
@@ -79,4 +93,7 @@ class Tools:
             return wrap_tool_output(text=text_out, status=status_meta)
 
         except Exception as e:
-            return wrap_tool_output(text=f"❌ Exception API : {str(e)}", status={"status": "error", "error": str(e)})
+            return wrap_tool_output(
+                text=f"❌ Exception API : {str(e)}",
+                status={"status": "error", "error_code": "request_exception", "error": str(e)},
+            )

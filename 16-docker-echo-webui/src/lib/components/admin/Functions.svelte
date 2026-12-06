@@ -6,10 +6,11 @@
 
 	dayjs.extend(relativeTime);
 
-	import { WEBUI_NAME, config, user } from '$lib/stores';
+	import { WEBUI_NAME, config, models, user } from '$lib/stores';
 	import { onMount, getContext, tick, onDestroy } from 'svelte';
 
 	import { goto } from '$app/navigation';
+	import { getModels } from '$lib/apis';
 	import { getFunctionList } from '$lib/apis/functions';
 
 	import Tooltip from '../common/Tooltip.svelte';
@@ -24,6 +25,7 @@
 	import Spinner from '../common/Spinner.svelte';
 	import ChevronDown from '../icons/ChevronDown.svelte';
 	import ChevronUp from '../icons/ChevronUp.svelte';
+	import ValvesModal from '../workspace/common/ValvesModal.svelte';
 
 	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 
@@ -39,6 +41,8 @@
 	let loaded = false;
 	let functions = null;
 	let filteredItems = [];
+	let showValvesModal = false;
+	let selectedFunction: any = null;
 
 	const handleSearchInput = () => {
 		clearTimeout(searchDebounceTimer);
@@ -147,7 +151,7 @@
 						<span
 							class="shrink-0 rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600 dark:bg-gray-850 dark:text-gray-300"
 						>
-							Lecture seule — Synchronisé depuis /opt/ECHO
+							Code en lecture seule — Synchronisé depuis /opt/ECHO
 						</span>
 					</div>
 				</div>
@@ -348,6 +352,41 @@
 								</div>
 
 								<div class="ml-2 flex shrink-0 flex-row items-center gap-1.5 self-center">
+									{#if func?.meta?.has_valves !== false}
+										<Tooltip content={$i18n.t('Valves')}>
+											<button
+												class="flex size-6 items-center justify-center rounded-lg text-gray-500 transition hover:bg-gray-100 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-gray-850 dark:hover:text-gray-100"
+												type="button"
+												aria-label={$i18n.t('Valves')}
+												on:click={(e) => {
+													e.preventDefault();
+													e.stopPropagation();
+													selectedFunction = func;
+													showValvesModal = true;
+												}}
+											>
+												<svg
+													xmlns="http://www.w3.org/2000/svg"
+													fill="none"
+													viewBox="0 0 24 24"
+													stroke-width="1.5"
+													stroke="currentColor"
+													class="size-4"
+												>
+													<path
+														stroke-linecap="round"
+														stroke-linejoin="round"
+														d="M9.594 3.94c.09-.542.56-.940 1.11-.940h2.593c.55 0 1.02.398 1.11.940l.213 1.281c.063.374.313.686.645.870.074.040.147.083.220.127.325.196.720.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.370.490l1.296 2.247a1.125 1.125 0 0 1-.260 1.431l-1.003.827c-.293.241-.438.613-.430.992a7.723 7.723 0 0 1 0 .255c-.008.378.137.750.430.991l1.004.827c.424.350.534.955.260 1.430l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.750-.072-1.076.124a6.47 6.47 0 0 1-.220.128c-.331.183-.581.495-.644.869l-.213 1.281c-.090.543-.560.940-1.110.940h-2.594c-.550 0-1.019-.398-1.110-.940l-.213-1.281c-.062-.374-.312-.686-.644-.870a6.52 6.52 0 0 1-.220-.127c-.325-.196-.720-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.490l-1.297-2.247a1.125 1.125 0 0 1 .260-1.431l1.004-.827c.292-.240.437-.613.430-.991a6.932 6.932 0 0 1 0-.255c.007-.380-.138-.751-.430-.992l-1.004-.827a1.125 1.125 0 0 1-.260-1.430l1.297-2.247a1.125 1.125 0 0 1 1.370-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.220-.128.332-.183.582-.495.644-.869l.214-1.280Z"
+													/>
+													<path
+														stroke-linecap="round"
+														stroke-linejoin="round"
+														d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"
+													/>
+												</svg>
+											</button>
+										</Tooltip>
+									{/if}
 									{#if func.is_global}
 										<span
 											class="rounded-full bg-blue-500/10 px-2 py-0.5 text-[0.6875rem] font-medium text-blue-600 dark:text-blue-400"
@@ -393,6 +432,17 @@
 			/>
 		{/if}
 	</div>
+
+	<ValvesModal
+		bind:show={showValvesModal}
+		type="function"
+		id={selectedFunction?.id ?? null}
+		meta={selectedFunction?.meta}
+		on:save={async () => {
+			await tick();
+			models.set(await getModels(localStorage.token, null, false, true));
+		}}
+	/>
 {:else}
 	<div class="w-full h-full flex justify-center items-center">
 		<Spinner className="size-5" />

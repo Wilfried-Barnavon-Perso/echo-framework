@@ -24,7 +24,6 @@
 	import Shortcuts from './Settings/Shortcuts.svelte';
 	import Audio from './Settings/Audio.svelte';
 	import DataControls from './Settings/DataControls.svelte';
-	import ArchivedChats from './Settings/ArchivedChats.svelte';
 	import Search from '../icons/Search.svelte';
 	import DatabaseSettings from '../icons/DatabaseSettings.svelte';
 	import SettingsAlt from '../icons/SettingsAlt.svelte';
@@ -33,7 +32,6 @@
 	import InfoCircle from '../icons/InfoCircle.svelte';
 	import AppNotification from '../icons/AppNotification.svelte';
 	import AdjustmentsHorizontal from '../icons/AdjustmentsHorizontal.svelte';
-	import ArchiveBox from '../icons/ArchiveBox.svelte';
 	import ChevronLeft from '../icons/ChevronLeft.svelte';
 	import Keyboard from '../icons/Keyboard.svelte';
 	import LockClosed from '../icons/LockClosed.svelte';
@@ -121,7 +119,6 @@
 		shortcuts: $i18n.t('Basics'),
 		audio: $i18n.t('Preferences'),
 		data_controls: $i18n.t('Data'),
-		archived_chats: $i18n.t('Data'),
 		account: $i18n.t('Profile'),
 		llm_auth: $i18n.t('Profile'),
 		about: $i18n.t('Profile')
@@ -173,12 +170,6 @@
 			titleKey: 'settings.personal.dataControls.title',
 			title: $i18n.t('settings.personal.dataControls.title'),
 			searchPrefixes: ['settings.personal.dataControls.']
-		},
-		{
-			id: 'archived_chats',
-			titleKey: 'settings.personal.archivedChats.title',
-			title: $i18n.t('settings.personal.archivedChats.title'),
-			searchPrefixes: ['settings.personal.archivedChats.']
 		},
 		{
 			id: 'account',
@@ -483,19 +474,6 @@
 								<DatabaseSettings className="size-3.5" strokeWidth="2" />
 								<span>{$i18n.t('settings.personal.dataControls.title')}</span>
 							</button>
-						{:else if tabId === 'archived_chats'}
-							<button
-								role="tab"
-								aria-controls="tab-archived-chats"
-								aria-selected={selectedTab === 'archived_chats'}
-								class={tabButtonClass(selectedTab === 'archived_chats')}
-								on:click={() => {
-									selectTab('archived_chats');
-								}}
-							>
-								<ArchiveBox className="size-3.5" strokeWidth="2" />
-								<span>{$i18n.t('settings.personal.archivedChats.title')}</span>
-							</button>
 						{:else if tabId === 'account'}
 							<button
 								role="tab"
@@ -579,8 +557,6 @@
 				/>
 			{:else if selectedTab === 'data_controls'}
 				<DataControls {saveSettings} />
-			{:else if selectedTab === 'archived_chats'}
-				<ArchivedChats />
 			{:else if selectedTab === 'account'}
 				<Account
 					saveHandler={() => {

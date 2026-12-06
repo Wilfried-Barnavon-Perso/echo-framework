@@ -1,14 +1,27 @@
 // Copyright (c) 2025-2026 Wilfried BARNAVON
 // SPDX-License-Identifier: Apache-2.0
-import { writable } from 'svelte/store';
+import { get, writable } from 'svelte/store';
+import { chatId } from '$lib/stores';
 import {
 	ECHO_API_BASE_URL,
 	buildEchoWsUrl,
 	getEchoCognitionSnapshot,
+	getEchoTerminalSshTargets,
 	getEchoToken,
-	registerEchoWmWsTransport
+	registerEchoWmWsTransport,
+	type EchoSshTargetItem,
+	type EchoTerminalSessionInfo
 } from '$lib/apis/echo';
 import type { EchoCompactionCheckpoint } from '$lib/apis/echo/chat_actions';
+import {
+	getEchoChannelState,
+	listEchoChannels,
+	markEchoChannelRead,
+	type EchoChannelInviteItem,
+	type EchoChannelState,
+	type EchoChannelSummary,
+	type EchoPartnerWhisper
+} from '$lib/apis/echo/channels';
 import { isSavedChatId } from '$lib/utils/chatId';
 
 export interface EchoContextGaugePayload {
@@ -258,7 +271,8 @@ export type EchoTabKind =
 	| 'echo-codex'
 	| 'echo-browser'
 	| 'echo-canvas'
-	| 'echo-vault';
+	| 'echo-vault'
+	| 'terminal';
 
 export interface EchoTabOpenRequest {
 	chatId: string;
@@ -273,6 +287,12 @@ export interface EchoTabOpenRequest {
 		sessionId?: string;
 		frameIndex?: number;
 		auto?: boolean;
+		mode?: 'local' | 'ssh';
+		accountId?: string;
+		name?: string;
+		target?: string;
+		agentLocked?: boolean;
+		openSchema?: string;
 		[key: string]: any;
 	};
 }
@@ -309,12 +329,21 @@ export const echoCodexTarget = writable<{
 	commitHash?: string;
 	targetChatId?: string;
 } | null>(null);
+export interface EchoCodexDetachedFileEvent {
+	chatId: string;
+	path: string;
+	detachedFileIds: string[];
+	ts: number;
+}
+
+export const echoCodexDetachedFile = writable<EchoCodexDetachedFileEvent | null>(null);
 export const echoBrowserTarget = writable<{
 	chatId: string;
 	sessionId?: string;
 	frameId?: string;
 	frameIndex?: number;
 } | null>(null);
+export const echoVaultTarget = writable<{ openSchema?: string; ts?: number } | null>(null);
 export const echoBrowserLiveFrames = writable<Record<string, any[]>>({});
 export const echoCanvasFrames = writable<Record<string, EchoCanvasFrame[]>>({});
 export const echoCanvasActiveFrame = writable<Record<string, string>>({});
@@ -397,12 +426,47 @@ export const removeEchoCanvasFrames = (chatId: string, frameIds?: string[]): voi
 		return curr;
 	});
 };
+export const echoTerminalStates = writable<Record<string, Record<string, EchoTerminalSessionInfo>>>(
+	{}
+);
+export const echoSshTargets = writable<EchoSshTargetItem[]>([]);
+
+let _sshTargetsInFlight: Promise<EchoSshTargetItem[]> | null = null;
+let _sshTargetsFetchedAt = 0;
+const SSH_TARGETS_TTL_MS = 15_000;
+
+export const refreshEchoSshTargets = async (force = false): Promise<EchoSshTargetItem[]> => {
+	const token = getEchoToken();
+	if (!token) {
+		echoSshTargets.set([]);
+		return [];
+	}
+	const now = Date.now();
+	if (!force && _sshTargetsFetchedAt > 0 && now - _sshTargetsFetchedAt < SSH_TARGETS_TTL_MS) {
+		return get(echoSshTargets);
+	}
+	if (_sshTargetsInFlight) {
+		return _sshTargetsInFlight;
+	}
+	_sshTargetsInFlight = getEchoTerminalSshTargets(token)
+		.then((items) => {
+			echoSshTargets.set(items);
+			_sshTargetsFetchedAt = Date.now();
+			return items;
+		})
+		.catch(() => get(echoSshTargets))
+		.finally(() => {
+			_sshTargetsInFlight = null;
+		});
+	return _sshTargetsInFlight;
+};
+
 export const requestEchoTabOpen = (
 	chatId: string,
 	kind: EchoTabKind,
 	payload?: EchoTabOpenRequest['payload']
 ) => {
-	if (!chatId) return;
+	if (!chatId && kind !== 'echo-vault') return;
 	echoTabOpenRequest.set({ chatId, kind, payload });
 };
 export const echoEdgeEmbedState = writable<
@@ -715,8 +779,29 @@ const openWmSocket = () => {
 				}
 			} else if (data.type === 'echo_open_tab') {
 				const cid = data.chat_id || wmGetActiveChatId() || '';
-				if (cid && data.kind) {
+				if ((cid || data.kind === 'echo-vault') && data.kind) {
 					requestEchoTabOpen(cid, data.kind, data.payload);
+				}
+			} else if (data.type === 'echo_terminal_state') {
+				const cid = String(data.chat_id || wmGetActiveChatId() || '');
+				const term = data.terminal as EchoTerminalSessionInfo | undefined;
+				const sid = term?.id;
+				if (cid && sid && term) {
+					echoTerminalStates.update((all) => {
+						const chatMap = all[cid] ?? {};
+						const prev = chatMap[sid];
+						const isClosed = data.action === 'closed' || term.alive === false;
+						const nextTerm: EchoTerminalSessionInfo = isClosed
+							? { ...(prev || {}), ...term, alive: false, _closed: true }
+							: { ...(prev || {}), ...term, _closed: false };
+						return {
+							...all,
+							[cid]: {
+								...chatMap,
+								[sid]: nextTerm
+							}
+						};
+					});
 				}
 			} else if (data.type === 'echo_browser_frame') {
 				const cid = data.chat_id || wmGetActiveChatId() || '';
@@ -814,6 +899,104 @@ const openWmSocket = () => {
 				const cid = String(data.chat_id || '');
 				if (cid && activeRefCount > 0 && cid === activeStreamChatId) {
 					scheduleCognitionRefresh(cid, 80);
+				}
+			} else if (data.type === 'echo_channel_invite') {
+				const cid = String(data.channel_id || '');
+				const act = String(data.action || '');
+				if (cid && (act === 'removed' || act === 'deleted')) {
+					echoActiveChannelStates.update((all) => {
+						if (!(cid in all)) return all;
+						const next = { ...all };
+						delete next[cid];
+						return next;
+					});
+					echoPartnerWhispers.update((all) => {
+						if (!(cid in all)) return all;
+						const next = { ...all };
+						delete next[cid];
+						return next;
+					});
+				}
+				void refreshEchoChannels();
+				if (typeof window !== 'undefined') {
+					window.dispatchEvent(new CustomEvent('echo:channel-invite', { detail: data }));
+				}
+			} else if (data.type === 'echo_channel_state') {
+				const cid = String(data.chat_id || data.state?.channel_id || '');
+				if (cid && data.state && typeof data.state === 'object') {
+					const incoming = data.state as EchoChannelState;
+					echoActiveChannelStates.update((all) => {
+						const prev = all[cid];
+						let mergedMyMember = incoming.my_member ?? prev?.my_member ?? null;
+						if (!incoming.my_member && prev?.my_member && Array.isArray(incoming.members)) {
+							const matched = incoming.members.find(
+								(m) => m.user_id === prev.my_member?.user_id
+							);
+							if (matched) {
+								mergedMyMember = {
+									...prev.my_member,
+									role: matched.role,
+									status: matched.status,
+									echo_number: matched.echo_number,
+									is_echo_active: matched.is_echo_active
+								};
+							}
+						}
+						return {
+							...all,
+							[cid]: {
+								...incoming,
+								my_member: mergedMyMember
+							}
+						};
+					});
+					echoChannelsList.update((list) =>
+						list.map((item) => {
+							if (item.channel_id !== cid) return item;
+							const joinedCount = Array.isArray(incoming.members)
+								? incoming.members.filter((m) => m.status === 'joined').length
+								: item.member_count;
+							return {
+								...item,
+								title: incoming.title || item.title,
+								echo0_mode: incoming.echo0_config?.echo0_mode ?? item.echo0_mode,
+								member_count: joinedCount,
+								updated_at: incoming.updated_at ?? item.updated_at
+							};
+						})
+					);
+				}
+			} else if (data.type === 'echo_channel_activity') {
+				const cid = String(data.channel_id || '');
+				if (cid) {
+					const isOpenAndVisible =
+						get(chatId) === cid &&
+						(typeof document === 'undefined' || document.visibilityState === 'visible');
+					if (isOpenAndVisible) {
+						// Canal ouvert et visible : le serveur doit avancer le curseur de lecture.
+						void clearEchoChannelUnread(cid, true);
+					} else {
+						echoChannelsList.update((list) =>
+							list.map((item) =>
+								item.channel_id !== cid
+									? item
+									: {
+											...item,
+											unread: true,
+											mention_unread: Boolean(item.mention_unread) || Boolean(data.mentioned),
+											last_message_at: (data.last_message_at as number | undefined) ?? item.last_message_at
+										}
+							)
+						);
+					}
+				}
+			} else if (data.type === 'echo_channel_whisper') {
+				const cid = String(data.channel_id || '');
+				if (cid) {
+					echoPartnerWhispers.update((all) => ({
+						...all,
+						[cid]: (data.whisper as EchoPartnerWhisper) ?? null
+					}));
 				}
 			}
 		} catch {
@@ -1327,4 +1510,88 @@ export const startEchoEdgeEmbedding = (_isMobile: () => boolean = () => false): 
 	return () => {
 		stopEchoEdgeEmbedding();
 	};
+};
+
+// ============================================================================
+// Stores & Synchronisation Temps Réel — Canaux ECHO Multi-Utilisateurs
+// ============================================================================
+export const echoChannelsList = writable<EchoChannelSummary[]>([]);
+export const echoChannelInvites = writable<EchoChannelInviteItem[]>([]);
+export const echoActiveChannelStates = writable<Record<string, EchoChannelState>>({});
+export const echoPartnerWhispers = writable<Record<string, EchoPartnerWhisper | null>>({});
+
+let _channelsRefreshInFlight: Promise<{
+	channels: EchoChannelSummary[];
+	invites: EchoChannelInviteItem[];
+} | null> | null = null;
+
+export const refreshEchoChannels = async (
+	tokenOverride?: string
+): Promise<{ channels: EchoChannelSummary[]; invites: EchoChannelInviteItem[] } | null> => {
+	const token = tokenOverride ?? getEchoToken();
+	if (!token) {
+		echoChannelsList.set([]);
+		echoChannelInvites.set([]);
+		return null;
+	}
+	if (_channelsRefreshInFlight) {
+		return _channelsRefreshInFlight;
+	}
+	_channelsRefreshInFlight = listEchoChannels(token)
+		.then((res) => {
+			const channels = Array.isArray(res?.channels) ? res.channels : [];
+			const invites = Array.isArray(res?.invites) ? res.invites : [];
+			echoChannelsList.set(channels);
+			echoChannelInvites.set(invites);
+			return { channels, invites };
+		})
+		.catch(() => null)
+		.finally(() => {
+			_channelsRefreshInFlight = null;
+		});
+	return _channelsRefreshInFlight;
+};
+
+// Retire les indicateurs non-lu/cité (optimiste) puis avance le curseur de lecture serveur.
+// Sans `force`, aucun appel n'est émis si le canal n'a aucun indicateur actif.
+export const clearEchoChannelUnread = async (
+	channelId: string,
+	force = false
+): Promise<void> => {
+	const cid = (channelId || '').trim();
+	if (!cid) return;
+	const entry = get(echoChannelsList).find((c) => c.channel_id === cid);
+	if (!force && !(entry?.unread || entry?.mention_unread)) return;
+	if (entry?.unread || entry?.mention_unread) {
+		echoChannelsList.update((list) =>
+			list.map((item) =>
+				item.channel_id === cid ? { ...item, unread: false, mention_unread: false } : item
+			)
+		);
+	}
+	const token = getEchoToken();
+	if (!token) return;
+	try {
+		await markEchoChannelRead(token, cid);
+	} catch (error) {
+		console.debug('[ECHO] markEchoChannelRead ignoré', error);
+	}
+};
+
+export const refreshEchoChannelState = async (
+	channelId: string,
+	tokenOverride?: string
+): Promise<EchoChannelState | null> => {
+	const cid = (channelId || '').trim();
+	const token = tokenOverride ?? getEchoToken();
+	if (!cid || !isSavedChatId(cid) || !token) return null;
+	try {
+		const state = await getEchoChannelState(token, cid);
+		if (state && typeof state === 'object') {
+			echoActiveChannelStates.update((all) => ({ ...all, [cid]: state }));
+		}
+		return state;
+	} catch {
+		return null;
+	}
 };
