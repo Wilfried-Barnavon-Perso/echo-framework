@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # ECHO FRAMEWORK - Configuration SearXNG (Souveraineté)
-# VERSION : 6.37.0.1
+# VERSION : 6.38.0.1
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
@@ -40,7 +40,7 @@ outgoing:
   enable_http2: true
 
 ui:
-  default_locale: "auto"
+  default_locale: ""
   center_alignment: true
 
 plugins:

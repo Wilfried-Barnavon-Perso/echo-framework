@@ -42,8 +42,8 @@ Ce dossier est le **Centre Névralgique Statique** de l'architecture. Il contien
   - **Bannières Masquables (`dismissible: true`)** : Annonces fonctionnelles et conseils. Elles ont une durée de vie maximale de **14 jours (2 semaines)** à compter de leur `timestamp`. Tout agent intervenant sur le fichier doit purger les bannières masquables ayant dépassé cette échéance.
 
 ### `searxng-settings.yml`
-**Rôle** : Configuration déclarative du moteur de méta-recherche souverain (v6.37.0.1).
-- **Sémantique** : Conserve les évolutions upstream Watchtower (sans redéfinir `engine:`/`shortcut:`), configure `general.contact_url`, `ui.default_locale: "auto"`, `outgoing` (HTTP/2, `request_timeout: 5.0`), les `plugins:` `SXNGPlugin`, les sorties HTML/JSON et arbitre 79 moteurs sur 12 catégories actives tout en désactivant les moteurs BitTorrent. Consommé par l'outil LLM `Sovereign Web Search`.
+**Rôle** : Configuration déclarative du moteur de méta-recherche souverain (v6.38.0.1).
+- **Sémantique** : Conserve les évolutions upstream Watchtower (sans redéfinir `engine:`/`shortcut:`), configure `general.contact_url`, `ui.default_locale: ""`, `outgoing` (HTTP/2, `request_timeout: 5.0`), les `plugins:` `SXNGPlugin`, les sorties HTML/JSON et arbitre 79 moteurs sur 12 catégories actives tout en désactivant les moteurs BitTorrent. Consommé par l'outil LLM `Sovereign Web Search`.
 
 ### `logging.json`
 **Rôle** : Standardisation des journaux Python.
