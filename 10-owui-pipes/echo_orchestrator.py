@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.36.6.3
+version: 6.36.6.4
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.36.6.4: Uniformisation JSON des réponses new_cognitive_level (succès/rejets/annulations) via wrap_tool_output + unbox_tool_output avec error_code normalisés.
 # 6.36.6.3: Politique THINKING_POLICY="AUTO" par défaut, paramètre dynamique thinking="default"|"boost" sur new_cognitive_level (AUTO et MANUAL+AUTO, schéma tools immuable pendant le boost), verrou de tour turn_thinking_boost et événement UI 🚀 Instant Boost Thinking.
 # 6.36.5.1: Séparation des flux reasoning_content par "\n\n---\n\n" lors des transitions inter-cascades dans Pipe.pipe lorsque le bloc de réflexion précédent est resté ouvert.
 # 6.35.5.1: Lecture légère de chat.meta via Chats.get_chat_metadata_by_id dans tags_generation.
 # 6.35.4.1: Affichage de la priorité API (user_valves.API_PRIORITY en minuscules) dans _get_ui_display (MODEL_* [ai_id · eff_thinking - priority]).
-# 6.35.1.1: Suppression de Pipe.Valves.MAX_CONTEXT_SIZE au profit du SSOT ECHO_MAX_CONTEXT_SIZE (seul DEBUG_MODE reste configurable).
 
 
 # ==============================================================================
@@ -44,6 +44,7 @@ from echo_core import (
     resolve_placeholders,
     ensure_gemini_parts,
     unbox_tool_output,
+    wrap_tool_output,
     convert_owui_tools,
     attach_thought_signature,
     load_assembled_system_prompt,
@@ -1611,28 +1612,50 @@ class Pipe:
                     raw_thinking = req.get("thinking")
                     thinking_req = str(raw_thinking).strip().lower() if raw_thinking is not None else "default"
 
-                    if thinking_req not in ("default", "boost"):
+                    def _append_ncl_error(
+                        error_code: str,
+                        text_msg: str,
+                        model_requested: Optional[str] = None,
+                        warning: Optional[str] = None,
+                    ) -> None:
                         sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
+                        err_status: Dict[str, Any] = {
+                            "status": "error",
+                            "error_code": error_code,
+                            "model_used": target_model,
+                        }
+                        if model_requested is not None:
+                            err_status["model_requested"] = model_requested
+                        if warning is not None:
+                            err_status["warning"] = warning
+                        wrapped = wrap_tool_output(text=text_msg, status=err_status, skip_truncation=True)
                         context.append({
                             "role": "model",
                             "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
                         })
                         context.append({
                             "role": "user",
-                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "message": f"ERREUR : Effort '{raw_thinking}' inconnu. Choisir 'default' ou 'boost'."}, "id": sys_tc_id}}]
+                            "parts": list(unbox_tool_output(
+                                "new_cognitive_level",
+                                wrapped,
+                                model_id=target_model,
+                                model_origin=orch.model_origin,
+                                call_id=sys_tc_id,
+                            )),
                         })
+
+                    if thinking_req not in ("default", "boost"):
+                        _append_ncl_error(
+                            "invalid_thinking",
+                            f"ERREUR : Effort '{raw_thinking}' inconnu. Choisir 'default' ou 'boost'.",
+                        )
                         continue
 
                     if thinking_req == "boost" and not is_thinking_auto:
-                        sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                        context.append({
-                            "role": "model",
-                            "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
-                        })
-                        context.append({
-                            "role": "user",
-                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_used": target_model, "message": f"Boost Thinking indisponible (politique active : {user_valves.THINKING_POLICY}). Le Modèle DOIT traiter la requête avec {target_model}."}, "id": sys_tc_id}}]
-                        })
+                        _append_ncl_error(
+                            "boost_unavailable",
+                            f"Boost Thinking indisponible (politique active : {user_valves.THINKING_POLICY}). Le Modèle DOIT traiter la requête avec {target_model}.",
+                        )
                         continue
 
                     if not target_req or not str(target_req).strip():
@@ -1644,51 +1667,38 @@ class Pipe:
                         effective_target_req = target_req
 
                         if not new_target or new_target == "UNKNOWN":
-                            sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
                             valid_choices = ", ".join(allowed_for_policy)
-                            # Signalement d'erreur de paramètre au modèle actuel
-                            context.append({
-                                "role": "model",
-                                "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
-                            })
-                            context.append({
-                                "role": "user",
-                                "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "message": f"ERREUR : Niveau '{target_req}' inconnu. Le Modèle DOIT choisir parmi {valid_choices}."}, "id": sys_tc_id}}]
-                            })
+                            _append_ncl_error(
+                                "unknown_model",
+                                f"ERREUR : Niveau '{target_req}' inconnu. Le Modèle DOIT choisir parmi {valid_choices}.",
+                                model_requested=str(target_req),
+                            )
                             continue
 
                         if not is_auto and new_target != target_model:
                             await events.status(f"⚠️  Transfert vers {new_target} refusé (Mode MANUAL).")
-                            sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                            context.append({
-                                "role": "model",
-                                "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
-                            })
-                            context.append({
-                                "role": "user",
-                                "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": target_req, "model_used": target_model, "warning": "Mode MANUAL", "message": f"Mode MANUAL actif sur {target_model} : changement de modèle refusé."}, "id": sys_tc_id}}]
-                            })
+                            _append_ncl_error(
+                                "manual_mode_locked",
+                                f"Mode MANUAL actif sur {target_model} : changement de modèle refusé.",
+                                model_requested=str(target_req),
+                                warning="Mode MANUAL",
+                            )
                             continue
 
                         # Vérification des droits (Valve)
                         if new_target not in allowed_for_policy:
                             await events.status(f"⚠️  Transfert vers {new_target} refusé (Plafond {selected_model}).")
-                            sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                            # Signalement de refus au modèle actuel
-                            context.append({
-                                "role": "model",
-                                "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
-                            })
-                            context.append({
-                                "role": "user",
-                                "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": target_req, "model_used": target_model, "warning": f"{target_req} unavailable (policy)", "message": f"Transfert vers {target_req} refusé. Le Modèle DOIT traiter la requête avec {target_model}."}, "id": sys_tc_id}}]
-                            })
+                            _append_ncl_error(
+                                "model_unavailable_policy",
+                                f"Transfert vers {target_req} refusé. Le Modèle DOIT traiter la requête avec {target_model}.",
+                                model_requested=str(target_req),
+                                warning=f"{target_req} unavailable (policy)",
+                            )
                             continue  # On reboucle avec le MÊME target_model
 
                     new_boost = bool(thinking_req == "boost" and is_thinking_auto and can_auto_boost_thinking(new_target))
 
                     if new_target == target_model and (new_boost == turn_thinking_boost or not new_boost):
-                        sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
                         is_manual_downscale = bool(turn_thinking_boost and not new_boost)
                         await events.status(
                             f"⚠️  Redescente intra-modèle refusée ({target_model})."
@@ -1700,14 +1710,12 @@ class Pipe:
                             if is_manual_downscale else
                             f"ERREUR : Le système est déjà sur {target_model} au même niveau d'effort. Le Modèle DOIT poursuivre sa tâche."
                         )
-                        context.append({
-                            "role": "model",
-                            "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
-                        })
-                        context.append({
-                            "role": "user",
-                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": effective_target_req, "model_used": target_model, "warning": "Déjà au niveau demandé", "message": err_msg}, "id": sys_tc_id}}]
-                        })
+                        _append_ncl_error(
+                            "manual_downscale_forbidden" if is_manual_downscale else "already_at_target",
+                            err_msg,
+                            model_requested=effective_target_req,
+                            warning="Déjà au niveau demandé",
+                        )
                         continue
 
                     is_same_model = (new_target == target_model)
@@ -1753,12 +1761,13 @@ class Pipe:
                     model_msg = {"role": "model", "parts": model_parts}
                     cascade_history.append(model_msg)
 
-                    # Structure status alignée sur wrap_tool_output (KEYs uniquement)
+                    # Structure status alignée sur wrap_tool_output + unbox_tool_output
                     escalation_status = {
                         "status": "success",
                         "model_requested": effective_target_req,
                         "model_used": new_target,
                         "thinking": "boost" if new_boost else "default",
+                        "plan": plan_md,
                     }
                     if is_same_model:
                         msg = f"Boost Thinking activé sur {new_target} pour ce tour."
@@ -1769,18 +1778,28 @@ class Pipe:
                             " Le préambule textuel précédent a déjà été affiché à l'Utilisateur : "
                             "Le Modèle DOIT poursuivre directement le traitement de la requête sans répéter les salutations ni l'annonce de transition."
                         )
-                    user_resp_parts = [{"functionResponse": {"name": "new_cognitive_level", "response": {**escalation_status, "message": msg, "plan": plan_md}, "id": sys_tc_id}}]
+                    user_resp_parts = list(unbox_tool_output(
+                        "new_cognitive_level",
+                        wrap_tool_output(text=msg, status=escalation_status, skip_truncation=True),
+                        model_id=new_target,
+                        model_origin=target_model,
+                        call_id=sys_tc_id,
+                    ))
 
                     # Annulation formelle des appels parallèles orphelins pour préserver le schéma strict
                     if proc.accumulated_calls:
                         for c in proc.accumulated_calls:
-                            cancel_resp = {
-                                "name": c["name"],
-                                "response": {"status": "error", "message": "Exécution annulée (Adaptation cognitive prioritaire). Le Modèle DOIT relancer cet outil."},
-                            }
-                            if "id" in c:
-                                cancel_resp["id"] = c["id"]
-                            user_resp_parts.append({"functionResponse": cancel_resp})
+                            user_resp_parts.extend(unbox_tool_output(
+                                c["name"],
+                                wrap_tool_output(
+                                    text="Exécution annulée (Adaptation cognitive prioritaire). Le Modèle DOIT relancer cet outil.",
+                                    status={"status": "error", "error_code": "cognitive_transition_priority"},
+                                    skip_truncation=True,
+                                ),
+                                model_id=new_target,
+                                model_origin=target_model,
+                                call_id=c.get("id"),
+                            ))
 
                     user_msg = {"role": "user", "parts": user_resp_parts}
                     cascade_history.append(user_msg)
