@@ -3,16 +3,16 @@
 """
 title: ECHO DB Schema
 author: ECHO Framework
-version: 6.35.5.1
+version: 6.38.0.1
 description: Schéma déclaratif SQLite v3 et moteur de migration transactionnel (identity.db & session.db).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.0.1: Migration du filtre de suture cognitive vers ECHO_COGNITIVE_TOOL_NAME ("adapt_cognition").
 # 6.35.5.1: Backfill des message_shadows prioritaire depuis webui.db::chat_message (row.data + strip prefixe) avec repli legacy chat.chat.
 # 6.18.23.1: Schéma déclaratif SQLite v3 idempotent (parent_id et idx_shadows_parent_id sur message_shadows, PRAGMA foreign_keys=ON, rétro-conversion intégrale user/assistant depuis webui.db et CLI migrate_all).
 # 6.7.5.1: Normalisation None/list de msg["content"] et filtrage de "None" devant functionCall dans backfill_session_shadows_from_webui.
 # 5.237.20.2: Conformité stricte Gemini 3/4 (priorité functionCall sur text dans _migrate et regroupement des appels parallèles dans backfill_session_shadows_from_webui).
-# 5.237.20.1: Schéma déclaratif SQLite v2 (6 tables session.db, model_id sur message_shadows, purge suture_index/cognitive_signatures/tool_journal et rétro-conversion webui.db).
 
 import argparse
 from dataclasses import dataclass
@@ -24,7 +24,7 @@ import sys
 import time
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
-from echo_constants import ECHO_BASE_DATA_DIR, ECHO_USERS_ROOT
+from echo_constants import ECHO_BASE_DATA_DIR, ECHO_COGNITIVE_TOOL_NAME, ECHO_USERS_ROOT
 
 ECHO_DB_SCHEMA_VERSION = 3
 DB_KIND_SESSION = "session"
@@ -560,8 +560,8 @@ def backfill_session_shadows_from_webui(
                                 fc = p.get("functionCall") or {}
                                 fr = p.get("functionResponse") or {}
                                 if (
-                                    fc.get("name") == "new_cognitive_level" or
-                                    fr.get("name") == "new_cognitive_level"
+                                    fc.get("name") == ECHO_COGNITIVE_TOOL_NAME or
+                                    fr.get("name") == ECHO_COGNITIVE_TOOL_NAME
                                 ):
                                     is_cog = True
                                     break

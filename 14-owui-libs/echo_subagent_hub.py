@@ -4,16 +4,16 @@
 """
 title: ECHO Subagent Hub
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.38.0.1
 description: Contrôleur exécutif unifié des sous-agents, tranches supervisées, ToolDispatcher et file FIFO hybride.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.0.1: Migration vers ECHO_COGNITIVE_TOOL_NAME ("adapt_cognition") et paramètres (target_model, transition_plan) en docstring PAS.
 # 6.37.0.1: Internationalisation echo_i18n des statuts sous-agents et messages dispatch_message.
 # 6.33.1.1: Support natif des couples MODEL_*:level, persistance et synchronisation en vol de thinking_level (run_slice/deliver_to_subagent/run_or_resume/handoff) et migration summarize/run_cognitive_step vers ECHO_THINKING_*.
 # 6.31.0.1: Ajout error_code explicites et statuts agrégés summarize/resume dans EchoSubagentController.
 # 6.25.1.1: Déduplication de la clé racine "error" dans _invoke_single_tool après _is_tool_response_error lorsque "text" et "status" dict sont présents.
-# 6.23.3.1: Factorisation de _list_known_sub_sids unifiant cognitive_threads et subagent_meta:* dans _expand_descendant_sids et resolve_target_sub_sids (visibilité status/resume/close après rollback du step 0).
 
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ from echo_constants import (
     DELEGATE_HIERARCHICAL_SPECIALIST_TOOLS,
     ECHO_API_KEY_RETRIES,
     ECHO_API_MAX_RETRIES,
+    ECHO_COGNITIVE_TOOL_NAME,
     ECHO_LLM_CALL_TIMEOUT,
     ECHO_MAX_CONTEXT_SIZE,
     ECHO_MAX_PARALLEL_SUBAGENTS,
@@ -1053,7 +1054,7 @@ def _resolve_sub_tools_from_runtime(
 def build_subagent_cognitive_level_decl(
     current_model_key: str, metadata: Optional[dict], user_id: str = ""
 ) -> Optional[dict]:
-    """Construit la déclaration Gemini `new_cognitive_level` si la politique cognitive l'autorise."""
+    """Construit la déclaration Gemini `adapt_cognition` si la politique cognitive l'autorise."""
     policy = (
         (metadata or {}).get("_echo_model_policy")
         or (metadata or {}).get("echo_model_policy")
@@ -1075,32 +1076,31 @@ def build_subagent_cognitive_level_decl(
     if not menu:
         return None
     return {
-        "name": "new_cognitive_level",
+        "name": ECHO_COGNITIVE_TOOL_NAME,
         "description": (
-            "Outil de transition cognitive dynamique exécutant le Protocole PCD (le niveau actuel est exclu de l'enum `niveau_requis`).\n\n"
-            "**Exclusivité d'appel d'outil** : Le Modèle doit circonscrire l'appel à `new_cognitive_level` au sein d'un appel isolé de tout autre appel parallèle à un autre outil."
+            "Exécute un changement de moteur cognitif selon le Protocole PCD.\n"
+            "Exclusivité d'appel : Cet outil DOIT être l'unique appel d'outil du tour. "
+            "Il est ABSOLUMENT INTERDIT de l'émettre en parallèle d'un autre outil ; "
+            "tout appel parallèle est annulé et DOIT être réémis après la transition."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "niveau_requis": {
+                "target_model": {
                     "type": "string",
                     "enum": menu,
-                    "description": "Identifiant du modèle cognitif cible requis dans le contexte actuel.",
+                    "description": "Moteur cognitif cible requis (le moteur actif est exclu).",
                 },
-                "plan_de_transfert": {
+                "transition_plan": {
                     "type": "string",
                     "description": (
-                        "Plan de relais Markdown à haut SNR transmis au niveau cible. DOIT structurer : "
-                        "1) Objectif, 2) Analyse de l'état courant, 3) Amorce de stratégie, 4) Contraintes repérées."
+                        "Plan de relais Markdown à haut SNR transmis à l'étape cognitive suivante. "
+                        "DOIT structurer : 1) Objectif, 2) État courant et acquis, "
+                        "3) Stratégie d'action immédiate, 4) Contraintes."
                     ),
                 },
-                "raison": {
-                    "type": "string",
-                    "description": "Justification synthétique du changement de niveau cognitif.",
-                },
             },
-            "required": ["niveau_requis", "plan_de_transfert"],
+            "required": ["target_model", "transition_plan"],
         },
     }
 
@@ -1183,7 +1183,7 @@ def resolve_delegate_tools(
                 allowed_tools is None
                 or k in allowed_tools
                 or k in DELEGATE_AGENT_SYSTEM_TOOLS
-                or k == "new_cognitive_level"
+                or k == ECHO_COGNITIVE_TOOL_NAME
             )
         }
     else:
@@ -1198,7 +1198,7 @@ def resolve_delegate_tools(
                 allowed_tools is None
                 or k in allowed_tools
                 or k in DELEGATE_AGENT_SYSTEM_TOOLS
-                or k == "new_cognitive_level"
+                or k == ECHO_COGNITIVE_TOOL_NAME
             )
         }
     return sub_tools, body_tools_specs
@@ -1251,7 +1251,7 @@ def build_function_declarations(
                 allowed_tools is not None
                 and fn_name not in allowed_tools
                 and fn_name not in DELEGATE_AGENT_SYSTEM_TOOLS
-                and fn_name != "new_cognitive_level"
+                and fn_name != ECHO_COGNITIVE_TOOL_NAME
             ):
                 continue
             decls.append({
@@ -1609,7 +1609,7 @@ class StandardToolDispatcher:
                 self._active_allowed_tools is None
                 or k in self._active_allowed_tools
                 or k in DELEGATE_AGENT_SYSTEM_TOOLS
-                or k == "new_cognitive_level"
+                or k == ECHO_COGNITIVE_TOOL_NAME
             )
         }
         self._fn_decls = build_function_declarations(
@@ -1642,7 +1642,7 @@ class StandardToolDispatcher:
                 norm_allowed is None
                 or k in norm_allowed
                 or k in DELEGATE_AGENT_SYSTEM_TOOLS
-                or k == "new_cognitive_level"
+                or k == ECHO_COGNITIVE_TOOL_NAME
             )
         }
         self._fn_decls = build_function_declarations(
@@ -1654,7 +1654,7 @@ class StandardToolDispatcher:
 
     def get_tool_declarations(self) -> List[dict]:
         base = [
-            d for d in self._fn_decls if d.get("name") != "new_cognitive_level"
+            d for d in self._fn_decls if d.get("name") != ECHO_COGNITIVE_TOOL_NAME
         ]
         cog_decl = build_subagent_cognitive_level_decl(
             self.current_model_key, self._metadata, user_id=self.user_id
@@ -1689,9 +1689,9 @@ class StandardToolDispatcher:
         escalated_model: Optional[str] = None
         is_err = False
 
-        if fn_name == "new_cognitive_level" and callable_fn is None:
-            target_req = (fn_args or {}).get("niveau_requis")
-            plan_md = (fn_args or {}).get("plan_de_transfert", "Exécution du relais.")
+        if fn_name == ECHO_COGNITIVE_TOOL_NAME and callable_fn is None:
+            target_req = (fn_args or {}).get("target_model")
+            plan_md = (fn_args or {}).get("transition_plan", "Exécution du relais.")
             policy = (
                 (self._metadata or {}).get("_echo_model_policy")
                 or (self._metadata or {}).get("echo_model_policy")
@@ -1811,8 +1811,8 @@ class StandardToolDispatcher:
                 result = {"status": "error", "message": str(e)}
                 is_err = True
 
-        if fn_name == "new_cognitive_level" and not is_err:
-            new_lvl = (fn_args or {}).get("niveau_requis")
+        if fn_name == ECHO_COGNITIVE_TOOL_NAME and not is_err:
+            new_lvl = (fn_args or {}).get("target_model")
             if new_lvl:
                 escalated_model = clamp_model(
                     str(new_lvl), self._metadata or {}, self.user_id
@@ -1858,9 +1858,9 @@ class StandardToolDispatcher:
         current_model_key: str,
         history: List[dict],
     ) -> tuple[List[dict], int, int, Optional[str], str]:
-        # 1. Règle d'exclusivité de new_cognitive_level
+        # 1. Règle d'exclusivité de adapt_cognition
         has_cog_switch = any(
-            fc.get("name") == "new_cognitive_level" for fc in tool_calls
+            fc.get("name") == ECHO_COGNITIVE_TOOL_NAME for fc in tool_calls
         )
         if has_cog_switch and len(tool_calls) > 1:
             response_parts: List[dict] = []
@@ -1868,7 +1868,7 @@ class StandardToolDispatcher:
             for fc in tool_calls:
                 fn_name = fc.get("name", "")
                 fn_id = fc.get("id")
-                if fn_name == "new_cognitive_level":
+                if fn_name == ECHO_COGNITIVE_TOOL_NAME:
                     part_resp, _, esc = await self._invoke_single_tool(
                         fn_name, fc.get("args", {}) or {}, fn_id
                     )
@@ -1881,7 +1881,7 @@ class StandardToolDispatcher:
                         "response": {
                             "status": "cancelled_cognitive_escalation",
                             "message": (
-                                "Appel annulé : new_cognitive_level doit être exécuté seul. "
+                                f"Appel annulé : {ECHO_COGNITIVE_TOOL_NAME} doit être exécuté seul. "
                                 "Réémettre cet appel après la transition cognitive."
                             ),
                         },
@@ -1889,7 +1889,7 @@ class StandardToolDispatcher:
                     if fn_id:
                         _cfr["id"] = fn_id
                     response_parts.append({"functionResponse": _cfr})
-            return response_parts, 1, 0, escalated, "new_cognitive_level"
+            return response_parts, 1, 0, escalated, ECHO_COGNITIVE_TOOL_NAME
 
         # 2. Plafonnement par tour uniquement (ECHO_MAX_PARALLEL_TOOLS_PER_TURN = 5)
         allowed_calls = tool_calls[:ECHO_MAX_PARALLEL_TOOLS_PER_TURN]

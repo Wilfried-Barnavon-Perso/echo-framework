@@ -1,6 +1,6 @@
 ---
 domain_id: echo_ui_guide
-version: 6.37.0.1
+version: 6.38.0.1
 updated_at: 2026-12-07
 name: Guide de l'Interface Utilisateur ECHO-UI (Navigation, Canaux, Vannes, Onglets & Réglages)
 description: Parcours pas-à-pas dans l'interface ECHO-UI (barre latérale, canaux multi-utilisateurs, Vannes, filtres, commandes slash, onglets latéraux, Espace de travail, Coffre, Réglages et Authentification LLM) pour guider directement L'Utilisateur.
@@ -61,7 +61,7 @@ keywords: [interface, ui, user_interface, interface_utilisateur, echo-ui, user_h
 - **Bouton `Vannes` (icône curseurs dans la barre de saisie)** :
   - **`Cognitive Mode`** : **`AUTO`** (adaptation dynamique jusqu'au plafond choisi avec repli automatique en cas d'indisponibilité) ou **`MANUAL`** (verrouille le fil principal sur le palier choisi ; les Sous-Agents conservent toujours un repli automatique en cas d'indisponibilité ou de blocage filtre).
   - **`Cognitive Model`** : palier cible (**`Zéphyr`**, **`Apollon`**, **`Prométhée`**, **`Athéna`**), affiché en temps réel à droite de la pilule **`Écho`**.
-  - **`Thinking Policy`** : effort de réflexion de l'orchestrateur principal uniquement — **`AUTO`** (défaut : nominal avec Boost Thinking ponctuel à la demande sur le tour courant, plafonné à `high`), **`DEFAULT`** (nominal fixe), **`CUT`** (-1 cran économique fixe), **`BOOST`** (+1 cran fixe) ou **`MAX`** (maximum supporté par le modèle).
+  - **`Thinking Policy`** : effort de réflexion de l'orchestrateur principal uniquement — **`AUTO`** (défaut : nominal avec Boost Thinking ponctuel à la demande sur le tour courant), **`DEFAULT`** (nominal fixe), **`CUT`** (-1 cran économique fixe), **`BOOST`** (+1 cran fixe) ou **`MAX`** (maximum supporté par le modèle).
   - **`API Priority`** (`FLEX` hors pic par défaut, `STANDARD` normal, `PRIORITY` haute priorité), **`Enable Paid Credits`** (autoriser les crédits Google One AI), **`Max Cascade Attempts`** (nombre maximal de replis par tour), **`Echo Auto Continue Max`** (relances automatiques sur réponse longue).
 - **Menu `+` de la zone de saisie (Fichiers, Filtres & Vannes d'outils)** :
   - **Pièces jointes** : **`Téléverser des fichiers`** (jusqu'à **4 Go** avec progression en `%` ; glisser-déposer et copier-coller supportés), **`Capture`** (caméra ou capture d'écran), **`Joindre une page web`**.

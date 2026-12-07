@@ -1,6 +1,6 @@
 ---
 domain_id: strategic_planner
-version: 6.37.0.1
+version: 6.38.0.1
 updated_at: 2026-12-07
 name: Planification Stratégique & Suivi Tactique
 description: Conception de plans d'action (MODEL_PROMETHEUS), audit contradictoire, amorçage par validation utilisateur et pointage tactique des tâches (MODEL_APOLLO) adossés au workspace plans du Codex.
@@ -22,7 +22,7 @@ Le Planificateur Stratégique génère, versionne sous Git et maintient deux fic
 2. **Fichier des Tâches** : `tasks_{plan_id}_{slug}.md` (Checklist tactique).
 
 Modèles, profondeurs et timeouts :
-- `build_plan` et `analyze_plan` s'exécutent sous `MODEL_PROMETHEUS` (effort `high`), tandis que `update_plan` et `update_tasks` s'exécutent sous `MODEL_APOLLO` (effort nominal `medium`).
+- `build_plan` et `analyze_plan` s'exécutent sous `MODEL_PROMETHEUS` (effort `high`), tandis que `update_plan` et `update_tasks` s'exécutent sous `MODEL_APOLLO` (effort nominal `high`).
 - Timeout par appel LLM : **`180s`**. Profondeur hiérarchique maximale par défaut : **`3`**.
 
 ### Séquence Opérationnelle Impérative

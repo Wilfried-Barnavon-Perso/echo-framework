@@ -1,6 +1,6 @@
 ---
 domain_id: codex_management
-version: 6.37.0.1
+version: 6.38.0.1
 updated_at: 2026-12-07
 name: Gestionnaire Documentaire & Versionnement Git (ECHO Codex)
 description: Création, édition directe ou assistée, gestion d'arborescence (dossiers, déplacement/renommage), transferts inter-workspaces sécurisés, suppression contrôlée, lecture paginée/historique, recherche récursive/temporelle et versionnement Git sur main, plans, generated et sandbox.
@@ -39,7 +39,7 @@ Le Codex ECHO gère des fichiers texte, code et médias répartis en 4 espaces d
 - Signature : `edit_codex(filename, new_content=None, instructions=None, commit_message=None, workspace="main")`.
 - **CONTRAINTE CRITIQUE D'EXCLUSIVITÉ MUTUELLE** : Les paramètres `new_content` et `instructions` sont **strictement mutuellement exclusifs**. Le Modèle DOIT fournir l'un **OU** l'autre, et il est **ABSOLUMENT INTERDIT** de fournir les deux simultanément :
   1. **Mode Remplacement Direct (`new_content="..."`, `instructions=None`)** : Remplace immédiatement l'intégralité du fichier par `new_content` et crée un commit Git sur `main` (latence nulle). À utiliser pour les fichiers courts ou entièrement régénérés.
-  2. **Mode Édition Assistée (`instructions="...", new_content=None`)** : Délègue la modification chirurgicale du fichier existant à un Sous-Agent éditeur (piloté par la Vanne d'**`ECHO Codex Editor`**, qui attend un **modèle nu** sans suffixe `:level` et s'exécute au niveau nominal `medium` sous `MODEL_APOLLO` par défaut) qui applique les `instructions` sur le document complet et commite le résultat. À utiliser pour modifier une section précise d'un long fichier sans réécrire tout le contenu :
+  2. **Mode Édition Assistée (`instructions="...", new_content=None`)** : Délègue la modification chirurgicale du fichier existant à un Sous-Agent éditeur (piloté par la Vanne d'**`ECHO Codex Editor`**, qui attend un **modèle nu** sans suffixe `:level` et s'exécute au niveau nominal `high` sous `MODEL_APOLLO` par défaut) qui applique les `instructions` sur le document complet et commite le résultat. À utiliser pour modifier une section précise d'un long fichier sans réécrire tout le contenu :
      - Ne jamais altérer les jetons de masquage Base64 (rejet sans modification avec `error_code="corrupted_base64_placeholder"`), et relire le fichier avant réessai en cas de `error_code="concurrent_modification_conflict"`.
      - Au-delà de `131 072` caractères (`128 Ko` hors Base64), `edit_codex(instructions=...)` refuse en pré-vol (`error_code="file_too_large_for_assisted_edit"`) : Le Modèle DOIT alors éditer le fichier par script Python via `code_executor` dans `workspace="sandbox"` (après copie via `transfer_codex` si nécessaire) puis promouvoir le résultat via `transfer_codex`.
      - Toute sortie tronquée (`finishReason="MAX_TOKENS"`, `error_code="output_truncated_max_tokens"`) est rejetée sans modifier le fichier Git.

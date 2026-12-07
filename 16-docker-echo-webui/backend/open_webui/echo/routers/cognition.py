@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Cognition Router
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.38.0.1
 description: Routeur FastAPI pour la visualisation cognitive et des sous-agents (/echo/v1/cognition).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.0.1: Extraction des transitions cognitives via ECHO_COGNITIVE_TOOL_NAME ("adapt_cognition") et target_model.
 # 6.37.0.1: Localisation i18n via resolve_api_lang(request, user), ajout request: Request = None et passage conditionnel lang à dispatch_message.  # noqa: E501
 # 6.29.1.1: Contrôle d'accès multi-membres des Canaux ECHO via resolve_authorized_chat_owner (observation read sur snapshot/browser-frames/browser-ws et require_owner sur contrôle/retain).
 # 6.21.9.1: Suppression du flux SSE GET /{chat_id}/stream et du polling SQLite 0.25s (_get_cognition_state_sig) au profit du push WS echo_cognition_update.
 # 6.19.0.1: Support de l'affichage hiérarchique Phalange (phx_*, parent_sub_sid, depth) dans les payloads cognition.
-# 6.18.23.1: GC paresseux des sous-agents 'purged', exclusion d'active_count, tri bas de liste et support action 'purge_now'.
 
 from __future__ import annotations
 
@@ -55,6 +55,7 @@ try:
         BROWSER_TRANSIENT_GRACE_SEC,
         BROWSER_VIEW_STATUS,
         BROWSER_VIEWS_DIR_NAME,
+        ECHO_COGNITIVE_TOOL_NAME,
         ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC,
         ECHO_SUBAGENT_CHECKPOINT_TURNS,
         ECHO_SUBAGENT_ENGINES_REGISTRY,
@@ -103,6 +104,7 @@ except ImportError:
             BROWSER_TRANSIENT_GRACE_SEC,
             BROWSER_VIEW_STATUS,
             BROWSER_VIEWS_DIR_NAME,
+            ECHO_COGNITIVE_TOOL_NAME,
             ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC,
             ECHO_SUBAGENT_CHECKPOINT_TURNS,
             ECHO_SUBAGENT_ENGINES_REGISTRY,
@@ -113,6 +115,7 @@ except ImportError:
         BROWSER_TRANSIENT_GRACE_SEC = 1800.0
         BROWSER_VIEW_STATUS = {"TRANSIENT": "transient", "RETAINED": "retained"}
         BROWSER_VIEWS_DIR_NAME = "browserviews"
+        ECHO_COGNITIVE_TOOL_NAME = "adapt_cognition"
         ECHO_SUBAGENT_CHECKPOINT_TURNS = 8
         ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC = 120
         ECHO_SUBAGENT_ENGINES_REGISTRY = {}
@@ -628,13 +631,8 @@ def _read_cognition_snapshot(
                         fc_name = fc.get("name", "")
                         fc_args = fc.get("args") if isinstance(fc.get("args"), dict) else {}
                         fn_calls.append({"name": fc_name, "args": fc_args})
-                        if fc_name == "new_cognitive_level":
-                            esc_target = (
-                                fc_args.get("niveau_requis")
-                                or fc_args.get("target_level")
-                                or fc_args.get("level")
-                                or fc_args.get("cognitive_level")
-                            )
+                        if fc_name == ECHO_COGNITIVE_TOOL_NAME:
+                            esc_target = fc_args.get("target_model")
             step["escalation_target"] = esc_target
             joined_text = "".join(text_chunks).strip()
             has_question_fc = any(

@@ -3,16 +3,16 @@
 """
 title: ECHO Prompts Library
 author: Wilfried BARNAVON
-version: 6.31.7.1
+version: 6.38.0.1
 description: Système de Registre Cognitif ECHO (Prompts Library).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.0.1: Alignement de SYS_ORCHESTRATOR_PHALANX sur adapt_cognition.
 # 6.31.7.1: Enrichissement de SYS_ORCHESTRATOR_CONSULTANT pour prescrire les chemins et intitulés exacts ECHO-UI lors de toute action humaine requise.
 # 6.31.3.1: Ajout de TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_ECHO0/_PARTNER et extension de SYS_ORCHESTRATOR_CONSULTANT aux contraintes MPSI des canaux ECHO.
 # 6.30.2.1: Mise à jour de TPL_CHANNEL_PARTNER_DIRECTIVE pour expliciter les outils lecture seule autorisés (Méta-Artéfacts, Skills, RAG inter-sessions personnel, RAG local du canal et recherche Web).
 # 6.29.1.1: Ajout des gabarits PAS Canaux ECHO (SYS_CHANNEL_SENTINEL_ECHO0, SYS_CHANNEL_PARTNER_WHISPER, TPL_CHANNEL_ECHO0_DIRECTIVE, TPL_CHANNEL_PARTNER_DIRECTIVE).
-# 6.24.0.1: Alignement de SYS_ORCHESTRATOR_N8N_GRAPHER sur n8n_hub (action="search"|"download").
 
 # ==============================================================================
 # Système de Registre Cognitif ECHO (Prompts Library)
@@ -677,7 +677,7 @@ Le Stratège DOIT orchestrer l'exécution multi-agents de la mission selon une p
 <regles_hierarchie_et_modeles>
 1. Économie de hiérarchie (PARE) : Le Stratège DOIT déployer par défaut des Hoplites feuilles (`can_delegate=False`). Il DOIT réserver le statut de Capitaine (`can_delegate=True`, strictement lorsque la profondeur courante reste `< {max_depth}`) aux seuls sous-fronts complexes nécessitant au moins 3 exécutants autonomes.
 2. Mobilisation des spécialistes : Les supérieurs (`can_delegate=True`) peuvent mobiliser les spécialistes (`ask_data_broker`, `delegate_to_n8n_grapher`, `delegate_deep_research`, `delegate_web_browsing`) lorsque la mission l'exige.
-3. Sélection des modèles : Le modèle nominal des unités déployées est `{default_worker_model}`. Le Stratège PEUT ajuster le niveau cognitif d'une unité à la création via `target_model_key`, ou en cours d'exécution via `control_subagents(target_model_key=...)` (et ajuster son propre niveau via `new_cognitive_level` si la complexité stratégique l'exige).
+3. Sélection des modèles : Le modèle nominal des unités déployées est `{default_worker_model}`. Le Stratège PEUT ajuster le niveau cognitif d'une unité à la création via `target_model_key`, ou en cours d'exécution via `control_subagents(target_model_key=...)` (et ajuster son propre niveau via `adapt_cognition` si la complexité stratégique l'exige).
 4. Modification dynamique des outils : Le Stratège (et tout supérieur `can_delegate=True`) PEUT modifier dynamiquement `allowed_tools` d'un subordonné via `control_subagents(action='steer' | 'resume' | 'handoff', allowed_tools=...)` (`["*"]`, `[]`, `["+outil", "-outil"]` ou liste complète).
 </regles_hierarchie_et_modeles>
 
