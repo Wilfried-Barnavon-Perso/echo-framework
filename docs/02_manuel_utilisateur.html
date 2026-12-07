@@ -372,7 +372,7 @@
       <summary>Dossier d'Ingénierie : Architecture ECHO-UI, Stockage, Audio &amp; Portail Personnel</summary>
       <h4>1. Socle Applicatif ECHO-UI</h4>
       <ul>
-        <li><strong>Version et licence :</strong> Composant <code>16-docker-echo-webui</code> (<code>UI_VERSION</code> <code>6.35.5.1</code>), fork maintenu d'Open WebUI <code>v0.13.2</code> soumis à la Clause 4 (plafond technique strict <code>ECHO_MAX_USERS = 50</code> dans <code>auths.py</code>).</li>
+        <li><strong>Version et licence :</strong> Composant <code>16-docker-echo-webui</code> (<code>UI_VERSION</code> <code>6.36.5.1</code>), fork maintenu d'Open WebUI <code>v0.13.2</code> soumis à la Clause 4 (plafond technique strict <code>ECHO_MAX_USERS = 50</code> dans <code>auths.py</code>).</li>
         <li><strong>Profil utilisateur et identité :</strong> <code>identity_bridge.py</code> (<code>v6.31.10.1</code>) maintient <code>webui.db</code> comme source de vérité unique du genre grammatical (<code>M</code>/<code>F</code>/<code>X</code>) et synchronise les avatars genrés par défaut (<code>user-echo-homme.png</code>, <code>user-echo-femme.png</code>, <code>user-echo-neutre.png</code>) avec <code>identity.db</code>.</li>
         <li><strong>Canaux ECHO &amp; Terminaux :</strong> <code>channels_service.py</code> (<code>v6.35.5.1</code>) et <code>routers/channels_echo.py</code> (<code>v6.30.2.3</code>, <code>/echo/v1/channels</code>) orchestrent les salons collaboratifs (<code>Écho #0</code> / <code>Écho #k</code>) sur <code>Chat.meta["channel"]</code>, tandis que <code>routers/terminals.py</code> (<code>v6.25.3.1</code>, <code>/echo/v1/terminals</code>) gère les sessions shell Local et SSH (<code>echo-client</code>).</li>
         <li><strong>Configuration initiale :</strong> <code>01-config/model-config.json</code> et <code>01-config/webui-settings.json</code> épinglent <code>echo_orchestrator</code>, désactivent le compactage natif Open WebUI (<code>ENABLE_CONTEXT_COMPACTION=false</code>) et déclarent le serveur terminal PTY <code>echo-coding-worker</code>.</li>
@@ -392,7 +392,7 @@
       <a href="03_exemples_prompts.html">3. Exemples de Prompts &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.36.3 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.36.6 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

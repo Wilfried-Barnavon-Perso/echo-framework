@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.35.5.1
+version: 6.36.5.1
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.36.5.1: Séparation des flux reasoning_content par "\n\n---\n\n" lors des transitions inter-cascades dans Pipe.pipe lorsque le bloc de réflexion précédent est resté ouvert.
 # 6.35.5.1: Lecture légère de chat.meta via Chats.get_chat_metadata_by_id dans tags_generation.
 # 6.35.4.1: Affichage de la priorité API (user_valves.API_PRIORITY en minuscules) dans _get_ui_display (MODEL_* [ai_id · eff_thinking - priority]).
 # 6.35.1.1: Suppression de Pipe.Valves.MAX_CONTEXT_SIZE au profit du SSOT ECHO_MAX_CONTEXT_SIZE (seul DEBUG_MODE reste configurable).
 # 6.34.0.2: Alignement description UserValves.API_PRIORITY sur l'ordre FLEX/STANDARD/PRIORITY (défaut FLEX).
-# 6.34.0.1: Ajout de UserValves.API_PRIORITY (STANDARD/FLEX/PRIORITY) et persistance dans identity.db (api_service_tier).
 
 
 # ==============================================================================
@@ -1355,9 +1355,11 @@ class Pipe:
             applied_model = target_model
             is_fallback_cascade = False
             last_emitted_model: Optional[str] = None
+            reasoning_open_in_stream = False
 
             while cascade_attempt < max_cascade_attempts:
                 cascade_attempt += 1
+                needs_reasoning_sep = reasoning_open_in_stream
 
                 # 0. Diffusion temps réel du modèle actif vers la pastille UI
                 if target_model and target_model != last_emitted_model:
@@ -1475,7 +1477,23 @@ class Pipe:
                         enable_paid_credits=user_valves.ENABLE_PAID_CREDITS,
                     ):
                         # On ne yield le texte que si aucune escalade n'est en cours (Gateway Pattern)
-                        if isinstance(chunk, dict) or not proc.escalation_requested:
+                        if isinstance(chunk, dict):
+                            choices = chunk.get("choices")
+                            delta = (
+                                choices[0].get("delta")
+                                if isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                                else None
+                            )
+                            if isinstance(delta, dict) and delta.get("reasoning_content"):
+                                if needs_reasoning_sep:
+                                    yield {"choices": [{"index": 0, "delta": {"reasoning_content": "\n\n---\n\n"}}]}
+                                    needs_reasoning_sep = False
+                                reasoning_open_in_stream = True
+                            yield chunk
+                        elif not proc.escalation_requested:
+                            if chunk:
+                                reasoning_open_in_stream = False
+                                needs_reasoning_sep = False
                             yield chunk
                 except Exception as e:
                     log.error(f"[PipeEngine] Erreur API lors de l'appel Gemini: {e}")

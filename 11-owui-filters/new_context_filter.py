@@ -4,16 +4,16 @@
 title: ECHO New Context Filter
 author: Wilfried BARNAVON
 author_url: https://github.com/Wilfried-Barnavon-Perso
-version: 6.31.10.1
+version: 6.36.5.1
 description: Composant système interne : ECHO New Context Filter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.36.5.1: Résolution ZoneInfo temporelle de repli (__user__["timezone"] -> TZ -> UTC) et calcul datetime.now(user_tz) quand {{CURRENT_DATETIME}} est absent ou "Inconnu".
 # 6.31.10.1: Purge de la mention historique PIS au profit de Directive d'Initialisation de Session dans inlet().
 # 6.31.6.1: Restriction de l'émission de _echo_user_parts_draft au tour utilisateur entrant (idx == len(msgs) - 1) sans réécriture sur sous-tour outil.
 # 6.31.4.1: Reformulation de la Directive d'Initialisation de Session dans inlet() (nouvelle session, exécution instante et prioritaire, alignement Méta-Artéfacts).
 # 6.31.1.1: Ajout de IMMEDIATEMENT et factorisation locale de la Directive d'Initialisation de Session dans inlet().
-# 6.29.1.2: Support Canaux ECHO (identité locuteur forcée, encapsulation format_channel_speaker_block sans doublon, digest canal echo_partner, neutralisation salut /help et directives TPL_CHANNEL_*).
 
 
 from pydantic import BaseModel, Field
@@ -368,8 +368,31 @@ class Filter:
                     prev_non_sys_role = r_role
 
                 # === AEC : Méta-données brutes ===
-                date_heure = meta_vars.get("{{CURRENT_DATETIME}}", "Inconnu")
-                timezone = meta_vars.get("{{CURRENT_TIMEZONE}}", "UTC")
+                try:
+                    from zoneinfo import ZoneInfo
+                except ImportError:
+                    from pytz import timezone as ZoneInfo
+                raw_tz = (
+                    meta_vars.get("{{CURRENT_TIMEZONE}}")
+                    or ((__user__ or {}).get("timezone") if isinstance(__user__, dict) else None)
+                    or os.environ.get("TZ")
+                    or "UTC"
+                )
+                timezone = str(raw_tz).strip() or "UTC"
+                try:
+                    user_tz = ZoneInfo(timezone)
+                except Exception:
+                    timezone = "UTC"
+                    try:
+                        user_tz = ZoneInfo("UTC")
+                    except Exception:
+                        from datetime import timezone as dt_timezone
+                        user_tz = dt_timezone.utc
+                raw_dt = meta_vars.get("{{CURRENT_DATETIME}}")
+                if isinstance(raw_dt, str) and raw_dt.strip() and raw_dt.strip().lower() != "inconnu":
+                    date_heure = raw_dt.strip()
+                else:
+                    date_heure = datetime.now(tz=user_tz).strftime("%Y-%m-%d %H:%M:%S")
                 version = get_echo_version() or "##ECHO_VERSION##"
                 model_id = "##MODEL_ID##"
                 model_origin = "##MODEL_ORIGIN##"
@@ -487,21 +510,6 @@ class Filter:
                                 cmd_entry["directive"],
                             )
                         })
-
-                # === Configuration ZoneInfo ===
-                try:
-                    from zoneinfo import ZoneInfo
-                except ImportError:
-                    from pytz import timezone as ZoneInfo
-                user_tz_str = meta_vars.get("{{CURRENT_TIMEZONE}}", "UTC")
-                try:
-                    user_tz = ZoneInfo(user_tz_str)
-                except Exception:
-                    try:
-                        user_tz = ZoneInfo("UTC")
-                    except Exception:
-                        from datetime import timezone as dt_timezone
-                        user_tz = dt_timezone.utc
 
                 # === AEC : Évènements système (fichiers uploadés ce tour) ===
                 sys_events = []
