@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.38.0.1
+version: 6.38.1.1
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.1: Exposition de thinking="boost" sur cible boostable depuis MODEL_ZEPHYR (target_model requis) et retour canonique boost_at_max.
 # 6.38.0.1: Renommage adapt_cognition(target_model, thinking, transition_plan) avec docstring PAS, suppression raison et cumul boost+escalade.
 # 6.37.0.2: Garde d'introspection inspect.signature sur EchoGeminiClient.stream avant transmission de lang=lang (rétrocompatibilité mocks/callers).
 # 6.37.0.1: Internationalisation echo_i18n (lang via resolve_backend_lang, Pipe.pipe, prepare_context, StreamProcessor).
 # 6.36.6.4: Uniformisation JSON des réponses new_cognitive_level (succès/rejets/annulations) via wrap_tool_output + unbox_tool_output avec error_code normalisés.
-# 6.36.6.3: Politique THINKING_POLICY="AUTO" par défaut, paramètre dynamique thinking="default"|"boost" sur new_cognitive_level (AUTO et MANUAL+AUTO, schéma tools immuable pendant le boost), verrou de tour turn_thinking_boost et événement UI 🚀 Instant Boost Thinking.
 
 
 # ==============================================================================
@@ -1530,6 +1530,10 @@ class Pipe:
                     if is_auto else []
                 )
                 can_boost_current = is_thinking_auto and can_auto_boost_thinking(target_identity)
+                can_boost_target = is_thinking_auto and any(
+                    can_auto_boost_thinking(m) for m in menu_escalade
+                )
+                expose_thinking = can_boost_current or can_boost_target
 
                 if menu_escalade or can_boost_current:
                     desc_ncl = (
@@ -1547,6 +1551,14 @@ class Pipe:
                             "(sous-tours d'outils inclus), avec retour automatique à l'effort nominal au tour Utilisateur suivant. "
                             "Il est ABSOLUMENT INTERDIT d'appeler `adapt_cognition` pour redescendre l'effort sur le même moteur."
                         )
+                    elif can_boost_target:
+                        desc_ncl += (
+                            "\n2) Mode d'adaptation : Le moteur actif fonctionne déjà à son effort maximal ; "
+                            "Le Modèle DOIT renseigner `target_model` et PEUT combiner `thinking='boost'` "
+                            "(surcroît ponctuel d'effort +1 cran appliqué au moteur cible pour le tour Utilisateur courant)."
+                            "\n3) Portée de `thinking='boost'` : Actif exclusivement jusqu'à la fin du tour Utilisateur courant "
+                            "(sous-tours d'outils inclus), avec retour automatique à l'effort nominal au tour Utilisateur suivant."
+                        )
 
                     props_ncl = {}
                     if menu_escalade:
@@ -1560,7 +1572,7 @@ class Pipe:
                                 "Moteur cognitif cible requis (le moteur actif est exclu)."
                             ),
                         }
-                    if can_boost_current:
+                    if expose_thinking:
                         props_ncl["thinking"] = {
                             "type": "string",
                             "enum": ["default", "boost"] if menu_escalade else ["boost"],
@@ -1836,7 +1848,25 @@ class Pipe:
                     new_boost = bool(thinking_req == "boost" and is_thinking_auto and can_auto_boost_thinking(new_target))
 
                     if new_target == target_model and (new_boost == turn_thinking_boost or not new_boost):
+                        is_boost_at_max = bool(
+                            thinking_req == "boost" and not can_auto_boost_thinking(target_model)
+                        )
                         is_manual_downscale = bool(turn_thinking_boost and not new_boost)
+                        if is_boost_at_max:
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.pipe.self_transfer_cancelled",
+                                    lang,
+                                    model=effective_target_req,
+                                )
+                            )
+                            _append_ncl_error(
+                                "boost_at_max",
+                                f"ERREUR : {target_model} fonctionne déjà à son effort de réflexion maximal. Le Modèle DOIT spécifier un target_model supérieur ou poursuivre sa tâche.",
+                                model_requested=effective_target_req,
+                                warning="Effort déjà maximal",
+                            )
+                            continue
                         await events.status(
                             echo_i18n.t(
                                 "echo.pipe.downscale_refused",
@@ -1928,8 +1958,12 @@ class Pipe:
                     }
                     if is_same_model:
                         msg = f"Boost Thinking activé sur {new_target} pour ce tour."
+                    elif new_boost:
+                        msg = f"Transfert effectué vers {new_target} (avec Boost Thinking)."
+                    elif thinking_req == "boost":
+                        msg = f"Transfert effectué vers {new_target} (effort déjà maximal ; boost sans effet)."
                     else:
-                        msg = f"Transfert effectué vers {new_target}" + (" (avec Boost Thinking)." if new_boost else ".")
+                        msg = f"Transfert effectué vers {new_target}."
                     if proc.accumulated_text and proc.accumulated_text.strip():
                         msg += (
                             " Le préambule textuel précédent a déjà été affiché à l'Utilisateur : "

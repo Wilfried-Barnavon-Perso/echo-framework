@@ -1,6 +1,6 @@
 ---
 domain_id: agent_orchestration
-version: 6.38.0.1
+version: 6.38.1.1
 updated_at: 2026-12-07
 name: Orchestration Multi-Agents, Sous-Agents Autonomes, Data Broker & Skills
 description: Délégation par tranches supervisées (delegate_to_agent), pilotage unifié (control_subagents), Table Ronde Delphi (consult_council), Phalange Multi-Niveaux (consult_phalanx), Data Broker, gestion des Skills et routage cognitif.
@@ -21,26 +21,26 @@ keywords: [agent, sous-agent, subagent, delegation, slice, tranche, checkpoint, 
 
 ### 1.1 Routage Cognitif, Effort de Réflexion (`MODEL_*:level`) & Repli Automatique
 - **Niveaux supportés par modèle** : `MODEL_ZEPHYR` (`minimal`, `low`, `medium`, `high` ; défaut `high`), `MODEL_APOLLO` (`low`, `medium`, `high`, `xhigh` ; défaut `high`), `MODEL_PROMETHEUS` (`low`, `medium`, `high`, `xhigh` ; défaut `medium`), `MODEL_ATHENA` (`low`, `medium`, `high` ; défaut `medium` — `xhigh` non supporté par `gemini-4-carbon`).
-- **Coût cumulatif** : Les *thinking tokens* sont facturés au tarif output (5× l'input) et payés **à chaque tour d'outil** d'une tranche (8 à 15 tours). Adapter systématiquement l'effort via la notation `MODEL_*:level` selon le profil de tâche :
+- **Coût cumulatif** : Les *thinking tokens* sont facturés au tarif output et consommés **à chaque tour d'outil** d'une tranche (8 à 15 tours). Adapter systématiquement l'effort via la notation `MODEL_*:level` selon le profil de tâche :
 
 | Couple `Modèle:thinking_level` | Profil de Tâche Recommandé |
 | :--- | :--- |
-| **`MODEL_ZEPHYR:minimal`** / **`MODEL_ZEPHYR:low`** | Extraction triviale, tri rapide, formatage déterministe. |
+| **`MODEL_ZEPHYR:minimal`** / **`MODEL_ZEPHYR:low`** | Tri, extraction, sondage rapide, formatage déterministe. |
 | **`MODEL_APOLLO:low`** | Sondage de codebase/fichiers, lecture analytique simple, collecte structurée. |
-| **`MODEL_APOLLO:medium`** / **`MODEL_PROMETHEUS:medium`** | Exécution outillée standard, implémentation spécifiée, exécution et diagnostic de tests. |
-| **`MODEL_APOLLO:high`** | Algorithmique dense bornée, débogage ciblé non trivial. |
+| **`MODEL_APOLLO:medium`** / **`MODEL_PROMETHEUS:medium`** | Exécution algorithmique, code cadré, exécution et diagnostic de tests. |
+| **`MODEL_APOLLO:high`** | Définition algorithmique, analyse complexe, débogage ciblé non trivial. |
 | **`MODEL_PROMETHEUS:high`** / **`MODEL_ATHENA:medium`** → **`:high`** | Architecture complexe, délibération de Conseil critique, débogage systémique multi-composants. |
-| **`:xhigh`** (`APOLLO` / `PROMETHEUS`) | Réservé exclusivement aux impasses critiques ou preuves formelles à faible nombre de tours. |
+| **`:xhigh`** (`APOLLO` / `PROMETHEUS`) | Effort ultime sur point dur critique sans escalader de moteur (à faible nombre de tours). |
 
 - **Spécificités des outils spécialisés** : `ask_data_broker` passe en `high` nominal par défaut et `delegate_to_n8n_grapher` reste en `medium` nominal, et `delegate_web_browsing` reste en modèle pur géré dynamiquement tour par tour (`low` en navigation, `high` en inspection/synthèse).
 - Tout modèle demandé pour un Sous-Agent, Conseil ou Phalange (`target_model_key`, `strategist_model`, `worker_model`, `target_model`, `synthesis_model`) est plafonné par les **Vannes** de L'Utilisateur en mode `AUTO`, et remplacé par le palier configuré en mode `MANUAL`.
 - La Vanne **`Thinking Policy`** de l'Orchestrateur principal ne s'applique pas aux Sous-Agents (ceux-ci utilisent explicitement le suffixe `:level` fourni ou, à défaut, le niveau nominal du modèle).
 - **Effort de réflexion de l'Orchestrateur principal (`Thinking Policy` & `adapt_cognition`)** :
-  - `Thinking Policy` gouverne exclusivement l'Orchestrateur principal (jamais les Sous-Agents) : **`AUTO`** (défaut : démarre au niveau nominal et autorise un Boost Thinking ponctuel sur le tour courant), **`DEFAULT`** (nominal fixe), **`CUT`** (`-1` cran fixe), **`BOOST`** (`+1` cran fixe) ou **`MAX`** (maximum supporté fixe).
-  - En politique **`AUTO`**, lorsque le palier actif dispose d'un cran supérieur (`MODEL_APOLLO`, `MODEL_PROMETHEUS` ou `MODEL_ATHENA`), `adapt_cognition` expose `thinking` (`"default"` | `"boost"`, `+1` cran sur le tour courant : `high → xhigh` sur `MODEL_APOLLO`, `medium → high` sur `MODEL_PROMETHEUS` / `MODEL_ATHENA`, actif également si `COGNITIVE_MODE="MANUAL"`, et maintenu dans le schéma sur tout le tour pour préserver le cache). Ce Boost Thinking est **strictement borné au tour Utilisateur courant** (persiste sur les sous-tours d'outils du même tour puis revient automatiquement au nominal au tour suivant — ne jamais rappeler l'outil pour redescendre).
+  - `Thinking Policy` gouverne exclusivement l'Orchestrateur principal (jamais les Sous-Agents) : **`AUTO`** (défaut : démarre au niveau nominal et autorise un Boost Thinking ponctuel sur le tour courant), **`DEFAULT`** (nominal fixe), **`CUT`** (`-1` cran fixe), **`BOOST`** (`+1` cran fixe) ou **`MAX`** (maximum supporté fixe). Le paramètre `thinking` sur `adapt_cognition` n'est exposé **que lorsque `Thinking Policy = AUTO`**, et disparaît dès que `Thinking Policy` vaut `DEFAULT`, `CUT`, `BOOST` ou `MAX` (qui imposent un niveau fixe à chaque tour).
+  - En politique **`AUTO`**, `adapt_cognition` expose `thinking` (`"default"` | `"boost"`, `+1` cran sur le tour courant : `high → xhigh` sur `MODEL_APOLLO`, `medium → high` sur `MODEL_PROMETHEUS` / `MODEL_ATHENA`) lorsque le moteur actif est boostable (actif également si `COGNITIVE_MODE="MANUAL"`, tant que `Thinking Policy = AUTO` et que le moteur actif dispose d'un cran supérieur), et reste maintenu dans le schéma sur tout le tour pour préserver le cache. Depuis `MODEL_ZEPHYR` (déjà à son effort maximal `high`), `thinking="boost"` reste exposé en mode `AUTO` uniquement pour accompagner une escalade vers un `target_model` boostable (avec `target_model` requis). Ce Boost Thinking est **strictement borné au tour Utilisateur courant** (persiste sur les sous-tours d'outils du même tour puis revient automatiquement au nominal au tour suivant — ne jamais rappeler l'outil pour redescendre).
   - **Règle d'arbitrage Boost intra-modèle vs Escalade de modèle** :
-    - **Boost intra-modèle** (`thinking="boost"` sans `target_model`) : à privilégier sur `MODEL_APOLLO` (`high → xhigh`, en préservant le Prompt Cache et un coût input 2× moindre que `MODEL_PROMETHEUS`) ou sur `MODEL_PROMETHEUS` / `MODEL_ATHENA` (`medium → high`) lorsque le palier actif suffit mais exige un raisonnement plus dense ou un débogage ciblé.
-    - **Escalade de modèle** (`target_model` supérieur, en `thinking="default"` ou combiné à `thinking="boost"`) : à privilégier lorsque la complexité relève structurellement du palier supérieur (architecture multi-composants / orchestration → `MODEL_PROMETHEUS` ; raisonnement formel / audit critique → `MODEL_ATHENA`).
+    - **Boost intra-modèle** (`thinking="boost"` sans `target_model`) : à utiliser lorsque le moteur actif suffit structurellement mais exige une réflexion plus dense ou plus large sur le tour courant (`MODEL_APOLLO` `high → xhigh`, `MODEL_PROMETHEUS` / `MODEL_ATHENA` `medium → high`), en préservant le Prompt Cache sans changement de moteur.
+    - **Escalade de modèle** (`target_model` supérieur, en `thinking="default"` ou combiné à `thinking="boost"`, y compris depuis `MODEL_ZEPHYR`) : à privilégier lorsque la complexité relève structurellement du palier supérieur (architecture multi-composants / orchestration → `MODEL_PROMETHEUS` ; raisonnement formel / audit critique → `MODEL_ATHENA`).
 - En cas d'erreur technique API (quota/429, 503, timeout) ou de blocage par filtre d'inférence (`block_reason`), les Sous-Agents disposent d'un **repli automatique permanent** vers le palier inférieur jusqu'à `MODEL_ZEPHYR` (non désactivable, même en mode `MANUAL`).
 
 ### 1.2 Guidage UI pour L'Utilisateur
