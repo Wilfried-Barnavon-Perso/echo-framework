@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Terminals Router
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.38.1.1
 description: Routeur FastAPI souverain pour la gestion des sessions terminales PTY et cibles SSH (/echo/v1/terminals).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.1: HTTP 502 explicite sur worker_unreachable et garde _supports_lang_kwarg sur worker_open/list_terminals.
 # 6.37.0.1: Localisation i18n via resolve_api_lang(request, user) et ajout de request: Request = None sur les routes.  # noqa: E501
 # 6.25.3.1: Propagation de l'erreur terminal_quota_exceeded en HTTP 429 Too Many Requests dans _raise_worker_http_error.
 # 6.24.6.1: Création du routeur souverain /echo/v1/terminals (SSH targets, liste, ouverture, verrouillage agent_locked exclusif et fermeture).
@@ -15,6 +16,7 @@ description: Routeur FastAPI souverain pour la gestion des sessions terminales P
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import sys
 from pathlib import Path
@@ -136,6 +138,14 @@ async def _verify_chat_access(
     return clean_chat_id
 
 
+def _supports_lang_kwarg(fn: Any) -> bool:
+    """Vérifie si l'appelable accepte un paramètre nommé `lang`."""
+    try:
+        return "lang" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 def _raise_worker_http_error(res: dict[str, Any], default_msg: str) -> None:
     """Convertit une réponse d'erreur de echo_terminals en HTTPException adaptée."""
     err_code = str(res.get("error_code") or "").strip()
@@ -144,7 +154,10 @@ def _raise_worker_http_error(res: dict[str, Any], default_msg: str) -> None:
         raise HTTPException(status_code=404, detail=err_msg)
     if err_code == "terminal_quota_exceeded":
         raise HTTPException(status_code=429, detail=err_msg)
-    status_code = 502 if "injoignable" in err_msg.lower() else 400
+    if err_code == "worker_unreachable":
+        raise HTTPException(status_code=502, detail=err_msg)
+    low = err_msg.lower()
+    status_code = 502 if ("injoignable" in low or "unreachable" in low) else 400
     raise HTTPException(status_code=status_code, detail=err_msg)
 
 
@@ -169,7 +182,10 @@ async def get_chat_terminals(
     """Liste les sessions terminales actives pour la conversation donnée."""
     lang = resolve_api_lang(request, user)
     clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=False, lang=lang)
-    res = await worker_list_terminals(user.id, clean_chat_id)
+    list_kwargs: dict[str, Any] = {}
+    if _supports_lang_kwarg(worker_list_terminals):
+        list_kwargs["lang"] = lang
+    res = await worker_list_terminals(user.id, clean_chat_id, **list_kwargs)
     if res.get("status") == "error":
         _raise_worker_http_error(res, t("echo.be.terminals.list_error", lang))
     items = res.get("items") or []
@@ -187,12 +203,17 @@ async def post_open_terminal(
     """Ouvre une session terminale locale ou SSH et diffuse son état via Window Manager."""
     lang = resolve_api_lang(request, user)
     clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
+    open_kwargs: dict[str, Any] = {
+        "mode": payload.mode,
+        "account_id": payload.account_id or "",
+        "name": payload.name or "",
+    }
+    if _supports_lang_kwarg(worker_open_terminal):
+        open_kwargs["lang"] = lang
     res = await worker_open_terminal(
         user.id,
         clean_chat_id,
-        mode=payload.mode,
-        account_id=payload.account_id or "",
-        name=payload.name or "",
+        **open_kwargs,
     )
     if res.get("status") == "error":
         _raise_worker_http_error(res, t("echo.be.terminals.open_error", lang))

@@ -4,12 +4,13 @@
 """
 title: ECHO Internationalization
 author: ECHO Framework
-version: 6.37.0.2
+version: 6.38.1.1
 description: Moteur i18n SSOT stdlib (6 langues, placeholders {{var}},
   résolution requête/utilisateur).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.1: resolve_backend_lang (meta > cookie > header > DB > env).
 # 6.37.0.2: Ajout LANG_LABELS et resolve_backend_lang (cookie/header/meta/DB).
 # 6.37.0.1: Moteur i18n SSOT stdlib (6 langues, {{var}}, locale/tz).
 
@@ -264,7 +265,14 @@ def resolve_backend_lang(
     user_id: Optional[str] = None,
     meta_vars: Optional[Mapping[str, Any]] = None,
 ) -> str:
-    """Résout la langue 2 lettres (cookie > header > meta > DB > env)."""
+    """Résout la langue 2 lettres (meta > cookie > header > DB > env)."""
+    if meta_vars:
+        mv_raw = _clean_sentinel(meta_vars.get("{{USER_LANGUAGE}}"))
+        if mv_raw:
+            mv_lang = normalize_lang(mv_raw, default="")
+            if mv_lang:
+                return mv_lang
+
     if request is not None:
         cookies = getattr(request, "cookies", None)
         if cookies and hasattr(cookies, "get"):
@@ -286,13 +294,6 @@ def resolve_backend_lang(
                         if hdr_lang:
                             return hdr_lang
                     break
-
-    if meta_vars:
-        mv_raw = _clean_sentinel(meta_vars.get("{{USER_LANGUAGE}}"))
-        if mv_raw:
-            mv_lang = normalize_lang(mv_raw, default="")
-            if mv_lang:
-                return mv_lang
 
     if user_id:
         try:

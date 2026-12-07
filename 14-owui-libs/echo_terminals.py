@@ -4,16 +4,16 @@
 """
 title: ECHO Terminals
 author: Wilfried BARNAVON
-version: 6.28.0.1
+version: 6.38.1.1
 description: Bibliothèque partagée d'initialisation de session, validation Vault SSH, client Worker terminal/SSH et synchronisation du registre echo_resources.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.1: Internationalisation echo.lib.terminals.* (_t_term, lang) et _load_and_validate_ssh_vault_account_with_code.
 # 6.28.0.1: Routage SSOT resolve_terminal_worker_base_url (Coding vs Client), agrégation parallèle multi-workers et tolérance aux pannes partielles lors de la réconciliation.
 # 6.26.12.1: Orientation MPSI SSH mise à jour vers 'Espace de travail → Coffre & Identité' dans load_and_validate_ssh_vault_account.
 # 6.26.0.1: Consommation stricte des constantes SSOT TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC (900s), TERMINAL_MAX_EXEC_TIMEOUT_SEC (3600s) et TERMINAL_DEFAULT_WAIT_MS (400ms).
 # 6.25.3.1: Suppression des exécutions hors-PTY (oneshot), ajout de worker_exec_in_terminal (POST /api/terminals/{id}/exec) et propagation HTTP 429 terminal_quota_exceeded.
-# 6.25.1.1: Ajout de worker_exec_local_oneshot, nommage par défaut "Terminal" (découplé de Sandbox), _classify_ssh_vault_error et normalisation PAS des error_code.
 
 import asyncio
 import json
@@ -50,6 +50,66 @@ from echo_paths import (
     get_echo_session_path,
 )
 from echo_state_manager import EchoStateManager
+
+try:
+    import echo_i18n as _echo_i18n
+except ImportError:
+    _echo_i18n = None
+
+
+_TERM_FALLBACK_EN: Dict[str, str] = {
+    "echo.lib.terminals.ssh_account_id_required": (
+        "❌ Parameter 'account_id' is required for an SSH target."
+    ),
+    "echo.lib.terminals.ssh_credentials_not_found": (
+        "❌ SSH credentials not found for '{account_id}'. "
+        "The Model MUST call list_identities(service='ssh') to check available accounts; "
+        "if none matches, The User MUST configure it in 'Workspace → Identity Vault'."
+    ),
+    "echo.lib.terminals.ssh_config_corrupt_json": (
+        "❌ Invalid SSH configuration (corrupted JSON) for '{account_id}'."
+    ),
+    "echo.lib.terminals.ssh_config_invalid": (
+        "❌ Invalid SSH configuration for '{account_id}'."
+    ),
+    "echo.lib.terminals.ssh_config_missing_host_user": (
+        "❌ Incomplete SSH configuration for '{account_id}' ('host' and 'user' required)."
+    ),
+    "echo.lib.terminals.ssh_invalid_port": (
+        "❌ Invalid SSH port for '{account_id}': {port} (expected 1..65535)."
+    ),
+    "echo.lib.terminals.ssh_config_missing_auth": (
+        "❌ Incomplete SSH configuration for '{account_id}': 'private_key' or 'password' required."
+    ),
+    "echo.lib.terminals.ssh_cert_requires_key": (
+        "❌ Invalid SSH configuration for '{account_id}': 'certificate' requires 'private_key'."
+    ),
+    "echo.lib.terminals.invalid_mode": (
+        "❌ Invalid terminal mode: {mode} (expected 'local' or 'ssh')."
+    ),
+    "echo.lib.terminals.missing_session_context": (
+        "❌ Missing session context (user_id / chat_id)."
+    ),
+    "echo.lib.terminals.ssh_credentials_invalid": "❌ Invalid SSH credentials.",
+    "echo.lib.terminals.worker_create_error": (
+        "Terminal creation error (HTTP {status_code}): {detail}"
+    ),
+    "echo.lib.terminals.worker_unreachable": "Service {worker_label} unreachable: {exc}",
+    "echo.lib.terminals.worker_open_error": "Terminal open error: {exc}",
+}
+
+
+def _t_term(key: str, lang: Optional[str] = None, **kwargs: Any) -> str:
+    """Traduit une clé echo.lib.terminals.* via echo_i18n avec repli anglais concis."""
+    if _echo_i18n is not None:
+        eff_lang = lang or _echo_i18n.resolve_backend_lang()
+        translated = _echo_i18n.t(key, eff_lang, **kwargs)
+        if translated != key:
+            return translated
+    template = _TERM_FALLBACK_EN.get(key)
+    if template is not None:
+        return template.format(**kwargs) if kwargs else template
+    return key
 
 
 TERMINAL_LOCKED_PAS_TEMPLATE = (
@@ -136,47 +196,108 @@ def _parse_ssh_port(raw_port: Any) -> Optional[int]:
 def _classify_ssh_vault_error(err_msg: str) -> str:
     """Classifie une erreur de validation Vault SSH en error_code structuré."""
     low = (err_msg or "").lower()
-    if "obligatoire" in low:
+    if any(
+        kw in low
+        for kw in (
+            "required",
+            "obligatoire",
+            "obligatorio",
+            "erforderlich",
+            "obbligatorio",
+            "obrigatório",
+        )
+    ):
         return "invalid_arguments"
-    if "introuvable" in low:
+    if any(
+        kw in low
+        for kw in (
+            "not found",
+            "introuvable",
+            "no encontrad",
+            "nicht gefunden",
+            "non trovat",
+            "não encontrad",
+        )
+    ):
         return "vault_account_not_found"
     return "vault_config_invalid"
 
 
-def load_and_validate_ssh_vault_account(
+def _load_and_validate_ssh_vault_account_with_code(
     user_id: str,
     account_id: str,
-) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """Charge et valide un compte SSH depuis l'Identity Vault sans exposer de secrets hors retour interne."""
+    lang: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
+    """Charge et valide un compte SSH depuis l'Identity Vault en retournant (creds, err_msg, err_code)."""
     clean_acc = (account_id or "").strip()
     if not clean_acc:
-        return None, "❌ Le paramètre 'account_id' est obligatoire pour une cible SSH."
+        return (
+            None,
+            _t_term("echo.lib.terminals.ssh_account_id_required", lang),
+            "invalid_arguments",
+        )
 
     raw_creds = EchoStateManager(user_id=user_id).get_vault_credential("ssh", clean_acc)
     if not raw_creds:
         return (
             None,
-            f"❌ Identifiants SSH introuvables pour '{clean_acc}'. "
-            "Le Modèle DOIT appeler list_identities(service='ssh') pour vérifier les comptes disponibles ; "
-            "si aucun compte ne correspond, L'Utilisateur DOIT le configurer dans 'Espace de travail → Coffre & Identité'.",
+            _t_term(
+                "echo.lib.terminals.ssh_credentials_not_found",
+                lang,
+                account_id=clean_acc,
+            ),
+            "vault_account_not_found",
         )
 
     try:
         creds = json.loads(raw_creds)
     except Exception:
-        return None, f"❌ Configuration SSH invalide (JSON corrompu) pour '{clean_acc}'."
+        return (
+            None,
+            _t_term(
+                "echo.lib.terminals.ssh_config_corrupt_json",
+                lang,
+                account_id=clean_acc,
+            ),
+            "vault_config_invalid",
+        )
 
     if not isinstance(creds, dict):
-        return None, f"❌ Configuration SSH invalide pour '{clean_acc}'."
+        return (
+            None,
+            _t_term(
+                "echo.lib.terminals.ssh_config_invalid",
+                lang,
+                account_id=clean_acc,
+            ),
+            "vault_config_invalid",
+        )
 
     host = str(creds.get("host") or "").strip()
     user = str(creds.get("user") or "").strip()
     if not host or not user:
-        return None, f"❌ Configuration SSH incomplète pour '{clean_acc}' ('host' et 'user' requis)."
+        return (
+            None,
+            _t_term(
+                "echo.lib.terminals.ssh_config_missing_host_user",
+                lang,
+                account_id=clean_acc,
+            ),
+            "vault_config_invalid",
+        )
 
     port = _parse_ssh_port(creds.get("port"))
     if port is None:
-        return None, f"❌ Port SSH invalide pour '{clean_acc}' : {creds.get('port')} (attendu 1..65535)."
+        return (
+            None,
+            _t_term(
+                "echo.lib.terminals.ssh_invalid_port",
+                lang,
+                account_id=clean_acc,
+                port=creds.get("port"),
+            ),
+            "vault_config_invalid",
+        )
 
     password = str(creds.get("password") or "")
     private_key = str(creds.get("private_key") or "")
@@ -186,13 +307,23 @@ def load_and_validate_ssh_vault_account(
     if not private_key.strip() and not password:
         return (
             None,
-            f"❌ Configuration SSH incomplète pour '{clean_acc}' : 'private_key' ou 'password' requis.",
+            _t_term(
+                "echo.lib.terminals.ssh_config_missing_auth",
+                lang,
+                account_id=clean_acc,
+            ),
+            "vault_config_invalid",
         )
 
     if certificate.strip() and not private_key.strip():
         return (
             None,
-            f"❌ Configuration SSH invalide pour '{clean_acc}' : 'certificate' exige 'private_key'.",
+            _t_term(
+                "echo.lib.terminals.ssh_cert_requires_key",
+                lang,
+                account_id=clean_acc,
+            ),
+            "vault_config_invalid",
         )
 
     return (
@@ -207,7 +338,23 @@ def load_and_validate_ssh_vault_account(
             "description": description,
         },
         None,
+        None,
     )
+
+
+def load_and_validate_ssh_vault_account(
+    user_id: str,
+    account_id: str,
+    lang: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Charge et valide un compte SSH depuis l'Identity Vault sans exposer de secrets hors retour interne."""
+    creds, err_msg, _ = _load_and_validate_ssh_vault_account_with_code(
+        user_id, account_id, lang=lang
+    )
+    return creds, err_msg
+
+
+_ORIG_LOAD_SSH_VAULT_FN = load_and_validate_ssh_vault_account
 
 
 def list_user_ssh_vault_targets_sync(user_id: str) -> List[Dict[str, Any]]:
@@ -669,20 +816,26 @@ async def worker_open_terminal(
     name: Optional[str] = None,
     agent_locked: Optional[bool] = None,
     message_id: Optional[str] = None,
+    lang: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Ouvre une session terminale PTY (locale ou SSH) et la synchronise dans echo_resources."""
+    eff_lang = lang or (
+        _echo_i18n.resolve_backend_lang(user_id=user_id or None)
+        if _echo_i18n is not None
+        else "en"
+    )
     clean_mode = (mode or "local").strip().lower()
     if clean_mode not in ("local", "ssh"):
         return {
             "status": "error",
             "error_code": "invalid_arguments",
-            "error": f"❌ Mode terminal invalide : {mode} (attendu 'local' ou 'ssh').",
+            "error": _t_term("echo.lib.terminals.invalid_mode", eff_lang, mode=mode),
         }
     if not user_id or not chat_id:
         return {
             "status": "error",
             "error_code": "missing_context",
-            "error": "❌ Contexte de session manquant (user_id / chat_id).",
+            "error": _t_term("echo.lib.terminals.missing_session_context", eff_lang),
         }
 
     await asyncio.to_thread(ensure_echo_session_environment, user_id, chat_id)
@@ -690,12 +843,27 @@ async def worker_open_terminal(
     ssh_config: Optional[Dict[str, Any]] = None
     clean_acc = (account_id or "").strip()
     if clean_mode == "ssh":
-        creds, err_msg = await asyncio.to_thread(load_and_validate_ssh_vault_account, user_id, clean_acc)
+        if load_and_validate_ssh_vault_account is _ORIG_LOAD_SSH_VAULT_FN:
+            creds, err_msg, err_code = await asyncio.to_thread(
+                _load_and_validate_ssh_vault_account_with_code,
+                user_id,
+                clean_acc,
+                lang=eff_lang,
+            )
+        else:
+            creds, err_msg = await asyncio.to_thread(
+                load_and_validate_ssh_vault_account,
+                user_id,
+                clean_acc,
+            )
+            err_code = _classify_ssh_vault_error(err_msg or "") if err_msg else None
         if err_msg or not creds:
-            final_err = err_msg or "❌ Identifiants SSH invalides."
+            final_err = err_msg or _t_term(
+                "echo.lib.terminals.ssh_credentials_invalid", eff_lang
+            )
             return {
                 "status": "error",
-                "error_code": _classify_ssh_vault_error(final_err),
+                "error_code": err_code or _classify_ssh_vault_error(final_err),
                 "error": final_err,
             }
         clean_acc = creds["account_id"]
@@ -744,27 +912,54 @@ async def worker_open_terminal(
             return {
                 "status": "error",
                 "error_code": "worker_error",
-                "error": f"Erreur création terminal (HTTP {response.status_code}) : {_extract_error_detail(response)}",
+                "error": _t_term(
+                    "echo.lib.terminals.worker_create_error",
+                    eff_lang,
+                    status_code=response.status_code,
+                    detail=_extract_error_detail(response),
+                ),
             }
 
         session_data = response.json()
         await asyncio.to_thread(sync_terminal_resource_sync, user_id, chat_id, session_data, message_id)
         return {"status": "success", "session": session_data}
     except httpx.RequestError as exc:
-        return {"status": "error", "error_code": "worker_unreachable", "error": f"Service {worker_label} injoignable : {exc}"}
+        return {
+            "status": "error",
+            "error_code": "worker_unreachable",
+            "error": _t_term(
+                "echo.lib.terminals.worker_unreachable",
+                eff_lang,
+                worker_label=worker_label,
+                exc=exc,
+            ),
+        }
     except Exception as exc:
-        return {"status": "error", "error_code": "worker_error", "error": f"Erreur ouverture terminal : {exc}"}
+        return {
+            "status": "error",
+            "error_code": "worker_error",
+            "error": _t_term("echo.lib.terminals.worker_open_error", eff_lang, exc=exc),
+        }
 
 
-async def worker_list_terminals(user_id: str, chat_id: str) -> Dict[str, Any]:
+async def worker_list_terminals(
+    user_id: str,
+    chat_id: str,
+    lang: Optional[str] = None,
+) -> Dict[str, Any]:
     """Liste les terminaux actifs d'une session et réconcilie le registre echo_resources."""
+    eff_lang = lang or (
+        _echo_i18n.resolve_backend_lang(user_id=user_id or None)
+        if _echo_i18n is not None
+        else "en"
+    )
     if not user_id or not chat_id:
         return {
             "status": "error",
             "error_code": "missing_context",
             "items": [],
             "count": 0,
-            "error": "❌ Contexte de session manquant.",
+            "error": _t_term("echo.lib.terminals.missing_session_context", eff_lang),
         }
 
     live_sessions, worker_reachable, err_msg, reachable_workers = await _fetch_all_worker_terminals(
@@ -780,8 +975,18 @@ async def worker_list_terminals(user_id: str, chat_id: str) -> Dict[str, Any]:
         reachable_workers,
     )
     if not worker_reachable:
-        final_err = err_msg or "Services Terminal Worker injoignables."
-        err_code = "worker_unreachable" if "injoignable" in final_err.lower() else "worker_error"
+        final_err = err_msg or _t_term(
+            "echo.lib.terminals.worker_unreachable",
+            eff_lang,
+            worker_label="Terminal Worker",
+            exc="unreachable",
+        )
+        low_err = final_err.lower()
+        err_code = (
+            "worker_unreachable"
+            if ("injoignable" in low_err or "unreachable" in low_err)
+            else "worker_error"
+        )
         return {
             "status": "error",
             "error_code": err_code,

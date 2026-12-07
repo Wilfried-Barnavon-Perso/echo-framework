@@ -4,16 +4,16 @@
 """
 title: ECHO Subagent Hub
 author: Wilfried BARNAVON
-version: 6.38.0.1
+version: 6.38.1.1
 description: Contrôleur exécutif unifié des sous-agents, tranches supervisées, ToolDispatcher et file FIFO hybride.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.1: Propagation de lang vers EchoGeminiClient.call_cascade, _run_dispatch_batch et run_human_subagent_turn.
 # 6.38.0.1: Migration vers ECHO_COGNITIVE_TOOL_NAME ("adapt_cognition") et paramètres (target_model, transition_plan) en docstring PAS.
 # 6.37.0.1: Internationalisation echo_i18n des statuts sous-agents et messages dispatch_message.
 # 6.33.1.1: Support natif des couples MODEL_*:level, persistance et synchronisation en vol de thinking_level (run_slice/deliver_to_subagent/run_or_resume/handoff) et migration summarize/run_cognitive_step vers ECHO_THINKING_*.
 # 6.31.0.1: Ajout error_code explicites et statuts agrégés summarize/resume dans EchoSubagentController.
-# 6.25.1.1: Déduplication de la clé racine "error" dans _invoke_single_tool après _is_tool_response_error lorsque "text" et "status" dict sont présents.
 
 from __future__ import annotations
 
@@ -4714,10 +4714,18 @@ class EchoSubagentController:
         events: Any = None,
         metadata: Optional[dict] = None,
         fallback_error: str = "❌ Cascade épuisée.",
-    ) -> Tuple[str, str, Any]:
+        lang: Optional[str] = None,
+    ) -> tuple[str, str, Any]:
         """Exécute un appel cognitif unitaire avec persistance meta + thread_step et isolation des pensées."""
         from echo_gemini_client import EchoGeminiClient, PromptBlockedError
         from echo_state_manager import EchoStateManager
+
+        eff_lang = lang or echo_i18n.resolve_backend_lang(
+            user_id=user_id,
+            meta_vars=(metadata or {}).get("variables")
+            if isinstance(metadata, dict)
+            else None,
+        )
 
         clean_target, spec_thinking = parse_model_thinking_spec(target_model_key)
         eff_target_model = clean_target or target_model_key
@@ -4789,6 +4797,7 @@ class EchoSubagentController:
                 include_thoughts=False,
                 response_schema=response_schema,
                 override_thinking=eff_override_thinking,
+                lang=eff_lang,
             )
         except PromptBlockedError as pbe:
             state.delete_thread_step(sub_sid, eff_step)
@@ -4836,6 +4845,7 @@ class EchoSubagentController:
         sids: List[str],
         directive: str,
         origin: str = "human",
+        lang: Optional[str] = None,
     ) -> None:
         """Exécute en parallèle la relance des sous-agents ciblés par dispatch_message."""
         await asyncio.gather(
@@ -4846,6 +4856,7 @@ class EchoSubagentController:
                     sub_sid=sid,
                     directive=directive,
                     origin=origin,
+                    lang=lang,
                 )
                 for sid in sids
             ),
@@ -4922,6 +4933,7 @@ class EchoSubagentController:
                 sids=started_sids,
                 directive=directive,
                 origin=origin,
+                lang=eff_lang,
             )
             if started_sids
             else None
@@ -4942,15 +4954,21 @@ class EchoSubagentController:
 
 
 async def run_human_subagent_turn(
-    user_id: str, chat_id: str, sub_sid: str, content: str
+    user_id: str,
+    chat_id: str,
+    sub_sid: str,
+    content: str,
+    lang: Optional[str] = None,
 ) -> dict:
     """Wrapper rétrocompatible exécutant un tour humain via EchoSubagentController.run_or_resume."""
+    eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
     res = await EchoSubagentController.run_or_resume(
         user_id=user_id,
         chat_id=chat_id,
         sub_sid=sub_sid,
         directive=content,
         origin="human",
+        lang=eff_lang,
     )
     reply_text = (
         str(res.get("text") or "")

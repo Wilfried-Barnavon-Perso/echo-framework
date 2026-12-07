@@ -233,29 +233,33 @@ export interface EchoCognitionSnapshot {
 
 export const ECHO_COGNITIVE_MODELS: Record<
 	string,
-	{ key: string; label: string; icon: string; badgeClass: string }
+	{ key: string; label: string; labelKey: string; icon: string; badgeClass: string }
 > = {
 	MODEL_ZEPHYR: {
 		key: 'MODEL_ZEPHYR',
-		label: 'Zéphyr',
+		label: 'Zephyr',
+		labelKey: 'echo.cognition.model_zephyr',
 		icon: '⚡',
 		badgeClass: 'bg-sky-500/15 text-sky-400 border-sky-500/30'
 	},
 	MODEL_APOLLO: {
 		key: 'MODEL_APOLLO',
-		label: 'Apollon',
+		label: 'Apollo',
+		labelKey: 'echo.cognition.model_apollo',
 		icon: '☀️',
 		badgeClass: 'bg-amber-500/15 text-amber-400 border-amber-500/30'
 	},
 	MODEL_PROMETHEUS: {
 		key: 'MODEL_PROMETHEUS',
-		label: 'Prométhée',
+		label: 'Prometheus',
+		labelKey: 'echo.cognition.model_prometheus',
 		icon: '🔥',
 		badgeClass: 'bg-orange-500/15 text-orange-400 border-orange-500/30'
 	},
 	MODEL_ATHENA: {
 		key: 'MODEL_ATHENA',
-		label: 'Athéna',
+		label: 'Athena',
+		labelKey: 'echo.cognition.model_athena',
 		icon: '🦉',
 		badgeClass: 'bg-purple-500/15 text-purple-400 border-purple-500/30'
 	}

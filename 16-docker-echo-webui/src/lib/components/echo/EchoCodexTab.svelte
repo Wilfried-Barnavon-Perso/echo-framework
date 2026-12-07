@@ -85,7 +85,7 @@
 		ECHO_COGNITIVE_MODELS.MODEL_PROMETHEUS,
 		ECHO_COGNITIVE_MODELS.MODEL_ATHENA,
 		ECHO_COGNITIVE_MODELS.MODEL_ZEPHYR
-	].map((m) => ({ id: m.key, label: m.label }));
+	].map((m) => ({ id: m.key, label: m.label, labelKey: m.labelKey }));
 
 	type QuickActionId = NonNullable<EchoCodexAiEditPayload['quick_action']>;
 	const QUICK_ACTIONS: Array<{ id: QuickActionId; icon: string; labelKey: string }> = [
@@ -1576,7 +1576,8 @@ img, svg { max-width: 100%; height: auto; }
 			aiUsedModel = res.model_used || aiModel;
 			if (res.model_used && res.model_used !== aiModel && AI_MODELS.some((m) => m.id === res.model_used)) {
 				aiModel = res.model_used;
-				const usedLabel = AI_MODELS.find((m) => m.id === res.model_used)?.label || res.model_used;
+				const usedModel = AI_MODELS.find((m) => m.id === res.model_used);
+				const usedLabel = usedModel ? $i18n.t(usedModel.labelKey) : res.model_used;
 				toast.success($i18n.t('echo.codex.ai_cascade_success', { model: usedLabel }));
 			}
 			aiPendingContent = res.modified_content;
@@ -1819,12 +1820,12 @@ img, svg { max-width: 100%; height: auto; }
 			>
 				<option value="">💬 {$i18n.t('echo.codex.current_chat_option', { title: currentChatTitle })}</option>
 				{#if isCrossRead && !otherChats.some((c) => c.id === crossReadChatId)}
-					<option value={crossReadChatId}>📂 {crossReadChatTitle} [RO]</option>
+					<option value={crossReadChatId}>📂 {crossReadChatTitle} [{$i18n.t('echo.codex.mode_ro')}]</option>
 				{/if}
 				{#if otherChats.length > 0}
 					<optgroup label={$i18n.t('echo.codex.other_chats_optgroup')}>
 						{#each otherChats as c (c.id)}
-							<option value={c.id}>📂 {c.title} [RO]</option>
+							<option value={c.id}>📂 {c.title} [{$i18n.t('echo.codex.mode_ro')}]</option>
 						{/each}
 					</optgroup>
 				{/if}
@@ -1849,7 +1850,7 @@ img, svg { max-width: 100%; height: auto; }
 				}}
 			>
 				{#each workspaces as ws}
-					<option value={ws.id}>{ws.label} {ws.writable && !isCrossRead ? '[RW]' : '[RO]'}</option>
+					<option value={ws.id}>{ws.label} [{ws.writable && !isCrossRead ? $i18n.t('echo.codex.mode_rw') : $i18n.t('echo.codex.mode_ro')}]</option>
 				{/each}
 			</select>
 
@@ -2466,8 +2467,9 @@ img, svg { max-width: 100%; height: auto; }
 									<div class="flex items-center gap-2 min-w-0">
 										<span class="font-semibold text-sky-400">✨ {$i18n.t('echo.codex.ai_proposal_title')}</span>
 										{#if aiUsedModel}
+											{@const usedModelInfo = AI_MODELS.find((m) => m.id === aiUsedModel)}
 											<span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[10px]">
-												{AI_MODELS.find((m) => m.id === aiUsedModel)?.label || aiUsedModel}
+												{usedModelInfo ? $i18n.t(usedModelInfo.labelKey) : aiUsedModel}
 											</span>
 										{/if}
 										{#if aiLastInstruction}
@@ -2632,7 +2634,7 @@ img, svg { max-width: 100%; height: auto; }
 									class="text-xs bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-md px-2 py-1 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-sky-500"
 								>
 									{#each AI_MODELS as m}
-										<option value={m.id}>{m.label}</option>
+										<option value={m.id}>{$i18n.t(m.labelKey)}</option>
 									{/each}
 								</select>
 

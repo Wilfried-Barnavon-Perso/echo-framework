@@ -578,13 +578,13 @@
           {/if}
           {#if rpdRem !== undefined && rpdRem !== "N/A"}
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
-              <span>RPD :</span>
+              <span>RPD:</span>
               <span class="font-semibold">{rpdRem} / {rpdLim ?? "∞"}</span>
             </div>
           {/if}
           {#if rpmRem !== undefined && rpmRem !== "N/A"}
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
-              <span>RPM :</span>
+              <span>RPM:</span>
               <span class="font-semibold">{rpmRem} / {rpmLim ?? "∞"}</span>
             </div>
           {/if}

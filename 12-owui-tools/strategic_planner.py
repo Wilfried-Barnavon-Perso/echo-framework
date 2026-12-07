@@ -3,16 +3,16 @@
 """
 title: ECHO Strategic Planner
 author: ECHO Framework
-version: 6.37.0.1
+version: 6.38.1.1
 description: Composant système interne : ECHO Strategic Planner.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 # 6.37.0.1: Internationalisation i18n (echo_i18n) des statuts et confirmations utilisateur.
 # 6.33.1.1: Migration de build_plan et analyze_plan vers ECHO_THINKING_DEEP_SYNTHESIS (get_generation_config et call_cascade).
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 8 outils de planification.
 # 6.23.10.1: Adoption de extract_llm_response_text et rejet strict des sorties tronquées MAX_TOKENS avant écriture Git.
-# 6.20.3.1: Migration de la confirmation process_plan vers events.confirm (Markdown).
 
 import sys
 import uuid
@@ -179,7 +179,12 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
-        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=user_id if user_id != "system" else None,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         if not chat_id:
             return wrap_tool_output(
@@ -326,7 +331,12 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
-        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=user_id if user_id != "system" else None,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         if not chat_id:
             return wrap_tool_output(
@@ -375,7 +385,12 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
-        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=user_id if user_id != "system" else None,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         if not chat_id:
             return wrap_tool_output(
@@ -563,7 +578,12 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
-        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=user_id if user_id != "system" else None,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         if not chat_id:
             return wrap_tool_output(
@@ -700,7 +720,12 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
-        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=user_id if user_id != "system" else None,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         if not chat_id:
             await events.status(echo_i18n.t("echo.tool.planner.missing_chat_id", lang), done=True)
@@ -822,7 +847,12 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
-        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=user_id if user_id != "system" else None,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         if not chat_id:
             return wrap_tool_output(
@@ -962,7 +992,12 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
-        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=user_id if user_id != "system" else None,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         if not chat_id:
             return wrap_tool_output(
@@ -1012,7 +1047,12 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
-        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=user_id if user_id != "system" else None,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         if not chat_id:
             return wrap_tool_output(

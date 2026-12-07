@@ -3,16 +3,16 @@
 """
 title: ECHO Visual Engine
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.38.1.1
 description: Composant système interne : ECHO Visual Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 # 6.37.0.1: Internationalisation i18n (echo_i18n) des statuts, viewers HTML EchoUI et libellés galerie.
 # 6.33.1.1: Migration de _run_visual_critic et generate_rich_visualization (génération, réparation JSON, critique) vers ECHO_THINKING_TOOL_SPECIALIST.
 # 6.31.0.1: Normalisation wrap_tool_output et error_code sur generate_rich_visualization et generate_image.
 # 6.24.1.1: Gardes headless_forbidden, missing_chat_id et invalid_arguments normalisées via wrap_tool_output dans close_image_session.
-# 6.18.23.1: Alignement de close_image_session sur close_subagent_session ('purged', rétention 1440m) et garde anti-réutilisation dans generate_image.
 # MOTEURS INTÉGRÉS ET DATAFLOWS :
 # - mermaid (v11) : Syntaxe Mermaid pure
 # - echarts (v5) : JSON ECharts strict
@@ -194,7 +194,12 @@ class Tools:
     events = EchoEvents(__event_emitter__, __event_call__)
     user_id = __user__.get("id", "system") if __user__ else "system"
     chat_id = __metadata__.get("chat_id") if __metadata__ else None
-    lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
+    lang = echo_i18n.resolve_backend_lang(
+      user_id=user_id if user_id != "system" else None,
+      meta_vars=(__metadata__ or {}).get("variables")
+      if isinstance(__metadata__, dict)
+      else None,
+    )
 
     sub_ctx = ECHO_SUBAGENT_CONTEXT.get()
     if sub_ctx and sub_ctx.get("is_subagent"):
@@ -566,7 +571,12 @@ class Tools:
     events = EchoEvents(__event_emitter__, __event_call__)
     user_id = (__user__ or {}).get("id", "system")
     chat_id = (__metadata__ or {}).get("chat_id")
-    lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
+    lang = echo_i18n.resolve_backend_lang(
+      user_id=user_id if user_id != "system" else None,
+      meta_vars=(__metadata__ or {}).get("variables")
+      if isinstance(__metadata__, dict)
+      else None,
+    )
 
     sub_ctx = ECHO_SUBAGENT_CONTEXT.get()
     if sub_ctx and sub_ctx.get("is_subagent"):
@@ -1006,7 +1016,12 @@ class Tools:
     events = EchoEvents(__event_emitter__)
     user_id = (__user__ or {}).get("id", "system")
     chat_id = (__metadata__ or {}).get("chat_id")
-    lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
+    lang = echo_i18n.resolve_backend_lang(
+      user_id=user_id if user_id != "system" else None,
+      meta_vars=(__metadata__ or {}).get("variables")
+      if isinstance(__metadata__, dict)
+      else None,
+    )
     if not chat_id:
       return wrap_tool_output(
           text="❌ Contexte de session (`chat_id`) manquant.",

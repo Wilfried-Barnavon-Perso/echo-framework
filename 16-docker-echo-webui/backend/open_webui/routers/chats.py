@@ -2035,9 +2035,21 @@ async def clone_chat_by_id(
     if chat:
         chat_meta = chat.meta or {}
         if chat_meta.get('is_channel') or chat_meta.get('is_channel_partner'):
+            detail = "Cloning a multi-user channel is disabled."
+            try:
+                from open_webui.echo.http_utils import _load_echo_i18n, resolve_api_lang
+
+                lang = resolve_api_lang(request)
+                translated = _load_echo_i18n().t(
+                    'echo.be.owui.channel_clone_disabled', lang
+                )
+                if translated != 'echo.be.owui.channel_clone_disabled':
+                    detail = translated
+            except Exception:
+                pass
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Le clonage d'un canal multi-utilisateurs est désactivé.",
+                detail=detail,
             )
         updated_chat = {
             **chat.chat,

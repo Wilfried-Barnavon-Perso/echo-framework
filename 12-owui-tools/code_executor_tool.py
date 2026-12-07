@@ -3,16 +3,16 @@
 """
 title: ECHO Code Executor
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.38.1.1
 description: Composant système interne : ECHO Code Executor (Python, Node.js, Bash & Terminaux Local/SSH).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.1: Propagation de ui_lang vers _open_and_broadcast_terminal et worker_open_terminal.
 # 6.37.0.1: Internationalisation echo_i18n des statuts code_executor et manage_terminal.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code PAS sur code_executor/control/manage_terminal.
 # 6.26.2.1: Distinction explicite active_count vs sessions récemment terminées dans manage_terminal(action='list').
 # 6.26.0.1: Consommation SSOT de TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC (900s), TERMINAL_MAX_EXEC_TIMEOUT_SEC (3600s), TERMINAL_DEFAULT_READ_LINES (100) et TERMINAL_DEFAULT_WAIT_MS (400ms) dans manage_terminal.
-# 6.25.3.1: Refonte de manage_terminal(action="exec") en macro factorisée sur session PTY visible (_open_and_broadcast_terminal + worker_exec_in_terminal + garde agent_locked).
 
 # ECHO CONFIG NAME : ECHO Code Sandbox
 
@@ -85,6 +85,7 @@ async def _open_and_broadcast_terminal(
     account_id: Optional[str],
     name: Optional[str],
     msg_id: Optional[str],
+    lang: Optional[str] = None,
 ) -> dict[str, Any]:
     """Ouvre une session terminale PTY via le Worker et diffuse son onglet UI."""
     res = await worker_open_terminal(
@@ -94,6 +95,7 @@ async def _open_and_broadcast_terminal(
         account_id=account_id,
         name=name,
         message_id=msg_id,
+        lang=lang,
     )
     if res.get("status") != "success":
         return res
@@ -840,6 +842,7 @@ class Tools:
                         clean_acc or None,
                         clean_name,
                         msg_id,
+                        lang=ui_lang,
                     )
                     if open_res.get("status") != "success":
                         err_msg = open_res.get("error") or "Erreur ouverture terminal."
@@ -1010,6 +1013,7 @@ class Tools:
                 clean_acc or None,
                 clean_name,
                 msg_id,
+                lang=ui_lang,
             )
             if open_res.get("status") != "success":
                 err_msg = open_res.get("error") or "Erreur ouverture terminal."

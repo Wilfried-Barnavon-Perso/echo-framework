@@ -41,18 +41,44 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _raise_functions_readonly() -> None:
+def _t_owui(
+    key: str,
+    request: Optional[Request] = None,
+    fallback: str = '',
+    **kwargs: object,
+) -> str:
+    try:
+        from open_webui.echo.http_utils import _load_echo_i18n, resolve_api_lang
+
+        lang = resolve_api_lang(request)
+        text = _load_echo_i18n().t(key, lang, **kwargs)
+        if text != key:
+            return text
+    except Exception:
+        pass
+    return fallback.format(**kwargs) if fallback and kwargs else (fallback or key)
+
+
+def _raise_functions_readonly(request: Optional[Request] = None) -> None:
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail='Fonctions ECHO gérées en lecture seule.',
+        detail=_t_owui(
+            'echo.be.owui.functions_readonly',
+            request,
+            fallback='ECHO functions are managed in read-only mode.',
+        ),
     )
 
 
-def _raise_function_history_disabled() -> None:
+def _raise_function_history_disabled(request: Optional[Request] = None) -> None:
     # [ECHO-V6-HOOK] Historique de versions ("Production") désactivé dans ECHO (source de vérité sur disque).
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail='Historique des versions de fonctions désactivé dans ECHO.',
+        detail=_t_owui(
+            'echo.be.owui.function_history_disabled',
+            request,
+            fallback='Function version history is disabled in ECHO.',
+        ),
     )
 
 # Get Functions
@@ -117,7 +143,7 @@ def github_url_to_raw_url(url: str) -> str:
 
 @router.post('/load/url', response_model=dict | None)
 async def load_function_from_url(request: Request, form_data: LoadUrlForm, user=Depends(get_admin_user)):
-    _raise_functions_readonly()
+    _raise_functions_readonly(request)
     # NOTE: This is NOT a SSRF vulnerability:
     # This endpoint is admin-only (see get_admin_user), meant for *trusted* internal use,
     # and does NOT accept untrusted user input. Access is enforced by authentication.
@@ -177,7 +203,7 @@ async def sync_functions(
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    _raise_functions_readonly()
+    _raise_functions_readonly(request)
     try:
         modules = {}
         source_modules = {}
@@ -218,7 +244,7 @@ async def create_new_function(
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    _raise_functions_readonly()
+    _raise_functions_readonly(request)
     if not form_data.id.isidentifier():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -301,7 +327,7 @@ async def toggle_function_by_id(
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    _raise_functions_readonly()
+    _raise_functions_readonly(request)
     function = await Functions.get_function_by_id(id, db=db)
     if function:
         lifecycle_event = build_event(
@@ -353,7 +379,7 @@ async def toggle_global_by_id(
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    _raise_functions_readonly()
+    _raise_functions_readonly(request)
     function = await Functions.get_function_by_id(id, db=db)
     if function:
         function = await Functions.update_function_by_id(id, {'is_global': not function.is_global}, db=db)
@@ -390,7 +416,7 @@ async def update_function_by_id(
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    _raise_functions_readonly()
+    _raise_functions_readonly(request)
     return await _update_function(request, id, form_data, user, db)
 
 
@@ -446,7 +472,7 @@ async def delete_function_by_id(
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    _raise_functions_readonly()
+    _raise_functions_readonly(request)
     result = await Functions.delete_function_by_id(id, db=db)
 
     if result:
@@ -738,7 +764,7 @@ async def set_function_production(
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    _raise_function_history_disabled()
+    _raise_function_history_disabled(request)
     await require_function_history_access(id, user, db)
     entry = await require_function_history_entry(id, form_data.version_id, db)
     try:

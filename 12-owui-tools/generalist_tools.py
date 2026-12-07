@@ -3,16 +3,16 @@
 """
 title: ECHO Generalist Tools
 author: Antigravity
-version: 6.37.0.1
+version: 6.38.1.1
 description: Composant système interne : ECHO Generalist Tools.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 # 6.37.0.1: Internationalisation i18n (echo_i18n) des statuts, confirmations et cartes ask_user_input.
 # 6.35.5.1: Helper _get_owned_chat_metadata priorisant Chats.get_chat_metadata_by_id sans hydrater chat_message.
 # 6.33.1.1: Migration de tool_advisor vers ECHO_THINKING_TOOL_SPECIALIST (get_generation_config et call_cascade).
 # 6.33.0.1: Alignement de delegate_to_new_chat sur le titre explicite (paramètre title) sans génération asynchrone de titre.
-# 6.32.3.1: Ajout de delegate_to_new_chat (délégation interactive vers une nouvelle conversation après confirmation utilisateur, 13 outils).
 
 # ECHO CONFIG NAME : ECHO Generalist Tools
 
@@ -143,7 +143,12 @@ class Tools:
         """Suspend l'exécution de manière asynchrone pendant `seconds` secondes (max 180s, 1 appel max par tour)."""
         uid = str((__user__ or {}).get("id") or "")
         cid = str((__metadata__ or {}).get("chat_id") or "")
-        lang = echo_i18n.resolve_backend_lang(user_id=uid)
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=uid,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
 
         # 1. Validation & Clamp de sécurité
@@ -199,7 +204,12 @@ class Tools:
                 status={"status": "error", "error_code": "missing_user"},
             )
 
-        lang = echo_i18n.resolve_backend_lang(user_id=str((__user__ or {}).get("id") or ""))
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=str((__user__ or {}).get("id") or ""),
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         block_reason = get_headless_block_reason(__metadata__)
         if block_reason:
@@ -1243,7 +1253,13 @@ class Tools:
             )
 
         cid = str((__metadata__ or {}).get("chat_id") or "")
-        lang = echo_i18n.resolve_backend_lang(request=__request__, user_id=uid)
+        lang = echo_i18n.resolve_backend_lang(
+            request=__request__,
+            user_id=uid,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
         confirm_lines = [echo_i18n.t("echo.tool.generalist.confirm_new_chat_prompt", lang, title=clean_title)]
         if recommended_model:
@@ -1393,7 +1409,12 @@ class Tools:
 
         chat_id = __chat_id__ or (__metadata__ or {}).get("chat_id") or ""
         user_id = __user__.get("id", "system")
-        lang = echo_i18n.resolve_backend_lang(user_id=str(user_id))
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=str(user_id),
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
         events = EchoEvents(__event_emitter__, __event_call__)
         await events.status(echo_i18n.t("echo.tool.generalist.advisor_analyzing", lang))
 

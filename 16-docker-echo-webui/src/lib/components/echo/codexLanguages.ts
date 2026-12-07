@@ -382,14 +382,14 @@ export const CODEX_LANGUAGE_SPECS: CodexLanguageSpec[] = [
 	},
 	{
 		id: 'video',
-		label: 'Vidéo',
+		label: 'Video',
 		labelKey: 'echo.codex.lang_video',
 		category: 'media',
 		extensions: ['mp4', 'webm', 'mov', 'avi', 'mkv', 'm4v', 'ogv']
 	},
 	{
 		id: 'binary',
-		label: 'Binaire',
+		label: 'Binary',
 		labelKey: 'echo.codex.lang_binary',
 		category: 'binary'
 	}

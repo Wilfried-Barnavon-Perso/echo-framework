@@ -3,16 +3,16 @@
 """
 title: ECHO Browser Lib
 author: ECHO Framework
-version: 6.37.0.2
+version: 6.38.1.1
 description: Composant système interne : ECHO Browser Lib.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.1: Repli dégradé passé en anglais ('en') lorsque echo_i18n est indisponible.
 # 6.37.0.2: Internationalisation echo_i18n des statuts BrowserToolDispatcher.
 # 6.37.0.1: Résolution locale/timezone utilisateur via echo_i18n dans start_session et ensure_engine_ready.
 # 6.33.1.1: Migration de BrowserToolDispatcher.get_thinking_override vers les constantes SSOT ECHO_BROWSER_INSPECT_THINKING_LEVEL / ECHO_BROWSER_NAV_THINKING_LEVEL.
 # 6.32.1.1: Prise en charge de _frame.png dans la purge des captures legacy et fichiers orphelins de browserviews/.
-# 6.23.0.1: Migration de BrowserToolDispatcher, deploy_browser_navigation_monitor et helpers DOM/sémaphore depuis echo_subagent_hub pour supprimer la dépendance circulaire.
 
 import asyncio
 import json
@@ -824,7 +824,7 @@ class BrowserToolDispatcher:
         self.lang = lang or (
             echo_i18n.resolve_backend_lang(user_id=user_id)
             if echo_i18n is not None
-            else "fr"
+            else "en"
         )
         self.http_timeout = http_timeout
         self.browser_mode = browser_mode
@@ -957,7 +957,7 @@ class BrowserToolDispatcher:
                 msg = (
                     echo_i18n.t("echo.lib.browser.engine_initializing", self.lang)
                     if echo_i18n is not None
-                    else "🌐 Initialisation du moteur de navigation..."
+                    else "🌐 Initializing browser engine..."
                 )
                 await self.events.status(msg, done=False)
             eff_locale, eff_tz = _resolve_browser_locale_tz(self.user_id)
@@ -995,7 +995,7 @@ class BrowserToolDispatcher:
                         url=start_url,
                     )
                     if echo_i18n is not None
-                    else f"🌐 Navigation vers {start_url}..."
+                    else f"🌐 Navigating to {start_url}..."
                 )
                 await self.events.status(msg, done=False)
             nav_res = await self.browser.action_browser_control(
@@ -1009,7 +1009,7 @@ class BrowserToolDispatcher:
                     sid=self.sid,
                 )
                 if echo_i18n is not None
-                else f"📸 [{self.sid}] Extraction de la carte DOM..."
+                else f"📸 [{self.sid}] Extracting DOM map..."
             )
             await self.events.status(msg, done=False)
         res_view = await self.browser.highlight()

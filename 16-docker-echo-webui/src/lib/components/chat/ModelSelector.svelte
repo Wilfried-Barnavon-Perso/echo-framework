@@ -94,7 +94,7 @@
 	$: tooltipText = activeBadge
 		? $i18n.t('echo.cortex.tooltip_with_model', {
 				mode: cognitiveModeLabel,
-				model: activeBadge.label
+				model: $i18n.t(activeBadge.labelKey)
 			})
 		: $i18n.t('echo.cortex.tooltip', { mode: cognitiveModeLabel });
 </script>
@@ -110,7 +110,7 @@
 				<span
 					class="echo-model-active-name text-[10px] font-medium leading-none text-gray-500 dark:text-gray-400 border-l border-gray-300/70 dark:border-gray-600/70 pl-1.5"
 				>
-					{activeBadge.label}
+					{$i18n.t(activeBadge.labelKey)}
 				</span>
 			{/if}
 		</div>

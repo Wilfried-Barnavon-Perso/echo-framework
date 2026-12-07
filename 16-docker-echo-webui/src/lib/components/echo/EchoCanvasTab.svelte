@@ -334,7 +334,7 @@
 			{#each frames as f (f.id)}
 				<iframe
 					bind:this={iframeRefs[f.id]}
-					title={f.title || 'ECHO Applications'}
+					title={f.title || $i18n.t('echo.canvas.default_app_title')}
 					src={f.src || undefined}
 					srcdoc={getFrameSrcdoc(f)}
 					sandbox={ECHO_IFRAME_SANDBOX}

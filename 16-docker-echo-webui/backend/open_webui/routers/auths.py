@@ -95,10 +95,32 @@ router.include_router(sessions.router, prefix='/sessions')
 log = logging.getLogger(__name__)
 
 
-def _raise_auth_managed_by_sso() -> None:
+def _t_owui(
+    key: str,
+    request: Request | None = None,
+    fallback: str = '',
+    **kwargs: object,
+) -> str:
+    try:
+        from open_webui.echo.http_utils import _load_echo_i18n, resolve_api_lang
+
+        lang = resolve_api_lang(request)
+        text = _load_echo_i18n().t(key, lang, **kwargs)
+        if text != key:
+            return text
+    except Exception:
+        pass
+    return fallback.format(**kwargs) if fallback and kwargs else (fallback or key)
+
+
+def _raise_auth_managed_by_sso(request: Request | None = None) -> None:
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail='Gestion des identifiants et clés API déléguée au SSO ECHO.',
+        detail=_t_owui(
+            'echo.be.owui.auth_managed_by_sso',
+            request,
+            fallback='Credentials and API key management is delegated to ECHO SSO.',
+        ),
     )
 
 # Let patience meet those who stumble at the gate,
@@ -350,7 +372,7 @@ async def update_password(
     session_user=Depends(get_current_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    _raise_auth_managed_by_sso()
+    _raise_auth_managed_by_sso(request)
     # Trusted-header auth mode delegates passwords to the reverse proxy
     if WEBUI_AUTH_TRUSTED_EMAIL_HEADER:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.ACTION_PROHIBITED)
@@ -828,16 +850,23 @@ async def signin(
 ECHO_MAX_USERS = 50
 
 
-async def _ensure_echo_user_cap(email: str, db: AsyncSession) -> None:
+async def _ensure_echo_user_cap(
+    email: str, db: AsyncSession, request: Request | None = None
+) -> None:
     if not await Users.get_user_by_email(email.lower(), db=db):
         if await Users.get_num_users(db=db) >= ECHO_MAX_USERS:
             raise HTTPException(
                 status_code=403,
-                detail=(
-                    f'Plafond de {ECHO_MAX_USERS} utilisateurs atteint '
-                    '(Open WebUI License Clause 4 — accord officiel '
-                    'Open WebUI Inc. requis pour lever cette limite '
-                    'en conservant ECHO-UI).'
+                detail=_t_owui(
+                    'echo.be.owui.user_cap_reached',
+                    request,
+                    fallback=(
+                        'User limit of {max_users} reached '
+                        '(Open WebUI License Clause 4 — official '
+                        'Open WebUI Inc. agreement required to lift this limit '
+                        'while keeping ECHO-UI).'
+                    ),
+                    max_users=ECHO_MAX_USERS,
                 ),
             )
 
@@ -862,7 +891,7 @@ async def signup_handler(
     # Insert with default role first to avoid TOCTOU race on first signup.
     # If has_users() is checked before insert, concurrent requests during
     # first-user registration can all see an empty table and each get admin.
-    await _ensure_echo_user_cap(email, db)
+    await _ensure_echo_user_cap(email, db, request=request)
     hashed = await get_password_hash(password)
 
     user = await Auths.insert_new_auth(
@@ -1127,7 +1156,7 @@ async def add_user(
         except Exception as e:
             raise HTTPException(400, detail=str(e))
 
-        await _ensure_echo_user_cap(form_data.email, db)
+        await _ensure_echo_user_cap(form_data.email, db, request=request)
         hashed = await get_password_hash(form_data.password)
         user = await Auths.insert_new_auth(
             form_data.email.lower(),
@@ -1571,7 +1600,7 @@ async def _check_api_key_permission(request: Request, user, db: AsyncSession):
 async def generate_api_key(
     request: Request, user=Depends(get_current_user), db: AsyncSession = Depends(get_async_session)
 ):
-    _raise_auth_managed_by_sso()
+    _raise_auth_managed_by_sso(request)
     await _check_api_key_permission(request, user, db)
 
     api_key = create_api_key()
@@ -1597,7 +1626,7 @@ async def generate_api_key(
 async def delete_api_key(
     request: Request, user=Depends(get_current_user), db: AsyncSession = Depends(get_async_session)
 ):
-    _raise_auth_managed_by_sso()
+    _raise_auth_managed_by_sso(request)
     await _check_api_key_permission(request, user, db)
     success = await Users.delete_user_api_key_by_id(user.id, db=db)
     if success:

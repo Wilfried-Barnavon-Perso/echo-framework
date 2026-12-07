@@ -3,16 +3,16 @@
 """
 title: ECHO Identity Vault Tool
 author: ECHO
-version: 6.37.0.1
+version: 6.38.1.1
 description: Outil permettant à l'Agent de gérer le Identity Vault (ajout/suppression de serveurs distants ou N8N).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 # 6.37.0.1: Internationalisation echo_i18n des confirmations events.confirm.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 3 outils du Coffre.
 # 6.26.7.1: Annonce academic Open Data dans catalogue, message list_identities(academic) et masquage KV_SECRET_FIELD_IDS.  # noqa: E501
 # 6.26.5.1: Masquage SAFE_PUBLIC_VAULT_FIELD_IDS, remote_mcp/stdio_mcp, libellés n8n_workflows et raise_on_error=True.
-# 6.20.3.1: Migration des confirmations manage_identity (add/update/delete) vers events.confirm (Markdown).
 import sys
 import json
 from typing import Any, Dict, List, Literal
@@ -248,7 +248,12 @@ class Tools:
             except Exception:
                 payload_md = "`[SECRET BRUT MASQUÉ]`"
 
-            lang = echo_i18n.resolve_backend_lang(user_id=__user__.get("id"))
+            lang = echo_i18n.resolve_backend_lang(
+                user_id=__user__.get("id"),
+                meta_vars=(__metadata__ or {}).get("variables")
+                if isinstance(__metadata__, dict)
+                else None,
+            )
             is_mcp = service in ("remote_mcp", "stdio_mcp")
             if action == "add":
                 action_desc = (
@@ -308,7 +313,12 @@ class Tools:
             )
 
         elif action == "delete":
-            lang = echo_i18n.resolve_backend_lang(user_id=__user__.get("id"))
+            lang = echo_i18n.resolve_backend_lang(
+                user_id=__user__.get("id"),
+                meta_vars=(__metadata__ or {}).get("variables")
+                if isinstance(__metadata__, dict)
+                else None,
+            )
             action_desc = (
                 echo_i18n.t("echo.tool.vault.confirm_delete_mcp", lang, account_id=account_id, service=service)
                 if service in ("remote_mcp", "stdio_mcp")

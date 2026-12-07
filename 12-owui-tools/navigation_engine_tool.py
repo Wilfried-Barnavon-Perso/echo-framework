@@ -3,16 +3,16 @@
 """
 title: ECHO Navigation Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.37.0.2
+version: 6.38.1.1
 description: Composant système interne : ECHO Navigation Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.1: Repli dégradé en anglais ('en') lorsque echo_i18n est indisponible.
 # 6.37.0.2: Internationalisation echo_i18n des statuts et propagation lang vers BrowserToolDispatcher.
 # 6.37.0.1: Injection locale/timezone utilisateur dans _verify_engine_status (/start_session) via echo_i18n.
 # 6.33.1.1: Migration de analyze_web_page vers ECHO_THINKING_TOOL_SPECIALIST (get_generation_config et call_cascade).
 # 6.31.0.1: Généralisation wrap_tool_output et error_code normalisés sur les 7 outils Playwright.
-# 6.23.0.1: Ajout de cohort_id et propagation hiérarchique dans delegate_web_browsing, import BrowserToolDispatcher depuis echo_browser_lib.
 
 import os
 import time
@@ -72,7 +72,7 @@ def _nav_lang(user_id: Optional[str], metadata: Optional[dict] = None) -> str:
             if isinstance(metadata, dict)
             else None,
         )
-    return "fr"
+    return "en"
 
 
 async def _verify_engine_status(
@@ -90,7 +90,7 @@ async def _verify_engine_status(
         init_msg = (
             echo_i18n.t("echo.tool.navigation.engine_initializing", eff_lang)
             if echo_i18n is not None
-            else "🌐 Initialisation du moteur de navigation..."
+            else "🌐 Initializing browser engine..."
         )
         await events.status(init_msg, done=False)
         eff_locale, eff_tz = ("en-US", "UTC")
@@ -228,14 +228,14 @@ class Tools:
             await events.status(
                 echo_i18n.t("echo.tool.navigation.navigating_to", lang, url=url)
                 if echo_i18n is not None
-                else f"🌐 Navigation vers {url}..."
+                else f"🌐 Navigating to {url}..."
             )
             nav_res = await browser.action_browser_control(command="navigate", value=url)
             
             await events.status(
                 echo_i18n.t("echo.tool.navigation.extracting_markdown", lang)
                 if echo_i18n is not None
-                else "🧠 Extraction sémantique Markdown..."
+                else "🧠 Semantic Markdown extraction..."
             )
             res_action = await browser.action_inspect_page(target="read_text")
             markdown_text = res_action.get("content", "")
@@ -260,7 +260,7 @@ class Tools:
         await events.status(
             echo_i18n.t("echo.tool.navigation.subagent_analyzing", lang)
             if echo_i18n is not None
-            else "🧠 Analyse par le sous-agent..."
+            else "🧠 Subagent analyzing..."
         )
         
         from echo_constants import ECHO_THINKING_TOOL_SPECIALIST, get_generation_config
@@ -328,14 +328,14 @@ class Tools:
             await events.status(
                 echo_i18n.t("echo.tool.navigation.navigating_to", lang, url=url)
                 if echo_i18n is not None
-                else f"🌐 Navigation vers {url}..."
+                else f"🌐 Navigating to {url}..."
             )
             nav_res = await browser.action_browser_control(command="navigate", value=url)
             
             await events.status(
                 echo_i18n.t("echo.tool.navigation.extracting_markdown", lang)
                 if echo_i18n is not None
-                else "🧠 Extraction sémantique (Markdown)..."
+                else "🧠 Semantic extraction (Markdown)..."
             )
             res_action = await browser.action_inspect_page(target="read_text")
             markdown_text = res_action.get("content", "")
@@ -385,7 +385,7 @@ class Tools:
                 "echo.tool.navigation.archive_saved", lang, filename=filename
             )
             if echo_i18n is not None
-            else f"✅ Archive {filename} sauvegardée.",
+            else f"✅ Archive {filename} saved.",
             done=True,
         )
         return wrap_tool_output(

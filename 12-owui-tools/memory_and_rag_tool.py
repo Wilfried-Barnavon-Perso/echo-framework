@@ -3,16 +3,16 @@
 """
 title: ECHO Memory & RAG Tool
 author: Wilfried BARNAVON
-version: 6.37.0.2
+version: 6.38.1.1
 description: ECHO Toolbox pour gestion RAG (Sessions & Codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 # 6.37.0.2: Internationalisation i18n (echo_i18n) des statuts RAG et mémoire.
 # 6.37.0.1: Normalisation des identifiants canoniques de Méta-Artéfacts (META_ARTIFACT_LITERAL : alignment_profile, learning_hypotheses).
 # 6.31.0.1: Généralisation wrap_tool_output et error_code sur l'ensemble des 6 outils Qdrant/RAG.
 # 6.30.2.1: Retrait des Méta-Artéfacts de canal (is_channel_memory) et support double périmètre lecture seule search_sessions_context en contexte echo_partner (canal local via master_uid vs inter-sessions personnel via owner_uid).
-# 6.29.1.1: Isolation vectorielle Qdrant des Canaux ECHO (is_channel_memory + chat_id en echo_0, exclusion must_not hors canal/echo_partner, et filtrage search_sessions_context sur channel_id).
 
 from typing import Optional, Any, Literal
 from datetime import datetime, timezone
@@ -199,7 +199,12 @@ class Tools:
                 status={"status": "error", "error_code": "missing_context"},
             )
 
-        lang = echo_i18n.resolve_backend_lang(user_id=str(__user__.get("id") or ""))
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=str(__user__.get("id") or ""),
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         try:
             imp_val = int(str(importance).strip())
@@ -213,7 +218,12 @@ class Tools:
 
         user_id = __user__.get("id")
         chat_id = __metadata__.get("chat_id")
-        lang = echo_i18n.resolve_backend_lang(user_id=str(user_id or ""))
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=str(user_id or ""),
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
         await events.status(echo_i18n.t("echo.tool.memory.saving_meta_artifact", lang, artifact=artifact_name))
         try:
             # Extraction memory_id + tags via LLM
@@ -317,10 +327,20 @@ class Tools:
                 status={"status": "error", "error_code": "missing_context"},
             )
 
-        lang = echo_i18n.resolve_backend_lang(user_id=str(__user__.get("id") or ""))
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=str(__user__.get("id") or ""),
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         user_id = __user__.get("id")
-        lang = echo_i18n.resolve_backend_lang(user_id=str(user_id or ""))
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=str(user_id or ""),
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
         try:
             async with httpx.AsyncClient(timeout=self.valves.RECALL_TIMEOUT) as client:
                 await self._ensure_collection(client)
@@ -488,7 +508,12 @@ class Tools:
             )
 
         user_id = __user__.get("id")
-        lang = echo_i18n.resolve_backend_lang(user_id=str(user_id or ""))
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=str(user_id or ""),
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
         await events.status(echo_i18n.t("echo.tool.memory.deleting_memory", lang, memory_id=memory_id))
         try:
             point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{user_id}_{memory_id}"))
@@ -543,11 +568,21 @@ class Tools:
                 status={"status": "error", "error_code": "missing_context"},
             )
 
-        lang = echo_i18n.resolve_backend_lang(user_id=str(__user__.get("id") or ""))
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=str(__user__.get("id") or ""),
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         user_id = __user__.get("id")
         chat_id = __metadata__.get("chat_id")
-        lang = echo_i18n.resolve_backend_lang(user_id=str(user_id or ""))
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=str(user_id or ""),
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
         
         # PURGE PRÉVENTIVE DES VECTEURS FANTÔMES (Data Leak)
         await events.status(echo_i18n.t("echo.tool.memory.cleaning_source", lang, source_id=source_id))
@@ -596,11 +631,21 @@ class Tools:
                 status={"status": "error", "error_code": "missing_context"},
             )
 
-        lang = echo_i18n.resolve_backend_lang(user_id=str(__user__.get("id") or ""))
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=str(__user__.get("id") or ""),
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         user_id = __user__.get("id")
         chat_id = __metadata__.get("chat_id")
-        lang = echo_i18n.resolve_backend_lang(user_id=str(user_id or ""))
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=str(user_id or ""),
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
         await events.status(echo_i18n.t("echo.tool.memory.deleting_source", lang, source_id=source_id))
 
         try:
@@ -692,7 +737,12 @@ class Tools:
                 status={"status": "error", "error_code": "missing_context"},
             )
 
-        lang = echo_i18n.resolve_backend_lang(user_id=str(__user__.get("id") or ""))
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=str(__user__.get("id") or ""),
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         # --- Validation stricte du contrat d'arguments (zéro repli défensif) ---
         if mode not in ("inventory", "chronological", "semantic"):

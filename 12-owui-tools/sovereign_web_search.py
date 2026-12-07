@@ -3,16 +3,16 @@
 """
 title: ECHO Sovereign Web Search
 author: Wilfried BARNAVON
-version: 6.37.0.2
+version: 6.38.1.1
 description: Composant système interne : ECHO Sovereign Web Search.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.1: Repli dégradé de resolve_backend_lang passé en anglais ('en').
 # 6.37.0.2: Internationalisation i18n (echo_i18n) des statuts utilisateur web search et deep research.
 # 6.37.0.1: Résolution dynamique de la langue par défaut dans search_web via echo_i18n (fr-FR/en-US/es-ES/de-DE/it-IT/pt-PT/all).
 # 6.33.1.1: Adoption de ECHO_MODEL_THINKING_LITERAL (défaut "MODEL_PROMETHEUS:medium") pour target_model_key dans delegate_deep_research avec renvoi vers tool_advisor.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict), warning no_result et error_code sur les 3 outils.
-# 6.23.0.1: Ajout de sub_sid, cohort_id, allowed_tools et propagation hiérarchique (parent_sid, group_id, depth+1) dans delegate_deep_research.
 
 import httpx
 import sys
@@ -47,7 +47,7 @@ except ImportError:
         return default
 
     def resolve_backend_lang(request: Any = None, user_id: Optional[str] = None, meta_vars: Optional[dict] = None) -> str:
-        return "fr"
+        return "en"
 
     def resolve_user_locale_tz(
         user_id: Optional[str],

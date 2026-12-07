@@ -124,10 +124,26 @@ const toBundleCode = (code: string) => {
 	return languageCodes.find((bundle) => bundle.startsWith(`${baseLanguage}-`)) ?? code;
 };
 
+const syncEchoLocaleCookie = (lang: string | undefined | null) => {
+	if (typeof document === 'undefined' || !lang) return;
+	const shortLang = lang.trim().split('-')[0].toLowerCase();
+	if (!shortLang) return;
+	const encoded = encodeURIComponent(shortLang);
+	document.cookie = `echo_locale=${encoded}; Path=/; Max-Age=31536000; SameSite=Lax`;
+	const host = typeof location !== 'undefined' ? location.hostname : '';
+	if (host && host.startsWith('ui.') && host.split('.').length >= 3) {
+		const rootDomain = host.slice(3);
+		document.cookie = `echo_locale=${encoded}; Path=/; Domain=.${rootDomain}; Max-Age=31536000; SameSite=Lax`;
+	}
+};
+
 export const initI18n = (defaultLocale?: string, value: I18nOverrides = {}) => {
 	overrides = value;
 	const detector = new LanguageDetector();
 	detector.addDetector({ name: 'defaultLocale', lookup: () => defaultLocale });
+
+	i18next.off('languageChanged', syncEchoLocaleCookie);
+	i18next.on('languageChanged', syncEchoLocaleCookie);
 
 	return i18next
 		.use(resourcesToBackend(loadResource))
@@ -153,6 +169,10 @@ export const initI18n = (defaultLocale?: string, value: I18nOverrides = {}) => {
 			interpolation: {
 				escapeValue: false // not needed for svelte as it escapes by default
 			}
+		})
+		.then((t) => {
+			syncEchoLocaleCookie(i18next.resolvedLanguage || i18next.language);
+			return t;
 		});
 };
 
@@ -163,7 +183,12 @@ export const getLanguages = async () => languages;
 // Serialize switches so a slower download cannot overwrite a newer selection.
 let languageChange = Promise.resolve();
 export const changeLanguage = (lang: string) => {
-	const change = languageChange.then(() => i18next.changeLanguage(toBundleCode(lang)));
+	const bundleLang = toBundleCode(lang);
+	const change = languageChange.then(async () => {
+		const res = await i18next.changeLanguage(bundleLang);
+		syncEchoLocaleCookie(bundleLang);
+		return res;
+	});
 	languageChange = change.then(
 		() => {},
 		() => {}

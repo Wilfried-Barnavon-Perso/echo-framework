@@ -140,7 +140,7 @@
 			on:click|preventDefault|stopPropagation
 		>
 			<Icon name="terminal" size={14} />
-			<span class="flex-1 text-start">Nouvelle console locale</span>
+			<span class="flex-1 text-start">{$i18n.t('echo.terminal.new_local_console')}</span>
 			<HotkeyHint name="newTerminal" className="ms-auto" />
 		</button>
 	</Tooltip>
