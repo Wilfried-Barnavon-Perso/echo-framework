@@ -163,15 +163,15 @@ flowchart TD
       <summary>Dossier d'Ingénierie : Registre des Modèles, Suture Bit-Perfect, AEC &amp; Compaction</summary>
       <h4>1. Registre Cognitif &amp; Verrou de Tour (<code>echo_constants.py</code> &amp; <code>echo_orchestrator.py</code>)</h4>
       <ul>
-        <li><strong>Mapping Dual-Backend (<code>ECHO_MODELS_REGISTRY</code>, <code>echo_constants.py</code> v6.34.0.2) :</strong>
-          <code>MODEL_ATHENA</code> (<code>gemini-4-carbon</code> / <code>gemini-4-carbon-high</code>, <code>hierarchy: 3</code>, <code>thinkingLevel: "high"</code>) ;
+        <li><strong>Mapping Dual-Backend (<code>ECHO_MODELS_REGISTRY</code>, <code>echo_constants.py</code> v6.36.6.1) :</strong>
+          <code>MODEL_ATHENA</code> (<code>gemini-4-carbon</code> / <code>gemini-4-carbon-high</code>, <code>hierarchy: 3</code>, <code>thinkingLevel: "medium"</code>) ;
           <code>MODEL_PROMETHEUS</code> (<code>gemini-4-neon</code> / <code>gemini-4-neon-medium</code>, <code>hierarchy: 2</code>, <code>thinkingLevel: "medium"</code>) ;
-          <code>MODEL_APOLLO</code> (<code>gemini-4-hydrogen</code> / <code>gemini-4-hydrogen-high</code>, <code>hierarchy: 1</code>, <code>thinkingLevel: "high"</code>) ;
+          <code>MODEL_APOLLO</code> (<code>gemini-4-hydrogen</code> / <code>gemini-4-hydrogen-high</code>, <code>hierarchy: 1</code>, <code>thinkingLevel: "medium"</code>) ;
           <code>MODEL_ZEPHYR</code> (<code>gemini-3.5-flash-lite</code>, <code>hierarchy: 0</code>, <code>thinkingLevel: "high"</code>) ;
           <code>MODEL_DISTILLATION</code> (<code>gemini-3.5-flash-lite</code>, <code>thinkingLevel: "low"</code>) ;
           <code>MODEL_IMAGE_GEN</code> (<code>gemini-3.1-flash-image</code>, <code>request_type: "image_gen"</code>).
         </li>
-        <li><strong>Élasticité <code>new_cognitive_level</code> &amp; <code>StreamProcessor</code> :</strong> Appel d'outil exclusif sans appels parallèles dans le même tour (tamponnage de <code>pending_tool_deltas</code> et de <code>buffered_none_text</code> pour éviter toute fuite d'appel orphelin en cas d'escalade). Verrou <code>turn_origin_model</code> en base <code>session.db::echo_settings</code> et mutation chirurgicale de la seule dernière balise <code>AEC_modele</code> (<code>_mutate_context_identity</code>) pour préserver le cache de préfixes Gemini.</li>
+        <li><strong>Élasticité <code>new_cognitive_level</code> &amp; <code>StreamProcessor</code> :</strong> Appel d'outil exclusif sans appels parallèles dans le même tour (tamponnage de <code>pending_tool_deltas</code> et de <code>buffered_none_text</code> pour éviter toute fuite d'appel orphelin en cas d'escalade), avec politique <code>THINKING_POLICY = "AUTO"</code> par défaut et paramètre ponctuel <code>thinking="boost"</code> sur le tour courant. Verrous <code>turn_origin_model</code> et <code>turn_thinking_boost</code> en base <code>session.db::echo_settings</code> et mutation chirurgicale de la seule dernière balise <code>AEC_modele</code> (<code>_mutate_context_identity</code>) pour préserver le cache de préfixes Gemini.</li>
         <li><strong>Fast-Track Système :</strong> <code>title_generation</code>, <code>tags_generation</code> (avec réconciliation active des tags existants) et <code>follow_up_generation</code> sont routés en <code>stateless_bypass</code> vers <code>MODEL_ZEPHYR</code> via <code>FAST_TRACK_TASK_SCHEMAS</code>.</li>
       </ul>
 
@@ -186,7 +186,7 @@ flowchart TD
       <ul>
         <li><strong>Seuils SSOT &amp; Checkpoints v2 :</strong> <code>ECHO_MAX_CONTEXT_SIZE = 1 048 576</code> ; déclenchement à <code>COMPACTION_TRIGGER_THRESHOLD_PCT = 0.60</code> (~629 145 tokens) ; cible <code>COMPACTION_TARGET_CONTEXT_PCT = 0.20</code> (~209 715 tokens) répartie via <code>get_compaction_shares()</code> en <code>31.25 %</code> compressé <code>HEAD</code> (budget <code>65 535</code> tokens) et <code>68.75 %</code> de tours récents bruts <code>TAIL</code> (~144 179 tokens), avec isolement de branche <code>head_last_msg_id</code>. Les bornes multi-checkpoints suivent <code>ECHO_COMPACTION_CHECKPOINT_VERSION = 2</code> (plafond <code>64</code>), le fenêtrage <code>ECHO_CHAT_WINDOW_MAX_MESSAGES = 80</code> / <code>ECHO_CHAT_EAGER_DETAILS_TAIL = 8</code> et la diffusion WebSocket <code>echo_context_checkpoint</code>. Seuil d'alerte UI <code>CONTEXT_WARNING_THRESHOLD</code> à <code>80 %</code>.</li>
         <li><strong><code>AEC_REMINDERS</code> :</strong> Paliers indexés sur <code>ECHO_MAX_CONTEXT_SIZE</code> et nombre d'appels d'outils : <code>efficiency</code> (8 % / 18), <code>alignment</code> (10 % / 28), <code>strategy</code> (12 % / 30), <code>factuality</code> (15 % / 35), <code>kernel</code> (20 % / 50), <code>context_hygiene</code> (30 % / 65).</li>
-        <li><strong>Gestion des branches :</strong> <code>echo_session_gc.py</code> (<code>v6.35.5.1</code>, <code>compute_dead_set</code> / <code>purge_dead_set</code>) et <code>echo_session_clone.py</code> (<code>v6.24.6.1</code>) assurent l'élagage exact des branches mortes et la préservation des productions sous provenance <code>hors_branche</code>.</li>
+        <li><strong>Gestion des branches :</strong> <code>echo_session_gc.py</code> (<code>v6.35.5.1</code>, <code>compute_dead_set</code> / <code>purge_dead_set</code>) et <code>echo_session_clone.py</code> (<code>v6.36.6.1</code>) assurent l'élagage exact des branches mortes et la préservation des productions sous provenance <code>hors_branche</code>.</li>
       </ul>
     </details>
 
@@ -196,7 +196,7 @@ flowchart TD
       <a href="09_arsenal_outils.html">9. L'Arsenal des Outils &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.36.6 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.37.0 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

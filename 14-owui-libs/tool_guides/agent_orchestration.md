@@ -1,7 +1,7 @@
 ---
 domain_id: agent_orchestration
-version: 6.36.1.1
-updated_at: 2026-12-06
+version: 6.36.6.1
+updated_at: 2026-12-07
 name: Orchestration Multi-Agents, Sous-Agents Autonomes, Data Broker & Skills
 description: Délégation par tranches supervisées (delegate_to_agent), pilotage unifié (control_subagents), Table Ronde Delphi (consult_council), Phalange Multi-Niveaux (consult_phalanx), Data Broker, gestion des Skills et routage cognitif.
 tools: [delegate_to_agent, control_subagents, consult_council, consult_phalanx, forge_skill, list_skills, read_skill, search_skill, delete_user_skill, ask_data_broker]
@@ -20,7 +20,7 @@ keywords: [agent, sous-agent, délégation, tranche, checkpoint, council, table_
 | **`ask_data_broker`** | Sous-Agent `MODEL_APOLLO` (`medium` nominal) pré-câblé sur recherche Web, Identity Vault, MCP et `upload_file_to_drive`, exécuté par **tranches coopératives de 8 tours d'outils / 120s** (`thread_databroker_<hex8>`). | Collecte, extraction et transfert vers le Cloud de données externes structurées (Web + MCP) sans saturer Le Modèle principal. | `thread_databroker_<hex8>` persisté, pilotable via **`control_subagents`** (`filter_type="agent"`). |
 
 ### 1.1 Routage Cognitif, Effort de Réflexion (`MODEL_*:level`) & Repli Automatique
-- **Niveaux supportés par modèle** : `MODEL_ZEPHYR` (`minimal`, `low`, `medium`, `high` ; défaut `high`), `MODEL_APOLLO` / `MODEL_PROMETHEUS` / `MODEL_ATHENA` (`low`, `medium`, `high`, `xhigh` ; défaut `medium`).
+- **Niveaux supportés par modèle** : `MODEL_ZEPHYR` (`minimal`, `low`, `medium`, `high` ; défaut `high`), `MODEL_APOLLO` / `MODEL_PROMETHEUS` (`low`, `medium`, `high`, `xhigh` ; défaut `medium`), `MODEL_ATHENA` (`low`, `medium`, `high` ; défaut `medium` — `xhigh` non supporté par `gemini-4-carbon`).
 - **Coût cumulatif** : Les *thinking tokens* sont facturés au tarif output (5× l'input) et payés **à chaque tour d'outil** d'une tranche (8 à 15 tours). Adapter systématiquement l'effort via la notation `MODEL_*:level` selon le profil de tâche :
 
 | Couple `Modèle:thinking_level` | Profil de Tâche Recommandé |
@@ -30,11 +30,17 @@ keywords: [agent, sous-agent, délégation, tranche, checkpoint, council, table_
 | **`MODEL_APOLLO:medium`** / **`MODEL_PROMETHEUS:medium`** | Exécution outillée standard, implémentation spécifiée, exécution et diagnostic de tests. |
 | **`MODEL_APOLLO:high`** | Algorithmique dense bornée, débogage ciblé non trivial. |
 | **`MODEL_PROMETHEUS:high`** / **`MODEL_ATHENA:medium`** → **`:high`** | Architecture complexe, délibération de Conseil critique, débogage systémique multi-composants. |
-| **`:xhigh`** (`APOLLO` / `PROMETHEUS` / `ATHENA`) | Réservé exclusivement aux impasses critiques ou preuves formelles à faible nombre de tours. |
+| **`:xhigh`** (`APOLLO` / `PROMETHEUS`) | Réservé exclusivement aux impasses critiques ou preuves formelles à faible nombre de tours. |
 
 - **Spécificités des outils spécialisés** : `ask_data_broker` et `delegate_to_n8n_grapher` restent en `medium` nominal, et `delegate_web_browsing` reste en modèle pur géré dynamiquement tour par tour (`low` en navigation, `high` en inspection/synthèse).
 - Tout modèle demandé pour un Sous-Agent, Conseil ou Phalange (`target_model_key`, `strategist_model`, `worker_model`, `target_model`, `synthesis_model`) est plafonné par les **Vannes** de L'Utilisateur en mode `AUTO`, et remplacé par le palier configuré en mode `MANUAL`.
 - La Vanne **`Thinking Policy`** de l'Orchestrateur principal ne s'applique pas aux Sous-Agents (ceux-ci utilisent explicitement le suffixe `:level` fourni ou, à défaut, le niveau nominal du modèle).
+- **Effort de réflexion de l'Orchestrateur principal (`Thinking Policy` & `new_cognitive_level`)** :
+  - `Thinking Policy` gouverne exclusivement l'Orchestrateur principal (jamais les Sous-Agents) : **`AUTO`** (défaut : démarre au niveau nominal et autorise un Boost Thinking ponctuel sur le tour courant), **`DEFAULT`** (nominal fixe), **`CUT`** (`-1` cran fixe), **`BOOST`** (`+1` cran fixe) ou **`MAX`** (maximum supporté fixe).
+  - En politique **`AUTO`**, lorsque le palier actif peut monter d'un cran vers `high` (`MODEL_APOLLO` ou `MODEL_PROMETHEUS` ou `MODEL_ATHENA`, et uniquement s'il n'est pas déjà boosté), `new_cognitive_level` expose `thinking` (`"default"` | `"boost"`, plafonné strictement à `high`, jamais `xhigh`, actif également si `COGNITIVE_MODE="MANUAL"`). Ce Boost Thinking est **strictement borné au tour Utilisateur courant** (persiste sur les sous-tours d'outils du même tour puis revient automatiquement au nominal au tour suivant — ne jamais rappeler l'outil pour redescendre).
+  - **Règle d'arbitrage Boost intra-modèle vs Escalade de modèle** :
+    - **Boost intra-modèle** (`thinking="boost"` sans `niveau_requis`) : à privilégier sur `MODEL_APOLLO` (`medium → high`, +10 pts d'indice en préservant le Prompt Cache et un coût input 2× moindre que `MODEL_PROMETHEUS`) lorsque le palier actif suffit mais exige un raisonnement plus dense ou un débogage ciblé.
+    - **Escalade de modèle** (`niveau_requis` supérieur en `thinking="default"`) : à privilégier lorsque la complexité relève structurellement du palier supérieur (architecture multi-composants / orchestration → `MODEL_PROMETHEUS` ; raisonnement formel / audit critique → `MODEL_ATHENA`). Ne cumuler changement de modèle et `thinking="boost"` qu'en impasse avérée.
 - En cas d'erreur technique API (quota/429, 503, timeout) ou de blocage par filtre d'inférence (`block_reason`), les Sous-Agents disposent d'un **repli automatique permanent** vers le palier inférieur jusqu'à `MODEL_ZEPHYR` (non désactivable, même en mode `MANUAL`).
 
 ### 1.2 Guidage UI pour L'Utilisateur
@@ -66,7 +72,7 @@ Les **Skills** définissent l'expertise métier et la méthodologie d'un Sous-Ag
 - `skill_id` & `system_prompt` : Si les deux sont fournis, ils se combinent (`skill_content + system_prompt`). Si les deux sont omis, Le Sous-Agent hérite du noyau cognitif de base.
 - `sub_sid` : Identifiant (`^[a-zA-Z0-9_-]{3,96}$`) choisi par Le Modèle principal (ex: `"audit_api"`, `"test_db"`) ou auto-généré si omis. **Pour lancer plusieurs Sous-Agents en parallèle dans le même tour**, Le Modèle DOIT émettre plusieurs appels `delegate_to_agent` simultanés avec des `sub_sid` explicites distincts.
 - `with_context_distillate: bool = False` : Lorsque `True` (actif **uniquement sans `sub_sid`**, lors d'une création initiale), injecte un résumé distillé de la conversation principale dans le prompt initial du Sous-Agent.
-- `target_model_key` (optionnel) : Couple `MODEL_*:level` parmi les 16 combinaisons (`MODEL_ZEPHYR:{minimal,low,medium,high}` et `MODEL_APOLLO|MODEL_PROMETHEUS|MODEL_ATHENA:{low,medium,high,xhigh}` ; défaut `MODEL_APOLLO`, soit `medium` nominal). Consulter la matrice §1.1 pour choisir l'effort adapté.
+- `target_model_key` (optionnel) : Couple `MODEL_*:level` parmi les 15 combinaisons (`MODEL_ZEPHYR:{minimal,low,medium,high}`, `MODEL_APOLLO|MODEL_PROMETHEUS:{low,medium,high,xhigh}` et `MODEL_ATHENA:{low,medium,high}` ; défaut `MODEL_APOLLO`, soit `medium` nominal). Consulter la matrice §1.1 pour choisir l'effort adapté.
 - `can_delegate` (`bool`, défaut `False`) : Autorise Le Sous-Agent à mandater à son tour des Sous-Agents subordonnés (et les spécialistes hiérarchiques `ask_data_broker`, `delegate_to_n8n_grapher`, `delegate_deep_research`, `delegate_web_browsing`) tant que la profondeur reste `< 3` (profondeur max : 3 niveaux `Stratège` → `Capitaine` → `Hoplite`).
 - `cohort_id` (`Optional[str]`, défaut `None`) : Identifiant passé **sans préfixe `phx_`** qui rattache Le Sous-Agent à une **Cohorte légère** pilotée directement sous Le Modèle principal sans déployer de `Stratège` intermédiaire via `consult_phalanx`. Normalisé en `group_id="phx_<id>"` sous le moteur `"phalanx"`, il active la coopération latérale entre pairs de la cohorte (`status`, `collect`, `steer`, `handoff`) via `control_subagents`.
 - `allowed_tools` (`Optional[List[str]]`, défaut `None`) : Restreint explicitement les outils métier du Sous-Agent. Les outils système (`tool_advisor`, `read_tool_output`, `delete_tool_output`) ainsi que `new_cognitive_level` restent toujours accessibles, tandis que les outils UI, récursifs et de mémoire long-terme demeurent ABSOLUMENT INTERDITS (sauf déblocage des spécialistes hiérarchiques lorsque `can_delegate=True`).

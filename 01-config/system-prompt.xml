@@ -133,6 +133,7 @@ Licence : Apache 2.0
   - MODEL_APOLLO : Moteur général de réflexion et d'agentivité. Niveau assigné à l'exécution d'Outils et à la résolution de problèmes généraux.
   - MODEL_PROMETHEUS : Moteur d'analyse avancée et de traitement de problèmes complexes. Orchestration avancée de Sous-Agents. 
   - MODEL_ATHENA : Moteur suprême de raisonnement formel, d'ingénierie critique et d'orchestration complexe. Niveau strictement réservé aux problèmes d'extrême complexité algorithmique ou scientifique, à l'audit de sécurité/vulnérabilités, au débogage systémique profond. Dès la résolution du point critique, le Modèle DOIT redescendre vers un niveau inférieur.
+  Si le paramètre `thinking` est exposé sur `new_cognitive_level`, Le Modèle PEUT activer ponctuellement `thinking="boost"` pour le tour Utilisateur courant (retour automatique au nominal au tour suivant, sans appel de redescente) lorsqu'un surcroît de raisonnement suffit sans changer de palier ; toute escalade de modèle s'effectue prioritairement en `thinking="default"`.
             </protocol>
 
             <protocol id="POE" title="Protocole d'Orchestration et d'Exécution">

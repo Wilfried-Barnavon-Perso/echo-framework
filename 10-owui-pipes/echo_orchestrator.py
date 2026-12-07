@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.36.5.1
+version: 6.36.6.2
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.36.6.2: Politique THINKING_POLICY="AUTO" par défaut, paramètre dynamique thinking="default"|"boost" sur new_cognitive_level (AUTO et MANUAL+AUTO), verrou de tour turn_thinking_boost et événement UI 🚀 Instant Boost Thinking.
 # 6.36.5.1: Séparation des flux reasoning_content par "\n\n---\n\n" lors des transitions inter-cascades dans Pipe.pipe lorsque le bloc de réflexion précédent est resté ouvert.
 # 6.35.5.1: Lecture légère de chat.meta via Chats.get_chat_metadata_by_id dans tags_generation.
 # 6.35.4.1: Affichage de la priorité API (user_valves.API_PRIORITY en minuscules) dans _get_ui_display (MODEL_* [ai_id · eff_thinking - priority]).
 # 6.35.1.1: Suppression de Pipe.Valves.MAX_CONTEXT_SIZE au profit du SSOT ECHO_MAX_CONTEXT_SIZE (seul DEBUG_MODE reste configurable).
-# 6.34.0.2: Alignement description UserValves.API_PRIORITY sur l'ordre FLEX/STANDARD/PRIORITY (défaut FLEX).
 
 
 # ==============================================================================
@@ -60,6 +60,8 @@ from echo_constants import (
     ECHO_MODELS_REGISTRY, get_model_identity, get_generation_config,
     get_descending_cascade, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN,
     resolve_thinking_level, ECHO_THINKING_LIGHT_TASK,
+    ECHO_THINKING_POLICY_DEFAULT, ECHO_THINKING_POLICY_LITERAL,
+    can_auto_boost_thinking,
     AEC_REMINDERS,
     ECHO_TURN_CONTEXT,
     ECHO_CHANNEL_THINKING_LEVEL, ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
@@ -1005,9 +1007,12 @@ class Pipe:
             default="MODEL_ATHENA",
             description="Cible : plafond en AUTO, forcé en MANUAL."
         )
-        THINKING_POLICY: Literal["DEFAULT", "CUT", "BOOST", "MAX"] = Field(
-            default="DEFAULT",
-            description="Effort de réflexion de l'orchestrateur : DEFAULT (nominal), CUT (-1 cran), BOOST (+1 cran), MAX (maximum supporté)."
+        THINKING_POLICY: ECHO_THINKING_POLICY_LITERAL = Field(
+            default=ECHO_THINKING_POLICY_DEFAULT,
+            description=(
+                "Effort de réflexion de l'orchestrateur : AUTO (nominal + boost ponctuel sur le tour), "
+                "DEFAULT (nominal fixe), CUT (-1 cran fixe), BOOST (+1 cran fixe), MAX (maximum supporté)."
+            )
         )
         ENABLE_PAID_CREDITS: bool = Field(default=False, description="Autoriser les crédits Google One AI (OAuth2).")
         API_PRIORITY: API_SERVICE_TIER_LITERAL = Field(
@@ -1256,6 +1261,8 @@ class Pipe:
             is_auto = user_valves.COGNITIVE_MODE == "AUTO"
             selected_model = user_valves.COGNITIVE_MODEL
             last_model = orch.user_data_manager.get_last_active_model()
+            is_thinking_auto = (not chan_ctx) and (user_valves.THINKING_POLICY == "AUTO")
+            turn_thinking_boost = False
 
             # Reverse-lookup (Auto-heal SQLite)
             if last_model and last_model != "aucun" and last_model not in ECHO_MODELS_REGISTRY:
@@ -1268,14 +1275,16 @@ class Pipe:
                 if not _found_model:
                     last_model = MODEL_ZEPHYR  # Fallback sécurisé pour les orphelins
 
-            def _get_ui_display(model_key: str, is_fallback: bool = False) -> str:
+            def _get_ui_display(model_key: str, is_fallback: bool = False, boost: Optional[bool] = None) -> str:
                 config = ECHO_MODELS_REGISTRY.get(model_key, {})
                 ai_id = config.get("ai_studio_id")
+                eff_boost = turn_thinking_boost if boost is None else bool(boost)
                 eff_thinking = resolve_thinking_level(
                     model_key,
                     override_thinking=ECHO_CHANNEL_THINKING_LEVEL if chan_ctx else None,
                     thinking_policy=None if chan_ctx else user_valves.THINKING_POLICY,
                     is_fallback_cascade=is_fallback,
+                    turn_thinking_boost=eff_boost,
                 )
                 eff_priority = (
                     getattr(user_valves, "API_PRIORITY", None) or API_SERVICE_TIER_DEFAULT
@@ -1294,8 +1303,13 @@ class Pipe:
                 target_model = (last_model or MODEL_ZEPHYR) if is_auto else selected_model
                 saved_turn_origin = orch.user_data_manager.state_manager.get_session_setting("turn_origin_model")
                 origine_model = saved_turn_origin if saved_turn_origin else (last_model or "aucun")
+                saved_boost = orch.user_data_manager.state_manager.get_session_setting("turn_thinking_boost")
+                turn_thinking_boost = bool(
+                    is_thinking_auto and str(saved_boost or "").strip().lower() in ("1", "true", "boost")
+                )
             elif is_auto:
                 # Nouveau tour utilisateur : Calcul normal de la cible et fixation du Verrou de Tour
+                turn_thinking_boost = False
                 ceiling = selected_model
                 if last_model and last_model != "aucun":
                     # Clamping dynamique via la hiérarchie du SSOT
@@ -1315,10 +1329,13 @@ class Pipe:
                     await events.status(f"🧠  Initialisation de session ({_get_ui_display(MODEL_ZEPHYR)})...")
                 # Enregistrement du Verrou de Tour pour les sous-tours d'outils subséquents
                 orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", origine_model)
+                orch.user_data_manager.state_manager.save_session_setting("turn_thinking_boost", "0")
             else:
+                turn_thinking_boost = False
                 target_model = selected_model
                 origine_model = last_model if last_model else "aucun"
                 orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", origine_model)
+                orch.user_data_manager.state_manager.save_session_setting("turn_thinking_boost", "0")
                 await events.status(f"Model Fixé : {_get_ui_display(target_model)}")
 
             # L'origine est passée à l'Orchestrateur pour la résolution des placeholders
@@ -1399,6 +1416,7 @@ class Pipe:
                     is_fallback_cascade=is_fallback_cascade,
                     include_thoughts=True,
                     thinking_policy=None if chan_ctx else user_valves.THINKING_POLICY,
+                    turn_thinking_boost=turn_thinking_boost,
                 )
                 if chan_ctx:
                     gen_config["maxOutputTokens"] = ECHO_CHANNEL_MAX_OUTPUT_TOKENS
@@ -1412,49 +1430,87 @@ class Pipe:
                 raw_tools = filter_tools_for_channel(body.get("tools"), chan_ctx) if chan_ctx else body.get("tools")
                 tools = convert_owui_tools(raw_tools, model_policy)
 
-                # --- [NOUVEAU] INJECTION OUTIL CHANGEMENT COGNITIF (BIDIRECTIONNEL) ---
-                if is_auto:
-                    target_identity = get_model_identity(target_model)
-                    failed_identities = {get_model_identity(fm) for fm in failed_models_this_turn}
-                    menu_escalade = [
-                        m for m in allowed_for_policy
-                        if m != target_identity and m not in failed_identities
-                    ]
+                # --- [NOUVEAU] INJECTION OUTIL CHANGEMENT COGNITIF (BIDIRECTIONNEL + BOOST THINKING) ---
+                target_identity = get_model_identity(target_model)
+                failed_identities = {get_model_identity(fm) for fm in failed_models_this_turn}
+                menu_escalade = (
+                    [m for m in allowed_for_policy if m != target_identity and m not in failed_identities]
+                    if is_auto else []
+                )
+                can_boost_current = (
+                    is_thinking_auto
+                    and (not turn_thinking_boost)
+                    and can_auto_boost_thinking(target_identity)
+                )
 
+                if menu_escalade or can_boost_current:
+                    desc_ncl = (
+                        "Outil de transition cognitive dynamique exécutant le Protocole PCD "
+                        "(le niveau actuel est exclu de l'enum `niveau_requis`).\n\n"
+                        "**Exclusivité d'appel d'outil** : Le Modèle doit circonscrire l'appel à `new_cognitive_level` "
+                        "au sein d'un appel isolé de tout autre appel parallèle à un autre outil."
+                    )
+                    if can_boost_current:
+                        desc_ncl += (
+                            "\n**Boost Thinking (`thinking='boost'`)** : Valable uniquement pour le tour Utilisateur courant "
+                            "(retour automatique au niveau nominal au tour suivant ; ne PAS rappeler cet outil pour redescendre l'effort). "
+                            "Privilégier `thinking='boost'` sans changer de modèle lorsque le palier actif suffit mais exige un raisonnement plus profond "
+                            "(préserve le cache et le coût input). Toute escalade vers un modèle supérieur s'effectue prioritairement en `thinking='default'`."
+                        )
+
+                    props_ncl = {}
                     if menu_escalade:
-                        escalation_tool = {
-                            "name": "new_cognitive_level",
+                        props_ncl["niveau_requis"] = {
+                            "type": "string",
+                            "enum": menu_escalade,
                             "description": (
-                                "Outil de transition cognitive dynamique exécutant le Protocole PCD (le niveau actuel est exclu de l'enum `niveau_requis`).\n\n"
-                                "**Exclusivité d'appel d'outil** : Le Modèle doit circonscrire l'appel à `new_cognitive_level` au sein d'un appel isolé de tout autre appel parallèle à un autre outil."
+                                "Modèle cognitif cible. Optionnel si `thinking='boost'` est demandé sur le modèle actif."
+                                if can_boost_current else
+                                "Identifiant du modèle cognitif cible requis dans le contexte actuel."
                             ),
-                            "parameters": {
-                                "type": "object",
-                                "properties": {
-                                    "niveau_requis": {
-                                        "type": "string",
-                                        "enum": menu_escalade,
-                                        "description": "Identifiant du modèle cognitif cible requis dans le contexte actuel.",
-                                    },
-                                    "plan_de_transfert": {
-                                        "type": "string",
-                                        "description": (
-                                            "Plan de relais Markdown à haut SNR transmis au niveau cible. DOIT structurer : "
-                                            "1) Objectif, 2) Analyse de l'état courant, 3) Amorce de stratégie, 4) Contraintes repérées."
-                                        ),
-                                    },
-                                    "raison": {
-                                        "type": "string",
-                                        "description": "Justification synthétique du changement de niveau cognitif.",
-                                    },
-                                },
-                                "required": ["niveau_requis", "plan_de_transfert"],
-                            },
                         }
-                        if not tools:
-                            tools = [{"functionDeclarations": []}]
-                        decl_key = "functionDeclarations" if "functionDeclarations" in tools[0] else "function_declarations"
-                        tools[0][decl_key].append(escalation_tool)
+                    if can_boost_current:
+                        props_ncl["thinking"] = {
+                            "type": "string",
+                            "enum": ["default", "boost"] if menu_escalade else ["boost"],
+                            "description": (
+                                "Effort de réflexion pour le tour courant uniquement (défaut 'default'). "
+                                "Réserver 'boost' (+1 cran plafonné à high, coût/latence ~2×) aux raisonnements denses, "
+                                "débogages non triviaux ou vérifications critiques."
+                            ),
+                        }
+                    props_ncl["plan_de_transfert"] = {
+                        "type": "string",
+                        "description": (
+                            "Plan de relais Markdown à haut SNR transmis au niveau cible. DOIT structurer : "
+                            "1) Objectif, 2) Analyse de l'état courant, 3) Amorce de stratégie, 4) Contraintes repérées."
+                        ),
+                    }
+                    props_ncl["raison"] = {
+                        "type": "string",
+                        "description": "Justification synthétique du changement cognitif ou du boost de réflexion.",
+                    }
+
+                    if menu_escalade and not can_boost_current:
+                        req_fields = ["niveau_requis", "plan_de_transfert"]
+                    elif menu_escalade and can_boost_current:
+                        req_fields = ["plan_de_transfert"]
+                    else:
+                        req_fields = ["thinking", "plan_de_transfert"]
+
+                    escalation_tool = {
+                        "name": "new_cognitive_level",
+                        "description": desc_ncl,
+                        "parameters": {
+                            "type": "object",
+                            "properties": props_ncl,
+                            "required": req_fields,
+                        },
+                    }
+                    if not tools:
+                        tools = [{"functionDeclarations": []}]
+                    decl_key = "functionDeclarations" if "functionDeclarations" in tools[0] else "function_declarations"
+                    tools[0][decl_key].append(escalation_tool)
 
                 if tools:
                     payload["tools"] = tools
@@ -1549,66 +1605,117 @@ class Pipe:
                     )
 
                 # --- [NOUVEAU] GESTION DE LA CASCADE ---
-                if is_auto and proc.escalation_requested:
+                if (is_auto or is_thinking_auto) and proc.escalation_requested:
                     req = proc.escalation_requested
                     target_req = req.get("niveau_requis")
+                    raw_thinking = req.get("thinking")
+                    thinking_req = str(raw_thinking).strip().lower() if raw_thinking is not None else "default"
 
-                    # Mapping explicite pour gérer la montée ET la redescente
-                    new_target = get_model_identity(target_req)
-
-                    if not new_target or new_target == "UNKNOWN":
+                    if thinking_req not in ("default", "boost"):
                         sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                        valid_choices = ", ".join(allowed_for_policy)
-                        # Signalement d'erreur de paramètre au modèle actuel
                         context.append({
                             "role": "model",
                             "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
                         })
                         context.append({
                             "role": "user",
-                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "message": f"ERREUR : Niveau '{target_req}' inconnu. Le Modèle DOIT choisir parmi {valid_choices}."}, "id": sys_tc_id}}]
+                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "message": f"ERREUR : Effort '{raw_thinking}' inconnu. Choisir 'default' ou 'boost'."}, "id": sys_tc_id}}]
                         })
                         continue
 
-                    # Vérification des droits (Valve)
-                    if new_target not in allowed_for_policy:
-                        await events.status(f"⚠️  Transfert vers {new_target} refusé (Plafond {selected_model}).")
+                    if thinking_req == "boost" and not is_thinking_auto:
                         sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                        # Signalement de refus au modèle actuel
                         context.append({
                             "role": "model",
                             "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
                         })
                         context.append({
                             "role": "user",
-                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": target_req, "model_used": target_model, "warning": f"{target_req} unavailable (policy)", "message": f"Transfert vers {target_req} refusé. Le Modèle DOIT traiter la requête avec {target_model}."}, "id": sys_tc_id}}]
-                        })
-                        continue  # On reboucle avec le MÊME target_model
-
-                    if new_target == target_model:
-                        sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                        await events.status(f"⚠️ï¸  Auto-transfert annulé ({target_req}).")
-                        context.append({
-                            "role": "model",
-                            "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
-                        })
-                        context.append({
-                            "role": "user",
-                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": target_req, "model_used": target_model, "warning": "Déjà sur le modèle", "message": f"ERREUR : Le système est déjà sur le modèle {target_req}. Le Modèle DOIT poursuivre sa tâche."}, "id": sys_tc_id}}]
+                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_used": target_model, "message": f"Boost Thinking indisponible (politique active : {user_valves.THINKING_POLICY}). Le Modèle DOIT traiter la requête avec {target_model}."}, "id": sys_tc_id}}]
                         })
                         continue
 
-                    await events.status(f"🚀 Transfert cognitif vers {_get_ui_display(new_target)}...")
+                    if not target_req or not str(target_req).strip():
+                        new_target = target_model
+                        effective_target_req = target_model
+                    else:
+                        # Mapping explicite pour gérer la montée ET la redescente
+                        new_target = get_model_identity(target_req)
+                        effective_target_req = target_req
+
+                        if not new_target or new_target == "UNKNOWN":
+                            sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
+                            valid_choices = ", ".join(allowed_for_policy)
+                            # Signalement d'erreur de paramètre au modèle actuel
+                            context.append({
+                                "role": "model",
+                                "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
+                            })
+                            context.append({
+                                "role": "user",
+                                "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "message": f"ERREUR : Niveau '{target_req}' inconnu. Le Modèle DOIT choisir parmi {valid_choices}."}, "id": sys_tc_id}}]
+                            })
+                            continue
+
+                        if not is_auto and new_target != target_model:
+                            await events.status(f"⚠️  Transfert vers {new_target} refusé (Mode MANUAL).")
+                            sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
+                            context.append({
+                                "role": "model",
+                                "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
+                            })
+                            context.append({
+                                "role": "user",
+                                "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": target_req, "model_used": target_model, "warning": "Mode MANUAL", "message": f"Mode MANUAL actif sur {target_model} : changement de modèle refusé."}, "id": sys_tc_id}}]
+                            })
+                            continue
+
+                        # Vérification des droits (Valve)
+                        if new_target not in allowed_for_policy:
+                            await events.status(f"⚠️  Transfert vers {new_target} refusé (Plafond {selected_model}).")
+                            sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
+                            # Signalement de refus au modèle actuel
+                            context.append({
+                                "role": "model",
+                                "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
+                            })
+                            context.append({
+                                "role": "user",
+                                "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": target_req, "model_used": target_model, "warning": f"{target_req} unavailable (policy)", "message": f"Transfert vers {target_req} refusé. Le Modèle DOIT traiter la requête avec {target_model}."}, "id": sys_tc_id}}]
+                            })
+                            continue  # On reboucle avec le MÊME target_model
+
+                    new_boost = bool(thinking_req == "boost" and is_thinking_auto and can_auto_boost_thinking(new_target))
+
+                    if new_target == target_model and new_boost == turn_thinking_boost:
+                        sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
+                        await events.status(f"⚠️  Auto-transfert annulé ({effective_target_req}).")
+                        context.append({
+                            "role": "model",
+                            "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
+                        })
+                        context.append({
+                            "role": "user",
+                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": effective_target_req, "model_used": target_model, "warning": "Déjà au niveau demandé", "message": f"ERREUR : Le système est déjà sur {target_model} au même niveau d'effort. Le Modèle DOIT poursuivre sa tâche."}, "id": sys_tc_id}}]
+                        })
+                        continue
+
+                    is_same_model = (new_target == target_model)
+                    if is_same_model:
+                        await events.status(f"🚀 Instant Boost Thinking sur {_get_ui_display(new_target, boost=new_boost)}...")
+                    else:
+                        await events.status(f"🚀 Transfert cognitif vers {_get_ui_display(new_target, boost=new_boost)}...")
 
                     if proc.captured_sig:
                         orch.user_data_manager.save_call_bridge(f"esc-{secrets.token_hex(4)}", proc.captured_sig, "new_cognitive_level", req, message_id=suture_msg_id)
 
                     plan_md = req.get("plan_de_transfert", "Exécution du relais.")
 
-                    # 1. Mutation Chirurgicale de l'identité dans le contexte
-                    orch._mutate_context_identity(context, new_target, target_model)
-                    # Mise à jour du Verrou de Tour : l'ancien modèle devient l'origine scellée pour la suite du tour
-                    orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", target_model)
+                    if not is_same_model:
+                        # 1. Mutation Chirurgicale de l'identité dans le contexte (uniquement si changement de modèle)
+                        orch._mutate_context_identity(context, new_target, target_model)
+                        # Mise à jour du Verrou de Tour : l'ancien modèle devient l'origine scellée pour la suite du tour
+                        orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", target_model)
 
                     # 2. Suture Sémantique (Relais Protocolé avec réinjection signée du texte précédent)
                     sig_to_apply = proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION
@@ -1639,10 +1746,14 @@ class Pipe:
                     # Structure status alignée sur wrap_tool_output (KEYs uniquement)
                     escalation_status = {
                         "status": "success",
-                        "model_requested": target_req,
-                        "model_used": target_req,  # À ce stade l'escalade est approuvée (clamping fait en amont)
+                        "model_requested": effective_target_req,
+                        "model_used": new_target,
+                        "thinking": "boost" if new_boost else "default",
                     }
-                    msg = f"Transfert effectué vers {target_req}."
+                    if is_same_model:
+                        msg = f"Boost Thinking activé sur {new_target} pour ce tour."
+                    else:
+                        msg = f"Transfert effectué vers {new_target}" + (" (avec Boost Thinking)." if new_boost else ".")
                     if proc.accumulated_text and proc.accumulated_text.strip():
                         msg += (
                             " Le préambule textuel précédent a déjà été affiché à l'Utilisateur : "
@@ -1671,6 +1782,8 @@ class Pipe:
                     orch.user_data_manager.save_session_setting("last_model_id", target_model)
                     applied_model = new_target
                     is_fallback_cascade = False
+                    turn_thinking_boost = new_boost
+                    orch.user_data_manager.state_manager.save_session_setting("turn_thinking_boost", "1" if new_boost else "0")
                     continue
                 else:
                     # [NOUVEAU] INDEXATION FINALE (SUTURE)

@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.34.0.2
+version: 6.36.6.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.36.6.1: Retrait xhigh de MODEL_ATHENA (15 couples), ajout ECHO_THINKING_POLICIES AUTO (défaut), can_auto_boost_thinking et turn_thinking_boost dans resolve_thinking_level/get_generation_config.
 # 6.34.0.2: Priorité API par défaut passée à FLEX et ordre API_SERVICE_TIER_LITERAL aligné sur FLEX/STANDARD/PRIORITY.
 # 6.34.0.1: Ajout des constantes SSOT de priorité API (API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_SETTING_KEY, API_SERVICE_TIER_LITERAL, ECHO_API_SERVICE_TIERS) et du traducteur resolve_api_service_tier.
 # 6.33.1.1: Effort de réflexion configurable (supported_thinking_levels, défaut "medium" Athena/Prometheus/Apollo, ECHO_MODEL_THINKING_LITERAL/ENUM/SET, parse_model_thinking_spec, resolve_thinking_level et constantes ECHO_THINKING_*).
 # 6.33.0.1: Restriction CODEX_TRANSFER_SOURCES à main/generated/sandbox/files (exclusion plans et browserviews).
-# 6.32.3.1: Ajout de delegate_to_new_chat dans DELEGATE_AGENT_BLACKLIST.
 
 import os
 import json
@@ -471,7 +471,9 @@ AEC_REMINDERS = [
 
 
 ECHO_THINKING_LEVELS_ORDER: tuple[str, ...] = ("minimal", "low", "medium", "high", "xhigh")
-ECHO_THINKING_POLICIES: tuple[str, ...] = ("DEFAULT", "CUT", "BOOST", "MAX")
+ECHO_THINKING_POLICIES: tuple[str, ...] = ("AUTO", "DEFAULT", "CUT", "BOOST", "MAX")
+ECHO_THINKING_POLICY_DEFAULT: str = "AUTO"
+ECHO_THINKING_POLICY_LITERAL = Literal.__getitem__(ECHO_THINKING_POLICIES)
 
 # Constantes sémantiques SSOT des surcharges statiques internes
 ECHO_THINKING_FAST_UTILITY: str = "minimal"
@@ -489,7 +491,7 @@ ECHO_MODELS_REGISTRY = {
         "ai_studio_id": "gemini-4-carbon",
         "ca_model_id":  "gemini-4-carbon-high",
         "hierarchy": 3,
-        "supported_thinking_levels": ("low", "medium", "high", "xhigh"),
+        "supported_thinking_levels": ("low", "medium", "high"),
         "generationConfig": {
             "maxOutputTokens": 65535,
             "thinkingConfig": {"thinkingLevel": "medium"}
@@ -657,6 +659,7 @@ def resolve_thinking_level(
     override_thinking: Optional[str] = None,
     thinking_policy: Optional[str] = None,
     is_fallback_cascade: bool = False,
+    turn_thinking_boost: bool = False,
 ) -> Optional[str]:
     """Résout le thinkingLevel effectif selon le SSOT, la politique utilisateur et les cascades."""
     registry = globals().get("ECHO_MODELS_REGISTRY", {})
@@ -672,7 +675,12 @@ def resolve_thinking_level(
     if supported and thinking_policy:
         pol = str(thinking_policy).strip().upper()
         idx = supported.index(lvl)
-        if pol == "CUT":
+        if pol == "AUTO":
+            if turn_thinking_boost:
+                # Boost ponctuel plafonné strictement à "high" (jamais "xhigh" en auto)
+                cap_idx = supported.index("high") if "high" in supported else len(supported) - 1
+                lvl = supported[min(cap_idx, idx + 1)]
+        elif pol == "CUT":
             lvl = supported[max(0, idx - 1)]
         elif pol == "BOOST":
             lvl = supported[min(len(supported) - 1, idx + 1)]
@@ -686,12 +694,20 @@ def resolve_thinking_level(
     return lvl
 
 
+def can_auto_boost_thinking(model_key: str) -> bool:
+    """Retourne True si le modèle peut monter d'un cran (plafonné à 'high') en politique AUTO."""
+    base = resolve_thinking_level(model_key, thinking_policy="AUTO", turn_thinking_boost=False)
+    boosted = resolve_thinking_level(model_key, thinking_policy="AUTO", turn_thinking_boost=True)
+    return bool(base and boosted and boosted != base)
+
+
 def get_generation_config(
     model_key: str = "MODEL_ZEPHYR",
     override_thinking: Optional[str] = None,
     is_fallback_cascade: bool = False,
     include_thoughts: Optional[bool] = None,
     thinking_policy: Optional[str] = None,
+    turn_thinking_boost: bool = False,
 ) -> dict:
     """
     Extrait le generationConfig depuis le SSOT.
@@ -707,6 +723,7 @@ def get_generation_config(
             override_thinking=override_thinking,
             thinking_policy=thinking_policy,
             is_fallback_cascade=is_fallback_cascade,
+            turn_thinking_boost=turn_thinking_boost,
         )
         if lvl is not None:
             base_gen["thinkingConfig"]["thinkingLevel"] = lvl

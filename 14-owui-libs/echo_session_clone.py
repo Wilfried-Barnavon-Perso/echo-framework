@@ -3,16 +3,16 @@
 """
 title: ECHO Session Clone & Migration Engine
 author: Wilfried BARNAVON
-version: 6.24.6.1
+version: 6.36.6.1
 description: Moteur partagé de duplication atomique des conteneurs de session ECHO (Clone, Fork et Migration).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.36.6.1: Purge de turn_thinking_boost lors du clonage, fork partiel et reprise de session.
 # 6.24.6.1: Purge des ressources volatiles 'terminal' lors du clonage, fork partiel ou reprise de session.
 # 6.21.12.1: Élagage des bornes context_checkpoint via prune_checkpoint_payload(cutoff_ts, live_msg_ids) dans sync_cloned_session.
 # 6.18.23.1: Durcissement SQLite WAL/NORMAL/busy_timeout via echo_db_schema.open_db(..., require_version=False) et réapplication WAL post-backup sur new_db dans backup_session_db.
 # 6.14.2.2: Retrait du ré-ancrage obsolète de echo_settings['wm_state'] dans reassign_session_ids et inclusion de tools_output/ dans duplicate_session_domains et _prune_domain_files_to_cutoff.
-# 6.13.1.1: Réécriture de echo_resources.metadata dans reassign_session_ids et ajout de _prune_transient_browserviews_on_clone (transfert retained uniquement lors du clone/resume).
 
 from contextlib import closing
 import asyncio
@@ -271,7 +271,7 @@ def purge_conversational_state(cur: sqlite3.Cursor) -> None:
         cur.execute(
             "DELETE FROM echo_settings WHERE key IN ("
             "'context_stats', 'previous_context_stats', 'last_model_id', "
-            "'last_active_model', 'turn_origin_model', 'compaction_state', "
+            "'last_active_model', 'turn_origin_model', 'turn_thinking_boost', 'compaction_state', "
             "'context_checkpoint', 'wm_state') "
             "OR key LIKE 'aec_tier_%' OR key LIKE 'cascade_%'"
         )
@@ -921,7 +921,7 @@ def sync_cloned_session(
             )
             cur.execute(
                 "DELETE FROM echo_settings WHERE key IN "
-                "('context_stats', 'previous_context_stats', 'turn_origin_model')"
+                "('context_stats', 'previous_context_stats', 'turn_origin_model', 'turn_thinking_boost')"
             )
             cur.execute(
                 "SELECT value, updated_at FROM echo_settings WHERE key = 'context_checkpoint'"
