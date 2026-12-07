@@ -3,13 +3,13 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.36.6.2
+version: 6.36.6.3
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.36.6.2: Politique THINKING_POLICY="AUTO" par défaut, paramètre dynamique thinking="default"|"boost" sur new_cognitive_level (AUTO et MANUAL+AUTO), verrou de tour turn_thinking_boost et événement UI 🚀 Instant Boost Thinking.
+# 6.36.6.3: Politique THINKING_POLICY="AUTO" par défaut, paramètre dynamique thinking="default"|"boost" sur new_cognitive_level (AUTO et MANUAL+AUTO, schéma tools immuable pendant le boost), verrou de tour turn_thinking_boost et événement UI 🚀 Instant Boost Thinking.
 # 6.36.5.1: Séparation des flux reasoning_content par "\n\n---\n\n" lors des transitions inter-cascades dans Pipe.pipe lorsque le bloc de réflexion précédent est resté ouvert.
 # 6.35.5.1: Lecture légère de chat.meta via Chats.get_chat_metadata_by_id dans tags_generation.
 # 6.35.4.1: Affichage de la priorité API (user_valves.API_PRIORITY en minuscules) dans _get_ui_display (MODEL_* [ai_id · eff_thinking - priority]).
@@ -1437,11 +1437,7 @@ class Pipe:
                     [m for m in allowed_for_policy if m != target_identity and m not in failed_identities]
                     if is_auto else []
                 )
-                can_boost_current = (
-                    is_thinking_auto
-                    and (not turn_thinking_boost)
-                    and can_auto_boost_thinking(target_identity)
-                )
+                can_boost_current = is_thinking_auto and can_auto_boost_thinking(target_identity)
 
                 if menu_escalade or can_boost_current:
                     desc_ncl = (
@@ -1488,7 +1484,11 @@ class Pipe:
                     }
                     props_ncl["raison"] = {
                         "type": "string",
-                        "description": "Justification synthétique du changement cognitif ou du boost de réflexion.",
+                        "description": (
+                            "Justification synthétique du changement cognitif ou du boost de réflexion."
+                            if can_boost_current else
+                            "Justification synthétique du changement de niveau cognitif."
+                        ),
                     }
 
                     if menu_escalade and not can_boost_current:
@@ -1687,16 +1687,26 @@ class Pipe:
 
                     new_boost = bool(thinking_req == "boost" and is_thinking_auto and can_auto_boost_thinking(new_target))
 
-                    if new_target == target_model and new_boost == turn_thinking_boost:
+                    if new_target == target_model and (new_boost == turn_thinking_boost or not new_boost):
                         sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                        await events.status(f"⚠️  Auto-transfert annulé ({effective_target_req}).")
+                        is_manual_downscale = bool(turn_thinking_boost and not new_boost)
+                        await events.status(
+                            f"⚠️  Redescente intra-modèle refusée ({target_model})."
+                            if is_manual_downscale else
+                            f"⚠️  Auto-transfert annulé ({effective_target_req})."
+                        )
+                        err_msg = (
+                            f"ERREUR : Le retour au niveau nominal sur {target_model} est automatique au tour Utilisateur suivant. Le Modèle DOIT poursuivre sa tâche sans appeler `new_cognitive_level`."
+                            if is_manual_downscale else
+                            f"ERREUR : Le système est déjà sur {target_model} au même niveau d'effort. Le Modèle DOIT poursuivre sa tâche."
+                        )
                         context.append({
                             "role": "model",
                             "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
                         })
                         context.append({
                             "role": "user",
-                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": effective_target_req, "model_used": target_model, "warning": "Déjà au niveau demandé", "message": f"ERREUR : Le système est déjà sur {target_model} au même niveau d'effort. Le Modèle DOIT poursuivre sa tâche."}, "id": sys_tc_id}}]
+                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": effective_target_req, "model_used": target_model, "warning": "Déjà au niveau demandé", "message": err_msg}, "id": sys_tc_id}}]
                         })
                         continue
 

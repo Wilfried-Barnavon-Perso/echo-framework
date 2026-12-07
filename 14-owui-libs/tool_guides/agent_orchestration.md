@@ -1,6 +1,6 @@
 ---
 domain_id: agent_orchestration
-version: 6.36.6.1
+version: 6.36.6.2
 updated_at: 2026-12-07
 name: Orchestration Multi-Agents, Sous-Agents Autonomes, Data Broker & Skills
 description: Délégation par tranches supervisées (delegate_to_agent), pilotage unifié (control_subagents), Table Ronde Delphi (consult_council), Phalange Multi-Niveaux (consult_phalanx), Data Broker, gestion des Skills et routage cognitif.
@@ -37,7 +37,7 @@ keywords: [agent, sous-agent, délégation, tranche, checkpoint, council, table_
 - La Vanne **`Thinking Policy`** de l'Orchestrateur principal ne s'applique pas aux Sous-Agents (ceux-ci utilisent explicitement le suffixe `:level` fourni ou, à défaut, le niveau nominal du modèle).
 - **Effort de réflexion de l'Orchestrateur principal (`Thinking Policy` & `new_cognitive_level`)** :
   - `Thinking Policy` gouverne exclusivement l'Orchestrateur principal (jamais les Sous-Agents) : **`AUTO`** (défaut : démarre au niveau nominal et autorise un Boost Thinking ponctuel sur le tour courant), **`DEFAULT`** (nominal fixe), **`CUT`** (`-1` cran fixe), **`BOOST`** (`+1` cran fixe) ou **`MAX`** (maximum supporté fixe).
-  - En politique **`AUTO`**, lorsque le palier actif peut monter d'un cran vers `high` (`MODEL_APOLLO` ou `MODEL_PROMETHEUS` ou `MODEL_ATHENA`, et uniquement s'il n'est pas déjà boosté), `new_cognitive_level` expose `thinking` (`"default"` | `"boost"`, plafonné strictement à `high`, jamais `xhigh`, actif également si `COGNITIVE_MODE="MANUAL"`). Ce Boost Thinking est **strictement borné au tour Utilisateur courant** (persiste sur les sous-tours d'outils du même tour puis revient automatiquement au nominal au tour suivant — ne jamais rappeler l'outil pour redescendre).
+  - En politique **`AUTO`**, lorsque le palier actif peut monter d'un cran vers `high` (`MODEL_APOLLO` ou `MODEL_PROMETHEUS` ou `MODEL_ATHENA`), `new_cognitive_level` expose `thinking` (`"default"` | `"boost"`, plafonné strictement à `high`, jamais `xhigh`, actif également si `COGNITIVE_MODE="MANUAL"`, et maintenu dans le schéma sur tout le tour pour préserver le cache). Ce Boost Thinking est **strictement borné au tour Utilisateur courant** (persiste sur les sous-tours d'outils du même tour puis revient automatiquement au nominal au tour suivant — ne jamais rappeler l'outil pour redescendre).
   - **Règle d'arbitrage Boost intra-modèle vs Escalade de modèle** :
     - **Boost intra-modèle** (`thinking="boost"` sans `niveau_requis`) : à privilégier sur `MODEL_APOLLO` (`medium → high`, +10 pts d'indice en préservant le Prompt Cache et un coût input 2× moindre que `MODEL_PROMETHEUS`) lorsque le palier actif suffit mais exige un raisonnement plus dense ou un débogage ciblé.
     - **Escalade de modèle** (`niveau_requis` supérieur en `thinking="default"`) : à privilégier lorsque la complexité relève structurellement du palier supérieur (architecture multi-composants / orchestration → `MODEL_PROMETHEUS` ; raisonnement formel / audit critique → `MODEL_ATHENA`). Ne cumuler changement de modèle et `thinking="boost"` qu'en impasse avérée.
