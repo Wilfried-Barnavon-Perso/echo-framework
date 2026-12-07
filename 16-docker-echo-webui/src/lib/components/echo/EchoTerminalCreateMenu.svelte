@@ -1,7 +1,9 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
 	import { browser } from '$app/environment';
-	import { onMount } from 'svelte';
+	import { getContext, onMount } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import Icon from '$lib/components/chat/FileNav/Icon.svelte';
 	import HotkeyHint from '$lib/components/common/HotkeyHint.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
@@ -20,6 +22,8 @@
 	export let disabledReason = '';
 	export let onCreate: (opts?: EchoTerminalCreateOpts) => void = () => {};
 	export let onConfigureSsh: (() => void) | null = null;
+
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	const formatTarget = (item: EchoSshTargetItem): string =>
 		`${item.user}@${item.host}:${item.port}`;
@@ -50,7 +54,7 @@
 			on:click={() => onCreate({ mode: 'local' })}
 		>
 			<Icon name="terminal" size={14} />
-			<span>Console locale</span>
+			<span>{$i18n.t('echo.terminal.local_console')}</span>
 		</button>
 		{#if $echoSshTargets.length > 0}
 			{#each $echoSshTargets as targetItem (targetItem.account_id)}
@@ -75,7 +79,7 @@
 				on:click={onConfigureSsh}
 			>
 				<Icon name="terminal" size={14} />
-				<span>Console SSH…</span>
+				<span>{$i18n.t('echo.terminal.ssh_console_ellipsis')}</span>
 			</button>
 		{/if}
 	{/if}
@@ -85,7 +89,7 @@
 		on:click={() => onCreate({ mode: 'local' })}
 	>
 		<Icon name="terminal" size={14} />
-		<span class="flex-1 text-start">Nouvelle console locale</span>
+		<span class="flex-1 text-start">{$i18n.t('echo.terminal.new_local_console')}</span>
 		<HotkeyHint name="newTerminal" className="ms-auto" />
 	</button>
 	{#if $echoSshTargets.length > 0}
@@ -96,7 +100,7 @@
 				on:click={() => onCreate(createSshPayload(targetItem))}
 			>
 				<Icon name="terminal" size={14} />
-				<span class="truncate text-start">Console SSH · {targetItem.account_id}</span>
+				<span class="truncate text-start">{$i18n.t('echo.terminal.ssh_console_target', { account: targetItem.account_id })}</span>
 				<span class="text-[11px] text-gray-400 ms-auto truncate max-w-28">
 					{targetItem.user}@{targetItem.host}
 				</span>
@@ -108,8 +112,8 @@
 				on:click={onConfigureSsh}
 			>
 				<Icon name="terminal" size={14} />
-				<span class="flex-1 text-start">Configurer un hôte SSH…</span>
-				<span class="text-[11px] text-gray-400 ms-auto">Espace de travail</span>
+				<span class="flex-1 text-start">{$i18n.t('echo.terminal.configure_ssh_host')}</span>
+				<span class="text-[11px] text-gray-400 ms-auto">{$i18n.t('echo.terminal.workspace_hint')}</span>
 			</button>
 		{/if}
 	{:else if onConfigureSsh}
@@ -118,8 +122,8 @@
 			on:click={onConfigureSsh}
 		>
 			<Icon name="terminal" size={14} />
-			<span class="flex-1 text-start">Nouvelle console SSH…</span>
-			<span class="text-[11px] text-amber-500 ms-auto">Configurer</span>
+			<span class="flex-1 text-start">{$i18n.t('echo.terminal.new_ssh_console')}</span>
+			<span class="text-[11px] text-amber-500 ms-auto">{$i18n.t('echo.terminal.configure_action')}</span>
 		</button>
 	{/if}
 {:else}

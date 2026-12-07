@@ -15,11 +15,11 @@ COPY routes /app/routes
 COPY templates /app/templates
 COPY server.py /app/server.py
 
-ENV TZ=Europe/Paris
+ENV TZ=UTC
 ENV PYTHONUNBUFFERED=1
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="6.18.6.1"
+LABEL version="6.37.0.1"
 LABEL description="ECHO User Manager (Self-Service Profile, Sessions & Data Export)"
 
 EXPOSE 3002

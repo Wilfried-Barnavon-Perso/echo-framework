@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Terminals Router
 author: Wilfried BARNAVON
-version: 6.25.3.1
+version: 6.37.0.1
 description: Routeur FastAPI souverain pour la gestion des sessions terminales PTY et cibles SSH (/echo/v1/terminals).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Localisation i18n via resolve_api_lang(request, user) et ajout de request: Request = None sur les routes.  # noqa: E501
 # 6.25.3.1: Propagation de l'erreur terminal_quota_exceeded en HTTP 429 Too Many Requests dans _raise_worker_http_error.
 # 6.24.6.1: Création du routeur souverain /echo/v1/terminals (SSH targets, liste, ouverture, verrouillage agent_locked exclusif et fermeture).
 
@@ -19,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +31,14 @@ from open_webui.models.chats import Chats
 
 ensure_echo_sys_path()
 try:
+    from echo_i18n import (  # type: ignore
+        ECHO_LOCALE_COOKIE_NAME,
+        get_default_locale,
+        normalize_lang,
+        resolve_request_lang,
+        resolve_user_locale_tz,
+        t,
+    )
     from echo_terminals import (  # type: ignore
         list_user_ssh_vault_targets_sync,
         worker_close_terminal,
@@ -42,6 +51,14 @@ except ImportError:
     local_libs = Path(__file__).resolve().parents[5] / "14-owui-libs"
     if local_libs.is_dir() and str(local_libs) not in sys.path:
         sys.path.insert(0, str(local_libs))
+    from echo_i18n import (  # type: ignore
+        ECHO_LOCALE_COOKIE_NAME,
+        get_default_locale,
+        normalize_lang,
+        resolve_request_lang,
+        resolve_user_locale_tz,
+        t,
+    )
     from echo_terminals import (  # type: ignore
         list_user_ssh_vault_targets_sync,
         worker_close_terminal,
@@ -50,6 +67,29 @@ except ImportError:
         worker_set_terminal_lock,
     )
     from echo_window_manager import get_window_manager  # type: ignore
+
+try:
+    from open_webui.echo.http_utils import resolve_api_lang  # type: ignore
+except ImportError:
+    def resolve_api_lang(request: Any = None, user: Any = None) -> str:
+        if request is not None:
+            cookies = getattr(request, "cookies", None) or {}
+            headers = getattr(request, "headers", None) or {}
+            cookie_val = cookies.get(ECHO_LOCALE_COOKIE_NAME) if hasattr(cookies, "get") else None
+            has_cookie = isinstance(cookie_val, str) and bool(cookie_val.strip())
+            has_accept = hasattr(headers, "items") and any(
+                isinstance(k, str) and k.lower() == "accept-language" and isinstance(v, str) and v.strip()
+                for k, v in headers.items()
+            )
+            if has_cookie or has_accept:
+                return resolve_request_lang(headers, cookies)
+        uid = getattr(user, "id", None) if user is not None else None
+        if uid is None and isinstance(user, dict):
+            uid = user.get("id")
+        if uid:
+            bcp47, _ = resolve_user_locale_tz(str(uid), None)
+            return normalize_lang(bcp47)
+        return normalize_lang(get_default_locale())
 
 log = logging.getLogger(__name__)
 
@@ -71,13 +111,14 @@ async def _verify_chat_access(
     user: Any,
     db: AsyncSession,
     write: bool = False,
+    lang: Optional[str] = None,
 ) -> str:
     """Valide l'identifiant de conversation et vérifie les droits d'accès read/write de l'utilisateur."""
     clean_chat_id = (chat_id or "").strip()
     if not clean_chat_id or clean_chat_id.startswith("local:"):
         raise HTTPException(
             status_code=400,
-            detail="Identifiant de conversation invalide ou temporaire.",
+            detail=t("echo.be.terminals.invalid_chat_id", lang),
         )
 
     permission: Literal["read", "write"] = "write" if write else "read"
@@ -90,7 +131,7 @@ async def _verify_chat_access(
     if not has_access:
         raise HTTPException(
             status_code=404,
-            detail="Conversation introuvable ou accès refusé.",
+            detail=t("echo.be.terminals.chat_not_found_or_denied", lang),
         )
     return clean_chat_id
 
@@ -109,9 +150,11 @@ def _raise_worker_http_error(res: dict[str, Any], default_msg: str) -> None:
 
 @router.get("/ssh-targets")
 async def get_ssh_targets(
+    request: Request = None,
     user=Depends(get_echo_verified_user),
 ) -> dict[str, Any]:
     """Liste les cibles SSH configurées dans l'Identity Vault sans exposer aucun secret."""
+    _ = request
     items = await asyncio.to_thread(list_user_ssh_vault_targets_sync, user.id)
     return {"items": items, "count": len(items)}
 
@@ -119,14 +162,16 @@ async def get_ssh_targets(
 @router.get("/{chat_id}")
 async def get_chat_terminals(
     chat_id: str,
+    request: Request = None,
     user=Depends(get_echo_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Liste les sessions terminales actives pour la conversation donnée."""
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=False)
+    lang = resolve_api_lang(request, user)
+    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=False, lang=lang)
     res = await worker_list_terminals(user.id, clean_chat_id)
     if res.get("status") == "error":
-        _raise_worker_http_error(res, "Erreur lors de la récupération des terminaux.")
+        _raise_worker_http_error(res, t("echo.be.terminals.list_error", lang))
     items = res.get("items") or []
     return {"items": items, "count": len(items)}
 
@@ -135,11 +180,13 @@ async def get_chat_terminals(
 async def post_open_terminal(
     chat_id: str,
     payload: OpenTerminalRequest,
+    request: Request = None,
     user=Depends(get_echo_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Ouvre une session terminale locale ou SSH et diffuse son état via Window Manager."""
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True)
+    lang = resolve_api_lang(request, user)
+    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
     res = await worker_open_terminal(
         user.id,
         clean_chat_id,
@@ -148,7 +195,7 @@ async def post_open_terminal(
         name=payload.name or "",
     )
     if res.get("status") == "error":
-        _raise_worker_http_error(res, "Erreur lors de l'ouverture du terminal.")
+        _raise_worker_http_error(res, t("echo.be.terminals.open_error", lang))
 
     session = res.get("session") or {}
     await get_window_manager().broadcast_terminal_state(
@@ -165,11 +212,13 @@ async def patch_terminal_lock(
     chat_id: str,
     session_id: str,
     payload: SetTerminalLockRequest,
+    request: Request = None,
     user=Depends(get_echo_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Seul point d'entrée autorisé pour modifier le verrou agent_locked d'un terminal."""
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True)
+    lang = resolve_api_lang(request, user)
+    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
     res = await worker_set_terminal_lock(
         user.id,
         clean_chat_id,
@@ -177,7 +226,7 @@ async def patch_terminal_lock(
         payload.agent_locked,
     )
     if res.get("status") == "error":
-        _raise_worker_http_error(res, "Erreur lors de la modification du verrou terminal.")
+        _raise_worker_http_error(res, t("echo.be.terminals.lock_error", lang))
 
     session = res.get("session") or {}
     await get_window_manager().broadcast_terminal_state(
@@ -193,11 +242,13 @@ async def patch_terminal_lock(
 async def delete_terminal_session(
     chat_id: str,
     session_id: str,
+    request: Request = None,
     user=Depends(get_echo_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Ferme une session terminale à la demande de l'utilisateur et diffuse la clôture."""
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True)
+    lang = resolve_api_lang(request, user)
+    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
     res = await worker_close_terminal(
         user.id,
         clean_chat_id,
@@ -205,7 +256,7 @@ async def delete_terminal_session(
         actor="user",
     )
     if res.get("status") == "error":
-        _raise_worker_http_error(res, "Erreur lors de la fermeture du terminal.")
+        _raise_worker_http_error(res, t("echo.be.terminals.close_error", lang))
 
     await get_window_manager().broadcast_terminal_state(
         user.id,

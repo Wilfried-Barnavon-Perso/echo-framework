@@ -4,16 +4,16 @@
 """
 title: ECHO AEC Manager
 author: Wilfried BARNAVON
-version: 6.32.2.1
+version: 6.37.0.1
 description: Composant système interne : ECHO AEC Manager.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Ajout du paramètre optionnel language dans EchoAEC.render_identity_context (<langue>).
 # 6.32.2.1: Ajout du paramètre optionnel deleted_from_vault dans record_resource_removal_event pour l'événement vault_file_deleted.  # noqa: E501
 # 6.26.10.1: Ajout de EchoAEC.record_resource_removal_event factorisé par resource_type/workspace et restriction de purge_orphaned_events à ("aec_directive",).  # noqa: E501
 # 6.21.7.1: Ajout de EchoAEC.render_voice_mode_directive pour l'injection SSOT de la modalité vocale directe bornée au tour courant.
 # 6.7.20.1: Ajout de EchoAEC.render_command_directive pour l'émission certifiée de <artifact id="AEC_commande"> (Priorité 4).
-# 6.6.3.1: Ajout du champ optionnel <genre> dans EchoAEC.render_identity_context.
 
 import time
 import uuid
@@ -249,7 +249,11 @@ class EchoAEC:
         return f'<artifact id="AEC_commande" source="{source}" command="{command_slash}">\n{directive_text.strip()}\n</artifact>\n\n'
 
     @staticmethod
-    def render_identity_context(name: str, gender: Optional[str] = None) -> str:
+    def render_identity_context(
+        name: str,
+        gender: Optional[str] = None,
+        language: Optional[str] = None,
+    ) -> str:
         """Génère la balise XML <artifact id="AEC_identite">."""
         genre_line = ""
         clean_gender = str(gender).strip() if gender is not None else ""
@@ -258,10 +262,15 @@ class EchoAEC:
                 clean_gender.upper(), clean_gender
             )
             genre_line = f"  <genre>{gender_label}</genre>\n"
+        lang_line = ""
+        clean_lang = str(language).strip() if language is not None else ""
+        if clean_lang:
+            lang_line = f"  <langue>{clean_lang}</langue>\n"
         return (
             f'<artifact id="AEC_identite">\n'
             f'  <utilisateur>{name}</utilisateur>\n'
             f'{genre_line}'
+            f'{lang_line}'
             f'</artifact>\n\n'
         )
 

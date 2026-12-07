@@ -1,6 +1,8 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-	import { onDestroy, onMount, tick } from 'svelte';
+	import { getContext, onDestroy, onMount, tick } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Markdown from '$lib/components/chat/Messages/Markdown.svelte';
@@ -35,9 +37,11 @@
 
 	export let chatId: string = '';
 
+	const i18n: Writable<i18nType> = getContext('i18n');
+
 	let currentChatId = '';
 	let crossReadChatId = '';
-	let currentChatTitle = 'Conversation actuelle';
+	let currentChatTitle = $i18n.t('echo.codex.current_chat');
 	let otherChats: EchoCodexChatEntry[] = [];
 	let workspaces = [
 		{ id: 'main', label: 'Main', writable: true, versioned: true },
@@ -84,15 +88,15 @@
 	].map((m) => ({ id: m.key, label: m.label }));
 
 	type QuickActionId = NonNullable<EchoCodexAiEditPayload['quick_action']>;
-	const QUICK_ACTIONS: Array<{ id: QuickActionId; label: string }> = [
-		{ id: 'shorter', label: '✂️ Raccourcir' },
-		{ id: 'longer', label: '📝 Développer' },
-		{ id: 'comment', label: '💬 Commenter' },
-		{ id: 'uncomment', label: '🧹 Décommenter' },
-		{ id: 'refactor', label: '♻️ Refactoriser' },
-		{ id: 'fix', label: '🐛 Corriger' },
-		{ id: 'tests', label: '🧪 Tests' },
-		{ id: 'optimize', label: '⚡ Optimiser' }
+	const QUICK_ACTIONS: Array<{ id: QuickActionId; icon: string; labelKey: string }> = [
+		{ id: 'shorter', icon: '✂️', labelKey: 'echo.codex.qa_shorter' },
+		{ id: 'longer', icon: '📝', labelKey: 'echo.codex.qa_longer' },
+		{ id: 'comment', icon: '💬', labelKey: 'echo.codex.qa_comment' },
+		{ id: 'uncomment', icon: '🧹', labelKey: 'echo.codex.qa_uncomment' },
+		{ id: 'refactor', icon: '♻️', labelKey: 'echo.codex.qa_refactor' },
+		{ id: 'fix', icon: '🐛', labelKey: 'echo.codex.qa_fix' },
+		{ id: 'tests', icon: '🧪', labelKey: 'echo.codex.qa_tests' },
+		{ id: 'optimize', icon: '⚡', labelKey: 'echo.codex.qa_optimize' }
 	];
 
 	let commitMessage = '';
@@ -141,7 +145,8 @@
 	$: canExportWorkspace = EXPORTABLE_CODEX_WORKSPACES.has(selectedWorkspace);
 	$: isCrossRead = Boolean(crossReadChatId && crossReadChatId !== chatId);
 	$: crossReadChatTitle = isCrossRead
-		? otherChats.find((c) => c.id === crossReadChatId)?.title || `Chat ${crossReadChatId.slice(0, 8)}`
+		? otherChats.find((c) => c.id === crossReadChatId)?.title ||
+			$i18n.t('echo.codex.chat_short', { id: crossReadChatId.slice(0, 8) })
 		: '';
 	$: currentWsObj = workspaces.find((w) => w.id === selectedWorkspace) || workspaces[0];
 	$: isWritable = currentWsObj.writable && !isCrossRead;
@@ -226,7 +231,7 @@
 	$: if (chatId && chatId !== currentChatId) {
 		currentChatId = chatId;
 		crossReadChatId = '';
-		currentChatTitle = 'Conversation actuelle';
+		currentChatTitle = $i18n.t('echo.codex.current_chat');
 		otherChats = [];
 		currentDirPath = '';
 		selectedPath = '';
@@ -471,7 +476,7 @@
 		try {
 			const res = await getEchoCodexChats(token, chatId);
 			if (seq !== chatsLoadSeq) return;
-			currentChatTitle = res?.current?.title || 'Conversation actuelle';
+			currentChatTitle = res?.current?.title || $i18n.t('echo.codex.current_chat');
 			otherChats = Array.isArray(res?.others) ? res.others : [];
 		} catch {
 			// Non bloquant
@@ -507,7 +512,7 @@
 			treeEntries = entries;
 		} catch (e: any) {
 			if (seq !== treeLoadSeq) return;
-			toast.error('Erreur de chargement Codex: ' + (e.message || ''));
+			toast.error($i18n.t('echo.codex.load_error', { message: e.message || '' }));
 		} finally {
 			if (seq === treeLoadSeq) {
 				loadingTree = false;
@@ -602,7 +607,7 @@
 			}
 		} catch (e: any) {
 			if (seq !== fileLoadSeq) return;
-			toast.error('Erreur lecture fichier: ' + (e.message || ''));
+			toast.error($i18n.t('echo.codex.read_file_error', { message: e.message || '' }));
 		} finally {
 			if (seq === fileLoadSeq) {
 				loadingFile = false;
@@ -613,7 +618,7 @@
 	const loadRevision = async (commitHash: string, targetIdx?: number) => {
 		if (!selectedPath || !commitHash) return;
 		if (isDirty && !isHistoryMode) {
-			if (!confirm('Des modifications non enregistrées seront perdues. Continuer ?')) {
+			if (!confirm($i18n.t('echo.codex.unsaved_changes_confirm'))) {
 				return;
 			}
 		}
@@ -640,7 +645,7 @@
 			applyLoadedFile(path, res, true, false, commitHash);
 		} catch (e: any) {
 			if (seq !== fileLoadSeq) return;
-			toast.error('Erreur chargement révision: ' + (e.message || ''));
+			toast.error($i18n.t('echo.codex.load_revision_error', { message: e.message || '' }));
 		} finally {
 			if (seq === fileLoadSeq) {
 				loadingFile = false;
@@ -686,7 +691,7 @@
 		if (currentExt === newExt.toLowerCase()) return;
 		const stem = dotIdx > 0 ? base.slice(0, dotIdx) : base;
 		const newPath = `${dir}${stem}${newExt}`;
-		if (!confirm(`Renommer « ${selectedPath} » en « ${newPath} » ?`)) return;
+		if (!confirm($i18n.t('echo.codex.rename_confirm', { oldPath: selectedPath, newPath }))) return;
 		const token = getEchoToken();
 		const targetCid = getEffectiveChatId();
 		if (!token || !targetCid) return;
@@ -695,10 +700,10 @@
 			await renameEchoCodex(token, targetCid, selectedWorkspace, selectedPath, newPath);
 			selectedPath = newPath;
 			manualLanguageOverride = '';
-			toast.success(`Renommé en ${newPath}`);
+			toast.success($i18n.t('echo.codex.rename_success', { path: newPath }));
 			await loadTree(currentDirPath);
 		} catch (e: any) {
-			toast.error('Échec renommage: ' + (e.message || ''));
+			toast.error($i18n.t('echo.codex.rename_error', { message: e.message || '' }));
 		} finally {
 			isMutating = false;
 		}
@@ -721,8 +726,8 @@
 			savedFileContent = fileContent;
 			toast.success(
 				currentWsObj.versioned
-					? 'Fichier enregistré et commité avec succès'
-					: 'Fichier enregistré avec succès'
+					? $i18n.t('echo.codex.save_commit_success')
+					: $i18n.t('echo.codex.save_success')
 			);
 			commitMessage = '';
 			await loadTree();
@@ -745,7 +750,7 @@
 				}
 			}
 		} catch (e: any) {
-			toast.error('Échec enregistrement: ' + (e.message || ''));
+			toast.error($i18n.t('echo.codex.save_error', { message: e.message || '' }));
 		} finally {
 			isSaving = false;
 		}
@@ -756,10 +761,12 @@
 		if (!canDeleteEntry(isDir) || !targetPath || isDeleting) return;
 		const confirmMsg =
 			selectedWorkspace === 'files'
-				? `Détacher le fichier « ${targetPath} » de cette conversation ?`
+				? $i18n.t('echo.codex.detach_confirm', { path: targetPath })
 				: selectedWorkspace === 'plans'
-					? `Confirmer la suppression définitive du plan « ${targetPath} » et de ses tâches associées ?`
-					: `Confirmer la suppression ${isDir ? 'du dossier' : 'du fichier'} « ${targetPath} » ?`;
+					? $i18n.t('echo.codex.delete_plan_confirm', { path: targetPath })
+					: isDir
+						? $i18n.t('echo.codex.delete_dir_confirm', { path: targetPath })
+						: $i18n.t('echo.codex.delete_file_confirm', { path: targetPath });
 		if (!confirm(confirmMsg)) return;
 		const token = getEchoToken();
 		const targetCid = getEffectiveChatId();
@@ -768,7 +775,13 @@
 		isDeleting = true;
 		try {
 			const res = await deleteEchoCodexFile(token, targetCid, selectedWorkspace, targetPath);
-			toast.success(selectedWorkspace === 'files' ? 'Fichier détaché de la conversation' : isDir ? 'Dossier supprimé' : 'Fichier supprimé');
+			toast.success(
+				selectedWorkspace === 'files'
+					? $i18n.t('echo.codex.detach_success')
+					: isDir
+						? $i18n.t('echo.codex.delete_dir_success')
+						: $i18n.t('echo.codex.delete_file_success')
+			);
 			const deletedList: string[] = Array.isArray(res?.deleted) ? res.deleted : [];
 			if (
 				selectedPath === targetPath ||
@@ -794,7 +807,7 @@
 			}
 			await loadTree(currentDirPath);
 		} catch (e: any) {
-			toast.error('Échec suppression: ' + (e.message || ''));
+			toast.error($i18n.t('echo.codex.delete_error', { message: e.message || '' }));
 		} finally {
 			isDeleting = false;
 		}
@@ -803,7 +816,7 @@
 	const handleMkdir = async () => {
 		if (!isWritable) return;
 		const defaultPrefix = currentDirPath ? `${currentDirPath}/` : '';
-		const folderPath = prompt('Nom ou chemin du nouveau dossier :', defaultPrefix);
+		const folderPath = prompt($i18n.t('echo.codex.mkdir_prompt'), defaultPrefix);
 		if (!folderPath || !folderPath.trim()) return;
 		const cleanFolder = folderPath.trim().replace(/^\/+|\/+$/g, '');
 		if (!cleanFolder) return;
@@ -814,10 +827,10 @@
 		isMutating = true;
 		try {
 			await mkdirEchoCodex(token, targetCid, selectedWorkspace, cleanFolder);
-			toast.success(`Dossier créé : ${cleanFolder}`);
+			toast.success($i18n.t('echo.codex.mkdir_success', { path: cleanFolder }));
 			await loadTree(currentDirPath);
 		} catch (e: any) {
-			toast.error('Échec création dossier: ' + (e.message || ''));
+			toast.error($i18n.t('echo.codex.mkdir_error', { message: e.message || '' }));
 		} finally {
 			isMutating = false;
 		}
@@ -826,11 +839,11 @@
 	const handleNewFile = async () => {
 		if (!isWritable) return;
 		const defaultPrefix = currentDirPath ? `${currentDirPath}/` : '';
-		const filePath = prompt('Nom ou chemin du nouveau fichier :', defaultPrefix);
+		const filePath = prompt($i18n.t('echo.codex.new_file_prompt'), defaultPrefix);
 		if (!filePath || !filePath.trim()) return;
 		const trimmed = filePath.trim().replace(/^\/+/, '');
 		if (!trimmed || trimmed.endsWith('/')) {
-			toast.error('Chemin de fichier invalide.');
+			toast.error($i18n.t('echo.codex.invalid_file_path'));
 			return;
 		}
 		const token = localStorage?.token;
@@ -843,13 +856,13 @@
 				workspace: selectedWorkspace,
 				path: trimmed,
 				content: '',
-				message: `Création UI : ${trimmed}`
+				message: `Create ${trimmed} via Codex UI`
 			});
-			toast.success(`Fichier créé : ${trimmed}`);
+			toast.success($i18n.t('echo.codex.new_file_success', { path: trimmed }));
 			await loadTree(currentDirPath);
 			await selectFile(trimmed, true);
 		} catch (e: any) {
-			toast.error('Échec création fichier: ' + (e.message || ''));
+			toast.error($i18n.t('echo.codex.new_file_error', { message: e.message || '' }));
 		} finally {
 			isMutating = false;
 		}
@@ -879,8 +892,8 @@
 			if (uploadedCount > 0) {
 				toast.success(
 					uploadedCount === 1
-						? `Fichier importé : ${lastUploadedPath}`
-						: `${uploadedCount} fichiers importés`
+						? $i18n.t('echo.codex.upload_single_success', { path: lastUploadedPath })
+						: $i18n.t('echo.codex.upload_multi_success', { count: uploadedCount })
 				);
 				await loadTree(currentDirPath);
 				if (lastUploadedPath) {
@@ -888,7 +901,7 @@
 				}
 			}
 		} catch (e: any) {
-			toast.error('Échec importation: ' + (e.message || ''));
+			toast.error($i18n.t('echo.codex.upload_error', { message: e.message || '' }));
 		} finally {
 			isUploading = false;
 		}
@@ -956,7 +969,7 @@
 		renamingDraftName = '';
 		try {
 			await renameEchoCodex(token, targetCid, selectedWorkspace, oldPath, cleanNew);
-			toast.success(`Renommé en ${cleanNew}`);
+			toast.success($i18n.t('echo.codex.rename_success', { path: cleanNew }));
 			if (selectedPath === oldPath) {
 				selectedPath = cleanNew;
 				resetEditorLanguageState();
@@ -966,7 +979,7 @@
 			}
 			await loadTree(currentDirPath);
 		} catch (e: any) {
-			toast.error('Échec renommage: ' + (e.message || ''));
+			toast.error($i18n.t('echo.codex.rename_error', { message: e.message || '' }));
 		} finally {
 			isSubmittingRename = false;
 			isMutating = false;
@@ -975,9 +988,16 @@
 
 	const handleRestore = async (commitHash: string) => {
 		if (!isWritable || !commitHash) return;
-		const targetFile = selectedPath || prompt('Chemin du fichier à restaurer depuis ce commit :', '');
+		const targetFile = selectedPath || prompt($i18n.t('echo.codex.restore_prompt'), '');
 		if (!targetFile || !targetFile.trim()) return;
-		if (!confirm(`Restaurer "${targetFile.trim()}" à l'état du commit ${commitHash.slice(0, 8)} ?`)) {
+		if (
+			!confirm(
+				$i18n.t('echo.codex.restore_confirm', {
+					path: targetFile.trim(),
+					commit: commitHash.slice(0, 8)
+				})
+			)
+		) {
 			return;
 		}
 		const token = localStorage?.token;
@@ -987,11 +1007,11 @@
 		isMutating = true;
 		try {
 			await restoreEchoCodexFile(token, targetCid, selectedWorkspace, targetFile.trim(), commitHash);
-			toast.success(`Fichier restauré depuis ${commitHash.slice(0, 8)}`);
+			toast.success($i18n.t('echo.codex.restore_success', { commit: commitHash.slice(0, 8) }));
 			await loadTree();
 			await selectFile(targetFile.trim());
 		} catch (e: any) {
-			toast.error('Échec restauration: ' + (e.message || ''));
+			toast.error($i18n.t('echo.codex.restore_error', { message: e.message || '' }));
 		} finally {
 			isMutating = false;
 		}
@@ -1027,7 +1047,7 @@
 			a.remove();
 			URL.revokeObjectURL(url);
 		} catch (e: any) {
-			toast.error('Échec téléchargement: ' + (e.message || ''));
+			toast.error($i18n.t('echo.codex.download_error', { message: e.message || '' }));
 		}
 	};
 
@@ -1036,12 +1056,12 @@
 		if (isExportingWorkspace || !canExportWorkspace || !targetCid) return;
 		const token = getEchoToken();
 		if (!token) {
-			toast.error('Session non authentifiée.');
+			toast.error($i18n.t('echo.codex.unauthenticated'));
 			return;
 		}
 		isExportingWorkspace = true;
 		const toastId = toast.loading(
-			`Préparation de l'export ${selectedWorkspace}_${targetCid}.zip...`
+			$i18n.t('echo.codex.export_preparing', { filename: `${selectedWorkspace}_${targetCid}.zip` })
 		);
 		try {
 			const ticketRes = await createEchoCodexExportTicket(token, targetCid, selectedWorkspace);
@@ -1054,9 +1074,9 @@
 			document.body.appendChild(a);
 			a.click();
 			a.remove();
-			toast.success(`Téléchargement lancé : ${filename}`, { id: toastId });
+			toast.success($i18n.t('echo.codex.export_started', { filename }), { id: toastId });
 		} catch (e: any) {
-			toast.error(e?.message || "Échec de l'export ZIP", { id: toastId });
+			toast.error(e?.message || $i18n.t('echo.codex.export_error'), { id: toastId });
 		} finally {
 			isExportingWorkspace = false;
 		}
@@ -1109,14 +1129,14 @@
 			)
 	);
 	$: copyButtonTitle = !selectedPath
-		? 'Copier (sélectionnez un fichier)'
+		? $i18n.t('echo.codex.copy_no_file')
 		: activeSelectionLength > 0
-			? `Copier la sélection (${activeSelectionLength} car.)`
+			? $i18n.t('echo.codex.copy_selection', { count: activeSelectionLength })
 			: viewMode === 'preview' && previewCaps.kind === 'image'
-				? "Copier l'image PNG"
+				? $i18n.t('echo.codex.copy_image_png')
 				: viewMode === 'preview' && previewCaps.kind === 'markdown'
-					? 'Copier le rendu'
-					: 'Copier le fichier entier';
+					? $i18n.t('echo.codex.copy_rendered')
+					: $i18n.t('echo.codex.copy_full_file');
 
 	const triggerCopyFeedback = () => {
 		copySuccess = true;
@@ -1201,7 +1221,7 @@
 
 		if (viewMode === 'preview' && previewCaps.kind === 'image') {
 			if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined' || !window.isSecureContext) {
-				toast.error("La copie d'image nécessite un contexte sécurisé (HTTPS).");
+				toast.error($i18n.t('echo.codex.copy_image_https_required'));
 				return;
 			}
 			const token = getEchoToken();
@@ -1221,7 +1241,7 @@
 						activeCommitSha
 					);
 				} else {
-					throw new Error('Source image indisponible');
+					throw new Error($i18n.t('echo.codex.image_source_unavailable'));
 				}
 				if (rawBlob.type === 'image/png') {
 					return rawBlob;
@@ -1231,19 +1251,19 @@
 					const img = await new Promise<HTMLImageElement>((resolve, reject) => {
 						const image = new Image();
 						image.onload = () => resolve(image);
-						image.onerror = () => reject(new Error('Chargement image impossible'));
+						image.onerror = () => reject(new Error($i18n.t('echo.codex.image_load_error')));
 						image.src = objUrl;
 					});
 					const canvas = document.createElement('canvas');
 					canvas.width = img.naturalWidth || img.width;
 					canvas.height = img.naturalHeight || img.height;
 					const ctx = canvas.getContext('2d');
-					if (!ctx) throw new Error('Contexte canvas indisponible');
+					if (!ctx) throw new Error($i18n.t('echo.codex.canvas_unavailable'));
 					ctx.drawImage(img, 0, 0);
 					const pngBlob = await new Promise<Blob | null>((resolve) =>
 						canvas.toBlob((b) => resolve(b), 'image/png')
 					);
-					if (!pngBlob) throw new Error('Conversion PNG échouée');
+					if (!pngBlob) throw new Error($i18n.t('echo.codex.png_conversion_error'));
 					return pngBlob;
 				} finally {
 					URL.revokeObjectURL(objUrl);
@@ -1252,9 +1272,9 @@
 			try {
 				await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlobPromise })]);
 				triggerCopyFeedback();
-				toast.success('Image copiée dans le presse-papiers');
+				toast.success($i18n.t('echo.codex.image_copied'));
 			} catch (e: any) {
-				toast.error("Échec copie de l'image: " + (e?.message || ''));
+				toast.error($i18n.t('echo.codex.image_copy_error', { message: e?.message || '' }));
 			}
 			return;
 		}
@@ -1276,9 +1296,9 @@
 				const ok = await writeRichHtmlClipboard(div.innerHTML, selText);
 				if (ok) {
 					triggerCopyFeedback();
-					toast.success(`Sélection copiée (${selText.length} car.)`);
+					toast.success($i18n.t('echo.codex.selection_copied', { count: selText.length }));
 				} else {
-					toast.error('Échec copie dans le presse-papiers');
+					toast.error($i18n.t('echo.codex.clipboard_error'));
 				}
 				return;
 			}
@@ -1288,9 +1308,9 @@
 				const ok = await writeRichHtmlClipboard(clone.innerHTML, clone.innerText || fileContent);
 				if (ok) {
 					triggerCopyFeedback();
-					toast.success('Rendu copié');
+					toast.success($i18n.t('echo.codex.rendered_copied'));
 				} else {
-					toast.error('Échec copie dans le presse-papiers');
+					toast.error($i18n.t('echo.codex.clipboard_error'));
 				}
 				return;
 			}
@@ -1302,17 +1322,17 @@
 				const ok = await writePlainTextClipboard(liveSel);
 				if (ok) {
 					triggerCopyFeedback();
-					toast.success(`Sélection copiée (${liveSel.length} car.)`);
+					toast.success($i18n.t('echo.codex.selection_copied', { count: liveSel.length }));
 				} else {
-					toast.error('Échec copie dans le presse-papiers');
+					toast.error($i18n.t('echo.codex.clipboard_error'));
 				}
 			} else {
 				const ok = await writePlainTextClipboard(fileContent);
 				if (ok) {
 					triggerCopyFeedback();
-					toast.success('Fichier copié');
+					toast.success($i18n.t('echo.codex.file_copied'));
 				} else {
-					toast.error('Échec copie dans le presse-papiers');
+					toast.error($i18n.t('echo.codex.clipboard_error'));
 				}
 			}
 			return;
@@ -1322,18 +1342,18 @@
 			const ok = await writePlainTextClipboard(domSelectionText);
 			if (ok) {
 				triggerCopyFeedback();
-				toast.success(`Sélection copiée (${domSelectionText.length} car.)`);
+				toast.success($i18n.t('echo.codex.selection_copied', { count: domSelectionText.length }));
 			} else {
-				toast.error('Échec copie dans le presse-papiers');
+				toast.error($i18n.t('echo.codex.clipboard_error'));
 			}
 		} else {
 			const fullText = aiPendingContent ?? (fileMeta?.is_binary ? fileMeta.hex_preview || '' : fileContent);
 			const ok = await writePlainTextClipboard(fullText);
 			if (ok) {
 				triggerCopyFeedback();
-				toast.success('Fichier copié');
+				toast.success($i18n.t('echo.codex.file_copied'));
 			} else {
-				toast.error('Échec copie dans le presse-papiers');
+				toast.error($i18n.t('echo.codex.clipboard_error'));
 			}
 		}
 	};
@@ -1475,7 +1495,7 @@ img, svg { max-width: 100%; height: auto; }
 
 		if (viewMode === 'preview' && previewCaps.kind === 'csv') {
 			if (csvRows.length === 0) {
-				printViaHiddenIframe(selectedPath, `<div class="print-header">${escapeHtml(selectedPath)}</div><p>Tableau vide.</p>`);
+				printViaHiddenIframe(selectedPath, `<div class="print-header">${escapeHtml(selectedPath)}</div><p>${escapeHtml($i18n.t('echo.codex.empty_table'))}</p>`);
 				return;
 			}
 			const thead = `<thead><tr>${csvRows[0].map((h) => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead>`;
@@ -1557,7 +1577,7 @@ img, svg { max-width: 100%; height: auto; }
 			if (res.model_used && res.model_used !== aiModel && AI_MODELS.some((m) => m.id === res.model_used)) {
 				aiModel = res.model_used;
 				const usedLabel = AI_MODELS.find((m) => m.id === res.model_used)?.label || res.model_used;
-				toast.success(`Proposition générée par ${usedLabel} (cascade)`);
+				toast.success($i18n.t('echo.codex.ai_cascade_success', { model: usedLabel }));
 			}
 			aiPendingContent = res.modified_content;
 			aiDiffViewMode = 'diff';
@@ -1565,7 +1585,7 @@ img, svg { max-width: 100%; height: auto; }
 				aiInstruction = '';
 			}
 		} catch (e: any) {
-			toast.error('Échec édition IA: ' + (e.message || ''));
+			toast.error($i18n.t('echo.codex.ai_edit_error', { message: e.message || '' }));
 		} finally {
 			isAiEditing = false;
 		}
@@ -1750,14 +1770,14 @@ img, svg { max-width: 100%; height: auto; }
 	{#if isCrossRead}
 		<div class="flex items-center justify-between gap-2 px-4 py-1.5 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 shrink-0">
 			<span class="font-medium truncate">
-				Lecture croisée (lecture seule) — Session « <span class="font-semibold">{crossReadChatTitle}</span> » (<code class="font-mono">{crossReadChatId.slice(0, 8)}</code>)
+				{$i18n.t('echo.codex.cross_read_banner')} « <span class="font-semibold">{crossReadChatTitle}</span> » (<code class="font-mono">{crossReadChatId.slice(0, 8)}</code>)
 			</span>
 			<button
 				type="button"
 				on:click={exitCrossRead}
 				class="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white font-semibold shrink-0"
 			>
-				Revenir à cette session
+				{$i18n.t('echo.codex.exit_cross_read')}
 			</button>
 		</div>
 	{/if}
@@ -1768,8 +1788,8 @@ img, svg { max-width: 100%; height: auto; }
 			<button
 				type="button"
 				on:click={() => (showTreePanel = !showTreePanel)}
-				title={showTreePanel ? "Masquer l'explorateur de fichiers" : "Afficher l'explorateur de fichiers"}
-				aria-label={showTreePanel ? "Masquer l'explorateur de fichiers" : "Afficher l'explorateur de fichiers"}
+				title={showTreePanel ? $i18n.t('echo.codex.hide_explorer') : $i18n.t('echo.codex.show_explorer')}
+				aria-label={showTreePanel ? $i18n.t('echo.codex.hide_explorer') : $i18n.t('echo.codex.show_explorer')}
 				aria-pressed={showTreePanel}
 				class="p-1.5 rounded-lg border text-xs transition shrink-0 {showTreePanel
 					? 'bg-sky-500/10 border-sky-500/30 text-sky-600 dark:text-sky-400'
@@ -1784,25 +1804,25 @@ img, svg { max-width: 100%; height: auto; }
 				<svg class="w-4 h-4 text-sky-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 					<path d="M16.5 9.4 7.55 4.24a1.78 1.78 0 0 0-2.5 1.55v12.42a1.78 1.78 0 0 0 2.5 1.55L16.5 14.6a1.78 1.78 0 0 0 0-3.2z" />
 				</svg>
-				Codex Git
+				{$i18n.t('echo.codex.title')}
 			</span>
 
 			<!-- Sélecteur de Conversation (Multi-Chat) -->
 			<select
-				aria-label="Sélecteur de conversation Codex"
-				title="Naviguer entre le dépôt de la session active et ceux des autres conversations (lecture seule)"
+				aria-label={$i18n.t('echo.codex.chat_selector_aria')}
+				title={$i18n.t('echo.codex.chat_selector_title')}
 				class="text-xs bg-white dark:bg-gray-800 border rounded-lg px-2 py-1 font-semibold max-w-[240px] truncate focus:outline-none focus:ring-1 focus:ring-sky-500 {isCrossRead
 					? 'border-amber-500/60 text-amber-600 dark:text-amber-400'
 					: 'border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200'}"
 				value={crossReadChatId}
 				on:change={(e) => handleChatSwitch(e.currentTarget.value)}
 			>
-				<option value="">💬 {currentChatTitle} (actuelle)</option>
+				<option value="">💬 {$i18n.t('echo.codex.current_chat_option', { title: currentChatTitle })}</option>
 				{#if isCrossRead && !otherChats.some((c) => c.id === crossReadChatId)}
 					<option value={crossReadChatId}>📂 {crossReadChatTitle} [RO]</option>
 				{/if}
 				{#if otherChats.length > 0}
-					<optgroup label="Autres conversations (Lecture seule)">
+					<optgroup label={$i18n.t('echo.codex.other_chats_optgroup')}>
 						{#each otherChats as c (c.id)}
 							<option value={c.id}>📂 {c.title} [RO]</option>
 						{/each}
@@ -1838,7 +1858,7 @@ img, svg { max-width: 100%; height: auto; }
 					? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
 					: 'bg-gray-200 dark:bg-gray-700 text-gray-500'}"
 			>
-				{isWritable ? 'LECTURE-ÉCRITURE' : 'LECTURE SEULE'}
+				{isWritable ? $i18n.t('echo.codex.mode_rw') : $i18n.t('echo.codex.mode_ro')}
 			</span>
 		</div>
 
@@ -1847,11 +1867,14 @@ img, svg { max-width: 100%; height: auto; }
 			on:click={handleExportWorkspaceZip}
 			disabled={!canExportWorkspace || !effectiveChatId || isExportingWorkspace}
 			title={!canExportWorkspace
-				? 'Export ZIP disponible uniquement pour Main, Sandbox et Generated'
+				? $i18n.t('echo.codex.export_zip_unavailable')
 				: !effectiveChatId
-					? 'Session indisponible'
-					: `Exporter le workspace ${currentWsObj.label} (${selectedWorkspace}_${effectiveChatId}.zip)`}
-			aria-label="Exporter le workspace en ZIP"
+					? $i18n.t('echo.codex.session_unavailable')
+					: $i18n.t('echo.codex.export_zip_tooltip', {
+							workspace: currentWsObj.label,
+							filename: `${selectedWorkspace}_${effectiveChatId}.zip`
+						})}
+			aria-label={$i18n.t('echo.codex.export_zip_aria')}
 			class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition shrink-0 bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed"
 		>
 			{#if isExportingWorkspace}
@@ -1871,7 +1894,7 @@ img, svg { max-width: 100%; height: auto; }
 					<path d="M10 12h4" />
 				</svg>
 			{/if}
-			<span>Exporter (.zip)</span>
+			<span>{$i18n.t('echo.codex.export_zip_btn')}</span>
 		</button>
 	</div>
 
@@ -1881,7 +1904,7 @@ img, svg { max-width: 100%; height: auto; }
 		<!-- Explorateur arborescent (gauche) -->
 		<div
 			role="region"
-			aria-label="Explorateur de fichiers Codex"
+			aria-label={$i18n.t('echo.codex.explorer_aria')}
 			style="width: {effectiveTreeWidth}px"
 			class="shrink-0 border-r border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-950/40 flex flex-col relative transition-colors {isDraggingOver
 				? 'ring-2 ring-inset ring-sky-500 bg-sky-500/5'
@@ -1895,7 +1918,7 @@ img, svg { max-width: 100%; height: auto; }
 			on:drop={handleTreeDrop}
 		>
 			<div class="p-2 border-b border-gray-200 dark:border-gray-800 flex justify-between items-center text-xs font-semibold text-gray-600 dark:text-gray-400 gap-1">
-				<span class="truncate">Fichiers</span>
+				<span class="truncate">{$i18n.t('echo.codex.explorer_title')}</span>
 				<div class="flex items-center gap-0.5 shrink-0">
 					{#if isWritable}
 						<button
@@ -1903,7 +1926,7 @@ img, svg { max-width: 100%; height: auto; }
 							class="px-1.5 py-0.5 rounded hover:bg-gray-200 dark:hover:bg-gray-800 text-[11px]"
 							on:click={handleNewFile}
 							disabled={isMutating || isUploading}
-							title="Nouveau fichier"
+							title={$i18n.t('echo.codex.new_file_tooltip')}
 						>
 							📄+
 						</button>
@@ -1912,7 +1935,7 @@ img, svg { max-width: 100%; height: auto; }
 							class="px-1.5 py-0.5 rounded hover:bg-gray-200 dark:hover:bg-gray-800 text-[11px]"
 							on:click={handleMkdir}
 							disabled={isMutating || isUploading}
-							title="Nouveau dossier"
+							title={$i18n.t('echo.codex.new_folder_tooltip')}
 						>
 							📁+
 						</button>
@@ -1924,7 +1947,7 @@ img, svg { max-width: 100%; height: auto; }
 							void loadChats();
 							void loadTree(currentDirPath);
 						}}
-						title="Rafraîchir l'arbre"
+						title={$i18n.t('echo.codex.refresh_tree_tooltip')}
 					>
 						<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 							<path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
@@ -1940,7 +1963,7 @@ img, svg { max-width: 100%; height: auto; }
 						type="button"
 						class="px-1 py-0.5 rounded hover:bg-gray-200 dark:hover:bg-gray-800 text-sky-600 dark:text-sky-400 font-bold shrink-0"
 						on:click={() => void navigateToDir(dirSegments.slice(0, -1).join('/'))}
-						title="Remonter d'un niveau"
+						title={$i18n.t('echo.codex.parent_dir_tooltip')}
 					>
 						..
 					</button>
@@ -1948,7 +1971,7 @@ img, svg { max-width: 100%; height: auto; }
 						type="button"
 						class="px-1 py-0.5 rounded hover:bg-gray-200 dark:hover:bg-gray-800 text-gray-500 shrink-0"
 						on:click={() => void navigateToDir('')}
-						title="Racine"
+						title={$i18n.t('echo.codex.root_dir_tooltip')}
 					>
 						/
 					</button>
@@ -1976,7 +1999,7 @@ img, svg { max-width: 100%; height: auto; }
 					</div>
 				{:else if treeEntries.length === 0}
 					<div class="p-4 text-center text-xs text-gray-400 space-y-2">
-						<div>{currentDirPath ? 'Dossier vide.' : 'Aucun fichier dans ce workspace.'}</div>
+						<div>{currentDirPath ? $i18n.t('echo.codex.empty_folder') : $i18n.t('echo.codex.empty_workspace')}</div>
 						{#if isWritable}
 							<div class="flex items-center justify-center gap-1.5">
 								<button
@@ -1984,14 +2007,14 @@ img, svg { max-width: 100%; height: auto; }
 									class="px-2 py-1 rounded bg-sky-500/10 hover:bg-sky-500/20 text-sky-600 dark:text-sky-400 text-[11px] font-medium"
 									on:click={handleNewFile}
 								>
-									+ Fichier
+									{$i18n.t('echo.codex.add_file_btn')}
 								</button>
 								<button
 									type="button"
 									class="px-2 py-1 rounded bg-gray-200/70 dark:bg-gray-800 hover:bg-gray-300/70 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 text-[11px] font-medium"
 									on:click={() => fileUploadInput?.click()}
 								>
-									Importer
+									{$i18n.t('echo.codex.import_btn')}
 								</button>
 							</div>
 						{/if}
@@ -2001,6 +2024,9 @@ img, svg { max-width: 100%; height: auto; }
 						{@const entryPath = getEntryPath(entry)}
 						{@const entryName = getEntryName(entry)}
 						{@const isDir = isDirEntry(entry)}
+						{@const entryLangSpec = !isDir
+							? getCodexLanguageSpec(detectCodexLanguage({ path: entryPath, backendLang: entry?.lang, mime: entry?.mime }))
+							: null}
 						<div
 							class="group flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-mono transition {selectedPath === entryPath
 								? 'bg-sky-500/10 text-sky-600 dark:text-sky-400 font-semibold'
@@ -2037,8 +2063,8 @@ img, svg { max-width: 100%; height: auto; }
 									type="button"
 									class="flex-1 min-w-0 text-left flex items-center gap-1.5 truncate"
 									on:click={() => (isDir ? navigateToDir(entryPath) : selectFile(entryPath))}
-									title={!isDir
-										? `${entryPath} (${getCodexLanguageSpec(detectCodexLanguage({ path: entryPath, backendLang: entry?.lang, mime: entry?.mime })).label})`
+									title={entryLangSpec
+										? `${entryPath} (${entryLangSpec.labelKey ? $i18n.t(entryLangSpec.labelKey) : entryLangSpec.label})`
 										: entryPath}
 								>
 									{#if isDir}
@@ -2060,8 +2086,8 @@ img, svg { max-width: 100%; height: auto; }
 										{#if isWritable}
 											<button
 												type="button"
-												title="Renommer"
-												aria-label="Renommer"
+												title={$i18n.t('echo.codex.rename_action')}
+												aria-label={$i18n.t('echo.codex.rename_action')}
 												disabled={isMutating}
 												on:click={(e) => void startInlineRename(entryPath, entryName, e)}
 												class="p-1 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500 hover:text-sky-600 dark:text-gray-400 dark:hover:text-sky-400 disabled:opacity-40 transition"
@@ -2074,8 +2100,12 @@ img, svg { max-width: 100%; height: auto; }
 										{#if canDeleteEntry(isDir)}
 											<button
 												type="button"
-												title={selectedWorkspace === 'files' ? 'Détacher de la conversation' : 'Supprimer'}
-												aria-label={selectedWorkspace === 'files' ? 'Détacher de la conversation' : 'Supprimer'}
+												title={selectedWorkspace === 'files'
+													? $i18n.t('echo.codex.detach_action')
+													: $i18n.t('echo.common.delete')}
+												aria-label={selectedWorkspace === 'files'
+													? $i18n.t('echo.codex.detach_action')
+													: $i18n.t('echo.common.delete')}
 												disabled={isDeleting}
 												on:click={(e) => void handleDeleteEntry(entryPath, isDir, e)}
 												class="p-1 rounded hover:bg-red-500/15 text-gray-500 hover:text-red-500 dark:text-gray-400 dark:hover:text-red-400 disabled:opacity-40 transition"
@@ -2100,7 +2130,7 @@ img, svg { max-width: 100%; height: auto; }
 		<div
 			role="separator"
 			aria-orientation="vertical"
-			aria-label="Redimensionner la colonne Fichiers"
+			aria-label={$i18n.t('echo.codex.resize_explorer_aria')}
 			aria-valuemin={180}
 			aria-valuemax={maxTreeWidth}
 			aria-valuenow={Math.round(effectiveTreeWidth)}
@@ -2115,7 +2145,7 @@ img, svg { max-width: 100%; height: auto; }
 			on:lostpointercapture={endTreeResize}
 			on:dblclick={resetTreeResize}
 			on:keydown={handleResizerKeydown}
-			title="Glisser pour redimensionner • Double-clic pour ajustement automatique"
+			title={$i18n.t('echo.codex.resize_explorer_title')}
 		></div>
 		{/if}
 
@@ -2131,43 +2161,45 @@ img, svg { max-width: 100%; height: auto; }
 						{#if isHistoryMode}
 							<span
 								class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-[10px] font-semibold shrink-0"
-								title="Consultation d'une révision historique en lecture seule"
+								title={$i18n.t('echo.codex.archive_tooltip')}
 							>
-								Archive · Lecture seule
+								{$i18n.t('echo.codex.archive_badge')}
 							</span>
 						{/if}
 						{#if isDirty}
 							<span
 								class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[10px] font-semibold shrink-0"
-								title="Modifications non enregistrées (Ctrl+S pour enregistrer)"
+								title={$i18n.t('echo.codex.unsaved_tooltip')}
 							>
-								● Modifié
+								● {$i18n.t('echo.codex.modified_badge')}
 							</span>
 						{/if}
 						{#if selectedPath && !loadingFile}
 							{#if isEditableTextLanguage && canEdit}
 								<select
-									aria-label="Langage du document"
+									aria-label={$i18n.t('echo.codex.document_language_aria')}
 									value={activeLanguage}
 									on:change={(e) => void handleLanguageChange(e.currentTarget.value)}
 									class="text-[11px] bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded px-1.5 py-0.5 font-mono text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-sky-500 shrink-0"
 								>
 									{#if !SELECTABLE_CODEX_LANGUAGES.some((l) => l.id === activeLanguage)}
-										<option value={activeLanguage}>{activeLangSpec.label}</option>
+										<option value={activeLanguage}>
+											{activeLangSpec.labelKey ? $i18n.t(activeLangSpec.labelKey) : activeLangSpec.label}
+										</option>
 									{/if}
 									{#each SELECTABLE_CODEX_LANGUAGES as lang (lang.id)}
-										<option value={lang.id}>{lang.label}</option>
+										<option value={lang.id}>{lang.labelKey ? $i18n.t(lang.labelKey) : lang.label}</option>
 									{/each}
 								</select>
 							{:else}
 								<span class="px-1.5 py-0.5 rounded bg-gray-200/80 dark:bg-gray-800 text-gray-600 dark:text-gray-300 text-[10px] font-mono shrink-0">
-									{activeLangSpec.label}
+									{activeLangSpec.labelKey ? $i18n.t(activeLangSpec.labelKey) : activeLangSpec.label}
 								</span>
 							{/if}
 						{/if}
 					{:else}
 						<span class="font-mono text-xs text-gray-400 dark:text-gray-500 truncate">
-							Aucun fichier sélectionné
+							{$i18n.t('echo.codex.no_file_selected')}
 						</span>
 					{/if}
 				</div>
@@ -2181,7 +2213,7 @@ img, svg { max-width: 100%; height: auto; }
 										on:click={() => handleToggleViewMode('code')}
 										class="px-2 py-0.5 rounded transition {viewMode === 'code' ? 'bg-white dark:bg-gray-700 shadow-xs text-gray-900 dark:text-white' : 'text-gray-500'}"
 									>
-										Code
+										{$i18n.t('echo.codex.view_code')}
 									</button>
 								{/if}
 								<button
@@ -2189,7 +2221,7 @@ img, svg { max-width: 100%; height: auto; }
 									on:click={() => handleToggleViewMode('preview')}
 									class="px-2 py-0.5 rounded transition {viewMode === 'preview' ? 'bg-white dark:bg-gray-700 shadow-xs text-gray-900 dark:text-white' : 'text-gray-500'}"
 								>
-									👁️ Aperçu
+									👁️ {$i18n.t('echo.codex.view_preview')}
 								</button>
 							</div>
 						{/if}
@@ -2200,8 +2232,8 @@ img, svg { max-width: 100%; height: auto; }
 									type="button"
 									disabled={isMutating || isUploading}
 									on:click={() => fileUploadInput?.click()}
-									title="Importer (PC → Codex)"
-									aria-label="Importer des fichiers"
+									title={$i18n.t('echo.codex.import_tooltip')}
+									aria-label={$i18n.t('echo.codex.import_aria')}
 									class="p-1.5 rounded-md text-gray-600 dark:text-gray-300 hover:bg-white dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-white disabled:opacity-40 disabled:pointer-events-none transition"
 								>
 									{#if isUploading}
@@ -2220,8 +2252,12 @@ img, svg { max-width: 100%; height: auto; }
 								type="button"
 								disabled={!selectedPath || loadingFile}
 								on:click={handleDownload}
-								title={!selectedPath ? 'Exporter (sélectionnez un fichier)' : isDirty ? 'Exporter le contenu modifié (Codex → PC)' : 'Exporter / Télécharger (Codex → PC)'}
-								aria-label="Exporter le fichier"
+								title={!selectedPath
+									? $i18n.t('echo.codex.export_no_file')
+									: isDirty
+										? $i18n.t('echo.codex.export_dirty')
+										: $i18n.t('echo.codex.export_clean')}
+								aria-label={$i18n.t('echo.codex.export_file_aria')}
 								class="p-1.5 rounded-md text-gray-600 dark:text-gray-300 hover:bg-white dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-white disabled:opacity-40 disabled:pointer-events-none transition"
 							>
 								<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -2256,8 +2292,8 @@ img, svg { max-width: 100%; height: auto; }
 								type="button"
 								disabled={!canPrint}
 								on:click={handlePrint}
-								title={selectedPath ? 'Imprimer / Exporter en PDF' : 'Imprimer (sélectionnez un fichier)'}
-								aria-label="Imprimer le fichier"
+								title={selectedPath ? $i18n.t('echo.codex.print_tooltip') : $i18n.t('echo.codex.print_no_file')}
+								aria-label={$i18n.t('echo.codex.print_aria')}
 								class="p-1.5 rounded-md text-gray-600 dark:text-gray-300 hover:bg-white dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-white disabled:opacity-40 disabled:pointer-events-none transition"
 							>
 								<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -2276,10 +2312,10 @@ img, svg { max-width: 100%; height: auto; }
 								disabled={isSaving}
 							>
 								{isSaving
-									? 'Enregistrement...'
+									? $i18n.t('echo.codex.saving')
 									: currentWsObj.versioned
-										? 'Enregistrer (Commit)'
-										: 'Enregistrer'}
+										? $i18n.t('echo.codex.save_commit_btn')
+										: $i18n.t('echo.common.save')}
 							</button>
 						{/if}
 					</div>
@@ -2291,7 +2327,7 @@ img, svg { max-width: 100%; height: auto; }
 							<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
 							<polyline points="14 2 14 8 20 8" />
 						</svg>
-						Sélectionnez un fichier dans l'arborescence à gauche.
+						{$i18n.t('echo.codex.select_file_hint')}
 					</div>
 				{:else if loadingFile}
 					<div class="flex-1 flex items-center justify-center">
@@ -2303,7 +2339,7 @@ img, svg { max-width: 100%; height: auto; }
 							<input
 								type="text"
 								class="w-full text-xs font-mono bg-transparent border-none focus:outline-none text-gray-600 dark:text-gray-400 placeholder-gray-400"
-								placeholder="Message de commit optionnel (ex: 'Update {selectedPath}')"
+								placeholder={$i18n.t('echo.codex.commit_msg_placeholder', { path: selectedPath })}
 								bind:value={commitMessage}
 							/>
 						</div>
@@ -2375,7 +2411,7 @@ img, svg { max-width: 100%; height: auto; }
 							{:else if previewCaps.kind === 'csv'}
 								<div bind:this={previewContainerRef} class="flex-1 overflow-auto bg-white dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800">
 									{#if csvRows.length === 0}
-										<div class="p-4 text-xs text-gray-400">Tableau vide.</div>
+										<div class="p-4 text-xs text-gray-400">{$i18n.t('echo.codex.empty_table')}</div>
 									{:else}
 										<table class="table-auto w-full border-collapse text-xs">
 											<thead class="bg-gray-100 dark:bg-gray-900 sticky top-0">
@@ -2405,16 +2441,22 @@ img, svg { max-width: 100%; height: auto; }
 						{:else if fileMeta?.is_binary}
 							<div class="flex-1 flex flex-col p-4 overflow-auto space-y-3 bg-gray-50 dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800">
 								<div class="flex items-center justify-between text-xs text-gray-600 dark:text-gray-300">
-									<span class="font-semibold">Fichier binaire ({fileMeta.mime || 'application/octet-stream'})</span>
+									<span class="font-semibold">
+										{$i18n.t('echo.codex.binary_file_label', {
+											mime: fileMeta.mime || 'application/octet-stream'
+										})}
+									</span>
 									{#if fileMeta.size_bytes !== undefined}
-										<span class="font-mono text-[11px] text-gray-400">{fileMeta.size_bytes} octets</span>
+										<span class="font-mono text-[11px] text-gray-400">
+											{$i18n.t('echo.codex.bytes_count', { count: fileMeta.size_bytes })}
+										</span>
 									{/if}
 								</div>
 								{#if fileMeta.hex_preview}
 									<pre class="flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed bg-gray-900 text-emerald-300 rounded-lg border border-gray-800">{fileMeta.hex_preview}</pre>
 								{:else}
 									<div class="text-xs text-gray-400">
-										Aperçu hexadécimal indisponible. Utilisez « Télécharger » pour récupérer ce fichier.
+										{$i18n.t('echo.codex.binary_no_hex')}
 									</div>
 								{/if}
 							</div>
@@ -2422,7 +2464,7 @@ img, svg { max-width: 100%; height: auto; }
 							<div class="flex-1 flex flex-col overflow-hidden rounded-lg border border-sky-500/40 bg-gray-950">
 								<div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-gray-900 border-b border-gray-800 text-xs shrink-0">
 									<div class="flex items-center gap-2 min-w-0">
-										<span class="font-semibold text-sky-400">✨ Proposition IA</span>
+										<span class="font-semibold text-sky-400">✨ {$i18n.t('echo.codex.ai_proposal_title')}</span>
 										{#if aiUsedModel}
 											<span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[10px]">
 												{AI_MODELS.find((m) => m.id === aiUsedModel)?.label || aiUsedModel}
@@ -2443,7 +2485,7 @@ img, svg { max-width: 100%; height: auto; }
 													? 'bg-gray-700 text-white'
 													: 'text-gray-400 hover:text-gray-200'}"
 											>
-												Diff IA
+												{$i18n.t('echo.codex.ai_diff_tab')}
 											</button>
 											<button
 												type="button"
@@ -2452,7 +2494,7 @@ img, svg { max-width: 100%; height: auto; }
 													? 'bg-gray-700 text-white'
 													: 'text-gray-400 hover:text-gray-200'}"
 											>
-												Texte complet
+												{$i18n.t('echo.codex.ai_full_tab')}
 											</button>
 										</div>
 										<button
@@ -2461,7 +2503,9 @@ img, svg { max-width: 100%; height: auto; }
 											disabled={isSaving}
 											class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition"
 										>
-											✅ Accepter & {currentWsObj.versioned ? 'Commiter' : 'Enregistrer'}
+											✅ {currentWsObj.versioned
+												? $i18n.t('echo.codex.ai_accept_commit')
+												: $i18n.t('echo.codex.ai_accept_save')}
 										</button>
 										<button
 											type="button"
@@ -2469,7 +2513,7 @@ img, svg { max-width: 100%; height: auto; }
 											disabled={isSaving}
 											class="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium transition"
 										>
-											✏️ Appliquer dans l'éditeur
+											✏️ {$i18n.t('echo.codex.ai_apply_editor')}
 										</button>
 										<button
 											type="button"
@@ -2477,7 +2521,7 @@ img, svg { max-width: 100%; height: auto; }
 											disabled={isSaving}
 											class="px-2.5 py-1 rounded bg-rose-600/80 hover:bg-rose-600 text-white text-xs font-medium transition"
 										>
-											❌ Rejeter
+											❌ {$i18n.t('echo.codex.ai_reject')}
 										</button>
 									</div>
 								</div>
@@ -2507,7 +2551,7 @@ img, svg { max-width: 100%; height: auto; }
 											language={activeLanguage}
 											readOnly={true}
 											wordWrap={editorWordWrap}
-											ariaLabel="Aperçu texte complet proposition IA"
+											ariaLabel={$i18n.t('echo.codex.ai_preview_aria')}
 										/>
 									</div>
 								{/if}
@@ -2530,23 +2574,32 @@ img, svg { max-width: 100%; height: auto; }
 								</div>
 								<div class="px-2.5 py-1 text-[11px] font-mono text-gray-500 dark:text-gray-400 flex items-center justify-between gap-2 shrink-0">
 									<div class="flex items-center gap-2 truncate">
-										<span>Ln {cursorInfo.line}, Col {cursorInfo.col}</span>
+										<span>{$i18n.t('echo.codex.status_line_col', { line: cursorInfo.line, col: cursorInfo.col })}</span>
 										<span>·</span>
-										<span>{cursorInfo.lineCount} ligne{cursorInfo.lineCount > 1 ? 's' : ''}</span>
+										<span>
+											{cursorInfo.lineCount > 1
+												? $i18n.t('echo.codex.status_lines_plural', { count: cursorInfo.lineCount })
+												: $i18n.t('echo.codex.status_lines_singular', { count: cursorInfo.lineCount })}
+										</span>
 										{#if cursorInfo.selectionChars > 0}
 											<span>·</span>
-											<span>{cursorInfo.selectionChars} car. ({cursorInfo.selectionLines} l.)</span>
+											<span>
+												{$i18n.t('echo.codex.status_selection', {
+													chars: cursorInfo.selectionChars,
+													lines: cursorInfo.selectionLines
+												})}
+											</span>
 										{/if}
 									</div>
 									<div class="flex items-center gap-2 shrink-0">
-										<span>{activeLangSpec.label}</span>
+										<span>{activeLangSpec.labelKey ? $i18n.t(activeLangSpec.labelKey) : activeLangSpec.label}</span>
 										<button
 											type="button"
 											on:click={() => (editorWordWrap = !editorWordWrap)}
 											class="px-1.5 py-0.5 rounded border border-gray-300 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 transition {editorWordWrap ? 'text-sky-600 dark:text-sky-400 border-sky-500/40' : ''}"
-											title="Activer/désactiver le retour à la ligne"
+											title={$i18n.t('echo.codex.word_wrap_tooltip')}
 										>
-											Retour ligne
+											{$i18n.t('echo.codex.word_wrap_btn')}
 										</button>
 									</div>
 								</div>
@@ -2562,10 +2615,10 @@ img, svg { max-width: 100%; height: auto; }
 									<button
 										type="button"
 										disabled={isAiEditing}
-										on:click={() => void handleAiEdit(qa.id, qa.label)}
+										on:click={() => void handleAiEdit(qa.id, $i18n.t(qa.labelKey))}
 										class="px-2 py-0.5 rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 hover:bg-sky-500/10 hover:border-sky-500/40 text-[11px] text-gray-700 dark:text-gray-300 disabled:opacity-50 transition"
 									>
-										{qa.label}
+										{qa.icon} {$i18n.t(qa.labelKey)}
 									</button>
 								{/each}
 							</div>
@@ -2575,7 +2628,7 @@ img, svg { max-width: 100%; height: auto; }
 								<select
 									bind:value={aiModel}
 									disabled={isAiEditing}
-									title="Modèle IA"
+									title={$i18n.t('echo.codex.ai_model_tooltip')}
 									class="text-xs bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-md px-2 py-1 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-sky-500"
 								>
 									{#each AI_MODELS as m}
@@ -2585,19 +2638,19 @@ img, svg { max-width: 100%; height: auto; }
 
 								{#if editorSelection}
 									<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-300 text-[11px] font-medium shrink-0">
-										Sélection ({editorSelection.length} car.)
+										{$i18n.t('echo.codex.ai_selection_badge', { count: editorSelection.length })}
 										<button
 											type="button"
 											on:click={() => (editorSelection = '')}
 											class="hover:text-sky-800 dark:hover:text-white font-bold leading-none"
-											title="Repasser au fichier entier"
+											title={$i18n.t('echo.codex.ai_clear_selection_tooltip')}
 										>
 											×
 										</button>
 									</span>
 								{:else}
 									<span class="px-2 py-0.5 rounded bg-gray-200/70 dark:bg-gray-800 text-gray-500 dark:text-gray-400 text-[11px] shrink-0">
-										Fichier entier
+										{$i18n.t('echo.codex.ai_whole_file_badge')}
 									</span>
 								{/if}
 
@@ -2605,7 +2658,7 @@ img, svg { max-width: 100%; height: auto; }
 									type="text"
 									bind:value={aiInstruction}
 									disabled={isAiEditing}
-									placeholder="Instruction IA one-shot (ex: Ajoute la gestion d'erreurs)..."
+									placeholder={$i18n.t('echo.codex.ai_instruction_placeholder')}
 									class="flex-1 min-w-[180px] text-xs bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-md px-2.5 py-1 text-gray-800 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-sky-500"
 									on:keydown={(e) => {
 										if (e.key === 'Enter' && !e.shiftKey) {
@@ -2623,9 +2676,9 @@ img, svg { max-width: 100%; height: auto; }
 								>
 									{#if isAiEditing}
 										<Spinner className="w-3.5 h-3.5" />
-										<span>Édition...</span>
+										<span>{$i18n.t('echo.codex.ai_editing')}</span>
 									{:else}
-										<span>✨ Éditer</span>
+										<span>✨ {$i18n.t('echo.codex.ai_edit_btn')}</span>
 									{/if}
 								</button>
 							</div>
@@ -2643,8 +2696,8 @@ img, svg { max-width: 100%; height: auto; }
 							type="button"
 							on:click={() => void stepVersion(-1)}
 							disabled={versionIdx <= 0 || loadingFile}
-							title="Version précédente"
-							aria-label="Version précédente"
+							title={$i18n.t('echo.codex.prev_version')}
+							aria-label={$i18n.t('echo.codex.prev_version')}
 							class="px-2 py-0.5 rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40 disabled:pointer-events-none transition shrink-0"
 						>
 							◀
@@ -2652,23 +2705,23 @@ img, svg { max-width: 100%; height: auto; }
 						<span
 							class="font-mono text-[11px] truncate min-w-0"
 							title={activeVersionEntry?.timestamp
-								? new Date(activeVersionEntry.timestamp * 1000).toLocaleString()
+								? new Date(activeVersionEntry.timestamp * 1000).toLocaleString($i18n.language || undefined)
 								: activeVersionEntry?.message || ''}
 						>
 							{#if activeVersionEntry}
 								({versionIdx + 1}/{versions.length}) · {activeVersionEntry.hash.slice(0, 7)} "{activeVersionEntry.message}"
 							{:else if viewingCommit}
-								Archive · {viewingCommit.slice(0, 7)}
+								{$i18n.t('echo.codex.archive_commit_label', { commit: viewingCommit.slice(0, 7) })}
 							{:else}
-								Aucun commit
+								{$i18n.t('echo.codex.no_commit')}
 							{/if}
 						</span>
 						<button
 							type="button"
 							on:click={() => void stepVersion(1)}
 							disabled={versionIdx < 0 || versionIdx >= versions.length - 1 || loadingFile}
-							title="Version suivante"
-							aria-label="Version suivante"
+							title={$i18n.t('echo.codex.next_version')}
+							aria-label={$i18n.t('echo.codex.next_version')}
 							class="px-2 py-0.5 rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40 disabled:pointer-events-none transition shrink-0"
 						>
 							▶
@@ -2682,7 +2735,7 @@ img, svg { max-width: 100%; height: auto; }
 								disabled={loadingFile}
 								class="px-2.5 py-0.5 rounded bg-sky-500 hover:bg-sky-600 disabled:opacity-40 text-white font-medium transition"
 							>
-								Revenir au présent
+								{$i18n.t('echo.codex.return_to_present')}
 							</button>
 							{#if isWritable}
 								<button
@@ -2691,7 +2744,7 @@ img, svg { max-width: 100%; height: auto; }
 									disabled={isMutating}
 									class="px-2.5 py-0.5 rounded bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white font-medium transition"
 								>
-									Restaurer
+									{$i18n.t('echo.codex.restore_btn')}
 								</button>
 							{/if}
 						</div>

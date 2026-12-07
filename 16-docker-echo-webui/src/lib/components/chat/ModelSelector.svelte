@@ -1,12 +1,14 @@
 <script lang="ts">
 	import { models, pinnedModels, settings, user } from '$lib/stores';
 	import { getContext, onMount } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import { echoActiveModel, getEchoModelBadge } from '$lib/stores/echo';
 	import { getEchoToken, postEchoWmRpc } from '$lib/apis/echo';
 	import { getUserValvesById } from '$lib/apis/functions';
 
-	const i18n = getContext('i18n');
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	export let selectedModels = ['echo_orchestrator'];
 	export let onModelSelect: (models: string[]) => void = () => {};
@@ -34,7 +36,7 @@
 	let mounted = false;
 	let currentChatId = '__init__';
 	let fetchSeq = 0;
-	let cognitiveModeLabel: 'Auto' | 'Manual' = 'Auto';
+	let cognitiveMode: 'AUTO' | 'MANUAL' = 'AUTO';
 
 	export const refreshCognitiveMode = async () => {
 		const token = getEchoToken();
@@ -46,7 +48,7 @@
 				(typeof res?.MODEL_POLICY === 'string' && res.MODEL_POLICY.startsWith('MANUAL')
 					? 'MANUAL'
 					: 'AUTO');
-			cognitiveModeLabel = raw === 'MANUAL' ? 'Manual' : 'Auto';
+			cognitiveMode = raw === 'MANUAL' ? 'MANUAL' : 'AUTO';
 		} catch {
 			// Défaut Auto conservé
 		}
@@ -85,9 +87,16 @@
 	});
 
 	$: activeBadge = getEchoModelBadge($echoActiveModel);
+	$: cognitiveModeLabel =
+		cognitiveMode === 'MANUAL'
+			? $i18n.t('echo.cortex.mode_manual')
+			: $i18n.t('echo.cortex.mode_auto');
 	$: tooltipText = activeBadge
-		? `Cortex ${cognitiveModeLabel} · ${activeBadge.label}`
-		: `Cortex ${cognitiveModeLabel}`;
+		? $i18n.t('echo.cortex.tooltip_with_model', {
+				mode: cognitiveModeLabel,
+				model: activeBadge.label
+			})
+		: $i18n.t('echo.cortex.tooltip', { mode: cognitiveModeLabel });
 </script>
 
 <div class="flex min-w-0 max-w-full items-center select-none shrink-0">

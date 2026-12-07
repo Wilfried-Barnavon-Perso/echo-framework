@@ -1,11 +1,11 @@
 ---
 domain_id: agent_orchestration
-version: 6.36.6.2
+version: 6.37.0.1
 updated_at: 2026-12-07
 name: Orchestration Multi-Agents, Sous-Agents Autonomes, Data Broker & Skills
 description: Délégation par tranches supervisées (delegate_to_agent), pilotage unifié (control_subagents), Table Ronde Delphi (consult_council), Phalange Multi-Niveaux (consult_phalanx), Data Broker, gestion des Skills et routage cognitif.
 tools: [delegate_to_agent, control_subagents, consult_council, consult_phalanx, forge_skill, list_skills, read_skill, search_skill, delete_user_skill, ask_data_broker]
-keywords: [agent, sous-agent, délégation, tranche, checkpoint, council, table_ronde, delphi, phalanx, phalange, cohort_id, cohorte, allowed_tools, stratège, stratege, capitaine, hoplite, handoff, skill, data_broker, sub_sid, parallèle, parallel, steer, resume, suspend, kill, summarize, cascade, repli, fallback, clamping, block_reason, filtre, model_zephyr, model_apollo, model_prometheus, model_athena, target_model_key, new_cognitive_level, thinking_level, xhigh, thinking_policy]
+keywords: [agent, sous-agent, subagent, delegation, slice, tranche, checkpoint, council, roundtable, table_ronde, delphi, phalanx, phalange, cohort_id, cohorte, allowed_tools, stratege, strategist, capitaine, captain, hoplite, handoff, skill, data_broker, sub_sid, parallele, parallel, steer, resume, suspend, kill, summarize, cascade, repli, fallback, clamping, block_reason, filter, filtre, model_zephyr, model_apollo, model_prometheus, model_athena, target_model_key, new_cognitive_level, thinking_level, xhigh, thinking_policy, cognitive_routing]
 ---
 
 # MANUEL OPÉRATIONNEL : ORCHESTRATION MULTI-AGENTS & SKILLS (`agent_orchestration`)

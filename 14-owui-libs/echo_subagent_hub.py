@@ -4,16 +4,16 @@
 """
 title: ECHO Subagent Hub
 author: Wilfried BARNAVON
-version: 6.33.1.1
+version: 6.37.0.1
 description: Contrôleur exécutif unifié des sous-agents, tranches supervisées, ToolDispatcher et file FIFO hybride.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des statuts sous-agents et messages dispatch_message.
 # 6.33.1.1: Support natif des couples MODEL_*:level, persistance et synchronisation en vol de thinking_level (run_slice/deliver_to_subagent/run_or_resume/handoff) et migration summarize/run_cognitive_step vers ECHO_THINKING_*.
 # 6.31.0.1: Ajout error_code explicites et statuts agrégés summarize/resume dans EchoSubagentController.
 # 6.25.1.1: Déduplication de la clé racine "error" dans _invoke_single_tool après _is_tool_response_error lorsque "text" et "status" dict sont présents.
 # 6.23.3.1: Factorisation de _list_known_sub_sids unifiant cognitive_threads et subagent_meta:* dans _expand_descendant_sids et resolve_target_sub_sids (visibilité status/resume/close après rollback du step 0).
-# 6.23.2.1: Diagnostic agnostique des blocages/réponses vides via describe_empty_llm_response/PromptBlockedError et rollback du step user non répondu dans run_or_resume/run_cognitive_step.
 
 from __future__ import annotations
 
@@ -82,6 +82,7 @@ from echo_browser_lib import (
     prune_browser_heavy_context,
 )
 from echo_core import split_thought_process
+import echo_i18n
 from echo_protocol import HandoffSpec
 
 ORCH_OPEN_TAG = "<REQUETE_ORCHESTRATEUR>"
@@ -1563,10 +1564,17 @@ class StandardToolDispatcher:
         __metadata__: Optional[dict] = None,
         __event_emitter__: Any = None,
         __event_call__: Any = None,
+        lang: Optional[str] = None,
     ):
         self.sid = sid
         self.chat_id = chat_id
         self.user_id = user_id
+        self.lang = lang or echo_i18n.resolve_backend_lang(
+            user_id=user_id,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
         self.state = state
         self._base_sub_tools: dict[str, dict[str, Any]] = dict(sub_tools or {})
         self.body_tools_specs = body_tools_specs or []
@@ -1894,7 +1902,14 @@ class StandardToolDispatcher:
             fn_args = fc.get("args", {}) or {}
             fn_id = fc.get("id")
             if self.events:
-                await self.events.status(f"🔧 [{self.sid}] {fn_name}...")
+                await self.events.status(
+                    echo_i18n.t(
+                        "echo.lib.subagent.tool_running",
+                        self.lang,
+                        sid=self.sid,
+                        fn_name=fn_name,
+                    )
+                )
             async with sem:
                 return await self._invoke_single_tool(fn_name, fn_args, fn_id)
 
@@ -2049,6 +2064,7 @@ class EchoAgentRunner:
         key_switch_threshold: int = ECHO_API_KEY_RETRIES,
         max_retries: int = ECHO_API_MAX_RETRIES,
         __metadata__: Optional[dict] = None,
+        lang: Optional[str] = None,
     ) -> dict:
         from echo_core import (
             estimate_token_size,
@@ -2056,6 +2072,13 @@ class EchoAgentRunner:
             wrap_tool_output,
         )
         from echo_gemini_client import EchoGeminiClient, PromptBlockedError, describe_empty_llm_response
+
+        eff_lang = lang or echo_i18n.resolve_backend_lang(
+            user_id=user_id,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         eff_max_turns = int(
             slice_max_turns if slice_max_turns is not None else slice_max_calls
@@ -2146,7 +2169,12 @@ class EchoAgentRunner:
                         )
                         if events:
                             await events.status(
-                                f"💬 [{sid}] {len(injected_parts)} directive(s) en file intégrée(s) en vol..."
+                                echo_i18n.t(
+                                    "echo.lib.subagent.queued_directives_injected",
+                                    eff_lang,
+                                    sid=sid,
+                                    count=len(injected_parts),
+                                )
                             )
 
                 # Synchronisation dynamique en vol (allowed_tools & model_key modifiés par steer)
@@ -2188,7 +2216,14 @@ class EchoAgentRunner:
                     )
                     if events:
                         await events.status(
-                            f"⏸️ [{sid}] Mis en pause ({slice_turns_used}/{eff_max_turns} tours, {total_calls_used} outils).",
+                            echo_i18n.t(
+                                "echo.lib.subagent.paused",
+                                eff_lang,
+                                sid=sid,
+                                slice_turns=slice_turns_used,
+                                max_turns=eff_max_turns,
+                                total_calls=total_calls_used,
+                            ),
                             done=True,
                         )
                     return _attach_post_hooks(wrap_tool_output(
@@ -2274,14 +2309,27 @@ class EchoAgentRunner:
                 # 5. Appel LLM via EchoGeminiClient.call_cascade
                 if events:
                     if eff_max_turns == 0:
-                        pre_status_msg = f"🧠 [{sid}] Délibération directe..."
+                        pre_status_msg = echo_i18n.t(
+                            "echo.lib.subagent.direct_deliberation",
+                            eff_lang,
+                            sid=sid,
+                        )
                     elif is_slice_exhausted:
-                        pre_status_msg = (
-                            f"📝 [{sid}] Synthèse d'étape ({slice_turns_used}/{eff_max_turns} tours, {total_calls_used} outils)..."
+                        pre_status_msg = echo_i18n.t(
+                            "echo.lib.subagent.step_synthesis",
+                            eff_lang,
+                            sid=sid,
+                            slice_turns=slice_turns_used,
+                            max_turns=eff_max_turns,
+                            total_calls=total_calls_used,
                         )
                     else:
-                        pre_status_msg = (
-                            f"🧠 [{sid}] Raisonnement en cours (Tour {slice_turns_used + 1}/{eff_max_turns})..."
+                        pre_status_msg = echo_i18n.t(
+                            "echo.lib.subagent.reasoning",
+                            eff_lang,
+                            sid=sid,
+                            turn=slice_turns_used + 1,
+                            max_turns=eff_max_turns,
                         )
                     await events.status(pre_status_msg, done=False)
                 try:
@@ -2296,6 +2344,7 @@ class EchoAgentRunner:
                         timeout=ECHO_LLM_CALL_TIMEOUT,
                         include_thoughts=False,
                         override_thinking=override_think,
+                        lang=eff_lang,
                     )
                 except asyncio.CancelledError:
                     raise
@@ -2513,7 +2562,14 @@ class EchoAgentRunner:
                         )
                         if events:
                             await events.status(
-                                f"⏸️ [{sid}] Point de contrôle atteint ({slice_turns_used}/{eff_max_turns} tours, {total_calls_used} outils cumulés).",
+                                echo_i18n.t(
+                                    "echo.lib.subagent.checkpoint_reached",
+                                    eff_lang,
+                                    sid=sid,
+                                    slice_turns=slice_turns_used,
+                                    max_turns=eff_max_turns,
+                                    total_calls=total_calls_used,
+                                ),
                                 done=True,
                             )
                         header = (
@@ -2566,7 +2622,14 @@ class EchoAgentRunner:
                     )
                     if events:
                         await events.status(
-                            f"✅ [{sid}] Terminé ({slice_turns_used}/{eff_max_turns} tours, {total_calls_used} outils au total).",
+                            echo_i18n.t(
+                                "echo.lib.subagent.completed",
+                                eff_lang,
+                                sid=sid,
+                                slice_turns=slice_turns_used,
+                                max_turns=eff_max_turns,
+                                total_calls=total_calls_used,
+                            ),
                             done=True,
                         )
                     turns_rem = max(0, eff_max_turns - slice_turns_used)
@@ -2871,7 +2934,12 @@ class EchoAgentRunner:
                     final_status_for_hook = "completed"
                     if events:
                         await events.status(
-                            f"🤝 [{sid}] Relais handoff transmis vers {target_handoff_sid}.",
+                            echo_i18n.t(
+                                "echo.lib.subagent.handoff_sent",
+                                eff_lang,
+                                sid=sid,
+                                target_sid=target_handoff_sid,
+                            ),
                             done=True,
                         )
                     return _attach_post_hooks(wrap_tool_output(
@@ -2912,7 +2980,11 @@ class EchoAgentRunner:
                     )
                     if events:
                         await events.status(
-                            f"⚠️ [{sid}] Disjoncteur PARE (3 erreurs consécutives) — mise en pause.",
+                            echo_i18n.t(
+                                "echo.lib.subagent.pare_circuit_breaker",
+                                eff_lang,
+                                sid=sid,
+                            ),
                             done=True,
                         )
                     return _attach_post_hooks(wrap_tool_output(
@@ -3157,6 +3229,7 @@ class EchoSubagentController:
         __metadata__: Optional[dict] = None,
         __event_emitter__: Any = None,
         __event_call__: Any = None,
+        lang: Optional[str] = None,
     ) -> dict:
         from echo_aec import EchoAEC
         from echo_core import clamp_model, wrap_tool_output
@@ -3171,6 +3244,12 @@ class EchoSubagentController:
         from echo_skills import get_skill_content, parse_skill_metadata
         from echo_state_manager import EchoStateManager
 
+        eff_lang = lang or echo_i18n.resolve_backend_lang(
+            user_id=user_id,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
         state = EchoStateManager(user_id=user_id, chat_id=chat_id)
         events = EchoEvents(
             __event_emitter__, __event_call__, user_id=user_id, chat_id=chat_id
@@ -3455,10 +3534,15 @@ class EchoSubagentController:
                                 prune_threshold=existing_meta.get(
                                     "prune_threshold", PRUNE_CONTENT_THRESHOLD
                                 ),
+                                lang=eff_lang,
                             )
                         if events:
                             await events.status(
-                                f"📡 Agent Navigateur [{dispatcher.browser_session_id[:12]}]: Prise de contrôle...",
+                                echo_i18n.t(
+                                    "echo.lib.subagent.navigator_takeover",
+                                    eff_lang,
+                                    browser_sid=dispatcher.browser_session_id[:12],
+                                ),
                                 done=False,
                             )
                         await dispatcher.acquire_browser_slot()
@@ -3537,6 +3621,7 @@ class EchoSubagentController:
                             or {"chat_id": chat_id},
                             __event_emitter__=__event_emitter__,
                             __event_call__=__event_call__,
+                            lang=eff_lang,
                         )
 
                     # Scellement préventif si l'historique existant avait une functionCall orpheline
@@ -3683,6 +3768,7 @@ class EchoSubagentController:
                         key_switch_threshold=key_switch_threshold,
                         max_retries=max_retries,
                         __metadata__=__metadata__,
+                        lang=eff_lang,
                     )
                     completed_normally = True
 
@@ -4775,15 +4861,22 @@ class EchoSubagentController:
         target_ids: List[str],
         directive: str,
         origin: str = "human",
+        lang: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Résout les cibles adressables (unitaire, liste ou groupe) et prépare file FIFO ou relance."""
         from echo_state_manager import EchoStateManager
 
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         state = EchoStateManager(user_id=user_id, chat_id=chat_id)
         raw_targets = None if target_ids == ["all"] else target_ids
         resolved_sids = resolve_target_sub_sids(state, chat_id, raw_targets)
         if not resolved_sids:
-            return {"error": "Aucun sous-agent cible trouvé.", "status_code": 404}
+            return {
+                "error": echo_i18n.t(
+                    "echo.lib.subagent.dispatch_no_target", eff_lang
+                ),
+                "status_code": 404,
+            }
 
         addressable_sids: List[str] = []
         for sid in resolved_sids:
@@ -4797,7 +4890,9 @@ class EchoSubagentController:
 
         if not addressable_sids:
             return {
-                "error": "Ce thread de synthèse ou d'évaluation n'accepte pas de consigne interactive.",
+                "error": echo_i18n.t(
+                    "echo.lib.subagent.dispatch_not_addressable", eff_lang
+                ),
                 "status_code": 400,
             }
 

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-sync.sh
-# VERSION : 6.23.0.1
+# VERSION : 6.37.0.1
 # AUTEUR : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : 
@@ -12,11 +12,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Switched all CLI output and error messages to English.
 # 6.23.0.1: Pré-synchronisation de echo-globals.sh avant migration .secrets/.env, garde d'inode -ef et backfill ensure_echo_secrets sur instance existante.
 # 6.22.1.1: Initialisation unifiée de /opt/ECHO/.secrets/.env et du lien symbolique /opt/ECHO/.env via ensure_echo_env_layout.
 # 6.21.0.1: Auto-relance (--local-only) après synchronisation Git lorsque echo-sync.sh évolue.
 # 6.18.15.1: Garde d'existence /etc/cron.daily lors du nettoyage des liens symboliques.
-# 6.6.20.1: Purge automatique des liens symboliques orphelins (/usr/local/bin et /etc/cron.daily) pointant vers $ECHO_SCRIPTS.
 
 # --- 0. INITIALISATION CORE ---
 ECHO_ROOT="/opt/ECHO"
@@ -71,27 +71,27 @@ for arg in "$@"; do
 done
 
 # --- CAPTURE ETAT ACTUEL (AVANT SYNC) ---
-OLD_VERSION="Aucune (1ère installation)"
+OLD_VERSION="None (initial install)"
 if [ -f "$ECHO_VERSION_FILE" ]; then
     OLD_VERSION=$(cat "$ECHO_VERSION_FILE" | tr -d '\r\n')
 fi
 
-OLD_DESC="Aucun historique local"
+OLD_DESC="No local history"
 if [ -d "$SRC_DIR/.git" ]; then
-    OLD_DESC=$(git -C "$SRC_DIR" log -1 --pretty=format:"%s" 2>/dev/null || echo "Historique inaccessible")
+    OLD_DESC=$(git -C "$SRC_DIR" log -1 --pretty=format:"%s" 2>/dev/null || echo "History unavailable")
 fi
 
 if [ "$LOCAL_ONLY" == "true" ]; then
-    echo "🔄 [SYNC] 1/2 Mode LOCAL-ONLY détecté. Synchronisation Git ignorée."
-    echo "   📂 Utilisation des sources présentes dans : $SRC_DIR"
+    echo "🔄 [SYNC] 1/2 LOCAL-ONLY mode detected. Git sync skipped."
+    echo "   📂 Using sources from: $SRC_DIR"
 else
-    echo "🔄 [SYNC] 1/2 Synchronisation GitHub (Branche: $TARGET_BRANCH)..."
+    echo "🔄 [SYNC] 1/2 GitHub Sync (Branch: $TARGET_BRANCH)..."
 
     # --- LOGIQUE GIT ROBUSTE ---
     if [ ! -d "$SRC_DIR/.git" ]; then
         # Scénario A : Clonage Initial ou Initialisation Git d'un dossier existant
         if [ -d "$SRC_DIR" ] && [ "$(ls -A "$SRC_DIR" 2>/dev/null)" ]; then
-            echo "   📂 Dépôt .git manquant mais répertoire non vide. Initialisation Git locale..."
+            echo "   📂 Missing .git repo in non-empty directory. Initializing local Git..."
             cd "$SRC_DIR" || exit
             git init
             git remote add origin "$GIT_REPO"
@@ -102,14 +102,14 @@ else
                 git reset --hard "origin/$TARGET_BRANCH"
                 git branch --set-upstream-to="origin/$TARGET_BRANCH" "$TARGET_BRANCH" 2>/dev/null || true
             else
-                echo "❌ ERREUR : La branche '$TARGET_BRANCH' n'existe pas sur le dépôt distant."
+                echo "❌ ERROR: Branch '$TARGET_BRANCH' does not exist on remote repository."
                 exit 1
             fi
         else
-            echo "   🆕 Dépôt introuvable. Clonage propre..."
+            echo "   🆕 Repository not found. Performing clean clone..."
             mkdir -p "$ECHO_ROOT"
             git clone "$GIT_REPO" "$SRC_DIR"
-            if [ $? -ne 0 ]; then echo "❌ Erreur critique : Impossible de cloner."; exit 1; fi
+            if [ $? -ne 0 ]; then echo "❌ Critical error: Unable to clone repository."; exit 1; fi
             
             cd "$SRC_DIR" || exit
             git fetch origin
@@ -118,13 +118,13 @@ else
                 git checkout -B "$TARGET_BRANCH" "origin/$TARGET_BRANCH"
                 git reset --hard "origin/$TARGET_BRANCH"
             else
-                echo "❌ ERREUR : La branche '$TARGET_BRANCH' n'existe pas."
+                echo "❌ ERROR: Branch '$TARGET_BRANCH' does not exist."
                 exit 1
             fi
         fi
     else
         # Scénario B : Mise à jour (Reset Hard pour intégrité totale)
-        echo "   📥 Alignement avec le dépôt distant..."
+        echo "   📥 Aligning with remote repository..."
         cd "$SRC_DIR" || exit
         git fetch origin
         git reset --hard HEAD
@@ -134,7 +134,7 @@ else
             git checkout "$TARGET_BRANCH"
             git reset --hard "origin/$TARGET_BRANCH"
         else
-            echo "❌ ERREUR : Branche distante '$TARGET_BRANCH' introuvable."
+            echo "❌ ERROR: Remote branch '$TARGET_BRANCH' not found."
             exit 1
         fi
     fi
@@ -143,7 +143,7 @@ fi
 # Auto-relance si echo-sync.sh a évolué côté Git (avant le déploiement et l'écrasement d'ECHO_VERSION)
 NEW_SYNC_SRC="$SRC_DIR/00-echo-scripts/echo-sync.sh"
 if [ "$LOCAL_ONLY" != "true" ] && [ -f "$NEW_SYNC_SRC" ] && ! diff -q "$NEW_SYNC_SRC" "$CURRENT_SCRIPT" >/dev/null 2>&1; then
-    echo "   🔁 Nouvelle version d'echo-sync.sh détectée : relance avant déploiement..."
+    echo "   🔁 New version of echo-sync.sh detected: re-launching before deployment..."
     cp "$NEW_SYNC_SRC" "$TMP_SCRIPT"
     sed -i '1s/^\xEF\xBB\xBF//; s/\r$//' "$TMP_SCRIPT"
     chmod +x "$TMP_SCRIPT"
@@ -152,31 +152,31 @@ if [ "$LOCAL_ONLY" != "true" ] && [ -f "$NEW_SYNC_SRC" ] && ! diff -q "$NEW_SYNC
 fi
 
 # --- CAPTURE NOUVEL ETAT (APRES SYNC) ---
-NEW_VERSION="Inconnue"
+NEW_VERSION="Unknown"
 if [ -f "$SRC_DIR/VERSION" ]; then
     NEW_VERSION=$(cat "$SRC_DIR/VERSION" | tr -d '\r\n')
 fi
 
-NEW_DESC="Aucun historique local"
+NEW_DESC="No local history"
 if [ -d "$SRC_DIR/.git" ]; then
-    NEW_DESC=$(git -C "$SRC_DIR" log -1 --pretty=format:"%s" 2>/dev/null || echo "Historique inaccessible")
+    NEW_DESC=$(git -C "$SRC_DIR" log -1 --pretty=format:"%s" 2>/dev/null || echo "History unavailable")
 fi
 
 # --- AFFICHAGE VISUEL DES VERSIONS ---
 echo ""
 echo "############################################################"
-echo "📌 PLAN DE SYNCHRONISATION"
+echo "📌 SYNCHRONIZATION PLAN"
 echo "############################################################"
-echo "🔻 Ancienne version : $OLD_VERSION"
+echo "🔻 Previous version: $OLD_VERSION"
 echo "   > $OLD_DESC"
 echo ""
-echo "🔺 Nouvelle version : $NEW_VERSION"
+echo "🔺 New version     : $NEW_VERSION"
 echo "   > $NEW_DESC"
 echo "############################################################"
 echo ""
 
 # --- 2. DÉPLOIEMENT FICHIERS ---
-echo "📂 [SYNC] 2/2 Déploiement des fichiers vers $ECHO_ROOT..."
+echo "📂 [SYNC] 2/2 Deploying files to $ECHO_ROOT..."
 
 # Pré-synchronisation immédiate de echo-globals.sh pour éviter la pollution ECHO_ENV_FILE=/opt/ECHO/.env pré-6.23
 if [ -f "$SRC_DIR/00-echo-scripts/echo-globals.sh" ]; then
@@ -238,10 +238,10 @@ sync_resource() {
 
 # Distribution des Ressources
 
-echo "   🧹 Purge préalable des sous-systèmes applicatifs pour éliminer les fantômes..."
+echo "   🧹 Pre-purging application subsystems to remove stale files..."
 find "$ECHO_ROOT" -maxdepth 1 -type d \( -name "owui-*" -o -name "docker-*" \) -exec rm -rf {} +
 
-echo "   🔄 Synchronisation dynamique des composants (Routage Automatique)..."
+echo "   🔄 Dynamically synchronizing components (auto-routing)..."
 for dir in "$SRC_DIR"/*; do
     [ -d "$dir" ] || continue
     base=$(basename "$dir")
@@ -265,7 +265,7 @@ for dir in "$SRC_DIR"/*; do
 done
 
 # Lien symboliques
-echo "   🔗 Création des liens symboliques globaux..."
+echo "   🔗 Creating global symlinks..."
 find /usr/local/bin -maxdepth 1 -xtype l -lname "$ECHO_SCRIPTS/*" -delete
 if [ -d /etc/cron.daily ]; then find /etc/cron.daily -maxdepth 1 -xtype l -lname "$ECHO_SCRIPTS/*" -delete; fi
 for script_path in "$ECHO_SCRIPTS"/*.sh; do
@@ -283,7 +283,7 @@ if [ -f "$SRC_DIR/VERSION" ]; then
 fi
 
 # Nettoyage et Permissions
-echo "   🧹 Nettoyage intelligent des caractères Windows (Maintien du Cache Docker)..."
+echo "   🧹 Cleaning Windows line endings/BOM (preserving Docker cache)..."
 # Liste des dossiers à nettoyer (tous les dossiers de prod sous ECHO_ROOT + SRC_DIR pour éviter la recopie)
 PROD_DIRS="$SRC_DIR $ECHO_SCRIPTS $ECHO_CONFIG $ECHO_ROOT/owui-* $ECHO_ROOT/docker-*"
 
@@ -305,4 +305,4 @@ fi
 FINAL_VERSION="unknown"
 if [ -f "$ECHO_VERSION_FILE" ]; then FINAL_VERSION=$(cat "$ECHO_VERSION_FILE"); fi
 
-echo "✅ [SYNC] Code source déployé avec succès ($FINAL_VERSION) dans $ECHO_ROOT."
+echo "✅ [SYNC] Source code deployed successfully ($FINAL_VERSION) in $ECHO_ROOT."

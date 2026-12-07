@@ -1,11 +1,11 @@
 ---
 domain_id: web_search_and_browsing
-version: 6.36.1.1
-updated_at: 2026-12-06
+version: 6.37.0.1
+updated_at: 2026-12-07
 name: Recherche Web Souveraine, Navigateur Autonome & Géolocalisation Maps
 description: Escalade de recherche Web (Réponses instantanées, Méta-moteur de recherche, Deep Research), navigation interactive via le Navigateur Autonome et ancrage cartographique Maps.
 tools: [search_instant_answer, search_web, delegate_deep_research, delegate_web_browsing, analyze_web_page, archive_web_page, web_browse_reset, get_browser_frames_history, retain_browser_frame, open_browser_ui, search_maps]
-keywords: [web, recherche, search, searxng, moteurs, engines, navigateur, browser, browserview, browserviews, capture, frame, clip, mp4, http_status, url, page, maps, carte, géolocalisation, deep_research, sub_sid, cohort_id, allowed_tools, actualité, science, scholar, arxiv, pubmed, openalex, cve, nvd, huggingface, cinéma, movies, imdb, senscritique, météo, weather, livres, annas]
+keywords: [web, search, recherche, searxng, engines, moteurs, browser, navigateur, browserview, browserviews, capture, screenshot, frame, clip, mp4, http_status, url, page, maps, map, carte, geolocation, géolocalisation, deep_research, sub_sid, cohort_id, allowed_tools, news, actualité, science, scholar, arxiv, pubmed, openalex, cve, nvd, huggingface, cinema, cinéma, movies, imdb, senscritique, weather, météo, books, livres, annas]
 ---
 
 # MANUEL OPÉRATIONNEL : RECHERCHE WEB, NAVIGATEUR AUTONOME & MAPS (`web_search_and_browsing`)
@@ -15,11 +15,11 @@ keywords: [web, recherche, search, searxng, moteurs, engines, navigateur, browse
 1. **Niveau 1 — Définition / Fait Encyclopédique Statique (`search_instant_answer(query)`)** :
    - `query: str` (**REQUIS**). Interroge le moteur de réponses instantanées pour des définitions de concepts, biographies ou dates établies (**proscrit pour l'actualité**).
    - **Enchaînement** : Si `status="no_result"`, Le Modèle DOIT basculer sur `search_web`.
-2. **Niveau 2 — Recherche Web Rapide par Extraits (`search_web(query, categories=None, time_range=None, language="fr-FR", safesearch=1, engines=None)`)** :
+2. **Niveau 2 — Recherche Web Rapide par Extraits (`search_web(query, categories=None, time_range=None, language=None, safesearch=1, engines=None)`)** :
    - `query: str` (**REQUIS**). Interroge le Méta-moteur de recherche et retourne jusqu'à 8 extraits courts (snippets), URLs ainsi que les blocs structurés `answers` et `infoboxes` lorsqu'ils sont disponibles.
    - `categories` : `'general'`, `'it'`, `'science'`, `'images'`, `'videos'`, `'social media'`, `'news'`, `'music'`, `'map'`, `'files'`, `'movies'`, `'weather'`.
    - `time_range` : `'day'`, `'week'`, `'month'`, `'year'`. Le Modèle **DOIT TOUJOURS** renseigner `time_range` dès que la requête porte sur l'actualité ou des faits récents.
-   - `language` : `'fr-FR'` (défaut), `'en-US'` ou `'all'` ; `safesearch` : `1` (défaut) ; `engines` : moteurs cibles optionnels séparés par des virgules.
+   - `language` : `'fr-FR'`, `'en-US'`, `'es-ES'`, `'de-DE'`, `'it-IT'`, `'pt-PT'`, `'all'` ou `None` (défaut dynamique aligné sur la locale Utilisateur) ; `safesearch` : `1` (défaut) ; `engines` : moteurs cibles optionnels séparés par des virgules.
    - **RÈGLE ANTI-SPAM** : Il est **ABSOLUMENT INTERDIT** d'exécuter plus de 2 appels simultanés à `search_web` dans un même tour.
    - **Vérification du contenu complet** : Si les extraits sont insuffisants ou nécessitent lecture intégrale d'une URL identifiée, Le Modèle DOIT utiliser `analyze_web_page(url, query)` ou `delegate_deep_research`.
 3. **Niveau 3 — Recherche Profonde Multi-Sources (`delegate_deep_research(query, engines=None, target_model_key="MODEL_PROMETHEUS:medium", sub_sid=None, cohort_id=None, allowed_tools=None)`)** :

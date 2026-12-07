@@ -1,6 +1,8 @@
 // Copyright (c) 2025-2026 Wilfried BARNAVON
 // SPDX-License-Identifier: Apache-2.0
+import { get } from 'svelte/store';
 import { WEBUI_BASE_URL } from '$lib/constants';
+import i18n from '$lib/i18n';
 import type { EchoCognitionSnapshot } from '$lib/stores/echo';
 
 export const ECHO_API_BASE_URL = `${WEBUI_BASE_URL}/echo/v1`;
@@ -23,10 +25,29 @@ export const buildEchoWsUrl = (path: string): string => {
 export const getEchoToken = (): string =>
 	typeof localStorage !== 'undefined' ? (localStorage.token ?? '') : '';
 
+export const getEchoAcceptLanguage = (): string => {
+	try {
+		if (typeof localStorage !== 'undefined') {
+			const stored = localStorage.getItem('locale');
+			if (stored && stored.trim()) return stored.trim();
+		}
+	} catch {
+		// Ignorer l'accès bloqué à localStorage
+	}
+	if (typeof navigator !== 'undefined' && navigator.language) {
+		return navigator.language;
+	}
+	return '';
+};
+
 const buildEchoHeaders = (token: string, body?: BodyInit | null, extra?: HeadersInit): Headers => {
 	const headers = new Headers(extra);
 	if (!headers.has('Accept')) {
 		headers.set('Accept', 'application/json');
+	}
+	const acceptLang = getEchoAcceptLanguage();
+	if (acceptLang && !headers.has('Accept-Language')) {
+		headers.set('Accept-Language', acceptLang);
 	}
 	if (!(body instanceof FormData) && !headers.has('Content-Type')) {
 		headers.set('Content-Type', 'application/json');
@@ -53,15 +74,16 @@ export async function echoRequestJson<T>(
 	path: string,
 	token: string,
 	init: RequestInit = {},
-	defaultError = 'Echo API error'
+	defaultError?: string
 ): Promise<T> {
+	const fallbackError = defaultError || get(i18n).t('echo.api.default_error');
 	const res = await fetch(`${ECHO_API_BASE_URL}${path}`, {
 		...init,
 		headers: buildEchoHeaders(token, init.body, init.headers)
 	});
 
 	if (!res.ok) {
-		throw new Error(await extractEchoErrorMessage(res, defaultError));
+		throw new Error(await extractEchoErrorMessage(res, fallbackError));
 	}
 	return res.json();
 }
@@ -74,9 +96,17 @@ export const echoFetchBlob = async (
 	const url = path.startsWith('http://') || path.startsWith('https://') || path.startsWith(ECHO_API_BASE_URL)
 		? path
 		: `${ECHO_API_BASE_URL}${path}`;
+	const headers = new Headers();
+	if (token) {
+		headers.set('Authorization', `Bearer ${token}`);
+	}
+	const acceptLang = getEchoAcceptLanguage();
+	if (acceptLang) {
+		headers.set('Accept-Language', acceptLang);
+	}
 	const res = await fetch(url, {
 		method: 'GET',
-		headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+		headers,
 		signal
 	});
 
@@ -124,14 +154,14 @@ export interface EchoMetaArtifactsResponse {
 // ============================================================================
 
 export const listEchoSkills = async (token: string): Promise<EchoSkillItem[]> =>
-	echoRequestJson<EchoSkillItem[]>('/skills/', token, { method: 'GET' }, 'Échec de chargement des skills');
+	echoRequestJson<EchoSkillItem[]>('/skills/', token, { method: 'GET' }, get(i18n).t('echo.api.skills_list_error'));
 
 export const getEchoSkill = async (token: string, skillId: string): Promise<EchoSkillItem> =>
 	echoRequestJson<EchoSkillItem>(
 		`/skills/${encodeURIComponent(skillId)}`,
 		token,
 		{ method: 'GET' },
-		'Skill introuvable'
+		get(i18n).t('echo.api.skill_not_found')
 	);
 
 export const saveEchoSkill = async (
@@ -143,7 +173,7 @@ export const saveEchoSkill = async (
 		`/skills/${encodeURIComponent(skillId)}`,
 		token,
 		{ method: 'PUT', body: JSON.stringify(payload) },
-		'Échec de sauvegarde du skill'
+		get(i18n).t('echo.api.skill_save_error')
 	);
 
 export const deleteEchoSkill = async (
@@ -154,7 +184,7 @@ export const deleteEchoSkill = async (
 		`/skills/${encodeURIComponent(skillId)}`,
 		token,
 		{ method: 'DELETE' },
-		'Échec de suppression du skill'
+		get(i18n).t('echo.api.skill_delete_error')
 	);
 
 // ============================================================================
@@ -177,7 +207,7 @@ export const listEchoMetaArtifacts = async (
 		`/meta-artifacts/?${searchParams.toString()}`,
 		token,
 		{ method: 'GET' },
-		'Échec de chargement des méta-artéfacts'
+		get(i18n).t('echo.api.meta_artifacts_list_error')
 	);
 };
 
@@ -195,7 +225,7 @@ export const createEchoMetaArtifact = async (
 		'/meta-artifacts/',
 		token,
 		{ method: 'POST', body: JSON.stringify(payload) },
-		'Échec de création du méta-artéfact'
+		get(i18n).t('echo.api.meta_artifact_create_error')
 	);
 
 export const updateEchoMetaArtifact = async (
@@ -212,7 +242,7 @@ export const updateEchoMetaArtifact = async (
 		`/meta-artifacts/${encodeURIComponent(memoryId)}`,
 		token,
 		{ method: 'PATCH', body: JSON.stringify(payload) },
-		'Échec de mise à jour du méta-artéfact'
+		get(i18n).t('echo.api.meta_artifact_update_error')
 	);
 
 export const promoteEchoMetaArtifact = async (
@@ -223,7 +253,7 @@ export const promoteEchoMetaArtifact = async (
 		`/meta-artifacts/${encodeURIComponent(memoryId)}/promote`,
 		token,
 		{ method: 'POST' },
-		'Échec de promotion du méta-artéfact'
+		get(i18n).t('echo.api.meta_artifact_promote_error')
 	);
 
 export const deleteEchoMetaArtifact = async (
@@ -234,7 +264,7 @@ export const deleteEchoMetaArtifact = async (
 		`/meta-artifacts/${encodeURIComponent(memoryId)}`,
 		token,
 		{ method: 'DELETE' },
-		'Échec de suppression du méta-artéfact'
+		get(i18n).t('echo.api.meta_artifact_delete_error')
 	);
 
 // ============================================================================
@@ -252,7 +282,7 @@ export const getEchoWmChatSnapshot = async (
 		`/wm/chat/${encodeURIComponent(targetCid)}${query}`,
 		token,
 		{ method: 'GET' },
-		'Échec du snapshot Window Manager'
+		get(i18n).t('echo.api.wm_snapshot_error')
 	);
 };
 
@@ -282,7 +312,7 @@ export const postEchoWmRpc = async (
 		'/wm/rpc',
 		token,
 		{ method: 'POST', body: JSON.stringify(payload), ...(keepalive ? { keepalive: true } : {}) },
-		'Échec appel RPC Window Manager'
+		get(i18n).t('echo.api.wm_rpc_error')
 	);
 };
 
@@ -314,7 +344,7 @@ export const getEchoBrowserFrames = async (
 		`/cognition/${encodeURIComponent(chatId)}/browser-frames`,
 		token,
 		{ method: 'GET' },
-		'Échec de lecture des captures navigateur'
+		get(i18n).t('echo.api.browser_frames_error')
 	);
 
 export const getEchoBrowserFrameImageUrl = (chatId: string, fileId: string): string =>
@@ -339,7 +369,7 @@ export const retainEchoBrowserFrame = async (
 			method: 'POST',
 			body: JSON.stringify({ retain })
 		},
-		'Échec de mise à jour de conservation de la capture'
+		get(i18n).t('echo.api.browser_retain_error')
 	);
 
 export const fetchEchoBrowserFrameBlob = async (
@@ -364,7 +394,7 @@ export const getEchoCognitionSnapshot = async (
 		`/cognition/${encodeURIComponent(chatId)}/snapshot`,
 		token,
 		{ method: 'GET' },
-		'Échec du snapshot cognition'
+		get(i18n).t('echo.api.cognition_snapshot_error')
 	);
 
 export interface EchoSubagentMessageResponse {
@@ -393,7 +423,7 @@ export const postEchoSubagentMessage = async (
 				...(targetSids && targetSids.length > 0 ? { target_sids: targetSids } : {})
 			})
 		},
-		"Échec d'envoi du message au sous-agent"
+		get(i18n).t('echo.api.subagent_message_error')
 	);
 
 export type EchoSubagentControlAction = 'suspend' | 'resume' | 'kill' | 'close' | 'purge_now';
@@ -421,7 +451,7 @@ export const postEchoSubagentControl = async (
 		`/cognition/${encodeURIComponent(chatId)}/threads/${encodeURIComponent(subSid)}/control`,
 		token,
 		{ method: 'POST', body: JSON.stringify(payload) },
-		'Échec du pilotage du sous-agent'
+		get(i18n).t('echo.api.subagent_control_error')
 	);
 
 // ============================================================================
@@ -446,7 +476,7 @@ export const getEchoCodexChats = async (
 		`/codex/${encodeURIComponent(chatId)}/chats`,
 		token,
 		{ method: 'GET' },
-		'Échec de lecture des conversations Codex'
+		get(i18n).t('echo.api.codex_chats_error')
 	);
 
 export const getEchoCodexTree = async (
@@ -460,7 +490,7 @@ export const getEchoCodexTree = async (
 		`/codex/${encodeURIComponent(chatId)}/tree?${searchParams.toString()}`,
 		token,
 		{ method: 'GET' },
-		'Échec de lecture de l’arborescence Codex'
+		get(i18n).t('echo.api.codex_tree_error')
 	);
 };
 
@@ -477,7 +507,7 @@ export const getEchoCodexFile = async (
 		`/codex/${encodeURIComponent(chatId)}/file?${searchParams.toString()}`,
 		token,
 		{ method: 'GET' },
-		'Échec de lecture du fichier Codex'
+		get(i18n).t('echo.api.codex_file_read_error')
 	);
 };
 
@@ -490,7 +520,7 @@ export const saveEchoCodexFile = async (
 		`/codex/${encodeURIComponent(chatId)}/file`,
 		token,
 		{ method: 'PUT', body: JSON.stringify(payload) },
-		'Échec d’enregistrement du fichier Codex'
+		get(i18n).t('echo.api.codex_file_save_error')
 	);
 
 export const deleteEchoCodexFile = async (
@@ -504,7 +534,7 @@ export const deleteEchoCodexFile = async (
 		`/codex/${encodeURIComponent(chatId)}/file?${searchParams.toString()}`,
 		token,
 		{ method: 'DELETE' },
-		'Échec de suppression du fichier Codex'
+		get(i18n).t('echo.api.codex_file_delete_error')
 	);
 };
 
@@ -528,7 +558,7 @@ export const getEchoCodexLog = async (
 		`/codex/${encodeURIComponent(chatId)}/log?${searchParams.toString()}`,
 		token,
 		{ method: 'GET' },
-		'Échec de lecture de l’historique Codex'
+		get(i18n).t('echo.api.codex_log_error')
 	);
 };
 
@@ -545,7 +575,7 @@ export const getEchoCodexDiff = async (
 		`/codex/${encodeURIComponent(chatId)}/diff?${searchParams.toString()}`,
 		token,
 		{ method: 'GET' },
-		'Échec de calcul du diff Codex'
+		get(i18n).t('echo.api.codex_diff_error')
 	);
 };
 
@@ -582,7 +612,7 @@ export const createEchoCodexExportTicket = async (
 		`/codex/${encodeURIComponent(chatId)}/export-ticket?${searchParams.toString()}`,
 		token,
 		{ method: 'POST' },
-		"Échec de préparation de l'export ZIP"
+		get(i18n).t('echo.api.codex_export_error')
 	);
 };
 
@@ -599,7 +629,7 @@ export const mkdirEchoCodex = async (
 		`/codex/${encodeURIComponent(chatId)}/mkdir`,
 		token,
 		{ method: 'POST', body: JSON.stringify({ workspace, path }) },
-		'Échec de création du dossier Codex'
+		get(i18n).t('echo.api.codex_mkdir_error')
 	);
 
 export const renameEchoCodex = async (
@@ -613,7 +643,7 @@ export const renameEchoCodex = async (
 		`/codex/${encodeURIComponent(chatId)}/rename`,
 		token,
 		{ method: 'POST', body: JSON.stringify({ workspace, old_path, new_path }) },
-		'Échec de renommage Codex'
+		get(i18n).t('echo.api.codex_rename_error')
 	);
 
 export const restoreEchoCodexFile = async (
@@ -627,7 +657,7 @@ export const restoreEchoCodexFile = async (
 		`/codex/${encodeURIComponent(chatId)}/restore`,
 		token,
 		{ method: 'POST', body: JSON.stringify({ workspace, path, commit_hash }) },
-		'Échec de restauration Codex'
+		get(i18n).t('echo.api.codex_restore_error')
 	);
 
 export const uploadEchoCodexFile = async (
@@ -646,7 +676,7 @@ export const uploadEchoCodexFile = async (
 		`/codex/${encodeURIComponent(chatId)}/upload`,
 		token,
 		{ method: 'POST', body: formData },
-		"Échec de l'importation du fichier Codex"
+		get(i18n).t('echo.api.codex_upload_error')
 	);
 };
 
@@ -690,7 +720,7 @@ export const aiEditEchoCodexFile = async (
 		`/codex/${encodeURIComponent(chatId)}/ai-edit`,
 		token,
 		{ method: 'POST', body: JSON.stringify(payload) },
-		"Échec de l'édition IA du fichier Codex"
+		get(i18n).t('echo.api.codex_ai_edit_error')
 	);
 
 // ============================================================================
@@ -725,7 +755,7 @@ export const listEchoVaultSecrets = async (token: string): Promise<EchoVaultSecr
 		'/vault/secrets',
 		token,
 		{ method: 'GET' },
-		'Échec de lecture des secrets Vault'
+		get(i18n).t('echo.api.vault_list_error')
 	);
 
 export const saveEchoVaultSecret = async (
@@ -736,7 +766,7 @@ export const saveEchoVaultSecret = async (
 		'/vault/secrets',
 		token,
 		{ method: 'PUT', body: JSON.stringify(payload) },
-		'Échec d’enregistrement du secret Vault'
+		get(i18n).t('echo.api.vault_save_error')
 	);
 
 export const deleteEchoVaultSecret = async (
@@ -748,7 +778,7 @@ export const deleteEchoVaultSecret = async (
 		`/vault/secrets/${encodeURIComponent(service)}/${encodeURIComponent(accountId)}`,
 		token,
 		{ method: 'DELETE' },
-		'Échec de suppression du secret Vault'
+		get(i18n).t('echo.api.vault_delete_error')
 	);
 
 export interface EchoVaultSchemaField {
@@ -793,7 +823,7 @@ export const getEchoVaultSchemas = async (token: string): Promise<EchoVaultSchem
 		'/vault/schemas',
 		token,
 		{ method: 'GET' },
-		'Échec de lecture des schémas de connecteurs'
+		get(i18n).t('echo.api.vault_schemas_error')
 	);
 
 export interface EchoSlashCommandItem {
@@ -812,7 +842,7 @@ export const getEchoSlashCommands = async (token: string): Promise<EchoSlashComm
 		'/wm/commands',
 		token,
 		{ method: 'GET' },
-		'Échec de lecture des commandes ECHO'
+		get(i18n).t('echo.api.slash_commands_error')
 	);
 	const items = Array.isArray(res?.commands) ? res.commands : [];
 	_cachedSlashCommands = items;
@@ -849,7 +879,7 @@ export const getEchoTerminalSshTargets = async (token: string): Promise<EchoSshT
 		'/terminals/ssh-targets',
 		token,
 		{ method: 'GET' },
-		'Échec de lecture des cibles SSH'
+		get(i18n).t('echo.api.terminal_ssh_targets_error')
 	);
 	if (Array.isArray(res)) return res;
 	return Array.isArray(res?.items) ? res.items : [];
@@ -865,7 +895,7 @@ export const listEchoChatTerminals = async (
 		`/terminals/${encodeURIComponent(chatId)}`,
 		token,
 		{ method: 'GET' },
-		'Échec de lecture des terminaux de la conversation'
+		get(i18n).t('echo.api.terminal_list_error')
 	);
 	if (Array.isArray(res)) return res;
 	return Array.isArray(res?.items) ? res.items : [];
@@ -880,7 +910,7 @@ export const openEchoTerminalSession = async (
 		`/terminals/${encodeURIComponent(chatId)}/open`,
 		token,
 		{ method: 'POST', body: JSON.stringify(payload) },
-		'Échec d’ouverture du terminal'
+		get(i18n).t('echo.api.terminal_open_error')
 	);
 
 export const setEchoTerminalLock = async (
@@ -893,7 +923,7 @@ export const setEchoTerminalLock = async (
 		`/terminals/${encodeURIComponent(chatId)}/${encodeURIComponent(sessionId)}/lock`,
 		token,
 		{ method: 'PATCH', body: JSON.stringify({ agent_locked: agentLocked }) },
-		'Échec de mise à jour du verrou terminal'
+		get(i18n).t('echo.api.terminal_lock_error')
 	);
 
 export const closeEchoTerminalSession = async (
@@ -905,5 +935,5 @@ export const closeEchoTerminalSession = async (
 		`/terminals/${encodeURIComponent(chatId)}/${encodeURIComponent(sessionId)}`,
 		token,
 		{ method: 'DELETE' },
-		'Échec de fermeture du terminal'
+		get(i18n).t('echo.api.terminal_close_error')
 	);

@@ -4,16 +4,16 @@
 ECHO Ingestion Pipeline
 Gestion unifiée, asynchrone et Zéro-RAM de l'ingestion des fichiers (CAS 1, 2, 3, 4).
 Factorisé à partir de new_context_filter.py pour permettre le traitement en arrière-plan.
-version: 6.26.10.1
+version: 6.37.0.1
 description: Composant du système ECHO : Echo Ingestion.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des statuts d'ingestion utilisateur.
 # 6.26.10.1: Création de symlink pur sans shutil.copy2 dans _sync_file_to_global_vault vers le Vault global.
 # 6.18.23.1: Suppression de la création de symlinks dans ECHO_UPLOADS_TRANSIT_DIR (/uploads) au sein de _sync_file_to_global_vault.
 # 6.7.16.1: Initialisation indexée Qdrant via ensure_session_rag_collection, correction du compteur retourné par flush(), filtre user_id+chat_id+source_id et retour de storage_path.
 # 6.7.4.1: Bascule de la description d'images OOXML (_extract_and_describe_zip_images) sur MODEL_DISTILLATION et factorisation de son import global.
-# 6.7.1.1: Mise en conformité PAS des prompts et directives.
 
 import os
 import asyncio
@@ -29,6 +29,8 @@ try:
 except ImportError:
     aiofiles = None
 
+from typing import Optional
+import echo_i18n
 from echo_paths import resolve_upload_file_path, get_echo_session_path, get_echo_global_path, format_codex_storage_path
 from echo_gemini_client import EchoGeminiClient
 from echo_state_manager import EchoStateManager
@@ -185,8 +187,9 @@ class EchoIngestionPipeline:
         self.valves = valves
         self.ooxml_semaphore = asyncio.Semaphore(2)
 
-    async def _convert_unsupported_file(self, path: str, ext: str, filename: str, user_id: str, chat_id: str, events: any) -> str:
+    async def _convert_unsupported_file(self, path: str, ext: str, filename: str, user_id: str, chat_id: str, events: any, lang: Optional[str] = None) -> str:
         """Convertit un fichier non supporté nativement en texte Markdown, écrit sur disque."""
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         if ext in CONVERTIBLE_OFFICE_EXTENSIONS:
             try:
                 md_path = os.path.splitext(path)[0] + "_converted.md"
@@ -195,7 +198,15 @@ class EchoIngestionPipeline:
                     return md_path
 
                 from markitdown import MarkItDown
-                await events.status(f"📄 Conversion Office de {filename}...", False)
+                if events:
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.lib.ingestion.office_converting",
+                            eff_lang,
+                            filename=filename,
+                        ),
+                        False,
+                    )
                 md_converter = MarkItDown()
                 loop = asyncio.get_event_loop()
                 result = await loop.run_in_executor(None, md_converter.convert, path)
@@ -205,7 +216,7 @@ class EchoIngestionPipeline:
                     raise ValueError("Conversion vide — fichier probablement corrompu.")
 
                 if ext in OOXML_IMAGE_EXTENSIONS:
-                    image_descriptions = await self._describe_ooxml_images(path, filename, user_id, chat_id, events)
+                    image_descriptions = await self._describe_ooxml_images(path, filename, user_id, chat_id, events, lang=eff_lang)
                     if image_descriptions:
                         converted_text += "\n\n---\n## Images extraites du document\n\n"
                         converted_text += "\n\n".join(image_descriptions)
@@ -225,16 +236,26 @@ class EchoIngestionPipeline:
                 return None
         return None
 
-    async def _describe_ooxml_images(self, path: str, filename: str, user_id: str, chat_id: str, events: any) -> list:
+    async def _describe_ooxml_images(self, path: str, filename: str, user_id: str, chat_id: str, events: any, lang: Optional[str] = None) -> list:
         """Extrait les images d'un OOXML (docx/pptx) et les décrit via MODEL_ZEPHYR."""
         import zipfile
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         descriptions = []
         try:
             with zipfile.ZipFile(path, 'r') as z:
                 image_files = [n for n in z.namelist() if '/media/' in n and any(n.lower().endswith(e) for e in ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'))]
                 if not image_files: return []
 
-                await events.status(f"🖼️ Description de {len(image_files)} image(s) de {filename}...", False)
+                if events:
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.lib.ingestion.ooxml_describing_images",
+                            eff_lang,
+                            count=len(image_files),
+                            filename=filename,
+                        ),
+                        False,
+                    )
                 u_ctx = {"id": user_id}
                 m_ctx = {"chat_id": chat_id}
 
@@ -368,7 +389,8 @@ class EchoIngestionPipeline:
     async def _index_and_summarize_streamed(
         self, file_id: str, filename: str, mime: str, 
         user_id: str, chat_id: str, events: any,
-        filepath: str, is_text: bool
+        filepath: str, is_text: bool,
+        lang: Optional[str] = None,
     ) -> dict:
         """Pipeline RAG Streamé End-to-End."""
         from echo_constants import ECHO_MODELS_REGISTRY
@@ -376,11 +398,20 @@ class EchoIngestionPipeline:
         from echo_auth import EchoAuth
         from echo_gemini_client import EchoGeminiClient
         import json
-        
+
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         u_ctx = {"id": user_id}
         m_ctx = {"chat_id": chat_id}
-        
-        await events.status(f"Vectorisation de {filename}...", False)
+
+        if events:
+            await events.status(
+                echo_i18n.t(
+                    "echo.lib.ingestion.vectorizing",
+                    eff_lang,
+                    filename=filename,
+                ),
+                False,
+            )
         splitter = AgnosticStreamingSplitter(filename, file_id, user_id, chat_id, u_ctx, m_ctx)
         
         if is_text:
@@ -408,7 +439,15 @@ class EchoIngestionPipeline:
                         break
         else:
             # Flux Multimédia : Pipeline B64 injecté
-            await events.status(f"👁️ Analyse multimodale de {filename}...", False)
+            if events:
+                await events.status(
+                    echo_i18n.t(
+                        "echo.lib.ingestion.multimodal_analyzing",
+                        eff_lang,
+                        filename=filename,
+                    ),
+                    False,
+                )
             extraction_prompt = SYS_INGEST_EXTRACT
             
             base_gen = copy.deepcopy(ECHO_MODELS_REGISTRY.get(MODEL_DISTILLATION, ECHO_MODELS_REGISTRY.get("MODEL_ZEPHYR", {})).get("generationConfig", {}))
@@ -490,7 +529,15 @@ class EchoIngestionPipeline:
         brief_summary = ""
                 
         if not brief_summary:
-            await events.status(f"Génération du résumé Smart Context pour {filename}...", False)
+            if events:
+                await events.status(
+                    echo_i18n.t(
+                        "echo.lib.ingestion.smart_context_summarizing",
+                        eff_lang,
+                        filename=filename,
+                    ),
+                    False,
+                )
             search_query = "Introduction, résumé exécutif, objectif principal, description technique complète."
             query_vector = await EchoGeminiClient.generate_embedding(search_query, "query", u_ctx, m_ctx)
             
@@ -544,8 +591,9 @@ class EchoIngestionPipeline:
         )
         return {"status": "success", "type": FILE_INGESTION_STATUS["VECTORIZED_SUM_UP"], "source_id": file_id, "fid": file_id, "name": filename, "mime": mime, "storage_path": filepath, "content": res_text}
 
-    async def process_file_task(self, user_id: str, file_obj: dict, chat_id: str, events: any) -> dict:
+    async def process_file_task(self, user_id: str, file_obj: dict, chat_id: str, events: any, lang: Optional[str] = None) -> dict:
         """Point d'entrée principal pour l'ingestion d'un fichier."""
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         file_id = file_obj.get("id") or file_obj.get("file", {}).get("id")
         filename = file_obj.get("name") or file_obj.get("file", {}).get("meta", {}).get("name", "inconnu")
         mime = file_obj.get("mime_type") or file_obj.get("file", {}).get("meta", {}).get("content_type", "application/octet-stream")
@@ -561,7 +609,15 @@ class EchoIngestionPipeline:
             size = await asyncio.to_thread(os.path.getsize, path)
         except Exception as e:
             logger.error(f"!! Erreur d'accès/déplacement pour {filename}: {e}")
-            if events: await events.status(f"❌ Erreur I/O pour {filename}", False)
+            if events:
+                await events.status(
+                    echo_i18n.t(
+                        "echo.lib.ingestion.io_error",
+                        eff_lang,
+                        filename=filename,
+                    ),
+                    False,
+                )
             return {"status": "error", "fid": file_id, "name": filename, "error": f"Erreur I/O: {str(e)}"}
 
         mime, is_supported = get_gemini_mime(path)
@@ -572,7 +628,7 @@ class EchoIngestionPipeline:
         max_convert_bytes = getattr(self.valves, 'MAX_OFFICE_FILE_SIZE_MB', DEFAULT_MAX_OFFICE_CONVERT_SIZE_MB) * 1024 * 1024
 
         if not is_supported and ext in CONVERTIBLE_OFFICE_EXTENSIONS and getattr(self.valves, 'ENABLE_OFFICE_CONVERSION', False) and size <= max_convert_bytes:
-            converted_path = await self._convert_unsupported_file(path, ext, filename, user_id, chat_id, events)
+            converted_path = await self._convert_unsupported_file(path, ext, filename, user_id, chat_id, events, lang=eff_lang)
             if converted_path and os.path.exists(converted_path):
                 # On conserve l'original pour OWUI, mais on crée le symlink pour le MD dans le chat courant
                 converted_filename = os.path.basename(converted_path)
@@ -604,19 +660,35 @@ class EchoIngestionPipeline:
                     with open(path, "r", encoding="utf-8", errors="ignore") as f: return f.read()
                 content = await asyncio.to_thread(read_text)
                 ext_str = os.path.splitext(filename)[1].strip('.')
-                lang = ext_str if ext_str else ""
+                code_lang = ext_str if ext_str else ""
                 return {
                     "status": "success", "type": FILE_INGESTION_STATUS["PUT_IN_CONTEXT"], "fid": file_id, "name": filename, "mime": mime, "sub_type": "text",
                     "storage_path": path,
-                    "content": f"📄 **Fichier : {filename}**\n```{lang}\n{content}\n```\n\n"
+                    "content": f"📄 **Fichier : {filename}**\n```{code_lang}\n{content}\n```\n\n"
                 }
             except Exception as e:
-                if events: await events.status(f"❌ Erreur extraction pour {filename}", False)
+                if events:
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.lib.ingestion.extract_error",
+                            eff_lang,
+                            filename=filename,
+                        ),
+                        False,
+                    )
                 return {"status": "error", "fid": file_id, "name": filename, "error": str(e)}
 
         if is_supported and any(x in mime for x in ["image/", "audio/", "video/", "application/pdf"]) and size < MAX_DIRECT_MMEDIA_INJECT_SIZE:
             try:
-                await events.status(f"Encapsulation de {filename}...", False)
+                if events:
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.lib.ingestion.encapsulating",
+                            eff_lang,
+                            filename=filename,
+                        ),
+                        False,
+                    )
                 def read_b64():
                     with open(path, "rb") as f: return base64.b64encode(f.read()).decode("utf-8")
                 b64 = await asyncio.to_thread(read_b64)
@@ -626,13 +698,21 @@ class EchoIngestionPipeline:
                     "content": {"anchor": f"📎 **Fichier joint : {filename}** ({mime})", "mime": mime, "data": b64}
                 }
             except Exception as e:
-                if events: await events.status(f"❌ Erreur binaire pour {filename}", False)
+                if events:
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.lib.ingestion.binary_error",
+                            eff_lang,
+                            filename=filename,
+                        ),
+                        False,
+                    )
                 return {"status": "error", "fid": file_id, "name": filename, "mime": mime, "error": f"Erreur binaire : {str(e)}"}
 
         if is_supported and getattr(self.valves, 'ENABLE_SMART_CONTEXT', True):
             try:
                 return await self._index_and_summarize_streamed(
-                    file_id, filename, mime, user_id, chat_id, events, path, is_txt
+                    file_id, filename, mime, user_id, chat_id, events, path, is_txt, lang=eff_lang
                 )
             except Exception as e:
                 logger.error(f"!! Exception CAS 3 pour {filename}: {e}")

@@ -267,7 +267,7 @@
 
 {#if filteredEchoCommands.length > 0}
 	<div class="app-muted mb-0.5 px-2 pt-1 pb-0.5 text-[0.625rem] leading-none">
-		Commandes Écho
+		{$i18n.t('echo.slash.echo_commands')}
 	</div>
 
 	{#each filteredEchoCommands as cmd, echoIdx}

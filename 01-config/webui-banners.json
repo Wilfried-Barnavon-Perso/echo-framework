@@ -2,8 +2,28 @@
   {
     "id": "echo-banner-welcome-v6-20261116",
     "type": "info",
-    "title": "Bienvenue dans ECHO v6",
-    "content": "**Bienvenue dans ECHO v6** : Votre environnement souverain est prêt. Profitez de la nouvelle architecture découplée, des 4 paliers cognitifs et de vos espaces de travail intégrés.",
+    "title": "Welcome to ECHO v6",
+    "content": "**Welcome to ECHO v6**: Your sovereign environment is ready. Enjoy the new decoupled architecture, the 4 cognitive tiers, and your integrated workspaces.",
+    "i18n": {
+      "fr": {
+        "content": "**Bienvenue dans ECHO v6** : Votre environnement souverain est prêt. Profitez de la nouvelle architecture découplée, des 4 paliers cognitifs et de vos espaces de travail intégrés."
+      },
+      "en": {
+        "content": "**Welcome to ECHO v6**: Your sovereign environment is ready. Enjoy the new decoupled architecture, the 4 cognitive tiers, and your integrated workspaces."
+      },
+      "es": {
+        "content": "**Bienvenido a ECHO v6**: Su entorno soberano está listo. Disfrute de la nueva arquitectura desacoplada, los 4 niveles cognitivos y sus espacios de trabajo integrados."
+      },
+      "de": {
+        "content": "**Willkommen bei ECHO v6**: Ihre souveräne Umgebung ist bereit. Nutzen Sie die neue entkoppelte Architektur, die 4 kognitiven Stufen und Ihre integrierten Arbeitsbereiche."
+      },
+      "it": {
+        "content": "**Benvenuto in ECHO v6**: Il tuo ambiente sovrano è pronto. Sfrutta la nuova architettura disaccoppiata, i 4 livelli cognitivi e i tuoi spazi di lavoro integrati."
+      },
+      "pt": {
+        "content": "**Bem-vindo ao ECHO v6**: O seu ambiente soberano está pronto. Aproveite a nova arquitetura desacoplada, os 4 níveis cognitivos e os seus espaços de trabalho integrados."
+      }
+    },
     "dismissible": true,
     "timestamp": 1794854791
   }

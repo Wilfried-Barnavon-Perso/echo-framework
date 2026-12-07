@@ -3,16 +3,16 @@
 """
 title: ECHO Universal MCP Tool
 author: ECHO
-version: 6.31.0.1
+version: 6.37.0.1
 description: Outil universel d'interrogation et d'exécution sur l'infrastructure MCP via routage dynamique.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des statuts list_mcp_functions, call_mcp_function et upload_file_to_drive.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et _wrap_mcp_error avec error_code sur les 3 outils MCP.
 # 6.26.8.1: En-tête Accept StreamableHTTP + déballage JSON-RPC 2.0 sur /mcp et désactivation du fallback compte unique sur stdio_mcp/remote_mcp hors 'default'.  # noqa: E501
 # 6.26.7.1: Garde explicite anti-ambiguïté multi-comptes dans _fetch_credentials (refus LIMIT 1 silencieux si >1 comptes sans account_id).  # noqa: E501
 # 6.26.5.1: Ajout _get_service_schema, FALLBACK_NATIVE_TOOLS, filtrage allowed_tool_names et garde native_tools.
-# 6.11.0.1: Ajout de upload_file_to_drive (streaming 256 KiB vers /upload_drive, resolve_user_exportable_file_path) et user_required_instructions.
 import os
 import sys
 import json
@@ -26,6 +26,7 @@ from pydantic import BaseModel
 sys.path.append("/app/backend/echo_libs")
 from echo_core import echo_tool, wrap_tool_output  # noqa: E402
 from echo_events import EchoEvents  # noqa: E402
+import echo_i18n  # noqa: E402
 from echo_paths import extract_clean_filename, resolve_user_exportable_file_path  # noqa: E402
 
 FALLBACK_NATIVE_TOOLS: dict[str, list[str]] = {
@@ -396,12 +397,28 @@ class Tools:
             )
 
         events = EchoEvents(__event_emitter__, __event_call__)
-        await events.status(f"🌐 Routage dynamique pour l'interrogation de '{service}'...")
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=__user__.get("id"),
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
+        await events.status(
+            echo_i18n.t(
+                "echo.tool.mcp.routing_query", lang, service=service
+            )
+        )
 
         chat_id = str((__metadata__ or {}).get("chat_id") or "")
         credentials, cred_err = self._fetch_credentials(__user__["id"], service, account_id)
         if cred_err is not None:
-            await events.status(f"⚠️ Accès à '{service}' : {cred_err['message'][:120]}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.access_warning",
+                    lang,
+                    service=service,
+                    message=cred_err["message"][:120],
+                ),
+                done=True,
+            )
             return self._wrap_mcp_error(cred_err, default_code="credentials_error")
         rpc = {"jsonrpc": "2.0", "method": "tools/list", "id": 1}
 
@@ -419,9 +436,22 @@ class Tools:
             )
             if status_val == "error":
                 err_dict = self._build_error_dict(service, "tools/list", data)
-                await events.status(f"⚠️ Accès à '{service}' : {err_dict['message'][:120]}", done=True)
+                await events.status(
+                    echo_i18n.t(
+                        "echo.tool.mcp.access_warning",
+                        lang,
+                        service=service,
+                        message=err_dict["message"][:120],
+                    ),
+                    done=True,
+                )
                 return self._wrap_mcp_error(err_dict, default_code="mcp_rpc_error")
-            await events.status(f"✅ Schémas récupérés pour '{service}'.", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.schemas_fetched", lang, service=service
+                ),
+                done=True,
+            )
             catalog_text = self._format_tools_catalog(
                 data,
                 query=query,
@@ -433,7 +463,15 @@ class Tools:
             )
         except Exception as e:
             err = self._format_transport_error(service, "tools/list", e)
-            await events.status(f"❌ Erreur sur '{service}' : {err['message']}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.service_error",
+                    lang,
+                    service=service,
+                    message=err["message"],
+                ),
+                done=True,
+            )
             return self._wrap_mcp_error(err, default_code="transport_error")
 
     @echo_tool
@@ -461,13 +499,32 @@ class Tools:
             )
 
         events = EchoEvents(__event_emitter__, __event_call__)
-        await events.status(f"⚙️ Exécution de la fonction '{function_name}' sur '{service}'...")
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=__user__.get("id"),
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
+        await events.status(
+            echo_i18n.t(
+                "echo.tool.mcp.executing_function",
+                lang,
+                function_name=function_name,
+                service=service,
+            )
+        )
 
         arguments = arguments or {}
         chat_id = str((__metadata__ or {}).get("chat_id") or "")
         credentials, cred_err = self._fetch_credentials(__user__["id"], service, account_id)
         if cred_err is not None:
-            await events.status(f"⚠️ Accès à '{service}' : {cred_err['message'][:120]}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.access_warning",
+                    lang,
+                    service=service,
+                    message=cred_err["message"][:120],
+                ),
+                done=True,
+            )
             return self._wrap_mcp_error(cred_err, default_code="credentials_error")
         rpc = {
             "jsonrpc": "2.0",
@@ -480,7 +537,15 @@ class Tools:
         native_tools = schema.get("native_tools")
         if isinstance(native_tools, list) and native_tools and function_name not in native_tools:
             msg = f"Fonction '{function_name}' non exposée par '{service}'."
-            await events.status(f"⚠️ {msg}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.function_not_exposed_status",
+                    lang,
+                    function_name=function_name,
+                    service=service,
+                ),
+                done=True,
+            )
             return wrap_tool_output(
                 text=f"❌ {msg}",
                 status={
@@ -506,18 +571,34 @@ class Tools:
             if status_val == "error":
                 err_dict = self._build_error_dict(service, function_name, data)
                 await events.status(
-                    f"⚠️ Erreur sur '{service}' ({function_name}) : {err_dict['message'][:120]}",
+                    echo_i18n.t(
+                        "echo.tool.mcp.function_error_status",
+                        lang,
+                        service=service,
+                        function_name=function_name,
+                        message=err_dict["message"][:120],
+                    ),
                     done=True,
                 )
                 return self._wrap_mcp_error(err_dict, default_code="mcp_rpc_error")
-            await events.status("✅ Exécution terminée.", done=True)
+            await events.status(
+                echo_i18n.t("echo.tool.mcp.execution_done", lang), done=True
+            )
             return wrap_tool_output(
                 text=json.dumps(self._compact_mcp_payload(data), ensure_ascii=False),
                 status={"status": "success", "service": service, "action": function_name},
             )
         except Exception as e:
             err = self._format_transport_error(service, function_name, e)
-            await events.status(f"❌ Erreur sur '{service}' : {err['message']}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.service_error",
+                    lang,
+                    service=service,
+                    message=err["message"],
+                ),
+                done=True,
+            )
             return self._wrap_mcp_error(err, default_code="transport_error")
 
     @staticmethod
@@ -564,7 +645,13 @@ class Tools:
             )
 
         events = EchoEvents(__event_emitter__, __event_call__)
-        await events.status(f"☁️ Préparation de l'envoi vers '{service}'...")
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=uid,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
+        await events.status(
+            echo_i18n.t("echo.tool.mcp.preparing_upload", lang, service=service)
+        )
         chat_id = str((__metadata__ or {}).get("chat_id") or "")
 
         local_path = resolve_user_exportable_file_path(
@@ -575,7 +662,14 @@ class Tools:
         )
         if not local_path:
             msg = f"Fichier local introuvable ou non exportable : '{file_ref}'."
-            await events.status(f"⚠️ {msg}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.local_file_not_found",
+                    lang,
+                    file_ref=file_ref,
+                ),
+                done=True,
+            )
             return wrap_tool_output(
                 text=f"❌ {msg}",
                 status={
@@ -593,7 +687,15 @@ class Tools:
 
         credentials, cred_err = self._fetch_credentials(uid, service, account_id)
         if cred_err is not None:
-            await events.status(f"⚠️ Accès à '{service}' : {cred_err['message'][:120]}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.access_warning",
+                    lang,
+                    service=service,
+                    message=cred_err["message"][:120],
+                ),
+                done=True,
+            )
             return self._wrap_mcp_error(cred_err, default_code="credentials_error")
 
         meta_obj = {
@@ -637,12 +739,25 @@ class Tools:
             if resp.status_code >= 400 or (isinstance(data, dict) and data.get("status") == "error"):
                 err_dict = self._build_error_dict(service, "upload_file_to_drive", data)
                 await events.status(
-                    f"⚠️ Erreur sur '{service}' (upload_file_to_drive) : {err_dict['message'][:120]}",
+                    echo_i18n.t(
+                        "echo.tool.mcp.upload_error_status",
+                        lang,
+                        service=service,
+                        message=err_dict["message"][:120],
+                    ),
                     done=True,
                 )
                 return self._wrap_mcp_error(err_dict, default_code="upload_error")
 
-            await events.status(f"✅ Fichier '{target_name}' envoyé sur '{service}'.", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.upload_success",
+                    lang,
+                    target_name=target_name,
+                    service=service,
+                ),
+                done=True,
+            )
             return wrap_tool_output(
                 text=json.dumps(data, ensure_ascii=False),
                 status={
@@ -654,5 +769,13 @@ class Tools:
             )
         except Exception as e:
             err = self._format_transport_error(service, "upload_file_to_drive", e)
-            await events.status(f"❌ Erreur sur '{service}' : {err['message']}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.service_error",
+                    lang,
+                    service=service,
+                    message=err["message"],
+                ),
+                done=True,
+            )
             return self._wrap_mcp_error(err, default_code="transport_error")

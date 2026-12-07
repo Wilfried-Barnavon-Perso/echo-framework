@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.35.5.1
+version: 6.37.0.1
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des raisons de compaction EchoCompactionEngine.
 # 6.35.5.1: Chargement O(1) de la branche active via Chats.get_chat_metadata_by_id et ChatMessages.get_messages_map_by_chat_id dans EchoCompactionEngine.
 # 6.33.1.1: Filtrage composite ECHO_MODEL_THINKING_SET dans convert_owui_tools, normalisation parse_model_thinking_spec dans clamp_model et ECHO_THINKING_LIGHT_TASK dans execute_compaction.
 # 6.31.0.1: Normalisation wrap_tool_output (HTTP int), _finalize_tool_result (dicts/Pydantic) et channel_forbidden.
 # 6.30.2.1: Retrait de la surcharge chan_policy dans resolve_model_policy (héritage direct UserValves / identity.db pour les canaux ECHO).
-# 6.29.1.1: Pose de ECHO_CHANNEL_CONTEXT et garde MPSI get_channel_block_reason dans @echo_tool (async/sync), priorité model_policy dans resolve_model_policy et filtrage filter_tools_for_channel dans convert_owui_tools.
 import os
 import re
 import hashlib
@@ -34,6 +34,7 @@ from zoneinfo import ZoneInfo
 from typing import Any, Dict, List, Optional, Set, Tuple
 from echo_state_manager import EchoStateManager
 from echo_aec import EchoAEC
+import echo_i18n
 import orjson as std_json
 from echo_paths import get_echo_version
 from echo_constants import (
@@ -1667,6 +1668,7 @@ class EchoCompactionEngine:
         compressed_share_pct: Optional[float] = None,
         kept_share_pct: Optional[float] = None,
         incoming_user_tokens: int = 0,
+        lang: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Calcule le pivot de compaction selon les pourcentages de ECHO_MAX_CONTEXT_SIZE :
@@ -1707,10 +1709,12 @@ class EchoCompactionEngine:
         if uncompacted_count < COMPACTION_MIN_TURNS_REQUIRED:
             return {
                 "eligible": False,
-                "reason": (
-                    f"Aucun nouveau tour complet à compresser "
-                    f"(tours totaux : {total_turns}, pivot actuel : {old_pivot_idx}, "
-                    f"minimum requis : {COMPACTION_MIN_TURNS_REQUIRED})."
+                "reason": echo_i18n.t(
+                    "echo.lib.core.compaction_no_new_turns",
+                    lang,
+                    total_turns=total_turns,
+                    old_pivot_idx=old_pivot_idx,
+                    min_required=COMPACTION_MIN_TURNS_REQUIRED,
                 ),
                 "total_turns": total_turns,
             }
@@ -1719,7 +1723,12 @@ class EchoCompactionEngine:
         if existing_checkpoint and uncompacted_tokens <= kept_budget_tokens:
             return {
                 "eligible": False,
-                "reason": f"La fenêtre active ({uncompacted_tokens} tokens) respecte déjà le budget cible ({kept_budget_tokens} tokens).",
+                "reason": echo_i18n.t(
+                    "echo.lib.core.compaction_budget_ok",
+                    lang,
+                    uncompacted_tokens=uncompacted_tokens,
+                    kept_budget_tokens=kept_budget_tokens,
+                ),
                 "total_turns": total_turns,
             }
 
@@ -2182,6 +2191,7 @@ class EchoCompactionEngine:
         kept_share_pct: Optional[float] = None,
         min_turns_required: Optional[int] = None,
         target_model: Optional[str] = None,
+        lang: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Exécute la Compaction Contextuelle In-Place sur les tours passés complets (past_messages) :
@@ -2202,6 +2212,10 @@ class EchoCompactionEngine:
         from echo_prompts import SYS_COMPACTION_DISTILL
         from echo_gemini_client import EchoGeminiClient
 
+        eff_lang = lang or echo_i18n.resolve_backend_lang(
+            user_id=user_id,
+            meta_vars=(metadata or {}).get("variables"),
+        )
         state_mgr = EchoStateManager(user_id=user_id, chat_id=chat_id)
         raw_ckpt = state_mgr.get_session_setting("context_checkpoint")
         existing_ckpt = cls.normalize_checkpoint_payload(raw_ckpt)
@@ -2229,9 +2243,11 @@ class EchoCompactionEngine:
         if len(turns) < min_req:
             return {
                 "ok": False,
-                "reason": (
-                    f"La session ne comporte que {len(turns)} tour(s) complet(s) "
-                    f"(minimum requis : {min_req})."
+                "reason": echo_i18n.t(
+                    "echo.lib.core.compaction_too_few_turns",
+                    eff_lang,
+                    turns_count=len(turns),
+                    min_req=min_req,
                 ),
             }
 
@@ -2245,11 +2261,17 @@ class EchoCompactionEngine:
             compressed_share_pct=compressed_share_pct,
             kept_share_pct=kept_share_pct,
             incoming_user_tokens=incoming_tokens,
+            lang=eff_lang,
         )
         if not plan.get("eligible"):
             return {
                 "ok": False,
-                "reason": plan.get("reason", "Compaction non éligible."),
+                "reason": plan.get(
+                    "reason",
+                    echo_i18n.t(
+                        "echo.lib.core.compaction_not_eligible", eff_lang
+                    ),
+                ),
             }
 
         serialized_delta = cls.format_turns_for_distillation(plan["delta_turns"], state_mgr=state_mgr)
@@ -2318,7 +2340,9 @@ class EchoCompactionEngine:
         if not summary_md or not summary_md.strip():
             return {
                 "ok": False,
-                "reason": "Le moteur de distillation n'a retourné aucune synthèse.",
+                "reason": echo_i18n.t(
+                    "echo.lib.core.compaction_empty_distillation", eff_lang
+                ),
             }
 
         compaction_count = int((existing_ckpt or {}).get("compaction_count", 0)) + 1

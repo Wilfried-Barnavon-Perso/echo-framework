@@ -1,10 +1,14 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import { clearEchoWaitTimer, echoWaitTimers } from '$lib/stores/echo';
 
 	export let chatId: string = '';
+
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	let remainingSec = 0;
 	let intervalHandle: ReturnType<typeof setInterval> | null = null;
@@ -60,7 +64,7 @@
 
 	$: visible = Boolean(timer?.active && remainingSec > 0);
 	$: formattedTime = formatRemaining(remainingSec);
-	$: tooltipText = `Attente programmée : ${formattedTime} restante(s)`;
+	$: tooltipText = $i18n.t('echo.cognition.wait_timer_tooltip', { time: formattedTime });
 </script>
 
 {#if visible}
@@ -96,7 +100,7 @@
 			<button
 				type="button"
 				class="ml-0.5 flex h-3.5 w-3.5 items-center justify-center rounded text-gray-400 transition hover:bg-gray-200/70 hover:text-gray-700 dark:hover:bg-gray-700/70 dark:hover:text-gray-200"
-				aria-label="Masquer le minuteur"
+				aria-label={$i18n.t('echo.cognition.wait_timer_hide')}
 				on:click={() => clearEchoWaitTimer(chatId)}
 			>
 				×

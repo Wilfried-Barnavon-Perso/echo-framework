@@ -3,21 +3,22 @@
 """
 title: ECHO V6 Cognition Router
 author: Wilfried BARNAVON
-version: 6.29.1.1
+version: 6.37.0.1
 description: Routeur FastAPI pour la visualisation cognitive et des sous-agents (/echo/v1/cognition).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Localisation i18n via resolve_api_lang(request, user), ajout request: Request = None et passage conditionnel lang à dispatch_message.  # noqa: E501
 # 6.29.1.1: Contrôle d'accès multi-membres des Canaux ECHO via resolve_authorized_chat_owner (observation read sur snapshot/browser-frames/browser-ws et require_owner sur contrôle/retain).
 # 6.21.9.1: Suppression du flux SSE GET /{chat_id}/stream et du polling SQLite 0.25s (_get_cognition_state_sig) au profit du push WS echo_cognition_update.
 # 6.19.0.1: Support de l'affichage hiérarchique Phalange (phx_*, parent_sub_sid, depth) dans les payloads cognition.
 # 6.18.23.1: GC paresseux des sous-agents 'purged', exclusion d'active_count, tri bas de liste et support action 'purge_now'.
-# 6.16.0.1: Remplacement du SSE /{chat_id}/browser-live par le relais WebSocket binaire zéro-parsing /{chat_id}/browser-ws.
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import os
 import re
@@ -28,17 +29,18 @@ from typing import Any, Dict, List, Literal, Optional
 
 import aiohttp
 import orjson as json
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from open_webui.echo.http_utils import (
     authenticate_echo_websocket,
     get_echo_verified_user,
+    resolve_api_lang,
     resolve_authorized_chat_owner,
 )
 from open_webui.echo.runtime import ensure_echo_sys_path
-from open_webui.models.chats import Chats
+from open_webui.models.chats import Chats  # noqa: F401
 
 ensure_echo_sys_path()
 try:
@@ -58,6 +60,7 @@ try:
         ECHO_SUBAGENT_ENGINES_REGISTRY,
     )
     from echo_db_schema import open_db  # type: ignore
+    from echo_i18n import t  # type: ignore
     from echo_paths import (  # type: ignore
         get_echo_session_path,
         sanitize_echo_id,
@@ -77,6 +80,7 @@ except ImportError:
     local_libs = Path(__file__).resolve().parents[5] / "14-owui-libs"
     if local_libs.is_dir() and str(local_libs) not in sys.path:
         sys.path.insert(0, str(local_libs))
+    from echo_i18n import t  # type: ignore
     try:
         from echo_browser_lib import (  # type: ignore
             build_browser_ws_url,
@@ -137,6 +141,9 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 _BG_SUBAGENT_TASKS: set[asyncio.Task] = set()
+_DISPATCH_ACCEPTS_LANG = (
+    "lang" in inspect.signature(EchoSubagentController.dispatch_message).parameters
+)
 
 
 def _launch_bg_task(coro: Any, label: str) -> asyncio.Task:
@@ -180,7 +187,11 @@ _QUESTION_RE = re.compile(r"QUESTION:\s*(.+?)$", re.MULTILINE)
 
 
 def _sanitize_cognition_content(
-    content: Any, role: str, role_id: str, step_index: int
+    content: Any,
+    role: str,
+    role_id: str,
+    step_index: int,
+    lang: Optional[str] = None,
 ) -> Any:
     """Allège les payloads DOM/système volumineux pour l'observabilité UI."""
     if not isinstance(content, list):
@@ -201,7 +212,11 @@ def _sanitize_cognition_content(
                 m_obj = _NAV_OBJ_RE.search(txt)
                 obj_txt = m_obj.group(1).strip() if m_obj else txt[:300].strip()
                 new_part = dict(part)
-                new_part["text"] = f"[ Consigne Système Navigateur ]\nObjectif : {obj_txt}"
+                new_part["text"] = t(
+                    "echo.be.cognition.nav_system_directive",
+                    lang,
+                    objective=obj_txt,
+                )
                 sanitized.append(new_part)
                 continue
 
@@ -229,7 +244,9 @@ def _sanitize_cognition_content(
                     summary_parts.append(prefix_head)
                 if vp_lines:
                     summary_parts.append(vp_lines[0].strip())
-                summary_parts.append(f"[Carte DOM : {count} éléments interactifs]")
+                summary_parts.append(
+                    t("echo.be.cognition.dom_map_interactive_count", lang, count=count)
+                )
                 new_part = dict(part)
                 new_part["text"] = "\n".join(summary_parts)
                 sanitized.append(new_part)
@@ -242,7 +259,11 @@ def _sanitize_cognition_content(
                 new_resp = dict(resp)
                 for k in ("dom_map", "a11y_tree"):
                     if isinstance(new_resp.get(k), list):
-                        new_resp[k] = f"[Carte DOM : {len(new_resp[k])} éléments]"
+                        new_resp[k] = t(
+                            "echo.be.cognition.dom_map_count",
+                            lang,
+                            count=len(new_resp[k]),
+                        )
                 fr["response"] = new_resp
                 new_part = dict(part)
                 new_part["functionResponse"] = fr
@@ -316,7 +337,12 @@ def _infer_engine_key(sid: str, role_id: str, meta: Dict[str, Any]) -> str:
     return explicit or "delegate"
 
 
-def _classify_thread(sid: str, role_id: str, meta: Dict[str, Any]) -> Dict[str, Any]:
+def _classify_thread(
+    sid: str,
+    role_id: str,
+    meta: Dict[str, Any],
+    lang: Optional[str] = None,
+) -> Dict[str, Any]:
     """Retourne les attributs typés d'affichage d'un thread sous-agent."""
     is_running = _normalize_subagent_status(meta.get("status")) == "running"
     model_key = meta.get("model_key")
@@ -324,14 +350,17 @@ def _classify_thread(sid: str, role_id: str, meta: Dict[str, Any]) -> Dict[str, 
     engine_key = _infer_engine_key(sid, role_id, meta)
     spec = ECHO_SUBAGENT_ENGINES_REGISTRY.get(engine_key, {})
 
-    default_label = spec.get("default_label")
     if engine_key == "navigator":
-        fallback_label = default_label or "Navigateur Web"
+        fallback_label = t("echo.be.cognition.engine_navigator", lang)
         ttype, icon, color = spec.get("thread_type", "web"), spec.get("icon", "🌐"), spec.get("color", "cyan")
     elif engine_key in ("council", "council_synthesis"):
         m = _COUNCIL_SID_RE.match(sid)
         suffix = m.group(2) if m else sid
-        fallback_label = (default_label or "Synthèse du Conseil") if engine_key == "council_synthesis" else f"Expert ({suffix})"
+        fallback_label = (
+            t("echo.be.cognition.engine_council_synthesis", lang)
+            if engine_key == "council_synthesis"
+            else t("echo.be.cognition.expert_label", lang, name=suffix)
+        )
         ttype, icon, color = spec.get("thread_type", "council"), spec.get("icon", "🏛️"), spec.get("color", "purple")
     elif engine_key == "phalanx":
         m = _PHALANX_SID_RE.match(sid)
@@ -339,36 +368,36 @@ def _classify_thread(sid: str, role_id: str, meta: Dict[str, Any]) -> Dict[str, 
         mrole = str(meta.get("member_role") or "").strip()
         if mrole == "strategist":
             role_icon = "🛡️"
-            fallback_label = "Stratège"
+            fallback_label = t("echo.be.cognition.role_strategist", lang)
         elif mrole == "captain":
             role_icon = "⚔️"
-            fallback_label = "Capitaine"
+            fallback_label = t("echo.be.cognition.role_captain", lang)
         elif mrole == "hoplite":
             role_icon = "🔱"
-            fallback_label = f"Hoplite ({suffix})"
+            fallback_label = t("echo.be.cognition.role_hoplite", lang, name=suffix)
         else:
             role_icon = spec.get("icon", "🛡️")
-            fallback_label = f"Hoplite ({suffix})"
+            fallback_label = t("echo.be.cognition.role_hoplite", lang, name=suffix)
         ttype, icon, color = spec.get("thread_type", "phalanx"), role_icon, spec.get("color", "amber")
     elif engine_key == "deep_research":
-        fallback_label = default_label or "Recherche Profonde"
+        fallback_label = t("echo.be.cognition.engine_deep_research", lang)
         ttype, icon, color = spec.get("thread_type", "deep_research"), spec.get("icon", "🕵️"), spec.get("color", "cyan")
     elif engine_key == "n8n_grapher":
-        fallback_label = default_label or "Architecte N8N"
+        fallback_label = t("echo.be.cognition.engine_n8n_grapher", lang)
         ttype, icon, color = spec.get("thread_type", "n8n_grapher"), spec.get("icon", "⚡"), spec.get("color", "amber")
     elif engine_key == "data_broker":
-        fallback_label = default_label or "Data Broker"
+        fallback_label = t("echo.be.cognition.engine_data_broker", lang)
         ttype, icon, color = spec.get("thread_type", "data_broker"), spec.get("icon", "🔌"), spec.get("color", "cyan")
     elif engine_key == "image_gen":
-        fallback_label = default_label or f"Studio Visuel IA ({sid})"
+        fallback_label = t("echo.be.cognition.engine_image_gen", lang, sid=sid)
         ttype, icon, color = spec.get("thread_type", "image_gen"), spec.get("icon", "🎨"), spec.get("color", "purple")
     elif sid.startswith("thread_"):
         parts = sid.split("_")
         role_guess = "_".join(parts[1:-1]) if len(parts) >= 3 else sid
-        fallback_label = f"Expert ({role_guess})"
+        fallback_label = t("echo.be.cognition.expert_label", lang, name=role_guess)
         ttype, icon, color = spec.get("thread_type", "expert"), spec.get("icon", "🎓"), spec.get("color", "emerald")
     else:
-        fallback_label = default_label or f"Agent ({sid})"
+        fallback_label = t("echo.be.cognition.agent_label", lang, sid=sid)
         ttype, icon, color = spec.get("thread_type", "agent"), spec.get("icon", "🤖"), spec.get("color", "indigo")
 
     has_tool_loop = (
@@ -404,7 +433,11 @@ def _classify_thread(sid: str, role_id: str, meta: Dict[str, Any]) -> Dict[str, 
     }
 
 
-def _read_cognition_snapshot(db_path: str, chat_id: str) -> Dict[str, Any]:
+def _read_cognition_snapshot(
+    db_path: str,
+    chat_id: str,
+    lang: Optional[str] = None,
+) -> Dict[str, Any]:
     """Lit threads, métadonnées, file FIFO et call_bridge en lecture seule."""
     if not os.path.isfile(db_path):
         return {
@@ -444,7 +477,7 @@ def _read_cognition_snapshot(db_path: str, chat_id: str) -> Dict[str, Any]:
                     except Exception:
                         content = r[4]
                 content = _sanitize_cognition_content(
-                    content, r[3], r[2] or "", r[1]
+                    content, r[3], r[2] or "", r[1], lang=lang
                 )
                 item: Dict[str, Any] = {
                     "sub_sid": sub_sid,
@@ -540,7 +573,7 @@ def _read_cognition_snapshot(db_path: str, chat_id: str) -> Dict[str, Any]:
         role_id_hint = entry.get("role_id") or (
             steps_for_sid[0].get("role_id", "") if steps_for_sid else ""
         )
-        entry.update(_classify_thread(sid, role_id_hint, entry))
+        entry.update(_classify_thread(sid, role_id_hint, entry, lang=lang))
         has_loop = bool(entry.get("has_tool_loop", True))
         turns_used_raw = (
             entry.get("slice_turns_used")
@@ -652,7 +685,7 @@ def _read_cognition_snapshot(db_path: str, chat_id: str) -> Dict[str, Any]:
             display_gid = raw_gid[4:] if raw_gid.startswith("ccl_") else raw_gid
             gid_display = display_gid if len(display_gid) <= 28 else f"{display_gid[:25]}..."
             gtype = "council"
-            glabel = f"Table Ronde ({gid_display})"
+            glabel = t("echo.be.cognition.group_council", lang, id=gid_display)
             gicon = "🏛️"
             gcolor = "purple"
         elif engine_val == "phalanx" or m_phx or str(raw_group_id).startswith("phx_"):
@@ -661,7 +694,7 @@ def _read_cognition_snapshot(db_path: str, chat_id: str) -> Dict[str, Any]:
             display_gid = raw_gid[4:] if raw_gid.startswith("phx_") else raw_gid
             gid_display = display_gid if len(display_gid) <= 28 else f"{display_gid[:25]}..."
             gtype = "phalanx"
-            glabel = f"Phalange ({gid_display})"
+            glabel = t("echo.be.cognition.group_phalanx", lang, id=gid_display)
             gicon = "🛡️"
             gcolor = "amber"
         else:
@@ -757,16 +790,18 @@ def _read_cognition_snapshot(db_path: str, chat_id: str) -> Dict[str, Any]:
 @router.get("/{chat_id}/snapshot")
 async def get_cognition_snapshot(
     chat_id: str,
+    request: Request = None,
     user=Depends(get_echo_verified_user),
 ):
     """Retourne l'instantané complet de l'activité cognitive et des outils pour le chat demandé."""
+    lang = resolve_api_lang(request, user)
     owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="read", allow_unsaved_owner=True
+        chat_id, user, permission="read", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     db_path = get_echo_session_path(safe_uid, safe_cid, "db")
     await asyncio.to_thread(cleanup_expired_purged_subagents_sync, owner_uid, chat_id)
-    snapshot = await asyncio.to_thread(_read_cognition_snapshot, db_path, chat_id)
+    snapshot = await asyncio.to_thread(_read_cognition_snapshot, db_path, chat_id, lang)
     return JSONResponse(content=snapshot)
 
 
@@ -780,15 +815,29 @@ def _normalize_control_target(raw_id: str) -> str:
     return tid
 
 
-async def _validate_cognition_session(chat_id: str, user: Any) -> tuple[str, str]:
+async def _validate_cognition_session(
+    chat_id: str,
+    user: Any,
+    request: Any = None,
+    lang: Optional[str] = None,
+) -> tuple[str, str]:
     """Vérifie l'accès propriétaire à la session de chat et retourne (safe_uid, safe_cid)."""
+    eff_lang = lang or resolve_api_lang(request, user)
     _owner_uid, safe_uid, chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="write", require_owner=True, allow_unsaved_owner=True
+        chat_id,
+        user,
+        permission="write",
+        require_owner=True,
+        allow_unsaved_owner=True,
+        request=request,
     )
     safe_cid = sanitize_echo_id(chat_id)
     db_path = get_echo_session_path(safe_uid, safe_cid, "db")
     if not chat and not os.path.isfile(db_path):
-        raise HTTPException(status_code=404, detail="Session introuvable.")
+        raise HTTPException(
+            status_code=404,
+            detail=t("echo.be.common.session_not_found", eff_lang),
+        )
     return safe_uid, safe_cid
 
 
@@ -797,25 +846,35 @@ async def post_subagent_human_message(
     chat_id: str,
     sub_sid: str,
     payload: SubagentMessagePayload,
+    request: Request = None,
     user=Depends(get_echo_verified_user),
 ):
     """Envoie ou met en file une requête humaine directe vers un sous-agent."""
+    lang = resolve_api_lang(request, user)
     content = (payload.content or "").strip()
     if not content:
         raise HTTPException(
-            status_code=400, detail="Le message ne peut pas être vide."
+            status_code=400,
+            detail=t("echo.be.cognition.empty_message", lang),
         )
 
-    safe_uid, safe_cid = await _validate_cognition_session(chat_id, user)
+    safe_uid, safe_cid = await _validate_cognition_session(
+        chat_id, user, request=request, lang=lang
+    )
     _ = safe_uid, safe_cid
 
+    dispatch_kwargs: dict[str, Any] = {
+        "user_id": user.id,
+        "chat_id": chat_id,
+        "target_ids": payload.target_sids or [sub_sid],
+        "directive": content,
+        "origin": "human",
+    }
+    if _DISPATCH_ACCEPTS_LANG:
+        dispatch_kwargs["lang"] = lang
     dispatch_res = await asyncio.to_thread(
         EchoSubagentController.dispatch_message,
-        user_id=user.id,
-        chat_id=chat_id,
-        target_ids=payload.target_sids or [sub_sid],
-        directive=content,
-        origin="human",
+        **dispatch_kwargs,
     )
     if dispatch_res.get("error"):
         raise HTTPException(
@@ -841,10 +900,14 @@ async def post_subagent_control(
     chat_id: str,
     sub_sid: str,
     payload: SubagentControlRequest,
+    request: Request = None,
     user=Depends(get_echo_verified_user),
 ):
     """Pilote le cycle de vie d'un sous-agent ou groupe (suspend, resume, kill, close, purge_now)."""
-    safe_uid, safe_cid = await _validate_cognition_session(chat_id, user)
+    lang = resolve_api_lang(request, user)
+    safe_uid, safe_cid = await _validate_cognition_session(
+        chat_id, user, request=request, lang=lang
+    )
     sm = EchoStateManager(user_id=safe_uid, chat_id=safe_cid)
     target_key = _normalize_control_target(sub_sid)
     affected_sids = await asyncio.to_thread(
@@ -855,7 +918,10 @@ async def post_subagent_control(
         include_purged=(payload.action == "purge_now"),
     )
     if not affected_sids:
-        raise HTTPException(status_code=404, detail="Sous-agent introuvable.")
+        raise HTTPException(
+            status_code=404,
+            detail=t("echo.be.cognition.subagent_not_found", lang),
+        )
 
     if payload.action == "resume":
         async def _resume_all() -> None:
@@ -1093,10 +1159,14 @@ def _resolve_browser_frame_clip_sync(
 
 
 @router.get("/{chat_id}/browser-frames")
-async def get_browser_frames(chat_id: str, user=Depends(get_echo_verified_user)):
+async def get_browser_frames(
+    chat_id: str,
+    request: Request = None,
+    user=Depends(get_echo_verified_user),
+):
     """Retourne les captures persistées du navigateur web pour la session."""
     _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="read", allow_unsaved_owner=True
+        chat_id, user, permission="read", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     db_path = get_echo_session_path(safe_uid, safe_cid, "db")
@@ -1122,11 +1192,13 @@ async def get_browser_frames(chat_id: str, user=Depends(get_echo_verified_user))
 async def get_browser_frame_image(
     chat_id: str,
     file_id: str,
+    request: Request = None,
     user=Depends(get_echo_verified_user),
 ):
     """Sert l'image JPEG d'une capture navigateur persistée."""
+    lang = resolve_api_lang(request, user)
     _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="read", allow_unsaved_owner=True
+        chat_id, user, permission="read", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     safe_fid = sanitize_echo_id(file_id)
@@ -1145,7 +1217,10 @@ async def get_browser_frame_image(
         files_dir,
     )
     if not target_path:
-        raise HTTPException(status_code=404, detail="Capture introuvable.")
+        raise HTTPException(
+            status_code=404,
+            detail=t("echo.be.cognition.capture_not_found", lang),
+        )
 
     return FileResponse(target_path, media_type="image/jpeg")
 
@@ -1154,11 +1229,13 @@ async def get_browser_frame_image(
 async def get_browser_frame_clip(
     chat_id: str,
     file_id: str,
+    request: Request = None,
     user=Depends(get_echo_verified_user),
 ):
     """Sert le clip vidéo MP4 d'une capture navigateur persistée."""
+    lang = resolve_api_lang(request, user)
     _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="read", allow_unsaved_owner=True
+        chat_id, user, permission="read", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     safe_fid = sanitize_echo_id(file_id)
@@ -1175,7 +1252,10 @@ async def get_browser_frame_clip(
         browserviews_dir,
     )
     if not target_path:
-        raise HTTPException(status_code=404, detail="Clip introuvable.")
+        raise HTTPException(
+            status_code=404,
+            detail=t("echo.be.cognition.clip_not_found", lang),
+        )
 
     return FileResponse(target_path, media_type=BROWSER_CLIP_MIME)
 
@@ -1185,11 +1265,18 @@ async def retain_browser_frame(
     chat_id: str,
     file_id: str,
     payload: BrowserFrameRetainRequest,
+    request: Request = None,
     user=Depends(get_echo_verified_user),
 ):
     """Bascule la conservation durable d'une capture navigateur et notifie le client."""
+    lang = resolve_api_lang(request, user)
     owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="write", require_owner=True, allow_unsaved_owner=True
+        chat_id,
+        user,
+        permission="write",
+        require_owner=True,
+        allow_unsaved_owner=True,
+        request=request,
     )
     safe_cid = sanitize_echo_id(chat_id)
     safe_fid = sanitize_echo_id(file_id)
@@ -1199,7 +1286,10 @@ async def retain_browser_frame(
         res.get("resource_type") != "browserview"
         and not str(res.get("name") or "").endswith("_frame.jpg")
     ):
-        raise HTTPException(status_code=404, detail="Capture introuvable.")
+        raise HTTPException(
+            status_code=404,
+            detail=t("echo.be.cognition.capture_not_found", lang),
+        )
 
     raw_meta = res.get("metadata")
     meta: Dict[str, Any] = {}
@@ -1330,10 +1420,10 @@ async def stream_browser_live_ws(websocket: WebSocket, chat_id: str):
                     {wait_task, recv_task},
                     return_when=asyncio.FIRST_COMPLETED,
                 )
-                for t in pending:
-                    t.cancel()
+                for task in pending:
+                    task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, WebSocketDisconnect, Exception):
-                        await t
+                        await task
 
                 if recv_task in done:
                     cmsg = recv_task.result()
@@ -1409,12 +1499,12 @@ async def stream_browser_live_ws(websocket: WebSocket, chat_id: str):
                             {up_task, down_task},
                             return_when=asyncio.FIRST_COMPLETED,
                         )
-                        for t in pending:
-                            t.cancel()
+                        for task in pending:
+                            task.cancel()
                             with contextlib.suppress(asyncio.CancelledError, WebSocketDisconnect, Exception):
-                                await t
-                        for t in done:
-                            exc = t.exception()
+                                await task
+                        for task in done:
+                            exc = task.exception()
                             if isinstance(exc, WebSocketDisconnect):
                                 raise exc
             except WebSocketDisconnect:

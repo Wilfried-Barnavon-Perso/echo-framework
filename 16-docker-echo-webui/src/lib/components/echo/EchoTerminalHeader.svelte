@@ -1,16 +1,20 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { getContext, onDestroy } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 
 	export let sessionId = '';
-	export let terminalName = 'Console';
+	export let terminalName = '';
 	export let terminalMode: 'local' | 'ssh' = 'local';
 	export let terminalTarget = '';
 	export let agentLocked = false;
 	export let closed = false;
 	export let onToggleLock: ((nextLocked: boolean) => Promise<void> | void) | null = null;
+
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	let toggling = false;
 	let copied = false;
@@ -23,7 +27,7 @@
 		try {
 			await navigator.clipboard.writeText(sessionId);
 			copied = true;
-			toast.success(`ID copié : ${sessionId}`);
+			toast.success($i18n.t('echo.terminal.id_copied_toast', { id: sessionId }));
 			if (copiedTimer !== null) {
 				clearTimeout(copiedTimer);
 			}
@@ -32,7 +36,7 @@
 				copiedTimer = null;
 			}, 1500);
 		} catch {
-			toast.error("Impossible de copier l'identifiant de la console.");
+			toast.error($i18n.t('echo.terminal.id_copy_error'));
 		}
 	};
 
@@ -62,7 +66,9 @@
 	<div class="min-w-0 flex items-center gap-1.5">
 		{#if terminalMode === 'ssh'}
 			<Tooltip
-				content={terminalTarget ? `Session SSH : ${terminalTarget}` : 'Session SSH distante'}
+				content={terminalTarget
+					? $i18n.t('echo.terminal.ssh_session_target', { target: terminalTarget })
+					: $i18n.t('echo.terminal.ssh_session_remote')}
 				className="inline-flex shrink-0"
 			>
 				<span
@@ -80,22 +86,24 @@
 				</span>
 			{/if}
 		{:else}
-			<Tooltip content="Environnement local isolé de la session" className="inline-flex shrink-0">
+			<Tooltip content={$i18n.t('echo.terminal.local_env_tooltip')} className="inline-flex shrink-0">
 				<span
 					class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20"
 				>
-					Local
+					{$i18n.t('echo.terminal.local_badge')}
 				</span>
 			</Tooltip>
 		{/if}
 
 		<span class="font-medium text-gray-700 dark:text-gray-200 truncate">
-			{terminalName || (terminalMode === 'ssh' ? 'SSH' : 'Console')}
+			{terminalName || (terminalMode === 'ssh' ? 'SSH' : $i18n.t('echo.terminal.default_name'))}
 		</span>
 
 		{#if sessionId}
 			<Tooltip
-				content={copied ? 'Identifiant copié !' : `Copier l'ID complet (${sessionId})`}
+				content={copied
+					? $i18n.t('echo.terminal.id_copied_tooltip')
+					: $i18n.t('echo.terminal.copy_full_id_tooltip', { id: sessionId })}
 				className="inline-flex shrink-0"
 			>
 				<button
@@ -103,7 +111,7 @@
 					class="px-1.5 py-0.5 rounded font-mono text-[10px] bg-gray-200/70 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-300/70 dark:hover:bg-gray-700 transition"
 					on:click={copySessionId}
 				>
-					{copied ? '✓ Copié' : `#${shortSessionId}`}
+					{copied ? `✓ ${$i18n.t('echo.terminal.copied_badge')}` : `#${shortSessionId}`}
 				</button>
 			</Tooltip>
 		{/if}
@@ -114,13 +122,13 @@
 			<span
 				class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium border border-gray-300/70 dark:border-gray-700 bg-gray-200/60 dark:bg-gray-800/70 text-gray-500 dark:text-gray-400"
 			>
-				Clos
+				{$i18n.t('echo.terminal.closed_badge')}
 			</span>
 		{:else}
 			<Tooltip
 				content={agentLocked
-					? "L'Agent peut lire cette console mais ne peut pas y interagir. Cliquez pour déverrouiller."
-					: "L'Agent peut lire et interagir avec cette console. Cliquez pour verrouiller en lecture seule."}
+					? $i18n.t('echo.terminal.locked_tooltip')
+					: $i18n.t('echo.terminal.unlocked_tooltip')}
 				placement="left"
 				className="inline-flex shrink-0"
 			>
@@ -133,9 +141,9 @@
 					on:click={handleToggleLock}
 				>
 					{#if agentLocked}
-						<span>🔒 Lecture seule</span>
+						<span>🔒 {$i18n.t('echo.terminal.read_only_badge')}</span>
 					{:else}
-						<span>🔓 Agent autorisé</span>
+						<span>🔓 {$i18n.t('echo.terminal.agent_allowed_badge')}</span>
 					{/if}
 				</button>
 			</Tooltip>

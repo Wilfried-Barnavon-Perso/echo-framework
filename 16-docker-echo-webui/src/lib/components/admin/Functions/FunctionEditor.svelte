@@ -697,7 +697,7 @@ class Pipe:
 						<span
 							class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600 dark:bg-gray-850 dark:text-gray-300"
 						>
-							Lecture seule — Code géré sur disque par ECHO
+							{$i18n.t('echo.admin.function_editor_readonly')}
 						</span>
 					{:else if selected}
 						{#if !comparison}

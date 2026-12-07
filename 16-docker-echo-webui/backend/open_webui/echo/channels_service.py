@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Channels Service
 author: Wilfried BARNAVON
-version: 6.35.5.1
+version: 6.37.0.1
 description: Service métier souverain des Canaux ECHO Multi-Utilisateurs (persistance Chat.meta['channel'] + AccessGrants, suture silencieuse, debounce dynamique, sentinelle Écho #0 et Partenaires privées Écho #k).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Localisation i18n des erreurs HTTP et labels UI via lang / resolve_api_lang (en conservant role_label et modelName invariants).  # noqa: E501
 # 6.35.5.1: Bascule SSoT de _append_message_to_chat_history et get_partner_state sur ChatMessages + Chats._without_history.
 # 6.31.10.2: Extraction _get_user_channel_chats et ajout broadcast_member_profile_update pour propager les avatars/profils aux canaux ECHO actifs.
 # 6.31.10.1: Factorisation _persist_and_seal_channel_user_message et execute_channel_automation_turn (1A+2A) dans _trigger_echo0_turn.
 # 6.31.6.1: Injection des variables horodatées (_build_internal_prompt_variables) dans _trigger_echo0_turn et _run_partner_orchestrator_turn.
-# 6.30.2.5: Routage unifié Écho #k (reply, draft, whisper) via CHAT_COMPLETION_HANDLER (internal=True) sous verrou _PARTNER_TURN_LOCKS, qualification stricte _is_pipe_error_output (HTTP 502 sur draft), tri déterministe / filtrage en vol dans get_partner_state et purge Qdrant limitée à COLLECTION_SESSION_RAG.
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
 from starlette.datastructures import Headers
 
+from open_webui.echo.http_utils import resolve_api_lang
 from open_webui.echo.runtime import ensure_echo_sys_path
 from open_webui.internal.db import get_async_db_context
 from open_webui.models.access_grants import AccessGrants
@@ -59,6 +60,7 @@ from echo_constants import (  # type: ignore
     MODEL_ZEPHYR,
 )
 from echo_gemini_client import EchoGeminiClient  # type: ignore
+from echo_i18n import t  # type: ignore
 from echo_paths import get_echo_session_db_path  # type: ignore
 from echo_protocol import ChannelPartnerWhisperOutput, ChannelSentinelOutput  # type: ignore
 from echo_state_manager import EchoStateManager  # type: ignore
@@ -294,8 +296,10 @@ async def _create_partner_chat(
     master_uid: str,
     channel_title: str,
     echo_number: int,
+    lang: Optional[str] = None,
 ) -> str:
     """Crée la conversation compagnon interne isolée sous member_user pour Écho #k."""
+    eff_lang = lang or resolve_api_lang(None, member_user)
     partner_cid = str(uuid.uuid4())
     now = int(time.time())
     await Chats.insert_new_chat(
@@ -304,7 +308,12 @@ async def _create_partner_chat(
         ChatForm(
             chat={
                 "id": partner_cid,
-                "title": f"Écho #{echo_number} — {channel_title}",
+                "title": t(
+                    "echo.be.channels.partner_chat_title",
+                    eff_lang,
+                    num=echo_number,
+                    title=channel_title,
+                ),
                 "models": ["echo_orchestrator"],
                 "history": {"currentId": None, "messages": {}},
                 "timestamp": now * 1000,
@@ -405,19 +414,32 @@ async def _destroy_partner_instance(
     await _purge_qdrant_chat_points(target_uid, partner_cid, [COLLECTION_SESSION_RAG])
 
 
-async def _require_channel_chat(channel_id: str) -> ChatModel:
+async def _require_channel_chat(
+    channel_id: str,
+    lang: Optional[str] = None,
+) -> ChatModel:
     chat = await Chats.get_chat_by_id(channel_id)
     if not chat or not is_channel_chat(chat.meta):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Canal introuvable.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=t("echo.be.channels.not_found", lang),
+        )
     return chat
 
 
-def _require_joined_member(chat: ChatModel, user_id: str) -> Dict[str, Any]:
+def _require_joined_member(
+    chat: ChatModel,
+    user_id: str,
+    lang: Optional[str] = None,
+) -> Dict[str, Any]:
     ch = (chat.meta or {}).get("channel") or {}
     members = ch.get("members") or {}
     entry = members.get(user_id)
     if not isinstance(entry, dict) or entry.get("status") != "joined":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accès réservé aux membres actifs du canal.")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=t("echo.be.channels.active_members_only", lang),
+        )
     return entry
 
 
@@ -631,26 +653,42 @@ async def list_user_channels_and_invites(user_id: str) -> Dict[str, Any]:
     return {"channels": channels_out, "invites": invites_out}
 
 
-async def get_channel_state(user: Any, channel_id: str) -> Dict[str, Any]:
-    chat = await _require_channel_chat(channel_id)
+async def get_channel_state(
+    user: Any,
+    channel_id: str,
+    lang: Optional[str] = None,
+) -> Dict[str, Any]:
+    eff_lang = lang or resolve_api_lang(None, user)
+    chat = await _require_channel_chat(channel_id, lang=eff_lang)
     if not await Chats.has_chat_access(channel_id, user=user, permission="read", chat=chat):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accès au canal refusé.")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=t("echo.be.channels.access_denied", eff_lang),
+        )
     ch = (chat.meta or {}).get("channel") or {}
     members = ch.get("members") or {}
     my_entry = members.get(user.id)
     if chat.user_id != user.id and (
         not isinstance(my_entry, dict) or my_entry.get("status") not in _ACTIVE_MEMBER_STATUSES
     ):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accès au canal refusé.")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=t("echo.be.channels.access_denied", eff_lang),
+        )
     _sync_wm_members(channel_id, ch)
     users_map = await _load_users_map([chat.user_id, *list(members.keys())])
     return _build_channel_state_payload(chat, users_map, requester_uid=user.id)
 
 
-async def mark_channel_read(user: Any, channel_id: str) -> Dict[str, Any]:
+async def mark_channel_read(
+    user: Any,
+    channel_id: str,
+    lang: Optional[str] = None,
+) -> Dict[str, Any]:
     """Avance le curseur de lecture serveur du membre (sans toucher Chat.updated_at)."""
-    chat = await _require_channel_chat(channel_id)
-    _require_joined_member(chat, user.id)
+    eff_lang = lang or resolve_api_lang(None, user)
+    chat = await _require_channel_chat(channel_id, lang=eff_lang)
+    _require_joined_member(chat, user.id, lang=eff_lang)
     now = int(time.time())
 
     def _mutate(meta: dict) -> dict:
@@ -669,11 +707,16 @@ async def create_channel(
     title: str,
     invite_user_ids: Optional[List[str]] = None,
     echo0_mode: str = "mention",
+    lang: Optional[str] = None,
 ) -> Dict[str, Any]:
-    clean_title = (title or "").strip() or "Nouveau Canal"
+    eff_lang = lang or resolve_api_lang(None, master_user)
+    clean_title = (title or "").strip() or t("echo.be.channels.default_title", eff_lang)
     mode = (echo0_mode or "mention").strip().lower()
     if mode not in _ALLOWED_MODES:
-        raise HTTPException(status_code=400, detail="echo0_mode invalide ('mention' ou 'autonomous').")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.channels.invalid_echo0_mode", eff_lang),
+        )
 
     clean_invites = list(
         dict.fromkeys(
@@ -685,13 +728,13 @@ async def create_channel(
     if 1 + len(clean_invites) > CHANNEL_MAX_MEMBERS:
         raise HTTPException(
             status_code=400,
-            detail=f"Un canal est limité à {CHANNEL_MAX_MEMBERS} participants maximum.",
+            detail=t("echo.be.channels.max_members_limit", eff_lang, max=CHANNEL_MAX_MEMBERS),
         )
 
     channel_id = str(uuid.uuid4())
     now = int(time.time())
     partner_cid = await _create_partner_chat(
-        master_user, channel_id, master_user.id, clean_title, echo_number=1
+        master_user, channel_id, master_user.id, clean_title, echo_number=1, lang=eff_lang
     )
 
     channel_meta = {
@@ -746,19 +789,24 @@ async def create_channel(
     _sync_wm_members(channel_id, channel_meta)
 
     if clean_invites:
-        await invite_members(master_user, channel_id, clean_invites)
+        await invite_members(master_user, channel_id, clean_invites, lang=eff_lang)
 
-    return await get_channel_state(master_user, channel_id)
+    return await get_channel_state(master_user, channel_id, lang=eff_lang)
 
 
 async def invite_members(
     master_user: Any,
     channel_id: str,
     user_ids: List[str],
+    lang: Optional[str] = None,
 ) -> Dict[str, Any]:
-    chat = await _require_channel_chat(channel_id)
+    eff_lang = lang or resolve_api_lang(None, master_user)
+    chat = await _require_channel_chat(channel_id, lang=eff_lang)
     if chat.user_id != master_user.id:
-        raise HTTPException(status_code=403, detail="Seul le Maître du canal peut inviter des membres.")
+        raise HTTPException(
+            status_code=403,
+            detail=t("echo.be.channels.only_master_invite", eff_lang),
+        )
 
     candidates = list(
         dict.fromkeys(
@@ -768,7 +816,7 @@ async def invite_members(
     users_map = await _load_users_map(candidates)
     valid_uids = [uid for uid in candidates if uid in users_map]
     if not valid_uids:
-        return await get_channel_state(master_user, channel_id)
+        return await get_channel_state(master_user, channel_id, lang=eff_lang)
 
     newly_invited: List[str] = []
     now = int(time.time())
@@ -788,7 +836,7 @@ async def invite_members(
             if active_count + 1 > CHANNEL_MAX_MEMBERS:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Capacité maximale atteinte ({CHANNEL_MAX_MEMBERS} membres pending + joined).",
+                    detail=t("echo.be.channels.max_capacity_reached", eff_lang, max=CHANNEL_MAX_MEMBERS),
                 )
             active_count += 1
             members[uid] = {
@@ -805,7 +853,7 @@ async def invite_members(
 
     updated_chat = await _update_chat_meta_atomic(channel_id, _mutate)
     if updated_chat is None:
-        raise HTTPException(status_code=404, detail="Canal introuvable.")
+        raise HTTPException(status_code=404, detail=t("echo.be.channels.not_found", eff_lang))
 
     wm = get_window_manager()
     for uid in newly_invited:
@@ -825,16 +873,25 @@ async def invite_members(
             pass
 
     await _broadcast_channel_state(updated_chat)
-    return await get_channel_state(master_user, channel_id)
+    return await get_channel_state(master_user, channel_id, lang=eff_lang)
 
 
-async def respond_to_invite(user: Any, channel_id: str, accept: bool) -> Dict[str, Any]:
-    chat = await _require_channel_chat(channel_id)
+async def respond_to_invite(
+    user: Any,
+    channel_id: str,
+    accept: bool,
+    lang: Optional[str] = None,
+) -> Dict[str, Any]:
+    eff_lang = lang or resolve_api_lang(None, user)
+    chat = await _require_channel_chat(channel_id, lang=eff_lang)
     ch = (chat.meta or {}).get("channel") or {}
     members = ch.get("members") or {}
     my_entry = members.get(user.id)
     if not isinstance(my_entry, dict) or my_entry.get("status") != "pending":
-        raise HTTPException(status_code=400, detail="Aucune invitation en attente pour ce canal.")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.channels.no_pending_invite", eff_lang),
+        )
 
     now = int(time.time())
     if not accept:
@@ -873,7 +930,10 @@ async def respond_to_invite(user: Any, channel_id: str, accept: bool) -> Dict[st
         m = ch_node.setdefault("members", {})
         entry = m.get(user.id)
         if not isinstance(entry, dict) or entry.get("status") != "pending":
-            raise HTTPException(status_code=409, detail="Invitation expirée ou déjà traitée.")
+            raise HTTPException(
+                status_code=409,
+                detail=t("echo.be.channels.invite_expired_or_handled", eff_lang),
+            )
         echo_num = int(ch_node.get("next_echo_number") or 2)
         ch_node["next_echo_number"] = echo_num + 1
         entry["status"] = "joined"
@@ -885,11 +945,11 @@ async def respond_to_invite(user: Any, channel_id: str, accept: bool) -> Dict[st
 
     updated_chat = await _update_chat_meta_atomic(channel_id, _reserve_slot)
     if updated_chat is None:
-        raise HTTPException(status_code=404, detail="Canal introuvable.")
+        raise HTTPException(status_code=404, detail=t("echo.be.channels.not_found", eff_lang))
 
     echo_num = int(allocated["echo_number"])
     partner_cid = await _create_partner_chat(
-        user, channel_id, chat.user_id, chat.title, echo_number=echo_num
+        user, channel_id, chat.user_id, chat.title, echo_number=echo_num, lang=eff_lang
     )
 
     def _attach_partner(meta: dict) -> dict:
@@ -904,23 +964,31 @@ async def respond_to_invite(user: Any, channel_id: str, accept: bool) -> Dict[st
     await AccessGrants.grant_access("echo_channel", channel_id, "user", user.id, "write")
     _sync_wm_members(channel_id, (updated_chat.meta or {}).get("channel"))
     await _broadcast_channel_state(updated_chat)
-    return await get_channel_state(user, channel_id)
+    return await get_channel_state(user, channel_id, lang=eff_lang)
 
 
 async def update_channel_settings(
     actor: Any,
     channel_id: str,
     updates: Dict[str, Any],
+    lang: Optional[str] = None,
 ) -> Dict[str, Any]:
-    chat = await _require_channel_chat(channel_id)
-    _require_joined_member(chat, actor.id)
+    eff_lang = lang or resolve_api_lang(None, actor)
+    chat = await _require_channel_chat(channel_id, lang=eff_lang)
+    _require_joined_member(chat, actor.id, lang=eff_lang)
 
     master_keys = {"echo0_mode"}
     if any(k in updates and updates[k] is not None for k in master_keys) and actor.id != chat.user_id:
-        raise HTTPException(status_code=403, detail="Seul le Maître peut modifier les réglages d'Écho #0.")
+        raise HTTPException(
+            status_code=403,
+            detail=t("echo.be.channels.only_master_echo0_settings", eff_lang),
+        )
 
     if updates.get("echo0_mode") is not None and updates["echo0_mode"] not in _ALLOWED_MODES:
-        raise HTTPException(status_code=400, detail="echo0_mode invalide.")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.channels.invalid_echo0_mode_short", eff_lang),
+        )
 
     now = int(time.time())
 
@@ -938,7 +1006,7 @@ async def update_channel_settings(
 
     updated_chat = await _update_chat_meta_atomic(channel_id, _mutate)
     if updated_chat is None:
-        raise HTTPException(status_code=404, detail="Canal introuvable.")
+        raise HTTPException(status_code=404, detail=t("echo.be.channels.not_found", eff_lang))
 
     # Synchroniser les réglages contextuels dans session.db (Écho #0 et Partenaire)
     ch_after = (updated_chat.meta or {}).get("channel") or {}
@@ -978,7 +1046,7 @@ async def update_channel_settings(
         )
 
     await _broadcast_channel_state(updated_chat)
-    return await get_channel_state(actor, channel_id)
+    return await get_channel_state(actor, channel_id, lang=eff_lang)
 
 
 async def remove_or_leave_member(
@@ -986,18 +1054,29 @@ async def remove_or_leave_member(
     channel_id: str,
     target_uid: str,
     redis_client: Any = None,
+    lang: Optional[str] = None,
 ) -> Dict[str, Any]:
-    chat = await _require_channel_chat(channel_id)
+    eff_lang = lang or resolve_api_lang(None, actor)
+    chat = await _require_channel_chat(channel_id, lang=eff_lang)
     is_self_leave = actor.id == target_uid
     if is_self_leave:
         if target_uid == chat.user_id:
-            raise HTTPException(status_code=400, detail="Le Maître ne peut pas quitter son propre canal (utilisez DELETE).")
-        _require_joined_member(chat, actor.id)
+            raise HTTPException(
+                status_code=400,
+                detail=t("echo.be.channels.master_cannot_leave", eff_lang),
+            )
+        _require_joined_member(chat, actor.id, lang=eff_lang)
     else:
         if actor.id != chat.user_id:
-            raise HTTPException(status_code=403, detail="Seul le Maître peut retirer un membre.")
+            raise HTTPException(
+                status_code=403,
+                detail=t("echo.be.channels.only_master_remove", eff_lang),
+            )
         if target_uid == chat.user_id:
-            raise HTTPException(status_code=400, detail="Le Maître ne peut pas s'auto-évincer.")
+            raise HTTPException(
+                status_code=400,
+                detail=t("echo.be.channels.master_cannot_self_evict", eff_lang),
+            )
 
     removed: Dict[str, Any] = {}
 
@@ -1005,7 +1084,10 @@ async def remove_or_leave_member(
         members = meta.setdefault("channel", {}).setdefault("members", {})
         entry = members.pop(target_uid, None)
         if not isinstance(entry, dict):
-            raise HTTPException(status_code=404, detail="Membre introuvable dans ce canal.")
+            raise HTTPException(
+                status_code=404,
+                detail=t("echo.be.channels.member_not_found", eff_lang),
+            )
         removed["partner_chat_id"] = entry.get("partner_chat_id")
         return meta
 
@@ -1041,10 +1123,15 @@ async def delete_channel_cascade(
     master_user: Any,
     channel_id: str,
     redis_client: Any = None,
+    lang: Optional[str] = None,
 ) -> Dict[str, Any]:
-    chat = await _require_channel_chat(channel_id)
+    eff_lang = lang or resolve_api_lang(None, master_user)
+    chat = await _require_channel_chat(channel_id, lang=eff_lang)
     if chat.user_id != master_user.id:
-        raise HTTPException(status_code=403, detail="Seul le Maître peut supprimer ce canal.")
+        raise HTTPException(
+            status_code=403,
+            detail=t("echo.be.channels.only_master_delete", eff_lang),
+        )
 
     _cancel_channel_debounce(channel_id)
 
@@ -1196,11 +1283,15 @@ async def _append_message_to_chat_history(
     channel_id: str,
     message_id: str,
     message_payload: Dict[str, Any],
+    lang: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Ajoute atomiquement un message dans ChatMessage et met à jour les métadonnées de Chat."""
     async with Chats._chat_transaction(channel_id) as (session, chat_item):
         if chat_item is None:
-            raise HTTPException(status_code=404, detail="Conversation introuvable.")
+            raise HTTPException(
+                status_code=404,
+                detail=t("echo.be.common.conversation_not_found", lang),
+            )
 
         requested_parent = message_payload.get("parentId")
         current_id = chat_item.current_message_id
@@ -1482,18 +1573,26 @@ async def _run_partner_orchestrator_turn(
     prompt_text: str,
     hidden_prompt: bool = False,
     display_label: str = "",
+    lang: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Exécute un tour complet Écho #k via CHAT_COMPLETION_HANDLER sur le chat compagnon isolé."""
+    eff_lang = lang or resolve_api_lang(None, member_user)
     handler = getattr(getattr(app, "state", None), "CHAT_COMPLETION_HANDLER", None)
     if handler is None:
         if action in ("reply", "draft"):
-            raise HTTPException(status_code=503, detail="Orchestrateur indisponible.")
+            raise HTTPException(
+                status_code=503,
+                detail=t("echo.be.channels.orchestrator_unavailable", eff_lang),
+            )
         return {"text": "", "message_id": None, "has_error": True}
 
     partner_cid = member_entry.get("partner_chat_id")
     if not partner_cid:
         if action in ("reply", "draft"):
-            raise HTTPException(status_code=404, detail="Conversation partenaire introuvable.")
+            raise HTTPException(
+                status_code=404,
+                detail=t("echo.be.channels.partner_chat_not_found", eff_lang),
+            )
         return {"text": "", "message_id": None, "has_error": True}
 
     echo_number = int(member_entry.get("echo_number") or 1)
@@ -1654,6 +1753,7 @@ async def _evaluate_partner_whisper(
                     f"Le Modèle DOIT formuler directement l'intervention publique concise prête à être publiée au nom "
                     f"de {owner_name}, en Markdown simple, sans aucun préambule ni méta-commentaire."
                 )
+                member_lang = resolve_api_lang(None, member_user)
                 turn = await _run_partner_orchestrator_turn(
                     app,
                     chat,
@@ -1662,7 +1762,8 @@ async def _evaluate_partner_whisper(
                     action="whisper",
                     prompt_text=draft_prompt,
                     hidden_prompt=True,
-                    display_label="👂 Veille — proposition d'intervention",
+                    display_label=t("echo.be.channels.whisper_display_label", member_lang),
+                    lang=member_lang,
                 )
                 if turn.get("text") and not turn.get("has_error"):
                     proposed = str(turn["text"]).strip()
@@ -1870,10 +1971,12 @@ async def post_human_channel_message(
     parent_id: Optional[str] = None,
     reply_to_id: Optional[str] = None,
     files: Optional[List[dict]] = None,
+    lang: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Persiste un message humain à identité forcée, applique la Suture Silencieuse et arme Écho."""
-    chat = await _require_channel_chat(channel_id)
-    member_entry = _require_joined_member(chat, user.id)
+    eff_lang = lang or resolve_api_lang(request, user)
+    chat = await _require_channel_chat(channel_id, lang=eff_lang)
+    member_entry = _require_joined_member(chat, user.id, lang=eff_lang)
     ch = (chat.meta or {}).get("channel") or {}
 
     reply_to_meta: Optional[dict] = None
@@ -2004,13 +2107,21 @@ async def execute_channel_automation_turn(
 # ==============================================================================
 # Partenaire Privée Écho #k — Historique & Publication 0-LLM (Contrat C3 + C5)
 # ==============================================================================
-async def get_partner_state(user: Any, channel_id: str) -> Dict[str, Any]:
-    chat = await _require_channel_chat(channel_id)
-    member_entry = _require_joined_member(chat, user.id)
+async def get_partner_state(
+    user: Any,
+    channel_id: str,
+    lang: Optional[str] = None,
+) -> Dict[str, Any]:
+    eff_lang = lang or resolve_api_lang(None, user)
+    chat = await _require_channel_chat(channel_id, lang=eff_lang)
+    member_entry = _require_joined_member(chat, user.id, lang=eff_lang)
     partner_cid = member_entry.get("partner_chat_id")
     echo_number = int(member_entry.get("echo_number") or 1)
     if not partner_cid:
-        raise HTTPException(status_code=404, detail="Conversation partenaire introuvable.")
+        raise HTTPException(
+            status_code=404,
+            detail=t("echo.be.channels.partner_chat_not_found", eff_lang),
+        )
 
     msgs_map = await ChatMessages.get_messages_map_by_chat_id(partner_cid) or {}
     messages_list: List[Dict[str, Any]] = sorted(
@@ -2055,18 +2166,26 @@ async def interact_with_partner_echo(
     action: str,
     whisper_id: Optional[str] = None,
     content: Optional[str] = None,
+    lang: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Exécute publish (0-LLM, 0 boucle), dismiss, reply ou draft (« Réponds pour moi ») sur la Partenaire Écho #k."""
+    eff_lang = lang or resolve_api_lang(request, user)
     act = (action or "").strip().lower()
     if act not in {"publish", "dismiss", "reply", "draft"}:
-        raise HTTPException(status_code=400, detail="Action partenaire invalide ('publish'|'dismiss'|'reply'|'draft').")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.channels.invalid_partner_action", eff_lang),
+        )
 
-    chat = await _require_channel_chat(channel_id)
-    member_entry = _require_joined_member(chat, user.id)
+    chat = await _require_channel_chat(channel_id, lang=eff_lang)
+    member_entry = _require_joined_member(chat, user.id, lang=eff_lang)
     partner_cid = member_entry.get("partner_chat_id")
     echo_number = int(member_entry.get("echo_number") or 1)
     if not partner_cid:
-        raise HTTPException(status_code=404, detail="Conversation partenaire introuvable.")
+        raise HTTPException(
+            status_code=404,
+            detail=t("echo.be.channels.partner_chat_not_found", eff_lang),
+        )
 
     state_mgr = EchoStateManager(user_id=user.id, chat_id=partner_cid)
     raw_whisper = state_mgr.get_session_setting("active_whisper_json")
@@ -2088,7 +2207,10 @@ async def interact_with_partner_echo(
         if not pub_text and active_whisper:
             pub_text = str(active_whisper.get("proposed_message") or "").strip()
         if not pub_text:
-            raise HTTPException(status_code=400, detail="Aucun texte à publier.")
+            raise HTTPException(
+                status_code=400,
+                detail=t("echo.be.channels.no_text_to_publish", eff_lang),
+            )
 
         state_mgr.save_session_setting("active_whisper_json", "")
         now = int(time.time())
@@ -2117,6 +2239,7 @@ async def interact_with_partner_echo(
                     "partner_owner_name": user_name,
                 },
             },
+            lang=eff_lang,
         )
 
         seal_silent_channel_message(
@@ -2148,7 +2271,10 @@ async def interact_with_partner_echo(
         hint = (content or "").strip()
         digest = load_channel_public_digest_for_partner(chat.user_id, channel_id, max_messages=30)
         if not digest:
-            raise HTTPException(status_code=400, detail="Aucun message public dans le canal à partir duquel rédiger.")
+            raise HTTPException(
+                status_code=400,
+                detail=t("echo.be.channels.no_public_messages_for_draft", eff_lang),
+            )
 
         owner_name = getattr(user, "name", None) or user.id
         draft_prompt = (
@@ -2160,7 +2286,8 @@ async def interact_with_partner_echo(
         if hint:
             draft_prompt += f"\n\nConsigne de l'utilisateur : {hint}"
 
-        display_label = f"✍️ Réponds pour moi{f' — {hint}' if hint else ''}"
+        draft_lbl = t("echo.be.channels.draft_display_label", eff_lang)
+        display_label = f"{draft_lbl} — {hint}" if hint else draft_lbl
         turn = await _run_partner_orchestrator_turn(
             request.app,
             chat,
@@ -2170,14 +2297,18 @@ async def interact_with_partner_echo(
             prompt_text=draft_prompt,
             hidden_prompt=True,
             display_label=display_label,
+            lang=eff_lang,
         )
         proposed = str(turn.get("text") or "").strip()
         if turn.get("has_error") or not proposed:
-            raise HTTPException(status_code=502, detail="Écho n'a pas pu rédiger de brouillon.")
+            raise HTTPException(
+                status_code=502,
+                detail=t("echo.be.channels.draft_failed", eff_lang),
+            )
 
         whisper = {
             "id": str(uuid.uuid4()),
-            "rationale": "Rédigé à votre demande",
+            "rationale": t("echo.be.channels.draft_rationale", eff_lang),
             "proposed_message": proposed,
             "created_at": int(time.time()),
             "status": "pending",
@@ -2207,7 +2338,10 @@ async def interact_with_partner_echo(
     # action == "reply" : dialogue privé outillé avec Écho #k via CHAT_COMPLETION_HANDLER
     reply_text = (content or "").strip()
     if not reply_text:
-        raise HTTPException(status_code=400, detail="Le contenu du message privé est requis.")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.channels.private_reply_required", eff_lang),
+        )
 
     turn = await _run_partner_orchestrator_turn(
         request.app,
@@ -2217,11 +2351,12 @@ async def interact_with_partner_echo(
         action="reply",
         prompt_text=reply_text,
         hidden_prompt=False,
+        lang=eff_lang,
     )
     return {
         "status": "replied",
         "channel_id": channel_id,
         "partner_chat_id": partner_cid,
-        "reply": turn["text"] or "(Aucune réponse générée)",
+        "reply": turn["text"] or t("echo.be.channels.no_reply_generated", eff_lang),
         "message_id": turn["message_id"],
     }

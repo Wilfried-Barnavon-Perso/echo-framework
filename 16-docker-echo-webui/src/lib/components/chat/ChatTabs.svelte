@@ -1343,10 +1343,10 @@
 		{ kind: 'preview', label: $i18n.t('Preview'), available: showPreviewTab },
 		{ kind: 'voice', label: $i18n.t('Voice'), available: $showCallOverlay },
 		{ kind: 'comments', label: $i18n.t('Comments'), available: showCommentsTab },
-		{ kind: 'echo-cognition', label: 'Sous-Agents & Outils', available: true },
-		{ kind: 'echo-codex', label: 'Codex & Fichiers', available: true },
-		{ kind: 'echo-browser', label: 'Navigateur Web', available: true },
-		{ kind: 'echo-canvas', label: 'Applications', available: true }
+		{ kind: 'echo-cognition', label: $i18n.t('echo.tabs.cognition'), available: true },
+		{ kind: 'echo-codex', label: $i18n.t('echo.tabs.codex'), available: true },
+		{ kind: 'echo-browser', label: $i18n.t('echo.tabs.browser'), available: true },
+		{ kind: 'echo-canvas', label: $i18n.t('echo.tabs.canvas'), available: true }
 	];
 
 	$: newTabViews = availableViews.filter(
@@ -2016,7 +2016,7 @@
 											toast.error(
 												err instanceof Error
 													? err.message
-													: 'Impossible de modifier le verrou de la console.'
+													: $i18n.t('echo.tabs.terminal_lock_error')
 											);
 										}
 									}
@@ -2036,7 +2036,7 @@
 									class="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-xs text-gray-400 dark:text-gray-500"
 								>
 									{#if !tab.sessionId}
-										<p>Console close</p>
+										<p>{$i18n.t('echo.tabs.terminal_closed')}</p>
 									{:else}
 										<p>
 											{failure?.message ??
@@ -2195,10 +2195,10 @@
 				<div class="flex w-full max-w-sm flex-col items-center gap-3 text-center">
 					<div class="space-y-1">
 						<div class="text-sm font-medium text-gray-700 dark:text-gray-200">
-							Espaces de travail de la session
+							{$i18n.t('echo.tabs.workspace_title')}
 						</div>
 						<p class="text-xs text-gray-500 dark:text-gray-400">
-							Sélectionnez un panneau à ouvrir ou utilisez le bouton + de la barre d'onglets.
+							{$i18n.t('echo.tabs.workspace_hint')}
 						</p>
 					</div>
 					<div class="flex w-full flex-wrap items-center justify-center gap-2">
@@ -2290,7 +2290,7 @@
 							title={tab.kind === 'chat'
 								? title
 								: isClosedTerm
-									? `${tab.label} (Clos)`
+									? `${tab.label} (${$i18n.t('echo.tabs.closed')})`
 									: (tab.directory ?? tab.path ?? tab.label)}
 							aria-label={tab.kind === 'chat' ? title : undefined}
 							class="flex h-full items-center gap-1.5 min-w-0"
@@ -2361,7 +2361,7 @@
 									variant="menu"
 									clickable={terminalMenuClickable}
 									disabledReason={terminalNeedsSavedChat
-										? "Démarrez d'abord une conversation pour ouvrir une console"
+										? $i18n.t('echo.tabs.terminal_needs_chat')
 										: $i18n.t('Terminal connection unavailable')}
 									onCreate={newTerminal}
 									onConfigureSsh={openSshVaultConfig}

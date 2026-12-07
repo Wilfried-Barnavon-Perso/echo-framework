@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Auth
 author: Wilfried BARNAVON
-version: 6.34.0.1
+version: 6.37.0.1
 description: Gestion de l'authentification et OAuth2.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n de format_quota_reset_time, await_pkce_callback, _exchange_pkce_code et validate_and_save_api_key.
 # 6.34.0.1: Ajout de user_id dans les entrées provider API Key AI Studio retournées par get_active_auth_providers.
 # 6.31.8.2: Journalisation systématique des en-têtes diagnostic Google (format_google_diag_headers) sur les retours HTTP non-200 (dont 429/500/503) de fetch_user_quota, fetch_available_models et _provision_google_account.
 # 6.29.1.1: Masquage strict Code Assist hors OAuth2 dans get_ui_quota_snapshot, conversion locale + garde fenêtre vierge dans format_quota_reset_time, et renouvellement token sur HTTP 401 dans fetch_user_quota/fetch_available_models.
 # 6.21.10.1: Chiffrement AEAD AES-256-GCM des clés secrètes auth_data (SECRET_AUTH_DATA_KEYS) via echo_crypto avec politique Fail-Closed.
-# 6.21.8.1: Validation des clés API AI Studio via /models?pageSize=1000 et en-têtes x-goog-api-key, User-Agent et x-goog-api-client (ECHO_AISTUDIO_API_CLIENT).
 import os
 import time
 from contextlib import closing
@@ -28,6 +28,7 @@ import orjson as std_json
 import base64
 import httpx
 from echo_state_manager import EchoStateManager
+import echo_i18n
 from echo_crypto import decrypt_auth_data_payload, encrypt_auth_data_payload
 from echo_db_schema import EchoDbMissingError, open_db
 from echo_paths import get_echo_identity_db_path, sanitize_echo_id
@@ -132,7 +133,11 @@ class EchoAuth:
             return {}
 
     @staticmethod
-    def format_quota_reset_time(raw_iso: str, remaining_fraction: Optional[float] = None) -> str:
+    def format_quota_reset_time(
+        raw_iso: str,
+        remaining_fraction: Optional[float] = None,
+        lang: Optional[str] = None,
+    ) -> str:
         """Convertit un timestamp ISO UTC en délai relatif lisible (heure locale) pour le HUD."""
         if not raw_iso or "T" not in raw_iso:
             return raw_iso or "N/A"
@@ -143,12 +148,20 @@ class EchoAuth:
             if remaining_fraction is not None and remaining_fraction >= 1.0 and diff_sec <= 60:
                 return "N/A"
             if diff_sec <= ECHO_QUOTA_RESET_IMMINENT_THRESHOLD_SEC:
-                return ECHO_QUOTA_RESET_IMMINENT_LABEL
+                imm_lbl = echo_i18n.t("echo.lib.auth.quota_imminent", lang)
+                return (
+                    ECHO_QUOTA_RESET_IMMINENT_LABEL
+                    if imm_lbl == "echo.lib.auth.quota_imminent"
+                    else imm_lbl
+                )
             local_dt = reset_dt.astimezone()
             diff_min = int(diff_sec / 60)
             if diff_min >= 1440:
                 days, hours = diff_min // 1440, (diff_min % 1440) // 60
-                return f"{local_dt.strftime('%d/%m %H:%M')} ({days}j {hours}h)"
+                day_unit = echo_i18n.t("echo.lib.auth.day_short", lang)
+                if day_unit == "echo.lib.auth.day_short":
+                    day_unit = "j"
+                return f"{local_dt.strftime('%d/%m %H:%M')} ({days}{day_unit} {hours}h)"
             if diff_min >= 60:
                 hours, mins = diff_min // 60, diff_min % 60
                 return f"{local_dt.strftime('%H:%M')} ({hours}h{mins:02d})"
@@ -180,7 +193,12 @@ class EchoAuth:
         """Résout le registre des fournisseurs d'accès aux modèles par priorité (OAuth2 > Clé Primaire > Clé Secondaire)."""
         return self.get_active_auth_providers(user_id)
 
-    def get_ui_quota_snapshot(self, ca_model_id: str = "", auth_providers: Optional[List[Dict]] = None) -> dict:
+    def get_ui_quota_snapshot(
+        self,
+        ca_model_id: str = "",
+        auth_providers: Optional[List[Dict]] = None,
+        lang: Optional[str] = None,
+    ) -> dict:
         """Fournit le snapshot consolidé et prêt à l'emploi des quotas et de l'identité pour le HUD."""
         from echo_constants import ECHO_MODELS_REGISTRY
 
@@ -234,9 +252,9 @@ class EchoAuth:
         qw_info = q_summary.get("weekly", {})
         q5_disabled = bool(q5_info.get("quotaDisabled", q5_info.get("disabled", False)))
         q5_frac = float(q5_info.get("remainingFraction", 1.0)) if q5_info else None
-        q5_reset = self.format_quota_reset_time(str(q5_info.get("resetTime", "N/A")), remaining_fraction=q5_frac) if q5_info else "N/A"
+        q5_reset = self.format_quota_reset_time(str(q5_info.get("resetTime", "N/A")), remaining_fraction=q5_frac, lang=lang) if q5_info else "N/A"
         qw_frac = float(qw_info.get("remainingFraction", 1.0)) if qw_info else None
-        qw_reset = self.format_quota_reset_time(str(qw_info.get("resetTime", "N/A")), remaining_fraction=qw_frac) if qw_info else "N/A"
+        qw_reset = self.format_quota_reset_time(str(qw_info.get("resetTime", "N/A")), remaining_fraction=qw_frac, lang=lang) if qw_info else "N/A"
 
         active_fracs = []
         if q5_frac is not None and not q5_disabled:
@@ -252,6 +270,7 @@ class EchoAuth:
             q_reset = self.format_quota_reset_time(
                 str(model_quota.get("resetTime", self.get_auth_data("google_quota_reset") or "N/A")),
                 remaining_fraction=q_fraction,
+                lang=lang,
             )
 
         credits_raw = self.get_auth_data("google_credits_total") or self.get_auth_data("google_g1_credits")
@@ -515,7 +534,9 @@ class AuthService:
 
 
 
-    async def await_pkce_callback(self) -> Tuple[bool, str]:
+    async def await_pkce_callback(
+        self, lang: Optional[str] = None
+    ) -> Tuple[bool, str]:
 
         """
 
@@ -531,7 +552,7 @@ class AuthService:
 
         from echo_pkce_server import EchoPKCECallbackServer  # type: ignore
 
-
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=self.user_id)
 
         code_verifier  = self.echo_auth.get_auth_data("pkce_code_verifier")
 
@@ -545,7 +566,9 @@ class AuthService:
 
         if not code_verifier or not expected_state or not cb_port:
 
-            return False, "Session PKCE expirée ou absente. Relancez l'authentification."
+            return False, echo_i18n.t(
+                "echo.lib.auth.pkce_session_expired", eff_lang
+            )
 
 
 
@@ -563,7 +586,9 @@ class AuthService:
 
         auth_code: Optional[str] = None
         error_msg: Optional[str] = None
-        final_ssh_msg: str = "Authentification OAuth2 : OK"
+        final_ssh_msg: str = echo_i18n.t(
+            "echo.lib.auth.ssh_oauth_ok", eff_lang
+        )
         try:
             try:
                 result = await asyncio.wait_for(
@@ -572,36 +597,67 @@ class AuthService:
                 )
                 if result.startswith("ERROR:"):
                     error_msg = result[6:]  # strip "ERROR:"
-                    final_ssh_msg = f"Authentification OAuth2 : NOK ({error_msg})"
+                    final_ssh_msg = echo_i18n.t(
+                        "echo.lib.auth.ssh_oauth_nok",
+                        eff_lang,
+                        error=error_msg,
+                    )
                 else:
                     auth_code = result
             except asyncio.TimeoutError:
-                error_msg = f"Timeout — aucune réponse en {ECHO_SSH_TUNNEL_TIMEOUT}s."
-                final_ssh_msg = "Authentification OAuth2 : Délai dépassé"
+                error_msg = echo_i18n.t(
+                    "echo.lib.auth.pkce_timeout",
+                    eff_lang,
+                    timeout=ECHO_SSH_TUNNEL_TIMEOUT,
+                )
+                final_ssh_msg = echo_i18n.t(
+                    "echo.lib.auth.ssh_oauth_timeout", eff_lang
+                )
             finally:
                 # Le serveur de callback HTTP local n'est plus nécessaire dès réception du code ou timeout
                 await pkce_srv.stop()
 
             if error_msg or not auth_code:
                 if hasattr(self, "_ssh_server"):
-                    await self._ssh_server.stop(message=final_ssh_msg)
-                return False, f"Erreur d'authentification : {error_msg or 'Code manquant'}. Relancez en envoyant un message."
+                    await self._ssh_server.stop(
+                        message=final_ssh_msg, lang=eff_lang
+                    )
+                missing_lbl = echo_i18n.t(
+                    "echo.lib.auth.missing_code", eff_lang
+                )
+                return False, echo_i18n.t(
+                    "echo.lib.auth.auth_error_retry",
+                    eff_lang,
+                    error=error_msg or missing_lbl,
+                )
 
             # Échange du code PKCE contre les tokens Google OAuth2
-            success, exchange_msg = await self._exchange_pkce_code(auth_code, code_verifier, redirect_uri)
+            success, exchange_msg = await self._exchange_pkce_code(
+                auth_code, code_verifier, redirect_uri, lang=eff_lang
+            )
             if success:
-                final_ssh_msg = "Authentification OAuth2 : OK"
+                final_ssh_msg = echo_i18n.t(
+                    "echo.lib.auth.ssh_oauth_ok", eff_lang
+                )
             else:
-                final_ssh_msg = f"Authentification OAuth2 : NOK ({exchange_msg})"
+                final_ssh_msg = echo_i18n.t(
+                    "echo.lib.auth.ssh_oauth_nok",
+                    eff_lang,
+                    error=exchange_msg,
+                )
 
             if hasattr(self, "_ssh_server"):
-                await self._ssh_server.stop(message=final_ssh_msg)
+                await self._ssh_server.stop(
+                    message=final_ssh_msg, lang=eff_lang
+                )
 
             return success, exchange_msg
         finally:
             # Sécurité absolue : garantir la libération du port SSH et du serveur
             if hasattr(self, "_ssh_server") and getattr(self._ssh_server, "is_active", False):
-                await self._ssh_server.stop(message=final_ssh_msg)
+                await self._ssh_server.stop(
+                    message=final_ssh_msg, lang=eff_lang
+                )
 
             # Nettoyage SQLite
             self.echo_auth.save_api_key("pkce_code_verifier", "")
@@ -621,10 +677,13 @@ class AuthService:
 
         redirect_uri:  str,
 
+        lang:          Optional[str] = None,
+
     ) -> Tuple[bool, str]:
 
         """Échange le code OAuth2 contre access_token + refresh_token, puis provisioning."""
 
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=self.user_id)
         client = await _get_global_client()
 
         try:
@@ -659,7 +718,9 @@ class AuthService:
 
         except Exception as e:
 
-            return False, f"Erreur lors de l'échange du code : {e}"
+            return False, echo_i18n.t(
+                "echo.lib.auth.pkce_exchange_error", eff_lang, error=e
+            )
 
 
 
@@ -671,7 +732,9 @@ class AuthService:
 
         if not access_token:
 
-            return False, f"Tokens absents dans la réponse Google : {data}"
+            return False, echo_i18n.t(
+                "echo.lib.auth.pkce_missing_tokens", eff_lang, data=data
+            )
 
 
 
@@ -705,7 +768,9 @@ class AuthService:
 
         else:
 
-            return False, "Provisioning échoué : aucun Project ID obtenu depuis loadCodeAssist."
+            return False, echo_i18n.t(
+                "echo.lib.auth.pkce_no_project_id", eff_lang
+            )
 
 
 
@@ -729,11 +794,22 @@ class AuthService:
 
 
 
-        msg = f"✅ Authentification PKCE réussie pour {email or 'Compte inconnu'}."
+        unknown_lbl = echo_i18n.t("echo.lib.auth.unknown_account", eff_lang)
+        msg = echo_i18n.t(
+            "echo.lib.auth.pkce_success",
+            eff_lang,
+            email=email or unknown_lbl,
+        )
 
-        if tier_id:    msg += f" Tier : {tier_id}."
+        if tier_id:
+            msg += echo_i18n.t(
+                "echo.lib.auth.tier_suffix", eff_lang, tier=tier_id
+            )
 
-        if project_id: msg += f" Projet : {project_id}."
+        if project_id:
+            msg += echo_i18n.t(
+                "echo.lib.auth.project_suffix", eff_lang, project=project_id
+            )
 
         return True, msg
 
@@ -1474,7 +1550,9 @@ class AuthService:
 
 
 
-    async def validate_and_save_api_key(self, raw_input: str) -> Tuple[bool, str]:
+    async def validate_and_save_api_key(
+        self, raw_input: str, lang: Optional[str] = None
+    ) -> Tuple[bool, str]:
 
         """
 
@@ -1484,6 +1562,7 @@ class AuthService:
 
         """
 
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=self.user_id)
         tokens     = raw_input.split()
 
         found_keys = []
@@ -1502,7 +1581,9 @@ class AuthService:
 
         if not found_keys:
 
-            return False, "Aucune clé API valide détectée (format attendu : `AIza…` ou `AQ.…`). Pour l'authentification OAuth2, tapez `/auth start`."
+            return False, echo_i18n.t(
+                "echo.lib.auth.no_valid_api_key", eff_lang
+            )
 
 
 
@@ -1536,19 +1617,43 @@ class AuthService:
 
                     if resp.status_code == 200:
 
-                        label = "Primaire" if len(valid_keys) == 0 else "Secondaire"
+                        label = (
+                            echo_i18n.t("echo.lib.auth.key_label_primary", eff_lang)
+                            if len(valid_keys) == 0
+                            else echo_i18n.t("echo.lib.auth.key_label_secondary", eff_lang)
+                        )
 
                         valid_keys.append(k)
 
-                        success_msgs.append(f"Clé d'API {label} validée.")
+                        success_msgs.append(
+                            echo_i18n.t(
+                                "echo.lib.auth.key_validated",
+                                eff_lang,
+                                label=label,
+                            )
+                        )
 
                     else:
 
-                        error_msgs.append(f"Clé {i+1} rejetée (HTTP {resp.status_code}).")
+                        error_msgs.append(
+                            echo_i18n.t(
+                                "echo.lib.auth.key_rejected",
+                                eff_lang,
+                                index=i + 1,
+                                status=resp.status_code,
+                            )
+                        )
 
                 except Exception as e:
 
-                    error_msgs.append(f"Erreur réseau Clé {i+1} ({str(e)}).")
+                    error_msgs.append(
+                        echo_i18n.t(
+                            "echo.lib.auth.key_network_error",
+                            eff_lang,
+                            index=i + 1,
+                            error=str(e),
+                        )
+                    )
 
 
 
@@ -1576,11 +1681,19 @@ class AuthService:
 
 
 
-            msg_final = "✅ Clé(s) d'API activée(s). | " + " | ".join(success_msgs)
+            msg_final = (
+                echo_i18n.t("echo.lib.auth.keys_activated", eff_lang)
+                + " | "
+                + " | ".join(success_msgs)
+            )
 
             if error_msgs:
 
-                msg_final += " | ⚠️ Avertissements : " + " | ".join(error_msgs)
+                msg_final += (
+                    " | "
+                    + echo_i18n.t("echo.lib.auth.warnings_prefix", eff_lang)
+                    + " | ".join(error_msgs)
+                )
 
                 
 
@@ -1588,5 +1701,9 @@ class AuthService:
 
 
 
-        return False, "Échec de la validation. " + " | ".join(error_msgs)
+        return False, (
+            echo_i18n.t("echo.lib.auth.validation_failed", eff_lang)
+            + " "
+            + " | ".join(error_msgs)
+        )
 

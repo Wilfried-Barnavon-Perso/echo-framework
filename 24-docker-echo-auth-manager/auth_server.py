@@ -3,18 +3,18 @@
 """
 ================================================================================
 MODULE : ECHO AUTH MANAGER
-VERSION : 6.21.11.1
+VERSION : 6.37.0.1
 AUTEUR : Wilfried BARNAVON & ECHO Team
-DATE MAJ : 2026-11-11
+DATE MAJ : 2026-12-07
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation complète (echo_i18n, migration idempotente sec_q_*, _get_lang/_render et js_i18n).
 # 6.21.11.1: Chiffrement AEAD AES-256-GCM de totp_secret via echo_crypto (ECHO_AUTH_ENCRYPTION_KEY) et endpoint interne POST /internal/verify-totp.
 # 6.18.23.1: Factorisation des connexions auth.db via _open_auth_db (PRAGMA journal_mode=WAL, synchronous=NORMAL, busy_timeout=10000 et fermeture garantie).
 # 6.18.5.1: Plafond strict MAX_ECHO_USERS = 50 (_is_within_user_cap ORDER BY rowid ASC LIMIT 50 sur /api/verify, /login et /enroll).
 # 6.6.3.1: Ajout de la colonne users.gender (M/F/X), pré-remplissage enrôlement et émission du header SSO X-Webui-Gender.
-# 6.5.3.1: Alignement de OWUI_INTERNAL_URL sur http://echo-webui:8080.
 from contextlib import contextmanager
 import hmac
 import os
@@ -44,6 +44,24 @@ if ECHO_LIBS_DIR not in sys.path and os.path.isdir(ECHO_LIBS_DIR):
     sys.path.insert(0, ECHO_LIBS_DIR)
 
 from echo_crypto import decrypt_totp_secret, encrypt_totp_secret  # type: ignore
+from echo_i18n import (  # type: ignore
+    BCP47_BY_LANG,
+    ECHO_LOCALE_COOKIE_NAME,
+    SUPPORTED_LANGS,
+    resolve_request_lang,
+    t as echo_t,
+)
+
+t = echo_t
+
+LANG_LABELS = {
+    "fr": "Français",
+    "en": "English",
+    "es": "Español",
+    "de": "Deutsch",
+    "it": "Italiano",
+    "pt": "Português",
+}
 
 # ==============================================================================
 # CONFIGURATION
@@ -196,7 +214,18 @@ def init_db():
                 cursor.execute(f"ALTER TABLE sessions ADD COLUMN {col_name} {col_type}")
             except sqlite3.OperationalError:
                 pass
-                
+
+        for old_q, new_q in (
+            ("Quel est le nom de votre premier animal de compagnie ?", "sec_q_pet"),
+            ("Dans quelle ville êtes-vous né(e) ?", "sec_q_birth_city"),
+            ("Quel est le nom de jeune fille de votre mère ?", "sec_q_mother_maiden"),
+            ("Quel était le modèle de votre première voiture ?", "sec_q_first_car"),
+        ):
+            cursor.execute(
+                "UPDATE users SET security_question = ? WHERE security_question = ?",
+                (new_q, old_q),
+            )
+
         conn.commit()
 
 init_db()
@@ -293,39 +322,124 @@ def _extract_client_ip(request: Optional[Request]) -> str:
         ip = ip.split(",")[0].strip()
     return ip or ""
 
-def _format_duration_fr(seconds: int) -> str:
-    """Formate une durée en secondes de manière lisible (ex: X min Ys, Xh Ym, Xs)."""
+def _get_lang(request: Optional[Request]) -> str:
+    """Résout la langue de la requête HTTP via cookie/Accept-Language."""
+    if not request:
+        return resolve_request_lang({}, {})
+    return resolve_request_lang(request.headers, request.cookies)
+
+
+def _get_cookie_domain() -> str:
+    """Calcule un domaine de cookie SSO sûr (vide sur localhost/IP sans point)."""
+    d = (ECHO_DOMAIN or "").strip()
+    return f".{d}" if (d and d != "localhost" and "." in d) else ""
+
+
+def _resolve_security_question(raw_q: Optional[str], lang: str) -> str:
+    """Traduit les codes canoniques de question secrète en libellé localisé."""
+    if raw_q == "sec_q_pet":
+        return t("echo.auth.question.sec_q_pet", lang)
+    if raw_q == "sec_q_birth_city":
+        return t("echo.auth.question.sec_q_birth_city", lang)
+    if raw_q == "sec_q_mother_maiden":
+        return t("echo.auth.question.sec_q_mother_maiden", lang)
+    if raw_q == "sec_q_first_car":
+        return t("echo.auth.question.sec_q_first_car", lang)
+    return raw_q or ""
+
+
+def _build_auth_js_i18n(lang: str) -> dict[str, str]:
+    """Construit le dictionnaire i18n injecté dans window.ECHO_I18N."""
+    return {
+        "opt_untrusted_1h": t("echo.auth.login.opt_1h", lang),
+        "opt_untrusted_2h": t("echo.auth.login.opt_2h", lang),
+        "opt_untrusted_4h": t("echo.auth.login.opt_4h", lang),
+        "opt_untrusted_8h": t("echo.auth.login.opt_8h", lang),
+        "opt_untrusted_12h": t("echo.auth.login.opt_12h", lang),
+        "opt_untrusted_24h": t("echo.auth.login.opt_24h_limit", lang),
+        "opt_trusted_1w": t("echo.auth.login.opt_1w", lang),
+        "opt_trusted_1m": t("echo.auth.login.opt_1m", lang),
+        "opt_trusted_3m": t("echo.auth.login.opt_3m", lang),
+        "opt_trusted_6m": t("echo.auth.login.opt_6m", lang),
+        "opt_trusted_1y": t("echo.auth.login.opt_1y", lang),
+        "opt_trusted_eternal": t("echo.auth.login.opt_eternal", lang),
+        "hours_unit": t("echo.auth.login.hours_unit", lang),
+        "expiry_label": t("echo.auth.login.expiry_label", lang),
+        "expiry_none": t("echo.auth.login.expiry_none", lang),
+        "in_days": t("echo.auth.login.in_days", lang),
+        "in_hours": t("echo.auth.login.in_hours", lang),
+        "sec_unit": t("echo.auth.duration.sec_unit", lang),
+        "lockout_perm_banner": t("echo.auth.login.lockout_perm_banner", lang),
+        "lockout_perm_btn": t("echo.auth.login.lockout_perm_btn", lang),
+        "lockout_temp_banner": t("echo.auth.login.lockout_temp_banner", lang),
+        "lockout_temp_btn": t("echo.auth.login.lockout_temp_btn", lang),
+        "lockout_done_banner": t("echo.auth.login.lockout_done_banner", lang),
+        "cooldown_banner": t("echo.auth.login.cooldown_banner", lang),
+        "cooldown_btn": t("echo.auth.login.cooldown_btn", lang),
+        "submit_btn": t("echo.auth.login.submit", lang),
+    }
+
+
+def _render(request: Request, name: str, context: dict):
+    """Rend un template Jinja2 avec injection du contexte i18n ECHO."""
+    lang = _get_lang(request)
+    full_ctx = dict(context)
+    full_ctx.update(
+        {
+            "request": request,
+            "lang": lang,
+            "bcp47": BCP47_BY_LANG.get(lang, "en-US"),
+            "t": lambda key, **kw: echo_t(key, lang, **kw),
+            "supported_langs": SUPPORTED_LANGS,
+            "lang_labels": LANG_LABELS,
+            "echo_cookie_domain": _get_cookie_domain(),
+            "echo_locale_cookie": ECHO_LOCALE_COOKIE_NAME,
+            "js_i18n": _build_auth_js_i18n(lang),
+        }
+    )
+    return templates.TemplateResponse(request=request, name=name, context=full_ctx)
+
+
+def _format_duration_fr(seconds: int, lang: str = "en") -> str:
+    """Formate une durée en secondes de manière localisée."""
     if seconds <= 0:
-        return "0s"
+        return t("echo.auth.duration.zero_sec", lang)
     m, s = divmod(seconds, 60)
     h, m = divmod(m, 60)
     d, h = divmod(h, 24)
     if d > 0:
-        return f"{d}j {h}h" if h > 0 else f"{d}j"
+        if h > 0:
+            return t("echo.auth.duration.days_hours", lang, d=d, h=h)
+        return t("echo.auth.duration.days", lang, d=d)
     if h > 0:
-        return f"{h}h {m}m" if m > 0 else f"{h}h"
+        if m > 0:
+            return t("echo.auth.duration.hours_mins", lang, h=h, m=m)
+        return t("echo.auth.duration.hours", lang, h=h)
     if m > 0:
-        return f"{m}min {s}s" if s > 0 else f"{m}min"
-    return f"{s}s"
+        if s > 0:
+            return t("echo.auth.duration.mins_secs", lang, m=m, s=s)
+        return t("echo.auth.duration.mins", lang, m=m)
+    return t("echo.auth.duration.secs", lang, s=s)
 
-def _format_sanction_label(lockout_min: int) -> str:
-    """Retourne le libellé textuel de la sanction associée à un verrouillage."""
-    mapping = {
-        -1: "Verrouillage définitif (attente réinit. MFA par l'Admin)",
-        1: "Temporisation de 1 minute",
-        3: "Temporisation de 3 minutes",
-        10: "Temporisation de 10 minutes",
-        60: "Temporisation de 1 heure",
-        180: "Temporisation de 3 heures",
-        1440: "Temporisation de 24 heures"
-    }
-    if lockout_min in mapping:
-        return mapping[lockout_min]
+def _format_sanction_label(lockout_min: int, lang: str = "en") -> str:
+    """Retourne le libellé textuel localisé de la sanction associée à un verrouillage."""
     if lockout_min < 0:
-        return "Verrouillage définitif (attente réinit. MFA par l'Admin)"
-    return f"Temporisation de {lockout_min} minutes"
+        return t("echo.auth.sanction.permanent", lang)
+    if lockout_min == 1:
+        return t("echo.auth.sanction.min_1", lang)
+    if lockout_min == 3:
+        return t("echo.auth.sanction.min_3", lang)
+    if lockout_min == 10:
+        return t("echo.auth.sanction.min_10", lang)
+    if lockout_min == 60:
+        return t("echo.auth.sanction.hour_1", lang)
+    if lockout_min == 180:
+        return t("echo.auth.sanction.hour_3", lang)
+    if lockout_min == 1440:
+        return t("echo.auth.sanction.hour_24", lang)
+    return t("echo.auth.sanction.min_n", lang, minutes=lockout_min)
 
-def get_security_policy(settings: dict) -> tuple[int, int, int, str]:
+def get_security_policy(settings: dict, lang: str = "en") -> tuple[int, int, int, str]:
     """Retourne (retry_delay_sec, max_attempts, lockout_min, sanction_label) avec clamping strict."""
     try:
         retry_delay = int(settings.get("login_retry_delay_sec", 5))
@@ -350,12 +464,12 @@ def get_security_policy(settings: dict) -> tuple[int, int, int, str]:
     if lockout_min not in UNENROLLED_LOCKOUT_VALID_MIN:
         lockout_min = 10
 
-    sanction_label = _format_sanction_label(lockout_min)
+    sanction_label = _format_sanction_label(lockout_min, lang)
     return retry_delay, max_attempts, lockout_min, sanction_label
 
-def check_login_guard(user, client_ip: str, now: int, settings: dict) -> dict:
+def check_login_guard(user, client_ip: str, now: int, settings: dict, lang: str = "en") -> dict:
     """Vérifie si la tentative de connexion est bloquée par un délai ou un verrouillage."""
-    retry_delay, max_attempts, lockout_min, _ = get_security_policy(settings)
+    retry_delay, max_attempts, lockout_min, _ = get_security_policy(settings, lang)
 
     if user is None:
         last_ts = _ip_last_attempt.get(client_ip, 0)
@@ -363,7 +477,7 @@ def check_login_guard(user, client_ip: str, now: int, settings: dict) -> dict:
             rem = retry_delay - (now - last_ts)
             return {
                 "blocked": True,
-                "error": f"Veuillez patienter {rem}s avant un nouvel essai.",
+                "error": t("echo.auth.err.wait_retry", lang, sec=rem),
                 "cooldown_sec": rem,
                 "lockout_sec": 0,
                 "attempts_remaining": None
@@ -378,7 +492,7 @@ def check_login_guard(user, client_ip: str, now: int, settings: dict) -> dict:
         if locked_until == -1:
             return {
                 "blocked": True,
-                "error": "Compte verrouillé définitivement. Contactez l'administrateur pour réinitialiser le MFA.",
+                "error": t("echo.auth.err.account_locked_permanent", lang),
                 "cooldown_sec": 0,
                 "lockout_sec": -1,
                 "attempts_remaining": 0
@@ -387,7 +501,11 @@ def check_login_guard(user, client_ip: str, now: int, settings: dict) -> dict:
             rem_lock = locked_until - now
             return {
                 "blocked": True,
-                "error": f"Compte temporairement verrouillé. Réessayez dans {_format_duration_fr(rem_lock)}.",
+                "error": t(
+                    "echo.auth.err.account_locked_temp",
+                    lang,
+                    duration=_format_duration_fr(rem_lock, lang),
+                ),
                 "cooldown_sec": 0,
                 "lockout_sec": rem_lock,
                 "attempts_remaining": 0
@@ -404,7 +522,7 @@ def check_login_guard(user, client_ip: str, now: int, settings: dict) -> dict:
         att_rem = max(0, max_attempts - failed_att) if user["must_enroll"] == 1 else None
         return {
             "blocked": True,
-            "error": f"Veuillez patienter {rem_cd}s entre chaque essai.",
+            "error": t("echo.auth.err.wait_between_attempts", lang, sec=rem_cd),
             "cooldown_sec": rem_cd,
             "lockout_sec": 0,
             "attempts_remaining": att_rem
@@ -412,16 +530,16 @@ def check_login_guard(user, client_ip: str, now: int, settings: dict) -> dict:
 
     return {"blocked": False}
 
-def record_login_attempt(user, client_ip: str, is_success: bool, now: int, settings: dict) -> dict:
+def record_login_attempt(user, client_ip: str, is_success: bool, now: int, settings: dict, lang: str = "en") -> dict:
     """Enregistre le résultat d'une tentative et met à jour les sanctions éventuelles."""
-    retry_delay, max_attempts, lockout_min, sanction_label = get_security_policy(settings)
+    retry_delay, max_attempts, lockout_min, sanction_label = get_security_policy(settings, lang)
 
     if user is None:
         if len(_ip_last_attempt) > 2048:
             _ip_last_attempt.clear()
         _ip_last_attempt[client_ip] = now
         return {
-            "error": "Identifiants incorrects.",
+            "error": t("echo.auth.err.invalid_credentials", lang),
             "cooldown_sec": retry_delay,
             "lockout_sec": 0,
             "attempts_remaining": None
@@ -461,7 +579,7 @@ def record_login_attempt(user, client_ip: str, is_success: bool, now: int, setti
                     (new_failed, now, email)
                 )
             return {
-                "error": f"Identifiants incorrects ({max_attempts}/{max_attempts}). Compte verrouillé définitivement en attente de réinitialisation MFA par l'Admin.",
+                "error": t("echo.auth.err.locked_after_max_permanent", lang, max=max_attempts),
                 "cooldown_sec": 0,
                 "lockout_sec": -1,
                 "attempts_remaining": 0
@@ -475,7 +593,12 @@ def record_login_attempt(user, client_ip: str, is_success: bool, now: int, setti
                     (new_failed, now, locked_until_ts, email)
                 )
             return {
-                "error": f"Identifiants incorrects ({max_attempts}/{max_attempts}). Compte verrouillé ({sanction_label}).",
+                "error": t(
+                    "echo.auth.err.locked_after_max_temp",
+                    lang,
+                    max=max_attempts,
+                    sanction=sanction_label,
+                ),
                 "cooldown_sec": 0,
                 "lockout_sec": lock_sec,
                 "attempts_remaining": 0
@@ -488,7 +611,12 @@ def record_login_attempt(user, client_ip: str, is_success: bool, now: int, setti
                 (new_failed, now, email)
             )
         return {
-            "error": f"Identifiants incorrects ({rem_tries} essai(s) restant(s) avant {sanction_label.lower()}).",
+            "error": t(
+                "echo.auth.err.attempts_remaining",
+                lang,
+                remaining=rem_tries,
+                sanction=sanction_label.lower(),
+            ),
             "cooldown_sec": retry_delay,
             "lockout_sec": 0,
             "attempts_remaining": rem_tries
@@ -705,6 +833,7 @@ def _render_login(
     lockout_sec: int = 0,
     attempts_remaining: Optional[int] = None
 ):
+    lang = _get_lang(request)
     safe_next = resolve_safe_next(next_url)
     settings = get_auth_settings()
     untrusted_timeout = int(settings.get("untrusted_session_timeout", 24))
@@ -714,10 +843,9 @@ def _render_login(
     if trusted_timeout not in TRUSTED_VALID_HOURS:
         trusted_timeout = 2160
 
-    retry_delay_sec, max_attempts, lockout_min, sanction_label = get_security_policy(settings)
+    retry_delay_sec, max_attempts, lockout_min, sanction_label = get_security_policy(settings, lang)
 
     ctx = {
-        "request": request,
         "next": safe_next,
         "untrusted_timeout": untrusted_timeout,
         "trusted_timeout": trusted_timeout,
@@ -733,7 +861,7 @@ def _render_login(
         ctx["error"] = error
     if success:
         ctx["success"] = success
-    return templates.TemplateResponse(request=request, name="login.html", context=ctx)
+    return _render(request, "login.html", ctx)
 
 @app.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request, echo_auth_session: Optional[str] = Cookie(None), next: Optional[str] = None):
@@ -753,13 +881,14 @@ async def login_post(
     session_duration: Optional[int] = Form(None),
     next: Optional[str] = Form(None)
 ):
+    lang = _get_lang(request)
     safe_next = resolve_safe_next(next)
     now = int(time.time())
     settings = get_auth_settings()
     client_ip = _extract_client_ip(request)
     user = get_user(email)
 
-    guard = check_login_guard(user, client_ip, now, settings)
+    guard = check_login_guard(user, client_ip, now, settings, lang)
     if guard.get("blocked"):
         return _render_login(
             request,
@@ -772,11 +901,11 @@ async def login_post(
         )
 
     if not user or not verify_password(password, user["pass_hash"]):
-        attempt_res = record_login_attempt(user, client_ip, False, now, settings)
+        attempt_res = record_login_attempt(user, client_ip, False, now, settings, lang)
         return _render_login(
             request,
             next_url=safe_next,
-            error=attempt_res.get("error", "Identifiants incorrects."),
+            error=attempt_res.get("error", t("echo.auth.err.invalid_credentials", lang)),
             email_prefill=email,
             cooldown_sec=attempt_res.get("cooldown_sec", 0),
             lockout_sec=attempt_res.get("lockout_sec", 0),
@@ -787,11 +916,7 @@ async def login_post(
         return _render_login(
             request,
             next_url=safe_next,
-            error=(
-                "Plafond de 50 utilisateurs atteint "
-                "(Open WebUI License Clause 4). "
-                "Contactez l'administrateur."
-            ),
+            error=t("echo.auth.err.user_cap_reached", lang, max=MAX_ECHO_USERS),
             email_prefill=email,
         )
 
@@ -799,36 +924,44 @@ async def login_post(
         # Vérification de l'expiration du mot de passe temporaire
         if user["temp_pass_expires"] and user["temp_pass_expires"] > 0:
             if now > user["temp_pass_expires"]:
-                return _render_login(request, next_url=safe_next, error="Mot de passe temporaire expiré. Contactez l'administrateur.", email_prefill=email)
+                return _render_login(
+                    request,
+                    next_url=safe_next,
+                    error=t("echo.auth.err.temp_password_expired", lang),
+                    email_prefill=email,
+                )
 
-        record_login_attempt(user, client_ip, True, now, settings)
+        record_login_attempt(user, client_ip, True, now, settings, lang)
 
         # Redirection vers l'enrôlement
         totp_secret = generate_totp_secret()
         qr_b64 = generate_qr_base64(totp_secret, email)
         
-        return templates.TemplateResponse(request=request, name="enroll.html", context={
-            "request": request, 
-            "email": email, 
-            "name": (user["name"] or ""),
-            "gender": normalize_gender(user["gender"] if "gender" in user.keys() else "X"),
-            "totp_secret": totp_secret,
-            "qr_code_b64": qr_b64,
-            "next": safe_next,
-            "pwd_min_length": settings.get("pwd_min_length", 12),
-            "pwd_require_upper": settings.get("pwd_require_upper", True),
-            "pwd_require_lower": settings.get("pwd_require_lower", True),
-            "pwd_require_digit": settings.get("pwd_require_digit", True),
-            "pwd_require_special": settings.get("pwd_require_special", True)
-        })
+        return _render(
+            request,
+            "enroll.html",
+            {
+                "email": email,
+                "name": (user["name"] or ""),
+                "gender": normalize_gender(user["gender"] if "gender" in user.keys() else "X"),
+                "totp_secret": totp_secret,
+                "qr_code_b64": qr_b64,
+                "next": safe_next,
+                "pwd_min_length": settings.get("pwd_min_length", 12),
+                "pwd_require_upper": settings.get("pwd_require_upper", True),
+                "pwd_require_lower": settings.get("pwd_require_lower", True),
+                "pwd_require_digit": settings.get("pwd_require_digit", True),
+                "pwd_require_special": settings.get("pwd_require_special", True),
+            },
+        )
 
     # Utilisateur normal, vérification MFA
     if not totp or not verify_stored_user_totp(email, user["totp_secret"], totp):
-        attempt_res = record_login_attempt(user, client_ip, False, now, settings)
+        attempt_res = record_login_attempt(user, client_ip, False, now, settings, lang)
         return _render_login(
             request,
             next_url=safe_next,
-            error="Code MFA invalide.",
+            error=t("echo.auth.err.invalid_mfa", lang),
             email_prefill=email,
             cooldown_sec=attempt_res.get("cooldown_sec", 0),
             lockout_sec=attempt_res.get("lockout_sec", 0),
@@ -836,7 +969,7 @@ async def login_post(
         )
 
     # Succès
-    record_login_attempt(user, client_ip, True, now, settings)
+    record_login_attempt(user, client_ip, True, now, settings, lang)
     is_trusted = str(trusted_device).lower() in ("1", "on", "true")
 
     if is_trusted:
@@ -890,19 +1023,16 @@ async def enroll_post(
     gender: Optional[str] = Form("X"),
     next: Optional[str] = Form(None)
 ):
+    lang = _get_lang(request)
     safe_next = resolve_safe_next(next)
     user = get_user(email)
     if not user or user["must_enroll"] == 0:
-        return _render_login(request, next_url=safe_next, error="Requête invalide.")
+        return _render_login(request, next_url=safe_next, error=t("echo.auth.err.invalid_request", lang))
     if not _is_within_user_cap(email):
         return _render_login(
             request,
             next_url=safe_next,
-            error=(
-                "Plafond de 50 utilisateurs atteint "
-                "(Open WebUI License Clause 4). "
-                "Contactez l'administrateur."
-            ),
+            error=t("echo.auth.err.user_cap_reached", lang, max=MAX_ECHO_USERS),
             email_prefill=email,
         )
 
@@ -910,7 +1040,7 @@ async def enroll_post(
     norm_gender = normalize_gender(gender)
     # Revalidation des paramètres de template pour le renvoi d'erreur
     ctx = {
-        "request": request, "email": email, "totp_secret": totp_secret,
+        "email": email, "totp_secret": totp_secret,
         "name": name if (name is not None and name.strip()) else (user["name"] or ""),
         "gender": norm_gender,
         "qr_code_b64": generate_qr_base64(totp_secret, email),
@@ -923,47 +1053,60 @@ async def enroll_post(
     }
 
     if not verify_totp(totp_secret, totp_code):
-        ctx["error"] = "Code MFA invalide. Veuillez réessayer."
-        return templates.TemplateResponse(request=request, name="enroll.html", context=ctx)
+        ctx["error"] = t("echo.auth.err.invalid_mfa_retry", lang)
+        return _render(request, "enroll.html", ctx)
 
     # Validation backend stricte du mot de passe
     if len(new_password) < int(ctx["pwd_min_length"]):
-        ctx["error"] = f"Le mot de passe doit faire au moins {ctx['pwd_min_length']} caractères."
-        return templates.TemplateResponse(request=request, name="enroll.html", context=ctx)
+        ctx["error"] = t("echo.auth.err.pwd_min_length", lang, min=ctx["pwd_min_length"])
+        return _render(request, "enroll.html", ctx)
     if ctx["pwd_require_upper"] and not any(c.isupper() for c in new_password):
-        ctx["error"] = "Le mot de passe doit contenir au moins une majuscule."
-        return templates.TemplateResponse(request=request, name="enroll.html", context=ctx)
+        ctx["error"] = t("echo.auth.err.pwd_require_upper", lang)
+        return _render(request, "enroll.html", ctx)
     if ctx["pwd_require_lower"] and not any(c.islower() for c in new_password):
-        ctx["error"] = "Le mot de passe doit contenir au moins une minuscule."
-        return templates.TemplateResponse(request=request, name="enroll.html", context=ctx)
+        ctx["error"] = t("echo.auth.err.pwd_require_lower", lang)
+        return _render(request, "enroll.html", ctx)
     if ctx["pwd_require_digit"] and not any(c.isdigit() for c in new_password):
-        ctx["error"] = "Le mot de passe doit contenir au moins un chiffre."
-        return templates.TemplateResponse(request=request, name="enroll.html", context=ctx)
+        ctx["error"] = t("echo.auth.err.pwd_require_digit", lang)
+        return _render(request, "enroll.html", ctx)
     if ctx["pwd_require_special"] and not any(not c.isalnum() for c in new_password):
-        ctx["error"] = "Le mot de passe doit contenir au moins un caractère spécial."
-        return templates.TemplateResponse(request=request, name="enroll.html", context=ctx)
+        ctx["error"] = t("echo.auth.err.pwd_require_special", lang)
+        return _render(request, "enroll.html", ctx)
 
     # Sauvegarde
     pass_hash = hash_password(new_password)
     ans_hash = hash_password(security_answer.lower().strip())
     update_user_enrollment(email, pass_hash, totp_secret, security_question, ans_hash, name, gender=norm_gender)
     
-    return _render_login(request, next_url=safe_next, success="Enrôlement réussi. Vous pouvez vous connecter.")
+    return _render_login(request, next_url=safe_next, success=t("echo.auth.success.enrolled", lang))
 
 @app.get("/recovery", response_class=HTMLResponse)
 async def recovery_page(request: Request, next: Optional[str] = None):
     safe_next = resolve_safe_next(next)
-    return templates.TemplateResponse(request=request, name="recovery.html", context={"request": request, "next": safe_next})
+    return _render(request, "recovery.html", {"next": safe_next})
 
 @app.post("/recovery/step1", response_class=HTMLResponse)
 async def recovery_step1(request: Request, email: str = Form(...), next: Optional[str] = Form(None)):
+    lang = _get_lang(request)
     safe_next = resolve_safe_next(next)
     user = get_user(email)
     if not user or user["must_enroll"] == 1:
         # Fausse sécurité pour éviter l'énumération
-        return templates.TemplateResponse(request=request, name="recovery.html", context={"request": request, "next": safe_next, "error": "Compte introuvable ou non éligible."})
+        return _render(
+            request,
+            "recovery.html",
+            {"next": safe_next, "error": t("echo.auth.err.account_not_found_or_ineligible", lang)},
+        )
     
-    return templates.TemplateResponse(request=request, name="recovery.html", context={"request": request, "email": email, "question": user["security_question"], "next": safe_next})
+    return _render(
+        request,
+        "recovery.html",
+        {
+            "email": email,
+            "question": _resolve_security_question(user["security_question"], lang),
+            "next": safe_next,
+        },
+    )
 
 @app.post("/recovery/step2", response_class=HTMLResponse)
 async def recovery_step2(
@@ -974,24 +1117,49 @@ async def recovery_step2(
     new_password: str = Form(...),
     next: Optional[str] = Form(None)
 ):
+    lang = _get_lang(request)
     safe_next = resolve_safe_next(next)
     user = get_user(email)
     if not user:
-        return templates.TemplateResponse(request=request, name="recovery.html", context={"request": request, "next": safe_next, "error": "Compte introuvable."})
+        return _render(
+            request,
+            "recovery.html",
+            {"next": safe_next, "error": t("echo.auth.err.account_not_found", lang)},
+        )
+
+    question_label = _resolve_security_question(user["security_question"], lang)
 
     # Validation Answer
     if not verify_password(security_answer.lower().strip(), user["security_answer_hash"]):
-        return templates.TemplateResponse(request=request, name="recovery.html", context={"request": request, "email": email, "question": user["security_question"], "next": safe_next, "error": "Réponse de sécurité incorrecte."})
+        return _render(
+            request,
+            "recovery.html",
+            {
+                "email": email,
+                "question": question_label,
+                "next": safe_next,
+                "error": t("echo.auth.err.wrong_security_answer", lang),
+            },
+        )
 
     # Validation MFA
     if not verify_stored_user_totp(email, user["totp_secret"], totp_code):
-        return templates.TemplateResponse(request=request, name="recovery.html", context={"request": request, "email": email, "question": user["security_question"], "next": safe_next, "error": "Code MFA invalide."})
+        return _render(
+            request,
+            "recovery.html",
+            {
+                "email": email,
+                "question": question_label,
+                "next": safe_next,
+                "error": t("echo.auth.err.invalid_mfa", lang),
+            },
+        )
 
     # Succès
     pass_hash = hash_password(new_password)
     update_user_password(email, pass_hash)
     
-    return _render_login(request, next_url=safe_next, success="Mot de passe réinitialisé avec succès.")
+    return _render_login(request, next_url=safe_next, success=t("echo.auth.success.password_reset", lang))
 
 
 class InternalTotpVerifyRequest(BaseModel):

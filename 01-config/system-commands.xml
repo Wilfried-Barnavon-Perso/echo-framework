@@ -7,11 +7,11 @@
     Affiche les noms et versions du Modèle et du Framework, la liste des Commandes et outils disponibles ou la définition de ceux en arguments, et conclut par une proposition d'accompagnement proactif suggérant des fonctionnalités adaptées aux objectifs inférés ou au vecteur thématique principal, utilisant les Outils ou fonctions pertinents.
   </command>
 
-  <command id="resume" slash="/résumé" aliases="resume" accepts_args="false" ui_description="Présentation du Résumé de session">
+  <command id="resume" slash="/résumé" aliases="resume,summary" accepts_args="false" ui_description="Présentation du Résumé de session">
     Présentation du Résumé.
   </command>
 
-  <command id="redacteur" slash="/rédacteur" aliases="redacteur" accepts_args="true" ui_description="Active le mode Rédacteur de la Persona">
+  <command id="redacteur" slash="/rédacteur" aliases="redacteur,writer" accepts_args="true" ui_description="Active le mode Rédacteur de la Persona">
     Active le mode Rédacteur de la Persona.
   </command>
 
@@ -19,7 +19,7 @@
     Active le mode Coach de la Persona.
   </command>
 
-  <command id="prof" slash="/prof" aliases="" accepts_args="true" ui_description="Active le mode Prof de la Persona">
+  <command id="prof" slash="/prof" aliases="prof,teacher" accepts_args="true" ui_description="Active le mode Prof de la Persona">
     Active le mode Prof de la Persona.
   </command>
 

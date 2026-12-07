@@ -1,6 +1,8 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-  import { onMount, onDestroy } from "svelte";
+  import { getContext, onMount, onDestroy } from "svelte";
+  import type { Writable } from "svelte/store";
+  import type { i18n as i18nType } from "i18next";
   import { basicSetup, EditorView } from "codemirror";
   import { keymap, GutterMarker, gutterLineClass } from "@codemirror/view";
   import {
@@ -24,7 +26,7 @@
   export let readOnly = false;
   export let wordWrap = true;
   export let gitBaseContent: string | null = null;
-  export let ariaLabel = "Éditeur Codex";
+  export let ariaLabel = "";
   export let onSave: (() => void) | null = null;
   export let onSelectionChange: ((selectedText: string) => void) | null = null;
   export let onCursorChange:
@@ -36,6 +38,8 @@
         selectionLines: number;
       }) => void)
     | null = null;
+
+  const i18n: Writable<i18nType> = getContext("i18n");
 
   class GitLineMarker extends GutterMarker {
     readonly elementClass: string;
@@ -159,13 +163,15 @@
     }
   };
 
+  $: effectiveAriaLabel = ariaLabel || $i18n.t("echo.codex.editor_aria");
+
   $: if (editor) {
     editor.dispatch({
       effects: editorReadOnly.reconfigure([
         EditorState.readOnly.of(readOnly),
         EditorView.editable.of(!readOnly),
         EditorView.contentAttributes.of(
-          ariaLabel ? { "aria-label": ariaLabel } : {},
+          effectiveAriaLabel ? { "aria-label": effectiveAriaLabel } : {},
         ),
       ]),
     });
@@ -228,7 +234,7 @@
         EditorState.readOnly.of(readOnly),
         EditorView.editable.of(!readOnly),
         EditorView.contentAttributes.of(
-          ariaLabel ? { "aria-label": ariaLabel } : {},
+          effectiveAriaLabel ? { "aria-label": effectiveAriaLabel } : {},
         ),
       ]),
       EditorView.theme({

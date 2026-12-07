@@ -3,16 +3,16 @@
 """
 title: ECHO UI Rendering Engine
 author: Wilfried BARNAVON
-version: 6.29.1.1
+version: 6.37.0.1
 description: Composant système interne : ECHO UI Rendering Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des viewers HTML/JS et JS d'impression.
 # 6.29.1.1: Paramétrage dynamique de tenant_id (None par défaut) dans deploy_context_gauge.
 # 6.21.8.1: Neutralisation @media print de .w-0, max-width, min-width et content-visibility/contain dans get_print_isolation_js.
 # 6.20.3.1: Suppression des helpers JS morts get_custom_modals_js et get_sanitize_html_js.
 # 6.18.23.1: Suppression du court-circuit iframe et masquage @media print des barres d'actions (.buttons, .print:hidden, [role="toolbar"]) dans get_print_isolation_js.
-# 6.14.2.2: Purge du code mort EchoFloatingHUD et ajout du pont postMessage echo-asset:// et du fast-path blob: dans image_viewer et get_media_export_js.
 
 
 import sys
@@ -26,6 +26,7 @@ sys.path.append("/app/backend/echo_libs")
 from echo_constants import (  # noqa: E402
     ECHO_MAX_CONTEXT_SIZE,
 )
+from echo_i18n import normalize_lang, t  # noqa: E402
 
 
 class EchoRichUI:
@@ -67,13 +68,26 @@ class EchoRichUI:
         return f"<svg width='{size}' height='{size}' viewBox='0 0 24 24' fill='none' stroke='{color}' stroke-width='{stroke_width}' stroke-linecap='round' stroke-linejoin='round'{cls}>{path}</svg>"
 
     @staticmethod
-    def _get_boilerplate(content: str, title: str = "ECHO Visual") -> str:
+    def _get_boilerplate(
+        content: str,
+        title: str = "ECHO Visual",
+        lang: Optional[str] = None,
+    ) -> str:
         """Encapsulation HTML standard avec détection de thème hybride (Open WebUI Native)."""
+        norm_lang = normalize_lang(lang)
         max_icon_j = std_json.dumps(EchoRichUI.get_icon("Maximize", size=14)).decode("utf-8")
         shrink_icon_j = std_json.dumps(EchoRichUI.get_icon("Shrink", size=14)).decode("utf-8")
+        lbl_exit_j = std_json.dumps(t("echo.lib.ui.exit_fullscreen", norm_lang)).decode("utf-8")
+        lbl_fs_j = std_json.dumps(t("echo.lib.ui.fullscreen", norm_lang)).decode("utf-8")
+        title_exit_j = std_json.dumps(
+            t("echo.lib.ui.exit_fullscreen_title", norm_lang)
+        ).decode("utf-8")
+        title_fs_j = std_json.dumps(
+            t("echo.lib.ui.fullscreen_title", norm_lang)
+        ).decode("utf-8")
         return f"""
     <!DOCTYPE html>
-    <html lang="fr" class="dark">
+    <html lang="{norm_lang}" class="dark">
     <head>
       <meta charset="UTF-8">
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -301,8 +315,8 @@ class EchoRichUI:
           disableAutoResize = isFs;
           if (btnEl) {{
             btnEl.classList.toggle('is-active', isFs);
-            btnEl.innerHTML = (isFs ? shrinkIcon : maxIcon) + ' <span>' + (isFs ? 'Quitter' : 'Plein écran') + '</span>';
-            btnEl.title = isFs ? 'Quitter le mode plein écran (Échap)' : 'Afficher en plein écran maximisé';
+            btnEl.innerHTML = (isFs ? shrinkIcon : maxIcon) + ' <span>' + (isFs ? {lbl_exit_j} : {lbl_fs_j}) + '</span>';
+            btnEl.title = isFs ? {title_exit_j} : {title_fs_j};
           }}
           if (changed) {{
             if (typeof onChange === 'function') onChange(isFs);
@@ -491,9 +505,22 @@ class EchoUI(EchoRichUI):
     """Moteur de pilotage HUD pour ECHO."""
 
     @staticmethod
-    def get_media_export_js() -> str:
+    def get_media_export_js(lang: Optional[str] = None) -> str:
         """Génère les moteurs factorisés window.echoTriggerDownload et window.echoExportImage."""
+        norm_lang = normalize_lang(lang)
         check_svg = EchoRichUI.get_icon("Check", size=16, color="#4ade80")
+        hint_save_j = std_json.dumps(
+            t("echo.lib.ui.restricted_save_hint", norm_lang)
+        ).decode("utf-8")
+        hint_copy_j = std_json.dumps(
+            t("echo.lib.ui.restricted_copy_hint", norm_lang)
+        ).decode("utf-8")
+        close_hint_html = (
+            t("echo.lib.ui.click_anywhere_to_close", norm_lang)
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        )
         return f"""
         window.echoTriggerDownload = function(blob, filename) {{
             if (!blob) return false;
@@ -536,14 +563,14 @@ class EchoUI(EchoRichUI):
 
             const showFallback = (url, fbMode) => {{
                 const actionLabel = (fbMode === 'save')
-                    ? "Mode Restreint : Faites Clic droit -> Enregistrer l'image sous..."
-                    : "Mode Restreint : Faites Clic droit -> Copier l'image";
+                    ? {hint_save_j}
+                    : {hint_copy_j};
                 const over = document.createElement('div');
                 over.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.85); z-index:20000; display:flex; flex-direction:column; align-items:center; justify-content:center; color:white; backdrop-filter:blur(5px); padding:20px;';
                 over.innerHTML = `
                     <p style="background:#4ade80; color:black; padding:8px 16px; border-radius:20px; font-weight:bold; margin-bottom:20px; text-align:center;">${{actionLabel}}</p>
                     <img src="${{url}}" style="max-width:90%; max-height:70%; border:2px solid #555; border-radius:8px; box-shadow:0 0 50px rgba(0,0,0,0.5);" />
-                    <p style="margin-top:20px; color:#aaa; cursor:pointer; font-size:14px;">[ Cliquez n'importe où pour fermer ]</p>
+                    <p style="margin-top:20px; color:#aaa; cursor:pointer; font-size:14px;">{close_hint_html}</p>
                 `;
                 over.onclick = () => over.remove();
                 document.body.appendChild(over);
@@ -893,16 +920,19 @@ class EchoUI(EchoRichUI):
     def image_viewer(
             cls,
             img_url: str,
-            title: str = "Aperçu Image",
+            title: Optional[str] = None,
             filename: str = "",
             is_remote_fallback: bool = False,
-            gallery: Optional[List[Dict[str, Any]]] = None) -> HTMLResponse:
+            gallery: Optional[List[Dict[str, Any]]] = None,
+            lang: Optional[str] = None) -> HTMLResponse:
         """Génère une Iframe inline responsive et auto-adaptative pour l'affichage d'images (locales B64 ou distantes) avec outils de copie, d'export et galerie multi-essais."""
+        norm_lang = normalize_lang(lang)
         img_url_j = std_json.dumps(img_url or "").decode("utf-8")
         fname_j = std_json.dumps(filename or "").decode("utf-8")
         gallery_j = std_json.dumps(gallery or []).decode("utf-8")
+        resolved_title = title or t("echo.lib.ui.image_preview_title", norm_lang)
         safe_title = (
-            (title or "Aperçu Image")
+            resolved_title
             .replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
@@ -911,11 +941,46 @@ class EchoUI(EchoRichUI):
         copy_icon = cls.get_icon("Copy", size=15)
         export_icon = cls.get_icon("Export", size=15)
         max_icon = cls.get_icon("Maximize", size=14)
-        media_export_js = cls.get_media_export_js()
+        media_export_js = cls.get_media_export_js(lang=norm_lang)
+
+        def _esc(val: str) -> str:
+            return (
+                val.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace('"', "&quot;")
+            )
+
+        lbl_direct_link = _esc(t("echo.lib.ui.direct_link", norm_lang))
+        title_fit = _esc(t("echo.lib.ui.toggle_fit_title", norm_lang))
+        title_fs = _esc(t("echo.lib.ui.fullscreen_title", norm_lang))
+        lbl_fs = _esc(t("echo.lib.ui.fullscreen", norm_lang))
+        title_copy = _esc(t("echo.lib.ui.copy_image_title", norm_lang))
+        lbl_copy = _esc(t("echo.lib.ui.copy", norm_lang))
+        title_export = _esc(t("echo.lib.ui.export_image_title", norm_lang))
+        lbl_export = _esc(t("echo.lib.ui.export", norm_lang))
+        lbl_remote_err = _esc(t("echo.lib.ui.remote_image_error", norm_lang))
+        lbl_open_tab = _esc(t("echo.lib.ui.open_in_new_tab", norm_lang))
+        err_blob_j = std_json.dumps(
+            t("echo.lib.ui.asset_blob_missing", norm_lang)
+        ).decode("utf-8")
+        err_load_j = std_json.dumps(
+            t("echo.lib.ui.asset_load_error", norm_lang)
+        ).decode("utf-8")
+        err_timeout_j = std_json.dumps(
+            t("echo.lib.ui.asset_timeout", norm_lang)
+        ).decode("utf-8")
+        lbl_fit_j = std_json.dumps(
+            t("echo.lib.ui.fit_label", norm_lang)
+        ).decode("utf-8")
+        lbl_attempt_j = std_json.dumps(
+            t("echo.lib.ui.attempt_prefix", norm_lang) + " "
+        ).decode("utf-8")
+
         fallback_badge = (
             '<span id="echo-iv-badge-mode" style="font-size:10px; padding:2px 7px; border-radius:999px; '
             'background:rgba(245,158,11,0.15); color:#f59e0b; border:1px solid rgba(245,158,11,0.3); '
-            'white-space:nowrap;">Lien direct</span>'
+            f'white-space:nowrap;">{lbl_direct_link}</span>'
             if is_remote_fallback
             else ""
         )
@@ -951,17 +1016,17 @@ class EchoUI(EchoRichUI):
           {fallback_badge}
         </div>
         <div class="echo-iv-actions">
-          <button id="echo-iv-btn-fit" class="echo-iv-btn" title="Basculer Ajuster au cadre / Taille réelle (1:1)">
+          <button id="echo-iv-btn-fit" class="echo-iv-btn" title="{title_fit}">
             {max_icon} <span id="echo-iv-fit-label">1:1</span>
           </button>
-          <button id="echo-iv-btn-fs" class="echo-iv-btn" title="Afficher en plein écran maximisé">
-            {max_icon} <span>Plein écran</span>
+          <button id="echo-iv-btn-fs" class="echo-iv-btn" title="{title_fs}">
+            {max_icon} <span>{lbl_fs}</span>
           </button>
-          <button id="echo-iv-btn-copy" class="echo-iv-btn" title="Copier l'image dans le presse-papier (Qualité native)">
-            {copy_icon} <span>Copier</span>
+          <button id="echo-iv-btn-copy" class="echo-iv-btn" title="{title_copy}">
+            {copy_icon} <span>{lbl_copy}</span>
           </button>
-          <button id="echo-iv-btn-export" class="echo-iv-btn" title="Télécharger l'image originale sur le PC">
-            {export_icon} <span>Exporter</span>
+          <button id="echo-iv-btn-export" class="echo-iv-btn" title="{title_export}">
+            {export_icon} <span>{lbl_export}</span>
           </button>
         </div>
       </div>
@@ -970,8 +1035,8 @@ class EchoUI(EchoRichUI):
         <img id="echo-iv-img" alt="{safe_title}" />
         <div id="echo-iv-error" style="display:none; flex-direction:column; align-items:center; gap:8px; padding:24px; text-align:center; color:var(--echo-hud-text);">
           <span style="font-size:24px;">⚠️</span>
-          <span style="font-size:13px; font-weight:600; color:var(--echo-text);">Impossible de charger l'image distante dans le cadre.</span>
-          <a id="echo-iv-ext-link" target="_blank" rel="noopener noreferrer" style="font-size:12px; color:var(--echo-accent); text-decoration:underline;">Ouvrir le lien dans un nouvel onglet</a>
+          <span style="font-size:13px; font-weight:600; color:var(--echo-text);">{lbl_remote_err}</span>
+          <a id="echo-iv-ext-link" target="_blank" rel="noopener noreferrer" style="font-size:12px; color:var(--echo-accent); text-decoration:underline;">{lbl_open_tab}</a>
         </div>
       </div>
     </div>
@@ -1014,12 +1079,12 @@ class EchoUI(EchoRichUI):
                 entry.reject(err);
               }}
             }} else {{
-              entry.reject(new Error('Blob echo-asset manquant'));
+              entry.reject(new Error({err_blob_j}));
             }}
           }} else if (data.type === 'echo:asset-error') {{
             clearTimeout(entry.timer);
             _echoAssetPending.delete(data.reqId);
-            entry.reject(new Error(data.error || 'Erreur chargement asset'));
+            entry.reject(new Error(data.error || {err_load_j}));
           }}
         }});
 
@@ -1041,7 +1106,7 @@ class EchoUI(EchoRichUI):
             const reqId = 'ea_' + (++_echoAssetSeq) + '_' + Date.now();
             const timer = setTimeout(function() {{
               _echoAssetPending.delete(reqId);
-              reject(new Error('Timeout echo-asset'));
+              reject(new Error({err_timeout_j}));
             }}, 15000);
             _echoAssetPending.set(reqId, {{ resolve: resolve, reject: reject, timer: timer, rawSrc: rawSrc }});
             try {{
@@ -1137,7 +1202,7 @@ class EchoUI(EchoRichUI):
             img.style.height = natH + 'px';
             img.style.maxHeight = 'none';
             img.style.transform = `translate(${{panX}}px, ${{panY}}px) scale(${{zoom}})`;
-            fitLabel.textContent = 'Ajuster';
+            fitLabel.textContent = {lbl_fit_j};
           }}
         }}
 
@@ -1353,7 +1418,7 @@ class EchoUI(EchoRichUI):
             const tabBtn = document.createElement('button');
             tabBtn.className = 'echo-iv-btn echo-iv-tab-btn' + (i === activeIdx ? ' is-active' : '');
             const badge = gItem.best ? ' ★' : '';
-            tabBtn.textContent = (gItem.label || ('Essai ' + (i + 1))) + badge;
+            tabBtn.textContent = (gItem.label || ({lbl_attempt_j} + (i + 1))) + badge;
             if (gItem.analysis) tabBtn.title = gItem.analysis;
             tabBtn.onclick = (function(index) {{
               return function(e) {{
@@ -1372,7 +1437,7 @@ class EchoUI(EchoRichUI):
       }})();
     </script>
     """
-        html = cls._get_boilerplate(content, title)
+        html = cls._get_boilerplate(content, resolved_title, lang=norm_lang)
         return HTMLResponse(
             content=html, headers={"Content-Disposition": "inline"}
         )
@@ -1381,20 +1446,29 @@ class EchoUI(EchoRichUI):
     def map_viewer(
             cls,
             query: str,
-            title: str = "Localisation") -> HTMLResponse:
+            title: Optional[str] = None,
+            lang: Optional[str] = None) -> HTMLResponse:
         """Affiche une carte Google Maps interactive via l'embed natif.
         Utilise conjointement avec le grounding googleMaps de Gemini (gemini_maps_grounding.py)."""
         from urllib.parse import quote
+        norm_lang = normalize_lang(lang)
+        resolved_title = title or t("echo.lib.ui.map_title", norm_lang)
+        explorer_label = (
+            t("echo.lib.ui.maps_explorer", norm_lang)
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        )
         safe_query = quote(query.strip())
         content = f"""
-    <div id="hud-bar"><span style="font-weight:bold;">🗺️ ECHO Maps Explorer</span></div>
+    <div id="hud-bar"><span style="font-weight:bold;">🗺️ {explorer_label}</span></div>
     <div style='width: 100%; height: 600px; background: white;'>
       <iframe width='100%' height='100%' frameborder='0' style='border:0;'
         src='https://www.google.com/maps?q={safe_query}&output=embed' allowfullscreen>
       </iframe>
     </div>
     """
-        html = cls._get_boilerplate(content, title)
+        html = cls._get_boilerplate(content, resolved_title, lang=norm_lang)
         return HTMLResponse(
             content=html, headers={
                 "Content-Disposition": "inline"})
@@ -1404,15 +1478,18 @@ class EchoUI(EchoRichUI):
             cls,
             moteur: str,
             payload: str,
-            title: str = "ECHO Rendu Visuel",
-            cdn_timeout_ms: int = 30000) -> str:
+            title: Optional[str] = None,
+            cdn_timeout_ms: int = 30000,
+            lang: Optional[str] = None) -> str:
         """Construit le document HTML autonome pour un moteur de visualisation riche."""
         from echo_visuals import VisualEngine
+        norm_lang = normalize_lang(lang)
         cfg = VisualEngine.get_config(
             moteur, payload, cdn_timeout_ms=cdn_timeout_ms)
 
+        resolved_title = title or t("echo.lib.ui.rich_view_title", norm_lang)
         safe_title = (
-            (title or "ECHO Rendu Visuel")
+            resolved_title
             .replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
@@ -1424,10 +1501,44 @@ class EchoUI(EchoRichUI):
         max_icon = cls.get_icon("Maximize", size=14)
         lock_icon = cls.get_icon("Lock", size=14)
         unlock_icon = cls.get_icon("Unlock", size=14)
-        media_export_js = cls.get_media_export_js()
+        media_export_js = cls.get_media_export_js(lang=norm_lang)
         moteur_j = std_json.dumps(moteur or "visual").decode("utf-8")
         lock_icon_j = std_json.dumps(lock_icon).decode("utf-8")
         unlock_icon_j = std_json.dumps(unlock_icon).decode("utf-8")
+
+        def _esc(val: str) -> str:
+            return (
+                val.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace('"', "&quot;")
+            )
+
+        title_toggle_lock = _esc(t("echo.lib.ui.toggle_interaction_title", norm_lang))
+        lbl_locked = _esc(t("echo.lib.ui.locked", norm_lang))
+        title_fit = _esc(t("echo.lib.ui.toggle_fit_title", norm_lang))
+        title_fs = _esc(t("echo.lib.ui.fullscreen_title", norm_lang))
+        lbl_fs = _esc(t("echo.lib.ui.fullscreen", norm_lang))
+        title_copy_view = _esc(t("echo.lib.ui.copy_view_title", norm_lang))
+        lbl_copy = _esc(t("echo.lib.ui.copy", norm_lang))
+        title_export_view = _esc(t("echo.lib.ui.export_view_title", norm_lang))
+        lbl_export = _esc(t("echo.lib.ui.export", norm_lang))
+        title_locked_shield = _esc(t("echo.lib.ui.interaction_locked_title", norm_lang))
+        lbl_interactive_j = std_json.dumps(
+            t("echo.lib.ui.interactive", norm_lang)
+        ).decode("utf-8")
+        lbl_locked_j = std_json.dumps(
+            t("echo.lib.ui.locked", norm_lang)
+        ).decode("utf-8")
+        title_active_j = std_json.dumps(
+            t("echo.lib.ui.interaction_active_title", norm_lang)
+        ).decode("utf-8")
+        title_locked_j = std_json.dumps(
+            t("echo.lib.ui.interaction_locked_title", norm_lang)
+        ).decode("utf-8")
+        lbl_fit_j = std_json.dumps(
+            t("echo.lib.ui.fit_label", norm_lang)
+        ).decode("utf-8")
 
         styles_list = [s for s in cfg.get("scripts", []) if s.endswith('.css')]
         scripts_list = [
@@ -1475,25 +1586,25 @@ class EchoUI(EchoRichUI):
           <span class="echo-iv-dims">{safe_moteur}</span>
         </div>
         <div class="echo-iv-actions">
-          <button id="echo-rv-btn-lock" class="echo-iv-btn" title="Activer/Désactiver l'interaction souris et clavier dans le schéma">
-            {lock_icon} <span id="echo-rv-lock-label">Verrouillé</span>
+          <button id="echo-rv-btn-lock" class="echo-iv-btn" title="{title_toggle_lock}">
+            {lock_icon} <span id="echo-rv-lock-label">{lbl_locked}</span>
           </button>
-          <button id="echo-iv-btn-fit" class="echo-iv-btn" title="Basculer Ajuster au cadre / Taille réelle (1:1)">
+          <button id="echo-iv-btn-fit" class="echo-iv-btn" title="{title_fit}">
             {max_icon} <span id="echo-iv-fit-label">1:1</span>
           </button>
-          <button id="echo-iv-btn-fs" class="echo-iv-btn" title="Afficher en plein écran maximisé">
-            {max_icon} <span>Plein écran</span>
+          <button id="echo-iv-btn-fs" class="echo-iv-btn" title="{title_fs}">
+            {max_icon} <span>{lbl_fs}</span>
           </button>
-          <button id="echo-iv-btn-copy" class="echo-iv-btn" title="Copier la vue en cours en PNG dans le presse-papier">
-            {copy_icon} <span>Copier</span>
+          <button id="echo-iv-btn-copy" class="echo-iv-btn" title="{title_copy_view}">
+            {copy_icon} <span>{lbl_copy}</span>
           </button>
-          <button id="echo-iv-btn-export" class="echo-iv-btn" title="Télécharger la vue en cours en PNG">
-            {export_icon} <span>Exporter</span>
+          <button id="echo-iv-btn-export" class="echo-iv-btn" title="{title_export_view}">
+            {export_icon} <span>{lbl_export}</span>
           </button>
         </div>
       </div>
       <div id="canvas-area" style="padding:0; display:block; position:relative;">
-        <div id="echo-rv-lock-shield" title="Interaction verrouillée (cliquez sur Verrouillé pour interagir)"></div>
+        <div id="echo-rv-lock-shield" title="{title_locked_shield}"></div>
         <div id="visual-stage" style="width:100%; height:100%; pointer-events:none; transform-origin:0 0;">
           {cfg.get('container', '<div id="visual-target"></div>')}
         </div>
@@ -1547,10 +1658,10 @@ class EchoUI(EchoRichUI):
           if (btnLock) {{
             btnLock.classList.toggle('is-active', interactiveMode);
             btnLock.innerHTML = (interactiveMode ? unlockIcon : lockIcon) +
-              ' <span id="echo-rv-lock-label">' + (interactiveMode ? 'Interactif' : 'Verrouillé') + '</span>';
+              ' <span id="echo-rv-lock-label">' + (interactiveMode ? {lbl_interactive_j} : {lbl_locked_j}) + '</span>';
             btnLock.title = interactiveMode
-              ? "Interaction active (cliquez pour verrouiller)"
-              : "Interaction verrouillée (cliquez pour interagir)";
+              ? {title_active_j}
+              : {title_locked_j};
           }}
         }}
 
@@ -1577,7 +1688,7 @@ class EchoUI(EchoRichUI):
             e.stopPropagation();
             isFit11 = !isFit11;
             btnFit.classList.toggle('is-active', isFit11);
-            if (fitLabel) fitLabel.textContent = isFit11 ? 'Ajuster' : '1:1';
+            if (fitLabel) fitLabel.textContent = isFit11 ? {lbl_fit_j} : '1:1';
             if (stage) {{
               if (isFit11) {{
                 stage.style.transform = 'scale(1.25)';
@@ -1649,12 +1760,19 @@ class EchoUI(EchoRichUI):
       {cfg.get('init', '')}
     </script>
     """
-        return cls._get_boilerplate(content, title)
+        return cls._get_boilerplate(content, resolved_title, lang=norm_lang)
 
     @staticmethod
-    def get_print_isolation_js(target_selectors: str) -> str:
+    def get_print_isolation_js(
+        target_selectors: str,
+        lang: Optional[str] = None,
+    ) -> str:
         """Génère le script JS d'isolation CSS Path-Marking + window.print() natif."""
+        norm_lang = normalize_lang(lang)
         safe_selector_js = std_json.dumps(target_selectors).decode("utf-8")
+        err_not_found_j = std_json.dumps(
+            t("echo.lib.ui.print_container_not_found", norm_lang)
+        ).decode("utf-8")
         return f"""
 return new Promise(function(resolve) {{
     var STYLE_ID = 'echo-print-isolation-css';
@@ -1662,7 +1780,7 @@ return new Promise(function(resolve) {{
     var chatContainer = document.querySelector(targetSelector);
 
     if (!chatContainer) {{
-        resolve({{ success: false, error: 'Conteneur cible introuvable' }});
+        resolve({{ success: false, error: {err_not_found_j} }});
         return;
     }}
 

@@ -3,16 +3,16 @@
 """
 title: ECHO Identity Vault Tool
 author: ECHO
-version: 6.31.0.1
+version: 6.37.0.1
 description: Outil permettant à l'Agent de gérer le Identity Vault (ajout/suppression de serveurs distants ou N8N).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des confirmations events.confirm.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 3 outils du Coffre.
 # 6.26.7.1: Annonce academic Open Data dans catalogue, message list_identities(academic) et masquage KV_SECRET_FIELD_IDS.  # noqa: E501
 # 6.26.5.1: Masquage SAFE_PUBLIC_VAULT_FIELD_IDS, remote_mcp/stdio_mcp, libellés n8n_workflows et raise_on_error=True.
 # 6.20.3.1: Migration des confirmations manage_identity (add/update/delete) vers events.confirm (Markdown).
-# 6.10.0.1: Mutualisation du blocage headless/automatisation via get_headless_block_reason dans manage_identity.
 import sys
 import json
 from typing import Any, Dict, List, Literal
@@ -26,6 +26,7 @@ from echo_state_manager import (  # noqa: E402
     SAFE_PUBLIC_VAULT_FIELD_IDS,
 )
 from echo_events import EchoEvents  # noqa: E402
+import echo_i18n  # noqa: E402
 from echo_constants import get_headless_block_reason  # noqa: E402
 
 
@@ -247,25 +248,27 @@ class Tools:
             except Exception:
                 payload_md = "`[SECRET BRUT MASQUÉ]`"
 
-            action_fr = "ajouter" if action == "add" else "mettre à jour"
-
-            if service in ("remote_mcp", "stdio_mcp"):
+            lang = echo_i18n.resolve_backend_lang(user_id=__user__.get("id"))
+            is_mcp = service in ("remote_mcp", "stdio_mcp")
+            if action == "add":
                 action_desc = (
-                    f"L'Agent souhaite **{action_fr}** le Serveur MCP distant "
-                    f"nommé **{account_id}** (`{service}`) :"
+                    echo_i18n.t("echo.tool.vault.confirm_add_mcp", lang, account_id=account_id, service=service)
+                    if is_mcp
+                    else echo_i18n.t("echo.tool.vault.confirm_add_api", lang, account_id=account_id, service=service)
                 )
             else:
                 action_desc = (
-                    f"L'Agent souhaite **{action_fr}** les identifiants d'API "
-                    f"pour **{account_id}** (`{service}`) :"
+                    echo_i18n.t("echo.tool.vault.confirm_update_mcp", lang, account_id=account_id, service=service)
+                    if is_mcp
+                    else echo_i18n.t("echo.tool.vault.confirm_update_api", lang, account_id=account_id, service=service)
                 )
-
-            msg_md = (
-                f"{action_desc}\n\n"
-                f"**Détails de la configuration :**\n{payload_md}\n\n"
-                f"Autoriser cette modification sur votre environnement ?"
+            details_hdr = echo_i18n.t("echo.tool.vault.config_details_header", lang)
+            auth_q = echo_i18n.t("echo.tool.vault.authorize_change_prompt", lang)
+            msg_md = f"{action_desc}\n\n{details_hdr}\n{payload_md}\n\n{auth_q}"
+            user_consent = await events.confirm(
+                echo_i18n.t("echo.tool.vault.system_auth_title", lang),
+                msg_md,
             )
-            user_consent = await events.confirm("Demande d'autorisation système", msg_md)
 
             if not user_consent:
                 return wrap_tool_output(
@@ -305,22 +308,20 @@ class Tools:
             )
 
         elif action == "delete":
-            if service in ("remote_mcp", "stdio_mcp"):
-                action_desc = (
-                    f"L'Agent demande la **suppression définitive** du Serveur MCP distant "
-                    f"nommé **{account_id}** (`{service}`)."
-                )
-            else:
-                action_desc = (
-                    f"L'Agent demande la **suppression définitive** des identifiants "
-                    f"pour **{account_id}** (`{service}`)."
-                )
-
-            msg_md = (
-                f"{action_desc}\n\n"
-                f"Cette action est irréversible. Confirmer la suppression ?"
+            lang = echo_i18n.resolve_backend_lang(user_id=__user__.get("id"))
+            action_desc = (
+                echo_i18n.t("echo.tool.vault.confirm_delete_mcp", lang, account_id=account_id, service=service)
+                if service in ("remote_mcp", "stdio_mcp")
+                else echo_i18n.t("echo.tool.vault.confirm_delete_api", lang, account_id=account_id, service=service)
             )
-            user_consent = await events.confirm("Action Destructive Requise", msg_md)
+            irreversible_q = echo_i18n.t(
+                "echo.tool.vault.irreversible_delete_prompt", lang
+            )
+            msg_md = f"{action_desc}\n\n{irreversible_q}"
+            user_consent = await events.confirm(
+                echo_i18n.t("echo.tool.vault.destructive_action_title", lang),
+                msg_md,
+            )
 
             if not user_consent:
                 return wrap_tool_output(

@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.36.6.4
+version: 6.37.0.2
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.2: Garde d'introspection inspect.signature sur EchoGeminiClient.stream avant transmission de lang=lang (rétrocompatibilité mocks/callers).
+# 6.37.0.1: Internationalisation echo_i18n (lang via resolve_backend_lang, Pipe.pipe, prepare_context, StreamProcessor).
 # 6.36.6.4: Uniformisation JSON des réponses new_cognitive_level (succès/rejets/annulations) via wrap_tool_output + unbox_tool_output avec error_code normalisés.
 # 6.36.6.3: Politique THINKING_POLICY="AUTO" par défaut, paramètre dynamique thinking="default"|"boost" sur new_cognitive_level (AUTO et MANUAL+AUTO, schéma tools immuable pendant le boost), verrou de tour turn_thinking_boost et événement UI 🚀 Instant Boost Thinking.
 # 6.36.5.1: Séparation des flux reasoning_content par "\n\n---\n\n" lors des transitions inter-cascades dans Pipe.pipe lorsque le bloc de réflexion précédent est resté ouvert.
-# 6.35.5.1: Lecture légère de chat.meta via Chats.get_chat_metadata_by_id dans tags_generation.
-# 6.35.4.1: Affichage de la priorité API (user_valves.API_PRIORITY en minuscules) dans _get_ui_display (MODEL_* [ai_id · eff_thinking - priority]).
 
 
 # ==============================================================================
@@ -21,6 +21,7 @@ description: ECHO - Orchestrateur
 # ==============================================================================
 import sys
 import asyncio
+import inspect
 import secrets
 import re
 import time
@@ -35,6 +36,7 @@ sys.path.append("/app/backend/echo_libs")
 
 # --- IMPORTATIONS ECHO STRICTES (Consolidées) ---
 from echo_events import EchoEvents
+import echo_i18n
 from echo_state_manager import EchoStateManager
 from echo_core import (
     split_thought_process,
@@ -337,11 +339,23 @@ class Orchestrator:
                     )
         return existing_asst_sh
 
-    async def prepare_context(self, body: Dict, chat_id: str, target_model: str, __metadata__: Optional[Dict] = None, events: Optional[EchoEvents] = None) -> List[Dict]:
+    async def prepare_context(
+        self,
+        body: Dict,
+        chat_id: str,
+        target_model: str,
+        __metadata__: Optional[Dict] = None,
+        events: Optional[EchoEvents] = None,
+        lang: Optional[str] = None,
+    ) -> List[Dict]:
         """RESTAURATION Bit-Perfect avec Contrôle Temporel Strict (Anti-Ghosting)."""
         messages = body.get("messages", [])
         meta = {**(__metadata__ or {}), **body.get("metadata", {})}
         model_id = target_model
+        eff_lang = lang or echo_i18n.resolve_backend_lang(
+            user_id=getattr(self.user_data_manager.state_manager, "user_id", None),
+            meta_vars=meta.get("variables") if isinstance(meta, dict) else None,
+        )
 
         branch_messages = None
         if chat_id and messages:
@@ -393,7 +407,14 @@ class Orchestrator:
                             self.user_data_manager.save_session_setting(setting_key, str(current_tier))
 
                             if events:
-                                await events.status(f"🛤️ Alignement du Modèle : {reminder['id']}", done=True)
+                                await events.status(
+                                    echo_i18n.t(
+                                        "echo.pipe.model_alignment_status",
+                                        eff_lang,
+                                        reminder_id=reminder["id"],
+                                    ),
+                                    done=True,
+                                )
 
             if sys_events_to_inject:
                 aec_text = EchoAEC.render_system_events(sys_events=sys_events_to_inject)
@@ -777,7 +798,13 @@ class Orchestrator:
             max_tokens = ECHO_MAX_CONTEXT_SIZE
 
             if size > max_tokens * CONTEXT_WARNING_THRESHOLD:
-                await events.toast("⚠️ Approche de la limite contextuelle. Migration de session recommandée (Action 'Poursuivre dans une nouvelle conversation').", "warning", "ECHO V5")
+                await events.toast(
+                    echo_i18n.t(
+                        "echo.pipe.context_limit_warning_toast", eff_lang
+                    ),
+                    "warning",
+                    "ECHO V5",
+                )
 
             if size > max_tokens * CONTEXT_TRUNCATE_THRESHOLD:
                 system_parts = final_contents[0] if final_contents and final_contents[0].get("role") == "system" else None
@@ -787,7 +814,13 @@ class Orchestrator:
                     if not removed:
                         break
                     size -= removed
-                await events.toast("🚨 Troncature active : les messages les plus anciens sont ignorés pour éviter le crash.", "error", "ECHO V5")
+                await events.toast(
+                    echo_i18n.t(
+                        "echo.pipe.truncation_active_toast", eff_lang
+                    ),
+                    "error",
+                    "ECHO V5",
+                )
 
         if self.logger:
             self.logger.log("context_reconstructed", final_contents)
@@ -797,9 +830,17 @@ class Orchestrator:
 # SECTION 6 : STREAM PROCESSOR
 # ==============================================================================
 class StreamProcessor:
-    def __init__(self, user_data_manager: UserDataManager, chat_id=None, events=None, logger=None):
+    def __init__(
+        self,
+        user_data_manager: UserDataManager,
+        chat_id=None,
+        events=None,
+        logger=None,
+        lang: Optional[str] = None,
+    ):
         self.user_data_manager = user_data_manager; self.chat_id = chat_id
         self.events = events or EchoEvents(); self.logger = logger
+        self.lang = lang
         self.usage_stats = None; self.captured_sig = None; self.accumulated_text = ""
         self.accumulated_calls = []; self.full_raw_accumulator = []
         self.escalation_requested = None
@@ -866,11 +907,22 @@ class StreamProcessor:
                         if "error" in target or "error" in data:
                             err_info = target.get("error") or data.get("error") or {}
                             err_code = err_info.get("code", "UNKNOWN")
-                            err_msg = err_info.get("message", "Erreur API non spécifiée")
+                            err_msg = err_info.get(
+                                "message",
+                                echo_i18n.t(
+                                    "echo.pipe.unspecified_api_error",
+                                    self.lang,
+                                ),
+                            )
                             log.error(f"[StreamProcessor] Erreur reçue dans la trame SSE : {err_code} - {err_msg}")
                             if in_think:
                                 in_think = False
-                            yield f"\n\n> ❌ **Erreur API d'inférence** (`{err_code}`) : {err_msg}\n"
+                            yield echo_i18n.t(
+                                "echo.pipe.sse_api_error",
+                                self.lang,
+                                err_code=err_code,
+                                err_msg=err_msg,
+                            )
                             return
                         if "usageMetadata" in target:
                             if self.usage_stats is None:
@@ -879,7 +931,7 @@ class StreamProcessor:
 
                         cand = data.get("candidates", []) or data.get("response", {}).get("candidates", [])
                         if not cand and (target.get("promptFeedback") or data.get("promptFeedback")):
-                            diag_empty = describe_empty_llm_response(data)
+                            diag_empty = describe_empty_llm_response(data, lang=self.lang)
                             if diag_empty["is_prompt_blocked"]:
                                 self.prompt_blocked = True
                                 log.warning(
@@ -887,9 +939,10 @@ class StreamProcessor:
                                 )
                                 if in_think:
                                     in_think = False
-                                yield (
-                                    f"\n\n> ⚠️ **{diag_empty['summary']}** "
-                                    f"Modifiez ou supprimez votre dernier message avant de reformuler.\n"
+                                yield echo_i18n.t(
+                                    "echo.pipe.prompt_blocked_yield",
+                                    self.lang,
+                                    summary=diag_empty["summary"],
                                 )
                                 return
                         if cand:
@@ -902,8 +955,12 @@ class StreamProcessor:
                                     # Libération immédiate de l'interface Open WebUI pendant que l'API Google calcule l'usageMetadata
                                     yield ""
                                 elif not content and finish_reason != "MAX_TOKENS":
-                                    diag_empty = describe_empty_llm_response(data)
-                                    yield f"\n\n> ⚠️ **{diag_empty['summary']}**\n"
+                                    diag_empty = describe_empty_llm_response(data, lang=self.lang)
+                                    yield echo_i18n.t(
+                                        "echo.pipe.empty_response_yield",
+                                        self.lang,
+                                        summary=diag_empty["summary"],
+                                    )
                                     return
                             if content:
                                 for part in content.get("parts", []):
@@ -955,7 +1012,11 @@ class StreamProcessor:
                         log.error(f"[StreamProcessor] Erreur de décodage du flux: {e} - Chunk: {full_json_str[:200]}")
                         if in_think:
                             in_think = False
-                        yield f"\n\n> ❌ **Erreur critique de décodage du flux API** : {str(e)}\n"
+                        yield echo_i18n.t(
+                            "echo.pipe.stream_decode_error",
+                            self.lang,
+                            error=str(e),
+                        )
         if in_think:
             in_think = False
         if buffered_none_text:
@@ -1044,6 +1105,19 @@ class Pipe:
         # COUPE-CIRCUIT (FAST-TRACK) : Tâches d'arrière-plan Open WebUI
         # ==============================================================================
         safe_metadata = __metadata__ or {}
+        _pipe_uid = __user__.get("id") if isinstance(__user__, dict) else None
+        _meta_vars = (
+            safe_metadata.get("variables")
+            if isinstance(safe_metadata, dict)
+            else None
+        ) or (
+            (body.get("metadata") or {}).get("variables")
+            if isinstance(body.get("metadata"), dict)
+            else None
+        )
+        lang = echo_i18n.resolve_backend_lang(
+            request=__request__, user_id=_pipe_uid, meta_vars=_meta_vars
+        )
         if safe_metadata.get("task") is not None:
             gemini_contents = []
             for msg in body.get("messages", []):
@@ -1142,14 +1216,16 @@ class Pipe:
                 except (KeyError, IndexError):
                     pass
             except Exception as e:
-                yield f"ECHO Fast-Track Error: {str(e)}"
+                yield echo_i18n.t(
+                    "echo.pipe.fast_track_error", lang, error=str(e)
+                )
             return
 
         # ==============================================================================
         # SUITE NORMALE DU PIPE ECHO (Agentivité, RAG, Outils...)
         # ==============================================================================
         if not __user__:
-            yield "❌ Identité manquante."; return
+            yield echo_i18n.t("echo.pipe.missing_identity", lang); return
         user_valves = __user__.get("valves") or self.UserValves()
         chat_id = kwargs.get("__chat_id__") or body.get("chat_id") or (__metadata__.get("chat_id") if __metadata__ else None)
         events = EchoEvents(__event_emitter__, user_id=__user__["id"], chat_id=chat_id)
@@ -1251,11 +1327,7 @@ class Pipe:
             auth_providers = await echo_auth.get_ordered_auth_providers(__user__["id"])
 
             if not auth_providers:
-                yield (
-                    "🔐 **Authentification LLM Requise**\n\n"
-                    "Aucun fournisseur d'accès Google (OAuth2 Code Assist ou clé API AI Studio) n'est configuré pour votre compte.\n\n"
-                    "Veuillez ouvrir **Paramètres > Profil > Authentification LLM** pour connecter votre compte Google ou enregistrer une clé API."
-                )
+                yield echo_i18n.t("echo.pipe.auth_required", lang)
                 return
 
             # --- [NOUVEAU] ROUTAGE DYNAMIQUE (Fluctuation Continue) ---
@@ -1323,11 +1395,23 @@ class Pipe:
                     else:
                         target_model = last_model
                     origine_model = last_model
-                    await events.status(f"🧠  Reprise du contexte ({_get_ui_display(target_model)})...")
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.pipe.resuming_context",
+                            lang,
+                            display=_get_ui_display(target_model),
+                        )
+                    )
                 else:
                     target_model = MODEL_ZEPHYR
                     origine_model = "aucun"
-                    await events.status(f"🧠  Initialisation de session ({_get_ui_display(MODEL_ZEPHYR)})...")
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.pipe.initializing_session",
+                            lang,
+                            display=_get_ui_display(MODEL_ZEPHYR),
+                        )
+                    )
                 # Enregistrement du Verrou de Tour pour les sous-tours d'outils subséquents
                 orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", origine_model)
                 orch.user_data_manager.state_manager.save_session_setting("turn_thinking_boost", "0")
@@ -1337,13 +1421,19 @@ class Pipe:
                 origine_model = last_model if last_model else "aucun"
                 orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", origine_model)
                 orch.user_data_manager.state_manager.save_session_setting("turn_thinking_boost", "0")
-                await events.status(f"Model Fixé : {_get_ui_display(target_model)}")
+                await events.status(
+                    echo_i18n.t(
+                        "echo.pipe.model_fixed",
+                        lang,
+                        display=_get_ui_display(target_model),
+                    )
+                )
 
             # L'origine est passée à l'Orchestrateur pour la résolution des placeholders
             orch.model_origin = origine_model
 
             # Reconstruction contexte (Bit-Perfect)
-            context = await orch.prepare_context(body, chat_id, target_model, __metadata__, events)
+            context = await orch.prepare_context(body, chat_id, target_model, __metadata__, events, lang=lang)
 
             if target_model and origine_model and target_model != origine_model and origine_model != "aucun":
                 orch._mutate_context_identity(context, target_model, origine_model)
@@ -1519,20 +1609,31 @@ class Pipe:
 
                 if orch.logger:
                     orch.logger.log("google_request", payload, metadata={"cascade_attempt": cascade_attempt, "model": target_model})
-                proc = StreamProcessor(orch.user_data_manager, chat_id, events, logger=orch.logger)
+                proc = StreamProcessor(orch.user_data_manager, chat_id, events, logger=orch.logger, lang=lang)
 
                 # Tentative d'appel au moteur Gemini
+                stream_kwargs: Dict[str, Any] = {
+                    "target_model": target_model,
+                    "payload": payload,
+                    "user_id": __user__["id"],
+                    "events": events,
+                    "process_callback": proc.process,
+                    "chat_id": chat_id,
+                    "enable_paid_credits": user_valves.ENABLE_PAID_CREDITS,
+                }
+                try:
+                    stream_sig = inspect.signature(EchoGeminiClient.stream)
+                    if "lang" in stream_sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in stream_sig.parameters.values()
+                    ):
+                        stream_kwargs["lang"] = lang
+                except (TypeError, ValueError):
+                    pass
+
                 try:
                     # Appel au client factorisé (Agnostique)
-                    async for chunk in EchoGeminiClient.stream(
-                        target_model=target_model,
-                        payload=payload,
-                        user_id=__user__["id"],
-                        events=events,
-                        process_callback=proc.process,
-                        chat_id=chat_id,
-                        enable_paid_credits=user_valves.ENABLE_PAID_CREDITS,
-                    ):
+                    async for chunk in EchoGeminiClient.stream(**stream_kwargs):
                         # On ne yield le texte que si aucune escalade n'est en cours (Gateway Pattern)
                         if isinstance(chunk, dict):
                             choices = chunk.get("choices")
@@ -1557,7 +1658,9 @@ class Pipe:
                     # Payload rejeté (400) : le contexte est invalide pour TOUS les modèles.
                     # Une cascade ne peut pas corriger l'erreur et masquerait la cause réelle.
                     if isinstance(e, FatalAPIError):
-                        yield f"❌ Requête rejetée par l'API (400, payload invalide), sans cascade. ({str(e)})"
+                        yield echo_i18n.t(
+                            "echo.pipe.fatal_api_400", lang, error=str(e)
+                        )
                         break
                     # GESTION DES ÉCHECS TECHNIQUES — CASCADE DESCENDANTE
                     if is_auto and cascade_attempt < max_cascade_attempts:
@@ -1568,8 +1671,24 @@ class Pipe:
                             failed_models_this_turn.add(prev_model)
                             is_fallback_cascade = True
 
-                            await events.status(f"⚡ {prev_model} indisponible → cascade vers {target_model}")
-                            await events.toast(f"⚡ Cascade : {prev_model} → {target_model} (erreur: {str(e)[:80]})", "warning")
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.pipe.cascade_status",
+                                    lang,
+                                    prev_model=prev_model,
+                                    target_model=target_model,
+                                )
+                            )
+                            await events.toast(
+                                echo_i18n.t(
+                                    "echo.pipe.cascade_toast",
+                                    lang,
+                                    prev_model=prev_model,
+                                    target_model=target_model,
+                                    error=str(e)[:80],
+                                ),
+                                "warning",
+                            )
 
                             # Inscription de la directive épurée (drainée au début du tour suivant)
                             from echo_aec import EchoAEC
@@ -1585,11 +1704,19 @@ class Pipe:
                             # Plus de modèle inférieur → échec terminal
                             resume_time = datetime.now().astimezone() + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)
                             time_str = resume_time.strftime("%H:%M:%S")
-                            yield f"❌ Cascade épuisée : tous les modèles sont indisponibles. Reprise estimée dans {ECHO_ENDPOINT_LOCK_TIMEOUT_MIN} min (vers {time_str}). ({str(e)})"
+                            yield echo_i18n.t(
+                                "echo.pipe.cascade_exhausted",
+                                lang,
+                                minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN,
+                                time_str=time_str,
+                                error=str(e),
+                            )
                             break
                         continue
                     else:
-                        yield f"❌ Erreur critique lors de la communication API : {str(e)}"
+                        yield echo_i18n.t(
+                            "echo.pipe.api_critical_error", lang, error=str(e)
+                        )
                         break
 
                 # --- [NOUVEAU] ACCUMULATION DES TOKENS (SOUVERAINETÉ) ---
@@ -1676,7 +1803,13 @@ class Pipe:
                             continue
 
                         if not is_auto and new_target != target_model:
-                            await events.status(f"⚠️  Transfert vers {new_target} refusé (Mode MANUAL).")
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.pipe.transfer_refused_manual",
+                                    lang,
+                                    model=new_target,
+                                )
+                            )
                             _append_ncl_error(
                                 "manual_mode_locked",
                                 f"Mode MANUAL actif sur {target_model} : changement de modèle refusé.",
@@ -1687,7 +1820,14 @@ class Pipe:
 
                         # Vérification des droits (Valve)
                         if new_target not in allowed_for_policy:
-                            await events.status(f"⚠️  Transfert vers {new_target} refusé (Plafond {selected_model}).")
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.pipe.transfer_refused_ceiling",
+                                    lang,
+                                    model=new_target,
+                                    ceiling=selected_model,
+                                )
+                            )
                             _append_ncl_error(
                                 "model_unavailable_policy",
                                 f"Transfert vers {target_req} refusé. Le Modèle DOIT traiter la requête avec {target_model}.",
@@ -1701,9 +1841,17 @@ class Pipe:
                     if new_target == target_model and (new_boost == turn_thinking_boost or not new_boost):
                         is_manual_downscale = bool(turn_thinking_boost and not new_boost)
                         await events.status(
-                            f"⚠️  Redescente intra-modèle refusée ({target_model})."
-                            if is_manual_downscale else
-                            f"⚠️  Auto-transfert annulé ({effective_target_req})."
+                            echo_i18n.t(
+                                "echo.pipe.downscale_refused",
+                                lang,
+                                model=target_model,
+                            )
+                            if is_manual_downscale
+                            else echo_i18n.t(
+                                "echo.pipe.self_transfer_cancelled",
+                                lang,
+                                model=effective_target_req,
+                            )
                         )
                         err_msg = (
                             f"ERREUR : Le retour au niveau nominal sur {target_model} est automatique au tour Utilisateur suivant. Le Modèle DOIT poursuivre sa tâche sans appeler `new_cognitive_level`."
@@ -1720,9 +1868,21 @@ class Pipe:
 
                     is_same_model = (new_target == target_model)
                     if is_same_model:
-                        await events.status(f"🚀 Instant Boost Thinking sur {_get_ui_display(new_target, boost=new_boost)}...")
+                        await events.status(
+                            echo_i18n.t(
+                                "echo.pipe.instant_boost_thinking",
+                                lang,
+                                display=_get_ui_display(new_target, boost=new_boost),
+                            )
+                        )
                     else:
-                        await events.status(f"🚀 Transfert cognitif vers {_get_ui_display(new_target, boost=new_boost)}...")
+                        await events.status(
+                            echo_i18n.t(
+                                "echo.pipe.cognitive_transfer",
+                                lang,
+                                display=_get_ui_display(new_target, boost=new_boost),
+                            )
+                        )
 
                     if proc.captured_sig:
                         orch.user_data_manager.save_call_bridge(f"esc-{secrets.token_hex(4)}", proc.captured_sig, "new_cognitive_level", req, message_id=suture_msg_id)
@@ -1840,16 +2000,34 @@ class Pipe:
                         if proc.is_generating_tool:
                             # Cas 1 : L'interruption a eu lieu durant la structuration JSON d'un appel de fonction.
                             # Le payload partiel est rejeté par le StreamProcessor. On injecte une directive punitive pour forcer la concision.
-                            await events.status("⚠️ Appel d'outil tronqué (MAX_TOKENS). Reprise et correction...")
-                            await events.toast("Appel d'outil trop volumineux : Reprise automatique de la génération.", "warning")
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.pipe.tool_truncated_status", lang
+                                )
+                            )
+                            await events.toast(
+                                echo_i18n.t(
+                                    "echo.pipe.tool_truncated_toast", lang
+                                ),
+                                "warning",
+                            )
                             texte_outil = "Erreur : L'appel d'outil précédent a échoué car les arguments étaient trop volumineux (limite MAX_TOKENS atteinte). Le Modèle DOIT relancer l'outil avec des paramètres strictement plus concis ou expliquer la situation."
                             xml_outil = f'<artifact id="AEC_directive" source="Système">\\n{texte_outil}\\n</artifact>'
                             user_resp_parts = [{"text": xml_outil}]
                         else:
                             # Cas 2 : L'interruption a eu lieu sur du texte brut.
                             # Le texte existant a déjà été indexé. On injecte une directive de continuation pure.
-                            await events.status("🔄 Reprise automatique de la génération (MAX_TOKENS)...")
-                            await events.toast("Limite de contexte (MAX_TOKENS) atteinte : Reprise automatique.", "info")
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.pipe.auto_continue_status", lang
+                                )
+                            )
+                            await events.toast(
+                                echo_i18n.t(
+                                    "echo.pipe.auto_continue_toast", lang
+                                ),
+                                "info",
+                            )
                             texte_gene = "Erreur : La génération a été interrompue car la limite de tokens (MAX_TOKENS) a été atteinte. Le Modèle DOIT poursuivre la génération du texte à partir du point de troncature exact, sans introduction."
                             xml_gene = f'<artifact id="AEC_directive" source="Système">\\n{texte_gene}\\n</artifact>'
                             user_resp_parts = [{"text": xml_gene}]

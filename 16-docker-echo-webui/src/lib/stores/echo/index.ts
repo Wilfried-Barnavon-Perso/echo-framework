@@ -474,6 +474,7 @@ export const echoEdgeEmbedState = writable<
 >('idle');
 export const echoEdgeEmbedProgress = writable<number>(0);
 export const echoEdgeEmbedReason = writable<string>('');
+export const echoEdgeEmbedReasonParams = writable<Record<string, string>>({});
 export const echoEdgeEmbedDtype = writable<'fp16' | 'fp32'>('fp16');
 export const ECHO_EDGE_TARGET_REPO = 'onnx-community/harrier-oss-v1-0.6b-ONNX';
 
@@ -1144,15 +1145,21 @@ const probeEchoWebGPU = async (): Promise<{
 	compatible: boolean;
 	dtype?: 'fp16' | 'fp32';
 	reason?: string;
+	reasonParams?: Record<string, string>;
 }> => {
 	if (typeof window === 'undefined' || !window.isSecureContext) {
 		return {
 			compatible: false,
-			reason: 'Contexte non sécurisé (HTTPS ou localhost requis pour WebGPU)'
+			reason: 'echo.edge.reason_insecure_context',
+			reasonParams: {}
 		};
 	}
 	if (typeof navigator === 'undefined' || !(navigator as any).gpu) {
-		return { compatible: false, reason: 'WebGPU non exposé par le navigateur' };
+		return {
+			compatible: false,
+			reason: 'echo.edge.reason_not_exposed',
+			reasonParams: {}
+		};
 	}
 
 	const gpu = (navigator as any).gpu;
@@ -1180,17 +1187,26 @@ const probeEchoWebGPU = async (): Promise<{
 		} catch (e: any) {
 			return {
 				compatible: false,
-				reason: e?.message || lastErr || 'Erreur lors de requestAdapter'
+				reason: e?.message || lastErr || 'echo.edge.reason_adapter_error',
+				reasonParams: {}
 			};
 		}
 	}
 
 	if (!adapter) {
-		return { compatible: false, reason: lastErr || 'Adaptateur WebGPU refusé' };
+		return {
+			compatible: false,
+			reason: lastErr || 'echo.edge.reason_adapter_denied',
+			reasonParams: {}
+		};
 	}
 
 	if (adapter.isFallbackAdapter || (adapter.info && adapter.info.isFallbackAdapter)) {
-		return { compatible: false, reason: 'Adaptateur WebGPU logiciel (fallback) rejeté' };
+		return {
+			compatible: false,
+			reason: 'echo.edge.reason_fallback_rejected',
+			reasonParams: {}
+		};
 	}
 
 	const hasFp16 = Boolean(adapter.features && adapter.features.has('shader-f16'));
@@ -1202,7 +1218,11 @@ const probeEchoWebGPU = async (): Promise<{
 		(limits.maxStorageBufferBindingSize &&
 			limits.maxStorageBufferBindingSize < EDGE_MIN_BUFFER_BYTES)
 	) {
-		return { compatible: false, reason: 'Limites de buffer VRAM insuffisantes (< 128 Mo)' };
+		return {
+			compatible: false,
+			reason: 'echo.edge.reason_vram_limits',
+			reasonParams: {}
+		};
 	}
 
 	try {
@@ -1212,13 +1232,18 @@ const probeEchoWebGPU = async (): Promise<{
 			'requestDevice'
 		);
 		if (!device) {
-			return { compatible: false, reason: 'Allocation GPUDevice refusée' };
+			return {
+				compatible: false,
+				reason: 'echo.edge.reason_device_denied',
+				reasonParams: {}
+			};
 		}
 		device.destroy();
 	} catch (e: any) {
 		return {
 			compatible: false,
-			reason: `Allocation GPUDevice (${dtype}) échouée: ${e?.message || 'erreur inconnue'}`
+			reason: 'echo.edge.reason_device_failed',
+			reasonParams: { dtype, error: e?.message || '' }
 		};
 	}
 
@@ -1414,7 +1439,8 @@ export const startEchoEdgeEmbedding = (_isMobile: () => boolean = () => false): 
 
 	if (isTrueMobileDevice()) {
 		echoEdgeEmbedState.set('incompatible');
-		echoEdgeEmbedReason.set('Appareil mobile détecté');
+		echoEdgeEmbedReasonParams.set({});
+		echoEdgeEmbedReason.set('echo.edge.reason_mobile_detected');
 		return () => {};
 	}
 
@@ -1430,6 +1456,7 @@ export const startEchoEdgeEmbedding = (_isMobile: () => boolean = () => false): 
 
 	echoEdgeEmbedState.set('probing');
 	echoEdgeEmbedProgress.set(0);
+	echoEdgeEmbedReasonParams.set({});
 	echoEdgeEmbedReason.set('');
 
 	edgeInitPromise = (async () => {
@@ -1439,8 +1466,9 @@ export const startEchoEdgeEmbedding = (_isMobile: () => boolean = () => false): 
 			if (!edgeActive) return;
 
 			if (!probe.compatible) {
-				const reason = probe.reason || 'WebGPU incompatible';
+				const reason = probe.reason || 'echo.edge.reason_incompatible';
 				currentState = 'incompatible';
+				echoEdgeEmbedReasonParams.set(probe.reasonParams || {});
 				echoEdgeEmbedReason.set(reason);
 				echoEdgeEmbedState.set('incompatible');
 				notifyEdgeBackendIncompatible(reason);
@@ -1486,6 +1514,7 @@ export const startEchoEdgeEmbedding = (_isMobile: () => boolean = () => false): 
 			}
 
 			echoEdgeEmbedProgress.set(100);
+			echoEdgeEmbedReasonParams.set({});
 			echoEdgeEmbedReason.set('');
 			currentState = 'ready';
 			echoEdgeEmbedState.set('ready');
@@ -1494,8 +1523,9 @@ export const startEchoEdgeEmbedding = (_isMobile: () => boolean = () => false): 
 		} catch (err: any) {
 			if (!edgeActive) return;
 			console.warn('Échec initialisation Edge Embedding WebGPU:', err);
-			const reason = err?.message || 'Échec initialisation WebGPU';
+			const reason = err?.message || 'echo.edge.reason_init_failed';
 			currentState = 'incompatible';
+			echoEdgeEmbedReasonParams.set({});
 			echoEdgeEmbedReason.set(reason);
 			echoEdgeEmbedState.set('incompatible');
 			notifyEdgeBackendIncompatible(reason);

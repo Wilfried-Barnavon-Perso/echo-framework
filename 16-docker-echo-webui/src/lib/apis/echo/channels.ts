@@ -1,6 +1,8 @@
 // Copyright (c) 2025-2026 Wilfried BARNAVON
 // SPDX-License-Identifier: Apache-2.0
+import { get } from 'svelte/store';
 import { echoRequestJson, getEchoToken } from '$lib/apis/echo';
+import i18n from '$lib/i18n';
 
 export interface EchoChannelInvitableUser {
 	id: string;
@@ -156,7 +158,7 @@ export const listEchoChannels = async (
 		'/channels/',
 		token,
 		{ method: 'GET' },
-		'Impossible de lister les canaux ECHO'
+		get(i18n).t('echo.api.channels_list_error')
 	);
 	return {
 		channels: Array.isArray(res?.channels) ? res.channels : [],
@@ -173,7 +175,7 @@ export const listEchoInvitableUsers = async (
 		`/channels/users${qs}`,
 		token,
 		{ method: 'GET' },
-		'Impossible de lister les utilisateurs invitables'
+		get(i18n).t('echo.api.channels_users_error')
 	);
 	return Array.isArray(res?.users) ? res.users : [];
 };
@@ -190,7 +192,7 @@ export const createEchoChannel = async (
 		'/channels/create',
 		token,
 		{ method: 'POST', body: JSON.stringify(payload) },
-		'Impossible de créer le canal ECHO'
+		get(i18n).t('echo.api.channel_create_error')
 	);
 
 export const getEchoChannelState = async (
@@ -201,7 +203,7 @@ export const getEchoChannelState = async (
 		`/channels/${encodeURIComponent(channelId)}`,
 		token,
 		{ method: 'GET' },
-		'Impossible de charger l’état du canal'
+		get(i18n).t('echo.api.channel_state_error')
 	);
 
 export const inviteEchoChannelMembers = async (
@@ -213,7 +215,7 @@ export const inviteEchoChannelMembers = async (
 		`/channels/${encodeURIComponent(channelId)}/invite`,
 		token,
 		{ method: 'POST', body: JSON.stringify({ user_ids: userIds }) },
-		'Impossible d’inviter ces utilisateurs'
+		get(i18n).t('echo.api.channel_invite_error')
 	);
 
 export const respondEchoChannelInvite = async (
@@ -225,7 +227,7 @@ export const respondEchoChannelInvite = async (
 		`/channels/${encodeURIComponent(channelId)}/respond`,
 		token,
 		{ method: 'POST', body: JSON.stringify({ accept }) },
-		'Impossible de répondre à l’invitation du canal'
+		get(i18n).t('echo.api.channel_respond_error')
 	);
 
 export const updateEchoChannelSettings = async (
@@ -237,7 +239,7 @@ export const updateEchoChannelSettings = async (
 		`/channels/${encodeURIComponent(channelId)}/settings`,
 		token,
 		{ method: 'PATCH', body: JSON.stringify(updates) },
-		'Impossible de mettre à jour les réglages du canal'
+		get(i18n).t('echo.api.channel_settings_error')
 	);
 
 export const leaveEchoChannel = async (
@@ -248,7 +250,7 @@ export const leaveEchoChannel = async (
 		`/channels/${encodeURIComponent(channelId)}/leave`,
 		token,
 		{ method: 'POST' },
-		'Impossible de quitter le canal'
+		get(i18n).t('echo.api.channel_leave_error')
 	);
 
 export const removeEchoChannelMember = async (
@@ -260,7 +262,7 @@ export const removeEchoChannelMember = async (
 		`/channels/${encodeURIComponent(channelId)}/members/${encodeURIComponent(userId)}`,
 		token,
 		{ method: 'DELETE' },
-		'Impossible de retirer ce participant'
+		get(i18n).t('echo.api.channel_remove_member_error')
 	);
 
 export const deleteEchoChannel = async (
@@ -271,7 +273,7 @@ export const deleteEchoChannel = async (
 		`/channels/${encodeURIComponent(channelId)}`,
 		token,
 		{ method: 'DELETE' },
-		'Impossible de supprimer le canal'
+		get(i18n).t('echo.api.channel_delete_error')
 	);
 
 export const postEchoChannelMessage = async (
@@ -283,7 +285,7 @@ export const postEchoChannelMessage = async (
 		`/channels/${encodeURIComponent(channelId)}/messages`,
 		token,
 		{ method: 'POST', body: JSON.stringify(payload) },
-		'Impossible d’envoyer le message dans le canal'
+		get(i18n).t('echo.api.channel_message_error')
 	);
 
 export const getEchoPartnerState = async (
@@ -294,7 +296,7 @@ export const getEchoPartnerState = async (
 		`/channels/${encodeURIComponent(channelId)}/partner`,
 		token,
 		{ method: 'GET' },
-		'Impossible de charger la partenaire Écho privée'
+		get(i18n).t('echo.api.channel_partner_state_error')
 	);
 
 export const interactEchoPartner = async (
@@ -306,7 +308,7 @@ export const interactEchoPartner = async (
 		`/channels/${encodeURIComponent(channelId)}/partner/interact`,
 		token,
 		{ method: 'POST', body: JSON.stringify(payload) },
-		'Impossible d’interagir avec la partenaire Écho'
+		get(i18n).t('echo.api.channel_partner_interact_error')
 	);
 
 export const markEchoChannelRead = async (
@@ -317,5 +319,5 @@ export const markEchoChannelRead = async (
 		`/channels/${encodeURIComponent(channelId)}/read`,
 		token,
 		{ method: 'POST' },
-		'Impossible de marquer le canal comme lu'
+		get(i18n).t('echo.api.channel_read_error')
 	);

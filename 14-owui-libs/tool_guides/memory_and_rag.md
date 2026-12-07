@@ -1,11 +1,11 @@
 ---
 domain_id: memory_and_rag
-version: 6.31.7.1
-updated_at: 2026-12-01
+version: 6.37.0.1
+updated_at: 2026-12-07
 name: Mémoire Vectorielle Long-Terme (Méta-Artéfacts) & Mémoire Vectorielle de Session
 description: Gouvernance de la mémoire persistante inter-sessions (PACP/PRAC) et de la Mémoire Vectorielle de la session (documents ingérés et historique conversationnel).
 tools: [update_meta_artifact, search_meta_artifacts, delete_meta_artifact_item, save_session_context, delete_session_context_source, search_sessions_context]
-keywords: [mémoire, rag, meta_artifact, pacp, prac, profil_alignement, hypotheses_apprentissage, smart_context, session, souvenir, importance, certainty_level, cosine_threshold, inventory, chronological]
+keywords: [mémoire, memory, rag, meta_artifact, alignment_profile, learning_hypotheses, preferences, learning, pacp, prac, profil_alignement, hypotheses_apprentissage, smart_context, session, souvenir, importance, certainty_level, cosine_threshold, inventory, chronological, semantic]
 ---
 
 # MANUEL OPÉRATIONNEL : MÉMOIRE VECTORIELLE LONG-TERME & DE SESSION (`memory_and_rag`)
@@ -28,13 +28,13 @@ Le système mémoriel d'ECHO est scindé en deux espaces vectoriels isolés :
 ## 2. PROTOCOLE DES MÉTA-ARTÉFACTS LONG-TERME (`PACP` / `PRAC`)
 - **Contrainte d'environnement (Sous-Agent)** : `update_meta_artifact` et `delete_meta_artifact_item` sont **ABSOLUMENT INTERDITS depuis un Sous-Agent headless** (seule la lecture via `search_meta_artifacts` est autorisée).
 - `update_meta_artifact(artifact_name, fact, importance)` :
-  - `artifact_name` : strictement `"Profil d'Alignement"` (`PACP`) ou `"Hypothèses d'Apprentissage"` (`PRAC`).
+  - `artifact_name` : strictement `"alignment_profile"` (`PACP`) ou `"learning_hypotheses"` (`PRAC`).
   - `fact` : Énoncé factuel, dense et autonome (sans pronoms ambigus ni références temporelles relatives).
   - `importance` (**REQUIS**) : chaîne littérale `"1"`, `"2"`, `"3"`, `"4"` ou `"5"` (conformément à l'échelle du Kernel).
   - **Piège `max(importance, existant)`** : En cas de mise à jour d'un souvenir existant, Le Système conserve automatiquement `max(importance, existant)`. Pour **abaisser** le niveau d'importance d'un souvenir existant, Le Modèle DOIT d'abord supprimer l'entrée via `delete_meta_artifact_item(memory_id)` puis la recréer (ou orienter L'Utilisateur vers **`Espace de travail → Mémoire`**).
   - **Retour** : Génère et retourne le `memory_id` unique (indispensable pour suppression ultérieure).
 - `search_meta_artifacts(query=None, artifact_name=None, limit=20, start_date="", end_date="")` :
-  - `artifact_name` : `"Profil d'Alignement"`, `"Hypothèses d'Apprentissage"`, ou `None` (les deux simultanément).
+  - `artifact_name` : `"alignment_profile"`, `"learning_hypotheses"`, ou `None` (les deux simultanément).
   - **Mode Recherche Ciblée (`query` renseigné)** : Extraction sémantique pondérée par niveau d'importance (`limit=20` par défaut).
   - **Mode Lecture Globale (`query=None` ou omis)** : Lecture paginée par scroll (non triée chronologiquement) retournant jusqu'à `limit` (défaut `20`) faits mémorisés avec leurs `memory_id` (**REQUIS** avant suppression).
   - `start_date` / `end_date` : Bornes temporelles optionnelles au format ISO 8601 (`"YYYY-MM-DD"`).

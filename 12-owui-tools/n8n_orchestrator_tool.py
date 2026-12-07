@@ -3,16 +3,16 @@
 """
 title: ECHO N8N Orchestrator
 author: ECHO
-version: 6.31.0.1
+version: 6.37.0.1
 description: Outil agentique de cycle de vie et d'exécution N8N (Phase 2 & 3). Refactorisation institutionnelle et N8N Grapher.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des statuts delegate_to_n8n_grapher.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) sur les 5 outils N8N.
 # 6.26.12.1: Orientation MPSI mise à jour vers 'Espace de travail → Coffre & Identité' dans _check_secrets.
 # 6.26.5.1: Guidance MPSI vers Coffre & Identité dans _check_secrets et prise en charge api_key dans _extract_raw_n8n_secret.
 # 6.24.2.1: Priorité execution_failed sur payload_too_large en run_oneshot(sync=True) avec troncature Head+Tail UTF-8 (_truncate_sync_error_logs).
-# 6.24.1.1: Ajout de manage_n8n_workflow(action="stop", execution_id=...) non-destructif et normalisation intégrale des retours d'erreur via _n8n_error et wrap_tool_output.
 
 import sys
 import asyncio
@@ -27,6 +27,7 @@ sys.path.append("/app/backend/echo_libs")
 from echo_state_manager import EchoStateManager
 from echo_core import echo_tool, wrap_tool_output
 from echo_events import EchoEvents
+import echo_i18n
 from echo_constants import (
     ECHO_N8N_WORKER_URL,
     ECHO_SUBAGENT_CHECKPOINT_TURNS,
@@ -912,7 +913,13 @@ class Tools:
             else default_allowed
         )
 
-        await events.status("⚙️ N8N Grapher : Conception du graphe en cours...")
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=None if user_id == "system" else user_id,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
+        await events.status(
+            echo_i18n.t("echo.tool.n8n.designing_graph", lang)
+        )
 
         try:
             from echo_prompts import SYS_ORCHESTRATOR_N8N_GRAPHER
@@ -949,12 +956,21 @@ class Tools:
                 else "success"
             )
             if r_st == "error":
-                await events.status("❌ N8N Grapher : Échec de génération.", done=True)
+                await events.status(
+                    echo_i18n.t("echo.tool.n8n.generation_failed", lang),
+                    done=True,
+                )
                 return result
             if r_st == "checkpoint":
-                await events.status("⏸️ N8N Grapher : Point de contrôle atteint.", done=True)
+                await events.status(
+                    echo_i18n.t("echo.tool.n8n.checkpoint", lang),
+                    done=True,
+                )
                 return result
-            await events.status("✅ N8N Grapher : Diagramme achevé et testé.", done=True)
+            await events.status(
+                echo_i18n.t("echo.tool.n8n.completed", lang),
+                done=True,
+            )
             if isinstance(result, dict) and "text" in result:
                 result["text"] = f"Rapport N8N Grapher :\n{result['text']}"
                 return result

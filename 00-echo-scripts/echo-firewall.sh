@@ -3,13 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-firewall.sh
-# VERSION : 6.29.0.1
+# VERSION : 6.37.0.1
 # AUTEUR  : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : PARE-FEU NETFILTER DYNAMIQUE (ECHO-INPUT, ECHO-DOCKER) & SERVICE SYSTEMD
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Switched all CLI usage, error, and status messages to English.
 # 6.29.0.1: Typage docker inspect --type=container et validation IPv4 stricte dans resolve_container_ip.
 # 6.28.0.1: Isolation Netfilter de br-echo-client dans ECHO-INPUT et ECHO-DOCKER (echo-webui:100 -> echo-client:28 port 5000, sortie WAN autorisée).
 # 6.27.0.1: Création du script dédié de pare-feu Netfilter (ECHO-INPUT, ECHO-DOCKER) et du service systemd echo-firewall.service.
@@ -25,7 +26,7 @@ if [ -f "$GLOBALS_FILE" ]; then
     # shellcheck source=/dev/null
     source "$GLOBALS_FILE"
 else
-    echo "❌ CRITIQUE : Fichier global introuvable ($GLOBALS_FILE)." >&2
+    echo "❌ CRITICAL: Global file not found ($GLOBALS_FILE)." >&2
     exit 1
 fi
 # ------------------------------------------
@@ -36,12 +37,12 @@ usage() {
     cat <<'EOF'
 Usage: echo-firewall.sh <start|stop|restart|status|--print-rules> [--mode=edge|standard]
 
-Commandes :
-  start           Active les chaînes ECHO-INPUT / ECHO-DOCKER et installe echo-firewall.service
-  stop            Détache et supprime les chaînes ECHO-INPUT et ECHO-DOCKER
-  restart         Exécute stop puis start
-  status          Affiche l'état bridge-nf-call-iptables, systemd et des chaînes Netfilter
-  --print-rules   Affiche le flux iptables-restore sur stdout (dry-run; --mode=edge|standard optionnel)
+Commands:
+  start           Enable ECHO-INPUT / ECHO-DOCKER chains and install echo-firewall.service
+  stop            Detach and delete ECHO-INPUT and ECHO-DOCKER chains
+  restart         Run stop then start
+  status          Display bridge-nf-call-iptables, systemd, and Netfilter chain status
+  --print-rules   Print iptables-restore ruleset to stdout (dry-run; optional --mode=edge|standard)
 EOF
 }
 
@@ -286,7 +287,7 @@ WantedBy=multi-user.target"
 
 start_firewall() {
     if ! command -v iptables >/dev/null 2>&1 || ! command -v iptables-restore >/dev/null 2>&1; then
-        echo "❌ CRITIQUE : iptables / iptables-restore introuvable." >&2
+        echo "❌ CRITICAL: iptables / iptables-restore not found." >&2
         return 1
     fi
 
@@ -299,7 +300,7 @@ start_firewall() {
 
 stop_firewall() {
     if ! command -v iptables >/dev/null 2>&1; then
-        echo "❌ CRITIQUE : iptables introuvable." >&2
+        echo "❌ CRITICAL: iptables not found." >&2
         return 1
     fi
 
@@ -344,7 +345,7 @@ main() {
         case "$1" in
             start|stop|restart|status|--print-rules)
                 if [ -n "$action" ]; then
-                    echo "❌ Erreur : action multiple non supportée ('$action' et '$1')." >&2
+                    echo "❌ Error: multiple actions not supported ('$action' and '$1')." >&2
                     usage >&2
                     return 1
                 fi
@@ -356,7 +357,7 @@ main() {
             --mode)
                 shift
                 if [ "$#" -eq 0 ]; then
-                    echo "❌ Erreur : --mode requiert une valeur (edge|standard)." >&2
+                    echo "❌ Error: --mode requires a value (edge|standard)." >&2
                     return 1
                 fi
                 DRY_RUN_MODE="$1"
@@ -366,7 +367,7 @@ main() {
                 return 0
                 ;;
             *)
-                echo "❌ Erreur : argument inconnu '$1'." >&2
+                echo "❌ Error: unknown argument '$1'." >&2
                 usage >&2
                 return 1
                 ;;
@@ -381,11 +382,11 @@ main() {
 
     if [ -n "$DRY_RUN_MODE" ]; then
         if [ "$DRY_RUN_MODE" != "edge" ] && [ "$DRY_RUN_MODE" != "standard" ]; then
-            echo "❌ Erreur : valeur --mode invalide ('$DRY_RUN_MODE', attendu: edge|standard)." >&2
+            echo "❌ Error: invalid --mode value ('$DRY_RUN_MODE', expected: edge|standard)." >&2
             return 1
         fi
         if [ "$action" != "--print-rules" ]; then
-            echo "❌ Erreur : --mode est réservé au dry-run --print-rules." >&2
+            echo "❌ Error: --mode is restricted to --print-rules dry-run." >&2
             return 1
         fi
     fi
@@ -393,7 +394,7 @@ main() {
     case "$action" in
         start|stop|restart|status)
             if [ "$EUID" -ne 0 ]; then
-                echo "❌ Exécution root requise (sudo)." >&2
+                echo "❌ Root execution required (sudo)." >&2
                 return 1
             fi
             ;;

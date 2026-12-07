@@ -3,11 +3,12 @@
 """
 title: ECHO V6 HTTP, SSE & WebSocket Utilities
 author: Wilfried BARNAVON
-version: 6.35.5.1
+version: 6.37.0.1
 description: Helpers centralisés pour l'authentification HTTP/WebSocket/SSE et les flux temps réel ECHO.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Ajout du helper SSOT resolve_api_lang et localisation i18n de resolve_authorized_chat_owner(..., request=None).  # noqa: E501
 # 6.35.5.1: Résolution légère du propriétaire via Chats.get_chat_metadata_by_id dans resolve_authorized_chat_owner.
 # 6.29.1.1: Ajout du helper factorisé multi-membres resolve_authorized_chat_owner (owner, AccessGrants echo_channel et contrôle require_owner).  # noqa: E501
 # 6.16.0.1: Ajout de authenticate_echo_websocket (authentification WebSocket First-Message sans JWT en URL, contrôle SSO X-Webui-User et liaison resolve_canonical_user).  # noqa: E501
@@ -138,12 +139,64 @@ async def authenticate_echo_websocket(
     return (user, client_id)
 
 
+def _load_echo_i18n():
+    """Charge echo_i18n en injectant 14-owui-libs dans sys.path si nécessaire."""
+    from open_webui.echo.runtime import ensure_echo_sys_path
+
+    ensure_echo_sys_path()
+    try:
+        import echo_i18n  # type: ignore
+
+        return echo_i18n
+    except ImportError:
+        import sys
+        from pathlib import Path
+
+        local_libs = Path(__file__).resolve().parents[4] / "14-owui-libs"
+        if local_libs.is_dir() and str(local_libs) not in sys.path:
+            sys.path.insert(0, str(local_libs))
+        import echo_i18n  # type: ignore
+
+        return echo_i18n
+
+
+def resolve_api_lang(request: Any = None, user: Any = None) -> str:
+    """Résout la langue API (cookie echo_locale > Accept-Language > profil utilisateur > défaut)."""
+    i18n = _load_echo_i18n()
+    if request is not None:
+        cookies = getattr(request, "cookies", None) or {}
+        headers = getattr(request, "headers", None) or {}
+        cookie_val = (
+            cookies.get(i18n.ECHO_LOCALE_COOKIE_NAME)
+            if hasattr(cookies, "get")
+            else None
+        )
+        has_cookie = isinstance(cookie_val, str) and bool(cookie_val.strip())
+        has_accept = hasattr(headers, "items") and any(
+            isinstance(k, str)
+            and k.lower() == "accept-language"
+            and isinstance(v, str)
+            and v.strip()
+            for k, v in headers.items()
+        )
+        if has_cookie or has_accept:
+            return i18n.resolve_request_lang(headers, cookies)
+    uid = getattr(user, "id", None) if user is not None else None
+    if uid is None and isinstance(user, dict):
+        uid = user.get("id")
+    if uid:
+        bcp47, _ = i18n.resolve_user_locale_tz(str(uid), None)
+        return i18n.normalize_lang(bcp47)
+    return i18n.normalize_lang(i18n.get_default_locale())
+
+
 async def resolve_authorized_chat_owner(
     chat_id: str,
     user: Any,
     permission: str = "read",
     require_owner: bool = False,
     allow_unsaved_owner: bool = False,
+    request: Any = None,
 ) -> tuple[str, str, Any]:
     """Résout (owner_uid, safe_owner_uid, chat) après contrôle d'accès Chat / Canal ECHO."""
     from open_webui.echo.runtime import ensure_echo_sys_path
@@ -166,9 +219,11 @@ async def resolve_authorized_chat_owner(
         if allow_unsaved_owner:
             uid = str(user.id)
             return (uid, sanitize_echo_id(uid), None)
+        i18n = _load_echo_i18n()
+        lang = resolve_api_lang(request, user)
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=getattr(ERROR_MESSAGES, "NOT_FOUND", "Session introuvable."),
+            detail=i18n.t("echo.be.common.session_not_found", lang),
         )
 
     if require_owner and chat.user_id != user.id:

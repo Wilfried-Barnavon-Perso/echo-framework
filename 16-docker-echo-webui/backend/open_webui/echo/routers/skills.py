@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Native Skills Router
 author: Wilfried BARNAVON
-version: 6.6.9.1
+version: 6.37.0.1
 description: Routeur souverain FastAPI pour la gestion CRUD des Skills ECHO (/echo/v1/skills et /api/v1/skills).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Localisation i18n via resolve_api_lang(request, user) et ajout de request: Request = None sur les routes.  # noqa: E501
 # 6.6.9.1: Remplacement de asyncio.get_event_loop().time() par asyncio.get_running_loop().time().
 # 6.2.0.1: Routeur souverain /echo/v1/skills interfacé avec echo_skills.py sous verrou get_user_skill_lock.
 
@@ -20,14 +21,16 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from open_webui.echo.http_utils import resolve_api_lang
 from open_webui.echo.runtime import ensure_echo_sys_path
 from open_webui.utils.auth import get_verified_user
 
 ensure_echo_sys_path()
 try:
+    from echo_i18n import t  # type: ignore
     from echo_skills import (  # type: ignore
         get_all_skills,
         get_skill_content,
@@ -42,6 +45,7 @@ except ImportError:
     local_libs = Path(__file__).resolve().parents[5] / "14-owui-libs"
     if local_libs.is_dir() and str(local_libs) not in sys.path:
         sys.path.insert(0, str(local_libs))
+    from echo_i18n import t  # type: ignore
     from echo_skills import (  # type: ignore
         get_all_skills,
         get_skill_content,
@@ -69,8 +73,12 @@ class SkillPayload(BaseModel):
 
 @router.get("/")
 @router.get("/list")
-async def list_skills(user: Any = Depends(get_verified_user)) -> list[dict[str, Any]]:
+async def list_skills(
+    request: Request = None,
+    user: Any = Depends(get_verified_user),
+) -> list[dict[str, Any]]:
     """Liste tous les skills disponibles pour l'utilisateur vérifié."""
+    _ = request
     raw_skills = await asyncio.to_thread(get_all_skills, user.id)
     return [
         {
@@ -86,18 +94,23 @@ async def list_skills(user: Any = Depends(get_verified_user)) -> list[dict[str, 
 
 
 @router.get("/{skill_id}")
-async def get_skill(skill_id: str, user: Any = Depends(get_verified_user)) -> dict[str, Any]:
+async def get_skill(
+    skill_id: str,
+    request: Request = None,
+    user: Any = Depends(get_verified_user),
+) -> dict[str, Any]:
     """Récupère les détails et les instructions Markdown d'un skill spécifique."""
+    lang = resolve_api_lang(request, user)
     if not _SKILL_ID_RE.match(skill_id):
-        raise HTTPException(status_code=400, detail="Identifiant de skill invalide")
+        raise HTTPException(status_code=400, detail=t("echo.be.skills.invalid_id", lang))
 
     safe_dir = _resolve_safe_skill_dir(user.id, skill_id)
     if not safe_dir:
-        raise HTTPException(status_code=400, detail="Identifiant de skill invalide")
+        raise HTTPException(status_code=400, detail=t("echo.be.skills.invalid_id", lang))
 
     raw_content = await asyncio.to_thread(get_skill_content, user.id, skill_id)
     if raw_content is None:
-        raise HTTPException(status_code=404, detail="Skill introuvable")
+        raise HTTPException(status_code=404, detail=t("echo.be.skills.not_found", lang))
 
     meta = parse_skill_metadata(raw_content)
     body_match = _FRONTMATTER_BODY_RE.match(raw_content)
@@ -116,8 +129,13 @@ async def get_skill(skill_id: str, user: Any = Depends(get_verified_user)) -> di
 
 
 @router.post("/create")
-async def create_skill(payload: SkillPayload, user: Any = Depends(get_verified_user)) -> dict[str, Any]:
+async def create_skill(
+    payload: SkillPayload,
+    request: Request = None,
+    user: Any = Depends(get_verified_user),
+) -> dict[str, Any]:
     """Crée un nouveau skill pour l'utilisateur vérifié."""
+    _ = request
     raw_id = (payload.id or payload.name or "").strip().lower()
     slug = re.sub(r"[^a-z0-9_-]+", "_", raw_id).strip("_")
     if not slug or not _SKILL_ID_RE.match(slug):
@@ -145,15 +163,17 @@ async def create_skill(payload: SkillPayload, user: Any = Depends(get_verified_u
 async def update_skill(
     skill_id: str,
     payload: SkillPayload,
+    request: Request = None,
     user: Any = Depends(get_verified_user),
 ) -> dict[str, Any]:
     """Met à jour un skill existant."""
+    lang = resolve_api_lang(request, user)
     if not _SKILL_ID_RE.match(skill_id):
-        raise HTTPException(status_code=400, detail="Identifiant de skill invalide")
+        raise HTTPException(status_code=400, detail=t("echo.be.skills.invalid_id", lang))
 
     safe_dir = _resolve_safe_skill_dir(user.id, skill_id)
     if not safe_dir:
-        raise HTTPException(status_code=400, detail="Identifiant de skill invalide")
+        raise HTTPException(status_code=400, detail=t("echo.be.skills.invalid_id", lang))
 
     name = (payload.name or skill_id).strip()
     desc = payload.description.strip()
@@ -174,19 +194,24 @@ async def update_skill(
 
 
 @router.delete("/{skill_id}")
-async def remove_skill(skill_id: str, user: Any = Depends(get_verified_user)) -> dict[str, Any]:
+async def remove_skill(
+    skill_id: str,
+    request: Request = None,
+    user: Any = Depends(get_verified_user),
+) -> dict[str, Any]:
     """Supprime définitivement un skill de l'utilisateur."""
+    lang = resolve_api_lang(request, user)
     if not _SKILL_ID_RE.match(skill_id):
-        raise HTTPException(status_code=400, detail="Identifiant de skill invalide")
+        raise HTTPException(status_code=400, detail=t("echo.be.skills.invalid_id", lang))
 
     safe_dir = _resolve_safe_skill_dir(user.id, skill_id)
     if not safe_dir:
-        raise HTTPException(status_code=400, detail="Identifiant de skill invalide")
+        raise HTTPException(status_code=400, detail=t("echo.be.skills.invalid_id", lang))
 
     async with get_user_skill_lock(user.id):
         deleted = await asyncio.to_thread(delete_skill, user.id, skill_id)
 
     if not deleted:
-        raise HTTPException(status_code=404, detail="Skill introuvable ou échec de suppression")
+        raise HTTPException(status_code=404, detail=t("echo.be.skills.delete_not_found", lang))
 
     return {"deleted": True, "id": skill_id}

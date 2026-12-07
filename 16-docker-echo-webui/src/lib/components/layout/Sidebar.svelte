@@ -301,7 +301,7 @@
 					chatTitle.set(trimmed);
 				}
 				await refreshEchoChannels();
-				toast.success('Canal renommé.');
+				toast.success($i18n.t('echo.sidebar.channel_renamed'));
 			}
 		} catch (error) {
 			toast.error(`${error}`);
@@ -1573,7 +1573,7 @@
 					<SidebarSection
 						id="sidebar-channels"
 						bind:open={showChannels}
-						name={pendingInvitesCount > 0 ? `${$i18n.t('Canaux')} (${pendingInvitesCount})` : $i18n.t('Canaux')}
+						name={pendingInvitesCount > 0 ? `${$i18n.t('echo.sidebar.channels')} (${pendingInvitesCount})` : $i18n.t('echo.sidebar.channels')}
 						dragAndDrop={false}
 						onAdd={async () => {
 							await tick();
@@ -1582,7 +1582,7 @@
 								showCreateChannel = true;
 							}, 0);
 						}}
-						onAddLabel={$i18n.t('Créer un canal')}
+						onAddLabel={$i18n.t('echo.sidebar.create_channel')}
 					>
 						{#if $echoChannelInvites.length > 0}
 							<div class="mb-1.5 flex flex-col gap-1">
@@ -1605,7 +1605,7 @@
 												class="flex-1 rounded-lg bg-emerald-600/90 px-2 py-1 max-md:py-2 max-md:min-h-9 text-[0.6875rem] max-md:text-xs font-medium text-white transition hover:bg-emerald-600 disabled:opacity-50"
 												on:click={() => handleRespondChannelInvite(invite.channel_id, true)}
 											>
-												✅ Accepter
+												{$i18n.t('echo.sidebar.accept_invite')}
 											</button>
 											<button
 												type="button"
@@ -1613,7 +1613,7 @@
 												class="flex-1 rounded-lg bg-gray-200/80 px-2 py-1 max-md:py-2 max-md:min-h-9 text-[0.6875rem] max-md:text-xs font-medium text-gray-700 transition hover:bg-gray-300/80 disabled:opacity-50 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
 												on:click={() => handleRespondChannelInvite(invite.channel_id, false)}
 											>
-												❌ Refuser
+												{$i18n.t('echo.sidebar.decline_invite')}
 											</button>
 										</div>
 									</div>
@@ -1638,7 +1638,7 @@
 													type="text"
 													bind:value={renamingChannelTitle}
 													disabled={savingChannelRename}
-													aria-label="Nouveau titre du canal"
+													aria-label={$i18n.t('echo.sidebar.channel_new_title')}
 													class="min-w-0 flex-1 bg-transparent text-[0.8125rem] max-md:text-base outline-none border-b border-gray-300 dark:border-gray-600 focus:border-indigo-500"
 													on:keydown={(e) => {
 														if (e.isComposing || e.keyCode === 229) return;
@@ -1654,7 +1654,7 @@
 												<button
 													type="button"
 													disabled={savingChannelRename}
-													aria-label="Valider le renommage"
+													aria-label={$i18n.t('echo.sidebar.confirm_rename')}
 													class="flex size-6 max-md:size-8 shrink-0 items-center justify-center rounded-lg text-emerald-600 hover:bg-emerald-500/10 disabled:opacity-50 transition"
 													on:click={() => {
 														void submitRenameChannel(channel.channel_id, channel.title);
@@ -1665,7 +1665,7 @@
 												<button
 													type="button"
 													disabled={savingChannelRename}
-													aria-label="Annuler le renommage"
+													aria-label={$i18n.t('echo.sidebar.cancel_rename')}
 													class="flex size-6 max-md:size-8 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-200/70 dark:hover:bg-gray-800 disabled:opacity-50 transition"
 													on:click={cancelRenameChannel}
 												>
@@ -1689,15 +1689,15 @@
 																<div
 																	class="size-2 bg-emerald-500 rounded-full animate-pulse"
 																	role="status"
-																	aria-label="Vous avez été cité"
-																	title="Vous avez été cité"
+																	aria-label={$i18n.t('echo.sidebar.mentioned_you')}
+																	title={$i18n.t('echo.sidebar.mentioned_you')}
 																></div>
 															{:else}
 																<div
 																	class="size-2 bg-sky-500 rounded-full"
 																	role="status"
-																	aria-label="Nouveau message"
-																	title="Nouveau message"
+																	aria-label={$i18n.t('echo.sidebar.new_message')}
+																	title={$i18n.t('echo.sidebar.new_message')}
 																></div>
 															{/if}
 														</div>
@@ -1708,7 +1708,7 @@
 												{#if channel.is_echo_active}
 													<span
 														class="shrink-0 text-[0.65rem] text-amber-500"
-														title="Écho #{channel.my_echo_number ?? 1} en veille"
+														title={$i18n.t('echo.sidebar.echo_standby', { num: channel.my_echo_number ?? 1 })}
 													>
 														✨
 													</span>
@@ -1743,7 +1743,7 @@
 												>
 													<button
 														type="button"
-														aria-label="Menu du canal"
+														aria-label={$i18n.t('echo.sidebar.channel_menu')}
 														class="flex size-6 max-md:size-8 items-center justify-center rounded-lg text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition"
 													>
 														<MoreHorizontalIcon className="size-3.5" strokeWidth="2" />
@@ -1756,7 +1756,7 @@
 							</div>
 						{:else if $echoChannelInvites.length === 0}
 							<div class="px-2 py-1 text-[0.75rem] text-gray-400 dark:text-gray-500">
-								{$i18n.t('Aucun canal')}
+								{$i18n.t('echo.sidebar.no_channels')}
 							</div>
 						{/if}
 					</SidebarSection>

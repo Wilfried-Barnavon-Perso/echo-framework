@@ -3,25 +3,26 @@
 """
 ================================================================================
 MODULE : ECHO BROWSER WORKER API (FASTAPI ASYNC EDITION)
-VERSION : 6.16.0.1
+VERSION : 6.37.0.1
 AUTEUR : Wilfried BARNAVON & ECHO Team
-DATE MAJ : 2026-11-21
+DATE MAJ : 2026-12-07
 
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Paramétrage dynamique de la locale et du fuseau horaire (BCP-47, Accept-Language, navigator.languages, TZ) dans build_stealth_context_args, build_stealth_init_script et /start_session.
 # 6.16.0.1: Migration screencast live vers WebSocket binaire (/ws/screencast, header 16B !BBHHHHIH + JPEG brut, ACK et CDP continu).
 # 6.15.0.1: Capture et exposition du statut HTTP (page_http_status, listener main-frame, _goto_resilient, navigate/refresh/tab_new/inspect_page) et normalisation _norm_echo_id dans GET /sessions.
 # 6.13.1.1: Découplage live CDP SSE (/screencast/stream), curseur JSON léger, encodage clip MP4 H.264 (curseur incrusté, filtre pair) sur /screencast/stop et correction fuites CDPSession.
 # 6.7.5.1: Ajout de _goto_resilient (wait_until="domcontentloaded", repli gracieux sur PlaywrightTimeoutError hors about:blank) pour navigate, tab_new et refresh.
-# 6.6.5.1: Ajout de l'endpoint GET /sessions pour lister les sessions Playwright actives par user_id/chat_id.
 
 import asyncio
 from collections import deque
 import io
 import pybase64 as base64
 import os
+import re
 import struct
 import subprocess
 import tempfile
@@ -576,9 +577,56 @@ def pick_lru_victim():
     return min(idle, key=lambda s: s.last_activity).sid if idle else None
 
 
-def build_stealth_context_args(mode: str, browser_version: str) -> dict:
+_LOCALE_BCP47_MAP: dict[str, str] = {
+    "fr": "fr-FR", "en": "en-US", "es": "es-ES",
+    "de": "de-DE", "it": "it-IT", "pt": "pt-PT",
+}
+_LOCALE_2X2_RE = re.compile(r"^([a-zA-Z]{2})[-_]([a-zA-Z]{2})$")
+
+
+def _normalize_browser_locale(
+    raw: Optional[str],
+) -> tuple[str, list[str], str]:
+    default_loc = (
+        os.getenv("ECHO_DEFAULT_LOCALE", "en-US") or "en-US"
+    ).strip()
+    cand = (raw or "").strip() or default_loc
+    if "," in cand or ";" in cand:
+        cand = cand.split(",")[0].split(";")[0].strip()
+    m = _LOCALE_2X2_RE.match(cand)
+    if m:
+        bcp47 = f"{m.group(1).lower()}-{m.group(2).upper()}"
+    elif len(cand) == 2 and cand.lower() in _LOCALE_BCP47_MAP:
+        bcp47 = _LOCALE_BCP47_MAP[cand.lower()]
+    else:
+        bcp47 = default_loc if _LOCALE_2X2_RE.match(default_loc) else "en-US"
+    primary = bcp47.split("-")[0].lower()
+    if primary == "en":
+        js_langs = [bcp47, "en"]
+        accept_lang = f"{bcp47},en;q=0.9"
+    else:
+        js_langs = [bcp47, primary, "en-US", "en"]
+        accept_lang = f"{bcp47},{primary};q=0.9,en-US;q=0.8,en;q=0.7"
+    return bcp47, js_langs, accept_lang
+
+
+def _normalize_browser_timezone(raw: Optional[str]) -> str:
+    val = (raw or "").strip()
+    if val and val.lower() not in ("unknown", "inconnu", "none"):
+        return val
+    return (os.getenv("TZ", "UTC") or "UTC").strip() or "UTC"
+
+
+def build_stealth_context_args(
+    mode: str,
+    browser_version: str,
+    locale: Optional[str] = None,
+    timezone_id: Optional[str] = None,
+) -> dict:
     major_version = browser_version.split('.')[0] if browser_version else "130"
     sec_ch_ua = f'"Chromium";v="{major_version}", "Google Chrome";v="{major_version}", "Not?A_Brand";v="99"'
+    bcp47, _js_langs, accept_lang = _normalize_browser_locale(locale)
+    tz_id = _normalize_browser_timezone(timezone_id)
     if mode == "mobile":
         return {
             "user_agent": (
@@ -589,10 +637,13 @@ def build_stealth_context_args(mode: str, browser_version: str) -> dict:
             "device_scale_factor": 2,
             "is_mobile": True,
             "has_touch": True,
+            "locale": bcp47,
+            "timezone_id": tz_id,
             "extra_http_headers": {
                 "Sec-CH-UA": sec_ch_ua,
                 "Sec-CH-UA-Mobile": "?1",
                 "Sec-CH-UA-Platform": '"Android"',
+                "Accept-Language": accept_lang,
             }
         }
     else:
@@ -605,16 +656,21 @@ def build_stealth_context_args(mode: str, browser_version: str) -> dict:
             "device_scale_factor": 1,
             "is_mobile": False,
             "has_touch": False,
+            "locale": bcp47,
+            "timezone_id": tz_id,
             "extra_http_headers": {
                 "Sec-CH-UA": sec_ch_ua,
                 "Sec-CH-UA-Mobile": "?0",
                 "Sec-CH-UA-Platform": '"Linux"',
+                "Accept-Language": accept_lang,
             }
         }
 
 
-def build_stealth_init_script(mode: str) -> str:
+def build_stealth_init_script(mode: str, locale: Optional[str] = None) -> str:
     target_platform = 'Linux armv8l' if mode == 'mobile' else 'Linux x86_64'
+    _, js_langs, _ = _normalize_browser_locale(locale)
+    langs_js = "[" + ", ".join(f"'{c}'" for c in js_langs) + "]"
     return f"""
     try {{
         const mockPlugins = Object.create(PluginArray.prototype);
@@ -631,7 +687,7 @@ def build_stealth_init_script(mode: str) -> str:
         Object.defineProperty(Navigator.prototype, 'plugins', {{ get: () => mockPlugins, configurable: true }});
     }} catch (e) {{}}
 
-    Object.defineProperty(Navigator.prototype, 'languages', {{ get: () => ['fr-FR', 'fr', 'en-US', 'en'], configurable: true }});
+    Object.defineProperty(Navigator.prototype, 'languages', {{ get: () => {langs_js}, configurable: true }});
     Object.defineProperty(Navigator.prototype, 'platform', {{ get: () => '{target_platform}', configurable: true }});
     Object.defineProperty(Navigator.prototype, 'deviceMemory', {{ get: () => 8, configurable: true }});
     Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', {{ get: () => 8, configurable: true }});
@@ -771,13 +827,15 @@ def _encode_clip_mp4_sync(
 
 # --- SESSIONS ---
 class BrowserSession:
-    def __init__(self, sid, user_id, context, idle_timeout, mode="desktop", chat_id=None):
+    def __init__(self, sid, user_id, context, idle_timeout, mode="desktop", chat_id=None, locale=None, timezone_id=None):
         self.sid = sid
         self.chat_id = chat_id or sid
         self.user_id = user_id
         self.context = context
         self.idle_timeout = idle_timeout
         self.mode = mode
+        self.locale = locale
+        self.timezone_id = timezone_id
         self.pages = []
         self.active_page_index = 0
         self.last_activity = time.time()
@@ -1238,18 +1296,24 @@ async def start_session(request: Request) -> dict[str, Any]:
     chat_id = data.get("chat_id") or sid
     idle_timeout = data.get("idle_timeout", IDLE_TIMEOUT_DEFAULT)
     mode = data.get("mode", "mobile")
+    eff_locale, _, _ = _normalize_browser_locale(data.get("locale"))
+    eff_tz = _normalize_browser_timezone(data.get("timezone_id"))
     if not sid:
         return {"status": "error", "message": "ERREUR_TECHNIQUE : Identifiant de chat manquant."}
 
     async with SESSIONS_LOCK:
         if sid in SESSIONS:
-            if getattr(SESSIONS[sid], 'mode', None) == mode:
+            if (
+                getattr(SESSIONS[sid], 'mode', None) == mode
+                and getattr(SESSIONS[sid], 'locale', None) == eff_locale
+                and getattr(SESSIONS[sid], 'timezone_id', None) == eff_tz
+            ):
                 SESSIONS[sid].last_activity = time.time()
                 if chat_id:
                     SESSIONS[sid].chat_id = chat_id
                 return {"session_id": sid, "status": "success", "message": "Session deja active."}
             else:
-                logger.info(f"[{sid}] 🔄 Uservalve changed to {mode}. Resetting session.")
+                logger.info(f"[{sid}] 🔄 Uservalve changed to {mode} (locale={eff_locale}, tz={eff_tz}). Resetting session.")
                 old_session = SESSIONS.pop(sid)
                 await old_session.close()
         
@@ -1261,16 +1325,16 @@ async def start_session(request: Request) -> dict[str, Any]:
             await SESSIONS.pop(victim).close()
         
         browser_ver = state.browser.version if state.browser else "130.0.0.0"
-        ctx_args = build_stealth_context_args(mode, browser_ver)
+        ctx_args = build_stealth_context_args(mode, browser_ver, locale=eff_locale, timezone_id=eff_tz)
         context = await state.browser.new_context(**ctx_args)
-        stealth_script = build_stealth_init_script(mode)
+        stealth_script = build_stealth_init_script(mode, locale=eff_locale)
         await context.add_init_script(stealth_script)
         
-        session = BrowserSession(sid, user_id, context, idle_timeout, mode, chat_id=chat_id)
+        session = BrowserSession(sid, user_id, context, idle_timeout, mode, chat_id=chat_id, locale=eff_locale, timezone_id=eff_tz)
         session.viewport = ctx_args.get("viewport")
         session.attach_page_tracking()
         SESSIONS[sid] = session
-        logger.info(f"[{sid}] 🆕 v6 Session created (Mode: {mode}, Chat: {chat_id})")
+        logger.info(f"[{sid}] 🆕 v6 Session created (Mode: {mode}, Chat: {chat_id}, Locale: {eff_locale}, TZ: {eff_tz})")
         return {"session_id": sid, "status": "success"}
 
 

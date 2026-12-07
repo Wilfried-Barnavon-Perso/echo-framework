@@ -1,6 +1,8 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { getContext, onMount } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import {
@@ -18,7 +20,10 @@
 	let loading = true;
 	let secrets: EchoVaultSecretItem[] = [];
 	let brokerAvailable = true;
+	let rawSchemas: Record<string, EchoVaultServiceSchema> = {};
 	let schemas: Record<string, EchoVaultServiceSchema> = {};
+
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	let showAddModal = false;
 	let modalMode: 'create' | 'update' = 'create';
@@ -59,49 +64,66 @@
 	const VAULT_FIELD_CLASS =
 		'w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white font-mono focus:outline-none focus:ring-1 focus:ring-amber-500 disabled:opacity-60 disabled:cursor-not-allowed';
 
-	const N8N_FALLBACK_SCHEMA: EchoVaultServiceSchema = {
-		name: 'Secrets de Workflows n8n',
+	const buildN8nFallbackSchema = (): EchoVaultServiceSchema => ({
+		name: $i18n.t('echo.vault.n8n_name'),
 		category: 'orchestration',
-		modal_hint:
-			'ECHO sélectionne automatiquement ce secret grâce à son rôle lors de la création d’un workflow, sans jamais voir sa valeur.',
-		account_label: 'Identifiant court',
-		account_placeholder: 'ex: stripe, notion, slack',
+		modal_hint: $i18n.t('echo.vault.n8n_modal_hint'),
+		account_label: $i18n.t('echo.vault.n8n_account_label'),
+		account_placeholder: $i18n.t('echo.vault.n8n_account_placeholder'),
 		account_default: '',
 		account_pattern: '^[A-Z0-9_]+$',
-		account_help: 'Lettres, chiffres et underscores (converti automatiquement en majuscules).',
+		account_help: $i18n.t('echo.vault.n8n_account_help'),
 		fields: [
-			{ id: 'description', label: 'Rôle du secret', type: 'text', required: true, secret: false },
+			{
+				id: 'description',
+				label: $i18n.t('echo.vault.n8n_field_desc_label'),
+				type: 'text',
+				required: true,
+				secret: false
+			},
 			{
 				id: 'value',
-				label: 'Valeur secrète (Clé API / Token)',
+				label: $i18n.t('echo.vault.n8n_field_val_label'),
 				type: 'password',
 				required: true,
 				secret: true,
-				help: 'Clé API ou jeton injecté côté serveur lors de l’exécution du workflow.'
+				help: $i18n.t('echo.vault.n8n_field_val_help')
 			}
 		]
-	};
+	});
 
-	const CATEGORY_LABELS: Record<string, string> = {
-		mcp_native: 'Connecteur intégré',
-		mcp_builtin: 'Connecteur intégré',
-		builtin: 'Connecteur intégré',
-		mcp: 'Connecteur intégré',
-		mcp_resident: 'Service résident',
-		resident: 'Service résident',
-		resident_service: 'Service résident',
-		mcp_ephemeral: 'MCP local (Stdio)',
-		mcp_remote: 'MCP distant (HTTP/SSE)',
-		remote: 'Serveur distant',
-		remote_mcp: 'MCP distant (HTTP/SSE)',
-		remote_server: 'Serveur distant',
-		orchestration: 'Orchestration & Infra'
-	};
+	$: if ($i18n) {
+		schemas = {
+			...rawSchemas,
+			...(rawSchemas.n8n_workflows ? {} : { n8n_workflows: buildN8nFallbackSchema() })
+		};
+	}
 
 	const translateCategory = (category?: string): string => {
-		if (!category) return 'Service externe';
-		const normalized = category.trim().toLowerCase();
-		return CATEGORY_LABELS[normalized] || category;
+		if (!category) return $i18n.t('echo.vault.cat_external');
+		switch (category.trim().toLowerCase()) {
+			case 'mcp_native':
+			case 'mcp_builtin':
+			case 'builtin':
+			case 'mcp':
+				return $i18n.t('echo.vault.cat_builtin');
+			case 'mcp_resident':
+			case 'resident':
+			case 'resident_service':
+				return $i18n.t('echo.vault.cat_resident');
+			case 'mcp_ephemeral':
+				return $i18n.t('echo.vault.cat_ephemeral');
+			case 'mcp_remote':
+			case 'remote_mcp':
+				return $i18n.t('echo.vault.cat_remote_mcp');
+			case 'remote':
+			case 'remote_server':
+				return $i18n.t('echo.vault.cat_remote');
+			case 'orchestration':
+				return $i18n.t('echo.vault.cat_orchestration');
+			default:
+				return category;
+		}
 	};
 
 	const getAccountCount = (serviceKey: string): number =>
@@ -125,13 +147,13 @@
 			secrets = Array.isArray(secretsRes?.items) ? secretsRes.items : [];
 			workspaceCounts.update((counts) => ({ ...counts, vault: secrets.length }));
 			brokerAvailable = schemasRes?.broker_available ?? false;
-			const rawSchemas: Record<string, EchoVaultServiceSchema> = schemasRes?.schemas ?? {};
+			rawSchemas = schemasRes?.schemas ?? {};
 			schemas = {
 				...rawSchemas,
-				...(rawSchemas.n8n_workflows ? {} : { n8n_workflows: N8N_FALLBACK_SCHEMA })
+				...(rawSchemas.n8n_workflows ? {} : { n8n_workflows: buildN8nFallbackSchema() })
 			};
 		} catch (e: any) {
-			toast.error('Erreur chargement du coffre : ' + (e.message || ''));
+			toast.error($i18n.t('echo.vault.load_error', { message: e.message || '' }));
 		} finally {
 			loading = false;
 			if ($echoVaultTarget) {
@@ -257,7 +279,7 @@
 		let targetAccount = newAccountId.trim();
 
 		if (!targetService || !targetAccount) {
-			toast.error('Veuillez renseigner le service et l’identifiant de compte.');
+			toast.error($i18n.t('echo.vault.service_account_required'));
 			return;
 		}
 
@@ -272,8 +294,11 @@
 				if (!pattern.test(targetAccount)) {
 					toast.error(
 						activeSchema.account_help
-							? `Identifiant invalide : ${activeSchema.account_help}`
-							: `L'identifiant « ${targetAccount} » ne respecte pas le format attendu (${activeSchema.account_pattern}).`
+							? $i18n.t('echo.vault.invalid_id_help', { help: activeSchema.account_help })
+							: $i18n.t('echo.vault.invalid_id_pattern', {
+									account: targetAccount,
+									pattern: activeSchema.account_pattern
+								})
 					);
 					return;
 				}
@@ -305,23 +330,25 @@
 							continue;
 						}
 						if (!k) {
-							toast.error(`Le champ « ${field.label} » contient une valeur sans nom de clé.`);
+							toast.error($i18n.t('echo.vault.kv_missing_key', { field: field.label }));
 							return;
 						}
 						if (Object.prototype.hasOwnProperty.call(kvObj, k)) {
-							toast.error(`Le champ « ${field.label} » contient une clé dupliquée (« ${k} »).`);
+							toast.error(
+								$i18n.t('echo.vault.kv_duplicate_key', { field: field.label, key: k })
+							);
 							return;
 						}
 						if (!row.stored && !val) {
 							toast.error(
-								`Veuillez saisir une valeur pour la clé « ${k} » dans « ${field.label} ».`
+								$i18n.t('echo.vault.kv_missing_value', { key: k, field: field.label })
 							);
 							return;
 						}
 						kvObj[k] = row.stored && !val ? '' : val;
 					}
 					if (field.required && Object.keys(kvObj).length === 0) {
-						toast.error(`Le champ « ${field.label} » est obligatoire.`);
+						toast.error($i18n.t('echo.vault.field_required', { field: field.label }));
 						return;
 					}
 					if (modalMode === 'update' || Object.keys(kvObj).length > 0) {
@@ -339,7 +366,7 @@
 					!isClearing;
 
 				if (field.required && !val && !preservedExistingSecret) {
-					toast.error(`Le champ « ${field.label} » est obligatoire.`);
+					toast.error($i18n.t('echo.vault.field_required', { field: field.label }));
 					return;
 				}
 
@@ -347,18 +374,18 @@
 					try {
 						const parsed = JSON.parse(val);
 						if (field.json_kind === 'array' && !Array.isArray(parsed)) {
-							toast.error(`Le champ « ${field.label} » doit être un tableau JSON valide.`);
+							toast.error($i18n.t('echo.vault.field_json_array', { field: field.label }));
 							return;
 						}
 						if (
 							field.json_kind === 'object' &&
 							(typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))
 						) {
-							toast.error(`Le champ « ${field.label} » doit être un objet JSON valide.`);
+							toast.error($i18n.t('echo.vault.field_json_object', { field: field.label }));
 							return;
 						}
 					} catch {
-						toast.error(`Le champ « ${field.label} » contient du JSON invalide.`);
+						toast.error($i18n.t('echo.vault.field_json_invalid', { field: field.label }));
 						return;
 					}
 				}
@@ -373,7 +400,7 @@
 				if (portRaw) {
 					const portNum = Number(portRaw);
 					if (!/^\d+$/.test(portRaw) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
-						toast.error('Le port SSH doit être un entier compris entre 1 et 65535.');
+						toast.error($i18n.t('echo.vault.ssh_invalid_port'));
 						return;
 					}
 				}
@@ -381,29 +408,25 @@
 				const hasPassword = willSecretFieldBeActive('password');
 				const hasPrivateKey = willSecretFieldBeActive('private_key');
 				if (!hasPassword && !hasPrivateKey) {
-					toast.error(
-						'Veuillez renseigner au moins un mot de passe SSH ou une clé privée SSH.'
-					);
+					toast.error($i18n.t('echo.vault.ssh_auth_required'));
 					return;
 				}
 
 				const hasCertificate = willSecretFieldBeActive('certificate');
 				if (hasCertificate && !hasPrivateKey) {
-					toast.error(
-						'Un certificat SSH nécessite la présence d’une clé privée SSH active.'
-					);
+					toast.error($i18n.t('echo.vault.ssh_cert_requires_key'));
 					return;
 				}
 			}
 
 			if (modalMode === 'create' && Object.keys(collected).length === 0) {
-				toast.error('Veuillez remplir au moins un champ.');
+				toast.error($i18n.t('echo.vault.at_least_one_field'));
 				return;
 			}
 			secretPayload = JSON.stringify(collected);
 		} else {
 			if (!newSecret.trim()) {
-				toast.error('Veuillez renseigner le secret.');
+				toast.error($i18n.t('echo.vault.secret_required'));
 				return;
 			}
 			secretPayload = newSecret.trim();
@@ -423,8 +446,8 @@
 			});
 			toast.success(
 				modalMode === 'update'
-					? 'Identifiant mis à jour dans le coffre sécurisé.'
-					: 'Identifiant enregistré dans le coffre sécurisé.'
+					? $i18n.t('echo.vault.update_success')
+					: $i18n.t('echo.vault.create_success')
 			);
 			closeAddModal();
 			selectedSchemaKey = null;
@@ -438,27 +461,27 @@
 			}
 			await loadData();
 		} catch (e: any) {
-			toast.error('Échec de l’enregistrement : ' + (e.message || ''));
+			toast.error($i18n.t('echo.vault.save_error', { message: e.message || '' }));
 		} finally {
 			isSaving = false;
 		}
 	};
 
 	const handleDeleteSecret = async (service: string, accountId: string) => {
-		if (!confirm(`Supprimer définitivement le secret pour [${service}] (${accountId}) ?`)) return;
+		if (!confirm($i18n.t('echo.vault.delete_confirm', { service, account: accountId }))) return;
 		const token = localStorage?.token;
 		if (!token) return;
 
 		isDeleting = true;
 		try {
 			await deleteEchoVaultSecret(token, service, accountId);
-			toast.success('Secret supprimé du coffre.');
+			toast.success($i18n.t('echo.vault.delete_success'));
 			if (service === 'ssh') {
 				void refreshEchoSshTargets(true);
 			}
 			await loadData();
 		} catch (e: any) {
-			toast.error('Échec de la suppression : ' + (e.message || ''));
+			toast.error($i18n.t('echo.vault.delete_error', { message: e.message || '' }));
 		} finally {
 			isDeleting = false;
 		}
@@ -478,10 +501,10 @@
 					<rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
 					<path d="M7 11V7a5 5 0 0 1 10 0v4" />
 				</svg>
-				<span>Coffre &amp; Identité</span>
+				<span>{$i18n.t('echo.vault.title')}</span>
 			</h1>
 			<p class="text-sm text-gray-500 dark:text-gray-400 mt-1">
-				Connecteurs externes, comptes SSH et secrets chiffrés (AES-256-GCM) isolés de l'agent.
+				{$i18n.t('echo.vault.subtitle')}
 			</p>
 		</div>
 
@@ -490,16 +513,16 @@
 				type="button"
 				class="px-3 py-2 text-xs rounded-xl bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 font-medium transition"
 				on:click={loadData}
-				title="Actualiser"
+				title={$i18n.t('echo.vault.refresh')}
 			>
-				Actualiser
+				{$i18n.t('echo.vault.refresh')}
 			</button>
 			<button
 				type="button"
 				class="px-4 py-2 text-xs rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-medium shadow-sm transition flex items-center gap-1"
 				on:click={openCustomModal}
 			>
-				<span>+ Secret personnalisé</span>
+				<span>{$i18n.t('echo.vault.new_custom_secret_btn')}</span>
 			</button>
 		</div>
 	</div>
@@ -514,15 +537,17 @@
 			<div class="border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden bg-gray-50/50 dark:bg-gray-850/50">
 				<div class="px-4 py-2.5 bg-gray-100/80 dark:bg-gray-800/80 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">
 					<span class="font-bold text-xs text-gray-800 dark:text-gray-200 uppercase tracking-wide">
-						Connecteurs &amp; Outils Externes
+						{$i18n.t('echo.vault.connectors_title')}
 					</span>
-					<span class="text-[11px] font-mono text-gray-500">{Object.keys(schemas).length} service(s)</span>
+					<span class="text-[11px] font-mono text-gray-500">
+						{$i18n.t('echo.vault.services_count', { count: Object.keys(schemas).length })}
+					</span>
 				</div>
 
 				<div class="p-4 space-y-3">
 					{#if !brokerAvailable}
 						<div class="px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 text-amber-800 dark:text-amber-300 text-xs">
-							Le catalogue complet des connecteurs externes est momentanément indisponible. Les connecteurs locaux et l'ajout personnalisé restent accessibles.
+							{$i18n.t('echo.vault.broker_unavailable')}
 						</div>
 					{/if}
 
@@ -541,13 +566,15 @@
 										</span>
 										{#if isOpenData}
 											<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-												Actif (Open Data)
+												{$i18n.t('echo.vault.open_data_active')}
 											</span>
 										{:else}
 											<span class="text-[10px] px-1.5 py-0.5 rounded {configuredCount > 0
 												? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
 												: 'bg-gray-100 dark:bg-gray-800 text-gray-400'}">
-												{configuredCount} configuré{configuredCount > 1 ? 's' : ''}
+												{configuredCount > 1
+													? $i18n.t('echo.vault.configured_plural', { count: configuredCount })
+													: $i18n.t('echo.vault.configured_singular', { count: configuredCount })}
 											</span>
 										{/if}
 									</div>
@@ -561,10 +588,10 @@
 									on:click={() => openSchemaModal(serviceKey)}
 								>
 									{isOpenData
-										? 'Clés optionnelles'
+										? $i18n.t('echo.vault.optional_keys')
 										: configuredCount > 0
-											? '+ Ajouter'
-											: 'Configurer'}
+											? $i18n.t('echo.vault.add_action')
+											: $i18n.t('echo.vault.configure_action')}
 								</button>
 							</div>
 						{/each}
@@ -576,15 +603,17 @@
 			<div class="border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden bg-gray-50/50 dark:bg-gray-850/50">
 				<div class="px-4 py-2.5 bg-gray-100/80 dark:bg-gray-800/80 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">
 					<span class="font-bold text-xs text-gray-800 dark:text-gray-200 uppercase tracking-wide">
-						Identifiants &amp; Secrets enregistrés
+						{$i18n.t('echo.vault.secrets_title')}
 					</span>
-					<span class="text-[11px] font-mono text-gray-500">{secrets.length} entrée(s)</span>
+					<span class="text-[11px] font-mono text-gray-500">
+						{$i18n.t('echo.vault.entries_count', { count: secrets.length })}
+					</span>
 				</div>
 
 				<div class="p-4">
 					{#if secrets.length === 0}
 						<div class="text-center py-6 text-xs text-gray-400">
-							Aucun secret stocké dans le coffre sécurisé.
+							{$i18n.t('echo.vault.no_secrets')}
 						</div>
 					{:else}
 						<div class="space-y-2">
@@ -615,7 +644,7 @@
 											on:click={() => openEditModal(s)}
 											disabled={isSaving || isDeleting}
 										>
-											Modifier
+											{$i18n.t('echo.vault.edit_action')}
 										</button>
 										<button
 											type="button"
@@ -623,7 +652,7 @@
 											on:click={() => handleDeleteSecret(s.service, s.account_id)}
 											disabled={isDeleting}
 										>
-											Supprimer
+											{$i18n.t('echo.common.delete')}
 										</button>
 									</div>
 								</div>
@@ -642,13 +671,21 @@
 				<div class="flex justify-between items-center pb-2 border-b border-gray-200 dark:border-gray-800">
 					<h3 class="font-bold text-sm text-gray-900 dark:text-white">
 						{#if modalMode === 'update'}
-							Modifier {activeSchema?.name || editingEntry?.service} ({newAccountId})
+							{$i18n.t('echo.vault.modal_edit_title', {
+								name: activeSchema?.name || editingEntry?.service,
+								account: newAccountId
+							})}
 						{:else}
-							{activeSchema ? `Configurer ${activeSchema.name || selectedSchemaKey}` : 'Nouveau secret personnalisé'}
+							{activeSchema
+								? $i18n.t('echo.vault.modal_configure_title', {
+										name: activeSchema.name || selectedSchemaKey
+									})
+								: $i18n.t('echo.vault.modal_custom_title')}
 						{/if}
 					</h3>
 					<button
 						type="button"
+						aria-label={$i18n.t('echo.common.close')}
 						class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
 						on:click={closeAddModal}
 					>
@@ -665,7 +702,7 @@
 					{#if !selectedSchemaKey}
 						<div>
 							<label for="vault-service-input" class="block text-gray-600 dark:text-gray-400 mb-1 font-semibold">
-								Service / Fournisseur :
+								{$i18n.t('echo.vault.field_service_label')} :
 							</label>
 							<input
 								id="vault-service-input"
@@ -680,7 +717,7 @@
 								data-form-type="other"
 								disabled={modalMode === 'update'}
 								class={VAULT_FIELD_CLASS}
-								placeholder="ex: github, aws, notion"
+								placeholder={$i18n.t('echo.vault.field_service_placeholder')}
 								bind:value={newService}
 							/>
 						</div>
@@ -688,7 +725,7 @@
 
 					<div>
 						<label for="vault-account-input" class="block text-gray-600 dark:text-gray-400 mb-1 font-semibold">
-							{activeSchema?.account_label || 'Identifiant du compte'} :<span class="text-red-500 ml-0.5">*</span>
+							{activeSchema?.account_label || $i18n.t('echo.vault.field_account_default_label')} :<span class="text-red-500 ml-0.5">*</span>
 						</label>
 						<input
 							id="vault-account-input"
@@ -705,10 +742,10 @@
 							class={VAULT_FIELD_CLASS}
 							placeholder={activeSchema?.account_placeholder ||
 								(selectedSchemaKey === 'ssh'
-									? 'ex: vps-prod, nas-local'
+									? $i18n.t('echo.vault.account_placeholder_ssh')
 									: selectedSchemaKey
-										? 'ex: default, pro, perso'
-										: 'ex: user@domain.com ou principal')}
+										? $i18n.t('echo.vault.account_placeholder_schema')
+										: $i18n.t('echo.vault.account_placeholder_custom'))}
 							bind:value={newAccountId}
 						/>
 						{#if activeSchema?.account_help}
@@ -727,7 +764,7 @@
 									</label>
 									{#if fieldIsSecret && alreadyStored}
 										<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium">
-											Déjà enregistré
+											{$i18n.t('echo.vault.already_stored')}
 										</span>
 									{/if}
 								</div>
@@ -740,7 +777,9 @@
 												class="text-[11px] text-amber-600 dark:text-amber-400 hover:underline"
 												on:click={() => (revealedFields[field.id] = !revealedFields[field.id])}
 											>
-												{revealedFields[field.id] ? 'Masquer' : 'Afficher pour vérifier'}
+												{revealedFields[field.id]
+													? $i18n.t('echo.vault.hide')
+													: $i18n.t('echo.vault.show_to_verify')}
 											</button>
 										</div>
 										<textarea
@@ -757,7 +796,7 @@
 											disabled={Boolean(clearFields[field.id])}
 											class="{VAULT_FIELD_CLASS} text-xs {revealedFields[field.id] ? '' : '[-webkit-text-security:disc]'}"
 											placeholder={alreadyStored
-												? 'Secret déjà enregistré — laisser vide pour conserver'
+												? $i18n.t('echo.vault.secret_already_stored_placeholder')
 												: (field.placeholder || '-----BEGIN OPENSSH PRIVATE KEY-----')}
 											bind:value={dynamicValues[field.id]}
 										></textarea>
@@ -806,7 +845,7 @@
 													data-form-type="other"
 													disabled={Boolean(clearFields[field.id])}
 													class="w-2/5 px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white font-mono text-xs focus:outline-none focus:ring-1 focus:ring-amber-500 disabled:opacity-60"
-													placeholder={field.key_placeholder || 'Clé'}
+													placeholder={field.key_placeholder || $i18n.t('echo.vault.kv_key_placeholder')}
 													bind:value={row.key}
 												/>
 												<input
@@ -823,8 +862,8 @@
 													disabled={Boolean(clearFields[field.id])}
 													class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white font-mono text-xs focus:outline-none focus:ring-1 focus:ring-amber-500 disabled:opacity-60 {row.revealed ? '' : '[-webkit-text-security:disc]'}"
 													placeholder={row.stored
-														? 'Enregistrée — laisser vide pour conserver'
-														: (field.value_placeholder || 'Valeur')}
+														? $i18n.t('echo.vault.kv_stored_placeholder')
+														: (field.value_placeholder || $i18n.t('echo.vault.kv_value_placeholder'))}
 													bind:value={row.value}
 												/>
 												<button
@@ -836,12 +875,12 @@
 														kvRows = kvRows;
 													}}
 												>
-													{row.revealed ? 'Masquer' : 'Afficher'}
+													{row.revealed ? $i18n.t('echo.vault.hide') : $i18n.t('echo.vault.show')}
 												</button>
 												<button
 													type="button"
 													class="px-1.5 py-1 text-xs text-gray-400 hover:text-red-500 shrink-0"
-													title="Supprimer cette ligne"
+													title={$i18n.t('echo.vault.kv_remove_row')}
 													disabled={Boolean(clearFields[field.id])}
 													on:click={() => removeKvRow(field.id, row.id)}
 												>
@@ -855,7 +894,7 @@
 											disabled={Boolean(clearFields[field.id])}
 											on:click={() => addKvRow(field.id)}
 										>
-											+ Ajouter
+											{$i18n.t('echo.vault.add_action')}
 										</button>
 									</div>
 								{:else if field.type === 'password'}
@@ -866,7 +905,7 @@
 												class="text-[11px] text-amber-600 dark:text-amber-400 hover:underline"
 												on:click={() => (revealedFields[field.id] = !revealedFields[field.id])}
 											>
-												{revealedFields[field.id] ? 'Masquer' : 'Afficher'}
+												{revealedFields[field.id] ? $i18n.t('echo.vault.hide') : $i18n.t('echo.vault.show')}
 											</button>
 										</div>
 										<input
@@ -883,7 +922,7 @@
 											disabled={Boolean(clearFields[field.id])}
 											class="{VAULT_FIELD_CLASS} {revealedFields[field.id] ? '' : '[-webkit-text-security:disc]'}"
 											placeholder={alreadyStored
-												? 'Secret déjà enregistré — laisser vide pour conserver'
+												? $i18n.t('echo.vault.secret_already_stored_placeholder')
 												: (field.placeholder || '••••••••••••••••')}
 											bind:value={dynamicValues[field.id]}
 										/>
@@ -913,7 +952,7 @@
 											class="rounded border-gray-300 dark:border-gray-700 text-amber-500 focus:ring-amber-500"
 											bind:checked={clearFields[field.id]}
 										/>
-										<span>Effacer ce secret</span>
+										<span>{$i18n.t('echo.vault.clear_secret')}</span>
 									</label>
 								{/if}
 
@@ -926,12 +965,12 @@
 						<div>
 							<div class="flex items-center justify-between gap-2 mb-1">
 								<label for="vault-secret-input" class="block text-gray-600 dark:text-gray-400 font-semibold">
-									Secret / Clé d'accès :
+									{$i18n.t('echo.vault.field_custom_secret_label')} :
 								</label>
 								<div class="flex items-center gap-2">
 									{#if modalMode === 'update' && editingEntry?.has_secret}
 										<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium">
-											Déjà enregistré
+											{$i18n.t('echo.vault.already_stored')}
 										</span>
 									{/if}
 									<button
@@ -939,7 +978,7 @@
 										class="text-[11px] text-amber-600 dark:text-amber-400 hover:underline"
 										on:click={() => (revealedFields['_custom_secret'] = !revealedFields['_custom_secret'])}
 									>
-										{revealedFields['_custom_secret'] ? 'Masquer' : 'Afficher'}
+										{revealedFields['_custom_secret'] ? $i18n.t('echo.vault.hide') : $i18n.t('echo.vault.show')}
 									</button>
 								</div>
 							</div>
@@ -956,7 +995,7 @@
 								data-form-type="other"
 								class="{VAULT_FIELD_CLASS} {revealedFields['_custom_secret'] ? '' : '[-webkit-text-security:disc]'}"
 								placeholder={modalMode === 'update' && editingEntry?.has_secret
-									? 'Saisir une nouvelle valeur pour remplacer le secret'
+									? $i18n.t('echo.vault.custom_secret_update_placeholder')
 									: '••••••••••••••••'}
 								bind:value={newSecret}
 							/>
@@ -970,7 +1009,7 @@
 						class="px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 font-medium transition"
 						on:click={closeAddModal}
 					>
-						Annuler
+						{$i18n.t('echo.common.cancel')}
 					</button>
 					<button
 						type="button"
@@ -979,10 +1018,10 @@
 						disabled={isSaving}
 					>
 						{isSaving
-							? 'Enregistrement...'
+							? $i18n.t('echo.vault.saving')
 							: modalMode === 'update'
-								? 'Mettre à jour'
-								: 'Enregistrer dans le coffre'}
+								? $i18n.t('echo.vault.update_action')
+								: $i18n.t('echo.vault.save_in_vault')}
 					</button>
 				</div>
 			</div>

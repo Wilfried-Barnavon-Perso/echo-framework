@@ -1,5 +1,5 @@
 /**
- * ECHO Documentation - nav.js v2.2
+ * ECHO Documentation - nav.js v6.37.0.1
  * Génération sidebar + TOC dynamique imbriqué.
  * Aucun style inline - pilotage exclusif par classes CSS (style.css).
  */
@@ -74,14 +74,27 @@ document.addEventListener('DOMContentLoaded', () => {
         <img src="logo-echo-medium.png" alt="ECHO Logo">
       </div>
       <h2>ECHO v6</h2>
-      <div class="valve-container notranslate">
-        <div class="valve-toggle" id="lang-toggle">
-          <div class="valve-slider" id="valve-slider"></div>
-          <div class="valve-option active" id="opt-fr">FR</div>
-          <div class="valve-option" id="opt-en">EN</div>
-        </div>
+      <div class="lang-selector-container notranslate" id="lang-selector-container">
+        <select id="lang-select" class="lang-select" aria-label="Language">
+          <optgroup label="ECHO (Official)">
+            <option value="fr">FR — Français</option>
+            <option value="en">EN — English</option>
+            <option value="es">ES — Español</option>
+            <option value="de">DE — Deutsch</option>
+            <option value="it">IT — Italiano</option>
+            <option value="pt">PT — Português</option>
+          </optgroup>
+          <optgroup label="Other languages">
+            <option value="nl">NL — Nederlands</option>
+            <option value="pl">PL — Polski</option>
+            <option value="ja">JA — 日本語</option>
+            <option value="ko">KO — 한국어</option>
+            <option value="zh-CN">ZH — 中文</option>
+            <option value="ar">AR — العربية</option>
+          </optgroup>
+        </select>
       </div>
-      <div id="google_translate_element" style="display:none;"></div>
+      <div id="google_translate_element" class="gt-hidden-mount"></div>
       <nav>`;
 
     navItems.forEach(pole => {
@@ -337,56 +350,78 @@ document.addEventListener('DOMContentLoaded', () => {
   /* ============================================================
      4. MOTEUR DE TRADUCTION (Google Translate)
      ============================================================ */
-  const gtScript = document.createElement('script');
-  gtScript.type = 'text/javascript';
-  // URL absolue obligatoire (https:) pour éviter les échecs sous file:///
-  gtScript.src = 'https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';
-  document.head.appendChild(gtScript);
+  document.querySelectorAll('pre, code, kbd, samp').forEach((el) => {
+    el.setAttribute('translate', 'no');
+    el.classList.add('notranslate');
+  });
+
+  const SUPPORTED_LANGS = ['fr', 'en', 'es', 'de', 'it', 'pt', 'nl', 'pl', 'ja', 'ko', 'zh-CN', 'ar'];
+
+  function hideLangSelector() {
+    const container = document.getElementById('lang-selector-container');
+    if (container) {
+      container.classList.add('is-hidden');
+    }
+  }
 
   window.googleTranslateElementInit = function() {
+    window.__echoGtReady = true;
     new google.translate.TranslateElement({
-      pageLanguage: 'fr', 
-      includedLanguages: 'en,fr', 
+      pageLanguage: 'fr',
+      includedLanguages: SUPPORTED_LANGS.join(','),
       autoDisplay: false
     }, 'google_translate_element');
   };
 
-  const langToggle = document.getElementById('lang-toggle');
-  const optFr = document.getElementById('opt-fr');
-  const optEn = document.getElementById('opt-en');
+  const gtScript = document.createElement('script');
+  gtScript.type = 'text/javascript';
+  // URL absolue obligatoire (https:) pour éviter les échecs sous file:///
+  gtScript.src = 'https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';
+  gtScript.onerror = hideLangSelector;
+  gtScript.addEventListener('error', hideLangSelector);
+  document.head.appendChild(gtScript);
 
-  if (langToggle) {
-    const isEn = document.cookie.includes('googtrans=/fr/en') || window.location.hash.includes('googtrans');
-    if (isEn) {
-      langToggle.classList.add('is-en');
-      optFr.classList.remove('active');
-      optEn.classList.add('active');
+  if (navigator.onLine === false) {
+    hideLangSelector();
+  } else {
+    setTimeout(() => {
+      if (!window.__echoGtReady && (typeof window.google === 'undefined' || !window.google.translate)) {
+        hideLangSelector();
+      }
+    }, 8000);
+  }
+
+  const langSelect = document.getElementById('lang-select');
+  if (langSelect) {
+    const cookieMatch = document.cookie.match(/googtrans=\/fr\/([a-zA-Z-]+)/);
+    const hashMatch = window.location.hash.match(/googtrans\(fr\|([a-zA-Z-]+)\)/);
+    const detectedLang = (hashMatch && hashMatch[1]) || (cookieMatch && cookieMatch[1]) || 'fr';
+    if (SUPPORTED_LANGS.includes(detectedLang)) {
+      langSelect.value = detectedLang;
     }
 
-    langToggle.addEventListener('click', () => {
-      const currentlyEn = langToggle.classList.contains('is-en');
-      if (!currentlyEn) {
-        // Switch to EN
-        document.cookie = "googtrans=/fr/en; path=/";
-        if (location.hostname) {
-          document.cookie = "googtrans=/fr/en; domain=" + location.hostname + "; path=/";
-        }
-        window.location.hash = "#googtrans(fr|en)";
-        window.location.reload();
-      } else {
-        // Switch to FR
-        document.cookie = "googtrans=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;";
-        document.cookie = "googtrans=; expires=Thu, 01 Jan 1970 00:00:00 UTC;";
+    langSelect.addEventListener('change', () => {
+      const targetLang = langSelect.value;
+      if (targetLang === 'fr') {
+        document.cookie = 'googtrans=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
+        document.cookie = 'googtrans=; expires=Thu, 01 Jan 1970 00:00:00 UTC;';
         if (location.hostname) {
           const hostParts = location.hostname.split('.');
           for (let i = 0; i < hostParts.length; i++) {
             const domain = hostParts.slice(i).join('.');
-            document.cookie = "googtrans=; expires=Thu, 01 Jan 1970 00:00:00 UTC; domain=" + domain + "; path=/;";
-            document.cookie = "googtrans=; expires=Thu, 01 Jan 1970 00:00:00 UTC; domain=." + domain + "; path=/;";
+            document.cookie = 'googtrans=; expires=Thu, 01 Jan 1970 00:00:00 UTC; domain=' + domain + '; path=/;';
+            document.cookie = 'googtrans=; expires=Thu, 01 Jan 1970 00:00:00 UTC; domain=.' + domain + '; path=/;';
           }
         }
         // Force URL without hash to clear Google Translate state completely
         window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+        window.location.reload();
+      } else if (SUPPORTED_LANGS.includes(targetLang)) {
+        document.cookie = `googtrans=/fr/${targetLang}; path=/`;
+        if (location.hostname) {
+          document.cookie = `googtrans=/fr/${targetLang}; domain=${location.hostname}; path=/`;
+        }
+        window.location.hash = '#googtrans(fr|' + targetLang + ')';
         window.location.reload();
       }
     });

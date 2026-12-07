@@ -3,13 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-version.sh
-# VERSION : 6.18.16.1
+# VERSION : 6.37.0.1
 # AUTEUR : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : Afficher la version et l'état de versioning du framework ECHO
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Switched CLI help, errors, and output labels to English.
 # 6.18.16.1: Décodage des préfixes linux: et wsl2: de echo_deploy_script_version avec rétrocompatibilité Hyper-V.
 # 6.7.2.1: Création du script echo-version.sh affichant la version et l'état de versioning ECHO.
 
@@ -46,12 +47,12 @@ usage() {
     cat <<'EOF'
 Usage: echo-version.sh [OPTION]
 
-Affiche la version et l'état de versioning du framework ECHO.
+Display the version and versioning status of the ECHO framework.
 
 Options:
-  -s, --short   Affiche uniquement le numéro de version brut
-  --json        Affiche les informations au format JSON
-  -h, --help    Affiche cette aide et quitte
+  -s, --short   Display only the raw version number
+  --json        Display version information in JSON format
+  -h, --help    Display this help message and exit
 EOF
 }
 
@@ -99,7 +100,7 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         *)
-            echo "Erreur : option inconnue '$1'. Utilisez --help pour l'aide." >&2
+            echo "Error: unknown option '$1'. Use --help for usage." >&2
             exit 1
             ;;
     esac
@@ -154,7 +155,7 @@ fi
 case "$OUTPUT_MODE" in
     short)
         if [ -z "$version" ]; then
-            echo "Erreur : version ECHO introuvable." >&2
+            echo "Error: ECHO version not found." >&2
             exit 1
         fi
         printf '%s\n' "$version"
@@ -173,42 +174,42 @@ case "$OUTPUT_MODE" in
     default)
         if [ -n "$version" ]; then
             if [ "$version_source" = "repo" ]; then
-                printf 'ECHO : %s (dépôt local)\n' "$version"
+                printf 'ECHO: %s (local repo)\n' "$version"
             else
-                printf 'ECHO : %s\n' "$version"
+                printf 'ECHO: %s\n' "$version"
             fi
         else
-            printf 'ECHO : inconnue\n'
+            printf 'ECHO: unknown\n'
         fi
 
         if [ -n "$branch" ]; then
-            printf 'Branche : %s\n' "$branch"
+            printf 'Branch: %s\n' "$branch"
         fi
         if [ -n "$ui_version" ]; then
-            printf 'UI : %s\n' "$ui_version"
+            printf 'UI: %s\n' "$ui_version"
         fi
         if [ -n "$commit" ]; then
             if [ -n "$commit_subject" ]; then
-                printf 'Commit : %s (%s)\n' "$commit" "$commit_subject"
+                printf 'Commit: %s (%s)\n' "$commit" "$commit_subject"
             else
-                printf 'Commit : %s\n' "$commit"
+                printf 'Commit: %s\n' "$commit"
             fi
         fi
         if [ -n "$deploy_script_version" ]; then
             case "$deploy_script_version" in
                 linux:*)
-                    printf 'Script Linux : %s\n' "${deploy_script_version#linux:}"
+                    printf 'Linux Script: %s\n' "${deploy_script_version#linux:}"
                     ;;
                 wsl2:*)
-                    printf 'Script WSL2 : %s\n' "${deploy_script_version#wsl2:}"
+                    printf 'WSL2 Script: %s\n' "${deploy_script_version#wsl2:}"
                     ;;
                 *)
-                    printf 'Script Hyper-V : %s\n' "$deploy_script_version"
+                    printf 'Hyper-V Script: %s\n' "$deploy_script_version"
                     ;;
             esac
         fi
         if [ "$version_source" = "installed" ] && [ -n "$source_version" ] && [ "$source_version" != "$version" ]; then
-            printf 'Attention : version source (%s) différente de la version installée (%s).\n' "$source_version" "$version"
+            printf 'Warning: source version (%s) differs from installed version (%s).\n' "$source_version" "$version"
         fi
         ;;
 esac

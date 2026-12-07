@@ -1,11 +1,11 @@
 ---
 domain_id: codex_management
-version: 6.36.1.1
-updated_at: 2026-12-06
+version: 6.37.0.1
+updated_at: 2026-12-07
 name: Gestionnaire Documentaire & Versionnement Git (ECHO Codex)
 description: Création, édition directe ou assistée, gestion d'arborescence (dossiers, déplacement/renommage), transferts inter-workspaces sécurisés, suppression contrôlée, lecture paginée/historique, recherche récursive/temporelle et versionnement Git sur main, plans, generated et sandbox.
 tools: [create_codex, edit_codex, create_codex_directory, move_codex, transfer_codex, delete_codex, read_codex, restore_codex, search_codex, summarize_codex, list_codex, list_other_chats_ids, history_codex, open_codex_ui]
-keywords: [codex, codex_main, document, fichier, git, commit, version, diff, workspace, plans, generated, sandbox, multi_chat, target_chat_id, source_chat_id, read_only, urn, binary, is_binary, binary_content_omitted, pagination, has_more, next_start_line, dossier, repertoire, mkdir, sous_dossier, rename, renommer, deplacer, copier, promouvoir, recursive, overwrite, files, browserviews, skipped_entries, concurrent_modification_conflict, file_too_large_for_assisted_edit, output_truncated_max_tokens, truncated_lines]
+keywords: [codex, codex_main, document, file, fichier, git, commit, version, diff, workspace, plans, generated, sandbox, multi_chat, target_chat_id, source_chat_id, read_only, urn, binary, is_binary, binary_content_omitted, pagination, has_more, next_start_line, folder, directory, dossier, repertoire, mkdir, sous_dossier, rename, move, copy, promote, restore, history, search, list, transfer, delete, renommer, deplacer, copier, promouvoir, recursive, overwrite, files, browserviews, skipped_entries, concurrent_modification_conflict, file_too_large_for_assisted_edit, output_truncated_max_tokens, truncated_lines]
 ---
 
 # MANUEL OPÉRATIONNEL : ECHO CODEX (`codex_management`)

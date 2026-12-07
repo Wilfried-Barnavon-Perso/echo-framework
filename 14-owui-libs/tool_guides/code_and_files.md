@@ -1,11 +1,11 @@
 ---
 domain_id: code_and_files
-version: 6.36.1.1
-updated_at: 2026-12-06
+version: 6.37.0.1
+updated_at: 2026-12-07
 name: Registre Unifié, Explorateur de l'Espace Personnel & Sandbox d'Exécution de Code
 description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Sonde Sémantique, Multimédia, Image, Hash), exécution isolée de scripts Codex sandbox (.py / .js / .sh) et pilotage des terminaux interactifs Local/SSH (manage_terminal).
 tools: [query_registry, read_raw_file_content, semantic_probe, read_multimedia_file, show_image_to_user, get_file_metadata, calculate_file_hashes, code_executor, control_sandbox_execution, manage_terminal]
-keywords: [registre, fichier, file, code, python, node, javascript, bash, shell_script, shell, sandbox, ssh, terminal, certificat, echo_monitor, fastapi, websocket, expose_app, server, uds, image, pdf, audio, video, multimedia, hash, sha256, plans, generated, browserviews]
+keywords: [registry, registre, file, fichier, code, execute, python, node, javascript, bash, shell_script, shell, sandbox, ssh, terminal, certificate, certificat, echo_monitor, fastapi, websocket, expose_app, server, uds, image, pdf, audio, video, multimedia, hash, sha256, metadata, probe, plans, generated, browserviews]
 ---
 
 # MANUEL OPÉRATIONNEL : REGISTRE UNIFIÉ, FICHIERS & SANDBOX DE CODE (`code_and_files`)

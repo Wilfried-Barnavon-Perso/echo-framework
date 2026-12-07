@@ -3,16 +3,16 @@
 """
 title: ECHO Session Clone & Migration Engine
 author: Wilfried BARNAVON
-version: 6.36.6.1
+version: 6.37.0.1
 description: Moteur partagé de duplication atomique des conteneurs de session ECHO (Clone, Fork et Migration).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des messages de progression de sync_cloned_session.
 # 6.36.6.1: Purge de turn_thinking_boost lors du clonage, fork partiel et reprise de session.
 # 6.24.6.1: Purge des ressources volatiles 'terminal' lors du clonage, fork partiel ou reprise de session.
 # 6.21.12.1: Élagage des bornes context_checkpoint via prune_checkpoint_payload(cutoff_ts, live_msg_ids) dans sync_cloned_session.
 # 6.18.23.1: Durcissement SQLite WAL/NORMAL/busy_timeout via echo_db_schema.open_db(..., require_version=False) et réapplication WAL post-backup sur new_db dans backup_session_db.
-# 6.14.2.2: Retrait du ré-ancrage obsolète de echo_settings['wm_state'] dans reassign_session_ids et inclusion de tools_output/ dans duplicate_session_domains et _prune_domain_files_to_cutoff.
 
 from contextlib import closing
 import asyncio
@@ -41,6 +41,7 @@ from echo_constants import (
     is_codex_workspace_versioned,
     prune_checkpoint_payload,
 )
+import echo_i18n
 from echo_db_schema import open_db
 from echo_paths import format_codex_storage_path, get_echo_session_path, sanitize_echo_id
 from echo_session_gc import (
@@ -884,18 +885,22 @@ def sync_cloned_session(
     progress_cb: Optional[Callable[[int, str], None]] = None,
     live_msg_ids: Optional[Set[str]] = None,
     forked_from_msg_id: Optional[str] = None,
+    lang: Optional[str] = None,
 ) -> Tuple[Optional[int], bool]:
     """Synchronise un clone ou fork de session (utilisé par echo_chat_cloned_event).
     1. Copie session.db et élague l'historique à l'état du message cloné (forked_msg_id).
     2. Duplique les répertoires de l'Espace Utilisateur limités à cutoff_ts (et restaure Git Codex).
     3. Réajuste chat_id (orig_cid -> new_cid) dans SQLite et sur le système de fichiers.
     Retourne (cutoff_ts, is_partial_fork)."""
+    eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
     target_fork_id = forked_msg_id or forked_from_msg_id
     orig_db = get_echo_session_path(user_id, orig_cid, "db")
     new_db = get_echo_session_path(user_id, new_cid, "db")
 
     if progress_cb:
-        progress_cb(20, "📋 Copie de la base SQLite et analyse du point de fork...")
+        progress_cb(
+            20, echo_i18n.t("echo.lib.session_clone.step_sqlite", eff_lang)
+        )
 
     if not backup_session_db(orig_db, new_db):
         return None, False
@@ -968,7 +973,9 @@ def sync_cloned_session(
         conn.commit()
 
     if progress_cb:
-        progress_cb(55, "📁 Copie de l'Espace Utilisateur et alignement du Codex Git...")
+        progress_cb(
+            55, echo_i18n.t("echo.lib.session_clone.step_domains", eff_lang)
+        )
 
     duplicate_session_domains(
         user_id,
@@ -982,7 +989,9 @@ def sync_cloned_session(
     )
 
     if progress_cb:
-        progress_cb(75, "🔗 Réajustement des identifiants de session...")
+        progress_cb(
+            75, echo_i18n.t("echo.lib.session_clone.step_reassign", eff_lang)
+        )
 
     with closing(open_db(new_db, require_version=False, timeout=15.0)) as conn:
         conn.row_factory = sqlite3.Row

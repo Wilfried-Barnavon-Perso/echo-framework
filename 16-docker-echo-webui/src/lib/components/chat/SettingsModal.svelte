@@ -179,9 +179,9 @@
 		},
 		{
 			id: 'llm_auth',
-			titleKey: 'settings.personal.llm_auth.title',
-			title: $i18n.t('settings.personal.llm_auth.title'),
-			searchPrefixes: ['settings.personal.llm_auth.']
+			titleKey: 'echo.llm_auth.title',
+			title: $i18n.t('echo.llm_auth.title'),
+			searchPrefixes: ['echo.llm_auth.']
 		},
 		{
 			id: 'about',
@@ -498,7 +498,7 @@
 								}}
 							>
 								<LockClosed className="size-3.5" strokeWidth="2" />
-								<span>{$i18n.t('settings.personal.llm_auth.title')}</span>
+								<span>{$i18n.t('echo.llm_auth.title')}</span>
 							</button>
 						{:else if tabId === 'about'}
 							<button

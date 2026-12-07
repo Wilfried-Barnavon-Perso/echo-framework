@@ -1,10 +1,10 @@
-﻿# Copyright (c) 2025-2026 Wilfried BARNAVON
+# Copyright (c) 2025-2026 Wilfried BARNAVON
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT DE DÉPLOIEMENT : ARCHITECTURE "ECHO V6 INFRASTRUCTURE"
 # ==============================================================================
-# VERSION : 6.18.12.1
-# DATE    : 2026-11-22
+# VERSION : 6.37.0.1
+# DATE    : 2026-12-07
 # AUTHOR         : Wilfried BARNAVON
 # ==============================================================================
 #
@@ -31,11 +31,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Added configurable $KeyboardLayout/$VmLocale/$VmTimezone cloud-init variables and switched CLI prompts/logs to English.
 # 6.18.12.1: Bascule de l'IP statique VM ($STATIC_IP_CIDR) de 192.168.118.101/24 vers 192.168.118.100/24.
 # 6.18.11.1: Bascule de la branche par défaut de dev_v6 vers dev.
 # 6.6.27.1: Retrait du port 8000 (MCP Broker interne uniquement) de $DNAT_PORTS_TCP.
 # 6.6.26.1: Portage architecture réseau interne portable (vSwitch ECHO-Internal, ECHO-NAT, IP .101, DNAT optionnel désactivé) et idempotence VM.
-# 6.5.1.2: 3 niveaux RAM a 8192 Mo (priorite 50), snapshots auto desactives et hostname majeur + branche normalisee.
 
 # --- CONFIGURATION RESEAU INTERNE & DNAT (HYPER-V) ---
 $SwitchName = "ECHO-Internal"
@@ -61,10 +61,15 @@ $RAMStartup = 8192MB
 $BRANCHE = "dev"
 #$BRANCHE = "main"
 
+# --- LOCALE, KEYBOARD & TIMEZONE (CLOUD-INIT) ---
+$KeyboardLayout = "fr"
+$VmLocale = "fr_FR.UTF-8"
+$VmTimezone = "Europe/Paris"
+
 function Pause-OnError {
   param([string]$Message)
-  Write-Error "❌ ERREUR CRITIQUE : $Message"
-  Write-Host "Appuyez sur Entrée pour quitter..." -ForegroundColor Red
+  Write-Error "❌ CRITICAL ERROR: $Message"
+  Write-Host "Press Enter to exit..." -ForegroundColor Red
   Read-Host
   Exit 1
 }
@@ -76,7 +81,7 @@ function Measure-DiskIOPS {
     [double]$DurationSec = 1.5,
     [int]$BlockSize = 8192
   )
-  Write-Host "⏱️  Mesure de la performance disque hors-cache (8 Ko WriteThrough)..." -ForegroundColor Cyan
+  Write-Host "⏱️  Benchmarking uncached disk performance (8 KB WriteThrough)..." -ForegroundColor Cyan
   if (-not (Test-Path $TargetDir)) { New-Item -Path $TargetDir -ItemType Directory -Force | Out-Null }
   $TestFile = Join-Path $TargetDir "__echo_qos_bench_$([Guid]::NewGuid()).tmp"
   $Buffer = New-Object byte[] $BlockSize
@@ -102,7 +107,7 @@ function Measure-DiskIOPS {
   $ElapsedSec = $Sw.ElapsedMilliseconds / 1000
   $MeasuredIOPS = if ($ElapsedSec -gt 0) { [math]::Round($Count / $ElapsedSec) } else { 5000 }
   $MeasuredThroughput = [math]::Round(($Count * $BlockSize) / (1MB * $ElapsedSec), 1)
-  Write-Host "   📊 Performance brute mesurée : $MeasuredIOPS IOPS (~$MeasuredThroughput Mo/s)" -ForegroundColor Green
+  Write-Host "   📊 Raw measured performance: $MeasuredIOPS IOPS (~$MeasuredThroughput MB/s)" -ForegroundColor Green
   return [Math]::Max(1000, $MeasuredIOPS)
 }
 
@@ -120,29 +125,29 @@ function Initialize-EchoHostNetwork {
     [string]$ExternalDnatIP
   )
 
-  Write-Host "🌐 Initialisation de l'infrastructure réseau hôte (vSwitch + WinNAT)..." -ForegroundColor Cyan
+  Write-Host "🌐 Initializing host network infrastructure (vSwitch + WinNAT)..." -ForegroundColor Cyan
 
   # 1. Commutateur virtuel interne
   $existingSwitch = Get-VMSwitch -Name $SwitchName -ErrorAction SilentlyContinue
   if (-not $existingSwitch) {
-    Write-Host "   🔨 Création du vSwitch interne '$SwitchName'..." -ForegroundColor Yellow
+    Write-Host "   🔨 Creating internal vSwitch '$SwitchName'..." -ForegroundColor Yellow
     New-VMSwitch -Name $SwitchName -SwitchType Internal | Out-Null
   }
   elseif ($existingSwitch.SwitchType -ne 'Internal') {
-    throw "Le commutateur '$SwitchName' existe déjà mais n'est pas de type Internal ($($existingSwitch.SwitchType))."
+    throw "Switch '$SwitchName' already exists but is not of type Internal ($($existingSwitch.SwitchType))."
   }
   else {
-    Write-Host "   ✅ vSwitch interne '$SwitchName' déjà présent." -ForegroundColor Green
+    Write-Host "   ✅ Internal vSwitch '$SwitchName' already present." -ForegroundColor Green
   }
 
   # 2. IP Passerelle hôte sur le vSwitch interne + profil Private (autorise ICMP/diagnostic)
   $intAdapter = Get-NetAdapter -InterfaceAlias "vEthernet ($SwitchName)" -ErrorAction Stop
   if (-not (Get-NetIPAddress -InterfaceIndex $intAdapter.InterfaceIndex -AddressFamily IPv4 -IPAddress $GatewayIP -ErrorAction SilentlyContinue)) {
-    Write-Host "   📌 Assignation IP passerelle hôte : $GatewayIP/24" -ForegroundColor Yellow
+    Write-Host "   📌 Assigning host gateway IP: $GatewayIP/24" -ForegroundColor Yellow
     New-NetIPAddress -InterfaceIndex $intAdapter.InterfaceIndex -IPAddress $GatewayIP -PrefixLength 24 -ErrorAction Stop | Out-Null
   }
   else {
-    Write-Host "   ✅ Passerelle hôte $GatewayIP/24 déjà active." -ForegroundColor Green
+    Write-Host "   ✅ Host gateway $GatewayIP/24 already active." -ForegroundColor Green
   }
   Set-NetConnectionProfile -InterfaceIndex $intAdapter.InterfaceIndex -NetworkCategory Private -ErrorAction SilentlyContinue
 
@@ -150,13 +155,13 @@ function Initialize-EchoHostNetwork {
   if (-not [string]::IsNullOrWhiteSpace($ExternalDnatIP)) {
     $existingExtIP = Get-NetIPAddress -AddressFamily IPv4 -IPAddress $ExternalDnatIP -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($existingExtIP) {
-      Write-Host "   ✅ IP externe dédiée $ExternalDnatIP déjà active sur '$($existingExtIP.InterfaceAlias)'." -ForegroundColor Green
+      Write-Host "   ✅ Dedicated external IP $ExternalDnatIP already active on '$($existingExtIP.InterfaceAlias)'." -ForegroundColor Green
     }
     else {
       $defaultRoute = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
       Sort-Object RouteMetric | Select-Object -First 1
       if (-not $defaultRoute) {
-        throw "Impossible de détecter l'interface réseau externe active (route 0.0.0.0/0 introuvable)."
+        throw "Unable to detect active external network interface (0.0.0.0/0 route not found)."
       }
       $extIdx = $defaultRoute.InterfaceIndex
       $extAlias = $defaultRoute.InterfaceAlias
@@ -167,11 +172,11 @@ function Initialize-EchoHostNetwork {
 
       if ($ipIf.Dhcp -eq 'Enabled') {
         if (-not $mainIPObj) {
-          throw "Impossible de capturer l'IP DHCP actuelle sur '$extAlias' avant ajout de '$ExternalDnatIP'."
+          throw "Unable to capture current DHCP IP on '$extAlias' before adding '$ExternalDnatIP'."
         }
         $gw = $defaultRoute.NextHop
         $dnsList = (Get-DnsClientServerAddress -InterfaceIndex $extIdx -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses
-        Write-Host "   📌 Bascule de '$extAlias' en statique ($($mainIPObj.IPAddress)/$prefixLen) + IP secondaire $ExternalDnatIP..." -ForegroundColor Yellow
+        Write-Host "   📌 Switching '$extAlias' to static ($($mainIPObj.IPAddress)/$prefixLen) + secondary IP $ExternalDnatIP..." -ForegroundColor Yellow
         Set-NetIPInterface -InterfaceIndex $extIdx -AddressFamily IPv4 -Dhcp Disabled
         Remove-NetIPAddress -InterfaceIndex $extIdx -AddressFamily IPv4 -Confirm:$false -ErrorAction SilentlyContinue
         Remove-NetRoute -InterfaceIndex $extIdx -AddressFamily IPv4 -DestinationPrefix "0.0.0.0/0" -Confirm:$false -ErrorAction SilentlyContinue
@@ -181,7 +186,7 @@ function Initialize-EchoHostNetwork {
         }
       }
       else {
-        Write-Host "   📌 Ajout de l'IP secondaire $ExternalDnatIP/$prefixLen sur '$extAlias'..." -ForegroundColor Yellow
+        Write-Host "   📌 Adding secondary IP $ExternalDnatIP/$prefixLen on '$extAlias'..." -ForegroundColor Yellow
       }
       New-NetIPAddress -InterfaceIndex $extIdx -IPAddress $ExternalDnatIP -PrefixLength $prefixLen -SkipAsSource $true -ErrorAction Stop | Out-Null
     }
@@ -191,26 +196,26 @@ function Initialize-EchoHostNetwork {
   $existingNat = Get-NetNat | Where-Object { $_.InternalIPInterfaceAddressPrefix -eq $InternalSubnet } | Select-Object -First 1
   if ($existingNat) {
     $activeNatName = $existingNat.Name
-    Write-Host "   ✅ NetNat '$activeNatName' déjà actif pour $InternalSubnet." -ForegroundColor Green
+    Write-Host "   ✅ NetNat '$activeNatName' already active for $InternalSubnet." -ForegroundColor Green
   }
   else {
     $otherNats = @(Get-NetNat -ErrorAction SilentlyContinue)
     if ($otherNats.Count -gt 0) {
-      Write-Warning "⚠️  Windows n'autorise qu'un seul NetNat. Existant détecté : '$($otherNats[0].Name)' ($($otherNats[0].InternalIPInterfaceAddressPrefix))."
-      $confirm = Read-Host "Voulez-vous remplacer ce NetNat existant par '$NatName' ($InternalSubnet) ? (o/N)"
-      if ($confirm -notin @('o', 'O', 'y', 'Y')) {
-        throw "NetNat conflictuel conservé par choix utilisateur."
+      Write-Warning "⚠️  Windows allows only one NetNat. Existing detected: '$($otherNats[0].Name)' ($($otherNats[0].InternalIPInterfaceAddressPrefix))."
+      $confirm = Read-Host "Replace this existing NetNat with '$NatName' ($InternalSubnet)? (y/N)"
+      if ($confirm -notmatch '^[yY]$') {
+        throw "Conflicting NetNat kept by user choice."
       }
       $otherNats | Remove-NetNat -Confirm:$false
     }
     New-NetNat -Name $NatName -InternalIPInterfaceAddressPrefix $InternalSubnet -ErrorAction Stop | Out-Null
     $activeNatName = $NatName
-    Write-Host "   ✅ NetNat '$activeNatName' créé ($InternalSubnet)." -ForegroundColor Green
+    Write-Host "   ✅ NetNat '$activeNatName' created ($InternalSubnet)." -ForegroundColor Green
   }
 
   # 5. Mappings DNAT & Pare-feu Windows (protégé contre l'écrasement multi-VM)
   if ($EnableDnat) {
-    Write-Host "   🔀 Vérification des redirections DNAT (0.0.0.0 -> $VmIP)..." -ForegroundColor Cyan
+    Write-Host "   🔀 Checking DNAT port mappings (0.0.0.0 -> $VmIP)..." -ForegroundColor Cyan
     $existingMappings = @(Get-NetNatStaticMapping -NatName $activeNatName -ErrorAction SilentlyContinue)
     foreach ($port in $DnatPortsTcp) {
       $currentMap = $existingMappings | Where-Object { $_.ExternalPort -eq $port -and $_.Protocol -eq 'TCP' } | Select-Object -First 1
@@ -219,7 +224,7 @@ function Initialize-EchoHostNetwork {
           continue
         }
         elseif ($currentMap.InternalIPAddress -ne $VmIP) {
-          Write-Warning "   ⚠️  Port TCP $port déjà mappé vers une autre VM ($($currentMap.InternalIPAddress)), conservé (anti-collision multi-VM)."
+          Write-Warning "   ⚠️  TCP port $port already mapped to another VM ($($currentMap.InternalIPAddress)), preserved (multi-VM anti-collision)."
           continue
         }
         else {
@@ -231,7 +236,7 @@ function Initialize-EchoHostNetwork {
         -InternalIPAddress $VmIP -InternalPort $port -ErrorAction Stop | Out-Null
       Write-Host "      + TCP $port : 0.0.0.0:$port -> ${VmIP}:$port" -ForegroundColor Gray
     }
-    Write-Host "   ✅ Redirections DNAT vérifiées." -ForegroundColor Green
+    Write-Host "   ✅ DNAT port mappings verified." -ForegroundColor Green
 
     $targetLocalAddr = if ([string]::IsNullOrWhiteSpace($ExternalDnatIP)) { "Any" } else { $ExternalDnatIP }
     $fwRule = Get-NetFirewallRule -Name $FwRuleName -ErrorAction SilentlyContinue
@@ -249,14 +254,14 @@ function Initialize-EchoHostNetwork {
       if ($fwRule) { Remove-NetFirewallRule -Name $FwRuleName -ErrorAction SilentlyContinue }
       New-NetFirewallRule -Name $FwRuleName -DisplayName "ECHO DNAT Inbound Services" `
         -Direction Inbound -Protocol TCP -LocalAddress $targetLocalAddr -LocalPort $DnatPortsTcp -Profile Any -Action Allow | Out-Null
-      Write-Host "   🛡️  Règle Pare-feu '$FwRuleName' appliquée (LocalAddress: $targetLocalAddr)." -ForegroundColor Green
+      Write-Host "   🛡️  Firewall rule '$FwRuleName' applied (LocalAddress: $targetLocalAddr)." -ForegroundColor Green
     }
     else {
-      Write-Host "   ✅ Règle Pare-feu '$FwRuleName' déjà conforme." -ForegroundColor Green
+      Write-Host "   ✅ Firewall rule '$FwRuleName' already compliant." -ForegroundColor Green
     }
   }
   else {
-    Write-Host "   ℹ️  DNAT désactivé (`$ENABLE_DNAT = `$false) : VM accessible sur le réseau interne $VmIP." -ForegroundColor Gray
+    Write-Host "   ℹ️  DNAT disabled (`$ENABLE_DNAT = `$false): VM reachable on internal network $VmIP." -ForegroundColor Gray
   }
 }
 
@@ -266,8 +271,8 @@ function Show-EchoAccessSummary {
     [string]$ExternalDnatIP,
     [bool]$EnableDnat
   )
-  Write-Host "`n📡 Accès ECHO :" -ForegroundColor Cyan
-  Write-Host "   • Depuis cet hôte Windows : http://${VmIP}:3000  (Admin: http://${VmIP}:3001 | SSH: ssh echo@$VmIP)"
+  Write-Host "`n📡 ECHO Access:" -ForegroundColor Cyan
+  Write-Host "   • From this Windows host : http://${VmIP}:3000  (Admin: http://${VmIP}:3001 | SSH: ssh echo@$VmIP)"
   if ($EnableDnat) {
     $lanTarget = $ExternalDnatIP
     if ([string]::IsNullOrWhiteSpace($lanTarget)) {
@@ -279,13 +284,13 @@ function Show-EchoAccessSummary {
       }
     }
     if ($lanTarget) {
-      Write-Host "   • Depuis le LAN / Box     : https://$lanTarget  (ou http://${lanTarget}:3000)"
+      Write-Host "   • From LAN / Router      : https://$lanTarget  (or http://${lanTarget}:3000)"
     }
   }
 }
 
 # --- 1. INITIALISATION & VERSIONING ---
-$SCRIPT_VERSION = "6.6.27.1"
+$SCRIPT_VERSION = "6.37.0.1"
 $ScriptDir = $PSScriptRoot
 Set-Location -Path $ScriptDir
 $VersionFile = "$ScriptDir\VERSION"
@@ -295,7 +300,7 @@ Write-Host "=========================================================="
 
 # Vérification Stricte du Fichier VERSION
 if (-not (Test-Path $VersionFile)) {
-  Pause-OnError "Fichier 'VERSION' introuvable à la racine ($VersionFile). Requis pour la stack."
+  Pause-OnError "'VERSION' file not found at root ($VersionFile). Required for the stack."
 }
 
 # Lecture et Nettoyage de la version
@@ -303,7 +308,7 @@ $RAW_VERSION = (Get-Content -Path $VersionFile -Raw).Trim()
 $ECHO_VERSION = $RAW_VERSION -replace "^v", ""
 
 if ($ECHO_VERSION -notmatch "^\d+\.\d+\.\d+") {
-  Write-Warning "⚠️   Format de version atypique détecté : $ECHO_VERSION (Attendu: X.Y.Z)"
+  Write-Warning "⚠️  Unexpected version format detected: $ECHO_VERSION (Expected: X.Y.Z)"
 }
 
 Write-Host "📦 Stack Target    : v$ECHO_VERSION" -ForegroundColor Green
@@ -345,23 +350,23 @@ try {
     -ExternalDnatIP $EXTERNAL_DNAT_IP
 }
 catch {
-  Pause-OnError "Echec configuration réseau hôte : $_"
+  Pause-OnError "Host network configuration failed: $_"
 }
 
 # --- 3C. VERIFICATION IDEMPOTENTE DE LA VM ---
 $existingVM = Get-VM -Name $VMName -ErrorAction SilentlyContinue
 if ($existingVM) {
-  Write-Host "✅ La VM '$VMName' existe déjà. Synchronisation du commutateur réseau..." -ForegroundColor Green
+  Write-Host "✅ VM '$VMName' already exists. Synchronizing network switch..." -ForegroundColor Green
   Get-VMNetworkAdapter -VMName $VMName | Where-Object { $_.SwitchName -ne $SwitchName } | ForEach-Object {
     $_ | Connect-VMNetworkAdapter -SwitchName $SwitchName
-    Write-Host "   🔌 Carte réseau reconnectée sur '$SwitchName'." -ForegroundColor Cyan
+    Write-Host "   🔌 Network adapter reconnected to '$SwitchName'." -ForegroundColor Cyan
   }
   Show-EchoAccessSummary -VmIP $VM_IP -ExternalDnatIP $EXTERNAL_DNAT_IP -EnableDnat $ENABLE_DNAT
   Exit 0
 }
 
 # --- 4. PREPARATION ET ENCODAGE DU PACK SOURCE (ZIP) ---
-Write-Host "📦 Création de l'archive source..." -ForegroundColor Cyan
+Write-Host "📦 Creating source archive..." -ForegroundColor Cyan
 
 $TempZipPath = "$env:TEMP\echo-framework-source-$([Guid]::NewGuid()).zip"
 
@@ -381,16 +386,16 @@ try {
   # Get-ChildItem est utilise pour filtrer avant de passer a Compress-Archive qui gere mal les exclusions recursives complexes par defaut
   Get-ChildItem -Path $ScriptDir -Exclude $Exclusions | Compress-Archive -DestinationPath $TempZipPath -CompressionLevel Optimal -Force
 
-  if (-not (Test-Path $TempZipPath)) { throw "Le fichier ZIP n'a pas été créé." }
+  if (-not (Test-Path $TempZipPath)) { throw "ZIP file was not created." }
 
   $ZipSize = (Get-Item $TempZipPath).Length / 1MB
-  Write-Host "   ✅ Archive créée : $([Math]::Round($ZipSize, 2)) MB"
+  Write-Host "   ✅ Archive created: $([Math]::Round($ZipSize, 2)) MB"
 
   # On ne fait plus d'encodage Base64 ici car le YAML rejette les lignes trop longues.
   # Le ZIP sera copié directement sur le disque Seed (CIDATA).
 }
 catch {
-  Pause-OnError "Echec lors de la création de l'archive ZIP : $_ "
+  Pause-OnError "Failed to create ZIP archive: $_"
 }
 
 # --- 5. GENERATION BLOC WRITE_FILES (CLOUD-INIT) ---
@@ -415,9 +420,10 @@ $UserData = @"
 #cloud-config
 autoinstall:
   version: 1
-  locale: fr_FR.UTF-8
+  locale: $VmLocale
   keyboard:
-    layout: fr
+    layout: $KeyboardLayout
+  timezone: $VmTimezone
   identity:
     hostname: $AutoHostname
     password: '$HashPassword'
@@ -514,13 +520,13 @@ New-Item -Path "${DriveLetter}vendor-data" -ItemType File | Out-Null
 
 # Copie de l'archive ZIP directement sur le disque Seed
 Copy-Item -Path $TempZipPath -Destination "${DriveLetter}source.zip" -Force
-Write-Host "   📦 Archive source.zip copiée sur le disque Seed."
+Write-Host "   📦 Archive source.zip copied to Seed disk."
 
 Start-Sleep -Seconds 2
 Dismount-VHD -Path $SeedPath
 
 # Construction VM (exécutée uniquement si la VM n'existait pas à l'étape 3C)
-Write-Host "🔨 Création de la VM Hyper-V : $VMName"
+Write-Host "🔨 Creating Hyper-V VM: $VMName"
 
 New-VM -Name $VMName -MemoryStartupBytes $RAMStartup -Generation 2 -SwitchName $SwitchName -NoVHD
 
@@ -544,12 +550,12 @@ $PowerClamped = [math]::Min(16, [math]::Max(9, $Power)) # Bornes de sécurité :
 $TargetIOPS = [int][math]::Pow(2, $PowerClamped)
 $EffectiveRatio = [math]::Round(($TargetIOPS / $MeasuredIOPS) * 100, 1)
 
-Write-Host "   🛡️  QoS Disque : Plafond fixé à $TargetIOPS IOPS (2^$PowerClamped, ratio effectif : $EffectiveRatio% de la capacité mesurée)" -ForegroundColor Yellow
+Write-Host "   🛡️  Disk QoS: Ceiling set to $TargetIOPS IOPS (2^$PowerClamped, effective ratio: $EffectiveRatio% of measured capacity)" -ForegroundColor Yellow
 (Get-VMHardDiskDrive -VMName $VMName | Where-Object { $_.Path -eq $VHDPath }) | Set-VMHardDiskDrive -MaximumIOPS $TargetIOPS
 
 Set-VMFirmware -VMName $VMName -FirstBootDevice (Get-VMDvdDrive -VMName $VMName)
 
-Write-Host "✅ VM Prête ! Lancement..."
+Write-Host "✅ VM ready! Starting..."
 Start-VM -Name $VMName
 
 if (Test-Path $TempZipPath) { Remove-Item $TempZipPath -Force }

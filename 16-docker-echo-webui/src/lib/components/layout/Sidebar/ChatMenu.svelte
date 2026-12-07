@@ -328,7 +328,7 @@
 		if (resuming || !chatId || chatId.startsWith('local:')) return;
 		resuming = true;
 		const token = typeof localStorage !== 'undefined' ? (localStorage.token ?? '') : '';
-		const loadingId = toast.loading($i18n.t('Distilling and resuming session...'));
+		const loadingId = toast.loading($i18n.t('echo.chat_menu.distilling_resuming'));
 
 		try {
 			const res = await resumeChatInNewSession(token, chatId);
@@ -336,7 +336,7 @@
 
 			if (res.rag_report?.complete) {
 				await refreshSidebar(token);
-				toast.success($i18n.t('Session resumed in a new chat'));
+				toast.success($i18n.t('echo.chat_menu.session_resumed'));
 				await goto(`/c/${res.new_chat_id}`);
 			} else {
 				pendingResumeResult = res;
@@ -412,7 +412,7 @@
 						<circle cx="12" cy="12" r="10" />
 						<polyline points="12 6 12 12 16 14" />
 					</svg>
-					<div class="flex items-center">{$i18n.t('Schedule automation')}</div>
+					<div class="flex items-center">{$i18n.t('echo.chat_menu.schedule_automation')}</div>
 				</button>
 			{/if}
 
@@ -550,7 +550,7 @@
 						{:else}
 							<ArrowForwardIcon className="size-3.5" strokeWidth="1.5" />
 						{/if}
-						<div class="flex items-center">{$i18n.t('Resume in new chat')}</div>
+						<div class="flex items-center">{$i18n.t('echo.chat_menu.resume_in_new_chat')}</div>
 					</button>
 				{/if}
 
@@ -621,16 +621,16 @@
 
 <ConfirmDialog
 	bind:show={showIncompleteRagConfirm}
-	title={$i18n.t('Incomplete vector memory transfer')}
+	title={$i18n.t('echo.chat_menu.incomplete_rag_title')}
 	message={$i18n.t(
-		'Session vector memory transfer was incomplete ({{CLONED}}/{{ELIGIBLE}} fragments; cause: {{CAUSE}}). The summary was transferred, but older details may be missing from session search. Open the new chat anyway?',
+		'echo.chat_menu.incomplete_rag_message',
 		{
 			CLONED: String(pendingResumeResult?.rag_report?.cloned ?? 0),
 			ELIGIBLE: String(pendingResumeResult?.rag_report?.eligible ?? 0),
 			CAUSE: pendingResumeResult?.rag_report?.error ?? $i18n.t('unknown')
 		}
 	)}
-	confirmLabel={$i18n.t('Open new chat')}
+	confirmLabel={$i18n.t('echo.chat_menu.open_new_chat')}
 	on:confirm={async () => {
 		const targetId = pendingResumeResult?.new_chat_id;
 		pendingResumeResult = null;
@@ -647,7 +647,7 @@
 		await refreshSidebar(token);
 		if (title) {
 			toast.info(
-				$i18n.t('New conversation "{{TITLE}}" is available in the sidebar.', {
+				$i18n.t('echo.chat_menu.new_chat_available', {
 					TITLE: title
 				})
 			);

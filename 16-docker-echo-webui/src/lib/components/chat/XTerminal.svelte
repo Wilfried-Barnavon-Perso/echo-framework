@@ -1,5 +1,7 @@
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import { Terminal } from '@xterm/xterm';
 	import { FitAddon } from '@xterm/addon-fit';
 	import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -13,6 +15,7 @@
 	import { assignTerminalChat, openTerminalSocket } from '$lib/apis/terminal/socket';
 
 	export let connection: TerminalConnection;
+	const i18n: Writable<i18nType> = getContext('i18n');
 	export let chatId: string | null = null;
 	export let overlay = false;
 	export let active = true;
@@ -202,14 +205,14 @@
 				if (destroyed) return;
 				if (event.code === 4001 || event.code === 4003) {
 					reconnecting = false;
-					onUnavailable('Terminal access denied', 403);
-					write('\r\n[Accès à la console refusé. Vérifiez votre connexion et vos droits.]\r\n');
+					onUnavailable($i18n.t('echo.terminal_ui.access_denied'), 403);
+					write(`\r\n[${$i18n.t('echo.terminal_ui.access_denied_detail')}]\r\n`);
 					return;
 				}
 				if (event.code === 1000 || event.code === 4004) {
 					reconnecting = false;
 					onClosed();
-					write('\r\n\x1b[90m[Console close]\x1b[0m\r\n');
+					write(`\r\n\x1b[90m[${$i18n.t('echo.terminal_ui.closed')}]\x1b[0m\r\n`);
 					return;
 				}
 				reconnecting = true;
@@ -226,7 +229,7 @@
 			if (error instanceof TerminalRequestError && error.status === 404) {
 				reconnecting = false;
 				onClosed();
-				write('\x1b[90m[Console close — session expirée]\x1b[0m\r\n');
+				write(`\x1b[90m[${$i18n.t('echo.terminal_ui.closed_expired')}]\x1b[0m\r\n`);
 				return;
 			}
 			onUnavailable(
@@ -315,7 +318,7 @@
 			class="absolute top-1 right-2 z-10 rounded bg-white/90 px-2 py-1 text-xs text-gray-600 dark:bg-gray-900/90 dark:text-gray-300"
 			role="status"
 		>
-			Connexion interrompue. Reconnexion à la même console…
+			{$i18n.t('echo.terminal_ui.reconnecting')}
 		</div>
 	{/if}
 	<div

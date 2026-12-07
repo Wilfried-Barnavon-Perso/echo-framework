@@ -2,18 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # ECHO SECURE EDGE (BunkerWeb v1.6+ Autoconf)
-# VERSION : 6.36.0.1
+# VERSION : 6.37.0.2
 # ==============================================================================
 # ==============================================================================
 # Architecture Robuste (MariaDB Backend, Shared Config via Anchors)
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.2: Passage en anglais neutre des messages d'erreur HTTP BunkerWeb (403/429) sur echo-user-manager.
+# 6.37.0.1: Paramétrage dynamique de la variable d'environnement TZ=${TZ:-UTC} sur echo-auth-manager et echo-user-manager.
 # 6.36.0.1: Montée BunkerWeb v1.6.19 (OpenSSL 3.5.10, Nginx 1.30.7) et durcissement TLS 1.3 hybride PQC (SSL_PROTOCOLS="TLSv1.3", SSL_ECDH_CURVE="X25519MLKEM768:SecP384r1MLKEM1024:secp384r1").
 # 6.22.1.1: Relais dynamique X-Echo-Sso-Secret depuis echo-auth-manager sur echo-user-manager sans secret stocké dans BunkerWeb.
 # 6.21.11.1: Injection exclusive de ECHO_AUTH_ENCRYPTION_KEY et montage /opt/ECHO/owui-libs:/app/echo_libs:ro dans echo-auth-manager.
-# 6.5.3.1: Alignement du routage reverse-proxy et IPAM (.100) sur echo-webui.
-# 5.236.5.1: Déclaration du service echo-user-manager (my.${ECHO_DOMAIN}, IP .27, Forward Auth /api/verify) et extension CSP form-action.
 
 # ==============================================================================
 # 🗺️ DOMAIN-DRIVEN IPAM (PLAN D'ADRESSAGE IP STATIQUE)
@@ -226,7 +226,7 @@ services:
       echo-network:
         ipv4_address: ${ECHO_NET_MAIN_PREFIX}.24
     environment:
-      - TZ=Europe/Paris
+      - TZ=${TZ:-UTC}
       - ECHO_DOMAIN=${ECHO_DOMAIN:-localhost}
       - ECHO_SSO_SECRET=${ECHO_SSO_SECRET}
       - ECHO_AUTH_ENCRYPTION_KEY=${ECHO_AUTH_ENCRYPTION_KEY:-}
@@ -271,7 +271,7 @@ services:
       echo-network:
         ipv4_address: ${ECHO_NET_MAIN_PREFIX}.27
     environment:
-      - TZ=Europe/Paris
+      - TZ=${TZ:-UTC}
       - ECHO_DOMAIN=${ECHO_DOMAIN:-localhost}
       - ECHO_SSO_SECRET=${ECHO_SSO_SECRET}
     volumes:
@@ -304,7 +304,7 @@ services:
       - "bunkerweb.REVERSE_PROXY_SEND_TIMEOUT=600s"
       # 🛡️ ECHO AUTH : Forward Auth + SSO Secret
       - "bunkerweb.REVERSE_PROXY_AUTH_REQUEST=/api/verify"
-      - "bunkerweb.CUSTOM_CONF_SERVER_HTTP_auth-error=error_page 401 = @auth_soft_reject; error_page 403 = @api_403_reject; error_page 429 = @api_429_reject; error_page 500 501 502 503 504 = @api_5xx_reject; location @auth_soft_reject { default_type application/json; if ($$request_uri ~* ^/sw\\\\.js) { return 401 'Unauthorized'; } if ($$request_uri ~* ^/api/) { return 401 '{\"detail\":\"Unauthorized\"}'; } if ($$http_accept ~* application/json) { return 401 '{\"detail\":\"Unauthorized\"}'; } return 302 https://auth.${ECHO_DOMAIN:-localhost}/login?next=https://$$host$$request_uri; } location @api_403_reject { if ($$request_uri ~* ^/api/) { return 403 '{\"detail\":\"Action bloquée par le pare-feu (403)\"}'; } default_type text/html; return 403 '<html><body><center><h1>403 Forbidden</h1></center></body></html>'; } location @api_429_reject { if ($$request_uri ~* ^/api/) { return 429 '{\"detail\":\"Trop de requêtes (429 Rate Limit)\"}'; } default_type text/html; return 429 '<html><body><center><h1>429 Too Many Requests</h1></center></body></html>'; } location @api_5xx_reject { default_type application/json; if ($$request_uri ~* ^/api/) { return 502 '{\"detail\":\"Internal Proxy Error (502)\"}'; } return 500 '{\"detail\":\"Internal Error (500)\"}'; }"
+      - "bunkerweb.CUSTOM_CONF_SERVER_HTTP_auth-error=error_page 401 = @auth_soft_reject; error_page 403 = @api_403_reject; error_page 429 = @api_429_reject; error_page 500 501 502 503 504 = @api_5xx_reject; location @auth_soft_reject { default_type application/json; if ($$request_uri ~* ^/sw\\\\.js) { return 401 'Unauthorized'; } if ($$request_uri ~* ^/api/) { return 401 '{\"detail\":\"Unauthorized\"}'; } if ($$http_accept ~* application/json) { return 401 '{\"detail\":\"Unauthorized\"}'; } return 302 https://auth.${ECHO_DOMAIN:-localhost}/login?next=https://$$host$$request_uri; } location @api_403_reject { if ($$request_uri ~* ^/api/) { return 403 '{\"detail\":\"Action blocked by firewall (403)\"}'; } default_type text/html; return 403 '<html><body><center><h1>403 Forbidden</h1></center></body></html>'; } location @api_429_reject { if ($$request_uri ~* ^/api/) { return 429 '{\"detail\":\"Too many requests (429 Rate Limit)\"}'; } default_type text/html; return 429 '<html><body><center><h1>429 Too Many Requests</h1></center></body></html>'; } location @api_5xx_reject { default_type application/json; if ($$request_uri ~* ^/api/) { return 502 '{\"detail\":\"Internal Proxy Error (502)\"}'; } return 500 '{\"detail\":\"Internal Error (500)\"}'; }"
       - "bunkerweb.REVERSE_PROXY_AUTH_REQUEST_SET=$$webui_user $$upstream_http_x_webui_user;$$webui_name $$upstream_http_x_webui_name;$$sso_secret $$upstream_http_x_echo_sso_secret"
       - "bunkerweb.REVERSE_PROXY_HEADERS=X-Webui-User $$webui_user;X-Webui-Name $$webui_name;X-Echo-Sso-Secret $$sso_secret"
       - |

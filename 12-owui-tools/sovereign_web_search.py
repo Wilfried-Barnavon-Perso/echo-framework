@@ -3,16 +3,16 @@
 """
 title: ECHO Sovereign Web Search
 author: Wilfried BARNAVON
-version: 6.33.1.1
+version: 6.37.0.2
 description: Composant système interne : ECHO Sovereign Web Search.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.2: Internationalisation i18n (echo_i18n) des statuts utilisateur web search et deep research.
+# 6.37.0.1: Résolution dynamique de la langue par défaut dans search_web via echo_i18n (fr-FR/en-US/es-ES/de-DE/it-IT/pt-PT/all).
 # 6.33.1.1: Adoption de ECHO_MODEL_THINKING_LITERAL (défaut "MODEL_PROMETHEUS:medium") pour target_model_key dans delegate_deep_research avec renvoi vers tool_advisor.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict), warning no_result et error_code sur les 3 outils.
 # 6.23.0.1: Ajout de sub_sid, cohort_id, allowed_tools et propagation hiérarchique (parent_sid, group_id, depth+1) dans delegate_deep_research.
-# 6.18.2.1: Support JSON complet (answers/WeatherAnswer, infoboxes, engines, publishedDate, unresponsive_engines), fix language='all' et engines à espaces, ajout catégories files/movies/weather.
-# 6.7.7.1: Passage de delegate_deep_research sur tranches autonomes par tours (ECHO_AUTONOMOUS_MAX_TURNS=15, ECHO_AUTONOMOUS_TIMEOUT_SEC=300) et suppression de DEEP_RESEARCH_MAX_CALLS_DEFAULT.
 
 import httpx
 import sys
@@ -32,6 +32,31 @@ from echo_constants import (
     ECHO_USER_AGENT,
 )
 from echo_paths import sanitize_echo_id
+try:
+    from echo_i18n import (
+        BCP47_BY_LANG,
+        normalize_lang,
+        resolve_backend_lang,
+        resolve_user_locale_tz,
+        t,
+    )
+except ImportError:
+    BCP47_BY_LANG = {"fr": "fr-FR", "en": "en-US"}
+
+    def normalize_lang(raw: Optional[str], default: str = "en") -> str:
+        return default
+
+    def resolve_backend_lang(request: Any = None, user_id: Optional[str] = None, meta_vars: Optional[dict] = None) -> str:
+        return "fr"
+
+    def resolve_user_locale_tz(
+        user_id: Optional[str],
+        meta_vars: Optional[dict] = None,
+    ) -> tuple[str, str]:
+        return ("en-US", "UTC")
+
+    def t(key: str, lang: Optional[str] = None, **kwargs: Any) -> str:
+        return key
 from echo_prompts import SYS_SEARCH_STATIC
 from echo_state_manager import EchoStateManager
 from echo_subagent_hub import (
@@ -163,7 +188,11 @@ class Tools:
     ) -> dict:
         """Obtient une définition encyclopédique, biographie ou fait statique via le moteur de réponses instantanées (hors actualité)."""
         events = EchoEvents(__event_emitter__)
-        await events.status(f"🦆 DuckDuckGo Instant Answer : {query}...")
+        raw_uid = (__user__ or {}).get("id") if isinstance(__user__, dict) else None
+        uid = raw_uid if raw_uid and raw_uid != "system" else None
+        meta_vars = (__metadata__ or {}).get("variables") if isinstance(__metadata__, dict) else None
+        lang = resolve_backend_lang(user_id=uid, meta_vars=meta_vars)
+        await events.status(t("echo.tool.web_search.instant_answer", lang, query=query))
         
         url = f"https://api.duckduckgo.com/?q={query}&format=json&no_html=1&skip_disambig=1"
         headers = {"User-Agent": ECHO_USER_AGENT}
@@ -203,7 +232,7 @@ class Tools:
             'news', 'music', 'map', 'files', 'movies', 'weather'
         ]] = None,
         time_range: Optional[Literal['day', 'week', 'month', 'year']] = None,
-        language: Literal['fr-FR', 'en-US', 'all'] = "fr-FR",
+        language: Optional[Literal['fr-FR', 'en-US', 'es-ES', 'de-DE', 'it-IT', 'pt-PT', 'all']] = None,
         safesearch: int = 1,
         engines: Optional[str] = None,
         __user__: dict = {},
@@ -213,12 +242,22 @@ class Tools:
         """Exécute une recherche web rapide via le Méta-moteur de recherche et retourne des extraits et URLs (max 2 appels parallèles ; définir `time_range` pour le récent)."""
         events = EchoEvents(__event_emitter__)
         u_valves = __user__.get("valves", self.UserValves()) if __user__ else self.UserValves()
-        await events.status(f"🔍 SearxNG Deep Search : {query}...")
+        raw_uid = (__user__ or {}).get("id") if isinstance(__user__, dict) else None
+        uid = raw_uid if raw_uid and raw_uid != "system" else None
+        meta_vars = (__metadata__ or {}).get("variables") if isinstance(__metadata__, dict) else None
+        lang = resolve_backend_lang(user_id=uid, meta_vars=meta_vars)
+        await events.status(t("echo.tool.web_search.searxng_search", lang, query=query))
+
+        if not language:
+            user_locale, _ = resolve_user_locale_tz(uid, meta_vars)
+            eff_lang = BCP47_BY_LANG.get(normalize_lang(user_locale), "en-US")
+        else:
+            eff_lang = language
 
         params = {
             "q": query,
             "format": "json",
-            "language": language,
+            "language": eff_lang,
             "safesearch": safesearch
         }
         if categories:
@@ -260,13 +299,13 @@ class Tools:
                         if is_sub_agent
                         else "⚠️ Aucun résultat trouvé pour cette requête."
                     )
-                    await events.status("Aucun résultat.", done=True)
+                    await events.status(t("echo.tool.web_search.no_result", lang), done=True)
                     return wrap_tool_output(
                         text=base_msg + err_note,
                         status={"status": "warning", "reason": "no_result"},
                     )
 
-                await events.status("Recherche terminée.", done=True)
+                await events.status(t("echo.tool.web_search.done", lang), done=True)
                 return wrap_tool_output(text=output, status={"status": "success"})
         except Exception as e:
             return wrap_tool_output(
@@ -296,8 +335,10 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system")
         chat_id = __chat_id__ or (__metadata__ or {}).get("chat_id") or ""
+        meta_vars = (__metadata__ or {}).get("variables") if isinstance(__metadata__, dict) else None
+        lang = resolve_backend_lang(user_id=user_id if user_id != "system" else None, meta_vars=meta_vars)
         
-        await events.status(f"🕵️‍♂️ Initialisation de la recherche profonde : {query}...")
+        await events.status(t("echo.tool.web_search.deep_research_init", lang, query=query))
         
         sid = validate_or_create_sub_sid(sub_sid=sub_sid, prefix="thread_deepresearch")
 
@@ -333,7 +374,7 @@ class Tools:
         # Injection du flag de suppression d'UI pour maps et flag d'agent de recherche
         child_metadata = {**(__metadata__ or {}), "_echo_suppress_map_ui": True, "_is_deep_research_agent": True}
         
-        await events.status("🕵️‍♂️ L'agent de recherche explore le web...")
+        await events.status(t("echo.tool.web_search.deep_research_exploring", lang))
         
         # Injection de la contrainte de moteurs de recherche dans la tâche
         augmented_query = query
@@ -377,12 +418,12 @@ class Tools:
             else "success"
         )
         if r_st == "error":
-            await events.status("❌ Recherche approfondie : Échec.", done=True)
+            await events.status(t("echo.tool.web_search.deep_research_failed", lang), done=True)
             return result
         if r_st == "checkpoint":
-            await events.status("⏸️ Recherche approfondie : Point de contrôle atteint.", done=True)
+            await events.status(t("echo.tool.web_search.deep_research_checkpoint", lang), done=True)
             return result
-        await events.status("✅ Synthèse de recherche finalisée.", done=True)
+        await events.status(t("echo.tool.web_search.deep_research_done", lang), done=True)
         if isinstance(result, dict):
             return result
         return wrap_tool_output(text=str(result), status={"status": "success", "sub_sid": sid})

@@ -1,6 +1,8 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import { showTabs } from '$lib/stores';
 	import {
@@ -12,6 +14,8 @@
 	import { isSavedChatId } from '$lib/utils/chatId';
 
 	export let chatId: string = '';
+
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	let mounted = false;
 	let boundChatId = '';
@@ -57,8 +61,11 @@
 	$: displayCount = runningCount > 0 ? runningCount : totalCount;
 	$: tooltipText =
 		runningCount > 0
-			? `${runningCount} sous-agent(s) en cours sur ${totalCount} — Cliquer pour ouvrir`
-			: `${totalCount} sous-agent(s) en attente — Cliquer pour ouvrir`;
+			? $i18n.t('echo.cognition.indicator_running_tooltip', {
+					running: runningCount,
+					total: totalCount
+				})
+			: $i18n.t('echo.cognition.indicator_idle_tooltip', { total: totalCount });
 
 	const openSubagentsPanel = () => {
 		if (!chatId) return;
@@ -104,7 +111,7 @@
 			</svg>
 
 			<span class="font-semibold text-gray-800 dark:text-gray-200">{displayCount}</span>
-			<span class="hidden sm:inline font-sans text-gray-600 dark:text-gray-300">Sous-agents</span>
+			<span class="hidden sm:inline font-sans text-gray-600 dark:text-gray-300">{$i18n.t('echo.cognition.title')}</span>
 		</button>
 	</Tooltip>
 {/if}

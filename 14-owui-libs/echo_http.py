@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Http
 author: Wilfried BARNAVON
-version: 6.21.8.1
+version: 6.37.0.1
 description: Client HTTP bas niveau (H2). Utilisation de l'UA furtif global.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Paramètre optionnel locale dans get_stealth_headers pour Accept-Language dynamique via echo_i18n.
 # 6.21.8.1: Alignement de l'en-tête sec-ch-ua sur Chromium/Google Chrome 142 dans get_stealth_headers.
 # 5.239.16.1: Suppression de la fermeture destructive old_client.aclose() sur inactivité dans _get_global_client pour prévenir la clôture de requêtes longues en vol.
 # 5.231.59.1: Factorisation de load_image_as_base64 (encapsulation pybase64 locale/distante avec garde SSRF, sniff_image_mime et option disallow_svg).
 # 5.231.49.1: Factorisation de is_safe_public_url (garde SSRF IPv4/IPv6), sniff_image_mime (magic bytes) et extract_url_filename.
-# 5.226.18.0: Alignement sur le versioning global ECHO.
 import asyncio
 import ipaddress
 import mimetypes
@@ -32,6 +32,14 @@ from echo_constants import (
     ECHO_STEALTH_USER_AGENT,
 )
 from echo_paths import extract_clean_filename, resolve_extended_file_path
+try:
+    from echo_i18n import build_accept_language, get_default_locale
+except ImportError:
+    def get_default_locale() -> str:
+        return "en-US"
+
+    def build_accept_language(bcp47: str) -> str:
+        return "en-US,en;q=0.9"
 
 
 class FatalAPIError(Exception):
@@ -71,12 +79,15 @@ async def _get_global_client(
     return _SHARED_ASYNC_CLIENT
 
 
-def get_stealth_headers(url: Optional[str] = None) -> Dict[str, str]:
+def get_stealth_headers(
+    url: Optional[str] = None,
+    locale: Optional[str] = None,
+) -> Dict[str, str]:
     """Génère des en-têtes HTTP de haute fidélité pour simuler un navigateur réel (Stealth)."""
     headers = {
         "User-Agent": ECHO_STEALTH_USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-        "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Accept-Language": build_accept_language(locale or get_default_locale()),
         "Cache-Control": "max-age=0",
         "sec-ch-ua": '"Chromium";v="142", "Not_A Brand";v="24", "Google Chrome";v="142"',
         "sec-ch-ua-mobile": "?0",

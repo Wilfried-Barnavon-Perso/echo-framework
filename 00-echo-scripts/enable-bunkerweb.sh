@@ -3,18 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : enable-bunkerweb.sh
-# VERSION : 6.28.0.1
+# VERSION : 6.37.0.2
 # AUTEUR : Wilfried BARNAVON (ECHO Framework)
 # ==============================================================================
 # ROLE : Activation de la couche de sécurité BunkerWeb (Secure Edge).
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.2: Switched all CLI prompts and output messages to English (preserving TZ=${EXISTING_TZ:-${HOST_TZ:-UTC}}).
+# 6.37.0.1: Préservation du TZ existant ou détection depuis /etc/timezone avec repli UTC.
 # 6.28.0.1: Création préventive du réseau echo-client (10.20.60.0/24, bridge déterministe br-echo-client).
 # 6.27.0.1: Attribution des noms de bridges déterministes (br-echo-net, br-echo-sandbox) et réapplication du pare-feu echo-firewall.sh start.
 # 6.18.15.1: Réparation détection Compose V2, extraction port/CORS via compute_echo_detected_origins, nettoyage valeurs ECHO_DOMAIN quotées.
-# 6.6.29.1: Suppression de la mention obsolète v4.1 dans la bannière d'affichage.
-# 6.5.3.1: Renommage du service echo-open-webui vers echo-webui.
 
 set -euo pipefail
 
@@ -24,7 +24,7 @@ GLOBALS_FILE="$ECHO_ROOT/echo-scripts/echo-globals.sh"
 if [ -f "$GLOBALS_FILE" ]; then
     source "$GLOBALS_FILE"
 else
-    echo "❌ CRITIQUE : Fichier global introuvable ($GLOBALS_FILE)."
+    echo "❌ CRITICAL: Global file not found ($GLOBALS_FILE)."
     exit 1
 fi
 # ------------------------------------------
@@ -53,7 +53,7 @@ DOMAIN=""
 while [[ "$#" -gt 0 ]]; do
     case $1 in
         --domain) DOMAIN="$2"; shift ;;
-        *) echo "Paramètre inconnu : $1"; exit 1 ;;
+        *) echo "Unknown parameter: $1"; exit 1 ;;
     esac
     shift
 done
@@ -64,24 +64,24 @@ if [ -z "$DOMAIN" ]; then
         DEFAULT_DOMAIN=$(grep "^ECHO_DOMAIN=" "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d '=' -f2- | tr -d "\"'[:space:]" || true)
     fi
 
-    echo "Architecture cible :"
-    echo " - IA    : https://ui.DOMAINE"
-    echo " - Profil: https://my.DOMAINE"
-    echo " - Admin : https://am.DOMAINE"
-    echo " - Auth  : https://auth.DOMAINE"
+    echo "Target architecture:"
+    echo " - AI     : https://ui.DOMAIN"
+    echo " - Profile: https://my.DOMAIN"
+    echo " - Admin  : https://am.DOMAIN"
+    echo " - Auth   : https://auth.DOMAIN"
     echo ""
-    read -r -p "Entrez votre domaine racine [${DEFAULT_DOMAIN:-votre-domaine.public}] : " INPUT_DOMAIN
-    DOMAIN="${INPUT_DOMAIN:-${DEFAULT_DOMAIN:-votre-domaine.public}}"
+    read -r -p "Enter your root domain [${DEFAULT_DOMAIN:-your-domain.public}]: " INPUT_DOMAIN
+    DOMAIN="${INPUT_DOMAIN:-${DEFAULT_DOMAIN:-your-domain.public}}"
 fi
 
 # Validation basique du format du domaine (évite les injections dans .env)
 if ! echo "$DOMAIN" | grep -qE '^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*$'; then
-    echo "❌ Format de domaine invalide : '$DOMAIN'"
-    echo "   Attendu : ex. votre-domaine.public, mon-domaine.com"
+    echo "❌ Invalid domain format: '$DOMAIN'"
+    echo "   Expected: e.g. your-domain.public, my-domain.com"
     exit 1
 fi
 
-echo "🚀 Configuration pour : $DOMAIN"
+echo "🚀 Configuring for: $DOMAIN"
 
 # --- 2. IDEMPOTENCE : Détection BunkerWeb déjà actif ---
 BW_RUNNING=$(docker ps --filter "name=bunkerweb" --filter "status=running" --format "{{.Names}}" 2>/dev/null | head -1 || true)
@@ -92,23 +92,23 @@ fi
 
 if [ -n "$BW_RUNNING" ] && [ "$CURRENT_DOMAIN" = "$DOMAIN" ]; then
     echo ""
-    echo "ℹ️  BunkerWeb est déjà actif pour le domaine '$DOMAIN'."
-    echo "   Aucun redémarrage nécessaire."
+    echo "ℹ️  BunkerWeb is already active for domain '$DOMAIN'."
+    echo "   No restart needed."
     echo ""
-    read -r -p "Forcer la reconfiguration complète ? (y/N) : " FORCE
-    if [[ "$FORCE" != "y" && "$FORCE" != "Y" ]]; then
+    read -r -p "Force full reconfiguration? [y/N]: " FORCE
+    if [[ ! "$FORCE" =~ ^[Yy]$ ]]; then
         ensure_echo_secrets
-        echo "✅ Secrets vérifiés (le bootstrap déclaratif ECHO V6 est géré au démarrage de echo-webui)."
+        echo "✅ Secrets verified (ECHO V6 declarative bootstrap is handled at echo-webui startup)."
         exit 0
     fi
 fi
 
 # --- 3. DÉTECTION CORS & IP ---
-echo "🌍 Calcul des origines CORS locales..."
+echo "🌍 Computing local CORS origins..."
 compute_echo_detected_origins "$ECHO_STACK_FILE"
 
 # --- 4. MISE À JOUR .ENV ---
-echo "📝 Mise à jour du fichier d'environnement centralisé ($ENV_FILE)..."
+echo "📝 Updating centralized environment file ($ENV_FILE)..."
 
 touch "$ENV_FILE" && chmod 600 "$ENV_FILE"
 
@@ -123,7 +123,9 @@ update_env() {
 }
 
 update_env "ECHO_DOMAIN" "$DOMAIN"
-update_env "TZ" "Europe/Paris"
+EXISTING_TZ=$(grep -E '^TZ=' "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d '=' -f2- | tr -d "\"'[:space:]" || true)
+HOST_TZ=$(cat /etc/timezone 2>/dev/null | tr -d '[:space:]' || true)
+update_env "TZ" "${EXISTING_TZ:-${HOST_TZ:-UTC}}"
 update_env "ECHO_DETECTED_ORIGINS" "$ECHO_DETECTED_ORIGINS"
 update_env "ECHO_JWT_EXPIRES_IN" "-1"
 
@@ -133,7 +135,7 @@ ensure_echo_secrets
 export ECHO_DETECTED_ORIGINS="$ECHO_DETECTED_ORIGINS"
 
 # --- 5. LANCEMENT UNIFIÉ ---
-echo "🐳 Redémarrage de l'infrastructure..."
+echo "🐳 Restarting infrastructure..."
 
 # Création préventive des réseaux IPAM et du répertoire BunkerWeb (bind mount bw-data)
 docker network create --subnet="${ECHO_NET_MAIN_PREFIX}.0/24" -o com.docker.network.bridge.name=br-echo-net echo-network 2>/dev/null || true
@@ -142,7 +144,7 @@ docker network create --subnet="${ECHO_NET_CLIENT_PREFIX}.0/24" -o com.docker.ne
 mkdir -p "$ECHO_ROOT/bunkerweb"
 
 if ! docker image inspect echo-python-base:latest >/dev/null 2>&1; then
-    echo "🏗️ Construction de l'image de base partagée (echo-python-base)..."
+    echo "🏗️ Building shared base image (echo-python-base)..."
     docker build -t echo-python-base:latest "$ECHO_ROOT/docker-python-base"
 fi
 
@@ -160,37 +162,37 @@ echo_compose \
     up -d --build --remove-orphans
 
 # --- 7. HOT RELOAD (Services Python avec code en bind mount) ---
-echo "⚡ Hot Reload des services Python..."
+echo "⚡ Hot Reloading Python services..."
 CONTAINERS_TO_RELOAD=$(docker ps \
     --filter "label=echo.hot-reload=true" \
     --format "{{.Names}}" | tr '\n' ' ')
 if [ -n "$CONTAINERS_TO_RELOAD" ]; then
     docker restart $CONTAINERS_TO_RELOAD
-    echo "   ✅ Services rechargés : $CONTAINERS_TO_RELOAD"
+    echo "   ✅ Reloaded services: $CONTAINERS_TO_RELOAD"
 else
-    echo "   ⚠️  Aucun service marqué echo.hot-reload=true trouvé."
+    echo "   ⚠️  No service labeled echo.hot-reload=true found."
 fi
 
 if [ -f "$ECHO_SCRIPTS/echo-firewall.sh" ]; then
     chmod +x "$ECHO_SCRIPTS/echo-firewall.sh"
-    echo "🛡️  Mise à jour du pare-feu ECHO (mode Secure Edge)..."
+    echo "🛡️  Updating ECHO firewall (Secure Edge mode)..."
     "$ECHO_SCRIPTS/echo-firewall.sh" start
 fi
 
 # --- 8. FEEDBACK ÉTAT POST-DÉPLOIEMENT ---
 echo ""
-echo "📊 État des conteneurs :"
+echo "📊 Container status:"
 echo_compose --env-file "$ENV_FILE" \
     -f "$BW_STACK_FILE" -f "$ECHO_STACK_FILE" \
     ps --format "table {{.Name}}\t{{.Status}}" 2>/dev/null || docker ps --format "table {{.Names}}\t{{.Status}}" --filter "label=bunkerweb.INSTANCE=yes" || true
 
 echo ""
-echo "✅ INSTALLATION TERMINÉE !"
+echo "✅ SETUP COMPLETE!"
 echo "-----------------------------------------------------------"
-echo "🤖 UI IA     : https://ui.$DOMAIN"
-echo "👤 PROFIL    : https://my.$DOMAIN"
+echo "🤖 AI UI     : https://ui.$DOMAIN"
+echo "👤 PROFILE   : https://my.$DOMAIN"
 echo "🔧 ADMIN     : https://am.$DOMAIN"
 echo "🔐 AUTH      : https://auth.$DOMAIN"
 echo "-----------------------------------------------------------"
-echo "⏳ Le WAF va demander vos certificats SSL (1-2 min)."
+echo "⏳ The WAF will request your SSL certificates (1-2 min)."
 echo "-----------------------------------------------------------"

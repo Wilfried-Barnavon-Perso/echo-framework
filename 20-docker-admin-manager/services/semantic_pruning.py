@@ -4,16 +4,16 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - SEMANTIC PRUNING & GC
-VERSION : 6.35.5.1
+VERSION : 6.37.0.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation des statuts de progression, erreurs et rapports HTML d'élagage sémantique.
 # 6.35.5.1: Purge explicite des lignes orphelines chat_message, chat_file et chat_view_state après suppression dans chat.
 # 6.32.1.1: Prise en charge de _frame.png lors de la purge des fichiers orphelins de browserviews/.
 # 6.29.1.1: Purge SQLite des chats compagnons is_channel_partner dont le canal parent channel_id n'existe plus dans chat.
 # 6.22.1.1: Lecture unifiée de ECHO_ADMIN_PASSWORD et ECHO_DOMAIN via get_instance_secret (suppression OWUI_ADMIN_SECRET_PATH).
-# 6.20.4.1: Filet de sécurité sur les symlinks UPLOADS_DIR pointant sous ECHO_USERS_ROOT et Étape 3.bis de purge des fichiers orphelins dans TMP_UPLOADS_DIR (.tmp_uploads).
 import datetime
 import html
 import json
@@ -44,6 +44,8 @@ from core.config import (
     UPLOADS_DIR,
     WEBUI_DB_PATH,
     WEBUI_URL,
+    echo_t as t,
+    get_portal_lang,
     httpx,
 )
 from core.utils import _format_bytes, _get_tree_size
@@ -225,19 +227,20 @@ def purge_user_artifacts(uid: str):
                 pass
 
 
-def run_semantic_pruning(silent=False):
+def run_semantic_pruning(silent=False, lang: str | None = None):
     """Wrapper pour la Purge Temporelle gérant l'état global asynchrone."""
+    eff_lang = lang or get_portal_lang()
     if MAINTENANCE_STATE["is_running"]:
         print("⚠️ [ECHO-LIFECYCLE] Purge déjà en cours, annulation.")
-        return "Déjà en cours", {}
+        return t("echo.portal.admin.maint.already_running", eff_lang), {}
     
     MAINTENANCE_STATE["is_running"] = True
     MAINTENANCE_STATE["task_type"] = "pruning"
     MAINTENANCE_STATE["start_time"] = time.time()
     MAINTENANCE_STATE["percent"] = 5
-    MAINTENANCE_STATE["status"] = "Élagage : Démarrage (Attente des services)..."
+    MAINTENANCE_STATE["status"] = t("echo.portal.admin.pruning.status_starting", eff_lang)
     try:
-        return _run_semantic_pruning(silent=silent)
+        return _run_semantic_pruning(silent=silent, lang=eff_lang)
     finally:
         MAINTENANCE_STATE["is_running"] = False
         MAINTENANCE_STATE["task_type"] = ""
@@ -245,14 +248,19 @@ def run_semantic_pruning(silent=False):
         MAINTENANCE_STATE["percent"] = 0
         MAINTENANCE_STATE["start_time"] = None
 
-def _run_semantic_pruning(silent=False):
+def _run_semantic_pruning(silent=False, lang: str | None = None):
+    eff_lang = lang or get_portal_lang()
     print("🧬 [ECHO-LIFECYCLE] Démarrage...")
     
     # 0. Wait-for-it (Asynchrone 1h max) : Attente de dispo post-backup
     services_ready = False
-    for _ in range(60):
+    for idx_wait in range(60):
         MAINTENANCE_STATE["percent"] = 8
-        MAINTENANCE_STATE["status"] = f"Élagage : Attente des services (Itération {_+1}/60)..."
+        MAINTENANCE_STATE["status"] = t(
+            "echo.portal.admin.pruning.status_waiting_services",
+            eff_lang,
+            iter=idx_wait + 1,
+        )
         
         db_ok = False
         qdrant_ok = False
@@ -301,7 +309,13 @@ def _run_semantic_pruning(silent=False):
         time.sleep(60)
         
     if not services_ready:
-        err_msg = f"Pruning annulé : Délai d'attente dépassé (1h). Diag: db_ok={db_ok}, qdrant_ok={qdrant_ok}, owui_ok={owui_ok}"
+        err_msg = t(
+            "echo.portal.admin.pruning.err_timeout",
+            eff_lang,
+            db_ok=db_ok,
+            qdrant_ok=qdrant_ok,
+            owui_ok=owui_ok,
+        )
         print(f"❌ [ECHO-LIFECYCLE] {err_msg}")
         if not silent:
             save_maint_report(err_msg)
@@ -310,11 +324,11 @@ def _run_semantic_pruning(silent=False):
     config = load_maint_config()
     
     MAINTENANCE_STATE["percent"] = 15
-    MAINTENANCE_STATE["status"] = "Élagage (1/7) : API Safeguard (OWUI)..."
+    MAINTENANCE_STATE["status"] = t("echo.portal.admin.pruning.status_step1", eff_lang)
     
     # 1. API Safeguard (Garde-fou Fail-Closed)
     if not HAS_HTTPX or httpx is None:
-        err_msg = "API Safeguard: Module httpx indisponible. Pruning annulé par sécurité."
+        err_msg = t("echo.portal.admin.pruning.err_no_httpx", eff_lang)
         print(f"❌ {err_msg}")
         if not silent:
             save_maint_report(err_msg)
@@ -337,7 +351,11 @@ def _run_semantic_pruning(silent=False):
         }, headers=extra_headers, timeout=10)
         
         if r_signin.status_code != 200:
-            err_msg = f"API Safeguard: Connexion OWUI échouée (HTTP {r_signin.status_code}). Pruning annulé."
+            err_msg = t(
+                "echo.portal.admin.pruning.err_owui_signin",
+                eff_lang,
+                status=r_signin.status_code,
+            )
             print(f"❌ {err_msg}")
             if not silent:
                 save_maint_report(err_msg)
@@ -345,7 +363,7 @@ def _run_semantic_pruning(silent=False):
             
         admin_token = r_signin.json().get("token")
         if not admin_token:
-            err_msg = "API Safeguard: Aucun jeton JWT reçu. Pruning annulé."
+            err_msg = t("echo.portal.admin.pruning.err_owui_no_jwt", eff_lang)
             print(f"❌ {err_msg}")
             if not silent:
                 save_maint_report(err_msg)
@@ -356,24 +374,28 @@ def _run_semantic_pruning(silent=False):
         
         r_auth = httpx.get(f"{owui_url}/api/v1/users/", headers=auth_headers, follow_redirects=True, timeout=10)
         if r_auth.status_code != 200:
-            err_msg = f"API Safeguard: Auth OWUI échouée (HTTP {r_auth.status_code}). Pruning annulé."
+            err_msg = t(
+                "echo.portal.admin.pruning.err_owui_auth",
+                eff_lang,
+                status=r_auth.status_code,
+            )
             print(f"❌ {err_msg}")
             if not silent:
                 save_maint_report(err_msg)
             return err_msg, {}
     except Exception as e:
-        err_msg = f"API Safeguard: OWUI injoignable ({str(e)}). Pruning annulé."
+        err_msg = t("echo.portal.admin.pruning.err_owui_unreachable", eff_lang, err=str(e))
         print(f"❌ {err_msg}")
         if not silent:
             save_maint_report(err_msg)
         return err_msg, {}
 
     MAINTENANCE_STATE["percent"] = 25
-    MAINTENANCE_STATE["status"] = "Élagage (2/7) : SSoT SQLite Safeguard & Inspection..."
+    MAINTENANCE_STATE["status"] = t("echo.portal.admin.pruning.status_step2", eff_lang)
 
     # 2. Garde-fous BDD SQLite SSoT (Fail-Closed : Base injoignable/invalide = ZÉRO ACTION)
     if not os.path.exists(WEBUI_DB_PATH) or os.path.getsize(WEBUI_DB_PATH) == 0:
-        err_msg = f"BDD Safeguard: Fichier de base de données SSoT introuvable ou vide ({WEBUI_DB_PATH}). Pruning annulé."
+        err_msg = t("echo.portal.admin.pruning.err_db_missing", eff_lang, path=WEBUI_DB_PATH)
         print(f"❌ {err_msg}")
         if not silent:
             save_maint_report(err_msg)
@@ -391,7 +413,7 @@ def _run_semantic_pruning(silent=False):
             except sqlite3.OperationalError:
                 file_rows = []
     except Exception as e:
-        err_msg = f"BDD Safeguard: Base SSoT webui.db injoignable, verrouillée ou corrompue ({e}). Pruning annulé."
+        err_msg = t("echo.portal.admin.pruning.err_db_corrupt", eff_lang, err=e)
         print(f"❌ {err_msg}")
         if not silent:
             save_maint_report(err_msg)
@@ -401,7 +423,7 @@ def _run_semantic_pruning(silent=False):
     valid_emails = {str(r[1]).strip().lower() for r in user_rows if r and len(r) > 1 and r[1]}
 
     if not valid_ids or SYSTEM_ADMIN_EMAIL.lower() not in valid_emails:
-        err_msg = "BDD Safeguard: Table user vide ou compte système absent dans webui.db. Pruning annulé par sécurité."
+        err_msg = t("echo.portal.admin.pruning.err_db_empty_users", eff_lang)
         print(f"❌ {err_msg}")
         if not silent:
             save_maint_report(err_msg)
@@ -440,7 +462,7 @@ def _run_semantic_pruning(silent=False):
     if os.path.exists(ECHO_USERS_ROOT):
         try:
             MAINTENANCE_STATE["percent"] = 35
-            MAINTENANCE_STATE["status"] = "Élagage (3/7) : Génération liste blanche N8N..."
+            MAINTENANCE_STATE["status"] = t("echo.portal.admin.pruning.status_step3_n8n", eff_lang)
             
             # --- A0. N8N Safeguard & Garbage Collection ---
             n8n_active_ids = []
@@ -514,7 +536,7 @@ def _run_semantic_pruning(silent=False):
 
             # --- A0.bis Garbage Collection du MCP Cache (/app/mcp_cache) ---
             MAINTENANCE_STATE["percent"] = 40
-            MAINTENANCE_STATE["status"] = "Élagage (3/7) : Garbage Collection du MCP Cache..."
+            MAINTENANCE_STATE["status"] = t("echo.portal.admin.pruning.status_step3_mcp", eff_lang)
             mcp_root = Path(MCP_CACHE_DIR)
             if mcp_root.exists() and mcp_root.is_dir():
                 for svc_dir in mcp_root.iterdir():
@@ -538,7 +560,7 @@ def _run_semantic_pruning(silent=False):
                         pass
 
             MAINTENANCE_STATE["percent"] = 45
-            MAINTENANCE_STATE["status"] = "Élagage (4/7) : Garbage Collection des Drop Zones..."
+            MAINTENANCE_STATE["status"] = t("echo.portal.admin.pruning.status_step4_drop", eff_lang)
             downloads_root = Path(DOWNLOADS_DIR)
             if downloads_root.exists() and downloads_root.is_dir():
                 active_wf_set = set(n8n_active_ids)
@@ -587,7 +609,7 @@ def _run_semantic_pruning(silent=False):
                                         pass
 
             MAINTENANCE_STATE["percent"] = 55
-            MAINTENANCE_STATE["status"] = "Élagage (4/7) : Purge des dossiers de l'Espace Personnel (FS)..."
+            MAINTENANCE_STATE["status"] = t("echo.portal.admin.pruning.status_step4_fs", eff_lang)
             libs_warning_line = ""
 
             # --- A. Purge des dossiers de l'Espace Personnel ---
@@ -653,7 +675,7 @@ def _run_semantic_pruning(silent=False):
                 # --- A.bis Purge Granulaire des Fichiers (Topologie Unifiée v6 : maître users/{uid}/files) ---
                 if HAS_ECHO_LIBS and ECHO_GC_GRACE_PERIOD_SEC is not None:
                     MAINTENANCE_STATE["percent"] = 65
-                    MAINTENANCE_STATE["status"] = "Élagage (4/7) : Garbage Collection des fichiers (FS)..."
+                    MAINTENANCE_STATE["status"] = t("echo.portal.admin.pruning.status_step4_files", eff_lang)
                     grace_period = time.time() - ECHO_GC_GRACE_PERIOD_SEC
 
                     # Étape 1 : Cartographier les symlinks valides dans les chats actifs (et purger les symlinks cassés)
@@ -763,10 +785,13 @@ def _run_semantic_pruning(silent=False):
 
             # --- A.ter Purge des Branches Mortes (SQLite & Qdrant) ---
             if not HAS_ECHO_LIBS:
-                libs_warning_line = "<br>⚠️ <b class='text-warning'>Libs ECHO non montées</b> : GC fichiers et branches mortes ignorés"
+                libs_warning_line = (
+                    f"<br>⚠️ <b class='text-warning'>{html.escape(t('echo.portal.admin.pruning.libs_missing_title', eff_lang))}</b>"
+                    f" : {html.escape(t('echo.portal.admin.pruning.libs_missing_body', eff_lang))}"
+                )
             elif config.get("purge_dead_branches", True):
                 MAINTENANCE_STATE["percent"] = 70
-                MAINTENANCE_STATE["status"] = "Élagage (4/7) : Purge des branches mortes..."
+                MAINTENANCE_STATE["status"] = t("echo.portal.admin.pruning.status_step4_branches", eff_lang)
                 grace_period = time.time() - ECHO_GC_GRACE_PERIOD_SEC
                 if os.path.exists(OWUI_DB_PATH):
                     try:
@@ -912,7 +937,7 @@ def _run_semantic_pruning(silent=False):
 
             # --- B. Purge Temporelle des Souvenirs & Garbage Collection (Qdrant) ---
             MAINTENANCE_STATE["percent"] = 75
-            MAINTENANCE_STATE["status"] = "Élagage (5/7) : Purge Vectorielle (Qdrant)..."
+            MAINTENANCE_STATE["status"] = t("echo.portal.admin.pruning.status_step5_qdrant", eff_lang)
             if HAS_HTTPX and valid_ids:
                 try:
                     # Test de disponibilité globale Qdrant
@@ -969,7 +994,7 @@ def _run_semantic_pruning(silent=False):
                         
                         # --- B.1 Consolidation Lvl1 -> Lvl2 ---
                         MAINTENANCE_STATE["percent"] = 85
-                        MAINTENANCE_STATE["status"] = "Élagage (6/7) : Consolidation Vectorielle Lvl1..."
+                        MAINTENANCE_STATE["status"] = t("echo.portal.admin.pruning.status_step6_consolidation", eff_lang)
                         total_promoted = 0
                         for uid in valid_ids:
                             result = consolidate_memories_for_user(uid, config)
@@ -980,7 +1005,7 @@ def _run_semantic_pruning(silent=False):
 
             # --- C. Synchronisation Base de Données (Purge des Lignes Orphelines & Fichiers Fantômes) ---
             MAINTENANCE_STATE["percent"] = 92
-            MAINTENANCE_STATE["status"] = "Élagage (7/7) : Synchronisation BDD & VACUUM SQLite..."
+            MAINTENANCE_STATE["status"] = t("echo.portal.admin.pruning.status_step7_db", eff_lang)
             try:
                 with open_sqlite_db(WEBUI_DB_PATH, timeout=10.0) as conn:
                     orphans_db = 0
@@ -1103,22 +1128,27 @@ def _run_semantic_pruning(silent=False):
 
     # Ligne d'erreur échappée (le rapport est rendu en HTML brut via | safe)
     error_line = (
-        f"<br>⚠️ <b class='text-danger'>Purge interrompue</b> : {html.escape(pruning_error)}"
+        f"<br>⚠️ <b class='text-danger'>{html.escape(t('echo.portal.admin.pruning.report_interrupted', eff_lang))}</b> : {html.escape(pruning_error)}"
         if pruning_error else ""
+    )
+    qdrant_status_lbl = (
+        t("echo.portal.admin.pruning.qdrant_synced", eff_lang)
+        if qdrant_synced
+        else t("echo.portal.admin.pruning.qdrant_skipped", eff_lang)
     )
 
     final_report = f"""
     <div style='line-height: 1.4;'>
-        <b><i class='bi bi-trash text-danger'></i> Rapport d'Élagage</b><br>
-        👤 <b>Utilisateurs</b> : {stats['users']['c']} <i>({_format_bytes(stats['users']['b'])})</i><br>
-        💬 <b>Chats</b> : {stats['chats']['c']} orphelins ({stats['sessions_db']['c']} session.db) <i>({_format_bytes(stats['chats']['b'])})</i><br>
-        🌿 <b>Branches mortes</b> : {stats['dead_branches']['chats']} chats, {stats['dead_branches']['rows']} lignes SQLite, {stats['dead_branches']['rag_points']} vecteurs<br>
-        🗂️ <b>Fichiers FS</b> : {stats['files']['c']} <i>({_format_bytes(stats['files']['b'])})</i><br>
-        🔑 <b>MCP Cache</b> : {stats['mcp_cache']['c']} <i>({_format_bytes(stats['mcp_cache']['b'])})</i><br>
-        📥 <b>Drop Zones</b> : {stats['drop_users']['c']} Users, {stats['drop_chats']['c']} Chats, {stats['drop_n8n']['c']} N8N <i>(Libéré: {_format_bytes(stats['drop_users']['b'] + stats['drop_chats']['b'] + stats['drop_n8n']['b'])})</i><br>
-        🧠 <b>Qdrant</b> : {'Synchronisé (Orphelins & TTL)' if qdrant_synced else 'Ignoré'}<br>
-        🧬 <b>Consolidation</b> : {stats['promoted_clusters']} clusters promus (Lvl1->Lvl2)<br>
-        🗃️ <b>SQLite</b> : {stats['sqlite_ghosts']} fantômes, {stats['sqlite_vacuumed']} bases optimisées{libs_warning_line}{error_line}
+        <b><i class='bi bi-trash text-danger'></i> {html.escape(t('echo.portal.admin.pruning.report_title', eff_lang))}</b><br>
+        👤 <b>{html.escape(t('echo.portal.admin.report.users', eff_lang))}</b> : {stats['users']['c']} <i>({_format_bytes(stats['users']['b'], lang=eff_lang)})</i><br>
+        💬 <b>{html.escape(t('echo.portal.admin.report.chats', eff_lang))}</b> : {stats['chats']['c']} {html.escape(t('echo.portal.admin.pruning.orphans_word', eff_lang))} ({stats['sessions_db']['c']} session.db) <i>({_format_bytes(stats['chats']['b'], lang=eff_lang)})</i><br>
+        🌿 <b>{html.escape(t('echo.portal.admin.report.dead_branches', eff_lang))}</b> : {stats['dead_branches']['chats']} {html.escape(t('echo.portal.admin.report.chats_lower', eff_lang))}, {stats['dead_branches']['rows']} {html.escape(t('echo.portal.admin.pruning.sqlite_rows_lower', eff_lang))}, {stats['dead_branches']['rag_points']} {html.escape(t('echo.portal.admin.report.vectors_lower', eff_lang))}<br>
+        🗂️ <b>{html.escape(t('echo.portal.admin.report.files_fs', eff_lang))}</b> : {stats['files']['c']} <i>({_format_bytes(stats['files']['b'], lang=eff_lang)})</i><br>
+        🔑 <b>{html.escape(t('echo.portal.admin.report.mcp_cache', eff_lang))}</b> : {stats['mcp_cache']['c']} <i>({_format_bytes(stats['mcp_cache']['b'], lang=eff_lang)})</i><br>
+        📥 <b>{html.escape(t('echo.portal.admin.report.drop_zones', eff_lang))}</b> : {stats['drop_users']['c']} {html.escape(t('echo.portal.admin.report.users_short', eff_lang))}, {stats['drop_chats']['c']} {html.escape(t('echo.portal.admin.report.chats_short', eff_lang))}, {stats['drop_n8n']['c']} N8N <i>({html.escape(t('echo.portal.admin.report.freed', eff_lang))}: {_format_bytes(stats['drop_users']['b'] + stats['drop_chats']['b'] + stats['drop_n8n']['b'], lang=eff_lang)})</i><br>
+        🧠 <b>Qdrant</b> : {html.escape(qdrant_status_lbl)}<br>
+        🧬 <b>{html.escape(t('echo.portal.admin.report.consolidation', eff_lang))}</b> : {stats['promoted_clusters']} {html.escape(t('echo.portal.admin.pruning.clusters_promoted', eff_lang))}<br>
+        🗃️ <b>SQLite</b> : {stats['sqlite_ghosts']} {html.escape(t('echo.portal.admin.report.ghosts', eff_lang))}, {stats['sqlite_vacuumed']} {html.escape(t('echo.portal.admin.report.dbs_optimized', eff_lang))}{libs_warning_line}{error_line}
     </div>
     """
     config["last_run"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")

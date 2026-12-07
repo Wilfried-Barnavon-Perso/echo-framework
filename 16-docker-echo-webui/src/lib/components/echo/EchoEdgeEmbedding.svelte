@@ -5,15 +5,20 @@
 </script>
 
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import {
 		computeClampedPopoverStyle,
 		echoEdgeEmbedState,
 		echoEdgeEmbedProgress,
 		echoEdgeEmbedReason,
+		echoEdgeEmbedReasonParams,
 		echoEdgeEmbedDtype,
 		ECHO_EDGE_TARGET_REPO
 	} from '$lib/stores/echo';
+
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	const INCOMPATIBLE_HIDE_DELAY_MS = 5000;
 
@@ -64,7 +69,9 @@
 
 	$: state = $echoEdgeEmbedState;
 	$: progress = $echoEdgeEmbedProgress;
-	$: reason = $echoEdgeEmbedReason;
+	$: reason = $echoEdgeEmbedReason.startsWith('echo.')
+		? $i18n.t($echoEdgeEmbedReason, $echoEdgeEmbedReasonParams)
+		: $echoEdgeEmbedReason;
 	$: dtype = $echoEdgeEmbedDtype;
 
 	$: if (state === 'incompatible') {
@@ -102,16 +109,18 @@
 
 	$: statusLabel =
 		state === 'ready'
-			? `Prêt (VRAM ${dtype})`
+			? $i18n.t('echo.edge.status_ready', { dtype })
 			: state === 'active'
-				? 'Vectorisation en cours...'
+				? $i18n.t('echo.edge.status_active')
 				: state === 'downloading'
-					? `Téléchargement ONNX (${progress}%)`
+					? $i18n.t('echo.edge.status_downloading', { progress })
 					: state === 'probing'
-						? 'Sonde matérielle WebGPU...'
+						? $i18n.t('echo.edge.status_probing')
 						: state === 'incompatible'
-							? `Indisponible${reason ? ` : ${reason}` : ''}`
-							: 'En attente';
+							? reason
+								? $i18n.t('echo.edge.status_incompatible_reason', { reason })
+								: $i18n.t('echo.edge.status_incompatible')
+							: $i18n.t('echo.edge.status_idle');
 </script>
 
 {#if !hidden}
@@ -121,7 +130,7 @@
 		class="inline-flex h-[1.875rem] items-center gap-1.5 px-2.5 rounded-xl border text-xs font-mono transition shadow-xs select-none {badgeBorder}"
 		on:click={togglePopover}
 		title={statusLabel}
-		aria-label="État WebGPU Edge Embedding"
+		aria-label={$i18n.t('echo.edge.aria_label')}
 	>
 		<!-- Point d'état -->
 		<span class="relative flex items-center justify-center w-2 h-2 shrink-0">
@@ -179,7 +188,7 @@
 									? 'bg-red-400'
 									: 'bg-gray-400'}"
 					></span>
-					Indexation locale WebGPU
+					{$i18n.t('echo.edge.popover_title')}
 				</span>
 				<span class="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-800 font-mono text-gray-500">
 					{dtype}
@@ -188,7 +197,7 @@
 
 			<div class="space-y-2 font-mono text-[11px]">
 				<div class="flex justify-between gap-2">
-					<span class="text-gray-500 dark:text-gray-400 shrink-0">État :</span>
+					<span class="text-gray-500 dark:text-gray-400 shrink-0">{$i18n.t('echo.edge.state_label')}</span>
 					<span class="text-right font-semibold text-gray-900 dark:text-gray-100 break-words">
 						{statusLabel}
 					</span>
@@ -204,7 +213,7 @@
 				{/if}
 
 				<div class="pt-1.5 border-t border-gray-100 dark:border-gray-800">
-					<div class="text-[10px] text-gray-400 dark:text-gray-500">Modèle ONNX :</div>
+					<div class="text-[10px] text-gray-400 dark:text-gray-500">{$i18n.t('echo.edge.onnx_model_label')}</div>
 					<div class="text-[10px] text-gray-700 dark:text-gray-300 truncate" title={ECHO_EDGE_TARGET_REPO}>
 						{ECHO_EDGE_TARGET_REPO}
 					</div>

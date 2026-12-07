@@ -1,11 +1,11 @@
 ---
 domain_id: ui_calendar_and_automations
-version: 6.36.1.1
-updated_at: 2026-12-06
+version: 6.37.0.1
+updated_at: 2026-12-07
 name: Agenda de l'Interface Utilisateur, Automatisations CRON (RRULE), Saisie Interactive, Tâches UI & Lecture des Sorties Délestées
 description: Gestion complète du calendrier de l'Interface Utilisateur (manage_ui_calendar), programmation de tâches de fond CRON (manage_ui_automations, syntaxe RRULE iCalendar), ask_user_input, wait_timer, checklist UI (manage_ui_tasks) et exploitation paginée/purge des sorties d'outils délestées (read_tool_output, delete_tool_output).
 tools: [manage_ui_calendar, manage_ui_automations, ask_user_input, wait_timer, manage_ui_tasks, read_tool_output, delete_tool_output]
-keywords: [calendrier, agenda, événement, rendez-vous, rappel, automation, cron, rrule, dtstart, persistent_chat, existing_chat, new_chat, temporisation, checklist, ui_task, tools_output, output_id, truncated, spillover, délestage]
+keywords: [calendar, calendrier, agenda, event, événement, appointment, rendez-vous, reminder, rappel, automation, schedule, cron, rrule, dtstart, persistent_chat, existing_chat, new_chat, timer, temporisation, user_input, checklist, ui_task, tools_output, output_id, truncated, spillover, délestage]
 ---
 
 # MANUEL OPÉRATIONNEL : AGENDA UI, AUTOMATISATIONS CRON & INTERACTIONS (`ui_calendar_and_automations`)

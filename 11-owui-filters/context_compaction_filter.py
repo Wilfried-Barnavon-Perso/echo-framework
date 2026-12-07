@@ -3,17 +3,17 @@
 """
 title: ECHO Context Compaction Filter
 author: Wilfried BARNAVON
-version: 6.35.1.1
+version: 6.37.0.1
 description: Composant système interne : Compaction contextuelle automatique in-place sur seuil.
 icon_url: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNMTIgMjJ2LTYiLz48cGF0aCBkPSJNMTIgOFYyIi8+PHBhdGggZD0iTTQgMTJIMiIvPjxwYXRoIGQ9Ik0xMCAxMkg4Ii8+PHBhdGggZD0iTTE2IDEyaC0yIi8+PHBhdGggZD0iTTIyIDEyaC0yIi8+PHBhdGggZD0ibTE1IDE5LTMtMy0zIDMiLz48cGF0aCBkPSJtMTUgNS0zIDMtMy0zIi8+PC9zdmc+
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des statuts de compaction contextuelle.
 # 6.35.1.1: Masquage UI de Valves.priority via json_schema_extra={"hidden": True}.
 # 6.7.5.1: Sécurisation None-safe de u.get("content") lors de la fusion des messages user finaux.
 # 5.237.20.1: Retrait de tous les messages user finaux consécutifs et recalcul préventif du contexte actif après suppression de messages.
 # 5.231.58.2: Remplacement de l'encart modal #echo-compact-hud et des toasts par des notifications natives EchoEvents.status.
-# 5.231.58.1: Affichage du modèle clampé dans le HUD et le toast de compaction suite à la sélection du modèle le plus haut disponible.
 
 import sys
 import logging
@@ -36,6 +36,7 @@ from echo_constants import (
 from echo_core import EchoCompactionEngine, clamp_model, estimate_token_size
 from echo_state_manager import EchoStateManager
 from echo_events import EchoEvents
+import echo_i18n
 
 logger = logging.getLogger("ECHO_COMPACTION_FILTER")
 
@@ -159,11 +160,20 @@ class Filter:
         events = EchoEvents(
             __event_emitter__, __event_call__, user_id=user_id, chat_id=chat_id
         )
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=user_id,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
         pct_display = round((current_tokens / ECHO_MAX_CONTEXT_SIZE) * 100, 1)
         target_model_hint = clamp_model("MODEL_PROMETHEUS", __metadata__, user_id=user_id)
         try:
             await events.status(
-                f"🗜️ Compaction contextuelle en cours ({pct_display}% — {target_model_hint})...",
+                echo_i18n.t(
+                    "echo.filter.compaction.running",
+                    lang,
+                    pct=pct_display,
+                    model=target_model_hint,
+                ),
                 done=False,
             )
             result = await EchoCompactionEngine.execute_compaction(
@@ -178,21 +188,37 @@ class Filter:
                 kept_share_pct=kept_share,
                 min_turns_required=COMPACTION_MIN_TURNS_REQUIRED,
                 target_model=target_model_hint,
+                lang=lang,
             )
             if result.get("ok"):
                 await events.status(
-                    f"✅ Compaction #{result['compaction_count']} terminée "
-                    f"({result['compacted_turns']} tours consolidés, "
-                    f"{result['keep_recent_turns']} récents intacts).",
+                    echo_i18n.t(
+                        "echo.filter.compaction.done",
+                        lang,
+                        count=result["compaction_count"],
+                        compacted_turns=result["compacted_turns"],
+                        keep_recent_turns=result["keep_recent_turns"],
+                    ),
                     done=True,
                 )
             else:
-                reason = result.get("reason", "Inconnue")
+                reason = result.get(
+                    "reason",
+                    echo_i18n.t("echo.filter.compaction.unknown_reason", lang),
+                )
                 logger.info(f"ECHO Compaction ignorée ({chat_id}): {reason}")
-                await events.status(f"⚠️ Compaction reportée : {reason}", done=True)
+                await events.status(
+                    echo_i18n.t(
+                        "echo.filter.compaction.postponed", lang, reason=reason
+                    ),
+                    done=True,
+                )
         except Exception as e:
             logger.error(f"ECHO Compaction erreur ({chat_id}): {e}")
-            await events.status(f"⚠️ Échec de compaction : {e}", done=True)
+            await events.status(
+                echo_i18n.t("echo.filter.compaction.failed", lang, error=e),
+                done=True,
+            )
 
         return body
 

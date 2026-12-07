@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # ECHO FRAMEWORK
-# VERSION : 6.31.2.1
+# VERSION : 6.37.0.3
 # ==============================================================================
 # Ce fichier ne gere QUE la couche applicative "ECHO".
 # ==============================================================================
@@ -29,11 +29,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.3: Passage en anglais neutre des messages d'erreur HTTP BunkerWeb (403/429/500) sur echo-webui et echo-admin-manager.
+# 6.37.0.2: Exposition publique de /echo/v1/i18n/ dans CUSTOM_CONF_SERVER_HTTP_bypass pour le chargement du catalogue i18n avant authentification.
+# 6.37.0.1: Paramétrage dynamique de la variable d'environnement TZ=${TZ:-UTC} sur les 12 services Compose.
 # 6.31.2.1: Ajout de gw_priority: 100 sur echo-network pour echo-webui (déterminisme passerelle par défaut et DNAT 8020-8024/3000).
 # 6.28.0.1: Ajout du service echo-client (.28), du réseau externe echo-client et rattachement d'echo-webui (.100).
-# 6.26.3.1: Activation de init: true (reaper PID 1) sur echo-coding-worker.
-# 6.22.1.1: Relais dynamique X-Echo-Sso-Secret depuis echo-auth-manager et montage :ro unique /opt/ECHO/.secrets:/app/secrets:ro sur echo-admin-manager.
-# 6.22.0.1: Retrait du header Cache-Control dupliqué sur /service-worker.js.
 
 name: echo
 
@@ -68,7 +68,7 @@ services:
       - PIP_CACHE_DIR=/app/backend/data/.cache/pip
       # - CSRF_TRUSTED_ORIGINS=https://ui.${ECHO_DOMAIN:-localhost}
       - FORWARDED_ALLOW_IPS=*
-      - TZ=Europe/Paris
+      - TZ=${TZ:-UTC}
       # Configuration Reverse Proxy (Doc Officielle)
       - "WEBUI_URL=https://ui.${ECHO_DOMAIN:-localhost}"
       # 🛡️ ECHO AUTH : Redirection après déconnexion (Bounce local pour purger le Service Worker)
@@ -154,7 +154,7 @@ services:
 
       # 🛡️ ECHO AUTH : Forward Auth
       - "bunkerweb.REVERSE_PROXY_AUTH_REQUEST=/api/verify"
-      - "bunkerweb.CUSTOM_CONF_SERVER_HTTP_auth-error=error_page 401 = @auth_soft_reject; error_page 403 = @api_403_reject; error_page 429 = @api_429_reject; error_page 500 501 502 503 504 = @api_5xx_reject; location @auth_soft_reject { default_type application/json; if ($$request_uri ~* ^/sw\\\\.js) { return 401 'Unauthorized'; } if ($$request_uri ~* ^/(api|echo|ollama|openai|audio|images|v1)/) { return 401 '{\"detail\":\"Unauthorized\"}'; } if ($$http_accept ~* application/json) { return 401 '{\"detail\":\"Unauthorized\"}'; } if ($$http_sec_fetch_dest = \"empty\") { return 401 '{\"detail\":\"Unauthorized\"}'; } if ($$http_x_sveltekit_data) { return 401 '{\"detail\":\"Unauthorized\"}'; } return 302 https://auth.${ECHO_DOMAIN:-localhost}/login?next=https://$$host$$request_uri; } location @api_403_reject { if ($$request_uri ~* ^/(api|echo|ollama|openai|audio|images|v1)/) { return 403 '{\"detail\":\"Action bloquée par le pare-feu (403 Forbidden)\"}'; } if ($$http_accept ~* application/json) { return 403 '{\"detail\":\"Action bloquée par le pare-feu (403 Forbidden)\"}'; } if ($$http_sec_fetch_dest = \"empty\") { return 403 '{\"detail\":\"Action bloquée par le pare-feu (403 Forbidden)\"}'; } if ($$http_x_sveltekit_data) { return 403 '{\"detail\":\"Action bloquée par le pare-feu (403 Forbidden)\"}'; } default_type text/html; return 403 '<html><body><center><h1>403 Forbidden</h1></center></body></html>'; } location @api_429_reject { if ($$request_uri ~* ^/(api|echo|ollama|openai|audio|images|v1)/) { return 429 '{\"detail\":\"Trop de requêtes (429 Rate Limit)\"}'; } if ($$http_accept ~* application/json) { return 429 '{\"detail\":\"Trop de requêtes (429 Rate Limit)\"}'; } if ($$http_sec_fetch_dest = \"empty\") { return 429 '{\"detail\":\"Trop de requêtes (429 Rate Limit)\"}'; } if ($$http_x_sveltekit_data) { return 429 '{\"detail\":\"Trop de requêtes (429 Rate Limit)\"}'; } default_type text/html; return 429 '<html><body><center><h1>429 Too Many Requests</h1></center></body></html>'; } location @api_5xx_reject { if ($$request_uri ~* ^/api/version) { return 200 '{\"version\":\"booting\",\"deployment_id\":\"startup\"}'; } if ($$request_uri ~* ^/(api|echo|ollama|openai|audio|images|v1)/) { return 502 '{\"detail\":\"Internal Proxy Error (502)\"}'; } if ($$http_accept ~* application/json) { return 502 '{\"detail\":\"Internal Proxy Error (502)\"}'; } if ($$http_sec_fetch_dest = \"empty\") { return 502 '{\"detail\":\"Internal Proxy Error (502)\"}'; } if ($$http_x_sveltekit_data) { return 502 '{\"detail\":\"Internal Proxy Error (502)\"}'; } default_type text/html; return 500 '<html><body><center><h1>500 Internal Server Error</h1><p>Le backend de l\\'application est temporairement indisponible.</p></center></body></html>'; }"
+      - "bunkerweb.CUSTOM_CONF_SERVER_HTTP_auth-error=error_page 401 = @auth_soft_reject; error_page 403 = @api_403_reject; error_page 429 = @api_429_reject; error_page 500 501 502 503 504 = @api_5xx_reject; location @auth_soft_reject { default_type application/json; if ($$request_uri ~* ^/sw\\\\.js) { return 401 'Unauthorized'; } if ($$request_uri ~* ^/(api|echo|ollama|openai|audio|images|v1)/) { return 401 '{\"detail\":\"Unauthorized\"}'; } if ($$http_accept ~* application/json) { return 401 '{\"detail\":\"Unauthorized\"}'; } if ($$http_sec_fetch_dest = \"empty\") { return 401 '{\"detail\":\"Unauthorized\"}'; } if ($$http_x_sveltekit_data) { return 401 '{\"detail\":\"Unauthorized\"}'; } return 302 https://auth.${ECHO_DOMAIN:-localhost}/login?next=https://$$host$$request_uri; } location @api_403_reject { if ($$request_uri ~* ^/(api|echo|ollama|openai|audio|images|v1)/) { return 403 '{\"detail\":\"Action blocked by firewall (403 Forbidden)\"}'; } if ($$http_accept ~* application/json) { return 403 '{\"detail\":\"Action blocked by firewall (403 Forbidden)\"}'; } if ($$http_sec_fetch_dest = \"empty\") { return 403 '{\"detail\":\"Action blocked by firewall (403 Forbidden)\"}'; } if ($$http_x_sveltekit_data) { return 403 '{\"detail\":\"Action blocked by firewall (403 Forbidden)\"}'; } default_type text/html; return 403 '<html><body><center><h1>403 Forbidden</h1></center></body></html>'; } location @api_429_reject { if ($$request_uri ~* ^/(api|echo|ollama|openai|audio|images|v1)/) { return 429 '{\"detail\":\"Too many requests (429 Rate Limit)\"}'; } if ($$http_accept ~* application/json) { return 429 '{\"detail\":\"Too many requests (429 Rate Limit)\"}'; } if ($$http_sec_fetch_dest = \"empty\") { return 429 '{\"detail\":\"Too many requests (429 Rate Limit)\"}'; } if ($$http_x_sveltekit_data) { return 429 '{\"detail\":\"Too many requests (429 Rate Limit)\"}'; } default_type text/html; return 429 '<html><body><center><h1>429 Too Many Requests</h1></center></body></html>'; } location @api_5xx_reject { if ($$request_uri ~* ^/api/version) { return 200 '{\"version\":\"booting\",\"deployment_id\":\"startup\"}'; } if ($$request_uri ~* ^/(api|echo|ollama|openai|audio|images|v1)/) { return 502 '{\"detail\":\"Internal Proxy Error (502)\"}'; } if ($$http_accept ~* application/json) { return 502 '{\"detail\":\"Internal Proxy Error (502)\"}'; } if ($$http_sec_fetch_dest = \"empty\") { return 502 '{\"detail\":\"Internal Proxy Error (502)\"}'; } if ($$http_x_sveltekit_data) { return 502 '{\"detail\":\"Internal Proxy Error (502)\"}'; } default_type text/html; return 500 '<html><body><center><h1>500 Internal Server Error</h1><p>The application backend is temporarily unavailable.</p></center></body></html>'; }"
       - "bunkerweb.REVERSE_PROXY_AUTH_REQUEST_SET=$$webui_user $$upstream_http_x_webui_user;$$webui_name $$upstream_http_x_webui_name;$$webui_gender $$upstream_http_x_webui_gender"
       - "bunkerweb.REVERSE_PROXY_HEADERS=X-Webui-User $$webui_user;X-Webui-Name $$webui_name;X-Webui-Gender $$webui_gender"
 
@@ -211,7 +211,7 @@ services:
 
 
       # 🔓 EXCLUSION API PUBLIQUES : Permet au frontend de s'initialiser avant de rediriger proprement
-      - "bunkerweb.CUSTOM_CONF_SERVER_HTTP_bypass=location ~ ^/api/(version|config) { auth_request off; set $$upstream_owui http://echo-webui:8080; proxy_pass $$upstream_owui; proxy_http_version 1.1; proxy_set_header Connection \"\"; proxy_set_header Host $$host; proxy_set_header X-Real-IP $$remote_addr; proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for; }"
+      - "bunkerweb.CUSTOM_CONF_SERVER_HTTP_bypass=location ~ ^/(api/(version|config)|echo/v1/i18n/) { auth_request off; set $$upstream_owui http://echo-webui:8080; proxy_pass $$upstream_owui; proxy_http_version 1.1; proxy_set_header Connection \"\"; proxy_set_header Host $$host; proxy_set_header X-Real-IP $$remote_addr; proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for; }"
 
       # 🔓 EXCLUSION FICHIERS STATIQUES : Requis pour la PWA, les assets et la mise à jour du Service Worker
       - "bunkerweb.CUSTOM_CONF_SERVER_HTTP_statics=location ~ ^/(assets|static|audio|_app|wasm|manifest\\.json|favicon.*\\.png|robots\\.txt) { auth_request off; set $$upstream_owui http://echo-webui:8080; proxy_pass $$upstream_owui; proxy_http_version 1.1; proxy_set_header Connection \"\"; proxy_set_header Host $$host; proxy_set_header X-Real-IP $$remote_addr; proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for; proxy_set_header X-Forwarded-Proto $$scheme; }"
@@ -278,7 +278,7 @@ services:
       echo-network:
         ipv4_address: ${ECHO_NET_MAIN_PREFIX}.20
     environment:
-      - TZ=Europe/Paris
+      - TZ=${TZ:-UTC}
       - ECHO_SSO_SECRET=${ECHO_SSO_SECRET:-}
       - ECHO_DOMAIN=${ECHO_DOMAIN:-}
     extra_hosts:
@@ -295,7 +295,7 @@ services:
       - "bunkerweb.REVERSE_PROXY_INTERCEPT_ERRORS=yes"
       # 🛡️ ECHO AUTH : Forward Auth + SSO Secret (Syntaxe Officielle BunkerWeb 1.6)
       - "bunkerweb.REVERSE_PROXY_AUTH_REQUEST=/api/verify"
-      - "bunkerweb.CUSTOM_CONF_SERVER_HTTP_auth-error=error_page 401 = @auth_soft_reject; error_page 403 = @api_403_reject; error_page 429 = @api_429_reject; error_page 500 501 502 503 504 = @api_5xx_reject; location @auth_soft_reject { default_type application/json; if ($$request_uri ~* ^/sw\\\\.js) { return 401 'Unauthorized'; } if ($$request_uri ~* ^/api/) { return 401 '{\"detail\":\"Unauthorized\"}'; } if ($$http_accept ~* application/json) { return 401 '{\"detail\":\"Unauthorized\"}'; } return 302 https://auth.${ECHO_DOMAIN:-localhost}/login?next=https://$$host$$request_uri; } location @api_403_reject { if ($$request_uri ~* ^/api/) { return 403 '{\"detail\":\"Action bloquée par le pare-feu (403)\"}'; } default_type text/html; return 403 '<html><body><center><h1>403 Forbidden</h1></center></body></html>'; } location @api_429_reject { if ($$request_uri ~* ^/api/) { return 429 '{\"detail\":\"Trop de requêtes (429 Rate Limit)\"}'; } default_type text/html; return 429 '<html><body><center><h1>429 Too Many Requests</h1></center></body></html>'; } location @api_5xx_reject { default_type application/json; if ($$request_uri ~* ^/api/) { return 502 '{\"detail\":\"Internal Proxy Error (502)\"}'; } return 500 '{\"detail\":\"Internal Error (500)\"}'; }"
+      - "bunkerweb.CUSTOM_CONF_SERVER_HTTP_auth-error=error_page 401 = @auth_soft_reject; error_page 403 = @api_403_reject; error_page 429 = @api_429_reject; error_page 500 501 502 503 504 = @api_5xx_reject; location @auth_soft_reject { default_type application/json; if ($$request_uri ~* ^/sw\\\\.js) { return 401 'Unauthorized'; } if ($$request_uri ~* ^/api/) { return 401 '{\"detail\":\"Unauthorized\"}'; } if ($$http_accept ~* application/json) { return 401 '{\"detail\":\"Unauthorized\"}'; } return 302 https://auth.${ECHO_DOMAIN:-localhost}/login?next=https://$$host$$request_uri; } location @api_403_reject { if ($$request_uri ~* ^/api/) { return 403 '{\"detail\":\"Action blocked by firewall (403)\"}'; } default_type text/html; return 403 '<html><body><center><h1>403 Forbidden</h1></center></body></html>'; } location @api_429_reject { if ($$request_uri ~* ^/api/) { return 429 '{\"detail\":\"Too many requests (429 Rate Limit)\"}'; } default_type text/html; return 429 '<html><body><center><h1>429 Too Many Requests</h1></center></body></html>'; } location @api_5xx_reject { default_type application/json; if ($$request_uri ~* ^/api/) { return 502 '{\"detail\":\"Internal Proxy Error (502)\"}'; } return 500 '{\"detail\":\"Internal Error (500)\"}'; }"
       - "bunkerweb.REVERSE_PROXY_AUTH_REQUEST_SET=$$webui_user $$upstream_http_x_webui_user;$$webui_name $$upstream_http_x_webui_name;$$sso_secret $$upstream_http_x_echo_sso_secret"
       - "bunkerweb.REVERSE_PROXY_HEADERS=X-Webui-User $$webui_user;X-Webui-Name $$webui_name;X-Echo-Sso-Secret $$sso_secret"
       
@@ -379,7 +379,7 @@ services:
       echo-network:
         ipv4_address: ${ECHO_NET_MAIN_PREFIX}.23
     environment:
-      - TZ=Europe/Paris
+      - TZ=${TZ:-UTC}
     volumes:
       - /opt/ECHO/docker-mcp-broker/server.py:/app/server.py:ro
       - ${ECHO_CONFIG}/logging.json:/app/logging.json:ro
@@ -415,7 +415,7 @@ services:
       echo-sandbox:
         ipv4_address: ${ECHO_NET_SANDBOX_PREFIX}.21
     environment:
-      - TZ=Europe/Paris
+      - TZ=${TZ:-UTC}
     volumes:
       - /opt/ECHO/docker-coding-worker/worker_api.py:/app/app.py:ro
       - /opt/ECHO/docker-coding-worker/echo_libs_sandbox:/app/echo_libs_sandbox:ro
@@ -452,7 +452,7 @@ services:
       echo-client:
         ipv4_address: ${ECHO_NET_CLIENT_PREFIX}.28
     environment:
-      - TZ=Europe/Paris
+      - TZ=${TZ:-UTC}
     volumes:
       - /opt/ECHO/docker-client/worker_api.py:/app/app.py:ro
       - /opt/ECHO/owui-libs:/app/echo_libs:ro
@@ -480,7 +480,7 @@ services:
     ipc: host
     environment:
       - PIP_ROOT_USER_ACTION=ignore
-      - TZ=Europe/Paris
+      - TZ=${TZ:-UTC}
     volumes:
       - /opt/ECHO/docker-browser-worker/browser_api.py:/app/browser_api.py:ro
       - ${ECHO_CONFIG}/logging.json:/app/logging.json:ro
@@ -506,7 +506,7 @@ services:
       echo-network:
         ipv4_address: ${ECHO_NET_MAIN_PREFIX}.26
     environment:
-      - TZ=Europe/Paris
+      - TZ=${TZ:-UTC}
       - N8N_ENCRYPTION_KEY
       - N8N_INSTANCE_OWNER_MANAGED_BY_ENV
       - N8N_INSTANCE_OWNER_EMAIL
@@ -550,7 +550,7 @@ services:
     volumes:
       - /opt/ECHO/config/searxng-settings.yml:/etc/searxng/settings.yml:ro
     environment:
-      - TZ=Europe/Paris
+      - TZ=${TZ:-UTC}
       - SEARXNG_SETTINGS_PATH=/etc/searxng/settings.yml
       - SEARXNG_SECRET=${SEARXNG_SECRET:-}
       - SEARXNG_CONTACT_URL=mailto:${ECHO_ADMIN_EMAIL:-admin@echo.local}
@@ -586,7 +586,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      - TZ=Europe/Paris
+      - TZ=${TZ:-UTC}
       - DOCKER_API_VERSION=1.44
     command: --interval 3600 --cleanup
 
@@ -605,7 +605,7 @@ services:
     volumes:
       - echo-qdrant-data:/qdrant/storage
     environment:
-      - TZ=Europe/Paris
+      - TZ=${TZ:-UTC}
     labels:
       - "com.centurylinklabs.watchtower.enable=false"
     healthcheck:
@@ -627,7 +627,7 @@ services:
       echo-network:
         ipv4_address: ${ECHO_NET_MAIN_PREFIX}.30
     environment:
-      - TZ=Europe/Paris
+      - TZ=${TZ:-UTC}
       - MODEL_ID=microsoft/Harrier-OSS-v1-0.6B
       - GGUF_FILE=harrier-oss-v1-0.6b.f16.gguf
       - MAX_LENGTH=4096
@@ -664,7 +664,7 @@ services:
       echo-network:
         ipv4_address: ${ECHO_NET_MAIN_PREFIX}.25
     environment:
-      - TZ=Europe/Paris
+      - TZ=${TZ:-UTC}
     volumes:
       - echo-webui-data:/app/backend/data:rw
       - echo-download-broker-data:/app/downloads:rw

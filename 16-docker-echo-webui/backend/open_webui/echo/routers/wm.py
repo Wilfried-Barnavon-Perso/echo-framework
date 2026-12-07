@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Window Manager Router
 author: Wilfried BARNAVON
-version: 6.29.1.1
+version: 6.37.0.1
 description: Routeur souverain FastAPI pour le gestionnaire de fenêtres et événements temps réel (/echo/v1/wm).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Localisation i18n des réponses d'erreur JSON via resolve_api_lang(request) dans wm.py.
 # 6.29.1.1: Contrôle d'accès multi-membres sur GET /chat/{chat_id} via resolve_authorized_chat_owner, hydratation à chaud wm.set_channel_members et masquage de google_email pour non-owner.
 # 6.17.4.1: Suppression /ws/canvas, ajout POST /internal/sandbox_event HMAC, CORS preflight/réponses et shim HTML autonome sans location.host.
 # 6.16.0.3: Migration /ws bidirectionnel, relais WS /ws/canvas/{chat_id}/{run_id}, proxy HTTP/WS HMAC /app/{ticket} et shim HTML.
 # 6.15.2.1: Réconciliation des frames Canvas (reconcile_canvas_frames) sur GET /chat/{chat_id} et action RPC canvas_stop_run sur POST /rpc.
-# 6.7.20.1: Exposition de l'endpoint authentifié GET /echo/v1/wm/commands servant le catalogue déclaratif system-commands.xml.
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from open_webui.echo.http_utils import (
     authenticate_echo_websocket,
     get_echo_verified_user,
+    resolve_api_lang,
     resolve_authorized_chat_owner,
 )
 from open_webui.echo.runtime import ensure_echo_sys_path
@@ -43,6 +44,7 @@ ensure_echo_sys_path()
 try:
     from echo_auth import AuthService  # type: ignore
     from echo_constants import ECHO_CODING_WORKER_BASE_URL, ECHO_CODING_WORKER_WS_BASE_URL  # type: ignore
+    from echo_i18n import t  # type: ignore
     from echo_paths import sanitize_echo_id  # type: ignore
     from echo_window_manager import get_window_manager  # type: ignore
 except ImportError:
@@ -51,6 +53,7 @@ except ImportError:
         sys.path.insert(0, str(local_libs))
     from echo_auth import AuthService  # type: ignore
     from echo_constants import ECHO_CODING_WORKER_BASE_URL, ECHO_CODING_WORKER_WS_BASE_URL  # type: ignore
+    from echo_i18n import t  # type: ignore
     from echo_paths import sanitize_echo_id  # type: ignore
     from echo_window_manager import get_window_manager  # type: ignore
 
@@ -145,11 +148,12 @@ async def wm_websocket_endpoint(websocket: WebSocket):
 async def wm_get_chat_snapshot(
     chat_id: str,
     refresh: bool = False,
+    request: Request = None,
     user=Depends(get_echo_verified_user),
 ):
     """Retourne l'état complet du chat enrichi des métriques de contexte et quotas."""
     owner_uid, _safe_owner_uid, chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="read", allow_unsaved_owner=True
+        chat_id, user, permission="read", allow_unsaved_owner=True, request=request
     )
     wm = get_window_manager()
     if chat and is_channel_chat(getattr(chat, "meta", None)):
@@ -216,19 +220,20 @@ async def get_echo_authorized_commands(user=Depends(get_echo_verified_user)):
 @router.post("/internal/sandbox_event")
 async def wm_internal_sandbox_event(request: Request):
     """Webhook interne Worker -> WebUI authentifié par HMAC-SHA256 (Contrat C2)."""
+    lang = resolve_api_lang(request)
     token = request.headers.get("x-echo-callback-token") or ""
     try:
         payload = await request.json()
     except Exception:
         payload = {}
     if not isinstance(payload, dict):
-        return JSONResponse({"detail": "Invalid payload"}, status_code=400)
+        return JSONResponse({"detail": t("echo.be.wm.invalid_payload", lang)}, status_code=400)
 
     user_id = str(payload.get("user_id") or "")
     chat_id = str(payload.get("chat_id") or "")
     wm = get_window_manager()
     if not wm.verify_sandbox_callback_token(token, user_id, chat_id):
-        return JSONResponse({"detail": "Invalid callback token"}, status_code=403)
+        return JSONResponse({"detail": t("echo.be.wm.invalid_callback_token", lang)}, status_code=403)
 
     event = str(payload.get("event") or "")
     run_id = str(payload.get("run_id") or "")
@@ -422,10 +427,14 @@ _APP_PROXY_HTTP_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPT
 @router.api_route("/app/{ticket}/{path:path}", methods=_APP_PROXY_HTTP_METHODS)
 async def wm_app_http_proxy_endpoint(request: Request, ticket: str, path: str = ""):
     """Proxifie les requêtes HTTP ticketées HMAC vers le serveur applicatif sandboxé sans cookies SSO."""
+    lang = resolve_api_lang(request)
     wm = get_window_manager()
     claims = wm.verify_app_capability_ticket(ticket)
     if claims is None:
-        return JSONResponse({"detail": "Invalid or expired capability ticket"}, status_code=403)
+        return JSONResponse(
+            {"detail": t("echo.be.wm.invalid_capability_ticket", lang)},
+            status_code=403,
+        )
 
     if request.method == "OPTIONS":
         preflight = Response(status_code=204)
@@ -471,7 +480,10 @@ async def wm_app_http_proxy_endpoint(request: Request, ticket: str, path: str = 
         upstream_resp = await client.send(upstream_req, stream=True)
     except Exception as exc:
         await client.aclose()
-        return JSONResponse({"detail": f"Sandbox app unreachable: {exc}"}, status_code=502)
+        return JSONResponse(
+            {"detail": t("echo.be.wm.sandbox_app_unreachable", lang, error=str(exc))},
+            status_code=502,
+        )
 
     hop_by_hop = {
         "transfer-encoding", "connection", "keep-alive",
@@ -599,14 +611,14 @@ async def wm_app_ws_proxy_endpoint(websocket: WebSocket, ticket: str, path: str 
                         {up_task, down_task},
                         return_when=asyncio.FIRST_COMPLETED,
                     )
-                    for t in pending:
-                        t.cancel()
+                    for task in pending:
+                        task.cancel()
                 finally:
-                    for t in (up_task, down_task):
-                        if not t.done():
-                            t.cancel()
+                    for task in (up_task, down_task):
+                        if not task.done():
+                            task.cancel()
                         with contextlib.suppress(BaseException):
-                            await t
+                            await task
     except (WebSocketDisconnect, RuntimeError):
         pass
     except Exception as exc:

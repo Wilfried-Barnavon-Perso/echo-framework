@@ -4,11 +4,12 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - CORE SETTINGS I/O
-VERSION : 6.22.1.1
+VERSION : 6.37.0.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation du message d'erreur de clé sftp_pass absente.
 # 6.22.1.1: Chiffrement AEAD de sftp_pass dans settings.json (chmod 0600) avec préservation si champ soumis vide.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
 import configparser
@@ -28,6 +29,8 @@ from core.config import (
     OWUI_DATA_ROOT,
     RCLONE_CONF_PATH,
     SETTINGS_FILE,
+    echo_t as t,
+    get_portal_lang,
     read_host_env_dict,
 )
 
@@ -169,7 +172,9 @@ def save_settings(new_s):
     if HAS_ECHO_LIBS and to_write.get("sftp_pass") and not is_encrypted_payload(to_write["sftp_pass"]):
         crypto_key = _get_settings_crypto_key()
         if not crypto_key:
-            raise RuntimeError("Clé de chiffrement absente pour sécuriser sftp_pass.")
+            raise RuntimeError(
+                t("echo.portal.admin.err.missing_sftp_crypto_key", get_portal_lang())
+            )
         to_write["sftp_pass"] = encrypt_admin_secret(to_write["sftp_pass"], crypto_key, "sftp_pass")
 
     os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)

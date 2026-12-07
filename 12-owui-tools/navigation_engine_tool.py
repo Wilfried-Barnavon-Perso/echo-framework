@@ -3,16 +3,16 @@
 """
 title: ECHO Navigation Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.33.1.1
+version: 6.37.0.2
 description: Composant système interne : ECHO Navigation Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.2: Internationalisation echo_i18n des statuts et propagation lang vers BrowserToolDispatcher.
+# 6.37.0.1: Injection locale/timezone utilisateur dans _verify_engine_status (/start_session) via echo_i18n.
 # 6.33.1.1: Migration de analyze_web_page vers ECHO_THINKING_TOOL_SPECIALIST (get_generation_config et call_cascade).
 # 6.31.0.1: Généralisation wrap_tool_output et error_code normalisés sur les 7 outils Playwright.
 # 6.23.0.1: Ajout de cohort_id et propagation hiérarchique dans delegate_web_browsing, import BrowserToolDispatcher depuis echo_browser_lib.
-# 6.15.0.1: Remontée du code HTTP dans analyze_web_page et archive_web_page ; passage de get_browser_frames_history en lecture seule non destructive avec contrôle disque et métadonnées (session_id, url, http_status, action).
-# 6.13.1.1: Suppression du code mort _deploy_navigation_monitor, ajout de has_clip dans get_browser_frames_history et synchronisation SSE dans retain_browser_frame.
 
 import os
 import time
@@ -56,22 +56,58 @@ from echo_subagent_hub import (
     validate_or_create_sub_sid,
 )
 
+try:
+    import echo_i18n
+    from echo_i18n import resolve_user_locale_tz
+except ImportError:
+    echo_i18n = None
+    resolve_user_locale_tz = None
+
+
+def _nav_lang(user_id: Optional[str], metadata: Optional[dict] = None) -> str:
+    if echo_i18n is not None:
+        return echo_i18n.resolve_backend_lang(
+            user_id=None if user_id in (None, "system", "anonymous") else user_id,
+            meta_vars=(metadata or {}).get("variables")
+            if isinstance(metadata, dict)
+            else None,
+        )
+    return "fr"
+
+
 async def _verify_engine_status(
     timeout: int,
     session_id: str,
     user_id: str,
     u_valves: Any,
     events: EchoEvents,
-    chat_id: Optional[str] = None
+    chat_id: Optional[str] = None,
+    lang: Optional[str] = None,
 ) -> bool:
     res = await req_to_browser(timeout, "/action", {"session_id": session_id, "action": "ping"}, user_id)
     if res.get("message") == "RESTART_REQUIRED" or res.get("error_type") == "SESSION_NOT_FOUND":
-        await events.status("🌐 Moteur de navigation initialisation...", done=False)
+        eff_lang = lang or _nav_lang(user_id)
+        init_msg = (
+            echo_i18n.t("echo.tool.navigation.engine_initializing", eff_lang)
+            if echo_i18n is not None
+            else "🌐 Initialisation du moteur de navigation..."
+        )
+        await events.status(init_msg, done=False)
+        eff_locale, eff_tz = ("en-US", "UTC")
+        if resolve_user_locale_tz is not None:
+            try:
+                loc, tz = resolve_user_locale_tz(user_id)
+                eff_locale = loc or "en-US"
+                eff_tz = tz or "UTC"
+            except Exception:
+                pass
         start_res = await req_to_browser(timeout, "/start_session", {
             "session_id": session_id,
             "chat_id": chat_id or session_id,
             "idle_timeout": 900,
-            "mode": getattr(u_valves, 'BROWSER_MODE', 'desktop')
+            "mode": getattr(u_valves, 'BROWSER_MODE', 'desktop'),
+            "locale": eff_locale,
+            "timezone_id": eff_tz,
         }, user_id)
         return start_res.get("status") == "success"
     return True
@@ -142,6 +178,7 @@ class Tools:
             prune_threshold=getattr(u_valves, "PRUNE_CONTENT_THRESHOLD", PRUNE_CONTENT_THRESHOLD),
             analyze_page_cb=_analyze_cb,
             archive_page_cb=_archive_cb,
+            lang=_nav_lang(uid, __metadata__),
         )
 
         return await EchoSubagentController.run_or_resume(
@@ -172,13 +209,14 @@ class Tools:
         chat_id = (__metadata__ or {}).get("chat_id", "default_session")
         uid = (__user__ or {}).get("id", "anonymous")
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=chat_id)
+        lang = _nav_lang(uid, __metadata__)
         sub_ctx = ECHO_SUBAGENT_CONTEXT.get()
         sub_sid = sub_ctx.get("sub_sid") if sub_ctx else None
         base_session_id = sub_sid if sub_sid else chat_id
         ephem_session_id = f"{base_session_id}_analyze_{uuid.uuid4().hex[:6]}"
         u_valves = (__user__ or {}).get("valves", self.UserValves())
         
-        if not await _verify_engine_status(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, u_valves, events, chat_id=chat_id):
+        if not await _verify_engine_status(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, u_valves, events, chat_id=chat_id, lang=lang):
             return wrap_tool_output(
                 text="Erreur critique : Session perdue.",
                 status={"status": "error", "error_code": "invalid_url"},
@@ -187,10 +225,18 @@ class Tools:
         browser = EchoBrowserLib(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, chat_id=chat_id)
         nav_res: Any = None
         try:
-            await events.status(f"🌐 Navigation vers {url}...")
+            await events.status(
+                echo_i18n.t("echo.tool.navigation.navigating_to", lang, url=url)
+                if echo_i18n is not None
+                else f"🌐 Navigation vers {url}..."
+            )
             nav_res = await browser.action_browser_control(command="navigate", value=url)
             
-            await events.status("🧠 Extraction sémantique Markdown...")
+            await events.status(
+                echo_i18n.t("echo.tool.navigation.extracting_markdown", lang)
+                if echo_i18n is not None
+                else "🧠 Extraction sémantique Markdown..."
+            )
             res_action = await browser.action_inspect_page(target="read_text")
             markdown_text = res_action.get("content", "")
         finally:
@@ -211,7 +257,11 @@ class Tools:
         with open(tmp_path, "w", encoding="utf-8") as f:
             f.write(markdown_text)
             
-        await events.status("🧠 Analyse par le sous-agent...")
+        await events.status(
+            echo_i18n.t("echo.tool.navigation.subagent_analyzing", lang)
+            if echo_i18n is not None
+            else "🧠 Analyse par le sous-agent..."
+        )
         
         from echo_constants import ECHO_THINKING_TOOL_SPECIALIST, get_generation_config
         
@@ -259,13 +309,14 @@ class Tools:
         chat_id = (__metadata__ or {}).get("chat_id", "default_session")
         uid = (__user__ or {}).get("id", "anonymous")
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=chat_id)
+        lang = _nav_lang(uid, __metadata__)
         sub_ctx = ECHO_SUBAGENT_CONTEXT.get()
         sub_sid = sub_ctx.get("sub_sid") if sub_ctx else None
         base_session_id = sub_sid if sub_sid else chat_id
         ephem_session_id = f"{base_session_id}_archive_{uuid.uuid4().hex[:6]}"
         u_valves = (__user__ or {}).get("valves", self.UserValves())
         
-        if not await _verify_engine_status(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, u_valves, events, chat_id=chat_id):
+        if not await _verify_engine_status(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, u_valves, events, chat_id=chat_id, lang=lang):
             return wrap_tool_output(
                 text="Erreur critique : Session perdue.",
                 status={"status": "error", "error_code": "session_lost"},
@@ -274,10 +325,18 @@ class Tools:
         browser = EchoBrowserLib(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, chat_id=chat_id)
         nav_res: Any = None
         try:
-            await events.status(f"🌐 Navigation vers {url}...")
+            await events.status(
+                echo_i18n.t("echo.tool.navigation.navigating_to", lang, url=url)
+                if echo_i18n is not None
+                else f"🌐 Navigation vers {url}..."
+            )
             nav_res = await browser.action_browser_control(command="navigate", value=url)
             
-            await events.status("🧠 Extraction sémantique (Markdown)...")
+            await events.status(
+                echo_i18n.t("echo.tool.navigation.extracting_markdown", lang)
+                if echo_i18n is not None
+                else "🧠 Extraction sémantique (Markdown)..."
+            )
             res_action = await browser.action_inspect_page(target="read_text")
             markdown_text = res_action.get("content", "")
         finally:
@@ -321,7 +380,14 @@ class Tools:
             storage_path=filepath
         )
         
-        await events.status(f"✅ Archive {filename} sauvegardée.", done=True)
+        await events.status(
+            echo_i18n.t(
+                "echo.tool.navigation.archive_saved", lang, filename=filename
+            )
+            if echo_i18n is not None
+            else f"✅ Archive {filename} sauvegardée.",
+            done=True,
+        )
         return wrap_tool_output(
             text=(
                 f"Succès : La page {url} a été archivée physiquement ({filename}). "

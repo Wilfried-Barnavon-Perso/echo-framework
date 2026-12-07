@@ -218,7 +218,7 @@
 			<UserSettingRow
 				let:labelId
 				label={$i18n.t('settings.personal.archivedChats.title')}
-				description={$i18n.t('settings.personal.dataControls.archivedChats.description')}
+				description={$i18n.t('echo.settings.archived_chats_desc')}
 			>
 				<button
 					id={`${labelId}-control`}

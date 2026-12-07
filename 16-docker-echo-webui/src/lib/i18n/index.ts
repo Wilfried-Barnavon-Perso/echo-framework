@@ -11,8 +11,45 @@ import languages from './locales/languages.json';
 
 let overrides: I18nOverrides = {};
 
-export const loadBundledResource = async (language: string): Promise<Record<string, string>> =>
-	(await import(`./locales/${language}/translation.json`)).default;
+// [ECHO-V6-HOOK]
+const echoCatalogCache = new Map<string, Record<string, string>>();
+const loadEchoCatalog = async (language: string): Promise<Record<string, string>> => {
+	if (typeof window === 'undefined' || typeof fetch === 'undefined') {
+		return {};
+	}
+	const cached = echoCatalogCache.get(language);
+	if (cached) {
+		return cached;
+	}
+	try {
+		const res = await fetch(`/echo/v1/i18n/${encodeURIComponent(language)}`, {
+			credentials: 'same-origin'
+		});
+		if (!res.ok) return {};
+		const data = await res.json();
+		if (data && typeof data === 'object' && !Array.isArray(data)) {
+			const catalog = data as Record<string, string>;
+			if (Object.keys(catalog).length > 0) {
+				echoCatalogCache.set(language, catalog);
+			}
+			return catalog;
+		}
+		return {};
+	} catch {
+		return {};
+	}
+};
+
+export const loadBundledResource = async (language: string): Promise<Record<string, string>> => {
+	const [upstreamModule, echoCatalog] = await Promise.all([
+		import(`./locales/${language}/translation.json`),
+		loadEchoCatalog(language)
+	]);
+	return {
+		...(upstreamModule.default ?? {}),
+		...echoCatalog
+	};
+};
 
 const loadResource = async (language: string) =>
 	assembleSettingsTranslations(
@@ -106,6 +143,7 @@ export const initI18n = (defaultLocale?: string, value: I18nOverrides = {}) => {
 			},
 			fallbackLng: {
 				fr: ['fr-FR'],
+				pt: ['pt-PT'],
 				default: ['en-US']
 			},
 			ns: 'translation',

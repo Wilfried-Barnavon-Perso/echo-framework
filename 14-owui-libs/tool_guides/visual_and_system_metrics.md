@@ -1,11 +1,11 @@
 ---
 domain_id: visual_and_system_metrics
-version: 6.36.1.1
-updated_at: 2026-12-06
+version: 6.37.0.1
+updated_at: 2026-12-07
 name: Moteur de Rendu Visuel Interactif (ECHO Visual), Génération d'Images & Jauge de Contexte
 description: "Génération et retouche d'images (generate_image, close_image_session), visualisations et schémas interactifs (generate_rich_visualization : 17 moteurs 2D/3D) et surveillance de la charge du contexte (get_context_load)."
 tools: [generate_rich_visualization, generate_image, close_image_session, get_context_load]
-keywords: [image, photo, illustration, dessin, generer_image, retouche, aspect_ratio, dlg_img, generated, visualisation, schema, 3d, graphique, echarts, mermaid, mindmap, markmap, leaflet, timeline, gantt, cytoscape, science, bio, chem, aframe, contexte, tokens]
+keywords: [image, photo, illustration, drawing, dessin, generer_image, edit_image, retouche, aspect_ratio, dlg_img, generated, visualization, visualisation, diagram, chart, schema, 3d, graph, graphique, echarts, mermaid, mindmap, markmap, leaflet, timeline, gantt, cytoscape, science, bio, chem, aframe, context, contexte, tokens, context_load]
 ---
 
 # MANUEL OPÉRATIONNEL : MOTEUR VISUEL, IMAGERIE & JAUGE DE CONTEXTE (`visual_and_system_metrics`)

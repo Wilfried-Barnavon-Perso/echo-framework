@@ -6,7 +6,7 @@ FROM echo-python-base:latest
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
-ENV TZ=Europe/Paris
+ENV TZ=UTC
 
 WORKDIR /app
 
@@ -23,7 +23,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 RUN mkdir -p /data
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="6.18.5.1"
+LABEL version="6.37.0.1"
 LABEL description="ECHO Auth Manager (IdP & SSO Forward-Auth)"
 
 # Exposition du port

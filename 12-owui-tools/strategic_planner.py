@@ -3,16 +3,16 @@
 """
 title: ECHO Strategic Planner
 author: ECHO Framework
-version: 6.33.1.1
+version: 6.37.0.1
 description: Composant système interne : ECHO Strategic Planner.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation i18n (echo_i18n) des statuts et confirmations utilisateur.
 # 6.33.1.1: Migration de build_plan et analyze_plan vers ECHO_THINKING_DEEP_SYNTHESIS (get_generation_config et call_cascade).
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 8 outils de planification.
 # 6.23.10.1: Adoption de extract_llm_response_text et rejet strict des sorties tronquées MAX_TOKENS avant écriture Git.
 # 6.20.3.1: Migration de la confirmation process_plan vers events.confirm (Markdown).
-# 6.15.0.1: Ajout de close_plan (PAS, zéro LLM, états terminaux success/partial/failed/abandoned + ## Synthèse d'exécution), Gatekeeper 1 pré-LLM dans update_plan, garde terminal dans update_tasks et parsing/remplacement borné du frontmatter YAML.
 
 import sys
 import uuid
@@ -26,6 +26,7 @@ from typing import Optional, Any, Literal
 
 # Importation ECHO Standard
 sys.path.append("/app/backend/echo_libs")
+import echo_i18n
 from echo_core import wrap_tool_output, echo_tool, extract_llm_response_text
 from echo_events import EchoEvents
 from echo_gemini_client import EchoGeminiClient
@@ -178,6 +179,7 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
+        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
 
         if not chat_id:
             return wrap_tool_output(
@@ -185,7 +187,7 @@ class Tools:
                 status={"status": "error", "error_code": "missing_context"},
             )
 
-        await events.status("🗂️ Préparation du plan stratégique...")
+        await events.status(echo_i18n.t("echo.tool.planner.preparing", lang))
 
         # Génération des identifiants
         plan_id = f"plan-{int(time.time())}-{uuid.uuid4().hex[:4]}"
@@ -235,7 +237,7 @@ class Tools:
         )
 
         if not res_json:
-            await events.status("❌ Échec — tous les modèles sont indisponibles.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.models_unavailable", lang), done=True)
             return wrap_tool_output(
                 text="❌ Échec : aucun modèle disponible pour la planification.",
                 status={"status": "error", "error_code": "cascade_exhausted"},
@@ -246,13 +248,13 @@ class Tools:
         # Extraction du texte généré
         plan_content, is_truncated, finish_reason = extract_llm_response_text(res_json)
         if is_truncated:
-            await events.status(f"❌ Génération interrompue ({finish_reason}) — opération annulée.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.generation_truncated", lang, reason=finish_reason), done=True)
             return wrap_tool_output(
                 text=f"❌ Opération annulée : La sortie du planificateur a été tronquée (`finishReason={finish_reason}`). Aucune écriture n'a été effectuée.",
                 status={"status": "error", "error_code": "output_truncated_max_tokens", "finish_reason": finish_reason},
             )
         if not plan_content:
-            await events.status("❌ Réponse vide du planificateur.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.empty_response", lang), done=True)
             return wrap_tool_output(
                 text="❌ Erreur : le planificateur n'a produit aucun contenu.",
                 status={"status": "error", "error_code": "empty_llm_output"},
@@ -288,7 +290,7 @@ class Tools:
         )
 
         if __event_emitter__:
-            await events.status(f"✅ Plan {plan_id} créé.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.plan_created", lang, plan_id=plan_id), done=True)
         
         user_decision = (
             "Le plan a été créé au statut 'proposed'. L'Utilisateur a été informé implicitement. "
@@ -324,6 +326,7 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
+        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
 
         if not chat_id:
             return wrap_tool_output(
@@ -352,7 +355,7 @@ class Tools:
             f"=== TÂCHES (Fichier: [{tasks_filename}](codex:current:{CODEX_WORKSPACE_PLANS}/{tasks_filename})) ===\n{tasks_text}"
         )
 
-        await events.status(f"📖 Plan `{plan_id}` et ses tâches lus.", done=True)
+        await events.status(echo_i18n.t("echo.tool.planner.plan_read", lang, plan_id=plan_id), done=True)
         return wrap_tool_output(
             text=full_content,
             status={"status": "success", "plan_id": plan_id},
@@ -372,6 +375,7 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
+        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
 
         if not chat_id:
             return wrap_tool_output(
@@ -391,7 +395,7 @@ class Tools:
         plan_filename = result["filename"]
         current_status = self._extract_frontmatter_status(current_content)
         if current_status != "proposed":
-            await events.status("⚠️ Action refusée : Le plan est verrouillé.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.plan_locked", lang), done=True)
             if current_status == "executing":
                 return wrap_tool_output(
                     text=(
@@ -419,7 +423,7 @@ class Tools:
                 },
             )
 
-        await events.status(f"📝 Modification du plan `{plan_id}`...")
+        await events.status(echo_i18n.t("echo.tool.planner.updating_plan", lang, plan_id=plan_id))
 
         # 2. Construction du prompt pour l'agent modificateur
         user_prompt = (
@@ -446,7 +450,7 @@ class Tools:
         )
 
         if not res_json:
-            await events.status("❌ Échec — tous les modèles sont indisponibles.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.models_unavailable", lang), done=True)
             return wrap_tool_output(
                 text="Échec : aucun modèle disponible pour la modification.",
                 status={"status": "error", "error_code": "cascade_exhausted"},
@@ -456,13 +460,13 @@ class Tools:
 
         new_content, is_truncated, finish_reason = extract_llm_response_text(res_json)
         if is_truncated:
-            await events.status(f"❌ Génération interrompue ({finish_reason}) — opération annulée.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.generation_truncated", lang, reason=finish_reason), done=True)
             return wrap_tool_output(
                 text=f"❌ Opération annulée : La sortie du planificateur a été tronquée (`finishReason={finish_reason}`). Aucune écriture n'a été effectuée.",
                 status={"status": "error", "error_code": "output_truncated_max_tokens", "finish_reason": finish_reason},
             )
         if not new_content:
-            await events.status("❌ Réponse vide du planificateur.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.empty_response", lang), done=True)
             return wrap_tool_output(
                 text="Erreur : le planificateur n'a produit aucun contenu.",
                 status={"status": "error", "error_code": "empty_llm_output"},
@@ -474,7 +478,7 @@ class Tools:
 
         # Gatekeeper 2 : Interdiction absolue de bypass process_plan ou close_plan
         if new_status == "executing":
-            await events.status("⛔ ERREUR : Tentative de démarrage illicite bloquée.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.forbidden_start_blocked", lang), done=True)
             return wrap_tool_output(
                 text=(
                     "ACTION INTERDITE : Le passage au statut 'executing' est verrouillé pour des raisons de sécurité. "
@@ -490,7 +494,7 @@ class Tools:
             )
 
         if new_status != "proposed":
-            await events.status("⛔ ERREUR : Changement de statut non autorisé bloqué.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.unauthorized_status_blocked", lang), done=True)
             return wrap_tool_output(
                 text=(
                     f"ACTION INTERDITE : La modification du statut vers '{new_status}' via `update_plan` est "
@@ -531,7 +535,7 @@ class Tools:
             "ou demander formellement son exécution via `process_plan`."
         )
         if __event_emitter__:
-            await events.status(f"✅ Plan {plan_id} mis à jour.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.plan_updated", lang, plan_id=plan_id), done=True)
 
         return wrap_tool_output(
             text=f"### Plan `{plan_id}` mis à jour\n\n"
@@ -559,6 +563,7 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
+        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
 
         if not chat_id:
             return wrap_tool_output(
@@ -576,7 +581,7 @@ class Tools:
 
         current_status = self._extract_frontmatter_status(result["content"])
         if current_status in self._PLAN_TERMINAL_STATUSES:
-            await events.status("⚠️ Action refusée : Le plan est clôturé.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.plan_closed_refused", lang), done=True)
             return wrap_tool_output(
                 text=(
                     f"ACTION REFUSÉE : Le plan `{plan_id}` est clôturé au statut '{current_status}'. "
@@ -623,7 +628,7 @@ class Tools:
         )
 
         if not res_json:
-            await events.status("❌ Échec de la mise à jour des tâches.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.tasks_update_failed", lang), done=True)
             return wrap_tool_output(
                 text="Échec : aucun modèle disponible.",
                 status={"status": "error", "error_code": "cascade_exhausted"},
@@ -633,13 +638,13 @@ class Tools:
 
         new_tasks_content, is_truncated, finish_reason = extract_llm_response_text(res_json)
         if is_truncated:
-            await events.status(f"❌ Génération interrompue ({finish_reason}) — opération annulée.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.generation_truncated", lang, reason=finish_reason), done=True)
             return wrap_tool_output(
                 text=f"❌ Opération annulée : La sortie du planificateur a été tronquée (`finishReason={finish_reason}`). Aucune écriture n'a été effectuée.",
                 status={"status": "error", "error_code": "output_truncated_max_tokens", "finish_reason": finish_reason},
             )
         if not new_tasks_content:
-            await events.status("❌ Réponse vide pour les tâches.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.tasks_empty_response", lang), done=True)
             return wrap_tool_output(
                 text="Erreur : aucune tâche générée.",
                 status={"status": "error", "error_code": "empty_llm_output"},
@@ -672,7 +677,7 @@ class Tools:
         short_inst = instructions.replace('\n', ' ')
         if len(short_inst) > 80:
             short_inst = short_inst[:77] + "..."
-        await events.status(f"📋 Tâches (Plan {plan_id}) : {short_inst}", done=True)
+        await events.status(echo_i18n.t("echo.tool.planner.tasks_updated", lang, plan_id=plan_id, summary=short_inst), done=True)
 
         return wrap_tool_output(
             text=f"### Tâches du plan `{plan_id}` mises à jour\n\n"
@@ -695,9 +700,10 @@ class Tools:
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
+        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
 
         if not chat_id:
-            await events.status("❌ Erreur : Aucun chat_id détecté.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.missing_chat_id", lang), done=True)
             return wrap_tool_output(
                 text="Erreur : Aucun chat_id détecté.",
                 status={"status": "error", "error_code": "missing_context"},
@@ -706,7 +712,7 @@ class Tools:
         # 1. Vérification d'existence
         result = await self._read_plan_from_codex_async(user_id, chat_id, plan_id)
         if not result:
-            await events.status(f"❌ Erreur : Plan {plan_id} introuvable.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.plan_not_found_status", lang, plan_id=plan_id), done=True)
             return wrap_tool_output(
                 text=f"Erreur : Plan `{plan_id}` introuvable.",
                 status={"status": "error", "error_code": "plan_not_found", "plan_id": plan_id},
@@ -718,7 +724,7 @@ class Tools:
 
         current_status = self._extract_frontmatter_status(plan_content)
         if current_status != 'proposed':
-            await events.status(f"⚠️ Erreur : Le statut doit être 'proposed' (actuel: {current_status}).", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.must_be_proposed", lang, status=current_status), done=True)
             return wrap_tool_output(
                 text=f"Erreur : Le plan doit être au statut 'proposed' pour être exécuté. "
                      f"Statut actuel: {current_status}",
@@ -734,14 +740,14 @@ class Tools:
         block_reason = get_headless_block_reason(__metadata__)
         if not user_already_validated and block_reason is None:
             if __event_emitter__:
-                await events.status(f"⏳ Attente de confirmation pour lancer le plan {plan_id}...", done=False)
+                await events.status(echo_i18n.t("echo.tool.planner.awaiting_confirm_start", lang, plan_id=plan_id), done=False)
 
             user_confirmed = await events.confirm(
-                f"Lancer le plan {plan_id}",
-                f"Confirmez-vous l'exécution du plan **{plan_id}** (`proposed` → `executing`) ?",
+                echo_i18n.t("echo.tool.planner.confirm_start_title", lang, plan_id=plan_id),
+                echo_i18n.t("echo.tool.planner.confirm_start_body", lang, plan_id=plan_id),
             )
             if not user_confirmed:
-                await events.status(f"🛑 Lancement du plan {plan_id} refusé par l'utilisateur.", done=True)
+                await events.status(echo_i18n.t("echo.tool.planner.start_refused", lang, plan_id=plan_id), done=True)
                 return wrap_tool_output(
                     text=(
                         "Refus : L'Utilisateur a refusé de lancer l'exécution du plan. "
@@ -779,7 +785,7 @@ class Tools:
         tasks_text = tasks_result["content"] if tasks_result else "- [ ] Fichier de tâches introuvable."
 
         # 6. Évènement UI
-        await events.status(f"🚀 Exécution du plan {plan_id} amorcée.", done=True)
+        await events.status(echo_i18n.t("echo.tool.planner.execution_started", lang, plan_id=plan_id), done=True)
 
         # 7. Directive Cognitive
         directive = f"""=== STRATÉGIE ===
@@ -816,6 +822,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
+        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
 
         if not chat_id:
             return wrap_tool_output(
@@ -855,7 +862,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
         current_status = self._extract_frontmatter_status(plan_content)
 
         if current_status in self._PLAN_TERMINAL_STATUSES:
-            await events.status("⚠️ Action refusée : Le plan est déjà clôturé.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.already_closed_refused", lang), done=True)
             return wrap_tool_output(
                 text=(
                     f"ACTION REFUSÉE : Le plan `{plan_id}` est déjà clôturé au statut '{current_status}'. "
@@ -870,7 +877,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
             )
 
         if current_status == "proposed" and final_status_norm != "abandoned":
-            await events.status("⚠️ Action interdite : Exécution non amorcée.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.not_started_forbidden", lang), done=True)
             return wrap_tool_output(
                 text=(
                     f"ACTION INTERDITE : Un plan au statut 'proposed' NE PEUT PAS être clôturé au statut "
@@ -886,7 +893,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
             )
 
         if current_status not in ("executing", "proposed"):
-            await events.status("⚠️ Action refusée : Statut source invalide.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.invalid_source_status", lang), done=True)
             return wrap_tool_output(
                 text=f"ACTION REFUSÉE : Transition impossible depuis le statut '{current_status}'.",
                 status={
@@ -926,7 +933,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
             storage_path=format_codex_storage_path(plan_filename, CODEX_WORKSPACE_PLANS),
         )
 
-        await events.status(f"🏁 Plan {plan_id} clôturé ({final_status_norm}).", done=True)
+        await events.status(echo_i18n.t("echo.tool.planner.plan_closed", lang, plan_id=plan_id, status=final_status_norm), done=True)
 
         return wrap_tool_output(
             text=(
@@ -955,6 +962,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
+        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
 
         if not chat_id:
             return wrap_tool_output(
@@ -982,7 +990,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
         state = EchoStateManager(user_id=user_id, chat_id=chat_id)
         state.delete_resource(plan_id)
 
-        await events.status(f"🗑️ Plan `{plan_id}` supprimé.", done=True)
+        await events.status(echo_i18n.t("echo.tool.planner.plan_deleted", lang, plan_id=plan_id), done=True)
 
         return wrap_tool_output(
             text=f"Plan `{plan_id}` (`{plan_filename}`) supprimé définitivement.",
@@ -1004,6 +1012,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
+        lang = echo_i18n.resolve_backend_lang(user_id=user_id if user_id != "system" else None)
 
         if not chat_id:
             return wrap_tool_output(
@@ -1027,7 +1036,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
             tasks_result = await asyncio.to_thread(repo.read_file, tasks_filename)
         tasks_content = tasks_result["content"] if tasks_result else "- [ ] Aucune tâche."
 
-        await events.status(f"🔍 Analyse du plan {plan_id} en cours...")
+        await events.status(echo_i18n.t("echo.tool.planner.analyzing_plan", lang, plan_id=plan_id))
 
         # 3. Appel du LLM auditeur
         user_prompt = f"## Stratégie actuelle\n{plan_content}\n\n"
@@ -1055,7 +1064,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
         )
 
         if not res_json:
-            await events.status("❌ Échec : aucun modèle disponible pour l'analyse.", done=True)
+            await events.status(echo_i18n.t("echo.tool.planner.analyze_failed", lang), done=True)
             return wrap_tool_output(
                 text="Échec : aucun modèle disponible.",
                 status={"status": "error", "error_code": "cascade_exhausted"},
@@ -1064,7 +1073,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
             )
 
         analysis_content = extract_llm_response_text(res_json)[0]
-        await events.status(f"✅ Analyse du plan {plan_id} terminée.", done=True)
+        await events.status(echo_i18n.t("echo.tool.planner.analyze_done", lang, plan_id=plan_id), done=True)
 
         return wrap_tool_output(
             text=f"### Audit du plan `{plan_id}`\n\n"

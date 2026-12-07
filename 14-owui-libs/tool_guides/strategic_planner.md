@@ -1,11 +1,11 @@
 ---
 domain_id: strategic_planner
-version: 6.36.1.1
-updated_at: 2026-12-06
+version: 6.37.0.1
+updated_at: 2026-12-07
 name: Planification Stratégique & Suivi Tactique
 description: Conception de plans d'action (MODEL_PROMETHEUS), audit contradictoire, amorçage par validation utilisateur et pointage tactique des tâches (MODEL_APOLLO) adossés au workspace plans du Codex.
 tools: [build_plan, read_plan, update_plan, update_tasks, process_plan, close_plan, delete_plan, analyze_plan]
-keywords: [plan, planification, stratégie, tâches, tasks, roadmap, plans, max_tokens]
+keywords: [plan, planning, planification, strategy, stratégie, tasks, tâches, checklist, roadmap, plans, max_tokens]
 ---
 
 # MANUEL OPÉRATIONNEL : PLANIFICATION STRATÉGIQUE (`strategic_planner`)

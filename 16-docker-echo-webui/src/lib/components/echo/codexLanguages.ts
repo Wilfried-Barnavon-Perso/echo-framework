@@ -9,6 +9,7 @@ export type CodexDocCategory = 'code' | 'document' | 'media' | 'binary';
 export interface CodexLanguageSpec {
 	id: string;
 	label: string;
+	labelKey?: string;
 	category: CodexDocCategory;
 	canonicalExt?: string;
 	extensions?: string[];
@@ -19,6 +20,7 @@ export const CODEX_LANGUAGE_SPECS: CodexLanguageSpec[] = [
 	{
 		id: 'plaintext',
 		label: 'Texte brut',
+		labelKey: 'echo.codex.lang_plaintext',
 		category: 'document',
 		canonicalExt: '.txt',
 		extensions: ['txt', 'log', 'conf']
@@ -360,30 +362,35 @@ export const CODEX_LANGUAGE_SPECS: CodexLanguageSpec[] = [
 	{
 		id: 'pdf',
 		label: 'Document PDF',
+		labelKey: 'echo.codex.lang_pdf',
 		category: 'document',
 		extensions: ['pdf']
 	},
 	{
 		id: 'image',
 		label: 'Image',
+		labelKey: 'echo.codex.lang_image',
 		category: 'media',
 		extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif', 'tiff', 'tif']
 	},
 	{
 		id: 'audio',
 		label: 'Audio',
+		labelKey: 'echo.codex.lang_audio',
 		category: 'media',
 		extensions: ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus', 'weba']
 	},
 	{
 		id: 'video',
 		label: 'Vidéo',
+		labelKey: 'echo.codex.lang_video',
 		category: 'media',
 		extensions: ['mp4', 'webm', 'mov', 'avi', 'mkv', 'm4v', 'ogv']
 	},
 	{
 		id: 'binary',
 		label: 'Binaire',
+		labelKey: 'echo.codex.lang_binary',
 		category: 'binary'
 	}
 ];

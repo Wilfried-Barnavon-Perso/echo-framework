@@ -17,3 +17,10 @@
 4. **Suites de Tests Hors-Prod (`.tmp_audit/tests/`)** : Toute suite de tests locale hors-production (tests unitaires, intégration, non-régression `.venv`) DOIT impérativement résider dans `.tmp_audit/tests/` (et jamais dans un répertoire `tests/` à la racine du dépôt).
 5. **Hygiène & Veille `ECHO-UI` (`.tmp_audit/hygiene_owui/`)** : L'outillage local hors-Git d'hygiène et de veille d'`ECHO-UI` réside dans `.tmp_audit/hygiene_owui/` (`HYGIENE_POLICY.json`, `check-echo-hygiene.ps1`, `check-owui-news.ps1`, rapports dans `.tmp_audit/hygiene_owui/reports/`).
 </RULE[Sources Externes (.tmp_audit)]>
+
+<RULE[Internationalisation (ECHO Framework)]>
+1. **Externalisation Obligatoire** : Toute chaîne visible par l'utilisateur (`ECHO-UI`, portails `auth`/`admin`/`user-manager`, toasts/statuts/erreurs backend) DOIT être externalisée via une clé canonique `echo.*` dans le catalogue unique `14-owui-libs/locales/{fr,en,es,de,it,pt}.json` (`$i18n.t` côté UI, `echo_i18n.t` côté Python/Portails), avec placeholders unifiés `{{var}}`.
+2. **Parité des 6 Langues** : La rédaction source s'effectue en français (`fr.json`). Toute clé ajoutée ou modifiée DOIT être synchronisée dans les 6 langues du pack officiel (`fr`, `en`, `es`, `de`, `it`, `pt`, repli `en`) en `Phase N-2` (avant la `Phase N-1`), ou immédiatement en Voie Rapide.
+3. **Invariants Techniques & Source Unique FR** : Les jetons protocolaires internes (`<REQUETE_UTILISATEUR>`, `AEC_*`, `[POSITION_STABILISEE]`, `[SATURATION_CONTEXTE]`, `hors_branche`, codes `M`/`F`/`X`) ainsi que les prompts système/sous-agents et `docs/*.html` DOIVENT demeurer invariants en rédaction source unique française (sans duplication multi-langues). Les scripts `*.sh` sont rédigés directement en anglais.
+4. **Validation Automatique** : En `Phase N-1`, la vérification DOIT inclure `python -m unittest discover -s .tmp_audit/tests -p test_i18n_parity.py -v` garantissant la validité JSON UTF-8 sans BOM, la parité exacte des clés sur les 6 langues et l'intégrité des placeholders `{{var}}`.
+</RULE[Internationalisation (ECHO Framework)]>

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="{{ lang | default('en') }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}ECHO Auth{% endblock %}</title>
+    <title>{% block title %}{{ t('echo.auth.title') }}{% endblock %}</title>
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap');
         
@@ -121,6 +121,28 @@
         select option {
             background-color: #141928;
             color: #f8fafc;
+        }
+
+        .echo-lang-bar {
+            display: flex;
+            justify-content: flex-end;
+            margin-bottom: 0.5rem;
+        }
+
+        #echo-lang-select {
+            background: rgba(15, 23, 42, 0.75);
+            color: var(--text-muted);
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            padding: 0.25rem 0.5rem;
+            font-size: 0.78rem;
+            cursor: pointer;
+            outline: none;
+        }
+
+        #echo-lang-select:focus {
+            border-color: var(--accent);
+            color: var(--text-main);
         }
 
         @media (max-width: 768px) {
@@ -263,9 +285,16 @@
     <div class="bg-image"></div>
     <div class="bg-overlay"></div>
     <div class="auth-container {% block container_class %}{% endblock %}">
+        <div class="echo-lang-bar">
+            <select id="echo-lang-select" aria-label="{{ t('echo.auth.lang_selector') }}" onchange="setEchoLocale(this.value)">
+                {% for code in supported_langs %}
+                <option value="{{ code }}" {% if code == lang %}selected{% endif %}>{{ lang_labels.get(code, code) }}</option>
+                {% endfor %}
+            </select>
+        </div>
         <div class="logo-container">
-            <h1>ECHO SECURITY</h1>
-            <p>Access Control Center</p>
+            <h1>{{ t('echo.auth.brand_title') }}</h1>
+            <p>{{ t('echo.auth.brand_subtitle') }}</p>
         </div>
         
         {% if error %}
@@ -279,6 +308,18 @@
             {{ success }}
         </div>
         {% endif %}
+
+        <script>
+            window.ECHO_COOKIE_DOMAIN = {{ (echo_cookie_domain | default('')) | tojson }};
+            window.ECHO_BCP47 = {{ (bcp47 | default('en-US')) | tojson }};
+            window.ECHO_I18N = {{ (js_i18n | default({})) | tojson }};
+            function setEchoLocale(lang) {
+                const domainPart = window.ECHO_COOKIE_DOMAIN ? '; domain=' + window.ECHO_COOKIE_DOMAIN : '';
+                const securePart = (window.location && window.location.protocol === 'https:') ? '; Secure' : '';
+                document.cookie = {{ (echo_locale_cookie | default('echo_locale')) | tojson }} + '=' + encodeURIComponent(lang) + '; path=/; max-age=31536000; SameSite=Lax' + domainPart + securePart;
+                window.location.reload();
+            }
+        </script>
         
         {% block content %}{% endblock %}
     </div>

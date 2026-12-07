@@ -4,11 +4,12 @@
 """
 ================================================================================
 MODULE : ECHO USER MANAGER - CORE SECURITY & SSO
-VERSION : 6.21.11.1
+VERSION : 6.37.0.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation des erreurs middleware SSO et de validate_password_policy.
 # 6.21.11.1: Délégation Zero-Key de verify_user_totp vers POST /internal/verify-totp de echo-auth-manager (suppression import pyotp).
 # 6.6.3.1: Lecture et normalisation de g.user_gender (M/F/X) depuis auth.db.
 # 5.236.5.1: Barrière Zero-Trust SSO (HMAC X-Echo-Sso-Secret, X-Webui-User) et validation Argon2id/TOTP.
@@ -26,6 +27,8 @@ from core.config import (
     HAS_HTTPX,
     WEBUI_DB_PATH,
     app,
+    echo_t as t,
+    get_portal_lang,
     httpx,
 )
 from core.utils import get_auth_settings
@@ -52,34 +55,35 @@ def check_user_sso_auth():
     if request.path == "/health":
         return None
 
+    lang = get_portal_lang()
     expected_secret = os.environ.get("ECHO_SSO_SECRET", "").strip()
     if not expected_secret:
         return (
-            "<h1>Mode Public Requis</h1>"
-            "<p>Le portail Utilisateur ECHO nécessite l'activation du mode public sécurisé (BunkerWeb / SSO).</p>",
+            f"<h1>{t('echo.portal.user.err.public_mode_required_title', lang)}</h1>"
+            f"<p>{t('echo.portal.user.err.public_mode_required_body', lang)}</p>",
             403,
         )
 
     sso_secret = (request.headers.get("X-Echo-Sso-Secret") or "").strip()
     if not sso_secret or not hmac.compare_digest(sso_secret, expected_secret):
         return (
-            "<h1>Accès Refusé</h1>"
-            "<p>Validation WAF/SSO absente ou invalide.</p>",
+            f"<h1>{t('echo.portal.user.err.access_denied_title', lang)}</h1>"
+            f"<p>{t('echo.portal.user.err.waf_sso_invalid', lang)}</p>",
             401,
         )
 
     webui_user = (request.headers.get("X-Webui-User") or "").strip()
     if not webui_user:
         return (
-            "<h1>Accès Refusé</h1>"
-            "<p>Identité utilisateur manquante.</p>",
+            f"<h1>{t('echo.portal.user.err.access_denied_title', lang)}</h1>"
+            f"<p>{t('echo.portal.user.err.missing_identity', lang)}</p>",
             401,
         )
 
     if not os.path.exists(AUTH_DB_PATH):
         return (
-            "<h1>Erreur Interne</h1>"
-            "<p>Base d'authentification indisponible.</p>",
+            f"<h1>{t('echo.portal.user.err.internal_error_title', lang)}</h1>"
+            f"<p>{t('echo.portal.user.err.auth_db_unavailable', lang)}</p>",
             503,
         )
 
@@ -98,8 +102,8 @@ def check_user_sso_auth():
                 ).fetchone()
             if not auth_user:
                 return (
-                    "<h1>Session Invalide</h1>"
-                    "<p>Ce compte n'existe plus dans l'Auth Manager.</p>",
+                    f"<h1>{t('echo.portal.user.err.invalid_session_title', lang)}</h1>"
+                    f"<p>{t('echo.portal.user.err.account_not_in_auth', lang)}</p>",
                     401,
                 )
             g.user_email = str(auth_user["email"])
@@ -111,8 +115,8 @@ def check_user_sso_auth():
             g.current_session_id = (request.cookies.get("echo_auth_session") or "").strip()
     except Exception:
         return (
-            "<h1>Erreur Interne</h1>"
-            "<p>Impossible de vérifier l'identité SSO.</p>",
+            f"<h1>{t('echo.portal.user.err.internal_error_title', lang)}</h1>"
+            f"<p>{t('echo.portal.user.err.sso_verify_failed', lang)}</p>",
             500,
         )
 
@@ -180,19 +184,24 @@ def verify_user_totp(email: str, totp_code: str) -> bool:
         return False
 
 
-def validate_password_policy(new_pwd: str, settings: dict | None = None) -> tuple[bool, str]:
+def validate_password_policy(
+    new_pwd: str,
+    settings: dict | None = None,
+    lang: str | None = None,
+) -> tuple[bool, str]:
     """Valide un nouveau mot de passe selon les règles définies dans auth-settings.json."""
+    eff_lang = lang or get_portal_lang()
     pwd = new_pwd or ""
     cfg = settings if isinstance(settings, dict) else get_auth_settings()
     min_len = int(cfg.get("pwd_min_length", 12))
     if len(pwd) < min_len:
-        return False, f"Le mot de passe doit contenir au moins {min_len} caractères."
+        return False, t("echo.portal.user.err.pwd_min_len", eff_lang, min=min_len)
     if cfg.get("pwd_require_upper", True) and not re.search(r"[A-Z]", pwd):
-        return False, "Le mot de passe doit contenir au moins une lettre majuscule."
+        return False, t("echo.portal.user.err.pwd_upper", eff_lang)
     if cfg.get("pwd_require_lower", True) and not re.search(r"[a-z]", pwd):
-        return False, "Le mot de passe doit contenir au moins une lettre minuscule."
+        return False, t("echo.portal.user.err.pwd_lower", eff_lang)
     if cfg.get("pwd_require_digit", True) and not re.search(r"\d", pwd):
-        return False, "Le mot de passe doit contenir au moins un chiffre."
+        return False, t("echo.portal.user.err.pwd_digit", eff_lang)
     if cfg.get("pwd_require_special", True) and not re.search(r"[^A-Za-z0-9]", pwd):
-        return False, "Le mot de passe doit contenir au moins un caractère spécial."
+        return False, t("echo.portal.user.err.pwd_special", eff_lang)
     return True, "OK"

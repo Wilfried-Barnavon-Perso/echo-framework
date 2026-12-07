@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
 	import { onMount, onDestroy, tick, getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 
 import {
 	echoTabOpenRequest,
@@ -61,7 +63,7 @@ import {
 	import { loadKeybindings, matchKeybinding, Shortcut } from '$lib/shortcuts';
 	import { canUseTemporaryChats } from '$lib/utils/settings-access';
 
-	const i18n = getContext('i18n');
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	let loaded = false;
 
@@ -533,12 +535,12 @@ import {
 		const onEchoChannelInvite = (event: Event) => {
 			const detail = (event as CustomEvent)?.detail ?? {};
 			const action = String(detail.action ?? 'invited');
-			const title = String(detail.title ?? 'Canal ECHO');
-			const actor = String(detail.invited_by_name ?? 'Un participant');
+			const title = String(detail.title ?? $i18n.t('echo.sidebar.channel_default_title'));
+			const actor = String(detail.invited_by_name ?? $i18n.t('echo.sidebar.participant_default'));
 
 			let content = '';
 			if (action === 'invited') {
-				content = `${actor} vous invite dans le canal.`;
+				content = $i18n.t('echo.sidebar.notify_invited', { actor });
 				try {
 					const audio = new Audio('/audio/echo-hey.mp3');
 					void audio.play().catch(() => {});
@@ -546,14 +548,14 @@ import {
 					// Ignore audio autoplay block
 				}
 			} else if (action === 'declined') {
-				content = `${actor} a refusé l'invitation.`;
+				content = $i18n.t('echo.sidebar.notify_declined', { actor });
 			} else if (action === 'removed') {
-				content = 'Vous avez été retiré de ce canal.';
+				content = $i18n.t('echo.sidebar.notify_removed');
 				if ($chatId && detail.channel_id === $chatId) {
 					void goto('/');
 				}
 			} else if (action === 'deleted') {
-				content = 'Le canal a été supprimé.';
+				content = $i18n.t('echo.sidebar.notify_deleted');
 				if ($chatId && detail.channel_id === $chatId) {
 					void goto('/');
 				}

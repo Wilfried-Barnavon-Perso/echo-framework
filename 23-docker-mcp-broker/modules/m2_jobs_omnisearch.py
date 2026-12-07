@@ -2,22 +2,23 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 title: Jobs Omnisearch MCP Module
-version: 5.231.20.1
+version: 6.37.0.1
 description: Module MCP Omnisearch Jobs avec filtrage dynamique de séniorité, France Travail et WTTJ.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Résolution dynamique Accept-Language via echo_i18n (user_id_var) et _get_headers() avec repli neutre en-US.
 # 5.231.20.1: Résolution prioritaire des credentials par utilisateur (credentials_var) et isolation multi-user du cache OAuth2 France Travail.
 # 5.228.9.4: WTTJ Algolia out-of-the-box, pacing humanisé séquentiel APEC et neutralisation de la pollution de debug.
 # 5.228.9.3: Persistance atomique du jeton OAuth2 France Travail sur le volume echo-mcp-cache.
 # 5.228.9.2: Intégration de France Travail (OAuth2 v2) et Welcome to the Jungle (WTTJ).
-# 5.228.9.1: Ajout du filtrage de séniorité LinkedIn (f_E), résolution sémantique et standardisation PAS des docstrings.
 import asyncio
 import json
 import logging
 import os
 import random
 import re
+import sys
 import time
 import uuid
 from typing import Optional
@@ -30,7 +31,43 @@ except ImportError:
 
 from core.security import user_id_var, credentials_var
 
+if os.path.isdir("/app/echo_libs") and "/app/echo_libs" not in sys.path:
+    sys.path.insert(0, "/app/echo_libs")
+
+try:
+    from echo_i18n import (
+        build_accept_language,
+        get_default_locale,
+        resolve_user_locale_tz,
+    )
+except ImportError:
+    build_accept_language = None
+    get_default_locale = None
+    resolve_user_locale_tz = None
+
 logger = logging.getLogger(__name__)
+
+
+def _default_accept_language() -> str:
+    if build_accept_language is not None and get_default_locale is not None:
+        try:
+            return build_accept_language(get_default_locale())
+        except Exception:
+            pass
+    return "en-US,en;q=0.9"
+
+
+def _get_headers() -> dict[str, str]:
+    headers = DEFAULT_HEADERS.copy()
+    if build_accept_language is not None and resolve_user_locale_tz is not None:
+        try:
+            loc, _ = resolve_user_locale_tz(user_id_var.get())
+            headers["Accept-Language"] = build_accept_language(loc)
+            return headers
+        except Exception:
+            pass
+    headers["Accept-Language"] = _default_accept_language()
+    return headers
 
 
 def _get_cred(key: str, default: str = "") -> str:
@@ -48,7 +85,7 @@ DEFAULT_HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     ),
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-    "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8",
+    "Accept-Language": _default_accept_language(),
 }
 
 _semaphore = asyncio.Semaphore(5)
@@ -160,7 +197,7 @@ async def _search_linkedin(
     start = 0
     chunk_size = 25
     async with _semaphore:
-        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=True) as client:
+        async with httpx.AsyncClient(headers=_get_headers(), follow_redirects=True) as client:
             while start < limit:
                 params['start'] = start
                 url = f"{JOBS_API}/seeMoreJobPostings/search"
@@ -210,7 +247,7 @@ async def _search_linkedin(
 async def _details_linkedin(job_id: str) -> str:
     url = f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{job_id}"
     async with _semaphore:
-        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=True) as client:
+        async with httpx.AsyncClient(headers=_get_headers(), follow_redirects=True) as client:
             try:
                 resp = await _fetch_with_retry(client, 'GET', url)
             except Exception as e:
@@ -241,7 +278,7 @@ async def _search_apec(keywords: str, location: str, limit: int) -> list:
         "pagination": {"startIndex": 0, "range": limit}
     }
     
-    headers = DEFAULT_HEADERS.copy()
+    headers = _get_headers()
     headers["Content-Type"] = "application/json"
     headers["Origin"] = "https://www.apec.fr"
     headers["Referer"] = "https://www.apec.fr/candidat/recherche-emploi.html"
@@ -275,7 +312,7 @@ async def _search_apec(keywords: str, location: str, limit: int) -> list:
 
 async def _details_apec(job_id: str) -> str:
     url = f"https://www.apec.fr/cms/webservices/offre/public?numeroOffre={job_id}"
-    headers = DEFAULT_HEADERS.copy()
+    headers = _get_headers()
     headers["Referer"] = "https://www.apec.fr/candidat/recherche-emploi.html"
     
     datadome_cookie = _get_cred("APEC_DATADOME_COOKIE")
@@ -418,7 +455,7 @@ async def _search_france_travail(
     """Recherche d'offres via l'API officielle France Travail Offres d'emploi v2."""
     results = []
     async with _semaphore:
-        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=True) as client:
+        async with httpx.AsyncClient(headers=_get_headers(), follow_redirects=True) as client:
             token = await _get_france_travail_token(client)
             if not token:
                 return results
@@ -471,7 +508,7 @@ async def _search_france_travail(
 async def _details_france_travail(job_id: str) -> str:
     """Récupère le détail exhaustif d'une offre France Travail."""
     async with _semaphore:
-        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=True) as client:
+        async with httpx.AsyncClient(headers=_get_headers(), follow_redirects=True) as client:
             token = await _get_france_travail_token(client)
             if not token:
                 return "Erreur: Identifiants France Travail non configurés ou invalides sur francetravail.io."
@@ -538,7 +575,7 @@ async def _search_wttj(
             payload["numericFilters"] = ["experience_level_minimum <= 2"]
 
     async with _semaphore:
-        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=15.0) as client:
+        async with httpx.AsyncClient(headers=_get_headers(), timeout=15.0) as client:
             try:
                 resp = await client.post(url, headers=headers, json=payload)
                 if resp.status_code == 200:
@@ -574,7 +611,7 @@ async def _details_wttj(job_id: str) -> str:
         "Referer": "https://www.welcometothejungle.com/",
     }
     async with _semaphore:
-        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=15.0) as client:
+        async with httpx.AsyncClient(headers=_get_headers(), timeout=15.0) as client:
             try:
                 resp = await client.get(url, headers=headers)
                 if resp.status_code == 200:

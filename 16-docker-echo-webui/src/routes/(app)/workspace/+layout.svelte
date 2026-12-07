@@ -136,7 +136,7 @@
 									: 'text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-200'} transition select-none"
 								href="/workspace/skills"
 							>
-								<span>Skills</span>
+								<span>{$i18n.t('echo.workspace.skills')}</span>
 								{#if $workspaceCounts?.skills !== null && $workspaceCounts?.skills !== undefined}
 									<span class="text-xs opacity-75 font-mono">
 										{formatCount($workspaceCounts.skills)}
@@ -154,7 +154,7 @@
 									: 'text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-200'} transition select-none"
 								href="/workspace/meta-artifacts"
 							>
-								<span>Mémoire</span>
+								<span>{$i18n.t('echo.workspace.memory')}</span>
 								{#if $workspaceCounts?.metaArtifacts !== null && $workspaceCounts?.metaArtifacts !== undefined}
 									<span class="text-xs opacity-75 font-mono">
 										{formatCount($workspaceCounts.metaArtifacts)}
@@ -172,7 +172,7 @@
 									: 'text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-200'} transition select-none"
 								href="/workspace/prompts"
 							>
-								<span>Prompts</span>
+								<span>{$i18n.t('echo.workspace.prompts')}</span>
 								{#if $workspaceCounts?.prompts !== null && $workspaceCounts?.prompts !== undefined}
 									<span class="text-xs opacity-75 font-mono">
 										{formatCount($workspaceCounts.prompts)}
@@ -190,7 +190,7 @@
 									: 'text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-200'} transition select-none"
 								href="/workspace/vault"
 							>
-								<span>Coffre &amp; Identité</span>
+								<span>{$i18n.t('echo.workspace.vault')}</span>
 								{#if $workspaceCounts?.vault !== null && $workspaceCounts?.vault !== undefined}
 									<span class="text-xs opacity-75 font-mono">
 										{formatCount($workspaceCounts.vault)}
@@ -208,7 +208,7 @@
 									: 'text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-200'} transition select-none"
 								href="/workspace/archived"
 							>
-								<span>Archives</span>
+								<span>{$i18n.t('echo.workspace.archives')}</span>
 								{#if $workspaceCounts?.archived !== null && $workspaceCounts?.archived !== undefined}
 									<span class="text-xs opacity-75 font-mono">
 										{formatCount($workspaceCounts.archived)}

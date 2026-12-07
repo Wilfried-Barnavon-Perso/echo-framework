@@ -3,18 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : install-stack.sh (VERSION COMPOSE STANDARDISÉE)
-# VERSION : 6.28.0.1
+# VERSION : 6.37.0.1
 # AUTEUR  : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : PROVISIONING ET LANCEMENT VIA DOCKER COMPOSE (ARCHITECTURE STANDALONE)
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Switched all CLI output and error messages to English.
 # 6.28.0.1: Prise en charge du réseau echo-client (10.20.60.0/24, bridge déterministe br-echo-client) dans ensure_network.
 # 6.27.0.1: Attribution de noms de bridges déterministes (br-echo-net, br-echo-sandbox) et activation automatique de echo-firewall.sh start.
 # 6.25.0.1: Suppression du bloc Hot Reload post-déploiement (réservé exclusivement à echo-update.sh).
 # 6.18.15.1: Alignement helpers echo-globals.sh, attente Docker post-restart, garde /etc/cron.daily, exemption /swapfile WSL2 + chattr +C Btrfs.
-# 6.8.0.1: Arrêt gracieux temporaire de echo-watchtower (trap EXIT) avant build/up et purge des conteneurs temporaires Compose en état Created.
 
 set -e # Arrêt en cas d'erreur critique
 
@@ -24,7 +24,7 @@ GLOBALS_FILE="$ECHO_ROOT/echo-scripts/echo-globals.sh"
 if [ -f "$GLOBALS_FILE" ]; then
     source "$GLOBALS_FILE"
 else
-    echo "❌ CRITIQUE : Fichier global introuvable ($GLOBALS_FILE)."
+    echo "❌ CRITICAL: Global file not found ($GLOBALS_FILE)."
     exit 1
 fi
 # ------------------------------------------
@@ -57,13 +57,13 @@ fi
 # Détection automatique du moteur Compose (V1 vs V2)
 init_echo_compose_cmd
 
-echo "🚀 ECHO FRAMEWORK [COMPOSE LAUNCHER] v$ECHO_VERSION (Branche: $TARGET_BRANCH)"
-echo "   Moteur Compose : $DOCKER_COMPOSE_CMD"
+echo "🚀 ECHO FRAMEWORK [COMPOSE LAUNCHER] v$ECHO_VERSION (Branch: $TARGET_BRANCH)"
+echo "   Compose Engine: $DOCKER_COMPOSE_CMD"
 echo "==========================================================="
 
 # --- TOOLBOX ---
 wait_for_docker() {
-    echo "⏳ Attente du démon Docker..."
+    echo "⏳ Waiting for Docker daemon..."
     until docker info > /dev/null 2>&1; do
         sleep 2
         echo -n "."
@@ -76,9 +76,9 @@ ensure_volume() {
     vol_name=$(echo "$vol_name" | tr -d ': ')
     if [ -z "$vol_name" ]; then return; fi
     if docker volume inspect "$vol_name" >/dev/null 2>&1; then
-        echo "   ✅ Volume '$vol_name' existe déjà."
+        echo "   ✅ Volume '$vol_name' already exists."
     else
-        echo "   🆕 Création volume '$vol_name'..."
+        echo "   🆕 Creating volume '$vol_name'..."
         docker volume create "$vol_name"
     fi
 }
@@ -114,7 +114,7 @@ ensure_network() {
             local current_subnet
             current_subnet=$(docker network inspect "$net_name" -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null)
             if [ "$current_subnet" != "$expected_subnet" ]; then
-                echo "   ⚠️  Sous-réseau de '$net_name' incorrect ($current_subnet). Recréation forcée..."
+                echo "   ⚠️  Incorrect subnet on '$net_name' ($current_subnet). Forcing recreation..."
                 # Déconnexion des conteneurs pour permettre la suppression
                 for container in $(docker network inspect "$net_name" -f '{{range $k, $v := .Containers}}{{$k}} {{end}}' 2>/dev/null); do
                     docker network disconnect -f "$net_name" "$container" 2>/dev/null || true
@@ -124,17 +124,17 @@ ensure_network() {
                 return
             fi
         fi
-        echo "   ✅ Réseau '$net_name' détecté."
+        echo "   ✅ Network '$net_name' detected."
     else
-        echo "   🆕 Création réseau '$net_name'..."
+        echo "   🆕 Creating network '$net_name'..."
         docker network create "${net_opts[@]}" "$net_name"
     fi
 }
 
 ensure_docker_autosafety() {
-    echo "🛡️  Vérification de l'Autosafety Docker (Rotation des logs et Nettoyage)..."
+    echo "🛡️  Checking Docker Autosafety (log rotation and cleanup)..."
     if ! command -v jq >/dev/null 2>&1; then
-        echo "   ⚠️  jq non trouvé, configuration ignorée."
+        echo "   ⚠️  jq not found, skipping configuration."
         return
     fi
 
@@ -149,38 +149,38 @@ ensure_docker_autosafety() {
     local temp_file=$(mktemp)
     if jq '. + { "log-driver": "json-file", "log-opts": ((.["log-opts"] // {}) + { "max-size": "10m", "max-file": "3" }) }' "$daemon_file" > "$temp_file"; then
         if ! cmp -s "$daemon_file" "$temp_file"; then
-            echo "   🔄 Mise à jour de la politique de logs Docker (10 Mo)..."
+            echo "   🔄 Updating Docker log policy (10 MB)..."
             cat "$temp_file" > "$daemon_file"
             restart_docker_daemon_and_wait
         else
-            echo "   ✅ Politique de logs déjà conforme (10 Mo)."
+            echo "   ✅ Log policy already compliant (10 MB)."
         fi
     else
-        echo "   ⚠️  Erreur jq lors de l'application de l'Autosafety."
+        echo "   ⚠️  jq error while applying Autosafety."
     fi
     rm -f "$temp_file"
 
     # --- Ajout du Cron de Nettoyage Centralisé (Idempotent) ---
     local cron_target="/etc/cron.daily/echo-clean"
-    echo "   🔄 Configuration de la maintenance centralisée (echo-clean)..."
+    echo "   🔄 Configuring centralized maintenance (echo-clean)..."
     if [ -f "$ECHO_SCRIPTS/echo-clean.sh" ]; then
         # Le script a été copié physiquement ici par echo-sync.sh
         # Nous l'injectons dans le moteur cron pour l'exécution automatique chaque nuit
         mkdir -p /etc/cron.daily
         ln -sf "$ECHO_SCRIPTS/echo-clean.sh" "$cron_target"
-        echo "   ✅ Cron quotidien configuré ($cron_target)."
+        echo "   ✅ Daily cron configured ($cron_target)."
     else
-        echo "   ⚠️ Fichier echo-clean.sh introuvable, maintenance ignorée."
+        echo "   ⚠️ echo-clean.sh not found, maintenance skipped."
     fi
 }
 
 ensure_swap_and_vm_tuning() {
-    echo "🧠 Vérification du Swap et du tuning mémoire noyau..."
+    echo "🧠 Checking Swap and kernel memory tuning..."
     if is_wsl2; then
-        echo "   ℹ️  WSL2 détecté : swap gouverné par l'hôte Windows (.wslconfig), création de /swapfile ignorée."
+        echo "   ℹ️  WSL2 detected: swap managed by Windows host (.wslconfig), skipping /swapfile creation."
     elif [ -z "$(swapon --show --noheadings 2>/dev/null)" ]; then
         if [ ! -f /swapfile ]; then
-            echo "   🆕 Aucun swap actif détecté. Création de /swapfile (4 Go)..."
+            echo "   🆕 No active swap detected. Creating /swapfile (4 GB)..."
             : > /swapfile
             chattr +C /swapfile 2>/dev/null || true
             fallocate -l 4G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
@@ -191,7 +191,7 @@ ensure_swap_and_vm_tuning() {
         [ -f /etc/fstab ] || touch /etc/fstab
         grep -q "/swapfile" /etc/fstab || echo "/swapfile none swap sw 0 0" >> /etc/fstab
     else
-        echo "   ✅ Swap existant actif ($(swapon --show=NAME,SIZE --noheadings | tr '\n' ' '))."
+        echo "   ✅ Existing swap active ($(swapon --show=NAME,SIZE --noheadings | tr '\n' ' '))."
     fi
     sysctl -w vm.swappiness=25 >/dev/null 2>&1 || true
     mkdir -p /etc/sysctl.d
@@ -204,7 +204,7 @@ WATCHTOWER_WAS_RUNNING=0
 restore_watchtower_on_exit() {
     if [ "${WATCHTOWER_WAS_RUNNING:-0}" -eq 1 ]; then
         if ! docker ps -q --filter "name=^echo-watchtower$" | grep -q .; then
-            echo "▶️  Relance de echo-watchtower..."
+            echo "▶️  Restarting echo-watchtower..."
             docker start echo-watchtower >/dev/null 2>&1 || true
         fi
         WATCHTOWER_WAS_RUNNING=0
@@ -215,7 +215,7 @@ restore_watchtower_on_exit() {
 stop_watchtower_for_upgrade() {
     if docker ps -q --filter "name=^echo-watchtower$" | grep -q .; then
         WATCHTOWER_WAS_RUNNING=1
-        echo "⏸️  Arrêt temporaire de echo-watchtower pendant le build/déploiement..."
+        echo "⏸️  Temporarily stopping echo-watchtower during build/deployment..."
         docker stop echo-watchtower >/dev/null 2>&1 || true
     fi
 }
@@ -225,7 +225,7 @@ cleanup_compose_staging_containers() {
     local orphan_containers
     orphan_containers=$(docker ps -a --filter "status=created" --format "{{.Names}}" 2>/dev/null | grep -E '^[0-9a-f]{12}_echo-' || true)
     if [ -n "$orphan_containers" ]; then
-        echo "🧹 Nettoyage des conteneurs temporaires Compose en état Created..."
+        echo "🧹 Cleaning up temporary Compose containers in Created state..."
         echo "$orphan_containers" | xargs -r docker rm -f >/dev/null 2>&1 || true
     fi
 }
@@ -237,26 +237,26 @@ ensure_docker_autosafety
 chmod +x "$ECHO_SCRIPTS"/*.sh 2>/dev/null || true
 
 if [ ! -f "$COMPOSE_FILE" ]; then
-    echo "❌ CRITIQUE : Fichier $COMPOSE_FILE introuvable !"
+    echo "❌ CRITICAL: File $COMPOSE_FILE not found!"
     exit 1
 fi
 
-echo "📦 Vérification du cycle de mise à jour des images de base (:latest)..."
+echo "📦 Checking base image update cycle (:latest)..."
 PULL_FLAG=""
 LAST_PULL_FILE="$ECHO_ROOT/.last_base_pull"
 
 if [ ! -f "$LAST_PULL_FILE" ] || [ -n "$(find "$LAST_PULL_FILE" -mtime +30 -print -quit 2>/dev/null)" ]; then
-    echo "📅 Cycle mensuel (30 jours). Mise à jour forcée des images de base autorisée."
+    echo "📅 Monthly cycle (30 days). Forced base image update allowed."
     docker pull alpine:latest >/dev/null 2>&1
     docker pull n8nio/n8n:latest >/dev/null 2>&1
     PULL_FLAG="--pull"
     touch "$LAST_PULL_FILE"
 else
-    echo "⏳ Images de base verrouillées (Mise à jour mensuelle non atteinte)."
+    echo "⏳ Base images locked (monthly update interval not reached)."
 fi
 
 # --- 2. PROVISIONING RESSOURCES (AUTOMATIQUE) ---
-echo "🏗️  Analyse du fichier Docker Compose pour les ressources externes..."
+echo "🏗️  Analyzing Docker Compose file for external resources..."
 
 # 2.0 Gestion des Secrets Centralisés
 ENV_FILE="$ECHO_ENV_FILE"
@@ -272,16 +272,16 @@ if ! grep -q "^N8N_INSTANCE_OWNER_MANAGED_BY_ENV=" "$ENV_FILE"; then
     # Mot de passe généré aléatoirement pour sécuriser l'instance
     generate_secret "N8N_INSTANCE_OWNER_PASSWORD" 32
     
-    echo "   👤 Configuration N8N Owner injectée dans l'environnement."
+    echo "   👤 N8N Owner configuration injected into environment."
 fi
 
 # 2.1 Réseaux Externes
-echo "🔍 Recherche des réseaux externes définis dans $COMPOSE_FILE..."
+echo "🔍 Scanning external networks defined in $COMPOSE_FILE..."
 NETWORKS_BLOCK=$(awk '/^networks:/{flag=1; next} /^[a-z]/{flag=0} flag' "$COMPOSE_FILE")
 EXTERNAL_NETWORKS=$(echo "$NETWORKS_BLOCK" | grep -B 1 "external: true" | grep -v "external:" | grep -v "\-\-" | tr -d ': ')
 
 if [ -z "$EXTERNAL_NETWORKS" ]; then
-    echo "⚠️  Aucun réseau externe détecté."
+    echo "⚠️  No external networks detected."
 else
     for net in $EXTERNAL_NETWORKS; do
         ensure_network "$net"
@@ -289,12 +289,12 @@ else
 fi
 
 # 2.2 Volumes Externes
-echo "🔍 Recherche des volumes externes définis dans $COMPOSE_FILE..."
+echo "🔍 Scanning external volumes defined in $COMPOSE_FILE..."
 VOLUMES_BLOCK=$(awk '/^volumes:/{flag=1; next} /^[a-z]/{flag=0} flag' "$COMPOSE_FILE")
 EXTERNAL_VOLUMES=$(echo "$VOLUMES_BLOCK" | grep -B 1 "external: true" | grep -v "external:" | grep -v "\-\-" | tr -d ': ')
 
 if [ -z "$EXTERNAL_VOLUMES" ]; then
-    echo "⚠️  Aucun volume externe détecté."
+    echo "⚠️  No external volumes detected."
 else
     for vol in $EXTERNAL_VOLUMES; do
         ensure_volume "$vol"
@@ -302,10 +302,10 @@ else
 fi
 
 # --- 2.3 Détection Dynamique des Origines CORS ---
-echo "🌍 Calcul des origines CORS locales..."
+echo "🌍 Computing local CORS origins..."
 compute_echo_detected_origins "$COMPOSE_FILE"
-echo "   ✅ Port détecté : $OWUI_PORT"
-echo "   ✅ Origines IP  : $ECHO_DETECTED_ORIGINS"
+echo "   ✅ Detected port: $OWUI_PORT"
+echo "   ✅ IP origins   : $ECHO_DETECTED_ORIGINS"
 
 
 # --- 2.4 Point de montage modèle Gemma (provisionné automatiquement par le conteneur) ---
@@ -315,11 +315,11 @@ mkdir -p "$ECHO_ROOT/models"
 trap restore_watchtower_on_exit EXIT
 stop_watchtower_for_upgrade
 
-echo "🏗️ Construction de l'image de base partagée (echo-python-base)..."
+echo "🏗️ Building shared base image (echo-python-base)..."
 docker build -t echo-python-base:latest "$ECHO_ROOT/docker-python-base"
 
 # --- 3. LANCEMENT DOCKER COMPOSE ---
-echo "🎼 Démarrage de la Stack via Docker Compose (Projet: $COMPOSE_PROJECT_NAME)..."
+echo "🎼 Starting Stack via Docker Compose (Project: $COMPOSE_PROJECT_NAME)..."
 
 BW_STACK_FILE="$ECHO_CONFIG/bunkerweb-stack.yml"
 ENV_FILE="$ECHO_ENV_FILE"
@@ -331,44 +331,44 @@ export COMPOSE_PARALLEL_LIMIT=2
 
 COMPOSE_ARGS=(--env-file "$ENV_FILE")
 if [ -f "$BW_STACK_FILE" ] && has_active_echo_domain "$ENV_FILE"; then
-    echo "🔒 Mode SECURE EDGE détecté. Lancement de l'infrastructure complète (ECHO + BunkerWeb)..."
+    echo "🔒 SECURE EDGE mode detected. Launching full infrastructure (ECHO + BunkerWeb)..."
     COMPOSE_ARGS+=(-f "$BW_STACK_FILE" -f "$COMPOSE_FILE")
 else
-    echo "🔓 Mode STANDARD (Local) détecté."
+    echo "🔓 STANDARD (Local) mode detected."
     COMPOSE_ARGS+=(-f "$COMPOSE_FILE")
 fi
 
-echo "🎨 Pré-construction isolée de echo-webui (protection mémoire V8 6 Go)..."
+echo "🎨 Pre-building echo-webui in isolation (V8 6 GB memory protection)..."
 echo_compose "${COMPOSE_ARGS[@]}" build $PULL_FLAG echo-webui
 echo_compose "${COMPOSE_ARGS[@]}" build $PULL_FLAG
 cleanup_compose_staging_containers
 echo_compose "${COMPOSE_ARGS[@]}" up -d --remove-orphans
 
 if [ $? -eq 0 ]; then
-    echo "✅ Stack Docker Compose active."
+    echo "✅ Docker Compose stack active."
     WATCHTOWER_WAS_RUNNING=0
     trap - EXIT
 else
-    echo "❌ Erreur lors du lancement Docker Compose."
+    echo "❌ Error while starting Docker Compose."
     exit 1
 fi
 
 if [ -f "$ECHO_SCRIPTS/echo-firewall.sh" ]; then
     chmod +x "$ECHO_SCRIPTS/echo-firewall.sh"
-    echo "🛡️  Activation du pare-feu ECHO (echo-firewall)..."
+    echo "🛡️  Enabling ECHO firewall (echo-firewall)..."
     "$ECHO_SCRIPTS/echo-firewall.sh" start
 fi
 
-echo "🧠 Provisioning déclaratif ECHO V6 assuré nativement par le lifespan de echo-webui."
+echo "🧠 ECHO V6 declarative provisioning handled natively by echo-webui lifespan."
 
 docker image prune -f >/dev/null 2>&1
 
-echo "✅ DEPLOIEMENT TERMINÉ."
+echo "✅ DEPLOYMENT COMPLETE."
 echo "-----------------------------------------------------------"
-echo "🌐 LOCAL UI    : http://IP-LOCALE:3000"
-echo "🔧 LOCAL ADMIN : http://IP-LOCALE:3001"
-echo "🔑 CREDENTIALS : Tapez 'echo-show-admin'"
+echo "🌐 LOCAL UI    : http://LOCAL-IP:3000"
+echo "🔧 LOCAL ADMIN : http://LOCAL-IP:3001"
+echo "🔑 CREDENTIALS : Run 'echo-show-admin'"
 echo "-----------------------------------------------------------"
-echo "🛡️  POUR ACTIVER L'ACCÈS PUBLIC SÉCURISÉ (BunkerWeb) :"
-echo "   Lancez la commande : enable-bunkerweb"
+echo "🛡️  TO ENABLE SECURE PUBLIC ACCESS (BunkerWeb):"
+echo "   Run command: enable-bunkerweb"
 echo "-----------------------------------------------------------"

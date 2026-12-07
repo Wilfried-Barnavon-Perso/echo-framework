@@ -3,11 +3,13 @@
 """
 title: ECHO V6 Native Meta-Artifacts Router
 author: Wilfried BARNAVON
-version: 6.21.9.1
+version: 6.37.0.2
 description: Routeur souverain FastAPI pour la gestion CRUD des Méta-Artéfacts Qdrant (/echo/v1/meta-artifacts).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.2: Localisation i18n des erreurs HTTP et importance_label (niveaux 1..5) via resolve_api_lang(request, user).  # noqa: E501
+# 6.37.0.1: Normalisation des identifiants canoniques META_ARTIFACT_* (alignment_profile, learning_hypotheses).
 # 6.21.9.1: Réutilisation de echo_http._get_global_client() et pagination complète du scroll Qdrant par lots de 500 via next_page_offset.
 # 6.2.0.1: Routeur souverain /echo/v1/meta-artifacts (CRUD, promotion Axiome et vectorisation Qdrant PACP/PRAC).
 
@@ -23,6 +25,10 @@ from typing import Any, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
+try:
+    from fastapi import Request
+except ImportError:
+    Request = Any  # type: ignore[misc,assignment]
 from pydantic import BaseModel, Field
 
 from open_webui.echo.runtime import ensure_echo_sys_path
@@ -36,9 +42,20 @@ try:
         EMBEDDING_DIM,
         MEMORY_IMPORTANCE_LABELS,
         MEMORY_IMPORTANCE_WEIGHTS,
+        META_ARTIFACT_ALIGNMENT_PROFILE,
+        META_ARTIFACT_LEARNING_HYPOTHESES,
+        META_ARTIFACT_NAMES,
     )
     from echo_gemini_client import EchoGeminiClient  # type: ignore
     from echo_http import _get_global_client  # type: ignore
+    from echo_i18n import (  # type: ignore
+        ECHO_LOCALE_COOKIE_NAME,
+        get_default_locale,
+        normalize_lang,
+        resolve_request_lang,
+        resolve_user_locale_tz,
+        t,
+    )
 except ImportError:
     # Fallback d'import pour l'exécution hors conteneur (ex: tests locaux Windows)
     local_libs = Path(__file__).resolve().parents[5] / "14-owui-libs"
@@ -50,22 +67,56 @@ except ImportError:
         EMBEDDING_DIM,
         MEMORY_IMPORTANCE_LABELS,
         MEMORY_IMPORTANCE_WEIGHTS,
+        META_ARTIFACT_ALIGNMENT_PROFILE,
+        META_ARTIFACT_LEARNING_HYPOTHESES,
+        META_ARTIFACT_NAMES,
     )
     from echo_gemini_client import EchoGeminiClient  # type: ignore
     from echo_http import _get_global_client  # type: ignore
+    from echo_i18n import (  # type: ignore
+        ECHO_LOCALE_COOKIE_NAME,
+        get_default_locale,
+        normalize_lang,
+        resolve_request_lang,
+        resolve_user_locale_tz,
+        t,
+    )
+
+try:
+    from open_webui.echo.http_utils import resolve_api_lang  # type: ignore
+except ImportError:
+    def resolve_api_lang(request: Any = None, user: Any = None) -> str:
+        if request is not None:
+            cookies = getattr(request, "cookies", None) or {}
+            headers = getattr(request, "headers", None) or {}
+            cookie_val = cookies.get(ECHO_LOCALE_COOKIE_NAME) if hasattr(cookies, "get") else None
+            has_cookie = isinstance(cookie_val, str) and bool(cookie_val.strip())
+            has_accept = hasattr(headers, "items") and any(
+                isinstance(k, str) and k.lower() == "accept-language" and isinstance(v, str) and v.strip()
+                for k, v in headers.items()
+            )
+            if has_cookie or has_accept:
+                return resolve_request_lang(headers, cookies)
+        uid = getattr(user, "id", None) if user is not None else None
+        if uid is None and isinstance(user, dict):
+            uid = user.get("id")
+        if uid:
+            bcp47, _ = resolve_user_locale_tz(str(uid), None)
+            return normalize_lang(bcp47)
+        return normalize_lang(get_default_locale())
 
 log = logging.getLogger(__name__)
 
 router = APIRouter()
 
 _MEMORY_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
-_VALID_ARTIFACT_NAMES = ("Profil d'Alignement", "Hypothèses d'Apprentissage")
+_VALID_ARTIFACT_NAMES = META_ARTIFACT_NAMES
 
 
 class CreateMetaArtifactPayload(BaseModel):
     memory_id: Optional[str] = None
     summary: str
-    artifact_name: str = "Profil d'Alignement"
+    artifact_name: str = META_ARTIFACT_ALIGNMENT_PROFILE
     memory_importance: int = Field(default=3, ge=1, le=5)
     tags: list[str] = Field(default_factory=list)
     preserve_max_importance: bool = True
@@ -78,12 +129,30 @@ class UpdateMetaArtifactPayload(BaseModel):
     tags: Optional[list[str]] = None
 
 
+def _importance_label(level: int, lang: Optional[str]) -> str:
+    """Retourne le libellé localisé d'un niveau d'importance (1..5)."""
+    if level == 1:
+        return t("echo.be.meta.importance_1", lang)
+    if level == 2:
+        return t("echo.be.meta.importance_2", lang)
+    if level == 3:
+        return t("echo.be.meta.importance_3", lang)
+    if level == 4:
+        return t("echo.be.meta.importance_4", lang)
+    if level == 5:
+        return t("echo.be.meta.importance_5", lang)
+    return str(level)
+
+
 def _compute_point_id(user_id: str, memory_id: str) -> str:
     """Génère un UUIDv5 déterministe par utilisateur et memory_id."""
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{user_id}_{memory_id}"))
 
 
-async def _ensure_meta_collection(client: httpx.AsyncClient) -> None:
+async def _ensure_meta_collection(
+    client: httpx.AsyncClient,
+    lang: Optional[str] = None,
+) -> None:
     """Vérifie l'existence de la collection Qdrant des méta-artéfacts et la crée si absente."""
     try:
         resp = await client.get(f"{ECHO_QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}", timeout=10.0)
@@ -101,10 +170,18 @@ async def _ensure_meta_collection(client: httpx.AsyncClient) -> None:
             )
     except httpx.RequestError as e:
         log.warning("Impossible de joindre Qdrant pour vérifier la collection: %s", e)
-        raise HTTPException(status_code=503, detail="Service Qdrant indisponible")
+        raise HTTPException(
+            status_code=503,
+            detail=t("echo.be.meta.qdrant_unavailable", lang),
+        )
 
 
-async def _generate_vector(user_id: str, summary: str, memory_id: str) -> list[float]:
+async def _generate_vector(
+    user_id: str,
+    summary: str,
+    memory_id: str,
+    lang: Optional[str] = None,
+) -> list[float]:
     """Vectorise le résumé du méta-artéfact via EchoGeminiClient."""
     try:
         vec = await EchoGeminiClient.generate_embedding(
@@ -114,7 +191,10 @@ async def _generate_vector(user_id: str, summary: str, memory_id: str) -> list[f
             return vec
     except Exception as e:
         log.error("Erreur lors de la vectorisation du méta-artéfact: %s", e)
-    raise HTTPException(status_code=503, detail="Service de vectorisation indisponible")
+    raise HTTPException(
+        status_code=503,
+        detail=t("echo.be.meta.embedding_unavailable", lang),
+    )
 
 
 @router.get("/")
@@ -123,11 +203,13 @@ async def list_meta_artifacts(
     importance: Optional[int] = Query(default=None, ge=1, le=5),
     tag: Optional[str] = Query(default=None),
     q: Optional[str] = Query(default=None),
+    request: Request = None,
     user: Any = Depends(get_verified_user),
 ) -> dict[str, Any]:
     """Liste et filtre les méta-artéfacts (PACP / PRAC) stockés dans Qdrant pour l'utilisateur."""
+    lang = resolve_api_lang(request, user)
     client = await _get_global_client()
-    await _ensure_meta_collection(client)
+    await _ensure_meta_collection(client, lang=lang)
 
     scroll_filter: dict[str, Any] = {
         "must": [{"key": "user_id", "match": {"value": user.id}}]
@@ -154,10 +236,16 @@ async def list_meta_artifacts(
             )
         except httpx.RequestError as e:
             log.error("Échec de connexion à Qdrant lors du scroll: %s", e)
-            raise HTTPException(status_code=503, detail="Service Qdrant indisponible")
+            raise HTTPException(
+                status_code=503,
+                detail=t("echo.be.meta.qdrant_unavailable", lang),
+            )
 
         if resp.status_code != 200:
-            raise HTTPException(status_code=resp.status_code, detail=f"Erreur Qdrant: {resp.text}")
+            raise HTTPException(
+                status_code=resp.status_code,
+                detail=t("echo.be.meta.qdrant_error", lang, detail=resp.text),
+            )
 
         data = resp.json().get("result", {})
         batch = data.get("points", [])
@@ -182,9 +270,9 @@ async def list_meta_artifacts(
         item_art_name = payload.get("artifact_name", "")
         item_imp = int(payload.get("memory_importance", 1))
 
-        if item_art_name == "Profil d'Alignement":
+        if item_art_name == META_ARTIFACT_ALIGNMENT_PROFILE:
             pacp_count += 1
-        elif item_art_name == "Hypothèses d'Apprentissage":
+        elif item_art_name == META_ARTIFACT_LEARNING_HYPOTHESES:
             prac_count += 1
 
         if item_imp == 5:
@@ -211,7 +299,7 @@ async def list_meta_artifacts(
             "summary": payload.get("summary", ""),
             "artifact_name": item_art_name,
             "memory_importance": item_imp,
-            "importance_label": MEMORY_IMPORTANCE_LABELS.get(item_imp, str(item_imp)),
+            "importance_label": _importance_label(item_imp, lang),
             "tags": item_tags,
             "timestamp": payload.get("timestamp", 0),
             "user_id": user.id,
@@ -234,18 +322,27 @@ async def list_meta_artifacts(
 @router.post("/")
 async def create_meta_artifact(
     payload: CreateMetaArtifactPayload,
+    request: Request = None,
     user: Any = Depends(get_verified_user),
 ) -> dict[str, Any]:
     """Crée ou met à jour un méta-artéfact avec vectorisation automatique."""
+    lang = resolve_api_lang(request, user)
     if payload.artifact_name not in _VALID_ARTIFACT_NAMES:
         raise HTTPException(
             status_code=400,
-            detail=f"artifact_name invalide. Valeurs permises: {_VALID_ARTIFACT_NAMES}",
+            detail=t(
+                "echo.be.meta.invalid_artifact_name_allowed",
+                lang,
+                allowed=", ".join(_VALID_ARTIFACT_NAMES),
+            ),
         )
 
     summary_clean = payload.summary.strip()
     if not summary_clean:
-        raise HTTPException(status_code=400, detail="Le résumé ne peut pas être vide")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.meta.empty_summary", lang),
+        )
 
     raw_mem_id = (payload.memory_id or "").strip()
     if not raw_mem_id:
@@ -253,13 +350,16 @@ async def create_meta_artifact(
         raw_mem_id = slug_seed or f"note_{uuid.uuid4().hex[:8]}"
 
     if not _MEMORY_ID_RE.match(raw_mem_id):
-        raise HTTPException(status_code=400, detail="Identifiant memory_id invalide")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.meta.invalid_memory_id", lang),
+        )
 
     point_id = _compute_point_id(user.id, raw_mem_id)
-    vector = await _generate_vector(user.id, summary_clean, raw_mem_id)
+    vector = await _generate_vector(user.id, summary_clean, raw_mem_id, lang=lang)
 
     client = await _get_global_client()
-    await _ensure_meta_collection(client)
+    await _ensure_meta_collection(client, lang=lang)
 
     final_imp = payload.memory_importance
     if payload.preserve_max_importance:
@@ -295,10 +395,16 @@ async def create_meta_artifact(
         )
     except httpx.RequestError as e:
         log.error("Erreur de connexion à Qdrant lors de l'upsert: %s", e)
-        raise HTTPException(status_code=503, detail="Service Qdrant indisponible")
+        raise HTTPException(
+            status_code=503,
+            detail=t("echo.be.meta.qdrant_unavailable", lang),
+        )
 
     if upsert_resp.status_code != 200:
-        raise HTTPException(status_code=upsert_resp.status_code, detail=f"Erreur Qdrant: {upsert_resp.text}")
+        raise HTTPException(
+            status_code=upsert_resp.status_code,
+            detail=t("echo.be.meta.qdrant_error", lang, detail=upsert_resp.text),
+        )
 
     return {
         "id": point_id,
@@ -306,7 +412,7 @@ async def create_meta_artifact(
         "summary": summary_clean,
         "artifact_name": payload.artifact_name,
         "memory_importance": final_imp,
-        "importance_label": MEMORY_IMPORTANCE_LABELS.get(final_imp, str(final_imp)),
+        "importance_label": _importance_label(final_imp, lang),
         "tags": payload.tags,
         "timestamp": point_record["timestamp"],
         "user_id": user.id,
@@ -317,16 +423,21 @@ async def create_meta_artifact(
 async def update_meta_artifact(
     memory_id: str,
     payload: UpdateMetaArtifactPayload,
+    request: Request = None,
     user: Any = Depends(get_verified_user),
 ) -> dict[str, Any]:
     """Modifie un méta-artéfact existant (recalcule le vecteur si le résumé change)."""
+    lang = resolve_api_lang(request, user)
     if not _MEMORY_ID_RE.match(memory_id):
-        raise HTTPException(status_code=400, detail="Identifiant memory_id invalide")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.meta.invalid_memory_id", lang),
+        )
 
     point_id = _compute_point_id(user.id, memory_id)
 
     client = await _get_global_client()
-    await _ensure_meta_collection(client)
+    await _ensure_meta_collection(client, lang=lang)
 
     try:
         exist_resp = await client.get(
@@ -335,25 +446,40 @@ async def update_meta_artifact(
         )
     except httpx.RequestError as e:
         log.error("Échec de connexion à Qdrant: %s", e)
-        raise HTTPException(status_code=503, detail="Service Qdrant indisponible")
+        raise HTTPException(
+            status_code=503,
+            detail=t("echo.be.meta.qdrant_unavailable", lang),
+        )
 
     if exist_resp.status_code != 200:
-        raise HTTPException(status_code=404, detail="Méta-artéfact introuvable")
+        raise HTTPException(
+            status_code=404,
+            detail=t("echo.be.meta.not_found", lang),
+        )
 
     point_data = exist_resp.json().get("result") or {}
     existing_payload = point_data.get("payload") or {}
 
     if existing_payload.get("user_id") != user.id:
-        raise HTTPException(status_code=403, detail="Accès refusé à ce méta-artéfact")
+        raise HTTPException(
+            status_code=403,
+            detail=t("echo.be.meta.access_denied", lang),
+        )
 
     current_summary = existing_payload.get("summary", "")
     new_summary = payload.summary.strip() if payload.summary is not None else current_summary
     if not new_summary:
-        raise HTTPException(status_code=400, detail="Le résumé ne peut pas être vide")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.meta.empty_summary", lang),
+        )
 
-    new_art_name = payload.artifact_name or existing_payload.get("artifact_name", "Profil d'Alignement")
+    new_art_name = payload.artifact_name or existing_payload.get("artifact_name", META_ARTIFACT_ALIGNMENT_PROFILE)
     if new_art_name not in _VALID_ARTIFACT_NAMES:
-        raise HTTPException(status_code=400, detail=f"artifact_name invalide: {new_art_name}")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.meta.invalid_artifact_name", lang, name=new_art_name),
+        )
 
     new_imp = payload.memory_importance if payload.memory_importance is not None else int(
         existing_payload.get("memory_importance", 1)
@@ -372,7 +498,7 @@ async def update_meta_artifact(
 
     # Si le résumé a été modifié, on régénère le vecteur
     if new_summary != current_summary:
-        vector = await _generate_vector(user.id, new_summary, memory_id)
+        vector = await _generate_vector(user.id, new_summary, memory_id, lang=lang)
         upsert_body = {"points": [{"id": point_id, "vector": vector, "payload": updated_payload}]}
         save_resp = await client.put(
             f"{ECHO_QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}/points",
@@ -387,7 +513,10 @@ async def update_meta_artifact(
         )
 
     if save_resp.status_code != 200:
-        raise HTTPException(status_code=save_resp.status_code, detail=f"Erreur Qdrant: {save_resp.text}")
+        raise HTTPException(
+            status_code=save_resp.status_code,
+            detail=t("echo.be.meta.qdrant_error", lang, detail=save_resp.text),
+        )
 
     return {
         "id": point_id,
@@ -395,7 +524,7 @@ async def update_meta_artifact(
         "summary": new_summary,
         "artifact_name": new_art_name,
         "memory_importance": new_imp,
-        "importance_label": MEMORY_IMPORTANCE_LABELS.get(new_imp, str(new_imp)),
+        "importance_label": _importance_label(new_imp, lang),
         "tags": new_tags,
         "timestamp": updated_payload["timestamp"],
         "user_id": user.id,
@@ -405,16 +534,21 @@ async def update_meta_artifact(
 @router.post("/{memory_id}/promote")
 async def promote_meta_artifact(
     memory_id: str,
+    request: Request = None,
     user: Any = Depends(get_verified_user),
 ) -> dict[str, Any]:
     """Promeut immédiatement un méta-artéfact au rang maximal (5 - Axiome)."""
+    lang = resolve_api_lang(request, user)
     if not _MEMORY_ID_RE.match(memory_id):
-        raise HTTPException(status_code=400, detail="Identifiant memory_id invalide")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.meta.invalid_memory_id", lang),
+        )
 
     point_id = _compute_point_id(user.id, memory_id)
 
     client = await _get_global_client()
-    await _ensure_meta_collection(client)
+    await _ensure_meta_collection(client, lang=lang)
 
     try:
         exist_resp = await client.get(
@@ -423,16 +557,25 @@ async def promote_meta_artifact(
         )
     except httpx.RequestError as e:
         log.error("Échec de connexion à Qdrant: %s", e)
-        raise HTTPException(status_code=503, detail="Service Qdrant indisponible")
+        raise HTTPException(
+            status_code=503,
+            detail=t("echo.be.meta.qdrant_unavailable", lang),
+        )
 
     if exist_resp.status_code != 200:
-        raise HTTPException(status_code=404, detail="Méta-artéfact introuvable")
+        raise HTTPException(
+            status_code=404,
+            detail=t("echo.be.meta.not_found", lang),
+        )
 
     point_data = exist_resp.json().get("result") or {}
     existing_payload = point_data.get("payload") or {}
 
     if existing_payload.get("user_id") != user.id:
-        raise HTTPException(status_code=403, detail="Accès refusé à ce méta-artéfact")
+        raise HTTPException(
+            status_code=403,
+            detail=t("echo.be.meta.access_denied", lang),
+        )
 
     now_ts = int(time.time())
     promote_resp = await client.post(
@@ -448,13 +591,16 @@ async def promote_meta_artifact(
     )
 
     if promote_resp.status_code != 200:
-        raise HTTPException(status_code=promote_resp.status_code, detail=f"Erreur Qdrant: {promote_resp.text}")
+        raise HTTPException(
+            status_code=promote_resp.status_code,
+            detail=t("echo.be.meta.qdrant_error", lang, detail=promote_resp.text),
+        )
 
     return {
         "id": point_id,
         "memory_id": memory_id,
         "memory_importance": 5,
-        "importance_label": "Axiome",
+        "importance_label": _importance_label(5, lang),
         "timestamp": now_ts,
         "user_id": user.id,
     }
@@ -463,16 +609,21 @@ async def promote_meta_artifact(
 @router.delete("/{memory_id}")
 async def delete_meta_artifact(
     memory_id: str,
+    request: Request = None,
     user: Any = Depends(get_verified_user),
 ) -> dict[str, Any]:
     """Supprime un méta-artéfact de la collection Qdrant."""
+    lang = resolve_api_lang(request, user)
     if not _MEMORY_ID_RE.match(memory_id):
-        raise HTTPException(status_code=400, detail="Identifiant memory_id invalide")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.meta.invalid_memory_id", lang),
+        )
 
     point_id = _compute_point_id(user.id, memory_id)
 
     client = await _get_global_client()
-    await _ensure_meta_collection(client)
+    await _ensure_meta_collection(client, lang=lang)
 
     try:
         exist_resp = await client.get(
@@ -481,16 +632,25 @@ async def delete_meta_artifact(
         )
     except httpx.RequestError as e:
         log.error("Échec de connexion à Qdrant: %s", e)
-        raise HTTPException(status_code=503, detail="Service Qdrant indisponible")
+        raise HTTPException(
+            status_code=503,
+            detail=t("echo.be.meta.qdrant_unavailable", lang),
+        )
 
     if exist_resp.status_code != 200:
-        raise HTTPException(status_code=404, detail="Méta-artéfact introuvable")
+        raise HTTPException(
+            status_code=404,
+            detail=t("echo.be.meta.not_found", lang),
+        )
 
     point_data = exist_resp.json().get("result") or {}
     existing_payload = point_data.get("payload") or {}
 
     if existing_payload.get("user_id") != user.id:
-        raise HTTPException(status_code=403, detail="Accès refusé à ce méta-artéfact")
+        raise HTTPException(
+            status_code=403,
+            detail=t("echo.be.meta.access_denied", lang),
+        )
 
     del_resp = await client.post(
         f"{ECHO_QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}/points/delete",
@@ -499,6 +659,9 @@ async def delete_meta_artifact(
     )
 
     if del_resp.status_code != 200:
-        raise HTTPException(status_code=del_resp.status_code, detail=f"Erreur Qdrant: {del_resp.text}")
+        raise HTTPException(
+            status_code=del_resp.status_code,
+            detail=t("echo.be.meta.qdrant_error", lang, detail=del_resp.text),
+        )
 
     return {"deleted": True, "memory_id": memory_id, "id": point_id}

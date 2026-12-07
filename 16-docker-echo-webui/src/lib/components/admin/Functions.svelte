@@ -151,7 +151,7 @@
 						<span
 							class="shrink-0 rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600 dark:bg-gray-850 dark:text-gray-300"
 						>
-							Code en lecture seule — Synchronisé depuis /opt/ECHO
+							{$i18n.t('echo.admin.functions_readonly_banner')}
 						</span>
 					</div>
 				</div>
@@ -399,7 +399,7 @@
 											? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
 											: 'bg-gray-500/10 text-gray-500 dark:text-gray-400'}"
 									>
-										{func.is_active ? 'Activée' : 'Désactivée'}
+										{func.is_active ? $i18n.t('echo.admin.status_enabled') : $i18n.t('echo.admin.status_disabled')}
 									</span>
 								</div>
 							</div>

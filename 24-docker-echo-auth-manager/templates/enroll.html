@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 
-{% block title %}ECHO Auth - Enrôlement{% endblock %}
+{% block title %}{{ t('echo.auth.enroll.title') }}{% endblock %}
 
 {% block container_class %}auth-container-wide{% endblock %}
 
 {% block content %}
 <div style="text-align: center; margin-bottom: 1.25rem;">
-    <h2 style="margin-top: 0; margin-bottom: 0.25rem; font-size: 1.2rem; color: #fff;">Finalisation du compte</h2>
-    <p style="margin: 0; font-size: 0.85rem; color: var(--text-muted);">Veuillez configurer vos accès de sécurité définitifs.</p>
+    <h2 style="margin-top: 0; margin-bottom: 0.25rem; font-size: 1.2rem; color: #fff;">{{ t('echo.auth.enroll.heading') }}</h2>
+    <p style="margin: 0; font-size: 0.85rem; color: var(--text-muted);">{{ t('echo.auth.enroll.subtitle') }}</p>
 </div>
 
 <form method="POST" action="/enroll">
@@ -18,83 +18,83 @@
     <div class="enroll-grid">
         <!-- Colonne Gauche : Identifiants & Récupération -->
         <div class="enroll-col">
-            <h3 class="section-title">1. Identifiants & Récupération</h3>
+            <h3 class="section-title">{{ t('echo.auth.enroll.section_1') }}</h3>
 
             <div class="form-group">
-                <label for="name">Votre Nom complet (Optionnel)</label>
-                <input type="text" id="name" name="name" value="{{ name or '' }}" placeholder="Prénom Nom" autocomplete="name">
+                <label for="name">{{ t('echo.auth.enroll.name_label') }}</label>
+                <input type="text" id="name" name="name" value="{{ name or '' }}" placeholder="{{ t('echo.auth.enroll.name_placeholder') }}" autocomplete="name">
             </div>
 
             <div class="form-group">
-                <label for="gender">Genre grammatical</label>
+                <label for="gender">{{ t('echo.auth.enroll.gender_label') }}</label>
                 <select id="gender" name="gender" style="width: 100%; padding: 0.7rem 1rem; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--border-color); border-radius: 8px; color: var(--text-main); font-size: 0.9rem; box-sizing: border-box;">
-                    <option value="X" {% if gender == 'X' or not gender %}selected{% endif %}>Neutre / Non précisé</option>
-                    <option value="M" {% if gender == 'M' %}selected{% endif %}>Homme</option>
-                    <option value="F" {% if gender == 'F' %}selected{% endif %}>Femme</option>
+                    <option value="X" {% if gender == 'X' or not gender %}selected{% endif %}>{{ t('echo.auth.enroll.gender_neutral') }}</option>
+                    <option value="M" {% if gender == 'M' %}selected{% endif %}>{{ t('echo.auth.enroll.gender_male') }}</option>
+                    <option value="F" {% if gender == 'F' %}selected{% endif %}>{{ t('echo.auth.enroll.gender_female') }}</option>
                 </select>
             </div>
             
             <div class="form-group">
-                <label for="new_password">Nouveau mot de passe définitif</label>
+                <label for="new_password">{{ t('echo.auth.enroll.new_password_label') }}</label>
                 <div style="position: relative;">
                     <input type="password" id="new_password" name="new_password" required style="width: 100%; padding-right: 40px; box-sizing: border-box;">
                     <span class="password-toggle" onclick="togglePasswordVisibility('new_password', this)" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); cursor: pointer; color: var(--text-muted);">👁️</span>
                 </div>
                 <div id="password-complexity" class="complexity-grid">
-                    <div id="rule-length">❌ Au moins {{ pwd_min_length|default(12) }} caractères</div>
-                    {% if pwd_require_upper %}<div id="rule-upper">❌ Au moins une majuscule</div>{% endif %}
-                    {% if pwd_require_lower %}<div id="rule-lower">❌ Au moins une minuscule</div>{% endif %}
-                    {% if pwd_require_digit %}<div id="rule-digit">❌ Au moins un chiffre</div>{% endif %}
-                    {% if pwd_require_special %}<div id="rule-special">❌ Au moins un caractère spécial</div>{% endif %}
+                    <div id="rule-length">❌ {{ t('echo.auth.enroll.rule_length', min=pwd_min_length|default(12)) }}</div>
+                    {% if pwd_require_upper %}<div id="rule-upper">❌ {{ t('echo.auth.enroll.rule_upper') }}</div>{% endif %}
+                    {% if pwd_require_lower %}<div id="rule-lower">❌ {{ t('echo.auth.enroll.rule_lower') }}</div>{% endif %}
+                    {% if pwd_require_digit %}<div id="rule-digit">❌ {{ t('echo.auth.enroll.rule_digit') }}</div>{% endif %}
+                    {% if pwd_require_special %}<div id="rule-special">❌ {{ t('echo.auth.enroll.rule_special') }}</div>{% endif %}
                 </div>
             </div>
 
             <div class="form-group">
-                <label for="confirm_password">Confirmer le mot de passe</label>
+                <label for="confirm_password">{{ t('echo.auth.enroll.confirm_password_label') }}</label>
                 <div style="position: relative;">
                     <input type="password" id="confirm_password" name="confirm_password" required style="width: 100%; padding-right: 40px; box-sizing: border-box;">
                     <span class="password-toggle" onclick="togglePasswordVisibility('confirm_password', this)" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); cursor: pointer; color: var(--text-muted);">👁️</span>
                 </div>
-                <div id="rule-match" style="font-size: 0.78rem; margin-top: 0.4rem; color: var(--text-muted);">❌ Les mots de passe correspondent</div>
+                <div id="rule-match" style="font-size: 0.78rem; margin-top: 0.4rem; color: var(--text-muted);">❌ {{ t('echo.auth.enroll.rule_match') }}</div>
             </div>
 
             <div class="form-group" style="margin-bottom: 0;">
-                <label for="security_question">Question de sécurité (Récupération)</label>
+                <label for="security_question">{{ t('echo.auth.enroll.security_question_label') }}</label>
                 <select id="security_question" name="security_question" required style="width: 100%; padding: 0.7rem 1rem; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--border-color); border-radius: 8px; color: var(--text-main); font-size: 0.9rem; margin-bottom: 0.75rem; box-sizing: border-box;">
-                    <option value="" disabled selected>-- Choisissez une question --</option>
-                    <option value="Quel est le nom de votre premier animal de compagnie ?">Quel est le nom de votre premier animal de compagnie ?</option>
-                    <option value="Dans quelle ville êtes-vous né(e) ?">Dans quelle ville êtes-vous né(e) ?</option>
-                    <option value="Quel est le nom de jeune fille de votre mère ?">Quel est le nom de jeune fille de votre mère ?</option>
-                    <option value="Quel était le modèle de votre première voiture ?">Quel était le modèle de votre première voiture ?</option>
+                    <option value="" disabled selected>{{ t('echo.auth.enroll.security_question_placeholder') }}</option>
+                    <option value="sec_q_pet">{{ t('echo.auth.question.sec_q_pet') }}</option>
+                    <option value="sec_q_birth_city">{{ t('echo.auth.question.sec_q_birth_city') }}</option>
+                    <option value="sec_q_mother_maiden">{{ t('echo.auth.question.sec_q_mother_maiden') }}</option>
+                    <option value="sec_q_first_car">{{ t('echo.auth.question.sec_q_first_car') }}</option>
                 </select>
                 
-                <label for="security_answer">Réponse secrète</label>
-                <input type="text" id="security_answer" name="security_answer" required placeholder="Votre réponse...">
+                <label for="security_answer">{{ t('echo.auth.enroll.security_answer_label') }}</label>
+                <input type="text" id="security_answer" name="security_answer" required placeholder="{{ t('echo.auth.enroll.security_answer_placeholder') }}">
             </div>
         </div>
 
         <!-- Colonne Droite : Double Authentification (TOTP) & Validation -->
         <div class="enroll-col enroll-col-right">
             <div>
-                <h3 class="section-title">2. Authentification Forte (MFA)</h3>
+                <h3 class="section-title">{{ t('echo.auth.enroll.section_2') }}</h3>
 
                 <div class="form-group">
-                    <label>Scannez ce QR Code avec Google Authenticator ou Authy</label>
+                    <label>{{ t('echo.auth.enroll.qr_label') }}</label>
                     <div class="qr-container" style="margin-bottom: 0; padding: 0.85rem;">
-                        <img src="{{ qr_code_b64 }}" alt="QR Code MFA" style="max-width: 160px; height: auto;">
+                        <img src="{{ qr_code_b64 }}" alt="{{ t('echo.auth.enroll.qr_alt') }}" style="max-width: 160px; height: auto;">
                         <p style="margin: 0.5rem 0 0 0; font-size: 0.78rem; color: #333; word-break: break-all;">
-                            Clé manuelle : <strong>{{ totp_secret }}</strong>
+                            {{ t('echo.auth.enroll.manual_key') }} <strong>{{ totp_secret }}</strong>
                         </p>
                     </div>
                 </div>
 
                 <div class="form-group">
-                    <label for="totp_code">Code généré à 6 chiffres</label>
+                    <label for="totp_code">{{ t('echo.auth.enroll.totp_code_label') }}</label>
                     <input type="text" id="totp_code" name="totp_code" required inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" autocomplete="off" style="text-align: center; letter-spacing: 4px; font-weight: 600; font-size: 1.05rem;">
                 </div>
             </div>
             
-            <button type="submit" class="btn" style="transition: opacity 0.3s; margin-top: 0.5rem;" id="submit_btn">Valider mon enrôlement</button>
+            <button type="submit" class="btn" style="transition: opacity 0.3s; margin-top: 0.5rem;" id="submit_btn">{{ t('echo.auth.enroll.submit') }}</button>
         </div>
     </div>
 </form>

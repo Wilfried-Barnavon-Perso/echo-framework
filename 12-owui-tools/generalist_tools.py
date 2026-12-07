@@ -3,16 +3,16 @@
 """
 title: ECHO Generalist Tools
 author: Antigravity
-version: 6.35.5.1
+version: 6.37.0.1
 description: Composant système interne : ECHO Generalist Tools.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation i18n (echo_i18n) des statuts, confirmations et cartes ask_user_input.
 # 6.35.5.1: Helper _get_owned_chat_metadata priorisant Chats.get_chat_metadata_by_id sans hydrater chat_message.
 # 6.33.1.1: Migration de tool_advisor vers ECHO_THINKING_TOOL_SPECIALIST (get_generation_config et call_cascade).
 # 6.33.0.1: Alignement de delegate_to_new_chat sur le titre explicite (paramètre title) sans génération asynchrone de titre.
 # 6.32.3.1: Ajout de delegate_to_new_chat (délégation interactive vers une nouvelle conversation après confirmation utilisateur, 13 outils).
-# 6.31.3.1: Filtrage MPSI ECHO_CHANNEL_CONTEXT (Écho #0 / Partenaire Écho #k) dans tool_advisor via resolve_active_channel_context et filter_tools_for_channel.
 
 # ECHO CONFIG NAME : ECHO Generalist Tools
 
@@ -29,6 +29,7 @@ from typing import Any, Literal, Optional
 
 # Importation ECHO Standard
 sys.path.append("/app/backend/echo_libs")
+import echo_i18n
 from echo_core import echo_tool, paginate_lines_window, wrap_tool_output
 from echo_events import EchoEvents
 from echo_constants import (
@@ -142,6 +143,7 @@ class Tools:
         """Suspend l'exécution de manière asynchrone pendant `seconds` secondes (max 180s, 1 appel max par tour)."""
         uid = str((__user__ or {}).get("id") or "")
         cid = str((__metadata__ or {}).get("chat_id") or "")
+        lang = echo_i18n.resolve_backend_lang(user_id=uid)
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
 
         # 1. Validation & Clamp de sécurité
@@ -156,7 +158,7 @@ class Tools:
         if sec_val > max_t:
             sec_val = max_t
 
-        await events.status(f"⏱️ Démarrage d'un timer de {sec_val} secondes...")
+        await events.status(echo_i18n.t("echo.tool.generalist.timer_started", lang, seconds=sec_val))
 
         # 2. Diffusion vers le HUD natif Svelte via le bus Window Manager
         wm = get_window_manager() if get_window_manager is not None else None
@@ -170,7 +172,7 @@ class Tools:
             if wm is not None:
                 await wm.broadcast_wait_timer(uid, cid, 0, active=False)
 
-        await events.status("⏱️ Timer terminé.", done=True)
+        await events.status(echo_i18n.t("echo.tool.generalist.timer_done", lang), done=True)
         return wrap_tool_output(
             text=f"Le timer de {sec_val} secondes est terminé avec succès.",
             status={"status": "success", "seconds": seconds},
@@ -196,6 +198,8 @@ class Tools:
                 text=json.dumps({"status": "error", "message": "Contexte utilisateur manquant."}, ensure_ascii=False),
                 status={"status": "error", "error_code": "missing_user"},
             )
+
+        lang = echo_i18n.resolve_backend_lang(user_id=str((__user__ or {}).get("id") or ""))
 
         block_reason = get_headless_block_reason(__metadata__)
         if block_reason:
@@ -242,7 +246,7 @@ class Tools:
                 seen_ids.add(qid)
                 normalized_questions.append({
                     "id": qid,
-                    "header": str(q.get("header") or f"Question {idx + 1}").strip(),
+                    "header": str(q.get("header") or echo_i18n.t("echo.tool.generalist.question_header_numbered", lang, index=idx + 1)).strip(),
                     "question": q_text,
                     "options": _normalize_options(q.get("options")),
                     "multi_select": bool(q.get("multi_select", False)),
@@ -262,12 +266,14 @@ class Tools:
                     text=json.dumps({"status": "error", "message": "Le paramètre `question` est requis."}, ensure_ascii=False),
                     status={"status": "error", "error_code": "missing_question"},
                 )
+            yes_lbl = echo_i18n.t("echo.tool.generalist.confirm_yes", lang)
+            no_lbl = echo_i18n.t("echo.tool.generalist.confirm_no", lang)
             if input_type == "confirm":
                 normalized_questions = [{
                     "id": "confirm",
-                    "header": "Confirmation",
+                    "header": echo_i18n.t("echo.tool.generalist.confirm_header", lang),
                     "question": q_text,
-                    "options": [{"label": "Oui", "description": ""}, {"label": "Non", "description": ""}],
+                    "options": [{"label": yes_lbl, "description": ""}, {"label": no_lbl, "description": ""}],
                     "allow_other": False,
                     "show_recommended": False,
                 }]
@@ -275,7 +281,7 @@ class Tools:
             else:
                 normalized_questions = [{
                     "id": "answer",
-                    "header": "Question",
+                    "header": echo_i18n.t("echo.tool.generalist.question_header", lang),
                     "question": q_text,
                     "options": _normalize_options(options),
                     "multi_select": bool(multi_select),
@@ -286,7 +292,7 @@ class Tools:
 
         timeout_sec = max(10, min(int(timeout_seconds or 300), 600))
         events = EchoEvents(__event_emitter__, __event_call__)
-        await events.status(f"En attente d'une réponse utilisateur ({timeout_sec}s)...")
+        await events.status(echo_i18n.t("echo.tool.generalist.awaiting_user_input", lang, timeout=timeout_sec))
 
         response = await events.call(
             "request:user_input",
@@ -298,7 +304,7 @@ class Tools:
         )
 
         if not isinstance(response, dict) or response.get("status") != "answered":
-            await events.status("Saisie annulée ou délai expiré.", done=True)
+            await events.status(echo_i18n.t("echo.tool.generalist.user_input_cancelled", lang), done=True)
             return wrap_tool_output(
                 text=json.dumps(
                     {
@@ -326,7 +332,7 @@ class Tools:
                 else:
                     extracted_map[qid] = ans.get("label", "")
 
-        await events.status("Réponse utilisateur reçue.", done=True)
+        await events.status(echo_i18n.t("echo.tool.generalist.user_input_received", lang), done=True)
 
         if questions:
             return wrap_tool_output(
@@ -335,7 +341,7 @@ class Tools:
             )
 
         if input_type == "confirm":
-            if str(extracted_map.get("confirm", "")).strip().lower() in ("oui", "yes", "true", "1"):
+            if str(extracted_map.get("confirm", "")).strip().lower() in ("oui", "yes", "true", "1", yes_lbl.strip().lower()):
                 return wrap_tool_output(
                     text=json.dumps({"status": "success", "user_input": True}, ensure_ascii=False),
                     status={"status": "success"},
@@ -1237,16 +1243,18 @@ class Tools:
             )
 
         cid = str((__metadata__ or {}).get("chat_id") or "")
+        lang = echo_i18n.resolve_backend_lang(request=__request__, user_id=uid)
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
-        confirm_lines = [f"Traiter « **{clean_title}** » dans une autre conversation ?"]
+        confirm_lines = [echo_i18n.t("echo.tool.generalist.confirm_new_chat_prompt", lang, title=clean_title)]
         if recommended_model:
-            confirm_lines.append(f"- **Modèle conseillé** : `{recommended_model}`")
+            confirm_lines.append(echo_i18n.t("echo.tool.generalist.confirm_new_chat_model", lang, model=recommended_model))
         if isinstance(folder_name, str) and folder_name.strip():
-            confirm_lines.append(f"- **Dossier** : `{folder_name.strip()}`")
+            confirm_lines.append(echo_i18n.t("echo.tool.generalist.confirm_new_chat_folder", lang, folder=folder_name.strip()))
         preview = clean_prompt if len(clean_prompt) <= 400 else clean_prompt[:397] + "..."
-        confirm_lines.append(f"\n**Prompt initial :**\n> {preview.replace(chr(10), chr(10) + '> ')}")
+        quoted_preview = preview.replace(chr(10), chr(10) + "> ")
+        confirm_lines.append(echo_i18n.t("echo.tool.generalist.confirm_new_chat_initial_prompt", lang, preview=quoted_preview))
 
-        confirmed = await events.confirm("Nouvelle conversation", "\n".join(confirm_lines))
+        confirmed = await events.confirm(echo_i18n.t("echo.tool.generalist.confirm_new_chat_title", lang), "\n".join(confirm_lines))
         if not confirmed:
             return wrap_tool_output(
                 text=json.dumps(
@@ -1383,11 +1391,11 @@ class Tools:
         if not isinstance(error_context, str):
             error_context = None
 
-        events = EchoEvents(__event_emitter__, __event_call__)
-        await events.status("🧠 Conseiller Outils : Analyse de la base de connaissances opérationnelle...")
-
         chat_id = __chat_id__ or (__metadata__ or {}).get("chat_id") or ""
         user_id = __user__.get("id", "system")
+        lang = echo_i18n.resolve_backend_lang(user_id=str(user_id))
+        events = EchoEvents(__event_emitter__, __event_call__)
+        await events.status(echo_i18n.t("echo.tool.generalist.advisor_analyzing", lang))
 
         # Introspection Dynamique : Extraction sécurisée du registre unifié
         from echo_subagent_hub import compute_subagent_excluded_tools, get_chat_tools
@@ -1555,7 +1563,7 @@ class Tools:
                 if model_used:
                     last_model_used = model_used
                 if not response:
-                    await events.status("❌ Erreur Conseiller Outils : Cascade épuisée", done=True)
+                    await events.status(echo_i18n.t("echo.tool.generalist.advisor_cascade_exhausted", lang), done=True)
                     return wrap_tool_output(
                         text=(
                             "Erreur lors de la délégation au Conseiller Outils : "
@@ -1585,7 +1593,7 @@ class Tools:
                             req_targets = fc_args.get("targets", [])
                             if isinstance(req_targets, str):
                                 req_targets = [req_targets]
-                            await events.status(f"📖 Conseiller Outils : Lecture du manuel {', '.join(req_targets)}...")
+                            await events.status(echo_i18n.t("echo.tool.generalist.advisor_reading_guide", lang, targets=", ".join(req_targets)))
                             guide_content = EchoToolGuidesManager.format_guides_for_targets(req_targets)
                             fn_resp = {
                                 "name": fc_name,
@@ -1611,8 +1619,8 @@ class Tools:
                 break
 
             if not text_result.strip():
-                diag = describe_empty_llm_response(last_response)
-                await events.status("❌ Conseiller Outils : Réponse vide ou bloquée.", done=True)
+                diag = describe_empty_llm_response(last_response, lang=lang)
+                await events.status(echo_i18n.t("echo.tool.generalist.advisor_empty_response", lang), done=True)
                 return wrap_tool_output(
                     text=f"Erreur lors de la délégation au Conseiller Outils : {diag['summary']}",
                     status={
@@ -1625,7 +1633,7 @@ class Tools:
                     model_used=last_model_used,
                 )
 
-            await events.status("✅ Conseiller Outils : Recommandation opérationnelle prête.", done=True)
+            await events.status(echo_i18n.t("echo.tool.generalist.advisor_ready", lang), done=True)
             return wrap_tool_output(
                 text=f"Recommandation du Conseiller Outils :\n\n{text_result}",
                 status={"status": "success"},
@@ -1633,7 +1641,7 @@ class Tools:
                 model_used=last_model_used,
             )
         except Exception as e:
-            await events.status("❌ Erreur Conseiller Outils", done=True)
+            await events.status(echo_i18n.t("echo.tool.generalist.advisor_error", lang), done=True)
             return wrap_tool_output(
                 text=f"Erreur lors de la délégation au Conseiller Outils : {str(e)}",
                 status={"status": "error", "error_code": "advisor_exception", "message": str(e)},

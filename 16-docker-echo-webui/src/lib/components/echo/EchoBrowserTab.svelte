@@ -1,6 +1,8 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, getContext } from "svelte";
+  import type { Writable } from "svelte/store";
+  import type { i18n as i18nType } from "i18next";
   import { toast } from "svelte-sonner";
   import Spinner from "$lib/components/common/Spinner.svelte";
   import {
@@ -18,6 +20,7 @@
 
   export let chatId: string = "";
 
+  const i18n: Writable<i18nType> = getContext("i18n");
   let boundChatId = "";
   let loading = false;
   let persistedFrames: EchoBrowserFrame[] = [];
@@ -782,7 +785,7 @@
   ) => {
     const blob = preRenderedBlob ?? (await renderToPngBlob(useCrop));
     if (!blob) {
-      toast.error("Image indisponible pour la copie.");
+      toast.error($i18n.t("echo.browser.copy_unavailable"));
       return;
     }
     closeCopyFallback();
@@ -799,7 +802,7 @@
           ? mediaEl.width > 0 && mediaEl.height > 0
           : Boolean(mediaEl && mediaEl.complete && mediaEl.naturalWidth > 0);
     if (!mediaReady) {
-      toast.error("Image indisponible pour la copie.");
+      toast.error($i18n.t("echo.browser.copy_unavailable"));
       return;
     }
     const hasAsyncClipboard =
@@ -812,8 +815,8 @@
       await openCopyFallback(
         useCrop,
         !window?.isSecureContext
-          ? "Copie directe bloquée en HTTP non sécurisé : faites un clic droit → Copier l'image."
-          : "Presse-papiers direct indisponible : faites un clic droit → Copier l'image.",
+          ? $i18n.t("echo.browser.copy_blocked_http")
+          : $i18n.t("echo.browser.clipboard_unavailable"),
       );
       return;
     }
@@ -823,8 +826,8 @@
       return b;
     });
     const successMsg = useCrop
-      ? "Zone recadrée copiée dans le presse-papiers."
-      : "Capture copiée dans le presse-papiers.";
+      ? $i18n.t("echo.browser.copied_crop")
+      : $i18n.t("echo.browser.copied_frame");
 
     try {
       // Appel synchrone dans le geste utilisateur pour préserver la transient activation (Safari/WebKit)
@@ -837,7 +840,7 @@
       try {
         renderedBlob = await blobPromise;
       } catch {
-        toast.error("Image indisponible pour la copie.");
+        toast.error($i18n.t("echo.browser.copy_unavailable"));
         return;
       }
       if (err instanceof TypeError) {
@@ -858,7 +861,7 @@
       }
       await openCopyFallback(
         useCrop,
-        "Copie directe refusée par le navigateur : faites un clic droit → Copier l'image.",
+        $i18n.t("echo.browser.copy_denied_browser"),
         renderedBlob,
       );
     }
@@ -867,7 +870,7 @@
   const exportPng = async (useCrop = false) => {
     const blob = await renderToPngBlob(useCrop);
     if (!blob) {
-      toast.error("Image indisponible pour l'export.");
+      toast.error($i18n.t("echo.browser.export_unavailable"));
       return;
     }
     const url = URL.createObjectURL(blob);
@@ -880,7 +883,9 @@
     a.remove();
     URL.revokeObjectURL(url);
     toast.success(
-      useCrop ? "Zone recadrée exportée en PNG." : "Capture exportée en PNG.",
+      useCrop
+        ? $i18n.t("echo.browser.exported_crop_png")
+        : $i18n.t("echo.browser.exported_png"),
     );
   };
 
@@ -897,7 +902,7 @@
       blobUrl = blobUrlCache[activeFrame.clip_url];
     }
     if (!blobUrl) {
-      toast.error("Clip vidéo indisponible pour le téléchargement.");
+      toast.error($i18n.t("echo.browser.clip_unavailable"));
       return;
     }
     const a = document.createElement("a");
@@ -907,7 +912,7 @@
     document.body.appendChild(a);
     a.click();
     a.remove();
-    toast.success("Clip vidéo MP4 téléchargé.");
+    toast.success($i18n.t("echo.browser.clip_downloaded"));
   };
 
   const toggleRetainFrame = async () => {
@@ -948,12 +953,12 @@
       });
       toast.success(
         res.retained
-          ? "Capture conservée durablement."
-          : "Capture repassée en mode éphémère.",
+          ? $i18n.t("echo.browser.frame_retained")
+          : $i18n.t("echo.browser.frame_ephemeral"),
       );
     } catch (err: any) {
       toast.error(
-        err?.message || "Impossible de modifier la conservation de la capture.",
+        err?.message || $i18n.t("echo.browser.retain_error"),
       );
     } finally {
       retaining = false;
@@ -964,7 +969,7 @@
     if (!ts) return "";
     const d = new Date(ts > 1e12 ? ts : ts * 1000);
     if (Number.isNaN(d.getTime())) return "";
-    return d.toLocaleTimeString([], {
+    return d.toLocaleTimeString($i18n.language || undefined, {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
@@ -994,13 +999,13 @@
         <span
           class="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/30 shrink-0"
         >
-          🔴 EN DIRECT
+          {$i18n.t("echo.browser.status_live")}
         </span>
       {:else}
         <span
           class="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 shrink-0"
         >
-          ⏸️ DIFFÉRÉ
+          {$i18n.t("echo.browser.status_replay")}
         </span>
       {/if}
 
@@ -1019,7 +1024,7 @@
           {activeFrame.url}
         </span>
       {:else}
-        <span class="text-xs text-gray-400 truncate">Navigateur Web ECHO</span>
+        <span class="text-xs text-gray-400 truncate">{$i18n.t("echo.browser.default_title")}</span>
       {/if}
 
       {#if activeFrame?.timestamp && !showLiveFeed}
@@ -1040,10 +1045,10 @@
             ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
             : 'bg-gray-200/70 dark:bg-gray-800 text-gray-600 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:bg-gray-300/70 dark:hover:bg-gray-700'}"
           title={isRetained
-            ? "Cliquer pour repasser en mode éphémère"
-            : "Cliquer pour conserver durablement cette capture"}
+            ? $i18n.t("echo.browser.retain_click_ephemeral")
+            : $i18n.t("echo.browser.retain_click_keep")}
         >
-          {isRetained ? "📌 Conservée" : "📌 Conserver"}
+          {isRetained ? $i18n.t("echo.browser.retained_badge") : $i18n.t("echo.browser.retain_btn")}
         </button>
       {/if}
     </div>
@@ -1055,7 +1060,7 @@
           on:click={returnToLive}
           class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-600 hover:bg-red-700 text-white shadow-xs transition mr-1"
         >
-          🔴 Retour au temps réel
+          {$i18n.t("echo.browser.back_to_live")}
         </button>
       {/if}
 
@@ -1071,16 +1076,16 @@
             ? 'bg-indigo-600 text-white border-indigo-600'
             : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700'}"
           title={showClipVideo
-            ? "Afficher la capture image HD"
-            : "Voir le clip vidéo de l'action"}
+            ? $i18n.t("echo.browser.show_hd_image_title")
+            : $i18n.t("echo.browser.show_action_clip_title")}
         >
-          {showClipVideo ? "🖼️ Image HD" : "🎬 Voir l'action"}
+          {showClipVideo ? $i18n.t("echo.browser.hd_image_btn") : $i18n.t("echo.browser.action_clip_btn")}
         </button>
         <button
           type="button"
           on:click={() => void downloadClipMp4()}
           class="px-2 py-1 rounded-lg text-xs font-medium bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700 transition"
-          title="Télécharger le clip vidéo MP4"
+          title={$i18n.t("echo.browser.download_mp4_title")}
         >
           ⬇️ MP4
         </button>
@@ -1093,20 +1098,20 @@
           type="button"
           on:click={() => adjustZoom(-0.25)}
           class="px-1.5 py-0.5 hover:bg-white dark:hover:bg-gray-700 rounded"
-          title="Zoom arrière">-</button
+          title={$i18n.t("echo.browser.zoom_out")}>-</button
         >
         <button
           type="button"
           on:click={resetZoom}
           class="px-2 py-0.5 hover:bg-white dark:hover:bg-gray-700 rounded"
-          title="Réinitialiser zoom et position"
+          title={$i18n.t("echo.browser.zoom_reset")}
           >{Math.round(zoom * 100)}%</button
         >
         <button
           type="button"
           on:click={() => adjustZoom(0.25)}
           class="px-1.5 py-0.5 hover:bg-white dark:hover:bg-gray-700 rounded"
-          title="Zoom avant">+</button
+          title={$i18n.t("echo.browser.zoom_in")}>+</button
         >
       </div>
 
@@ -1117,27 +1122,27 @@
         class="px-2 py-1 rounded-lg text-xs font-medium border transition disabled:opacity-40 {cropMode
           ? 'bg-sky-600 text-white border-sky-600'
           : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700'}"
-        title="Recadrer une sous-région"
+        title={$i18n.t("echo.browser.crop_title")}
       >
-        ✂️ Recadrer
+        {$i18n.t("echo.browser.crop_btn")}
       </button>
       <button
         type="button"
         disabled={!activeMediaAvailable}
         on:click={() => void copyImage(false)}
         class="px-2 py-1 rounded-lg text-xs font-medium bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700 transition disabled:opacity-40"
-        title="Copier l'image PNG"
+        title={$i18n.t("echo.browser.copy_png_title")}
       >
-        📋 Copier
+        {$i18n.t("echo.browser.copy_btn")}
       </button>
       <button
         type="button"
         disabled={!activeMediaAvailable}
         on:click={() => void exportPng(false)}
         class="px-2 py-1 rounded-lg text-xs font-medium bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700 transition disabled:opacity-40"
-        title="Exporter en PNG"
+        title={$i18n.t("echo.browser.export_png_title")}
       >
-        💾 Exporter PNG
+        {$i18n.t("echo.browser.export_png_btn")}
       </button>
     </div>
   </div>
@@ -1147,8 +1152,7 @@
       class="flex items-center justify-between px-3 py-1.5 bg-sky-50 dark:bg-sky-950/40 border-b border-sky-200 dark:border-sky-800 text-xs shrink-0"
     >
       <span class="text-sky-800 dark:text-sky-200 font-medium">
-        Mode recadrage actif — ajustez les 8 poignées puis appliquez pour
-        exporter en pixels naturels.
+        {$i18n.t("echo.browser.crop_banner")}
       </span>
       <div class="flex items-center gap-2">
         <button
@@ -1156,14 +1160,14 @@
           on:click={() => (cropMode = false)}
           class="px-2.5 py-1 rounded bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100"
         >
-          Annuler
+          {$i18n.t("echo.common.cancel")}
         </button>
         <button
           type="button"
           on:click={() => void applyCrop()}
           class="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-700 text-white font-semibold"
         >
-          Appliquer
+          {$i18n.t("echo.browser.apply_btn")}
         </button>
       </div>
     </div>
@@ -1181,7 +1185,7 @@
     on:wheel={handleWheel}
     on:mousedown={handleMouseDown}
     role="region"
-    aria-label="Visionneuse Navigateur Web ECHO"
+    aria-label={$i18n.t("echo.browser.viewer_aria")}
   >
     {#if showLiveFeed}
       <div
@@ -1249,11 +1253,10 @@
       <div class="text-center p-6 text-gray-400 text-xs space-y-1.5">
         <div class="text-2xl">🌐</div>
         <div class="font-medium text-gray-300">
-          Aucune capture navigateur pour cette session
+          {$i18n.t("echo.browser.empty_title")}
         </div>
         <div>
-          Les captures apparaîtront ici en direct dès qu'une navigation
-          démarrera.
+          {$i18n.t("echo.browser.empty_subtitle")}
         </div>
       </div>
     {:else if showClipVideo}
@@ -1322,7 +1325,7 @@
         <img
           bind:this={imgElement}
           src={activeImageSrc}
-          alt={activeFrame?.action || activeFrame?.url || "Capture navigateur"}
+          alt={activeFrame?.action || activeFrame?.url || $i18n.t("echo.browser.capture_alt")}
           on:load={handleImageLoad}
           class="{fittedDimensions
             ? 'w-full h-full block'
@@ -1365,7 +1368,7 @@
           goToIndex(0);
         }}
         class="px-2 py-1 rounded bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40"
-        title="Début">⏮</button
+        title={$i18n.t("echo.browser.dvr_start")}>⏮</button
       >
       <button
         type="button"
@@ -1375,21 +1378,21 @@
           goToIndex(currentIndex - 1);
         }}
         class="px-2 py-1 rounded bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40"
-        title="Précédent (-1)">◀</button
+        title={$i18n.t("echo.browser.dvr_prev")}>◀</button
       >
       <button
         type="button"
         disabled={frames.length <= 1}
         on:click={togglePlayback}
         class="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-semibold disabled:opacity-40"
-        title={isPlaying ? "Pause" : "Lecture auto"}
+        title={isPlaying ? $i18n.t("echo.browser.dvr_pause") : $i18n.t("echo.browser.dvr_play")}
         >{isPlaying ? "⏸" : "▶"}</button
       >
 
       <select
         bind:value={playbackSpeedMs}
         on:change={onSpeedChange}
-        aria-label="Vitesse de lecture"
+        aria-label={$i18n.t("echo.browser.dvr_speed_aria")}
         class="rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-1.5 py-1 text-[11px] font-mono"
       >
         <option value={500}>0.5s</option>
@@ -1406,9 +1409,9 @@
         class="px-2 py-1 rounded border text-[11px] font-medium transition {playClipsInAutoplay
           ? 'bg-indigo-600/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/40'
           : 'bg-white dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-gray-200 dark:border-gray-700'}"
-        title="Lire automatiquement les clips vidéo pendant la lecture continue"
+        title={$i18n.t("echo.browser.dvr_clips_title")}
       >
-        🎬 Clips
+        {$i18n.t("echo.browser.dvr_clips_btn")}
       </button>
 
       <button
@@ -1419,7 +1422,7 @@
           goToIndex(currentIndex + 1);
         }}
         class="px-2 py-1 rounded bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40"
-        title="Suivant (+1)">▶</button
+        title={$i18n.t("echo.browser.dvr_next")}>▶</button
       >
       <button
         type="button"
@@ -1429,7 +1432,7 @@
           goToIndex(frames.length - 1);
         }}
         class="px-2 py-1 rounded bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40"
-        title="Fin">⏭</button
+        title={$i18n.t("echo.browser.dvr_end")}>⏭</button
       >
     </div>
 
@@ -1444,7 +1447,7 @@
         goToIndex(Number(e.currentTarget.value));
       }}
       class="flex-1 min-w-[120px] accent-indigo-600"
-      aria-label="Curseur temporel"
+      aria-label={$i18n.t("echo.browser.dvr_scrubber_aria")}
     />
 
     <span
@@ -1464,19 +1467,19 @@
       <div
         class="flex items-center gap-3 px-4 py-2 rounded-full bg-emerald-500 text-gray-950 text-xs font-semibold shadow-lg"
       >
-        <span>Mode repli : faites Clic droit → « Copier l'image »</span>
+        <span>{$i18n.t("echo.browser.copy_fallback_banner")}</span>
         <button
           type="button"
           on:click={closeCopyFallback}
           class="px-2 py-0.5 rounded-full bg-black/15 hover:bg-black/25 text-gray-950 font-bold"
-          aria-label="Fermer"
+          aria-label={$i18n.t("echo.common.close")}
         >
           ✕
         </button>
       </div>
       <img
         src={copyFallbackUrl}
-        alt="Capture prête pour copie manuelle"
+        alt={$i18n.t("echo.browser.copy_fallback_alt")}
         class="max-w-[90vw] max-h-[75vh] object-contain rounded-lg border border-gray-700 shadow-2xl select-auto"
       />
     </div>

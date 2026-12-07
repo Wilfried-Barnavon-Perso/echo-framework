@@ -3,16 +3,16 @@
 """
 title: ECHO Memory & RAG Tool
 author: Wilfried BARNAVON
-version: 6.31.0.1
+version: 6.37.0.2
 description: ECHO Toolbox pour gestion RAG (Sessions & Codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.2: Internationalisation i18n (echo_i18n) des statuts RAG et mémoire.
+# 6.37.0.1: Normalisation des identifiants canoniques de Méta-Artéfacts (META_ARTIFACT_LITERAL : alignment_profile, learning_hypotheses).
 # 6.31.0.1: Généralisation wrap_tool_output et error_code sur l'ensemble des 6 outils Qdrant/RAG.
 # 6.30.2.1: Retrait des Méta-Artéfacts de canal (is_channel_memory) et support double périmètre lecture seule search_sessions_context en contexte echo_partner (canal local via master_uid vs inter-sessions personnel via owner_uid).
 # 6.29.1.1: Isolation vectorielle Qdrant des Canaux ECHO (is_channel_memory + chat_id en echo_0, exclusion must_not hors canal/echo_partner, et filtrage search_sessions_context sur channel_id).
-# 6.5.2.1: Abaissement de la limite par défaut max_fragments de 20 à 10 extraits dans search_sessions_context.
-# 5.239.14.2: Refonte de search_sessions_context en 3 modes explicites (inventory, chronological, semantic), seuil COSINE/cosine_threshold strict, retours PAS impersonnels et horodatage ISO 8601 UTC.
 
 from typing import Optional, Any, Literal
 from datetime import datetime, timezone
@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 
 # Importations ECHO Strictes (Volume Docker)
 sys.path.append("/app/backend/echo_libs")
+import echo_i18n
 from echo_events import EchoEvents
 from echo_core import echo_tool, wrap_tool_output, EchoCompactionEngine  # noqa: E402
 from echo_gemini_client import EchoGeminiClient
@@ -33,7 +34,7 @@ from echo_session_gc import build_branch_rag_filter
 from echo_constants import (
     COLLECTION_META_ARTIFACTS, EMBEDDING_DIM,
     MEMORY_IMPORTANCE_WEIGHTS, MEMORY_IMPORTANCE_LABELS,
-    ECHO_QDRANT_URL
+    ECHO_QDRANT_URL, META_ARTIFACT_LITERAL
 )
 from echo_prompts import SYS_RAG_DISTILL
 from echo_protocol import RagDistillOutput
@@ -183,20 +184,22 @@ class Tools:
     @echo_tool
     async def update_meta_artifact(
         self,
-        artifact_name: Literal["Profil d'Alignement", "Hypothèses d'Apprentissage"],
+        artifact_name: META_ARTIFACT_LITERAL,
         fact: str,
         importance: Literal["1", "2", "3", "4", "5"],
         __user__: Optional[dict] = None,
         __metadata__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None
     ) -> dict:
-        """Consigne de manière persistante un fait (`fact`) dans un Méta-Artéfact (`Profil d'Alignement` ou `Hypothèses d'Apprentissage`) avec niveau d'importance obligatoire de '1' à '5', et retourne son `memory_id`."""
+        """Consigne de manière persistante un fait (`fact`) dans un Méta-Artéfact (`alignment_profile` ou `learning_hypotheses`) avec niveau d'importance obligatoire de '1' à '5', et retourne son `memory_id`."""
         events = EchoEvents(__event_emitter__)
         if not __user__ or not __user__.get("id") or not __metadata__:
             return wrap_tool_output(
                 text="❌ Contexte manquant.",
                 status={"status": "error", "error_code": "missing_context"},
             )
+
+        lang = echo_i18n.resolve_backend_lang(user_id=str(__user__.get("id") or ""))
 
         try:
             imp_val = int(str(importance).strip())
@@ -210,7 +213,8 @@ class Tools:
 
         user_id = __user__.get("id")
         chat_id = __metadata__.get("chat_id")
-        await events.status(f"🧠 Mémorisation dans le Méta-Artéfact ({artifact_name})...")
+        lang = echo_i18n.resolve_backend_lang(user_id=str(user_id or ""))
+        await events.status(echo_i18n.t("echo.tool.memory.saving_meta_artifact", lang, artifact=artifact_name))
         try:
             # Extraction memory_id + tags via LLM
             distilled = await EchoGeminiClient.call_distillation(
@@ -295,7 +299,7 @@ class Tools:
     async def search_meta_artifacts(
         self,
         query: Optional[str] = None,
-        artifact_name: Optional[Literal["Profil d'Alignement", "Hypothèses d'Apprentissage"]] = None,
+        artifact_name: Optional[META_ARTIFACT_LITERAL] = None,
         limit: int = 20,
         start_date: str = "",
         end_date: str = "",
@@ -313,7 +317,10 @@ class Tools:
                 status={"status": "error", "error_code": "missing_context"},
             )
 
+        lang = echo_i18n.resolve_backend_lang(user_id=str(__user__.get("id") or ""))
+
         user_id = __user__.get("id")
+        lang = echo_i18n.resolve_backend_lang(user_id=str(user_id or ""))
         try:
             async with httpx.AsyncClient(timeout=self.valves.RECALL_TIMEOUT) as client:
                 await self._ensure_collection(client)
@@ -333,7 +340,7 @@ class Tools:
 
                 if query:
                     # RECHERCHE SÉMANTIQUE
-                    await events.status("🧠 Recherche sémantique ciblée...")
+                    await events.status(echo_i18n.t("echo.tool.memory.semantic_search", lang))
                     vector = await EchoGeminiClient.generate_embedding(query, "query", __user__, __metadata__)
                     if not vector:
                         return wrap_tool_output(
@@ -399,7 +406,7 @@ class Tools:
                             f"  > {p.get('summary', '')}\n\n"
                         )
 
-                    await events.status("🧠 Recherche terminée.", done=True)
+                    await events.status(echo_i18n.t("echo.tool.memory.search_done", lang), done=True)
                     return wrap_tool_output(
                         text=md,
                         status={"status": "success", "mode": "semantic", "count": len(reranked)},
@@ -407,7 +414,7 @@ class Tools:
 
                 else:
                     # LECTURE GLOBALE CHRONOLOGIQUE
-                    await events.status("🧠 Lecture globale de la mémoire...")
+                    await events.status(echo_i18n.t("echo.tool.memory.global_read", lang))
                     scroll_payload = {
                         "filter": qdrant_filter,
                         "limit": limit,
@@ -448,7 +455,7 @@ class Tools:
                             f"  > {pay.get('summary', '')}\n\n"
                         )
 
-                    await events.status("🧠 Lecture globale terminée.", done=True)
+                    await events.status(echo_i18n.t("echo.tool.memory.global_read_done", lang), done=True)
                     return wrap_tool_output(
                         text=md,
                         status={"status": "success", "mode": "chronological", "count": len(points)},
@@ -481,7 +488,8 @@ class Tools:
             )
 
         user_id = __user__.get("id")
-        await events.status(f"🧠 Suppression du souvenir '{memory_id}'...")
+        lang = echo_i18n.resolve_backend_lang(user_id=str(user_id or ""))
+        await events.status(echo_i18n.t("echo.tool.memory.deleting_memory", lang, memory_id=memory_id))
         try:
             point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{user_id}_{memory_id}"))
 
@@ -499,7 +507,7 @@ class Tools:
                         text=f"❌ Erreur Qdrant : {resp.text}",
                         status={"status": "error", "error_code": "qdrant_error"},
                     )
-                await events.status("🧠 Suppression terminée.", done=True)
+                await events.status(echo_i18n.t("echo.tool.memory.delete_done", lang), done=True)
                 if self.valves.DEBUG_MODE:
                     print(f"[ECHO-MEMORY] ✅ forget_memory : {memory_id} supprimé avec succès.", flush=True)
                 return wrap_tool_output(
@@ -535,14 +543,17 @@ class Tools:
                 status={"status": "error", "error_code": "missing_context"},
             )
 
+        lang = echo_i18n.resolve_backend_lang(user_id=str(__user__.get("id") or ""))
+
         user_id = __user__.get("id")
         chat_id = __metadata__.get("chat_id")
+        lang = echo_i18n.resolve_backend_lang(user_id=str(user_id or ""))
         
         # PURGE PRÉVENTIVE DES VECTEURS FANTÔMES (Data Leak)
-        await events.status(f"🧠 Nettoyage préalable de la source {source_id}...")
+        await events.status(echo_i18n.t("echo.tool.memory.cleaning_source", lang, source_id=source_id))
         await self.delete_session_context_source(source_id, __user__, __metadata__, __event_emitter__, __event_call__)
 
-        await events.status(f"🧠 Indexation dans la Mémoire Vectorisée de Session ({source_id})...", done=False)
+        await events.status(echo_i18n.t("echo.tool.memory.indexing_source", lang, source_id=source_id), done=False)
 
         try:
             nb_points, err = await EchoGeminiClient.index_text_in_ephemeral_rag(
@@ -558,7 +569,7 @@ class Tools:
                     text=f"❌ Échec indexation Mémoire Vectorisée de Session ({source_id}) : {err}",
                     status={"status": "error", "error_code": "index_failed", "source_id": source_id},
                 )
-            await events.status("🧠 Indexation terminée.", done=True)
+            await events.status(echo_i18n.t("echo.tool.memory.index_done", lang), done=True)
             return wrap_tool_output(
                 text=f"✅ `{source_id}` indexé dans la Mémoire Vectorisée de Session ({nb_points} fragments).",
                 status={"status": "success", "source_id": source_id, "vectors": nb_points})
@@ -585,9 +596,12 @@ class Tools:
                 status={"status": "error", "error_code": "missing_context"},
             )
 
+        lang = echo_i18n.resolve_backend_lang(user_id=str(__user__.get("id") or ""))
+
         user_id = __user__.get("id")
         chat_id = __metadata__.get("chat_id")
-        await events.status(f"🧠 Suppression de la source {source_id}...")
+        lang = echo_i18n.resolve_backend_lang(user_id=str(user_id or ""))
+        await events.status(echo_i18n.t("echo.tool.memory.deleting_source", lang, source_id=source_id))
 
         try:
             from echo_constants import COLLECTION_SESSION_RAG
@@ -639,7 +653,7 @@ class Tools:
                         status={"status": "error", "error_code": "qdrant_error"},
                     )
 
-                await events.status(f"🧠 Source {source_id} supprimée.", done=True)
+                await events.status(echo_i18n.t("echo.tool.memory.source_deleted", lang, source_id=source_id), done=True)
                 return wrap_tool_output(
                     text=f"Source purgée avec succès ({count} vecteurs supprimés).",
                     status={"status": "success", "source_id": source_id, "deleted_count": count},
@@ -677,6 +691,8 @@ class Tools:
                 text="❌ Contexte manquant.",
                 status={"status": "error", "error_code": "missing_context"},
             )
+
+        lang = echo_i18n.resolve_backend_lang(user_id=str(__user__.get("id") or ""))
 
         # --- Validation stricte du contrat d'arguments (zéro repli défensif) ---
         if mode not in ("inventory", "chronological", "semantic"):
@@ -878,7 +894,7 @@ class Tools:
 
                 # --- MODE 1 : INVENTAIRE DES SOURCES ---
                 if mode == "inventory":
-                    await events.status(f"🧠 Inventaire du RAG Session ({scope})...")
+                    await events.status(echo_i18n.t("echo.tool.memory.rag_inventory", lang, scope=scope))
                     max_pages = 16 if (global_search or matching_chat_ids is not None) else None
                     pts, truncated, err = await self._scroll_session_headers(
                         client, COLLECTION_SESSION_RAG, must_filters,
@@ -891,7 +907,7 @@ class Tools:
                             status={"status": "error", "error_code": "qdrant_error"},
                         )
                     if not pts:
-                        await events.status("🧠 Inventaire terminé.", done=True)
+                        await events.status(echo_i18n.t("echo.tool.memory.rag_inventory_done", lang), done=True)
                         return wrap_tool_output(text="Aucune ressource indexée trouvée.", status={"status": "success", "results": []})
 
                     sources: dict = {}
@@ -955,7 +971,7 @@ class Tools:
                                 f"  - Plus récent [{max_str}] : _{_preview(data['newest_id'])}_\n"
                             )
                     md += f"\n**Tags détectés :** `{', '.join(sorted(tags_set))}`"
-                    await events.status("🧠 Inventaire terminé.", done=True)
+                    await events.status(echo_i18n.t("echo.tool.memory.rag_inventory_done", lang), done=True)
                     return wrap_tool_output(
                         text=md,
                         status={"status": "success", "mode": "inventory", "sources_count": len(sources)},
@@ -964,7 +980,7 @@ class Tools:
                 # --- MODE 2 : LECTURE CHRONOLOGIQUE ---
                 if mode == "chronological":
                     effective_order = sort_order or "newest_first"
-                    await events.status(f"🧠 Lecture chronologique RAG ({scope} | {effective_order})...")
+                    await events.status(echo_i18n.t("echo.tool.memory.rag_chronological", lang, scope=scope, order=effective_order))
                     max_pages = 16 if (global_search or matching_chat_ids is not None) else None
                     pts, truncated, err = await self._scroll_session_headers(
                         client, COLLECTION_SESSION_RAG, must_filters,
@@ -977,7 +993,7 @@ class Tools:
                             status={"status": "error", "error_code": "qdrant_error"},
                         )
                     if not pts:
-                        await events.status("🧠 Lecture chronologique terminée.", done=True)
+                        await events.status(echo_i18n.t("echo.tool.memory.rag_chronological_done", lang), done=True)
                         return wrap_tool_output(text="Aucune information trouvée.", status={"status": "success", "results": []})
 
                     if effective_order == "oldest_first":
@@ -1012,7 +1028,7 @@ class Tools:
                         src = pay.get("source_id", "Inconnu")
                         ts_str = self._format_rag_ts(pay.get("timestamp"))
                         md += f"**Source `{src}` [{ts_str}]**\n> {pay.get('text', '')}\n\n"
-                    await events.status("🧠 Lecture chronologique terminée.", done=True)
+                    await events.status(echo_i18n.t("echo.tool.memory.rag_chronological_done", lang), done=True)
                     return wrap_tool_output(
                         text=md,
                         status={"status": "success", "mode": "chronological", "count": len(selected)},
@@ -1020,7 +1036,7 @@ class Tools:
 
                 # --- MODE 3 : RECHERCHE SÉMANTIQUE ---
                 effective_order = sort_order or "cosine_desc"
-                await events.status(f"🧠 Recherche dans la Mémoire Vectorisée de Session ({scope})...")
+                await events.status(echo_i18n.t("echo.tool.memory.rag_session_search", lang, scope=scope))
                 vector = await EchoGeminiClient.generate_embedding(query, "query", __user__, __metadata__)
                 if not vector:
                     return wrap_tool_output(
@@ -1066,7 +1082,7 @@ class Tools:
                     ts_str = self._format_rag_ts(pay.get("timestamp"))
                     md += f"**Source `{src}` (Score: {r.get('score', 0.0):.2f} | {ts_str})**\n> {pay.get('text', '')}\n\n"
 
-                await events.status("🧠 Recherche RAG terminée.", done=True)
+                await events.status(echo_i18n.t("echo.tool.memory.rag_search_done", lang), done=True)
                 return wrap_tool_output(
                     text=md,
                     status={"status": "success", "mode": "semantic", "count": len(selected)},

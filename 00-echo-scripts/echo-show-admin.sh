@@ -3,12 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-show-admin.sh
-# VERSION : 6.22.1.1
+# VERSION : 6.37.0.1
 # Auteur : Wilfried BARNAVON
 # ROLE   : Affichage sécurisé des identifiants Admin
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Switched all CLI output and prompt messages to English.
 # 6.22.1.1: Lecture directe de ECHO_ADMIN_PASSWORD depuis .secrets/.env (repli .owui-admin-secret).
 # 5.231.39.1: Renommage de show-echo-admin.sh en echo-show-admin.sh.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
@@ -19,7 +20,7 @@ GLOBALS_FILE="$ECHO_ROOT/echo-scripts/echo-globals.sh"
 if [ -f "$GLOBALS_FILE" ]; then
     source "$GLOBALS_FILE"
 else
-    echo "❌ CRITIQUE : Fichier global introuvable ($GLOBALS_FILE)."
+    echo "❌ CRITICAL: Global file not found ($GLOBALS_FILE)."
     exit 1
 fi
 # ------------------------------------------
@@ -37,8 +38,8 @@ if [ -z "$ADMIN_PWD" ] && [ -f "$ADMIN_SECRET_FILE" ]; then
     ADMIN_PWD=$(tr -d '\r\n' < "$ADMIN_SECRET_FILE")
 fi
 if [ -z "$ADMIN_PWD" ]; then
-    echo "❌ Erreur : Mot de passe initial introuvable dans $ENV_SOURCE."
-    echo "   L'initialisation a-t-elle été effectuée ?"
+    echo "❌ Error: Initial password not found in $ENV_SOURCE."
+    echo "   Has initialization been completed?"
     exit 1
 fi
 
@@ -51,9 +52,9 @@ echo "Email    : $HUMAN_EMAIL"
 echo "Password : $ADMIN_PWD"
 echo ""
 echo "=========================================="
-echo "⚠️  ATTENTION : Ce mot de passe va être masqué."
-echo "⏯️ Faite ENTREE pour continuer."
-echo "⏳ Masquage automatique dans 30 secondes..."
+echo "⚠️  WARNING: This password will be masked."
+echo "⏯️  Press ENTER to continue."
+echo "⏳ Auto-masking in 30 seconds..."
 
 read -t 30 __junk
 
@@ -69,4 +70,4 @@ echo "Email    : $HUMAN_EMAIL"
 echo "Password : ****************"
 echo ""
 echo "=========================================="
-echo "✅ Affichage sécurisé terminé."
+echo "✅ Secure display completed."

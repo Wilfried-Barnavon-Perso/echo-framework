@@ -4,16 +4,16 @@
 """
 title: ECHO Chat Cloned Event Sync
 author: Wilfried BARNAVON
-version: 6.35.1.1
+version: 6.37.0.1
 description: Synchronisation atomique du conteneur de données ECHO lors du clonage ou du fork d'une conversation.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n du HUD de clonage/fork et propagation lang vers sync_cloned_session.
 # 6.35.1.1: Suppression de la classe Valves et du drapeau ENABLE_CHAT_CLONING_SYNC (synchronisation inconditionnelle sur chat.cloned).
 # 5.235.5.1: Résolution de l'arbre actif (live_ids) lors des forks partiels et transmission à sync_cloned_session et duplicate_session_rag.
 # 5.231.27.2: HUD de progression bloquant (#echo-clone-hud) et sync Espace Utilisateur + RAG sous verrou de clonage.
 # 5.227.1.1: Factorisation de la logique de clonage/fork dans la librairie partagée echo_session_clone.py.
-# 5.226.18.1: Création de l'Event Function native pour la synchronisation bit-perfect des clones et forks de session.
 
 from typing import Any, Optional
 import asyncio
@@ -23,6 +23,7 @@ import sys
 
 sys.path.append("/app/backend/echo_libs")
 from echo_events import EchoEvents  # noqa: E402
+import echo_i18n  # noqa: E402
 from echo_paths import get_chat_clone_lock  # noqa: E402
 from echo_session_clone import duplicate_session_rag, sync_cloned_session  # noqa: E402
 
@@ -54,13 +55,16 @@ async def _resolve_user_events(user_id: str) -> EchoEvents:
     return EchoEvents(emitter=emitter, user_id=user_id, chat_id="")
 
 
-def _build_clone_hud_mount_js(is_fork: bool) -> str:
+def _build_clone_hud_mount_js(
+    is_fork: bool, lang: Optional[str] = None
+) -> str:
     """Génère le script JS d'affichage du HUD de progression bloquant (calqué sur resume_in_new_chat_action)."""
     title = (
-        "🌿 Duplication (Fork) de Session ECHO"
+        echo_i18n.t("echo.event.clone.fork_title", lang)
         if is_fork
-        else "🧬 Clonage de Session ECHO"
+        else echo_i18n.t("echo.event.clone.clone_title", lang)
     )
+    init_step = echo_i18n.t("echo.event.clone.initializing_workspace", lang)
     title_js = json.dumps(title)
     overlay_css = (
         "position:fixed; inset:0; z-index:999999; background:rgba(2, 6, 23, 0.72); "
@@ -101,7 +105,7 @@ def _build_clone_hud_mount_js(is_fork: bool) -> str:
                     <div id="echo-clone-progress" style="{bar_fill_css}"></div>
                 </div>
                 <div id="echo-clone-step" style="font-size:12px; color:#cbd5e1; font-weight:500;">
-                    Initialisation de l'Espace Utilisateur...
+                    {init_step}
                 </div>
             </div>
         `;
@@ -144,6 +148,9 @@ class Event:
             if not user_id or not new_chat_id or not orig_chat_id:
                 return
 
+            lang = echo_i18n.resolve_backend_lang(
+                request=__request__, user_id=user_id
+            )
             events = await _resolve_user_events(user_id)
             loop = asyncio.get_running_loop()
 
@@ -164,7 +171,9 @@ class Event:
             async with clone_lock:
                 try:
                     await events.emit_execute(
-                        _build_clone_hud_mount_js(bool(forked_from_msg_id))
+                        _build_clone_hud_mount_js(
+                            bool(forked_from_msg_id), lang=lang
+                        )
                     )
                     live_ids = None
                     if forked_from_msg_id:
@@ -183,9 +192,12 @@ class Event:
                         forked_from_msg_id,
                         sync_progress_cb,
                         live_ids,
+                        None,
+                        lang,
                     )
                     await update_hud(
-                        85, "🧠 Synchronisation de la Mémoire Vectorielle (Qdrant)..."
+                        85,
+                        echo_i18n.t("echo.event.clone.syncing_qdrant", lang),
                     )
                     try:
                         await duplicate_session_rag(
@@ -199,7 +211,10 @@ class Event:
                         logger.warning(
                             f"[ECHO-EVENT-SYNC] ⚠️ Duplication RAG Qdrant ignorée : {rag_err}"
                         )
-                    await update_hud(100, "✅ Session prête !")
+                    await update_hud(
+                        100,
+                        echo_i18n.t("echo.event.clone.session_ready", lang),
+                    )
                     await asyncio.sleep(0.25)
                 finally:
                     new_cid_js = json.dumps(new_chat_id)

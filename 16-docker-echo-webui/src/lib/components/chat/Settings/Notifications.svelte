@@ -270,7 +270,7 @@
 								saveSettings({ notificationSoundType });
 							}}
 						>
-							<option value="hey">Écho — Hey !</option>
+							<option value="hey">{$i18n.t('echo.notifications.sound_hey')}</option>
 							<option value="chime">{$i18n.t('Chime')}</option>
 							<option value="soft">{$i18n.t('Soft')}</option>
 							<option value="bell">{$i18n.t('Bell')}</option>

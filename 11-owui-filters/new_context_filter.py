@@ -4,16 +4,16 @@
 title: ECHO New Context Filter
 author: Wilfried BARNAVON
 author_url: https://github.com/Wilfried-Barnavon-Perso
-version: 6.36.5.1
+version: 6.37.0.2
 description: Composant système interne : ECHO New Context Filter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.2: Internationalisation echo_i18n des statuts d'ingestion et du masquage clé API dans outlet.
+# 6.37.0.1: Résolution BCP-47 user_locale/timezone via echo_i18n, persistance différentielle user_locale/user_timezone et injection <langue> dans AEC_identite.
 # 6.36.5.1: Résolution ZoneInfo temporelle de repli (__user__["timezone"] -> TZ -> UTC) et calcul datetime.now(user_tz) quand {{CURRENT_DATETIME}} est absent ou "Inconnu".
 # 6.31.10.1: Purge de la mention historique PIS au profit de Directive d'Initialisation de Session dans inlet().
 # 6.31.6.1: Restriction de l'émission de _echo_user_parts_draft au tour utilisateur entrant (idx == len(msgs) - 1) sans réécriture sur sous-tour outil.
-# 6.31.4.1: Reformulation de la Directive d'Initialisation de Session dans inlet() (nouvelle session, exécution instante et prioritaire, alignement Méta-Artéfacts).
-# 6.31.1.1: Ajout de IMMEDIATEMENT et factorisation locale de la Directive d'Initialisation de Session dans inlet().
 
 
 from pydantic import BaseModel, Field
@@ -39,6 +39,7 @@ from echo_constants import (
     FILE_INGESTION_STATUS,
 )
 from echo_core import EchoCompactionEngine
+import echo_i18n
 from echo_session_gc import resource_provenance
 from echo_channels import (
     resolve_active_channel_context,
@@ -188,7 +189,18 @@ class Filter:
                         files_to_process.append(f_obj)
 
             if files_to_process and chat_id:
-                await events.status(f"Aiguillage de {len(files_to_process)} fichiers...", False)
+                lang = echo_i18n.resolve_backend_lang(
+                    user_id=user_id if user_id and user_id != "system" else None,
+                    meta_vars=meta.get("variables") if isinstance(meta, dict) else None,
+                )
+                await events.status(
+                    echo_i18n.t(
+                        "echo.filter.context.routing_files",
+                        lang,
+                        count=len(files_to_process),
+                    ),
+                    False,
+                )
 
                 # Instanciation du Pipeline Externe
                 if "/app/backend/echo_libs" not in sys.path:
@@ -207,7 +219,9 @@ class Filter:
 
                 async def safe_process(f):
                     async with sem:
-                        return await pipeline.process_file_task(user_id, f, chat_id, events)
+                        return await pipeline.process_file_task(
+                            user_id, f, chat_id, events, lang=lang
+                        )
 
                 tasks = [safe_process(f) for f in files_to_process]
                 gathered = await asyncio.gather(*tasks, return_exceptions=True)
@@ -218,7 +232,14 @@ class Filter:
                         file_name = files_to_process[i].get('name', 'inconnu')
                         print(f"[ECHO-FILTER] !! Pipeline exception for {file_name}: {err_msg}", flush=True)
                         if events:
-                            await events.status(f"❌ Crash critique pour {file_name}", False)
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.filter.context.pipeline_crash",
+                                    lang,
+                                    filename=file_name,
+                                ),
+                                False,
+                            )
                         results_to_seal.append({"status": "error", "name": file_name, "error": f"Crash Pipeline: {err_msg}"})
                     else:
                         results_to_seal.append(res)
@@ -372,27 +393,73 @@ class Filter:
                     from zoneinfo import ZoneInfo
                 except ImportError:
                     from pytz import timezone as ZoneInfo
-                raw_tz = (
+                try:
+                    from echo_i18n import (
+                        normalize_bcp47,
+                        resolve_user_locale_tz,
+                        _clean_sentinel,
+                    )
+                except ImportError:
+                    def _clean_sentinel(value: Any) -> str:
+                        text = str(value).strip() if value is not None else ""
+                        return "" if text.lower() in ("", "unknown", "inconnu", "none") else text
+
+                    def normalize_bcp47(raw: Optional[str], default: str = "en-US") -> str:
+                        return str(raw).strip() if raw and str(raw).strip() else default
+
+                    def resolve_user_locale_tz(
+                        user_id: Optional[str],
+                        meta_vars: Optional[Dict[str, Any]] = None,
+                    ) -> tuple[str, str]:
+                        return ("en-US", "UTC")
+
+                raw_tz_src = (
                     meta_vars.get("{{CURRENT_TIMEZONE}}")
                     or ((__user__ or {}).get("timezone") if isinstance(__user__, dict) else None)
-                    or os.environ.get("TZ")
-                    or "UTC"
                 )
-                timezone = str(raw_tz).strip() or "UTC"
-                try:
-                    user_tz = ZoneInfo(timezone)
-                except Exception:
-                    timezone = "UTC"
-                    try:
-                        user_tz = ZoneInfo("UTC")
-                    except Exception:
-                        from datetime import timezone as dt_timezone
-                        user_tz = dt_timezone.utc
                 raw_dt = meta_vars.get("{{CURRENT_DATETIME}}")
-                if isinstance(raw_dt, str) and raw_dt.strip() and raw_dt.strip().lower() != "inconnu":
+                raw_dt_valid = (
+                    isinstance(raw_dt, str)
+                    and bool(raw_dt.strip())
+                    and raw_dt.strip().lower() not in ("inconnu", "unknown", "none")
+                )
+                raw_tz_clean = _clean_sentinel(raw_tz_src)
+                timezone = raw_tz_clean or (os.environ.get("TZ") or "").strip() or "UTC"
+                if raw_dt_valid:
                     date_heure = raw_dt.strip()
+                    tz_from_user_valid = bool(raw_tz_clean)
                 else:
+                    tz_from_user_valid = bool(raw_tz_clean)
+                    try:
+                        user_tz = ZoneInfo(timezone)
+                    except Exception:
+                        timezone = "UTC"
+                        try:
+                            user_tz = ZoneInfo("UTC")
+                        except Exception:
+                            from datetime import timezone as dt_timezone
+                            user_tz = dt_timezone.utc
+                        tz_from_user_valid = False
                     date_heure = datetime.now(tz=user_tz).strftime("%Y-%m-%d %H:%M:%S")
+
+                user_locale, _ = resolve_user_locale_tz(
+                    user_id if user_id and user_id != "system" else None,
+                    meta_vars,
+                )
+                if user_id and user_id != "system":
+                    try:
+                        pref_mgr = state_manager or EchoStateManager(user_id=user_id, chat_id=None)
+                        raw_lang_clean = _clean_sentinel(meta_vars.get("{{USER_LANGUAGE}}"))
+                        if raw_lang_clean:
+                            norm_loc = normalize_bcp47(raw_lang_clean)
+                            if pref_mgr.get_setting("user_locale") != norm_loc:
+                                pref_mgr.save_setting("user_locale", norm_loc)
+                        if tz_from_user_valid:
+                            if pref_mgr.get_setting("user_timezone") != timezone:
+                                pref_mgr.save_setting("user_timezone", timezone)
+                    except Exception:
+                        pass
+
                 version = get_echo_version() or "##ECHO_VERSION##"
                 model_id = "##MODEL_ID##"
                 model_origin = "##MODEL_ORIGIN##"
@@ -402,6 +469,7 @@ class Filter:
                     "localisation": final_loc,
                     "date_et_heure": date_heure,
                     "timezone": timezone,
+                    "langue": user_locale,
                 }
                 if user_gender:
                     env_info["genre"] = user_gender
@@ -413,7 +481,7 @@ class Filter:
 
                 rich_parts = []
                 rich_parts.append({"text": EchoAEC.render_model_context(model_id, model_origin, version)})
-                rich_parts.append({"text": EchoAEC.render_identity_context(display_name, gender=user_gender)})
+                rich_parts.append({"text": EchoAEC.render_identity_context(display_name, gender=user_gender, language=user_locale)})
                 rich_parts.append({"text": EchoAEC.render_time_context(date_heure, timezone, tour_conversation)})
                 rich_parts.append({"text": EchoAEC.render_location_context(final_loc)})
 
@@ -662,6 +730,9 @@ class Filter:
             return body
 
     async def outlet(self, body: dict, __user__: Optional[dict] = None) -> dict:
+        uid = (__user__ or {}).get("id") if isinstance(__user__, dict) else None
+        lang = echo_i18n.resolve_backend_lang(user_id=uid)
+        masked_lbl = echo_i18n.t("echo.filter.context.api_key_masked", lang)
         msgs = body.get("messages", [])
         for m in msgs:
             orig = m.get("content")
@@ -673,7 +744,7 @@ class Filter:
                     if isinstance(p, dict) and p.get("type") == "text":
                         txt = str(p.get("text") or "")
                         if re.search(GOOGLE_API_KEY_REGEX, txt):
-                            txt = re.sub(GOOGLE_API_KEY_REGEX, "[CLÉ API GOOGLE MASQUÉE PAR SÉCURITÉ]", txt)
+                            txt = re.sub(GOOGLE_API_KEY_REGEX, masked_lbl, txt)
                         p["text"] = txt
                     new_content.append(p)
                 m["content"] = new_content
@@ -681,6 +752,6 @@ class Filter:
                 content = str(orig)
                 # Masquage des clés API AI Studio (AIza...) si elles apparaissent dans l'historique
                 if re.search(GOOGLE_API_KEY_REGEX, content):
-                    content = re.sub(GOOGLE_API_KEY_REGEX, "[CLÉ API GOOGLE MASQUÉE PAR SÉCURITÉ]", content)
+                    content = re.sub(GOOGLE_API_KEY_REGEX, masked_lbl, content)
                 m["content"] = content
         return body

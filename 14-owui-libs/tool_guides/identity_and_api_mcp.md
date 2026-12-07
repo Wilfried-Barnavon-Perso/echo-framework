@@ -1,11 +1,11 @@
 ---
 domain_id: identity_and_api_mcp
-version: 6.31.7.1
-updated_at: 2026-12-01
+version: 6.37.0.1
+updated_at: 2026-12-07
 name: Coffre-Fort d'Identités (Identity Vault), Client API HTTP & Protocole MCP
 description: Découverte et gestion des secrets/comptes chiffrés (Identity Vault), requêtes HTTP universelles (call_api), instanciation/exécution sur les serveurs MCP et stratégies par service.
 tools: [list_identities_services, list_identities, manage_identity, call_api, list_mcp_functions, call_mcp_function, upload_file_to_drive]
-keywords: [vault, secret, clé_api, token, identité, credentials, api, http, rest, mcp, serveur_mcp, broker, m365, workspace, contacts, google_contacts, carnet_adresses, jobs, academic, corporate, uvx, npx, sse, ssh, serveur_ssh, drive, google_drive, onedrive, upload, outlook, gmail, email, mail, oauth]
+keywords: [vault, secret, api_key, clé_api, token, identity, identité, credentials, api, http, rest, mcp, mcp_server, serveur_mcp, broker, m365, workspace, contacts, google_contacts, address_book, carnet_adresses, jobs, academic, corporate, uvx, npx, sse, ssh, ssh_server, serveur_ssh, drive, google_drive, onedrive, upload, outlook, gmail, email, mail, oauth]
 ---
 
 # MANUEL OPÉRATIONNEL : IDENTITY VAULT, CLIENT API & MCP (`identity_and_api_mcp`)

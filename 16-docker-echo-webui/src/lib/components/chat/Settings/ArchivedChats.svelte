@@ -223,7 +223,7 @@
 				{/if}
 			</h1>
 			<p class="text-sm text-gray-500 dark:text-gray-400 mt-1">
-				{$i18n.t('settings.personal.dataControls.archivedChats.description')}
+				{$i18n.t('echo.settings.archived_chats_desc')}
 			</p>
 		</div>
 	</div>

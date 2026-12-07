@@ -3,16 +3,16 @@
 """
 title: ECHO Agent Engine
 author: ECHO Framework
-version: 6.33.1.1
+version: 6.37.0.1
 description: Composant système interne : ECHO Agent Engine (Délégation par tranches supervisées & Contrôleur unifié).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des statuts delegate_to_agent.
 # 6.33.1.1: Adoption de ECHO_MODEL_THINKING_LITERAL (couples MODEL_*:level) pour target_model_key dans delegate_to_agent et control_subagents avec renvoi vers tool_advisor.
 # 6.31.0.1: Ajout error_code="missing_context" dans wrap_tool_output de delegate_to_agent.
 # 6.23.0.1: Ajout de cohort_id dans delegate_to_agent (Cohorte légère phx_*) et de allowed_tools dynamique dans control_subagents.
 # 6.19.0.1: Ajout de can_delegate dans delegate_to_agent, filter_type="phalanx" et action handoff (HandoffSpec) dans control_subagents.
-# 6.7.7.1: Alignement sur ECHO_SUBAGENT_CHECKPOINT_TURNS (8) et ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC (120) pour delegate_to_agent et control_subagents.
 
 import sys
 from typing import Any, List, Literal, Optional
@@ -36,6 +36,7 @@ from echo_core import (  # noqa: E402
     wrap_tool_output,
 )
 from echo_events import EchoEvents  # noqa: E402
+import echo_i18n  # noqa: E402
 from echo_gemini_client import EchoGeminiClient  # noqa: E402
 from echo_paths import sanitize_echo_id  # noqa: E402
 from echo_protocol import HandoffSpec  # noqa: E402
@@ -134,8 +135,14 @@ class Tools:
         distillate = ""
         if with_context_distillate and not sub_sid and chat_id:
             try:
+                lang = echo_i18n.resolve_backend_lang(
+                    user_id=user_id,
+                    meta_vars=(__metadata__ or {}).get("variables"),
+                )
                 state = EchoStateManager(user_id=user_id, chat_id=chat_id)
-                await events.status("🧠 Distillation du contexte principal...")
+                await events.status(
+                    echo_i18n.t("echo.tool.agent.distilling_context", lang)
+                )
                 distillate = await _distill_main_context(state, chat_id, user_id)
             except Exception:
                 distillate = ""

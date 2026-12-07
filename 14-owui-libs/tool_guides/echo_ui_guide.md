@@ -1,11 +1,11 @@
 ---
 domain_id: echo_ui_guide
-version: 6.36.6.1
+version: 6.37.0.1
 updated_at: 2026-12-07
 name: Guide de l'Interface Utilisateur ECHO-UI (Navigation, Canaux, Vannes, Onglets & Réglages)
 description: Parcours pas-à-pas dans l'interface ECHO-UI (barre latérale, canaux multi-utilisateurs, Vannes, filtres, commandes slash, onglets latéraux, Espace de travail, Coffre, Réglages et Authentification LLM) pour guider directement L'Utilisateur.
 tools: []
-keywords: [interface, interface_utilisateur, echo-ui, aide_utilisateur, ou_cliquer, barre_laterale, sidebar, menu_utilisateur, canaux, channels, tiroir_prive, chuchotement, whisper, espace_de_travail, onglet, panneau_droit, split_view, panneau_administration, reglages, parametres, settings, vannes, valves, par_defaut, sur_mesure, partager_mon_nom, surcharger_ma_position, raccourci, slash, mode_vocal, appel_vocal, dictee, conversation_temporaire, poursuivre, archives, conversations_archivees, console_locale, console_ssh, api_priority, planifier_automatisation, automatisations, authentification_llm, oauth2, ai_studio, genre_grammatical, icone_echo, notifications, webhooks, lecture_seule, agent_autorise, exporter_zip]
+keywords: [interface, ui, user_interface, interface_utilisateur, echo-ui, user_help, aide_utilisateur, where_to_click, ou_cliquer, barre_laterale, sidebar, user_menu, menu_utilisateur, canaux, channels, private_drawer, tiroir_prive, chuchotement, whisper, workspace, espace_de_travail, tab, onglet, right_panel, panneau_droit, split_view, admin_panel, panneau_administration, reglages, parametres, settings, vannes, valves, default, par_defaut, custom, sur_mesure, share_name, partager_mon_nom, override_location, surcharger_ma_position, shortcut, raccourci, slash, voice_mode, mode_vocal, voice_call, appel_vocal, dictation, dictee, temporary_chat, conversation_temporaire, continue_chat, poursuivre, archives, archived_chats, conversations_archivees, local_console, console_locale, ssh_console, console_ssh, api_priority, schedule_automation, planifier_automatisation, automations, automatisations, llm_auth, authentification_llm, oauth2, ai_studio, grammatical_gender, genre_grammatical, echo_icon, icone_echo, notifications, webhooks, read_only, lecture_seule, allowed_agent, agent_autorise, export_zip, exporter_zip]
 ---
 
 # MANUEL OPÉRATIONNEL : GUIDAGE UTILISATEUR ECHO-UI (`echo_ui_guide`)

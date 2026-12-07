@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Gemini Client
 author: Wilfried BARNAVON
-version: 6.34.0.2
+version: 6.37.0.1
 description: Client API LLM principal.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n de describe_empty_llm_response et des statuts/toasts/yields call, stream, call_cascade.
 # 6.34.0.2: Repli sur API_SERVICE_TIER_DEFAULT dans _prepare_request_context lorsque api_service_tier est absent de identity.db.
 # 6.34.0.1: Injection factorisée de serviceTier (Code Assist & AI Studio) dans _prepare_request_context depuis identity.db (api_service_tier).
 # 6.33.1.1: Ajout du paramètre override_thinking à call_cascade avec filtrage des valeurs nominales pour préserver les surcharges explicites sur clamping et repli.
 # 6.31.8.1: Délégation SSOT de _format_google_diag_headers vers echo_constants.format_google_diag_headers, couverture call_raw et Fast-Failover OAuth2, et nettoyage User-Agent dans _get_auth_headers.
-# 6.26.10.1: Ajout du paramètre optionnel chat_id dans delete_file_rag_points_sync (purge Qdrant scopée par session).
 import copy
 import re
 import time
@@ -29,6 +29,7 @@ import pybase64 as base64
 from typing import Any, AsyncGenerator, Dict, List, Literal, Optional, Type, Union
 from pydantic import BaseModel
 from echo_auth import EchoAuth
+import echo_i18n
 from echo_events import EchoEvents
 from echo_state_manager import EchoStateManager
 from echo_http import _get_global_client, FatalAPIError
@@ -50,7 +51,10 @@ class PromptBlockedError(FatalAPIError):
         self.raw_message = raw_message
 
 
-def describe_empty_llm_response(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def describe_empty_llm_response(
+    data: Optional[Dict[str, Any]],
+    lang: Optional[str] = None,
+) -> Dict[str, Any]:
     """Diagnostique une réponse API sans texte exploitable avec des libellés agnostiques."""
     if not isinstance(data, dict):
         return {
@@ -58,7 +62,7 @@ def describe_empty_llm_response(data: Optional[Dict[str, Any]]) -> Dict[str, Any
             "kind": "empty",
             "reason": "EMPTY_RESPONSE",
             "raw_message": "",
-            "summary": "Réponse vide retournée par l'API d'inférence.",
+            "summary": echo_i18n.t("echo.lib.gemini.empty_response", lang),
         }
 
     target = data.get("response") if isinstance(data.get("response"), dict) else data
@@ -74,9 +78,8 @@ def describe_empty_llm_response(data: Optional[Dict[str, Any]]) -> Dict[str, Any
             "kind": "prompt_blocked",
             "reason": reason,
             "raw_message": raw_message,
-            "summary": (
-                f"Requête bloquée par les filtres de l'API d'inférence (Motif : {reason}). "
-                "Reformulez la consigne (faux positif possible sur les sujets sécurité, code ou biologie)."
+            "summary": echo_i18n.t(
+                "echo.lib.gemini.prompt_blocked", lang, reason=reason
             ),
         }
 
@@ -90,7 +93,11 @@ def describe_empty_llm_response(data: Optional[Dict[str, Any]]) -> Dict[str, Any
                 "kind": "generation_stopped",
                 "reason": finish_reason,
                 "raw_message": raw_message,
-                "summary": f"Génération interrompue par l'API d'inférence (Motif : {finish_reason}).",
+                "summary": echo_i18n.t(
+                    "echo.lib.gemini.generation_stopped",
+                    lang,
+                    reason=finish_reason,
+                ),
             }
 
     return {
@@ -98,7 +105,7 @@ def describe_empty_llm_response(data: Optional[Dict[str, Any]]) -> Dict[str, Any
         "kind": "empty",
         "reason": "EMPTY_RESPONSE",
         "raw_message": "",
-        "summary": "Réponse vide retournée par l'API d'inférence.",
+        "summary": echo_i18n.t("echo.lib.gemini.empty_response", lang),
     }
 
 
@@ -930,7 +937,9 @@ class EchoGeminiClient:
         chat_id: str = None,
         enable_paid_credits: bool = False,
         gen_config_override: Optional[Dict] = None,
+        lang: Optional[str] = None,
     ) -> dict:
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         # Résolution des identités d'accès aux modèles pour cet utilisateur
         if not auth_providers:
             auth = EchoAuth(user_id=user_id)
@@ -964,7 +973,15 @@ class EchoGeminiClient:
                 )
                 if not req_ctx:
                     # Fail-over immédiat si configuration incomplète (ex: Project ID manquant)
-                    if events: await events.status(f"⚠️ Config incomplète pour {provider['type']}. Bascule...", done=False)
+                    if events:
+                        await events.status(
+                            echo_i18n.t(
+                                "echo.lib.gemini.incomplete_config_switch",
+                                eff_lang,
+                                provider_type=provider["type"],
+                            ),
+                            done=False,
+                        )
                     if active_idx < len(auth_providers) - 1:
                         active_idx += 1
                         tried_urls = {current_url_idx}
@@ -992,7 +1009,7 @@ class EchoGeminiClient:
                     # NORMALISATION : Déballage automatique de l'enveloppe Code Assist (OAuth2)
                     unwrapped = json_data.get("response", json_data) if isinstance(json_data, dict) else json_data
                     if isinstance(unwrapped, dict) and not unwrapped.get("candidates"):
-                        diag_empty = describe_empty_llm_response(json_data)
+                        diag_empty = describe_empty_llm_response(json_data, lang=eff_lang)
                         if diag_empty["is_prompt_blocked"]:
                             print(
                                 f"[ECHO-INFERENCE] Requête bloquée sur {target_model} "
@@ -1063,7 +1080,15 @@ class EchoGeminiClient:
                         tried_urls = {current_url_idx}
                         attempt = 0
                         current_delay = ECHO_RETRY_BASE_DELAY
-                        if events: await events.status(f"🔄 Surcharge source {provider['type']}. Bascule sur la suivante...", done=False)
+                        if events:
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.lib.gemini.source_overload_switch",
+                                    eff_lang,
+                                    provider_type=provider["type"],
+                                ),
+                                done=False,
+                            )
                         continue
 
                 if resp.status_code >= 400:
@@ -1089,7 +1114,17 @@ class EchoGeminiClient:
                 if attempt < current_limit:
                     wait_time = current_delay * random.uniform(ECHO_RETRY_JITTER_MIN, ECHO_RETRY_JITTER_MAX)
                     print(f"[EchoGemini] ⚠️ Tentative {attempt + 1}/{current_limit} échouée pour {target_model} : {e.__class__.__name__} - {str(e)}")
-                    if events: await events.status(f"⛓️💥 Reconnexion au modèle, tentative {attempt + 1}/{current_limit} dans {wait_time:.1f}s...", done=False)
+                    if events:
+                        await events.status(
+                            echo_i18n.t(
+                                "echo.lib.gemini.reconnecting_attempt",
+                                eff_lang,
+                                attempt=attempt + 1,
+                                limit=current_limit,
+                                wait_time=f"{wait_time:.1f}",
+                            ),
+                            done=False,
+                        )
                     await asyncio.sleep(wait_time)
                     current_delay *= ECHO_RETRY_MULTIPLIER
                     attempt += 1
@@ -1101,7 +1136,15 @@ class EchoGeminiClient:
                         tried_urls = {current_url_idx}
                         attempt = 0
                         current_delay = ECHO_RETRY_BASE_DELAY
-                        if events: await events.status(f"🔄 Erreur fatale sur source {provider['type']}. Bascule sur la suivante...", done=False)
+                        if events:
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.lib.gemini.fatal_source_switch",
+                                    eff_lang,
+                                    provider_type=provider["type"],
+                                ),
+                                done=False,
+                            )
                         continue
                 raise e
         raise Exception("Échec après épuisement total.")
@@ -1121,6 +1164,7 @@ class EchoGeminiClient:
         enable_paid_credits: bool = False,
         response_schema: Optional[Union[Type[BaseModel], dict]] = None,
         override_thinking: Optional[str] = None,
+        lang: Optional[str] = None,
     ) -> tuple:
         """
         Appel LLM avec cascade descendante centralisée.
@@ -1128,6 +1172,12 @@ class EchoGeminiClient:
         Retourne (response_data, model_key_used, reason).
         reason est None si nominal, sinon chaîne expliquant la divergence modèle.
         """
+        eff_lang = lang or echo_i18n.resolve_backend_lang(
+            user_id=user_id,
+            meta_vars=(metadata or {}).get("variables")
+            if isinstance(metadata, dict)
+            else None,
+        )
         # 1. Clamping via politique Pipe (lecture __metadata__ → fallback identity.db)
         clean_target = parse_model_thinking_spec(target_model_key)[0] or target_model_key
         clamped_key = clamp_model(clean_target, metadata, user_id=user_id)
@@ -1151,7 +1201,13 @@ class EchoGeminiClient:
             reason = f"{clean_target} unavailable (policy)"
             if events:
                 await events.status(
-                    f"🔒 Politique Pipe : {clean_target} → {clamped_key}", done=False
+                    echo_i18n.t(
+                        "echo.lib.gemini.pipe_policy_clamped",
+                        eff_lang,
+                        target=clean_target,
+                        clamped=clamped_key,
+                    ),
+                    done=False,
                 )
 
         # 2. Construction cascade descendante depuis le modèle clampé
@@ -1201,6 +1257,7 @@ class EchoGeminiClient:
                     timeout=timeout,
                     chat_id=chat_id,
                     enable_paid_credits=resolved_paid_credits,
+                    lang=eff_lang,
                 )
                 # Confirmation du modèle effectif (visible dans le status)
                 if model_key != clamped_key:
@@ -1212,7 +1269,13 @@ class EchoGeminiClient:
                     )
                     if events:
                         await events.status(
-                            f"⚡ Cascade : {clamped_key} → {model_key} (fallback)", done=False
+                            echo_i18n.t(
+                                "echo.lib.gemini.cascade_fallback_status",
+                                eff_lang,
+                                clamped=clamped_key,
+                                model=model_key,
+                            ),
+                            done=False,
                         )
                 return data, model_key, reason
 
@@ -1220,7 +1283,12 @@ class EchoGeminiClient:
                 last_blocked_err = pbe
                 if events and model_key != cascade[-1]:
                     await events.status(
-                        f"⚠️ {model_key} bloqué par filtre ({pbe.block_reason}). Repli sur le palier suivant...",
+                        echo_i18n.t(
+                            "echo.lib.gemini.model_blocked_fallback",
+                            eff_lang,
+                            model=model_key,
+                            reason=pbe.block_reason,
+                        ),
                         done=False,
                     )
                 continue
@@ -1235,10 +1303,21 @@ class EchoGeminiClient:
                 # Toast warning sur erreur technique (tous modes)
                 if events:
                     await events.toast(
-                        f"⚠️ {model_key} indisponible — repli automatique", "warning"
+                        echo_i18n.t(
+                            "echo.lib.gemini.model_unavailable_toast",
+                            eff_lang,
+                            model=model_key,
+                        ),
+                        "warning",
                     )
                     await events.status(
-                        f"⚠️ {model_key} ({err_msg}). Repli...", done=False
+                        echo_i18n.t(
+                            "echo.lib.gemini.model_error_fallback_status",
+                            eff_lang,
+                            model=model_key,
+                            err_msg=err_msg,
+                        ),
+                        done=False,
                     )
                 continue
 
@@ -1248,10 +1327,18 @@ class EchoGeminiClient:
         # Tous les modèles ont échoué — signal final
         if events:
             await events.toast(
-                "❌ Cascade épuisée — aucun modèle disponible", "error"
+                echo_i18n.t(
+                    "echo.lib.gemini.cascade_exhausted_toast", eff_lang
+                ),
+                "error",
             )
             await events.status(
-                f"❌ Cascade épuisée : {clamped_key} → aucun modèle disponible.", done=True
+                echo_i18n.t(
+                    "echo.lib.gemini.cascade_exhausted_status",
+                    eff_lang,
+                    clamped=clamped_key,
+                ),
+                done=True,
             )
         return None, None, f"{clamped_key} unavailable (cascade exhausted)"
 
@@ -1268,7 +1355,9 @@ class EchoGeminiClient:
         timeout: int = ECHO_LLM_STREAM_TIMEOUT,
         chat_id: str = None,
         enable_paid_credits: bool = False,
+        lang: Optional[str] = None,
     ) -> AsyncGenerator[Union[str, Dict], None]:
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         # Résolution des identités d'accès aux modèles (si non fourni par le pipe)
         if not auth_providers:
             auth = EchoAuth(user_id=user_id)
@@ -1292,13 +1381,27 @@ class EchoGeminiClient:
             try:
                 req_ctx = await EchoGeminiClient._prepare_request_context(provider, target_model, payload, "streamGenerateContent", chat_id=chat_id, enable_paid_credits=enable_paid_credits, base_url=base_url)
                 if not req_ctx:
-                    if events: await events.status(f"⚠️ Config incomplète pour {provider['type']}. Bascule...", done=False)
+                    if events:
+                        await events.status(
+                            echo_i18n.t(
+                                "echo.lib.gemini.incomplete_config_switch",
+                                eff_lang,
+                                provider_type=provider["type"],
+                            ),
+                            done=False,
+                        )
                     if active_idx < len(auth_providers) - 1:
                         active_idx += 1
                         tried_urls = {current_url_idx}
                         attempt = 0
                         continue
-                    else: yield f"🚫 Erreur : Configuration d'authentification {provider['type']} invalide (Project ID manquant)."; return
+                    else:
+                        yield echo_i18n.t(
+                            "echo.lib.gemini.invalid_auth_config_project_id",
+                            eff_lang,
+                            provider_type=provider["type"],
+                        )
+                        return
 
                 async with client.stream("POST", req_ctx["url"], content=json.dumps(req_ctx["payload"]), headers=req_ctx["headers"], timeout=build_httpx_timeout(timeout)) as r:     
                     # --- FAIL-FAST SUR ERREUR SYNTAXE ---
@@ -1365,7 +1468,15 @@ class EchoGeminiClient:
                             tried_urls = {current_url_idx}
                             attempt = 0
                             current_delay = ECHO_RETRY_BASE_DELAY
-                            if events: await events.status(f"🔄 Surcharge source {provider['type']}. Bascule sur la suivante...", done=False)
+                            if events:
+                                await events.status(
+                                    echo_i18n.t(
+                                        "echo.lib.gemini.source_overload_switch",
+                                        eff_lang,
+                                        provider_type=provider["type"],
+                                    ),
+                                    done=False,
+                                )
                             continue
 
                     if r.status_code >= 400:
@@ -1429,7 +1540,17 @@ class EchoGeminiClient:
                 current_limit = max_retries if provider.get("type") == AUTH_METHOD_OAUTH2 else threshold
                 if attempt < current_limit:
                     wait_time = current_delay * random.uniform(ECHO_RETRY_JITTER_MIN, ECHO_RETRY_JITTER_MAX)
-                    if events: await events.status(f"⛓️💥 Reconnexion au modèle, tentative {attempt + 1}/{current_limit} dans {wait_time:.1f}s...", done=False)
+                    if events:
+                        await events.status(
+                            echo_i18n.t(
+                                "echo.lib.gemini.reconnecting_attempt",
+                                eff_lang,
+                                attempt=attempt + 1,
+                                limit=current_limit,
+                                wait_time=f"{wait_time:.1f}",
+                            ),
+                            done=False,
+                        )
                     await asyncio.sleep(wait_time)
                     current_delay *= ECHO_RETRY_MULTIPLIER
                     attempt += 1
@@ -1441,7 +1562,15 @@ class EchoGeminiClient:
                         tried_urls = {current_url_idx}
                         attempt = 0
                         current_delay = ECHO_RETRY_BASE_DELAY
-                        if events: await events.status(f"🔄 Erreur fatale sur source {provider['type']}. Bascule sur la suivante...", done=False)
+                        if events:
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.lib.gemini.fatal_source_switch",
+                                    eff_lang,
+                                    provider_type=provider["type"],
+                                ),
+                                done=False,
+                            )
                         continue
                     
                     # Remplacement du 'yield' par un 'raise' pour déclencher la cascade dans le Pipe Engine

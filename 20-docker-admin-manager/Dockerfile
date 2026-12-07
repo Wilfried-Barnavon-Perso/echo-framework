@@ -22,11 +22,11 @@ COPY routes /app/routes
 COPY templates /app/templates
 COPY server.py /app/server.py
 
-ENV TZ=Europe/Paris
+ENV TZ=UTC
 ENV PYTHONUNBUFFERED=1
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="6.22.1.1"
+LABEL version="6.37.0.1"
 LABEL description="ECHO Admin Manager (System & Orchestration)"
 
 EXPOSE 3001

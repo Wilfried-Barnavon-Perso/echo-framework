@@ -1,110 +1,113 @@
+**🇬🇧 English** | [🇫🇷 Français](README.fr.md)
+
 <div align="center">
   <img src="docs/logo-echo-full.png" alt="ECHO Framework Logo" width="350">
   
-  # 🧠 ECHO Framework v6.37.0
+  # 🧠 ECHO Framework v6.38.0
   
   **The Sovereign Intelligence Orchestrator**
   
-  [![Version](https://img.shields.io/badge/version-6.37.0-8b5cf6.svg)](#)
+  [![Version](https://img.shields.io/badge/version-6.38.0-8b5cf6.svg)](#)
   [![Open WebUI](https://img.shields.io/badge/Powered%20by-Open%20WebUI-4CAF50.svg)](#)
   [![Gemini](https://img.shields.io/badge/AI-Google%20Gemini-F9AB00.svg)](#)
   [![License](https://img.shields.io/badge/license-Apache%202.0-purple.svg)](#)
 
-  <sub>Double régime : composants ECHO sous **Apache License 2.0** (`LICENSE`) • interface `16-docker-echo-webui/` dérivée sous **Open WebUI License** (plafond par défaut de 50 utilisateurs max) • Attributions : `NOTICE`.</sub>
+  <sub>Dual licensing: ECHO components under **Apache License 2.0** (`LICENSE`) • `16-docker-echo-webui/` interface derived under **Open WebUI License** (default cap of 50 max users) • Attributions: `NOTICE`.</sub>
 
-  *Parce qu'un LLM nu n'est qu'un miroir. Donnez-lui une véritable colonne vertébrale.*
+  *Because a bare LLM is only a mirror. Give it a real backbone.*
 </div>
 
 ---
 
-## 👋 Qu'est-ce qu'ECHO ?
+## 👋 What is ECHO?
 
-ECHO transforme Open WebUI en un **véritable agent sécurisé "à la Google AntiGravity"**. 
-**ECHO** (Espace Cognitif Heuristique Opérationnel) est une infrastructure d'intelligence artificielle souveraine, conçue pour orchestrer les modèles de pointe (Google Gemini / Code Assist) et les modèles locaux. Ce n'est pas un simple wrapper d'API, mais un véritable système d'exploitation cognitif de niveau entreprise qui dote vos LLMs d'une autonomie totale, d'une persistance mémoire infaillible et d'une force d'action outillée sur votre infrastructure.
+ECHO turns Open WebUI into a **full-featured, hardened agent "à la Google AntiGravity"**.
+**ECHO** (Operational Heuristic Cognitive Space) is a sovereign AI orchestration infrastructure engineered to coordinate frontier models (Google Gemini / Code Assist) alongside local inference engines. Far beyond an API wrapper, it operates as an enterprise-grade cognitive operating system that equips your LLMs with full agency, infallible memory persistence, and tool-augmented execution across your own infrastructure.
 
-ECHO agit comme un **Kernel** : il impose ses règles méthodologiques et son déterminisme au modèle via un écosystème de pipes, de filtres et de conteneurs spécialisés. L'IA devient un collaborateur technique autonome doté d'une structure rigoureuse, d'une persistance contextuelle sans faille et d'une exécution isolée.
+ECHO acts as a **Kernel**: it enforces methodological discipline and execution determinism on the model through an ecosystem of specialized pipes, filters, and isolated containers. AI becomes an autonomous technical collaborator backed by strict structure, seamless contextual continuity, and sandboxed execution.
 
 ---
 
-## 🏗️ Architecture Globale
+## 🏗️ Global Architecture
 
 ```text
-┌─────────────────────────────────────────────────────────────────────────┐
-│                        BOUCLIER PÉRIMÉTRIQUE                            │
-│    WAF BunkerWeb (Protection Anti-Bot) • Résolution DNS Dynamique       │
-│    ECHO Auth (SSO & MFA) • Admin Manager • User Manager (my.DOMAINE)    │
-└────────────────────────────────────┬────────────────────────────────────┘
-                                     │
-┌────────────────────────────────────▼────────────────────────────────────┐
-│                        CORTEX (ECHO-UI / WEBUI)                         │
-│   • Echo Orchestrator : routage cognitif, suture SQLite bit-perfect     │
-│   • SSOT Registry : gouvernance unifiée (ATHENA, PROMETHEUS, APOLLO, ZEPHYR) │
-│   • Filtres & Contexte : Migration/Fork Session, Smart Context, AEC XML │
-│   • UI & Cycle de Vie : Authentification LLM unifiée, Migrations auto   │
-│   • Window Manager & HUD : fenêtres multi-chats, jauge quotas, Codex UI │
-└──────────────────┬───────────────────────────────────┬──────────────────┘
-                   │                                   │
- ┌─────────────────▼─────────────────┐   ┌─────────────▼─────────────────┐
- │       MÉMOIRE & VECTORISATION     │   │      ARSENAL D'EXÉCUTION      │
- │ • Qdrant local (Mémoire graduée)  │   │ • Coding Sandbox (Python/Node)│
- │ • Harrier-OSS 0.6B (GGUF F16)     │   │ • WebGPU Natif (EchoEdgeEmbedding) │
- │ • Codex Git multi-workspaces      │   │ • Browser Worker (Playwright) │
- │ • Identity Vault (Secrets & MCP)  │   │ • N8N Headless Engine         │
- │ • MCP Broker (Proxy HTTP natif)   │   │ • Pont Audio (STT & TTS)      │
- │                                   │   │ • Delphi Council (Multi-agent)│
- └───────────────────────────────────┘   └───────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────┐
+│                           PERIMETER SHIELD                                 │
+│     BunkerWeb WAF (Anti-Bot Defense) • Dynamic DNS Resolution              │
+│     ECHO Auth (SSO & MFA) • Admin Manager • User Manager (my.DOMAIN)       │
+└─────────────────────────────────────┬──────────────────────────────────────┘
+                                      │
+┌─────────────────────────────────────▼──────────────────────────────────────┐
+│                         CORTEX (ECHO-UI / WEBUI)                           │
+│   • Echo Orchestrator: cognitive routing, bit-perfect SQLite suturing      │
+│   • SSOT Registry: unified governance (ATHENA, PROMETHEUS, APOLLO, ZEPHYR) │
+│   • Filters & Context: Session Migration/Fork, Smart Context, AEC XML      │
+│   • UI & Lifecycle: Unified LLM authentication, automatic migrations       │
+│   • Window Manager & HUD: multi-chat windows, quota gauge, Codex UI        │
+└──────────────────┬───────────────────────────────────────┬─────────────────┘
+                   │                                       │
+ ┌─────────────────▼─────────────────┐   ┌─────────────────▼─────────────────┐
+ │      MEMORY & VECTORIZATION       │   │        EXECUTION ARSENAL          │
+ │ • Local Qdrant (Graduated memory) │   │ • Coding Sandbox (Python / Node)  │
+ │ • Harrier-OSS 0.6B (GGUF F16)     │   │ • Native WebGPU (EchoEdgeEmbedding)│
+ │ • Multi-workspace Git Codex       │   │ • Browser Worker (Playwright)     │
+ │ • Identity Vault (Secrets & MCP)  │   │ • N8N Headless Engine             │
+ │ • MCP Broker (Native HTTP proxy)  │   │ • Integrated Audio Bridge (STT/TTS)│
+ │                                   │   │ • Delphi Council (Multi-agent)    │
+ └───────────────────────────────────┘   └───────────────────────────────────┘
 ```
 
 ---
 
-## ✨ Fonctionnalités Clés
+## ✨ Key Features
 
-- 🔒 **Souveraineté & Sécurité Périmétrique** : Vos bases vectorielles (Qdrant), votre historique de session (SQLite) et vos fichiers (Codex) restent confinés localement sur des réseaux Docker isolés. L'accès est protégé par **ECHO Auth** (IdP natif avec MFA/TOTP, SSO et gestion de sessions Dual-Tier adaptative selon le niveau de confiance de l'appareil) placé derrière un reverse-proxy WAF **BunkerWeb**, supervisé par un **Admin Manager** dédié (monitoring temps réel, élagage SSoT par propriétaire et **sauvegardes chiffrées AEAD `EBKP1`** automatisées sur NAS / Cloud), et complété par le **User Manager** (`my.DOMAINE`, portail self-service de suivi d'empreinte, révocation des sessions SSO, export intégral `.tar.xz` auto-détruit après téléchargement et suppression autonome du compte sous contrôle MFA).
-- 🧠 **Mémoire Biomimétique & WebGPU Natif** : Fini l'amnésie des LLMs. Calquée sur la mémoire humaine, l'architecture hiérarchise les souvenirs selon leur importance et consolide automatiquement les apprentissages récurrents. L'indexation vectorielle s'appuie sur le module natif **EchoEdgeEmbedding** exploitant l'accélération matérielle WebGPU/WASM directement au cœur d'ECHO-UI (`fp16`/`fp32`, validée en amont par une sonde matérielle et l'allocation du `GPUDevice` avant tout téléchargement), relayé côté serveur par le modèle local **Harrier-OSS-v1-0.6B** sous `llama.cpp`.
-- 🪢 **Suture Sémantique (Bit-perfect), Fenêtrage & Compaction v2** : L'**Echo Orchestrator** garantit une continuité de session chirurgicale et pilote dynamiquement l'escalade cognitive entre les modèles (`ATHENA`, `PROMETHEUS`, `APOLLO`, `ZEPHYR`) avec bascule instantanée (Circuit Breaker OAuth2 en HTTP/2). Lorsque la conversation s'allonge, que vous supprimez un tour intermédiaire ou que vous explorez une piste alternative, le **fenêtrage fluide des discussions longues**, la **Compaction Contextuelle Automatique In-Place v2** (checkpoints multi-bornes), l'**Élagage Transactionnel des Branches Mortes** (préservant vos fichiers produits), l'action **Poursuivre dans une nouvelle conversation** (distillation en deux passes et conservation des étiquettes) ainsi que le support natif du **Clonage et de la Bifurcation (Fork)** condensent ou transfèrent automatiquement vos échanges, vos fichiers, votre Codex Git multi-espaces et la mémoire vectorielle de session.
-- 👥 **Canaux ECHO Multi-Utilisateurs (`Écho #0` & Partenaires Privées `Écho #k`)** : Salons collaboratifs jusqu'à 8 participants hébergés nativement sur l'architecture `Chat` (Suture Silencieuse en base de session, mentions `@Écho #0` et `@participant`, debounce clavier dynamique `4.5s`, Sentinelle `ZEPHYR` et isolation MPSI stricte). Chaque membre dispose de sa propre partenaire privée **`Écho #k`** alimentée par son quota personnel, qui chuchote ses suggestions en privé (`[ ✅ Oui | ❌ Non | ✏️ Ajuster ]`) avant toute publication dans le salon.
-- 🔐 **Identity Vault & Chiffrement Authentifié (`AES-256-GCM`)** : Coffre-fort de secrets chiffré au repos avec dérivation cryptographique par utilisateur (`HKDF-SHA256`) et liaison contextuelle anti-substitution (`AAD`), permettant de connecter des services tiers, des workflows N8N ou des serveurs Model Context Protocol (MCP) multi-comptes sans jamais exposer vos clés en clair au modèle ni dans les journaux d'exécution.
-- 🛠️ **Sovereign Toolbox & Workers Dédiés** :
-  - **ECHO N8N Orchestrator** : Conception, test en Sandbox isolée et déploiement de workflows d'automatisation autonomes directement pilotés par l'IA, avec injection à la volée et masquage automatique des secrets.
-  - **MCP Broker** : Passerelle universelle Model Context Protocol multi-comptes unifiant l'accès aux outils locaux, résidents (Microsoft 365, Google Workspace, France Travail, Sirene) et distants avec isolation stricte par utilisateur.
-  - **Pont Audio Intégré (STT & TTS)** : Transcription vocale multimodale haute précision et synthèse vocale neuronale fluide en streaming.
-  - **Coding Worker Sandbox, Applications, Terminal PTY & SSH** : Exécution hermétique de code multi-langages (Python 3.14, Node.js 22 et Bash) sous Bubblewrap en mode synchrone ou détaché en arrière-plan (`control_sandbox_execution`), déploiement d'applications web interactives temps réel (`Applications` via proxy ticketé HMAC), **Terminal PTY interactif Xterm.js**, **connecteur SSH souverain** via l'Identity Vault et supervision de cycle de vie anti-zombie.
-  - **Browser Worker** : Navigation web autonome asynchrone propulsée par Playwright avec architecture Zéro-Trace DOM, curseur incrusté hors-DOM, contournement anti-bot et ciblage visuel de précision.
-  - **Studio Visuel, Imagerie Supervisée, ECHO Codex & Delphi V2** : Génération de visualisations interactives 2D/3D auto-vérifiées en mémoire vive, studio de création, fusion multi-images et retouche itérative d'images supervisées (`generate_image`), éditeur de code intégré (CodeMirror 6) sur **5 espaces** (`main`, `plans`, `generated`, `sandbox`, `files`) avec **édition assistée par IA et pré-validation Diff**, visionneuse hexadécimale virtualisée, prévisualisation multimédia en direct (Markdown, HTML, SVG, PDF, images avec zoom tactile mobile, copie et export instantanés), consultation inter-conversations en lecture seule, **liens Codex cliquables** directement dans les réponses de l'IA, tables rondes multi-agents parallélisées **Delphi V2** (`consult_council` avec outils autorisés, arrêt anticipé unanime et continuité multi-séances) et **Phalanges multi-niveaux** (`consult_phalanx` avec délégation hiérarchique, relais `handoff` et isolation sandbox) adossées au gestionnaire de compétences (`Skills`).
-  - **Window Manager (`EchoWM`), HUD, Sous-agents & Conseiller d'Outils** : Gestionnaire de fenêtres multi-chats et multi-navigateurs avec isolation stricte par propriétaire, suivi temps réel en tranches des sous-agents (`Sous-agents`), **Calendrier**, **Automatisations** récurrentes et **Boîte de réception**, **Jauge Contextuelle & Quotas Cloud (5h / Semaine)** avec suivi différentiel dès le premier tour et compteur de compaction, et **Expert-Conseil Opérationnel (`tool_advisor`)** adossé à **12 manuels spécialisés** (incluant l'accès unifié inter-conversations `ui_conversations.md`) après consolidation de l'arsenal à **88 outils** répartis dans **19 modules**.
+- 🔒 **Sovereignty & Perimeter Security**: Your vector stores (Qdrant), session history (SQLite), and workspaces (Codex) stay strictly confined locally inside isolated Docker networks. Access is guarded by **ECHO Auth** (native IdP with MFA/TOTP, SSO, and adaptive Dual-Tier session management driven by device trust) behind a **BunkerWeb** WAF reverse proxy, overseen by a dedicated **Admin Manager** (real-time monitoring, owner-scoped SSoT pruning, and automated **AEAD `EBKP1` encrypted backups** to NAS / Cloud), and paired with the **User Manager** (`my.DOMAIN`, a self-service portal for footprint tracking, SSO session revocation, self-destructing `.tar.xz` full data export, and MFA-protected autonomous account deletion).
+- 🌐 **Native 6-Language Internationalization**: Full UI, toasts, statuses, and server responses natively localized in **FR / EN / ES / DE / IT / PT** from the single-source-of-truth catalog `14-owui-libs/locales/`, with seamless synchronization across the **`auth`**, **`my`** (User Manager), and **`am`** (Admin Manager) portals, **locale-aware** web browsing and search, and multilingual interactive documentation (`docs/`).
+- 🧠 **Biomimetic Memory & Native WebGPU**: Put an end to LLM amnesia. Modeled after human memory, ECHO ranks memories by importance and automatically consolidates recurring lessons. Vector indexing leverages the native **EchoEdgeEmbedding** engine powered by WebGPU/WASM hardware acceleration directly inside ECHO-UI (`fp16`/`fp32`, gated by an upfront hardware probe and `GPUDevice` allocation before any download), backed server-side by the local **Harrier-OSS-v1-0.6B** model running on `llama.cpp`.
+- 🪢 **Bit-Perfect Semantic Suturing, Windowing & Compaction v2**: The **Echo Orchestrator** preserves surgical session continuity and dynamically drives cognitive escalation across models (`ATHENA`, `PROMETHEUS`, `APOLLO`, `ZEPHYR`) with instant failover (HTTP/2 OAuth2 Circuit Breaker). As conversations grow, intermediate turns are deleted, or alternative paths are explored, **smooth long-thread windowing**, **In-Place Automatic Context Compaction v2** (multi-boundary checkpoints), **Transactional Dead-Branch Pruning** (keeping your generated files intact), **Continue in a New Conversation** (two-pass distillation preserving tags), and native **Cloning & Forking** automatically condense or migrate your exchanges, files, multi-space Git Codex, and session vector memory.
+- 👥 **Multi-User ECHO Channels (`Écho #0` & Private Partners `Écho #k`)**: Collaborative rooms for up to 8 participants hosted natively on the `Chat` architecture (Silent Suturing in the session database, `@Écho #0` and `@participant` mentions, `4.5s` dynamic typing debounce, `ZEPHYR` Sentinel, and strict MPSI isolation). Every member gets a personal **`Écho #k`** private partner powered by their own quota, whispering private suggestions (`[ ✅ Yes | ❌ No | ✏️ Adjust ]`) prior to room publication.
+- 🔐 **Identity Vault & Authenticated Encryption (`AES-256-GCM`)**: Secrets vault encrypted at rest with per-user cryptographic derivation (`HKDF-SHA256`) and anti-substitution contextual binding (`AAD`), enabling third-party services, N8N workflows, and multi-account Model Context Protocol (MCP) servers without ever exposing plaintext credentials to the model or execution logs.
+- 🛠️ **Sovereign Toolbox & Dedicated Workers**:
+  - **ECHO N8N Orchestrator**: AI-driven design, isolated sandbox testing, and deployment of autonomous automation workflows with on-the-fly secret injection and automatic credential masking.
+  - **MCP Broker**: Universal multi-account Model Context Protocol gateway unifying local, resident (Microsoft 365, Google Workspace, France Travail, Sirene), and remote tools with strict per-user isolation.
+  - **Integrated Audio Bridge (STT & TTS)**: High-accuracy multimodal speech-to-text transcription and low-latency streaming neural speech synthesis.
+  - **Coding Worker Sandbox, Applications, PTY Terminal & SSH**: Hermetic multi-language execution (Python 3.14, Node.js 22, and Bash) inside Bubblewrap in synchronous or detached background mode (`control_sandbox_execution`), real-time interactive web app hosting (`Applications` via HMAC-ticketed proxy), **interactive Xterm.js PTY Terminal**, **sovereign SSH connector** backed by the Identity Vault, and anti-zombie lifecycle supervision.
+  - **Browser Worker**: Asynchronous autonomous web browsing powered by Playwright with Zero-DOM-Trace architecture, off-DOM visual cursor overlay, anti-bot evasion, and precision visual targeting.
+  - **Visual Studio, Supervised Imaging, ECHO Codex & Delphi V2**: In-memory self-verified 2D/3D interactive visualizations, creation studio, multi-image blending and iterative supervised image editing (`generate_image`), integrated CodeMirror 6 editor spanning **5 spaces** (`main`, `plans`, `generated`, `sandbox`, `files`) with **AI-assisted editing and Diff pre-validation**, virtualized hex viewer, live multimedia preview (Markdown, HTML, SVG, PDF, images with mobile pinch-zoom, instant copy and export), read-only cross-conversation lookup, **clickable Codex links** directly inside AI replies, parallelized **Delphi V2** multi-agent roundtables (`consult_council` with tool access, unanimous early consensus, and multi-round continuity), and multi-tier **Phalanxes** (`consult_phalanx` with hierarchical delegation, `handoff` relays, and sandbox isolation) backed by the `Skills` manager.
+  - **Window Manager (`EchoWM`), HUD, Subagents & Tool Advisor**: Multi-chat and multi-browser window manager with strict owner isolation, real-time sliced subagent tracking (`Subagents`), **Calendar**, recurring **Automations**, and **Inbox**, **Context Gauge & Cloud Quotas (5h / Weekly)** with turn-1 differential tracking and compaction counter, plus an **Operational Tool Advisor (`tool_advisor`)** backed by **12 specialized manuals** (including unified cross-conversation access `ui_conversations.md`) covering a streamlined arsenal of **88 tools** across **19 modules**.
 
 ---
 
-## 🚀 Déploiement Rapide
+## 🚀 Quick Deployment
 
-L'infrastructure s'installe en quelques minutes via des scripts idempotents orchestrant la stack Docker complète par paliers de dépendances.
+The entire infrastructure deploys in minutes via idempotent scripts orchestrating the Docker stack in dependency stages.
 
-**Sur Linux Natif (Ubuntu / Debian) :**
+**On Native Linux (Ubuntu / Debian):**
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Wilfried-Barnavon-Perso/echo-framework/main/install-linux.sh | sudo bash
 ```
 
-**Sur WSL2 (Windows) :**
+**On WSL2 (Windows):**
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Wilfried-Barnavon-Perso/echo-framework/main/install-wsl2.sh | sudo bash
 ```
 
-**Sur Hyper-V (Windows) :**
-*(Provisionne et configure automatiquement une VM Linux dédiée sous Ubuntu 26.04 avec Cloud-Init)*
+**On Hyper-V (Windows):**
+*(Automatically provisions and configures a dedicated Ubuntu 26.04 Linux VM with Cloud-Init)*
 ```powershell
 .\install-hyperv.ps1
 ```
 
 ---
 
-## 📚 Documentation Technique
+## 📚 Technical Documentation
 
-Pour explorer en profondeur la cartographie du système, la gouvernance des agents ou les modules du framework :
+Explore system architecture, agent governance, and framework modules in depth:
 
-- 🗺️ **[Cartographie & Gouvernance des Agents](AGENTS.md)**
-- 🔢 **[Politique de Versioning](VERSIONING.md)**
-- 📜 **[Licence Apache 2.0](LICENSE)** • **[Attributions & Double Régime (NOTICE)](NOTICE)** • **[Crédits Open Source](CREDITS.md)**
-- 🌐 **[Documentation Technique Interactive](docs/index.html)**
+- 🗺️ **[System Mapping & Agent Governance](AGENTS.md)**
+- 🔢 **[Versioning Policy](VERSIONING.md)**
+- 📜 **[Apache 2.0 License](LICENSE)** • **[Attributions & Dual Licensing (NOTICE)](NOTICE)** • **[Open Source Credits](CREDITS.md)**
+- 🌐 **[Interactive Technical Documentation](docs/index.html)**
 
 ---
 

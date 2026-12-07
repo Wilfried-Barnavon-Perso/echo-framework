@@ -1,6 +1,8 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-	import { onMount, onDestroy, tick } from 'svelte';
+	import { onMount, onDestroy, tick, getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import {
 		postEchoSubagentControl,
@@ -21,6 +23,8 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 
 	export let chatId: string = '';
+
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	let mounted = false;
 	let boundChatId = '';
@@ -147,8 +151,8 @@
 	};
 
 	interface StatusUiSpec {
-		label: string;
-		shortLabel: string;
+		labelKey: string;
+		shortLabelKey: string;
 		badgeClass: string;
 		dotClass: string;
 		pulse: boolean;
@@ -156,71 +160,71 @@
 
 	const STATUS_UI_MAP: Record<string, StatusUiSpec> = {
 		running: {
-			label: 'En cours',
-			shortLabel: '⚡ En cours',
+			labelKey: 'echo.cognition.status_running',
+			shortLabelKey: 'echo.cognition.status_running_short',
 			badgeClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
 			dotClass: 'bg-emerald-500',
 			pulse: true
 		},
 		suspended_checkpoint: {
-			label: 'Point de contrôle',
-			shortLabel: '⏸ Point de contrôle',
+			labelKey: 'echo.cognition.status_suspended_checkpoint',
+			shortLabelKey: 'echo.cognition.status_suspended_checkpoint_short',
 			badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
 			dotClass: 'bg-amber-500',
 			pulse: false
 		},
 		suspended_pare_alert: {
-			label: 'Alerte PARE (3 erreurs)',
-			shortLabel: '⚠️ Alerte PARE',
+			labelKey: 'echo.cognition.status_suspended_pare_alert',
+			shortLabelKey: 'echo.cognition.status_suspended_pare_alert_short',
 			badgeClass: 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30',
 			dotClass: 'bg-red-500',
 			pulse: false
 		},
 		pending_question: {
-			label: 'Question en attente',
-			shortLabel: '❓ Question',
+			labelKey: 'echo.cognition.status_pending_question',
+			shortLabelKey: 'echo.cognition.status_pending_question_short',
 			badgeClass: 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/40',
 			dotClass: 'bg-amber-500',
 			pulse: true
 		},
 		suspended: {
-			label: 'En pause',
-			shortLabel: '⏸ En pause',
+			labelKey: 'echo.cognition.status_suspended',
+			shortLabelKey: 'echo.cognition.status_suspended_short',
 			badgeClass: 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30',
 			dotClass: 'bg-slate-400',
 			pulse: false
 		},
 		killed: {
-			label: 'Interrompu',
-			shortLabel: '⛔ Interrompu',
+			labelKey: 'echo.cognition.status_killed',
+			shortLabelKey: 'echo.cognition.status_killed_short',
 			badgeClass: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
 			dotClass: 'bg-rose-500',
 			pulse: false
 		},
 		error: {
-			label: 'Erreur',
-			shortLabel: '❌ Erreur',
+			labelKey: 'echo.common.error',
+			shortLabelKey: 'echo.cognition.status_error_short',
 			badgeClass: 'bg-red-600/15 text-red-700 dark:text-red-300 border-red-600/30',
 			dotClass: 'bg-red-600',
 			pulse: false
 		},
 		completed: {
-			label: 'Terminé',
-			shortLabel: '✅ Terminé',
+			labelKey: 'echo.cognition.status_completed',
+			shortLabelKey: 'echo.cognition.status_completed_short',
 			badgeClass: 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30',
 			dotClass: 'bg-teal-500',
 			pulse: false
 		},
 		idle: {
-			label: 'En attente',
-			shortLabel: 'En attente',
+			labelKey: 'echo.cognition.status_idle',
+			shortLabelKey: 'echo.cognition.status_idle',
 			badgeClass: 'bg-gray-200/70 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-300/60 dark:border-gray-700/60',
 			dotClass: 'bg-indigo-400',
 			pulse: false
 		},
 		purged: {
-			label: 'Purgé (Lecture seule)',
-			shortLabel: '🗄️ Purgé (Lecture seule)',
+			labelKey: 'echo.cognition.status_purged',
+			shortLabelKey: 'echo.cognition.status_purged_short',
 			badgeClass: 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-300 border-zinc-500/30',
 			dotClass: 'bg-zinc-400',
 			pulse: false
@@ -410,16 +414,22 @@
 
 	$: atCandidates = ((): AtCandidate[] => {
 		const normQ = normalizeMentionQuery(atQuery);
+		const allLabel = $i18n.t('echo.cognition.mention_all');
 		const list: AtCandidate[] = [];
 		if (
 			liveAddressableSids.length > 1 &&
-			(!normQ || 'tous'.startsWith(normQ) || 'all'.startsWith(normQ))
+			(!normQ ||
+				'tous'.startsWith(normQ) ||
+				'all'.startsWith(normQ) ||
+				normalizeMentionQuery(allLabel).startsWith(normQ))
 		) {
 			list.push({
 				kind: 'all',
 				key: '__all__',
-				label: 'Tous',
-				subtitle: `Diffuser aux ${liveAddressableSids.length} membres`
+				label: allLabel,
+				subtitle: $i18n.t('echo.cognition.mention_all_subtitle', {
+					count: liveAddressableSids.length
+				})
 			});
 		}
 		for (const sid of liveAddressableSids) {
@@ -511,32 +521,44 @@
 	$: controlTargetId = activeThreadSid || selectedGroup?.id || '';
 	$: canResumeStatus = ['suspended', 'suspended_checkpoint', 'suspended_pare_alert', 'idle', 'pending_question'].includes(activeStatus);
 
-	const formatPurgeDelay = (expiresAt?: number | null, currentSec: number = nowSec, withClock = true): string => {
+	const formatPurgeDelay = (
+		expiresAt?: number | null,
+		currentSec: number = nowSec,
+		withClock = true,
+		translator: i18nType = $i18n
+	): string => {
 		if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) || expiresAt <= 0) {
-			return 'Rétention 24h';
+			return translator.t('echo.cognition.retention_24h');
 		}
 		const rem = Math.max(0, Math.floor(expiresAt - currentSec));
-		if (rem <= 0) return 'Purge imminente';
+		if (rem <= 0) return translator.t('echo.cognition.purge_imminent');
 		const hours = Math.floor(rem / 3600);
 		const mins = Math.floor((rem % 3600) / 60);
 		const delayStr = hours > 0 ? `${hours}h ${String(mins).padStart(2, '0')}m` : `${Math.max(1, mins)}m`;
-		if (!withClock) return `Purge dans ${delayStr}`;
-		const hhmm = new Date(expiresAt * 1000).toLocaleTimeString('fr-FR', {
+		if (!withClock) return translator.t('echo.cognition.purge_in', { delay: delayStr });
+		const hhmm = new Date(expiresAt * 1000).toLocaleTimeString(translator.language || undefined, {
 			hour: '2-digit',
 			minute: '2-digit'
 		});
-		return `Purge dans ${delayStr} (à ${hhmm})`;
+		return translator.t('echo.cognition.purge_in_at', { delay: delayStr, time: hhmm });
 	};
 
 	const getGroupQueueCount = (g: ReturnType<typeof normalizeGroup>): number =>
 		g.member_sids.reduce((acc, sid) => acc + (queuedMap[sid]?.length ?? 0), 0);
 
-	const getGroupOptionLabel = (g: ReturnType<typeof normalizeGroup>, currentSec: number = nowSec): string => {
-		const statusLabel = getStatusBadge(g.group_status).shortLabel;
+	const getGroupOptionLabel = (
+		g: ReturnType<typeof normalizeGroup>,
+		currentSec: number = nowSec,
+		translator: i18nType = $i18n
+	): string => {
+		const statusLabel = translator.t(getStatusBadge(g.group_status).shortLabelKey);
 		const queueLen = getGroupQueueCount(g);
-		const queueBadge = queueLen > 0 ? ` (+${queueLen} en attente)` : '';
+		const queueBadge =
+			queueLen > 0 ? ` (${translator.t('echo.cognition.queue_badge', { count: queueLen })})` : '';
 		const purgeBadge =
-			g.group_status === 'purged' ? ` · ${formatPurgeDelay(g.purge_expires_at, currentSec, false)}` : '';
+			g.group_status === 'purged'
+				? ` · ${formatPurgeDelay(g.purge_expires_at, currentSec, false, translator)}`
+				: '';
 		return `${g.icon} ${g.display_label} — ${statusLabel}${purgeBadge}${queueBadge}`;
 	};
 
@@ -712,13 +734,13 @@
 				}
 				if (part.functionCall && typeof part.functionCall === 'object') {
 					result.toolCalls.push({
-						name: part.functionCall.name || 'outil',
+						name: part.functionCall.name || $i18n.t('echo.cognition.tool_fallback'),
 						args: part.functionCall.args
 					});
 				}
 				if (part.functionResponse && typeof part.functionResponse === 'object') {
 					result.toolResponses.push({
-						name: part.functionResponse.name || 'outil',
+						name: part.functionResponse.name || $i18n.t('echo.cognition.tool_fallback'),
 						response: part.functionResponse.response
 					});
 				}
@@ -736,11 +758,15 @@
 		return result;
 	};
 
-	const formatTimestamp = (ts: any): string => {
+	const formatTimestamp = (ts: any, lang: string | undefined = $i18n.language): string => {
 		if (!ts) return '';
 		const d = typeof ts === 'number' ? new Date(ts * 1000) : new Date(ts);
 		if (Number.isNaN(d.getTime())) return '';
-		return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+		return d.toLocaleTimeString(lang || undefined, {
+			hour: '2-digit',
+			minute: '2-digit',
+			second: '2-digit'
+		});
 	};
 
 	const scrollToBottom = async (smooth = true) => {
@@ -811,7 +837,7 @@
 		if (!text || !chatId || !isSavedChatId(chatId) || !primarySid || sending) return;
 		const token = localStorage?.token;
 		if (!token) {
-			toast.error('Session expirée : veuillez vous reconnecter.');
+			toast.error($i18n.t('echo.cognition.session_expired'));
 			return;
 		}
 
@@ -826,14 +852,24 @@
 			const queuedCount = res.queued_sids?.length ?? (res.status === 'queued' ? 1 : 0);
 			if (targets.length > 1) {
 				const parts: string[] = [];
-				if (startedCount > 0) parts.push(`${startedCount} relancé(s)`);
-				if (queuedCount > 0) parts.push(`${queuedCount} en file`);
-				toast.info(`Consigne diffusée à ${targets.length} destinataires (${parts.join(', ') || 'traité'}).`);
+				if (startedCount > 0) {
+					parts.push($i18n.t('echo.cognition.broadcast_restarted', { count: startedCount }));
+				}
+				if (queuedCount > 0) {
+					parts.push($i18n.t('echo.cognition.broadcast_queued', { count: queuedCount }));
+				}
+				const details = parts.join(', ') || $i18n.t('echo.cognition.broadcast_processed');
+				toast.info(
+					$i18n.t('echo.cognition.broadcast_sent', {
+						count: targets.length,
+						details
+					})
+				);
 			} else if (res.status === 'queued') {
 				const count = res.queue_length ?? 1;
-				toast.info(`Message mis en file pour le prochain tour (${count} en attente).`);
+				toast.info($i18n.t('echo.cognition.message_queued', { count }));
 			} else {
-				toast.success('Message envoyé au sous-agent.');
+				toast.success($i18n.t('echo.cognition.message_sent'));
 			}
 			autoFollow = true;
 			manualPause = false;
@@ -842,7 +878,7 @@
 			await scrollToBottom(true);
 		} catch (e: any) {
 			composerText = previousText;
-			toast.error(e?.message || "Impossible d'envoyer le message au sous-agent.");
+			toast.error(e?.message || $i18n.t('echo.cognition.message_send_error'));
 		} finally {
 			sending = false;
 		}
@@ -999,31 +1035,31 @@
 	};
 
 	const CONTROL_TOAST_MAP: Record<EchoSubagentControlAction, string> = {
-		suspend: 'Pause demandée (arrêt en fin de tour d’outil).',
-		resume: 'Nouvelle tranche supervisée lancée.',
-		kill: 'Sous-agent interrompu et scellé.',
-		close: 'Session sous-agent close et archivée en lecture seule (24h).',
-		purge_now: 'Session sous-agent supprimée définitivement.'
+		suspend: 'echo.cognition.control_suspend_toast',
+		resume: 'echo.cognition.control_resume_toast',
+		kill: 'echo.cognition.control_kill_toast',
+		close: 'echo.cognition.control_close_toast',
+		purge_now: 'echo.cognition.control_purge_now_toast'
 	};
 
 	const runSubagentControl = async (action: EchoSubagentControlAction) => {
 		if (!chatId || !isSavedChatId(chatId) || !controlTargetId || controlActionPending) return;
 		const token = localStorage?.token;
 		if (!token) {
-			toast.error('Session expirée : veuillez vous reconnecter.');
+			toast.error($i18n.t('echo.cognition.session_expired'));
 			return;
 		}
 
 		controlActionPending = action;
 		try {
 			await postEchoSubagentControl(token, chatId, controlTargetId, { action });
-			toast.success(CONTROL_TOAST_MAP[action]);
+			toast.success($i18n.t(CONTROL_TOAST_MAP[action]));
 			if (action === 'purge_now' && controlTargetId === selectedGroupId) {
 				selectedGroupId = '';
 			}
 			await refreshCognitionSnapshot(chatId);
 		} catch (e: any) {
-			toast.error(e?.message || 'Action impossible sur le sous-agent.');
+			toast.error(e?.message || $i18n.t('echo.cognition.control_error'));
 		} finally {
 			controlActionPending = null;
 		}
@@ -1041,15 +1077,18 @@
 					<circle cx="18" cy="18" r="3" />
 					<path d="M10.5 8.5L7.5 15.5M13.5 8.5l3 7" />
 				</svg>
-				Sous-agents
+				{$i18n.t('echo.cognition.title')}
 			</span>
 			<span class="text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 font-mono font-medium shrink-0">
-				{groups.length} • {toolCalls.length} outil(s)
+				{$i18n.t('echo.cognition.summary_counts', {
+					groups: groups.length,
+					tools: toolCalls.length
+				})}
 			</span>
 			{#if activeTab === 'threads' && selectedGroup}
 				<div
 					role="group"
-					aria-label="Contrôle du suivi temps réel"
+					aria-label={$i18n.t('echo.cognition.realtime_follow_aria')}
 					class="inline-flex items-center rounded-full bg-gray-200/80 dark:bg-gray-800 p-0.5 border border-gray-300/60 dark:border-gray-700/60 shrink-0"
 				>
 					<button
@@ -1058,9 +1097,9 @@
 						class="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full transition {autoFollow
 							? 'bg-white dark:bg-gray-700 text-red-600 dark:text-red-400 shadow-xs'
 							: 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'}"
-						title="Activer le suivi temps réel"
+						title={$i18n.t('echo.cognition.live_enable_title')}
 					>
-						🔴 Live
+						{$i18n.t('echo.cognition.live_btn')}
 					</button>
 					<button
 						type="button"
@@ -1068,9 +1107,9 @@
 						class="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full transition {!autoFollow
 							? 'bg-white dark:bg-gray-700 text-amber-700 dark:text-amber-300 shadow-xs'
 							: 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'}"
-						title="Mettre en pause le défilement"
+						title={$i18n.t('echo.cognition.pause_scroll_title')}
 					>
-						⏸ Pause
+						{$i18n.t('echo.cognition.pause_btn')}
 					</button>
 				</div>
 			{/if}
@@ -1084,7 +1123,7 @@
 					: 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'}"
 				on:click={() => (activeTab = 'threads')}
 			>
-				Conversations
+				{$i18n.t('echo.cognition.tab_threads')}
 			</button>
 			<button
 				type="button"
@@ -1093,12 +1132,12 @@
 					: 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'}"
 				on:click={() => (activeTab = 'tools')}
 			>
-				Appels d'outils
+				{$i18n.t('echo.cognition.tab_tools')}
 			</button>
 			<button
 				type="button"
 				class="p-1 text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 ml-0.5 disabled:opacity-40"
-				title="Actualiser"
+				title={$i18n.t('echo.cognition.refresh_title')}
 				disabled={!isSavedChatId(chatId) || refreshing}
 				on:click={handleManualRefresh}
 			>
@@ -1122,7 +1161,7 @@
 	{:else if activeTab === 'threads'}
 		{#if !isSavedChatId(chatId)}
 			<div class="flex-1 flex flex-col items-center justify-center p-6 text-center text-gray-400 text-xs">
-				Démarrez une conversation pour consulter et piloter les sous-agents de la session.
+				{$i18n.t('echo.cognition.empty_no_chat')}
 			</div>
 		{:else if groups.length === 0}
 			<div class="flex-1 flex flex-col items-center justify-center p-6 text-center text-gray-400 text-xs">
@@ -1130,7 +1169,7 @@
 					<circle cx="12" cy="12" r="10" />
 					<path d="M12 16v-4M12 8h.01" />
 				</svg>
-				Aucun sous-agent actif ou enregistré pour cette conversation.
+				{$i18n.t('echo.cognition.empty_no_subagents')}
 			</div>
 		{:else}
 			<!-- Sélecteur de groupe / sous-agent + méta live -->
@@ -1146,19 +1185,19 @@
 					</span>
 
 					<select
-						aria-label="Sélectionner un groupe ou sous-agent"
+						aria-label={$i18n.t('echo.cognition.select_group_aria')}
 						value={selectedGroupId}
 						on:change={onSelectGroup}
 						class="flex-1 min-w-0 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
 					>
 						{#each groups as g (g.id)}
-							<option value={g.id}>{getGroupOptionLabel(g, nowSec)}</option>
+							<option value={g.id}>{getGroupOptionLabel(g, nowSec, $i18n)}</option>
 						{/each}
 					</select>
 
 					{#if selectedQueue.length > 0}
 						<span class="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium shrink-0">
-							+{selectedQueue.length} en attente
+							{$i18n.t('echo.cognition.queue_badge', { count: selectedQueue.length })}
 						</span>
 					{/if}
 				</div>
@@ -1171,7 +1210,9 @@
 								<span class="truncate max-w-[200px]">{selectedGroup.display_label}</span>
 							</span>
 							<span class="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border font-medium {activeStatusBadge.badgeClass}">
-								{activeStatus === 'purged' ? activeStatusBadge.shortLabel : activeStatusBadge.label}
+								{activeStatus === 'purged'
+									? $i18n.t(activeStatusBadge.shortLabelKey)
+									: $i18n.t(activeStatusBadge.labelKey)}
 								{#if activeStatus === 'suspended_checkpoint' && activeThreadMeta}
 									<span class="font-mono">({activeSliceUsed}/{activeSliceLimit})</span>
 								{/if}
@@ -1179,32 +1220,46 @@
 							{#if activeStatus === 'purged'}
 								<span
 									class="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full border border-zinc-400/40 bg-zinc-500/10 text-zinc-700 dark:text-zinc-300"
-									title="Échéance de suppression automatique définitive"
+									title={$i18n.t('echo.cognition.purge_deadline_title')}
 								>
-									⏳ {formatPurgeDelay(activePurgeExpiresAt, nowSec, true)}
+									⏳ {formatPurgeDelay(activePurgeExpiresAt, nowSec, true, $i18n)}
 								</span>
 							{/if}
 							{#if activeThreadMeta && activeThreadMeta.has_tool_loop !== false}
 								<span
 									class="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full border border-gray-200 dark:border-gray-700 bg-white/70 dark:bg-gray-900/70 text-gray-600 dark:text-gray-300"
-									title="Tours d'outils sur la tranche courante / cumul total d'outils exécutés"
+									title={$i18n.t('echo.cognition.slice_turns_title')}
 								>
-									{activeSliceUsed}/{activeSliceLimit} tours
+									{$i18n.t('echo.cognition.slice_turns_count', {
+										used: activeSliceUsed,
+										limit: activeSliceLimit
+									})}
 									{#if activeTotalUsed > 0}
-										<span class="text-gray-400">· {activeTotalUsed} outils</span>
+										<span class="text-gray-400"
+											>· {$i18n.t('echo.cognition.total_tools_count', {
+												count: activeTotalUsed
+											})}</span
+										>
 									{/if}
 								</span>
 							{:else if !activeThreadMeta && selectedGroup.member_sids.length > 1}
 								<span
 									class="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full border border-gray-200 dark:border-gray-700 bg-white/70 dark:bg-gray-900/70 text-gray-600 dark:text-gray-300"
-									title="Nombre de membres et total d'appels d'outils du groupe"
+									title={$i18n.t('echo.cognition.group_members_title')}
 								>
-									{selectedGroup.member_sids.length} membres{#if groupTotalCallsUsed > 0} · {groupTotalCallsUsed} appels{/if}
+									{$i18n.t('echo.cognition.group_members_count', {
+										count: selectedGroup.member_sids.length
+									})}{#if groupTotalCallsUsed > 0} · {$i18n.t(
+											'echo.cognition.group_calls_count',
+											{ count: groupTotalCallsUsed }
+										)}{/if}
 								</span>
 							{/if}
 							{#if activeConsecutiveErrors > 0}
 								<span class="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400">
-									{activeConsecutiveErrors}/3 err.
+									{$i18n.t('echo.cognition.consecutive_errors', {
+										count: activeConsecutiveErrors
+									})}
 								</span>
 							{/if}
 							{#each selectedGroup.model_keys ?? [] as mk}
@@ -1226,18 +1281,18 @@
 									disabled={Boolean(controlActionPending)}
 									on:click={() => runSubagentControl('suspend')}
 									class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 transition disabled:opacity-40"
-									title="Mettre en pause propre à la fin du tour d'outil"
+									title={$i18n.t('echo.cognition.suspend_title')}
 								>
-									⏸ Pause
+									{$i18n.t('echo.cognition.pause_btn')}
 								</button>
 								<button
 									type="button"
 									disabled={Boolean(controlActionPending)}
 									on:click={() => runSubagentControl('kill')}
 									class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 transition disabled:opacity-40"
-									title="Interrompre immédiatement et sceller l'historique"
+									title={$i18n.t('echo.cognition.kill_title')}
 								>
-									⏹ Stop
+									{$i18n.t('echo.cognition.stop_btn')}
 								</button>
 							{:else if activeStatus === 'purged'}
 								<button
@@ -1245,9 +1300,9 @@
 									disabled={Boolean(controlActionPending)}
 									on:click={() => runSubagentControl('purge_now')}
 									class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 transition disabled:opacity-40"
-									title="Supprimer définitivement ce sous-agent archivé"
+									title={$i18n.t('echo.cognition.purge_now_title')}
 								>
-									🗑️ Supprimer définitivement
+									{$i18n.t('echo.cognition.purge_now_btn')}
 								</button>
 							{:else}
 								{#if canResumeStatus}
@@ -1256,9 +1311,11 @@
 										disabled={Boolean(controlActionPending)}
 										on:click={() => runSubagentControl('resume')}
 										class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 transition disabled:opacity-40"
-										title="Accorder une nouvelle tranche supervisée (+{activeSliceLimit} tours)"
+										title={$i18n.t('echo.cognition.resume_title', {
+											limit: activeSliceLimit
+										})}
 									>
-										▶ Reprendre (+{activeSliceLimit})
+										{$i18n.t('echo.cognition.resume_btn', { limit: activeSliceLimit })}
 									</button>
 								{/if}
 								<button
@@ -1266,9 +1323,9 @@
 									disabled={Boolean(controlActionPending)}
 									on:click={() => runSubagentControl('close')}
 									class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 hover:border-rose-400 hover:text-rose-600 dark:hover:text-rose-400 transition disabled:opacity-40"
-									title="Clore et archiver en lecture seule (conservation 24h)"
+									title={$i18n.t('echo.cognition.close_title')}
 								>
-									✕ Fermer
+									{$i18n.t('echo.cognition.close_btn')}
 								</button>
 							{/if}
 						</div>
@@ -1276,19 +1333,33 @@
 
 					{#if activeStatus === 'suspended_checkpoint'}
 						<div class="rounded-lg px-2.5 py-1.5 text-[11px] bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300">
-							Point de contrôle atteint ({activeCheckpointReason === 'timeout' ? `délai ${activeSliceTimeout}s` : `${activeSliceUsed}/${activeSliceLimit} tours`}) — cliquez sur <strong>Reprendre (+{activeSliceLimit})</strong> ou envoyez une consigne.
+							{$i18n.t('echo.cognition.checkpoint_banner_prefix', {
+								reason:
+									activeCheckpointReason === 'timeout'
+										? $i18n.t('echo.cognition.checkpoint_reason_timeout', {
+												sec: activeSliceTimeout
+											})
+										: $i18n.t('echo.cognition.checkpoint_reason_turns', {
+												used: activeSliceUsed,
+												limit: activeSliceLimit
+											})
+							})}
+							<strong>{$i18n.t('echo.cognition.checkpoint_resume_label', { limit: activeSliceLimit })}</strong>
+							{$i18n.t('echo.cognition.checkpoint_banner_suffix')}
 						</div>
 					{:else if activeStatus === 'suspended_pare_alert'}
 						<div class="rounded-lg px-2.5 py-1.5 text-[11px] bg-red-500/10 border border-red-500/30 text-red-700 dark:text-red-300">
-							Disjoncteur PARE déclenché (3 erreurs d'outils consécutives) — vérifiez les échanges avant de reprendre ou réorienter.
+							{$i18n.t('echo.cognition.pare_alert_banner')}
 						</div>
 					{:else if activeStatus === 'pending_question'}
 						<div class="rounded-lg px-2.5 py-1.5 text-[11px] bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300">
-							Le sous-agent attend votre réponse ci-dessous pour poursuivre son exécution.
+							{$i18n.t('echo.cognition.pending_question_banner')}
 						</div>
 					{:else if activeStatus === 'purged'}
 						<div class="rounded-lg px-2.5 py-1.5 text-[11px] bg-zinc-500/10 border border-zinc-500/30 text-zinc-700 dark:text-zinc-300">
-							Session close en lecture seule — {formatPurgeDelay(activePurgeExpiresAt, nowSec, true)} avant suppression définitive.
+							{$i18n.t('echo.cognition.purged_banner', {
+								delay: formatPurgeDelay(activePurgeExpiresAt, nowSec, true, $i18n)
+							})}
 						</div>
 					{/if}
 
@@ -1302,7 +1373,7 @@
 									? 'bg-indigo-600 text-white border-indigo-600'
 									: 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-indigo-400'}"
 							>
-								Tous ({rawGroupSteps.length})
+								{$i18n.t('echo.cognition.filter_all', { count: rawGroupSteps.length })}
 							</button>
 							{#each selectedGroup.member_sids as sid (sid)}
 								{@const memberStatus = threadMeta[sid]?.status || 'idle'}
@@ -1344,7 +1415,7 @@
 				>
 					{#if displayedSteps.length === 0}
 						<div class="flex items-center justify-center h-32 text-xs text-gray-400">
-							Démarrage du sous-agent en cours…
+							{$i18n.t('echo.cognition.starting_subagent')}
 						</div>
 					{:else}
 						{#each displayedSteps as step (`${step.sub_sid}:${step.step_index}`)}
@@ -1359,7 +1430,7 @@
 										{#each parsed.toolResponses as tr}
 											<span class="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border border-gray-200/70 dark:border-gray-700/70">
 												<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-												Retour : {tr.name}
+												{$i18n.t('echo.cognition.tool_return', { name: tr.name })}
 											</span>
 										{/each}
 									</div>
@@ -1369,7 +1440,7 @@
 										<div class="flex items-center justify-between gap-2">
 											<div class="flex items-center gap-1.5">
 												<span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-													Vous
+													{$i18n.t('echo.cognition.sender_you')}
 												</span>
 												{#if isMultiMember}
 													<span class="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-200/70 dark:bg-gray-800 text-gray-600 dark:text-gray-300">
@@ -1378,7 +1449,7 @@
 												{/if}
 											</div>
 											<span class="text-[11px] text-gray-400 font-mono">
-												{formatTimestamp(step.updated_at)}
+												{formatTimestamp(step.updated_at, $i18n.language)}
 											</span>
 										</div>
 										<div class="text-xs text-gray-800 dark:text-gray-100 whitespace-pre-wrap leading-relaxed">
@@ -1391,7 +1462,7 @@
 										<div class="flex items-center justify-between gap-2">
 											<div class="flex items-center gap-1.5">
 												<span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300">
-													🤝 Message Pair
+													{$i18n.t('echo.cognition.sender_peer')}
 												</span>
 												{#if isMultiMember}
 													<span class="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-300">
@@ -1400,7 +1471,7 @@
 												{/if}
 											</div>
 											<span class="text-[11px] text-gray-400 font-mono">
-												{formatTimestamp(step.updated_at)}
+												{formatTimestamp(step.updated_at, $i18n.language)}
 											</span>
 										</div>
 										<div class="text-xs text-gray-800 dark:text-gray-100 whitespace-pre-wrap leading-relaxed">
@@ -1413,7 +1484,7 @@
 										<div class="flex items-center justify-between gap-2">
 											<div class="flex items-center gap-1.5">
 												<span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-700 dark:text-purple-300">
-													📜 Contrat de Relais
+													{$i18n.t('echo.cognition.sender_handoff')}
 												</span>
 												{#if isMultiMember}
 													<span class="text-[10px] px-1.5 py-0.5 rounded-full bg-purple-500/10 text-purple-700 dark:text-purple-300">
@@ -1422,7 +1493,7 @@
 												{/if}
 											</div>
 											<span class="text-[11px] text-gray-400 font-mono">
-												{formatTimestamp(step.updated_at)}
+												{formatTimestamp(step.updated_at, $i18n.language)}
 											</span>
 										</div>
 										<div class="text-xs text-gray-800 dark:text-gray-100 whitespace-pre-wrap leading-relaxed">
@@ -1435,7 +1506,7 @@
 										<div class="flex items-center justify-between gap-2">
 											<div class="flex items-center gap-1.5">
 												<span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-													Orchestrateur
+													{$i18n.t('echo.cognition.sender_orchestrator')}
 												</span>
 												{#if isMultiMember}
 													<span class="text-[10px] px-1.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-300">
@@ -1444,7 +1515,7 @@
 												{/if}
 											</div>
 											<span class="text-[11px] text-gray-400 font-mono">
-												{formatTimestamp(step.updated_at)}
+												{formatTimestamp(step.updated_at, $i18n.language)}
 											</span>
 										</div>
 										{#if step.clean_text || parsed.visibleTexts.length > 0}
@@ -1456,7 +1527,7 @@
 											<div class="flex flex-wrap gap-1.5">
 												{#each parsed.domMapCounts as domCount}
 													<span class="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-500/20 font-mono">
-														[Carte DOM : {domCount} éléments]
+														{$i18n.t('echo.cognition.dom_map_badge', { count: domCount })}
 													</span>
 												{/each}
 											</div>
@@ -1465,7 +1536,7 @@
 											<div class="flex flex-wrap gap-1.5 pt-1">
 												{#each parsed.toolResponses as tr}
 													<span class="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-white/80 dark:bg-gray-900/70 text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700">
-														Retour : {tr.name}
+														{$i18n.t('echo.cognition.tool_return', { name: tr.name })}
 													</span>
 												{/each}
 											</div>
@@ -1492,18 +1563,18 @@
 											{/if}
 											{#if step.is_question}
 												<span class="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/30">
-													❓ Question
+													{$i18n.t('echo.cognition.question_badge')}
 												</span>
 											{/if}
 										</div>
 										<span class="text-[11px] text-gray-400 font-mono">
-											{formatTimestamp(step.updated_at)}
+											{formatTimestamp(step.updated_at, $i18n.language)}
 										</span>
 									</div>
 
 									{#if step.escalation_target}
 										<div class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-purple-500/10 border border-purple-500/25 text-[11px] text-purple-700 dark:text-purple-300 font-medium">
-											<span>Transition cognitive →</span>
+											<span>{$i18n.t('echo.cognition.cognitive_transition')}</span>
 											{#if escalationBadge}
 												<span class="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border {escalationBadge.badgeClass}">
 													<span>{escalationBadge.icon}</span>
@@ -1518,7 +1589,7 @@
 									{#if parsed.thoughtTexts.length > 0}
 										<details class="rounded-lg bg-white/70 dark:bg-gray-900/60 border border-gray-200/70 dark:border-gray-800 text-[11px]">
 											<summary class="cursor-pointer select-none px-2.5 py-1.5 text-gray-500 dark:text-gray-400 font-medium hover:text-gray-700 dark:hover:text-gray-200">
-												Réflexion interne
+												{$i18n.t('echo.cognition.internal_reflection')}
 											</summary>
 											<div class="px-2.5 pb-2 pt-1 text-gray-600 dark:text-gray-300 whitespace-pre-wrap leading-relaxed border-t border-gray-100 dark:border-gray-800">
 												{parsed.thoughtTexts.join('\n\n')}
@@ -1538,7 +1609,7 @@
 										<div class="flex flex-wrap gap-1.5">
 											{#each parsed.domMapCounts as domCount}
 												<span class="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-500/20 font-mono">
-													[Carte DOM : {domCount} éléments]
+													{$i18n.t('echo.cognition.dom_map_badge', { count: domCount })}
 												</span>
 											{/each}
 										</div>
@@ -1555,7 +1626,7 @@
 											{/each}
 											{#if pendingTools}
 												<span class="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 animate-pulse font-medium">
-													⚙️ Exécution en cours...
+													{$i18n.t('echo.cognition.executing_tools')}
 												</span>
 											{/if}
 										</div>
@@ -1573,7 +1644,7 @@
 							on:click={resumeAutoFollow}
 							class="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-gray-900/90 dark:bg-gray-100/95 text-white dark:text-gray-900 shadow-lg hover:scale-[1.02] transition"
 						>
-							<span>🔴 Reprendre le suivi temps réel</span>
+							<span>{$i18n.t('echo.cognition.resume_live_follow')}</span>
 							{#if pausedNewSteps > 0}
 								<span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-red-500 text-white">
 									+{pausedNewSteps}
@@ -1588,7 +1659,7 @@
 			{#if selectedQueue.length > 0}
 				<div class="mx-3 mb-2 rounded-xl border border-amber-300/80 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 space-y-1.5 shrink-0">
 					<div class="flex items-center justify-between text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-						<span>File d'attente ({selectedQueue.length}) — envoi au prochain tour</span>
+						<span>{$i18n.t('echo.cognition.queue_banner', { count: selectedQueue.length })}</span>
 					</div>
 					<div class="space-y-1 max-h-24 overflow-y-auto">
 						{#each selectedQueue as item, idx (item.msg.id ?? `${item.sid}:${idx}`)}
@@ -1607,21 +1678,25 @@
 			{#if activeStatus === 'purged' || addressableMemberSids.length === 0}
 				<div class="px-3 py-2 border-t border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-850/70 text-[11px] text-gray-500 dark:text-gray-400 shrink-0">
 					{#if activeStatus === 'purged'}
-						🗄️ Session close — archivée en lecture seule ({formatPurgeDelay(activePurgeExpiresAt, nowSec, true)}).
+						{$i18n.t('echo.cognition.readonly_purged', {
+							delay: formatPurgeDelay(activePurgeExpiresAt, nowSec, true, $i18n)
+						})}
 					{:else}
-						Ce thread est en lecture seule et n'accepte pas de consigne interactive.
+						{$i18n.t('echo.cognition.readonly_thread')}
 					{/if}
 				</div>
 			{:else}
 				<div class="p-3 border-t border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-850/70 shrink-0 space-y-2">
 					{#if activeThreadMeta && activeThreadMeta.is_addressable === false}
 						<div class="text-[10px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2 py-1">
-							Étape non interactive sélectionnée ({getParticipantLabel(activeThreadSid)}) — la consigne sera envoyée aux membres adressables ci-dessous.
+							{$i18n.t('echo.cognition.non_interactive_step', {
+								label: getParticipantLabel(activeThreadSid)
+							})}
 						</div>
 					{/if}
 					{#if addressableMemberSids.length > 1}
 						<div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-							<span class="text-gray-500 dark:text-gray-400 shrink-0">Destinataires :</span>
+							<span class="text-gray-500 dark:text-gray-400 shrink-0">{$i18n.t('echo.cognition.recipients_label')}</span>
 							<button
 								type="button"
 								on:click={selectAllTargetSids}
@@ -1629,7 +1704,9 @@
 									? 'bg-indigo-600 text-white border-indigo-600'
 									: 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-indigo-400'}"
 							>
-								📢 Tous ({addressableMemberSids.length})
+								{$i18n.t('echo.cognition.recipients_all', {
+									count: addressableMemberSids.length
+								})}
 							</button>
 							{#each addressableMemberSids as sid (sid)}
 								{@const isSelected = selectedTargetSids.includes(sid)}
@@ -1685,11 +1762,15 @@
 							rows="2"
 							disabled={sending}
 							placeholder={(isAllTargetsSelected
-								? `Diffuser une consigne aux ${selectedTargetSids.length} membres...`
+								? $i18n.t('echo.cognition.placeholder_broadcast', {
+										count: selectedTargetSids.length
+									})
 								: targetIsRunning
-									? 'Envoyer une consigne (mise en file pour le prochain tour)...'
-									: 'Envoyer une consigne directe au sous-agent...') +
-								(liveAddressableSids.length > 1 ? ' (@ pour cibler)' : '')}
+									? $i18n.t('echo.cognition.placeholder_queued')
+									: $i18n.t('echo.cognition.placeholder_direct')) +
+								(liveAddressableSids.length > 1
+									? $i18n.t('echo.cognition.placeholder_mention_hint')
+									: '')}
 							class="flex-1 resize-none rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2 text-xs text-gray-800 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 disabled:opacity-50"
 						></textarea>
 						<button
@@ -1706,16 +1787,16 @@
 								</svg>
 							{/if}
 							{#if isAllTargetsSelected}
-								Envoyer à tous ({selectedTargetSids.length})
+								{$i18n.t('echo.cognition.send_all', { count: selectedTargetSids.length })}
 							{:else if selectedTargetSids.length > 1}
-								Envoyer ({selectedTargetSids.length})
+								{$i18n.t('echo.cognition.send_count', { count: selectedTargetSids.length })}
 							{:else}
-								Envoyer
+								{$i18n.t('echo.cognition.send')}
 							{/if}
 						</button>
 					</div>
 					<div class="text-[10px] text-gray-400">
-						Entrée pour envoyer · Maj+Entrée pour nouvelle ligne
+						{$i18n.t('echo.cognition.composer_hint')}
 					</div>
 				</div>
 			{/if}
@@ -1726,7 +1807,9 @@
 			{#if toolCalls.length > 0 && selectedGroup}
 				<div class="flex items-center justify-between gap-2">
 					<span class="text-[11px] text-gray-500 dark:text-gray-400">
-						{filteredToolCalls.length} appel(s) affiché(s)
+						{$i18n.t('echo.cognition.tools_displayed_count', {
+							count: filteredToolCalls.length
+						})}
 					</span>
 					<div class="inline-flex items-center rounded-lg bg-gray-100 dark:bg-gray-800 p-0.5 text-[11px] border border-gray-200 dark:border-gray-700">
 						<button
@@ -1736,7 +1819,7 @@
 								? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-xs font-medium'
 								: 'text-gray-500 dark:text-gray-400'}"
 						>
-							Ce groupe
+							{$i18n.t('echo.cognition.tools_scope_group')}
 						</button>
 						<button
 							type="button"
@@ -1745,7 +1828,7 @@
 								? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-xs font-medium'
 								: 'text-gray-500 dark:text-gray-400'}"
 						>
-							Tous les sous-agents
+							{$i18n.t('echo.cognition.tools_scope_all')}
 						</button>
 					</div>
 				</div>
@@ -1755,7 +1838,7 @@
 					<svg class="w-8 h-8 mb-2 opacity-50" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
 						<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
 					</svg>
-					Aucun appel d'outil consigné pour ce périmètre.
+					{$i18n.t('echo.cognition.tools_empty')}
 				</div>
 			{:else}
 				<div class="space-y-2">
@@ -1769,11 +1852,13 @@
 										{call.function_name}
 									</span>
 								</div>
-								<span class="text-[11px] text-gray-400">{formatTimestamp(call.timestamp)}</span>
+								<span class="text-[11px] text-gray-400">{formatTimestamp(call.timestamp, $i18n.language)}</span>
 							</div>
 
 							{#if call.call_id}
-								<div class="text-[10px] text-gray-400 truncate">Réf. : {call.call_id}</div>
+								<div class="text-[10px] text-gray-400 truncate">
+									{$i18n.t('echo.cognition.tool_ref', { id: call.call_id })}
+								</div>
 							{/if}
 
 							{#if rawArgs !== undefined && rawArgs !== null}

@@ -1,6 +1,8 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import {
 		echoCanvasFrames,
@@ -17,6 +19,8 @@
 	import { ECHO_IFRAME_SANDBOX } from '$lib/constants';
 
 	export let chatId: string = '';
+
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	const TERMINAL_STATUSES = new Set(['completed', 'killed', 'error', 'timeout']);
 
@@ -171,7 +175,7 @@
 				};
 			});
 		} catch (err: any) {
-			toast.error(err?.message || "Échec de l'arrêt du serveur");
+			toast.error(err?.message || $i18n.t('echo.canvas.stop_error'));
 		} finally {
 			const next = { ...stoppingIds };
 			delete next[frame.id];
@@ -230,7 +234,7 @@
 					<line x1="8" y1="21" x2="16" y2="21" />
 					<line x1="12" y1="17" x2="12" y2="21" />
 				</svg>
-				Applications
+				{$i18n.t('echo.canvas.title')}
 			</span>
 
 			{#if frames.length > 1}
@@ -259,7 +263,7 @@
 					class="inline-flex shrink-0 items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium {activeIsTerminal ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'}"
 				>
 					<span class="w-1.5 h-1.5 rounded-full {activeIsTerminal ? 'bg-amber-500' : 'bg-emerald-500'}"></span>
-					{activeIsTerminal ? 'Arrêté' : 'Actif'}
+					{activeIsTerminal ? $i18n.t('echo.canvas.status_stopped') : $i18n.t('echo.canvas.status_active')}
 				</span>
 				<span
 					class="text-[11px] font-mono text-gray-400 truncate max-w-[150px] sm:max-w-[260px]"
@@ -272,19 +276,19 @@
 						type="button"
 						disabled={Boolean(stoppingIds[activeFrame.id])}
 						class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-red-50 text-red-600 hover:bg-red-100 disabled:opacity-50 dark:bg-red-900/30 dark:text-red-300 dark:hover:bg-red-900/50 transition"
-						title="Arrêter le serveur"
+						title={$i18n.t('echo.canvas.stop_server_title')}
 						on:click={() => stopFrameServer(activeFrame)}
 					>
 						<svg class="w-3 h-3" viewBox="0 0 24 24" fill="currentColor">
 							<rect x="6" y="6" width="12" height="12" rx="1" />
 						</svg>
-						{stoppingIds[activeFrame.id] ? 'Arrêt…' : 'Arrêter'}
+						{stoppingIds[activeFrame.id] ? $i18n.t('echo.canvas.stopping') : $i18n.t('echo.canvas.stop_btn')}
 					</button>
 				{/if}
 				<button
 					type="button"
 					class="p-1 rounded text-gray-500 hover:text-gray-700 dark:hover:text-gray-300"
-					title="Recharger l'application"
+					title={$i18n.t('echo.canvas.reload_title')}
 					on:click={() => {
 						const el = iframeRefs[activeFrame.id];
 						if (el) {
@@ -303,7 +307,7 @@
 				<button
 					type="button"
 					class="p-1 rounded text-gray-500 hover:text-red-600 dark:hover:text-red-400"
-					title="Fermer l'application"
+					title={$i18n.t('echo.canvas.close_title')}
 					on:click={() => closeFrame(activeFrame.id)}
 				>
 					<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -324,7 +328,7 @@
 					<line x1="8" y1="21" x2="16" y2="21" />
 					<line x1="12" y1="17" x2="12" y2="21" />
 				</svg>
-				Aucune interface active émise par l'assistant ou le Window Manager.
+				{$i18n.t('echo.canvas.empty_state')}
 			</div>
 		{:else}
 			{#each frames as f (f.id)}

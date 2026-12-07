@@ -4,22 +4,23 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - FLASK ROUTES
-VERSION : 6.35.5.1
+VERSION : 6.37.0.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation complète des routes, messages flash, statuts de consolidation et injection js_i18n.
 # 6.35.5.1: Purge des orphelins chat_message, chat_file et chat_view_state lors de la suppression utilisateur auth_delete_user.
 # 6.22.1.1: Whitelist /api/admin/secrets/<id>, import PRA /action/backup/upload, restauration Fail-Closed 4 barrières EBKP1 + fusion sélective .secrets/.env et arrêt/relance echo-auth-manager.
 # 6.21.10.1: Purge/création 0o700 de RCLONE_CONF_DIR au restore, chmod 0o600 sur rclone.conf/*_sa.json et contrôle ECHO_AUTH_ENCRYPTION_KEY.
 # 6.20.4.1: Agrégation de TMP_UPLOADS_DIR (.tmp_uploads) et UPLOADS_DIR dans storage_stats["uploads"] pour le Dashboard.
-# 6.18.23.1: Durcissement SQLite WAL/NORMAL/busy_timeout et fermeture garantie sur toutes les routes via core.security.open_sqlite_db.
 import base64
 import configparser
 from contextlib import closing
 import datetime
 import glob
 import hashlib
+import html
 import json
 import os
 import re
@@ -64,6 +65,8 @@ from core.config import (
     WEBUI_DB_PATH,
     app,
     docker,
+    echo_t as t,
+    get_portal_lang,
     paramiko,
     psutil,
     parse_env_content,
@@ -121,13 +124,119 @@ from services.maintenance_backup import (
 )
 from templates.templates import HTML_DASHBOARD, HTML_LOGIN
 
+def _build_admin_js_i18n(lang: str) -> dict[str, str]:
+    """Construit le dictionnaire i18n injecté dans window.ECHO_I18N."""
+    return {
+        "action_in_progress": t("echo.portal.admin.js.action_in_progress", lang),
+        "no_log": t("echo.portal.admin.js.no_log", lang),
+        "creating": t("echo.portal.admin.js.creating", lang),
+        "importing": t("echo.portal.admin.js.importing", lang),
+        "importing_admin": t("echo.portal.admin.js.importing_admin", lang),
+        "rclone_select_profile": t("echo.portal.admin.js.rclone_select_profile", lang),
+        "rclone_confirm_delete": t("echo.portal.admin.js.rclone_confirm_delete", lang),
+        "quota_badge": t("echo.portal.admin.js.quota_badge", lang),
+        "locked_permanent": t("echo.portal.admin.js.locked_permanent", lang),
+        "locked_until": t("echo.portal.admin.js.locked_until", lang),
+        "failed_attempts": t("echo.portal.admin.js.failed_attempts", lang),
+        "expires_prefix": t("echo.portal.admin.js.expires_prefix", lang),
+        "enrolled_on": t("echo.portal.admin.js.enrolled_on", lang),
+        "status_pending": t("echo.portal.admin.js.status_pending", lang),
+        "status_active_mfa": t("echo.portal.admin.js.status_active_mfa", lang),
+        "confirm_disable_admin": t("echo.portal.admin.js.confirm_disable_admin", lang),
+        "confirm_disable_user": t("echo.portal.admin.js.confirm_disable_user", lang),
+        "no_name_defined": t("echo.portal.admin.js.no_name_defined", lang),
+        "updating": t("echo.portal.admin.js.updating", lang),
+        "gender_tooltip": t("echo.portal.admin.js.gender_tooltip", lang),
+        "gender_x": t("echo.portal.admin.js.gender_x", lang),
+        "gender_m": t("echo.portal.admin.js.gender_m", lang),
+        "gender_f": t("echo.portal.admin.js.gender_f", lang),
+        "rename_prompt": t("echo.portal.admin.js.rename_prompt", lang),
+        "rename_tooltip": t("echo.portal.admin.js.rename_tooltip", lang),
+        "reset_mfa_confirm": t("echo.portal.admin.js.reset_mfa_confirm", lang),
+        "reset_mfa_tooltip": t("echo.portal.admin.js.reset_mfa_tooltip", lang),
+        "disable_wan_tooltip": t("echo.portal.admin.js.disable_wan_tooltip", lang),
+        "delete_user_confirm": t("echo.portal.admin.js.delete_user_confirm", lang),
+        "delete_user_tooltip": t("echo.portal.admin.js.delete_user_tooltip", lang),
+        "geo_local_network": t("echo.portal.admin.js.geo_local_network", lang),
+        "geo_unknown": t("echo.portal.admin.js.geo_unknown", lang),
+        "session_eternal": t("echo.portal.admin.js.session_eternal", lang),
+        "session_expired": t("echo.portal.admin.js.session_expired", lang),
+        "day_short": t("echo.portal.admin.js.day_short", lang),
+        "hour_short": t("echo.portal.admin.js.hour_short", lang),
+        "min_short": t("echo.portal.admin.js.min_short", lang),
+        "sec_short": t("echo.portal.admin.js.sec_short", lang),
+        "no_active_sessions": t("echo.portal.admin.js.no_active_sessions", lang),
+        "browser_on_os": t("echo.portal.admin.js.browser_on_os", lang),
+        "trust_badge_title": t("echo.portal.admin.js.trust_badge_title", lang),
+        "trust_badge": t("echo.portal.admin.js.trust_badge", lang),
+        "untrusted_badge_title": t("echo.portal.admin.js.untrusted_badge_title", lang),
+        "untrusted_badge": t("echo.portal.admin.js.untrusted_badge", lang),
+        "searching": t("echo.portal.admin.js.searching", lang),
+        "created_label": t("echo.portal.admin.js.created_label", lang),
+        "expires_label": t("echo.portal.admin.js.expires_label", lang),
+        "revoke_session_tooltip": t("echo.portal.admin.js.revoke_session_tooltip", lang),
+        "loading_error": t("echo.portal.admin.js.loading_error", lang),
+        "confirm_revoke_session": t("echo.portal.admin.js.confirm_revoke_session", lang),
+        "err_prefix": t("echo.portal.admin.js.err_prefix", lang),
+        "err_network": t("echo.portal.admin.js.err_network", lang),
+        "confirm_revoke_all": t("echo.portal.admin.js.confirm_revoke_all", lang),
+        "purging_all_sessions": t("echo.portal.admin.js.purging_all_sessions", lang),
+        "confirm_toggle_admin": t("echo.portal.admin.js.confirm_toggle_admin", lang),
+        "tooltip_toggle_role": t("echo.portal.admin.js.tooltip_toggle_role", lang),
+        "role_admin": t("echo.portal.admin.js.role_admin", lang),
+        "role_user": t("echo.portal.admin.js.role_user", lang),
+        "role_sys_admin": t("echo.portal.admin.js.role_sys_admin", lang),
+        "role_sys": t("echo.portal.admin.js.role_sys", lang),
+        "confirm_purge_tokens": t("echo.portal.admin.js.confirm_purge_tokens", lang),
+        "tooltip_purge_tokens": t("echo.portal.admin.js.tooltip_purge_tokens", lang),
+        "bytes_unit": t("echo.portal.admin.js.bytes_unit", lang),
+        "backup_encrypted_title": t("echo.portal.admin.js.backup_encrypted_title", lang),
+        "backup_encrypted": t("echo.portal.admin.js.backup_encrypted", lang),
+        "backup_plain_title": t("echo.portal.admin.js.backup_plain_title", lang),
+        "backup_plain": t("echo.portal.admin.js.backup_plain", lang),
+        "tooltip_download": t("echo.portal.admin.js.tooltip_download", lang),
+        "tooltip_restore": t("echo.portal.admin.js.tooltip_restore", lang),
+        "confirm_delete_backup": t("echo.portal.admin.js.confirm_delete_backup", lang),
+        "tooltip_delete": t("echo.portal.admin.js.tooltip_delete", lang),
+        "restore_badge_enc": t("echo.portal.admin.js.restore_badge_enc", lang),
+        "restore_badge_plain": t("echo.portal.admin.js.restore_badge_plain", lang),
+        "attached_volumes": t("echo.portal.admin.js.attached_volumes", lang),
+        "tooltip_restart": t("echo.portal.admin.js.tooltip_restart", lang),
+        "cpu_label": t("echo.portal.admin.js.cpu_label", lang),
+        "ram_label": t("echo.portal.admin.js.ram_label", lang),
+        "size_label": t("echo.portal.admin.js.size_label", lang),
+        "err_secret_not_found": t("echo.portal.admin.js.err_secret_not_found", lang),
+        "err_secret_empty": t("echo.portal.admin.js.err_secret_empty", lang),
+        "copied_clipboard": t("echo.portal.admin.js.copied_clipboard", lang),
+        "err_secret_network": t("echo.portal.admin.js.err_secret_network", lang),
+        "cores_load": t("echo.portal.admin.js.cores_load", lang),
+        "bw_enter_ip": t("echo.portal.admin.js.bw_enter_ip", lang),
+        "bw_executing": t("echo.portal.admin.js.bw_executing", lang),
+        "bw_loading_logs": t("echo.portal.admin.js.bw_loading_logs", lang),
+        "bw_err_logs": t("echo.portal.admin.js.bw_err_logs", lang),
+        "bw_no_logs": t("echo.portal.admin.js.bw_no_logs", lang),
+        "bw_loading": t("echo.portal.admin.js.bw_loading", lang),
+        "bw_no_bans": t("echo.portal.admin.js.bw_no_bans", lang),
+        "bw_th_ip": t("echo.portal.admin.js.bw_th_ip", lang),
+        "bw_th_action": t("echo.portal.admin.js.bw_th_action", lang),
+        "bw_unban": t("echo.portal.admin.js.bw_unban", lang),
+        "purging_in_progress": t("echo.portal.admin.js.purging_in_progress", lang),
+        "creating_cloud_profile": t("echo.portal.admin.js.creating_cloud_profile", lang),
+        "uploading_archive": t("echo.portal.admin.js.uploading_archive", lang),
+        "restoring_archive": t("echo.portal.admin.js.restoring_archive", lang),
+    }
+
+
 @app.route('/api/task_status')
 def get_task_status():
     return jsonify(MAINTENANCE_STATE)
 
 @app.route('/')
 def index():
-    if not session.get('logged_in'): return render_template_string(HTML_LOGIN)
+    lang = get_portal_lang()
+    js_i18n = _build_admin_js_i18n(lang)
+    if not session.get('logged_in'):
+        return render_template_string(HTML_LOGIN, js_i18n=js_i18n)
     
     # Volume Total (Docs + Bases)
     vault_storage = get_dir_stats(ECHO_USERS_ROOT)
@@ -190,7 +299,8 @@ def index():
                                 version=get_echo_version(), user=session.get('username'),
                                 backups=get_backup_list(), history=load_maint_history(),
                                 rclone_remotes=get_rclone_remotes(),
-                                server_time_iso=datetime.datetime.now().isoformat())
+                                server_time_iso=datetime.datetime.now().isoformat(),
+                                js_i18n=js_i18n)
 
 @app.route('/api/maint/history')
 def maint_history():
@@ -203,7 +313,8 @@ def login():
         ssh = paramiko.SSHClient(); ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         ssh.connect(HOST_GATEWAY, username=request.form.get('username'), password=request.form.get('password'), timeout=5)
         ssh.close(); session['logged_in'] = True; session['username'] = request.form.get('username')
-    except Exception: flash('Authentification échouée.', 'danger')
+    except Exception:
+        flash(t('echo.portal.admin.flash.auth_failed', get_portal_lang()), 'danger')
     return redirect(url_for('index'))
 
 @app.route('/logout')
@@ -277,7 +388,7 @@ def download_backup(filename):
     if not session.get('logged_in'): return redirect(url_for('index'))
     path = os.path.join(BACKUP_DIR, secure_filename(filename))
     if os.path.exists(path): return send_file(path, as_attachment=True)
-    flash('Fichier introuvable.', 'danger')
+    flash(t('echo.portal.admin.flash.file_not_found', get_portal_lang()), 'danger')
     return redirect(url_for('index'))
 
 @app.route('/api/stats')
@@ -525,16 +636,17 @@ def _restore_host_secrets_and_check_env(client, staging_tar_path: str, files_lis
 def upload_backup():
     if not session.get('logged_in'):
         return redirect(url_for('index'))
+    lang = get_portal_lang()
     if MAINTENANCE_STATE.get("is_running"):
-        flash("Une opération de maintenance ou de sauvegarde est déjà en cours.", "warning")
+        flash(t("echo.portal.admin.flash.task_already_running", lang), "warning")
         return redirect(url_for('index'))
     up_file = request.files.get('backup_file')
     if not up_file or not up_file.filename:
-        flash("Aucun fichier sélectionné.", "danger")
+        flash(t("echo.portal.admin.flash.no_file_selected", lang), "danger")
         return redirect(url_for('index'))
     fname = secure_filename(up_file.filename)
     if not (fname.endswith('.tar.xz.enc') or fname.endswith('.tar.xz')):
-        flash("Format refusé : seuls les fichiers .tar.xz.enc ou .tar.xz sont acceptés.", "danger")
+        flash(t("echo.portal.admin.flash.invalid_backup_ext", lang), "danger")
         return redirect(url_for('index'))
     if not fname.startswith('echo_backup_'):
         fname = f"echo_backup_imported_{fname}"
@@ -546,10 +658,10 @@ def upload_backup():
         first_chunk = up_file.stream.read(4 * 1024 * 1024)
         if fname.endswith('.tar.xz.enc'):
             if not first_chunk.startswith(b"EBKP1"):
-                flash("Fichier rejeté : signature d'archive chiffrée EBKP1 absente.", "danger")
+                flash(t("echo.portal.admin.flash.invalid_ebkp1_sig", lang), "danger")
                 return redirect(url_for('index'))
         elif not first_chunk.startswith(b"\xfd7zXZ\x00"):
-            flash("Fichier rejeté : signature tar.xz valide absente.", "danger")
+            flash(t("echo.portal.admin.flash.invalid_tarxz_sig", lang), "danger")
             return redirect(url_for('index'))
 
         fd = os.open(part_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -561,42 +673,51 @@ def upload_backup():
                     break
                 f_out.write(chunk)
         os.replace(part_path, dst_path)
-        flash(f"Sauvegarde '{fname}' importée avec succès.", "success")
+        flash(t("echo.portal.admin.flash.backup_uploaded", lang, name=fname), "success")
     except Exception as e:
         if os.path.exists(part_path):
             try:
                 os.remove(part_path)
             except OSError:
                 pass
-        flash(f"Erreur lors de l'importation : {e}", "danger")
+        flash(t("echo.portal.admin.flash.upload_error", lang, err=e), "danger")
     return redirect(url_for('index'))
 
 
 @app.route('/action/<action>', methods=['POST'])
 def handle_action(action):
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     if action == 'backup':
         if MAINTENANCE_STATE.get("is_running"):
-            flash('Une opération de maintenance ou de sauvegarde est déjà en cours.', 'warning')
+            flash(t('echo.portal.admin.flash.task_already_running', lang), 'warning')
         else:
-            threading.Thread(target=perform_backup_task, kwargs={'record_report': True}, daemon=True).start()
-            flash('Sauvegarde complète lancée en arrière-plan.', 'info')
+            threading.Thread(
+                target=perform_backup_task,
+                kwargs={'record_report': True, 'lang': lang},
+                daemon=True,
+            ).start()
+            flash(t('echo.portal.admin.flash.backup_started', lang), 'info')
     elif action == 'pruning':
         if MAINTENANCE_STATE.get("is_running"):
-            flash('Une opération de maintenance ou de sauvegarde est déjà en cours.', 'warning')
+            flash(t('echo.portal.admin.flash.task_already_running', lang), 'warning')
         else:
-            threading.Thread(target=run_semantic_pruning, daemon=True).start()
-            flash('Élagage sémantique lancé.', 'info')
+            threading.Thread(
+                target=run_semantic_pruning,
+                kwargs={'lang': lang},
+                daemon=True,
+            ).start()
+            flash(t('echo.portal.admin.flash.pruning_started', lang), 'info')
     elif action == 'consolidate':
         if MAINTENANCE_STATE.get("is_running"):
-            flash('Une opération est déjà en cours.', 'warning')
+            flash(t('echo.portal.admin.flash.operation_already_running', lang), 'warning')
             return redirect(url_for('index'))
-        def _run_consolidation():
+        def _run_consolidation(run_lang: str = lang):
             MAINTENANCE_STATE["is_running"] = True
             MAINTENANCE_STATE["task_type"] = "consolidate"
             MAINTENANCE_STATE["start_time"] = time.time()
             MAINTENANCE_STATE["percent"] = 5
-            MAINTENANCE_STATE["status"] = "Consolidation Lvl1 → Lvl2 : Lecture des utilisateurs..."
+            MAINTENANCE_STATE["status"] = t("echo.portal.admin.consol.status_reading_users", run_lang)
             try:
                 cfg = load_maint_config()
                 total_promoted = 0
@@ -614,7 +735,12 @@ def handle_action(action):
                 n_users = max(1, len(valid_ids))
                 for idx, uid in enumerate(valid_ids, 1):
                     MAINTENANCE_STATE["percent"] = round(10 + (idx / n_users) * 85, 1)
-                    MAINTENANCE_STATE["status"] = f"Consolidation Lvl1 → Lvl2 : Utilisateur {idx}/{n_users}..."
+                    MAINTENANCE_STATE["status"] = t(
+                        "echo.portal.admin.consol.status_user_progress",
+                        run_lang,
+                        idx=idx,
+                        total=n_users,
+                    )
                     result = consolidate_memories_for_user(uid, cfg)
                     promoted = result.get("points_promoted", 0)
                     if promoted > 0 or result.get("points_deleted", 0) > 0:
@@ -625,10 +751,10 @@ def handle_action(action):
                 
                 report_html = f"""
                 <div style='line-height: 1.4;'>
-                    <b><i class='bi bi-diagram-3 text-warning'></i> Consolidation Lvl1 → Lvl2</b><br>
-                    👤 <b>Utilisateurs traités</b> : {total_users}<br>
-                    🎯 <b>Souvenirs Lvl2 (Promus)</b> : {total_promoted}<br>
-                    🗑️ <b>Souvenirs Lvl1 (Purgés)</b> : {total_deleted}
+                    <b><i class='bi bi-diagram-3 text-warning'></i> {html.escape(t('echo.portal.admin.consol.report_title', run_lang))}</b><br>
+                    👤 <b>{html.escape(t('echo.portal.admin.consol.report_users', run_lang))}</b> : {total_users}<br>
+                    🎯 <b>{html.escape(t('echo.portal.admin.consol.report_promoted', run_lang))}</b> : {total_promoted}<br>
+                    🗑️ <b>{html.escape(t('echo.portal.admin.consol.report_purged', run_lang))}</b> : {total_deleted}
                 </div>
                 """
                 save_maint_report(report_html)
@@ -639,7 +765,7 @@ def handle_action(action):
                 MAINTENANCE_STATE["percent"] = 0
                 MAINTENANCE_STATE["start_time"] = None
         threading.Thread(target=_run_consolidation, daemon=True).start()
-        flash('Consolidation des souvenirs Triviaux lancée.', 'info')
+        flash(t('echo.portal.admin.flash.consolidation_started', lang), 'info')
     elif action == 'docker_prune':
         def _docker_prune():
             freed_msg = ""
@@ -669,23 +795,25 @@ def handle_action(action):
                 pass
             print(f"[ECHO-PRUNE] Terminé. {freed_msg}")
         threading.Thread(target=_docker_prune, daemon=True).start()
-        flash('Purge du cache Docker et APT lancée.', 'info')
+        flash(t('echo.portal.admin.flash.docker_prune_started', lang), 'info')
     elif action == 'restart':
         cid = request.form.get('container')
         if cid and DOCKER_AVAILABLE:
-            try: docker.from_env().containers.get(cid).restart(); flash('Redémarré.', 'success')
+            try: docker.from_env().containers.get(cid).restart(); flash(t('echo.portal.admin.flash.restarted', lang), 'success')
             except Exception: pass
     elif action == 'delete_backup':
         f = request.form.get('filename')
-        if f and os.path.exists(p := os.path.join(BACKUP_DIR, secure_filename(f))): os.remove(p); flash('Supprimé.', 'warning')
+        if f and os.path.exists(p := os.path.join(BACKUP_DIR, secure_filename(f))):
+            os.remove(p)
+            flash(t('echo.portal.admin.flash.deleted', lang), 'warning')
     elif action == 'restore':
         f = request.form.get('filename')
         if not f:
-            flash('Nom de sauvegarde manquant.', 'danger')
+            flash(t('echo.portal.admin.flash.backup_name_missing', lang), 'danger')
             return redirect(url_for('index'))
         p = os.path.join(BACKUP_DIR, secure_filename(f))
         if not os.path.exists(p):
-            flash('Erreur: Fichier de sauvegarde introuvable.', 'danger')
+            flash(t('echo.portal.admin.flash.backup_not_found', lang), 'danger')
             return redirect(url_for('index'))
 
         is_enc = is_encrypted_backup_file(p) or p.endswith('.enc')
@@ -693,16 +821,16 @@ def handle_action(action):
 
         # Barrière 1 : clé obligatoire pour toute archive chiffrée (avant toute coupure de service)
         if is_enc and not backup_key:
-            flash('Restauration refusée : la clé de déchiffrement est obligatoire.', 'danger')
+            flash(t('echo.portal.admin.flash.restore_key_required', lang), 'danger')
             return redirect(url_for('index'))
 
         # Barrière 2 : validation instantanée de l'en-tête AEAD EBKP1 (< 2 ms)
         if is_enc and not verify_backup_key_file(p, backup_key):
-            flash('Restauration refusée : clé de déchiffrement invalide pour cette sauvegarde.', 'danger')
+            flash(t('echo.portal.admin.flash.restore_key_invalid', lang), 'danger')
             return redirect(url_for('index'))
 
         if not DOCKER_AVAILABLE:
-            flash('Docker indisponible pour coordonner la restauration.', 'danger')
+            flash(t('echo.portal.admin.flash.docker_unavailable', lang), 'danger')
             return redirect(url_for('index'))
 
         staging_tar = None
@@ -762,15 +890,13 @@ def handle_action(action):
 
             if env_recreate_required:
                 flash(
-                    "Restauration terminée. ⚠️ Des clés maîtresses (.env) ont été modifiées : "
-                    "exécutez 'sudo /opt/ECHO/echo-scripts/install-stack.sh' sur l'hôte "
-                    "pour recréer les conteneurs avec les clés restaurées.",
+                    t('echo.portal.admin.flash.restore_env_changed', lang),
                     'warning',
                 )
             else:
-                flash('Restauration terminée.', 'success')
+                flash(t('echo.portal.admin.flash.restore_done', lang), 'success')
         except Exception as e:
-            flash(f'Restauration annulée / Erreur : {e}', 'danger')
+            flash(t('echo.portal.admin.flash.restore_error', lang, err=e), 'danger')
         finally:
             if staging_tar and os.path.exists(staging_tar):
                 try:
@@ -801,52 +927,54 @@ def handle_action(action):
 @app.route('/action/user_role/<user_id>', methods=['POST'])
 def update_user_role(user_id):
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     new_role = request.form.get('new_role')
     if new_role not in ['admin', 'user']:
-        flash('Rôle invalide.', 'danger')
+        flash(t('echo.portal.admin.flash.invalid_role', lang), 'danger')
         return redirect(url_for('index'))
         
     try:
         with open_sqlite_db(WEBUI_DB_PATH) as conn:
             user = conn.execute("SELECT email, role FROM user WHERE id = ?", (user_id,)).fetchone()
             if not user:
-                flash('Utilisateur introuvable.', 'danger')
+                flash(t('echo.portal.admin.flash.user_not_found', lang), 'danger')
                 return redirect(url_for('index'))
                 
             email, current_role = user[0], user[1]
             if email.endswith('@echo.local'):
-                flash('Action interdite sur un compte système.', 'danger')
+                flash(t('echo.portal.admin.flash.system_account_forbidden', lang), 'danger')
                 return redirect(url_for('index'))
                 
             if current_role == 'admin' and new_role == 'user':
                 admins = conn.execute("SELECT email FROM user WHERE role = 'admin'").fetchall()
                 human_admins = [a[0] for a in admins if not a[0].endswith('@echo.local')]
                 if len(human_admins) <= 1 and email in human_admins:
-                    flash('Action bloquée : Rétrogradation impossible du dernier administrateur humain.', 'danger')
+                    flash(t('echo.portal.admin.flash.last_admin_demote', lang), 'danger')
                     return redirect(url_for('index'))
             
             conn.execute("UPDATE user SET role = ? WHERE id = ?", (new_role, user_id))
             conn.commit()
-            flash(f"Rôle de {email} mis à jour en {new_role}.", "success")
+            flash(t('echo.portal.admin.flash.role_updated', lang, email=email, role=new_role), "success")
     except Exception as e:
-        flash(f'Erreur de mise à jour du rôle: {e}', 'danger')
+        flash(t('echo.portal.admin.flash.role_update_error', lang, err=e), 'danger')
         
     return redirect(url_for('index'))
 
 @app.route('/action/auth_reset/<user_id>', methods=['POST'])
 def auth_reset_user(user_id):
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     if not os.path.exists(WEBUI_DB_PATH):
-        flash('Base SSoT Open WebUI injoignable. Action annulée.', 'danger')
+        flash(t('echo.portal.admin.flash.ssot_unreachable', lang), 'danger')
         return redirect(url_for('index'))
     try:
         with open_sqlite_db(WEBUI_DB_PATH, readonly=True, timeout=10.0) as conn:
             user = conn.execute("SELECT name, email FROM user WHERE id = ?", (user_id,)).fetchone()
         if user and (user[1].endswith('@echo.local') or user[0] in ['admin', 'install-stack']):
-            flash('Action strictement interdite sur un compte système.', 'danger')
+            flash(t('echo.portal.admin.flash.system_account_strict_forbidden', lang), 'danger')
             return redirect(url_for('index'))
     except Exception as e:
-        flash(f'Erreur de vérification SSoT: {e}', 'danger')
+        flash(t('echo.portal.admin.flash.ssot_check_error', lang, err=e), 'danger')
         return redirect(url_for('index'))
 
     safe_uid = secure_filename(user_id)
@@ -873,7 +1001,7 @@ def auth_reset_user(user_id):
                     _purge_identity_tables(conn)
             purged_any = True
         except Exception as e:
-            flash(f'Erreur lors de la purge identity.db: {e}', 'danger')
+            flash(t('echo.portal.admin.flash.identity_purge_error', lang, err=e), 'danger')
             return redirect(url_for('index'))
 
     # Purge synchrone du cache MCP persistant (MSAL tokens, etc.) pour cet utilisateur
@@ -889,21 +1017,23 @@ def auth_reset_user(user_id):
             print(f"[ECHO-AUTH-RESET] Erreur purge MCP cache ({safe_uid}): {e}")
 
     if purged_any or os.path.exists(db_path):
-        flash('Accès sécurisés (OAuth / API / Cache MCP) purgés pour cet utilisateur.', 'success')
+        flash(t('echo.portal.admin.flash.identity_purged', lang), 'success')
     else:
-        flash('Identité introuvable.', 'danger')
+        flash(t('echo.portal.admin.flash.identity_not_found', lang), 'danger')
     return redirect(url_for('index'))
 
 @app.route('/action/rclone/create', methods=['POST'])
 def action_rclone_create():
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     try:
         os.makedirs(RCLONE_CONF_DIR, mode=0o700, exist_ok=True)
         remote_name = secure_filename(request.form.get('remote_name', '').strip())
-        if not remote_name: raise ValueError("Nom de profil invalide.")
+        if not remote_name:
+            raise ValueError(t("echo.portal.admin.err.rclone_invalid_name", lang))
         provider = request.form.get('provider')
         if provider not in ('drive', 's3', 'webdav'):
-            raise ValueError(f"Fournisseur '{provider}' non supporté.")
+            raise ValueError(t("echo.portal.admin.err.rclone_unsupported_provider", lang, provider=provider))
 
         cfg = configparser.ConfigParser(interpolation=None)
         if os.path.exists(RCLONE_CONF_PATH):
@@ -926,13 +1056,14 @@ def action_rclone_create():
                 start_idx = flat_token.find('{')
                 end_idx = flat_token.rfind('}')
                 if start_idx == -1 or end_idx == -1 or end_idx <= start_idx:
-                    raise ValueError("Le Token OAuth collé ne contient pas un objet JSON valide ({...}).")
+                    raise ValueError(t("echo.portal.admin.err.rclone_token_no_json", lang))
                 try:
                     parsed_token = json.loads(flat_token[start_idx:end_idx + 1])
                 except Exception as je:
-                    raise ValueError(f"Token OAuth JSON malformé : {je}")
+                    raise ValueError(t("echo.portal.admin.err.rclone_token_malformed", lang, err=je))
                 section['token'] = json.dumps(parsed_token, separators=(',', ':'))
-            else: raise ValueError("Fournir un Token ou un Service Account JSON.")
+            else:
+                raise ValueError(t("echo.portal.admin.err.rclone_drive_cred_required", lang))
             if root_folder_id:
                 section['root_folder_id'] = root_folder_id
             section['scope'] = 'drive'
@@ -955,7 +1086,7 @@ def action_rclone_create():
             if raw_pass:
                 obs = subprocess.run(['rclone', 'obscure', raw_pass], capture_output=True, text=True, timeout=10)
                 if obs.returncode != 0:
-                    raise ValueError(f"Erreur chiffrement mot de passe Rclone : {obs.stderr}")
+                    raise ValueError(t("echo.portal.admin.err.rclone_obscure_failed", lang, err=obs.stderr))
                 section['pass'] = obs.stdout.strip()
 
         cfg[remote_name] = section
@@ -965,25 +1096,28 @@ def action_rclone_create():
         sets = load_settings()
         if not sets.get('rclone_remote'):
             save_settings({'rclone_remote': f"{remote_name}:ECHO_Backups"})
-        flash(f"Profil Rclone '{remote_name}' créé avec succès.", 'success')
+        flash(t("echo.portal.admin.flash.rclone_created", lang, name=remote_name), 'success')
 
     except subprocess.TimeoutExpired:
-        flash("Erreur : Le chiffrement Rclone a expiré.", 'danger')
-    except Exception as e: flash(f"Erreur : {e}", 'danger')
+        flash(t("echo.portal.admin.flash.rclone_timeout", lang), 'danger')
+    except Exception as e:
+        flash(t("echo.portal.admin.flash.generic_error", lang, err=e), 'danger')
     return redirect(url_for('index'))
 
 @app.route('/action/rclone/delete', methods=['POST'])
 def action_rclone_delete():
     """Supprime un profil Rclone de la configuration."""
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     try:
         remote_name = request.form.get('remote_name', '').strip()
-        if not remote_name: raise ValueError("Nom de profil invalide.")
+        if not remote_name:
+            raise ValueError(t("echo.portal.admin.err.rclone_invalid_name", lang))
         # Sécurité : interdire la suppression du profil actuellement utilisé
         sets = load_settings()
         active_remote = sets.get('rclone_remote', '')
         if active_remote and active_remote.startswith(f"{remote_name}:"):
-            flash(f"Impossible : le profil '{remote_name}' est actuellement utilisé pour l'externalisation. Désactivez-le d'abord.", 'warning')
+            flash(t("echo.portal.admin.flash.rclone_in_use", lang, name=remote_name), 'warning')
             return redirect(url_for('index'))
         # Suppression via rclone
         res = subprocess.run(
@@ -994,15 +1128,17 @@ def action_rclone_delete():
             # Nettoyage du fichier Service Account JSON associé s'il existe
             sa_path = os.path.join(RCLONE_CONF_DIR, f"{remote_name}_sa.json")
             if os.path.exists(sa_path): os.remove(sa_path)
-            flash(f"Profil Rclone '{remote_name}' supprimé.", 'success')
+            flash(t("echo.portal.admin.flash.rclone_deleted", lang, name=remote_name), 'success')
         else:
-            flash(f"Erreur Rclone : {res.stderr}", 'danger')
-    except Exception as e: flash(f"Erreur : {e}", 'danger')
+            flash(t("echo.portal.admin.flash.rclone_error", lang, err=res.stderr), 'danger')
+    except Exception as e:
+        flash(t("echo.portal.admin.flash.generic_error", lang, err=e), 'danger')
     return redirect(url_for('index'))
 
 @app.route('/settings', methods=['POST'])
 def save_settings_route():
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     c_mode = request.form.get('cleanup_mode', "count")
     c_val = max(1, int(request.form.get('cleanup_value', 5)))
     save_settings({
@@ -1029,12 +1165,13 @@ def save_settings_route():
                     os.remove(f)
     except Exception:
         pass
-    flash('Paramètres sauvegardes mis à jour.', 'success')
+    flash(t('echo.portal.admin.flash.backup_settings_updated', lang), 'success')
     return redirect(url_for('index'))
 
 @app.route('/settings/external_backup', methods=['POST'])
 def save_ext_backup_route():
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     rm_name = request.form.get("rclone_remote_name", "").strip()
     rm_sub = request.form.get("rclone_subpath", "").strip()
     full_remote = f"{rm_name}:{rm_sub}" if rm_name else ""
@@ -1050,12 +1187,13 @@ def save_ext_backup_route():
         "ext_cleanup_mode": request.form.get("ext_cleanup_mode", "count"),
         "ext_cleanup_value": int(request.form.get("ext_cleanup_value", 5))
     })
-    flash('Paramètres d\'externalisation mis à jour.', 'success')
+    flash(t('echo.portal.admin.flash.ext_backup_updated', lang), 'success')
     return redirect(url_for('index'))
 
 @app.route('/settings/maintenance', methods=['POST'])
 def update_maint():
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     c = load_maint_config()
     c["cleanup_hour"] = request.form.get("cleanup_hour", "03:00")
 
@@ -1081,22 +1219,28 @@ def update_maint():
     update_system_schedules()
     if ok:
         if request.form.get("submit_action") == "run":
-            threading.Thread(target=run_semantic_pruning).start()
-            flash('Configuration sauvegardée et Élagage lancé.', 'info')
+            threading.Thread(
+                target=run_semantic_pruning,
+                kwargs={'lang': lang},
+                daemon=True,
+            ).start()
+            flash(t('echo.portal.admin.flash.maint_saved_and_run', lang), 'info')
         else:
-            flash('Cycle de vie et Mémoire mis à jour.', 'success')
+            flash(t('echo.portal.admin.flash.maint_updated', lang), 'success')
     else:
-        flash('Erreur : impossible d\'écrire la configuration.', 'danger')
+        flash(t('echo.portal.admin.flash.maint_write_error', lang), 'danger')
     return redirect(url_for('index'))
 
 @app.route('/action/security/passwd', methods=['POST'])
 def passwd_change():
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     u = session.get('username')
     new_p, conf_p = request.form.get('new_password'), request.form.get('confirm_password')
-    if new_p != conf_p: flash('Mots de passe différents.', 'danger')
+    if new_p != conf_p:
+        flash(t('echo.portal.admin.flash.passwords_mismatch', lang), 'danger')
     else:
-        ok, msg = change_system_password(u, request.form.get('current_password'), new_p)
+        ok, msg = change_system_password(u, request.form.get('current_password'), new_p, lang=lang)
         flash(f'✅ {msg}' if ok else f'❌ {msg}', 'success' if ok else 'danger')
     return redirect(url_for('index'))
 
@@ -1207,16 +1351,18 @@ def auth_users():
 @app.route('/action/auth/create', methods=['POST'])
 def auth_create_user():
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     email = request.form.get('email', '').strip()
     name = request.form.get('name', '').strip()
     gender = _normalize_gender(request.form.get('gender'))
     if not email or not name or (email.endswith('@echo.local') and email != SYSTEM_ADMIN_EMAIL):
-        flash("Le nom d'affichage et l'email sont obligatoires (email système réservé).", "danger")
+        flash(t("echo.portal.admin.flash.auth_name_email_required", lang), "danger")
         return redirect(url_for('index'))
     
     temp_pwd = generate_complex_temp_password()
     settings = get_auth_settings()
-    expire_timestamp = int(time.time()) + (int(settings.get("temp_pass_hours", 24)) * 3600)
+    hours = int(settings.get("temp_pass_hours", 24))
+    expire_timestamp = int(time.time()) + (hours * 3600)
     
     try:
         from passlib.hash import argon2
@@ -1231,26 +1377,34 @@ def auth_create_user():
             _, max_users, reached = _get_auth_user_quota(conn)
             if not exists and reached:
                 flash(
-                    f"Plafond de {max_users} utilisateurs atteint "
-                    "(Clause 4 Open WebUI — accord officiel avec "
-                    "Open WebUI Inc. requis pour lever cette limite "
-                    "en conservant ECHO-UI).",
+                    t("echo.portal.admin.flash.user_cap_reached", lang, max=max_users),
                     "danger",
                 )
                 return redirect(url_for('index'))
             conn.execute("INSERT INTO users (email, name, gender, pass_hash, must_enroll, temp_pass_expires) VALUES (?, ?, ?, ?, 1, ?)", (email, name, gender, pass_hash, expire_timestamp))
             conn.commit()
-        expire_str = datetime.datetime.fromtimestamp(expire_timestamp).strftime('%d/%m/%Y à %H:%M')
-        flash(f"Utilisateur {email} créé. Mot de passe temporaire (valable {settings.get('temp_pass_hours', 24)} heures, jusqu'au {expire_str}) : <b>{temp_pwd}</b>", "success")
+        expire_str = datetime.datetime.fromtimestamp(expire_timestamp).strftime('%Y-%m-%d %H:%M')
+        flash(
+            t(
+                "echo.portal.admin.flash.user_created",
+                lang,
+                email=email,
+                hours=hours,
+                expires=expire_str,
+                pwd=html.escape(temp_pwd),
+            ),
+            "success",
+        )
     except sqlite3.IntegrityError:
-        flash(f"L'utilisateur {email} existe déjà.", "warning")
+        flash(t("echo.portal.admin.flash.user_already_exists", lang, email=email), "warning")
     except Exception as e:
-        flash(f"Erreur création Auth: {e}", "danger")
+        flash(t("echo.portal.admin.flash.auth_create_error", lang, err=e), "danger")
     return redirect(url_for('index'))
 
 @app.route('/action/auth/import', methods=['POST'])
 def auth_import_users():
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     try:
         from passlib.hash import argon2
         with open_sqlite_db(WEBUI_DB_PATH, readonly=True) as conn:
@@ -1292,40 +1446,47 @@ def auth_import_users():
 
         if skipped_quota > 0:
             flash(
-                f"{imported} utilisateurs importés de WebUI. "
-                f"{already_exist} existaient déjà. "
-                f"{skipped_quota} ignorés : plafond de {max_users} "
-                "utilisateurs atteint (Clause 4 Open WebUI — accord "
-                "officiel avec Open WebUI Inc. requis pour lever cette "
-                "limite en conservant ECHO-UI).",
+                t(
+                    "echo.portal.admin.flash.import_partial_quota",
+                    lang,
+                    imported=imported,
+                    existing=already_exist,
+                    skipped=skipped_quota,
+                    max=max_users,
+                ),
                 "warning",
             )
         else:
             flash(
-                f"{imported} utilisateurs importés de WebUI. "
-                f"{already_exist} existaient déjà. Faites un 'Reset MFA' "
-                "(bouton ↺) pour générer un mot de passe temporaire.",
+                t(
+                    "echo.portal.admin.flash.import_success",
+                    lang,
+                    imported=imported,
+                    existing=already_exist,
+                ),
                 "success",
             )
     except Exception as e:
-        flash(f"Erreur Importation: {e}", "danger")
+        flash(t("echo.portal.admin.flash.import_error", lang, err=e), "danger")
     return redirect(url_for('index'))
 
 @app.route('/action/auth/import_admin', methods=['POST'])
 def auth_import_admin():
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     try:
         from passlib.hash import argon2
         with open_sqlite_db(WEBUI_DB_PATH, readonly=True) as conn:
             user_exists = conn.execute("SELECT email FROM user WHERE email=?", (SYSTEM_ADMIN_EMAIL,)).fetchone()
         
         if not user_exists:
-            flash(f"Le compte {SYSTEM_ADMIN_EMAIL} n'existe pas encore dans Open WebUI.", "warning")
+            flash(t("echo.portal.admin.flash.sys_admin_not_in_owui", lang, email=SYSTEM_ADMIN_EMAIL), "warning")
             return redirect(url_for('index'))
             
         os.makedirs("/app/auth-data", exist_ok=True)
         settings = get_auth_settings()
-        expire_timestamp = int(time.time()) + (int(settings.get("temp_pass_hours", 24)) * 3600)
+        hours = int(settings.get("temp_pass_hours", 24))
+        expire_timestamp = int(time.time()) + (hours * 3600)
         
         with open_sqlite_db("/app/auth-data/auth.db") as conn:
             _ensure_auth_users_schema(conn)
@@ -1334,33 +1495,46 @@ def auth_import_admin():
                 "SELECT email FROM users WHERE lower(email)=lower(?)",
                 (SYSTEM_ADMIN_EMAIL,),
             ).fetchone():
-                flash(f"Le compte {SYSTEM_ADMIN_EMAIL} existe déjà dans le SSO.", "info")
+                flash(t("echo.portal.admin.flash.sys_admin_already_in_sso", lang, email=SYSTEM_ADMIN_EMAIL), "info")
             else:
                 _, max_users, reached = _get_auth_user_quota(conn)
                 if reached:
                     flash(
-                        f"Impossible d'importer {SYSTEM_ADMIN_EMAIL} : "
-                        f"plafond de {max_users} utilisateurs atteint "
-                        "(Clause 4 Open WebUI — accord officiel avec "
-                        "Open WebUI Inc. requis pour lever cette limite "
-                        "en conservant ECHO-UI).",
+                        t(
+                            "echo.portal.admin.flash.sys_admin_quota_reached",
+                            lang,
+                            email=SYSTEM_ADMIN_EMAIL,
+                            max=max_users,
+                        ),
                         "danger",
                     )
                     return redirect(url_for('index'))
                 temp_pwd = generate_complex_temp_password()
                 pass_hash = argon2.hash(temp_pwd)
-                conn.execute("INSERT INTO users (email, name, pass_hash, must_enroll, temp_pass_expires) VALUES (?, ?, ?, 1, ?)", (SYSTEM_ADMIN_EMAIL, "Administrateur Système", pass_hash, expire_timestamp))
+                sys_name = t("echo.portal.admin.sys_admin_display_name", lang)
+                conn.execute("INSERT INTO users (email, name, pass_hash, must_enroll, temp_pass_expires) VALUES (?, ?, ?, 1, ?)", (SYSTEM_ADMIN_EMAIL, sys_name, pass_hash, expire_timestamp))
                 conn.commit()
-                expire_str = datetime.datetime.fromtimestamp(expire_timestamp).strftime('%d/%m/%Y à %H:%M')
-                flash(f"Compte {SYSTEM_ADMIN_EMAIL} importé avec succès ! Mot de passe temporaire (valable {settings.get('temp_pass_hours', 24)} heures, jusqu'au {expire_str}) : <b>{temp_pwd}</b>", "success")
+                expire_str = datetime.datetime.fromtimestamp(expire_timestamp).strftime('%Y-%m-%d %H:%M')
+                flash(
+                    t(
+                        "echo.portal.admin.flash.sys_admin_imported",
+                        lang,
+                        email=SYSTEM_ADMIN_EMAIL,
+                        hours=hours,
+                        expires=expire_str,
+                        pwd=html.escape(temp_pwd),
+                    ),
+                    "success",
+                )
                 
     except Exception as e:
-        flash(f"Erreur Importation Admin: {e}", "danger")
+        flash(t("echo.portal.admin.flash.import_admin_error", lang, err=e), "danger")
     return redirect(url_for('index'))
 
 @app.route('/action/auth/rename', methods=['POST'])
 def auth_rename_user():
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     email = request.form.get('email', '').strip()
     name = request.form.get('name', '').strip()
     if not email:
@@ -1378,15 +1552,16 @@ def auth_rename_user():
         except Exception:
             pass
             
-        flash(f"Nom de l'utilisateur {email} mis à jour dans le SSO et synchronisé.", "success")
+        flash(t("echo.portal.admin.flash.user_renamed", lang, email=email), "success")
     except Exception as e:
-        flash(f"Erreur DB globale : {str(e)}", "danger")
+        flash(t("echo.portal.admin.flash.global_db_error", lang, err=str(e)), "danger")
     return redirect(url_for('index'))
 
 
 @app.route('/action/auth/gender', methods=['POST'])
 def auth_gender_user():
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     data = request.get_json(silent=True) or {}
     email = (data.get('email') or request.form.get('email') or '').strip()
     raw_gender = data.get('gender') if 'gender' in data else request.form.get('gender')
@@ -1398,18 +1573,20 @@ def auth_gender_user():
             _ensure_auth_users_schema(conn)
             conn.execute("UPDATE users SET gender = ? WHERE email = ?", (gender, email))
             conn.commit()
-        flash(f"Genre de l'utilisateur {email} mis à jour ({gender}).", "success")
+        flash(t("echo.portal.admin.flash.user_gender_updated", lang, email=email, gender=gender), "success")
     except Exception as e:
-        flash(f"Erreur DB globale : {str(e)}", "danger")
+        flash(t("echo.portal.admin.flash.global_db_error", lang, err=str(e)), "danger")
     return redirect(url_for('index'))
 
 @app.route('/action/auth/reset', methods=['POST'])
 def auth_reset_mfa():
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     email = request.form.get('email', '').strip()
     temp_pwd = generate_complex_temp_password()
     settings = get_auth_settings()
-    expire_timestamp = int(time.time()) + (int(settings.get("temp_pass_hours", 24)) * 3600)
+    hours = int(settings.get("temp_pass_hours", 24))
+    expire_timestamp = int(time.time()) + (hours * 3600)
     try:
         from passlib.hash import argon2
         pass_hash = argon2.hash(temp_pwd)
@@ -1427,14 +1604,26 @@ def auth_reset_mfa():
             conn.execute("UPDATE users SET pass_hash=?, totp_secret=NULL, security_question=NULL, security_answer_hash=NULL, must_enroll=1, temp_pass_expires=?, last_enrollment=0, failed_attempts=0, last_attempt_at=0, locked_until=0 WHERE email=?", (pass_hash, expire_timestamp, email))
             conn.execute("DELETE FROM sessions WHERE email=?", (email,))
             conn.commit()
-        expire_str = datetime.datetime.fromtimestamp(expire_timestamp).strftime('%d/%m/%Y à %H:%M')
-        flash(f"MFA aboli pour {email}. Nouveau mot de passe temporaire (valable {settings.get('temp_pass_hours', 24)} heures, jusqu'au {expire_str}) : <b>{temp_pwd}</b>", "warning")
-    except Exception as e: flash(f"Erreur: {e}", "danger")
+        expire_str = datetime.datetime.fromtimestamp(expire_timestamp).strftime('%Y-%m-%d %H:%M')
+        flash(
+            t(
+                "echo.portal.admin.flash.mfa_reset",
+                lang,
+                email=email,
+                hours=hours,
+                expires=expire_str,
+                pwd=html.escape(temp_pwd),
+            ),
+            "warning",
+        )
+    except Exception as e:
+        flash(t("echo.portal.admin.flash.short_error", lang, err=e), "danger")
     return redirect(url_for('index'))
 
 @app.route('/action/auth/settings', methods=['POST'])
 def auth_settings_save():
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     try:
         settings = get_auth_settings()
         settings["pwd_min_length"] = int(request.form.get("pwd_min_length", 12))
@@ -1456,16 +1645,17 @@ def auth_settings_save():
         settings["unenrolled_lockout_min"] = lockout_min if lockout_min in (-1, 1, 3, 10, 60, 180, 1440) else 10
         
         if save_auth_settings(settings):
-            flash("Paramètres de sécurité SSO sauvegardés avec succès.", "success")
+            flash(t("echo.portal.admin.flash.sso_settings_saved", lang), "success")
         else:
-            flash("Erreur lors de la sauvegarde des paramètres.", "danger")
+            flash(t("echo.portal.admin.flash.settings_save_error", lang), "danger")
     except Exception as e:
-        flash(f"Erreur de sauvegarde: {e}", "danger")
+        flash(t("echo.portal.admin.flash.save_exception", lang, err=e), "danger")
     return redirect(url_for('index'))
 
 @app.route('/action/auth/disable', methods=['POST'])
 def auth_disable_user():
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     email = request.form.get('email', '').strip()
     try:
         with open_sqlite_db("/app/auth-data/auth.db") as conn:
@@ -1473,16 +1663,17 @@ def auth_disable_user():
             conn.execute("DELETE FROM sessions WHERE email=?", (email,))
             conn.commit()
         if email == SYSTEM_ADMIN_EMAIL:
-            flash(f"Accès externe (SSO) désactivé pour {email}. Les données internes sont conservées. Rappel : Vous devez utiliser l'accès local de secours (Port 3001) pour réactiver ce compte.", "warning")
+            flash(t("echo.portal.admin.flash.sso_disabled_sysadmin", lang, email=email), "warning")
         else:
-            flash(f"Accès externe (SSO) désactivé pour {email}. Les données internes sont conservées.", "warning")
+            flash(t("echo.portal.admin.flash.sso_disabled_user", lang, email=email), "warning")
     except Exception as e:
-        flash(f"Erreur de désactivation: {e}", "danger")
+        flash(t("echo.portal.admin.flash.disable_error", lang, err=e), "danger")
     return redirect(url_for('index'))
 
 @app.route('/api/auth/sessions', methods=['GET'])
 def api_auth_sessions():
     if not session.get('logged_in'): return jsonify({"error": "Unauthorized"}), 401
+    lang = get_portal_lang()
     try:
         now = int(time.time())
         sessions_dict = {}
@@ -1505,8 +1696,12 @@ def api_auth_sessions():
                         exp_at = int(s['created_at']) + 86400
                     s['is_trusted'] = is_trusted
                     s['expires_at'] = int(exp_at) if exp_at is not None else None
-                    s['created_dt'] = datetime.datetime.fromtimestamp(s['created_at']).strftime('%d/%m/%Y %H:%M')
-                    s['expires_dt'] = datetime.datetime.fromtimestamp(exp_at).strftime('%d/%m/%Y %H:%M:%S') if exp_at is not None else "Éternelle"
+                    s['created_dt'] = datetime.datetime.fromtimestamp(s['created_at']).strftime('%Y-%m-%d %H:%M')
+                    s['expires_dt'] = (
+                        datetime.datetime.fromtimestamp(exp_at).strftime('%Y-%m-%d %H:%M:%S')
+                        if exp_at is not None
+                        else t("echo.portal.admin.session.eternal", lang)
+                    )
                     s['time_remaining_sec'] = (int(exp_at) - now) if exp_at is not None else None
                     sessions_dict[sid] = s
         return jsonify({"sessions": list(sessions_dict.values())})
@@ -1542,14 +1737,15 @@ def auth_revoke_all_sessions():
 @app.route('/action/auth/delete', methods=['POST'])
 def auth_delete_user():
     if not session.get('logged_in'): return redirect(url_for('index'))
+    lang = get_portal_lang()
     email = request.form.get('email', '').strip()
     
     if email == SYSTEM_ADMIN_EMAIL or email.endswith('@echo.local'):
-        flash("Action bloquée : La suppression d'un compte système est strictement interdite.", "danger")
+        flash(t("echo.portal.admin.flash.sys_delete_forbidden", lang), "danger")
         return redirect(url_for('index'))
 
     if not os.path.exists(WEBUI_DB_PATH):
-        flash("Action annulée : Base SSoT Open WebUI (webui.db) injoignable.", "danger")
+        flash(t("echo.portal.admin.flash.webui_db_unreachable", lang), "danger")
         return redirect(url_for('index'))
 
     try:
@@ -1563,7 +1759,7 @@ def auth_delete_user():
                     admins = conn_owui.execute("SELECT email FROM user WHERE role = 'admin'").fetchall()
                     human_admins = [a[0] for a in admins if not a[0].endswith('@echo.local')]
                     if len(human_admins) <= 1 and email in human_admins:
-                        flash('Action bloquée : Suppression impossible du dernier administrateur humain.', 'danger')
+                        flash(t('echo.portal.admin.flash.last_admin_delete', lang), 'danger')
                         return redirect(url_for('index'))
 
                 tables = [row[0] for row in conn_owui.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
@@ -1623,11 +1819,11 @@ def auth_delete_user():
         # 3. Cascade multi-volumes synchrone si l'utilisateur existait dans la SSoT
         if uid:
             purge_user_artifacts(uid)
-            flash(f"Utilisateur {email} supprimé de la SSoT Open WebUI, de l'Auth et de tous les volumes ECHO.", "success")
+            flash(t("echo.portal.admin.flash.user_deleted_full", lang, email=email), "success")
         else:
-            flash(f"Utilisateur {email} supprimé de l'Auth (non trouvé dans la SSoT Open WebUI).", "success")
+            flash(t("echo.portal.admin.flash.user_deleted_auth_only", lang, email=email), "success")
     except Exception as e:
-        flash(f"Erreur: {e}", "danger")
+        flash(t("echo.portal.admin.flash.short_error", lang, err=e), "danger")
     return redirect(url_for('index'))
 
 @app.route('/api/bunkerweb/status')
@@ -1641,12 +1837,15 @@ def bunkerweb_status():
 
 @app.route('/api/bunkerweb/action', methods=['POST'])
 def bunkerweb_action():
-    if not DOCKER_AVAILABLE or not session.get('logged_in'): return jsonify({"error": "Non autorisé"}), 403
+    lang = get_portal_lang()
+    if not DOCKER_AVAILABLE or not session.get('logged_in'):
+        return jsonify({"error": t("echo.portal.admin.err.unauthorized", lang)}), 403
     action = request.form.get('action')
     ip = request.form.get('ip', '').strip()
     if not re.match(r"^((25[0-5]|(2[0-4]|1\d|[1-9]|)\d)\.?\b){4}$", ip) and not re.match(r"^[0-9a-fA-F:]+$", ip):
-        return jsonify({"error": "IP invalide"}), 400
-    if action not in ('ban', 'unban'): return jsonify({"error": "Action invalide"}), 400
+        return jsonify({"error": t("echo.portal.admin.err.invalid_ip", lang)}), 400
+    if action not in ('ban', 'unban'):
+        return jsonify({"error": t("echo.portal.admin.err.invalid_action", lang)}), 400
     try:
         res = docker.from_env().containers.get('bunkerweb').exec_run(['bwcli', action, ip])
         return jsonify({"success": True, "output": res.output.decode('utf-8', errors='ignore')})
@@ -1654,16 +1853,20 @@ def bunkerweb_action():
 
 @app.route('/api/bunkerweb/logs')
 def bunkerweb_logs():
+    lang = get_portal_lang()
     if not DOCKER_AVAILABLE or not session.get('logged_in'): return jsonify([]), 403
     try:
         raw_logs = docker.from_env().containers.get('bunkerweb').logs(tail=5000).decode('utf-8', errors='ignore')
         filtered = [l.strip() for l in raw_logs.splitlines() if 'ModSecurity' in l or '[error]' in l or 'Bad Behavior' in l or ' 403 ' in l]
         return jsonify(filtered[-200:][::-1])
-    except Exception as e: return jsonify([f"Erreur logs: {str(e)}"])
+    except Exception as e:
+        return jsonify([t("echo.portal.admin.err.logs_error", lang, err=str(e))])
 
 @app.route('/api/bunkerweb/list_bans')
 def bunkerweb_list_bans():
-    if not DOCKER_AVAILABLE or not session.get('logged_in'): return jsonify({"error": "Non autorisé"}), 403
+    lang = get_portal_lang()
+    if not DOCKER_AVAILABLE or not session.get('logged_in'):
+        return jsonify({"error": t("echo.portal.admin.err.unauthorized", lang)}), 403
     try:
         res = docker.from_env().containers.get('bunkerweb').exec_run(['bwcli', 'bans'])
         output = res.output.decode('utf-8', errors='ignore').strip()

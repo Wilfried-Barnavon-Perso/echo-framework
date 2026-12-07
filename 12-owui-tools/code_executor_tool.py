@@ -3,16 +3,16 @@
 """
 title: ECHO Code Executor
 author: Wilfried BARNAVON
-version: 6.31.0.1
+version: 6.37.0.1
 description: Composant système interne : ECHO Code Executor (Python, Node.js, Bash & Terminaux Local/SSH).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des statuts code_executor et manage_terminal.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code PAS sur code_executor/control/manage_terminal.
 # 6.26.2.1: Distinction explicite active_count vs sessions récemment terminées dans manage_terminal(action='list').
 # 6.26.0.1: Consommation SSOT de TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC (900s), TERMINAL_MAX_EXEC_TIMEOUT_SEC (3600s), TERMINAL_DEFAULT_READ_LINES (100) et TERMINAL_DEFAULT_WAIT_MS (400ms) dans manage_terminal.
 # 6.25.3.1: Refonte de manage_terminal(action="exec") en macro factorisée sur session PTY visible (_open_and_broadcast_terminal + worker_exec_in_terminal + garde agent_locked).
-# 6.25.1.1: Support symétrique mode="local"|"ssh" sur manage_terminal(action="exec") via worker_exec_local_oneshot et normalisation PAS des error_code.
 
 # ECHO CONFIG NAME : ECHO Code Sandbox
 
@@ -45,6 +45,7 @@ from echo_constants import (  # noqa: E402
 )
 from echo_core import echo_tool, wrap_tool_output  # noqa: E402
 from echo_events import EchoEvents  # noqa: E402
+import echo_i18n  # noqa: E402
 from echo_paths import get_echo_session_path, sanitize_echo_id, scope_subagent_sandbox_path  # noqa: E402
 from echo_terminals import (  # noqa: E402
     format_terminal_locked_message,
@@ -350,10 +351,22 @@ class Tools:
             )
 
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
+        ui_lang = echo_i18n.resolve_backend_lang(
+            user_id=None if uid == "system" else uid,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
 
         if timeout_sec > ECHO_MAX_CODE_EXECUTION_TIMEOUT:
             err_msg = f"timeout_sec ({timeout_sec}s) dépasse la limite autorisée ({ECHO_MAX_CODE_EXECUTION_TIMEOUT}s)."
-            await events.status(f"Erreur: {err_msg}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.code_executor.timeout_exceeded_status",
+                    ui_lang,
+                    timeout=timeout_sec,
+                    limit=ECHO_MAX_CODE_EXECUTION_TIMEOUT,
+                ),
+                done=True,
+            )
             return wrap_tool_output(
                 text=f"❌ {err_msg}",
                 status={"status": "error", "error_code": "timeout_exceeded"},
@@ -380,8 +393,25 @@ class Tools:
         wm.set_sandbox_run_owner(uid, cid, run_id, sub_sid)
         ext = file_path.split(".")[-1]
         runtime_icon = "🐍" if ext == "py" else "📦" if ext == "js" else "🐚" if ext == "sh" else "⚙️"
-        mode_label = "arrière-plan" if background else "synchrone"
-        await events.status(f"{runtime_icon} Exécution {mode_label} de {file_path} ({run_id}, Timeout: {actual_timeout}s)")
+        await events.status(
+            echo_i18n.t(
+                "echo.tool.code_executor.executing_background",
+                ui_lang,
+                icon=runtime_icon,
+                file_path=file_path,
+                run_id=run_id,
+                timeout=actual_timeout,
+            )
+            if background
+            else echo_i18n.t(
+                "echo.tool.code_executor.executing_sync",
+                ui_lang,
+                icon=runtime_icon,
+                file_path=file_path,
+                run_id=run_id,
+                timeout=actual_timeout,
+            )
+        )
 
         try:
             import httpx
@@ -425,7 +455,14 @@ class Tools:
             if response.status_code != 200:
                 wm.pop_sandbox_run_owner(uid, cid, run_id)
                 err_msg = f"Erreur Worker (HTTP {response.status_code})"
-                await events.status(err_msg, done=True)
+                await events.status(
+                    echo_i18n.t(
+                        "echo.tool.code_executor.worker_http_error",
+                        ui_lang,
+                        status_code=response.status_code,
+                    ),
+                    done=True,
+                )
                 return wrap_tool_output(
                     text=f"❌ {err_msg}",
                     status={
@@ -504,7 +541,13 @@ class Tools:
                     wm.clear_sandbox_stream_offsets(uid, cid, run_id)
 
                     if job_state == "completed" and rc_val in (0, None):
-                        await events.status("Exécution terminée.", done=True)
+                        await events.status(
+                            echo_i18n.t(
+                                "echo.tool.code_executor.execution_done",
+                                ui_lang,
+                            ),
+                            done=True,
+                        )
                         return wrap_tool_output(
                             text=stdout_chunk or init_out,
                             status={
@@ -517,7 +560,14 @@ class Tools:
                             },
                         )
 
-                    await events.status(f"Échec au démarrage ({run_id})", done=True)
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.tool.code_executor.startup_failed",
+                            ui_lang,
+                            run_id=run_id,
+                        ),
+                        done=True,
+                    )
                     err_parts = [
                         f"❌ Échec du processus Sandbox au démarrage (`run_id`: `{run_id}`, "
                         f"`state`: `{job_state}`, `exit_code`: `{rc_val}`)."
@@ -540,7 +590,14 @@ class Tools:
                 ready_wids = [str(w) for w in (wdata.get("ready_windows") or []) if w]
                 wids_list = frame_wids or ready_wids
                 ui_ready = bool(wdata.get("ui_ready", worker_res.get("ui_ready", False)))
-                await events.status(f"Serveur/Tâche Sandbox {run_id} actif en arrière-plan.", done=True)
+                await events.status(
+                    echo_i18n.t(
+                        "echo.tool.code_executor.background_active",
+                        ui_lang,
+                        run_id=run_id,
+                    ),
+                    done=True,
+                )
                 msg = (
                     f"Processus Sandbox démarré en arrière-plan (`run_id`: `{run_id}`, `pid`: `{worker_res.get('pid')}`).\n"
                     f"Utiliser `control_sandbox_execution(action='listen'|'status'|'kill', run_id='{run_id}')` pour superviser."
@@ -611,7 +668,10 @@ class Tools:
             if worker_res.get("error"):
                 echo_status["error"] = worker_res["error"]
 
-            await events.status("Exécution terminée.", done=True)
+            await events.status(
+                echo_i18n.t("echo.tool.code_executor.execution_done", ui_lang),
+                done=True,
+            )
             return wrap_tool_output(text=text_out, status=echo_status)
         except Exception as e:
             wm.pop_sandbox_run_owner(uid, cid, run_id)
@@ -649,6 +709,10 @@ class Tools:
             )
 
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
+        ui_lang = echo_i18n.resolve_backend_lang(
+            user_id=None if uid == "system" else uid,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
         clean_acc = (account_id or "").strip()
         clean_sid = (session_id or "").strip()
         clean_name = (name or "").strip() or None
@@ -762,7 +826,13 @@ class Tools:
                 else:
                     opened_auto = True
                     msg_id = str((__metadata__ or {}).get("message_id") or "").strip() or None
-                    await events.status(f"🖥️ Ouverture automatique du terminal {eff_mode}...")
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.tool.code_executor.terminal_auto_opening",
+                            ui_lang,
+                            mode=eff_mode,
+                        )
+                    )
                     open_res = await _open_and_broadcast_terminal(
                         uid,
                         cid,
@@ -773,7 +843,14 @@ class Tools:
                     )
                     if open_res.get("status") != "success":
                         err_msg = open_res.get("error") or "Erreur ouverture terminal."
-                        await events.status(err_msg, done=True)
+                        await events.status(
+                            open_res.get("error")
+                            or echo_i18n.t(
+                                "echo.tool.code_executor.terminal_open_error",
+                                ui_lang,
+                            ),
+                            done=True,
+                        )
                         open_err: dict[str, Any] = {"status": "error", "error": err_msg}
                         if open_res.get("error_code"):
                             open_err["error_code"] = open_res["error_code"]
@@ -788,7 +865,13 @@ class Tools:
                     if opened_auto
                     else lock_msg
                 )
-                await events.status("Terminal verrouillé en lecture seule.", done=True)
+                await events.status(
+                    echo_i18n.t(
+                        "echo.tool.code_executor.terminal_readonly_locked",
+                        ui_lang,
+                    ),
+                    done=True,
+                )
                 return wrap_tool_output(
                     text=out_msg,
                     status={
@@ -804,11 +887,24 @@ class Tools:
                     },
                 )
 
-            await events.status(f"🖥️ Exécution dans '{sess['name']}' (`{sess['id']}`)...")
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.code_executor.terminal_executing",
+                    ui_lang,
+                    name=sess["name"],
+                    session_id=sess["id"],
+                )
+            )
             exec_res = await worker_exec_in_terminal(uid, cid, sess["id"], clean_cmd, timeout_sec=timeout_sec)
             if exec_res.get("error_code") == "terminal_locked":
                 lock_msg = format_terminal_locked_message(sess.get("name") or sess["id"], sess["id"])
-                await events.status("Terminal verrouillé en lecture seule.", done=True)
+                await events.status(
+                    echo_i18n.t(
+                        "echo.tool.code_executor.terminal_readonly_locked",
+                        ui_lang,
+                    ),
+                    done=True,
+                )
                 return wrap_tool_output(
                     text=lock_msg,
                     status={
@@ -833,7 +929,15 @@ class Tools:
                     if (out_text and err_text)
                     else (out_text or err_text or f"❌ Échec d'exécution (code {exit_code}).")
                 )
-                await events.status(f"Échec dans '{sess['name']}' (code {exit_code}).", done=True)
+                await events.status(
+                    echo_i18n.t(
+                        "echo.tool.code_executor.terminal_exec_failed",
+                        ui_lang,
+                        name=sess["name"],
+                        exit_code=exit_code,
+                    ),
+                    done=True,
+                )
                 return wrap_tool_output(
                     text=full_text,
                     status={
@@ -849,7 +953,14 @@ class Tools:
                     },
                 )
 
-            await events.status(f"Exécution terminée dans '{sess['name']}' (code 0).", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.code_executor.terminal_exec_done",
+                    ui_lang,
+                    name=sess["name"],
+                ),
+                done=True,
+            )
             return wrap_tool_output(
                 text=out_text if out_text else "(Commande exécutée avec succès, aucune sortie)",
                 status={
@@ -885,7 +996,13 @@ class Tools:
                 )
 
             msg_id = str((__metadata__ or {}).get("message_id") or "").strip() or None
-            await events.status(f"🖥️ Ouverture d'un terminal {eff_mode}...")
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.code_executor.terminal_opening",
+                    ui_lang,
+                    mode=eff_mode,
+                )
+            )
             open_res = await _open_and_broadcast_terminal(
                 uid,
                 cid,
@@ -896,7 +1013,13 @@ class Tools:
             )
             if open_res.get("status") != "success":
                 err_msg = open_res.get("error") or "Erreur ouverture terminal."
-                await events.status(err_msg, done=True)
+                await events.status(
+                    open_res.get("error")
+                    or echo_i18n.t(
+                        "echo.tool.code_executor.terminal_open_error", ui_lang
+                    ),
+                    done=True,
+                )
                 open_err = {"status": "error", "error": err_msg}
                 if open_res.get("error_code"):
                     open_err["error_code"] = open_res["error_code"]
@@ -914,7 +1037,14 @@ class Tools:
                     f"🖥️ Session terminale locale '{sess['name']}' (`{sess['id']}`) "
                     f"ouverte sur `{sess.get('target') or 'local:/sandbox'}` (🔓 déverrouillée)."
                 )
-            await events.status(f"Terminal '{sess['name']}' ouvert.", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.code_executor.terminal_opened",
+                    ui_lang,
+                    name=sess["name"],
+                ),
+                done=True,
+            )
             return wrap_tool_output(text=msg_text, status={"status": "success", "session": sess})
 
         if action == "list":

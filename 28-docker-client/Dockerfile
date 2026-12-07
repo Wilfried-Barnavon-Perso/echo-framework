@@ -15,12 +15,12 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # Copie de l'application
 COPY worker_api.py /app/app.py
 
-ENV TZ=Europe/Paris
+ENV TZ=UTC
 ENV PYTHONUNBUFFERED=1
 ENV HOME=/tmp
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="6.29.0.1"
+LABEL version="6.37.0.1"
 LABEL description="ECHO Client Worker (SSH & Outbound Protocols)"
 
 EXPOSE 5000

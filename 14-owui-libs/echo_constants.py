@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.36.6.1
+version: 6.37.0.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Ajout des constantes canoniques META_ARTIFACT_* (alignment_profile, learning_hypotheses) et normalisation des rappels AEC.
 # 6.36.6.1: Retrait xhigh de MODEL_ATHENA (15 couples), ajout ECHO_THINKING_POLICIES AUTO (défaut), can_auto_boost_thinking et turn_thinking_boost dans resolve_thinking_level/get_generation_config.
 # 6.34.0.2: Priorité API par défaut passée à FLEX et ordre API_SERVICE_TIER_LITERAL aligné sur FLEX/STANDARD/PRIORITY.
 # 6.34.0.1: Ajout des constantes SSOT de priorité API (API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_SETTING_KEY, API_SERVICE_TIER_LITERAL, ECHO_API_SERVICE_TIERS) et du traducteur resolve_api_service_tier.
 # 6.33.1.1: Effort de réflexion configurable (supported_thinking_levels, défaut "medium" Athena/Prometheus/Apollo, ECHO_MODEL_THINKING_LITERAL/ENUM/SET, parse_model_thinking_spec, resolve_thinking_level et constantes ECHO_THINKING_*).
-# 6.33.0.1: Restriction CODEX_TRANSFER_SOURCES à main/generated/sandbox/files (exclusion plans et browserviews).
 
 import os
 import json
@@ -446,14 +446,14 @@ AEC_REMINDERS = [
         "context_pct": 0.12,
         "token_threshold": int(ECHO_MAX_CONTEXT_SIZE * 0.12),  # 12% (~125 829 tokens)
         "tool_calls_threshold": 30,
-        "message": "Rappel : Le Modèle DOIT s'assurer de mettre à jour judicieusement, et appliquer, ses Hypothèses d'Apprentissage et le plan stratégique en cours pour éviter la vision tunnel. Appliquer le PRAC."
+        "message": "Rappel : Le Modèle DOIT s'assurer de mettre à jour judicieusement, et appliquer, ses Hypothèses d'Apprentissage (learning_hypotheses) et le plan stratégique en cours pour éviter la vision tunnel. Appliquer le PRAC."
     },
     {
         "id": "alignment",
         "context_pct": 0.10,
         "token_threshold": int(ECHO_MAX_CONTEXT_SIZE * 0.10),  # 10% (~104 857 tokens)
         "tool_calls_threshold": 28,
-        "message": "Rappel : Le Modèle DOIT s'assurer de maintenir et respecter scrupuleusement le Profil d'Alignement et les préférences de l'Utilisateur. Appliquer le PACP."
+        "message": "Rappel : Le Modèle DOIT s'assurer de maintenir et respecter scrupuleusement le Profil d'Alignement (alignment_profile) et les préférences de l'Utilisateur. Appliquer le PACP."
     },
     {
         "id": "efficiency",
@@ -590,6 +590,17 @@ ECHO_SAFETY_SETTINGS = [
 
 EMBEDDING_DIM      = 1024               # Dimension Harrier-OSS
 COLLECTION_META_ARTIFACTS = "echo_meta_artifacts"
+META_ARTIFACT_ALIGNMENT_PROFILE: str = "alignment_profile"
+META_ARTIFACT_LEARNING_HYPOTHESES: str = "learning_hypotheses"
+META_ARTIFACT_NAMES: tuple[str, str] = (
+    META_ARTIFACT_ALIGNMENT_PROFILE,
+    META_ARTIFACT_LEARNING_HYPOTHESES,
+)
+META_ARTIFACT_LITERAL = Literal["alignment_profile", "learning_hypotheses"]
+META_ARTIFACT_LEGACY_TO_CANONICAL: dict[str, str] = {
+    "Profil d'Alignement": META_ARTIFACT_ALIGNMENT_PROFILE,
+    "Hypothèses d'Apprentissage": META_ARTIFACT_LEARNING_HYPOTHESES,
+}
 COLLECTION_SESSION_RAG    = "echo_session_rag"
 SESSION_RAG_CONVERSATION_SOURCE_ID = "conversation_history"
 
