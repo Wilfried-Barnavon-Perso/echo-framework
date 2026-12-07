@@ -6,6 +6,7 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.0.1: Correction de ui.default_locale à "" (chaîne vide) pour compatibilité SearXNG Preferences /healthz.
 # 6.37.0.1: Passage de ui.default_locale à "auto" pour alignement multi-langues.
 # 6.18.2.1: Refonte déclarative résiliente Watchtower (contact_url, outgoing, plugins SXNGPlugin, 79 arbitrages moteurs sur 12 catégories, désactivation torrents).
 # 5.226.18.0: Configuration initiale SearXNG pour ECHO Framework.
