@@ -88,10 +88,11 @@ COPY --from=desktop_agent . .
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     cp /opt/ffmpegbin/ffmpeg.exe.gz /src/internal/ffmpegbin/ffmpeg.exe.gz && \
-    AGENT_VER=$(tr -d '\r\n' < AGENT_VERSION 2>/dev/null || echo "6.41.1.1") && \
+    AGENT_VER=$(tr -d '\r\n' < AGENT_VERSION 2>/dev/null || echo "6.41.6.1") && \
+    BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) && \
     mkdir -p /out && \
     CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags embed_ffmpeg -trimpath \
-        -ldflags="-s -w -H=windowsgui -X echo-desktop-agent/internal/config.AgentVersion=${AGENT_VER}" \
+        -ldflags="-s -w -H=windowsgui -X echo-desktop-agent/internal/config.AgentVersion=${AGENT_VER} -X echo-desktop-agent/internal/config.AgentBuildDate=${BUILD_DATE}" \
         -o /out/EchoDesktopAgent-Setup.exe ./cmd/echo-desktop-agent && \
     printf '{"version":"%s","filename":"EchoDesktopAgent-Setup.exe","platform":"windows-x64"}\n' "${AGENT_VER}" > /out/manifest.json
 
@@ -247,7 +248,7 @@ ENV WEBUI_BUILD_HASH=${BUILD_HASH}
 ENV DOCKER=true
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="6.41.1.2"
+LABEL version="6.41.6.1"
 LABEL description="ECHO-UI (Open WebUI v0.13.2 Fork)"
 
 CMD [ "bash", "start.sh"]

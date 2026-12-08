@@ -83,6 +83,7 @@ const (
 	cmdQuit             = 1009
 	cmdUninstall        = 1010
 	cmdInstallUpdate    = 1011
+	cmdAbout            = 1012
 	cmdMonitorBase      = 2000
 )
 
@@ -463,7 +464,7 @@ func (tr *trayRuntime) showContextMenu() {
 	if devLabel == "" {
 		devLabel = "Device"
 	}
-	appendMenuStr(hMenu, mfString|mfGrayed, 0, fmt.Sprintf("ECHO Desktop — %s (%s)", devLabel, stateLabel))
+	appendMenuStr(hMenu, mfString|mfGrayed, 0, fmt.Sprintf("ECHO Desktop v%s — %s (%s)", config.AgentVersion, devLabel, stateLabel))
 	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
 
 	upd := tr.client.AvailableUpdate()
@@ -536,6 +537,7 @@ func (tr *trayRuntime) showContextMenu() {
 	appendMenuStr(hMenu, autoFlags, cmdAutoStart, "Start with Windows")
 
 	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
+	appendMenuStr(hMenu, mfString, cmdAbout, "About ECHO Desktop Agent…")
 	appendMenuStr(hMenu, mfString, cmdUninstall, "Uninstall ECHO Desktop Agent…")
 	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
 	appendMenuStr(hMenu, mfString, cmdQuit, "Quit")
@@ -580,6 +582,8 @@ func (tr *trayRuntime) handleMenuCommand(id int) {
 		go tr.confirmAndUninstall()
 	case cmdInstallUpdate:
 		go tr.handleInstallUpdate()
+	case cmdAbout:
+		go tr.showAbout()
 	case cmdQuit:
 		_, _, _ = procPostQuitMessage.Call(0)
 	default:
@@ -644,6 +648,23 @@ func (tr *trayRuntime) handleInstallUpdate() {
 	if tr.hwnd != 0 {
 		_, _, _ = procPostMessageW.Call(tr.hwnd, wmDoQuit, 0, 0)
 	}
+}
+
+// showAbout affiche la boîte "About" (version, build, auteur, licence).
+func (tr *trayRuntime) showAbout() {
+	const (
+		mbOK              = 0x00000000
+		mbIconInformation = 0x00000040
+		mbTopMost         = 0x00040000
+	)
+	text := fmt.Sprintf(
+		"ECHO Desktop Agent\n\nVersion: %s\nBuild: %s (%s/%s, %s)\nAuthor: %s\nLicense: %s\n\n%s",
+		config.AgentVersion, config.AgentBuildDate, runtime.GOOS, runtime.GOARCH, runtime.Version(),
+		config.AgentAuthor, config.AgentLicense, config.AgentCopyright,
+	)
+	msgPtr, _ := windows.UTF16PtrFromString(text)
+	titlePtr, _ := windows.UTF16PtrFromString("About ECHO Desktop Agent")
+	_, _, _ = procMessageBoxW.Call(0, uintptr(unsafe.Pointer(msgPtr)), uintptr(unsafe.Pointer(titlePtr)), mbOK|mbIconInformation|mbTopMost)
 }
 
 func (tr *trayRuntime) confirmAndUninstall() {

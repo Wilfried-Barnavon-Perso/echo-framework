@@ -103,7 +103,8 @@ try {
     $env:GOOS = "windows"
     $env:GOARCH = "amd64"
 
-    $ldflags = "-s -w -H=windowsgui -X echo-desktop-agent/internal/config.AgentVersion=$ver"
+    $buildDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    $ldflags = "-s -w -H=windowsgui -X echo-desktop-agent/internal/config.AgentVersion=$ver -X echo-desktop-agent/internal/config.AgentBuildDate=$buildDate"
     & go build -tags embed_ffmpeg -trimpath "-ldflags=$ldflags" -o $outExe ./cmd/echo-desktop-agent
     if ($LASTEXITCODE -ne 0) {
         throw "go build a échoué (code $LASTEXITCODE)."

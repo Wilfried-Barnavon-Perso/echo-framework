@@ -11,7 +11,17 @@ import (
 )
 
 // AgentVersion est la version embarquée de l'agent (surchargeable via -ldflags).
-var AgentVersion = "6.41.3.2"
+var AgentVersion = "6.41.6.1"
+
+// AgentBuildDate est l'horodatage UTC du build (injecté via -ldflags, "dev" en build local).
+var AgentBuildDate = "dev"
+
+// Métadonnées légales affichées dans la boîte "About".
+const (
+	AgentAuthor    = "Wilfried BARNAVON"
+	AgentLicense   = "Apache License 2.0"
+	AgentCopyright = "© 2025-2026 Wilfried BARNAVON"
+)
 
 // Constantes SSOT alignées sur echo_constants.py (B2 — ECHO Remote Desktop).
 const (

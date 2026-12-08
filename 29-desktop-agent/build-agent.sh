@@ -67,10 +67,11 @@ if [ "$NEED_PREP" -eq 1 ]; then
     printf "%s" "$FFMPEG_ZIP_SHA256" > "$FFMPEG_STAMP"
 fi
 
+BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 OUT_EXE="$DIST_DIR/EchoDesktopAgent-Setup.exe"
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
     go build -tags embed_ffmpeg -trimpath \
-    -ldflags="-s -w -H=windowsgui -X echo-desktop-agent/internal/config.AgentVersion=${VER}" \
+    -ldflags="-s -w -H=windowsgui -X echo-desktop-agent/internal/config.AgentVersion=${VER} -X echo-desktop-agent/internal/config.AgentBuildDate=${BUILD_DATE}" \
     -o "$OUT_EXE" ./cmd/echo-desktop-agent
 
 SHA256="$(sha256sum "$OUT_EXE" | awk '{print $1}')"
