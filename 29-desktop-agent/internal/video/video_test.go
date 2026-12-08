@@ -138,14 +138,21 @@ func TestBuildH264FFmpegArgsRawvideoNoBufferDisabled(t *testing.T) {
 	args := buildH264FFmpegArgs(1920, 1080, "libx264")
 	joined := make(map[string]bool, len(args))
 	hasRawvideo := false
+	hasBufsize4M := false
 	for i, a := range args {
 		joined[a] = true
 		if a == "-f" && i+1 < len(args) && args[i+1] == "rawvideo" {
 			hasRawvideo = true
 		}
+		if a == "-bufsize" && i+1 < len(args) && args[i+1] == "4M" {
+			hasBufsize4M = true
+		}
 	}
 	if !hasRawvideo {
 		t.Fatalf("expected -f rawvideo in args: %v", args)
+	}
+	if !hasBufsize4M {
+		t.Fatalf("expected -bufsize 4M in args: %v", args)
 	}
 	for _, forbidden := range []string{"+nobuffer", "-probesize", "-analyzeduration"} {
 		if joined[forbidden] {

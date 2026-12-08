@@ -99,7 +99,7 @@ func buildH264FFmpegArgs(w, h int, encoder string) []string {
 	args = append(args,
 		"-b:v", "4M",
 		"-maxrate", "6M",
-		"-bufsize", "1M",
+		"-bufsize", "4M",
 		"-pix_fmt", "yuv420p",
 		"-bf", "0",
 		"-g", "40",
@@ -300,7 +300,7 @@ func (s *FFmpegH264Session) emitAccessUnit(au []byte) {
 
 func (s *FFmpegH264Session) readLoop(stdout io.ReadCloser) {
 	defer stdout.Close()
-	chunkCh := make(chan []byte, 4)
+	chunkCh := make(chan []byte, 16)
 	go func() {
 		defer close(chunkCh)
 		buf := make([]byte, 64*1024)
@@ -375,7 +375,7 @@ func (s *FFmpegH264Session) readLoop(stdout io.ReadCloser) {
 				acc.Write(rem)
 			}
 			if acc.Len() > 0 && hasVCLNAL(acc.Bytes()) {
-				flushTimer.Reset(8 * time.Millisecond)
+				flushTimer.Reset(35 * time.Millisecond)
 			}
 
 		case <-flushTimer.C:

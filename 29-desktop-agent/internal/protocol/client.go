@@ -862,7 +862,13 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 			if vCtx.Err() != nil {
 				return
 			}
-			_ = conn.WriteBinary(pkt)
+			if err := conn.WriteBinary(pkt); err == nil {
+				vs.mu.Lock()
+				if vs.credit > 0 {
+					vs.credit--
+				}
+				vs.mu.Unlock()
+			}
 		})
 		defer streamer.Close()
 
@@ -895,7 +901,7 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 					return
 				case <-vs.ackWakeCh:
 					continue
-				case <-time.After(1500 * time.Millisecond):
+				case <-time.After(4000 * time.Millisecond):
 					vs.mu.Lock()
 					if vs.credit < 2 {
 						vs.credit = 2
@@ -918,12 +924,6 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 
 			img, err := c.backend.CaptureMonitor(mon, true)
 			if err == nil && img != nil {
-				vs.mu.Lock()
-				if vs.credit > 0 {
-					vs.credit--
-				}
-				vs.mu.Unlock()
-
 				pkt, usedEnc, encErr := streamer.PushFrame(img, forceKey)
 				if usedEnc != active {
 					active = usedEnc
@@ -933,14 +933,14 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 					c.sendStateSync("remote")
 					c.notifyStatus()
 				}
-				if encErr != nil || (usedEnc == "jpeg" && len(pkt) == 0) {
-					vs.mu.Lock()
-					if vs.credit < 2 {
-						vs.credit++
+				if encErr == nil && len(pkt) > 0 {
+					if err := conn.WriteBinary(pkt); err == nil {
+						vs.mu.Lock()
+						if vs.credit > 0 {
+							vs.credit--
+						}
+						vs.mu.Unlock()
 					}
-					vs.mu.Unlock()
-				} else if len(pkt) > 0 {
-					_ = conn.WriteBinary(pkt)
 				}
 			}
 

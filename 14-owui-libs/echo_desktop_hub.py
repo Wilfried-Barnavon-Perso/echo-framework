@@ -4,11 +4,12 @@
 """
 title: ECHO Desktop Hub
 author: ECHO Framework
-version: 6.41.2.1
+version: 6.41.3.1
 description: Hub WSS multiplexé in-memory pour les agents ECHO Remote Desktop (B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.3.1: Suppression du drop silencieux 0.25s sur send_bytes (garde 10s vidéo / 5s audio avec fermeture WS 1011 sur viewer bloqué).
 # 6.41.2.1: Envoi set_mode avant stream_stop/audio_stop en local_only pour prévenir les state_sync périmés.
 # 6.41.0.1: Bail exclusif bound_chat_id (423 desktop_bound_to_other_chat) et timeout non-bloquant 0.25s sur send_bytes vidéo/audio.
 # 6.39.6.1: Matrice 5 modes (local_only/4023, user_control HID), canal 0x03 fMP4 (<= 30 MiB), observe_clip/record_*, retrait capture_audio.
@@ -44,6 +45,9 @@ from echo_constants import (
     ECHO_VIDEO_MIN_FPS,
     normalize_desktop_mode,
 )
+
+DESKTOP_VIDEO_SEND_TIMEOUT_SEC = 10.0
+DESKTOP_AUDIO_SEND_TIMEOUT_SEC = 5.0
 
 
 class DesktopOfflineError(Exception):
@@ -307,11 +311,16 @@ class EchoDesktopHub:
             had_subscribers = bool(session.video_subscribers)
             for sub_id, sub_ws in list(session.video_subscribers.items()):
                 try:
-                    await asyncio.wait_for(sub_ws.send_bytes(payload), timeout=0.25)
-                except asyncio.TimeoutError:
-                    continue
+                    await asyncio.wait_for(
+                        sub_ws.send_bytes(payload),
+                        timeout=DESKTOP_VIDEO_SEND_TIMEOUT_SEC,
+                    )
                 except Exception:
                     session.video_subscribers.pop(sub_id, None)
+                    try:
+                        await sub_ws.close(code=1011, reason="slow_viewer")
+                    except Exception:
+                        pass
             if had_subscribers and not session.video_subscribers:
                 try:
                     await self.send_agent_json(session, {"type": "stream_stop"})
@@ -323,11 +332,16 @@ class EchoDesktopHub:
             had_subscribers = bool(session.audio_subscribers)
             for sub_id, sub_ws in list(session.audio_subscribers.items()):
                 try:
-                    await asyncio.wait_for(sub_ws.send_bytes(payload), timeout=0.25)
-                except asyncio.TimeoutError:
-                    continue
+                    await asyncio.wait_for(
+                        sub_ws.send_bytes(payload),
+                        timeout=DESKTOP_AUDIO_SEND_TIMEOUT_SEC,
+                    )
                 except Exception:
                     session.audio_subscribers.pop(sub_id, None)
+                    try:
+                        await sub_ws.close(code=1011, reason="slow_listener")
+                    except Exception:
+                        pass
             if had_subscribers and not session.audio_subscribers:
                 session.audio_active = False
                 try:

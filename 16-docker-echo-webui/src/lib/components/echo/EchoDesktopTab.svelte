@@ -248,8 +248,6 @@
 		if (gen !== streamGeneration || activeTargetId !== targetId) return;
 
 		let framePending = Promise.resolve();
-		let latestJpegPacket: ArrayBuffer | null = null;
-		let jpegDrawing = false;
 		const ws = openEchoDesktopWs(targetId, 'stream', getEchoToken(), () => {
 			if (gen !== streamGeneration) return;
 			sendFrameAck();
@@ -271,54 +269,26 @@
 			}
 			if (!(event.data instanceof ArrayBuffer) || event.data.byteLength < 13) return;
 			const packet = event.data;
-			const header = new DataView(packet);
-			const w = header.getUint16(8);
-			const h = header.getUint16(10);
-			const isH264 = !w && !h;
-
-			if (!isH264) {
-				if (jpegDrawing) {
-					latestJpegPacket = packet;
-					return;
-				}
-				jpegDrawing = true;
-				try {
-					let nextJpeg: ArrayBuffer | null = packet;
-					while (nextJpeg && gen === streamGeneration && native) {
-						latestJpegPacket = null;
-						await native.draw(nextJpeg);
-						if (gen !== streamGeneration) return;
-						sendFrameAck();
-						reconnectAttempt = 0;
-						streamStatus = '';
-						streamError = '';
-						nextJpeg = latestJpegPacket;
-					}
-				} catch (reason) {
-					if (gen === streamGeneration) {
-						streamError = reason instanceof Error ? reason.message : String(reason);
-					}
-				} finally {
-					jpegDrawing = false;
-					latestJpegPacket = null;
-				}
-				return;
-			}
-
-			try {
-				framePending = framePending.then(async () => {
+			const hadH264 = native?.supportsH264?.() ?? true;
+			const nextDraw = framePending
+				.catch(() => {})
+				.then(async () => {
 					if (gen !== streamGeneration || !native) return;
 					await native.draw(packet);
 				});
-				await framePending;
+			framePending = nextDraw.catch(() => {});
+			try {
+				await nextDraw;
 				if (gen !== streamGeneration) return;
-				sendFrameAck();
+				const hasH264Now = native?.supportsH264?.() ?? false;
+				sendFrameAck(hadH264 && !hasH264Now);
 				reconnectAttempt = 0;
 				streamStatus = '';
 				streamError = '';
 			} catch (reason) {
 				if (gen === streamGeneration) {
 					streamError = reason instanceof Error ? reason.message : String(reason);
+					sendFrameAck(true);
 				}
 			}
 		};
@@ -332,8 +302,7 @@
 				selectedDevice.device_id === targetId &&
 				selectedDevice.mode !== 'local_only' &&
 				ev.code !== 4004 &&
-				ev.code !== 1008 &&
-				ev.code !== 4023
+				ev.code !== 1008
 			) {
 				const delay = Math.min(8000, 1000 * 2 ** reconnectAttempt);
 				reconnectAttempt += 1;
