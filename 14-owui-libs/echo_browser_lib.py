@@ -3,16 +3,16 @@
 """
 title: ECHO Browser Lib
 author: ECHO Framework
-version: 6.38.1.1
+version: 6.38.1.2
 description: Composant système interne : ECHO Browser Lib.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.1.2: Délégation de l'élagage inlineData dans prune_browser_heavy_context à echo_core.prune_inline_media_history (avec garde-fou parts non vide).
 # 6.38.1.1: Repli dégradé passé en anglais ('en') lorsque echo_i18n est indisponible.
 # 6.37.0.2: Internationalisation echo_i18n des statuts BrowserToolDispatcher.
 # 6.37.0.1: Résolution locale/timezone utilisateur via echo_i18n dans start_session et ensure_engine_ready.
 # 6.33.1.1: Migration de BrowserToolDispatcher.get_thinking_override vers les constantes SSOT ECHO_BROWSER_INSPECT_THINKING_LEVEL / ECHO_BROWSER_NAV_THINKING_LEVEL.
-# 6.32.1.1: Prise en charge de _frame.png dans la purge des captures legacy et fichiers orphelins de browserviews/.
 
 import asyncio
 import json
@@ -37,6 +37,7 @@ from echo_constants import (
     ECHO_BROWSER_NAV_THINKING_LEVEL,
     ECHO_MAX_CONCURRENT_BROWSERS,
     ECHO_MAX_PARALLEL_TOOLS_PER_TURN,
+    ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES,
     NAVIGATION_ENGINE_URL,
     DEFAULT_VISION_GRID_STEP,
     EPHEMERAL_RENDER_ENDPOINT,
@@ -45,6 +46,7 @@ from echo_constants import (
     EPHEMERAL_RENDER_SETTLE_MS,
     PRUNE_CONTENT_THRESHOLD,
 )
+from echo_core import prune_inline_media_history
 from echo_paths import get_echo_session_path, sanitize_echo_id
 from echo_state_manager import EchoStateManager
 
@@ -595,12 +597,13 @@ def prune_browser_heavy_context(
     history_list: List[dict], threshold: int, is_zooming: bool = False
 ) -> None:
     """Élagage proactif des payloads DOM/A11y/inlineData anciens dans l'historique navigateur."""
+    prune_inline_media_history(
+        history_list,
+        keep_tail=ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES,
+        skip_tail_prune=is_zooming,
+    )
     heavy_keys = ("dom_map", "a11y_tree", "content", "html", "search_dom")
-    for i, msg in enumerate(history_list):
-        if "parts" in msg and not is_zooming and i < len(history_list) - 4:
-            msg["parts"] = [
-                p for p in msg["parts"] if "inlineData" not in p
-            ]
+    for msg in history_list:
         for part in msg.get("parts", []):
             if "functionResponse" in part:
                 fr = part["functionResponse"]

@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Gemini Client
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.37.0.2
 description: Client API LLM principal.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.2: Journalisation HTTP 400 structurée (call/stream) et arrêt immédiat sur FatalAPIError dans call_cascade.
 # 6.37.0.1: Internationalisation echo_i18n de describe_empty_llm_response et des statuts/toasts/yields call, stream, call_cascade.
 # 6.34.0.2: Repli sur API_SERVICE_TIER_DEFAULT dans _prepare_request_context lorsque api_service_tier est absent de identity.db.
 # 6.34.0.1: Injection factorisée de serviceTier (Code Assist & AI Studio) dans _prepare_request_context depuis identity.db (api_service_tier).
 # 6.33.1.1: Ajout du paramètre override_thinking à call_cascade avec filtrage des valeurs nominales pour préserver les surcharges explicites sur clamping et repli.
-# 6.31.8.1: Délégation SSOT de _format_google_diag_headers vers echo_constants.format_google_diag_headers, couverture call_raw et Fast-Failover OAuth2, et nettoyage User-Agent dans _get_auth_headers.
 import copy
 import re
 import time
@@ -1025,7 +1025,12 @@ class EchoGeminiClient:
 
                 # --- FAIL-FAST SUR ERREUR SYNTAXE ---
                 if resp.status_code == 400:
-                    raise FatalAPIError(f"Erreur 400 (Bad Request) - Payload rejeté par l'API{EchoGeminiClient._format_google_diag_headers(resp.headers)}: {resp.text}")
+                    diag = EchoGeminiClient._format_google_diag_headers(resp.headers)
+                    print(
+                        f"[ECHO-HTTP] Erreur 400 (Bad Request){diag} (model={target_model}): {(resp.text or '')[:1500]}",
+                        flush=True,
+                    )
+                    raise FatalAPIError(f"Erreur 400 (Bad Request) - Payload rejeté par l'API{diag}: {resp.text}")
 
                 # --- BASCULEMENT IMMÉDIAT (DROITS/DISPO) ---
                 if resp.status_code in [401, 403, 404]:
@@ -1293,6 +1298,13 @@ class EchoGeminiClient:
                     )
                 continue
 
+            except FatalAPIError as fe:
+                print(
+                    f"[ECHO-CASCADE] FatalAPIError sur {model_key}: {str(fe)[:1500]}",
+                    flush=True,
+                )
+                raise
+
             except Exception as e:
                 err_msg = str(e)[:60]
                 if isinstance(e, (httpx.TimeoutException, asyncio.TimeoutError)):
@@ -1407,7 +1419,13 @@ class EchoGeminiClient:
                     # --- FAIL-FAST SUR ERREUR SYNTAXE ---
                     if r.status_code == 400:
                         body = await r.aread()
-                        raise FatalAPIError(f"Erreur 400 (Bad Request) - Payload rejeté par l'API{EchoGeminiClient._format_google_diag_headers(r.headers)}: {body.decode('utf-8')}")
+                        body_text = body.decode("utf-8", errors="replace")
+                        diag = EchoGeminiClient._format_google_diag_headers(r.headers)
+                        print(
+                            f"[ECHO-HTTP] Erreur 400 Stream (Bad Request){diag} (model={target_model}): {body_text[:1500]}",
+                            flush=True,
+                        )
+                        raise FatalAPIError(f"Erreur 400 (Bad Request) - Payload rejeté par l'API{diag}: {body_text}")
 
                     # --- BASCULEMENT IMMÉDIAT (DROITS/DISPO) ---
                     if r.status_code in [401, 403, 404]:

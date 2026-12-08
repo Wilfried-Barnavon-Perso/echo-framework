@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.40.1.1
+version: 6.40.1.2
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.1.2: Ajout de prune_inline_media_history et durcissement de smart_truncate_history (anti-model en tête et anti-user/user consécutif).
 # 6.40.1.1: Injection du snapshot compact des tâches actives dans EchoCompactionEngine.build_sqlite_resources_snapshot.
 # 6.40.0.1: Suppression de l'injection tool_thought (multiparts type=="thought") dans unbox_tool_output.
 # 6.39.6.1: Préservation de videoMetadata et mediaResolution dans ensure_gemini_parts.
 # 6.37.0.1: Internationalisation echo_i18n des raisons de compaction EchoCompactionEngine.
-# 6.35.5.1: Chargement O(1) de la branche active via Chats.get_chat_metadata_by_id et ChatMessages.get_messages_map_by_chat_id dans EchoCompactionEngine.
 import os
 import re
 import hashlib
@@ -46,6 +46,7 @@ from echo_constants import (
     ECHO_PLUGIN_ROOT,
     ECHO_SYSTEM_PROMPT_FILENAME,
     ECHO_SYSTEM_COMMANDS_FILENAME,
+    ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES,
     is_automation_context,
 )
 
@@ -345,34 +346,103 @@ def estimate_token_size(content: Any) -> int:
 
     return int(len(str(content)) / CHARS_PER_TOKEN)
 
+def prune_inline_media_history(
+    history_list: list,
+    keep_tail: int = ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES,
+    skip_tail_prune: bool = False,
+) -> int:
+    """Élague les inlineData hors fenêtre récente tout en garantissant des parts non vides."""
+    if skip_tail_prune or not isinstance(history_list, list):
+        return 0
+    eff_tail = max(0, int(keep_tail))
+    cutoff = len(history_list) - eff_tail
+    if cutoff <= 0:
+        return 0
+    pruned_count = 0
+    for idx in range(cutoff):
+        msg = history_list[idx]
+        if not isinstance(msg, dict):
+            continue
+        parts = msg.get("parts")
+        if not isinstance(parts, list):
+            continue
+        if not any(isinstance(p, dict) and "inlineData" in p for p in parts):
+            continue
+        kept = [p for p in parts if not (isinstance(p, dict) and "inlineData" in p)]
+        if not kept:
+            kept = [{"text": "[Capture multimodale ancienne élaguée]"}]
+        msg["parts"] = kept
+        pruned_count += 1
+    return pruned_count
+
+
 def smart_truncate_history(history: list, start_index: int = 0) -> int:
     """
     Supprime le bloc le plus ancien de l'historique de manière intelligente.
-    Garantit l'intégrité structurelle des appels d'outils (functionCall + functionResponse).
+    Garantit l'intégrité structurelle des appels d'outils (functionCall + functionResponse)
+    et l'alternance valide user/model sans laisser de message model en tête ni deux user consécutifs.
     Retourne la taille en tokens des éléments supprimés (0 si rien n'a été supprimé).
     """
     if len(history) <= start_index:
         return 0
-        
+
     msg = history[start_index]
-    parts = msg.get("parts", [])
-    
+    role = msg.get("role") if isinstance(msg, dict) else None
+    parts = msg.get("parts", []) if isinstance(msg, dict) else []
     removed_size = estimate_token_size(msg)
-    
-    if not isinstance(parts, list):
-        history.pop(start_index)
-        return removed_size
-        
-    is_call = any(isinstance(p, dict) and "functionCall" in p for p in parts)
-    
+    is_call = isinstance(parts, list) and any(
+        isinstance(p, dict) and "functionCall" in p for p in parts
+    )
+
     history.pop(start_index)
-    
-    if is_call and start_index < len(history):
+
+    if is_call and start_index < len(history) and isinstance(history[start_index], dict):
         next_parts = history[start_index].get("parts", [])
-        if isinstance(next_parts, list) and any(isinstance(p, dict) and "functionResponse" in p for p in next_parts):
+        if isinstance(next_parts, list) and any(
+            isinstance(p, dict) and "functionResponse" in p for p in next_parts
+        ):
             removed_size += estimate_token_size(history[start_index])
             history.pop(start_index)
-            
+    elif not is_call and role == "user":
+        while (
+            start_index < len(history)
+            and isinstance(history[start_index], dict)
+            and history[start_index].get("role") == "model"
+        ):
+            m_msg = history.pop(start_index)
+            removed_size += estimate_token_size(m_msg)
+            m_parts = m_msg.get("parts", [])
+            m_is_call = isinstance(m_parts, list) and any(
+                isinstance(p, dict) and "functionCall" in p for p in m_parts
+            )
+            if m_is_call and start_index < len(history) and isinstance(history[start_index], dict):
+                fr_parts = history[start_index].get("parts", [])
+                if isinstance(fr_parts, list) and any(
+                    isinstance(p, dict) and "functionResponse" in p for p in fr_parts
+                ):
+                    removed_size += estimate_token_size(history[start_index])
+                    history.pop(start_index)
+
+    if (
+        start_index > 0
+        and start_index < len(history)
+        and isinstance(history[start_index - 1], dict)
+        and isinstance(history[start_index], dict)
+        and history[start_index - 1].get("role") == "user"
+        and history[start_index].get("role") == "user"
+    ):
+        if start_index < len(history) - 1:
+            removed_size += estimate_token_size(history[start_index])
+            history.pop(start_index)
+        else:
+            prev_parts = history[start_index - 1].get("parts")
+            cur_parts = history[start_index].get("parts")
+            if isinstance(prev_parts, list) and isinstance(cur_parts, list):
+                prev_parts.extend(cur_parts)
+            else:
+                removed_size += estimate_token_size(history[start_index])
+            history.pop(start_index)
+
     return removed_size
 
 def split_thought_process(text: str) -> Tuple[str, Optional[str]]:

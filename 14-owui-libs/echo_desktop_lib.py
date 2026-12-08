@@ -4,11 +4,12 @@
 """
 title: ECHO Desktop Lib
 author: ECHO Framework
-version: 6.41.0.1
+version: 6.41.0.2
 description: Composant système interne : ECHO Desktop Lib (observateur & pilote Bureau Distant B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.0.2: Factorisation de prune_desktop_heavy_context vers echo_core.prune_inline_media_history.
 # 6.41.0.1: Propagation chat_id et contrôle bail exclusif desktop_bound_to_other_chat dans resolve_target_desktop, observe et Dispatcher.
 # 6.39.6.1: observe_desktop_clip stateless (fMP4 RAM), desktop_observe, record_start/record_stop, 5 modes et retrait desktop_capture_audio.
 # 6.38.2.1: Création de echo_desktop_lib (résolution PC, schémas Gemini, élagage et DesktopToolDispatcher).
@@ -42,6 +43,7 @@ from echo_constants import (
     get_generation_config,
     normalize_desktop_mode,
 )
+from echo_core import prune_inline_media_history
 from echo_desktop_hub import (
     DesktopAccessDeniedError,
     DesktopInvalidMonitorError,
@@ -757,25 +759,7 @@ def prune_desktop_heavy_context(
     keep_tail: int = DESKTOP_PRUNE_KEEP_TAIL_MESSAGES,
 ) -> None:
     """Élague les inlineData anciens de l'historique Desktop tout en préservant texte et functionResponse."""
-    if not isinstance(history_list, list):
-        return
-    eff_tail = max(0, int(keep_tail))
-    cutoff = len(history_list) - eff_tail
-    if cutoff <= 0:
-        return
-    for idx in range(cutoff):
-        msg = history_list[idx]
-        if not isinstance(msg, dict):
-            continue
-        parts = msg.get("parts")
-        if not isinstance(parts, list):
-            continue
-        if not any(isinstance(p, dict) and "inlineData" in p for p in parts):
-            continue
-        kept = [p for p in parts if not (isinstance(p, dict) and "inlineData" in p)]
-        if not kept:
-            kept = [{"text": "[Capture multimodale ancienne élaguée]"}]
-        msg["parts"] = kept
+    prune_inline_media_history(history_list, keep_tail=keep_tail)
 
 
 def format_desktop_context_summary(ready_info: Dict[str, Any]) -> str:

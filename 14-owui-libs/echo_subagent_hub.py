@@ -4,16 +4,16 @@
 """
 title: ECHO Subagent Hub
 author: Wilfried BARNAVON
-version: 6.41.0.1
+version: 6.41.0.2
 description: Contrôleur exécutif unifié des sous-agents, tranches supervisées, ToolDispatcher et file FIFO hybride.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.0.2: Déduplication des tours user consécutifs (_append_or_merge_user_turn) et élagage multimodal pré-LLM dès le 1er tour (prune_inline_media_history) dans EchoAgentRunner.run_slice.
 # 6.41.0.1: Suspension immédiate du moteur desktop_agent sur abort_reason desktop_bound_to_other_chat.
 # 6.39.6.1: Extension de l'arrêt immédiat du moteur desktop_agent sur desktop_local_only et desktop_user_view.
 # 6.38.2.1: Intégration du moteur spécialiste desktop_agent (DesktopToolDispatcher, arrêt immédiat desktop_private/offline, reconstruction à froid sur resume).  # noqa: E501
 # 6.38.1.1: Propagation de lang vers EchoGeminiClient.call_cascade, _run_dispatch_batch et run_human_subagent_turn.
-# 6.38.0.1: Migration vers ECHO_COGNITIVE_TOOL_NAME ("adapt_cognition") et paramètres (target_model, transition_plan) en docstring PAS.
 
 from __future__ import annotations
 
@@ -1980,6 +1980,33 @@ class StandardToolDispatcher:
         )
 
 
+def _append_or_merge_user_turn(
+    history: List[dict],
+    state: Any,
+    sid: str,
+    chat_id: Optional[str],
+    role_id: str,
+    new_parts: List[dict],
+) -> bool:
+    """Ajoute un tour user ou le fusionne dans le dernier tour s'il est déjà user (anti-HTTP 400). Retourne True si nouvel append."""
+    if history and isinstance(history[-1], dict) and history[-1].get("role") == "user":
+        existing_parts = history[-1].get("parts")
+        if not isinstance(existing_parts, list):
+            existing_parts = []
+            history[-1]["parts"] = existing_parts
+        existing_parts.extend(new_parts)
+        state.save_thread_step(
+            sid, chat_id, role_id, len(history) - 1, "user", existing_parts
+        )
+        return False
+    parts_copy = list(new_parts)
+    history.append({"role": "user", "parts": parts_copy})
+    state.save_thread_step(
+        sid, chat_id, role_id, len(history) - 1, "user", parts_copy
+    )
+    return True
+
+
 class EchoAgentRunner:
     """
     Moteur d'exécution unifié par tranches supervisées pour tous les sous-agents ECHO.
@@ -2074,6 +2101,7 @@ class EchoAgentRunner:
     ) -> dict:
         from echo_core import (
             estimate_token_size,
+            prune_inline_media_history,
             smart_truncate_history,
             wrap_tool_output,
         )
@@ -2164,14 +2192,8 @@ class EchoAgentRunner:
                                 "text": wrap_human_turn(q_text)
                             })
                     if injected_parts:
-                        history.append({"role": "user", "parts": injected_parts})
-                        state.save_thread_step(
-                            sid,
-                            chat_id,
-                            role_id,
-                            len(history) - 1,
-                            "user",
-                            injected_parts,
+                        _append_or_merge_user_turn(
+                            history, state, sid, chat_id, role_id, injected_parts
                         )
                         if events:
                             await events.status(
@@ -2270,6 +2292,14 @@ class EchoAgentRunner:
                     )
 
                 fn_decls = dispatcher.get_tool_declarations()
+
+                # 2b. Élagage multimodal pré-LLM (indispensable dès le 1er tour après rechargement SQLite)
+                if isinstance(dispatcher, BrowserToolDispatcher):
+                    prune_browser_heavy_context(
+                        history, dispatcher.prune_threshold, dispatcher.is_zooming
+                    )
+                else:
+                    prune_inline_media_history(history)
 
                 # 3. Défense passive : Troncature de l'historique
                 sys_tokens = estimate_token_size(final_system) if final_system else 0
@@ -3841,16 +3871,11 @@ class EchoSubagentController:
                                     "data": shot["image_base64"],
                                 }
                             })
-                        history.append({"role": "user", "parts": user_parts})
-                        state.save_thread_step(
-                            sid,
-                            chat_id,
-                            role_id,
-                            len(history) - 1,
-                            "user",
-                            user_parts,
+                        added_new = _append_or_merge_user_turn(
+                            history, state, sid, chat_id, role_id, user_parts
                         )
-                        pending_user_step_idx = len(history) - 1
+                        if added_new:
+                            pending_user_step_idx = len(history) - 1
                     elif (
                         history
                         and history[-1].get("role") == "model"
@@ -3875,16 +3900,11 @@ class EchoSubagentController:
                                     "data": shot["image_base64"],
                                 }
                             })
-                        history.append({"role": "user", "parts": user_parts})
-                        state.save_thread_step(
-                            sid,
-                            chat_id,
-                            role_id,
-                            len(history) - 1,
-                            "user",
-                            user_parts,
+                        added_new = _append_or_merge_user_turn(
+                            history, state, sid, chat_id, role_id, user_parts
                         )
-                        pending_user_step_idx = len(history) - 1
+                        if added_new:
+                            pending_user_step_idx = len(history) - 1
 
                     nav_meta_fields = (
                         {

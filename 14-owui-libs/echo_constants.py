@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.40.1.1
+version: 6.40.1.2
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.1.2: Ajout de ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES (SSOT élagage inlineData sous-agents) et aliasing DESKTOP_PRUNE_KEEP_TAIL_MESSAGES.
 # 6.40.1.1: Unification des constantes SSOT de tâches (ECHO_TASK_STATUS_*, ECHO_STANDALONE_TASKS_SETTING_KEY, PLAN_TASK_STATUS) et mise à jour DELEGATE_AGENT_BLACKLIST (manage_tasks + mutators strategic_planner).
 # 6.39.6.1: 5 modes Desktop (local_only..agent_control), ECHO_MULTIMODAL_MAX_BYTES (30 MiB), ECHO_VIDEO_MIN_FPS (0.01), canal 0x03 fMP4, 1536/768.
 # 6.39.1.2: Ajout des constantes SSOT vidéo (ECHO_VIDEO_DEFAULT_FPS, ECHO_VIDEO_MIN_FPS, ECHO_VIDEO_MAX_FPS, ECHO_VIDEO_SKIP_NOREF_MAX_FPS).
 # 6.39.1.1: Alignement identité réseau AGY (Hub 2.38.0, IDE 2.10.0, cl=1038183979).
-# 6.38.2.3: Ajout du moteur sous-agent desktop_agent, constantes thinking/prune desktop et mises à jour des registres SSOT.
 
 import os
 import json
@@ -1706,6 +1706,7 @@ DEFAULT_EDGE_EMBEDDING_TIMEOUT = 180
 CONTEXT_WARNING_THRESHOLD = 0.80  # Alerte jaune
 CONTEXT_TRUNCATE_THRESHOLD = 0.90 # Alerte rouge et Troncature
 PRUNE_CONTENT_THRESHOLD = 60000   # Seuil de tolérance (caractères) pour la troncature des UI brutes (env. 15k tokens)
+ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES = 4  # Nombre de messages récents conservant leurs inlineData dans les sous-agents
 DEFAULT_VISION_GRID_STEP = 48     # Pas du maillage (pixels) pour la grille de vision spatiale (Anti-bot/Captcha)
 CHARS_PER_TOKEN = 3.2             # Heuristique calibrée Gemini (FR / JSON / Code)
 
@@ -2163,7 +2164,7 @@ DESKTOP_OBSERVE_ACTIONS = frozenset({
 })
 DESKTOP_MUTATING_ACTIONS = frozenset({"click", "move", "drag", "type_text", "press_key", "scroll", "wait", "clipboard_write"})
 DESKTOP_WAIT_MAX_MS = 10000
-DESKTOP_PRUNE_KEEP_TAIL_MESSAGES = 4
+DESKTOP_PRUNE_KEEP_TAIL_MESSAGES = ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES
 
 
 def parse_desktop_prefixed_secret(raw: str, expected_prefix: str) -> Optional[tuple]:
