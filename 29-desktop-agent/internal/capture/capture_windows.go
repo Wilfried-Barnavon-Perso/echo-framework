@@ -180,7 +180,7 @@ func ListMonitors() ([]MonitorInfo, error) {
 				Primary: true,
 			}}, nil
 		}
-		return nil, fmt.Errorf("échec EnumDisplayMonitors: %w", callErr)
+		return nil, fmt.Errorf("EnumDisplayMonitors failed: %w", callErr)
 	}
 
 	sort.SliceStable(collected, func(i, j int) bool {
@@ -201,18 +201,18 @@ func ListMonitors() ([]MonitorInfo, error) {
 // CaptureMonitor capture l'écran spécifié en RGBA via GDI DIBSection top-down.
 func CaptureMonitor(mon MonitorInfo, drawCursor bool) (*image.RGBA, error) {
 	if mon.Width <= 0 || mon.Height <= 0 {
-		return nil, errors.New("dimensions moniteur invalides")
+		return nil, errors.New("invalid monitor dimensions")
 	}
 
 	hdcScreen, _, callErr := procGetDC.Call(0)
 	if hdcScreen == 0 {
-		return nil, fmt.Errorf("GetDC(0) échoué: %w", callErr)
+		return nil, fmt.Errorf("GetDC(0) failed: %w", callErr)
 	}
 	defer procReleaseDC.Call(0, hdcScreen)
 
 	hdcMem, _, callErr := procCreateCompatibleDC.Call(hdcScreen)
 	if hdcMem == 0 {
-		return nil, fmt.Errorf("CreateCompatibleDC échoué: %w", callErr)
+		return nil, fmt.Errorf("CreateCompatibleDC failed: %w", callErr)
 	}
 	defer procDeleteDC.Call(hdcMem)
 
@@ -234,7 +234,7 @@ func CaptureMonitor(mon MonitorInfo, drawCursor bool) (*image.RGBA, error) {
 		0,
 	)
 	if hBitmap == 0 || bitsPtr == nil {
-		return nil, fmt.Errorf("CreateDIBSection échoué: %w", callErr)
+		return nil, fmt.Errorf("CreateDIBSection failed: %w", callErr)
 	}
 	defer procDeleteObject.Call(hBitmap)
 
@@ -253,7 +253,7 @@ func CaptureMonitor(mon MonitorInfo, drawCursor bool) (*image.RGBA, error) {
 		srcCopy,
 	)
 	if r1 == 0 {
-		return nil, fmt.Errorf("BitBlt échoué: %w", callErr)
+		return nil, fmt.Errorf("BitBlt failed: %w", callErr)
 	}
 
 	if drawCursor {

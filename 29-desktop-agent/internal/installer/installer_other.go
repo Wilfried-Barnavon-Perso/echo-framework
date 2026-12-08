@@ -7,7 +7,7 @@ package installer
 
 import "errors"
 
-var errInstallerWindowsOnly = errors.New("installation Windows uniquement supportée")
+var errInstallerWindowsOnly = errors.New("installer is only supported on Windows")
 
 // IsRunningFromInstallDir retourne false hors Windows.
 func IsRunningFromInstallDir() bool {
@@ -37,4 +37,17 @@ func UninstallSelf() error {
 // UninstallFromRunningInstance est sans effet hors Windows.
 func UninstallFromRunningInstance() error {
 	return nil
+}
+
+// ConfirmInstallDialog retourne true par défaut hors Windows.
+func ConfirmInstallDialog(_ bool, _, _ string) bool {
+	return true
+}
+
+// CleanupOldBinary est sans effet hors Windows.
+func CleanupOldBinary() {}
+
+// ApplySelfUpdate n'est supporté que sous Windows.
+func ApplySelfUpdate(_, _ string) error {
+	return errInstallerWindowsOnly
 }

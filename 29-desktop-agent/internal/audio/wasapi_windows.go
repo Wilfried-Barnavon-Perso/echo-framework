@@ -200,7 +200,7 @@ type LoopbackPCMStream struct {
 // StartLoopbackPCM démarre la capture WASAPI loopback et invoque onPCM avec des tampons f32le.
 func StartLoopbackPCM(ctx context.Context, onPCM func(pcmBytes []byte) error) (*LoopbackPCMStream, int, int, error) {
 	if onPCM == nil {
-		return nil, 0, 0, errors.New("callback onPCM requis")
+		return nil, 0, 0, errors.New("onPCM callback required")
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -231,7 +231,7 @@ func StartLoopbackPCM(ctx context.Context, onPCM func(pcmBytes []byte) error) (*
 		defer lb.close()
 
 		if lb.sampleRate <= 0 || lb.channels <= 0 {
-			initCh <- initResult{err: errors.New("format audio WASAPI invalide")}
+			initCh <- initResult{err: errors.New("invalid WASAPI audio format")}
 			return
 		}
 
@@ -328,7 +328,7 @@ type LiveAudioStreamer struct {
 func StartLiveAudio(ctx context.Context, onChunk func([]byte)) (*LiveAudioStreamer, error) {
 	ffmpegPath, err := ffmpegbin.FindFFmpeg()
 	if err != nil {
-		return nil, fmt.Errorf("ffmpeg requis pour le streaming audio Opus: %w", err)
+		return nil, fmt.Errorf("ffmpeg required for Opus audio streaming: %w", err)
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)

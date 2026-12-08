@@ -7,7 +7,7 @@ package credentials
 
 import "errors"
 
-var errDPAPIWindowsOnly = errors.New("chiffrement DPAPI disponible uniquement sous Windows")
+var errDPAPIWindowsOnly = errors.New("DPAPI encryption is only supported on Windows")
 
 // Protect n'est supporté que sous Windows.
 func Protect(_ []byte) ([]byte, error) {

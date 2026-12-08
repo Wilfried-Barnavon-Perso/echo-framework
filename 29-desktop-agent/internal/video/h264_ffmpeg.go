@@ -75,24 +75,10 @@ type FFmpegH264Session struct {
 	failed  bool
 }
 
-// StartFFmpegH264 démarre une session ffmpeg H.264 pour la résolution et l'encodeur donnés.
-func StartFFmpegH264(width, height int, encoder string, onFrame func(packet []byte, isKey bool)) (*FFmpegH264Session, error) {
-	w := width &^ 1
-	h := height &^ 1
-	if w < 2 || h < 2 {
-		return nil, errors.New("dimensions vidéo H.264 invalides")
-	}
-	ffmpegPath, err := ffmpegbin.FindFFmpeg()
-	if err != nil {
-		return nil, fmt.Errorf("ffmpeg introuvable: %w", err)
-	}
-
+func buildH264FFmpegArgs(w, h int, encoder string) []string {
 	args := []string{
 		"-hide_banner",
 		"-loglevel", "error",
-		"-fflags", "+nobuffer",
-		"-probesize", "32",
-		"-analyzeduration", "0",
 		"-f", "rawvideo",
 		"-pix_fmt", "rgba",
 		"-s", fmt.Sprintf("%dx%d", w, h),
@@ -108,7 +94,6 @@ func StartFFmpegH264(width, height int, encoder string, onFrame func(packet []by
 	case "h264_amf":
 		args = append(args, "-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed")
 	default:
-		encoder = "libx264"
 		args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", "baseline")
 	}
 	args = append(args,
@@ -123,6 +108,27 @@ func StartFFmpegH264(width, height int, encoder string, onFrame func(packet []by
 		"-f", "h264",
 		"pipe:1",
 	)
+	return args
+}
+
+// StartFFmpegH264 démarre une session ffmpeg H.264 pour la résolution et l'encodeur donnés.
+func StartFFmpegH264(width, height int, encoder string, onFrame func(packet []byte, isKey bool)) (*FFmpegH264Session, error) {
+	w := width &^ 1
+	h := height &^ 1
+	if w < 2 || h < 2 {
+		return nil, errors.New("invalid H.264 video dimensions")
+	}
+	ffmpegPath, err := ffmpegbin.FindFFmpeg()
+	if err != nil {
+		return nil, fmt.Errorf("ffmpeg not found: %w", err)
+	}
+	switch encoder {
+	case "h264_nvenc", "h264_qsv", "h264_amf":
+	default:
+		encoder = "libx264"
+	}
+
+	args := buildH264FFmpegArgs(w, h, encoder)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
@@ -180,14 +186,14 @@ func (s *FFmpegH264Session) WriteFrame(img *image.RGBA) error {
 	s.mu.Lock()
 	if s.closed || s.failed || s.stdin == nil {
 		s.mu.Unlock()
-		return errors.New("session ffmpeg H.264 fermée")
+		return errors.New("H.264 ffmpeg session closed")
 	}
 
 	b := img.Bounds()
 	w, h := s.width, s.height
 	if b.Dx() < w || b.Dy() < h {
 		s.mu.Unlock()
-		return fmt.Errorf("résolution image (%dx%d) inférieure à session (%dx%d)", b.Dx(), b.Dy(), w, h)
+		return fmt.Errorf("image resolution (%dx%d) smaller than session (%dx%d)", b.Dx(), b.Dy(), w, h)
 	}
 
 	var payload []byte

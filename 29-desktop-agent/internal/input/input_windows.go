@@ -119,7 +119,7 @@ func sendMouseInputs(events ...winMouseInput) error {
 		unsafe.Sizeof(events[0]),
 	)
 	if int(r1) != len(events) {
-		return fmt.Errorf("SendInput souris incomplet (%d/%d): %w", r1, len(events), callErr)
+		return fmt.Errorf("incomplete mouse SendInput (%d/%d): %w", r1, len(events), callErr)
 	}
 	return nil
 }
@@ -134,7 +134,7 @@ func sendKeybdInputs(events ...winKeybdInput) error {
 		unsafe.Sizeof(events[0]),
 	)
 	if int(r1) != len(events) {
-		return fmt.Errorf("SendInput clavier incomplet (%d/%d): %w", r1, len(events), callErr)
+		return fmt.Errorf("incomplete keyboard SendInput (%d/%d): %w", r1, len(events), callErr)
 	}
 	return nil
 }
@@ -190,7 +190,7 @@ func buttonFlags(button string) (downFlag uint32, upFlag uint32, bit uint32, err
 	case "middle":
 		return mouseEventMiddleDown, mouseEventMiddleUp, 4, nil
 	default:
-		return 0, 0, 0, fmt.Errorf("bouton souris inconnu: %s", button)
+		return 0, 0, 0, fmt.Errorf("unknown mouse button: %s", button)
 	}
 }
 
@@ -359,7 +359,7 @@ func (c *Controller) TypeText(text string) error {
 func (c *Controller) PressKey(combo string) error {
 	codes := ParseKeyCombo(combo)
 	if len(codes) == 0 {
-		return errors.New("combinaison de touches vide")
+		return errors.New("empty key combination")
 	}
 
 	type resolvedKey struct {
@@ -371,7 +371,7 @@ func (c *Controller) PressKey(combo string) error {
 	for _, code := range codes {
 		vk, scan, ext, ok := CodeToVK(code)
 		if !ok {
-			return fmt.Errorf("touche inconnue: %s", code)
+			return fmt.Errorf("unknown key: %s", code)
 		}
 		keys = append(keys, resolvedKey{vk: vk, scan: scan, extended: ext})
 	}
@@ -411,7 +411,7 @@ func (c *Controller) WriteClipboard(text string) error {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if !opened {
-		return errors.New("impossible d'ouvrir le presse-papier Windows")
+		return errors.New("unable to open Windows clipboard")
 	}
 	defer procCloseClipboard.Call()
 
@@ -419,12 +419,12 @@ func (c *Controller) WriteClipboard(text string) error {
 
 	hMem, _, callErr := procGlobalAlloc.Call(gmemMoveable, uintptr(byteLen))
 	if hMem == 0 {
-		return fmt.Errorf("GlobalAlloc échoué: %w", callErr)
+		return fmt.Errorf("GlobalAlloc failed: %w", callErr)
 	}
 	ptr, _, callErr := procGlobalLock.Call(hMem)
 	if ptr == 0 {
 		_, _, _ = procGlobalFree.Call(hMem)
-		return fmt.Errorf("GlobalLock échoué: %w", callErr)
+		return fmt.Errorf("GlobalLock failed: %w", callErr)
 	}
 	_, _, _ = procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&units[0])), uintptr(byteLen))
 	runtime.KeepAlive(units)
@@ -433,7 +433,7 @@ func (c *Controller) WriteClipboard(text string) error {
 	rSet, _, callErr := procSetClipboardData.Call(cfUnicodeText, hMem)
 	if rSet == 0 {
 		_, _, _ = procGlobalFree.Call(hMem)
-		return fmt.Errorf("SetClipboardData échoué: %w", callErr)
+		return fmt.Errorf("SetClipboardData failed: %w", callErr)
 	}
 	return nil
 }

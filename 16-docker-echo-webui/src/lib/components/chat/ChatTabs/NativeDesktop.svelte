@@ -19,7 +19,7 @@
 	const position = (event: MouseEvent) => {
 		const canvas = surface.querySelector('canvas');
 		const box = canvas?.getBoundingClientRect();
-		if (!canvas || !box?.width || !box.height) return null;
+		if (!canvas || canvas.dataset.hasFrame !== '1' || canvas.width <= 0 || canvas.height <= 0 || !box?.width || !box.height) return null;
 		const x = Math.max(
 			0,
 			Math.min(

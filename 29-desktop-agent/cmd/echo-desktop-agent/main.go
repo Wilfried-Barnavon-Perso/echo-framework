@@ -26,7 +26,7 @@ import (
 func exchangeAndSaveFromInput(ctx context.Context, raw string) (credentials.StoredCredentials, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return credentials.StoredCredentials{}, errors.New("entrée d'appairage vide")
+		return credentials.StoredCredentials{}, errors.New("empty pairing input")
 	}
 
 	var payload credentials.PairingPayload
@@ -41,7 +41,7 @@ func exchangeAndSaveFromInput(ctx context.Context, raw string) (credentials.Stor
 			PairingCode: strings.TrimSpace(parts[1]),
 		}
 	} else {
-		return credentials.StoredCredentials{}, errors.New("format attendu : echo-desktop://pair?... ou <exchange_url>|<ecp_v1...>")
+		return credentials.StoredCredentials{}, errors.New("expected format: echo-desktop://pair?... or <exchange_url>|<ecp_v1...>")
 	}
 	if err != nil {
 		return credentials.StoredCredentials{}, err
@@ -77,12 +77,14 @@ func consumeNearbyPairingIfNeeded(ctx context.Context, selfExe string) {
 
 func main() {
 	capture.InitDPIAwareness()
+	installer.CleanupOldBinary()
 
-	flagInstall := flag.Bool("install", false, "Installer l'agent dans %LOCALAPPDATA%\\ECHO\\DesktopAgent")
-	flagUninstall := flag.Bool("uninstall", false, "Désinstaller proprement ECHO Desktop Agent")
-	flagPair := flag.String("pair", "", "URI d'appairage echo-desktop://pair?...")
-	flagHeadless := flag.Bool("headless", false, "Exécuter sans icône System Tray")
-	flagVersion := flag.Bool("version", false, "Afficher la version et quitter")
+	flagInstall := flag.Bool("install", false, "Install agent to %LOCALAPPDATA%\\ECHO\\DesktopAgent")
+	flagUninstall := flag.Bool("uninstall", false, "Cleanly uninstall ECHO Desktop Agent")
+	flagPair := flag.String("pair", "", "Pairing URI echo-desktop://pair?...")
+	flagHeadless := flag.Bool("headless", false, "Run without System Tray icon")
+	flagSilent := flag.Bool("silent", false, "Skip interactive confirmation dialog during installation")
+	flagVersion := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
 
 	if *flagVersion {
@@ -92,7 +94,7 @@ func main() {
 
 	if *flagUninstall {
 		if err := installer.UninstallSelf(); err != nil {
-			fmt.Fprintf(os.Stderr, "Erreur désinstallation: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Uninstall failed: %v\n", err)
 			os.Exit(1)
 		}
 		return
@@ -105,6 +107,13 @@ func main() {
 
 	// Auto-installation lorsqu'on exécute l'installeur hors du répertoire cible.
 	if *flagInstall || (!installer.IsRunningFromInstallDir() && !*flagHeadless && *flagPair == "") {
+		if !*flagInstall && !*flagSilent {
+			_, statErr := os.Stat(config.InstalledExePath())
+			isUpgrade := statErr == nil
+			if !installer.ConfirmInstallDialog(isUpgrade, config.InstallDir(), config.AgentVersion) {
+				return
+			}
+		}
 		installedExe, err := installer.InstallSelf(true)
 		if err == nil && installedExe != "" {
 			consumeNearbyPairingIfNeeded(rootCtx, selfExe)
@@ -120,7 +129,7 @@ func main() {
 			return
 		}
 		if _, err := exchangeAndSaveFromInput(rootCtx, *flagPair); err != nil {
-			fmt.Fprintf(os.Stderr, "Erreur appairage: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Pairing failed: %v\n", err)
 			os.Exit(1)
 		}
 	}
@@ -169,7 +178,7 @@ func main() {
 	})
 	cancel()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Tray terminé en erreur: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Tray exited with error: %v\n", err)
 		os.Exit(1)
 	}
 }

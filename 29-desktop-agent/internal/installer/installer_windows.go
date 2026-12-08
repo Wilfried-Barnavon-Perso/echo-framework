@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -28,7 +29,61 @@ const (
 	regUninstallPath   = `Software\Microsoft\Windows\CurrentVersion\Uninstall\EchoDesktopAgent`
 	regProtocolPath    = `Software\Classes\` + config.PairURIScheme
 	regProtocolCmdPath = regProtocolPath + `\shell\open\command`
+
+	mbYesNo        = 0x00000004
+	mbIconQuestion = 0x00000020
+	mbDefButton2   = 0x00000100
+	mbTopMost      = 0x00040000
+	idYes          = 6
 )
+
+var (
+	modUser32       = syscall.NewLazyDLL("user32.dll")
+	procMessageBoxW = modUser32.NewProc("MessageBoxW")
+)
+
+// ConfirmInstallDialog affiche une boîte de dialogue Windows native demandant confirmation avant installation ou mise à jour.
+func ConfirmInstallDialog(isUpgrade bool, installDir, version string) bool {
+	var title, text string
+	if isUpgrade {
+		title = "ECHO Desktop Agent — Update"
+		text = fmt.Sprintf(
+			"ECHO Desktop Agent is already installed in:\n%s\n\nUpdate to v%s now? Any running instance will be restarted automatically.",
+			installDir,
+			version,
+		)
+	} else {
+		title = "ECHO Desktop Agent — Setup"
+		text = fmt.Sprintf(
+			"Install ECHO Desktop Agent (v%s) to:\n%s\n\nThis enables background system tray integration and Windows startup launch. Continue?",
+			version,
+			installDir,
+		)
+	}
+	titlePtr, err := windows.UTF16PtrFromString(title)
+	if err != nil {
+		return false
+	}
+	textPtr, err := windows.UTF16PtrFromString(text)
+	if err != nil {
+		return false
+	}
+	flags := uintptr(mbYesNo | mbIconQuestion | mbTopMost)
+	_ = mbDefButton2
+	ret, _, _ := procMessageBoxW.Call(
+		0,
+		uintptr(unsafe.Pointer(textPtr)),
+		uintptr(unsafe.Pointer(titlePtr)),
+		flags,
+	)
+	return ret == idYes
+}
+
+// CleanupOldBinary supprime l'éventuel binaire .old résiduel d'une mise à jour précédente.
+func CleanupOldBinary() {
+	oldExe := config.InstalledExePath() + ".old"
+	_ = os.Remove(oldExe)
+}
 
 func normalizeWinPath(p string) string {
 	cleaned := filepath.Clean(p)
@@ -121,15 +176,25 @@ func InstallSelf(autoStart bool) (string, error) {
 	}
 
 	if normalizeWinPath(selfExe) != normalizeWinPath(installedExe) {
+		if _, statErr := os.Stat(installedExe); statErr == nil {
+			if SendQuitToRunningInstance() {
+				time.Sleep(500 * time.Millisecond)
+			}
+		}
 		if err := copyFileAtomic(selfExe, installedExe); err != nil {
-			return "", fmt.Errorf("copie exécutable vers %s: %w", installedExe, err)
+			oldExe := installedExe + ".old"
+			_ = os.Remove(oldExe)
+			_ = os.Rename(installedExe, oldExe)
+			if retryErr := copyFileAtomic(selfExe, installedExe); retryErr != nil {
+				return "", fmt.Errorf("failed to copy executable to %s: %w", installedExe, retryErr)
+			}
 		}
 	}
 
 	// 1. Protocole URL echo-desktop://
 	protoKey, _, err := registry.CreateKey(registry.CURRENT_USER, regProtocolPath, registry.SET_VALUE)
 	if err != nil {
-		return "", fmt.Errorf("registre protocole: %w", err)
+		return "", fmt.Errorf("failed to register protocol key: %w", err)
 	}
 	_ = protoKey.SetStringValue("", "URL:ECHO Desktop Protocol")
 	_ = protoKey.SetStringValue("URL Protocol", "")
@@ -137,7 +202,7 @@ func InstallSelf(autoStart bool) (string, error) {
 
 	cmdKey, _, err := registry.CreateKey(registry.CURRENT_USER, regProtocolCmdPath, registry.SET_VALUE)
 	if err != nil {
-		return "", fmt.Errorf("registre commande protocole: %w", err)
+		return "", fmt.Errorf("failed to register protocol command key: %w", err)
 	}
 	_ = cmdKey.SetStringValue("", fmt.Sprintf("\"%s\" --pair \"%%1\"", installedExe))
 	_ = cmdKey.Close()
@@ -145,7 +210,7 @@ func InstallSelf(autoStart bool) (string, error) {
 	// 2. Entrée Programmes et fonctionnalités (HKCU Uninstall)
 	uninstKey, _, err := registry.CreateKey(registry.CURRENT_USER, regUninstallPath, registry.SET_VALUE)
 	if err != nil {
-		return "", fmt.Errorf("registre uninstall: %w", err)
+		return "", fmt.Errorf("failed to register uninstall key: %w", err)
 	}
 	_ = uninstKey.SetStringValue("DisplayName", "ECHO Desktop Agent")
 	_ = uninstKey.SetStringValue("DisplayVersion", config.AgentVersion)
@@ -159,7 +224,7 @@ func InstallSelf(autoStart bool) (string, error) {
 
 	// 3. Démarrage automatique utilisateur
 	if err := SetAutoStart(autoStart); err != nil {
-		return "", fmt.Errorf("registre démarrage auto: %w", err)
+		return "", fmt.Errorf("failed to register auto-start key: %w", err)
 	}
 
 	createStartMenuShortcutBestEffort(installedExe, installDir)
@@ -243,4 +308,33 @@ func UninstallSelf() error {
 // UninstallFromRunningInstance purge les clés registre/fichiers et planifie la suppression du dossier depuis l'instance active.
 func UninstallFromRunningInstance() error {
 	return uninstallCore()
+}
+
+// ApplySelfUpdate remplace l'exécutable installé en cours d'exécution via renommage .old et relance la nouvelle version.
+func ApplySelfUpdate(newExePath, newVersion string) error {
+	installedExe := config.InstalledExePath()
+	oldExe := installedExe + ".old"
+	_ = os.Remove(oldExe)
+
+	if err := os.Rename(installedExe, oldExe); err != nil {
+		_ = os.Remove(newExePath)
+		return fmt.Errorf("failed to backup running executable: %w", err)
+	}
+	if err := os.Rename(newExePath, installedExe); err != nil {
+		_ = os.Rename(oldExe, installedExe)
+		_ = os.Remove(newExePath)
+		return fmt.Errorf("failed to activate updated executable: %w", err)
+	}
+
+	if ver := strings.TrimSpace(newVersion); ver != "" {
+		if k, err := registry.OpenKey(registry.CURRENT_USER, regUninstallPath, registry.SET_VALUE); err == nil {
+			_ = k.SetStringValue("DisplayVersion", ver)
+			_ = k.Close()
+		}
+	}
+
+	if err := exec.Command(installedExe).Start(); err != nil {
+		return fmt.Errorf("failed to start updated agent: %w", err)
+	}
+	return nil
 }

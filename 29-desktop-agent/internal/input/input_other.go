@@ -11,7 +11,7 @@ import (
 	"echo-desktop-agent/internal/capture"
 )
 
-var errInputWindowsOnly = errors.New("contrôle HID SendInput disponible uniquement sous Windows")
+var errInputWindowsOnly = errors.New("SendInput HID control is only supported on Windows")
 
 // Controller est un stub hors Windows.
 type Controller struct{}

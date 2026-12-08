@@ -37,8 +37,8 @@ func TestExtractEmbeddedTo_EmptyPayload(t *testing.T) {
 		filepath.Join(dir, config.FFmpegSHA256Name),
 		nil,
 	)
-	if err == nil || !strings.Contains(err.Error(), "ffmpeg embarqué indisponible") {
-		t.Fatalf("expected 'ffmpeg embarqué indisponible' error, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "embedded ffmpeg unavailable") {
+		t.Fatalf("expected 'embedded ffmpeg unavailable' error, got: %v", err)
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 	"echo-desktop-agent/internal/config"
 	"echo-desktop-agent/internal/credentials"
 	"echo-desktop-agent/internal/input"
+	"echo-desktop-agent/internal/installer"
 	"echo-desktop-agent/internal/video"
 )
 
@@ -37,6 +38,12 @@ type AgentStatus struct {
 	AudioActive   bool                  `json:"audio_active"`
 	AuthError     string                `json:"auth_error"`
 	DeviceName    string                `json:"device_name"`
+}
+
+// UpdateInfo décrit une mise à jour disponible annoncée par le serveur.
+type UpdateInfo struct {
+	Version string
+	SHA256  string
 }
 
 // VideoStreamer abstrait l'encodeur vidéo (H.264 / JPEG différentiel).
@@ -237,6 +244,9 @@ type Client struct {
 	onStatus           func(AgentStatus)
 	onAuthFailed       func(string)
 	onRemoteModeChange func(prevMode, newMode string)
+	latestUpdate       UpdateInfo
+	lastNotifiedUpdate string
+	onUpdateAvailable  func(UpdateInfo)
 }
 
 // NewClient construit un client WSS ECHO Desktop avec verrou initial en mode local_only.
@@ -299,6 +309,27 @@ func (c *Client) SetOnRemoteModeChange(fn func(prevMode, newMode string)) {
 	c.mu.Lock()
 	c.onRemoteModeChange = fn
 	c.mu.Unlock()
+}
+
+// SetOnUpdateAvailable enregistre un observateur appelé lorsqu'une version plus récente est annoncée dans ready.
+func (c *Client) SetOnUpdateAvailable(fn func(UpdateInfo)) {
+	c.mu.Lock()
+	c.onUpdateAvailable = fn
+	c.mu.Unlock()
+}
+
+// AvailableUpdate retourne les métadonnées de la dernière mise à jour disponible annoncée par le serveur.
+func (c *Client) AvailableUpdate() UpdateInfo {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.latestUpdate
+}
+
+// Credentials retourne une copie des identifiants stockés utilisés par le client.
+func (c *Client) Credentials() credentials.StoredCredentials {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.creds
 }
 
 func (c *Client) notifyRemoteModeChange(prevMode, newMode string) {
@@ -509,6 +540,13 @@ func (c *Client) runOnce(ctx context.Context, creds credentials.StoredCredential
 		return false, 0
 	}
 
+	latestVerRaw, _ := readyMsg["latest_agent_version"].(string)
+	latestSHARaw, _ := readyMsg["latest_agent_sha256"].(string)
+	latestVer := strings.TrimSpace(latestVerRaw)
+	latestSHA := strings.TrimSpace(latestSHARaw)
+	var updateCb func(UpdateInfo)
+	var updateInfo UpdateInfo
+
 	c.mu.Lock()
 	c.conn = conn
 	c.connected = true
@@ -518,9 +556,23 @@ func (c *Client) runOnce(ctx context.Context, creds credentials.StoredCredential
 	if mid, ok := asInt(readyMsg["monitor_id"]); ok && mid > 0 {
 		c.monitorID = pickDefaultMonitorID(c.monitors, mid)
 	}
+	if installer.IsUpdateAvailable(config.AgentVersion, latestVer) {
+		updateInfo = UpdateInfo{Version: latestVer, SHA256: latestSHA}
+		c.latestUpdate = updateInfo
+		if c.lastNotifiedUpdate != latestVer && c.onUpdateAvailable != nil {
+			c.lastNotifiedUpdate = latestVer
+			updateCb = c.onUpdateAvailable
+		}
+	} else {
+		c.latestUpdate = UpdateInfo{}
+	}
 	c.mu.Unlock()
 
-	c.sendStateSync()
+	if updateCb != nil {
+		go updateCb(updateInfo)
+	}
+
+	c.sendStateSync("remote")
 	c.notifyStatus()
 
 	sessionCtx, cancelSession := context.WithCancel(ctx)
@@ -583,7 +635,7 @@ func extractCloseCode(err error) int {
 	return 0
 }
 
-func (c *Client) sendStateSync() {
+func (c *Client) sendStateSync(source string) {
 	c.mu.Lock()
 	conn := c.conn
 	payload := map[string]any{
@@ -593,6 +645,7 @@ func (c *Client) sendStateSync() {
 		"monitors":       append([]capture.MonitorInfo(nil), c.monitors...),
 		"active_encoder": c.activeEnc,
 		"audio_active":   c.audioActive,
+		"source":         source,
 	}
 	c.mu.Unlock()
 	if conn != nil {
@@ -620,7 +673,7 @@ func (c *Client) currentMode() string {
 	return c.mode
 }
 
-func (c *Client) applyModeTransition(mode string) string {
+func (c *Client) applyModeTransition(mode, source string) string {
 	c.mu.Lock()
 	prevMode := c.mode
 	c.mode = mode
@@ -641,7 +694,7 @@ func (c *Client) applyModeTransition(mode string) string {
 		_ = c.backend.ReleaseAll()
 	}
 
-	c.sendStateSync()
+	c.sendStateSync(source)
 	c.notifyStatus()
 	return prevMode
 }
@@ -687,7 +740,7 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 		c.mu.Lock()
 		c.activeEnc = ""
 		c.mu.Unlock()
-		c.sendStateSync()
+		c.sendStateSync("remote")
 		c.notifyStatus()
 
 	case "frameAck":
@@ -725,7 +778,7 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 
 	case "audio_stop":
 		c.stopAudioStream()
-		c.sendStateSync()
+		c.sendStateSync("remote")
 		c.notifyStatus()
 
 	case "set_mode":
@@ -734,7 +787,7 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 		if !ok {
 			return
 		}
-		prevMode := c.applyModeTransition(norm)
+		prevMode := c.applyModeTransition(norm, "remote")
 		if prevMode != norm {
 			c.notifyRemoteModeChange(prevMode, norm)
 		}
@@ -766,7 +819,7 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 			vs.mu.Unlock()
 			signalNonBlocking(vs.ackWakeCh)
 		}
-		c.sendStateSync()
+		c.sendStateSync("remote")
 		c.notifyStatus()
 
 	case "input":
@@ -817,7 +870,7 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 		c.mu.Lock()
 		c.activeEnc = active
 		c.mu.Unlock()
-		c.sendStateSync()
+		c.sendStateSync("remote")
 		c.notifyStatus()
 
 		ticker := time.NewTicker(50 * time.Millisecond) // 20 fps cible
@@ -844,8 +897,8 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 					continue
 				case <-time.After(1500 * time.Millisecond):
 					vs.mu.Lock()
-					if vs.credit < 1 {
-						vs.credit = 1
+					if vs.credit < 2 {
+						vs.credit = 2
 					}
 					vs.forceKey = true
 					vs.mu.Unlock()
@@ -862,9 +915,6 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 			if !wantH264 {
 				streamer.SetPreferH264(false)
 			}
-			if forceKey {
-				streamer.ForceKeyframe()
-			}
 
 			img, err := c.backend.CaptureMonitor(mon, true)
 			if err == nil && img != nil {
@@ -880,7 +930,7 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 					c.mu.Lock()
 					c.activeEnc = active
 					c.mu.Unlock()
-					c.sendStateSync()
+					c.sendStateSync("remote")
 					c.notifyStatus()
 				}
 				if encErr != nil || (usedEnc == "jpeg" && len(pkt) == 0) {
@@ -929,7 +979,7 @@ func (c *Client) startAudioStream(ctx context.Context, conn *wsConn) {
 		c.audioActive = false
 	}
 	c.mu.Unlock()
-	c.sendStateSync()
+	c.sendStateSync("remote")
 	c.notifyStatus()
 }
 
@@ -1049,7 +1099,7 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 		c.monitorID = pickDefaultMonitorID(mons, c.monitorID)
 		curID := c.monitorID
 		c.mu.Unlock()
-		c.sendStateSync()
+		c.sendStateSync("remote")
 		c.notifyStatus()
 		replyOK(map[string]any{"monitors": mons, "monitor_id": curID})
 
@@ -1076,7 +1126,7 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 			replyErr("invalid_monitor", 400, fmt.Sprintf("Monitor not found: %d", mid))
 			return
 		}
-		c.sendStateSync()
+		c.sendStateSync("remote")
 		c.notifyStatus()
 		replyOK(map[string]any{"monitor_id": mid, "monitors": mons})
 
@@ -1261,7 +1311,7 @@ func (c *Client) streamClipAndReply(
 	}()
 
 	if res == nil || len(res.Data) == 0 {
-		replyErr("clip_empty", 500, "Clip vidéo vide")
+		replyErr("clip_empty", 500, "Empty video clip")
 		return
 	}
 
@@ -1304,12 +1354,12 @@ func (c *Client) SetLocalMode(mode string) {
 	if !ok {
 		return
 	}
-	c.applyModeTransition(norm)
+	c.applyModeTransition(norm, "local")
 }
 
 // TriggerKillSwitch coupe immédiatement les flux, relâche les entrées HID et met l'agent en pause (déconnexion WSS).
 func (c *Client) TriggerKillSwitch() {
-	c.applyModeTransition(config.ModeLocalOnly)
+	c.applyModeTransition(config.ModeLocalOnly, "local")
 	c.SetPaused(true)
 }
 
@@ -1337,7 +1387,7 @@ func (c *Client) SetLocalMonitor(monitorID int) {
 		vs.mu.Unlock()
 		signalNonBlocking(vs.ackWakeCh)
 	}
-	c.sendStateSync()
+	c.sendStateSync("local")
 	c.notifyStatus()
 }
 

@@ -70,7 +70,7 @@ func readIPCState(path string) (IPCState, error) {
 		return IPCState{}, err
 	}
 	if state.Port <= 0 || state.Port > 65535 || state.Nonce == "" {
-		return IPCState{}, errors.New("etat IPC invalide")
+		return IPCState{}, errors.New("invalid IPC state")
 	}
 	return state, nil
 }
@@ -89,7 +89,7 @@ func StartIPCServer(ctx context.Context, onPair func(uri string), onQuit func())
 	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
 	if !ok {
 		_ = ln.Close()
-		return errors.New("adresse TCP IPC invalide")
+		return errors.New("invalid IPC TCP address")
 	}
 
 	ipcPath := config.IPCFilePath()

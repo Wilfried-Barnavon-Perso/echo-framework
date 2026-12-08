@@ -100,11 +100,11 @@ func readBMFFBox(r io.Reader) (string, []byte, error) {
 		}
 		size64 := binary.BigEndian.Uint64(ext[:])
 		if size64 < 16 {
-			return "", nil, fmt.Errorf("taille boîte BMFF 64-bit invalide (%d)", size64)
+			return "", nil, fmt.Errorf("invalid 64-bit BMFF box size (%d)", size64)
 		}
 		maxInt := uint64(^uint(0) >> 1)
 		if size64 > maxInt {
-			return "", nil, fmt.Errorf("boîte BMFF 64-bit trop volumineuse (%d)", size64)
+			return "", nil, fmt.Errorf("64-bit BMFF box too large (%d)", size64)
 		}
 		box := make([]byte, int(size64))
 		copy(box[0:8], hdr[:])
@@ -116,7 +116,7 @@ func readBMFFBox(r io.Reader) (string, []byte, error) {
 	}
 
 	if size32 < 8 {
-		return "", nil, fmt.Errorf("taille boîte BMFF invalide (%d)", size32)
+		return "", nil, fmt.Errorf("invalid BMFF box size (%d)", size32)
 	}
 
 	box := make([]byte, int(size32))
@@ -236,20 +236,20 @@ func startClipRecorder(
 	maxDurationSec float64,
 ) (*ClipRecorder, error) {
 	if captureFn == nil {
-		return nil, errors.New("captureFn requis")
+		return nil, errors.New("captureFn required")
 	}
 
 	ffmpegPath, err := ffmpegbin.FindFFmpeg()
 	if err != nil {
-		return nil, fmt.Errorf("ffmpeg requis pour l'enregistrement clip: %w", err)
+		return nil, fmt.Errorf("ffmpeg required for clip recording: %w", err)
 	}
 
 	img0, err := captureFn()
 	if err != nil || img0 == nil {
 		if err == nil {
-			err = errors.New("image initiale vide")
+			err = errors.New("empty initial image")
 		}
-		return nil, fmt.Errorf("capture initiale clip: %w", err)
+		return nil, fmt.Errorf("initial clip capture failed: %w", err)
 	}
 
 	resized0 := capture.ResizeMaxDim(img0, 1280)
@@ -257,7 +257,7 @@ func startClipRecorder(
 	w := b0.Dx() &^ 1
 	h := b0.Dy() &^ 1
 	if w < 2 || h < 2 {
-		return nil, errors.New("dimensions vidéo clip invalides")
+		return nil, errors.New("invalid clip video dimensions")
 	}
 
 	clampedFPS := ClampObserveFPS(fps)
@@ -297,7 +297,7 @@ func startClipRecorder(
 				case audioCh <- cp:
 					return nil
 				case <-r.audioStopCh:
-					return errors.New("flux audio arrêté")
+					return errors.New("audio stream stopped")
 				case <-runCtx.Done():
 					return runCtx.Err()
 				}
@@ -376,7 +376,7 @@ func startClipRecorder(
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		r.cleanupStartFailure()
-		return nil, fmt.Errorf("démarrage ffmpeg clip: %w", err)
+		return nil, fmt.Errorf("failed to start clip ffmpeg: %w", err)
 	}
 	r.cmd = cmd
 	r.stdin = stdin
@@ -437,7 +437,7 @@ func startClipRecorder(
 	firstRGBA := r.extractFrameBytes(resized0)
 	if _, err := r.stdin.Write(firstRGBA); err != nil {
 		r.Abort()
-		return nil, fmt.Errorf("écriture frame initiale clip: %w", err)
+		return nil, fmt.Errorf("failed to write initial clip frame: %w", err)
 	}
 
 	go r.captureLoop()
@@ -619,16 +619,16 @@ func (r *ClipRecorder) StopAndDrain(tailWaitSec float64) (*ClipResult, error) {
 	r.cancel()
 
 	if aborted {
-		return nil, errors.New("enregistrement clip interrompu")
+		return nil, errors.New("clip recording aborted")
 	}
 	if len(data) == 0 {
 		if fmp4Err != nil {
 			return nil, fmp4Err
 		}
 		if waitErr != nil {
-			return nil, fmt.Errorf("échec ffmpeg clip: %w", waitErr)
+			return nil, fmt.Errorf("clip ffmpeg failed: %w", waitErr)
 		}
-		return nil, errors.New("aucune donnée fMP4 générée")
+		return nil, errors.New("no fMP4 data generated")
 	}
 
 	dur := math.Round(time.Since(r.startedAt).Seconds()*1000) / 1000
@@ -717,7 +717,7 @@ func (m *ClipManager) Start(
 		// Un autre appel concurrent a pris le slot pendant startClipRecorder.
 		m.mu.Unlock()
 		rec.Abort()
-		return errors.New("enregistrement clip supplanté par une requête plus récente")
+		return errors.New("clip recording superseded by newer request")
 	}
 	m.active = rec
 	m.mu.Unlock()
@@ -741,7 +741,7 @@ func (m *ClipManager) Observe(
 	rec := m.active
 	m.mu.Unlock()
 	if rec == nil {
-		return nil, errors.New("enregistrement clip interrompu avant drainage")
+		return nil, errors.New("clip recording aborted before drain")
 	}
 
 	defer func() {
@@ -763,7 +763,7 @@ func (m *ClipManager) Stop(tailWaitSec float64) (*ClipResult, error) {
 	m.mu.Unlock()
 
 	if rec == nil {
-		return nil, errors.New("aucun enregistrement actif")
+		return nil, errors.New("no active recording")
 	}
 	return rec.StopAndDrain(tailWaitSec)
 }

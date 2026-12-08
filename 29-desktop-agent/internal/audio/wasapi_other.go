@@ -10,7 +10,7 @@ import (
 	"errors"
 )
 
-var errAudioWindowsOnly = errors.New("capture audio WASAPI disponible uniquement sous Windows")
+var errAudioWindowsOnly = errors.New("WASAPI audio capture is only supported on Windows")
 
 // LoopbackPCMStream est un stub hors Windows.
 type LoopbackPCMStream struct{}

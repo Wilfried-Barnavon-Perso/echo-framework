@@ -4,11 +4,12 @@
 """
 title: ECHO V6 Desktop Router
 author: Wilfried BARNAVON
-version: 6.41.0.1
+version: 6.41.2.1
 description: Routeur FastAPI souverain pour ECHO Remote Desktop (/echo/v1/desktop).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.2.1: Endpoint GET /agent/download (Bearer ecd_v1), métadonnées latest_agent_* dans ready et distinction remote_sync/state_sync.
 # 6.41.0.1: Propagation chat_id sur PATCH /devices/{id}/mode et exposition bound_chat_id dans _merge_device_view.
 # 6.39.6.1: Validation Pydantic des 5 modes canoniques, normalisation legacy et fermeture WS 4023 sur local_only.
 # 6.38.2.2: Rafraîchissement horaire de last_seen_at sur session WSS continue via DESKTOP_TOUCH_INTERVAL_SEC.
@@ -514,6 +515,37 @@ async def exchange_desktop_agent_pairing(payload: AgentExchangeRequest, request:
     return {**exchanged, "ws_url": ws_url}
 
 
+@router.get("/agent/download")
+async def download_desktop_agent_update(request: Request):
+    auth_header = (request.headers.get("authorization") or "").strip()
+    if not auth_header.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Missing agent bearer token")
+    token = auth_header[7:].strip()
+    parsed = parse_desktop_prefixed_secret(token, DESKTOP_TOKEN_PREFIX)
+    if not parsed:
+        raise HTTPException(status_code=401, detail="Invalid agent token")
+    safe_uid = parsed[0]
+    sm = EchoStateManager(user_id=safe_uid, chat_id=None)
+    dev = sm.verify_desktop_device_token(token)
+    if not dev:
+        raise HTTPException(status_code=401, detail="Invalid or revoked agent token")
+
+    installer_path = _resolve_installer_path()
+    if installer_path is None:
+        raise HTTPException(status_code=404, detail="Installer unavailable")
+
+    info = _compute_client_info()
+    return FileResponse(
+        str(installer_path),
+        media_type="application/octet-stream",
+        filename=DESKTOP_INSTALLER_FILENAME,
+        headers={
+            "X-Checksum-SHA256": info.get("sha256") or "",
+            "X-Agent-Version": str(info.get("version") or ""),
+        },
+    )
+
+
 @router.websocket("/agent/connect")
 async def ws_desktop_agent_connect(websocket: WebSocket):
     await websocket.accept()
@@ -571,6 +603,7 @@ async def ws_desktop_agent_connect(websocket: WebSocket):
         encoders=hello.get("encoders"),
     )
 
+    client_info = _compute_client_info()
     await hub.send_agent_json(
         session,
         {
@@ -579,6 +612,8 @@ async def ws_desktop_agent_connect(websocket: WebSocket):
             "mode": session.mode,
             "monitor_id": session.monitor_id,
             "heartbeat_sec": DESKTOP_HEARTBEAT_SEC,
+            "latest_agent_version": str(client_info.get("version") or "") if client_info.get("available") else "",
+            "latest_agent_sha256": str(client_info.get("sha256") or "") if client_info.get("available") else "",
         },
     )
     await _broadcast_wm(safe_uid, _merge_device_view(dev, session.to_live_dict()), "connected")
@@ -614,7 +649,8 @@ async def ws_desktop_agent_connect(websocket: WebSocket):
                 if isinstance(msg, dict):
                     sync_live = await hub.handle_agent_message(session, msg)
                     if sync_live is not None:
-                        await _broadcast_wm(safe_uid, _merge_device_view(dev, sync_live), "state_sync")
+                        ws_action = "remote_sync" if msg.get("source") == "remote" else "state_sync"
+                        await _broadcast_wm(safe_uid, _merge_device_view(dev, sync_live), ws_action)
     except WebSocketDisconnect:
         pass
     except Exception as exc:

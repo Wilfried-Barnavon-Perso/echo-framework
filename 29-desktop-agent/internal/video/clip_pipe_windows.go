@@ -30,12 +30,12 @@ type audioNamedPipe struct {
 func newAudioNamedPipe() (*audioNamedPipe, error) {
 	var rnd [8]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
-		return nil, fmt.Errorf("génération nom pipe audio: %w", err)
+		return nil, fmt.Errorf("failed to generate audio pipe name: %w", err)
 	}
 	pipePath := `\\.\pipe\echo-desktop-audio-` + hex.EncodeToString(rnd[:])
 	namePtr, err := windows.UTF16PtrFromString(pipePath)
 	if err != nil {
-		return nil, fmt.Errorf("conversion UTF-16 pipe audio: %w", err)
+		return nil, fmt.Errorf("failed to convert audio pipe name to UTF-16: %w", err)
 	}
 
 	h, err := windows.CreateNamedPipe(
@@ -81,11 +81,11 @@ func (p *audioNamedPipe) Path() string {
 
 func (p *audioNamedPipe) Write(data []byte) (int, error) {
 	if p == nil {
-		return 0, errors.New("named pipe audio nil")
+		return 0, errors.New("nil audio named pipe")
 	}
 	select {
 	case <-p.closedCh:
-		return 0, errors.New("named pipe audio fermé")
+		return 0, errors.New("audio named pipe closed")
 	case <-p.connectedCh:
 	}
 	if p.connectErr != nil {
@@ -96,7 +96,7 @@ func (p *audioNamedPipe) Write(data []byte) (int, error) {
 	for written < len(data) {
 		select {
 		case <-p.closedCh:
-			return written, errors.New("named pipe audio fermé")
+			return written, errors.New("audio named pipe closed")
 		default:
 		}
 		var n uint32

@@ -14,10 +14,12 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -80,6 +82,7 @@ const (
 	cmdAutoStart        = 1008
 	cmdQuit             = 1009
 	cmdUninstall        = 1010
+	cmdInstallUpdate    = 1011
 	cmdMonitorBase      = 2000
 )
 
@@ -204,6 +207,7 @@ type trayRuntime struct {
 	iconEmerald        uintptr
 	mu                 sync.Mutex
 	uninstalling       bool
+	updating           bool
 	pendingBalloonTit  string
 	pendingBalloonMsg  string
 	pendingBalloonFlag uint32
@@ -364,16 +368,16 @@ func (tr *trayRuntime) pickIconAndTip(st protocol.AgentStatus) (uintptr, string)
 		devName = "ECHO Desktop"
 	}
 	if st.AuthError == "expired" {
-		return tr.iconGray, fmt.Sprintf("%s — Jeton expiré (ré-appairage requis)", devName)
+		return tr.iconGray, fmt.Sprintf("%s — Token expired (re-pairing required)", devName)
 	}
 	if st.AuthError == "revoked" {
-		return tr.iconGray, fmt.Sprintf("%s — Appareil révoqué", devName)
+		return tr.iconGray, fmt.Sprintf("%s — Device revoked", devName)
 	}
 	if st.Paused || !st.Connected {
 		if st.Paused {
-			return tr.iconGray, fmt.Sprintf("%s — En pause", devName)
+			return tr.iconGray, fmt.Sprintf("%s — Paused", devName)
 		}
-		return tr.iconGray, fmt.Sprintf("%s — Déconnecté", devName)
+		return tr.iconGray, fmt.Sprintf("%s — Disconnected", devName)
 	}
 	label := config.ModeLabel(st.Mode)
 	switch st.Mode {
@@ -445,27 +449,40 @@ func (tr *trayRuntime) showContextMenu() {
 	}
 	defer procDestroyMenu.Call(hMenu)
 
-	stateLabel := "Déconnecté"
+	stateLabel := "Disconnected"
 	if st.AuthError == "expired" {
-		stateLabel = "Jeton expiré"
+		stateLabel = "Token expired"
 	} else if st.AuthError == "revoked" {
-		stateLabel = "Révoqué"
+		stateLabel = "Revoked"
 	} else if st.Paused {
-		stateLabel = "En pause"
+		stateLabel = "Paused"
 	} else if st.Connected {
-		stateLabel = "Connecté"
+		stateLabel = "Connected"
 	}
 	devLabel := st.DeviceName
 	if devLabel == "" {
-		devLabel = "Appareil"
+		devLabel = "Device"
 	}
 	appendMenuStr(hMenu, mfString|mfGrayed, 0, fmt.Sprintf("ECHO Desktop — %s (%s)", devLabel, stateLabel))
 	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
 
-	if st.Paused || !st.Connected {
-		appendMenuStr(hMenu, mfString, cmdTogglePause, "Connecter")
+	upd := tr.client.AvailableUpdate()
+	if upd.Version != "" {
+		tr.mu.Lock()
+		isUpdating := tr.updating
+		tr.mu.Unlock()
+		if isUpdating {
+			appendMenuStr(hMenu, mfString|mfGrayed, 0, fmt.Sprintf("Updating to v%s…", upd.Version))
+		} else {
+			appendMenuStr(hMenu, mfString, cmdInstallUpdate, fmt.Sprintf("Install update (v%s)…", upd.Version))
+		}
+		_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
+	}
+
+	if st.Paused {
+		appendMenuStr(hMenu, mfString, cmdTogglePause, "Connect")
 	} else {
-		appendMenuStr(hMenu, mfString, cmdTogglePause, "Déconnecter (Pause)")
+		appendMenuStr(hMenu, mfString, cmdTogglePause, "Disconnect (Pause)")
 	}
 
 	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
@@ -495,7 +512,7 @@ func (tr *trayRuntime) showContextMenu() {
 	hMonMenu, _, _ := procCreatePopupMenu.Call()
 	if hMonMenu != 0 {
 		if len(st.Monitors) == 0 {
-			appendMenuStr(hMonMenu, mfString|mfGrayed, 0, "Aucun écran détecté")
+			appendMenuStr(hMonMenu, mfString|mfGrayed, 0, "No display detected")
 		} else {
 			for _, m := range st.Monitors {
 				mFlags := uint32(mfString)
@@ -506,22 +523,22 @@ func (tr *trayRuntime) showContextMenu() {
 				appendMenuStr(hMonMenu, mFlags, uintptr(cmdMonitorBase+m.ID), label)
 			}
 		}
-		appendMenuStr(hMenu, mfPopup, hMonMenu, "Écran actif")
+		appendMenuStr(hMenu, mfPopup, hMonMenu, "Active Monitor")
 	}
 
 	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
-	appendMenuStr(hMenu, mfString, cmdPairDialog, "Appairer / Ré-appairer…")
+	appendMenuStr(hMenu, mfString, cmdPairDialog, "Pair / Re-pair…")
 
 	autoFlags := uint32(mfString)
 	if installer.IsAutoStartEnabled() {
 		autoFlags |= mfChecked
 	}
-	appendMenuStr(hMenu, autoFlags, cmdAutoStart, "Démarrer avec Windows")
+	appendMenuStr(hMenu, autoFlags, cmdAutoStart, "Start with Windows")
 
 	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
-	appendMenuStr(hMenu, mfString, cmdUninstall, "Désinstaller ECHO Desktop Agent…")
+	appendMenuStr(hMenu, mfString, cmdUninstall, "Uninstall ECHO Desktop Agent…")
 	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
-	appendMenuStr(hMenu, mfString, cmdQuit, "Quitter")
+	appendMenuStr(hMenu, mfString, cmdQuit, "Quit")
 
 	var pt point
 	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -561,12 +578,71 @@ func (tr *trayRuntime) handleMenuCommand(id int) {
 		_ = installer.SetAutoStart(!installer.IsAutoStartEnabled())
 	case cmdUninstall:
 		go tr.confirmAndUninstall()
+	case cmdInstallUpdate:
+		go tr.handleInstallUpdate()
 	case cmdQuit:
 		_, _, _ = procPostQuitMessage.Call(0)
 	default:
 		if id > cmdMonitorBase {
 			tr.client.SetLocalMonitor(id - cmdMonitorBase)
 		}
+	}
+}
+
+func (tr *trayRuntime) handleInstallUpdate() {
+	tr.mu.Lock()
+	if tr.updating {
+		tr.mu.Unlock()
+		return
+	}
+	tr.updating = true
+	tr.mu.Unlock()
+
+	resetUpdating := func() {
+		tr.mu.Lock()
+		tr.updating = false
+		tr.mu.Unlock()
+		if tr.hwnd != 0 {
+			_, _, _ = procPostMessageW.Call(tr.hwnd, wmUpdateTray, 0, 0)
+		}
+	}
+
+	upd := tr.client.AvailableUpdate()
+	if upd.Version == "" {
+		resetUpdating()
+		return
+	}
+
+	creds := tr.client.Credentials()
+	downloadURL, err := installer.BuildAgentDownloadURL(creds.WSURL)
+	if err != nil {
+		resetUpdating()
+		tr.postBalloon("ECHO Desktop — Update failed", err.Error(), niifWarn)
+		return
+	}
+
+	tmpPath := filepath.Join(config.InstallDir(), fmt.Sprintf("EchoDesktopAgent.exe.new.%d", os.Getpid()))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	if _, err := installer.DownloadAndVerifyUpdate(ctx, downloadURL, creds.Token, upd.SHA256, tmpPath); err != nil {
+		resetUpdating()
+		tr.postBalloon("ECHO Desktop — Update failed", err.Error(), niifWarn)
+		return
+	}
+
+	tr.client.SetPaused(true)
+	time.Sleep(150 * time.Millisecond)
+
+	if err := installer.ApplySelfUpdate(tmpPath, upd.Version); err != nil {
+		tr.client.SetPaused(false)
+		resetUpdating()
+		tr.postBalloon("ECHO Desktop — Update failed", err.Error(), niifWarn)
+		return
+	}
+
+	if tr.hwnd != 0 {
+		_, _, _ = procPostMessageW.Call(tr.hwnd, wmDoQuit, 0, 0)
 	}
 }
 
@@ -594,8 +670,8 @@ func (tr *trayRuntime) confirmAndUninstall() {
 		idYes          = 6
 	)
 
-	msgPtr, _ := windows.UTF16PtrFromString("Voulez-vous vraiment désinstaller ECHO Desktop Agent ?\n\nCette action supprimera l'application, ses identifiants locaux et ses entrées système.")
-	titlePtr, _ := windows.UTF16PtrFromString("Désinstaller ECHO Desktop Agent")
+	msgPtr, _ := windows.UTF16PtrFromString("Are you sure you want to uninstall ECHO Desktop Agent?\n\nThis will remove the application, local credentials, and system entries.")
+	titlePtr, _ := windows.UTF16PtrFromString("Uninstall ECHO Desktop Agent")
 	ret, _, _ := procMessageBoxW.Call(
 		0,
 		uintptr(unsafe.Pointer(msgPtr)),
@@ -607,8 +683,8 @@ func (tr *trayRuntime) confirmAndUninstall() {
 	}
 
 	if err := installer.UninstallFromRunningInstance(); err != nil {
-		errPtr, _ := windows.UTF16PtrFromString(fmt.Sprintf("Échec de la désinstallation : %v", err))
-		errTitPtr, _ := windows.UTF16PtrFromString("ECHO Desktop Agent — Erreur")
+		errPtr, _ := windows.UTF16PtrFromString(fmt.Sprintf("Uninstall failed: %v", err))
+		errTitPtr, _ := windows.UTF16PtrFromString("ECHO Desktop Agent — Error")
 		_, _, _ = procMessageBoxW.Call(
 			0,
 			uintptr(unsafe.Pointer(errPtr)),
@@ -635,7 +711,7 @@ func (tr *trayRuntime) openPairPrompt() {
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $form = New-Object System.Windows.Forms.Form
-$form.Text = 'ECHO Desktop Agent — Appairage'
+$form.Text = 'ECHO Desktop Agent — Pairing'
 $form.Size = New-Object System.Drawing.Size(520, 235)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedDialog'
@@ -647,13 +723,13 @@ $form.TopMost = $true
 $lbl = New-Object System.Windows.Forms.Label
 $lbl.Location = New-Object System.Drawing.Point(14, 14)
 $lbl.Size = New-Object System.Drawing.Size(480, 34)
-$lbl.Text = "Collez le lien echo-desktop://pair?... ou saisissez l'URL du serveur (appairage) et le code ecp_v1 :"
+$lbl.Text = "Paste the echo-desktop://pair?... link or enter the server pairing URL and ecp_v1 code:"
 $form.Controls.Add($lbl)
 
 $lblUri = New-Object System.Windows.Forms.Label
 $lblUri.Location = New-Object System.Drawing.Point(14, 52)
 $lblUri.Size = New-Object System.Drawing.Size(175, 20)
-$lblUri.Text = 'Lien echo-desktop:// ou URL serveur :'
+$lblUri.Text = 'echo-desktop:// link or server URL:'
 $form.Controls.Add($lblUri)
 
 $tbMain = New-Object System.Windows.Forms.TextBox
@@ -664,7 +740,7 @@ $form.Controls.Add($tbMain)
 $lblCode = New-Object System.Windows.Forms.Label
 $lblCode.Location = New-Object System.Drawing.Point(14, 86)
 $lblCode.Size = New-Object System.Drawing.Size(175, 20)
-$lblCode.Text = 'Code (si URL seule) :'
+$lblCode.Text = 'Code (if URL only):'
 $form.Controls.Add($lblCode)
 
 $tbCode = New-Object System.Windows.Forms.TextBox
@@ -675,7 +751,7 @@ $form.Controls.Add($tbCode)
 $btnOk = New-Object System.Windows.Forms.Button
 $btnOk.Location = New-Object System.Drawing.Point(315, 134)
 $btnOk.Size = New-Object System.Drawing.Size(84, 28)
-$btnOk.Text = 'Appairer'
+$btnOk.Text = 'Pair'
 $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
 $form.AcceptButton = $btnOk
 $form.Controls.Add($btnOk)
@@ -683,7 +759,7 @@ $form.Controls.Add($btnOk)
 $btnCancel = New-Object System.Windows.Forms.Button
 $btnCancel.Location = New-Object System.Drawing.Point(406, 134)
 $btnCancel.Size = New-Object System.Drawing.Size(84, 28)
-$btnCancel.Text = 'Annuler'
+$btnCancel.Text = 'Cancel'
 $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
 $form.CancelButton = $btnCancel
 $form.Controls.Add($btnCancel)
@@ -713,10 +789,10 @@ if ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 		return
 	}
 	if err := tr.onPairInput(raw); err != nil {
-		tr.postBalloon("Appairage ECHO échoué", err.Error(), niifWarn)
+		tr.postBalloon("ECHO pairing failed", err.Error(), niifWarn)
 		return
 	}
-	tr.postBalloon("ECHO Desktop Agent", "Appareil appairé avec succès.", niifInfo)
+	tr.postBalloon("ECHO Desktop Agent", "Device paired successfully.", niifInfo)
 }
 
 var trayWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
@@ -745,7 +821,7 @@ var trayWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, l
 			st := tr.client.Status()
 			if !st.Paused && st.Mode != config.ModeLocalOnly {
 				tr.client.TriggerKillSwitch()
-				tr.showBalloon("Kill-Switch activé", "Agent mis en pause (déconnecté). Reprenez la connexion depuis le Tray pour reconnecter.", niifInfo)
+				tr.showBalloon("Kill-Switch activated", "Agent paused (disconnected). Resume connection from the Tray menu to reconnect.", niifInfo)
 			} else {
 				tr.showContextMenu()
 			}
@@ -754,7 +830,7 @@ var trayWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, l
 	case wmHotKey:
 		if wParam == hotkeyKillSwitchID {
 			tr.client.TriggerKillSwitch()
-			tr.showBalloon("Kill-Switch (Ctrl+Alt+Shift+P)", "Agent mis en pause (déconnecté). Reprenez la connexion depuis le Tray pour reconnecter.", niifInfo)
+			tr.showBalloon("Kill-Switch (Ctrl+Alt+Shift+P)", "Agent paused (disconnected). Resume connection from the Tray menu to reconnect.", niifInfo)
 			return 0
 		}
 	case wmUpdateTray:
@@ -842,7 +918,7 @@ func Run(ctx context.Context, client *protocol.Client, onPairInput func(input st
 		0, 0, hInst, 0,
 	)
 	if hwnd == 0 {
-		return fmt.Errorf("CreateWindowExW tray échoué: %w", callErr)
+		return fmt.Errorf("CreateWindowExW tray failed: %w", callErr)
 	}
 	tr.hwnd = hwnd
 	defer procDestroyWindow.Call(hwnd)
@@ -868,11 +944,11 @@ func Run(ctx context.Context, client *protocol.Client, onPairInput func(input st
 		func(reason string) {
 			switch reason {
 			case "expired":
-				tr.postBalloon("ECHO Desktop — Jeton expiré", "Inactivité > 90 jours. Cliquez sur « Appairer / Ré-appairer… ».", niifWarn)
+				tr.postBalloon("ECHO Desktop — Token expired", "Inactive > 90 days. Click \"Pair / Re-pair…\".", niifWarn)
 			case "revoked":
-				tr.postBalloon("ECHO Desktop — Appareil révoqué", "Cet appareil a été révoqué depuis ECHO.", niifWarn)
+				tr.postBalloon("ECHO Desktop — Device revoked", "This device has been revoked from ECHO.", niifWarn)
 			case "replaced":
-				tr.postBalloon("ECHO Desktop — Session remplacée", "Une autre instance a pris la main (agent mis en pause).", niifWarn)
+				tr.postBalloon("ECHO Desktop — Session replaced", "Another instance took over (agent paused).", niifWarn)
 			}
 		},
 	)
@@ -882,11 +958,40 @@ func Run(ctx context.Context, client *protocol.Client, onPairInput func(input st
 			flags = niifWarn
 		}
 		tr.postBalloon(
-			"ECHO Desktop — Mode modifié",
-			fmt.Sprintf("Nouveau mode activé depuis ECHO : %s.", config.ModeLabel(newMode)),
+			"ECHO Desktop — Mode changed",
+			fmt.Sprintf("New mode enabled from ECHO: %s.", config.ModeLabel(newMode)),
 			flags,
 		)
 	})
+
+	var notifiedVerMu sync.Mutex
+	notifiedVer := ""
+	notifyUpdate := func(upd protocol.UpdateInfo) {
+		if upd.Version == "" {
+			return
+		}
+		notifiedVerMu.Lock()
+		already := notifiedVer == upd.Version
+		if !already {
+			notifiedVer = upd.Version
+		}
+		notifiedVerMu.Unlock()
+		if already {
+			return
+		}
+		if tr.hwnd != 0 {
+			_, _, _ = procPostMessageW.Call(tr.hwnd, wmUpdateTray, 0, 0)
+		}
+		tr.postBalloon(
+			"ECHO Desktop — Update available",
+			fmt.Sprintf("Version %s is available. Open the tray menu to install it.", upd.Version),
+			niifInfo,
+		)
+	}
+	client.SetOnUpdateAvailable(notifyUpdate)
+	if upd := client.AvailableUpdate(); upd.Version != "" {
+		notifyUpdate(upd)
+	}
 
 	go func() {
 		<-ctx.Done()

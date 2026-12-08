@@ -104,10 +104,10 @@ func SplitAnnexBNALs(data []byte) [][]byte {
 // BuildAVCCConfig construit un descripteur AVCDecoderConfigurationRecord (avcC) à partir de SPS et PPS.
 func BuildAVCCConfig(sps, pps []byte) ([]byte, error) {
 	if len(sps) < 4 || len(pps) < 1 {
-		return nil, errors.New("SPS ou PPS invalide pour avcC")
+		return nil, errors.New("invalid SPS or PPS for avcC")
 	}
 	if len(sps) > 65535 || len(pps) > 65535 {
-		return nil, errors.New("SPS ou PPS trop volumineux")
+		return nil, errors.New("SPS or PPS too large")
 	}
 	out := make([]byte, 0, 11+len(sps)+len(pps))
 	out = append(out,

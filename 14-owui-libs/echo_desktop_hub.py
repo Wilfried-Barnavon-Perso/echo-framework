@@ -4,11 +4,12 @@
 """
 title: ECHO Desktop Hub
 author: ECHO Framework
-version: 6.41.0.1
+version: 6.41.2.1
 description: Hub WSS multiplexé in-memory pour les agents ECHO Remote Desktop (B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.2.1: Envoi set_mode avant stream_stop/audio_stop en local_only pour prévenir les state_sync périmés.
 # 6.41.0.1: Bail exclusif bound_chat_id (423 desktop_bound_to_other_chat) et timeout non-bloquant 0.25s sur send_bytes vidéo/audio.
 # 6.39.6.1: Matrice 5 modes (local_only/4023, user_control HID), canal 0x03 fMP4 (<= 30 MiB), observe_clip/record_*, retrait capture_audio.
 # 6.38.2.1: Création du Hub WSS multiplexé in-memory (DesktopAgentSession, EchoDesktopHub, contrôle 3 modes).
@@ -493,6 +494,8 @@ class EchoDesktopHub:
             clean_cid = str(chat_id or "").strip()
             if clean_cid:
                 session.bound_chat_id = clean_cid
+        had_video = False
+        had_audio = False
         if mode == DESKTOP_MODE_LOCAL_ONLY:
             had_video = bool(session.video_subscribers)
             had_audio = bool(session.audio_subscribers) or session.audio_active
@@ -514,17 +517,17 @@ class EchoDesktopHub:
                 if isinstance(buf, bytearray):
                     buf.clear()
             session.pending_clip_buffers.clear()
-            if had_video:
-                try:
-                    await self.send_agent_json(session, {"type": "stream_stop"})
-                except Exception:
-                    pass
-            if had_audio:
-                try:
-                    await self.send_agent_json(session, {"type": "audio_stop"})
-                except Exception:
-                    pass
         await self.send_agent_json(session, {"type": "set_mode", "mode": mode})
+        if had_video:
+            try:
+                await self.send_agent_json(session, {"type": "stream_stop"})
+            except Exception:
+                pass
+        if had_audio:
+            try:
+                await self.send_agent_json(session, {"type": "audio_stop"})
+            except Exception:
+                pass
         return session.to_live_dict()
 
     async def select_monitor(self, user_id: str, device_id: str, monitor_id: int) -> Dict[str, Any]:

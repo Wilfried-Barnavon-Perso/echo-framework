@@ -40,7 +40,7 @@ func makeBlob(data []byte) dataBlob {
 // Protect chiffre des octets pour l'utilisateur Windows courant via DPAPI.
 func Protect(plain []byte) ([]byte, error) {
 	if len(plain) == 0 {
-		return nil, errors.New("données vides à chiffrer")
+		return nil, errors.New("empty data to protect")
 	}
 	inBlob := makeBlob(plain)
 	var outBlob dataBlob
@@ -67,7 +67,7 @@ func Protect(plain []byte) ([]byte, error) {
 // Unprotect déchiffre des octets protégés par DPAPI pour l'utilisateur courant.
 func Unprotect(cipher []byte) ([]byte, error) {
 	if len(cipher) == 0 {
-		return nil, errors.New("données chiffrées vides")
+		return nil, errors.New("empty encrypted data")
 	}
 	inBlob := makeBlob(cipher)
 	var outBlob dataBlob

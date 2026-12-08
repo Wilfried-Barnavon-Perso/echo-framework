@@ -36,7 +36,7 @@ func EnsureExtracted() (string, error) {
 
 func extractEmbeddedTo(targetPath, shaPath string, gzData []byte) (string, error) {
 	if len(gzData) == 0 {
-		return "", errors.New("ffmpeg embarqué indisponible")
+		return "", errors.New("embedded ffmpeg unavailable")
 	}
 
 	sum := sha256.Sum256(gzData)
@@ -51,12 +51,12 @@ func extractEmbeddedTo(targetPath, shaPath string, gzData []byte) (string, error
 	}
 
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
-		return "", fmt.Errorf("création dossier ffmpeg: %w", err)
+		return "", fmt.Errorf("failed to create ffmpeg directory: %w", err)
 	}
 
 	gr, err := gzip.NewReader(bytes.NewReader(gzData))
 	if err != nil {
-		return "", fmt.Errorf("ouverture flux gzip ffmpeg: %w", err)
+		return "", fmt.Errorf("failed to open ffmpeg gzip stream: %w", err)
 	}
 
 	tmpPath := targetPath + ".tmp"
@@ -70,43 +70,43 @@ func extractEmbeddedTo(targetPath, shaPath string, gzData []byte) (string, error
 	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
 		_ = gr.Close()
-		return "", fmt.Errorf("création fichier temporaire ffmpeg: %w", err)
+		return "", fmt.Errorf("failed to create temporary ffmpeg file: %w", err)
 	}
 
 	if _, err := io.Copy(out, gr); err != nil {
 		_ = out.Close()
 		_ = gr.Close()
-		return "", fmt.Errorf("décompression ffmpeg: %w", err)
+		return "", fmt.Errorf("failed to decompress ffmpeg: %w", err)
 	}
 	if err := gr.Close(); err != nil {
 		_ = out.Close()
-		return "", fmt.Errorf("clôture flux gzip ffmpeg: %w", err)
+		return "", fmt.Errorf("failed to close ffmpeg gzip stream: %w", err)
 	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
-		return "", fmt.Errorf("synchronisation disque ffmpeg: %w", err)
+		return "", fmt.Errorf("failed to sync ffmpeg to disk: %w", err)
 	}
 	if err := out.Close(); err != nil {
-		return "", fmt.Errorf("fermeture fichier temporaire ffmpeg: %w", err)
+		return "", fmt.Errorf("failed to close temporary ffmpeg file: %w", err)
 	}
 
 	if err := os.Rename(tmpPath, targetPath); err != nil {
 		// Sous Windows, Rename échoue si la destination existe déjà.
 		if _, statErr := os.Stat(targetPath); statErr == nil {
 			if rmErr := os.Remove(targetPath); rmErr != nil {
-				return "", fmt.Errorf("suppression ancien ffmpeg: %w", rmErr)
+				return "", fmt.Errorf("failed to remove previous ffmpeg: %w", rmErr)
 			}
 			if retryErr := os.Rename(tmpPath, targetPath); retryErr != nil {
-				return "", fmt.Errorf("remplacement ffmpeg: %w", retryErr)
+				return "", fmt.Errorf("failed to replace ffmpeg: %w", retryErr)
 			}
 		} else {
-			return "", fmt.Errorf("renommage ffmpeg: %w", err)
+			return "", fmt.Errorf("failed to rename ffmpeg: %w", err)
 		}
 	}
 	cleanupTmp = false
 
 	if err := os.WriteFile(shaPath, []byte(expectedHash+"\n"), 0o644); err != nil {
-		return "", fmt.Errorf("écriture marqueur sha256 ffmpeg: %w", err)
+		return "", fmt.Errorf("failed to write ffmpeg sha256 marker: %w", err)
 	}
 
 	return targetPath, nil
@@ -155,7 +155,7 @@ func findFFmpegWith(
 		}
 	}
 
-	return "", errors.New("ffmpeg introuvable (embarqué, local, adjacent ou PATH)")
+	return "", errors.New("ffmpeg not found (embedded, local, adjacent, or PATH)")
 }
 
 func isNonEmptyFile(path string) bool {

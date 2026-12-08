@@ -66,7 +66,7 @@ func validateHTTPURL(raw string) error {
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if (scheme != "http" && scheme != "https") || u.Host == "" {
-		return errors.New("URL HTTP/HTTPS invalide")
+		return errors.New("invalid HTTP/HTTPS URL")
 	}
 	return nil
 }
@@ -74,10 +74,10 @@ func validateHTTPURL(raw string) error {
 func validatePairingPayload(p *PairingPayload) error {
 	p.normalize()
 	if err := validateHTTPURL(p.ExchangeURL); err != nil {
-		return fmt.Errorf("exchange_url invalide: %w", err)
+		return fmt.Errorf("invalid exchange_url: %w", err)
 	}
 	if !strings.HasPrefix(p.PairingCode, "ecp_v1.") {
-		return errors.New("pairing_code invalide (préfixe ecp_v1. requis)")
+		return errors.New("invalid pairing_code (ecp_v1. prefix required)")
 	}
 	return nil
 }
@@ -87,15 +87,15 @@ func ParsePairURI(raw string) (PairingPayload, error) {
 	trimmed := strings.TrimSpace(raw)
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return PairingPayload{}, fmt.Errorf("URI d'appairage invalide: %w", err)
+		return PairingPayload{}, fmt.Errorf("invalid pairing URI: %w", err)
 	}
 	if !strings.EqualFold(u.Scheme, config.PairURIScheme) {
-		return PairingPayload{}, fmt.Errorf("schéma URI invalide: %s", u.Scheme)
+		return PairingPayload{}, fmt.Errorf("invalid URI scheme: %s", u.Scheme)
 	}
 	host := strings.ToLower(strings.Trim(u.Host, "/"))
 	path := strings.ToLower(strings.Trim(u.Path, "/"))
 	if host != "pair" && !(host == "" && path == "pair") {
-		return PairingPayload{}, fmt.Errorf("action URI inconnue: host=%q path=%q", u.Host, u.Path)
+		return PairingPayload{}, fmt.Errorf("unknown URI action: host=%q path=%q", u.Host, u.Path)
 	}
 
 	q := u.Query()
@@ -125,7 +125,7 @@ func LoadPairingFile(path string) (PairingPayload, error) {
 	}
 	var payload PairingPayload
 	if err := json.Unmarshal(data, &payload); err != nil {
-		return PairingPayload{}, fmt.Errorf("JSON echo-pairing.json invalide: %w", err)
+		return PairingPayload{}, fmt.Errorf("invalid echo-pairing.json: %w", err)
 	}
 	if err := validatePairingPayload(&payload); err != nil {
 		return PairingPayload{}, err
@@ -213,13 +213,13 @@ func ExchangePairingCode(ctx context.Context, payload PairingPayload, osInfo str
 	client := &http.Client{Timeout: exchangeTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
-		return StoredCredentials{}, fmt.Errorf("échec de connexion au serveur ECHO: %w", err)
+		return StoredCredentials{}, fmt.Errorf("failed to connect to ECHO server: %w", err)
 	}
 	defer resp.Body.Close()
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return StoredCredentials{}, fmt.Errorf("lecture réponse HTTP %d impossible: %w", resp.StatusCode, err)
+		return StoredCredentials{}, fmt.Errorf("failed to read HTTP %d response: %w", resp.StatusCode, err)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -231,7 +231,7 @@ func ExchangePairingCode(ctx context.Context, payload PairingPayload, osInfo str
 		if detail == "" {
 			detail = strings.TrimSpace(string(bodyBytes))
 		}
-		return StoredCredentials{}, fmt.Errorf("échec appairage (HTTP %d): %s", resp.StatusCode, detail)
+		return StoredCredentials{}, fmt.Errorf("pairing failed (HTTP %d): %s", resp.StatusCode, detail)
 	}
 
 	var okPayload struct {
@@ -242,10 +242,10 @@ func ExchangePairingCode(ctx context.Context, payload PairingPayload, osInfo str
 		WSURL      string `json:"ws_url"`
 	}
 	if err := json.Unmarshal(bodyBytes, &okPayload); err != nil {
-		return StoredCredentials{}, fmt.Errorf("réponse d'échange invalide: %w", err)
+		return StoredCredentials{}, fmt.Errorf("invalid exchange response: %w", err)
 	}
 	if strings.TrimSpace(okPayload.DeviceID) == "" || !strings.HasPrefix(strings.TrimSpace(okPayload.Token), "ecd_v1.") {
-		return StoredCredentials{}, errors.New("jeton ou device_id absent de la réponse serveur")
+		return StoredCredentials{}, errors.New("missing token or device_id in server response")
 	}
 
 	wsURL := strings.TrimSpace(okPayload.WSURL)
@@ -256,7 +256,7 @@ func ExchangePairingCode(ctx context.Context, payload PairingPayload, osInfo str
 		wsURL = deriveWSURLFromExchange(payload.ExchangeURL)
 	}
 	if wsURL == "" {
-		return StoredCredentials{}, errors.New("ws_url manquant après échange")
+		return StoredCredentials{}, errors.New("missing ws_url after exchange")
 	}
 
 	devName := strings.TrimSpace(okPayload.Name)
@@ -320,7 +320,7 @@ func LoadCredentials(path string) (StoredCredentials, error) {
 		return StoredCredentials{}, err
 	}
 	if strings.TrimSpace(creds.Token) == "" || strings.TrimSpace(creds.WSURL) == "" {
-		return StoredCredentials{}, errors.New("credentials incomplets")
+		return StoredCredentials{}, errors.New("incomplete credentials")
 	}
 	return creds, nil
 }

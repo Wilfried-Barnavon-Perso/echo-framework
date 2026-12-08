@@ -10,7 +10,7 @@ import (
 	"image"
 )
 
-var errCaptureWindowsOnly = errors.New("capture écran GDI disponible uniquement sous Windows")
+var errCaptureWindowsOnly = errors.New("GDI screen capture is only supported on Windows")
 
 // InitDPIAwareness est sans effet hors Windows.
 func InitDPIAwareness() {}

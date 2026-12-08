@@ -133,3 +133,23 @@ func TestDirtyRectEncoder(t *testing.T) {
 		t.Fatalf("expected dirty tile (128,64,64,64), got (%d,%d,%d,%d)", rx, ry, rrw, rrh)
 	}
 }
+
+func TestBuildH264FFmpegArgsRawvideoNoBufferDisabled(t *testing.T) {
+	args := buildH264FFmpegArgs(1920, 1080, "libx264")
+	joined := make(map[string]bool, len(args))
+	hasRawvideo := false
+	for i, a := range args {
+		joined[a] = true
+		if a == "-f" && i+1 < len(args) && args[i+1] == "rawvideo" {
+			hasRawvideo = true
+		}
+	}
+	if !hasRawvideo {
+		t.Fatalf("expected -f rawvideo in args: %v", args)
+	}
+	for _, forbidden := range []string{"+nobuffer", "-probesize", "-analyzeduration"} {
+		if joined[forbidden] {
+			t.Fatalf("forbidden flag %q present in H.264 rawvideo args: %v", forbidden, args)
+		}
+	}
+}

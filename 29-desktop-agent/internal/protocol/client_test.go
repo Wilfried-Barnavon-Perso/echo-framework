@@ -821,3 +821,172 @@ func TestFrameAckWindowClampedToTwo(t *testing.T) {
 		t.Fatalf("expected frameAck window=1 preserved, got %d", gotLow)
 	}
 }
+
+func TestReadyTriggersUpdateAvailableCallback(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverErr := make(chan error, 1)
+	doneServer := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{
+			"type":                 "ready",
+			"device_id":            "d1",
+			"mode":                 config.ModeLocalOnly,
+			"monitor_id":           1,
+			"latest_agent_version": "9.99.0.1",
+			"latest_agent_sha256":  strings.Repeat("a", 64),
+		})
+		var syncMsg map[string]any
+		if err := conn.ReadJSON(&syncMsg); err != nil {
+			serverErr <- err
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+	}))
+	defer srv.Close()
+
+	updCh := make(chan UpdateInfo, 2)
+	creds := credentials.StoredCredentials{
+		WSURL:      "ws" + strings.TrimPrefix(srv.URL, "http"),
+		DeviceID:   "d1",
+		DeviceName: "PC Update",
+		Token:      "ecd_v1.u1.d1.tok",
+	}
+	client := NewClient(creds, "", &mockBackend{})
+	client.SetOnUpdateAvailable(func(info UpdateInfo) {
+		updCh <- info
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case info := <-updCh:
+		if info.Version != "9.99.0.1" || info.SHA256 != strings.Repeat("a", 64) {
+			t.Fatalf("unexpected UpdateInfo: %+v", info)
+		}
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-time.After(4 * time.Second):
+		t.Fatalf("timeout waiting for onUpdateAvailable callback")
+	}
+
+	gotAvail := client.AvailableUpdate()
+	if gotAvail.Version != "9.99.0.1" || gotAvail.SHA256 != strings.Repeat("a", 64) {
+		t.Fatalf("AvailableUpdate mismatch: %+v", gotAvail)
+	}
+	gotCreds := client.Credentials()
+	if gotCreds.Token != creds.Token || gotCreds.WSURL != creds.WSURL {
+		t.Fatalf("Credentials mismatch: %+v", gotCreds)
+	}
+
+	<-doneServer
+}
+
+func TestStateSyncIncludesSource(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverErr := make(chan error, 1)
+	readyForLocal := make(chan struct{})
+	doneServer := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+		if initSync["source"] != "remote" {
+			t.Errorf("expected initial state_sync source='remote', got %+v", initSync)
+		}
+
+		// set_mode serveur -> source="remote"
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeUserView})
+		var remoteSync map[string]any
+		if err := conn.ReadJSON(&remoteSync); err != nil {
+			serverErr <- err
+			return
+		}
+		if remoteSync["source"] != "remote" || remoteSync["mode"] != config.ModeUserView {
+			t.Errorf("expected remote state_sync source='remote', got %+v", remoteSync)
+		}
+		close(readyForLocal)
+
+		// SetLocalMode -> source="local"
+		var localModeSync map[string]any
+		if err := conn.ReadJSON(&localModeSync); err != nil {
+			serverErr <- err
+			return
+		}
+		if localModeSync["source"] != "local" || localModeSync["mode"] != config.ModeAgentView {
+			t.Errorf("expected SetLocalMode state_sync source='local', got %+v", localModeSync)
+		}
+
+		// TriggerKillSwitch -> source="local", mode="local_only"
+		var killSync map[string]any
+		if err := conn.ReadJSON(&killSync); err != nil {
+			serverErr <- err
+			return
+		}
+		if killSync["source"] != "local" || killSync["mode"] != config.ModeLocalOnly {
+			t.Errorf("expected TriggerKillSwitch state_sync source='local', got %+v", killSync)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", &mockBackend{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-readyForLocal:
+	case <-time.After(4 * time.Second):
+		t.Fatalf("timeout waiting for remote state_sync")
+	}
+
+	client.SetLocalMode(config.ModeAgentView)
+	client.TriggerKillSwitch()
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-doneServer:
+	case <-time.After(4 * time.Second):
+		t.Fatalf("timeout waiting for local state_sync assertions")
+	}
+}

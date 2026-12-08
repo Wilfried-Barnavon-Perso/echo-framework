@@ -58,7 +58,10 @@
 			canvas.width = width;
 			canvas.height = height;
 		}
-		canvas.getContext('2d', { alpha: false })?.drawImage(image, x, y);
+		const ctx = canvas.getContext('2d', { alpha: false });
+		if (!ctx) return;
+		ctx.drawImage(image, x, y);
+		canvas.dataset.hasFrame = '1';
 	};
 	export const draw = async (packet: ArrayBuffer) => {
 		if (packet.byteLength < 13) throw new Error('Invalid screen update');

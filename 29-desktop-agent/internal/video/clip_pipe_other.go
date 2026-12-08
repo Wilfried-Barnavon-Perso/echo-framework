@@ -10,7 +10,7 @@ import "errors"
 type audioNamedPipe struct{}
 
 func newAudioNamedPipe() (*audioNamedPipe, error) {
-	return nil, errors.New("named pipe audio disponible uniquement sous Windows")
+	return nil, errors.New("audio named pipe is only supported on Windows")
 }
 
 func (p *audioNamedPipe) Path() string {
@@ -18,7 +18,7 @@ func (p *audioNamedPipe) Path() string {
 }
 
 func (p *audioNamedPipe) Write(_ []byte) (int, error) {
-	return 0, errors.New("named pipe audio disponible uniquement sous Windows")
+	return 0, errors.New("audio named pipe is only supported on Windows")
 }
 
 func (p *audioNamedPipe) Close() error {
