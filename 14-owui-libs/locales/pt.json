@@ -338,6 +338,7 @@
   "echo.be.desktop.invalid_pairing_code": "Código de emparelhamento inválido ou expirado.",
   "echo.be.desktop.observe_only": "O dispositivo está em modo Apenas observação (ações de controlo bloqueadas).",
   "echo.be.desktop.private_mode": "O dispositivo está em modo Privado (acesso da IA desativado).",
+  "echo.be.desktop.uipi_blocked": "Ação bloqueada pelo Windows (UIPI): a janela de destino possui privilégios elevados (administrador) e não pode ser controlada remotamente.",
   "echo.be.embeds.asset_not_found": "Recurso não encontrado.",
   "echo.be.embeds.chat_access_denied": "Acesso ao chat recusado.",
   "echo.be.embeds.embed_not_found": "Embed não encontrado.",

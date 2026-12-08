@@ -338,6 +338,7 @@
   "echo.be.desktop.invalid_pairing_code": "Ungültiger oder abgelaufener Kopplungscode.",
   "echo.be.desktop.observe_only": "Das Gerät befindet sich im Nur-Beobachten-Modus (Steuerungsaktionen sind blockiert).",
   "echo.be.desktop.private_mode": "Das Gerät befindet sich im Privatmodus (KI-Zugriff deaktiviert).",
+  "echo.be.desktop.uipi_blocked": "Aktion durch Windows (UIPI) blockiert: Das Zielfenster verfügt über erhöhte (Administrator-)Rechte und kann nicht ferngesteuert werden.",
   "echo.be.embeds.asset_not_found": "Asset nicht gefunden.",
   "echo.be.embeds.chat_access_denied": "Chat-Zugriff verweigert.",
   "echo.be.embeds.embed_not_found": "Embed nicht gefunden.",

@@ -338,6 +338,7 @@
   "echo.be.desktop.invalid_pairing_code": "Código de emparejamiento no válido o caducado.",
   "echo.be.desktop.observe_only": "El dispositivo está en modo Solo observación (las acciones de control están bloqueadas).",
   "echo.be.desktop.private_mode": "El dispositivo está en modo Privado (acceso de IA desactivado).",
+  "echo.be.desktop.uipi_blocked": "Acción bloqueada por Windows (UIPI): la ventana de destino tiene privilegios elevados (administrador) y no se puede controlar de forma remota.",
   "echo.be.embeds.asset_not_found": "Recurso no encontrado.",
   "echo.be.embeds.chat_access_denied": "Acceso al chat denegado.",
   "echo.be.embeds.embed_not_found": "Embed no encontrado.",

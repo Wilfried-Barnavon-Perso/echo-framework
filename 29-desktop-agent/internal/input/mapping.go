@@ -4,11 +4,15 @@
 package input
 
 import (
+	"errors"
 	"math"
 	"strings"
 
 	"echo-desktop-agent/internal/capture"
 )
+
+// ErrUIPIBlocked indique qu'une fenêtre cible possède un niveau d'intégrité Windows supérieur (UIPI).
+var ErrUIPIBlocked = errors.New("input blocked by Windows UIPI: target window runs at a higher integrity level (elevated/administrator)")
 
 type vkEntry struct {
 	vk       uint16

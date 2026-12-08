@@ -26,6 +26,7 @@ import (
 	"echo-desktop-agent/internal/capture"
 	"echo-desktop-agent/internal/config"
 	"echo-desktop-agent/internal/credentials"
+	"echo-desktop-agent/internal/input"
 	"echo-desktop-agent/internal/video"
 )
 
@@ -43,6 +44,7 @@ type mockBackend struct {
 	captureCalls    int
 	clipPayload     []byte
 	recordingActive bool
+	inputErr        error
 	startLiveAudio  func(ctx context.Context, onChunk func([]byte)) (AudioStream, error)
 }
 
@@ -119,19 +121,48 @@ func (m *mockBackend) AbortClipRecording() {
 	m.mu.Unlock()
 }
 
-func (m *mockBackend) Move(_, _ float64, _ capture.MonitorInfo) error { return nil }
+func (m *mockBackend) Move(_, _ float64, _ capture.MonitorInfo) error {
+	m.mu.Lock()
+	err := m.inputErr
+	m.mu.Unlock()
+	return err
+}
 
 func (m *mockBackend) Click(_, _ float64, _ string, _ int, _ capture.MonitorInfo) error {
 	m.mu.Lock()
 	m.clickCount++
+	err := m.inputErr
 	m.mu.Unlock()
-	return nil
+	return err
 }
 
-func (m *mockBackend) Drag(_, _, _, _ float64, _ string, _ capture.MonitorInfo) error { return nil }
-func (m *mockBackend) Scroll(_, _, _, _ float64, _ capture.MonitorInfo) error         { return nil }
-func (m *mockBackend) TypeText(_ string) error                                        { return nil }
-func (m *mockBackend) PressKey(_ string) error                                        { return nil }
+func (m *mockBackend) Drag(_, _, _, _ float64, _ string, _ capture.MonitorInfo) error {
+	m.mu.Lock()
+	err := m.inputErr
+	m.mu.Unlock()
+	return err
+}
+
+func (m *mockBackend) Scroll(_, _, _, _ float64, _ capture.MonitorInfo) error {
+	m.mu.Lock()
+	err := m.inputErr
+	m.mu.Unlock()
+	return err
+}
+
+func (m *mockBackend) TypeText(_ string) error {
+	m.mu.Lock()
+	err := m.inputErr
+	m.mu.Unlock()
+	return err
+}
+
+func (m *mockBackend) PressKey(_ string) error {
+	m.mu.Lock()
+	err := m.inputErr
+	m.mu.Unlock()
+	return err
+}
 func (m *mockBackend) WriteClipboard(_ string) error                                  { return nil }
 
 func (m *mockBackend) ReleaseAll() error {
@@ -1245,5 +1276,106 @@ func TestAudioStreamPrematureDoneAndStartErrorEmitStateSync(t *testing.T) {
 
 	if client.Status().AudioActive {
 		t.Fatalf("expected AudioActive == false after premature stream end")
+	}
+}
+
+func TestProtocolClientUIPIBlockedRPC(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverErr := make(chan error, 1)
+	doneServer := make(chan struct{})
+
+	backend := &mockBackend{
+		inputErr: input.ErrUIPIBlocked,
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeAgentControl})
+		var syncAC map[string]any
+		if err := conn.ReadJSON(&syncAC); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncAC["mode"] != config.ModeAgentControl {
+			t.Errorf("expected agent_control sync, got %+v", syncAC)
+		}
+
+		actions := []struct {
+			reqID  string
+			action string
+			params map[string]any
+		}{
+			{"uipi-click", "click", map[string]any{"x": 100, "y": 100}},
+			{"uipi-move", "move", map[string]any{"x": 200, "y": 200}},
+			{"uipi-drag", "drag", map[string]any{"x1": 10, "y1": 10, "x2": 50, "y2": 50}},
+			{"uipi-scroll", "scroll", map[string]any{"x": 100, "y": 100, "dy": 1}},
+			{"uipi-type", "type_text", map[string]any{"text": "abc"}},
+			{"uipi-key", "press_key", map[string]any{"combo": "Enter"}},
+		}
+
+		for _, tc := range actions {
+			_ = conn.WriteJSON(map[string]any{
+				"type":   "rpc_req",
+				"req_id": tc.reqID,
+				"action": tc.action,
+				"params": tc.params,
+			})
+			var res map[string]any
+			if err := conn.ReadJSON(&res); err != nil {
+				serverErr <- err
+				return
+			}
+			if res["req_id"] != tc.reqID {
+				t.Errorf("%s: req_id mismatch: got %v", tc.action, res["req_id"])
+			}
+			if res["ok"] != false {
+				t.Errorf("%s: expected ok=false, got %+v", tc.action, res)
+			}
+			if res["error_code"] != "desktop_uipi_blocked" {
+				t.Errorf("%s: expected error_code=desktop_uipi_blocked, got %+v", tc.action, res)
+			}
+			status, okStatus := res["http_status"].(float64)
+			if !okStatus || int(status) != 403 {
+				t.Errorf("%s: expected http_status=403, got %+v", tc.action, res)
+			}
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", backend)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-doneServer:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timeout waiting for UIPI RPC test")
 	}
 }

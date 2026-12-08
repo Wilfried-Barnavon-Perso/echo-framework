@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -48,26 +49,58 @@ const (
 	cfUnicodeText = 13
 	gmemMoveable  = 0x0002
 	wheelDelta    = 120
+
+	gaRoot                  = 2
+	processQueryLimitedInfo = 0x1000
+	tokenQuery              = 0x0008
+	tokenIntegrityLevel     = 25
+	errAccessDenied         = syscall.Errno(5)
 )
 
 var (
 	modUser32   = syscall.NewLazyDLL("user32.dll")
 	modKernel32 = syscall.NewLazyDLL("kernel32.dll")
+	modAdvapi32 = syscall.NewLazyDLL("advapi32.dll")
 
-	procSendInput        = modUser32.NewProc("SendInput")
-	procGetSystemMetrics = modUser32.NewProc("GetSystemMetrics")
-	procMapVirtualKeyW   = modUser32.NewProc("MapVirtualKeyW")
-	procOpenClipboard    = modUser32.NewProc("OpenClipboard")
-	procCloseClipboard   = modUser32.NewProc("CloseClipboard")
-	procEmptyClipboard   = modUser32.NewProc("EmptyClipboard")
-	procSetClipboardData = modUser32.NewProc("SetClipboardData")
+	procSendInput                = modUser32.NewProc("SendInput")
+	procGetSystemMetrics         = modUser32.NewProc("GetSystemMetrics")
+	procMapVirtualKeyW           = modUser32.NewProc("MapVirtualKeyW")
+	procOpenClipboard            = modUser32.NewProc("OpenClipboard")
+	procCloseClipboard           = modUser32.NewProc("CloseClipboard")
+	procEmptyClipboard           = modUser32.NewProc("EmptyClipboard")
+	procSetClipboardData         = modUser32.NewProc("SetClipboardData")
+	procGetForegroundWindow      = modUser32.NewProc("GetForegroundWindow")
+	procWindowFromPoint          = modUser32.NewProc("WindowFromPoint")
+	procGetWindowThreadProcessId = modUser32.NewProc("GetWindowThreadProcessId")
+	procGetAncestor              = modUser32.NewProc("GetAncestor")
 
-	procGlobalAlloc   = modKernel32.NewProc("GlobalAlloc")
-	procGlobalFree    = modKernel32.NewProc("GlobalFree")
-	procGlobalLock    = modKernel32.NewProc("GlobalLock")
-	procGlobalUnlock  = modKernel32.NewProc("GlobalUnlock")
-	procRtlMoveMemory = modKernel32.NewProc("RtlMoveMemory")
+	procGlobalAlloc       = modKernel32.NewProc("GlobalAlloc")
+	procGlobalFree        = modKernel32.NewProc("GlobalFree")
+	procGlobalLock        = modKernel32.NewProc("GlobalLock")
+	procGlobalUnlock      = modKernel32.NewProc("GlobalUnlock")
+	procRtlMoveMemory     = modKernel32.NewProc("RtlMoveMemory")
+	procGetCurrentProcess = modKernel32.NewProc("GetCurrentProcess")
+	procOpenProcess       = modKernel32.NewProc("OpenProcess")
+	procCloseHandle       = modKernel32.NewProc("CloseHandle")
+
+	procOpenProcessToken        = modAdvapi32.NewProc("OpenProcessToken")
+	procGetTokenInformation     = modAdvapi32.NewProc("GetTokenInformation")
+	procGetSidSubAuthorityCount = modAdvapi32.NewProc("GetSidSubAuthorityCount")
+	procGetSidSubAuthority      = modAdvapi32.NewProc("GetSidSubAuthority")
+
+	selfIntegrityOnce sync.Once
+	selfIntegrityRID  uint32
+	selfIntegrityOK   bool
 )
+
+type winSIDAndAttributes struct {
+	Sid        uintptr
+	Attributes uint32
+}
+
+type winTokenMandatoryLabel struct {
+	Label winSIDAndAttributes
+}
 
 // winMouseInput correspond exactement à INPUT{INPUT_MOUSE, MOUSEINPUT} sur Windows amd64 (40 octets).
 type winMouseInput struct {
@@ -214,11 +247,125 @@ func buildKeybdEvent(vk, scan uint16, extended, down bool) winKeybdInput {
 	}
 }
 
+func isIntegrityBlocked(targetRID, selfRID uint32) bool {
+	return selfRID > 0 && targetRID > selfRID
+}
+
+func queryTokenIntegrityRID(hToken uintptr) (uint32, bool) {
+	var needed uint32
+	_, _, _ = procGetTokenInformation.Call(hToken, tokenIntegrityLevel, 0, 0, uintptr(unsafe.Pointer(&needed)))
+	if needed == 0 {
+		return 0, false
+	}
+	buf := make([]byte, needed)
+	r1, _, _ := procGetTokenInformation.Call(
+		hToken,
+		tokenIntegrityLevel,
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(needed),
+		uintptr(unsafe.Pointer(&needed)),
+	)
+	if r1 == 0 || len(buf) < int(unsafe.Sizeof(winTokenMandatoryLabel{})) {
+		return 0, false
+	}
+	tml := (*winTokenMandatoryLabel)(unsafe.Pointer(&buf[0]))
+	if tml.Label.Sid == 0 {
+		return 0, false
+	}
+	cntPtr, _, _ := procGetSidSubAuthorityCount.Call(tml.Label.Sid)
+	if cntPtr == 0 {
+		runtime.KeepAlive(buf)
+		return 0, false
+	}
+	var count uint8
+	_, _, _ = procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&count)), cntPtr, unsafe.Sizeof(count))
+	if count == 0 {
+		runtime.KeepAlive(buf)
+		return 0, false
+	}
+	ridPtr, _, _ := procGetSidSubAuthority.Call(tml.Label.Sid, uintptr(count-1))
+	if ridPtr == 0 {
+		runtime.KeepAlive(buf)
+		return 0, false
+	}
+	var rid uint32
+	_, _, _ = procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&rid)), ridPtr, unsafe.Sizeof(rid))
+	runtime.KeepAlive(buf)
+	return rid, true
+}
+
+func getSelfIntegrityRID() (uint32, bool) {
+	selfIntegrityOnce.Do(func() {
+		hProc, _, _ := procGetCurrentProcess.Call()
+		var hTok uintptr
+		r1, _, _ := procOpenProcessToken.Call(hProc, tokenQuery, uintptr(unsafe.Pointer(&hTok)))
+		if r1 == 0 || hTok == 0 {
+			return
+		}
+		defer procCloseHandle.Call(hTok)
+		selfIntegrityRID, selfIntegrityOK = queryTokenIntegrityRID(hTok)
+	})
+	return selfIntegrityRID, selfIntegrityOK
+}
+
+func checkWindowUIPI(hwnd uintptr) error {
+	if hwnd == 0 {
+		return nil
+	}
+	if root, _, _ := procGetAncestor.Call(hwnd, gaRoot); root != 0 {
+		hwnd = root
+	}
+	var targetPID uint32
+	_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&targetPID)))
+	if targetPID == 0 || targetPID == uint32(os.Getpid()) {
+		return nil
+	}
+	hProc, _, openErr := procOpenProcess.Call(processQueryLimitedInfo, 0, uintptr(targetPID))
+	if hProc == 0 {
+		if errors.Is(openErr, errAccessDenied) {
+			return ErrUIPIBlocked
+		}
+		return nil
+	}
+	defer procCloseHandle.Call(hProc)
+
+	var hTok uintptr
+	r1, _, tokErr := procOpenProcessToken.Call(hProc, tokenQuery, uintptr(unsafe.Pointer(&hTok)))
+	if r1 == 0 {
+		if errors.Is(tokErr, errAccessDenied) {
+			return ErrUIPIBlocked
+		}
+		return nil
+	}
+	defer procCloseHandle.Call(hTok)
+
+	targetRID, okT := queryTokenIntegrityRID(hTok)
+	selfRID, okS := getSelfIntegrityRID()
+	if okT && okS && isIntegrityBlocked(targetRID, selfRID) {
+		return ErrUIPIBlocked
+	}
+	return nil
+}
+
+func checkPointUIPI(sx, sy int) error {
+	pt := uintptr(uint64(uint32(int32(sy)))<<32 | uint64(uint32(int32(sx))))
+	hwnd, _, _ := procWindowFromPoint.Call(pt)
+	return checkWindowUIPI(hwnd)
+}
+
+func checkForegroundUIPI() error {
+	hwnd, _, _ := procGetForegroundWindow.Call()
+	return checkWindowUIPI(hwnd)
+}
+
 // Move déplace le curseur aux coordonnées normalisées 0..1000 du moniteur actif.
 func (c *Controller) Move(normX, normY float64, mon capture.MonitorInfo) error {
 	sx, sy := MapNormalizedToMonitor(normX, normY, mon)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := checkPointUIPI(sx, sy); err != nil {
+		return err
+	}
 	return moveVirtualScreen(sx, sy)
 }
 
@@ -239,6 +386,9 @@ func (c *Controller) Click(normX, normY float64, button string, clicks int, mon 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if err := checkPointUIPI(sx, sy); err != nil {
+		return err
+	}
 	if err := moveVirtualScreen(sx, sy); err != nil {
 		return err
 	}
@@ -268,6 +418,9 @@ func (c *Controller) Drag(x1, y1, x2, y2 float64, button string, mon capture.Mon
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if err := checkPointUIPI(sx1, sy1); err != nil {
+		return err
+	}
 	if err := moveVirtualScreen(sx1, sy1); err != nil {
 		return err
 	}
@@ -309,6 +462,9 @@ func (c *Controller) Scroll(normX, normY, dx, dy float64, mon capture.MonitorInf
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if err := checkPointUIPI(sx, sy); err != nil {
+		return err
+	}
 	if err := moveVirtualScreen(sx, sy); err != nil {
 		return err
 	}
@@ -352,6 +508,9 @@ func (c *Controller) TypeText(text string) error {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := checkForegroundUIPI(); err != nil {
+		return err
+	}
 	return sendKeybdInputs(events...)
 }
 
@@ -379,6 +538,9 @@ func (c *Controller) PressKey(combo string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if err := checkForegroundUIPI(); err != nil {
+		return err
+	}
 	for _, k := range keys {
 		if err := sendKeybdInputs(buildKeybdEvent(k.vk, k.scan, k.extended, true)); err != nil {
 			return err

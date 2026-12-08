@@ -4,11 +4,12 @@
 """
 title: ECHO Desktop Lib
 author: ECHO Framework
-version: 6.41.0.2
+version: 6.41.6.1
 description: Composant système interne : ECHO Desktop Lib (observateur & pilote Bureau Distant B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.6.1: Durcissement anti-hallucination Desktop : statut "injected" sur actions HID, détection d'écran inchangé (screen_changed/_unchanged_streak) et mapping desktop_uipi_blocked i18n.
 # 6.41.0.2: Factorisation de prune_desktop_heavy_context vers echo_core.prune_inline_media_history.
 # 6.41.0.1: Propagation chat_id et contrôle bail exclusif desktop_bound_to_other_chat dans resolve_target_desktop, observe et Dispatcher.
 # 6.39.6.1: observe_desktop_clip stateless (fMP4 RAM), desktop_observe, record_start/record_stop, 5 modes et retrait desktop_capture_audio.
@@ -16,6 +17,7 @@ description: Composant système interne : ECHO Desktop Lib (observateur & pilote
 
 import asyncio
 import base64
+import hashlib
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -793,6 +795,11 @@ def format_desktop_context_summary(ready_info: Dict[str, Any]) -> str:
     return f"mode={mode}, monitor_id={active_mid}{shot_dim} | Écrans : {monitors_str}"
 
 
+_DESKTOP_INJECTED_STATUS_ACTIONS = DESKTOP_MUTATING_ACTIONS - frozenset({"wait"})
+_DESKTOP_EFFECT_CHECK_ACTIONS = frozenset({"click", "drag", "type_text", "press_key", "scroll"})
+_DESKTOP_UNCHANGED_ERR_THRESHOLD = 2
+
+
 class DesktopToolDispatcher:
     """Dispatcher spécialisé (Protocol ToolDispatcher) pour l'agent Bureau Distant B2."""
 
@@ -825,6 +832,12 @@ class DesktopToolDispatcher:
         self._last_was_inspect: bool = False
         self.abort_reason: Optional[str] = None
         self.last_abort_reason: Optional[str] = None
+        self._last_screen_hash: Optional[str] = None
+        self._unchanged_streak: int = 0
+
+    @staticmethod
+    def _hash_screen_b64(data: str) -> str:
+        return hashlib.sha256(data.encode("ascii", errors="ignore")).hexdigest()
 
     def _status_text(self, key: str, fallback: str, **kwargs: Any) -> str:
         if echo_i18n is not None:
@@ -958,6 +971,9 @@ class DesktopToolDispatcher:
             return {"ok": False, "error_code": str(err_c), "message": str(err_m)}
 
         self._sync_live_snapshot()
+        if isinstance(shot_res, dict) and shot_res.get("image_base64"):
+            self._last_screen_hash = self._hash_screen_b64(str(shot_res["image_base64"]))
+            self._unchanged_streak = 0
         return {"ok": True, "device": dev, "initial_screenshot": shot_res}
 
     async def on_before_slice(self) -> None:
@@ -1068,6 +1084,8 @@ class DesktopToolDispatcher:
         last_fn_name = "desktop_screenshot"
         last_succeeded_fn = ""
         has_mutating_or_monitor_change = False
+        has_effect_action = False
+        mutating_slot_indices: List[int] = []
         self._last_was_inspect = False
 
         hub = get_desktop_hub()
@@ -1279,14 +1297,20 @@ class DesktopToolDispatcher:
                                 (res.get("error_code") if isinstance(res, dict) else None)
                                 or "desktop_rpc_failed"
                             )
-                            err_m = str(
-                                (
-                                    (res.get("error") or res.get("message"))
-                                    if isinstance(res, dict)
-                                    else None
+                            if err_c == "desktop_uipi_blocked":
+                                err_m = self._status_text(
+                                    "echo.be.desktop.uipi_blocked",
+                                    "Action bloquée par Windows (UIPI) : la fenêtre cible dispose de privilèges élevés (administrateur, ex. Gestionnaire des tâches ou UAC) et ne peut pas être pilotée à distance. Cesser les tentatives sur cette fenêtre et informer l'Orchestrateur.",
                                 )
-                                or "Échec de l'opération Desktop."
-                            )
+                            else:
+                                err_m = str(
+                                    (
+                                        (res.get("error") or res.get("message"))
+                                        if isinstance(res, dict)
+                                        else None
+                                    )
+                                    or "Échec de l'opération Desktop."
+                                )
                             err_streak += 1
                             abort_reason = self._apply_mode_abort(err_c)
                             _resp = {
@@ -1300,13 +1324,21 @@ class DesktopToolDispatcher:
                             if action in DESKTOP_MUTATING_ACTIONS or fn_name == "desktop_select_monitor":
                                 has_mutating_or_monitor_change = True
 
-                            _resp = {"status": "success"}
+                            _is_injected = action in _DESKTOP_INJECTED_STATUS_ACTIONS
+                            _resp = {"status": "injected" if _is_injected else "success"}
+                            if _is_injected:
+                                mutating_slot_indices.append(idx)
+                            if action in _DESKTOP_EFFECT_CHECK_ACTIONS:
+                                has_effect_action = True
                             for k, v in res.items():
                                 if k in ("ok", "type", "req_id", "image_base64", "audio_base64", "video_bytes"):
                                     continue
                                 _resp[k] = v
 
                             if res.get("image_base64"):
+                                if fn_name == "desktop_screenshot" and fn_args.get("region") is None:
+                                    self._last_screen_hash = self._hash_screen_b64(str(res["image_base64"]))
+                                    self._unchanged_streak = 0
                                 mime = str(res.get("mime_type") or "image/jpeg")
                                 pending_inline_parts.append({
                                     "inlineData": {
@@ -1644,6 +1676,32 @@ class DesktopToolDispatcher:
                     and post_res.get("ok")
                     and post_res.get("image_base64")
                 ):
+                    new_hash = self._hash_screen_b64(str(post_res["image_base64"]))
+                    screen_changed = (self._last_screen_hash is None) or (new_hash != self._last_screen_hash)
+                    self._last_screen_hash = new_hash
+                    for m_idx in mutating_slot_indices:
+                        slot_item = slot_results[m_idx]
+                        if isinstance(slot_item, dict) and "functionResponse" in slot_item:
+                            slot_item["functionResponse"]["response"]["screen_changed"] = screen_changed
+                    if has_effect_action:
+                        if screen_changed:
+                            self._unchanged_streak = 0
+                        else:
+                            self._unchanged_streak += 1
+                            if mutating_slot_indices:
+                                m_idx = mutating_slot_indices[-1]
+                                slot_item = slot_results[m_idx]
+                                if isinstance(slot_item, dict) and "functionResponse" in slot_item:
+                                    resp_dict = slot_item["functionResponse"]["response"]
+                                    resp_dict["warning"] = (
+                                        "Aucun changement visuel détecté sur l'écran après l'action "
+                                        "(screen_changed=False). L'action a probablement été ignorée, "
+                                        "mal ciblée ou bloquée."
+                                    )
+                                    if self._unchanged_streak >= _DESKTOP_UNCHANGED_ERR_THRESHOLD:
+                                        resp_dict["unchanged_streak"] = self._unchanged_streak
+                                        if err_streak == 0:
+                                            err_streak = len(allowed_calls)
                     pending_inline_parts.append({
                         "inlineData": {
                             "mimeType": str(post_res.get("mime_type") or "image/jpeg"),

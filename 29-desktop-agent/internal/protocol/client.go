@@ -1220,6 +1220,14 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 		})
 	}
 
+	replyInputErr := func(err error, defaultStatus int) {
+		if errors.Is(err, input.ErrUIPIBlocked) {
+			replyErr("desktop_uipi_blocked", 403, err.Error())
+			return
+		}
+		replyErr("input_failed", defaultStatus, err.Error())
+	}
+
 	// Double verrou local souverain 5 modes.
 	mode := c.currentMode()
 
@@ -1395,7 +1403,7 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 			clicks = cl
 		}
 		if err := c.backend.Click(x, y, btn, clicks, mon); err != nil {
-			replyErr("input_failed", 500, err.Error())
+			replyInputErr(err, 500)
 			return
 		}
 		replyOK(map[string]any{"action": "click", "x": x, "y": y})
@@ -1404,7 +1412,7 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 		x, _ := asFloat(params["x"])
 		y, _ := asFloat(params["y"])
 		if err := c.backend.Move(x, y, mon); err != nil {
-			replyErr("input_failed", 500, err.Error())
+			replyInputErr(err, 500)
 			return
 		}
 		replyOK(map[string]any{"action": "move", "x": x, "y": y})
@@ -1416,7 +1424,7 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 		y2, _ := asFloat(params["y2"])
 		btn, _ := params["button"].(string)
 		if err := c.backend.Drag(x1, y1, x2, y2, btn, mon); err != nil {
-			replyErr("input_failed", 500, err.Error())
+			replyInputErr(err, 500)
 			return
 		}
 		replyOK(map[string]any{"action": "drag"})
@@ -1424,7 +1432,7 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 	case "type_text":
 		text, _ := params["text"].(string)
 		if err := c.backend.TypeText(text); err != nil {
-			replyErr("input_failed", 500, err.Error())
+			replyInputErr(err, 500)
 			return
 		}
 		replyOK(map[string]any{"action": "type_text", "length": len(text)})
@@ -1432,7 +1440,7 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 	case "press_key":
 		combo := firstString(params, "combo", "key", "keys")
 		if err := c.backend.PressKey(combo); err != nil {
-			replyErr("input_failed", 400, err.Error())
+			replyInputErr(err, 400)
 			return
 		}
 		replyOK(map[string]any{"action": "press_key", "combo": combo})
@@ -1455,7 +1463,7 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 			dy, _ = asFloat(params["delta_y"])
 		}
 		if err := c.backend.Scroll(x, y, dx, dy, mon); err != nil {
-			replyErr("input_failed", 500, err.Error())
+			replyInputErr(err, 500)
 			return
 		}
 		replyOK(map[string]any{"action": "scroll", "dx": dx, "dy": dy})

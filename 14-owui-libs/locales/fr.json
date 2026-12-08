@@ -338,6 +338,7 @@
   "echo.be.desktop.invalid_pairing_code": "Code d'appairage invalide ou expiré.",
   "echo.be.desktop.observe_only": "L'appareil est en mode Observation seule (actions de contrôle bloquées).",
   "echo.be.desktop.private_mode": "L'appareil est en mode Privé (accès IA désactivé).",
+  "echo.be.desktop.uipi_blocked": "Action bloquée par Windows (UIPI) : la fenêtre cible dispose de privilèges élevés (administrateur) et ne peut pas être pilotée à distance.",
   "echo.be.embeds.asset_not_found": "Asset introuvable.",
   "echo.be.embeds.chat_access_denied": "Accès refusé au chat.",
   "echo.be.embeds.embed_not_found": "Embed introuvable.",
