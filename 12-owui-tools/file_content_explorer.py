@@ -3,16 +3,16 @@
 """
 title: ECHO Explorateur de l'Espace Personnel
 author: Wilfried BARNAVON
-version: 6.39.6.1
+version: 6.40.0.1
 description: Composant système interne : ECHO Explorateur de l'Espace Personnel.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.0.1: Retrait des pensées transmises (include_thoughts=False), détection stricte réponse vide/bloquée, prompts MIME dédiés et marqueurs PDF.
 # 6.39.6.1: Alignement MAX_MULTIMODAL_SIZE_KB sur ECHO_MULTIMODAL_MAX_BYTES (30 MiB) et fps arrondi à 2 décimales [0.01, max_allowed_fps].
 # 6.39.2.1: Plages temporelles (start_time/end_time), fps adaptatif (FFmpeg + videoMetadata.fps), _probe_media_info et get_file_metadata enrichi.
 # 6.37.0.1: Internationalisation echo_i18n des statuts et appels EchoUI.image_viewer(..., lang=lang).
 # 6.33.1.1: Migration de semantic_probe (segments et consolidation Map-Reduce) vers la constante SSOT ECHO_THINKING_TOOL_SPECIALIST.
-# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 6 outils d'exploration.
 
 import io
 import os
@@ -40,7 +40,7 @@ from echo_paths import (  # noqa: E402
     resolve_extended_file_path,
     save_embed_binary_asset,
 )
-from echo_gemini_client import EchoGeminiClient  # noqa: E402
+from echo_gemini_client import EchoGeminiClient, describe_empty_llm_response  # noqa: E402
 from echo_http import load_image_as_base64  # noqa: E402
 from echo_ui import EchoUI  # noqa: E402
 from echo_constants import (  # noqa: E402
@@ -59,7 +59,14 @@ from echo_constants import (  # noqa: E402
     get_gemini_mime,
     is_text_mime,
 )
-from echo_prompts import SYS_EXPLORE_SENSORY, SYS_EXPLORER_PROBE, USR_EXPLORE_SENSORY  # noqa: E402
+from echo_prompts import (  # noqa: E402
+    SYS_EXPLORE_SENSORY,
+    SYS_EXPLORE_SENSORY_AUDIO,
+    SYS_EXPLORE_SENSORY_DOCUMENT,
+    SYS_EXPLORE_SENSORY_IMAGE,
+    SYS_EXPLORER_PROBE,
+    USR_EXPLORE_SENSORY,
+)
 from echo_subagent_hub import extract_response_parts_and_text  # noqa: E402
 
 
@@ -951,23 +958,26 @@ class Tools:
         uid: str,
         metadata: dict,
         events: EchoEvents,
-    ) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]]:
+    ) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
         """
         Exécute de façon factorisée l'appel EchoGeminiClient.call_cascade sur MODEL_APOLLO
-        avec gestion des timeouts et extraction des pensées.
-        Retourne (clean_text, thought_text, model_used, reason, error_msg).
+        avec gestion des timeouts et validation stricte de la réponse.
+        Retourne (clean_text, model_used, reason, error_msg).
         """
+        cid = metadata.get("chat_id") if isinstance(metadata, dict) else None
         cascade_task = asyncio.create_task(
             EchoGeminiClient.call_cascade(
                 target_model_key="MODEL_APOLLO",
                 payload=payload,
                 user_id=uid,
+                chat_id=cid,
                 metadata=metadata,
                 events=events,
                 threshold=ECHO_API_KEY_RETRIES,
                 max_retries=ECHO_API_MAX_RETRIES,
                 timeout=self.valves.PROBE_TIMEOUT,
-                include_thoughts=True,
+                include_thoughts=False,
+                override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
             )
         )
 
@@ -979,26 +989,43 @@ class Tools:
             await asyncio.gather(cascade_task, return_exceptions=True)
             raise
         except Exception as e:
-            return None, None, None, None, str(e)
+            return None, None, None, str(e)
 
         if cascade_task.exception():
-            return None, None, None, None, str(cascade_task.exception())
+            return None, None, None, str(cascade_task.exception())
 
         data, model_used, reason = cascade_task.result()
         if not data:
-            return None, None, model_used, reason, "Cascade épuisée : aucun modèle disponible."
+            return None, model_used, reason, "Cascade épuisée : aucun modèle disponible."
 
-        target = data.get("response", {}) if "response" in data else data
-        candidates = target.get("candidates", [])
-        if not candidates:
-            return None, None, model_used, reason, "Réponse vide du modèle."
-        parts, clean = extract_response_parts_and_text({"candidates": candidates})
-        thought = "\n\n".join(
-            p.get("text", "").strip()
-            for p in parts
-            if p.get("thought") and p.get("text")
-        ) or None
-        return clean, thought, model_used, reason, None
+        target = data.get("response") if isinstance(data, dict) and isinstance(data.get("response"), dict) else data
+        if not isinstance(target, dict):
+            return None, model_used, reason, "Réponse invalide du modèle."
+
+        candidates = target.get("candidates") or []
+        if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+            diag = describe_empty_llm_response(data)
+            err_msg = diag["summary"] if diag["kind"] != "empty" else "Réponse vide du modèle."
+            return None, model_used, reason, err_msg
+
+        raw_parts = (candidates[0].get("content") or {}).get("parts") or []
+        if not isinstance(raw_parts, list) or not raw_parts:
+            diag = describe_empty_llm_response(data)
+            err_msg = diag["summary"] if diag["kind"] != "empty" else "Réponse vide du modèle."
+            return None, model_used, reason, err_msg
+
+        sentinel = "__ECHO_EMPTY_MULTIMODAL_RESPONSE__"
+        _, clean = extract_response_parts_and_text(target, fallback_error=sentinel)
+        if not clean or clean == sentinel:
+            diag = describe_empty_llm_response(data)
+            err_msg = (
+                diag["summary"]
+                if diag["kind"] != "empty"
+                else "Réponse vide du modèle (aucun contenu textuel exploitable)."
+            )
+            return None, model_used, reason, err_msg
+
+        return clean, model_used, reason, None
 
     async def _execute_multimodal_analysis(
         self,
@@ -1114,11 +1141,17 @@ class Tools:
             elif fps is not None:
                 param_warnings.append("Paramètre fps ignoré pour un flux audio.")
 
-        system_prompt = (
-            SYS_EXPLORE_SENSORY.format(filename=safe_name)
-            if mode == "sensory"
-            else SYS_EXPLORER_PROBE
-        )
+        if mode == "sensory":
+            if is_video:
+                system_prompt = SYS_EXPLORE_SENSORY.format(filename=safe_name)
+            elif mime.startswith("audio/"):
+                system_prompt = SYS_EXPLORE_SENSORY_AUDIO.format(filename=safe_name)
+            elif mime.startswith("image/"):
+                system_prompt = SYS_EXPLORE_SENSORY_IMAGE.format(filename=safe_name)
+            else:
+                system_prompt = SYS_EXPLORE_SENSORY_DOCUMENT.format(filename=safe_name)
+        else:
+            system_prompt = SYS_EXPLORER_PROBE
 
         seg_sem = self._get_segment_semaphore()
         abort_event = asyncio.Event()
@@ -1196,7 +1229,7 @@ class Tools:
                             "systemInstruction": {"parts": [{"text": system_prompt}]},
                         }
                         meta_copy = dict(__metadata__) if isinstance(__metadata__, dict) else __metadata__
-                        clean, thought, model_used, reason, err = await self._call_apollo_with_heartbeat(
+                        clean, model_used, reason, err = await self._call_apollo_with_heartbeat(
                             payload=payload,
                             uid=uid,
                             metadata=meta_copy,
@@ -1210,7 +1243,6 @@ class Tools:
                         segment_results[cur_idx] = {
                             "label": seg_label,
                             "clean": self._shift_timestamps(clean or "", start_offset_sec),
-                            "thought": thought,
                             "model_used": model_used,
                             "reason": reason,
                         }
@@ -1315,13 +1347,21 @@ class Tools:
                             )
                         )
 
-                    seg_prompt = (
-                        f"[CONTEXTE DE SEGMENTATION : {seg_label} du fichier '{safe_name}'. "
-                        f"Pour tout horodatage, partir de 00:00:00 au début de cet extrait ; le système recalera automatiquement l'offset.]\n\n"
-                        f"{user_prompt}"
-                        if seg_label
-                        else user_prompt
-                    )
+                    if seg_label:
+                        if is_av:
+                            seg_prompt = (
+                                f"[CONTEXTE DE SEGMENTATION : {seg_label} du fichier '{safe_name}'. "
+                                f"Pour tout horodatage, partir de 00:00:00 au début de cet extrait ; le système recalera automatiquement l'offset.]\n\n"
+                                f"{user_prompt}"
+                            )
+                        else:
+                            seg_prompt = (
+                                f"[CONTEXTE DE SEGMENTATION : {seg_label} du fichier '{safe_name}'. "
+                                f"Se concentrer strictement sur les pages de cet extrait en conservant les repères de pagination.]\n\n"
+                                f"{user_prompt}"
+                            )
+                    else:
+                        seg_prompt = user_prompt
                     task = _launch_segment_task(
                         cur_idx=launched_count - 1,
                         data_marker=data_marker,
@@ -1374,15 +1414,12 @@ class Tools:
                 )
 
             segment_outputs: List[Tuple[Optional[str], str]] = []
-            thoughts_acc: List[str] = []
             last_model_used = "MODEL_APOLLO"
             last_reason = None
             for idx in sorted(segment_results.keys()):
                 res = segment_results[idx]
                 lbl = res["label"]
                 segment_outputs.append((lbl, res["clean"]))
-                if res["thought"]:
-                    thoughts_acc.append(f"[{lbl}] {res['thought']}" if lbl else res["thought"])
                 if res["model_used"]:
                     last_model_used = res["model_used"]
                 if res["reason"]:
@@ -1398,6 +1435,8 @@ class Tools:
                     status={"status": "error", "error_code": "no_segments_extracted"},
                 )
 
+            reduce_fallback = False
+            seg_icon = "⏱️" if is_av else "📄"
             # Assemblage final (Fast-Path mono-segment / mono-extrait vs Map-Reduce multi-segments)
             if len(segment_outputs) == 1:
                 lbl, final_clean = segment_outputs[0]
@@ -1408,11 +1447,11 @@ class Tools:
                         else f"### 👁️ Rapport de Distillation ({safe_name})\n{final_clean}"
                     )
                 else:
-                    final_text = f"#### ⏱️ {lbl}\n{final_clean}" if lbl else final_clean
+                    final_text = f"#### {seg_icon} {lbl}\n{final_clean}" if lbl else final_clean
             else:
                 if mode == "sensory":
                     blocks = [
-                        f"#### ⏱️ {lbl}\n{txt}" if lbl else txt
+                        f"#### {seg_icon} {lbl}\n{txt}" if lbl else txt
                         for lbl, txt in segment_outputs
                     ]
                     final_text = (
@@ -1424,9 +1463,10 @@ class Tools:
                     compiled_notes = "\n\n".join(
                         [f"=== {lbl or f'Segment {i + 1}'} ===\n{txt}" for i, (lbl, txt) in enumerate(segment_outputs)]
                     )
+                    seg_scope_note = "(horodatages déjà recalés)" if is_av else "(pagination conservée)"
                     reduce_prompt = (
                         f"Requête d'extraction initiale : {user_prompt}\n\n"
-                        f"Voici les relevés extraits segment par segment du fichier '{safe_name}' (horodatages déjà recalés) :\n\n"
+                        f"Voici les relevés extraits segment par segment du fichier '{safe_name}' {seg_scope_note} :\n\n"
                         f"{compiled_notes}\n\n"
                         "Le Modèle DOIT synthétiser et consolider ces relevés en une réponse unique, directe, précise et rigoureuse "
                         "répondant exactement à la requête initiale, en conservant les citations, données et repères temporels ou paginés pertinents."
@@ -1444,21 +1484,25 @@ class Tools:
                             filename=safe_name,
                         )
                     )
-                    red_clean, red_thought, red_model, red_reason, red_err = await self._call_apollo_with_heartbeat(
+                    reduce_meta = dict(__metadata__) if isinstance(__metadata__, dict) else __metadata__
+                    red_clean, red_model, red_reason, red_err = await self._call_apollo_with_heartbeat(
                         payload=reduce_payload,
                         uid=uid,
-                        metadata=__metadata__,
+                        metadata=reduce_meta,
                         events=events,
                     )
                     if not red_err and red_clean:
                         final_text = red_clean
-                        if red_thought:
-                            thoughts_acc.append(f"[Consolidation] {red_thought}")
                         if red_model:
                             last_model_used = red_model
                         if red_reason:
                             last_reason = red_reason
                     else:
+                        reduce_fallback = True
+                        param_warnings.append(
+                            f"Consolidation multi-segments indisponible ({red_err or 'réponse vide'}) ; "
+                            "restitution des relevés par segment."
+                        )
                         final_text = compiled_notes
 
             if param_warnings:
@@ -1470,7 +1514,6 @@ class Tools:
                 else echo_i18n.t("echo.tool.explorer.probe_done", lang)
             )
             await events.status(done_msg, True)
-            combined_thought = "\n\n".join(thoughts_acc) if thoughts_acc else None
 
             status_meta: Dict[str, Any] = {"status": "success", "segments": len(segment_outputs)}
             if duration is not None:
@@ -1484,6 +1527,8 @@ class Tools:
                 status_meta["start_time_sec"] = round(start_sec, 3)
             if end_sec is not None:
                 status_meta["end_time_sec"] = round(end_sec, 3)
+            if reduce_fallback:
+                status_meta["reduce_fallback"] = True
             if param_warnings:
                 status_meta["warnings"] = param_warnings
 
@@ -1492,7 +1537,6 @@ class Tools:
                 model_requested="MODEL_APOLLO",
                 model_used=last_model_used,
                 status=status_meta,
-                echo_tool_multiparts=[{"type": "thought", "content": combined_thought}] if combined_thought else [],
                 reason=last_reason,
             )
         except Exception as e:
@@ -1542,7 +1586,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Génère une transcription/description exhaustive et horodatée d'un fichier multimédia (image, audio, vidéo, PDF), avec plage temporelle et cadence vidéo (fps) optionnelles."""  # noqa: E501
+        """Génère une transcription/description exhaustive d'un fichier multimédia (image, document PDF, ou flux audio/vidéo horodaté), avec plage temporelle et cadence vidéo (fps) optionnelles."""  # noqa: E501
         user_prompt = instruction.strip() if instruction and instruction.strip() else USR_EXPLORE_SENSORY
         return await self._execute_multimodal_analysis(
             file_id=file_id,

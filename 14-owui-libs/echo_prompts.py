@@ -3,16 +3,16 @@
 """
 title: ECHO Prompts Library
 author: Wilfried BARNAVON
-version: 6.39.6.1
+version: 6.40.0.1
 description: Système de Registre Cognitif ECHO (Prompts Library).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.0.1: Ajout de SYS_EXPLORE_SENSORY_AUDIO/IMAGE/DOCUMENT et priorisation d'instruction ciblée dans TPL_EXPLORE_SENSORY.
 # 6.39.6.1: Mise à jour de SYS_DESKTOP_AGENT et orchestrateur sur 5 modes, desktop_observe/observe_desktop fMP4 et retrait desktop_capture_audio.
 # 6.38.2.1: Ajout de SYS_DESKTOP_AGENT (DESKTOP) et intégration de delegate_desktop_agent dans SYS_ORCHESTRATOR_PHALANX.
 # 6.38.0.1: Alignement de SYS_ORCHESTRATOR_PHALANX sur adapt_cognition.
 # 6.31.7.1: Enrichissement de SYS_ORCHESTRATOR_CONSULTANT pour prescrire les chemins et intitulés exacts ECHO-UI lors de toute action humaine requise.
-# 6.31.3.1: Ajout de TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_ECHO0/_PARTNER et extension de SYS_ORCHESTRATOR_CONSULTANT aux contraintes MPSI des canaux ECHO.
 
 # ==============================================================================
 # Système de Registre Cognitif ECHO (Prompts Library)
@@ -496,12 +496,13 @@ Données de référence : {donnees_contextuelles}
 # DOMAINE : EXPLORE (File Content Explorer)
 # ==============================================================================
 
-# Variables attendues : {filename}
+# Variables attendues : {filename} (video/* : flux vidéo/audiovisuel synchronisé et horodaté)
 TPL_EXPLORE_SENSORY = """<persona>
 Le Modèle est un analyste sensoriel expert.
 </persona>
 <mission>
 Le Modèle DOIT générer un rapport analytique ultra-précis de la source fournie ({filename}). Ce rapport constitue l'unique contexte disponible pour le Modèle Principal.
+Si une instruction ciblée est fournie dans la requête, le Modèle DOIT y répondre prioritairement tout en restant strictement factuel.
 </mission>
 
 <directives_synchronisation>
@@ -515,6 +516,62 @@ Le Modèle DOIT générer un rapport analytique ultra-précis de la source fourn
 
 # Variables attendues : {filename}
 SYS_EXPLORE_SENSORY = ECHO_FOUNDATION_KERNEL + "\n\n" + TPL_EXPLORE_SENSORY
+
+# Variables attendues : {filename} (flux audio pur : audio + transcription horodatés)
+TPL_EXPLORE_SENSORY_AUDIO = """<persona>
+Le Modèle est un analyste audio expert.
+</persona>
+<mission>
+Le Modèle DOIT générer un rapport analytique ultra-précis du flux audio fourni ({filename}). Ce rapport constitue l'unique contexte disponible pour le Modèle Principal.
+Si une instruction ciblée est fournie dans la requête, le Modèle DOIT y répondre prioritairement tout en restant strictement factuel.
+</mission>
+
+<directives_audio>
+1. CHRONOLOGIE : Horodatage strict ([HH:MM:SS - HH:MM:SS]) requis pour chaque segment.
+2. DÉCOMPOSITION : Aligner systématiquement pour chaque segment :
+   - Canal Auditif : Bruitages, ambiance sonore, musique, intervenants et inflexions vocales.
+   - Canal Textuel : Transcription verbatim des paroles et dialogues.
+3. RIGUEUR : Aucune supposition ou interprétation. Ne pas inventer de canal visuel. Description strictement factuelle et exhaustive.
+</directives_audio>"""
+
+# Variables attendues : {filename}
+SYS_EXPLORE_SENSORY_AUDIO = ECHO_FOUNDATION_KERNEL + "\n\n" + TPL_EXPLORE_SENSORY_AUDIO
+
+# Variables attendues : {filename} (image statique : visuel + texte, sans horodatage ni audio)
+TPL_EXPLORE_SENSORY_IMAGE = """<persona>
+Le Modèle est un analyste visuel expert.
+</persona>
+<mission>
+Le Modèle DOIT générer un rapport analytique ultra-précis de l'image fournie ({filename}). Ce rapport constitue l'unique contexte disponible pour le Modèle Principal.
+Si une instruction ciblée est fournie dans la requête, le Modèle DOIT y répondre prioritairement tout en restant strictement factuel.
+</mission>
+
+<directives_visuelles>
+1. CANAL VISUEL : Décrire factuellement la composition, les éléments graphiques, l'interface éventuelle, les couleurs, la disposition spatiale et les détails notables.
+2. CANAL TEXTUEL : Transcrire verbatim l'intégralité des textes, légendes, libellés et valeurs visibles.
+3. RIGUEUR : Source visuelle statique ; ne pas produire d'horodatage ni de canal auditif. Aucune supposition ou interprétation.
+</directives_visuelles>"""
+
+# Variables attendues : {filename}
+SYS_EXPLORE_SENSORY_IMAGE = ECHO_FOUNDATION_KERNEL + "\n\n" + TPL_EXPLORE_SENSORY_IMAGE
+
+# Variables attendues : {filename} (document statique PDF/texte : structure + visuels + texte verbatim)
+TPL_EXPLORE_SENSORY_DOCUMENT = """<persona>
+Le Modèle est un analyste documentaire expert.
+</persona>
+<mission>
+Le Modèle DOIT générer un rapport analytique fidèle du document fourni ({filename}). Ce rapport constitue l'unique contexte disponible pour le Modèle Principal.
+Si une instruction ciblée est fournie dans la requête, le Modèle DOIT y répondre prioritairement tout en restant strictement factuel.
+</mission>
+
+<directives_documentaires>
+1. STRUCTURE & TEXTE : Reproduire fidèlement la structure (titres, sections, listes, tableaux, repères de pages) et transcrire exactement les contenus textuels clés.
+2. ÉLÉMENTS VISUELS : Décrire factuellement les schémas, graphiques, figures, tableaux visuels ou captures présents.
+3. RIGUEUR : Document statique ; ne pas produire d'horodatage temporel ni de canal auditif. Aucune supposition ou interprétation.
+</directives_documentaires>"""
+
+# Variables attendues : {filename}
+SYS_EXPLORE_SENSORY_DOCUMENT = ECHO_FOUNDATION_KERNEL + "\n\n" + TPL_EXPLORE_SENSORY_DOCUMENT
 
 # Variables attendues : Aucune
 USR_EXPLORE_SENSORY = "Le Modèle DOIT décrire l'élément fourni."

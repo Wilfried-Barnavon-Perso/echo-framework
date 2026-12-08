@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.39.6.1
+version: 6.40.0.1
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.0.1: Suppression de l'injection tool_thought (multiparts type=="thought") dans unbox_tool_output.
 # 6.39.6.1: Préservation de videoMetadata et mediaResolution dans ensure_gemini_parts.
 # 6.37.0.1: Internationalisation echo_i18n des raisons de compaction EchoCompactionEngine.
 # 6.35.5.1: Chargement O(1) de la branche active via Chats.get_chat_metadata_by_id et ChatMessages.get_messages_map_by_chat_id dans EchoCompactionEngine.
 # 6.33.1.1: Filtrage composite ECHO_MODEL_THINKING_SET dans convert_owui_tools, normalisation parse_model_thinking_spec dans clamp_model et ECHO_THINKING_LIGHT_TASK dans execute_compaction.
-# 6.31.0.1: Normalisation wrap_tool_output (HTTP int), _finalize_tool_result (dicts/Pydantic) et channel_forbidden.
 import os
 import re
 import hashlib
@@ -1284,13 +1284,13 @@ def unbox_tool_output(name: str, content: Any, model_id: str, model_origin: str 
 
     final_parts = [func_resp_part]
     for mp in rich_multiparts:
+        if not isinstance(mp, dict):
+            continue
         m_type = mp.get("type")
-        if m_type == "thought" and mp.get("content"): 
-            response_dict["tool_thought"] = mp["content"]
-        elif m_type == "media" and mp.get("data"): 
+        if m_type == "media" and mp.get("data"):
             final_parts.append({
                 "inlineData": {
-                    "mimeType": mp.get("mime_type", "image/png"), 
+                    "mimeType": mp.get("mime_type", "image/png"),
                     "data": mp["data"]
                 }
             })
