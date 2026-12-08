@@ -60,15 +60,37 @@ RUN rm -rf static/pyodide && \
 ######## ECHO Desktop Agent (Windows x64 cross-compile, CGO_ENABLED=0) ########
 FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS desktop-agent-build
 WORKDIR /src
+RUN apk add --no-cache curl unzip
+RUN --mount=type=cache,target=/tmp/ffmpeg-cache \
+    FFMPEG_ZIP_URL="https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-essentials_build.zip" && \
+    FFMPEG_ZIP_SHA256="04861d3339c5ebe38b56c19a15cf2c0cc97f5de4fa8910e4d47e5e6404e4a2d4" && \
+    ZIP_PATH="/tmp/ffmpeg-cache/ffmpeg-7.1.1-essentials_build.zip" && \
+    GZ_CACHE="/tmp/ffmpeg-cache/ffmpeg-${FFMPEG_ZIP_SHA256}.exe.gz" && \
+    if [ ! -s "${GZ_CACHE}" ]; then \
+        if [ ! -f "${ZIP_PATH}" ] || ! echo "${FFMPEG_ZIP_SHA256}  ${ZIP_PATH}" | sha256sum -c - >/dev/null 2>&1; then \
+            rm -f "${ZIP_PATH}" "${ZIP_PATH}.tmp" && \
+            curl -fsSL "${FFMPEG_ZIP_URL}" -o "${ZIP_PATH}.tmp" && \
+            mv -f "${ZIP_PATH}.tmp" "${ZIP_PATH}"; \
+        fi && \
+        echo "${FFMPEG_ZIP_SHA256}  ${ZIP_PATH}" | sha256sum -c - && \
+        ENTRY="$(unzip -Z1 "${ZIP_PATH}" | grep -E '/bin/ffmpeg\.exe$' | head -n 1)" && \
+        test -n "${ENTRY}" && \
+        unzip -p "${ZIP_PATH}" "${ENTRY}" | gzip -9 > "${GZ_CACHE}.tmp" && \
+        test -s "${GZ_CACHE}.tmp" && \
+        mv -f "${GZ_CACHE}.tmp" "${GZ_CACHE}"; \
+    fi && \
+    mkdir -p /opt/ffmpegbin && \
+    cp "${GZ_CACHE}" /opt/ffmpegbin/ffmpeg.exe.gz
 COPY --from=desktop_agent go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 COPY --from=desktop_agent . .
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    AGENT_VER=$(tr -d '\r\n' < AGENT_VERSION 2>/dev/null || echo "6.38.2.1") && \
+    cp /opt/ffmpegbin/ffmpeg.exe.gz /src/internal/ffmpegbin/ffmpeg.exe.gz && \
+    AGENT_VER=$(tr -d '\r\n' < AGENT_VERSION 2>/dev/null || echo "6.39.6.1") && \
     mkdir -p /out && \
-    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath \
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags embed_ffmpeg -trimpath \
         -ldflags="-s -w -H=windowsgui -X echo-desktop-agent/internal/config.AgentVersion=${AGENT_VER}" \
         -o /out/EchoDesktopAgent-Setup.exe ./cmd/echo-desktop-agent && \
     printf '{"version":"%s","filename":"EchoDesktopAgent-Setup.exe","platform":"windows-x64"}\n' "${AGENT_VER}" > /out/manifest.json
@@ -225,7 +247,7 @@ ENV WEBUI_BUILD_HASH=${BUILD_HASH}
 ENV DOCKER=true
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="6.39.5.1"
+LABEL version="6.39.6.1"
 LABEL description="ECHO-UI (Open WebUI v0.13.2 Fork)"
 
 CMD [ "bash", "start.sh"]

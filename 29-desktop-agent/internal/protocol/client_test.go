@@ -4,7 +4,10 @@
 package protocol
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"image"
 	"image/color"
 	"net/http"
@@ -24,22 +27,33 @@ import (
 	"echo-desktop-agent/internal/video"
 )
 
+type mockAudioStream struct{}
+
+func (m *mockAudioStream) Stop() {}
+
 type mockBackend struct {
-	mu           sync.Mutex
-	releaseCount int
-	clickCount   int
+	mu              sync.Mutex
+	releaseCalls    int
+	clickCount      int
+	uiInputCalls    int
+	abortCalls      int
+	liveAudioCalls  int
+	captureCalls    int
+	clipPayload     []byte
+	recordingActive bool
 }
 
 func (m *mockBackend) ListMonitors() ([]capture.MonitorInfo, error) {
-	return []capture.MonitorInfo{{ID: 1, Name: "MOCK1", Width: 64, Height: 64, Primary: true}}, nil
+	return []capture.MonitorInfo{{ID: 1, Name: "MOCK1", Width: 2560, Height: 1440, Primary: true}}, nil
 }
 
 func (m *mockBackend) CaptureMonitor(mon capture.MonitorInfo, _ bool) (*image.RGBA, error) {
+	m.mu.Lock()
+	m.captureCalls++
+	m.mu.Unlock()
 	img := image.NewRGBA(image.Rect(0, 0, mon.Width, mon.Height))
-	for y := 0; y < mon.Height; y++ {
-		for x := 0; x < mon.Width; x++ {
-			img.SetRGBA(x, y, color.RGBA{R: 50, G: 100, B: 150, A: 255})
-		}
+	if mon.Width > 0 && mon.Height > 0 {
+		img.SetRGBA(0, 0, color.RGBA{R: 50, G: 100, B: 150, A: 255})
 	}
 	return img, nil
 }
@@ -50,12 +64,52 @@ func (m *mockBackend) NewVideoStreamer(encoders []string, preferH264 bool, onH26
 	return video.NewStreamEncoder(encoders, preferH264, onH264)
 }
 
-func (m *mockBackend) CaptureAudioWAV(_ context.Context, d int) ([]byte, int, error) {
-	return []byte("RIFFmock"), d, nil
+func (m *mockBackend) StartLiveAudio(_ context.Context, _ func([]byte)) (AudioStream, error) {
+	m.mu.Lock()
+	m.liveAudioCalls++
+	m.mu.Unlock()
+	return &mockAudioStream{}, nil
 }
 
-func (m *mockBackend) StartLiveAudio(_ context.Context, _ func([]byte)) (AudioStream, error) {
-	return nil, nil
+func (m *mockBackend) ObserveClip(_ context.Context, _ capture.MonitorInfo, durationSec, fps float64, includeAudio bool) (*video.ClipResult, error) {
+	m.mu.Lock()
+	data := append([]byte(nil), m.clipPayload...)
+	m.mu.Unlock()
+	return &video.ClipResult{
+		Data:            data,
+		DurationSec:     durationSec,
+		FPS:             fps,
+		AudioIncluded:   includeAudio,
+		TruncatedBySize: false,
+	}, nil
+}
+
+func (m *mockBackend) StartClipRecording(_ context.Context, _ capture.MonitorInfo, _ float64, _ bool, _ float64) error {
+	m.mu.Lock()
+	m.recordingActive = true
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockBackend) StopClipRecording(_ context.Context, _ float64) (*video.ClipResult, error) {
+	m.mu.Lock()
+	m.recordingActive = false
+	data := append([]byte(nil), m.clipPayload...)
+	m.mu.Unlock()
+	return &video.ClipResult{
+		Data:            data,
+		DurationSec:     1.5,
+		FPS:             2.0,
+		AudioIncluded:   true,
+		TruncatedBySize: false,
+	}, nil
+}
+
+func (m *mockBackend) AbortClipRecording() {
+	m.mu.Lock()
+	m.abortCalls++
+	m.recordingActive = false
+	m.mu.Unlock()
 }
 
 func (m *mockBackend) Move(_, _ float64, _ capture.MonitorInfo) error { return nil }
@@ -75,23 +129,86 @@ func (m *mockBackend) WriteClipboard(_ string) error                            
 
 func (m *mockBackend) ReleaseAll() error {
 	m.mu.Lock()
-	m.releaseCount++
+	m.releaseCalls++
 	m.mu.Unlock()
 	return nil
 }
 
-func (m *mockBackend) getReleaseCount() int {
+func (m *mockBackend) HandleUIInput(_ map[string]any, _ capture.MonitorInfo) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.releaseCount
+	m.uiInputCalls++
+	m.mu.Unlock()
+	return nil
 }
 
-func (m *mockBackend) HandleUIInput(_ map[string]any, _ capture.MonitorInfo) error { return nil }
+func (m *mockBackend) stats() (releaseCalls, uiInputCalls, abortCalls, liveAudioCalls, captureCalls, clickCount int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.releaseCalls, m.uiInputCalls, m.abortCalls, m.liveAudioCalls, m.captureCalls, m.clickCount
+}
 
-func TestProtocolClientLifecycleAndThreeModeLock(t *testing.T) {
+func makeDeterministicClipPayload(size int) []byte {
+	buf := make([]byte, size)
+	for i := range buf {
+		buf[i] = byte((i*31 + 7) & 0xFF)
+	}
+	return buf
+}
+
+func readClipChunksAndRPCRes(t *testing.T, conn *websocket.Conn, expectedReqID string) ([]byte, map[string]any) {
+	t.Helper()
+	type chunkItem struct {
+		seq  uint32
+		data []byte
+	}
+	var chunks []chunkItem
+	var rpcRes map[string]any
+
+	for {
+		mt, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("ReadMessage failed while reading clip: %v", err)
+		}
+		if mt == websocket.BinaryMessage {
+			if len(raw) < 37 || raw[0] != config.ChanClip {
+				t.Fatalf("unexpected binary frame during clip transfer: len=%d chan=0x%02x", len(raw), raw[0])
+			}
+			gotReqID := string(raw[1:33])
+			if gotReqID != expectedReqID {
+				t.Fatalf("chunk reqID mismatch: got %q want %q", gotReqID, expectedReqID)
+			}
+			seq := binary.BigEndian.Uint32(raw[33:37])
+			chunks = append(chunks, chunkItem{seq: seq, data: append([]byte(nil), raw[37:]...)})
+			continue
+		}
+		var msg map[string]any
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			t.Fatalf("json unmarshal failed: %v", err)
+		}
+		if msg["type"] == "rpc_res" && msg["req_id"] == expectedReqID {
+			rpcRes = msg
+			break
+		}
+	}
+
+	var reassembled bytes.Buffer
+	for i, ch := range chunks {
+		if ch.seq != uint32(i) {
+			t.Fatalf("chunk seq out of order: got %d want %d", ch.seq, i)
+		}
+		reassembled.Write(ch.data)
+	}
+	return reassembled.Bytes(), rpcRes
+}
+
+func TestProtocolClientLifecycleAndFiveModeLock(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	testErrCh := make(chan error, 1)
 	doneServer := make(chan struct{})
+
+	clipSize := 600 * 1024 // > 256 KiB -> 3 chunks (256 KiB + 256 KiB + 88 KiB)
+	clipPayload := makeDeterministicClipPayload(clipSize)
+	backend := &mockBackend{clipPayload: clipPayload}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
@@ -111,16 +228,16 @@ func TestProtocolClientLifecycleAndThreeModeLock(t *testing.T) {
 		if hello["type"] != "hello" || hello["token"] != "ecd_v1.u1.d1.tok" {
 			t.Errorf("unexpected hello: %+v", hello)
 		}
-		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": "private", "monitor_id": 1})
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeAgentControl, "monitor_id": 1})
 
-		// Lit le state_sync initial confirmant mode=private
+		// Lit le state_sync initial confirmant mode=local_only (même si ready suggérait autre chose).
 		var initSync map[string]any
 		if err := conn.ReadJSON(&initSync); err != nil {
 			testErrCh <- err
 			return
 		}
-		if initSync["type"] != "state_sync" || initSync["mode"] != config.ModePrivate {
-			t.Errorf("expected initial private state_sync, got %+v", initSync)
+		if initSync["type"] != "state_sync" || initSync["mode"] != config.ModeLocalOnly {
+			t.Errorf("expected initial local_only state_sync, got %+v", initSync)
 		}
 
 		// 2. Ping -> Pong
@@ -130,66 +247,179 @@ func TestProtocolClientLifecycleAndThreeModeLock(t *testing.T) {
 			t.Fatalf("expected pong, got %+v (err=%v)", pong, err)
 		}
 
-		// 3. Mode private: screenshot refusé (423 desktop_private)
+		// 3. Mode local_only : stream_start, audio_start, input ignorés ; screenshot refusé (423 desktop_local_only).
+		_ = conn.WriteJSON(map[string]any{"type": "stream_start", "h264": false})
+		_ = conn.WriteJSON(map[string]any{"type": "audio_start"})
+		_ = conn.WriteJSON(map[string]any{"type": "input", "payload": map[string]any{"kind": "mouse_move", "x": 100, "y": 100}})
 		_ = conn.WriteJSON(map[string]any{"type": "rpc_req", "req_id": "r1", "action": "screenshot", "params": map[string]any{}})
 		var r1 map[string]any
-		_ = conn.ReadJSON(&r1)
-		if r1["ok"] != false || r1["error_code"] != "desktop_private" || int(r1["http_status"].(float64)) != 423 {
-			t.Fatalf("expected 423 desktop_private, got %+v", r1)
+		if err := conn.ReadJSON(&r1); err != nil {
+			t.Fatalf("read r1 failed: %v", err)
+		}
+		if r1["ok"] != false || r1["error_code"] != "desktop_local_only" || int(r1["http_status"].(float64)) != 423 {
+			t.Fatalf("expected 423 desktop_local_only, got %+v", r1)
+		}
+		_, uiIn, _, liveAud, capCalls, _ := backend.stats()
+		if uiIn != 0 || liveAud != 0 || capCalls != 0 {
+			t.Fatalf("local_only allowed side-effects: uiIn=%d liveAud=%d capCalls=%d", uiIn, liveAud, capCalls)
 		}
 
-		// 4. Passage en observe -> screenshot + list_monitors OK, click refusé (423 desktop_observe_only)
-		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": "observe"})
-		var syncObs map[string]any
-		_ = conn.ReadJSON(&syncObs)
-		if syncObs["mode"] != "observe" {
-			t.Fatalf("expected observe mode sync, got %+v", syncObs)
+		// 4. Mode user_view : screenshot refusé (423 desktop_user_view), input ignoré.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeUserView})
+		var syncUV map[string]any
+		if err := conn.ReadJSON(&syncUV); err != nil || syncUV["mode"] != config.ModeUserView {
+			t.Fatalf("expected user_view sync, got %+v (err=%v)", syncUV, err)
 		}
-
+		_ = conn.WriteJSON(map[string]any{"type": "input", "payload": map[string]any{"kind": "mouse_move", "x": 100, "y": 100}})
 		_ = conn.WriteJSON(map[string]any{"type": "rpc_req", "req_id": "r2", "action": "screenshot", "params": map[string]any{}})
 		var r2 map[string]any
 		_ = conn.ReadJSON(&r2)
-		if r2["ok"] != true {
-			t.Fatalf("expected screenshot ok in observe, got %+v", r2)
+		if r2["ok"] != false || r2["error_code"] != "desktop_user_view" || int(r2["http_status"].(float64)) != 423 {
+			t.Fatalf("expected 423 desktop_user_view, got %+v", r2)
+		}
+		_, uiIn, _, _, _, _ = backend.stats()
+		if uiIn != 0 {
+			t.Fatalf("user_view must ignore UI input, got uiIn=%d", uiIn)
 		}
 
-		_ = conn.WriteJSON(map[string]any{"type": "rpc_req", "req_id": "r3", "action": "list_monitors", "params": map[string]any{}})
+		// 5. Mode agent_view : screenshot full <= 1536, crop <= 768, click refusé (423), input ignoré.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeAgentView})
+		var syncAV map[string]any
+		if err := conn.ReadJSON(&syncAV); err != nil || syncAV["mode"] != config.ModeAgentView {
+			t.Fatalf("expected agent_view sync, got %+v (err=%v)", syncAV, err)
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "input", "payload": map[string]any{"kind": "mouse_move", "x": 200, "y": 200}})
+		_ = conn.WriteJSON(map[string]any{"type": "rpc_req", "req_id": "r3", "action": "screenshot", "params": map[string]any{}})
 		var r3 map[string]any
-		// list_monitors émet state_sync puis rpc_res (ordre arbitraire sur goroutine vs sync)
-		for i := 0; i < 2; i++ {
-			var m map[string]any
-			_ = conn.ReadJSON(&m)
-			if m["type"] == "rpc_res" {
-				r3 = m
-			}
-		}
+		_ = conn.ReadJSON(&r3)
 		if r3["ok"] != true {
-			t.Fatalf("expected list_monitors ok in observe, got %+v", r3)
+			t.Fatalf("expected full screenshot ok in agent_view, got %+v", r3)
+		}
+		res3 := r3["result"].(map[string]any)
+		w3, h3 := int(res3["width"].(float64)), int(res3["height"].(float64))
+		if w3 != config.ScreenshotMaxDim || h3 != 864 {
+			t.Fatalf("expected full screenshot resized to 1536x864, got %dx%d", w3, h3)
 		}
 
-		_ = conn.WriteJSON(map[string]any{"type": "rpc_req", "req_id": "r4", "action": "click", "params": map[string]any{"x": 500, "y": 500}})
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": "r4",
+			"action": "screenshot",
+			"params": map[string]any{"region": []any{0, 0, 500, 1000}},
+		})
 		var r4 map[string]any
 		_ = conn.ReadJSON(&r4)
-		if r4["ok"] != false || r4["error_code"] != "desktop_observe_only" || int(r4["http_status"].(float64)) != 423 {
-			t.Fatalf("expected 423 desktop_observe_only, got %+v", r4)
+		if r4["ok"] != true {
+			t.Fatalf("expected cropped screenshot ok in agent_view, got %+v", r4)
+		}
+		res4 := r4["result"].(map[string]any)
+		w4, h4 := int(res4["width"].(float64)), int(res4["height"].(float64))
+		if w4 > config.ScreenshotCropMaxDim || h4 != config.ScreenshotCropMaxDim || res4["cropped"] != true {
+			t.Fatalf("expected cropped screenshot <= 768 (683x768), got %dx%d cropped=%v", w4, h4, res4["cropped"])
 		}
 
-		// 5. Passage en control -> click OK
-		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": "control"})
-		var syncCtrl map[string]any
-		_ = conn.ReadJSON(&syncCtrl)
-
-		_ = conn.WriteJSON(map[string]any{"type": "rpc_req", "req_id": "r5", "action": "click", "params": map[string]any{"x": 100, "y": 200}})
+		_ = conn.WriteJSON(map[string]any{"type": "rpc_req", "req_id": "r5", "action": "click", "params": map[string]any{"x": 500, "y": 500}})
 		var r5 map[string]any
 		_ = conn.ReadJSON(&r5)
-		if r5["ok"] != true {
-			t.Fatalf("expected click ok in control, got %+v", r5)
+		if r5["ok"] != false || r5["error_code"] != "desktop_observe_only" || int(r5["http_status"].(float64)) != 423 {
+			t.Fatalf("expected 423 desktop_observe_only, got %+v", r5)
+		}
+		_, uiIn, _, _, _, _ = backend.stats()
+		if uiIn != 0 {
+			t.Fatalf("agent_view must ignore UI input, got uiIn=%d", uiIn)
+		}
+
+		// 6. Mode user_control : input UI exécuté, screenshot & observe_clip (chunks 0x03) OK, click IA refusé.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeUserControl})
+		var syncUC map[string]any
+		if err := conn.ReadJSON(&syncUC); err != nil || syncUC["mode"] != config.ModeUserControl {
+			t.Fatalf("expected user_control sync, got %+v (err=%v)", syncUC, err)
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "input", "payload": map[string]any{"kind": "mouse_move", "x": 300, "y": 300}})
+		_ = conn.WriteJSON(map[string]any{"type": "rpc_req", "req_id": "r6", "action": "click", "params": map[string]any{"x": 100, "y": 100}})
+		var r6 map[string]any
+		_ = conn.ReadJSON(&r6)
+		if r6["ok"] != false || r6["error_code"] != "desktop_observe_only" {
+			t.Fatalf("expected 423 desktop_observe_only in user_control, got %+v", r6)
+		}
+		_, uiIn, _, _, _, _ = backend.stats()
+		if uiIn != 1 {
+			t.Fatalf("expected UI input executed in user_control, got uiIn=%d", uiIn)
+		}
+
+		obsReqID := "0123456789abcdef0123456789abcdef"
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": obsReqID,
+			"action": "observe_clip",
+			"params": map[string]any{"duration_sec": 2.0, "fps": 4.0, "include_audio": true},
+		})
+		gotObsClip, obsRes := readClipChunksAndRPCRes(t, conn, obsReqID)
+		if !bytes.Equal(gotObsClip, clipPayload) {
+			t.Fatalf("observe_clip reassembled payload mismatch: got %d bytes, want %d bytes", len(gotObsClip), len(clipPayload))
+		}
+		obsResult := obsRes["result"].(map[string]any)
+		if obsRes["ok"] != true ||
+			obsResult["mime_type"] != "video/mp4" ||
+			int(obsResult["size_bytes"].(float64)) != clipSize ||
+			int(obsResult["chunk_count"].(float64)) != 3 ||
+			obsResult["audio_included"] != true ||
+			obsResult["truncated_by_size"] != false {
+			t.Fatalf("unexpected observe_clip rpc_res: %+v", obsRes)
+		}
+
+		// 7. Mode agent_control : click IA OK, input UI ignoré, record_start/record_stop chunks 0x03 OK.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeAgentControl})
+		var syncAC map[string]any
+		if err := conn.ReadJSON(&syncAC); err != nil || syncAC["mode"] != config.ModeAgentControl {
+			t.Fatalf("expected agent_control sync, got %+v (err=%v)", syncAC, err)
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "input", "payload": map[string]any{"kind": "mouse_move", "x": 400, "y": 400}})
+		_ = conn.WriteJSON(map[string]any{"type": "rpc_req", "req_id": "r7", "action": "click", "params": map[string]any{"x": 100, "y": 200}})
+		var r7 map[string]any
+		_ = conn.ReadJSON(&r7)
+		if r7["ok"] != true {
+			t.Fatalf("expected click ok in agent_control, got %+v", r7)
+		}
+		_, uiIn, _, _, _, clicks := backend.stats()
+		if uiIn != 1 || clicks != 1 {
+			t.Fatalf("agent_control mismatch: uiIn=%d (want 1) clicks=%d (want 1)", uiIn, clicks)
+		}
+
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": "rec_start_1",
+			"action": "record_start",
+			"params": map[string]any{"fps": 2.0, "include_audio": true, "max_duration_sec": 30.0},
+		})
+		var rStart map[string]any
+		_ = conn.ReadJSON(&rStart)
+		if rStart["ok"] != true || rStart["result"].(map[string]any)["recording"] != true {
+			t.Fatalf("expected record_start ok, got %+v", rStart)
+		}
+
+		stopReqID := "fedcba9876543210fedcba9876543210"
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": stopReqID,
+			"action": "record_stop",
+			"params": map[string]any{"tail_wait_sec": 0.0},
+		})
+		gotRecClip, stopRes := readClipChunksAndRPCRes(t, conn, stopReqID)
+		if !bytes.Equal(gotRecClip, clipPayload) {
+			t.Fatalf("record_stop reassembled payload mismatch: got %d bytes, want %d bytes", len(gotRecClip), len(clipPayload))
+		}
+		stopResult := stopRes["result"].(map[string]any)
+		if stopRes["ok"] != true ||
+			stopResult["mime_type"] != "video/mp4" ||
+			int(stopResult["size_bytes"].(float64)) != clipSize ||
+			int(stopResult["chunk_count"].(float64)) != 3 {
+			t.Fatalf("unexpected record_stop rpc_res: %+v", stopRes)
 		}
 	}))
 	defer srv.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	backend := &mockBackend{}
 	client := NewClient(credentials.StoredCredentials{
 		WSURL: wsURL, DeviceID: "d1", DeviceName: "TestPC", Token: "ecd_v1.u1.d1.tok",
 	}, "", backend)
@@ -206,14 +436,18 @@ func TestProtocolClientLifecycleAndThreeModeLock(t *testing.T) {
 		t.Fatalf("timeout waiting for protocol test")
 	}
 
-	// Test TriggerKillSwitch (vérifie retour en private + ReleaseAll)
-	beforeRel := backend.getReleaseCount()
+	// Test TriggerKillSwitch (vérifie retour en local_only + AbortClipRecording + ReleaseAll)
+	beforeRel, _, beforeAbort, _, _, _ := backend.stats()
 	client.TriggerKillSwitch()
-	if client.Status().Mode != config.ModePrivate {
-		t.Fatalf("expected private after TriggerKillSwitch, got %s", client.Status().Mode)
+	if client.Status().Mode != config.ModeLocalOnly {
+		t.Fatalf("expected local_only after TriggerKillSwitch, got %s", client.Status().Mode)
 	}
-	if backend.getReleaseCount() <= beforeRel {
+	afterRel, _, afterAbort, _, _, _ := backend.stats()
+	if afterRel <= beforeRel {
 		t.Fatalf("expected ReleaseAll on TriggerKillSwitch")
+	}
+	if afterAbort <= beforeAbort {
+		t.Fatalf("expected AbortClipRecording on TriggerKillSwitch")
 	}
 }
 
@@ -229,7 +463,7 @@ func TestProtocolCloseCodes4001And4003(t *testing.T) {
 			}
 			var hello map[string]any
 			_ = conn.ReadJSON(&hello)
-			_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": "private", "monitor_id": 1})
+			_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
 			var syncMsg map[string]any
 			_ = conn.ReadJSON(&syncMsg)
 			_ = conn.WriteControl(

@@ -1,32 +1,38 @@
 ---
 domain_id: remote_desktop
-version: 6.39.0.1
+version: 6.39.6.1
 updated_at: 2026-12-08
 name: Bureau Distant Souverain Windows (Observation & Pilotage)
-description: Supervision visuelle/audio et pilotage d'un poste Windows appairé via list_desktop_devices, open_desktop_ui et delegate_desktop_agent.
-tools: [list_desktop_devices, open_desktop_ui, delegate_desktop_agent]
-keywords: [desktop, bureau, distant, remote, pc, windows, ecran, screen, souris, clavier, cliquer, observer, controler, audio, wasapi]
+description: Supervision visuelle/audio et pilotage d'un poste Windows appairé via list_desktop_devices, open_desktop_ui, observe_desktop et delegate_desktop_agent.
+tools: [list_desktop_devices, open_desktop_ui, observe_desktop, delegate_desktop_agent]
+keywords: [desktop, bureau, distant, remote, pc, windows, ecran, screen, souris, clavier, cliquer, observer, controler, audio, video, wasapi, fmp4]
 ---
 
 # MANUEL OPÉRATIONNEL : BUREAU DISTANT SOUVERAIN (`remote_desktop`)
 
-## 1. MATRICE DES 3 MODES DE CONFIDENTIALITÉ
-1. **`private`** (défaut à chaque connexion) : Aucune lecture d'écran, capture audio ni action de contrôle n'est autorisée pour Le Modèle.
-2. **`observe`** (lecture seule) : Autorise `desktop_screenshot` (avec zoom HD optionnel), `desktop_list_monitors`, `desktop_select_monitor` et `desktop_capture_audio`. Toute action motrice (souris, clavier, presse-papiers) est bloquée.
-3. **`control`** (lecture + écriture) : Autorise en plus `desktop_click`, `desktop_move`, `desktop_drag`, `desktop_type_text`, `desktop_press_key`, `desktop_scroll`, `desktop_wait` et `desktop_clipboard_write`.
-4. **Souveraineté Humaine Absolue** : Il est **ABSOLUMENT INTERDIT** au Modèle ou à tout Sous-Agent de modifier le mode d'un poste distant. Seul L'Utilisateur peut basculer entre `private`, `observe` et `control` depuis **ECHO-UI** (onglet **`Bureau distant`** ou **`Espace de travail → Bureau distant`**) ou via le **Tray Windows** (**`Ctrl+Alt+Shift+P`**).
+## 1. MATRICE DES 5 MODES DE CONFIDENTIALITÉ
+1. **`local_only`** *(Local Only, défaut à chaque connexion)* : Aucun flux UI, aucune observation IA ni action de contrôle autorisés.
+2. **`user_view`** *(User View)* : Flux live visible uniquement par L'Utilisateur dans ECHO-UI (sans HID UI, sans observation IA, sans contrôle IA).
+3. **`agent_view`** *(Agent View)* : Observation IA autorisée (`ai_can_observe=True`), flux UI en lecture seule autorisé pour L'Utilisateur, aucune action motrice IA.
+4. **`user_control`** *(User Control)* : Flux et contrôle HID UI autorisés pour L'Utilisateur, observation IA autorisée (`ai_can_observe=True`), actions motrices IA bloquées (`ai_can_control=False`).
+5. **`agent_control`** *(Agent Control)* : Observation et pilotage complet autorisés pour Le Modèle (`ai_can_observe=True`, `ai_can_control=True`), incluant `desktop_click`, `desktop_move`, `desktop_drag`, `desktop_type_text`, `desktop_press_key`, `desktop_scroll`, `desktop_wait` et `desktop_clipboard_write`.
+6. **Souveraineté Humaine Absolue** : Il est **ABSOLUMENT INTERDIT** au Modèle ou à tout Sous-Agent de modifier le mode d'un poste distant. Seul L'Utilisateur peut basculer de mode depuis **ECHO-UI** (onglet **`Bureau distant`** ou **`Espace de travail → Bureau distant`**) ou via le **Tray Windows** (**`Ctrl+Alt+Shift+P`**).
 
 ---
 
 ## 2. SÉQUENCE NOMINALE D'INTERVENTION
-1. **`list_desktop_devices()`** : Inventorie les postes appairés, leur état `online`, leur `mode` actif, leurs écrans et l'état du jeton.
+1. **`list_desktop_devices()`** : Inventorie les postes appairés, leur état `online`, leur `mode`, `ai_can_observe`, `ai_can_control`, leurs écrans et l'état du jeton.
+   - *Distinction importante* : `audio_active` et `encodeur_ui` (`active_encoder`) décrivent uniquement le flux live viewer UI ; l'observation audiovisuelle IA (`observe_desktop` / `desktop_observe` via fMP4 RAM) est disponible dès que `ai_can_observe=True`.
 2. **`open_desktop_ui(device_id=None)`** *(optionnel, interdit en sous-agent headless)* : Ouvre l'onglet natif **`Bureau distant`** dans ECHO-UI pour permettre à L'Utilisateur de suivre en temps réel ou de modifier le mode.
-3. **`delegate_desktop_agent(task_objective, device_id=None, sub_sid=None, cohort_id=None, target_model_key="MODEL_APOLLO")`** :
-   - Lance un Sous-Agent supervisé (`thread_desktop_*`) par tranches coopératives de **8 tours d'outils / 120s**.
-   - Si le poste est en mode `private` ou hors ligne, Le Modèle DOIT demander explicitement à L'Utilisateur d'activer **`Observer`** ou **`Contrôler`** avant de déléguer.
+3. **`observe_desktop(query, device_id=None, duration_sec=5.0, fps=1.0, include_audio=True, monitor_id=None)`** :
+   - Observation ponctuelle directe en **1 tour sans sous-agent** (extrait vidéo + audio système WASAPI fMP4 en RAM, plafond `30 MiB` et `[0.5, 120.0]s`, `fps` `[0.01, 24.0]`).
+   - À privilégier pour lire une vidéo, écouter l'audio système ou vérifier l'état dynamique du poste sans nécessiter d'actions souris/clavier.
+4. **`delegate_desktop_agent(task_objective, device_id=None, sub_sid=None, cohort_id=None, target_model_key="MODEL_APOLLO")`** :
+   - Lance un Sous-Agent supervisé (`thread_desktop_*`) pour les missions multi-tours (clics, saisies, vérifications séquentielles) par tranches coopératives de **8 tours d'outils / 120s**.
+   - Si le poste est en `local_only`, `user_view` ou hors ligne, Le Modèle DOIT demander explicitement à L'Utilisateur d'activer **`Agent View`**, **`User Control`** ou **`Agent Control`** avant d'observer ou de déléguer.
    - `target_model_key` attend un modèle nu (`MODEL_ZEPHYR`, `MODEL_APOLLO`, `MODEL_PROMETHEUS`, `MODEL_ATHENA`) ; l'effort de réflexion est piloté dynamiquement (`low` en action, `high` en inspection/synthèse).
-4. **Supervision de session (`control_subagents`)** :
-   - Reprendre après `suspended_checkpoint` ou passage en mode `private` corrigé : `control_subagents(action="resume", target_ids=[sub_sid], directive="...")`.
+5. **Supervision de session (`control_subagents`)** :
+   - Reprendre après `suspended_checkpoint` ou changement de mode corrigé : `control_subagents(action="resume", target_ids=[sub_sid], directive="...")`.
    - Clôturer une session terminée : `control_subagents(action="close", target_ids=[sub_sid])`.
 
 ---
@@ -34,4 +40,4 @@ keywords: [desktop, bureau, distant, remote, pc, windows, ecran, screen, souris,
 ## 3. PRÉCISION VISUELLE & AUDIO DU SOUS-AGENT
 - **Coordonnées normalisées `0..1000`** : `(0, 0)` en haut-gauche, `(1000, 1000)` en bas-droite du moniteur actif.
 - **Zoom HD natif** : `desktop_screenshot(region=[x1, y1, x2, y2])` pour lire tout texte fin ou cible dense avant de cliquer.
-- **Capture audio système (WASAPI)** : `desktop_capture_audio(duration_sec=...)` strictement bornée à **`1..20` secondes** (`<= 20s`).
+- **Observation audiovisuelle (`desktop_observe`)** : Capture fMP4 + audio WASAPI en RAM (`[0.5, 120.0]s`, `fps` `[0.01, 24.0]`), utilisable seule ou couplée dans le même tour à des actions mutantes pour analyser leur effet en un rapport textuel horodaté.

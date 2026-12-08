@@ -13,6 +13,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"echo-desktop-agent/internal/ffmpegbin"
 )
 
 var h264Candidates = []string{"h264_nvenc", "h264_qsv", "h264_amf", "libx264"}
@@ -20,11 +22,12 @@ var h264Candidates = []string{"h264_nvenc", "h264_qsv", "h264_amf", "libx264"}
 // DetectEncoders teste les encodeurs H.264 disponibles via ffmpeg et inclut toujours "jpeg".
 func DetectEncoders() []string {
 	var encoders []string
-	ffmpegPath, err := exec.LookPath("ffmpeg")
+	ffmpegPath, err := ffmpegbin.FindFFmpeg()
 	if err == nil && ffmpegPath != "" {
 		for _, enc := range h264Candidates {
 			if probeFFmpegEncoder(ffmpegPath, enc) {
 				encoders = append(encoders, enc)
+				break
 			}
 		}
 	}
@@ -33,7 +36,7 @@ func DetectEncoders() []string {
 }
 
 func probeFFmpegEncoder(ffmpegPath, encoder string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(
@@ -79,7 +82,7 @@ func StartFFmpegH264(width, height int, encoder string, onFrame func(packet []by
 	if w < 2 || h < 2 {
 		return nil, errors.New("dimensions vidéo H.264 invalides")
 	}
-	ffmpegPath, err := exec.LookPath("ffmpeg")
+	ffmpegPath, err := ffmpegbin.FindFFmpeg()
 	if err != nil {
 		return nil, fmt.Errorf("ffmpeg introuvable: %w", err)
 	}

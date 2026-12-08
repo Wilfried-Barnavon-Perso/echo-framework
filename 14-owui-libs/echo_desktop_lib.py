@@ -4,30 +4,42 @@
 """
 title: ECHO Desktop Lib
 author: ECHO Framework
-version: 6.38.2.1
+version: 6.39.6.1
 description: Composant système interne : ECHO Desktop Lib (observateur & pilote Bureau Distant B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.6.1: observe_desktop_clip stateless (fMP4 RAM), desktop_observe, record_start/record_stop, 5 modes et retrait desktop_capture_audio.
 # 6.38.2.1: Création de echo_desktop_lib (résolution PC, schémas Gemini, élagage et DesktopToolDispatcher).
 
 import asyncio
+import base64
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 import orjson
 
 from echo_constants import (
-    DESKTOP_CAPTURE_AUDIO_MAX_SEC,
-    DESKTOP_MODE_CONTROL,
-    DESKTOP_MODE_PRIVATE,
+    DESKTOP_AI_CONTROL_MODES,
+    DESKTOP_AI_OBSERVE_MODES,
+    DESKTOP_MODE_LOCAL_ONLY,
+    DESKTOP_MODE_USER_VIEW,
     DESKTOP_MUTATING_ACTIONS,
+    DESKTOP_OBSERVE_DEFAULT_DURATION_SEC,
+    DESKTOP_OBSERVE_MAX_DURATION_SEC,
+    DESKTOP_OBSERVE_MIN_DURATION_SEC,
     DESKTOP_PRUNE_KEEP_TAIL_MESSAGES,
     DESKTOP_RPC_DEFAULT_TIMEOUT_SEC,
     DESKTOP_WAIT_MAX_MS,
     ECHO_DESKTOP_ACT_THINKING_LEVEL,
     ECHO_DESKTOP_INSPECT_THINKING_LEVEL,
+    ECHO_MAX_CONTEXT_SIZE,
     ECHO_MAX_PARALLEL_TOOLS_PER_TURN,
+    ECHO_VIDEO_DEFAULT_FPS,
+    ECHO_VIDEO_MAX_FPS,
+    ECHO_VIDEO_MIN_FPS,
+    get_generation_config,
+    normalize_desktop_mode,
 )
 from echo_desktop_hub import (
     DesktopAccessDeniedError,
@@ -91,18 +103,46 @@ DESKTOP_OBSERVE_TOOLS_SCHEMA: List[dict] = [
         },
     },
     {
-        "name": "desktop_capture_audio",
+        "name": "desktop_observe",
         "description": (
-            f"Capture un court extrait audio système du poste distant (borné [1, {DESKTOP_CAPTURE_AUDIO_MAX_SEC}]s)."
+            "Capture un extrait vidéo + audio système fMP4 en RAM et retourne immédiatement un rapport "
+            "textuel horodaté (sans état). Utilisable seul ou dans le même tour que des actions mutantes "
+            "pour observer visuellement et auditivement leur effet."
         ),
         "parameters": {
             "type": "object",
             "properties": {
+                "query": {
+                    "type": "string",
+                    "description": (
+                        "Question précise sur ce qu'il faut observer à l'écran et/ou entendre dans l'audio."
+                    ),
+                },
                 "duration_sec": {
-                    "type": "integer",
-                    "description": f"Durée en secondes (défaut 5, borné [1, {DESKTOP_CAPTURE_AUDIO_MAX_SEC}]).",
+                    "type": "number",
+                    "description": (
+                        f"Durée d'observation en secondes (défaut {DESKTOP_OBSERVE_DEFAULT_DURATION_SEC:g}, "
+                        f"borné [{DESKTOP_OBSERVE_MIN_DURATION_SEC:g}, {DESKTOP_OBSERVE_MAX_DURATION_SEC:g}] ; "
+                        "si couplé à des actions dans le même tour, correspond au délai d'attente final après la dernière action)."
+                    ),
+                },
+                "fps": {
+                    "type": "number",
+                    "description": (
+                        f"Fréquence d'échantillonnage vidéo Gemini à 2 décimales dans "
+                        f"[{ECHO_VIDEO_MIN_FPS:g}, {ECHO_VIDEO_MAX_FPS:g}] (défaut {ECHO_VIDEO_DEFAULT_FPS:g})."
+                    ),
+                },
+                "include_audio": {
+                    "type": "boolean",
+                    "description": "Inclure l'audio système WASAPI loopback (défaut True).",
+                },
+                "monitor_id": {
+                    "type": "string",
+                    "description": "Identifiant du moniteur cible (optionnel).",
                 },
             },
+            "required": ["query"],
         },
     },
 ]
@@ -221,7 +261,7 @@ _TOOL_TO_RPC_ACTION: Dict[str, str] = {
     "desktop_screenshot": "screenshot",
     "desktop_list_monitors": "list_monitors",
     "desktop_select_monitor": "select_monitor",
-    "desktop_capture_audio": "capture_audio",
+    "desktop_observe": "observe_clip",
     "desktop_click": "click",
     "desktop_move": "move",
     "desktop_drag": "drag",
@@ -231,6 +271,224 @@ _TOOL_TO_RPC_ACTION: Dict[str, str] = {
     "desktop_wait": "wait",
     "desktop_clipboard_write": "clipboard_write",
 }
+
+
+def _clamp_observe_duration_and_fps(
+    duration_sec: Any,
+    fps: Any,
+    include_audio: bool,
+    default_duration: float = DESKTOP_OBSERVE_DEFAULT_DURATION_SEC,
+) -> Tuple[float, float]:
+    try:
+        raw_fps = float(ECHO_VIDEO_DEFAULT_FPS if fps is None else fps)
+    except (TypeError, ValueError):
+        raw_fps = ECHO_VIDEO_DEFAULT_FPS
+    effective_fps = round(max(ECHO_VIDEO_MIN_FPS, min(ECHO_VIDEO_MAX_FPS, raw_fps)), 2)
+
+    target_budget = int(ECHO_MAX_CONTEXT_SIZE * 0.65)
+    tokens_per_sec = 258.0 * effective_fps + (32.0 if include_audio else 0.0)
+    max_dur_tokens = min(
+        DESKTOP_OBSERVE_MAX_DURATION_SEC,
+        max(1.0, float(int(target_budget / max(tokens_per_sec, 1.0)))),
+    )
+    try:
+        raw_dur = float(default_duration if duration_sec is None else duration_sec)
+    except (TypeError, ValueError):
+        raw_dur = float(default_duration)
+    eff_dur = max(DESKTOP_OBSERVE_MIN_DURATION_SEC, min(max_dur_tokens, raw_dur))
+    return eff_dur, effective_fps
+
+
+async def observe_desktop_clip(
+    user_id: str,
+    device_id: Optional[str] = None,
+    query: str = "",
+    duration_sec: float = 5.0,
+    fps: float = ECHO_VIDEO_DEFAULT_FPS,
+    include_audio: bool = True,
+    monitor_id: Optional[str] = None,
+    video_bytes: Optional[bytes] = None,
+    clip_meta: Optional[Dict[str, Any]] = None,
+    model_id: str = "MODEL_APOLLO",
+    chat_id: Optional[str] = None,
+    lang: Optional[str] = None,
+    hub: Any = None,
+) -> Dict[str, Any]:
+    """Capture (si absent) et analyse sans état un clip vidéo/audio fMP4 en RAM via Gemini."""
+    clean_query = str(query or "").strip()
+    if not clean_query:
+        return {
+            "ok": False,
+            "error_code": "invalid_argument",
+            "error": "Le paramètre query est requis pour observer le bureau.",
+        }
+
+    eff_include_audio = bool(True if include_audio is None else include_audio)
+    eff_dur, effective_fps = _clamp_observe_duration_and_fps(
+        duration_sec=duration_sec,
+        fps=fps,
+        include_audio=eff_include_audio,
+        default_duration=5.0,
+    )
+
+    res: Optional[Dict[str, Any]] = None
+    b64_data: Optional[str] = None
+    try:
+        if video_bytes is None:
+            resolved_dev_id = (device_id or "").strip()
+            if not resolved_dev_id:
+                dev, err_code, err_msg = resolve_target_desktop(
+                    user_id,
+                    None,
+                    require_online=True,
+                    require_ai_observe=True,
+                )
+                if err_code or not dev:
+                    return {
+                        "ok": False,
+                        "error_code": err_code or "desktop_unavailable",
+                        "error": err_msg or "PC distant indisponible.",
+                    }
+                resolved_dev_id = str(dev.get("device_id") or "")
+
+            rpc_params: Dict[str, Any] = {
+                "duration_sec": eff_dur,
+                "fps": effective_fps,
+                "include_audio": eff_include_audio,
+            }
+            if monitor_id is not None and str(monitor_id).strip() != "":
+                try:
+                    rpc_params["monitor_id"] = int(monitor_id)
+                except (TypeError, ValueError):
+                    rpc_params["monitor_id"] = str(monitor_id).strip()
+
+            target_hub = hub or get_desktop_hub()
+            try:
+                res = await target_hub.send_rpc(
+                    user_id,
+                    resolved_dev_id,
+                    "observe_clip",
+                    rpc_params,
+                    timeout_sec=max(DESKTOP_RPC_DEFAULT_TIMEOUT_SEC, eff_dur + 25.0),
+                )
+            except DesktopAccessDeniedError as exc:
+                return {"ok": False, "error_code": exc.error_code, "error": str(exc)}
+            except DesktopOfflineError as exc:
+                return {"ok": False, "error_code": exc.error_code or "desktop_offline", "error": str(exc)}
+            except asyncio.TimeoutError:
+                return {
+                    "ok": False,
+                    "error_code": "desktop_timeout",
+                    "error": "Délai dépassé lors de la capture du clip d'observation.",
+                }
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                return {"ok": False, "error_code": "desktop_rpc_error", "error": str(exc)}
+
+            if not isinstance(res, dict) or not res.get("ok"):
+                err_c = str(
+                    (res.get("error_code") if isinstance(res, dict) else None)
+                    or "desktop_observe_failed"
+                )
+                err_m = str(
+                    ((res.get("error") or res.get("message")) if isinstance(res, dict) else None)
+                    or "Échec de la capture vidéo d'observation."
+                )
+                return {"ok": False, "error_code": err_c, "error": err_m}
+
+            video_bytes = res.get("video_bytes")
+            meta_src: Dict[str, Any] = res
+        else:
+            meta_src = clip_meta if isinstance(clip_meta, dict) else {}
+
+        if not video_bytes:
+            return {
+                "ok": False,
+                "error_code": "empty_clip",
+                "error": "Le clip fMP4 capturé est vide.",
+            }
+
+        audio_included = bool(meta_src.get("audio_included", eff_include_audio))
+        clip_size_bytes = int(meta_src.get("size_bytes") or len(video_bytes))
+        clip_duration_sec = float(meta_src.get("duration_sec") or eff_dur)
+        truncated_by_size = bool(meta_src.get("truncated_by_size", False))
+
+        b64_data = base64.b64encode(video_bytes).decode("ascii")
+        audio_note = (
+            "Analyse conjointement le flux vidéo et la piste audio système."
+            if audio_included
+            else "Analyse le flux vidéo (sans piste audio)."
+        )
+        prompt_text = (
+            f"{audio_note}\n"
+            f"Question d'observation : {clean_query}\n\n"
+            "Consignes de réponse :\n"
+            "- Fournis un rapport factuel, précis et directement exploitable.\n"
+            "- Inclus des horodatages précis au format [MM:SS] ou [00:SS.d] pour chaque événement visuel ou sonore clé.\n"
+            "- Ne mentionne aucun élément non observé dans l'extrait."
+        )
+        eff_model = model_id or "MODEL_APOLLO"
+        payload = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {
+                            "inlineData": {"mimeType": "video/mp4", "data": b64_data},
+                            "videoMetadata": {"fps": effective_fps},
+                        },
+                        {"text": prompt_text},
+                    ],
+                }
+            ],
+            "generationConfig": get_generation_config(eff_model),
+        }
+
+        from echo_gemini_client import EchoGeminiClient, describe_empty_llm_response
+
+        resp = await EchoGeminiClient.call(
+            target_model=eff_model,
+            payload=payload,
+            user_id=user_id,
+            chat_id=chat_id,
+            lang=lang,
+        )
+        target = resp.get("response", {}) if isinstance(resp, dict) and "response" in resp else resp
+        candidates = (target.get("candidates") or []) if isinstance(target, dict) else []
+        if not candidates or not isinstance(candidates[0], dict):
+            diag = describe_empty_llm_response(target if isinstance(target, dict) else {})
+            err_msg = diag.get("summary") or "Réponse vide du modèle d'observation."
+            return {"ok": False, "error_code": "empty_llm_response", "error": err_msg}
+
+        raw_parts = (candidates[0].get("content") or {}).get("parts") or []
+        analysis_chunks = [
+            str(p.get("text") or "")
+            for p in raw_parts
+            if isinstance(p, dict) and not p.get("thought") and p.get("text")
+        ]
+        analysis_text = "\n".join(c.strip() for c in analysis_chunks if c.strip()).strip()
+        if not analysis_text:
+            return {
+                "ok": False,
+                "error_code": "empty_llm_response",
+                "error": "Le modèle d'observation n'a retourné aucun texte exploitable.",
+            }
+
+        return {
+            "ok": True,
+            "analysis": analysis_text,
+            "duration_sec": clip_duration_sec,
+            "fps": effective_fps,
+            "audio_included": audio_included,
+            "size_bytes": clip_size_bytes,
+            "truncated_by_size": truncated_by_size,
+        }
+    finally:
+        video_bytes = None
+        b64_data = None
+        if isinstance(res, dict):
+            res.pop("video_bytes", None)
 
 
 def list_user_desktops(user_id: str) -> List[Dict[str, Any]]:
@@ -246,7 +504,7 @@ def list_user_desktops(user_id: str) -> List[Dict[str, Any]]:
             continue
         live = live_map.get(dev_id) or {}
         online = bool(live.get("online", False))
-        mode = str(live.get("mode") or DESKTOP_MODE_PRIVATE) if online else DESKTOP_MODE_PRIVATE
+        mode = normalize_desktop_mode(live.get("mode")) if online else DESKTOP_MODE_LOCAL_ONLY
         results.append({
             "device_id": dev_id,
             "name": str(dev.get("name") or ""),
@@ -254,6 +512,8 @@ def list_user_desktops(user_id: str) -> List[Dict[str, Any]]:
             "agent_version": str(live.get("agent_version") or dev.get("agent_version") or ""),
             "online": online,
             "mode": mode,
+            "ai_can_observe": mode in DESKTOP_AI_OBSERVE_MODES,
+            "ai_can_control": mode in DESKTOP_AI_CONTROL_MODES,
             "monitor_id": int(live.get("monitor_id") or 0) if online else 0,
             "monitors": list(live.get("monitors") or []) if online else [],
             "active_encoder": str(live.get("active_encoder") or "") if online else "",
@@ -272,10 +532,15 @@ def _format_desktop_list(devices: List[Dict[str, Any]]) -> str:
     )
 
 
-def _private_mode_instruction(device_label: str) -> str:
+def _mode_blocked_instruction(device_label: str, mode: str) -> str:
+    if mode == DESKTOP_MODE_USER_VIEW:
+        return (
+            f"Le PC distant « {device_label} » est en mode User View (flux visuel réservé à l'utilisateur). "
+            "Activez Agent View, User Control ou Agent Control dans ECHO-UI ou via le Tray Windows."
+        )
     return (
-        f"Le PC distant « {device_label} » est en mode Privé. "
-        "Activez le mode Observer (RO) ou Contrôler (RW) dans ECHO-UI ou via le Tray Windows."
+        f"Le PC distant « {device_label} » est en mode Local Only. "
+        "Activez Agent View, User Control ou Agent Control dans ECHO-UI ou via le Tray Windows."
     )
 
 
@@ -283,9 +548,11 @@ def resolve_target_desktop(
     user_id: str,
     device_id: Optional[str] = None,
     require_online: bool = True,
-    require_non_private: bool = False,
+    require_ai_observe: bool = False,
+    require_non_private: Optional[bool] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
-    """Résout le PC distant cible selon device_id, statut en ligne et mode de confidentialité."""
+    """Résout le PC distant cible selon device_id, statut en ligne et matrice à 5 modes."""
+    eff_require_observe = bool(require_ai_observe or (require_non_private is True))
     all_devices = list_user_desktops(user_id)
     active_devices = [d for d in all_devices if not bool(d.get("revoked_at"))]
     target = (device_id or "").strip()
@@ -331,33 +598,40 @@ def resolve_target_desktop(
                     "desktop_offline",
                     "Aucun PC distant en ligne. Vérifiez que EchoDesktopAgent est démarré.",
                 )
-            if require_non_private:
-                non_priv = [
-                    d for d in online_devs if d.get("mode") != DESKTOP_MODE_PRIVATE
+            if eff_require_observe:
+                allowed_devs = [
+                    d for d in online_devs if d.get("mode") in DESKTOP_AI_OBSERVE_MODES
                 ]
                 if len(online_devs) == 1:
-                    if online_devs[0].get("mode") == DESKTOP_MODE_PRIVATE:
+                    m = normalize_desktop_mode(online_devs[0].get("mode"))
+                    if m not in DESKTOP_AI_OBSERVE_MODES:
                         lbl = str(online_devs[0].get("name") or online_devs[0].get("device_id"))
-                        return None, "desktop_private", _private_mode_instruction(lbl)
+                        err_c = "desktop_user_view" if m == DESKTOP_MODE_USER_VIEW else "desktop_local_only"
+                        return None, err_c, _mode_blocked_instruction(lbl, m)
                     chosen = online_devs[0]
-                elif len(non_priv) == 1:
-                    chosen = non_priv[0]
-                elif len(non_priv) > 1:
+                elif len(allowed_devs) == 1:
+                    chosen = allowed_devs[0]
+                elif len(allowed_devs) > 1:
                     return (
                         None,
                         "desktop_ambiguous",
                         (
                             f"Plusieurs PC distants accessibles sont en ligne : "
-                            f"{_format_desktop_list(non_priv)}. Précisez device_id."
+                            f"{_format_desktop_list(allowed_devs)}. Précisez device_id."
                         ),
                     )
                 else:
+                    all_user_view = all(
+                        normalize_desktop_mode(d.get("mode")) == DESKTOP_MODE_USER_VIEW
+                        for d in online_devs
+                    )
+                    err_c = "desktop_user_view" if all_user_view else "desktop_local_only"
                     return (
                         None,
-                        "desktop_private",
+                        err_c,
                         (
-                            f"Tous les PC en ligne sont en mode Privé ({_format_desktop_list(online_devs)}). "
-                            "Activez Observer (RO) ou Contrôler (RW) dans ECHO-UI ou le Tray Windows."
+                            f"Aucun PC en ligne n'autorise l'observation IA ({_format_desktop_list(online_devs)}). "
+                            "Activez Agent View, User Control ou Agent Control dans ECHO-UI ou le Tray Windows."
                         ),
                     )
             else:
@@ -395,8 +669,10 @@ def resolve_target_desktop(
     lbl = str(chosen.get("name") or chosen.get("device_id") or "")
     if require_online and not chosen.get("online"):
         return None, "desktop_offline", f"Le PC distant « {lbl} » est actuellement hors ligne."
-    if require_non_private and chosen.get("mode") == DESKTOP_MODE_PRIVATE:
-        return None, "desktop_private", _private_mode_instruction(lbl)
+    if eff_require_observe and chosen.get("mode") not in DESKTOP_AI_OBSERVE_MODES:
+        m = normalize_desktop_mode(chosen.get("mode"))
+        err_c = "desktop_user_view" if m == DESKTOP_MODE_USER_VIEW else "desktop_local_only"
+        return None, err_c, _mode_blocked_instruction(lbl, m)
     return chosen, None, None
 
 
@@ -464,7 +740,7 @@ def format_desktop_context_summary(ready_info: Dict[str, Any]) -> str:
         shot = {}
     monitors = dev.get("monitors") or shot.get("monitors") or []
     active_mid = dev.get("monitor_id", shot.get("monitor_id", 0))
-    mode = dev.get("mode") or DESKTOP_MODE_PRIVATE
+    mode = normalize_desktop_mode(dev.get("mode"))
 
     mon_parts: List[str] = []
     for mon in monitors:
@@ -511,7 +787,7 @@ class DesktopToolDispatcher:
             if echo_i18n is not None
             else "en"
         )
-        self.current_mode: str = DESKTOP_MODE_PRIVATE
+        self.current_mode: str = DESKTOP_MODE_LOCAL_ONLY
         self.monitors: List[Dict[str, Any]] = []
         self.monitor_id: int = 0
         self._last_was_inspect: bool = False
@@ -531,7 +807,7 @@ class DesktopToolDispatcher:
         snap = get_desktop_hub().get_live_snapshot(self.user_id, self.device_id)
         if isinstance(snap, dict):
             if snap.get("mode"):
-                self.current_mode = str(snap["mode"])
+                self.current_mode = normalize_desktop_mode(snap["mode"])
             if isinstance(snap.get("monitors"), list):
                 self.monitors = list(snap["monitors"])
             if snap.get("monitor_id") is not None:
@@ -544,10 +820,14 @@ class DesktopToolDispatcher:
     def get_tool_declarations(self) -> List[dict]:
         """Retourne les schémas Gemini dynamiquement selon le mode temps réel du PC."""
         snap = self._sync_live_snapshot()
-        mode = str(snap.get("mode") or self.current_mode) if isinstance(snap, dict) else self.current_mode
-        if mode == DESKTOP_MODE_CONTROL:
+        mode = normalize_desktop_mode(
+            snap.get("mode") if isinstance(snap, dict) else self.current_mode
+        )
+        if mode in DESKTOP_AI_CONTROL_MODES:
             return list(DESKTOP_OBSERVE_TOOLS_SCHEMA) + list(DESKTOP_CONTROL_TOOLS_SCHEMA)
-        return list(DESKTOP_OBSERVE_TOOLS_SCHEMA)
+        if mode in DESKTOP_AI_OBSERVE_MODES:
+            return list(DESKTOP_OBSERVE_TOOLS_SCHEMA)
+        return []
 
     def get_thinking_override(
         self, is_slice_exhausted: bool, last_fn_name: str
@@ -567,12 +847,12 @@ class DesktopToolDispatcher:
         }
 
     async def ensure_engine_ready(self, open_tab: bool = False) -> Dict[str, Any]:
-        """Vérifie la disponibilité en ligne/non-privée du PC et capture l'écran initial."""
+        """Vérifie la disponibilité en ligne/observation IA du PC et capture l'écran initial."""
         dev, err_code, err_msg = resolve_target_desktop(
             self.user_id,
             self.device_id or None,
             require_online=True,
-            require_non_private=True,
+            require_ai_observe=True,
         )
         if err_code or not dev:
             return {
@@ -583,7 +863,7 @@ class DesktopToolDispatcher:
 
         self.device_id = str(dev.get("device_id") or "")
         self.device_name = str(dev.get("name") or self.device_id)
-        self.current_mode = str(dev.get("mode") or DESKTOP_MODE_PRIVATE)
+        self.current_mode = normalize_desktop_mode(dev.get("mode"))
         self.monitors = list(dev.get("monitors") or [])
         self.monitor_id = int(dev.get("monitor_id") or 0)
 
@@ -669,6 +949,35 @@ class DesktopToolDispatcher:
             )
         return [x1, y1, x2, y2]
 
+    @staticmethod
+    def _parse_observe_args(
+        fn_args: Dict[str, Any],
+    ) -> Tuple[str, float, float, bool, Optional[str]]:
+        query = str(fn_args.get("query") or "").strip()
+        include_audio = bool(
+            True if fn_args.get("include_audio") is None else fn_args.get("include_audio")
+        )
+        eff_dur, eff_fps = _clamp_observe_duration_and_fps(
+            duration_sec=fn_args.get("duration_sec"),
+            fps=fn_args.get("fps"),
+            include_audio=include_audio,
+            default_duration=DESKTOP_OBSERVE_DEFAULT_DURATION_SEC,
+        )
+        raw_mon = fn_args.get("monitor_id")
+        mon_id = str(raw_mon).strip() if raw_mon is not None and str(raw_mon).strip() else None
+        return query, eff_dur, eff_fps, include_audio, mon_id
+
+    def _apply_mode_abort(self, err_code: str) -> Optional[str]:
+        if err_code in ("desktop_local_only", "desktop_private"):
+            self.current_mode = DESKTOP_MODE_LOCAL_ONLY
+            return err_code
+        if err_code == "desktop_user_view":
+            self.current_mode = DESKTOP_MODE_USER_VIEW
+            return "desktop_user_view"
+        if err_code == "desktop_offline":
+            return "desktop_offline"
+        return None
+
     def _build_rpc_params(self, fn_name: str, fn_args: Dict[str, Any]) -> Tuple[Dict[str, Any], float]:
         rpc_params: Dict[str, Any] = {}
         call_timeout = self.rpc_timeout_sec
@@ -678,15 +987,6 @@ class DesktopToolDispatcher:
                 rpc_params["region"] = self._validate_region(fn_args["region"])
             if fn_args.get("monitor_id") is not None:
                 rpc_params["monitor_id"] = int(fn_args["monitor_id"])
-        elif fn_name == "desktop_capture_audio":
-            raw_dur = fn_args.get("duration_sec", 5)
-            try:
-                dur = int(5 if raw_dur is None else raw_dur)
-            except (TypeError, ValueError):
-                dur = 5
-            dur = max(1, min(DESKTOP_CAPTURE_AUDIO_MAX_SEC, dur))
-            rpc_params["duration_sec"] = dur
-            call_timeout = max(self.rpc_timeout_sec, float(dur) + 15.0)
         elif fn_name == "desktop_select_monitor":
             if fn_args.get("monitor_id") is None:
                 raise ValueError("monitor_id est requis pour desktop_select_monitor.")
@@ -723,7 +1023,7 @@ class DesktopToolDispatcher:
         allowed_calls = tool_calls[:ECHO_MAX_PARALLEL_TOOLS_PER_TURN]
         excess_calls = tool_calls[ECHO_MAX_PARALLEL_TOOLS_PER_TURN:]
 
-        response_parts: List[dict] = []
+        slot_results: List[Optional[dict]] = [None] * len(allowed_calls)
         pending_inline_parts: List[dict] = []
         err_streak = 0
         abort_reason: Optional[str] = None
@@ -735,199 +1035,529 @@ class DesktopToolDispatcher:
         self._last_was_inspect = False
 
         hub = get_desktop_hub()
+        dev_lbl = self.device_name or self.device_id or self.sid
 
-        for fc in allowed_calls:
-            fn_name = str(fc.get("name") or "")
-            fn_args = dict(fc.get("args") or {})
-            fn_id = fc.get("id")
-            if fn_name:
-                last_fn_name = fn_name
+        observe_indices = [
+            idx
+            for idx, fc in enumerate(allowed_calls)
+            if str(fc.get("name") or "") == "desktop_observe"
+        ]
+        has_mutating_in_turn = any(
+            _TOOL_TO_RPC_ACTION.get(str(fc.get("name") or "")) in DESKTOP_MUTATING_ACTIONS
+            for fc in allowed_calls
+        )
+        coupled_observe = bool(observe_indices and has_mutating_in_turn)
+        recording_started = False
+        coupled_fps = ECHO_VIDEO_DEFAULT_FPS
+        coupled_dur = DESKTOP_OBSERVE_DEFAULT_DURATION_SEC
+        coupled_audio = True
+        coupled_mon: Optional[str] = None
 
-            if abort_reason is not None:
-                _abort_fr: dict = {
-                    "name": fn_name,
-                    "response": {
-                        "status": "aborted",
-                        "error_code": abort_reason,
-                        "message": f"Appel annulé suite à l'arrêt ({abort_reason}).",
-                    },
-                }
-                if fn_id:
-                    _abort_fr["id"] = fn_id
-                response_parts.append({"functionResponse": _abort_fr})
-                continue
-
-            action = _TOOL_TO_RPC_ACTION.get(fn_name)
-            if not action:
-                err_streak += 1
-                _unk_fr: dict = {
-                    "name": fn_name,
-                    "response": {
-                        "status": "error",
-                        "error_code": "unknown_tool",
-                        "message": f"Outil Desktop inconnu : {fn_name}",
-                    },
-                }
-                if fn_id:
-                    _unk_fr["id"] = fn_id
-                response_parts.append({"functionResponse": _unk_fr})
-                continue
-
-            is_inspect = fn_name in (
-                "desktop_screenshot",
-                "desktop_list_monitors",
-                "desktop_select_monitor",
-                "desktop_capture_audio",
+        if coupled_observe:
+            last_obs_args = dict(allowed_calls[observe_indices[-1]].get("args") or {})
+            _, coupled_dur, coupled_fps, coupled_audio, coupled_mon = self._parse_observe_args(
+                last_obs_args
             )
-            if is_inspect:
-                self._last_was_inspect = True
-
+            start_params: Dict[str, Any] = {
+                "fps": coupled_fps,
+                "include_audio": coupled_audio,
+                "max_duration_sec": DESKTOP_OBSERVE_MAX_DURATION_SEC,
+            }
+            if coupled_mon is not None:
+                try:
+                    start_params["monitor_id"] = int(coupled_mon)
+                except (TypeError, ValueError):
+                    start_params["monitor_id"] = coupled_mon
             if self.events:
-                dev_lbl = self.device_name or self.device_id or self.sid
-                if fn_name == "desktop_screenshot":
-                    st_msg = self._status_text(
-                        "echo.lib.desktop.capturing_screen",
-                        f"🖥️ [{dev_lbl}] Capture d'écran...",
+                await self.events.status(
+                    self._status_text(
+                        "echo.lib.desktop.observing_clip",
+                        f"🎬 [{dev_lbl}] Enregistrement d'observation ({coupled_fps:g} fps)...",
                         device_name=dev_lbl,
-                    )
-                elif fn_name == "desktop_capture_audio":
-                    raw_d = fn_args.get("duration_sec", 5)
-                    try:
-                        est_dur = max(1, min(DESKTOP_CAPTURE_AUDIO_MAX_SEC, int(5 if raw_d is None else raw_d)))
-                    except (TypeError, ValueError):
-                        est_dur = 5
-                    st_msg = self._status_text(
-                        "echo.lib.desktop.capturing_audio",
-                        f"🔊 [{dev_lbl}] Capture audio ({est_dur}s)...",
-                        duration_sec=est_dur,
-                        device_name=dev_lbl,
-                    )
-                else:
-                    st_msg = self._status_text(
-                        "echo.lib.desktop.executing_action",
-                        f"🖱️ [{dev_lbl}] {fn_name}",
-                        action=fn_name,
-                        device_name=dev_lbl,
-                    )
-                await self.events.status(st_msg, done=False)
-
-            _resp: Dict[str, Any] = {}
+                    ),
+                    done=False,
+                )
             try:
-                rpc_params, call_timeout = self._build_rpc_params(fn_name, fn_args)
-                res = await hub.send_rpc(
+                rec_start_res = await hub.send_rpc(
                     self.user_id,
                     self.device_id,
-                    action,
-                    rpc_params,
-                    timeout_sec=call_timeout,
+                    "record_start",
+                    start_params,
+                    timeout_sec=max(self.rpc_timeout_sec, 30.0),
                 )
                 self._sync_live_snapshot()
-                if not isinstance(res, dict) or not res.get("ok"):
-                    err_c = str(
-                        (res.get("error_code") if isinstance(res, dict) else None)
-                        or "desktop_rpc_failed"
-                    )
-                    err_m = str(
-                        (
-                            (res.get("error") or res.get("message"))
-                            if isinstance(res, dict)
-                            else None
-                        )
-                        or "Échec de l'opération Desktop."
-                    )
-                    err_streak += 1
-                    if err_c == "desktop_private":
-                        abort_reason = "desktop_private"
-                        self.current_mode = DESKTOP_MODE_PRIVATE
-                    elif err_c == "desktop_offline":
-                        abort_reason = "desktop_offline"
-                    _resp = {
-                        "status": "error",
-                        "error_code": err_c,
-                        "message": err_m,
-                    }
+                if isinstance(rec_start_res, dict) and rec_start_res.get("ok"):
+                    recording_started = True
                 else:
-                    err_streak = 0
-                    last_succeeded_fn = fn_name
-                    if action in DESKTOP_MUTATING_ACTIONS or fn_name == "desktop_select_monitor":
-                        has_mutating_or_monitor_change = True
-
-                    _resp = {"status": "success"}
-                    for k, v in res.items():
-                        if k in ("ok", "type", "req_id", "image_base64", "audio_base64"):
-                            continue
-                        _resp[k] = v
-
-                    if res.get("image_base64"):
-                        mime = str(res.get("mime_type") or "image/jpeg")
-                        pending_inline_parts.append({
-                            "inlineData": {
-                                "mimeType": mime,
-                                "data": res["image_base64"],
-                            }
-                        })
-                        _resp.setdefault(
-                            "message",
-                            "Capture d'écran jointe au format multimodal.",
-                        )
-                    if res.get("audio_base64"):
-                        mime = str(res.get("mime_type") or "audio/webm")
-                        pending_inline_parts.append({
-                            "inlineData": {
-                                "mimeType": mime,
-                                "data": res["audio_base64"],
-                            }
-                        })
-                        _resp.setdefault(
-                            "message",
-                            "Extrait audio système joint au format multimodal.",
-                        )
+                    err_c = str(
+                        (rec_start_res.get("error_code") if isinstance(rec_start_res, dict) else None)
+                        or ""
+                    )
+                    abort_reason = self._apply_mode_abort(err_c)
             except DesktopAccessDeniedError as exc:
-                err_streak += 1
-                if exc.error_code == "desktop_private":
-                    abort_reason = "desktop_private"
-                    self.current_mode = DESKTOP_MODE_PRIVATE
-                _resp = {
-                    "status": "error",
-                    "error_code": exc.error_code,
-                    "message": str(exc),
-                }
-            except DesktopOfflineError as exc:
-                err_streak += 1
+                abort_reason = self._apply_mode_abort(exc.error_code)
+            except DesktopOfflineError:
                 abort_reason = "desktop_offline"
-                _resp = {
-                    "status": "error",
-                    "error_code": exc.error_code or "desktop_offline",
-                    "message": str(exc),
-                }
-            except (DesktopInvalidMonitorError, ValueError) as exc:
-                err_streak += 1
-                _resp = {
-                    "status": "error",
-                    "error_code": getattr(exc, "error_code", "invalid_argument"),
-                    "message": str(exc),
-                }
-            except asyncio.TimeoutError:
-                err_streak += 1
-                _resp = {
-                    "status": "error",
-                    "error_code": "desktop_timeout",
-                    "message": f"Délai dépassé lors de l'exécution de {fn_name}.",
-                }
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                err_streak += 1
-                _resp = {
-                    "status": "error",
-                    "error_code": "desktop_rpc_error",
-                    "message": str(exc),
-                }
+                logger.debug(f"[DesktopLib] record_start ignore: {exc}")
 
-            _fr: dict = {"name": fn_name, "response": _resp}
-            if fn_id:
-                _fr["id"] = fn_id
-            response_parts.append({"functionResponse": _fr})
+        try:
+            for idx, fc in enumerate(allowed_calls):
+                fn_name = str(fc.get("name") or "")
+                fn_args = dict(fc.get("args") or {})
+                fn_id = fc.get("id")
+                if fn_name:
+                    last_fn_name = fn_name
+
+                if abort_reason is not None:
+                    _abort_fr: dict = {
+                        "name": fn_name,
+                        "response": {
+                            "status": "aborted",
+                            "error_code": abort_reason,
+                            "message": f"Appel annulé suite à l'arrêt ({abort_reason}).",
+                        },
+                    }
+                    if fn_id:
+                        _abort_fr["id"] = fn_id
+                    slot_results[idx] = {"functionResponse": _abort_fr}
+                    continue
+
+                if fn_name == "desktop_observe" and coupled_observe:
+                    self._last_was_inspect = True
+                    continue
+
+                action = _TOOL_TO_RPC_ACTION.get(fn_name)
+                if not action:
+                    err_streak += 1
+                    _unk_fr: dict = {
+                        "name": fn_name,
+                        "response": {
+                            "status": "error",
+                            "error_code": "unknown_tool",
+                            "message": f"Outil Desktop inconnu : {fn_name}",
+                        },
+                    }
+                    if fn_id:
+                        _unk_fr["id"] = fn_id
+                    slot_results[idx] = {"functionResponse": _unk_fr}
+                    continue
+
+                is_inspect = fn_name in (
+                    "desktop_screenshot",
+                    "desktop_list_monitors",
+                    "desktop_select_monitor",
+                    "desktop_observe",
+                )
+                if is_inspect:
+                    self._last_was_inspect = True
+
+                if self.events:
+                    if fn_name == "desktop_screenshot":
+                        st_msg = self._status_text(
+                            "echo.lib.desktop.capturing_screen",
+                            f"🖥️ [{dev_lbl}] Capture d'écran...",
+                            device_name=dev_lbl,
+                        )
+                    elif fn_name == "desktop_observe":
+                        _, est_dur, est_fps, _, _ = self._parse_observe_args(fn_args)
+                        st_msg = self._status_text(
+                            "echo.lib.desktop.observing_clip",
+                            f"🎬 [{dev_lbl}] Observation audiovisuelle ({est_dur:g}s @ {est_fps:g} fps)...",
+                            duration_sec=est_dur,
+                            device_name=dev_lbl,
+                        )
+                    else:
+                        st_msg = self._status_text(
+                            "echo.lib.desktop.executing_action",
+                            f"🖱️ [{dev_lbl}] {fn_name}",
+                            action=fn_name,
+                            device_name=dev_lbl,
+                        )
+                    await self.events.status(st_msg, done=False)
+
+                _resp: Dict[str, Any] = {}
+                try:
+                    if fn_name == "desktop_observe":
+                        obs_q, obs_dur, obs_fps, obs_audio, obs_mon = self._parse_observe_args(fn_args)
+                        if not obs_q:
+                            raise ValueError("query est requis pour desktop_observe.")
+                        obs_res = await observe_desktop_clip(
+                            user_id=self.user_id,
+                            device_id=self.device_id,
+                            query=obs_q,
+                            duration_sec=obs_dur,
+                            fps=obs_fps,
+                            include_audio=obs_audio,
+                            monitor_id=obs_mon,
+                            model_id=current_model_key or "MODEL_APOLLO",
+                            chat_id=self.chat_id,
+                            lang=self.lang,
+                            hub=hub,
+                        )
+                        self._sync_live_snapshot()
+                        if not isinstance(obs_res, dict) or not obs_res.get("ok"):
+                            err_c = str(
+                                (obs_res.get("error_code") if isinstance(obs_res, dict) else None)
+                                or "desktop_observe_failed"
+                            )
+                            err_m = str(
+                                (obs_res.get("error") if isinstance(obs_res, dict) else None)
+                                or "Échec de l'observation audiovisuelle."
+                            )
+                            err_streak += 1
+                            abort_reason = self._apply_mode_abort(err_c)
+                            _resp = {
+                                "status": "error",
+                                "error_code": err_c,
+                                "message": err_m,
+                            }
+                        else:
+                            err_streak = 0
+                            last_succeeded_fn = fn_name
+                            _resp = {
+                                "status": "success",
+                                "analysis": obs_res["analysis"],
+                                "duration_sec": obs_res["duration_sec"],
+                                "fps": obs_res["fps"],
+                                "audio_included": obs_res["audio_included"],
+                                "size_bytes": obs_res["size_bytes"],
+                                "truncated_by_size": obs_res["truncated_by_size"],
+                            }
+                    else:
+                        rpc_params, call_timeout = self._build_rpc_params(fn_name, fn_args)
+                        res = await hub.send_rpc(
+                            self.user_id,
+                            self.device_id,
+                            action,
+                            rpc_params,
+                            timeout_sec=call_timeout,
+                        )
+                        self._sync_live_snapshot()
+                        if not isinstance(res, dict) or not res.get("ok"):
+                            err_c = str(
+                                (res.get("error_code") if isinstance(res, dict) else None)
+                                or "desktop_rpc_failed"
+                            )
+                            err_m = str(
+                                (
+                                    (res.get("error") or res.get("message"))
+                                    if isinstance(res, dict)
+                                    else None
+                                )
+                                or "Échec de l'opération Desktop."
+                            )
+                            err_streak += 1
+                            abort_reason = self._apply_mode_abort(err_c)
+                            _resp = {
+                                "status": "error",
+                                "error_code": err_c,
+                                "message": err_m,
+                            }
+                        else:
+                            err_streak = 0
+                            last_succeeded_fn = fn_name
+                            if action in DESKTOP_MUTATING_ACTIONS or fn_name == "desktop_select_monitor":
+                                has_mutating_or_monitor_change = True
+
+                            _resp = {"status": "success"}
+                            for k, v in res.items():
+                                if k in ("ok", "type", "req_id", "image_base64", "audio_base64", "video_bytes"):
+                                    continue
+                                _resp[k] = v
+
+                            if res.get("image_base64"):
+                                mime = str(res.get("mime_type") or "image/jpeg")
+                                pending_inline_parts.append({
+                                    "inlineData": {
+                                        "mimeType": mime,
+                                        "data": res["image_base64"],
+                                    }
+                                })
+                                _resp.setdefault(
+                                    "message",
+                                    "Capture d'écran jointe au format multimodal.",
+                                )
+                except DesktopAccessDeniedError as exc:
+                    err_streak += 1
+                    abort_reason = self._apply_mode_abort(exc.error_code)
+                    _resp = {
+                        "status": "error",
+                        "error_code": exc.error_code,
+                        "message": str(exc),
+                    }
+                except DesktopOfflineError as exc:
+                    err_streak += 1
+                    abort_reason = "desktop_offline"
+                    _resp = {
+                        "status": "error",
+                        "error_code": exc.error_code or "desktop_offline",
+                        "message": str(exc),
+                    }
+                except (DesktopInvalidMonitorError, ValueError) as exc:
+                    err_streak += 1
+                    _resp = {
+                        "status": "error",
+                        "error_code": getattr(exc, "error_code", "invalid_argument"),
+                        "message": str(exc),
+                    }
+                except asyncio.TimeoutError:
+                    err_streak += 1
+                    _resp = {
+                        "status": "error",
+                        "error_code": "desktop_timeout",
+                        "message": f"Délai dépassé lors de l'exécution de {fn_name}.",
+                    }
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    err_streak += 1
+                    _resp = {
+                        "status": "error",
+                        "error_code": "desktop_rpc_error",
+                        "message": str(exc),
+                    }
+
+                _fr: dict = {"name": fn_name, "response": _resp}
+                if fn_id:
+                    _fr["id"] = fn_id
+                slot_results[idx] = {"functionResponse": _fr}
+
+            if coupled_observe:
+                if recording_started and abort_reason is None:
+                    stop_res: Optional[Dict[str, Any]] = None
+                    clip_bytes: Optional[bytes] = None
+                    try:
+                        if self.events:
+                            await self.events.status(
+                                self._status_text(
+                                    "echo.lib.desktop.observing_clip",
+                                    f"🎞️ [{dev_lbl}] Analyse du clip d'observation...",
+                                    device_name=dev_lbl,
+                                ),
+                                done=False,
+                            )
+                        recording_started = False
+                        stop_res = await hub.send_rpc(
+                            self.user_id,
+                            self.device_id,
+                            "record_stop",
+                            {"fps": coupled_fps, "tail_wait_sec": coupled_dur},
+                            timeout_sec=max(self.rpc_timeout_sec, coupled_dur + 25.0),
+                        )
+                        self._sync_live_snapshot()
+                        if isinstance(stop_res, dict) and stop_res.get("ok") and stop_res.get("video_bytes"):
+                            clip_bytes = stop_res["video_bytes"]
+                            for obs_idx in observe_indices:
+                                obs_fc = allowed_calls[obs_idx]
+                                obs_id = obs_fc.get("id")
+                                obs_q, obs_d, obs_f, obs_a, obs_m = self._parse_observe_args(
+                                    dict(obs_fc.get("args") or {})
+                                )
+                                if not obs_q:
+                                    err_streak += 1
+                                    obs_resp: Dict[str, Any] = {
+                                        "status": "error",
+                                        "error_code": "invalid_argument",
+                                        "message": "query est requis pour desktop_observe.",
+                                    }
+                                else:
+                                    obs_res = await observe_desktop_clip(
+                                        user_id=self.user_id,
+                                        device_id=self.device_id,
+                                        query=obs_q,
+                                        duration_sec=obs_d,
+                                        fps=obs_f,
+                                        include_audio=obs_a,
+                                        monitor_id=obs_m,
+                                        video_bytes=clip_bytes,
+                                        clip_meta=stop_res,
+                                        model_id=current_model_key or "MODEL_APOLLO",
+                                        chat_id=self.chat_id,
+                                        lang=self.lang,
+                                        hub=hub,
+                                    )
+                                    if isinstance(obs_res, dict) and obs_res.get("ok"):
+                                        err_streak = 0
+                                        last_succeeded_fn = "desktop_observe"
+                                        obs_resp = {
+                                            "status": "success",
+                                            "analysis": obs_res["analysis"],
+                                            "duration_sec": obs_res["duration_sec"],
+                                            "fps": obs_res["fps"],
+                                            "audio_included": obs_res["audio_included"],
+                                            "size_bytes": obs_res["size_bytes"],
+                                            "truncated_by_size": obs_res["truncated_by_size"],
+                                        }
+                                    else:
+                                        err_c = str(
+                                            (obs_res.get("error_code") if isinstance(obs_res, dict) else None)
+                                            or "desktop_observe_failed"
+                                        )
+                                        err_m = str(
+                                            (obs_res.get("error") if isinstance(obs_res, dict) else None)
+                                            or "Échec de l'observation audiovisuelle."
+                                        )
+                                        err_streak += 1
+                                        obs_resp = {
+                                            "status": "error",
+                                            "error_code": err_c,
+                                            "message": err_m,
+                                        }
+                                _ofr: dict = {"name": "desktop_observe", "response": obs_resp}
+                                if obs_id:
+                                    _ofr["id"] = obs_id
+                                slot_results[obs_idx] = {"functionResponse": _ofr}
+                        else:
+                            err_c = str(
+                                (stop_res.get("error_code") if isinstance(stop_res, dict) else None)
+                                or "desktop_observe_failed"
+                            )
+                            err_m = str(
+                                ((stop_res.get("error") or stop_res.get("message")) if isinstance(stop_res, dict) else None)
+                                or "Échec lors de l'arrêt de l'enregistrement d'observation."
+                            )
+                            err_streak += 1
+                            abort_reason = self._apply_mode_abort(err_c) or abort_reason
+                            for obs_idx in observe_indices:
+                                obs_fc = allowed_calls[obs_idx]
+                                obs_id = obs_fc.get("id")
+                                _ofr = {
+                                    "name": "desktop_observe",
+                                    "response": {"status": "error", "error_code": err_c, "message": err_m},
+                                }
+                                if obs_id:
+                                    _ofr["id"] = obs_id
+                                slot_results[obs_idx] = {"functionResponse": _ofr}
+                    except DesktopAccessDeniedError as exc:
+                        err_streak += 1
+                        abort_reason = self._apply_mode_abort(exc.error_code)
+                        for obs_idx in observe_indices:
+                            obs_id = allowed_calls[obs_idx].get("id")
+                            _ofr = {
+                                "name": "desktop_observe",
+                                "response": {"status": "error", "error_code": exc.error_code, "message": str(exc)},
+                            }
+                            if obs_id:
+                                _ofr["id"] = obs_id
+                            slot_results[obs_idx] = {"functionResponse": _ofr}
+                    except DesktopOfflineError as exc:
+                        err_streak += 1
+                        abort_reason = "desktop_offline"
+                        for obs_idx in observe_indices:
+                            obs_id = allowed_calls[obs_idx].get("id")
+                            _ofr = {
+                                "name": "desktop_observe",
+                                "response": {
+                                    "status": "error",
+                                    "error_code": exc.error_code or "desktop_offline",
+                                    "message": str(exc),
+                                },
+                            }
+                            if obs_id:
+                                _ofr["id"] = obs_id
+                            slot_results[obs_idx] = {"functionResponse": _ofr}
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        err_streak += 1
+                        for obs_idx in observe_indices:
+                            obs_id = allowed_calls[obs_idx].get("id")
+                            _ofr = {
+                                "name": "desktop_observe",
+                                "response": {"status": "error", "error_code": "desktop_rpc_error", "message": str(exc)},
+                            }
+                            if obs_id:
+                                _ofr["id"] = obs_id
+                            slot_results[obs_idx] = {"functionResponse": _ofr}
+                    finally:
+                        clip_bytes = None
+                        if isinstance(stop_res, dict):
+                            stop_res.pop("video_bytes", None)
+                else:
+                    # record_start non actif ou abort_reason déjà levé
+                    for obs_idx in observe_indices:
+                        if slot_results[obs_idx] is not None:
+                            continue
+                        obs_fc = allowed_calls[obs_idx]
+                        obs_id = obs_fc.get("id")
+                        if abort_reason is not None:
+                            _ofr = {
+                                "name": "desktop_observe",
+                                "response": {
+                                    "status": "aborted",
+                                    "error_code": abort_reason,
+                                    "message": f"Appel annulé suite à l'arrêt ({abort_reason}).",
+                                },
+                            }
+                            if obs_id:
+                                _ofr["id"] = obs_id
+                            slot_results[obs_idx] = {"functionResponse": _ofr}
+                        else:
+                            obs_q, obs_d, obs_f, obs_a, obs_m = self._parse_observe_args(
+                                dict(obs_fc.get("args") or {})
+                            )
+                            obs_res = await observe_desktop_clip(
+                                user_id=self.user_id,
+                                device_id=self.device_id,
+                                query=obs_q,
+                                duration_sec=obs_d,
+                                fps=obs_f,
+                                include_audio=obs_a,
+                                monitor_id=obs_m,
+                                model_id=current_model_key or "MODEL_APOLLO",
+                                chat_id=self.chat_id,
+                                lang=self.lang,
+                                hub=hub,
+                            )
+                            if isinstance(obs_res, dict) and obs_res.get("ok"):
+                                err_streak = 0
+                                last_succeeded_fn = "desktop_observe"
+                                obs_resp = {
+                                    "status": "success",
+                                    "analysis": obs_res["analysis"],
+                                    "duration_sec": obs_res["duration_sec"],
+                                    "fps": obs_res["fps"],
+                                    "audio_included": obs_res["audio_included"],
+                                    "size_bytes": obs_res["size_bytes"],
+                                    "truncated_by_size": obs_res["truncated_by_size"],
+                                }
+                            else:
+                                err_c = str(
+                                    (obs_res.get("error_code") if isinstance(obs_res, dict) else None)
+                                    or "desktop_observe_failed"
+                                )
+                                err_m = str(
+                                    (obs_res.get("error") if isinstance(obs_res, dict) else None)
+                                    or "Échec de l'observation audiovisuelle."
+                                )
+                                err_streak += 1
+                                abort_reason = self._apply_mode_abort(err_c) or abort_reason
+                                obs_resp = {"status": "error", "error_code": err_c, "message": err_m}
+                            _ofr = {"name": "desktop_observe", "response": obs_resp}
+                            if obs_id:
+                                _ofr["id"] = obs_id
+                            slot_results[obs_idx] = {"functionResponse": _ofr}
+        finally:
+            if recording_started:
+                cleanup_res: Optional[Dict[str, Any]] = None
+                try:
+                    cleanup_res = await hub.send_rpc(
+                        self.user_id,
+                        self.device_id,
+                        "record_stop",
+                        {"fps": coupled_fps, "tail_wait_sec": 0.0},
+                        timeout_sec=10.0,
+                    )
+                except Exception:
+                    pass
+                finally:
+                    if isinstance(cleanup_res, dict):
+                        cleanup_res.pop("video_bytes", None)
+
+        response_parts: List[dict] = [item for item in slot_results if item is not None]
 
         for fc in excess_calls:
             fn_id = fc.get("id")
@@ -952,7 +1582,6 @@ class DesktopToolDispatcher:
         ):
             try:
                 if self.events:
-                    dev_lbl = self.device_name or self.device_id or self.sid
                     await self.events.status(
                         self._status_text(
                             "echo.lib.desktop.capturing_screen",
@@ -980,16 +1609,15 @@ class DesktopToolDispatcher:
                             "data": post_res["image_base64"],
                         }
                     })
-                elif (
-                    isinstance(post_res, dict)
-                    and post_res.get("error_code") == "desktop_private"
-                ):
-                    abort_reason = "desktop_private"
-                    self.current_mode = DESKTOP_MODE_PRIVATE
+                elif isinstance(post_res, dict):
+                    post_err = str(post_res.get("error_code") or "")
+                    mapped_abort = self._apply_mode_abort(post_err)
+                    if mapped_abort is not None:
+                        abort_reason = mapped_abort
             except DesktopAccessDeniedError as exc:
-                if exc.error_code == "desktop_private":
-                    abort_reason = "desktop_private"
-                    self.current_mode = DESKTOP_MODE_PRIVATE
+                mapped_abort = self._apply_mode_abort(exc.error_code)
+                if mapped_abort is not None:
+                    abort_reason = mapped_abort
             except DesktopOfflineError:
                 abort_reason = "desktop_offline"
             except asyncio.CancelledError:

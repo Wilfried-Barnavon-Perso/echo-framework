@@ -12,13 +12,19 @@ import (
 
 var errAudioWindowsOnly = errors.New("capture audio WASAPI disponible uniquement sous Windows")
 
+// LoopbackPCMStream est un stub hors Windows.
+type LoopbackPCMStream struct{}
+
+// StartLoopbackPCM n'est supporté que sous Windows.
+func StartLoopbackPCM(_ context.Context, _ func([]byte) error) (*LoopbackPCMStream, int, int, error) {
+	return nil, 0, 0, errAudioWindowsOnly
+}
+
+// Stop est sans effet hors Windows.
+func (s *LoopbackPCMStream) Stop() {}
+
 // LiveAudioStreamer est un stub hors Windows.
 type LiveAudioStreamer struct{}
-
-// CaptureAudioWAV n'est supporté que sous Windows.
-func CaptureAudioWAV(_ context.Context, _ int) ([]byte, int, error) {
-	return nil, 0, errAudioWindowsOnly
-}
 
 // StartLiveAudio n'est supporté que sous Windows.
 func StartLiveAudio(_ context.Context, _ func([]byte)) (*LiveAudioStreamer, error) {

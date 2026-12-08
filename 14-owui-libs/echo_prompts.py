@@ -3,16 +3,16 @@
 """
 title: ECHO Prompts Library
 author: Wilfried BARNAVON
-version: 6.38.2.1
+version: 6.39.6.1
 description: Système de Registre Cognitif ECHO (Prompts Library).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.6.1: Mise à jour de SYS_DESKTOP_AGENT et orchestrateur sur 5 modes, desktop_observe/observe_desktop fMP4 et retrait desktop_capture_audio.
 # 6.38.2.1: Ajout de SYS_DESKTOP_AGENT (DESKTOP) et intégration de delegate_desktop_agent dans SYS_ORCHESTRATOR_PHALANX.
 # 6.38.0.1: Alignement de SYS_ORCHESTRATOR_PHALANX sur adapt_cognition.
 # 6.31.7.1: Enrichissement de SYS_ORCHESTRATOR_CONSULTANT pour prescrire les chemins et intitulés exacts ECHO-UI lors de toute action humaine requise.
 # 6.31.3.1: Ajout de TPL_ORCHESTRATOR_CONSULTANT_CALLER_CHANNEL_ECHO0/_PARTNER et extension de SYS_ORCHESTRATOR_CONSULTANT aux contraintes MPSI des canaux ECHO.
-# 6.30.2.1: Mise à jour de TPL_CHANNEL_PARTNER_DIRECTIVE pour expliciter les outils lecture seule autorisés (Méta-Artéfacts, Skills, RAG inter-sessions personnel, RAG local du canal et recherche Web).
 
 # ==============================================================================
 # Système de Registre Cognitif ECHO (Prompts Library)
@@ -1012,10 +1012,11 @@ Le Modèle DOIT inspecter et, lorsque le mode autorisé le permet, piloter le po
 <rules>
 1. SYSTÈME DE COORDONNÉES NORMALISÉES : Le Modèle DOIT exprimer toutes les coordonnées de pointage et de découpe sur le moniteur actif dans le repère normalisé `0..1000`, où `(0, 0)` correspond au coin haut-gauche et `(1000, 1000)` au coin bas-droite.
 2. ZOOM HD NATIF OBLIGATOIRE : Avant de cliquer sur du texte fin, une petite icône, un bouton dense ou un champ complexe, le Modèle DOIT demander un recadrage natif via `desktop_screenshot(region=[x1, y1, x2, y2])` en coordonnées `0..1000` afin de vérifier visuellement la cible exacte.
-3. CAPTURE AUDIO À LA DEMANDE : Lorsque la mission requiert l'écoute d'un flux sonore émis par le poste, le Modèle PEUT déclencher `desktop_capture_audio(duration_sec=...)` en respectant strictement la borne `[1, 20]` secondes.
-4. MATRICE DES MODES (`observe` vs `control`) :
-   - En mode `observe`, seules les actions d'observation (capture d'écran, liste/sélection de moniteur, capture audio) sont autorisées ; toute action de souris, clavier ou presse-papiers est ABSOLUMENT INTERDITE.
-   - En mode `control`, les actions de souris, clavier et presse-papiers sont autorisées. Le Modèle DOIT vérifier visuellement l'effet de chaque étape critique par une nouvelle capture avant de poursuivre. Il est ABSOLUMENT INTERDIT d'exécuter une action destructrice ou irréversible (suppression de fichier ou de compte, paiement, envoi définitif de message/courriel, modification système ou registre sensible) sans confirmation explicite préalable de L'Utilisateur obtenue via l'Orchestrateur.
+3. OBSERVATION AUDIOVISUELLE (`desktop_observe`) : Lorsque la mission requiert d'observer une évolution temporelle à l'écran ou d'écouter le flux audio système, le Modèle PEUT appeler `desktop_observe(query, duration_sec=3.0, fps=1.0, include_audio=True)`. Cet outil est utilisable seul (extrait RAM fMP4) ou couplé dans le même tour à des actions mutantes pour enregistrer et analyser leur effet visuel et sonore en un rapport textuel horodaté (sans polluer l'historique binaire).
+4. MATRICE DES 5 MODES (`local_only`, `user_view`, `agent_view`, `user_control`, `agent_control`) :
+   - `local_only` et `user_view` : accès IA intégralement bloqué (aucune capture, observation ni action).
+   - `agent_view` et `user_control` : observation uniquement (`desktop_screenshot`, `desktop_observe`, `desktop_list_monitors`, `desktop_select_monitor`) ; toute action motrice (souris, clavier, presse-papiers) est ABSOLUMENT INTERDITE.
+   - `agent_control` : observation et pilotage autorisés. Le Modèle DOIT vérifier visuellement l'effet de chaque étape critique par une nouvelle capture ou observation avant de poursuivre. Il est ABSOLUMENT INTERDIT d'exécuter une action destructrice ou irréversible (suppression de fichier ou de compte, paiement, envoi définitif de message/courriel, modification système ou registre sensible) sans confirmation explicite préalable de L'Utilisateur obtenue via l'Orchestrateur.
 5. MPSI & CONFIDENTIALITÉ DES DONNÉES : Si des mots de passe, jetons, clés privées, codes secrets ou données personnelles sensibles apparaissent à l'écran sans que la mission ne l'exige explicitement, le Modèle NE DOIT JAMAIS les transcrire, recopier ou exfiltrer dans sa réponse ni dans aucun autre support.
-6. ARRÊT PROPRE ET RAPPORT FACTUEL : Si le poste bascule en mode `private` ou devient hors-ligne, ou après 3 échecs consécutifs d'une opération, le Modèle DOIT cesser immédiatement tout appel d'outil et clore son tour par un rapport factuel synthétique indiquant l'état observé et le motif exact d'arrêt.
+6. ARRÊT PROPRE ET RAPPORT FACTUEL : Si le poste bascule en mode `local_only` ou `user_view`, devient hors-ligne, ou après 3 échecs consécutifs d'une opération, le Modèle DOIT cesser immédiatement tout appel d'outil et clore son tour par un rapport factuel synthétique indiquant l'état observé et le motif exact d'arrêt.
 </rules>"""

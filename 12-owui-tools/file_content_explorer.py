@@ -3,16 +3,16 @@
 """
 title: ECHO Explorateur de l'Espace Personnel
 author: Wilfried BARNAVON
-version: 6.39.2.1
+version: 6.39.6.1
 description: Composant système interne : ECHO Explorateur de l'Espace Personnel.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.6.1: Alignement MAX_MULTIMODAL_SIZE_KB sur ECHO_MULTIMODAL_MAX_BYTES (30 MiB) et fps arrondi à 2 décimales [0.01, max_allowed_fps].
 # 6.39.2.1: Plages temporelles (start_time/end_time), fps adaptatif (FFmpeg + videoMetadata.fps), _probe_media_info et get_file_metadata enrichi.
 # 6.37.0.1: Internationalisation echo_i18n des statuts et appels EchoUI.image_viewer(..., lang=lang).
 # 6.33.1.1: Migration de semantic_probe (segments et consolidation Map-Reduce) vers la constante SSOT ECHO_THINKING_TOOL_SPECIALIST.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 6 outils d'exploration.
-# 6.14.2.1: Externalisation binaire des images de show_image_to_user via save_embed_binary_asset (echo-asset://).  # noqa: E501
 
 import io
 import os
@@ -48,6 +48,7 @@ from echo_constants import (  # noqa: E402
     ECHO_API_MAX_RETRIES,
     ECHO_MAX_CONCURRENT_MULTIMODAL_SEGMENTS,
     ECHO_MAX_CONTEXT_SIZE,
+    ECHO_MULTIMODAL_MAX_BYTES,
     ECHO_THINKING_TOOL_SPECIALIST,
     ECHO_UPLOADS_TRANSIT_DIR,
     ECHO_VIDEO_DEFAULT_FPS,
@@ -66,7 +67,10 @@ class Tools:
     class Valves(BaseModel):
         PROBE_TIMEOUT: int = Field(default=120, description="Délai d'attente maximum (secondes) pour le sondage sémantique.")
         MAX_READ_SIZE_KB: int = Field(default=16, description="Taille maximale (en Ko) pour la lecture brute (RAW).")
-        MAX_MULTIMODAL_SIZE_KB: int = Field(default=30720, description="Taille maximale (en Ko) pour l'injection multimédia (défaut: 30 Mo).")
+        MAX_MULTIMODAL_SIZE_KB: int = Field(
+            default=ECHO_MULTIMODAL_MAX_BYTES // 1024,
+            description="Taille maximale (en Ko) pour l'injection multimédia (défaut: 30 MiB).",
+        )
         MAX_CONCURRENT_TRANSCODES: int = Field(default=1, description="Nombre maximal de transcodages FFmpeg simultanés (anti-saturation CPU/RAM multi-chat).")
         MAX_CONCURRENT_SEGMENTS: int = Field(
             default=ECHO_MAX_CONCURRENT_MULTIMODAL_SEGMENTS,
@@ -1100,7 +1104,7 @@ class Tools:
                     else ECHO_VIDEO_MAX_FPS
                 )
                 requested_fps = float(fps) if fps is not None else ECHO_VIDEO_DEFAULT_FPS
-                effective_fps = round(max(ECHO_VIDEO_MIN_FPS, min(requested_fps, max_allowed_fps)), 3)
+                effective_fps = round(max(ECHO_VIDEO_MIN_FPS, min(requested_fps, max_allowed_fps)), 2)
                 fps_clamped = (fps is not None) and (abs(effective_fps - requested_fps) > 1e-3)
                 if fps_clamped:
                     param_warnings.append(
@@ -1563,7 +1567,10 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> Union[dict, Tuple[HTMLResponse, dict]]:
-        """Affiche une image locale (ID Registre, Nom de fichier ou Workspace) ou distante (URL http/https) dans une Iframe interactive intégrée à la réponse."""
+        """
+        Affiche une image locale (ID Registre, Nom de fichier ou Workspace) ou distante (URL http/https)
+        dans une Iframe interactive intégrée à la réponse.
+        """
         events = EchoEvents(__event_emitter__, __event_call__)
         uid = __user__.get("id", "anonymous")
         cid = __metadata__.get("chat_id") if __metadata__ else None

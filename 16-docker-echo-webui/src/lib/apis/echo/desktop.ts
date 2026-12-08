@@ -9,7 +9,55 @@ import {
 	getEchoToken
 } from '$lib/apis/echo';
 
-export type EchoDesktopMode = 'private' | 'observe' | 'control';
+export type EchoDesktopMode =
+	| 'local_only'
+	| 'user_view'
+	| 'agent_view'
+	| 'user_control'
+	| 'agent_control';
+
+export interface EchoDesktopModeOption {
+	id: EchoDesktopMode;
+	label: string;
+	tooltipKey: string;
+}
+
+export const ECHO_DESKTOP_MODE_OPTIONS: readonly EchoDesktopModeOption[] = [
+	{ id: 'local_only', label: 'Local Only', tooltipKey: 'echo.desktop.mode_local_only_tooltip' },
+	{ id: 'user_view', label: 'User View', tooltipKey: 'echo.desktop.mode_user_view_tooltip' },
+	{ id: 'agent_view', label: 'Agent View', tooltipKey: 'echo.desktop.mode_agent_view_tooltip' },
+	{ id: 'user_control', label: 'User Control', tooltipKey: 'echo.desktop.mode_user_control_tooltip' },
+	{ id: 'agent_control', label: 'Agent Control', tooltipKey: 'echo.desktop.mode_agent_control_tooltip' }
+];
+
+const LEGACY_DESKTOP_MODE_MAP: Record<string, EchoDesktopMode> = {
+	private: 'local_only',
+	observe: 'agent_view',
+	control: 'agent_control'
+};
+
+export const normalizeEchoDesktopMode = (raw?: string | null): EchoDesktopMode => {
+	const val = String(raw || '').trim().toLowerCase();
+	if (val in LEGACY_DESKTOP_MODE_MAP) {
+		return LEGACY_DESKTOP_MODE_MAP[val];
+	}
+	if (
+		val === 'local_only' ||
+		val === 'user_view' ||
+		val === 'agent_view' ||
+		val === 'user_control' ||
+		val === 'agent_control'
+	) {
+		return val;
+	}
+	return 'local_only';
+};
+
+const normalizeEchoDesktopDevice = (device: EchoDesktopDevice): EchoDesktopDevice => ({
+	...device,
+	mode: normalizeEchoDesktopMode(device.mode),
+	default_mode: normalizeEchoDesktopMode(device.default_mode)
+});
 
 export interface EchoDesktopMonitor {
 	id: number;
@@ -71,7 +119,7 @@ export const listEchoDesktopDevices = async (
 	const res = await echoRequestJson<{ devices?: EchoDesktopDevice[] }>('/desktop/devices', token, {
 		method: 'GET'
 	});
-	return res.devices ?? [];
+	return (res.devices ?? []).map(normalizeEchoDesktopDevice);
 };
 
 export const createEchoDesktopDevice = (
@@ -120,7 +168,7 @@ export const setEchoDesktopMode = async (
 			body: JSON.stringify({ mode })
 		}
 	);
-	return res.device;
+	return normalizeEchoDesktopDevice(res.device);
 };
 
 export const selectEchoDesktopMonitor = async (
@@ -136,7 +184,7 @@ export const selectEchoDesktopMonitor = async (
 			body: JSON.stringify({ monitor_id: monitorId })
 		}
 	);
-	return res.device;
+	return normalizeEchoDesktopDevice(res.device);
 };
 
 export const getEchoDesktopClientInfo = (

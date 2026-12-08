@@ -4,11 +4,12 @@
 """
 title: ECHO Desktop Hub
 author: ECHO Framework
-version: 6.38.2.1
+version: 6.39.6.1
 description: Hub WSS multiplexé in-memory pour les agents ECHO Remote Desktop (B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.6.1: Matrice 5 modes (local_only/4023, user_control HID), canal 0x03 fMP4 (<= 30 MiB), observe_clip/record_*, retrait capture_audio.
 # 6.38.2.1: Création du Hub WSS multiplexé in-memory (DesktopAgentSession, EchoDesktopHub, contrôle 3 modes).
 
 import asyncio
@@ -19,15 +20,27 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 from echo_constants import (
-    DESKTOP_CAPTURE_AUDIO_MAX_SEC,
-    DESKTOP_MODE_OBSERVE,
-    DESKTOP_MODE_PRIVATE,
+    DESKTOP_AI_CONTROL_MODES,
+    DESKTOP_AI_OBSERVE_MODES,
+    DESKTOP_CLIP_MAX_BYTES,
+    DESKTOP_MODE_LOCAL_ONLY,
+    DESKTOP_MODE_USER_VIEW,
     DESKTOP_MODES_SET,
     DESKTOP_MUTATING_ACTIONS,
     DESKTOP_OBSERVE_ACTIONS,
+    DESKTOP_OBSERVE_DEFAULT_DURATION_SEC,
+    DESKTOP_OBSERVE_MAX_DURATION_SEC,
+    DESKTOP_OBSERVE_MIN_DURATION_SEC,
     DESKTOP_RPC_DEFAULT_TIMEOUT_SEC,
+    DESKTOP_UI_INPUT_ALLOWED_MODES,
+    DESKTOP_VIEWER_ALLOWED_MODES,
     DESKTOP_WS_CHAN_AUDIO,
+    DESKTOP_WS_CHAN_CLIP,
     DESKTOP_WS_CHAN_VIDEO,
+    ECHO_VIDEO_DEFAULT_FPS,
+    ECHO_VIDEO_MAX_FPS,
+    ECHO_VIDEO_MIN_FPS,
+    normalize_desktop_mode,
 )
 
 
@@ -46,7 +59,7 @@ class DesktopOfflineError(Exception):
 
 
 class DesktopAccessDeniedError(Exception):
-    """Erreur levée lorsque le mode courant (private / observe) bloque l'opération demandée."""
+    """Erreur levée lorsque le mode courant du poste bloque l'opération demandée."""
 
     def __init__(
         self,
@@ -57,6 +70,10 @@ class DesktopAccessDeniedError(Exception):
         self.error_code = error_code
         self.status_code = status_code
         super().__init__(message or error_code)
+
+    @property
+    def code(self) -> str:
+        return self.error_code
 
 
 class DesktopInvalidMonitorError(Exception):
@@ -82,7 +99,7 @@ class DesktopAgentSession:
     name: str
     os_info: str
     ws: Any
-    mode: str = DESKTOP_MODE_PRIVATE
+    mode: str = DESKTOP_MODE_LOCAL_ONLY
     monitor_id: int = 0
     monitors: List[Dict[str, Any]] = field(default_factory=list)
     encoders: List[str] = field(default_factory=list)
@@ -93,6 +110,7 @@ class DesktopAgentSession:
     video_subscribers: Dict[str, Any] = field(default_factory=dict)
     audio_subscribers: Dict[str, Any] = field(default_factory=dict)
     pending_rpcs: Dict[str, asyncio.Future] = field(default_factory=dict)
+    pending_clip_buffers: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def to_live_dict(self) -> Dict[str, Any]:
@@ -171,6 +189,11 @@ class EchoDesktopHub:
         old = self._sessions.get(key)
         if old is not None:
             self._fail_pending_rpcs(old.pending_rpcs, "desktop_replaced")
+            for entry in old.pending_clip_buffers.values():
+                buf = entry.get("buf")
+                if isinstance(buf, bytearray):
+                    buf.clear()
+            old.pending_clip_buffers.clear()
             await self._close_subscribers(old.video_subscribers)
             await self._close_subscribers(old.audio_subscribers)
             try:
@@ -189,7 +212,7 @@ class EchoDesktopHub:
             name=name,
             os_info=os_info,
             ws=ws,
-            mode=DESKTOP_MODE_PRIVATE,
+            mode=DESKTOP_MODE_LOCAL_ONLY,
             monitor_id=initial_monitor_id,
             monitors=norm_monitors,
             encoders=norm_encoders,
@@ -212,12 +235,17 @@ class EchoDesktopHub:
             return None
         self._sessions.pop(key, None)
         self._fail_pending_rpcs(session.pending_rpcs, "desktop_offline")
+        for entry in session.pending_clip_buffers.values():
+            buf = entry.get("buf")
+            if isinstance(buf, bytearray):
+                buf.clear()
+        session.pending_clip_buffers.clear()
         await self._close_subscribers(session.video_subscribers)
         await self._close_subscribers(session.audio_subscribers)
         return {
             "device_id": device_id,
             "online": False,
-            "mode": DESKTOP_MODE_PRIVATE,
+            "mode": DESKTOP_MODE_LOCAL_ONLY,
             "audio_active": False,
         }
 
@@ -263,13 +291,15 @@ class EchoDesktopHub:
             await session.ws.send_text(raw)
 
     async def handle_agent_binary(self, session: DesktopAgentSession, data: bytes) -> None:
-        """Multiplexe les trames binaires vidéo (0x01) et audio (0x02) vers les abonnés UI."""
+        """Multiplexe les trames binaires vidéo (0x01), audio (0x02) et clips MP4 (0x03)."""
         if not data or len(data) < 2:
             return
         chan = data[0]
         payload = data[1:]
 
         if chan == DESKTOP_WS_CHAN_VIDEO:
+            if session.mode not in DESKTOP_VIEWER_ALLOWED_MODES:
+                return
             had_subscribers = bool(session.video_subscribers)
             for sub_id, sub_ws in list(session.video_subscribers.items()):
                 try:
@@ -282,6 +312,8 @@ class EchoDesktopHub:
                 except Exception:
                     pass
         elif chan == DESKTOP_WS_CHAN_AUDIO:
+            if session.mode not in DESKTOP_VIEWER_ALLOWED_MODES:
+                return
             had_subscribers = bool(session.audio_subscribers)
             for sub_id, sub_ws in list(session.audio_subscribers.items()):
                 try:
@@ -294,6 +326,25 @@ class EchoDesktopHub:
                     await self.send_agent_json(session, {"type": "audio_stop"})
                 except Exception:
                     pass
+        elif chan == DESKTOP_WS_CHAN_CLIP:
+            if len(data) < 37:
+                return
+            req_id = data[1:33].decode("ascii", errors="ignore")
+            seq = int.from_bytes(data[33:37], "big")
+            chunk = data[37:]
+            if req_id not in session.pending_rpcs:
+                return
+            entry = session.pending_clip_buffers.get(req_id)
+            if entry is None:
+                return
+            if seq != entry["next_seq"]:
+                entry["seq_error"] = True
+                return
+            if len(entry["buf"]) + len(chunk) > DESKTOP_CLIP_MAX_BYTES:
+                entry["overflow"] = True
+                return
+            entry["buf"].extend(chunk)
+            entry["next_seq"] += 1
 
     async def handle_agent_message(
         self,
@@ -307,8 +358,10 @@ class EchoDesktopHub:
             return None
         if mtype == "state_sync":
             mode = msg.get("mode")
-            if isinstance(mode, str) and mode in DESKTOP_MODES_SET:
-                session.mode = mode
+            if isinstance(mode, str) and mode.strip():
+                norm_mode = normalize_desktop_mode(mode)
+                if norm_mode in DESKTOP_MODES_SET:
+                    session.mode = norm_mode
             if msg.get("monitor_id") is not None:
                 try:
                     session.monitor_id = int(msg["monitor_id"])
@@ -339,6 +392,8 @@ class EchoDesktopHub:
     ) -> None:
         """Abonne un onglet navigateur au flux vidéo et démarre la capture au premier abonné."""
         session = self._require_session(user_id, device_id)
+        if session.mode not in DESKTOP_VIEWER_ALLOWED_MODES:
+            raise DesktopAccessDeniedError("desktop_local_only", "Le poste est en mode Local Only.", 423)
         was_empty = len(session.video_subscribers) == 0
         session.video_subscribers[sub_id] = ws
         if was_empty:
@@ -374,6 +429,8 @@ class EchoDesktopHub:
     ) -> None:
         """Abonne un onglet navigateur au flux audio système et active la capture si besoin."""
         session = self._require_session(user_id, device_id)
+        if session.mode not in DESKTOP_VIEWER_ALLOWED_MODES:
+            raise DesktopAccessDeniedError("desktop_local_only", "Le poste est en mode Local Only.", 423)
         was_empty = len(session.audio_subscribers) == 0
         session.audio_subscribers[sub_id] = ws
         if was_empty:
@@ -394,21 +451,58 @@ class EchoDesktopHub:
             except Exception:
                 pass
 
-    async def forward_ui_input(self, user_id: str, device_id: str, msg: Dict[str, Any]) -> None:
-        """Relaie un acquittement frameAck ou un événement HID humain UI vers l'agent."""
+    async def forward_ui_input(self, user_id: str, device_id: str, msg: Dict[str, Any]) -> bool:
+        """Relaie un acquittement frameAck ou un événement HID humain UI vers l'agent selon le mode."""
         session = self._require_session(user_id, device_id)
+        if session.mode not in DESKTOP_VIEWER_ALLOWED_MODES:
+            return False
         mtype = msg.get("type")
         if mtype == "frameAck":
             await self.send_agent_json(session, msg)
-        elif mtype in {"mouse", "key", "paste", "release"}:
+            return True
+        if session.mode not in DESKTOP_UI_INPUT_ALLOWED_MODES:
+            return False
+        if mtype in {"mouse", "key", "paste", "release"}:
             await self.send_agent_json(session, {"type": "input", "payload": msg})
+            return True
+        return False
 
     async def set_mode(self, user_id: str, device_id: str, mode: str) -> Dict[str, Any]:
-        """Change le mode de visibilité IA (private / observe / control) d'un agent connecté."""
-        if mode not in DESKTOP_MODES_SET:
-            raise ValueError(f"Mode desktop invalide: {mode}")
+        """Change le mode du poste (local_only / user_view / agent_view / user_control / agent_control)."""
+        mode = normalize_desktop_mode(mode)
         session = self._require_session(user_id, device_id)
         session.mode = mode
+        if mode == DESKTOP_MODE_LOCAL_ONLY:
+            had_video = bool(session.video_subscribers)
+            had_audio = bool(session.audio_subscribers) or session.audio_active
+            for sub_ws in list(session.video_subscribers.values()):
+                try:
+                    await sub_ws.close(code=4023, reason="desktop_local_only")
+                except Exception:
+                    pass
+            session.video_subscribers.clear()
+            for sub_ws in list(session.audio_subscribers.values()):
+                try:
+                    await sub_ws.close(code=4023, reason="desktop_local_only")
+                except Exception:
+                    pass
+            session.audio_subscribers.clear()
+            session.audio_active = False
+            for entry in session.pending_clip_buffers.values():
+                buf = entry.get("buf")
+                if isinstance(buf, bytearray):
+                    buf.clear()
+            session.pending_clip_buffers.clear()
+            if had_video:
+                try:
+                    await self.send_agent_json(session, {"type": "stream_stop"})
+                except Exception:
+                    pass
+            if had_audio:
+                try:
+                    await self.send_agent_json(session, {"type": "audio_stop"})
+                except Exception:
+                    pass
         await self.send_agent_json(session, {"type": "set_mode", "mode": mode})
         return session.to_live_dict()
 
@@ -438,34 +532,115 @@ class EchoDesktopHub:
         params: Optional[Dict[str, Any]] = None,
         timeout_sec: float = DESKTOP_RPC_DEFAULT_TIMEOUT_SEC,
     ) -> Dict[str, Any]:
-        """Exécute un RPC IA sur l'agent en appliquant la matrice de contrôle à 3 modes."""
+        """Exécute un RPC IA sur l'agent en appliquant la matrice de contrôle à 5 modes et le flux 0x03."""
         session = self._require_session(user_id, device_id)
-        if session.mode == DESKTOP_MODE_PRIVATE:
-            raise DesktopAccessDeniedError("desktop_private", "Desktop is in private mode", 423)
-        if session.mode == DESKTOP_MODE_OBSERVE and action in DESKTOP_MUTATING_ACTIONS:
-            raise DesktopAccessDeniedError("desktop_observe_only", "Desktop is in observe-only mode", 423)
+        if session.mode == DESKTOP_MODE_LOCAL_ONLY:
+            raise DesktopAccessDeniedError("desktop_local_only", "Desktop is in local_only mode", 423)
+        if session.mode == DESKTOP_MODE_USER_VIEW:
+            raise DesktopAccessDeniedError("desktop_user_view", "Desktop is in user_view mode", 423)
+        if session.mode not in DESKTOP_AI_OBSERVE_MODES:
+            raise DesktopAccessDeniedError("desktop_user_view", "Desktop mode forbids AI observation", 423)
+        if action in DESKTOP_MUTATING_ACTIONS and session.mode not in DESKTOP_AI_CONTROL_MODES:
+            raise DesktopAccessDeniedError("desktop_observe_only", "Desktop mode forbids AI control", 423)
         if action not in DESKTOP_OBSERVE_ACTIONS and action not in DESKTOP_MUTATING_ACTIONS:
             raise ValueError(f"Action RPC desktop inconnue: {action}")
 
         clean_params = dict(params or {})
-        if action == "capture_audio":
+        effective_timeout = float(timeout_sec)
+        expects_clip = action in ("observe_clip", "record_stop")
+
+        if action in ("observe_clip", "record_start", "record_stop"):
+            raw_fps = clean_params.get("fps", ECHO_VIDEO_DEFAULT_FPS)
             try:
-                raw_dur = int(clean_params.get("duration_sec", 5))
+                fps_val = float(raw_fps if raw_fps is not None else ECHO_VIDEO_DEFAULT_FPS)
             except (TypeError, ValueError):
-                raw_dur = 5
-            clean_params["duration_sec"] = max(1, min(DESKTOP_CAPTURE_AUDIO_MAX_SEC, raw_dur))
+                fps_val = ECHO_VIDEO_DEFAULT_FPS
+            clean_params["fps"] = round(max(ECHO_VIDEO_MIN_FPS, min(ECHO_VIDEO_MAX_FPS, fps_val)), 2)
+
+            if action == "observe_clip":
+                try:
+                    raw_dur = float(
+                        clean_params.get("duration_sec", DESKTOP_OBSERVE_DEFAULT_DURATION_SEC)
+                    )
+                except (TypeError, ValueError):
+                    raw_dur = DESKTOP_OBSERVE_DEFAULT_DURATION_SEC
+                clean_params["duration_sec"] = max(
+                    DESKTOP_OBSERVE_MIN_DURATION_SEC,
+                    min(DESKTOP_OBSERVE_MAX_DURATION_SEC, raw_dur),
+                )
+            elif action == "record_start":
+                if clean_params.get("max_duration_sec") is not None:
+                    try:
+                        raw_max_dur = float(clean_params["max_duration_sec"])
+                    except (TypeError, ValueError):
+                        raw_max_dur = DESKTOP_OBSERVE_MAX_DURATION_SEC
+                    clean_params["max_duration_sec"] = max(
+                        DESKTOP_OBSERVE_MIN_DURATION_SEC,
+                        min(DESKTOP_OBSERVE_MAX_DURATION_SEC, raw_max_dur),
+                    )
+            elif action == "record_stop":
+                if clean_params.get("tail_wait_sec") is not None:
+                    try:
+                        raw_tail = float(clean_params["tail_wait_sec"])
+                    except (TypeError, ValueError):
+                        raw_tail = 0.0
+                    clean_params["tail_wait_sec"] = max(
+                        0.0,
+                        min(DESKTOP_OBSERVE_MAX_DURATION_SEC, raw_tail),
+                    )
+
+            dur_for_timeout = float(
+                clean_params.get("duration_sec") or clean_params.get("tail_wait_sec") or 0.0
+            )
+            effective_timeout = max(float(timeout_sec), dur_for_timeout + 25.0)
 
         req_id = uuid.uuid4().hex
         fut = asyncio.get_running_loop().create_future()
         session.pending_rpcs[req_id] = fut
+        if expects_clip:
+            session.pending_clip_buffers[req_id] = {
+                "buf": bytearray(),
+                "next_seq": 0,
+                "overflow": False,
+                "seq_error": False,
+            }
+
+        res: Optional[Dict[str, Any]] = None
+        entry: Optional[Dict[str, Any]] = None
         try:
             await self.send_agent_json(
                 session,
                 {"type": "rpc_req", "req_id": req_id, "action": action, "params": clean_params},
             )
-            return await asyncio.wait_for(fut, timeout=timeout_sec)
+            res = await asyncio.wait_for(fut, timeout=effective_timeout)
         finally:
             session.pending_rpcs.pop(req_id, None)
+            entry = session.pending_clip_buffers.pop(req_id, None)
+            if res is None and entry is not None:
+                entry["buf"].clear()
+
+        if isinstance(res, dict) and res.get("ok") and entry is not None:
+            if entry.get("overflow"):
+                entry["buf"].clear()
+                return {
+                    "ok": False,
+                    "error": "clip_too_large",
+                    "error_code": "clip_too_large",
+                    "message": f"Clip video depasse le plafond de {DESKTOP_CLIP_MAX_BYTES} octets.",
+                }
+            if entry.get("seq_error"):
+                entry["buf"].clear()
+                return {
+                    "ok": False,
+                    "error": "clip_sequence_error",
+                    "error_code": "clip_sequence_error",
+                    "message": "Erreur de sequence lors du transfert binaire du clip (0x03).",
+                }
+            res["video_bytes"] = bytes(entry["buf"])
+            entry["buf"].clear()
+        elif entry is not None:
+            entry["buf"].clear()
+        return res
 
 
 _DESKTOP_HUB_INSTANCE: Optional[EchoDesktopHub] = None

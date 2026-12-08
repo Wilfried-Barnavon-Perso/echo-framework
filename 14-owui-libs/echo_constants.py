@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.39.1.2
+version: 6.39.6.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.6.1: 5 modes Desktop (local_only..agent_control), ECHO_MULTIMODAL_MAX_BYTES (30 MiB), ECHO_VIDEO_MIN_FPS (0.01), canal 0x03 fMP4, 1536/768.
 # 6.39.1.2: Ajout des constantes SSOT vidéo (ECHO_VIDEO_DEFAULT_FPS, ECHO_VIDEO_MIN_FPS, ECHO_VIDEO_MAX_FPS, ECHO_VIDEO_SKIP_NOREF_MAX_FPS).
 # 6.39.1.1: Alignement identité réseau AGY (Hub 2.38.0, IDE 2.10.0, cl=1038183979).
 # 6.38.2.3: Ajout du moteur sous-agent desktop_agent, constantes thinking/prune desktop et mises à jour des registres SSOT.
 # 6.38.2.2: Ajout des constantes SSOT DESKTOP_TOKEN_IDLE_TTL_SEC (90j) et DESKTOP_TOUCH_INTERVAL_SEC (3600s).
-# 6.38.2.1: Ajout des constantes SSOT ECHO Remote Desktop B2 (RESOURCE_TYPES["desktop"], DESKTOP_MODE_*, DESKTOP_DEVICE_STATUS, DESKTOP_* et parse_desktop_prefixed_secret).  # noqa: E501
 
 import os
 import json
@@ -838,11 +838,49 @@ TERMINAL_SESSION_STATUS = {
     "CLOSED":          "closed",
 }
 
-DESKTOP_MODE_PRIVATE = "private"
-DESKTOP_MODE_OBSERVE = "observe"
-DESKTOP_MODE_CONTROL = "control"
-DESKTOP_MODES = (DESKTOP_MODE_PRIVATE, DESKTOP_MODE_OBSERVE, DESKTOP_MODE_CONTROL)
+DESKTOP_MODE_LOCAL_ONLY = "local_only"
+DESKTOP_MODE_USER_VIEW = "user_view"
+DESKTOP_MODE_AGENT_VIEW = "agent_view"
+DESKTOP_MODE_USER_CONTROL = "user_control"
+DESKTOP_MODE_AGENT_CONTROL = "agent_control"
+DESKTOP_MODES = (
+    DESKTOP_MODE_LOCAL_ONLY,
+    DESKTOP_MODE_USER_VIEW,
+    DESKTOP_MODE_AGENT_VIEW,
+    DESKTOP_MODE_USER_CONTROL,
+    DESKTOP_MODE_AGENT_CONTROL,
+)
 DESKTOP_MODES_SET = frozenset(DESKTOP_MODES)
+DESKTOP_VIEWER_ALLOWED_MODES = frozenset({
+    DESKTOP_MODE_USER_VIEW,
+    DESKTOP_MODE_AGENT_VIEW,
+    DESKTOP_MODE_USER_CONTROL,
+    DESKTOP_MODE_AGENT_CONTROL,
+})
+DESKTOP_UI_INPUT_ALLOWED_MODES = frozenset({DESKTOP_MODE_USER_CONTROL})
+DESKTOP_AI_OBSERVE_MODES = frozenset({
+    DESKTOP_MODE_AGENT_VIEW,
+    DESKTOP_MODE_USER_CONTROL,
+    DESKTOP_MODE_AGENT_CONTROL,
+})
+DESKTOP_AI_CONTROL_MODES = frozenset({DESKTOP_MODE_AGENT_CONTROL})
+DESKTOP_LEGACY_MODE_MAP = {
+    "private": DESKTOP_MODE_LOCAL_ONLY,
+    "observe": DESKTOP_MODE_AGENT_VIEW,
+    "control": DESKTOP_MODE_AGENT_CONTROL,
+}
+
+
+def normalize_desktop_mode(raw: Any) -> str:
+    """Normalise un mode Remote Desktop (incluant la migration des anciens modes)."""
+    val = str(raw or "").strip().lower()
+    if val in DESKTOP_MODES_SET:
+        return val
+    if val in DESKTOP_LEGACY_MODE_MAP:
+        return DESKTOP_LEGACY_MODE_MAP[val]
+    return DESKTOP_MODE_LOCAL_ONLY
+
+
 DESKTOP_DEVICE_STATUS = {
     "ONLINE_PRIVATE":  "online_private",
     "ONLINE_OBSERVE":  "online_observe",
@@ -976,8 +1014,9 @@ ECHO_MAX_PARALLEL_TOOLS_PER_TURN = 5      # Sémaphore max d'outils exécutés e
 ECHO_MAX_PARALLEL_SUBAGENTS = 4           # Sémaphore max de sous-agents simultanés en vol par chat_id
 ECHO_MAX_CONCURRENT_BROWSERS = 2          # Sémaphore global max d'instances Playwright Chromium actives simultanément
 ECHO_MAX_CONCURRENT_MULTIMODAL_SEGMENTS = 3  # Sémaphore global max de segments multimodaux (<= 30 Mo) analysés en parallèle vers Gemini
+ECHO_MULTIMODAL_MAX_BYTES = 30 * 1024 * 1024  # Plafond SSOT multimodal (30 MiB)
 ECHO_VIDEO_DEFAULT_FPS = 1.0  # Cadence d'échantillonnage vidéo par défaut (alignée sur le défaut Gemini)
-ECHO_VIDEO_MIN_FPS = 0.1  # Plancher SSOT d'échantillonnage vidéo (anti-division par zéro / 1 image toutes les 10s max)
+ECHO_VIDEO_MIN_FPS = 0.01  # Plancher SSOT d'échantillonnage vidéo (1 image toutes les 100s max)
 ECHO_VIDEO_MAX_FPS = 24.0  # Plafond SSOT API Gemini videoMetadata.fps (plage officielle (0.0, 24.0])
 ECHO_VIDEO_SKIP_NOREF_MAX_FPS = 2.0  # Seuil au-delà duquel -skip_frame noref est désactivé pour préserver les B-frames
 ECHO_SUBAGENT_CHECKPOINT_TURNS = 8        # Nombre de tours d'outils LLM par tranche supervisée avant point de contrôle coopératif (suspended_checkpoint)
@@ -2074,14 +2113,28 @@ DESKTOP_TOUCH_INTERVAL_SEC = 3600        # Rafraîchissement horaire max de last
 DESKTOP_HEARTBEAT_SEC = 25             # < BunkerWeb REVERSE_PROXY_READ_TIMEOUT (600s)
 DESKTOP_HANDSHAKE_TIMEOUT_SEC = 10.0
 DESKTOP_RPC_DEFAULT_TIMEOUT_SEC = 30.0
-DESKTOP_CAPTURE_AUDIO_MAX_SEC = 20     # Plafond strict capture audio à la demande IA
 DESKTOP_WS_CHAN_VIDEO = 0x01           # Préfixe binaire flux frames H.264/JPEG
 DESKTOP_WS_CHAN_AUDIO = 0x02           # Préfixe binaire flux audio WebM/Opus
+DESKTOP_WS_CHAN_CLIP = 0x03            # Préfixe binaire transfert clip MP4
+DESKTOP_CLIP_CHUNK_BYTES = 262144      # 256 KiB
+DESKTOP_CLIP_MAX_BYTES = ECHO_MULTIMODAL_MAX_BYTES  # 30 MiB
+DESKTOP_OBSERVE_DEFAULT_DURATION_SEC = 3.0
+DESKTOP_OBSERVE_MIN_DURATION_SEC = 0.5
+DESKTOP_OBSERVE_MAX_DURATION_SEC = 120.0
+DESKTOP_SCREENSHOT_MAX_DIM = 1536
+DESKTOP_SCREENSHOT_CROP_MAX_DIM = 768
 DESKTOP_RELEASES_DIR = os.path.join(ECHO_BASE_DATA_DIR, "echo_desktop_releases")
 DESKTOP_RELEASES_FALLBACK_DIR = "/app/static/desktop"
 DESKTOP_INSTALLER_FILENAME = "EchoDesktopAgent-Setup.exe"
 DESKTOP_PAIR_URI_SCHEME = "echo-desktop"
-DESKTOP_OBSERVE_ACTIONS = frozenset({"screenshot", "list_monitors", "select_monitor", "capture_audio"})
+DESKTOP_OBSERVE_ACTIONS = frozenset({
+    "screenshot",
+    "observe_clip",
+    "record_start",
+    "record_stop",
+    "list_monitors",
+    "select_monitor",
+})
 DESKTOP_MUTATING_ACTIONS = frozenset({"click", "move", "drag", "type_text", "press_key", "scroll", "wait", "clipboard_write"})
 DESKTOP_WAIT_MAX_MS = 10000
 DESKTOP_PRUNE_KEEP_TAIL_MESSAGES = 4

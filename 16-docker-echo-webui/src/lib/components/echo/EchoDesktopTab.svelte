@@ -56,6 +56,8 @@
 	$: selectedDevice = deviceId
 		? $echoDesktopDevices.find((item) => item.device_id === deviceId) ?? null
 		: null;
+	$: isLocalOnly = Boolean(selectedDevice && selectedDevice.mode === 'local_only');
+	$: isInteractive = Boolean(selectedDevice?.online && selectedDevice.mode === 'user_control');
 
 	$: if (mounted && !deviceId && $echoDesktopDevices.length > 0) {
 		const picked = $echoDesktopDevices.find((item) => item.online) ?? $echoDesktopDevices[0];
@@ -138,7 +140,7 @@
 			stopAudio();
 			return;
 		}
-		if (!selectedDevice?.online) return;
+		if (!selectedDevice?.online || selectedDevice.mode === 'local_only') return;
 		if (typeof MediaSource === 'undefined' || !MediaSource.isTypeSupported(AUDIO_MIME)) {
 			audioSupported = false;
 			toast.error($i18n.t('echo.desktop.audio_unsupported'));
@@ -179,8 +181,13 @@
 							audioQueue.push(event.data);
 							appendAudio();
 						};
-						audioWs.onclose = () => {
-							if (audioEl === current) audioFailed();
+						audioWs.onclose = (ev) => {
+							if (audioEl !== current) return;
+							if (ev.code === 4023 || selectedDevice?.mode === 'local_only') {
+								stopAudio();
+								return;
+							}
+							audioFailed();
 						};
 					} catch {
 						audioFailed();
@@ -272,8 +279,10 @@
 				active &&
 				selectedDevice?.online &&
 				selectedDevice.device_id === targetId &&
+				selectedDevice.mode !== 'local_only' &&
 				ev.code !== 4004 &&
-				ev.code !== 1008
+				ev.code !== 1008 &&
+				ev.code !== 4023
 			) {
 				const delay = Math.min(8000, 1000 * 2 ** reconnectAttempt);
 				reconnectAttempt += 1;
@@ -284,6 +293,9 @@
 						void connectVideo(targetId);
 					}
 				}, delay);
+			} else if (ev.code === 4023) {
+				streamStatus = '';
+				streamError = '';
 			} else if (ev.code === 4004 || ev.code === 1008) {
 				streamStatus = '';
 				streamError = ev.reason || '';
@@ -292,7 +304,10 @@
 	};
 
 	$: {
-		const nextTargetId = mounted && active && selectedDevice?.online ? selectedDevice.device_id : '';
+		const nextTargetId =
+			mounted && active && selectedDevice?.online && selectedDevice.mode !== 'local_only'
+				? selectedDevice.device_id
+				: '';
 		if (nextTargetId !== activeTargetId) {
 			activeTargetId = nextTargetId;
 			disconnectVideo();
@@ -344,20 +359,6 @@
 		}
 	};
 
-	const handlePaste = async () => {
-		if (!selectedDevice?.online) return;
-		try {
-			const text = await navigator.clipboard.readText();
-			if (text) {
-				send({ type: 'paste', text });
-			}
-		} catch (reason) {
-			toast.error(
-				reason instanceof Error ? reason.message : $i18n.t('echo.api.default_error')
-			);
-		}
-	};
-
 	const handleSelectDevice = (nextId: string) => {
 		if (!nextId) return;
 		deviceId = nextId;
@@ -401,7 +402,6 @@
 		onChangeMode={handleChangeMode}
 		onSelectMonitor={handleSelectMonitor}
 		onToggleAudio={toggleAudio}
-		onPaste={handlePaste}
 		onOpenSettings={openDesktopSettings}
 	/>
 
@@ -463,8 +463,45 @@
 					</button>
 				</div>
 			</div>
+		{:else if isLocalOnly}
+			<div
+				class="h-full w-full flex flex-col items-center justify-center gap-3 px-6 text-center bg-white dark:bg-gray-950"
+			>
+				<div class="text-sm font-semibold text-gray-800 dark:text-gray-100">
+					{selectedDevice.name}
+				</div>
+				{#if selectedDevice.os_info}
+					<div class="text-[11px] font-mono text-gray-500 dark:text-gray-400">
+						{selectedDevice.os_info}
+					</div>
+				{/if}
+				<div class="text-xs font-medium text-gray-700 dark:text-gray-300">
+					{$i18n.t('echo.desktop.local_only_title')}
+				</div>
+				<p class="max-w-md text-xs text-gray-500 dark:text-gray-400">
+					{$i18n.t('echo.desktop.local_only_desc')}
+				</p>
+				<div class="flex flex-wrap items-center justify-center gap-2">
+					<button
+						type="button"
+						disabled={modeBusy}
+						on:click={() => handleChangeMode('user_view')}
+						class="px-3 py-1.5 rounded-lg text-xs font-medium border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition disabled:opacity-50"
+					>
+						{$i18n.t('echo.desktop.local_only_switch_user_view')}
+					</button>
+					<button
+						type="button"
+						disabled={modeBusy}
+						on:click={() => handleChangeMode('user_control')}
+						class="px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-900 text-white dark:bg-white dark:text-gray-900 hover:opacity-90 transition disabled:opacity-50"
+					>
+						{$i18n.t('echo.desktop.local_only_switch_user_control')}
+					</button>
+				</div>
+			</div>
 		{:else}
-			<NativeDesktop bind:this={native} {send} hideCursor={true} />
+			<NativeDesktop bind:this={native} {send} interactive={isInteractive} hideCursor={isInteractive} />
 
 			{#if streamStatus || streamError}
 				<div

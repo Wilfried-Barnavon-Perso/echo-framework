@@ -4,7 +4,11 @@
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import Icon from '$lib/components/chat/FileNav/Icon.svelte';
-	import type { EchoDesktopDevice, EchoDesktopMode } from '$lib/apis/echo/desktop';
+	import {
+		ECHO_DESKTOP_MODE_OPTIONS,
+		type EchoDesktopDevice,
+		type EchoDesktopMode
+	} from '$lib/apis/echo/desktop';
 
 	export let devices: EchoDesktopDevice[] = [];
 	export let device: EchoDesktopDevice | null = null;
@@ -17,16 +21,9 @@
 	export let onChangeMode: ((mode: EchoDesktopMode) => Promise<void> | void) | null = null;
 	export let onSelectMonitor: ((monitorId: number) => Promise<void> | void) | null = null;
 	export let onToggleAudio: (() => void) | null = null;
-	export let onPaste: (() => Promise<void> | void) | null = null;
 	export let onOpenSettings: (() => void) | null = null;
 
 	const i18n: Writable<i18nType> = getContext('i18n');
-
-	const MODES: { id: EchoDesktopMode; key: string }[] = [
-		{ id: 'private', key: 'echo.desktop.mode_private' },
-		{ id: 'observe', key: 'echo.desktop.mode_observe' },
-		{ id: 'control', key: 'echo.desktop.mode_control' }
-	];
 </script>
 
 <div
@@ -88,30 +85,38 @@
 			class="inline-flex items-center rounded-md border border-gray-200 dark:border-gray-700 bg-gray-100/80 dark:bg-gray-800/80 p-0.5"
 			role="group"
 		>
-			{#each MODES as modeItem (modeItem.id)}
+			{#each ECHO_DESKTOP_MODE_OPTIONS as modeItem (modeItem.id)}
 				{@const selected = device?.mode === modeItem.id}
 				<button
 					type="button"
 					disabled={!device || !device.online || modeBusy}
+					title={$i18n.t(modeItem.tooltipKey)}
+					aria-label={`${modeItem.label} — ${$i18n.t(modeItem.tooltipKey)}`}
+					aria-pressed={selected}
 					on:click={() => onChangeMode?.(modeItem.id)}
 					class="px-2 py-0.5 rounded text-[11px] font-medium transition disabled:opacity-45 disabled:cursor-not-allowed {selected
-						? modeItem.id === 'control'
+						? modeItem.id === 'agent_control'
 							? 'bg-red-500/15 text-red-700 dark:text-red-300'
-							: modeItem.id === 'observe'
-								? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-								: 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-xs'
+							: modeItem.id === 'user_control'
+								? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+								: modeItem.id === 'agent_view'
+									? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+									: modeItem.id === 'user_view'
+										? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+										: 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-xs'
 						: 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'}"
 				>
-					{$i18n.t(modeItem.key)}
+					{modeItem.label}
 				</button>
 			{/each}
 		</div>
 
-		{#if device?.online && device.mode !== 'private'}
+		{#if device?.online && device.mode !== 'local_only'}
 			<button
 				type="button"
 				disabled={modeBusy}
-				on:click={() => onChangeMode?.('private')}
+				title={$i18n.t('echo.desktop.mode_local_only_tooltip')}
+				on:click={() => onChangeMode?.('local_only')}
 				class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-500 hover:bg-amber-600 text-white shadow-xs transition disabled:opacity-50"
 			>
 				{$i18n.t('echo.desktop.take_control')}
@@ -141,7 +146,7 @@
 				? $i18n.t('echo.desktop.audio_mute')
 				: $i18n.t('echo.desktop.audio_unmute')}
 			aria-pressed={audioEnabled}
-			disabled={!device?.online || !audioSupported}
+			disabled={!device?.online || device.mode === 'local_only' || !audioSupported}
 			on:click={() => onToggleAudio?.()}
 			class="relative inline-flex h-6 w-6 items-center justify-center rounded-md border border-gray-200 dark:border-gray-700 bg-white/80 dark:bg-gray-800/80 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed"
 		>
@@ -149,15 +154,6 @@
 			{#if !audioEnabled}
 				<span class="pointer-events-none absolute h-px w-3.5 -rotate-45 bg-current"></span>
 			{/if}
-		</button>
-
-		<button
-			type="button"
-			disabled={!device?.online}
-			on:click={() => onPaste?.()}
-			class="px-2 py-0.5 rounded-md border border-gray-200 dark:border-gray-700 bg-white/80 dark:bg-gray-800/80 text-[11px] font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition disabled:opacity-40 disabled:cursor-not-allowed"
-		>
-			{$i18n.t('echo.desktop.paste_btn')}
 		</button>
 
 		<button

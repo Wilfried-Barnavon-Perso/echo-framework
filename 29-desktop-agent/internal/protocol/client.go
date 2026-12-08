@@ -59,8 +59,11 @@ type Backend interface {
 	CaptureMonitor(mon capture.MonitorInfo, drawCursor bool) (*image.RGBA, error)
 	DetectEncoders() []string
 	NewVideoStreamer(encoders []string, preferH264 bool, onH264 func(packet []byte, isKey bool)) VideoStreamer
-	CaptureAudioWAV(ctx context.Context, durationSec int) ([]byte, int, error)
 	StartLiveAudio(ctx context.Context, onChunk func([]byte)) (AudioStream, error)
+	ObserveClip(ctx context.Context, mon capture.MonitorInfo, durationSec, fps float64, includeAudio bool) (*video.ClipResult, error)
+	StartClipRecording(ctx context.Context, mon capture.MonitorInfo, fps float64, includeAudio bool, maxDurationSec float64) error
+	StopClipRecording(ctx context.Context, tailWaitSec float64) (*video.ClipResult, error)
+	AbortClipRecording()
 	Move(x, y float64, mon capture.MonitorInfo) error
 	Click(x, y float64, button string, clicks int, mon capture.MonitorInfo) error
 	Drag(x1, y1, x2, y2 float64, button string, mon capture.MonitorInfo) error
@@ -73,12 +76,20 @@ type Backend interface {
 }
 
 type realBackend struct {
-	ctrl *input.Controller
+	ctrl    *input.Controller
+	clipMgr *video.ClipManager
+}
+
+func newRealBackend() *realBackend {
+	return &realBackend{
+		ctrl:    input.NewController(),
+		clipMgr: video.NewClipManager(),
+	}
 }
 
 // DefaultBackend instancie le backend OS réel (capture GDI, ffmpeg/JPEG, WASAPI, SendInput).
 func DefaultBackend() Backend {
-	return &realBackend{ctrl: input.NewController()}
+	return newRealBackend()
 }
 
 func (b *realBackend) ListMonitors() ([]capture.MonitorInfo, error) {
@@ -97,12 +108,28 @@ func (b *realBackend) NewVideoStreamer(encoders []string, preferH264 bool, onH26
 	return video.NewStreamEncoder(encoders, preferH264, onH264)
 }
 
-func (b *realBackend) CaptureAudioWAV(ctx context.Context, durationSec int) ([]byte, int, error) {
-	return audio.CaptureAudioWAV(ctx, durationSec)
-}
-
 func (b *realBackend) StartLiveAudio(ctx context.Context, onChunk func([]byte)) (AudioStream, error) {
 	return audio.StartLiveAudio(ctx, onChunk)
+}
+
+func (b *realBackend) ObserveClip(ctx context.Context, mon capture.MonitorInfo, durationSec, fps float64, includeAudio bool) (*video.ClipResult, error) {
+	return b.clipMgr.Observe(ctx, func() (*image.RGBA, error) {
+		return b.CaptureMonitor(mon, true)
+	}, durationSec, fps, includeAudio)
+}
+
+func (b *realBackend) StartClipRecording(ctx context.Context, mon capture.MonitorInfo, fps float64, includeAudio bool, maxDurationSec float64) error {
+	return b.clipMgr.Start(ctx, func() (*image.RGBA, error) {
+		return b.CaptureMonitor(mon, true)
+	}, fps, includeAudio, maxDurationSec)
+}
+
+func (b *realBackend) StopClipRecording(_ context.Context, tailWaitSec float64) (*video.ClipResult, error) {
+	return b.clipMgr.Stop(tailWaitSec)
+}
+
+func (b *realBackend) AbortClipRecording() {
+	b.clipMgr.Abort()
 }
 
 func (b *realBackend) Move(x, y float64, mon capture.MonitorInfo) error {
@@ -211,7 +238,7 @@ type Client struct {
 	onAuthFailed func(string)
 }
 
-// NewClient construit un client WSS ECHO Desktop avec verrou initial en mode private.
+// NewClient construit un client WSS ECHO Desktop avec verrou initial en mode local_only.
 func NewClient(creds credentials.StoredCredentials, credPath string, backend Backend) *Client {
 	if backend == nil {
 		backend = DefaultBackend()
@@ -227,7 +254,7 @@ func NewClient(creds credentials.StoredCredentials, credPath string, backend Bac
 		backend:     backend,
 		credPath:    credPath,
 		creds:       creds,
-		mode:        config.ModePrivate,
+		mode:        config.ModeLocalOnly,
 		monitorID:   monID,
 		monitors:    mons,
 		encoders:    encs,
@@ -469,8 +496,8 @@ func (c *Client) runOnce(ctx context.Context, creds credentials.StoredCredential
 	c.conn = conn
 	c.connected = true
 	c.authError = ""
-	// Verrou souverain : chaque nouvelle connexion démarre impérativement en mode private.
-	c.mode = config.ModePrivate
+	// Verrou souverain : chaque nouvelle connexion démarre impérativement en mode local_only.
+	c.mode = config.ModeLocalOnly
 	if mid, ok := asInt(readyMsg["monitor_id"]); ok && mid > 0 {
 		c.monitorID = pickDefaultMonitorID(c.monitors, mid)
 	}
@@ -514,6 +541,7 @@ func (c *Client) runOnce(ctx context.Context, creds credentials.StoredCredential
 
 	c.stopVideoStream()
 	c.stopAudioStream()
+	c.backend.AbortClipRecording()
 	_ = c.backend.ReleaseAll()
 
 	c.mu.Lock()
@@ -569,6 +597,52 @@ func (c *Client) currentMonitor() capture.MonitorInfo {
 	return capture.MonitorInfo{ID: 1, Name: "DISPLAY1", Width: 1920, Height: 1080, Primary: true}
 }
 
+func (c *Client) currentMode() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.mode
+}
+
+func (c *Client) applyModeTransition(mode string) {
+	c.mu.Lock()
+	prevMode := c.mode
+	c.mode = mode
+	c.mu.Unlock()
+
+	if mode == config.ModeLocalOnly {
+		c.stopVideoStream()
+		c.stopAudioStream()
+		c.backend.AbortClipRecording()
+		_ = c.backend.ReleaseAll()
+		c.mu.Lock()
+		c.activeEnc = ""
+		c.mu.Unlock()
+	} else if !config.AllowsAIObserve(mode) {
+		c.backend.AbortClipRecording()
+		_ = c.backend.ReleaseAll()
+	} else if prevMode != mode {
+		_ = c.backend.ReleaseAll()
+	}
+
+	c.sendStateSync()
+	c.notifyStatus()
+}
+
+func (c *Client) resolveMonitorParam(raw any) capture.MonitorInfo {
+	mon := c.currentMonitor()
+	if mid, ok := asInt(raw); ok && mid > 0 {
+		c.mu.Lock()
+		for _, m := range c.monitors {
+			if m.ID == mid {
+				mon = m
+				break
+			}
+		}
+		c.mu.Unlock()
+	}
+	return mon
+}
+
 func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[string]any) {
 	mtype, _ := msg["type"].(string)
 	switch mtype {
@@ -576,6 +650,9 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 		_ = conn.WriteJSON(map[string]any{"type": "pong", "ts": time.Now().Unix()})
 
 	case "stream_start":
+		if !config.AllowsViewerStream(c.currentMode()) {
+			return
+		}
 		preferH264 := true
 		if v, ok := msg["h264"].(bool); ok {
 			preferH264 = v
@@ -596,6 +673,9 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 		c.notifyStatus()
 
 	case "frameAck":
+		if !config.AllowsViewerStream(c.currentMode()) {
+			return
+		}
 		c.mu.Lock()
 		vs := c.video
 		c.mu.Unlock()
@@ -617,6 +697,9 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 		}
 
 	case "audio_start":
+		if !config.AllowsViewerStream(c.currentMode()) {
+			return
+		}
 		c.startAudioStream(ctx, conn)
 
 	case "audio_stop":
@@ -625,18 +708,12 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 		c.notifyStatus()
 
 	case "set_mode":
-		mode, _ := msg["mode"].(string)
-		if !config.IsValidMode(mode) {
+		raw, _ := msg["mode"].(string)
+		norm, ok := config.ParseMode(raw)
+		if !ok {
 			return
 		}
-		c.mu.Lock()
-		c.mode = mode
-		c.mu.Unlock()
-		if mode != config.ModeControl {
-			_ = c.backend.ReleaseAll()
-		}
-		c.sendStateSync()
-		c.notifyStatus()
+		c.applyModeTransition(norm)
 
 	case "select_monitor":
 		mid, ok := asInt(msg["monitor_id"])
@@ -669,6 +746,9 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 		c.notifyStatus()
 
 	case "input":
+		if !config.AllowsUIInput(c.currentMode()) {
+			return
+		}
 		payload, _ := msg["payload"].(map[string]any)
 		if payload != nil {
 			mon := c.currentMonitor()
@@ -865,21 +945,27 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 		})
 	}
 
-	// Double verrou local souverain 3 modes.
-	c.mu.Lock()
-	mode := c.mode
-	c.mu.Unlock()
+	// Double verrou local souverain 5 modes.
+	mode := c.currentMode()
 
-	if mode == config.ModePrivate {
-		replyErr("desktop_private", 423, "Desktop is in private mode")
+	if mode == config.ModeLocalOnly {
+		replyErr("desktop_local_only", 423, "Desktop is in local_only mode")
 		return
 	}
-	if mode == config.ModeObserve && config.MutatingActions[action] {
-		replyErr("desktop_observe_only", 423, "Desktop is in observe-only mode")
+	if mode == config.ModeUserView {
+		replyErr("desktop_user_view", 423, "Desktop is in user_view mode")
+		return
+	}
+	if !config.AllowsAIObserve(mode) {
+		replyErr("desktop_user_view", 423, "Desktop mode forbids AI observation")
 		return
 	}
 	if !config.ObserveActions[action] && !config.MutatingActions[action] {
 		replyErr("unknown_action", 400, fmt.Sprintf("Unknown desktop action: %s", action))
+		return
+	}
+	if config.MutatingActions[action] && !config.AllowsAIControl(mode) {
+		replyErr("desktop_observe_only", 423, "Desktop mode forbids AI control")
 		return
 	}
 
@@ -887,16 +973,7 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 
 	switch action {
 	case "screenshot":
-		if mid, ok := asInt(params["monitor_id"]); ok && mid > 0 {
-			c.mu.Lock()
-			for _, m := range c.monitors {
-				if m.ID == mid {
-					mon = m
-					break
-				}
-			}
-			c.mu.Unlock()
-		}
+		mon = c.resolveMonitorParam(params["monitor_id"])
 		img, err := c.backend.CaptureMonitor(mon, true)
 		if err != nil {
 			replyErr("capture_failed", 500, err.Error())
@@ -909,7 +986,11 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 			img = capture.CropNormalized(img, reg)
 			cropped = true
 		}
-		img = capture.ResizeMaxDim(img, 1600)
+		maxDim := config.ScreenshotMaxDim
+		if cropped {
+			maxDim = config.ScreenshotCropMaxDim
+		}
+		img = capture.ResizeMaxDim(img, maxDim)
 		jpegBytes, err := capture.EncodeJPEG(img, 85)
 		if err != nil {
 			replyErr("encode_failed", 500, err.Error())
@@ -967,26 +1048,68 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 		c.notifyStatus()
 		replyOK(map[string]any{"monitor_id": mid, "monitors": mons})
 
-	case "capture_audio":
-		dur := 5
-		if d, ok := asInt(params["duration_sec"]); ok {
-			dur = d
+	case "observe_clip":
+		mon = c.resolveMonitorParam(params["monitor_id"])
+		includeAudio := true
+		if v, ok := params["include_audio"].(bool); ok {
+			includeAudio = v
 		}
-		if dur < 1 {
-			dur = 1
-		} else if dur > config.CaptureAudioMaxSec {
-			dur = config.CaptureAudioMaxSec
+		fps := config.ObserveDefaultFPS
+		if v, ok := asFloat(params["fps"]); ok {
+			fps = v
 		}
-		wavBytes, actualDur, err := c.backend.CaptureAudioWAV(ctx, dur)
+		fps = video.ClampObserveFPS(fps)
+		dur := config.ObserveDefaultDurationSec
+		if v, ok := asFloat(params["duration_sec"]); ok {
+			dur = v
+		}
+		dur = video.ClampObserveDuration(dur, false)
+		res, err := c.backend.ObserveClip(ctx, mon, dur, fps, includeAudio)
 		if err != nil {
-			replyErr("audio_capture_failed", 500, err.Error())
+			replyErr("clip_failed", 500, err.Error())
+			return
+		}
+		c.streamClipAndReply(conn, reqID, res, replyOK, replyErr)
+
+	case "record_start":
+		mon = c.resolveMonitorParam(params["monitor_id"])
+		includeAudio := true
+		if v, ok := params["include_audio"].(bool); ok {
+			includeAudio = v
+		}
+		fps := config.ObserveDefaultFPS
+		if v, ok := asFloat(params["fps"]); ok {
+			fps = v
+		}
+		fps = video.ClampObserveFPS(fps)
+		maxDur := config.ObserveMaxDurationSec
+		if v, ok := asFloat(params["max_duration_sec"]); ok {
+			maxDur = v
+		}
+		maxDur = video.ClampObserveDuration(maxDur, false)
+		if err := c.backend.StartClipRecording(ctx, mon, fps, includeAudio, maxDur); err != nil {
+			replyErr("record_start_failed", 500, err.Error())
 			return
 		}
 		replyOK(map[string]any{
-			"audio_base64": base64.StdEncoding.EncodeToString(wavBytes),
-			"mime_type":    "audio/wav",
-			"duration_sec": actualDur,
+			"recording":     true,
+			"monitor_id":    mon.ID,
+			"fps":           fps,
+			"include_audio": includeAudio,
 		})
+
+	case "record_stop":
+		tailWait := 0.0
+		if v, ok := asFloat(params["tail_wait_sec"]); ok {
+			tailWait = v
+		}
+		tailWait = video.ClampObserveDuration(tailWait, true)
+		res, err := c.backend.StopClipRecording(ctx, tailWait)
+		if err != nil {
+			replyErr("record_stop_failed", 500, err.Error())
+			return
+		}
+		c.streamClipAndReply(conn, reqID, res, replyOK, replyErr)
 
 	case "click":
 		x, _ := asFloat(params["x"])
@@ -1092,29 +1215,69 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 	}
 }
 
-// SetLocalMode change le mode souverain localement (Tray) et synchronise le Hub.
-func (c *Client) SetLocalMode(mode string) {
-	if !config.IsValidMode(mode) {
+func (c *Client) streamClipAndReply(
+	conn *wsConn,
+	reqID string,
+	res *video.ClipResult,
+	replyOK func(map[string]any),
+	replyErr func(string, int, string),
+) {
+	defer func() {
+		if res != nil {
+			res.Data = nil
+		}
+	}()
+
+	if res == nil || len(res.Data) == 0 {
+		replyErr("clip_empty", 500, "Clip vidéo vide")
 		return
 	}
-	c.mu.Lock()
-	c.mode = mode
-	c.mu.Unlock()
-	if mode != config.ModeControl {
-		_ = c.backend.ReleaseAll()
+
+	data := res.Data
+	truncated := res.TruncatedBySize
+	if len(data) > config.ClipMaxBytes {
+		data = data[:config.ClipMaxBytes]
+		truncated = true
 	}
-	c.sendStateSync()
-	c.notifyStatus()
+
+	totalSize := len(data)
+	chunkCount := 0
+	for off := 0; off < totalSize; off += config.ClipChunkBytes {
+		end := off + config.ClipChunkBytes
+		if end > totalSize {
+			end = totalSize
+		}
+		pkt := video.PackClipChunk(reqID, uint32(chunkCount), data[off:end])
+		if err := conn.WriteBinary(pkt); err != nil {
+			replyErr("clip_transfer_failed", 500, err.Error())
+			return
+		}
+		chunkCount++
+	}
+
+	replyOK(map[string]any{
+		"mime_type":         "video/mp4",
+		"size_bytes":        totalSize,
+		"chunk_count":       chunkCount,
+		"duration_sec":      res.DurationSec,
+		"fps":               res.FPS,
+		"audio_included":    res.AudioIncluded,
+		"truncated_by_size": truncated,
+	})
 }
 
-// TriggerKillSwitch force immédiatement le mode privé et relâche toutes les entrées HID.
+// SetLocalMode change le mode souverain localement (Tray) et synchronise le Hub.
+func (c *Client) SetLocalMode(mode string) {
+	norm, ok := config.ParseMode(mode)
+	if !ok {
+		return
+	}
+	c.applyModeTransition(norm)
+}
+
+// TriggerKillSwitch force immédiatement le mode local_only, coupe les flux et relâche toutes les entrées HID.
 func (c *Client) TriggerKillSwitch() {
-	c.mu.Lock()
-	c.mode = config.ModePrivate
-	c.mu.Unlock()
-	_ = c.backend.ReleaseAll()
-	c.sendStateSync()
-	c.notifyStatus()
+	c.applyModeTransition(config.ModeLocalOnly)
 }
 
 // SetLocalMonitor sélectionne localement le moniteur actif (Tray) et force une keyframe.

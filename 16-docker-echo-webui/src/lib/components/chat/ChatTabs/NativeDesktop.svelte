@@ -2,6 +2,7 @@
 	import { onDestroy } from 'svelte';
 	import FrameCanvas from './FrameCanvas.svelte';
 	export let send: (message: Record<string, unknown>) => void;
+	export let interactive = true;
 	export let hideCursor = false;
 	let surface: HTMLDivElement;
 	let frames: FrameCanvas;
@@ -40,9 +41,11 @@
 		};
 	};
 	const pointer = (event: PointerEvent) => {
+		if (!interactive) return;
 		const pos = position(event);
 		if (!pos) return;
 		if (event.type === 'pointerdown') {
+			event.preventDefault();
 			surface.focus();
 			surface.setPointerCapture(event.pointerId);
 		}
@@ -50,13 +53,24 @@
 		if (event.type !== 'pointermove') flush();
 		else if (!frame) frame = requestAnimationFrame(flush);
 	};
-	const release = () => {
+	const clearPending = () => {
 		cancelAnimationFrame(frame);
 		frame = 0;
 		pending = null;
+	};
+	const release = () => {
+		clearPending();
 		send({ type: 'release' });
 	};
+	let prevInteractive = interactive;
+	$: if (prevInteractive && !interactive) {
+		prevInteractive = false;
+		release();
+	} else if (!prevInteractive && interactive) {
+		prevInteractive = true;
+	}
 	const key = (event: KeyboardEvent, down: boolean) => {
+		if (!interactive) return;
 		if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') return;
 		if (event.isComposing) return;
 		event.preventDefault();
@@ -65,30 +79,39 @@
 		if (down && event.metaKey && !/^(Meta|Shift|Control|Alt)/.test(event.code))
 			send({ type: 'key', code: event.code, down: false });
 	};
-	onDestroy(release);
+	onDestroy(() => {
+		if (interactive) release();
+		else clearPending();
+	});
 </script>
 
-<svelte:window on:blur={release} />
+<svelte:window on:blur={() => { if (interactive) release(); }} />
 
 <div
 	bind:this={surface}
-	class="flex h-full w-full touch-none items-center justify-center overflow-hidden outline-none {hideCursor
+	class="flex h-full w-full touch-none items-center justify-center overflow-hidden outline-none {hideCursor && interactive
 		? '[&>canvas]:cursor-none'
 		: ''}"
 	role="application"
 	aria-label="Desktop screen"
-	tabindex="0"
-	on:pointerdown|preventDefault={pointer}
+	tabindex={interactive ? 0 : -1}
+	on:pointerdown={pointer}
 	on:pointermove={pointer}
 	on:pointerup={pointer}
-	on:pointercancel={release}
-	on:blur={release}
+	on:pointercancel={() => { if (interactive) release(); }}
+	on:blur={() => { if (interactive) release(); }}
 	on:keydown={(event) => key(event, true)}
 	on:keyup={(event) => key(event, false)}
-	on:contextmenu|preventDefault
-	on:paste|preventDefault|stopPropagation={(event) =>
-		send({ type: 'paste', text: event.clipboardData?.getData('text/plain') ?? '' })}
-	on:wheel|preventDefault={(event) => {
+	on:contextmenu={(event) => { if (interactive) event.preventDefault(); }}
+	on:paste={(event) => {
+		if (!interactive) return;
+		event.preventDefault();
+		event.stopPropagation();
+		send({ type: 'paste', text: event.clipboardData?.getData('text/plain') ?? '' });
+	}}
+	on:wheel={(event) => {
+		if (!interactive) return;
+		event.preventDefault();
 		const pos = position(event);
 		if (!pos) return;
 		const { canvas, box, mouse } = pos;

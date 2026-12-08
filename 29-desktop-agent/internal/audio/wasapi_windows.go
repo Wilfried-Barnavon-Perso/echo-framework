@@ -23,6 +23,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"echo-desktop-agent/internal/config"
+	"echo-desktop-agent/internal/ffmpegbin"
 )
 
 const (
@@ -190,103 +191,26 @@ func (l *wasapiLoopback) decodePacket(data *byte, frames uint32, flags uint32) [
 	return out
 }
 
-// CaptureAudioWAV capture l'audio système Windows via WASAPI loopback et retourne un WAV mono 16 kHz.
-func CaptureAudioWAV(ctx context.Context, durationSec int) ([]byte, int, error) {
-	if durationSec < 1 {
-		durationSec = 1
-	} else if durationSec > config.CaptureAudioMaxSec {
-		durationSec = config.CaptureAudioMaxSec
-	}
-
-	type result struct {
-		wav []byte
-		err error
-	}
-	resCh := make(chan result, 1)
-
-	go func() {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-
-		if err := ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED); err != nil {
-			resCh <- result{err: fmt.Errorf("CoInitializeEx: %w", err)}
-			return
-		}
-		defer ole.CoUninitialize()
-
-		lb, err := openWASAPILoopback()
-		if err != nil {
-			resCh <- result{err: err}
-			return
-		}
-		defer lb.close()
-
-		var pcm []float32
-		deadline := time.Now().Add(time.Duration(durationSec) * time.Second)
-		ticker := time.NewTicker(10 * time.Millisecond)
-		defer ticker.Stop()
-
-		for time.Now().Before(deadline) {
-			select {
-			case <-ctx.Done():
-				resCh <- result{err: ctx.Err()}
-				return
-			case <-ticker.C:
-			}
-
-			for {
-				var packetLen uint32
-				if err := lb.acc.GetNextPacketSize(&packetLen); err != nil || packetLen == 0 {
-					break
-				}
-				var data *byte
-				var framesToRead uint32
-				var flags uint32
-				if err := lb.acc.GetBuffer(&data, &framesToRead, &flags, nil, nil); err != nil {
-					break
-				}
-				if framesToRead > 0 {
-					samples := lb.decodePacket(data, framesToRead, flags)
-					pcm = append(pcm, samples...)
-				}
-				_ = lb.acc.ReleaseBuffer(framesToRead)
-			}
-		}
-
-		mono16k := DownsampleAndMono16k(pcm, lb.sampleRate, lb.channels)
-		targetSamples := durationSec * TargetSampleRate
-		if len(mono16k) == 0 {
-			mono16k = make([]int16, targetSamples)
-		} else if len(mono16k) > targetSamples {
-			mono16k = mono16k[:targetSamples]
-		}
-		resCh <- result{wav: EncodeWAVMono16k(mono16k)}
-	}()
-
-	select {
-	case <-ctx.Done():
-		return nil, durationSec, ctx.Err()
-	case r := <-resCh:
-		return r.wav, durationSec, r.err
-	}
-}
-
-// LiveAudioStreamer diffuse l'audio loopback WASAPI encodé en WebM/Opus via ffmpeg.
-type LiveAudioStreamer struct {
+// LoopbackPCMStream gère le flux continu d'échantillons PCM float32 (f32le) capturé via WASAPI loopback.
+type LoopbackPCMStream struct {
 	cancel context.CancelFunc
 	doneCh chan struct{}
 }
 
-// StartLiveAudio démarre le streaming audio continu préfixé par ChanAudio (0x02).
-func StartLiveAudio(ctx context.Context, onChunk func([]byte)) (*LiveAudioStreamer, error) {
-	ffmpegPath, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return nil, fmt.Errorf("ffmpeg requis pour le streaming audio Opus: %w", err)
+// StartLoopbackPCM démarre la capture WASAPI loopback et invoque onPCM avec des tampons f32le.
+func StartLoopbackPCM(ctx context.Context, onPCM func(pcmBytes []byte) error) (*LoopbackPCMStream, int, int, error) {
+	if onPCM == nil {
+		return nil, 0, 0, errors.New("callback onPCM requis")
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	doneCh := make(chan struct{})
-	initCh := make(chan error, 1)
+	type initResult struct {
+		sampleRate int
+		channels   int
+		err        error
+	}
+	initCh := make(chan initResult, 1)
 
 	go func() {
 		defer close(doneCh)
@@ -294,80 +218,31 @@ func StartLiveAudio(ctx context.Context, onChunk func([]byte)) (*LiveAudioStream
 		defer runtime.UnlockOSThread()
 
 		if err := ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED); err != nil {
-			initCh <- fmt.Errorf("CoInitializeEx: %w", err)
+			initCh <- initResult{err: fmt.Errorf("CoInitializeEx: %w", err)}
 			return
 		}
 		defer ole.CoUninitialize()
 
 		lb, err := openWASAPILoopback()
 		if err != nil {
-			initCh <- err
+			initCh <- initResult{err: err}
 			return
 		}
 		defer lb.close()
 
 		if lb.sampleRate <= 0 || lb.channels <= 0 {
-			initCh <- errors.New("format audio WASAPI invalide")
+			initCh <- initResult{err: errors.New("format audio WASAPI invalide")}
 			return
 		}
 
-		cmd := exec.CommandContext(
-			runCtx,
-			ffmpegPath,
-			"-hide_banner",
-			"-loglevel", "error",
-			"-f", "f32le",
-			"-ar", fmt.Sprintf("%d", lb.sampleRate),
-			"-ac", fmt.Sprintf("%d", lb.channels),
-			"-i", "pipe:0",
-			"-c:a", "libopus",
-			"-b:a", "64k",
-			"-f", "webm",
-			"-flush_packets", "1",
-			"pipe:1",
-		)
-		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
-
-		stdin, err := cmd.StdinPipe()
-		if err != nil {
-			initCh <- err
-			return
+		initCh <- initResult{
+			sampleRate: lb.sampleRate,
+			channels:   lb.channels,
 		}
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			_ = stdin.Close()
-			initCh <- err
-			return
-		}
-		if err := cmd.Start(); err != nil {
-			_ = stdin.Close()
-			initCh <- err
-			return
-		}
-		initCh <- nil
-
-		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer stdout.Close()
-			buf := make([]byte, 16*1024)
-			for {
-				n, err := stdout.Read(buf)
-				if n > 0 && onChunk != nil {
-					pkt := make([]byte, 1+n)
-					pkt[0] = config.ChanAudio
-					copy(pkt[1:], buf[:n])
-					onChunk(pkt)
-				}
-				if err != nil {
-					return
-				}
-			}
-		}()
 
 		ticker := time.NewTicker(20 * time.Millisecond)
 		defer ticker.Stop()
+
 		silenceFrames := lb.sampleRate / 50 // 20 ms de silence f32le
 		if silenceFrames < 1 {
 			silenceFrames = 320
@@ -375,20 +250,10 @@ func StartLiveAudio(ctx context.Context, onChunk func([]byte)) (*LiveAudioStream
 		silenceBytes := make([]byte, silenceFrames*lb.channels*4)
 		lastDataAt := time.Now()
 
-		writeFloats := func(samples []float32) error {
-			raw := make([]byte, len(samples)*4)
-			for i, f := range samples {
-				binary.LittleEndian.PutUint32(raw[i*4:i*4+4], math.Float32bits(f))
-			}
-			_, err := stdin.Write(raw)
-			return err
-		}
-
-	loop:
 		for {
 			select {
 			case <-runCtx.Done():
-				break loop
+				return
 			case <-ticker.C:
 			}
 
@@ -408,32 +273,189 @@ func StartLiveAudio(ctx context.Context, onChunk func([]byte)) (*LiveAudioStream
 					gotPacket = true
 					lastDataAt = time.Now()
 					samples := lb.decodePacket(data, framesToRead, flags)
-					if err := writeFloats(samples); err != nil {
-						_ = lb.acc.ReleaseBuffer(framesToRead)
-						break loop
+					_ = lb.acc.ReleaseBuffer(framesToRead)
+
+					raw := make([]byte, len(samples)*4)
+					for i, f := range samples {
+						binary.LittleEndian.PutUint32(raw[i*4:i*4+4], math.Float32bits(f))
 					}
+					if err := onPCM(raw); err != nil {
+						return
+					}
+				} else {
+					_ = lb.acc.ReleaseBuffer(framesToRead)
 				}
-				_ = lb.acc.ReleaseBuffer(framesToRead)
 			}
 
 			if !gotPacket && time.Since(lastDataAt) >= 100*time.Millisecond {
-				if _, err := stdin.Write(silenceBytes); err != nil {
-					break loop
+				if err := onPCM(silenceBytes); err != nil {
+					return
 				}
 				lastDataAt = time.Now()
 			}
 		}
-
-		_ = stdin.Close()
-		_ = cmd.Wait()
-		wg.Wait()
 	}()
 
-	if err := <-initCh; err != nil {
+	res := <-initCh
+	if res.err != nil {
 		cancel()
 		<-doneCh
+		return nil, 0, 0, res.err
+	}
+	return &LoopbackPCMStream{cancel: cancel, doneCh: doneCh}, res.sampleRate, res.channels, nil
+}
+
+// Stop interrompt proprement la capture PCM WASAPI et attend la fin de la goroutine COM.
+func (s *LoopbackPCMStream) Stop() {
+	if s == nil {
+		return
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+	if s.doneCh != nil {
+		<-s.doneCh
+	}
+}
+
+// LiveAudioStreamer diffuse l'audio loopback WASAPI encodé en WebM/Opus via ffmpeg.
+type LiveAudioStreamer struct {
+	cancel context.CancelFunc
+	doneCh chan struct{}
+}
+
+// StartLiveAudio démarre le streaming audio continu préfixé par ChanAudio (0x02).
+func StartLiveAudio(ctx context.Context, onChunk func([]byte)) (*LiveAudioStreamer, error) {
+	ffmpegPath, err := ffmpegbin.FindFFmpeg()
+	if err != nil {
+		return nil, fmt.Errorf("ffmpeg requis pour le streaming audio Opus: %w", err)
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	pcmCh := make(chan []byte, 64)
+
+	pcmStream, sampleRate, channels, err := StartLoopbackPCM(runCtx, func(pcmBytes []byte) error {
+		if len(pcmBytes) == 0 {
+			return nil
+		}
+		cp := append([]byte(nil), pcmBytes...)
+		select {
+		case pcmCh <- cp:
+			return nil
+		case <-runCtx.Done():
+			return runCtx.Err()
+		}
+	})
+	if err != nil {
+		cancel()
 		return nil, err
 	}
+
+	cmd := exec.CommandContext(
+		runCtx,
+		ffmpegPath,
+		"-hide_banner",
+		"-loglevel", "error",
+		"-f", "f32le",
+		"-ar", fmt.Sprintf("%d", sampleRate),
+		"-ac", fmt.Sprintf("%d", channels),
+		"-i", "pipe:0",
+		"-c:a", "libopus",
+		"-b:a", "64k",
+		"-f", "webm",
+		"-flush_packets", "1",
+		"pipe:1",
+	)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		cancel()
+		pcmStream.Stop()
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		cancel()
+		pcmStream.Stop()
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		cancel()
+		pcmStream.Stop()
+		return nil, err
+	}
+
+	doneCh := make(chan struct{})
+	var closeStdinOnce sync.Once
+	closeStdin := func() {
+		closeStdinOnce.Do(func() {
+			_ = stdin.Close()
+		})
+	}
+
+	var ioWG sync.WaitGroup
+	ioWG.Add(2)
+
+	// Lecture stdout WebM/Opus -> onChunk préfixé par ChanAudio.
+	go func() {
+		defer ioWG.Done()
+		defer stdout.Close()
+		buf := make([]byte, 16*1024)
+		for {
+			n, err := stdout.Read(buf)
+			if n > 0 && onChunk != nil {
+				pkt := make([]byte, 1+n)
+				pkt[0] = config.ChanAudio
+				copy(pkt[1:], buf[:n])
+				onChunk(pkt)
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	// Écriture PCM f32le -> stdin FFmpeg.
+	go func() {
+		defer ioWG.Done()
+		defer closeStdin()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case raw := <-pcmCh:
+				if _, err := stdin.Write(raw); err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	go func() {
+		defer close(doneCh)
+		<-runCtx.Done()
+		pcmStream.Stop()
+		closeStdin()
+		if cmd.Process != nil {
+			waitDone := make(chan struct{})
+			go func() {
+				_ = cmd.Wait()
+				close(waitDone)
+			}()
+			select {
+			case <-waitDone:
+			case <-time.After(2 * time.Second):
+				_ = cmd.Process.Kill()
+				<-waitDone
+			}
+		}
+		ioWG.Wait()
+	}()
+
 	return &LiveAudioStreamer{cancel: cancel, doneCh: doneCh}, nil
 }
 

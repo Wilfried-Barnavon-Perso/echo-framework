@@ -4,16 +4,16 @@
 """
 title: ECHO Echo State Manager
 author: Wilfried BARNAVON
-version: 6.38.2.2
+version: 6.39.6.1
 description: Gestionnaire d'état SQLite et RAG.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.6.1: Normalisation default_mode via normalize_desktop_mode (private -> local_only).
 # 6.38.2.2: Expiration par inactivité des jetons ecd_v1 (DESKTOP_TOKEN_IDLE_TTL_SEC) et projection token_expired.
 # 6.38.2.1: Ajout du CRUD cryptographique desktop_devices (appairage ecp_v1, jeton ecd_v1, révocation) et cache _VERIFIED_IDENTITY_DBS.
 # 6.26.10.1: Confinement de _detach_or_delete_codex_rows aux symlinks/fichiers réellement présents dans chats/{cid}/files/ (sans rebond Vault global).  # noqa: E501
 # 6.26.7.1: Ajout KV_SECRET_FIELD_IDS, projection secret_kv_keys sans fuite et fusion granulaire Clé/Valeur dans EchoStateManager.  # noqa: E501
-# 6.26.5.1: Ajout SAFE_PUBLIC_VAULT_FIELD_IDS, list_vault_entries_safe, merge_vault_credential_update et raise_on_error.
 import contextlib
 import functools
 import hashlib
@@ -30,7 +30,7 @@ import orjson as std_json
 
 from echo_constants import (
     DESKTOP_DEVICE_ID_PREFIX,
-    DESKTOP_MODE_PRIVATE,
+    DESKTOP_MODE_LOCAL_ONLY,
     DESKTOP_PAIRING_PREFIX,
     DESKTOP_PAIRING_TTL_SEC,
     DESKTOP_TOKEN_IDLE_TTL_SEC,
@@ -40,6 +40,7 @@ from echo_constants import (
     ECHO_USERS_ROOT,
     FILE_INGESTION_STATUS,
     get_codex_workspace_resource_type,
+    normalize_desktop_mode,
     parse_desktop_prefixed_secret,
 )
 from echo_db_schema import (
@@ -1881,7 +1882,7 @@ class EchoStateManager:
             "user_id": row[1],
             "name": row[2],
             "os_info": row[3] or "",
-            "default_mode": row[4] or DESKTOP_MODE_PRIVATE,
+            "default_mode": normalize_desktop_mode(row[4]),
             "created_at": created_at,
             "last_seen_at": last_seen_at,
             "revoked_at": revoked_at,
@@ -1902,7 +1903,7 @@ class EchoStateManager:
         safe_uid = self.safe_uid
         now = int(time.time())
         expires_at = now + int(ttl_sec)
-        default_mode = DESKTOP_MODE_PRIVATE
+        default_mode = DESKTOP_MODE_LOCAL_ONLY
 
         with self._write_tx(identity=True) as conn:
             if device_id:
@@ -1915,7 +1916,7 @@ class EchoStateManager:
                 effective_name = clean_name or row[0]
                 if not effective_name:
                     raise ValueError("Nom d'appareil invalide")
-                default_mode = row[1] or DESKTOP_MODE_PRIVATE
+                default_mode = normalize_desktop_mode(row[1])
                 pairing_code = f"{DESKTOP_PAIRING_PREFIX}.{safe_uid}.{device_id}.{secrets.token_urlsafe(24)}"
                 pairing_hash = self._sha256_hex(pairing_code)
                 conn.execute(
@@ -1987,7 +1988,7 @@ class EchoStateManager:
             "user_id": safe_uid,
             "name": name,
             "token": token,
-            "default_mode": default_mode or DESKTOP_MODE_PRIVATE,
+            "default_mode": normalize_desktop_mode(default_mode),
         }
 
     def verify_desktop_device_token(

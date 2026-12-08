@@ -4,11 +4,12 @@
 """
 title: ECHO Remote Desktop Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.38.2.1
+version: 6.39.6.2
 description: Composant système interne : ECHO Remote Desktop Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.6.2: Ajout outil direct observe_desktop (i18n echo.tool.desktop.*), correctif user_id/chat_id/lang delegate_desktop_agent et 5 modes.
 # 6.38.2.1: Création de desktop_engine_tool (list_desktop_devices, open_desktop_ui, delegate_desktop_agent).
 
 import sys
@@ -18,6 +19,7 @@ from pydantic import BaseModel, Field
 
 sys.path.append("/app/backend/echo_libs")
 from echo_constants import (  # noqa: E402
+    DESKTOP_MODE_LOCAL_ONLY,
     ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC,
     ECHO_SUBAGENT_CHECKPOINT_TURNS,
     ECHO_SUBAGENT_CONTEXT,
@@ -27,6 +29,7 @@ from echo_core import echo_tool, wrap_tool_output  # noqa: E402
 from echo_desktop_lib import (  # noqa: E402
     DesktopToolDispatcher,
     list_user_desktops,
+    observe_desktop_clip,
     open_desktop_ui_tab,
     resolve_target_desktop,
 )
@@ -69,7 +72,12 @@ class Tools:
         __user__: Optional[dict] = None,
         __metadata__: Optional[dict] = None,
     ) -> dict:
-        """Liste les PC Windows distants appairés de l'utilisateur avec leur statut live et leur mode d'accès IA."""
+        """Liste les PC Windows distants appairés de l'utilisateur avec leur mode (5 niveaux) et capacités IA.
+
+        Note : `audio_active` et `active_encoder` concernent uniquement le flux live viewer UI ;
+        l'observation audiovisuelle IA (`observe_desktop` / `desktop_observe` via fMP4 RAM) est
+        disponible dès que `ai_can_observe` vaut `True`.
+        """
         uid = (__user__ or {}).get("id", "anonymous")
         devices = list_user_desktops(uid)
         if not devices:
@@ -81,22 +89,139 @@ class Tools:
                 status={"status": "success", "count": 0, "devices": []},
             )
 
-        lines = [f"### PC distants enregistrés ({len(devices)})"]
+        lines = [
+            f"### PC distants enregistrés ({len(devices)})",
+            (
+                "_Note : `audio_active` et `active_encoder` concernent uniquement le flux live viewer UI ; "
+                "l'observation audiovisuelle IA (`observe_desktop` / `desktop_observe` via fMP4 RAM) est "
+                "disponible dès que `ai_can_observe=True`._"
+            ),
+        ]
         for dev in devices:
             name = dev.get("name") or dev.get("device_id")
             dev_id = dev.get("device_id") or ""
             online_lbl = "En ligne" if dev.get("online") else "Hors ligne"
-            mode = dev.get("mode") or "private"
+            mode = dev.get("mode") or DESKTOP_MODE_LOCAL_ONLY
+            ai_obs = bool(dev.get("ai_can_observe", False))
+            ai_ctrl = bool(dev.get("ai_can_control", False))
             monitors = dev.get("monitors") or []
             enc = dev.get("active_encoder") or "-"
             tok_warn = " | ⚠️ Jeton expiré" if dev.get("token_expired") else ""
             lines.append(
                 f"- **{name}** (`{dev_id}`) : {online_lbl} | mode=`{mode}` | "
-                f"écrans={len(monitors)} | encodeur=`{enc}`{tok_warn}"
+                f"ai_can_observe=`{ai_obs}` | ai_can_control=`{ai_ctrl}` | "
+                f"écrans={len(monitors)} | encodeur_ui=`{enc}`{tok_warn}"
             )
         return wrap_tool_output(
             text="\n".join(lines),
             status={"status": "success", "count": len(devices), "devices": devices},
+        )
+
+    @echo_tool
+    async def observe_desktop(
+        self,
+        query: str,
+        device_id: Optional[str] = None,
+        duration_sec: float = 5.0,
+        fps: float = 1.0,
+        include_audio: bool = True,
+        monitor_id: Optional[str] = None,
+        __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
+        __event_emitter__: Any = None,
+    ) -> dict:
+        """Observe ponctuellement un PC Windows distant (vidéo + audio système fMP4 en RAM) en un tour sans sous-agent."""
+        uid = (__user__ or {}).get("id", "anonymous")
+        chat_id = (__metadata__ or {}).get("chat_id") or "default"
+        lang = _desktop_lang(uid, __metadata__)
+
+        dev, err_code, err_msg = resolve_target_desktop(
+            uid,
+            device_id=device_id,
+            require_online=True,
+            require_ai_observe=True,
+        )
+        if err_code or not dev:
+            return wrap_tool_output(
+                text=f"❌ {err_msg or 'PC distant indisponible pour observation IA.'}",
+                status={
+                    "status": "error",
+                    "error_code": err_code or "desktop_unavailable",
+                },
+            )
+
+        dev_id = str(dev.get("device_id") or "")
+        dev_label = str(dev.get("name") or dev_id)
+        if __event_emitter__:
+            events = EchoEvents(__event_emitter__, None, user_id=uid, chat_id=chat_id)
+            st_msg = (
+                echo_i18n.t("echo.tool.desktop.observing", lang, device_name=dev_label)
+                if echo_i18n is not None
+                else f"🎬 Observation audiovisuelle du bureau distant ({dev_label})..."
+            )
+            if st_msg == "echo.tool.desktop.observing":
+                st_msg = f"🎬 Observation audiovisuelle du bureau distant ({dev_label})..."
+            await events.status(st_msg, done=False)
+
+        res = await observe_desktop_clip(
+            user_id=uid,
+            device_id=dev_id,
+            query=query,
+            duration_sec=duration_sec,
+            fps=fps,
+            include_audio=include_audio,
+            monitor_id=monitor_id,
+            model_id="MODEL_APOLLO",
+            chat_id=chat_id,
+            lang=lang,
+        )
+        if __event_emitter__:
+            events = EchoEvents(__event_emitter__, None, user_id=uid, chat_id=chat_id)
+            key = (
+                "echo.tool.desktop.observed"
+                if res.get("ok")
+                else "echo.tool.desktop.observe_failed"
+            )
+            fallback_done = (
+                f"🎬 Observation terminée ({dev_label})."
+                if res.get("ok")
+                else f"⚠️ Échec de l'observation ({dev_label})."
+            )
+            done_msg = (
+                echo_i18n.t(key, lang, device_name=dev_label)
+                if echo_i18n is not None
+                else fallback_done
+            )
+            if done_msg == key:
+                done_msg = fallback_done
+            await events.status(done_msg, done=True)
+
+        if not res.get("ok"):
+            return wrap_tool_output(
+                text=f"❌ {res.get('error') or 'Échec de l’observation audiovisuelle.'}",
+                status={
+                    "status": "error",
+                    "error_code": res.get("error_code") or "desktop_observe_failed",
+                },
+            )
+
+        trunc_note = " | ⚠️ clip tronqué à 30 MiB" if res.get("truncated_by_size") else ""
+        header = (
+            f"🎬 **Observation `{dev_label}`** "
+            f"({res.get('duration_sec', 0):.1f}s @ {res.get('fps', 1.0):g} fps, "
+            f"audio={'oui' if res.get('audio_included') else 'non'}{trunc_note}) :"
+        )
+        return wrap_tool_output(
+            text=f"{header}\n\n{res.get('analysis', '')}",
+            status={
+                "status": "success",
+                "device_id": dev_id,
+                "duration_sec": res.get("duration_sec"),
+                "fps": res.get("fps"),
+                "audio_included": res.get("audio_included"),
+                "size_bytes": res.get("size_bytes"),
+                "truncated_by_size": bool(res.get("truncated_by_size", False)),
+            },
         )
 
     @echo_tool
@@ -122,7 +247,7 @@ class Tools:
             uid,
             device_id=device_id,
             require_online=False,
-            require_non_private=False,
+            require_ai_observe=False,
         )
         if err_code or not dev:
             return wrap_tool_output(
@@ -178,7 +303,13 @@ class Tools:
         __event_call__: Any = None,
         __event_emitter__: Any = None,
     ) -> dict:
-        """Délègue une mission d'observation ou de pilotage d'un PC Windows distant au sous-agent Bureau distant."""
+        """Délègue une mission multi-tours d'observation ou de pilotage d'un PC Windows distant au sous-agent.
+
+        Utiliser `observe_desktop` pour une observation ponctuelle directe en 1 tour sans contrôle,
+        et `delegate_desktop_agent` pour une interaction multi-tours (clics, saisies, vérifications).
+        Disponible lorsque `ai_can_observe=True` (`agent_view`, `user_control`, `agent_control`) ;
+        actions motrices autorisées uniquement en `agent_control` (`ai_can_control=True`).
+        """
         sub_context = ECHO_SUBAGENT_CONTEXT.get() or {}
         chat_id = (__metadata__ or {}).get("chat_id", "default_session")
         uid = (__user__ or {}).get("id", "anonymous")
@@ -219,6 +350,9 @@ class Tools:
         )
 
         return await EchoSubagentController.run_or_resume(
+            user_id=uid,
+            chat_id=chat_id,
+            lang=lang,
             sub_sid=sid,
             engine="desktop_agent",
             task=task_objective,

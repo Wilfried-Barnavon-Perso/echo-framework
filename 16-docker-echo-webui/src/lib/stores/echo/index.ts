@@ -24,11 +24,13 @@ import {
 } from '$lib/apis/echo/channels';
 import {
 	listEchoDesktopDevices,
-	type EchoDesktopDevice
+	normalizeEchoDesktopMode,
+	type EchoDesktopDevice,
+	type EchoDesktopMode
 } from '$lib/apis/echo/desktop';
 import { isSavedChatId } from '$lib/utils/chatId';
 
-export type { EchoDesktopDevice };
+export type { EchoDesktopDevice, EchoDesktopMode };
 
 export interface EchoContextGaugePayload {
 	chat_id?: string;
@@ -538,12 +540,26 @@ const applyEchoDesktopStateEvent = (action: string, device?: Partial<EchoDesktop
 		echoDesktopDevices.update((list) => list.filter((item) => item.device_id !== deviceId));
 		return;
 	}
+	const patch: Partial<EchoDesktopDevice> = { ...device };
+	if (device.mode !== undefined) {
+		patch.mode = normalizeEchoDesktopMode(device.mode);
+	}
+	if (device.default_mode !== undefined) {
+		patch.default_mode = normalizeEchoDesktopMode(device.default_mode);
+	}
 	echoDesktopDevices.update((list) => {
 		const idx = list.findIndex((item) => item.device_id === deviceId);
 		if (idx >= 0) {
-			return list.map((item, i) => (i === idx ? ({ ...item, ...device } as EchoDesktopDevice) : item));
+			return list.map((item, i) => (i === idx ? ({ ...item, ...patch } as EchoDesktopDevice) : item));
 		}
-		return [device as EchoDesktopDevice, ...list];
+		return [
+			{
+				...patch,
+				mode: normalizeEchoDesktopMode(patch.mode),
+				default_mode: normalizeEchoDesktopMode(patch.default_mode)
+			} as EchoDesktopDevice,
+			...list
+		];
 	});
 };
 

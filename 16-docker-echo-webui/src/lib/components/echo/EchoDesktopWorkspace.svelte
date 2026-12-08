@@ -16,6 +16,7 @@
 		refreshEchoDesktopDevices
 	} from '$lib/stores/echo';
 	import {
+		ECHO_DESKTOP_MODE_OPTIONS,
 		createEchoDesktopDevice,
 		downloadEchoDesktopBundle,
 		downloadEchoDesktopInstaller,
@@ -31,12 +32,6 @@
 	} from '$lib/apis/echo/desktop';
 
 	const i18n: Writable<i18nType> = getContext('i18n');
-
-	const MODES: { id: EchoDesktopMode; key: string }[] = [
-		{ id: 'private', key: 'echo.desktop.mode_private' },
-		{ id: 'observe', key: 'echo.desktop.mode_observe' },
-		{ id: 'control', key: 'echo.desktop.mode_control' }
-	];
 
 	const inputClass =
 		'h-7 w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 text-xs text-gray-700 outline-hidden transition-colors placeholder:text-gray-300 focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:placeholder:text-gray-700 dark:focus:border-blue-500';
@@ -596,21 +591,28 @@
 											class="inline-flex items-center rounded-md border border-gray-200 bg-gray-100/70 p-0.5 dark:border-white/[0.08] dark:bg-white/[0.03]"
 											role="group"
 										>
-											{#each MODES as modeItem (modeItem.id)}
+											{#each ECHO_DESKTOP_MODE_OPTIONS as modeItem (modeItem.id)}
 												{@const selected = dev.mode === modeItem.id}
 												<button
 													type="button"
 													disabled={!dev.online || busy}
+													title={$i18n.t(modeItem.tooltipKey)}
+													aria-label={`${modeItem.label} — ${$i18n.t(modeItem.tooltipKey)}`}
+													aria-pressed={selected}
 													on:click={() => handleChangeMode(dev, modeItem.id)}
 													class="rounded px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-45 {selected
-														? modeItem.id === 'control'
+														? modeItem.id === 'agent_control'
 															? 'bg-red-500/15 text-red-700 dark:text-red-300'
-															: modeItem.id === 'observe'
-																? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-																: 'bg-white text-gray-900 shadow-xs dark:bg-gray-700 dark:text-white'
+															: modeItem.id === 'user_control'
+																? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+																: modeItem.id === 'agent_view'
+																	? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+																	: modeItem.id === 'user_view'
+																		? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+																		: 'bg-white text-gray-900 shadow-xs dark:bg-gray-700 dark:text-white'
 														: 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'}"
 												>
-													{$i18n.t(modeItem.key)}
+													{modeItem.label}
 												</button>
 											{/each}
 										</div>

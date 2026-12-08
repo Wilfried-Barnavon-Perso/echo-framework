@@ -4,11 +4,12 @@
 """
 title: ECHO V6 Desktop Router
 author: Wilfried BARNAVON
-version: 6.38.2.2
+version: 6.39.6.1
 description: Routeur FastAPI souverain pour ECHO Remote Desktop (/echo/v1/desktop).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.6.1: Validation Pydantic des 5 modes canoniques, normalisation legacy et fermeture WS 4023 sur local_only.
 # 6.38.2.2: Rafraîchissement horaire de last_seen_at sur session WSS continue via DESKTOP_TOUCH_INTERVAL_SEC.
 # 6.38.2.1: Création du routeur souverain /echo/v1/desktop (appairage ecp_v1, bundle ZIP, WSS agent/flux, modes 3 niveaux).  # noqa: E501
 
@@ -40,16 +41,18 @@ try:
         DESKTOP_HANDSHAKE_TIMEOUT_SEC,
         DESKTOP_HEARTBEAT_SEC,
         DESKTOP_INSTALLER_FILENAME,
-        DESKTOP_MODE_PRIVATE,
+        DESKTOP_MODE_LOCAL_ONLY,
         DESKTOP_PAIRING_PREFIX,
         DESKTOP_PAIR_URI_SCHEME,
         DESKTOP_RELEASES_DIR,
         DESKTOP_RELEASES_FALLBACK_DIR,
         DESKTOP_TOKEN_PREFIX,
         DESKTOP_TOUCH_INTERVAL_SEC,
+        normalize_desktop_mode,
         parse_desktop_prefixed_secret,
     )
     from echo_desktop_hub import (  # type: ignore
+        DesktopAccessDeniedError,
         DesktopInvalidMonitorError,
         DesktopOfflineError,
         get_desktop_hub,
@@ -73,16 +76,18 @@ except ImportError:
         DESKTOP_HANDSHAKE_TIMEOUT_SEC,
         DESKTOP_HEARTBEAT_SEC,
         DESKTOP_INSTALLER_FILENAME,
-        DESKTOP_MODE_PRIVATE,
+        DESKTOP_MODE_LOCAL_ONLY,
         DESKTOP_PAIRING_PREFIX,
         DESKTOP_PAIR_URI_SCHEME,
         DESKTOP_RELEASES_DIR,
         DESKTOP_RELEASES_FALLBACK_DIR,
         DESKTOP_TOKEN_PREFIX,
         DESKTOP_TOUCH_INTERVAL_SEC,
+        normalize_desktop_mode,
         parse_desktop_prefixed_secret,
     )
     from echo_desktop_hub import (  # type: ignore
+        DesktopAccessDeniedError,
         DesktopInvalidMonitorError,
         DesktopOfflineError,
         get_desktop_hub,
@@ -134,7 +139,7 @@ class CreateDesktopDeviceRequest(BaseModel):
 
 
 class UpdateDesktopModeRequest(BaseModel):
-    mode: Literal["private", "observe", "control"]
+    mode: Literal["local_only", "user_view", "agent_view", "user_control", "agent_control"]
 
 
 class SelectDesktopMonitorRequest(BaseModel):
@@ -238,7 +243,7 @@ def _merge_device_view(row: Dict[str, Any], live: Optional[Dict[str, Any]]) -> D
     if live:
         merged.update({
             "online": bool(live.get("online", True)),
-            "mode": live.get("mode", row.get("default_mode", DESKTOP_MODE_PRIVATE)),
+            "mode": normalize_desktop_mode(live.get("mode", row.get("default_mode", DESKTOP_MODE_LOCAL_ONLY))),
             "monitor_id": int(live.get("monitor_id", 0)),
             "monitors": list(live.get("monitors") or []),
             "encoders": list(live.get("encoders") or []),
@@ -252,7 +257,7 @@ def _merge_device_view(row: Dict[str, Any], live: Optional[Dict[str, Any]]) -> D
     else:
         merged.update({
             "online": False,
-            "mode": row.get("default_mode", DESKTOP_MODE_PRIVATE),
+            "mode": normalize_desktop_mode(row.get("default_mode", DESKTOP_MODE_LOCAL_ONLY)),
             "monitor_id": 0,
             "monitors": [],
             "encoders": [],
@@ -637,6 +642,9 @@ async def ws_desktop_video_stream(websocket: WebSocket, device_id: str):
     hub = get_desktop_hub()
     try:
         await hub.subscribe_video(safe_uid, device_id, sub_id, websocket)
+    except DesktopAccessDeniedError as err:
+        await websocket.close(code=4023, reason=err.error_code)
+        return
     except DesktopOfflineError:
         await websocket.close(code=4009)
         return
@@ -675,6 +683,9 @@ async def ws_desktop_audio_stream(websocket: WebSocket, device_id: str):
     hub = get_desktop_hub()
     try:
         await hub.subscribe_audio(safe_uid, device_id, sub_id, websocket)
+    except DesktopAccessDeniedError as err:
+        await websocket.close(code=4023, reason=err.error_code)
+        return
     except DesktopOfflineError:
         await websocket.close(code=4009)
         return

@@ -70,15 +70,17 @@ const (
 
 	hotkeyKillSwitchID = 1
 
-	cmdTogglePause = 1001
-	cmdModePrivate = 1002
-	cmdModeObserve = 1003
-	cmdModeControl = 1004
-	cmdPairDialog  = 1005
-	cmdAutoStart   = 1006
-	cmdQuit        = 1007
-	cmdUninstall   = 1009
-	cmdMonitorBase = 2000
+	cmdTogglePause      = 1001
+	cmdModeLocalOnly    = 1002
+	cmdModeUserView     = 1003
+	cmdModeAgentView    = 1004
+	cmdModeUserControl  = 1005
+	cmdModeAgentControl = 1006
+	cmdPairDialog       = 1007
+	cmdAutoStart        = 1008
+	cmdQuit             = 1009
+	cmdUninstall        = 1010
+	cmdMonitorBase      = 2000
 )
 
 var (
@@ -196,7 +198,9 @@ type trayRuntime struct {
 	wmTaskbarCreated   uint32
 	iconGray           uintptr
 	iconBlue           uintptr
+	iconCyan           uintptr
 	iconAmber          uintptr
+	iconViolet         uintptr
 	iconEmerald        uintptr
 	mu                 sync.Mutex
 	uninstalling       bool
@@ -372,12 +376,16 @@ func (tr *trayRuntime) pickIconAndTip(st protocol.AgentStatus) (uintptr, string)
 		return tr.iconGray, fmt.Sprintf("%s — Déconnecté", devName)
 	}
 	switch st.Mode {
-	case config.ModeObserve:
-		return tr.iconAmber, fmt.Sprintf("%s — Observation (RO)", devName)
-	case config.ModeControl:
-		return tr.iconEmerald, fmt.Sprintf("%s — Pilotage IA (RW)", devName)
+	case config.ModeUserView:
+		return tr.iconCyan, fmt.Sprintf("%s — User View", devName)
+	case config.ModeAgentView:
+		return tr.iconAmber, fmt.Sprintf("%s — Agent View", devName)
+	case config.ModeUserControl:
+		return tr.iconViolet, fmt.Sprintf("%s — User Control", devName)
+	case config.ModeAgentControl:
+		return tr.iconEmerald, fmt.Sprintf("%s — Agent Control", devName)
 	default:
-		return tr.iconBlue, fmt.Sprintf("%s — Privé (IA bloquée)", devName)
+		return tr.iconBlue, fmt.Sprintf("%s — Local Only", devName)
 	}
 }
 
@@ -460,20 +468,28 @@ func (tr *trayRuntime) showContextMenu() {
 	}
 
 	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
-	privFlags := uint32(mfString)
-	obsFlags := uint32(mfString)
-	ctrlFlags := uint32(mfString)
+	localFlags := uint32(mfString)
+	userViewFlags := uint32(mfString)
+	agentViewFlags := uint32(mfString)
+	userCtrlFlags := uint32(mfString)
+	agentCtrlFlags := uint32(mfString)
 	switch st.Mode {
-	case config.ModeObserve:
-		obsFlags |= mfChecked
-	case config.ModeControl:
-		ctrlFlags |= mfChecked
+	case config.ModeUserView:
+		userViewFlags |= mfChecked
+	case config.ModeAgentView:
+		agentViewFlags |= mfChecked
+	case config.ModeUserControl:
+		userCtrlFlags |= mfChecked
+	case config.ModeAgentControl:
+		agentCtrlFlags |= mfChecked
 	default:
-		privFlags |= mfChecked
+		localFlags |= mfChecked
 	}
-	appendMenuStr(hMenu, privFlags, cmdModePrivate, "Privé (None — IA bloquée)")
-	appendMenuStr(hMenu, obsFlags, cmdModeObserve, "Observation (RO — Vue seule)")
-	appendMenuStr(hMenu, ctrlFlags, cmdModeControl, "Pilotage (RW — Contrôle IA)")
+	appendMenuStr(hMenu, localFlags, cmdModeLocalOnly, "Local Only")
+	appendMenuStr(hMenu, userViewFlags, cmdModeUserView, "User View")
+	appendMenuStr(hMenu, agentViewFlags, cmdModeAgentView, "Agent View")
+	appendMenuStr(hMenu, userCtrlFlags, cmdModeUserControl, "User Control")
+	appendMenuStr(hMenu, agentCtrlFlags, cmdModeAgentControl, "Agent Control")
 
 	hMonMenu, _, _ := procCreatePopupMenu.Call()
 	if hMonMenu != 0 {
@@ -528,12 +544,16 @@ func (tr *trayRuntime) handleMenuCommand(id int) {
 	case cmdTogglePause:
 		st := tr.client.Status()
 		tr.client.SetPaused(!st.Paused)
-	case cmdModePrivate:
-		tr.client.SetLocalMode(config.ModePrivate)
-	case cmdModeObserve:
-		tr.client.SetLocalMode(config.ModeObserve)
-	case cmdModeControl:
-		tr.client.SetLocalMode(config.ModeControl)
+	case cmdModeLocalOnly:
+		tr.client.SetLocalMode(config.ModeLocalOnly)
+	case cmdModeUserView:
+		tr.client.SetLocalMode(config.ModeUserView)
+	case cmdModeAgentView:
+		tr.client.SetLocalMode(config.ModeAgentView)
+	case cmdModeUserControl:
+		tr.client.SetLocalMode(config.ModeUserControl)
+	case cmdModeAgentControl:
+		tr.client.SetLocalMode(config.ModeAgentControl)
 	case cmdPairDialog:
 		go tr.openPairPrompt()
 	case cmdAutoStart:
@@ -722,9 +742,9 @@ var trayWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, l
 		}
 		if ev == wmLButtonDblClk {
 			st := tr.client.Status()
-			if st.Mode != config.ModePrivate {
+			if st.Mode != config.ModeLocalOnly {
 				tr.client.TriggerKillSwitch()
-				tr.showBalloon("Kill-Switch activé", "Mode repassé en Privé (IA bloquée).", niifInfo)
+				tr.showBalloon("Kill-Switch activé", "Mode repassé en Local Only (flux coupés et entrées relâchées).", niifInfo)
 			} else {
 				tr.showContextMenu()
 			}
@@ -733,7 +753,7 @@ var trayWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, l
 	case wmHotKey:
 		if wParam == hotkeyKillSwitchID {
 			tr.client.TriggerKillSwitch()
-			tr.showBalloon("Kill-Switch (Ctrl+Alt+Shift+P)", "Mode forcé sur Privé et entrées relâchées.", niifInfo)
+			tr.showBalloon("Kill-Switch (Ctrl+Alt+Shift+P)", "Mode forcé sur Local Only (flux coupés et entrées relâchées).", niifInfo)
 			return 0
 		}
 	case wmUpdateTray:
@@ -779,7 +799,9 @@ func Run(ctx context.Context, client *protocol.Client, onPairInput func(input st
 		onPairInput: onPairInput,
 		iconGray:    createEchoStatusIcon(107, 114, 128),
 		iconBlue:    createEchoStatusIcon(59, 130, 246),
+		iconCyan:    createEchoStatusIcon(6, 182, 212),
 		iconAmber:   createEchoStatusIcon(245, 158, 11),
+		iconViolet:  createEchoStatusIcon(139, 92, 246),
 		iconEmerald: createEchoStatusIcon(16, 185, 129),
 	}
 	tbMsg, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(tbMsgName)))
@@ -791,7 +813,7 @@ func Run(ctx context.Context, client *protocol.Client, onPairInput func(input st
 			activeTray = nil
 		}
 		activeTrayMu.Unlock()
-		for _, ic := range []uintptr{tr.iconGray, tr.iconBlue, tr.iconAmber, tr.iconEmerald} {
+		for _, ic := range []uintptr{tr.iconGray, tr.iconBlue, tr.iconCyan, tr.iconAmber, tr.iconViolet, tr.iconEmerald} {
 			if ic != 0 {
 				_, _, _ = procDestroyIcon.Call(ic)
 			}

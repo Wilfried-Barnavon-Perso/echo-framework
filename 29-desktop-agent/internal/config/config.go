@@ -7,19 +7,23 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // AgentVersion est la version embarquée de l'agent (surchargeable via -ldflags).
-var AgentVersion = "6.38.2.1"
+var AgentVersion = "6.39.6.1"
 
 // Constantes SSOT alignées sur echo_constants.py (B2 — ECHO Remote Desktop).
 const (
 	ChanVideo byte = 0x01
 	ChanAudio byte = 0x02
+	ChanClip  byte = 0x03
 
-	ModePrivate = "private"
-	ModeObserve = "observe"
-	ModeControl = "control"
+	ModeLocalOnly    = "local_only"
+	ModeUserView     = "user_view"
+	ModeAgentView    = "agent_view"
+	ModeUserControl  = "user_control"
+	ModeAgentControl = "agent_control"
 
 	PairURIScheme       = "echo-desktop"
 	PairingFileName     = "echo-pairing.json"
@@ -27,22 +31,36 @@ const (
 	InstalledExeName    = "EchoDesktopAgent.exe"
 	CredentialsFileName = "credentials.dpapi"
 	IPCFileName         = "ipc.json"
+	FFmpegExeName       = "ffmpeg.exe"
+	FFmpegSHA256Name    = "ffmpeg.exe.sha256"
 
-	CaptureAudioMaxSec  = 20
-	WaitMaxMs           = 10000
-	DefaultHeartbeatSec = 25
+	ScreenshotMaxDim          = 1536
+	ScreenshotCropMaxDim      = 768
+	ClipChunkBytes            = 256 * 1024
+	ClipMaxBytes              = 30 * 1024 * 1024
+	ObserveMinFPS             = 0.01
+	ObserveDefaultFPS         = 1.0
+	ObserveMaxFPS             = 24.0
+	ObserveMinDurationSec     = 0.5
+	ObserveDefaultDurationSec = 3.0
+	ObserveMaxDurationSec     = 120.0
+	WaitMaxMs                 = 10000
+	DefaultHeartbeatSec       = 25
 
 	WSCloseAuthInvalidOrExpired = 4001
 	WSCloseRevoked              = 4003
 	WSCloseReplaced             = 4009
+	WSCloseLocalOnly            = 4023
 )
 
-// ObserveActions liste les actions autorisées à partir du mode observe.
+// ObserveActions liste les actions autorisées en mode d'observation IA.
 var ObserveActions = map[string]bool{
 	"screenshot":     true,
 	"list_monitors":  true,
 	"select_monitor": true,
-	"capture_audio":  true,
+	"observe_clip":   true,
+	"record_start":   true,
+	"record_stop":    true,
 }
 
 // MutatingActions liste les actions nécessitant le mode control.
@@ -85,9 +103,70 @@ func IPCFilePath() string {
 	return filepath.Join(InstallDir(), IPCFileName)
 }
 
-// IsValidMode vérifie si le mode est un des 3 niveaux souverains supportés.
+// FFmpegPath retourne le chemin complet du binaire ffmpeg.exe extrait localement.
+func FFmpegPath() string {
+	return filepath.Join(InstallDir(), FFmpegExeName)
+}
+
+// FFmpegSHA256Path retourne le chemin du fichier marqueur SHA-256 du binaire ffmpeg.exe.
+func FFmpegSHA256Path() string {
+	return filepath.Join(InstallDir(), FFmpegSHA256Name)
+}
+
+// IsValidMode vérifie si le mode est un des 5 niveaux canoniques supportés.
 func IsValidMode(mode string) bool {
-	return mode == ModePrivate || mode == ModeObserve || mode == ModeControl
+	switch mode {
+	case ModeLocalOnly, ModeUserView, ModeAgentView, ModeUserControl, ModeAgentControl:
+		return true
+	default:
+		return false
+	}
+}
+
+// ParseMode normalise un mode canonique ou un alias legacy vers la constante canonique.
+func ParseMode(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ModeLocalOnly, "private":
+		return ModeLocalOnly, true
+	case ModeUserView:
+		return ModeUserView, true
+	case ModeAgentView, "observe":
+		return ModeAgentView, true
+	case ModeUserControl:
+		return ModeUserControl, true
+	case ModeAgentControl, "control":
+		return ModeAgentControl, true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeMode retourne un mode canonique valide avec repli vers ModeLocalOnly.
+func NormalizeMode(raw string) string {
+	if mode, ok := ParseMode(raw); ok {
+		return mode
+	}
+	return ModeLocalOnly
+}
+
+// AllowsViewerStream indique si la diffusion vidéo/audio vers le viewer est autorisée.
+func AllowsViewerStream(mode string) bool {
+	return IsValidMode(mode) && mode != ModeLocalOnly
+}
+
+// AllowsUIInput indique si le contrôle clavier/souris humain depuis l'UI est autorisé.
+func AllowsUIInput(mode string) bool {
+	return mode == ModeUserControl
+}
+
+// AllowsAIObserve indique si l'observation par l'agent IA est autorisée.
+func AllowsAIObserve(mode string) bool {
+	return mode == ModeAgentView || mode == ModeUserControl || mode == ModeAgentControl
+}
+
+// AllowsAIControl indique si les actions mutantes de l'agent IA sont autorisées.
+func AllowsAIControl(mode string) bool {
+	return mode == ModeAgentControl
 }
 
 // OSInfoString retourne la chaîne synthétique d'identification OS/architecture.

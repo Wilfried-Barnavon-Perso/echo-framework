@@ -4,16 +4,16 @@
 """
 title: ECHO Subagent Hub
 author: Wilfried BARNAVON
-version: 6.38.2.1
+version: 6.39.6.1
 description: Contrôleur exécutif unifié des sous-agents, tranches supervisées, ToolDispatcher et file FIFO hybride.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.6.1: Extension de l'arrêt immédiat du moteur desktop_agent sur desktop_local_only et desktop_user_view.
 # 6.38.2.1: Intégration du moteur spécialiste desktop_agent (DesktopToolDispatcher, arrêt immédiat desktop_private/offline, reconstruction à froid sur resume).  # noqa: E501
 # 6.38.1.1: Propagation de lang vers EchoGeminiClient.call_cascade, _run_dispatch_batch et run_human_subagent_turn.
 # 6.38.0.1: Migration vers ECHO_COGNITIVE_TOOL_NAME ("adapt_cognition") et paramètres (target_model, transition_plan) en docstring PAS.
 # 6.37.0.1: Internationalisation echo_i18n des statuts sous-agents et messages dispatch_message.
-# 6.33.1.1: Support natif des couples MODEL_*:level, persistance et synchronisation en vol de thinking_level (run_slice/deliver_to_subagent/run_or_resume/handoff) et migration summarize/run_cognitive_step vers ECHO_THINKING_*.
 
 from __future__ import annotations
 
@@ -2960,14 +2960,30 @@ class EchoAgentRunner:
                     ))
 
                 abort_reason = getattr(dispatcher, "abort_reason", None)
-                if abort_reason in ("desktop_private", "desktop_offline"):
+                if abort_reason in (
+                    "desktop_local_only",
+                    "desktop_user_view",
+                    "desktop_private",
+                    "desktop_offline",
+                ):
                     checkpoint_reason = abort_reason
                     final_status_for_hook = "suspended"
-                    abort_msg = (
-                        f"🔒 Sous-agent `{sid}` suspendu : le poste distant est passé en mode `private`."
-                        if abort_reason == "desktop_private"
-                        else f"🔌 Sous-agent `{sid}` suspendu : le poste distant est passé hors-ligne."
-                    )
+                    if abort_reason == "desktop_local_only":
+                        abort_msg = (
+                            f"🔒 Sous-agent `{sid}` suspendu : le poste distant est passé en mode `local_only` (Local Only)."
+                        )
+                    elif abort_reason == "desktop_user_view":
+                        abort_msg = (
+                            f"👁️ Sous-agent `{sid}` suspendu : le poste distant est passé en mode `user_view` (User View)."
+                        )
+                    elif abort_reason == "desktop_private":
+                        abort_msg = (
+                            f"🔒 Sous-agent `{sid}` suspendu : le poste distant est passé en mode `private`."
+                        )
+                    else:
+                        abort_msg = (
+                            f"🔌 Sous-agent `{sid}` suspendu : le poste distant est passé hors-ligne (poste déconnecté)."
+                        )
                     update_subagent_meta_fields(
                         state,
                         sid,
