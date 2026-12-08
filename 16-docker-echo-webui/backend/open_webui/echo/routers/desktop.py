@@ -4,11 +4,12 @@
 """
 title: ECHO V6 Desktop Router
 author: Wilfried BARNAVON
-version: 6.39.6.1
+version: 6.41.0.1
 description: Routeur FastAPI souverain pour ECHO Remote Desktop (/echo/v1/desktop).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.0.1: Propagation chat_id sur PATCH /devices/{id}/mode et exposition bound_chat_id dans _merge_device_view.
 # 6.39.6.1: Validation Pydantic des 5 modes canoniques, normalisation legacy et fermeture WS 4023 sur local_only.
 # 6.38.2.2: Rafraîchissement horaire de last_seen_at sur session WSS continue via DESKTOP_TOUCH_INTERVAL_SEC.
 # 6.38.2.1: Création du routeur souverain /echo/v1/desktop (appairage ecp_v1, bundle ZIP, WSS agent/flux, modes 3 niveaux).  # noqa: E501
@@ -30,7 +31,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from open_webui.echo.http_utils import authenticate_echo_websocket, get_echo_verified_user
 from open_webui.echo.runtime import ensure_echo_sys_path
@@ -140,6 +141,7 @@ class CreateDesktopDeviceRequest(BaseModel):
 
 class UpdateDesktopModeRequest(BaseModel):
     mode: Literal["local_only", "user_view", "agent_view", "user_control", "agent_control"]
+    chat_id: Optional[str] = Field(default=None, max_length=128)
 
 
 class SelectDesktopMonitorRequest(BaseModel):
@@ -249,6 +251,7 @@ def _merge_device_view(row: Dict[str, Any], live: Optional[Dict[str, Any]]) -> D
             "encoders": list(live.get("encoders") or []),
             "active_encoder": str(live.get("active_encoder") or ""),
             "audio_active": bool(live.get("audio_active", False)),
+            "bound_chat_id": live.get("bound_chat_id"),
             "video_viewers": int(live.get("video_viewers", 0)),
             "audio_listeners": int(live.get("audio_listeners", 0)),
             "connected_at": live.get("connected_at"),
@@ -263,6 +266,7 @@ def _merge_device_view(row: Dict[str, Any], live: Optional[Dict[str, Any]]) -> D
             "encoders": [],
             "active_encoder": "",
             "audio_active": False,
+            "bound_chat_id": None,
             "video_viewers": 0,
             "audio_listeners": 0,
         })
@@ -364,7 +368,12 @@ async def update_desktop_mode(
         raise HTTPException(status_code=404, detail=t("echo.be.desktop.device_not_found", lang))
 
     try:
-        live = await get_desktop_hub().set_mode(safe_uid, device_id, payload.mode)
+        live = await get_desktop_hub().set_mode(
+            safe_uid,
+            device_id,
+            payload.mode,
+            chat_id=payload.chat_id,
+        )
     except DesktopOfflineError:
         raise HTTPException(status_code=409, detail=t("echo.be.desktop.device_offline", lang))
     except ValueError:

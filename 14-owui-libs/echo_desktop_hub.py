@@ -4,11 +4,12 @@
 """
 title: ECHO Desktop Hub
 author: ECHO Framework
-version: 6.39.6.1
+version: 6.41.0.1
 description: Hub WSS multiplexé in-memory pour les agents ECHO Remote Desktop (B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.0.1: Bail exclusif bound_chat_id (423 desktop_bound_to_other_chat) et timeout non-bloquant 0.25s sur send_bytes vidéo/audio.
 # 6.39.6.1: Matrice 5 modes (local_only/4023, user_control HID), canal 0x03 fMP4 (<= 30 MiB), observe_clip/record_*, retrait capture_audio.
 # 6.38.2.1: Création du Hub WSS multiplexé in-memory (DesktopAgentSession, EchoDesktopHub, contrôle 3 modes).
 
@@ -105,6 +106,7 @@ class DesktopAgentSession:
     encoders: List[str] = field(default_factory=list)
     active_encoder: str = ""
     audio_active: bool = False
+    bound_chat_id: Optional[str] = None
     connected_at: float = field(default_factory=time.time)
     last_heartbeat_at: float = field(default_factory=time.time)
     video_subscribers: Dict[str, Any] = field(default_factory=dict)
@@ -124,6 +126,7 @@ class DesktopAgentSession:
             "encoders": list(self.encoders),
             "active_encoder": self.active_encoder,
             "audio_active": self.audio_active,
+            "bound_chat_id": self.bound_chat_id,
             "video_viewers": len(self.video_subscribers),
             "audio_listeners": len(self.audio_subscribers),
             "connected_at": self.connected_at,
@@ -303,7 +306,9 @@ class EchoDesktopHub:
             had_subscribers = bool(session.video_subscribers)
             for sub_id, sub_ws in list(session.video_subscribers.items()):
                 try:
-                    await sub_ws.send_bytes(payload)
+                    await asyncio.wait_for(sub_ws.send_bytes(payload), timeout=0.25)
+                except asyncio.TimeoutError:
+                    continue
                 except Exception:
                     session.video_subscribers.pop(sub_id, None)
             if had_subscribers and not session.video_subscribers:
@@ -317,7 +322,9 @@ class EchoDesktopHub:
             had_subscribers = bool(session.audio_subscribers)
             for sub_id, sub_ws in list(session.audio_subscribers.items()):
                 try:
-                    await sub_ws.send_bytes(payload)
+                    await asyncio.wait_for(sub_ws.send_bytes(payload), timeout=0.25)
+                except asyncio.TimeoutError:
+                    continue
                 except Exception:
                     session.audio_subscribers.pop(sub_id, None)
             if had_subscribers and not session.audio_subscribers:
@@ -362,6 +369,8 @@ class EchoDesktopHub:
                 norm_mode = normalize_desktop_mode(mode)
                 if norm_mode in DESKTOP_MODES_SET:
                     session.mode = norm_mode
+            if session.mode in (DESKTOP_MODE_LOCAL_ONLY, DESKTOP_MODE_USER_VIEW):
+                session.bound_chat_id = None
             if msg.get("monitor_id") is not None:
                 try:
                     session.monitor_id = int(msg["monitor_id"])
@@ -467,11 +476,23 @@ class EchoDesktopHub:
             return True
         return False
 
-    async def set_mode(self, user_id: str, device_id: str, mode: str) -> Dict[str, Any]:
+    async def set_mode(
+        self,
+        user_id: str,
+        device_id: str,
+        mode: str,
+        chat_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Change le mode du poste (local_only / user_view / agent_view / user_control / agent_control)."""
         mode = normalize_desktop_mode(mode)
         session = self._require_session(user_id, device_id)
         session.mode = mode
+        if mode in (DESKTOP_MODE_LOCAL_ONLY, DESKTOP_MODE_USER_VIEW):
+            session.bound_chat_id = None
+        else:
+            clean_cid = str(chat_id or "").strip()
+            if clean_cid:
+                session.bound_chat_id = clean_cid
         if mode == DESKTOP_MODE_LOCAL_ONLY:
             had_video = bool(session.video_subscribers)
             had_audio = bool(session.audio_subscribers) or session.audio_active
@@ -531,6 +552,7 @@ class EchoDesktopHub:
         action: str,
         params: Optional[Dict[str, Any]] = None,
         timeout_sec: float = DESKTOP_RPC_DEFAULT_TIMEOUT_SEC,
+        chat_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Exécute un RPC IA sur l'agent en appliquant la matrice de contrôle à 5 modes et le flux 0x03."""
         session = self._require_session(user_id, device_id)
@@ -544,6 +566,17 @@ class EchoDesktopHub:
             raise DesktopAccessDeniedError("desktop_observe_only", "Desktop mode forbids AI control", 423)
         if action not in DESKTOP_OBSERVE_ACTIONS and action not in DESKTOP_MUTATING_ACTIONS:
             raise ValueError(f"Action RPC desktop inconnue: {action}")
+
+        clean_cid = str(chat_id or "").strip()
+        if clean_cid:
+            if session.bound_chat_id and session.bound_chat_id != clean_cid:
+                raise DesktopAccessDeniedError(
+                    "desktop_bound_to_other_chat",
+                    f"Desktop is currently bound to another conversation ({session.bound_chat_id}).",
+                    423,
+                )
+            if not session.bound_chat_id:
+                session.bound_chat_id = clean_cid
 
         clean_params = dict(params or {})
         effective_timeout = float(timeout_sec)

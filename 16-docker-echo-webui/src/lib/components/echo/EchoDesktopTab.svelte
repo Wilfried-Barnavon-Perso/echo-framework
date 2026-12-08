@@ -8,6 +8,7 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import NativeDesktop from '$lib/components/chat/ChatTabs/NativeDesktop.svelte';
 	import EchoDesktopHeader from './EchoDesktopHeader.svelte';
+	import { chatId } from '$lib/stores';
 	import { echoDesktopDevices, refreshEchoDesktopDevices } from '$lib/stores/echo';
 	import { getEchoToken } from '$lib/apis/echo';
 	import {
@@ -57,6 +58,14 @@
 		: null;
 	$: isLocalOnly = Boolean(selectedDevice && selectedDevice.mode === 'local_only');
 	$: isInteractive = Boolean(selectedDevice?.online && selectedDevice.mode === 'user_control');
+	$: isBoundToOtherChat = Boolean(
+		selectedDevice?.online &&
+			selectedDevice.mode !== 'local_only' &&
+			selectedDevice.mode !== 'user_view' &&
+			selectedDevice.bound_chat_id &&
+			$chatId &&
+			selectedDevice.bound_chat_id !== $chatId
+	);
 
 	$: if (mounted && !deviceId && $echoDesktopDevices.length > 0) {
 		const picked = $echoDesktopDevices.find((item) => item.online) ?? $echoDesktopDevices[0];
@@ -72,12 +81,26 @@
 		}
 	};
 
-	const sendFrameAck = () => {
-		send({
+	const sendFrameAck = (keyframe = false) => {
+		const msg: Record<string, unknown> = {
 			type: 'frameAck',
-			window: 3,
+			window: 2,
 			h264: native?.supportsH264?.() ?? typeof VideoDecoder !== 'undefined'
-		});
+		};
+		if (keyframe) {
+			msg.keyframe = true;
+		}
+		send(msg);
+	};
+
+	const handleVisibilityChange = () => {
+		if (
+			document.visibilityState === 'visible' &&
+			active &&
+			videoWs?.readyState === WebSocket.OPEN
+		) {
+			sendFrameAck(true);
+		}
 	};
 
 	const stopAudio = () => {
@@ -116,8 +139,8 @@
 		try {
 			if (audioBuffer.buffered.length) {
 				const end = audioBuffer.buffered.end(audioBuffer.buffered.length - 1);
-				if (end - audioEl.currentTime > 0.5) {
-					audioEl.currentTime = end - 0.15;
+				if (end - audioEl.currentTime > 0.25) {
+					audioEl.currentTime = end - 0.08;
 				}
 				if (audioEl.currentTime - audioBuffer.buffered.start(0) > 10) {
 					audioBuffer.remove(0, audioEl.currentTime - 5);
@@ -225,6 +248,8 @@
 		if (gen !== streamGeneration || activeTargetId !== targetId) return;
 
 		let framePending = Promise.resolve();
+		let latestJpegPacket: ArrayBuffer | null = null;
+		let jpegDrawing = false;
 		const ws = openEchoDesktopWs(targetId, 'stream', getEchoToken(), () => {
 			if (gen !== streamGeneration) return;
 			sendFrameAck();
@@ -246,6 +271,40 @@
 			}
 			if (!(event.data instanceof ArrayBuffer) || event.data.byteLength < 13) return;
 			const packet = event.data;
+			const header = new DataView(packet);
+			const w = header.getUint16(8);
+			const h = header.getUint16(10);
+			const isH264 = !w && !h;
+
+			if (!isH264) {
+				if (jpegDrawing) {
+					latestJpegPacket = packet;
+					return;
+				}
+				jpegDrawing = true;
+				try {
+					let nextJpeg: ArrayBuffer | null = packet;
+					while (nextJpeg && gen === streamGeneration && native) {
+						latestJpegPacket = null;
+						await native.draw(nextJpeg);
+						if (gen !== streamGeneration) return;
+						sendFrameAck();
+						reconnectAttempt = 0;
+						streamStatus = '';
+						streamError = '';
+						nextJpeg = latestJpegPacket;
+					}
+				} catch (reason) {
+					if (gen === streamGeneration) {
+						streamError = reason instanceof Error ? reason.message : String(reason);
+					}
+				} finally {
+					jpegDrawing = false;
+					latestJpegPacket = null;
+				}
+				return;
+			}
+
 			try {
 				framePending = framePending.then(async () => {
 					if (gen !== streamGeneration || !native) return;
@@ -324,7 +383,7 @@
 		if (!selectedDevice || modeBusy) return;
 		modeBusy = true;
 		try {
-			const updated = await setEchoDesktopMode(selectedDevice.device_id, mode);
+			const updated = await setEchoDesktopMode(selectedDevice.device_id, mode, $chatId || null);
 			updateDeviceInStore(updated);
 		} catch (reason) {
 			toast.error(
@@ -363,6 +422,7 @@
 
 	onMount(async () => {
 		mounted = true;
+		document.addEventListener('visibilitychange', handleVisibilityChange);
 		audioSupported =
 			typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(AUDIO_MIME);
 		try {
@@ -374,6 +434,7 @@
 
 	onDestroy(() => {
 		mounted = false;
+		document.removeEventListener('visibilitychange', handleVisibilityChange);
 		activeTargetId = '';
 		disconnectVideo();
 		stopAudio();
@@ -493,9 +554,31 @@
 		{:else}
 			<NativeDesktop bind:this={native} {send} interactive={isInteractive} hideCursor={isInteractive} />
 
-			{#if streamStatus || streamError}
+			{#if isBoundToOtherChat && selectedDevice}
 				<div
 					class="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-4"
+				>
+					<div
+						class="pointer-events-auto flex items-center gap-2.5 rounded-lg border border-amber-500/40 bg-amber-950/90 px-3 py-1.5 text-xs text-amber-100 shadow-md backdrop-blur-sm"
+					>
+						<span>{$i18n.t('echo.desktop.bound_other_chat_notice')}</span>
+						<button
+							type="button"
+							disabled={modeBusy}
+							on:click={() => selectedDevice && handleChangeMode(selectedDevice.mode)}
+							class="shrink-0 rounded-md bg-amber-500 px-2.5 py-0.5 text-[11px] font-medium text-gray-950 hover:bg-amber-400 transition disabled:opacity-50"
+						>
+							{$i18n.t('echo.desktop.claim_here_btn')}
+						</button>
+					</div>
+				</div>
+			{/if}
+
+			{#if streamStatus || streamError}
+				<div
+					class="pointer-events-none absolute inset-x-0 {isBoundToOtherChat
+						? 'top-14'
+						: 'top-3'} z-20 flex justify-center px-4"
 				>
 					<div
 						class="rounded-lg px-3 py-1.5 text-xs font-medium shadow-md backdrop-blur-sm {streamError

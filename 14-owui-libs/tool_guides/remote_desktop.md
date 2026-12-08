@@ -1,6 +1,6 @@
 ---
 domain_id: remote_desktop
-version: 6.40.0.1
+version: 6.41.1.1
 updated_at: 2026-12-08
 name: Bureau Distant Souverain Windows (Observation & Pilotage)
 description: Supervision visuelle/audio et pilotage d'un poste Windows appairé via list_desktop_devices, open_desktop_ui, observe_desktop et delegate_desktop_agent.
@@ -16,13 +16,13 @@ keywords: [desktop, bureau, distant, remote, pc, windows, ecran, screen, souris,
 3. **`agent_view`** *(Agent View)* : Observation IA autorisée (`ai_can_observe=True`), flux UI en lecture seule autorisé pour L'Utilisateur, aucune action motrice IA.
 4. **`user_control`** *(User Control)* : Flux et contrôle HID UI autorisés pour L'Utilisateur, observation IA autorisée (`ai_can_observe=True`), actions motrices IA bloquées (`ai_can_control=False`).
 5. **`agent_control`** *(Agent Control)* : Observation et pilotage complet autorisés pour Le Modèle (`ai_can_observe=True`, `ai_can_control=True`), incluant `desktop_click`, `desktop_move`, `desktop_drag`, `desktop_type_text`, `desktop_press_key`, `desktop_scroll`, `desktop_wait` et `desktop_clipboard_write`.
-6. **Souveraineté Humaine Absolue** : Il est **ABSOLUMENT INTERDIT** au Modèle ou à tout Sous-Agent de modifier le mode d'un poste distant. Seul L'Utilisateur peut basculer de mode depuis **ECHO-UI** (onglet **`Bureau distant`** — incluant le bouton rapide **`Reprendre la main`** qui bascule vers **`User View`** lorsque Le Modèle observe ou pilote — ou **`Espace de travail → Bureau distant`**, où le sélecteur n'apparaît que lorsque le poste est en ligne) ou via le **Tray Windows** (**`Ctrl+Alt+Shift+P`**, qui verrouille **`Local Only`** pendant **15 s** contre toute modification distante). Tout changement de mode effectué depuis ECHO-UI déclenche une notification Windows sur le poste, et toute modification effectuée depuis le PC déclenche un toast dans ECHO-UI.
+6. **Souveraineté Humaine Absolue** : Il est **ABSOLUMENT INTERDIT** au Modèle ou à tout Sous-Agent de modifier le mode d'un poste distant. Seul L'Utilisateur peut basculer de mode depuis **ECHO-UI** (onglet **`Bureau distant`** — incluant le bouton rapide **`Reprendre la main`** qui bascule vers **`User View`** lorsque Le Modèle observe ou pilote — ou **`Espace de travail → Bureau distant`**, où le sélecteur n'apparaît que lorsque le poste est en ligne) ou via le **Tray Windows** (**`Ctrl+Alt+Shift+P`**, qui met immédiatement l'agent en Pause — déconnexion complète ; seul L'Utilisateur physiquement sur le PC peut reconnecter depuis le Tray Windows). Tout changement de mode effectué depuis ECHO-UI déclenche une notification Windows sur le poste, et toute modification effectuée depuis le PC déclenche un toast dans ECHO-UI.
+7. **Bail exclusif par conversation (`bound_chat_id`)** : Une seule conversation à la fois détient l'accès IA en mode `agent_view`, `user_control` ou `agent_control`. Toute autre conversation recevant le code `desktop_bound_to_other_chat` est bloquée : Le Modèle DOIT demander à L'Utilisateur de transférer le bail en cliquant sur **`Utiliser ici`** dans l'onglet **`Bureau distant`** de la conversation courante, ou de libérer le bail en repassant le poste en **`Local Only`** / **`User View`**.
 
 ---
 
 ## 2. SÉQUENCE NOMINALE D'INTERVENTION
-1. **`list_desktop_devices()`** : Inventorie les postes appairés, leur état `online`, leur `mode`, `ai_can_observe`, `ai_can_control`, leurs écrans et l'état du jeton.
-   - *Distinction importante* : `audio_active` et `encodeur_ui` (`active_encoder`) décrivent uniquement le flux live viewer UI ; l'observation audiovisuelle IA (`observe_desktop` / `desktop_observe` via fMP4 RAM) est disponible dès que `ai_can_observe=True`.
+1. **`list_desktop_devices()`** : Inventorie les postes appairés, leur état de disponibilité (`online`, `mode`), les droits `ai_can_observe` / `ai_can_control`, leurs écrans (`monitor_id`, `monitors`), l'état du jeton et l'état du bail de conversation (`bound_to_this_chat` / `bound_to_other_chat`).
 2. **`open_desktop_ui(device_id=None)`** *(optionnel, interdit en sous-agent headless)* : Ouvre l'onglet natif **`Bureau distant`** dans ECHO-UI pour permettre à L'Utilisateur de suivre en temps réel ou de modifier le mode.
 3. **`observe_desktop(query, device_id=None, duration_sec=5.0, fps=1.0, include_audio=True, monitor_id=None)`** :
    - Observation ponctuelle directe en **1 tour sans sous-agent** (extrait vidéo + audio système WASAPI fMP4 en RAM, plafond `30 MiB` et `[0.5, 120.0]s`, `fps` `[0.01, 24.0]`).

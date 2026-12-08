@@ -4,11 +4,12 @@
 """
 title: ECHO Desktop Lib
 author: ECHO Framework
-version: 6.39.6.1
+version: 6.41.0.1
 description: Composant système interne : ECHO Desktop Lib (observateur & pilote Bureau Distant B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.0.1: Propagation chat_id et contrôle bail exclusif desktop_bound_to_other_chat dans resolve_target_desktop, observe et Dispatcher.
 # 6.39.6.1: observe_desktop_clip stateless (fMP4 RAM), desktop_observe, record_start/record_stop, 5 modes et retrait desktop_capture_audio.
 # 6.38.2.1: Création de echo_desktop_lib (résolution PC, schémas Gemini, élagage et DesktopToolDispatcher).
 
@@ -342,6 +343,7 @@ async def observe_desktop_clip(
                     None,
                     require_online=True,
                     require_ai_observe=True,
+                    chat_id=chat_id,
                 )
                 if err_code or not dev:
                     return {
@@ -370,6 +372,7 @@ async def observe_desktop_clip(
                     "observe_clip",
                     rpc_params,
                     timeout_sec=max(DESKTOP_RPC_DEFAULT_TIMEOUT_SEC, eff_dur + 25.0),
+                    chat_id=chat_id,
                 )
             except DesktopAccessDeniedError as exc:
                 return {"ok": False, "error_code": exc.error_code, "error": str(exc)}
@@ -518,6 +521,7 @@ def list_user_desktops(user_id: str) -> List[Dict[str, Any]]:
             "monitors": list(live.get("monitors") or []) if online else [],
             "active_encoder": str(live.get("active_encoder") or "") if online else "",
             "audio_active": bool(live.get("audio_active", False)) if online else False,
+            "bound_chat_id": live.get("bound_chat_id") if online else None,
             "token_expired": bool(dev.get("token_expired", False)),
             "last_seen_at": int(dev.get("last_seen_at") or 0),
             "revoked_at": int(dev.get("revoked_at") or 0),
@@ -550,6 +554,7 @@ def resolve_target_desktop(
     require_online: bool = True,
     require_ai_observe: bool = False,
     require_non_private: Optional[bool] = None,
+    chat_id: Optional[str] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
     """Résout le PC distant cible selon device_id, statut en ligne et matrice à 5 modes."""
     eff_require_observe = bool(require_ai_observe or (require_non_private is True))
@@ -612,14 +617,44 @@ def resolve_target_desktop(
                 elif len(allowed_devs) == 1:
                     chosen = allowed_devs[0]
                 elif len(allowed_devs) > 1:
-                    return (
-                        None,
-                        "desktop_ambiguous",
-                        (
-                            f"Plusieurs PC distants accessibles sont en ligne : "
-                            f"{_format_desktop_list(allowed_devs)}. Précisez device_id."
-                        ),
-                    )
+                    clean_cid = str(chat_id or "").strip()
+                    if clean_cid:
+                        usable_devs = [
+                            d
+                            for d in allowed_devs
+                            if not str(d.get("bound_chat_id") or "").strip()
+                            or str(d.get("bound_chat_id") or "").strip() == clean_cid
+                        ]
+                        if len(usable_devs) == 1:
+                            chosen = usable_devs[0]
+                        elif len(usable_devs) == 0:
+                            return (
+                                None,
+                                "desktop_bound_to_other_chat",
+                                (
+                                    "Ce PC distant est actuellement lié à une autre conversation. "
+                                    "Demandez à L'Utilisateur de cliquer sur « Utiliser ici » dans l'onglet "
+                                    "Bureau distant de cette conversation ou de repasser le PC en Local Only."
+                                ),
+                            )
+                        else:
+                            return (
+                                None,
+                                "desktop_ambiguous",
+                                (
+                                    f"Plusieurs PC distants accessibles sont en ligne : "
+                                    f"{_format_desktop_list(usable_devs)}. Précisez device_id."
+                                ),
+                            )
+                    else:
+                        return (
+                            None,
+                            "desktop_ambiguous",
+                            (
+                                f"Plusieurs PC distants accessibles sont en ligne : "
+                                f"{_format_desktop_list(allowed_devs)}. Précisez device_id."
+                            ),
+                        )
                 else:
                     all_user_view = all(
                         normalize_desktop_mode(d.get("mode")) == DESKTOP_MODE_USER_VIEW
@@ -673,6 +708,19 @@ def resolve_target_desktop(
         m = normalize_desktop_mode(chosen.get("mode"))
         err_c = "desktop_user_view" if m == DESKTOP_MODE_USER_VIEW else "desktop_local_only"
         return None, err_c, _mode_blocked_instruction(lbl, m)
+    if eff_require_observe:
+        clean_cid = str(chat_id or "").strip()
+        bound_cid = str(chosen.get("bound_chat_id") or "").strip()
+        if clean_cid and bound_cid and bound_cid != clean_cid:
+            return (
+                None,
+                "desktop_bound_to_other_chat",
+                (
+                    "Ce PC distant est actuellement lié à une autre conversation. "
+                    "Demandez à L'Utilisateur de cliquer sur « Utiliser ici » dans l'onglet "
+                    "Bureau distant de cette conversation ou de repasser le PC en Local Only."
+                ),
+            )
     return chosen, None, None
 
 
@@ -853,6 +901,7 @@ class DesktopToolDispatcher:
             self.device_id or None,
             require_online=True,
             require_ai_observe=True,
+            chat_id=self.chat_id,
         )
         if err_code or not dev:
             return {
@@ -898,6 +947,7 @@ class DesktopToolDispatcher:
                 "screenshot",
                 {},
                 timeout_sec=self.rpc_timeout_sec,
+                chat_id=self.chat_id,
             )
         except DesktopAccessDeniedError as exc:
             return {"ok": False, "error_code": exc.error_code, "message": str(exc)}
@@ -974,6 +1024,8 @@ class DesktopToolDispatcher:
         if err_code == "desktop_user_view":
             self.current_mode = DESKTOP_MODE_USER_VIEW
             return "desktop_user_view"
+        if err_code == "desktop_bound_to_other_chat":
+            return "desktop_bound_to_other_chat"
         if err_code == "desktop_offline":
             return "desktop_offline"
         return None
@@ -1084,6 +1136,7 @@ class DesktopToolDispatcher:
                     "record_start",
                     start_params,
                     timeout_sec=max(self.rpc_timeout_sec, 30.0),
+                    chat_id=self.chat_id,
                 )
                 self._sync_live_snapshot()
                 if isinstance(rec_start_res, dict) and rec_start_res.get("ok"):
@@ -1234,6 +1287,7 @@ class DesktopToolDispatcher:
                             action,
                             rpc_params,
                             timeout_sec=call_timeout,
+                            chat_id=self.chat_id,
                         )
                         self._sync_live_snapshot()
                         if not isinstance(res, dict) or not res.get("ok"):
@@ -1346,6 +1400,7 @@ class DesktopToolDispatcher:
                             "record_stop",
                             {"fps": coupled_fps, "tail_wait_sec": coupled_dur},
                             timeout_sec=max(self.rpc_timeout_sec, coupled_dur + 25.0),
+                            chat_id=self.chat_id,
                         )
                         self._sync_live_snapshot()
                         if isinstance(stop_res, dict) and stop_res.get("ok") and stop_res.get("video_bytes"):
@@ -1550,6 +1605,7 @@ class DesktopToolDispatcher:
                         "record_stop",
                         {"fps": coupled_fps, "tail_wait_sec": 0.0},
                         timeout_sec=10.0,
+                        chat_id=self.chat_id,
                     )
                 except Exception:
                     pass
@@ -1596,6 +1652,7 @@ class DesktopToolDispatcher:
                     "screenshot",
                     {},
                     timeout_sec=self.rpc_timeout_sec,
+                    chat_id=self.chat_id,
                 )
                 self._sync_live_snapshot()
                 if (

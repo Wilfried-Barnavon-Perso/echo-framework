@@ -1,6 +1,6 @@
 ---
 domain_id: ui_calendar_and_automations
-version: 6.40.1.1
+version: 6.40.1.2
 updated_at: 2026-12-08
 name: Agenda de l'Interface Utilisateur, Automatisations CRON (RRULE), Saisie Interactive, Tâches UI & Lecture des Sorties Délestées
 description: Gestion complète du calendrier de l'Interface Utilisateur (manage_ui_calendar), programmation de tâches de fond CRON (manage_ui_automations, syntaxe RRULE iCalendar), ask_user_input, wait_timer, gestion unifiée des tâches et checklists UI (manage_tasks) et exploitation paginée/purge des sorties d'outils délestées (read_tool_output, delete_tool_output).
@@ -89,9 +89,9 @@ L'argument `rrule` dans `action="create"` et `action="update"` **DOIT IMPÉRATIV
 - **Signature unifiée (`manage_tasks(action="set"|"update"|"add"|"remove"|"read"|"clear", tasks=None, updates=None, task_ids=None, plan_id=None)`)** :
   - Réservée au Modèle principal et aux automatisations CRON (**ABSOLUMENT INTERDITE aux Sous-Agents headless** -> `headless_forbidden`).
   - **6 actions** :
-    - `set` : initialise ou remplace la checklist (`tasks=[{"content": "...", "status": "pending", "id": "...", "parent_id": "..."}]`, supporte les sous-tâches via `parent_id`). Protégé sur un plan `'executing'` (`active_plan_protected`).
+    - `set` : initialise ou remplace la checklist (`tasks=[{"content": "...", "status": "pending", "id": "1"}, {"content": "...", "id": "1.1"}, {"content": "...", "id": "1.1.1"}]` ; le parent et l'indentation sont déduits automatiquement de `id`, ou auto-générés à la racine si `id` est omis). Protégé sur un plan `'executing'` (`active_plan_protected`).
     - `update` : mise à jour par lot (`updates=[{"id": "1.1", "status": "completed", "content": "..."}]`) avec **rollup automatique** des tâches parentes conteneurs et **cascade descendante** des statuts terminaux.
-    - `add` : ajoute des tâches à la racine ou sous un `parent_id` existant.
+    - `add` : ajoute des tâches à la racine (si `id` omis) ou sous un parent déduit de `id` (ex: passer `id="1.2.3"` pour insérer sous `"1.2"`, avec auto-incrément anti-collision ; lève `ValueError` si le parent déduit est introuvable).
     - `remove` : supprime les tâches ciblées par `task_ids` et leurs descendants (interdit sur plan `'executing'` -> utiliser `status="cancelled"`).
     - `read` : restitue l'arbre complet et le récapitulatif d'avancement des feuilles.
     - `clear` : efface la checklist `standalone` et la barre UI (refusé sur un plan actif -> utiliser `close_plan`).

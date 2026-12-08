@@ -4,11 +4,12 @@
 """
 title: ECHO Tasks Engine
 author: Wilfried BARNAVON
-version: 6.40.1.1
+version: 6.40.1.2
 description: Moteur SSOT unifié de gestion des tâches de plan et checklists UI.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.1.2: Suppression de parent_id et déduction systématique de la hiérarchie depuis id (_infer_parent_id, add_tasks_to_tree par id).
 # 6.40.1.1: Création du moteur SSOT unifié des tâches de plan et checklists UI (arbre n-aire, rollup/cascade, Markdown bidirectionnel, projection chat.tasks + Socket.IO).
 
 import asyncio
@@ -117,6 +118,15 @@ def _compute_container_status(statuses: List[str]) -> str:
     return "pending"
 
 
+def _infer_parent_id(task_id: str) -> Optional[str]:
+    """Déduit l'identifiant du parent direct à partir d'un ID hiérarchique (ex: '1.2.1' -> '1.2')."""
+    tid = str(task_id or "").strip()
+    if "." not in tid:
+        return None
+    parent = tid.rsplit(".", 1)[0].strip()
+    return parent or None
+
+
 def recompute_tree_state(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Recalcule profondeur, conteneurs, statuts agrégés et compteurs de feuilles."""
     result: List[Dict[str, Any]] = []
@@ -129,11 +139,8 @@ def recompute_tree_state(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         tid = str(raw.get("id") or "").strip()
         if not tid:
             continue
-        raw_pid = raw.get("parent_id")
-        pid = str(raw_pid).strip() if raw_pid is not None and str(raw_pid).strip() else None
         node = {
             "id": tid,
-            "parent_id": pid,
             "depth": 0,
             "content": str(raw.get("content") or "").strip(),
             "status": normalize_task_status(raw.get("status"), default="pending"),
@@ -145,25 +152,25 @@ def recompute_tree_state(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         by_id[tid] = node
 
     for node in result:
-        pid = node["parent_id"]
-        if pid is not None and pid in by_id and pid != node["id"]:
+        tid = node["id"]
+        pid = _infer_parent_id(tid)
+        if pid is not None and pid in by_id and pid != tid:
             children_map.setdefault(pid, []).append(node)
-        elif pid is not None and pid not in by_id:
-            node["parent_id"] = None
 
     for node in result:
+        tid = node["id"]
         depth = 0
-        seen: Set[str] = {node["id"]}
-        cur_pid = node["parent_id"]
+        seen: Set[str] = {tid}
+        cur_pid = _infer_parent_id(tid)
         while cur_pid is not None and cur_pid in by_id and cur_pid not in seen:
             seen.add(cur_pid)
             depth += 1
-            cur_pid = by_id[cur_pid]["parent_id"]
-        if depth == 0 and node["parent_id"] is None and "." in node["id"]:
+            cur_pid = _infer_parent_id(cur_pid)
+        if depth == 0 and "." in tid:
             # Conserve un repli cohérent si un ID hiérarchique orphelin est fourni sans parent
-            depth = node["id"].count(".") if node["id"].split(".")[0].isdigit() else 0
+            depth = tid.count(".") if tid.split(".")[0].isdigit() else 0
         node["depth"] = depth
-        node["is_container"] = len(children_map.get(node["id"], [])) > 0
+        node["is_container"] = len(children_map.get(tid, [])) > 0
 
     for node in sorted(result, key=lambda n: n["depth"], reverse=True):
         kids = children_map.get(node["id"], [])
@@ -204,13 +211,10 @@ def normalize_input_tasks(raw_tasks: List[Any]) -> List[Dict[str, Any]]:
             continue
         raw_id = data.get("id")
         orig_id = str(raw_id).strip() if raw_id is not None and str(raw_id).strip() else None
-        raw_pid = data.get("parent_id")
-        orig_pid = str(raw_pid).strip() if raw_pid is not None and str(raw_pid).strip() else None
         idx = len(parsed_entries)
         parsed_entries.append({
             "idx": idx,
             "orig_id": orig_id,
-            "orig_pid": orig_pid,
             "content": content,
             "status": normalize_task_status(data.get("status"), default="pending"),
         })
@@ -220,10 +224,12 @@ def normalize_input_tasks(raw_tasks: List[Any]) -> List[Dict[str, Any]]:
     children_by_idx: Dict[Optional[int], List[int]] = {}
     for entry in parsed_entries:
         p_idx: Optional[int] = None
-        if entry["orig_pid"] is not None and entry["orig_pid"] in first_idx_by_orig_id:
-            candidate_p = first_idx_by_orig_id[entry["orig_pid"]]
-            if candidate_p != entry["idx"]:
-                p_idx = candidate_p
+        if entry["orig_id"] is not None:
+            inferred_pid = _infer_parent_id(entry["orig_id"])
+            if inferred_pid is not None and inferred_pid in first_idx_by_orig_id:
+                candidate_p = first_idx_by_orig_id[inferred_pid]
+                if candidate_p != entry["idx"]:
+                    p_idx = candidate_p
         children_by_idx.setdefault(p_idx, []).append(entry["idx"])
 
     ordered: List[Dict[str, Any]] = []
@@ -248,7 +254,6 @@ def normalize_input_tasks(raw_tasks: List[Any]) -> List[Dict[str, Any]]:
         used_ids.add(final_id)
         ordered.append({
             "id": final_id,
-            "parent_id": parent_final_id,
             "content": entry["content"],
             "status": entry["status"],
         })
@@ -303,7 +308,6 @@ def parse_tasks_markdown(md_text: str) -> List[Dict[str, Any]]:
 
         items.append({
             "id": node_id,
-            "parent_id": parent_id,
             "content": content,
             "status": _MD_MARKER_TO_STATUS.get(marker_char, "pending"),
         })
@@ -354,8 +358,9 @@ def apply_task_updates(
     by_id: Dict[str, Dict[str, Any]] = {node["id"]: node for node in working}
     children_map: Dict[str, List[Dict[str, Any]]] = {}
     for node in working:
-        if node["parent_id"] is not None:
-            children_map.setdefault(node["parent_id"], []).append(node)
+        pid = _infer_parent_id(node["id"])
+        if pid is not None and pid in by_id and pid != node["id"]:
+            children_map.setdefault(pid, []).append(node)
 
     changes_log: List[str] = []
     not_found_ids: List[str] = []
@@ -402,7 +407,7 @@ def add_tasks_to_tree(
     items: List[Dict[str, Any]],
     new_tasks: List[Any],
 ) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """Ajoute des tâches à la racine ou sous un parent_id existant en pré-ordre."""
+    """Ajoute des tâches à la racine ou sous un parent déduit de l'ID en pré-ordre."""
     working = [dict(it) for it in (items or [])]
     added_ids: List[str] = []
 
@@ -414,22 +419,41 @@ def add_tasks_to_tree(
         if not content:
             continue
         status = normalize_task_status(data.get("status"), default="pending")
-        raw_pid = data.get("parent_id")
-        parent_id = str(raw_pid).strip() if raw_pid is not None and str(raw_pid).strip() else None
+        raw_id = data.get("id")
+        orig_id = str(raw_id).strip() if raw_id is not None and str(raw_id).strip() else None
 
         existing_ids = {str(t["id"]) for t in working}
-        if parent_id is not None and parent_id not in existing_ids:
-            raise ValueError(f"Tâche parente introuvable : '{parent_id}'.")
-
-        prefix = f"{parent_id}." if parent_id is not None else ""
-        k = len([t for t in working if t.get("parent_id") == parent_id]) + 1
-        while f"{prefix}{k}" in existing_ids:
-            k += 1
-        new_id = f"{prefix}{k}"
+        inferred_pid: Optional[str] = None
+        if orig_id is None:
+            k = len([t for t in working if _infer_parent_id(str(t["id"])) is None]) + 1
+            while str(k) in existing_ids:
+                k += 1
+            new_id = str(k)
+        else:
+            inferred_pid = _infer_parent_id(orig_id)
+            if inferred_pid is not None:
+                if inferred_pid not in existing_ids:
+                    raise ValueError(f"Tâche parente introuvable : '{inferred_pid}'.")
+                if orig_id not in existing_ids:
+                    new_id = orig_id
+                else:
+                    k = len(
+                        [t for t in working if _infer_parent_id(str(t["id"])) == inferred_pid]
+                    ) + 1
+                    while f"{inferred_pid}.{k}" in existing_ids:
+                        k += 1
+                    new_id = f"{inferred_pid}.{k}"
+            else:
+                if orig_id not in existing_ids:
+                    new_id = orig_id
+                else:
+                    k = len([t for t in working if _infer_parent_id(str(t["id"])) is None]) + 1
+                    while str(k) in existing_ids:
+                        k += 1
+                    new_id = str(k)
 
         new_node = {
             "id": new_id,
-            "parent_id": parent_id,
             "depth": 0,
             "content": content,
             "status": status,
@@ -438,15 +462,15 @@ def add_tasks_to_tree(
             "leaves_total": 0,
         }
 
-        if parent_id is None:
+        if inferred_pid is None:
             working.append(new_node)
         else:
-            p_idx = next(i for i, t in enumerate(working) if str(t["id"]) == parent_id)
-            subtree_ids: Set[str] = {parent_id}
+            p_idx = next(i for i, t in enumerate(working) if str(t["id"]) == inferred_pid)
             insert_idx = p_idx + 1
+            prefix_dot = f"{inferred_pid}."
             for idx in range(p_idx + 1, len(working)):
-                if working[idx].get("parent_id") in subtree_ids:
-                    subtree_ids.add(str(working[idx]["id"]))
+                cur_id = str(working[idx]["id"])
+                if cur_id == inferred_pid or cur_id.startswith(prefix_dot):
                     insert_idx = idx + 1
                 else:
                     break
@@ -466,9 +490,10 @@ def remove_tasks_from_tree(
     existing_ids = {str(t["id"]) for t in working}
     children_map: Dict[str, List[Dict[str, Any]]] = {}
     for t in working:
-        pid = t.get("parent_id")
-        if pid is not None:
-            children_map.setdefault(str(pid), []).append(t)
+        tid = str(t["id"])
+        pid = _infer_parent_id(tid)
+        if pid is not None and pid in existing_ids and pid != tid:
+            children_map.setdefault(pid, []).append(t)
 
     to_remove: Set[str] = set()
     not_found_ids: List[str] = []
@@ -863,7 +888,6 @@ def build_ui_tasks_payload(
     for item in normalized:
         payload.append({
             "id": item["id"],
-            "parent_id": item["parent_id"],
             "depth": item["depth"],
             "content": item["content"],
             "status": item["status"],

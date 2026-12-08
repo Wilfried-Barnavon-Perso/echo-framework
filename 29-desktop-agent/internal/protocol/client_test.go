@@ -648,14 +648,15 @@ func TestRemoteModeChangeCallback(t *testing.T) {
 	}
 }
 
-func TestKillSwitchLockBlocksRemoteSetModeAndLocalModeUnlocks(t *testing.T) {
+func TestKillSwitchPausesAgentUntilLocalResume(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	readyForKillSwitch := make(chan struct{})
-	killSwitchTriggered := make(chan struct{})
-	rejectedDone := make(chan struct{})
-	localUnlocked := make(chan struct{})
-	doneServer := make(chan struct{})
+	firstConnClosed := make(chan struct{})
+	reconnected := make(chan struct{})
 	serverErr := make(chan error, 1)
+
+	var connMu sync.Mutex
+	connCount := 0
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
@@ -664,7 +665,11 @@ func TestKillSwitchLockBlocksRemoteSetModeAndLocalModeUnlocks(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		defer close(doneServer)
+
+		connMu.Lock()
+		connCount++
+		curConn := connCount
+		connMu.Unlock()
 
 		var hello map[string]any
 		if err := conn.ReadJSON(&hello); err != nil {
@@ -679,59 +684,52 @@ func TestKillSwitchLockBlocksRemoteSetModeAndLocalModeUnlocks(t *testing.T) {
 			return
 		}
 
-		// Passer en agent_control
-		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeAgentControl})
-		var syncAC map[string]any
-		if err := conn.ReadJSON(&syncAC); err != nil || syncAC["mode"] != config.ModeAgentControl {
-			serverErr <- err
-			return
-		}
-		close(readyForKillSwitch)
-
-		<-killSwitchTriggered
-		var syncKS map[string]any
-		if err := conn.ReadJSON(&syncKS); err != nil || syncKS["mode"] != config.ModeLocalOnly {
-			t.Errorf("expected local_only state_sync after kill-switch, got %+v (err=%v)", syncKS, err)
-			return
-		}
-
-		// Tenter set_mode distant vers user_view et agent_control -> doivent être rejetés en local_only
-		for _, targetMode := range []string{config.ModeUserView, config.ModeAgentControl} {
-			_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": targetMode})
-			var syncRej map[string]any
-			if err := conn.ReadJSON(&syncRej); err != nil {
+		if curConn == 1 {
+			if err := conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeAgentControl}); err != nil {
 				serverErr <- err
 				return
 			}
-			if syncRej["mode"] != config.ModeLocalOnly {
-				t.Errorf("expected locked local_only on remote set_mode(%s), got %+v", targetMode, syncRej)
+			var syncAC map[string]any
+			if err := conn.ReadJSON(&syncAC); err != nil || syncAC["mode"] != config.ModeAgentControl {
+				serverErr <- err
 				return
 			}
-		}
-		close(rejectedDone)
+			close(readyForKillSwitch)
 
-		// Après SetLocalMode, le verrou est levé et state_sync reflète user_view
-		<-localUnlocked
-		var syncUnlock map[string]any
-		if err := conn.ReadJSON(&syncUnlock); err != nil || syncUnlock["mode"] != config.ModeUserView {
-			t.Errorf("expected user_view state_sync after SetLocalMode, got %+v (err=%v)", syncUnlock, err)
+			// TriggerKillSwitch envoie d'abord state_sync(local_only) puis coupe le WSS via SetPaused(true).
+			var syncKS map[string]any
+			if err := conn.ReadJSON(&syncKS); err != nil || syncKS["mode"] != config.ModeLocalOnly {
+				t.Errorf("expected local_only state_sync on kill-switch, got %+v (err=%v)", syncKS, err)
+				return
+			}
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					break
+				}
+			}
+			close(firstConnClosed)
 			return
 		}
 
-		// Un nouveau set_mode distant vers agent_view est de nouveau accepté
-		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeAgentView})
-		var syncAV map[string]any
-		if err := conn.ReadJSON(&syncAV); err != nil || syncAV["mode"] != config.ModeAgentView {
-			t.Errorf("expected agent_view state_sync after unlock, got %+v (err=%v)", syncAV, err)
-			return
+		if curConn == 2 {
+			if initSync["mode"] != config.ModeLocalOnly {
+				t.Errorf("expected local_only on reconnect after resume, got %+v", initSync)
+			}
+			close(reconnected)
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					break
+				}
+			}
 		}
 	}))
 	defer srv.Close()
 
+	backend := &mockBackend{}
 	client := NewClient(credentials.StoredCredentials{
 		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
 		Token: "ecd_v1.u1.d1.tok",
-	}, "", &mockBackend{})
+	}, "", backend)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -745,44 +743,81 @@ func TestKillSwitchLockBlocksRemoteSetModeAndLocalModeUnlocks(t *testing.T) {
 		t.Fatalf("timeout waiting for agent_control")
 	}
 
+	beforeRel, _, beforeAbort, _, _, _ := backend.stats()
 	client.TriggerKillSwitch()
+
 	st := client.Status()
 	if st.Mode != config.ModeLocalOnly {
 		t.Fatalf("expected ModeLocalOnly after TriggerKillSwitch, got %s", st.Mode)
 	}
-	if st.KillSwitchLockRemainingSec <= 0 {
-		t.Fatalf("expected KillSwitchLockRemainingSec > 0 after TriggerKillSwitch, got %d", st.KillSwitchLockRemainingSec)
+	if !st.Paused {
+		t.Fatalf("expected Paused == true after TriggerKillSwitch")
 	}
-	close(killSwitchTriggered)
+	afterRel, _, afterAbort, _, _, _ := backend.stats()
+	if afterRel <= beforeRel || afterAbort <= beforeAbort {
+		t.Fatalf("expected ReleaseAll and AbortClipRecording on TriggerKillSwitch")
+	}
 
 	select {
 	case err := <-serverErr:
 		t.Fatalf("server error: %v", err)
-	case <-rejectedDone:
+	case <-firstConnClosed:
 	case <-time.After(5 * time.Second):
-		t.Fatalf("timeout waiting for rejected remote set_mode")
+		t.Fatalf("timeout waiting for WSS disconnect on kill-switch pause")
 	}
 
-	stLocked := client.Status()
-	if stLocked.Mode != config.ModeLocalOnly || stLocked.KillSwitchLockRemainingSec <= 0 {
-		t.Fatalf("expected agent still locked in local_only, got %+v", stLocked)
-	}
-
+	// Changer le mode local ou attendre ne doit PAS lever la pause ni reconnecter.
 	client.SetLocalMode(config.ModeUserView)
-	stUnlocked := client.Status()
-	if stUnlocked.Mode != config.ModeUserView {
-		t.Fatalf("expected ModeUserView after SetLocalMode, got %s", stUnlocked.Mode)
+	if !client.Status().Paused {
+		t.Fatalf("expected Paused == true after SetLocalMode while paused")
 	}
-	if stUnlocked.KillSwitchLockRemainingSec != 0 {
-		t.Fatalf("expected KillSwitchLockRemainingSec == 0 after SetLocalMode, got %d", stUnlocked.KillSwitchLockRemainingSec)
+	time.Sleep(150 * time.Millisecond)
+	connMu.Lock()
+	gotCount := connCount
+	connMu.Unlock()
+	if gotCount != 1 {
+		t.Fatalf("expected no reconnect while paused, got connCount=%d", gotCount)
 	}
-	close(localUnlocked)
+
+	// Seul SetPaused(false) lève la pause et rétablit la connexion WSS.
+	client.SetPaused(false)
+	if client.Status().Paused {
+		t.Fatalf("expected Paused == false after SetPaused(false)")
+	}
 
 	select {
 	case err := <-serverErr:
 		t.Fatalf("server error: %v", err)
-	case <-doneServer:
+	case <-reconnected:
 	case <-time.After(5 * time.Second):
-		t.Fatalf("timeout waiting for server completion")
+		t.Fatalf("timeout waiting for reconnect after SetPaused(false)")
+	}
+}
+
+func TestFrameAckWindowClampedToTwo(t *testing.T) {
+	c := NewClient(credentials.StoredCredentials{Token: "ecd_v1.u1.d1.tok"}, "", &mockBackend{})
+	c.mu.Lock()
+	c.mode = config.ModeUserView
+	c.video = &videoCtrlState{
+		credit:    0,
+		ackWakeCh: make(chan struct{}, 1),
+	}
+	c.mu.Unlock()
+
+	ctx := context.Background()
+	c.handleServerMessage(ctx, nil, map[string]any{"type": "frameAck", "window": 10})
+	c.video.mu.Lock()
+	gotHigh := c.video.credit
+	c.video.mu.Unlock()
+	if gotHigh != 2 {
+		t.Fatalf("expected frameAck window clamped to 2, got %d", gotHigh)
+	}
+
+	c.handleServerMessage(ctx, nil, map[string]any{"type": "frameAck", "window": 1})
+	c.video.mu.Lock()
+	gotLow := c.video.credit
+	c.video.mu.Unlock()
+	if gotLow != 1 {
+		t.Fatalf("expected frameAck window=1 preserved, got %d", gotLow)
 	}
 }

@@ -4,16 +4,16 @@
 """
 title: ECHO Subagent Hub
 author: Wilfried BARNAVON
-version: 6.39.6.1
+version: 6.41.0.1
 description: Contrôleur exécutif unifié des sous-agents, tranches supervisées, ToolDispatcher et file FIFO hybride.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.0.1: Suspension immédiate du moteur desktop_agent sur abort_reason desktop_bound_to_other_chat.
 # 6.39.6.1: Extension de l'arrêt immédiat du moteur desktop_agent sur desktop_local_only et desktop_user_view.
 # 6.38.2.1: Intégration du moteur spécialiste desktop_agent (DesktopToolDispatcher, arrêt immédiat desktop_private/offline, reconstruction à froid sur resume).  # noqa: E501
 # 6.38.1.1: Propagation de lang vers EchoGeminiClient.call_cascade, _run_dispatch_batch et run_human_subagent_turn.
 # 6.38.0.1: Migration vers ECHO_COGNITIVE_TOOL_NAME ("adapt_cognition") et paramètres (target_model, transition_plan) en docstring PAS.
-# 6.37.0.1: Internationalisation echo_i18n des statuts sous-agents et messages dispatch_message.
 
 from __future__ import annotations
 
@@ -2964,6 +2964,7 @@ class EchoAgentRunner:
                     "desktop_local_only",
                     "desktop_user_view",
                     "desktop_private",
+                    "desktop_bound_to_other_chat",
                     "desktop_offline",
                 ):
                     checkpoint_reason = abort_reason
@@ -2979,6 +2980,10 @@ class EchoAgentRunner:
                     elif abort_reason == "desktop_private":
                         abort_msg = (
                             f"🔒 Sous-agent `{sid}` suspendu : le poste distant est passé en mode `private`."
+                        )
+                    elif abort_reason == "desktop_bound_to_other_chat":
+                        abort_msg = (
+                            f"🔒 Sous-agent `{sid}` suspendu : le poste distant est désormais lié à une autre conversation."
                         )
                     else:
                         abort_msg = (

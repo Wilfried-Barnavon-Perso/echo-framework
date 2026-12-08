@@ -3,16 +3,16 @@
 """
 title: ECHO Generalist Tools
 author: Antigravity
-version: 6.40.1.2
+version: 6.40.1.3
 description: Composant système interne : ECHO Generalist Tools.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.1.3: Suppression de parent_id dans TaskInputItem (déduction hiérarchique automatique depuis id).
 # 6.40.1.2: Remplacement de l'ancien outil de checklist UI par l'outil unifié @echo_tool manage_tasks (modes standalone et plan, arbre n-aire, rollup, batch, i18n echo.tool.tasks.*, autorisé en CRON).
 # 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 # 6.37.0.1: Internationalisation i18n (echo_i18n) des statuts, confirmations et cartes ask_user_input.
 # 6.35.5.1: Helper _get_owned_chat_metadata priorisant Chats.get_chat_metadata_by_id sans hydrater chat_message.
-# 6.33.1.1: Migration de tool_advisor vers ECHO_THINKING_TOOL_SPECIALIST (get_generation_config et call_cascade).
 
 # ECHO CONFIG NAME : ECHO Generalist Tools
 
@@ -121,8 +121,13 @@ async def safe_owui_call(func, *args, **kwargs):
         )
 
 class TaskInputItem(BaseModel):
-    id: Optional[str] = Field(None, description="ID optionnel (ex: '1', '1.1'). Auto-généré si omis.")
-    parent_id: Optional[str] = Field(None, description="ID du parent pour créer une sous-tâche (ex: '1.2').")
+    id: Optional[str] = Field(
+        None,
+        description=(
+            "ID hiérarchique optionnel (ex: '1', '1.1', '1.1.1'). "
+            "Le parent et l'indentation sont déduits automatiquement de l'ID ; auto-généré à la racine si omis."
+        ),
+    )
     content: str = Field(..., description="Libellé concis de la tâche.")
     status: Literal["pending", "in_progress", "completed", "failed", "cancelled"] = Field(
         "pending", description="Statut initial de la tâche."

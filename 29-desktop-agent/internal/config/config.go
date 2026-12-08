@@ -8,11 +8,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 )
 
 // AgentVersion est la version embarquée de l'agent (surchargeable via -ldflags).
-var AgentVersion = "6.40.0.1"
+var AgentVersion = "6.41.1.1"
 
 // Constantes SSOT alignées sur echo_constants.py (B2 — ECHO Remote Desktop).
 const (
@@ -47,7 +46,6 @@ const (
 	ObserveMaxDurationSec     = 120.0
 	WaitMaxMs                 = 10000
 	DefaultHeartbeatSec       = 25
-	KillSwitchLockDuration    = 15 * time.Second
 
 	WSCloseAuthInvalidOrExpired = 4001
 	WSCloseRevoked              = 4003

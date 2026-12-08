@@ -13,7 +13,6 @@
 		id: string;
 		content: string;
 		status: string;
-		parent_id?: string | null;
 		depth?: number;
 		is_container?: boolean;
 		leaves_done?: number;
@@ -48,24 +47,19 @@
 		collapsedParents = next;
 	};
 
-	const isHiddenByAncestor = (
-		task: TaskItem,
-		map: Map<string, TaskItem>,
-		collapsedSet: Set<string>
-	): boolean => {
-		const visited = new Set<string>();
-		let parentId = task.parent_id ?? null;
-		while (parentId) {
-			if (collapsedSet.has(parentId)) return true;
-			if (visited.has(parentId)) break;
-			visited.add(parentId);
-			parentId = map.get(parentId)?.parent_id ?? null;
+	const isHiddenByAncestor = (task: TaskItem, collapsedSet: Set<string>): boolean => {
+		if (collapsedSet.size === 0) return false;
+		let cur = task.id;
+		while (cur.includes('.')) {
+			cur = cur.slice(0, cur.lastIndexOf('.'));
+			if (collapsedSet.has(cur)) return true;
 		}
 		return false;
 	};
+	const taskDepth = (task: TaskItem): number =>
+		task.depth ?? (task.id.includes('.') ? task.id.split('.').length - 1 : 0);
 
-	$: byId = new Map(tasks.map((t) => [t.id, t]));
-	$: hasHierarchy = tasks.some((t) => t.is_container || (t.depth ?? 0) > 0);
+	$: hasHierarchy = tasks.some((t) => t.is_container || taskDepth(t) > 0);
 	$: leaves = hasHierarchy ? tasks.filter((t) => !t.is_container) : tasks;
 	$: completedCount = leaves.filter((t) => t.status === 'completed').length;
 	$: failedCount = leaves.filter((t) => t.status === 'failed').length;
@@ -132,11 +126,16 @@
 				transition:slide={{ duration: 150 }}
 			>
 				{#each tasks as task (task.id)}
-					{#if !isHiddenByAncestor(task, byId, collapsedParents)}
+					{#if !isHiddenByAncestor(task, collapsedParents)}
 						<div
-							class="flex items-start gap-1.5 py-0.5 text-xs"
-							style="padding-left: {Math.min(task.depth ?? 0, 4) * 14}px"
+							class="py-0.5 text-xs"
+							style="padding-left: {Math.min(taskDepth(task), 4) * 18}px"
 						>
+							<div
+								class="flex items-start gap-1.5 {taskDepth(task) > 0
+									? 'border-l border-gray-200 dark:border-gray-800 pl-2'
+									: ''}"
+							>
 							{#if task.is_container}
 								<button
 									type="button"
@@ -216,7 +215,7 @@
 							</span>
 
 							<span
-								class="line-clamp-2 {task.status === 'completed'
+								class="line-clamp-2 {task.is_container ? 'font-medium ' : ''}{task.status === 'completed'
 									? 'line-through text-gray-400 dark:text-gray-500'
 									: task.status === 'failed'
 										? 'text-red-600 dark:text-red-400'
@@ -230,6 +229,7 @@
 									</span>
 								{/if}
 							</span>
+							</div>
 						</div>
 					{/if}
 				{/each}

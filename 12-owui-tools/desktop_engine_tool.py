@@ -4,11 +4,12 @@
 """
 title: ECHO Remote Desktop Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.39.6.2
+version: 6.41.0.1
 description: Composant système interne : ECHO Remote Desktop Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.0.1: Retrait encodeur_ui/active_encoder/audio_active de list_desktop_devices, ajout bound_to_this_chat/other et propagation chat_id.
 # 6.39.6.2: Ajout outil direct observe_desktop (i18n echo.tool.desktop.*), correctif user_id/chat_id/lang delegate_desktop_agent et 5 modes.
 # 6.38.2.1: Création de desktop_engine_tool (list_desktop_devices, open_desktop_ui, delegate_desktop_agent).
 
@@ -74,11 +75,11 @@ class Tools:
     ) -> dict:
         """Liste les PC Windows distants appairés de l'utilisateur avec leur mode (5 niveaux) et capacités IA.
 
-        Note : `audio_active` et `active_encoder` concernent uniquement le flux live viewer UI ;
-        l'observation audiovisuelle IA (`observe_desktop` / `desktop_observe` via fMP4 RAM) est
-        disponible dès que `ai_can_observe` vaut `True`.
+        L'observation audiovisuelle IA (`observe_desktop` / `desktop_observe` via fMP4 RAM) est
+        disponible dès que `ai_can_observe` vaut `True` et que le poste n'est pas lié à une autre conversation.
         """
         uid = (__user__ or {}).get("id", "anonymous")
+        chat_id = str((__metadata__ or {}).get("chat_id") or "").strip()
         devices = list_user_desktops(uid)
         if not devices:
             return wrap_tool_output(
@@ -91,12 +92,8 @@ class Tools:
 
         lines = [
             f"### PC distants enregistrés ({len(devices)})",
-            (
-                "_Note : `audio_active` et `active_encoder` concernent uniquement le flux live viewer UI ; "
-                "l'observation audiovisuelle IA (`observe_desktop` / `desktop_observe` via fMP4 RAM) est "
-                "disponible dès que `ai_can_observe=True`._"
-            ),
         ]
+        llm_devices = []
         for dev in devices:
             name = dev.get("name") or dev.get("device_id")
             dev_id = dev.get("device_id") or ""
@@ -105,16 +102,33 @@ class Tools:
             ai_obs = bool(dev.get("ai_can_observe", False))
             ai_ctrl = bool(dev.get("ai_can_control", False))
             monitors = dev.get("monitors") or []
-            enc = dev.get("active_encoder") or "-"
+            bound_cid = str(dev.get("bound_chat_id") or "").strip()
+            bound_to_this_chat = bool(chat_id and bound_cid == chat_id)
+            bound_to_other_chat = bool(bound_cid and (not chat_id or bound_cid != chat_id))
             tok_warn = " | ⚠️ Jeton expiré" if dev.get("token_expired") else ""
+            bound_note = " | 🔒 Lié à une autre conversation" if bound_to_other_chat else ""
             lines.append(
                 f"- **{name}** (`{dev_id}`) : {online_lbl} | mode=`{mode}` | "
                 f"ai_can_observe=`{ai_obs}` | ai_can_control=`{ai_ctrl}` | "
-                f"écrans={len(monitors)} | encodeur_ui=`{enc}`{tok_warn}"
+                f"écrans={len(monitors)}{bound_note}{tok_warn}"
             )
+            llm_devices.append({
+                "device_id": dev_id,
+                "name": name,
+                "os_info": dev.get("os_info") or "",
+                "online": bool(dev.get("online", False)),
+                "mode": mode,
+                "ai_can_observe": ai_obs,
+                "ai_can_control": ai_ctrl,
+                "monitor_id": int(dev.get("monitor_id") or 0),
+                "monitors": monitors,
+                "bound_to_this_chat": bound_to_this_chat,
+                "bound_to_other_chat": bound_to_other_chat,
+                "token_expired": bool(dev.get("token_expired", False)),
+            })
         return wrap_tool_output(
             text="\n".join(lines),
-            status={"status": "success", "count": len(devices), "devices": devices},
+            status={"status": "success", "count": len(llm_devices), "devices": llm_devices},
         )
 
     @echo_tool
@@ -140,6 +154,7 @@ class Tools:
             device_id=device_id,
             require_online=True,
             require_ai_observe=True,
+            chat_id=chat_id,
         )
         if err_code or not dev:
             return wrap_tool_output(

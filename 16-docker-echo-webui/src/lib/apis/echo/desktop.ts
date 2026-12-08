@@ -88,6 +88,7 @@ export interface EchoDesktopDevice {
 	encoders: string[];
 	active_encoder: string | null;
 	audio_active: boolean;
+	bound_chat_id?: string | null;
 	video_viewers: number;
 	audio_listeners: number;
 	connected_at?: number | null;
@@ -161,14 +162,19 @@ export const revokeEchoDesktopDevice = (
 export const setEchoDesktopMode = async (
 	deviceId: string,
 	mode: EchoDesktopMode,
+	chatId?: string | null,
 	token = getEchoToken()
 ): Promise<EchoDesktopDevice> => {
+	const payload: Record<string, unknown> = { mode };
+	if (chatId) {
+		payload.chat_id = chatId;
+	}
 	const res = await echoRequestJson<{ device: EchoDesktopDevice }>(
 		`/desktop/devices/${encodeURIComponent(deviceId)}/mode`,
 		token,
 		{
 			method: 'PATCH',
-			body: JSON.stringify({ mode })
+			body: JSON.stringify(payload)
 		}
 	);
 	return normalizeEchoDesktopDevice(res.device);

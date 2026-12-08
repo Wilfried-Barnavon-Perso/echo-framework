@@ -90,6 +90,9 @@ func StartFFmpegH264(width, height int, encoder string, onFrame func(packet []by
 	args := []string{
 		"-hide_banner",
 		"-loglevel", "error",
+		"-fflags", "+nobuffer",
+		"-probesize", "32",
+		"-analyzeduration", "0",
 		"-f", "rawvideo",
 		"-pix_fmt", "rgba",
 		"-s", fmt.Sprintf("%dx%d", w, h),
@@ -109,6 +112,9 @@ func StartFFmpegH264(width, height int, encoder string, onFrame func(packet []by
 		args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", "baseline")
 	}
 	args = append(args,
+		"-b:v", "4M",
+		"-maxrate", "6M",
+		"-bufsize", "1M",
 		"-pix_fmt", "yuv420p",
 		"-bf", "0",
 		"-g", "40",
@@ -288,7 +294,7 @@ func (s *FFmpegH264Session) emitAccessUnit(au []byte) {
 
 func (s *FFmpegH264Session) readLoop(stdout io.ReadCloser) {
 	defer stdout.Close()
-	chunkCh := make(chan []byte, 16)
+	chunkCh := make(chan []byte, 4)
 	go func() {
 		defer close(chunkCh)
 		buf := make([]byte, 64*1024)
