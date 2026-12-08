@@ -11,7 +11,7 @@ import (
 )
 
 // AgentVersion est la version embarquée de l'agent (surchargeable via -ldflags).
-var AgentVersion = "6.41.3.1"
+var AgentVersion = "6.41.3.2"
 
 // Constantes SSOT alignées sur echo_constants.py (B2 — ECHO Remote Desktop).
 const (

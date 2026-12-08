@@ -23,6 +23,12 @@ func StartLoopbackPCM(_ context.Context, _ func([]byte) error) (*LoopbackPCMStre
 // Stop est sans effet hors Windows.
 func (s *LoopbackPCMStream) Stop() {}
 
+// Done retourne nil hors Windows.
+func (s *LoopbackPCMStream) Done() <-chan struct{} { return nil }
+
+// Err retourne nil hors Windows.
+func (s *LoopbackPCMStream) Err() error { return nil }
+
 // LiveAudioStreamer est un stub hors Windows.
 type LiveAudioStreamer struct{}
 
@@ -33,3 +39,9 @@ func StartLiveAudio(_ context.Context, _ func([]byte)) (*LiveAudioStreamer, erro
 
 // Stop est sans effet hors Windows.
 func (s *LiveAudioStreamer) Stop() {}
+
+// Done retourne nil hors Windows.
+func (s *LiveAudioStreamer) Done() <-chan struct{} { return nil }
+
+// Err retourne nil hors Windows.
+func (s *LiveAudioStreamer) Err() error { return nil }

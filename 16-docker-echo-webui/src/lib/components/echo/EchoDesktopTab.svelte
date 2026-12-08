@@ -46,6 +46,7 @@
 	let audioSupported = true;
 	let audioEnabled = false;
 	let audioEl: HTMLAudioElement | null = null;
+	let audioMediaSource: MediaSource | null = null;
 	let audioWs: WebSocket | null = null;
 	let audioBuffer: SourceBuffer | null = null;
 	let audioQueue: ArrayBuffer[] = [];
@@ -113,6 +114,7 @@
 			audioBuffer.onupdateend = audioBuffer.onerror = null;
 		}
 		audioBuffer = null;
+		audioMediaSource = null;
 		audioQueue = [];
 		audioQueuedBytes = 0;
 		if (audioEl) {
@@ -135,16 +137,21 @@
 	};
 
 	const appendAudio = () => {
-		if (!audioEl || !audioBuffer || audioBuffer.updating) return;
+		if (!audioEl || !audioBuffer || audioBuffer.updating || audioMediaSource?.readyState !== 'open') {
+			return;
+		}
 		try {
 			if (audioBuffer.buffered.length) {
 				const end = audioBuffer.buffered.end(audioBuffer.buffered.length - 1);
-				if (end - audioEl.currentTime > 0.25) {
-					audioEl.currentTime = end - 0.08;
+				if (end - audioEl.currentTime > 0.5) {
+					audioEl.currentTime = end - 0.18;
 				}
 				if (audioEl.currentTime - audioBuffer.buffered.start(0) > 10) {
 					audioBuffer.remove(0, audioEl.currentTime - 5);
 					return;
+				}
+				if (audioEl.paused && audioEnabled) {
+					void audioEl.play().catch(() => {});
 				}
 			}
 			const packet = audioQueue.shift();
@@ -176,13 +183,14 @@
 
 		try {
 			const source = new MediaSource();
+			audioMediaSource = source;
 			audioUrl = URL.createObjectURL(source);
 			current.src = audioUrl;
 			current.onerror = audioFailed;
 			source.addEventListener(
 				'sourceopen',
 				() => {
-					if (audioEl !== current) return;
+					if (audioEl !== current || audioMediaSource !== source) return;
 					try {
 						audioBuffer = source.addSourceBuffer(AUDIO_MIME);
 						audioBuffer.onupdateend = appendAudio;
@@ -205,7 +213,13 @@
 						};
 						audioWs.onclose = (ev) => {
 							if (audioEl !== current) return;
-							if (ev.code === 4023 || selectedDevice?.mode === 'local_only') {
+							if (
+								ev.code === 4023 ||
+								ev.code === 1000 ||
+								ev.code === 1001 ||
+								!selectedDevice?.online ||
+								selectedDevice.mode === 'local_only'
+							) {
 								stopAudio();
 								return;
 							}

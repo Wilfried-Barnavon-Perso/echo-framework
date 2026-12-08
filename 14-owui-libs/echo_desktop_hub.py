@@ -4,22 +4,22 @@
 """
 title: ECHO Desktop Hub
 author: ECHO Framework
-version: 6.41.3.1
+version: 6.41.3.3
 description: Hub WSS multiplexé in-memory pour les agents ECHO Remote Desktop (B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.3.3: Cache/rejeu init segment WebM audio + alignement Cluster, broadcast parallèle asyncio.gather, garde state_sync audio_unavailable.
+# 6.41.3.2: Aplatissement SSOT de la clé "result" des réponses rpc_res de l'agent Go dans send_rpc (image_base64 au premier niveau).
 # 6.41.3.1: Suppression du drop silencieux 0.25s sur send_bytes (garde 10s vidéo / 5s audio avec fermeture WS 1011 sur viewer bloqué).
 # 6.41.2.1: Envoi set_mode avant stream_stop/audio_stop en local_only pour prévenir les state_sync périmés.
 # 6.41.0.1: Bail exclusif bound_chat_id (423 desktop_bound_to_other_chat) et timeout non-bloquant 0.25s sur send_bytes vidéo/audio.
-# 6.39.6.1: Matrice 5 modes (local_only/4023, user_control HID), canal 0x03 fMP4 (<= 30 MiB), observe_clip/record_*, retrait capture_audio.
-# 6.38.2.1: Création du Hub WSS multiplexé in-memory (DesktopAgentSession, EchoDesktopHub, contrôle 3 modes).
 
 import asyncio
 from dataclasses import dataclass, field
 import json
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import uuid
 
 from echo_constants import (
@@ -48,6 +48,9 @@ from echo_constants import (
 
 DESKTOP_VIDEO_SEND_TIMEOUT_SEC = 10.0
 DESKTOP_AUDIO_SEND_TIMEOUT_SEC = 5.0
+_WEBM_EBML_MAGIC = b"\x1a\x45\xdf\xa3"
+_WEBM_CLUSTER_ID = b"\x1f\x43\xb6\x75"
+_WEBM_INIT_MAX_BYTES = 65536
 
 
 class DesktopOfflineError(Exception):
@@ -116,6 +119,10 @@ class DesktopAgentSession:
     last_heartbeat_at: float = field(default_factory=time.time)
     video_subscribers: Dict[str, Any] = field(default_factory=dict)
     audio_subscribers: Dict[str, Any] = field(default_factory=dict)
+    audio_init_segment: Optional[bytes] = None
+    _audio_init_buf: bytearray = field(default_factory=bytearray)
+    _audio_awaiting_cluster: Set[str] = field(default_factory=set)
+    _audio_confirmed_active: bool = False
     pending_rpcs: Dict[str, asyncio.Future] = field(default_factory=dict)
     pending_clip_buffers: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -161,13 +168,28 @@ class EchoDesktopHub:
         return 0
 
     @staticmethod
-    async def _close_subscribers(subscribers: Dict[str, Any]) -> None:
+    async def _close_subscribers(
+        subscribers: Dict[str, Any],
+        code: int = 1001,
+        reason: Optional[str] = None,
+    ) -> None:
         for _, sub_ws in list(subscribers.items()):
             try:
-                await sub_ws.close(code=1001)
+                if reason is not None:
+                    await sub_ws.close(code=code, reason=reason)
+                else:
+                    await sub_ws.close(code=code)
             except Exception:
                 pass
         subscribers.clear()
+
+    @staticmethod
+    def _reset_audio_stream_state(session: DesktopAgentSession) -> None:
+        """Réinitialise le cache d'initialisation WebM et l'état de confirmation audio."""
+        session.audio_init_segment = None
+        session._audio_init_buf.clear()
+        session._audio_awaiting_cluster.clear()
+        session._audio_confirmed_active = False
 
     @staticmethod
     def _fail_pending_rpcs(pending_rpcs: Dict[str, asyncio.Future], error_code: str) -> None:
@@ -204,6 +226,7 @@ class EchoDesktopHub:
             old.pending_clip_buffers.clear()
             await self._close_subscribers(old.video_subscribers)
             await self._close_subscribers(old.audio_subscribers)
+            self._reset_audio_stream_state(old)
             try:
                 await old.ws.close(code=4009, reason="replaced")
             except Exception:
@@ -250,6 +273,8 @@ class EchoDesktopHub:
         session.pending_clip_buffers.clear()
         await self._close_subscribers(session.video_subscribers)
         await self._close_subscribers(session.audio_subscribers)
+        session.audio_active = False
+        self._reset_audio_stream_state(session)
         return {
             "device_id": device_id,
             "online": False,
@@ -298,6 +323,68 @@ class EchoDesktopHub:
         async with session._send_lock:
             await session.ws.send_text(raw)
 
+    async def _broadcast_to_subscribers(
+        self,
+        session: DesktopAgentSession,
+        subscribers: Dict[str, Any],
+        payload: bytes,
+        timeout_sec: float,
+        close_reason: str,
+        stop_msg_type: str,
+        prepare_payload: Optional[Callable[[str, bytes], Optional[bytes]]] = None,
+        on_empty: Optional[Callable[[], None]] = None,
+    ) -> None:
+        """Diffuse un chunk binaire aux abonnés en parallèle, évince les lents et coupe si vide."""
+        had_subscribers = bool(subscribers)
+        if not had_subscribers:
+            return
+
+        targets: List[Tuple[str, Any, bytes]] = []
+        for sub_id, sub_ws in list(subscribers.items()):
+            chunk = prepare_payload(sub_id, payload) if prepare_payload is not None else payload
+            if chunk is not None:
+                targets.append((sub_id, sub_ws, chunk))
+
+        if targets:
+            results = await asyncio.gather(
+                *(
+                    asyncio.wait_for(sub_ws.send_bytes(chunk), timeout=timeout_sec)
+                    for _, sub_ws, chunk in targets
+                ),
+                return_exceptions=True,
+            )
+            for (sub_id, sub_ws, _), res in zip(targets, results):
+                if isinstance(res, Exception):
+                    subscribers.pop(sub_id, None)
+                    session._audio_awaiting_cluster.discard(sub_id)
+                    try:
+                        await sub_ws.close(code=1011, reason=close_reason)
+                    except Exception:
+                        pass
+
+        if had_subscribers and not subscribers:
+            if on_empty is not None:
+                on_empty()
+            try:
+                await self.send_agent_json(session, {"type": stop_msg_type})
+            except Exception:
+                pass
+
+    @staticmethod
+    def _prepare_audio_payload(
+        session: DesktopAgentSession,
+        sub_id: str,
+        payload: bytes,
+    ) -> Optional[bytes]:
+        """Aligne les abonnés audio ayant rejoint en cours de flux sur le prochain Cluster WebM."""
+        if sub_id not in session._audio_awaiting_cluster:
+            return payload
+        cluster_idx = payload.find(_WEBM_CLUSTER_ID)
+        if cluster_idx < 0:
+            return None
+        session._audio_awaiting_cluster.discard(sub_id)
+        return payload[cluster_idx:]
+
     async def handle_agent_binary(self, session: DesktopAgentSession, data: bytes) -> None:
         """Multiplexe les trames binaires vidéo (0x01), audio (0x02) et clips MP4 (0x03)."""
         if not data or len(data) < 2:
@@ -308,46 +395,51 @@ class EchoDesktopHub:
         if chan == DESKTOP_WS_CHAN_VIDEO:
             if session.mode not in DESKTOP_VIEWER_ALLOWED_MODES:
                 return
-            had_subscribers = bool(session.video_subscribers)
-            for sub_id, sub_ws in list(session.video_subscribers.items()):
-                try:
-                    await asyncio.wait_for(
-                        sub_ws.send_bytes(payload),
-                        timeout=DESKTOP_VIDEO_SEND_TIMEOUT_SEC,
-                    )
-                except Exception:
-                    session.video_subscribers.pop(sub_id, None)
-                    try:
-                        await sub_ws.close(code=1011, reason="slow_viewer")
-                    except Exception:
-                        pass
-            if had_subscribers and not session.video_subscribers:
-                try:
-                    await self.send_agent_json(session, {"type": "stream_stop"})
-                except Exception:
-                    pass
+            await self._broadcast_to_subscribers(
+                session=session,
+                subscribers=session.video_subscribers,
+                payload=payload,
+                timeout_sec=DESKTOP_VIDEO_SEND_TIMEOUT_SEC,
+                close_reason="slow_viewer",
+                stop_msg_type="stream_stop",
+            )
         elif chan == DESKTOP_WS_CHAN_AUDIO:
             if session.mode not in DESKTOP_VIEWER_ALLOWED_MODES:
                 return
-            had_subscribers = bool(session.audio_subscribers)
-            for sub_id, sub_ws in list(session.audio_subscribers.items()):
-                try:
-                    await asyncio.wait_for(
-                        sub_ws.send_bytes(payload),
-                        timeout=DESKTOP_AUDIO_SEND_TIMEOUT_SEC,
-                    )
-                except Exception:
-                    session.audio_subscribers.pop(sub_id, None)
-                    try:
-                        await sub_ws.close(code=1011, reason="slow_listener")
-                    except Exception:
-                        pass
-            if had_subscribers and not session.audio_subscribers:
+            if session.audio_init_segment is None:
+                if not session._audio_init_buf:
+                    ebml_pos = payload.find(_WEBM_EBML_MAGIC)
+                    if ebml_pos >= 0:
+                        session._audio_init_buf.extend(
+                            payload[ebml_pos : ebml_pos + _WEBM_INIT_MAX_BYTES]
+                        )
+                else:
+                    remaining = _WEBM_INIT_MAX_BYTES - len(session._audio_init_buf)
+                    if remaining > 0:
+                        session._audio_init_buf.extend(payload[:remaining])
+
+                if session._audio_init_buf:
+                    cluster_pos = session._audio_init_buf.find(_WEBM_CLUSTER_ID, 32)
+                    if cluster_pos >= 32:
+                        session.audio_init_segment = bytes(session._audio_init_buf[:cluster_pos])
+                        session._audio_init_buf.clear()
+                    elif len(session._audio_init_buf) >= _WEBM_INIT_MAX_BYTES:
+                        session._audio_init_buf.clear()
+
+            def _on_audio_empty() -> None:
                 session.audio_active = False
-                try:
-                    await self.send_agent_json(session, {"type": "audio_stop"})
-                except Exception:
-                    pass
+                self._reset_audio_stream_state(session)
+
+            await self._broadcast_to_subscribers(
+                session=session,
+                subscribers=session.audio_subscribers,
+                payload=payload,
+                timeout_sec=DESKTOP_AUDIO_SEND_TIMEOUT_SEC,
+                close_reason="slow_listener",
+                stop_msg_type="audio_stop",
+                prepare_payload=lambda sid, raw: self._prepare_audio_payload(session, sid, raw),
+                on_empty=_on_audio_empty,
+            )
         elif chan == DESKTOP_WS_CHAN_CLIP:
             if len(data) < 37:
                 return
@@ -396,7 +488,21 @@ class EchoDesktopHub:
             if isinstance(msg.get("active_encoder"), str):
                 session.active_encoder = msg["active_encoder"]
             if msg.get("audio_active") is not None:
-                session.audio_active = bool(msg["audio_active"])
+                next_audio_active = bool(msg["audio_active"])
+                was_confirmed = session._audio_confirmed_active
+                session.audio_active = next_audio_active
+                if next_audio_active:
+                    session._audio_confirmed_active = True
+                else:
+                    session._audio_confirmed_active = False
+                    has_audio_error = bool(str(msg.get("audio_error") or "").strip())
+                    if session.audio_subscribers and (has_audio_error or was_confirmed):
+                        await self._close_subscribers(
+                            session.audio_subscribers,
+                            code=1011,
+                            reason="audio_unavailable",
+                        )
+                        self._reset_audio_stream_state(session)
             return session.to_live_dict()
         if mtype == "rpc_res":
             req_id = str(msg.get("req_id") or "")
@@ -456,10 +562,38 @@ class EchoDesktopHub:
         if session.mode not in DESKTOP_VIEWER_ALLOWED_MODES:
             raise DesktopAccessDeniedError("desktop_local_only", "Le poste est en mode Local Only.", 423)
         was_empty = len(session.audio_subscribers) == 0
-        session.audio_subscribers[sub_id] = ws
         if was_empty:
+            self._reset_audio_stream_state(session)
+            session.audio_subscribers[sub_id] = ws
             session.audio_active = True
             await self.send_agent_json(session, {"type": "audio_start"})
+            return
+
+        if session.audio_init_segment is not None:
+            try:
+                await asyncio.wait_for(
+                    ws.send_bytes(session.audio_init_segment),
+                    timeout=DESKTOP_AUDIO_SEND_TIMEOUT_SEC,
+                )
+            except Exception:
+                session.audio_subscribers.pop(sub_id, None)
+                session._audio_awaiting_cluster.discard(sub_id)
+                try:
+                    await ws.close(code=1011, reason="slow_listener")
+                except Exception:
+                    pass
+                return
+            if session.mode not in DESKTOP_VIEWER_ALLOWED_MODES:
+                raise DesktopAccessDeniedError("desktop_local_only", "Le poste est en mode Local Only.", 423)
+            if not session.audio_subscribers:
+                self._reset_audio_stream_state(session)
+                session.audio_subscribers[sub_id] = ws
+                session.audio_active = True
+                await self.send_agent_json(session, {"type": "audio_start"})
+                return
+            session._audio_awaiting_cluster.add(sub_id)
+
+        session.audio_subscribers[sub_id] = ws
 
     async def unsubscribe_audio(self, user_id: str, device_id: str, sub_id: str) -> None:
         """Désabonne un flux audio UI et coupe la capture agent si plus aucun auditeur."""
@@ -468,8 +602,10 @@ class EchoDesktopHub:
             return
         was_non_empty = bool(session.audio_subscribers)
         session.audio_subscribers.pop(sub_id, None)
+        session._audio_awaiting_cluster.discard(sub_id)
         if was_non_empty and not session.audio_subscribers:
             session.audio_active = False
+            self._reset_audio_stream_state(session)
             try:
                 await self.send_agent_json(session, {"type": "audio_stop"})
             except Exception:
@@ -513,19 +649,18 @@ class EchoDesktopHub:
         if mode == DESKTOP_MODE_LOCAL_ONLY:
             had_video = bool(session.video_subscribers)
             had_audio = bool(session.audio_subscribers) or session.audio_active
-            for sub_ws in list(session.video_subscribers.values()):
-                try:
-                    await sub_ws.close(code=4023, reason="desktop_local_only")
-                except Exception:
-                    pass
-            session.video_subscribers.clear()
-            for sub_ws in list(session.audio_subscribers.values()):
-                try:
-                    await sub_ws.close(code=4023, reason="desktop_local_only")
-                except Exception:
-                    pass
-            session.audio_subscribers.clear()
+            await self._close_subscribers(
+                session.video_subscribers,
+                code=4023,
+                reason="desktop_local_only",
+            )
+            await self._close_subscribers(
+                session.audio_subscribers,
+                code=4023,
+                reason="desktop_local_only",
+            )
             session.audio_active = False
+            self._reset_audio_stream_state(session)
             for entry in session.pending_clip_buffers.values():
                 buf = entry.get("buf")
                 if isinstance(buf, bytearray):
@@ -668,6 +803,11 @@ class EchoDesktopHub:
             entry = session.pending_clip_buffers.pop(req_id, None)
             if res is None and entry is not None:
                 entry["buf"].clear()
+
+        # Aplatissement SSOT : l'agent Go encapsule les données utiles sous "result"
+        if isinstance(res, dict) and isinstance(res.get("result"), dict):
+            for k, v in res.pop("result").items():
+                res.setdefault(k, v)
 
         if isinstance(res, dict) and res.get("ok") and entry is not None:
             if entry.get("overflow"):

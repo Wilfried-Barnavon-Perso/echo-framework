@@ -10,10 +10,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os/exec"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -27,8 +29,16 @@ import (
 )
 
 const (
-	waveFormatIEEEFloat  = 0x0003
-	waveFormatExtensible = 0xFFFE
+	waveFormatIEEEFloat       = 0x0003
+	waveFormatExtensible      = 0xFFFE
+	comSFalse                 = 0x00000001
+	rpcEChangedMode           = 0x80010106
+	audclntEDeviceInvalidated = 0x88890004
+	silenceTickInterval       = 20 * time.Millisecond
+	maxSilenceCatchupFrames   = 3
+	ffmpegStderrMaxBytes      = 8 * 1024
+	wasapiReopenAttempts      = 10
+	wasapiReopenDelay         = 200 * time.Millisecond
 )
 
 type wasapiLoopback struct {
@@ -57,8 +67,10 @@ func openWASAPILoopback() (*wasapiLoopback, error) {
 
 	var mmd *wca.IMMDevice
 	if err := mmde.GetDefaultAudioEndpoint(wca.ERender, wca.EConsole, &mmd); err != nil {
-		mmde.Release()
-		return nil, fmt.Errorf("GetDefaultAudioEndpoint: %w", err)
+		if errMM := mmde.GetDefaultAudioEndpoint(wca.ERender, wca.EMultimedia, &mmd); errMM != nil {
+			mmde.Release()
+			return nil, fmt.Errorf("GetDefaultAudioEndpoint: %w", err)
+		}
 	}
 
 	var ac *wca.IAudioClient
@@ -158,43 +170,111 @@ func (l *wasapiLoopback) decodePacket(data *byte, frames uint32, flags uint32) [
 	if totalSamples <= 0 {
 		return nil
 	}
-	out := make([]float32, totalSamples)
 	if (flags&wca.AUDCLNT_BUFFERFLAGS_SILENT) != 0 || data == nil {
-		return out
+		return make([]float32, totalSamples)
 	}
 
 	bytesPerSample := l.bits / 8
 	if bytesPerSample <= 0 {
-		return out
+		return make([]float32, totalSamples)
 	}
 	raw := unsafe.Slice(data, totalSamples*bytesPerSample)
-	if l.isFloat && l.bits == 32 {
-		for i := 0; i < totalSamples; i++ {
-			bits := binary.LittleEndian.Uint32(raw[i*4 : i*4+4])
-			out[i] = math.Float32frombits(bits)
-		}
-		return out
+	decoded := decodePCMSamples(raw, l.channels, l.bits, l.isFloat)
+	if len(decoded) == 0 {
+		return make([]float32, totalSamples)
 	}
-	if l.bits == 16 {
-		for i := 0; i < totalSamples; i++ {
-			s := int16(binary.LittleEndian.Uint16(raw[i*2 : i*2+2]))
-			out[i] = float32(s) / 32768.0
-		}
-		return out
+	return decoded
+}
+
+func initCOMForThread() (bool, error) {
+	err := ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED)
+	if err == nil {
+		return true, nil
 	}
-	if l.bits == 32 {
-		for i := 0; i < totalSamples; i++ {
-			s := int32(binary.LittleEndian.Uint32(raw[i*4 : i*4+4]))
-			out[i] = float32(float64(s) / 2147483648.0)
+	var oleErr *ole.OleError
+	if errors.As(err, &oleErr) {
+		switch uint32(oleErr.Code()) {
+		case comSFalse:
+			// Déjà initialisé en MTA sur ce thread : décrément requis au exit.
+			return true, nil
+		case rpcEChangedMode:
+			// Déjà initialisé en STA sur ce thread : COM utilisable sans CoUninitialize.
+			return false, nil
 		}
 	}
-	return out
+	return false, fmt.Errorf("CoInitializeEx: %w", err)
+}
+
+func isDeviceInvalidated(err error) bool {
+	var oleErr *ole.OleError
+	if errors.As(err, &oleErr) {
+		return uint32(oleErr.Code()) == audclntEDeviceInvalidated
+	}
+	return false
+}
+
+func reopenWASAPILoopback(ctx context.Context, expectedSR, expectedCh int) (*wasapiLoopback, error) {
+	var lastErr error
+	for attempt := 0; attempt < wasapiReopenAttempts; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(wasapiReopenDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		newLB, err := openWASAPILoopback()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if newLB.sampleRate != expectedSR || newLB.channels != expectedCh {
+			sr, ch := newLB.sampleRate, newLB.channels
+			newLB.close()
+			return nil, fmt.Errorf("WASAPI audio format changed (%dHz/%dch -> %dHz/%dch)", expectedSR, expectedCh, sr, ch)
+		}
+		return newLB, nil
+	}
+	return nil, fmt.Errorf("WASAPI device invalidated and reopen failed: %w", lastErr)
 }
 
 // LoopbackPCMStream gère le flux continu d'échantillons PCM float32 (f32le) capturé via WASAPI loopback.
 type LoopbackPCMStream struct {
 	cancel context.CancelFunc
 	doneCh chan struct{}
+	mu     sync.Mutex
+	err    error
+}
+
+func (s *LoopbackPCMStream) setErr(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.err == nil {
+		s.err = err
+	}
+	s.mu.Unlock()
+}
+
+// Done retourne un canal fermé lorsque la capture PCM WASAPI se termine.
+func (s *LoopbackPCMStream) Done() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.doneCh
+}
+
+// Err retourne l'erreur éventuelle ayant interrompu la capture PCM WASAPI.
+func (s *LoopbackPCMStream) Err() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
 }
 
 // StartLoopbackPCM démarre la capture WASAPI loopback et invoque onPCM avec des tampons f32le.
@@ -205,6 +285,7 @@ func StartLoopbackPCM(ctx context.Context, onPCM func(pcmBytes []byte) error) (*
 
 	runCtx, cancel := context.WithCancel(ctx)
 	doneCh := make(chan struct{})
+	stream := &LoopbackPCMStream{cancel: cancel, doneCh: doneCh}
 	type initResult struct {
 		sampleRate int
 		channels   int
@@ -213,42 +294,58 @@ func StartLoopbackPCM(ctx context.Context, onPCM func(pcmBytes []byte) error) (*
 	initCh := make(chan initResult, 1)
 
 	go func() {
-		defer close(doneCh)
+		var loopErr error
+		defer func() {
+			if loopErr != nil && runCtx.Err() == nil {
+				stream.setErr(loopErr)
+			}
+			close(doneCh)
+		}()
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 
-		if err := ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED); err != nil {
-			initCh <- initResult{err: fmt.Errorf("CoInitializeEx: %w", err)}
+		needUninit, err := initCOMForThread()
+		if err != nil {
+			initCh <- initResult{err: err}
 			return
 		}
-		defer ole.CoUninitialize()
+		if needUninit {
+			defer ole.CoUninitialize()
+		}
 
 		lb, err := openWASAPILoopback()
 		if err != nil {
 			initCh <- initResult{err: err}
 			return
 		}
-		defer lb.close()
+		defer func() {
+			if lb != nil {
+				lb.close()
+			}
+		}()
 
 		if lb.sampleRate <= 0 || lb.channels <= 0 {
 			initCh <- initResult{err: errors.New("invalid WASAPI audio format")}
 			return
 		}
 
+		expectedSR := lb.sampleRate
+		expectedCh := lb.channels
+
 		initCh <- initResult{
-			sampleRate: lb.sampleRate,
-			channels:   lb.channels,
+			sampleRate: expectedSR,
+			channels:   expectedCh,
 		}
 
-		ticker := time.NewTicker(20 * time.Millisecond)
+		ticker := time.NewTicker(silenceTickInterval)
 		defer ticker.Stop()
 
-		silenceFrames := lb.sampleRate / 50 // 20 ms de silence f32le
+		silenceFrames := expectedSR / 50 // 20 ms de silence f32le
 		if silenceFrames < 1 {
 			silenceFrames = 320
 		}
-		silenceBytes := make([]byte, silenceFrames*lb.channels*4)
-		lastDataAt := time.Now()
+		silenceBytes := make([]byte, silenceFrames*expectedCh*4)
+		nextSilenceAt := time.Now().Add(silenceTickInterval)
 
 		for {
 			select {
@@ -260,18 +357,43 @@ func StartLoopbackPCM(ctx context.Context, onPCM func(pcmBytes []byte) error) (*
 			gotPacket := false
 			for {
 				var packetLen uint32
-				if err := lb.acc.GetNextPacketSize(&packetLen); err != nil || packetLen == 0 {
+				if err := lb.acc.GetNextPacketSize(&packetLen); err != nil {
+					if isDeviceInvalidated(err) {
+						lb.close()
+						lb = nil
+						newLB, reopenErr := reopenWASAPILoopback(runCtx, expectedSR, expectedCh)
+						if reopenErr != nil {
+							loopErr = reopenErr
+							return
+						}
+						lb = newLB
+						nextSilenceAt = time.Now().Add(silenceTickInterval)
+					}
+					break
+				}
+				if packetLen == 0 {
 					break
 				}
 				var data *byte
 				var framesToRead uint32
 				var flags uint32
 				if err := lb.acc.GetBuffer(&data, &framesToRead, &flags, nil, nil); err != nil {
+					if isDeviceInvalidated(err) {
+						lb.close()
+						lb = nil
+						newLB, reopenErr := reopenWASAPILoopback(runCtx, expectedSR, expectedCh)
+						if reopenErr != nil {
+							loopErr = reopenErr
+							return
+						}
+						lb = newLB
+						nextSilenceAt = time.Now().Add(silenceTickInterval)
+					}
 					break
 				}
 				if framesToRead > 0 {
 					gotPacket = true
-					lastDataAt = time.Now()
+					nextSilenceAt = time.Now().Add(silenceTickInterval)
 					samples := lb.decodePacket(data, framesToRead, flags)
 					_ = lb.acc.ReleaseBuffer(framesToRead)
 
@@ -280,6 +402,7 @@ func StartLoopbackPCM(ctx context.Context, onPCM func(pcmBytes []byte) error) (*
 						binary.LittleEndian.PutUint32(raw[i*4:i*4+4], math.Float32bits(f))
 					}
 					if err := onPCM(raw); err != nil {
+						loopErr = err
 						return
 					}
 				} else {
@@ -287,11 +410,20 @@ func StartLoopbackPCM(ctx context.Context, onPCM func(pcmBytes []byte) error) (*
 				}
 			}
 
-			if !gotPacket && time.Since(lastDataAt) >= 20*time.Millisecond {
-				if err := onPCM(silenceBytes); err != nil {
-					return
+			if !gotPacket {
+				now := time.Now()
+				sent := 0
+				for !now.Before(nextSilenceAt) && sent < maxSilenceCatchupFrames {
+					if err := onPCM(silenceBytes); err != nil {
+						loopErr = err
+						return
+					}
+					nextSilenceAt = nextSilenceAt.Add(silenceTickInterval)
+					sent++
 				}
-				lastDataAt = time.Now()
+				if sent == maxSilenceCatchupFrames && !now.Before(nextSilenceAt) {
+					nextSilenceAt = now.Add(silenceTickInterval)
+				}
 			}
 		}
 	}()
@@ -302,7 +434,7 @@ func StartLoopbackPCM(ctx context.Context, onPCM func(pcmBytes []byte) error) (*
 		<-doneCh
 		return nil, 0, 0, res.err
 	}
-	return &LoopbackPCMStream{cancel: cancel, doneCh: doneCh}, res.sampleRate, res.channels, nil
+	return stream, res.sampleRate, res.channels, nil
 }
 
 // Stop interrompt proprement la capture PCM WASAPI et attend la fin de la goroutine COM.
@@ -320,8 +452,40 @@ func (s *LoopbackPCMStream) Stop() {
 
 // LiveAudioStreamer diffuse l'audio loopback WASAPI encodé en WebM/Opus via ffmpeg.
 type LiveAudioStreamer struct {
-	cancel context.CancelFunc
-	doneCh chan struct{}
+	cancel  context.CancelFunc
+	doneCh  chan struct{}
+	stopped atomic.Bool
+	mu      sync.Mutex
+	err     error
+}
+
+func (s *LiveAudioStreamer) setErr(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.err == nil {
+		s.err = err
+	}
+	s.mu.Unlock()
+}
+
+// Done retourne un canal fermé à la terminaison complète du flux audio live.
+func (s *LiveAudioStreamer) Done() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.doneCh
+}
+
+// Err retourne l'erreur éventuelle ayant interrompu le flux audio live.
+func (s *LiveAudioStreamer) Err() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
 }
 
 // StartLiveAudio démarre le streaming audio continu préfixé par ChanAudio (0x02).
@@ -351,8 +515,7 @@ func StartLiveAudio(ctx context.Context, onChunk func([]byte)) (*LiveAudioStream
 		return nil, err
 	}
 
-	cmd := exec.CommandContext(
-		runCtx,
+	cmd := exec.Command(
 		ffmpegPath,
 		"-hide_banner",
 		"-loglevel", "error",
@@ -376,6 +539,8 @@ func StartLiveAudio(ctx context.Context, onChunk func([]byte)) (*LiveAudioStream
 		"pipe:1",
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	stderrBuf := newBoundedBuffer(ffmpegStderrMaxBytes)
+	cmd.Stderr = stderrBuf
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -392,12 +557,14 @@ func StartLiveAudio(ctx context.Context, onChunk func([]byte)) (*LiveAudioStream
 	}
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
+		_ = stdout.Close()
 		cancel()
 		pcmStream.Stop()
 		return nil, err
 	}
 
 	doneCh := make(chan struct{})
+	streamer := &LiveAudioStreamer{cancel: cancel, doneCh: doneCh}
 	var closeStdinOnce sync.Once
 	closeStdin := func() {
 		closeStdinOnce.Do(func() {
@@ -408,20 +575,37 @@ func StartLiveAudio(ctx context.Context, onChunk func([]byte)) (*LiveAudioStream
 	var ioWG sync.WaitGroup
 	ioWG.Add(2)
 
-	// Lecture stdout WebM/Opus -> onChunk préfixé par ChanAudio.
+	// Surveillance d'un arrêt prématuré de la capture WASAPI (changement de format ou perte périphérique).
+	go func() {
+		select {
+		case <-pcmStream.Done():
+			if pErr := pcmStream.Err(); pErr != nil {
+				streamer.setErr(pErr)
+			} else if !streamer.stopped.Load() && ctx.Err() == nil {
+				streamer.setErr(errors.New("WASAPI loopback stream ended unexpectedly"))
+			}
+			cancel()
+		case <-runCtx.Done():
+		}
+	}()
+
+	// Lecture stdout WebM/Opus -> onChunk préfixé par ChanAudio (stdout fermé par cmd.Wait() après ioWG).
 	go func() {
 		defer ioWG.Done()
-		defer stdout.Close()
 		buf := make([]byte, 16*1024)
 		for {
-			n, err := stdout.Read(buf)
+			n, readErr := stdout.Read(buf)
 			if n > 0 && onChunk != nil {
 				pkt := make([]byte, 1+n)
 				pkt[0] = config.ChanAudio
 				copy(pkt[1:], buf[:n])
 				onChunk(pkt)
 			}
-			if err != nil {
+			if readErr != nil {
+				if readErr != io.EOF && !streamer.stopped.Load() && ctx.Err() == nil {
+					streamer.setErr(fmt.Errorf("ffmpeg stdout read: %w", readErr))
+				}
+				cancel()
 				return
 			}
 		}
@@ -436,7 +620,10 @@ func StartLiveAudio(ctx context.Context, onChunk func([]byte)) (*LiveAudioStream
 			case <-runCtx.Done():
 				return
 			case raw := <-pcmCh:
-				if _, err := stdin.Write(raw); err != nil {
+				if _, writeErr := stdin.Write(raw); writeErr != nil {
+					if !streamer.stopped.Load() && ctx.Err() == nil {
+						streamer.setErr(fmt.Errorf("ffmpeg stdin write: %w", writeErr))
+					}
 					cancel()
 					return
 				}
@@ -449,23 +636,37 @@ func StartLiveAudio(ctx context.Context, onChunk func([]byte)) (*LiveAudioStream
 		<-runCtx.Done()
 		pcmStream.Stop()
 		closeStdin()
-		if cmd.Process != nil {
-			waitDone := make(chan struct{})
-			go func() {
-				_ = cmd.Wait()
-				close(waitDone)
-			}()
-			select {
-			case <-waitDone:
-			case <-time.After(2 * time.Second):
+
+		ioDone := make(chan struct{})
+		go func() {
+			ioWG.Wait()
+			close(ioDone)
+		}()
+
+		select {
+		case <-ioDone:
+		case <-time.After(2 * time.Second):
+			if cmd.Process != nil {
 				_ = cmd.Process.Kill()
-				<-waitDone
+			}
+			<-ioDone
+		}
+
+		waitErr := cmd.Wait()
+		if !streamer.stopped.Load() && ctx.Err() == nil {
+			if waitErr != nil {
+				if errMsg := stderrBuf.String(); errMsg != "" {
+					streamer.setErr(fmt.Errorf("ffmpeg audio exited: %w (%s)", waitErr, errMsg))
+				} else {
+					streamer.setErr(fmt.Errorf("ffmpeg audio exited: %w", waitErr))
+				}
+			} else if streamer.Err() == nil {
+				streamer.setErr(errors.New("ffmpeg audio exited unexpectedly"))
 			}
 		}
-		ioWG.Wait()
 	}()
 
-	return &LiveAudioStreamer{cancel: cancel, doneCh: doneCh}, nil
+	return streamer, nil
 }
 
 // Stop interrompt proprement la capture audio live.
@@ -473,6 +674,7 @@ func (s *LiveAudioStreamer) Stop() {
 	if s == nil {
 		return
 	}
+	s.stopped.Store(true)
 	if s.cancel != nil {
 		s.cancel()
 	}

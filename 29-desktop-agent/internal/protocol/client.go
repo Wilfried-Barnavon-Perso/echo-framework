@@ -60,6 +60,14 @@ type AudioStream interface {
 	Stop()
 }
 
+type audioDoneStream interface {
+	Done() <-chan struct{}
+}
+
+type audioErrStream interface {
+	Err() error
+}
+
 // Backend découple l'accès OS (écran, encodeurs, audio, HID) pour les tests multi-OS.
 type Backend interface {
 	ListMonitors() ([]capture.MonitorInfo, error)
@@ -235,9 +243,14 @@ type Client struct {
 	monitors     []capture.MonitorInfo
 	encoders     []string
 	activeEnc    string
-	audioActive  bool
-	conn         *wsConn
-	audioStream  AudioStream
+	audioActive        bool
+	audioMu            sync.Mutex
+	audioGen           uint64
+	audioStreamGen     uint64
+	audioCancel        context.CancelFunc
+	audioErr           string
+	conn               *wsConn
+	audioStream        AudioStream
 	video        *videoCtrlState
 	wakeCh       chan struct{}
 	reconnectCh  chan struct{}
@@ -608,6 +621,7 @@ func (c *Client) runOnce(ctx context.Context, creds credentials.StoredCredential
 		c.handleServerMessage(sessionCtx, conn, msg)
 	}
 
+	cancelSession()
 	c.stopVideoStream()
 	c.stopAudioStream()
 	c.backend.AbortClipRecording()
@@ -620,6 +634,7 @@ func (c *Client) runOnce(ctx context.Context, creds credentials.StoredCredential
 	c.connected = false
 	c.activeEnc = ""
 	c.audioActive = false
+	c.audioErr = ""
 	c.mu.Unlock()
 
 	conn.Close()
@@ -646,6 +661,12 @@ func (c *Client) sendStateSync(source string) {
 		"active_encoder": c.activeEnc,
 		"audio_active":   c.audioActive,
 		"source":         source,
+	}
+	if c.audioErr != "" {
+		payload["audio_error"] = c.audioErr
+		if conn != nil {
+			c.audioErr = ""
+		}
 	}
 	c.mu.Unlock()
 	if conn != nil {
@@ -771,15 +792,33 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 		}
 
 	case "audio_start":
-		if !config.AllowsViewerStream(c.currentMode()) {
+		c.mu.Lock()
+		allowed := config.AllowsViewerStream(c.mode)
+		var gen uint64
+		if allowed {
+			c.audioGen++
+			gen = c.audioGen
+		}
+		c.mu.Unlock()
+		if !allowed {
 			return
 		}
-		c.startAudioStream(ctx, conn)
+		go c.startAudioStream(ctx, conn, gen)
 
 	case "audio_stop":
-		c.stopAudioStream()
-		c.sendStateSync("remote")
-		c.notifyStatus()
+		c.mu.Lock()
+		c.audioGen++
+		stopGen := c.audioGen
+		cancel := c.audioCancel
+		c.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		go func() {
+			c.stopAudioStreamBefore(stopGen)
+			c.sendStateSync("remote")
+			c.notifyStatus()
+		}()
 
 	case "set_mode":
 		raw, _ := msg["mode"].(string)
@@ -965,33 +1004,187 @@ func (c *Client) stopVideoStream() {
 	}
 }
 
-func (c *Client) startAudioStream(ctx context.Context, conn *wsConn) {
-	c.stopAudioStream()
+func (c *Client) startAudioStream(ctx context.Context, conn *wsConn, gen uint64) {
+	c.audioMu.Lock()
+	defer c.audioMu.Unlock()
 
-	stream, err := c.backend.StartLiveAudio(ctx, func(pkt []byte) {
-		_ = conn.WriteBinary(pkt)
-	})
 	c.mu.Lock()
-	if err == nil && stream != nil {
-		c.audioStream = stream
-		c.audioActive = true
-	} else {
-		c.audioActive = false
+	if !c.connected || c.conn != conn || c.audioGen != gen || !config.AllowsViewerStream(c.mode) {
+		c.mu.Unlock()
+		return
 	}
+	prevStream := c.audioStream
+	prevCancel := c.audioCancel
+	c.audioStream = nil
+	c.audioStreamGen = 0
+	c.audioActive = false
+	c.audioErr = ""
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	c.audioCancel = streamCancel
 	c.mu.Unlock()
+
+	if prevCancel != nil {
+		prevCancel()
+	}
+	if prevStream != nil {
+		prevStream.Stop()
+	}
+
+	var writeFailOnce sync.Once
+	stream, err := c.backend.StartLiveAudio(streamCtx, func(pkt []byte) {
+		if streamCtx.Err() != nil {
+			return
+		}
+		if writeErr := conn.WriteBinary(pkt); writeErr != nil {
+			writeFailOnce.Do(func() {
+				go c.stopAudioStreamIfGen(gen, writeErr.Error())
+			})
+		}
+	})
+
+	c.mu.Lock()
+	stillValid := c.connected && c.conn == conn && c.audioGen == gen && config.AllowsViewerStream(c.mode)
+	if !stillValid {
+		if c.audioGen == gen {
+			c.audioCancel = nil
+		}
+		c.mu.Unlock()
+		streamCancel()
+		if stream != nil {
+			stream.Stop()
+		}
+		return
+	}
+	if err != nil || stream == nil {
+		c.audioStream = nil
+		c.audioStreamGen = 0
+		c.audioActive = false
+		c.audioCancel = nil
+		if err != nil {
+			c.audioErr = err.Error()
+		} else {
+			c.audioErr = "audio_stream_start_failed"
+		}
+		c.mu.Unlock()
+		streamCancel()
+		c.sendStateSync("remote")
+		c.notifyStatus()
+		return
+	}
+
+	c.audioStream = stream
+	c.audioStreamGen = gen
+	c.audioActive = true
+	c.audioErr = ""
+	c.mu.Unlock()
+
 	c.sendStateSync("remote")
 	c.notifyStatus()
+
+	if ds, ok := stream.(audioDoneStream); ok {
+		if doneCh := ds.Done(); doneCh != nil {
+			go func(s AudioStream, sc context.CancelFunc, ch <-chan struct{}) {
+				select {
+				case <-ch:
+					sc()
+					c.mu.Lock()
+					stillActive := c.audioStream == s
+					if stillActive {
+						c.audioStream = nil
+						c.audioStreamGen = 0
+						c.audioActive = false
+						c.audioCancel = nil
+						c.audioGen++
+						if es, ok := s.(audioErrStream); ok {
+							if sErr := es.Err(); sErr != nil {
+								c.audioErr = sErr.Error()
+							} else {
+								c.audioErr = "audio_stream_ended"
+							}
+						} else {
+							c.audioErr = "audio_stream_ended"
+						}
+					}
+					c.mu.Unlock()
+					if stillActive {
+						c.sendStateSync("remote")
+						c.notifyStatus()
+					}
+				case <-streamCtx.Done():
+				}
+			}(stream, streamCancel, doneCh)
+		}
+	}
 }
 
 func (c *Client) stopAudioStream() {
 	c.mu.Lock()
+	c.audioGen++
+	cancel := c.audioCancel
+	c.audioCancel = nil
 	stream := c.audioStream
 	c.audioStream = nil
+	c.audioStreamGen = 0
 	c.audioActive = false
+	c.audioErr = ""
 	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	if stream != nil {
 		stream.Stop()
 	}
+}
+
+func (c *Client) stopAudioStreamBefore(stopGen uint64) {
+	c.mu.Lock()
+	var stream AudioStream
+	var cancel context.CancelFunc
+	if c.audioStream != nil && c.audioStreamGen < stopGen {
+		stream = c.audioStream
+		c.audioStream = nil
+		c.audioStreamGen = 0
+		c.audioActive = false
+		c.audioErr = ""
+		cancel = c.audioCancel
+		c.audioCancel = nil
+	} else if c.audioGen <= stopGen {
+		c.audioErr = ""
+		cancel = c.audioCancel
+		c.audioCancel = nil
+	}
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if stream != nil {
+		stream.Stop()
+	}
+}
+
+func (c *Client) stopAudioStreamIfGen(gen uint64, errMsg string) {
+	c.mu.Lock()
+	if c.audioGen != gen {
+		c.mu.Unlock()
+		return
+	}
+	c.audioGen++
+	cancel := c.audioCancel
+	c.audioCancel = nil
+	stream := c.audioStream
+	c.audioStream = nil
+	c.audioStreamGen = 0
+	c.audioActive = false
+	c.audioErr = errMsg
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if stream != nil {
+		stream.Stop()
+	}
+	c.sendStateSync("remote")
+	c.notifyStatus()
 }
 
 func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any) {

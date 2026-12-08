@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +43,7 @@ type mockBackend struct {
 	captureCalls    int
 	clipPayload     []byte
 	recordingActive bool
+	startLiveAudio  func(ctx context.Context, onChunk func([]byte)) (AudioStream, error)
 }
 
 func (m *mockBackend) ListMonitors() ([]capture.MonitorInfo, error) {
@@ -64,10 +67,14 @@ func (m *mockBackend) NewVideoStreamer(encoders []string, preferH264 bool, onH26
 	return video.NewStreamEncoder(encoders, preferH264, onH264)
 }
 
-func (m *mockBackend) StartLiveAudio(_ context.Context, _ func([]byte)) (AudioStream, error) {
+func (m *mockBackend) StartLiveAudio(ctx context.Context, onChunk func([]byte)) (AudioStream, error) {
 	m.mu.Lock()
 	m.liveAudioCalls++
+	fn := m.startLiveAudio
 	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, onChunk)
+	}
 	return &mockAudioStream{}, nil
 }
 
@@ -988,5 +995,255 @@ func TestStateSyncIncludesSource(t *testing.T) {
 	case <-doneServer:
 	case <-time.After(4 * time.Second):
 		t.Fatalf("timeout waiting for local state_sync assertions")
+	}
+}
+
+type controllableAudioStream struct {
+	stopCalls atomic.Int32
+	stoppedCh chan struct{}
+	stopOnce  sync.Once
+	doneCh    chan struct{}
+	err       error
+}
+
+func (s *controllableAudioStream) Stop() {
+	s.stopCalls.Add(1)
+	s.stopOnce.Do(func() {
+		if s.stoppedCh != nil {
+			close(s.stoppedCh)
+		}
+	})
+}
+
+func (s *controllableAudioStream) Done() <-chan struct{} {
+	return s.doneCh
+}
+
+func (s *controllableAudioStream) Err() error {
+	return s.err
+}
+
+func TestAudioStartAbortedOnLocalOnlyDuringSlowStart(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverErr := make(chan error, 1)
+	doneServer := make(chan struct{})
+
+	audioStarted := make(chan struct{})
+	releaseAudioStart := make(chan struct{})
+	streamStopped := make(chan struct{})
+	stream := &controllableAudioStream{
+		stoppedCh: streamStopped,
+		doneCh:    make(chan struct{}),
+	}
+
+	backend := &mockBackend{
+		startLiveAudio: func(_ context.Context, _ func([]byte)) (AudioStream, error) {
+			close(audioStarted)
+			<-releaseAudioStart
+			return stream, nil
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+
+		// Passe en user_view pour autoriser audio_start.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeUserView})
+		var syncUV map[string]any
+		if err := conn.ReadJSON(&syncUV); err != nil || syncUV["mode"] != config.ModeUserView {
+			serverErr <- errors.New("expected user_view state_sync")
+			return
+		}
+
+		// Démarre audio_start lent, attend qu'il entre dans StartLiveAudio puis bascule en local_only.
+		_ = conn.WriteJSON(map[string]any{"type": "audio_start"})
+		select {
+		case <-audioStarted:
+		case <-time.After(3 * time.Second):
+			serverErr <- errors.New("timeout waiting for slow StartLiveAudio")
+			return
+		}
+
+		// Pendant que StartLiveAudio est bloqué, ReadMessage() doit rester réactif et traiter set_mode local_only immédiatement.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeLocalOnly})
+		_ = conn.SetReadDeadline(time.Now().Add(1 * time.Second))
+		var syncLocal map[string]any
+		if err := conn.ReadJSON(&syncLocal); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.SetReadDeadline(time.Time{})
+		if syncLocal["mode"] != config.ModeLocalOnly || syncLocal["audio_active"] != false {
+			t.Errorf("expected immediate local_only sync with audio_active=false, got %+v", syncLocal)
+		}
+
+		// Débloque StartLiveAudio : le flux doit être stoppé immédiatement et aucun audio_active=true ne doit être émis.
+		close(releaseAudioStart)
+		select {
+		case <-streamStopped:
+		case <-time.After(3 * time.Second):
+			serverErr <- errors.New("expected stream.Stop() called immediately after slow StartLiveAudio")
+			return
+		}
+
+		_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		var unexpected map[string]any
+		if err := conn.ReadJSON(&unexpected); err == nil {
+			t.Errorf("unexpected state_sync after aborted slow audio_start: %+v", unexpected)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", backend)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-doneServer:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timeout waiting for slow audio_start abort test")
+	}
+
+	if client.Status().AudioActive {
+		t.Fatalf("expected AudioActive == false after local_only abort")
+	}
+	if stream.stopCalls.Load() < 1 {
+		t.Fatalf("expected stream.Stop() called at least once, got %d", stream.stopCalls.Load())
+	}
+}
+
+func TestAudioStreamPrematureDoneAndStartErrorEmitStateSync(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverErr := make(chan error, 1)
+	doneServer := make(chan struct{})
+
+	prematureDone := make(chan struct{})
+	stream := &controllableAudioStream{
+		doneCh: prematureDone,
+		err:    errors.New("wasapi device lost"),
+	}
+	var attempt atomic.Int32
+
+	backend := &mockBackend{
+		startLiveAudio: func(_ context.Context, _ func([]byte)) (AudioStream, error) {
+			if attempt.Add(1) == 1 {
+				return stream, nil
+			}
+			return nil, errors.New("ffmpeg unavailable")
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeUserView})
+		var syncUV map[string]any
+		if err := conn.ReadJSON(&syncUV); err != nil {
+			serverErr <- err
+			return
+		}
+
+		// 1. Démarrage réussi -> audio_active=true sans audio_error.
+		_ = conn.WriteJSON(map[string]any{"type": "audio_start"})
+		var syncOn map[string]any
+		if err := conn.ReadJSON(&syncOn); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncOn["audio_active"] != true {
+			t.Errorf("expected audio_active=true, got %+v", syncOn)
+		}
+		if _, hasErr := syncOn["audio_error"]; hasErr {
+			t.Errorf("expected no audio_error on start, got %+v", syncOn)
+		}
+
+		// 2. Terminaison prématurée via Done() -> state_sync audio_active=false + audio_error.
+		close(prematureDone)
+		var syncEnded map[string]any
+		if err := conn.ReadJSON(&syncEnded); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncEnded["audio_active"] != false || syncEnded["audio_error"] != "wasapi device lost" {
+			t.Errorf("expected audio_active=false and audio_error='wasapi device lost', got %+v", syncEnded)
+		}
+
+		// 3. Deuxième audio_start en échec -> state_sync audio_active=false + audio_error='ffmpeg unavailable'.
+		_ = conn.WriteJSON(map[string]any{"type": "audio_start"})
+		var syncStartErr map[string]any
+		if err := conn.ReadJSON(&syncStartErr); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncStartErr["audio_active"] != false || syncStartErr["audio_error"] != "ffmpeg unavailable" {
+			t.Errorf("expected audio_active=false and audio_error='ffmpeg unavailable', got %+v", syncStartErr)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", backend)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-doneServer:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timeout waiting for premature Done test")
+	}
+
+	if client.Status().AudioActive {
+		t.Fatalf("expected AudioActive == false after premature stream end")
 	}
 }
