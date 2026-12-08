@@ -8,10 +8,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // AgentVersion est la version embarquée de l'agent (surchargeable via -ldflags).
-var AgentVersion = "6.39.6.1"
+var AgentVersion = "6.40.0.1"
 
 // Constantes SSOT alignées sur echo_constants.py (B2 — ECHO Remote Desktop).
 const (
@@ -46,6 +47,7 @@ const (
 	ObserveMaxDurationSec     = 120.0
 	WaitMaxMs                 = 10000
 	DefaultHeartbeatSec       = 25
+	KillSwitchLockDuration    = 15 * time.Second
 
 	WSCloseAuthInvalidOrExpired = 4001
 	WSCloseRevoked              = 4003
@@ -147,6 +149,22 @@ func NormalizeMode(raw string) string {
 		return mode
 	}
 	return ModeLocalOnly
+}
+
+// ModeLabel retourne le libellé canonique Option A correspondant au mode.
+func ModeLabel(mode string) string {
+	switch NormalizeMode(mode) {
+	case ModeUserView:
+		return "User View"
+	case ModeAgentView:
+		return "Agent View"
+	case ModeUserControl:
+		return "User Control"
+	case ModeAgentControl:
+		return "Agent Control"
+	default:
+		return "Local Only"
+	}
 }
 
 // AllowsViewerStream indique si la diffusion vidéo/audio vers le viewer est autorisée.

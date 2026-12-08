@@ -30,6 +30,9 @@ export const ECHO_DESKTOP_MODE_OPTIONS: readonly EchoDesktopModeOption[] = [
 	{ id: 'agent_control', label: 'Agent Control', tooltipKey: 'echo.desktop.mode_agent_control_tooltip' }
 ];
 
+export const getEchoDesktopModeLabel = (mode: EchoDesktopMode): string =>
+	ECHO_DESKTOP_MODE_OPTIONS.find((item) => item.id === mode)?.label ?? 'Local Only';
+
 const LEGACY_DESKTOP_MODE_MAP: Record<string, EchoDesktopMode> = {
 	private: 'local_only',
 	observe: 'agent_view',

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -207,6 +208,7 @@ type trayRuntime struct {
 	pendingBalloonTit  string
 	pendingBalloonMsg  string
 	pendingBalloonFlag uint32
+	countdownCancel    context.CancelFunc
 }
 
 var (
@@ -375,17 +377,21 @@ func (tr *trayRuntime) pickIconAndTip(st protocol.AgentStatus) (uintptr, string)
 		}
 		return tr.iconGray, fmt.Sprintf("%s — Déconnecté", devName)
 	}
+	label := config.ModeLabel(st.Mode)
 	switch st.Mode {
 	case config.ModeUserView:
-		return tr.iconCyan, fmt.Sprintf("%s — User View", devName)
+		return tr.iconCyan, fmt.Sprintf("%s — %s", devName, label)
 	case config.ModeAgentView:
-		return tr.iconAmber, fmt.Sprintf("%s — Agent View", devName)
+		return tr.iconAmber, fmt.Sprintf("%s — %s", devName, label)
 	case config.ModeUserControl:
-		return tr.iconViolet, fmt.Sprintf("%s — User Control", devName)
+		return tr.iconViolet, fmt.Sprintf("%s — %s", devName, label)
 	case config.ModeAgentControl:
-		return tr.iconEmerald, fmt.Sprintf("%s — Agent Control", devName)
+		return tr.iconEmerald, fmt.Sprintf("%s — %s", devName, label)
 	default:
-		return tr.iconBlue, fmt.Sprintf("%s — Local Only", devName)
+		if st.Mode == config.ModeLocalOnly && st.KillSwitchLockRemainingSec > 0 {
+			return tr.iconBlue, fmt.Sprintf("%s — Local Only (verrouillé %ds)", devName, st.KillSwitchLockRemainingSec)
+		}
+		return tr.iconBlue, fmt.Sprintf("%s — %s", devName, label)
 	}
 }
 
@@ -431,6 +437,47 @@ func (tr *trayRuntime) postBalloon(title, text string, flags uint32) {
 	}
 }
 
+func (tr *trayRuntime) stopKillSwitchCountdown() {
+	tr.mu.Lock()
+	cancel := tr.countdownCancel
+	tr.countdownCancel = nil
+	tr.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (tr *trayRuntime) startKillSwitchCountdown() {
+	tr.mu.Lock()
+	if tr.countdownCancel != nil {
+		tr.countdownCancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	tr.countdownCancel = cancel
+	tr.mu.Unlock()
+
+	go func() {
+		defer cancel()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if tr.hwnd == 0 {
+					return
+				}
+				rem := tr.client.Status().KillSwitchLockRemainingSec
+				_, _, _ = procPostMessageW.Call(tr.hwnd, wmUpdateTray, 0, 0)
+				if rem <= 0 {
+					return
+				}
+			}
+		}
+	}()
+}
+
 func appendMenuStr(menu uintptr, flags uint32, id uintptr, label string) {
 	p, _ := windows.UTF16PtrFromString(label)
 	_, _, _ = procAppendMenuW.Call(menu, uintptr(flags), id, uintptr(unsafe.Pointer(p)))
@@ -452,7 +499,11 @@ func (tr *trayRuntime) showContextMenu() {
 	} else if st.Paused {
 		stateLabel = "En pause"
 	} else if st.Connected {
-		stateLabel = "Connecté"
+		if st.Mode == config.ModeLocalOnly && st.KillSwitchLockRemainingSec > 0 {
+			stateLabel = fmt.Sprintf("Connecté · Local Only (verrouillé %ds)", st.KillSwitchLockRemainingSec)
+		} else {
+			stateLabel = "Connecté"
+		}
 	}
 	devLabel := st.DeviceName
 	if devLabel == "" {
@@ -744,7 +795,8 @@ var trayWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, l
 			st := tr.client.Status()
 			if st.Mode != config.ModeLocalOnly {
 				tr.client.TriggerKillSwitch()
-				tr.showBalloon("Kill-Switch activé", "Mode repassé en Local Only (flux coupés et entrées relâchées).", niifInfo)
+				tr.startKillSwitchCountdown()
+				tr.showBalloon("Kill-Switch activé", "Mode verrouillé en Local Only pendant 15 s (changements distants bloqués).", niifInfo)
 			} else {
 				tr.showContextMenu()
 			}
@@ -753,7 +805,8 @@ var trayWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, l
 	case wmHotKey:
 		if wParam == hotkeyKillSwitchID {
 			tr.client.TriggerKillSwitch()
-			tr.showBalloon("Kill-Switch (Ctrl+Alt+Shift+P)", "Mode forcé sur Local Only (flux coupés et entrées relâchées).", niifInfo)
+			tr.startKillSwitchCountdown()
+			tr.showBalloon("Kill-Switch (Ctrl+Alt+Shift+P)", "Mode verrouillé en Local Only pendant 15 s (changements distants bloqués).", niifInfo)
 			return 0
 		}
 	case wmUpdateTray:
@@ -776,6 +829,7 @@ var trayWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, l
 		tr.handleMenuCommand(int(wParam & 0xFFFF))
 		return 0
 	case wmDestroy:
+		tr.stopKillSwitchCountdown()
 		_, _, _ = procPostQuitMessage.Call(0)
 		return 0
 	}
@@ -818,6 +872,7 @@ func Run(ctx context.Context, client *protocol.Client, onPairInput func(input st
 				_, _, _ = procDestroyIcon.Call(ic)
 			}
 		}
+		tr.stopKillSwitchCountdown()
 	}()
 
 	activeTrayMu.Lock()
@@ -875,6 +930,17 @@ func Run(ctx context.Context, client *protocol.Client, onPairInput func(input st
 			}
 		},
 	)
+	client.SetOnRemoteModeChange(func(_ string, newMode string) {
+		flags := uint32(niifInfo)
+		if newMode == config.ModeAgentControl {
+			flags = niifWarn
+		}
+		tr.postBalloon(
+			"ECHO Desktop — Mode modifié",
+			fmt.Sprintf("Nouveau mode activé depuis ECHO : %s.", config.ModeLabel(newMode)),
+			flags,
+		)
+	})
 
 	go func() {
 		<-ctx.Done()

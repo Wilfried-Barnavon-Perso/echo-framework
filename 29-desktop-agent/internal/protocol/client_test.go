@@ -516,3 +516,273 @@ func TestProtocolCloseCodes4001And4003(t *testing.T) {
 		t.Fatalf("expected credentials file removed on 4003")
 	}
 }
+
+func TestRemoteModeChangeCallback(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	reachedAgentCtrl := make(chan struct{})
+	localDone := make(chan struct{})
+	syncModes := make(chan string, 16)
+	serverErr := make(chan error, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+
+		// 1. Changement effectif local_only -> user_view
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeUserView})
+		var s1 map[string]any
+		if err := conn.ReadJSON(&s1); err != nil {
+			serverErr <- err
+			return
+		}
+		syncModes <- s1["mode"].(string)
+
+		// 2. Doublon user_view -> user_view (aucun callback)
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeUserView})
+		var s2 map[string]any
+		if err := conn.ReadJSON(&s2); err != nil {
+			serverErr <- err
+			return
+		}
+		syncModes <- s2["mode"].(string)
+
+		// 3. Changement effectif user_view -> agent_control
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeAgentControl})
+		var s3 map[string]any
+		if err := conn.ReadJSON(&s3); err != nil {
+			serverErr <- err
+			return
+		}
+		syncModes <- s3["mode"].(string)
+		close(reachedAgentCtrl)
+
+		// Attendre SetLocalMode et TriggerKillSwitch
+		for i := 0; i < 2; i++ {
+			var sx map[string]any
+			if err := conn.ReadJSON(&sx); err != nil {
+				serverErr <- err
+				return
+			}
+			syncModes <- sx["mode"].(string)
+		}
+		<-localDone
+	}))
+	defer srv.Close()
+
+	type modeEv struct {
+		prev string
+		next string
+	}
+	events := make(chan modeEv, 8)
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", &mockBackend{})
+	client.SetOnRemoteModeChange(func(prevMode, newMode string) {
+		events <- modeEv{prev: prevMode, next: newMode}
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-reachedAgentCtrl:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timeout waiting for remote mode transitions")
+	}
+
+	// Vérifie exactement 2 callbacks (user_view puis agent_control, pas pour le doublon).
+	ev1 := <-events
+	if ev1.prev != config.ModeLocalOnly || ev1.next != config.ModeUserView {
+		t.Fatalf("unexpected first remote mode event: %+v", ev1)
+	}
+	ev2 := <-events
+	if ev2.prev != config.ModeUserView || ev2.next != config.ModeAgentControl {
+		t.Fatalf("unexpected second remote mode event: %+v", ev2)
+	}
+	select {
+	case extra := <-events:
+		t.Fatalf("unexpected callback on duplicate set_mode: %+v", extra)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// SetLocalMode et TriggerKillSwitch ne doivent PAS déclencher onRemoteModeChange.
+	client.SetLocalMode(config.ModeUserControl)
+	client.TriggerKillSwitch()
+
+	for i := 0; i < 5; i++ {
+		select {
+		case <-syncModes:
+		case err := <-serverErr:
+			t.Fatalf("server error: %v", err)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timeout waiting for state_sync #%d", i+1)
+		}
+	}
+	close(localDone)
+
+	select {
+	case extra := <-events:
+		t.Fatalf("unexpected onRemoteModeChange after local action: %+v", extra)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestKillSwitchLockBlocksRemoteSetModeAndLocalModeUnlocks(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	readyForKillSwitch := make(chan struct{})
+	killSwitchTriggered := make(chan struct{})
+	rejectedDone := make(chan struct{})
+	localUnlocked := make(chan struct{})
+	doneServer := make(chan struct{})
+	serverErr := make(chan error, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+
+		// Passer en agent_control
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeAgentControl})
+		var syncAC map[string]any
+		if err := conn.ReadJSON(&syncAC); err != nil || syncAC["mode"] != config.ModeAgentControl {
+			serverErr <- err
+			return
+		}
+		close(readyForKillSwitch)
+
+		<-killSwitchTriggered
+		var syncKS map[string]any
+		if err := conn.ReadJSON(&syncKS); err != nil || syncKS["mode"] != config.ModeLocalOnly {
+			t.Errorf("expected local_only state_sync after kill-switch, got %+v (err=%v)", syncKS, err)
+			return
+		}
+
+		// Tenter set_mode distant vers user_view et agent_control -> doivent être rejetés en local_only
+		for _, targetMode := range []string{config.ModeUserView, config.ModeAgentControl} {
+			_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": targetMode})
+			var syncRej map[string]any
+			if err := conn.ReadJSON(&syncRej); err != nil {
+				serverErr <- err
+				return
+			}
+			if syncRej["mode"] != config.ModeLocalOnly {
+				t.Errorf("expected locked local_only on remote set_mode(%s), got %+v", targetMode, syncRej)
+				return
+			}
+		}
+		close(rejectedDone)
+
+		// Après SetLocalMode, le verrou est levé et state_sync reflète user_view
+		<-localUnlocked
+		var syncUnlock map[string]any
+		if err := conn.ReadJSON(&syncUnlock); err != nil || syncUnlock["mode"] != config.ModeUserView {
+			t.Errorf("expected user_view state_sync after SetLocalMode, got %+v (err=%v)", syncUnlock, err)
+			return
+		}
+
+		// Un nouveau set_mode distant vers agent_view est de nouveau accepté
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeAgentView})
+		var syncAV map[string]any
+		if err := conn.ReadJSON(&syncAV); err != nil || syncAV["mode"] != config.ModeAgentView {
+			t.Errorf("expected agent_view state_sync after unlock, got %+v (err=%v)", syncAV, err)
+			return
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", &mockBackend{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-readyForKillSwitch:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timeout waiting for agent_control")
+	}
+
+	client.TriggerKillSwitch()
+	st := client.Status()
+	if st.Mode != config.ModeLocalOnly {
+		t.Fatalf("expected ModeLocalOnly after TriggerKillSwitch, got %s", st.Mode)
+	}
+	if st.KillSwitchLockRemainingSec <= 0 {
+		t.Fatalf("expected KillSwitchLockRemainingSec > 0 after TriggerKillSwitch, got %d", st.KillSwitchLockRemainingSec)
+	}
+	close(killSwitchTriggered)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-rejectedDone:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timeout waiting for rejected remote set_mode")
+	}
+
+	stLocked := client.Status()
+	if stLocked.Mode != config.ModeLocalOnly || stLocked.KillSwitchLockRemainingSec <= 0 {
+		t.Fatalf("expected agent still locked in local_only, got %+v", stLocked)
+	}
+
+	client.SetLocalMode(config.ModeUserView)
+	stUnlocked := client.Status()
+	if stUnlocked.Mode != config.ModeUserView {
+		t.Fatalf("expected ModeUserView after SetLocalMode, got %s", stUnlocked.Mode)
+	}
+	if stUnlocked.KillSwitchLockRemainingSec != 0 {
+		t.Fatalf("expected KillSwitchLockRemainingSec == 0 after SetLocalMode, got %d", stUnlocked.KillSwitchLockRemainingSec)
+	}
+	close(localUnlocked)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-doneServer:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timeout waiting for server completion")
+	}
+}

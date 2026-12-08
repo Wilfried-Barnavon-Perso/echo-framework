@@ -12,7 +12,6 @@
 
 	export let devices: EchoDesktopDevice[] = [];
 	export let device: EchoDesktopDevice | null = null;
-	export let transport: 'h264' | 'jpeg' | '' = '';
 	export let audioEnabled = false;
 	export let audioSupported = true;
 	export let modeBusy = false;
@@ -111,30 +110,16 @@
 			{/each}
 		</div>
 
-		{#if device?.online && device.mode !== 'local_only'}
+		{#if device?.online && (device.mode === 'agent_view' || device.mode === 'agent_control')}
 			<button
 				type="button"
 				disabled={modeBusy}
-				title={$i18n.t('echo.desktop.mode_local_only_tooltip')}
-				on:click={() => onChangeMode?.('local_only')}
+				title={$i18n.t('echo.desktop.mode_user_view_tooltip')}
+				on:click={() => onChangeMode?.('user_view')}
 				class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-500 hover:bg-amber-600 text-white shadow-xs transition disabled:opacity-50"
 			>
 				{$i18n.t('echo.desktop.take_control')}
 			</button>
-		{/if}
-
-		{#if transport === 'h264'}
-			<span
-				class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25"
-			>
-				{$i18n.t('echo.desktop.transport_h264')}
-			</span>
-		{:else if transport === 'jpeg'}
-			<span
-				class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25"
-			>
-				{$i18n.t('echo.desktop.transport_jpeg')}
-			</span>
 		{/if}
 
 		<button

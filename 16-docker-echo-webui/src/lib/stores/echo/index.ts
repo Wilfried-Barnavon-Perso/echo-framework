@@ -1,6 +1,8 @@
 // Copyright (c) 2025-2026 Wilfried BARNAVON
 // SPDX-License-Identifier: Apache-2.0
 import { get, writable } from 'svelte/store';
+import { toast } from 'svelte-sonner';
+import i18n from '$lib/i18n';
 import { chatId } from '$lib/stores';
 import {
 	ECHO_API_BASE_URL,
@@ -23,6 +25,7 @@ import {
 	type EchoPartnerWhisper
 } from '$lib/apis/echo/channels';
 import {
+	getEchoDesktopModeLabel,
 	listEchoDesktopDevices,
 	normalizeEchoDesktopMode,
 	type EchoDesktopDevice,
@@ -540,9 +543,11 @@ const applyEchoDesktopStateEvent = (action: string, device?: Partial<EchoDesktop
 		echoDesktopDevices.update((list) => list.filter((item) => item.device_id !== deviceId));
 		return;
 	}
+	const prev = get(echoDesktopDevices).find((item) => item.device_id === deviceId);
+	const nextMode = device.mode !== undefined ? normalizeEchoDesktopMode(device.mode) : undefined;
 	const patch: Partial<EchoDesktopDevice> = { ...device };
-	if (device.mode !== undefined) {
-		patch.mode = normalizeEchoDesktopMode(device.mode);
+	if (nextMode !== undefined) {
+		patch.mode = nextMode;
 	}
 	if (device.default_mode !== undefined) {
 		patch.default_mode = normalizeEchoDesktopMode(device.default_mode);
@@ -561,6 +566,14 @@ const applyEchoDesktopStateEvent = (action: string, device?: Partial<EchoDesktop
 			...list
 		];
 	});
+	if (action === 'state_sync' && prev && nextMode && prev.mode !== nextMode) {
+		toast.info(
+			get(i18n).t('echo.desktop.mode_changed_from_pc', {
+				name: String(patch.name || prev.name || deviceId),
+				mode: getEchoDesktopModeLabel(nextMode)
+			})
+		);
+	}
 };
 
 export const requestEchoTabOpen = (

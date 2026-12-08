@@ -29,7 +29,6 @@
 	let mounted = false;
 	let loading = true;
 	let native: NativeDesktop | null = null;
-	let transport: 'h264' | 'jpeg' | '' = '';
 	let modeBusy = false;
 	let monitorBusy = false;
 	let streamStatus = '';
@@ -174,7 +173,7 @@
 								return;
 							}
 							audioQueuedBytes += event.data.byteLength;
-							if (audioQueuedBytes > 65536) {
+							if (audioQueuedBytes > 512 * 1024) {
 								audioFailed();
 								return;
 							}
@@ -210,7 +209,6 @@
 			reconnectTimer = null;
 		}
 		reconnectAttempt = 0;
-		transport = '';
 		streamStatus = '';
 		streamError = '';
 		if (videoWs) {
@@ -223,7 +221,6 @@
 	const connectVideo = async (targetId: string) => {
 		const gen = ++streamGeneration;
 		streamError = '';
-		transport = '';
 		await tick();
 		if (gen !== streamGeneration || activeTargetId !== targetId) return;
 
@@ -249,10 +246,6 @@
 			}
 			if (!(event.data instanceof ArrayBuffer) || event.data.byteLength < 13) return;
 			const packet = event.data;
-			const header = new DataView(packet);
-			const w = header.getUint16(8);
-			const h = header.getUint16(10);
-			transport = !w && !h ? 'h264' : 'jpeg';
 			try {
 				framePending = framePending.then(async () => {
 					if (gen !== streamGeneration || !native) return;
@@ -273,7 +266,6 @@
 
 		ws.onclose = (ev) => {
 			if (gen !== streamGeneration) return;
-			transport = '';
 			videoWs = null;
 			if (
 				active &&
@@ -334,7 +326,6 @@
 		try {
 			const updated = await setEchoDesktopMode(selectedDevice.device_id, mode);
 			updateDeviceInStore(updated);
-			toast.success($i18n.t('echo.desktop.mode_updated'));
 		} catch (reason) {
 			toast.error(
 				reason instanceof Error ? reason.message : $i18n.t('echo.api.default_error')
@@ -393,7 +384,6 @@
 	<EchoDesktopHeader
 		devices={$echoDesktopDevices}
 		device={selectedDevice}
-		{transport}
 		{audioEnabled}
 		{audioSupported}
 		{modeBusy}

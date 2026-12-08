@@ -287,7 +287,7 @@ func StartLoopbackPCM(ctx context.Context, onPCM func(pcmBytes []byte) error) (*
 				}
 			}
 
-			if !gotPacket && time.Since(lastDataAt) >= 100*time.Millisecond {
+			if !gotPacket && time.Since(lastDataAt) >= 20*time.Millisecond {
 				if err := onPCM(silenceBytes); err != nil {
 					return
 				}
@@ -356,13 +356,22 @@ func StartLiveAudio(ctx context.Context, onChunk func([]byte)) (*LiveAudioStream
 		ffmpegPath,
 		"-hide_banner",
 		"-loglevel", "error",
+		"-fflags", "+nobuffer",
+		"-probesize", "32",
+		"-analyzeduration", "0",
 		"-f", "f32le",
 		"-ar", fmt.Sprintf("%d", sampleRate),
 		"-ac", fmt.Sprintf("%d", channels),
 		"-i", "pipe:0",
+		"-ar", "48000",
+		"-ac", "2",
 		"-c:a", "libopus",
 		"-b:a", "64k",
+		"-application", "lowdelay",
+		"-frame_duration", "20",
 		"-f", "webm",
+		"-live", "1",
+		"-cluster_time_limit", "100",
 		"-flush_packets", "1",
 		"pipe:1",
 	)

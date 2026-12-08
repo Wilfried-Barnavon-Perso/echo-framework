@@ -1,6 +1,6 @@
 ---
 domain_id: code_and_files
-version: 6.39.3.1
+version: 6.40.0.1
 updated_at: 2026-12-08
 name: Registre Unifié, Explorateur de l'Espace Personnel & Sandbox d'Exécution de Code
 description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Sonde Sémantique, Multimédia, Image, Hash), exécution isolée de scripts Codex sandbox (.py / .js / .sh) et pilotage des terminaux interactifs Local/SSH (manage_terminal).
@@ -43,7 +43,7 @@ Seul `show_image_to_user(target, workspace=None)` accepte un paramètre `workspa
 
 - **Contrôle Temporel, FPS & Frontière RAG (`search_sessions_context`)** :
   - **Plage temporelle (`start_time`, `end_time`)** : Formats acceptés `"MM:SS"`, `"HH:MM:SS"`, `"HH:MM:SS.mmm"` ou secondes (`"90"`, `"12.5s"`, `12.5`). Un extrait unique est analysé en une passe sans Map-Reduce ni recouvrement.
-  - **Cadence vidéo (`fps`)** : `1.0` par défaut, plage effective `[0.1 .. min(native_fps, 24.0)]`. Transmise simultanément par décimation FFmpeg (en segmentation) et par `videoMetadata.fps` vers Gemini, avec plafonnement automatique et avertissement en cas de dépassement.
+  - **Cadence vidéo (`fps`)** : `1.0` par défaut, plage effective `[0.01 .. min(native_fps, 24.0)]` (arrondi à 2 décimales). Transmise simultanément par décimation FFmpeg (en segmentation) et par `videoMetadata.fps` vers Gemini, avec plafonnement automatique et avertissement en cas de dépassement.
   - **Stratégie recommandée en 2 temps** : Vérifier d'abord via `search_sessions_context(mode="semantic")` si le média est déjà vectorisé (ou effectuer une passe globale à `1 fps`), puis zoomer sur un court extrait `[start_time, end_time]` à haut FPS (`4` à `24`) pour inspecter un mouvement rapide ou du texte fugace.
 
 ---

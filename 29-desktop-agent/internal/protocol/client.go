@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -34,9 +35,10 @@ type AgentStatus struct {
 	Monitors      []capture.MonitorInfo `json:"monitors"`
 	Encoders      []string              `json:"encoders"`
 	ActiveEncoder string                `json:"active_encoder"`
-	AudioActive   bool                  `json:"audio_active"`
-	AuthError     string                `json:"auth_error"`
-	DeviceName    string                `json:"device_name"`
+	AudioActive                bool                  `json:"audio_active"`
+	AuthError                  string                `json:"auth_error"`
+	DeviceName                 string                `json:"device_name"`
+	KillSwitchLockRemainingSec int                   `json:"kill_switch_lock_remaining_sec,omitempty"`
 }
 
 // VideoStreamer abstrait l'encodeur vidéo (H.264 / JPEG différentiel).
@@ -234,8 +236,10 @@ type Client struct {
 	video        *videoCtrlState
 	wakeCh       chan struct{}
 	reconnectCh  chan struct{}
-	onStatus     func(AgentStatus)
-	onAuthFailed func(string)
+	onStatus            func(AgentStatus)
+	onAuthFailed        func(string)
+	onRemoteModeChange  func(prevMode, newMode string)
+	killSwitchLockUntil time.Time
 }
 
 // NewClient construit un client WSS ECHO Desktop avec verrou initial en mode local_only.
@@ -293,6 +297,28 @@ func (c *Client) SetCallbacks(onStatus func(AgentStatus), onAuthFailed func(stri
 	c.mu.Unlock()
 }
 
+// SetOnRemoteModeChange enregistre un observateur appelé lors d'un changement effectif de mode initié par le serveur.
+func (c *Client) SetOnRemoteModeChange(fn func(prevMode, newMode string)) {
+	c.mu.Lock()
+	c.onRemoteModeChange = fn
+	c.mu.Unlock()
+}
+
+func (c *Client) isKillSwitchLocked() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.killSwitchLockUntil.IsZero() && time.Now().Before(c.killSwitchLockUntil)
+}
+
+func (c *Client) notifyRemoteModeChange(prevMode, newMode string) {
+	c.mu.Lock()
+	cb := c.onRemoteModeChange
+	c.mu.Unlock()
+	if cb != nil {
+		cb(prevMode, newMode)
+	}
+}
+
 // Status retourne un instantané sûr de l'état de l'agent.
 func (c *Client) Status() AgentStatus {
 	c.mu.Lock()
@@ -303,17 +329,24 @@ func (c *Client) Status() AgentStatus {
 func (c *Client) statusLocked() AgentStatus {
 	mons := append([]capture.MonitorInfo(nil), c.monitors...)
 	encs := append([]string(nil), c.encoders...)
+	lockRemaining := 0
+	if !c.killSwitchLockUntil.IsZero() {
+		if rem := time.Until(c.killSwitchLockUntil); rem > 0 {
+			lockRemaining = int(math.Ceil(rem.Seconds()))
+		}
+	}
 	return AgentStatus{
-		Connected:     c.connected,
-		Paused:        c.paused,
-		Mode:          c.mode,
-		MonitorID:     c.monitorID,
-		Monitors:      mons,
-		Encoders:      encs,
-		ActiveEncoder: c.activeEnc,
-		AudioActive:   c.audioActive,
-		AuthError:     c.authError,
-		DeviceName:    c.creds.DeviceName,
+		Connected:                  c.connected,
+		Paused:                     c.paused,
+		Mode:                       c.mode,
+		MonitorID:                  c.monitorID,
+		Monitors:                   mons,
+		Encoders:                   encs,
+		ActiveEncoder:              c.activeEnc,
+		AudioActive:                c.audioActive,
+		AuthError:                  c.authError,
+		DeviceName:                 c.creds.DeviceName,
+		KillSwitchLockRemainingSec: lockRemaining,
 	}
 }
 
@@ -603,7 +636,7 @@ func (c *Client) currentMode() string {
 	return c.mode
 }
 
-func (c *Client) applyModeTransition(mode string) {
+func (c *Client) applyModeTransition(mode string) string {
 	c.mu.Lock()
 	prevMode := c.mode
 	c.mode = mode
@@ -626,6 +659,7 @@ func (c *Client) applyModeTransition(mode string) {
 
 	c.sendStateSync()
 	c.notifyStatus()
+	return prevMode
 }
 
 func (c *Client) resolveMonitorParam(raw any) capture.MonitorInfo {
@@ -713,7 +747,15 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 		if !ok {
 			return
 		}
-		c.applyModeTransition(norm)
+		if c.isKillSwitchLocked() && norm != config.ModeLocalOnly {
+			c.sendStateSync()
+			c.notifyStatus()
+			return
+		}
+		prevMode := c.applyModeTransition(norm)
+		if prevMode != norm {
+			c.notifyRemoteModeChange(prevMode, norm)
+		}
 
 	case "select_monitor":
 		mid, ok := asInt(msg["monitor_id"])
@@ -1272,11 +1314,17 @@ func (c *Client) SetLocalMode(mode string) {
 	if !ok {
 		return
 	}
+	c.mu.Lock()
+	c.killSwitchLockUntil = time.Time{}
+	c.mu.Unlock()
 	c.applyModeTransition(norm)
 }
 
 // TriggerKillSwitch force immédiatement le mode local_only, coupe les flux et relâche toutes les entrées HID.
 func (c *Client) TriggerKillSwitch() {
+	c.mu.Lock()
+	c.killSwitchLockUntil = time.Now().Add(config.KillSwitchLockDuration)
+	c.mu.Unlock()
 	c.applyModeTransition(config.ModeLocalOnly)
 }
 
