@@ -223,13 +223,33 @@ export interface EchoCognitionGroup {
 	merged_steps?: EchoCognitionStep[];
 }
 
+export interface EchoCognitionToolCall {
+	entry_id?: string;
+	source?: 'orchestrator' | 'subagent' | string;
+	call_id?: string | null;
+	signature?: string | null;
+	function_name: string;
+	args?: any;
+	args_json?: any;
+	message_id?: string | null;
+	timestamp?: number;
+	sub_sid?: string | null;
+	group_id?: string | null;
+	group_label?: string | null;
+	actor_label?: string | null;
+	actor_icon?: string | null;
+	actor_color?: string | null;
+	step_index?: number | null;
+	part_index?: number | null;
+}
+
 export interface EchoCognitionSnapshot {
 	chat_id: string;
 	threads: Record<string, EchoCognitionStep[]>;
 	thread_meta: Record<string, EchoCognitionThreadMeta>;
 	grouped_threads?: EchoCognitionGroup[];
 	queued_messages: Record<string, EchoCognitionQueuedMsg[]>;
-	tool_calls: any[];
+	tool_calls: EchoCognitionToolCall[];
 	active_count: number;
 	purged_count?: number;
 	running_count: number;

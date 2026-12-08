@@ -867,6 +867,9 @@
 	};
 	onDestroy(() => chatLoadController.abort());
 	const navigateHandler = async () => {
+		if (!loading && !$temporaryChatEnabled && $chatId && $chatId !== chatIdProp) {
+			void saveDraft(getChatInputDraft(), $chatId, false);
+		}
 		loading = true;
 		terminalTabs?.prepareChatSwitch();
 		const signal = startChatLoad();
@@ -2481,6 +2484,7 @@
 		stopAudio();
 	});
 	beforeNavigate(({ from, to }) => {
+		if (!loading && !$temporaryChatEnabled) void saveDraft(getChatInputDraft(), getDraftChatId(), false);
 		if (!embedded && to && from?.url.pathname !== to.url.pathname) loading = true;
 		bridge?.end();
 		pendingUrlActions = null;
@@ -2564,6 +2568,7 @@
 	};
 
 	const initNewChat = async () => {
+		if (!loading && !$temporaryChatEnabled) void saveDraft(getChatInputDraft(), getDraftChatId(), false);
 		terminalTabs?.prepareChatSwitch();
 		loading = true;
 		if (
@@ -2719,6 +2724,8 @@
 		autoScroll = true;
 
 		// resetInput() must stay last: the selected model's defaults override the draft's selection.
+		prompt = '';
+		files = [];
 		const chatInputPrompt = (await restoreChatInput(sessionStorage.getItem('chat-input')))
 			? prompt
 			: null;
@@ -2801,7 +2808,7 @@
 		loading = false;
 		await tick();
 		// Mounting the editor clears prompt, so apply the saved text afterward.
-		if (chatInputPrompt !== null) messageInput?.setText(chatInputPrompt);
+		messageInput?.setText(chatInputPrompt ?? '');
 		if (modelSearch) await openModelSelectorWithSearch(modelSearch);
 
 		// Consume call requests or the acknowledged Tether handoff.
@@ -3051,6 +3058,7 @@
 						const restored = await restoreChatInput(
 							sessionStorage.getItem(`chat-input${chatIdProp ? `-${chatIdProp}` : ''}`)
 						);
+						const chatInputPrompt = restored ? prompt : null;
 						if (signal.aborted) return;
 						await setDefaults(restored);
 						if (signal.aborted) return;
@@ -3063,6 +3071,8 @@
 						loading = false;
 						await tick();
 						if (signal.aborted) return;
+						// Mounting the editor clears prompt, so apply the saved text afterward.
+						if (chatInputPrompt !== null) messageInput?.setText(chatInputPrompt);
 						messageInput?.focus({ preventScroll: true });
 					}
 					return true;
@@ -5546,7 +5556,7 @@
 										onQueueEdit={editQueuedMessage}
 										onQueueDelete={deleteQueuedMessage}
 										onChange={(data: any) => {
-											if (!$temporaryChatEnabled) {
+											if (!loading && !$temporaryChatEnabled) {
 												saveDraft(data, getDraftChatId());
 											}
 										}}
@@ -5646,7 +5656,7 @@
 										onQueueEdit={editQueuedMessage}
 										onQueueDelete={deleteQueuedMessage}
 										onChange={(data: any) => {
-											if (!$temporaryChatEnabled) {
+											if (!loading && !$temporaryChatEnabled) {
 												saveDraft(data, getDraftChatId());
 											}
 										}}
@@ -5709,7 +5719,7 @@
 										showChatVariablesModal = true;
 									}}
 									onChange={(data: any) => {
-										if (!$temporaryChatEnabled) {
+										if (!loading && !$temporaryChatEnabled) {
 											saveDraft(data, getDraftChatId());
 										}
 									}}

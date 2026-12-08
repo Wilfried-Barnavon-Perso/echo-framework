@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.38.1.1
+version: 6.39.5.1
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.5.1: Garde multipart dans prepare_context lors de l'injection de sys_events_to_inject (préservation des parts image_url en liste).
 # 6.38.1.1: Exposition de thinking="boost" sur cible boostable depuis MODEL_ZEPHYR (target_model requis) et retour canonique boost_at_max.
 # 6.38.0.1: Renommage adapt_cognition(target_model, thinking, transition_plan) avec docstring PAS, suppression raison et cumul boost+escalade.
 # 6.37.0.2: Garde d'introspection inspect.signature sur EchoGeminiClient.stream avant transmission de lang=lang (rétrocompatibilité mocks/callers).
 # 6.37.0.1: Internationalisation echo_i18n (lang via resolve_backend_lang, Pipe.pipe, prepare_context, StreamProcessor).
-# 6.36.6.4: Uniformisation JSON des réponses new_cognitive_level (succès/rejets/annulations) via wrap_tool_output + unbox_tool_output avec error_code normalisés.
 
 
 # ==============================================================================
@@ -419,7 +419,11 @@ class Orchestrator:
 
             if sys_events_to_inject:
                 aec_text = EchoAEC.render_system_events(sys_events=sys_events_to_inject)
-                messages[-1]["content"] = aec_text + str(messages[-1].get("content") or "")
+                last_content = messages[-1].get("content")
+                if isinstance(last_content, list):
+                    messages[-1]["content"] = [{"type": "text", "text": aec_text}] + list(last_content)
+                else:
+                    messages[-1]["content"] = aec_text + str(last_content or "")
 
         # --- RÉSOLUTION DU CHECKPOINT DE COMPACTION CONTEXTUELLE IN-PLACE ---
         ckpt_prefix = []

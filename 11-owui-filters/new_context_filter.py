@@ -4,16 +4,16 @@
 title: ECHO New Context Filter
 author: Wilfried BARNAVON
 author_url: https://github.com/Wilfried-Barnavon-Perso
-version: 6.37.0.2
+version: 6.39.5.2
 description: Composant système interne : ECHO New Context Filter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.5.2: Résolution inconditionnelle de user_tz avant if raw_dt_valid (fix UnboundLocalError bloquant l'injection d'images/fichiers, repli UTC sans écrasement sous raw_dt_valid) et complétion name/mime/created_at en réhydratation files_already_processed.
 # 6.37.0.2: Internationalisation echo_i18n des statuts d'ingestion et du masquage clé API dans outlet.
 # 6.37.0.1: Résolution BCP-47 user_locale/timezone via echo_i18n, persistance différentielle user_locale/user_timezone et injection <langue> dans AEC_identite.
 # 6.36.5.1: Résolution ZoneInfo temporelle de repli (__user__["timezone"] -> TZ -> UTC) et calcul datetime.now(user_tz) quand {{CURRENT_DATETIME}} est absent ou "Inconnu".
 # 6.31.10.1: Purge de la mention historique PIS au profit de Directive d'Initialisation de Session dans inlet().
-# 6.31.6.1: Restriction de l'émission de _echo_user_parts_draft au tour utilisateur entrant (idx == len(msgs) - 1) sans réécriture sur sous-tour outil.
 
 
 from pydantic import BaseModel, Field
@@ -256,10 +256,14 @@ class Filter:
                             with open(res["storage_path"], "r", encoding="utf-8") as file_obj:
                                 content = file_obj.read()
                             filename = res.get("name", "fichier")
+                            mime = res.get("mime") or "text/plain"
                             results.append({
                                 "status": "success",
                                 "type": FILE_INGESTION_STATUS["PUT_IN_CONTEXT"],
                                 "sub_type": "text",
+                                "name": filename,
+                                "mime": mime,
+                                "created_at": res.get("created_at") or time.time(),
                                 "content": f"📄 **Fichier : {filename}**\n\n```\n{content}\n```"
                             })
                         elif res.get("resource_type") == "media" and res.get("status") == FILE_INGESTION_STATUS["PUT_IN_CONTEXT"] and res.get("storage_path") and os.path.exists(res["storage_path"]):
@@ -272,21 +276,29 @@ class Filter:
                                 "status": "success",
                                 "type": FILE_INGESTION_STATUS["PUT_IN_CONTEXT"],
                                 "sub_type": "binary",
+                                "name": filename,
+                                "mime": mime,
+                                "created_at": res.get("created_at") or time.time(),
                                 "content": {"anchor": f"📎 **Fichier joint : {filename}** ({mime})", "mime": mime, "data": b64}
                             })
                         elif res.get("summary"):
                             # CAS 3 (Vectorisé) ou image résumée
+                            filename = res.get("name", "fichier")
+                            mime = res.get("mime", "application/octet-stream")
                             results.append({
                                 "status": "success",
                                 "type": res.get("status", FILE_INGESTION_STATUS["PUT_IN_CONTEXT"]),
                                 "sub_type": "text" if "text" in str(res.get("mime", "")) or "json" in str(res.get("mime", "")) else "image",
+                                "name": filename,
+                                "mime": mime,
+                                "created_at": res.get("created_at") or time.time(),
                                 "content": res["summary"]
                             })
 
             # Détermine si des images du message courant ont été prises en charge par le pipeline ECHO via un fid disque.
             # En chat sauvegardé OWUI, middleware.py:2157 & 2254 duplique chaque image de user_msg_files en data:image/...
-            # dans msgs[-1]["content"]. Si elles ont un fid résolu, EchoIngestionPipeline les gouverne déjà (PUT_IN_CONTEXT <10Mo
-            # ou VECTORIZED_SUM_UP >=10Mo). En revanche, en chat temporaire (isTemporary) ou API directe, fid est absent.
+            # dans msgs[-1]["content"]. Si elles ont un fid résolu, EchoIngestionPipeline les gouverne déjà (PUT_IN_CONTEXT <1Mo
+            # ou VECTORIZED_SUM_UP >=1Mo). En revanche, en chat temporaire (isTemporary) ou API directe, fid est absent.
             resolved_fids = {
                 (f.get("id") or f.get("file", {}).get("id"))
                 for f in (files_to_process + files_already_processed)
@@ -425,21 +437,21 @@ class Filter:
                 )
                 raw_tz_clean = _clean_sentinel(raw_tz_src)
                 timezone = raw_tz_clean or (os.environ.get("TZ") or "").strip() or "UTC"
+                tz_from_user_valid = bool(raw_tz_clean)
+                try:
+                    user_tz = ZoneInfo(timezone)
+                except Exception:
+                    if not raw_dt_valid:
+                        timezone = "UTC"
+                        tz_from_user_valid = False
+                    try:
+                        user_tz = ZoneInfo("UTC")
+                    except Exception:
+                        from datetime import timezone as dt_timezone
+                        user_tz = dt_timezone.utc
                 if raw_dt_valid:
                     date_heure = raw_dt.strip()
-                    tz_from_user_valid = bool(raw_tz_clean)
                 else:
-                    tz_from_user_valid = bool(raw_tz_clean)
-                    try:
-                        user_tz = ZoneInfo(timezone)
-                    except Exception:
-                        timezone = "UTC"
-                        try:
-                            user_tz = ZoneInfo("UTC")
-                        except Exception:
-                            from datetime import timezone as dt_timezone
-                            user_tz = dt_timezone.utc
-                        tz_from_user_valid = False
                     date_heure = datetime.now(tz=user_tz).strftime("%Y-%m-%d %H:%M:%S")
 
                 user_locale, _ = resolve_user_locale_tz(
@@ -585,7 +597,7 @@ class Filter:
                 for r in results:
                     if r.get("status") == "success":
                         evt = {"type": r.get("type"), "name": r.get("name"), "mime": r.get("mime")}
-                        evt["date"] = datetime.fromtimestamp(r.get("created_at", time.time()), tz=user_tz).strftime("%Y-%m-%d %H:%M:%S")
+                        evt["date"] = datetime.fromtimestamp(r.get("created_at") or time.time(), tz=user_tz).strftime("%Y-%m-%d %H:%M:%S")
                         if r.get("source_id"):
                             evt["source_id"] = r["source_id"]
                         if evt not in sys_events:
@@ -634,7 +646,7 @@ class Filter:
                                         "mime": dr.get("mime"),
                                         "resource_type": dr["resource_type"],
                                         "date": datetime.fromtimestamp(
-                                            dr.get("created_at", time.time()), tz=user_tz
+                                            dr.get("created_at") or time.time(), tz=user_tz
                                         ).strftime("%Y-%m-%d %H:%M:%S"),
                                         "source": "outil/HUD",
                                         "message": dr.get("summary"),

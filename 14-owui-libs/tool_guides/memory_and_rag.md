@@ -1,7 +1,7 @@
 ---
 domain_id: memory_and_rag
-version: 6.37.0.1
-updated_at: 2026-12-07
+version: 6.39.3.1
+updated_at: 2026-12-08
 name: Mémoire Vectorielle Long-Terme (Méta-Artéfacts) & Mémoire Vectorielle de Session
 description: Gouvernance de la mémoire persistante inter-sessions (PACP/PRAC) et de la Mémoire Vectorielle de la session (documents ingérés et historique conversationnel).
 tools: [update_meta_artifact, search_meta_artifacts, delete_meta_artifact_item, save_session_context, delete_session_context_source, search_sessions_context]
@@ -21,6 +21,7 @@ Le système mémoriel d'ECHO est scindé en deux espaces vectoriels isolés :
    - Sauvegarde explicite d'un fait/extrait dans la session : `save_session_context`
    - Purge d'une source de la session : `delete_session_context_source`
    - *Frontière avec `ui_conversations`* : Pour lister les conversations existantes, inspecter leur état d'exécution (`running`, `pending_approval`, `queued`, `error`, `idle`) ou lire leur transcript exact/live, Le Modèle DOIT utiliser `list_ui_chats` et `read_ui_chat_transcript` (domaine `ui_conversations`).
+   - *Frontière avec `code_and_files` (médias bruts)* : `search_sessions_context` n'interroge que le texte déjà vectorisé dans Qdrant ; pour une inspection visuelle/auditive directe du fichier brut, d'un schéma PDF, d'une transcription complète ou d'un zoom temporel haute cadence (`start_time`/`end_time`/`fps`), Le Modèle DOIT appeler `semantic_probe` (question ciblée) ou `read_multimedia_file` (description exhaustive horodatée).
 - **Guidage UI (`Espace de travail → Mémoire`)** : L'Utilisateur peut consulter, filtrer (**`Mes Préférences`**, **`Apprentissages`**, niveaux **`1`** à **`5`**, filtre **`★ Règles absolues (Niveau 5)`**), créer, éditer, promouvoir ou supprimer manuellement ses souvenirs long-terme directement dans **`Espace de travail → Mémoire`**.
 
 ---

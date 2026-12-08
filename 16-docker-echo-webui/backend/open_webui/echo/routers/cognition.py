@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Cognition Router
 author: Wilfried BARNAVON
-version: 6.38.2.1
+version: 6.39.4.1
 description: Routeur FastAPI pour la visualisation cognitive et des sous-agents (/echo/v1/cognition).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.4.1: Fusion call_bridge (orchestrateur) et functionCall de cognitive_threads (sous-agents) dans snapshot.tool_calls avec origine, groupe et plafond 500.
 # 6.38.2.1: Prise en charge de desktop_agent dans l'observabilité cognition (directive, inférence et classification).
 # 6.38.0.1: Extraction des transitions cognitives via ECHO_COGNITIVE_TOOL_NAME ("adapt_cognition") et target_model.
 # 6.37.0.1: Localisation i18n via resolve_api_lang(request, user), ajout request: Request = None et passage conditionnel lang à dispatch_message.  # noqa: E501
 # 6.29.1.1: Contrôle d'accès multi-membres des Canaux ECHO via resolve_authorized_chat_owner (observation read sur snapshot/browser-frames/browser-ws et require_owner sur contrôle/retain).
-# 6.21.9.1: Suppression du flux SSE GET /{chat_id}/stream et du polling SQLite 0.25s (_get_cognition_state_sig) au profit du push WS echo_cognition_update.
 
 from __future__ import annotations
 
@@ -147,6 +147,7 @@ _BG_SUBAGENT_TASKS: set[asyncio.Task] = set()
 _DISPATCH_ACCEPTS_LANG = (
     "lang" in inspect.signature(EchoSubagentController.dispatch_message).parameters
 )
+_MAX_SNAPSHOT_TOOL_CALLS = 500
 
 
 def _launch_bg_task(coro: Any, label: str) -> asyncio.Task:
@@ -554,12 +555,14 @@ def _read_cognition_snapshot(
                     queued_messages[sid] = parsed
 
             # Lecture du journal des appels d'outils
+            orch_label = t("echo.cognition.sender_orchestrator", lang)
             c_rows = conn.execute(
                 "SELECT call_id, signature, function_name, args_json, "
                 "message_id, timestamp "
-                "FROM call_bridge ORDER BY timestamp DESC LIMIT 200"
+                "FROM call_bridge ORDER BY timestamp DESC LIMIT ?",
+                (_MAX_SNAPSHOT_TOOL_CALLS,),
             ).fetchall()
-            for r in c_rows:
+            for row_idx, r in enumerate(c_rows):
                 args = None
                 if r[3]:
                     try:
@@ -567,12 +570,24 @@ def _read_cognition_snapshot(
                     except Exception:
                         args = r[3]
                 tool_calls.append({
+                    "entry_id": (
+                        f"orch:{r[0]}" if r[0] else f"orch:{row_idx}:{r[5]}"
+                    ),
+                    "source": "orchestrator",
                     "call_id": r[0],
                     "signature": r[1],
                     "function_name": r[2],
                     "args": args,
                     "message_id": r[4],
                     "timestamp": r[5],
+                    "sub_sid": None,
+                    "group_id": None,
+                    "group_label": None,
+                    "actor_label": orch_label,
+                    "actor_icon": "🧠",
+                    "actor_color": "indigo",
+                    "step_index": None,
+                    "part_index": 0,
                 })
                 if r[5] and r[5] > max_ts:
                     max_ts = r[5]
@@ -676,6 +691,7 @@ def _read_cognition_snapshot(
             )
 
     groups_map: Dict[str, Dict[str, Any]] = {}
+    sid_to_group: Dict[str, tuple[str, str]] = {}
     for sid in set(threads.keys()) | set(thread_meta.keys()):
         meta_entry = thread_meta.get(sid, {})
         steps_list = threads.get(sid, [])
@@ -716,6 +732,7 @@ def _read_cognition_snapshot(
             gicon = meta_entry.get("icon", "🤖")
             gcolor = meta_entry.get("color", "emerald")
 
+        sid_to_group[sid] = (gid, glabel)
         grp = groups_map.setdefault(
             gid,
             {
@@ -747,6 +764,68 @@ def _read_cognition_snapshot(
             grp["is_running"] = True
         if sid_updated > grp["updated_at"]:
             grp["updated_at"] = sid_updated
+
+    for sid, steps_list in threads.items():
+        meta_entry = thread_meta.get(sid, {})
+        actor_label = meta_entry.get("display_label") or sid
+        actor_icon = meta_entry.get("icon") or "🤖"
+        actor_color = meta_entry.get("color") or "emerald"
+        gid, glabel = sid_to_group.get(sid, (sid, actor_label))
+        for step in steps_list:
+            if step.get("role") != "model" or not isinstance(
+                step.get("content"), list
+            ):
+                continue
+            step_idx = step.get("step_index")
+            step_ts = int(step.get("updated_at") or 0)
+            step_sig = step.get("thought_signature")
+            for part_idx, part in enumerate(step["content"]):
+                if not isinstance(part, dict) or not isinstance(
+                    part.get("functionCall"), dict
+                ):
+                    continue
+                fc = part["functionCall"]
+                fc_name = str(fc.get("name") or "").strip()
+                if not fc_name:
+                    continue
+                raw_args = fc.get("args")
+                fc_args = (
+                    raw_args
+                    if isinstance(raw_args, dict)
+                    else ({} if raw_args is None else raw_args)
+                )
+                raw_id = fc.get("id")
+                fc_id = str(raw_id).strip() if raw_id else None
+                tool_calls.append({
+                    "entry_id": f"sub:{sid}:{step_idx}:{part_idx}",
+                    "source": "subagent",
+                    "call_id": fc_id,
+                    "signature": step_sig,
+                    "function_name": fc_name,
+                    "args": fc_args,
+                    "message_id": None,
+                    "timestamp": step_ts,
+                    "sub_sid": sid,
+                    "group_id": gid,
+                    "group_label": glabel,
+                    "actor_label": actor_label,
+                    "actor_icon": actor_icon,
+                    "actor_color": actor_color,
+                    "step_index": step_idx,
+                    "part_index": part_idx,
+                })
+
+    tool_calls.sort(
+        key=lambda item: (
+            int(item.get("timestamp") or 0),
+            int(item["step_index"]) if item.get("step_index") is not None else -1,
+            int(item.get("part_index") or 0),
+            str(item.get("entry_id") or ""),
+        ),
+        reverse=True,
+    )
+    if len(tool_calls) > _MAX_SNAPSHOT_TOOL_CALLS:
+        tool_calls = tool_calls[:_MAX_SNAPSHOT_TOOL_CALLS]
 
     for grp in groups_map.values():
         if not grp["group_status"]:

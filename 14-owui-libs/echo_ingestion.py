@@ -4,16 +4,16 @@
 ECHO Ingestion Pipeline
 Gestion unifiée, asynchrone et Zéro-RAM de l'ingestion des fichiers (CAS 1, 2, 3, 4).
 Factorisé à partir de new_context_filter.py pour permettre le traitement en arrière-plan.
-version: 6.37.0.1
+version: 6.39.3.1
 description: Composant du système ECHO : Echo Ingestion.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.3.1: Clarification sys_msg post-vectorisation entre search_sessions_context, semantic_probe et read_multimedia_file.
 # 6.37.0.1: Internationalisation echo_i18n des statuts d'ingestion utilisateur.
 # 6.26.10.1: Création de symlink pur sans shutil.copy2 dans _sync_file_to_global_vault vers le Vault global.
 # 6.18.23.1: Suppression de la création de symlinks dans ECHO_UPLOADS_TRANSIT_DIR (/uploads) au sein de _sync_file_to_global_vault.
 # 6.7.16.1: Initialisation indexée Qdrant via ensure_session_rag_collection, correction du compteur retourné par flush(), filtre user_id+chat_id+source_id et retour de storage_path.
-# 6.7.4.1: Bascule de la description d'images OOXML (_extract_and_describe_zip_images) sur MODEL_DISTILLATION et factorisation de son import global.
 
 import os
 import asyncio
@@ -578,7 +578,19 @@ class EchoIngestionPipeline:
             if not brief_summary or brief_summary == "Analyse indisponible.":
                 brief_summary = "L'indexation a été réalisée sans erreur, mais le résumé a échoué."
                 
-        sys_msg = "> ⚙️ INFORMATION SYSTÈME : Les détails du fichier sont vectorisés et accessibles via `search_sessions_context`" if is_text else "> ⚙️ INFORMATION SYSTÈME : Le document complexe est vectorisé ; pour une analyse structurelle/visuelle profonde, le Modèle DOIT privilégier l'outil `semantic_probe`"
+        if is_text:
+            sys_msg = (
+                "> ⚙️ INFORMATION SYSTÈME : Les détails du fichier sont vectorisés "
+                "et accessibles via `search_sessions_context`"
+            )
+        else:
+            sys_msg = (
+                "> ⚙️ INFORMATION SYSTÈME : La transcription/extraction initiale est vectorisée "
+                "(`search_sessions_context` pour localiser un passage ou horodatage) ; pour interroger "
+                "le fichier brut, Le Modèle DOIT appeler `semantic_probe` (question ciblée) ou "
+                "`read_multimedia_file` (description exhaustive horodatée, avec `start_time`/`end_time`/`fps` "
+                "optionnels sur audio/vidéo)."
+            )
         
         from echo_aec import EchoAEC
         res_text = EchoAEC.render_smart_context(

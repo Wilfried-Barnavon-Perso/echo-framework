@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.38.2.3
+version: 6.39.1.2
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.1.2: Ajout des constantes SSOT vidéo (ECHO_VIDEO_DEFAULT_FPS, ECHO_VIDEO_MIN_FPS, ECHO_VIDEO_MAX_FPS, ECHO_VIDEO_SKIP_NOREF_MAX_FPS).
+# 6.39.1.1: Alignement identité réseau AGY (Hub 2.38.0, IDE 2.10.0, cl=1038183979).
 # 6.38.2.3: Ajout du moteur sous-agent desktop_agent, constantes thinking/prune desktop et mises à jour des registres SSOT.
 # 6.38.2.2: Ajout des constantes SSOT DESKTOP_TOKEN_IDLE_TTL_SEC (90j) et DESKTOP_TOUCH_INTERVAL_SEC (3600s).
 # 6.38.2.1: Ajout des constantes SSOT ECHO Remote Desktop B2 (RESOURCE_TYPES["desktop"], DESKTOP_MODE_*, DESKTOP_DEVICE_STATUS, DESKTOP_* et parse_desktop_prefixed_secret).  # noqa: E501
-# 6.38.0.1: MODEL_APOLLO défaut "high", boost AUTO +1 sans plafond "high", et ajout SSOT ECHO_COGNITIVE_TOOL_NAME = "adapt_cognition".
-# 6.37.0.1: Ajout des constantes canoniques META_ARTIFACT_* (alignment_profile, learning_hypotheses) et normalisation des rappels AEC.
 
 import os
 import json
@@ -111,16 +111,16 @@ BROWSER_VIEWS_DIR_NAME = "browserviews"
 ECHO_SESSION_DOMAINS = ["codex", "files", BROWSER_VIEWS_DIR_NAME, "db", "n8n_workflows", "dependencies", "tools_output"]
 ECHO_GLOBAL_DOMAINS = ["skills", "files", "chats", "n8n_workflow_templates"]
 
-# Identité Réseau (Antigravity Hub 2.35.0 / IDE 2.9.0 — aligné sur agy.exe & product.json:ideVersion)
+# Identité Réseau (Antigravity Hub 2.38.0 / IDE 2.10.0 — aligné sur agy.exe & product.json:ideVersion)
 # Format natif AGY Hub : "antigravity/hub/{hubVersion} (os_type=...; arch=...; cl=...; auth_method=personal_consumer; proxy_client=antigravity/{ideVersion})"
 # ECHO tourne sous Docker Linux — on émet l'identité réelle de la plateforme hôte.
 # Méthode de repérage dans agy.exe :
-#   - _AGY_LS_CL : motif ASCII 'changelist <CL> with baseline' (ex: changelist 1028571191)
+#   - _AGY_LS_CL : motif ASCII 'changelist <CL> with baseline' (ex: changelist 1038183979)
 #   - _AGY_HUB_VERSION : table JSON contenant '"execution_id"' (champ "version" / agy.exe)
 #   - _AGY_IDE_VERSION : Antigravity IDE resources/app/product.json (champ "ideVersion")
-_AGY_HUB_VERSION = "2.35.0"      # Version Hub CLI agy.exe — à synchroniser lors des mises à jour
-_AGY_IDE_VERSION = "2.9.0"       # Miroir de product.json:ideVersion — à synchroniser lors des mises à jour
-_AGY_LS_CL       = "1028571191"  # Changelist language_server (--stamp)
+_AGY_HUB_VERSION = "2.38.0"      # Version Hub CLI agy.exe — à synchroniser lors des mises à jour
+_AGY_IDE_VERSION = "2.10.0"      # Miroir de product.json:ideVersion — à synchroniser lors des mises à jour
+_AGY_LS_CL       = "1038183979"  # Changelist language_server (--stamp)
 ECHO_USER_AGENT             = f"antigravity/{_AGY_IDE_VERSION}"
 ECHO_AGY_USER_AGENT         = (
     f"antigravity/hub/{_AGY_HUB_VERSION} "
@@ -976,6 +976,10 @@ ECHO_MAX_PARALLEL_TOOLS_PER_TURN = 5      # Sémaphore max d'outils exécutés e
 ECHO_MAX_PARALLEL_SUBAGENTS = 4           # Sémaphore max de sous-agents simultanés en vol par chat_id
 ECHO_MAX_CONCURRENT_BROWSERS = 2          # Sémaphore global max d'instances Playwright Chromium actives simultanément
 ECHO_MAX_CONCURRENT_MULTIMODAL_SEGMENTS = 3  # Sémaphore global max de segments multimodaux (<= 30 Mo) analysés en parallèle vers Gemini
+ECHO_VIDEO_DEFAULT_FPS = 1.0  # Cadence d'échantillonnage vidéo par défaut (alignée sur le défaut Gemini)
+ECHO_VIDEO_MIN_FPS = 0.1  # Plancher SSOT d'échantillonnage vidéo (anti-division par zéro / 1 image toutes les 10s max)
+ECHO_VIDEO_MAX_FPS = 24.0  # Plafond SSOT API Gemini videoMetadata.fps (plage officielle (0.0, 24.0])
+ECHO_VIDEO_SKIP_NOREF_MAX_FPS = 2.0  # Seuil au-delà duquel -skip_frame noref est désactivé pour préserver les B-frames
 ECHO_SUBAGENT_CHECKPOINT_TURNS = 8        # Nombre de tours d'outils LLM par tranche supervisée avant point de contrôle coopératif (suspended_checkpoint)
 ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC = 120 # Durée max (secondes) d'une tranche supervisée avant point de contrôle coopératif en fin de tour
 ECHO_SUBAGENT_MAX_CONSECUTIVE_ERRORS = 3  # Disjoncteur PARE : 3 erreurs d'outils consécutives -> pause immédiate (suspended_pare_alert)

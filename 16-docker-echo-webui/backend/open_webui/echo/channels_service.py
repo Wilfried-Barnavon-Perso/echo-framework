@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Channels Service
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.39.5.1
 description: Service métier souverain des Canaux ECHO Multi-Utilisateurs (persistance Chat.meta['channel'] + AccessGrants, suture silencieuse, debounce dynamique, sentinelle Écho #0 et Partenaires privées Écho #k).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.39.5.1: Propagation de user_message=persisted["user_message"] vers _trigger_echo0_turn dans post_human_channel_message (accès aux fichiers/images par new_context_filter).
 # 6.37.0.1: Localisation i18n des erreurs HTTP et labels UI via lang / resolve_api_lang (en conservant role_label et modelName invariants).  # noqa: E501
 # 6.35.5.1: Bascule SSoT de _append_message_to_chat_history et get_partner_state sur ChatMessages + Chats._without_history.
 # 6.31.10.2: Extraction _get_user_channel_chats et ajout broadcast_member_profile_update pour propager les avatars/profils aux canaux ECHO actifs.
 # 6.31.10.1: Factorisation _persist_and_seal_channel_user_message et execute_channel_automation_turn (1A+2A) dans _trigger_echo0_turn.
-# 6.31.6.1: Injection des variables horodatées (_build_internal_prompt_variables) dans _trigger_echo0_turn et _run_partner_orchestrator_turn.
 
 from __future__ import annotations
 
@@ -2029,6 +2029,7 @@ async def post_human_channel_message(
                 speaker_role_label=role_label,
                 trigger_message_id=msg_id,
                 trigger_content=content,
+                user_message=persisted["user_message"],
             )
         )
         if has_active_partners:

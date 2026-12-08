@@ -17,7 +17,8 @@
 		refreshCognitionSnapshot,
 		type EchoCognitionGroup,
 		type EchoCognitionQueuedMsg,
-		type EchoCognitionStep
+		type EchoCognitionStep,
+		type EchoCognitionToolCall
 	} from '$lib/stores/echo';
 	import { isSavedChatId } from '$lib/utils/chatId';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -41,7 +42,7 @@
 	let selectedGroupId = '';
 	let participantFilter = 'all';
 	let selectedTargetSids: string[] = [];
-	let toolsScope: 'group' | 'all' = 'group';
+	let toolsScope: 'all' | 'orchestrator' | 'subagents' | 'group' = 'all';
 	let autoFollow = true;
 	let manualPause = false;
 	let isProgrammaticScroll = false;
@@ -70,6 +71,7 @@
 		selectedGroupId = '';
 		participantFilter = 'all';
 		selectedTargetSids = [];
+		toolsScope = 'all';
 		autoFollow = true;
 		manualPause = false;
 		pausedNewSteps = 0;
@@ -884,45 +886,31 @@
 		}
 	};
 
-	$: groupToolCallIds = ((): Set<string> => {
-		const ids = new Set<string>();
-		for (const st of rawGroupSteps) {
-			if (!Array.isArray(st.content)) continue;
-			for (const p of st.content) {
-				if (!p || typeof p !== 'object') continue;
-				if (p.functionCall?.id) ids.add(String(p.functionCall.id));
-				if (p.functionResponse?.id) ids.add(String(p.functionResponse.id));
-			}
-		}
-		return ids;
-	})();
+	const isOrchestratorCall = (call: EchoCognitionToolCall): boolean =>
+		call.source === 'orchestrator' || (!call.source && !call.sub_sid);
 
-	$: groupToolFnNames = ((): Set<string> => {
-		const names = new Set<string>();
-		for (const st of rawGroupSteps) {
-			if (!Array.isArray(st.content)) continue;
-			for (const p of st.content) {
-				if (p?.functionCall?.name) names.add(String(p.functionCall.name));
-			}
-		}
-		return names;
-	})();
+	$: if (toolsScope === 'group' && !selectedGroup) {
+		toolsScope = 'all';
+	}
 
-	$: filteredToolCalls =
-		toolsScope === 'all' || !selectedGroup
-			? toolCalls
-			: toolCalls.filter((call) => {
-					if (call.sub_sid && selectedGroup.member_sids.includes(call.sub_sid)) {
-						return true;
-					}
-					if (call.call_id && groupToolCallIds.has(String(call.call_id))) {
-						return true;
-					}
-					if (call.function_name && groupToolFnNames.has(String(call.function_name))) {
-						return true;
-					}
-					return false;
-				});
+	$: filteredToolCalls = ((): EchoCognitionToolCall[] => {
+		if (toolsScope === 'all') return toolCalls;
+		if (toolsScope === 'orchestrator') {
+			return toolCalls.filter((call) => isOrchestratorCall(call));
+		}
+		if (toolsScope === 'subagents') {
+			return toolCalls.filter((call) => !isOrchestratorCall(call));
+		}
+		if (toolsScope === 'group' && selectedGroup) {
+			return toolCalls.filter((call) => {
+				if (isOrchestratorCall(call)) return false;
+				if (call.group_id && call.group_id === selectedGroup.id) return true;
+				if (call.sub_sid && selectedGroup.member_sids.includes(call.sub_sid)) return true;
+				return false;
+			});
+		}
+		return toolCalls;
+	})();
 
 	const getMemberRoleIcon = (sid: string): string => {
 		const meta = threadMeta[sid];
@@ -1804,23 +1792,14 @@
 	{:else}
 		<!-- Onglet Appels d'outils -->
 		<div class="flex-1 overflow-y-auto p-4 space-y-3">
-			{#if toolCalls.length > 0 && selectedGroup}
-				<div class="flex items-center justify-between gap-2">
+			{#if toolCalls.length > 0}
+				<div class="flex flex-wrap items-center justify-between gap-2">
 					<span class="text-[11px] text-gray-500 dark:text-gray-400">
 						{$i18n.t('echo.cognition.tools_displayed_count', {
 							count: filteredToolCalls.length
 						})}
 					</span>
-					<div class="inline-flex items-center rounded-lg bg-gray-100 dark:bg-gray-800 p-0.5 text-[11px] border border-gray-200 dark:border-gray-700">
-						<button
-							type="button"
-							on:click={() => (toolsScope = 'group')}
-							class="px-2 py-0.5 rounded-md transition {toolsScope === 'group'
-								? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-xs font-medium'
-								: 'text-gray-500 dark:text-gray-400'}"
-						>
-							{$i18n.t('echo.cognition.tools_scope_group')}
-						</button>
+					<div class="inline-flex flex-wrap items-center rounded-lg bg-gray-100 dark:bg-gray-800 p-0.5 text-[11px] border border-gray-200 dark:border-gray-700">
 						<button
 							type="button"
 							on:click={() => (toolsScope = 'all')}
@@ -1830,6 +1809,36 @@
 						>
 							{$i18n.t('echo.cognition.tools_scope_all')}
 						</button>
+						<button
+							type="button"
+							on:click={() => (toolsScope = 'orchestrator')}
+							class="px-2 py-0.5 rounded-md transition {toolsScope === 'orchestrator'
+								? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-xs font-medium'
+								: 'text-gray-500 dark:text-gray-400'}"
+						>
+							{$i18n.t('echo.cognition.tools_scope_orchestrator')}
+						</button>
+						<button
+							type="button"
+							on:click={() => (toolsScope = 'subagents')}
+							class="px-2 py-0.5 rounded-md transition {toolsScope === 'subagents'
+								? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-xs font-medium'
+								: 'text-gray-500 dark:text-gray-400'}"
+						>
+							{$i18n.t('echo.cognition.tools_scope_subagents')}
+						</button>
+						{#if selectedGroup}
+							<button
+								type="button"
+								on:click={() => (toolsScope = 'group')}
+								title={selectedGroup.display_label}
+								class="px-2 py-0.5 rounded-md transition {toolsScope === 'group'
+									? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-xs font-medium'
+									: 'text-gray-500 dark:text-gray-400'}"
+							>
+								{$i18n.t('echo.cognition.tools_scope_group')}
+							</button>
+						{/if}
 					</div>
 				</div>
 			{/if}
@@ -1842,17 +1851,31 @@
 				</div>
 			{:else}
 				<div class="space-y-2">
-					{#each filteredToolCalls as call}
+					{#each filteredToolCalls as call (call.entry_id ?? `${call.call_id ?? ''}:${call.timestamp ?? 0}:${call.function_name}`)}
 						{@const rawArgs = call.args ?? call.args_json}
+						{@const isOrch = isOrchestratorCall(call)}
+						{@const originIcon = isOrch ? '🧠' : (call.actor_icon || '🤖')}
+						{@const originLabel = isOrch ? $i18n.t('echo.cognition.sender_orchestrator') : (call.actor_label || call.sub_sid || '')}
+						{@const originColor = isOrch ? 'indigo' : (call.actor_color || 'emerald')}
+						{@const showGroupSuffix = !isOrch && Boolean(call.group_label) && call.group_label !== originLabel}
 						<div class="p-3 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-850 font-mono text-xs space-y-1.5">
-							<div class="flex items-center justify-between">
-								<div class="flex items-center gap-2">
-									<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-									<span class="font-bold text-emerald-600 dark:text-emerald-400">
+							<div class="flex items-center justify-between gap-2">
+								<div class="flex items-center gap-2 min-w-0">
+									<span class="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
+									<span class="font-bold text-emerald-600 dark:text-emerald-400 truncate">
 										{call.function_name}
 									</span>
+									{#if originLabel}
+										<span
+											class="inline-flex items-center gap-1 font-sans text-[10px] font-medium px-1.5 py-0.5 rounded-md border shrink-0 max-w-[220px] truncate {getAccentClass(originColor)}"
+											title={showGroupSuffix ? `${originLabel} · ${call.group_label}` : originLabel}
+										>
+											<span class="shrink-0">{originIcon}</span>
+											<span class="truncate">{originLabel}{#if showGroupSuffix} · {call.group_label}{/if}</span>
+										</span>
+									{/if}
 								</div>
-								<span class="text-[11px] text-gray-400">{formatTimestamp(call.timestamp, $i18n.language)}</span>
+								<span class="text-[11px] text-gray-400 shrink-0">{formatTimestamp(call.timestamp, $i18n.language)}</span>
 							</div>
 
 							{#if call.call_id}
