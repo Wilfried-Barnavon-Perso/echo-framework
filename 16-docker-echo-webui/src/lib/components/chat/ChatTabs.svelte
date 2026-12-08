@@ -99,6 +99,7 @@
 	import EchoCanvasTab from '$lib/components/echo/EchoCanvasTab.svelte';
 	import EchoTerminalHeader from '$lib/components/echo/EchoTerminalHeader.svelte';
 	import EchoTerminalCreateMenu from '$lib/components/echo/EchoTerminalCreateMenu.svelte';
+	import EchoDesktopTab from '$lib/components/echo/EchoDesktopTab.svelte';
 	import {
 		echoBrowserTarget,
 		echoCanvasActiveFrame,
@@ -518,7 +519,8 @@
 		'echo-cognition': 'spark',
 		'echo-codex': 'code',
 		'echo-browser': 'browser',
-		'echo-canvas': 'monitor'
+		'echo-canvas': 'monitor',
+		'echo-desktop': 'monitor'
 	};
 	const tabIcon = (kind: PanelTab['kind']): string => TAB_ICONS[kind] ?? 'page';
 	const domId = (id: string) => `chat-panel-${encodeURIComponent(id)}`;
@@ -668,7 +670,8 @@
 			| 'echo-cognition'
 			| 'echo-codex'
 			| 'echo-browser'
-			| 'echo-canvas',
+			| 'echo-canvas'
+			| 'echo-desktop',
 		inSidePanel = false,
 		backgroundOnly = false
 	) => {
@@ -700,7 +703,13 @@
 		openPanel({ id: kind, kind, label: view.label }, inSidePanel, backgroundOnly);
 	};
 
-	$: if ($echoTabOpenRequest && $echoTabOpenRequest.chatId === chatId && viewReady && viewEntry) {
+	$: if (
+		$echoTabOpenRequest &&
+		($echoTabOpenRequest.chatId === chatId ||
+			($echoTabOpenRequest.kind === 'echo-desktop' && !$echoTabOpenRequest.chatId)) &&
+		viewReady &&
+		viewEntry
+	) {
 		const req = $echoTabOpenRequest;
 		echoTabOpenRequest.set(null);
 		if (req.kind === 'terminal') {
@@ -734,8 +743,8 @@
 									: mode === 'ssh'
 										? req.payload?.accountId || 'SSH'
 										: terminalNumber === 1
-											? 'Console'
-											: `Console ${terminalNumber}`,
+											? $i18n.t('echo.terminal.default_name')
+											: `${$i18n.t('echo.terminal.default_name')} ${terminalNumber}`,
 							terminalNumber,
 							sessionId: targetSessionId,
 							terminalMode: mode,
@@ -774,7 +783,21 @@
 			if (req.kind === 'echo-canvas' && req.payload?.frameId && chatId) {
 				echoCanvasActiveFrame.update((curr) => ({ ...curr, [chatId]: req.payload!.frameId! }));
 			}
-			if (req.kind === 'echo-vault') {
+			if (req.kind === 'echo-desktop') {
+				const devId = req.payload?.deviceId;
+				const tabId = devId ? `echo-desktop:${devId}` : 'echo-desktop';
+				const tabLabel = req.payload?.name || $i18n.t('echo.tabs.desktop');
+				openPanel(
+					{
+						id: tabId,
+						kind: 'echo-desktop',
+						label: tabLabel,
+						desktopDeviceId: devId
+					},
+					true,
+					req.payload?.auto === true
+				);
+			} else if (req.kind === 'echo-vault') {
 				if (req.payload?.openSchema) {
 					echoVaultTarget.set({ openSchema: req.payload.openSchema, ts: Date.now() });
 				}
@@ -1003,8 +1026,8 @@
 			mode === 'ssh'
 				? cleanOpts.name || cleanOpts.accountId || 'SSH'
 				: terminalNumber === 1
-					? 'Console'
-					: `Console ${terminalNumber}`;
+					? $i18n.t('echo.terminal.default_name')
+					: `${$i18n.t('echo.terminal.default_name')} ${terminalNumber}`;
 		openPanel({
 			id,
 			kind: 'terminal',
@@ -1346,7 +1369,8 @@
 		{ kind: 'echo-cognition', label: $i18n.t('echo.tabs.cognition'), available: true },
 		{ kind: 'echo-codex', label: $i18n.t('echo.tabs.codex'), available: true },
 		{ kind: 'echo-browser', label: $i18n.t('echo.tabs.browser'), available: true },
-		{ kind: 'echo-canvas', label: $i18n.t('echo.tabs.canvas'), available: true }
+		{ kind: 'echo-canvas', label: $i18n.t('echo.tabs.canvas'), available: true },
+		{ kind: 'echo-desktop', label: $i18n.t('echo.tabs.desktop'), available: true }
 	];
 
 	$: newTabViews = availableViews.filter(
@@ -1931,6 +1955,20 @@
 					<EchoBrowserTab chatId={owner.chatId ?? chatId ?? ''} />
 				{:else if tab.kind === 'echo-canvas'}
 					<EchoCanvasTab chatId={owner.chatId ?? chatId ?? ''} />
+				{:else if tab.kind === 'echo-desktop'}
+					<EchoDesktopTab
+						deviceId={tab.desktopDeviceId ?? ''}
+						active={panelVisible && visibleTabIds.has(tab.id)}
+						overlay={dragged}
+						onSelectDevice={(nextDeviceId, nextLabel) => {
+							if (viewEntry && (tab.desktopDeviceId !== nextDeviceId || tab.label !== nextLabel)) {
+								updateViewTab(viewEntry, tab.id, {
+									desktopDeviceId: nextDeviceId,
+									label: nextLabel || $i18n.t('echo.tabs.desktop')
+								});
+							}
+						}}
+					/>
 				{:else if tab.kind === 'side'}
 					<SideChat
 						bind:this={sideViews[tab.id]}

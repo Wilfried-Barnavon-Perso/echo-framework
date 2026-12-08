@@ -17,7 +17,8 @@ export type PanelTabKind =
 	| 'echo-codex'
 	| 'echo-browser'
 	| 'echo-vault'
-	| 'echo-canvas';
+	| 'echo-canvas'
+	| 'echo-desktop';
 export type PanelTab = {
 	id: string;
 	kind: PanelTabKind;
@@ -40,6 +41,7 @@ export type PanelTab = {
 	terminalAccountId?: string;
 	terminalTarget?: string;
 	agentLocked?: boolean;
+	desktopDeviceId?: string;
 };
 export type PanelGroup = { id: string; tabIds: string[]; activeId: string };
 export type SplitEdge = 'left' | 'right' | 'top' | 'bottom';

@@ -17,6 +17,7 @@
 	import Modal from '../common/Modal.svelte';
 	import Account from './Settings/Account.svelte';
 	import LlmAuth from './Settings/LlmAuth.svelte';
+	import Desktop from './Settings/Desktop.svelte';
 	import About from './Settings/About.svelte';
 	import General from './Settings/General.svelte';
 	import Interface from './Settings/Interface.svelte';
@@ -35,6 +36,7 @@
 	import ChevronLeft from '../icons/ChevronLeft.svelte';
 	import Keyboard from '../icons/Keyboard.svelte';
 	import LockClosed from '../icons/LockClosed.svelte';
+	import Icon from './FileNav/Icon.svelte';
 
 	const i18n: Writable<any> = getContext('i18n');
 
@@ -121,6 +123,7 @@
 		data_controls: $i18n.t('Data'),
 		account: $i18n.t('Profile'),
 		llm_auth: $i18n.t('Profile'),
+		desktop: $i18n.t('Profile'),
 		about: $i18n.t('Profile')
 	};
 	// $i18n.t('Experience');
@@ -182,6 +185,12 @@
 			titleKey: 'echo.llm_auth.title',
 			title: $i18n.t('echo.llm_auth.title'),
 			searchPrefixes: ['echo.llm_auth.']
+		},
+		{
+			id: 'desktop',
+			titleKey: 'echo.desktop.settings_title',
+			title: $i18n.t('echo.desktop.settings_title'),
+			searchPrefixes: ['echo.desktop.']
 		},
 		{
 			id: 'about',
@@ -500,6 +509,19 @@
 								<LockClosed className="size-3.5" strokeWidth="2" />
 								<span>{$i18n.t('echo.llm_auth.title')}</span>
 							</button>
+						{:else if tabId === 'desktop'}
+							<button
+								role="tab"
+								aria-controls="tab-desktop"
+								aria-selected={selectedTab === 'desktop'}
+								class={tabButtonClass(selectedTab === 'desktop')}
+								on:click={() => {
+									selectTab('desktop');
+								}}
+							>
+								<Icon name="monitor" size={14} strokeWidth={2} />
+								<span>{$i18n.t('echo.desktop.settings_title')}</span>
+							</button>
 						{:else if tabId === 'about'}
 							<button
 								role="tab"
@@ -565,6 +587,8 @@
 				/>
 			{:else if selectedTab === 'llm_auth'}
 				<LlmAuth />
+			{:else if selectedTab === 'desktop'}
+				<Desktop />
 			{:else if selectedTab === 'about'}
 				<About />
 			{/if}

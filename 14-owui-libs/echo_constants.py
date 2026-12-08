@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.38.0.1
+version: 6.38.2.3
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.2.3: Ajout du moteur sous-agent desktop_agent, constantes thinking/prune desktop et mises à jour des registres SSOT.
+# 6.38.2.2: Ajout des constantes SSOT DESKTOP_TOKEN_IDLE_TTL_SEC (90j) et DESKTOP_TOUCH_INTERVAL_SEC (3600s).
+# 6.38.2.1: Ajout des constantes SSOT ECHO Remote Desktop B2 (RESOURCE_TYPES["desktop"], DESKTOP_MODE_*, DESKTOP_DEVICE_STATUS, DESKTOP_* et parse_desktop_prefixed_secret).  # noqa: E501
 # 6.38.0.1: MODEL_APOLLO défaut "high", boost AUTO +1 sans plafond "high", et ajout SSOT ECHO_COGNITIVE_TOOL_NAME = "adapt_cognition".
 # 6.37.0.1: Ajout des constantes canoniques META_ARTIFACT_* (alignment_profile, learning_hypotheses) et normalisation des rappels AEC.
-# 6.36.6.1: Retrait xhigh de MODEL_ATHENA (15 couples), ajout ECHO_THINKING_POLICIES AUTO (défaut), can_auto_boost_thinking et turn_thinking_boost dans resolve_thinking_level/get_generation_config.
-# 6.34.0.2: Priorité API par défaut passée à FLEX et ordre API_SERVICE_TIER_LITERAL aligné sur FLEX/STANDARD/PRIORITY.
-# 6.34.0.1: Ajout des constantes SSOT de priorité API (API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_SETTING_KEY, API_SERVICE_TIER_LITERAL, ECHO_API_SERVICE_TIERS) et du traducteur resolve_api_service_tier.
 
 import os
 import json
@@ -340,6 +340,7 @@ ECHO_COGNITIVE_DISTILLATION_TOOLS: frozenset = frozenset({
     "consult_phalanx",
     "delegate_deep_research",
     "delegate_web_browsing",
+    "delegate_desktop_agent",
     "delegate_to_n8n_grapher",
     "ask_data_broker",
     "build_plan",
@@ -482,6 +483,8 @@ ECHO_THINKING_TOOL_SPECIALIST: str = "medium"
 ECHO_THINKING_DEEP_SYNTHESIS: str = "high"
 ECHO_BROWSER_NAV_THINKING_LEVEL: str = "low"
 ECHO_BROWSER_INSPECT_THINKING_LEVEL: str = "high"
+ECHO_DESKTOP_ACT_THINKING_LEVEL: str = "low"
+ECHO_DESKTOP_INSPECT_THINKING_LEVEL: str = "high"
 ECHO_COGNITIVE_TOOL_NAME: str = "adapt_cognition"
 
 # ==============================================================================
@@ -802,6 +805,7 @@ RESOURCE_TYPES = {
     "n8n_template": "n8n_template", # Modèles N8N
     "n8n_workflow": "n8n_workflow", # Workflows N8N
     "terminal": "terminal", # Sessions terminales interactives (Sandbox locale & SSH)
+    "desktop": "desktop",   # Bureaux distants appairés (Agent souverain ECHO B2)
 }
 
 # ==============================================================================
@@ -834,6 +838,19 @@ TERMINAL_SESSION_STATUS = {
     "CLOSED":          "closed",
 }
 
+DESKTOP_MODE_PRIVATE = "private"
+DESKTOP_MODE_OBSERVE = "observe"
+DESKTOP_MODE_CONTROL = "control"
+DESKTOP_MODES = (DESKTOP_MODE_PRIVATE, DESKTOP_MODE_OBSERVE, DESKTOP_MODE_CONTROL)
+DESKTOP_MODES_SET = frozenset(DESKTOP_MODES)
+DESKTOP_DEVICE_STATUS = {
+    "ONLINE_PRIVATE":  "online_private",
+    "ONLINE_OBSERVE":  "online_observe",
+    "ONLINE_CONTROL":  "online_control",
+    "OFFLINE":         "offline",
+    "REVOKED":         "revoked",
+}
+
 BROWSER_CLIP_MIME = "video/mp4"
 BROWSER_CLIP_EXT = "_clip.mp4"
 BROWSER_TRANSIENT_GRACE_SEC = 1800.0
@@ -852,6 +869,7 @@ RESOURCE_STATUS_MAP = {
     "n8n_template": [], # Hub global statique, pas de statut
     "browserview":  list(BROWSER_VIEW_STATUS.values()),
     "terminal":     list(TERMINAL_SESSION_STATUS.values()),
+    "desktop":      list(DESKTOP_DEVICE_STATUS.values()),
 }
 
 # ==============================================================================
@@ -986,6 +1004,7 @@ DELEGATE_HIERARCHICAL_SPECIALIST_TOOLS: frozenset = frozenset({
     "delegate_to_n8n_grapher",
     "delegate_deep_research",
     "delegate_web_browsing",
+    "delegate_desktop_agent",
 })
 
 # Alias de rétrocompatibilité
@@ -1168,6 +1187,22 @@ ECHO_SUBAGENT_ENGINES_REGISTRY: dict = {
         "sid_prefix": "dlg_img",
         "default_allowed_tools": [],
     },
+    "desktop_agent": {
+        "thread_type": "desktop",
+        "icon": "🖥️",
+        "color": "cyan",
+        "member_role": "agent",
+        "role_order": 100,
+        "has_tool_loop": True,
+        "is_addressable": True,
+        "default_slice_limit": ECHO_SUBAGENT_CHECKPOINT_TURNS,
+        "default_slice_timeout_sec": ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC,
+        "default_label": "Bureau distant",
+        "default_model": "MODEL_APOLLO",
+        "autonomous_slice": False,
+        "sid_prefix": "thread_desktop",
+        "default_allowed_tools": None,
+    },
 }
 
 # ⚠️  MAINTENANCE OBLIGATOIRE
@@ -1200,6 +1235,7 @@ DELEGATE_AGENT_BLACKLIST: frozenset = frozenset({
     # 1. Récursion (depth=1 guard — le seul guard de profondeur nécessaire)
     "delegate_to_agent",
     "delegate_deep_research",
+    "delegate_desktop_agent",
     "delegate_to_n8n_grapher",
     "ask_data_broker",
     # 1b. Orchestration cognitive (chacun lance des agents en interne)
@@ -1220,6 +1256,7 @@ DELEGATE_AGENT_BLACKLIST: frozenset = frozenset({
     "manage_identity",              # Gestion d'identités bloquée en mode Headless
     "open_codex_ui",                # Déclenchement UI HUD réservé au flux principal
     "open_browser_ui",              # Déclenchement UI onglet Navigateur Web réservé au flux principal
+    "open_desktop_ui",              # Déclenchement UI onglet Bureau distant réservé au flux principal
     "delegate_to_new_chat",         # Création de conversation interactive (modale) réservée à l'Orchestrateur
     # 4. Méta-session (gestion des sessions du tool delegate)
     "control_subagents",
@@ -2019,3 +2056,41 @@ def prune_checkpoint_payload(
     ckpt["version"] = ECHO_COMPACTION_CHECKPOINT_VERSION
     ckpt["checkpoints"] = checkpoints
     return ckpt
+
+
+# ==============================================================================
+# ECHO REMOTE DESKTOP (B2 — AGENT SOUVERAIN WSS / H.264 WEBCODECS)
+# ==============================================================================
+DESKTOP_DEVICE_ID_PREFIX = "desk_"
+DESKTOP_TOKEN_PREFIX = "ecd_v1"
+DESKTOP_PAIRING_PREFIX = "ecp_v1"
+DESKTOP_PAIRING_TTL_SEC = 900          # 15 minutes (code jetable à usage unique)
+DESKTOP_TOKEN_IDLE_TTL_SEC = 90 * 86400  # 90 j max d'inactivité (0 = désactivé)
+DESKTOP_TOUCH_INTERVAL_SEC = 3600        # Rafraîchissement horaire max de last_seen_at sur session continue
+DESKTOP_HEARTBEAT_SEC = 25             # < BunkerWeb REVERSE_PROXY_READ_TIMEOUT (600s)
+DESKTOP_HANDSHAKE_TIMEOUT_SEC = 10.0
+DESKTOP_RPC_DEFAULT_TIMEOUT_SEC = 30.0
+DESKTOP_CAPTURE_AUDIO_MAX_SEC = 20     # Plafond strict capture audio à la demande IA
+DESKTOP_WS_CHAN_VIDEO = 0x01           # Préfixe binaire flux frames H.264/JPEG
+DESKTOP_WS_CHAN_AUDIO = 0x02           # Préfixe binaire flux audio WebM/Opus
+DESKTOP_RELEASES_DIR = os.path.join(ECHO_BASE_DATA_DIR, "echo_desktop_releases")
+DESKTOP_RELEASES_FALLBACK_DIR = "/app/static/desktop"
+DESKTOP_INSTALLER_FILENAME = "EchoDesktopAgent-Setup.exe"
+DESKTOP_PAIR_URI_SCHEME = "echo-desktop"
+DESKTOP_OBSERVE_ACTIONS = frozenset({"screenshot", "list_monitors", "select_monitor", "capture_audio"})
+DESKTOP_MUTATING_ACTIONS = frozenset({"click", "move", "drag", "type_text", "press_key", "scroll", "wait", "clipboard_write"})
+DESKTOP_WAIT_MAX_MS = 10000
+DESKTOP_PRUNE_KEEP_TAIL_MESSAGES = 4
+
+
+def parse_desktop_prefixed_secret(raw: str, expected_prefix: str) -> Optional[tuple]:
+    """Parse '<prefix>.<safe_uid>.<device_id>.<secret>' -> (safe_uid, device_id, secret) ou None."""
+    if not isinstance(raw, str):
+        return None
+    parts = raw.strip().split(".")
+    if len(parts) != 4 or parts[0] != expected_prefix:
+        return None
+    safe_uid, device_id, secret = parts[1], parts[2], parts[3]
+    if not safe_uid or not device_id.startswith(DESKTOP_DEVICE_ID_PREFIX) or len(secret) < 16:
+        return None
+    return safe_uid, device_id, secret

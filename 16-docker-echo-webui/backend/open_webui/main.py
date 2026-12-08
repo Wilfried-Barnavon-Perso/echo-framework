@@ -867,6 +867,7 @@ from open_webui.echo.routers import (
     terminals as echo_terminals_router,
     channels_echo as echo_channels_router,
     i18n as echo_i18n_router,
+    desktop as echo_desktop_router,
 )
 app.include_router(echo_skills_router.router, prefix='/echo/v1/skills', tags=['echo-skills'])
 app.include_router(echo_skills_router.router, prefix='/api/v1/skills', tags=['skills'])
@@ -881,6 +882,7 @@ app.include_router(echo_chat_actions_router.router, prefix='/echo/v1/chats', tag
 app.include_router(echo_terminals_router.router, prefix='/echo/v1/terminals', tags=['echo-terminals'])
 app.include_router(echo_channels_router.router, prefix='/echo/v1/channels', tags=['echo-channels'])
 app.include_router(echo_i18n_router.router, prefix='/echo/v1/i18n', tags=['echo-i18n'])
+app.include_router(echo_desktop_router.router, prefix='/echo/v1/desktop', tags=['echo-desktop'])
 # app.include_router(memories.router, prefix='/api/v1/memories', tags=['memories'])
 app.include_router(folders.router, prefix='/api/v1/folders', tags=['folders'])
 app.include_router(groups.router, prefix='/api/v1/groups', tags=['groups'])

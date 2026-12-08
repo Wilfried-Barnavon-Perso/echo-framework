@@ -54,7 +54,7 @@
 			on:click={() => onCreate({ mode: 'local' })}
 		>
 			<Icon name="terminal" size={14} />
-			<span>{$i18n.t('echo.terminal.local_console')}</span>
+			<span>{$i18n.t('echo.terminal.local_terminal')}</span>
 		</button>
 		{#if $echoSshTargets.length > 0}
 			{#each $echoSshTargets as targetItem (targetItem.account_id)}
@@ -79,7 +79,7 @@
 				on:click={onConfigureSsh}
 			>
 				<Icon name="terminal" size={14} />
-				<span>{$i18n.t('echo.terminal.ssh_console_ellipsis')}</span>
+				<span>{$i18n.t('echo.terminal.ssh_terminal_ellipsis')}</span>
 			</button>
 		{/if}
 	{/if}
@@ -89,7 +89,7 @@
 		on:click={() => onCreate({ mode: 'local' })}
 	>
 		<Icon name="terminal" size={14} />
-		<span class="flex-1 text-start">{$i18n.t('echo.terminal.new_local_console')}</span>
+		<span class="flex-1 text-start">{$i18n.t('echo.terminal.new_local_terminal')}</span>
 		<HotkeyHint name="newTerminal" className="ms-auto" />
 	</button>
 	{#if $echoSshTargets.length > 0}
@@ -100,7 +100,7 @@
 				on:click={() => onCreate(createSshPayload(targetItem))}
 			>
 				<Icon name="terminal" size={14} />
-				<span class="truncate text-start">{$i18n.t('echo.terminal.ssh_console_target', { account: targetItem.account_id })}</span>
+				<span class="truncate text-start">{$i18n.t('echo.terminal.ssh_terminal_target', { account: targetItem.account_id })}</span>
 				<span class="text-[11px] text-gray-400 ms-auto truncate max-w-28">
 					{targetItem.user}@{targetItem.host}
 				</span>
@@ -122,7 +122,7 @@
 			on:click={onConfigureSsh}
 		>
 			<Icon name="terminal" size={14} />
-			<span class="flex-1 text-start">{$i18n.t('echo.terminal.new_ssh_console')}</span>
+			<span class="flex-1 text-start">{$i18n.t('echo.terminal.new_ssh_terminal')}</span>
 			<span class="text-[11px] text-amber-500 ms-auto">{$i18n.t('echo.terminal.configure_action')}</span>
 		</button>
 	{/if}
@@ -140,7 +140,7 @@
 			on:click|preventDefault|stopPropagation
 		>
 			<Icon name="terminal" size={14} />
-			<span class="flex-1 text-start">{$i18n.t('echo.terminal.new_local_console')}</span>
+			<span class="flex-1 text-start">{$i18n.t('echo.terminal.new_local_terminal')}</span>
 			<HotkeyHint name="newTerminal" className="ms-auto" />
 		</button>
 	</Tooltip>

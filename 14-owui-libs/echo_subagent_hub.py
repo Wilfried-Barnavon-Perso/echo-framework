@@ -4,16 +4,16 @@
 """
 title: ECHO Subagent Hub
 author: Wilfried BARNAVON
-version: 6.38.1.1
+version: 6.38.2.1
 description: Contrôleur exécutif unifié des sous-agents, tranches supervisées, ToolDispatcher et file FIFO hybride.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.2.1: Intégration du moteur spécialiste desktop_agent (DesktopToolDispatcher, arrêt immédiat desktop_private/offline, reconstruction à froid sur resume).  # noqa: E501
 # 6.38.1.1: Propagation de lang vers EchoGeminiClient.call_cascade, _run_dispatch_batch et run_human_subagent_turn.
 # 6.38.0.1: Migration vers ECHO_COGNITIVE_TOOL_NAME ("adapt_cognition") et paramètres (target_model, transition_plan) en docstring PAS.
 # 6.37.0.1: Internationalisation echo_i18n des statuts sous-agents et messages dispatch_message.
 # 6.33.1.1: Support natif des couples MODEL_*:level, persistance et synchronisation en vol de thinking_level (run_slice/deliver_to_subagent/run_or_resume/handoff) et migration summarize/run_cognitive_step vers ECHO_THINKING_*.
-# 6.31.0.1: Ajout error_code explicites et statuts agrégés summarize/resume dans EchoSubagentController.
 
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ from echo_constants import (
     DELEGATE_AGENT_BLACKLIST,
     DELEGATE_AGENT_SYSTEM_TOOLS,
     DELEGATE_HIERARCHICAL_SPECIALIST_TOOLS,
+    DESKTOP_RPC_DEFAULT_TIMEOUT_SEC,
     ECHO_API_KEY_RETRIES,
     ECHO_API_MAX_RETRIES,
     ECHO_COGNITIVE_TOOL_NAME,
@@ -83,6 +84,7 @@ from echo_browser_lib import (
     prune_browser_heavy_context,
 )
 from echo_core import split_thought_process
+from echo_desktop_lib import DesktopToolDispatcher, format_desktop_context_summary
 import echo_i18n
 from echo_protocol import HandoffSpec
 
@@ -740,7 +742,11 @@ def mark_subagent_purged(
     role_id = (
         "navigator"
         if (sid.startswith("thread_web_") or meta.get("engine") == "navigator")
-        else str(meta.get("engine") or "delegate")
+        else (
+            "desktop_agent"
+            if (sid.startswith("thread_desktop_") or meta.get("engine") == "desktop_agent")
+            else str(meta.get("engine") or "delegate")
+        )
     )
     EchoAgentRunner._seal_dangling_function_calls(
         state_manager,
@@ -2269,7 +2275,7 @@ class EchoAgentRunner:
                 sys_tokens = estimate_token_size(final_system) if final_system else 0
                 current_size = estimate_token_size(history) + sys_tokens
                 if current_size > ECHO_MAX_CONTEXT_SIZE * CONTEXT_TRUNCATE_THRESHOLD:
-                    keep_idx = 1 if role_id == "navigator" else 0
+                    keep_idx = 1 if role_id in ("navigator", "desktop_agent") else 0
                     while (
                         current_size
                         > ECHO_MAX_CONTEXT_SIZE * CONTEXT_TRUNCATE_THRESHOLD
@@ -2953,6 +2959,43 @@ class EchoAgentRunner:
                         }),
                     ))
 
+                abort_reason = getattr(dispatcher, "abort_reason", None)
+                if abort_reason in ("desktop_private", "desktop_offline"):
+                    checkpoint_reason = abort_reason
+                    final_status_for_hook = "suspended"
+                    abort_msg = (
+                        f"🔒 Sous-agent `{sid}` suspendu : le poste distant est passé en mode `private`."
+                        if abort_reason == "desktop_private"
+                        else f"🔌 Sous-agent `{sid}` suspendu : le poste distant est passé hors-ligne."
+                    )
+                    update_subagent_meta_fields(
+                        state,
+                        sid,
+                        status="suspended",
+                        checkpoint_reason=abort_reason,
+                        slice_turns_used=slice_turns_used,
+                        slice_turns_limit=eff_max_turns,
+                        slice_timeout_sec=slice_timeout_sec,
+                        slice_calls_used=slice_turns_used,
+                        slice_calls_limit=eff_max_turns,
+                        total_turns_used=total_turns_used,
+                        total_calls_used=total_calls_used,
+                        consecutive_errors=consecutive_errors,
+                        last_output_preview=f"Interruption bureau distant ({abort_reason})",
+                    )
+                    if events:
+                        await events.status(abort_msg, done=True)
+                    return _attach_post_hooks(wrap_tool_output(
+                        text=abort_msg,
+                        status=_merge_telemetry({
+                            "status": "error",
+                            "error_code": abort_reason,
+                            "subagent_status": "suspended",
+                            "sid": sid,
+                            "sub_sid": sid,
+                        }),
+                    ))
+
                 # Disjoncteur PARE : 3 erreurs d'outils consécutives -> pause immédiate
                 if consecutive_errors >= ECHO_SUBAGENT_MAX_CONSECUTIVE_ERRORS:
                     checkpoint_reason = "pare_3_errors"
@@ -3236,6 +3279,7 @@ class EchoSubagentController:
         from echo_events import EchoEvents
         from echo_prompts import (
             ECHO_FOUNDATION_KERNEL,
+            SYS_DESKTOP_AGENT,
             SYS_NAV_BROWSER,
             TPL_ORCHESTRATOR_PHALANX_COMMAND_RIGHTS,
             TPL_ORCHESTRATOR_PHALANX_CONTEXT,
@@ -3255,7 +3299,11 @@ class EchoSubagentController:
             __event_emitter__, __event_call__, user_id=user_id, chat_id=chat_id
         )
 
-        prefix = "thread_web" if engine == "navigator" else "dlg"
+        prefix = (
+            "thread_web"
+            if engine == "navigator"
+            else ("thread_desktop" if engine == "desktop_agent" else "dlg")
+        )
         sid = validate_or_create_sub_sid(
             sub_sid=sub_sid, prefix=prefix, skill_id=skill_id
         )
@@ -3270,7 +3318,11 @@ class EchoSubagentController:
         eff_engine = (
             engine
             or existing_meta.get("engine")
-            or ("navigator" if sid.startswith("thread_web_") else "delegate")
+            or (
+                "navigator"
+                if sid.startswith("thread_web_")
+                else ("desktop_agent" if sid.startswith("thread_desktop_") else "delegate")
+            )
         )
         if eff_engine in ("council_synthesis",):
             return wrap_tool_output(
@@ -3392,6 +3444,9 @@ class EchoSubagentController:
         if eff_engine == "navigator":
             eff_role_name = eff_role_name or "Navigateur Web"
             role_id = "navigator"
+        elif eff_engine == "desktop_agent":
+            eff_role_name = eff_role_name or "Bureau distant"
+            role_id = "desktop_agent"
         else:
             role_id = "delegate"
             stored_sys = (
@@ -3500,9 +3555,11 @@ class EchoSubagentController:
                 try:
                     history = state.get_thread_history(sid)
 
-                    # Construction du ToolDispatcher (Standard ou Navigateur Web)
+                    # Construction du ToolDispatcher (Standard, Navigateur Web ou Bureau Distant)
                     nav_res_view: Optional[dict] = None
                     is_initial_nav = False
+                    desk_ready: Optional[dict] = None
+                    is_initial_desktop = False
                     if eff_engine == "navigator":
                         if dispatcher is None:
                             parent_sub_sid = (
@@ -3588,6 +3645,92 @@ class EchoSubagentController:
                             )
                             pending_user_step_idx = 0
                             effective_task = ""
+                    elif eff_engine == "desktop_agent":
+                        if dispatcher is None:
+                            dispatcher = DesktopToolDispatcher(
+                                sid=sid,
+                                device_id=existing_meta.get("desktop_device_id"),
+                                chat_id=chat_id,
+                                user_id=user_id,
+                                events=events,
+                                rpc_timeout_sec=float(
+                                    existing_meta.get("rpc_timeout_sec")
+                                    or DESKTOP_RPC_DEFAULT_TIMEOUT_SEC
+                                ),
+                                lang=eff_lang,
+                                device_name=str(
+                                    existing_meta.get("desktop_device_name") or ""
+                                ),
+                            )
+                        desk_ready = await dispatcher.ensure_engine_ready(
+                            open_tab=(len(history) == 0)
+                        )
+                        if not desk_ready.get("ok"):
+                            update_subagent_status(state, sid, "error")
+                            return wrap_tool_output(
+                                text=f"❌ {desk_ready.get('message', 'Bureau distant indisponible.')}",
+                                status={
+                                    "status": "error",
+                                    "error_code": (
+                                        desk_ready.get("error_code")
+                                        or "desktop_unavailable"
+                                    ),
+                                    "sid": sid,
+                                    "sub_sid": sid,
+                                },
+                            )
+                        if events:
+                            takeover_msg = echo_i18n.t(
+                                "echo.lib.subagent.desktop_takeover",
+                                eff_lang,
+                                device_name=(
+                                    dispatcher.device_name
+                                    or dispatcher.device_id
+                                    or sid[:12]
+                                ),
+                            )
+                            if takeover_msg == "echo.lib.subagent.desktop_takeover":
+                                takeover_msg = (
+                                    f"🖥️ Prise en main du bureau distant "
+                                    f"« {dispatcher.device_name or dispatcher.device_id or sid[:12]} »..."
+                                )
+                            await events.status(takeover_msg, done=False)
+                        if not history:
+                            is_initial_desktop = True
+                            desktop_prompt = SYS_DESKTOP_AGENT.format(
+                                task_objective=(
+                                    effective_task or "Inspecter le bureau distant."
+                                ),
+                                device_name=(
+                                    dispatcher.device_name or dispatcher.device_id
+                                ),
+                                device_mode=dispatcher.current_mode,
+                                monitors_summary=format_desktop_context_summary(
+                                    desk_ready
+                                ),
+                            )
+                            init_parts: List[dict] = [{"text": desktop_prompt}]
+                            shot = desk_ready.get("initial_screenshot")
+                            if isinstance(shot, dict) and shot.get("image_base64"):
+                                init_parts.append({
+                                    "inlineData": {
+                                        "mimeType": (
+                                            shot.get("mime_type") or "image/jpeg"
+                                        ),
+                                        "data": shot["image_base64"],
+                                    }
+                                })
+                            history.append({"role": "user", "parts": init_parts})
+                            state.save_thread_step(
+                                sid,
+                                chat_id,
+                                "desktop_agent",
+                                0,
+                                "user",
+                                init_parts,
+                            )
+                            pending_user_step_idx = 0
+                            effective_task = ""
                     elif dispatcher is None:
                         sub_tools, body_specs = resolve_delegate_tools(
                             chat_id=chat_id,
@@ -3640,6 +3783,13 @@ class EchoSubagentController:
                         and nav_res_view is not None
                         and bool(start_url or nav_res_view.get("nav_error"))
                     )
+                    attach_resume_desktop_shot = (
+                        eff_engine == "desktop_agent"
+                        and not is_initial_desktop
+                        and isinstance(desk_ready, dict)
+                        and isinstance(desk_ready.get("initial_screenshot"), dict)
+                        and bool(desk_ready["initial_screenshot"].get("image_base64"))
+                    )
 
                     # Injection de la tâche/directive ou d'une instruction de continuation de tranche
                     if effective_task:
@@ -3662,6 +3812,14 @@ class EchoSubagentController:
                             user_parts.append(
                                 {"text": format_browser_dom_view(nav_res_view)}
                             )
+                        elif attach_resume_desktop_shot and desk_ready is not None:
+                            shot = desk_ready["initial_screenshot"]
+                            user_parts.append({
+                                "inlineData": {
+                                    "mimeType": shot.get("mime_type") or "image/jpeg",
+                                    "data": shot["image_base64"],
+                                }
+                            })
                         history.append({"role": "user", "parts": user_parts})
                         state.save_thread_step(
                             sid,
@@ -3688,6 +3846,14 @@ class EchoSubagentController:
                             user_parts.append(
                                 {"text": format_browser_dom_view(nav_res_view)}
                             )
+                        elif attach_resume_desktop_shot and desk_ready is not None:
+                            shot = desk_ready["initial_screenshot"]
+                            user_parts.append({
+                                "inlineData": {
+                                    "mimeType": shot.get("mime_type") or "image/jpeg",
+                                    "data": shot["image_base64"],
+                                }
+                            })
                         history.append({"role": "user", "parts": user_parts})
                         state.save_thread_step(
                             sid,
@@ -3710,6 +3876,16 @@ class EchoSubagentController:
                         }
                         if eff_engine == "navigator"
                         and isinstance(dispatcher, BrowserToolDispatcher)
+                        else {}
+                    )
+                    desktop_meta_fields = (
+                        {
+                            "desktop_device_id": dispatcher.device_id,
+                            "desktop_device_name": dispatcher.device_name,
+                            "rpc_timeout_sec": dispatcher.rpc_timeout_sec,
+                        }
+                        if eff_engine == "desktop_agent"
+                        and isinstance(dispatcher, DesktopToolDispatcher)
                         else {}
                     )
 
@@ -3747,6 +3923,7 @@ class EchoSubagentController:
                             "slice_calls_limit": eff_max_turns,
                             "status": "running",
                             **nav_meta_fields,
+                            **desktop_meta_fields,
                         },
                     )
 

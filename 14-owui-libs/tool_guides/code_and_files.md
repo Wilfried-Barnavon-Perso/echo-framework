@@ -1,6 +1,6 @@
 ---
 domain_id: code_and_files
-version: 6.37.0.1
+version: 6.38.2.1
 updated_at: 2026-12-07
 name: Registre Unifié, Explorateur de l'Espace Personnel & Sandbox d'Exécution de Code
 description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Sonde Sémantique, Multimédia, Image, Hash), exécution isolée de scripts Codex sandbox (.py / .js / .sh) et pilotage des terminaux interactifs Local/SSH (manage_terminal).
@@ -109,7 +109,7 @@ Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l
 
 ### 3.4 Pilotage Terminal Interactif & Exécution en Session PTY (`manage_terminal`)
 - **Signature** : `manage_terminal(action, mode=None, account_id=None, session_id=None, name=None, command=None, signal_key=None, append_newline=True, tail_lines=100, wait_ms=400, timeout_sec=900)` avec `action` $\in$ `{"exec", "open", "list", "read", "write", "close"}`.
-- **Prérequis & Règle PTY Visible** : Exige une **conversation enregistrée** (si L'Utilisateur est en Conversation temporaire, lui demander de la sauvegarder d'abord via l'icône d'enregistrement en barre supérieure). Toute exécution `manage_terminal` s'opère exclusivement dans une **session PTY persistante et visible dans l'onglet `Console` de l'interface** (menu **`+`** → **`Nouvelle console locale`** / **`Console SSH · <compte>`** / **`Configurer un hôte SSH…`** ; aucune exécution cachée hors-PTY ; la session reste ouverte et interactive après `exec`) :
+- **Prérequis & Règle PTY Visible** : Exige une **conversation enregistrée** (si L'Utilisateur est en Conversation temporaire, lui demander de la sauvegarder d'abord via l'icône d'enregistrement en barre supérieure). Toute exécution `manage_terminal` s'opère exclusivement dans une **session PTY persistante et visible dans l'onglet `Terminal` de l'interface** (menu **`+`** → **`Nouveau terminal local`** / **`Terminal SSH · <compte>`** / **`Configurer un hôte SSH…`** ; aucune exécution cachée hors-PTY ; la session reste ouverte et interactive après `exec`) :
   - **Mode `local` (`term_*`)** : Shell local avec `/sandbox` en lecture/écriture et les espaces Codex en lecture seule, TTL d'inactivité **`7200s` (2 h)**.
   - **Mode `ssh` (`ssht_*`)** : Environnement SSH isolé en `read_only` **sans aucun accès aux volumes utilisateur ni au Codex**, TTL d'inactivité **`1800s` (30 min)**.
 - **Quotas, Tampon & Rétention Post-Mort** :
@@ -122,11 +122,11 @@ Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l
    - `timeout_sec` est borné à `1..3600s` (défaut `900s`). Un seul `exec` concurrent par PTY est autorisé (`terminal_busy`, HTTP 409).
    - **Ciblage ou auto-ouverture** :
      - Si `session_id` est fourni, la commande s'exécute dans la session active désignée (et réactive son onglet UI).
-     - Si `session_id` est omis, `mode` est déduit en `"ssh"` si `account_id` est fourni, sinon `"local"`. Le Système réutilise en priorité une session active déverrouillée correspondante (même `mode` et même `account_id`), ou à défaut ouvre automatiquement un nouvel onglet **`Console`** dans l'interface (`opened_automatically=True`).
+     - Si `session_id` est omis, `mode` est déduit en `"ssh"` si `account_id` est fourni, sinon `"local"`. Le Système réutilise en priorité une session active déverrouillée correspondante (même `mode` et même `account_id`), ou à défaut ouvre automatiquement un nouvel onglet **`Terminal`** dans l'interface (`opened_automatically=True`).
    - **Cas `mode="ssh"`** : Le Modèle DOIT préalablement appeler `list_identities(service="ssh")` pour identifier `account_id`. En cas d'auto-ouverture SSH, la session s'ouvre en **`🔒 Lecture seule` (`agent_locked=True`)** et `action="exec"` retourne immédiatement `terminal_locked` sans exécuter la commande tant que L'Utilisateur n'a pas déverrouillé l'onglet.
 2. **Ouverture manuelle de session terminale interactive (`action="open"`)** :
    - **Mode `local` vs `ssh`** : `mode` déduit automatiquement en `"ssh"` si `account_id` est fourni, sinon `"local"`. En mode `"local"`, `account_id` est interdit et la session s'ouvre **déverrouillée par défaut (`agent_locked=False`)**. En mode `"ssh"`, `account_id` est obligatoire et la session s'ouvre **verrouillée en lecture seule par défaut (`agent_locked=True`)**.
-   - Ouvre automatiquement l'onglet **`Console`** dans l'interface utilisateur et enregistre la session dans `query_registry(resource_type="terminal")`.
+   - Ouvre automatiquement l'onglet **`Terminal`** dans l'interface utilisateur et enregistre la session dans `query_registry(resource_type="terminal")`.
 3. **Liste, Lecture, Écriture & Fermeture (`list` | `read` | `write` | `close`)** :
    - `action="list"` : Restitue les sessions terminales de la conversation (`id`, `name`, `mode`, `target`, `alive`, `agent_locked`, `active_count`, `total_retained`) et réconcilie le registre.
    - `action="read"` : Exige `session_id` et lit les `tail_lines` dernières lignes nettoyées sans séquences ANSI (`1..500`, défaut `100`). **Autorisé y compris lorsque la session est verrouillée (`agent_locked=True`)**.
@@ -134,5 +134,5 @@ Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l
    - `action="close"` : Exige `session_id` et ferme la session interactive.
 4. **Codes d'Erreur Explicites, Procédure UI sous Verrou (`terminal_locked`) & MPSI** :
    - Codes d'erreur déterministes : `terminal_locked` (HTTP 423 sur `exec`/`write`/`close` ; `read` reste autorisé), `terminal_busy` (HTTP 409 : un seul `exec` concurrent par PTY), `terminal_closed` (HTTP 409), `terminal_quota_exceeded` (HTTP 429), `not_found` (HTTP 404), `vault_account_not_found`, `vault_config_invalid`, `headless_forbidden` (automatisations CRON sur `open`/`exec`).
-   - **Procédure UI exacte sur `terminal_locked`** : Le Modèle **NE DOIT PAS** tenter de contournement ; Le Modèle **DOIT** demander à L'Utilisateur de cliquer sur le bouton ambre **`🔒 Lecture seule`** situé **en haut à droite de l'en-tête de l'onglet `Console`** concerné pour le basculer sur **`🔓 Agent autorisé`** (un second clic reverrouille la console pour reprendre la main).
-   - **Procédure UI exacte sur `vault_account_not_found` / `vault_config_invalid` (MPSI)** : Il est **ABSOLUMENT INTERDIT** de demander à L'Utilisateur un mot de passe, une clé privée ou un certificat SSH en clair dans le chat. Le Modèle DOIT orienter L'Utilisateur vers **`Espace de travail → Coffre & Identité → Serveurs SSH Distants`** (également accessible depuis le menu **`+`** de l'onglet **`Console`** via **`Configurer un hôte SSH…`**).
+   - **Procédure UI exacte sur `terminal_locked`** : Le Modèle **NE DOIT PAS** tenter de contournement ; Le Modèle **DOIT** demander à L'Utilisateur de cliquer sur le bouton ambre **`🔒 Lecture seule`** situé **en haut à droite de l'en-tête de l'onglet `Terminal`** concerné pour le basculer sur **`🔓 Agent autorisé`** (un second clic reverrouille le terminal pour reprendre la main).
+   - **Procédure UI exacte sur `vault_account_not_found` / `vault_config_invalid` (MPSI)** : Il est **ABSOLUMENT INTERDIT** de demander à L'Utilisateur un mot de passe, une clé privée ou un certificat SSH en clair dans le chat. Le Modèle DOIT orienter L'Utilisateur vers **`Espace de travail → Coffre & Identité → Serveurs SSH Distants`** (également accessible depuis le menu **`+`** de l'onglet **`Terminal`** via **`Configurer un hôte SSH…`**).

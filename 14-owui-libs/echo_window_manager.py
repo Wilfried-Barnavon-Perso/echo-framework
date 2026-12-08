@@ -4,16 +4,16 @@
 """
 title: ECHO Window Manager
 author: Wilfried BARNAVON
-version: 6.29.1.1
+version: 6.38.2.1
 description: Gestionnaire de fenêtres et d'exécutions JS agnostique, multi-chats et multi-navigateurs.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.2.1: Ajout de broadcast_desktop_state (echo_desktop_state) pur RAM via send_to_user.
 # 6.29.1.1: Ajout de self._channel_members (RAM), set_channel_members/get_channel_members, send_to_user strict et broadcast_to_chat multi-membres sans SQLite webui.db.
 # 6.24.6.1: Ajout de broadcast_terminal_state (echo_terminal_state) pour la diffusion temps réel des sessions terminales.
 # 6.23.4.1: Ajout de broadcast_active_model (echo_active_model) et de l'action RPC get_active_model pour la pastille Écho v6.
 # 6.21.9.1: Ajout de notify_cognition_update (bus WS echo_cognition_update), capture de _loop dans subscribe et cache _chat_owner_cache.
-# 6.20.3.1: Ajout de broadcast_wait_timer (echo_wait_timer) pour la diffusion temps réel du minuteur vers le bus WM.
 
 import asyncio
 import base64
@@ -409,6 +409,20 @@ class EchoWindowManager:
             await self.broadcast_to_chat(user_id, chat_id, event)
         else:
             await self.broadcast(user_id, event)
+
+    async def broadcast_desktop_state(
+        self,
+        user_id: str,
+        device_data: Dict[str, Any],
+        action: str = "updated",
+    ) -> int:
+        """Diffuse en temps réel sur le bus WM l'état d'un PC Desktop (strictement privé à user_id)."""
+        event = {
+            "type": "echo_desktop_state",
+            "action": action,
+            "device": device_data or {},
+        }
+        return await self.send_to_user(user_id, event)
 
     async def broadcast_browser_frame(
         self,

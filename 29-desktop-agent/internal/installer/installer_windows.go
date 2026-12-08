@@ -1,0 +1,236 @@
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build windows
+
+package installer
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+
+	"echo-desktop-agent/internal/config"
+)
+
+const (
+	regRunPath         = `Software\Microsoft\Windows\CurrentVersion\Run`
+	regRunValueName    = "EchoDesktopAgent"
+	regUninstallPath   = `Software\Microsoft\Windows\CurrentVersion\Uninstall\EchoDesktopAgent`
+	regProtocolPath    = `Software\Classes\` + config.PairURIScheme
+	regProtocolCmdPath = regProtocolPath + `\shell\open\command`
+)
+
+func normalizeWinPath(p string) string {
+	cleaned := filepath.Clean(p)
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		cleaned = resolved
+	}
+	return strings.ToLower(cleaned)
+}
+
+// IsRunningFromInstallDir indique si l'exécutable courant tourne depuis le dossier d'installation officiel.
+func IsRunningFromInstallDir() bool {
+	selfExe, err := os.Executable()
+	if err != nil || selfExe == "" {
+		return false
+	}
+	return normalizeWinPath(selfExe) == normalizeWinPath(config.InstalledExePath())
+}
+
+func copyFileAtomic(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	tmp := fmt.Sprintf("%s.tmp.%d", dst, os.Getpid())
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func startMenuShortcutPath() string {
+	appData := os.Getenv("APPDATA")
+	if appData == "" {
+		return ""
+	}
+	return filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "ECHO Desktop Agent.lnk")
+}
+
+func createStartMenuShortcutBestEffort(targetExe, workDir string) {
+	lnk := startMenuShortcutPath()
+	if lnk == "" {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(lnk), 0o755)
+	esc := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
+	psCmd := fmt.Sprintf(
+		"$ws = New-Object -ComObject WScript.Shell; "+
+			"$s = $ws.CreateShortcut('%s'); "+
+			"$s.TargetPath = '%s'; "+
+			"$s.WorkingDirectory = '%s'; "+
+			"$s.IconLocation = '%s,0'; "+
+			"$s.Save()",
+		esc(lnk), esc(targetExe), esc(workDir), esc(targetExe),
+	)
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psCmd)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	_ = cmd.Run()
+}
+
+// InstallSelf copie l'agent dans %LOCALAPPDATA%\ECHO\DesktopAgent et enregistre protocole/désinstallation/Run.
+func InstallSelf(autoStart bool) (string, error) {
+	installDir := config.InstallDir()
+	if err := os.MkdirAll(installDir, 0o755); err != nil {
+		return "", err
+	}
+
+	installedExe := config.InstalledExePath()
+	selfExe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+
+	if normalizeWinPath(selfExe) != normalizeWinPath(installedExe) {
+		if err := copyFileAtomic(selfExe, installedExe); err != nil {
+			return "", fmt.Errorf("copie exécutable vers %s: %w", installedExe, err)
+		}
+	}
+
+	// 1. Protocole URL echo-desktop://
+	protoKey, _, err := registry.CreateKey(registry.CURRENT_USER, regProtocolPath, registry.SET_VALUE)
+	if err != nil {
+		return "", fmt.Errorf("registre protocole: %w", err)
+	}
+	_ = protoKey.SetStringValue("", "URL:ECHO Desktop Protocol")
+	_ = protoKey.SetStringValue("URL Protocol", "")
+	_ = protoKey.Close()
+
+	cmdKey, _, err := registry.CreateKey(registry.CURRENT_USER, regProtocolCmdPath, registry.SET_VALUE)
+	if err != nil {
+		return "", fmt.Errorf("registre commande protocole: %w", err)
+	}
+	_ = cmdKey.SetStringValue("", fmt.Sprintf("\"%s\" --pair \"%%1\"", installedExe))
+	_ = cmdKey.Close()
+
+	// 2. Entrée Programmes et fonctionnalités (HKCU Uninstall)
+	uninstKey, _, err := registry.CreateKey(registry.CURRENT_USER, regUninstallPath, registry.SET_VALUE)
+	if err != nil {
+		return "", fmt.Errorf("registre uninstall: %w", err)
+	}
+	_ = uninstKey.SetStringValue("DisplayName", "ECHO Desktop Agent")
+	_ = uninstKey.SetStringValue("DisplayVersion", config.AgentVersion)
+	_ = uninstKey.SetStringValue("Publisher", "ECHO Framework")
+	_ = uninstKey.SetStringValue("InstallLocation", installDir)
+	_ = uninstKey.SetStringValue("UninstallString", fmt.Sprintf("\"%s\" --uninstall", installedExe))
+	_ = uninstKey.SetStringValue("DisplayIcon", installedExe)
+	_ = uninstKey.SetDWordValue("NoModify", 1)
+	_ = uninstKey.SetDWordValue("NoRepair", 1)
+	_ = uninstKey.Close()
+
+	// 3. Démarrage automatique utilisateur
+	if err := SetAutoStart(autoStart); err != nil {
+		return "", fmt.Errorf("registre démarrage auto: %w", err)
+	}
+
+	createStartMenuShortcutBestEffort(installedExe, installDir)
+	return installedExe, nil
+}
+
+// SetAutoStart active ou désactive le lancement automatique à l'ouverture de session Windows.
+func SetAutoStart(enabled bool) error {
+	if enabled {
+		k, _, err := registry.CreateKey(registry.CURRENT_USER, regRunPath, registry.SET_VALUE)
+		if err != nil {
+			return err
+		}
+		defer k.Close()
+		return k.SetStringValue(regRunValueName, fmt.Sprintf("\"%s\"", config.InstalledExePath()))
+	}
+
+	k, err := registry.OpenKey(registry.CURRENT_USER, regRunPath, registry.SET_VALUE)
+	if err != nil {
+		if errors.Is(err, registry.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer k.Close()
+	if err := k.DeleteValue(regRunValueName); err != nil && !errors.Is(err, registry.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// IsAutoStartEnabled indique si l'entrée HKCU Run est présente.
+func IsAutoStartEnabled() bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, regRunPath, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	val, _, err := k.GetStringValue(regRunValueName)
+	return err == nil && strings.TrimSpace(val) != ""
+}
+
+func deleteRegKeyIgnoreMissing(path string) {
+	err := registry.DeleteKey(registry.CURRENT_USER, path)
+	if err != nil && !errors.Is(err, registry.ErrNotExist) {
+		_ = err
+	}
+}
+
+// UninstallSelf arrête l'instance active, purge les clés registre/fichiers et planifie la suppression du dossier.
+func UninstallSelf() error {
+	if SendQuitToRunningInstance() {
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	_ = SetAutoStart(false)
+	deleteRegKeyIgnoreMissing(regUninstallPath)
+	deleteRegKeyIgnoreMissing(regProtocolCmdPath)
+	deleteRegKeyIgnoreMissing(regProtocolPath + `\shell\open`)
+	deleteRegKeyIgnoreMissing(regProtocolPath + `\shell`)
+	deleteRegKeyIgnoreMissing(regProtocolPath)
+
+	if lnk := startMenuShortcutPath(); lnk != "" {
+		_ = os.Remove(lnk)
+	}
+	_ = os.Remove(config.CredentialsPath())
+	_ = os.Remove(config.IPCFilePath())
+
+	installDir := config.InstallDir()
+	cmdLine := fmt.Sprintf(`ping -n 3 127.0.0.1 >NUL & rmdir /S /Q "%s"`, installDir)
+	cmd := exec.Command("cmd.exe", "/C", cmdLine)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	return cmd.Start()
+}

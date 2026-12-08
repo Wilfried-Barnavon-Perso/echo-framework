@@ -22,7 +22,13 @@ import {
 	type EchoChannelSummary,
 	type EchoPartnerWhisper
 } from '$lib/apis/echo/channels';
+import {
+	listEchoDesktopDevices,
+	type EchoDesktopDevice
+} from '$lib/apis/echo/desktop';
 import { isSavedChatId } from '$lib/utils/chatId';
+
+export type { EchoDesktopDevice };
 
 export interface EchoContextGaugePayload {
 	chat_id?: string;
@@ -276,6 +282,7 @@ export type EchoTabKind =
 	| 'echo-browser'
 	| 'echo-canvas'
 	| 'echo-vault'
+	| 'echo-desktop'
 	| 'terminal';
 
 export interface EchoTabOpenRequest {
@@ -289,6 +296,7 @@ export interface EchoTabOpenRequest {
 		commitHash?: string;
 		targetChatId?: string;
 		sessionId?: string;
+		deviceId?: string;
 		frameIndex?: number;
 		auto?: boolean;
 		mode?: 'local' | 'ssh';
@@ -434,10 +442,15 @@ export const echoTerminalStates = writable<Record<string, Record<string, EchoTer
 	{}
 );
 export const echoSshTargets = writable<EchoSshTargetItem[]>([]);
+export const echoDesktopDevices = writable<EchoDesktopDevice[]>([]);
 
 let _sshTargetsInFlight: Promise<EchoSshTargetItem[]> | null = null;
 let _sshTargetsFetchedAt = 0;
 const SSH_TARGETS_TTL_MS = 15_000;
+
+let _desktopDevicesInFlight: Promise<EchoDesktopDevice[]> | null = null;
+let _desktopDevicesFetchedAt = 0;
+const DESKTOP_DEVICES_TTL_MS = 15_000;
 
 export const refreshEchoSshTargets = async (force = false): Promise<EchoSshTargetItem[]> => {
 	const token = getEchoToken();
@@ -463,6 +476,55 @@ export const refreshEchoSshTargets = async (force = false): Promise<EchoSshTarge
 			_sshTargetsInFlight = null;
 		});
 	return _sshTargetsInFlight;
+};
+
+export const refreshEchoDesktopDevices = async (force = false): Promise<EchoDesktopDevice[]> => {
+	const token = getEchoToken();
+	if (!token) {
+		echoDesktopDevices.set([]);
+		return [];
+	}
+	const now = Date.now();
+	if (
+		!force &&
+		_desktopDevicesFetchedAt > 0 &&
+		now - _desktopDevicesFetchedAt < DESKTOP_DEVICES_TTL_MS
+	) {
+		return get(echoDesktopDevices);
+	}
+	if (_desktopDevicesInFlight) {
+		return _desktopDevicesInFlight;
+	}
+	_desktopDevicesInFlight = listEchoDesktopDevices(token)
+		.then((items) => {
+			echoDesktopDevices.set(items);
+			_desktopDevicesFetchedAt = Date.now();
+			return items;
+		})
+		.catch(() => get(echoDesktopDevices))
+		.finally(() => {
+			_desktopDevicesInFlight = null;
+		});
+	return _desktopDevicesInFlight;
+};
+
+const applyEchoDesktopStateEvent = (action: string, device?: Partial<EchoDesktopDevice>): void => {
+	const deviceId = device?.device_id;
+	if (!deviceId) {
+		void refreshEchoDesktopDevices(true);
+		return;
+	}
+	if (action === 'revoked') {
+		echoDesktopDevices.update((list) => list.filter((item) => item.device_id !== deviceId));
+		return;
+	}
+	echoDesktopDevices.update((list) => {
+		const idx = list.findIndex((item) => item.device_id === deviceId);
+		if (idx >= 0) {
+			return list.map((item, i) => (i === idx ? ({ ...item, ...device } as EchoDesktopDevice) : item));
+		}
+		return [device as EchoDesktopDevice, ...list];
+	});
 };
 
 export const requestEchoTabOpen = (
@@ -808,6 +870,11 @@ const openWmSocket = () => {
 						};
 					});
 				}
+			} else if (data.type === 'echo_desktop_state') {
+				applyEchoDesktopStateEvent(
+					String(data.action || 'updated'),
+					data.device as Partial<EchoDesktopDevice> | undefined
+				);
 			} else if (data.type === 'echo_browser_frame') {
 				const cid = data.chat_id || wmGetActiveChatId() || '';
 				const frame = data.frame || data.payload || data;

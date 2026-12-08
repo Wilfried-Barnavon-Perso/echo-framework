@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # ECHO FRAMEWORK
-# VERSION : 6.37.0.3
+# VERSION : 6.38.2.2
 # ==============================================================================
 # Ce fichier ne gere QUE la couche applicative "ECHO".
 # ==============================================================================
@@ -29,11 +29,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.2.2: Ajout de additional_contexts.desktop_agent sur echo-webui pour le stage BuildKit golang.
+# 6.38.2.1: Ajout du bypass ciblé CUSTOM_CONF_SERVER_HTTP_desktopagent (/echo/v1/desktop/agent/) sur echo-webui pour l'échange de code jetable et le tunnel WSS agent B2.
 # 6.37.0.3: Passage en anglais neutre des messages d'erreur HTTP BunkerWeb (403/429/500) sur echo-webui et echo-admin-manager.
 # 6.37.0.2: Exposition publique de /echo/v1/i18n/ dans CUSTOM_CONF_SERVER_HTTP_bypass pour le chargement du catalogue i18n avant authentification.
 # 6.37.0.1: Paramétrage dynamique de la variable d'environnement TZ=${TZ:-UTC} sur les 12 services Compose.
-# 6.31.2.1: Ajout de gw_priority: 100 sur echo-network pour echo-webui (déterminisme passerelle par défaut et DNAT 8020-8024/3000).
-# 6.28.0.1: Ajout du service echo-client (.28), du réseau externe echo-client et rattachement d'echo-webui (.100).
 
 name: echo
 
@@ -45,6 +45,8 @@ services:
     build:
       context: /opt/ECHO/docker-echo-webui
       dockerfile: Dockerfile
+      additional_contexts:
+        desktop_agent: /opt/ECHO/desktop-agent
     container_name: echo-webui
     restart: always
     networks:
@@ -164,6 +166,25 @@ services:
       # 🔓 SANDBOX APP PROXY (CAPABILITY TICKET HMAC SANS COOKIE, HTTP + WEBSOCKET)
       - |
         bunkerweb.CUSTOM_CONF_SERVER_HTTP_wmapp=location ^~ /echo/v1/wm/app/ {
+            auth_request off;
+            set $$upstream_owui http://echo-webui:8080;
+            proxy_pass $$upstream_owui;
+            proxy_http_version 1.1;
+            set $$conn_hdr "";
+            if ($$http_upgrade != "") {
+                set $$conn_hdr "upgrade";
+            }
+            proxy_set_header Upgrade $$http_upgrade;
+            proxy_set_header Connection $$conn_hdr;
+            proxy_set_header Host $$host;
+            proxy_set_header X-Real-IP $$remote_addr;
+            proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $$scheme;
+        }
+
+      # 🔓 ECHO DESKTOP AGENT B2 (EXCHANGE CODE JETABLE + TUNNEL WSS SORTANT SANS COOKIE SSO)
+      - |
+        bunkerweb.CUSTOM_CONF_SERVER_HTTP_desktopagent=location ^~ /echo/v1/desktop/agent/ {
             auth_request off;
             set $$upstream_owui http://echo-webui:8080;
             proxy_pass $$upstream_owui;

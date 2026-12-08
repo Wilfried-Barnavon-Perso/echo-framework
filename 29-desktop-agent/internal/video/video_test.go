@@ -1,0 +1,135 @@
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+
+package video
+
+import (
+	"bytes"
+	"encoding/binary"
+	"image"
+	"image/color"
+	"testing"
+
+	"echo-desktop-agent/internal/config"
+)
+
+func TestSplitAnnexBNALsAndAVCC(t *testing.T) {
+	sps := []byte{0x67, 0x42, 0xE0, 0x1E, 0x8D, 0x68}
+	pps := []byte{0x68, 0xCE, 0x3C, 0x80}
+	aud := []byte{0x09, 0xF0}
+	idr := []byte{0x65, 0x88, 0x84, 0x21}
+
+	var annexbKey []byte
+	annexbKey = append(annexbKey, 0x00, 0x00, 0x00, 0x01)
+	annexbKey = append(annexbKey, aud...)
+	annexbKey = append(annexbKey, 0x00, 0x00, 0x00, 0x01)
+	annexbKey = append(annexbKey, sps...)
+	annexbKey = append(annexbKey, 0x00, 0x00, 0x01)
+	annexbKey = append(annexbKey, pps...)
+	annexbKey = append(annexbKey, 0x00, 0x00, 0x00, 0x01)
+	annexbKey = append(annexbKey, idr...)
+
+	nals := SplitAnnexBNALs(annexbKey)
+	if len(nals) != 4 {
+		t.Fatalf("expected 4 NALs, got %d", len(nals))
+	}
+
+	cfg, err := BuildAVCCConfig(sps, pps)
+	if err != nil {
+		t.Fatalf("BuildAVCCConfig failed: %v", err)
+	}
+	if cfg[0] != 0x01 || cfg[1] != 0x42 || cfg[2] != 0xE0 || cfg[3] != 0x1E || cfg[4] != 0xFF || cfg[5] != 0xE1 {
+		t.Fatalf("unexpected avcC header: %x", cfg[:6])
+	}
+	if int(binary.BigEndian.Uint16(cfg[6:8])) != len(sps) {
+		t.Fatalf("unexpected SPS length in avcC")
+	}
+
+	avccCfg, payload, isKey, err := AnnexBToAVCC(annexbKey)
+	if err != nil {
+		t.Fatalf("AnnexBToAVCC keyframe failed: %v", err)
+	}
+	if !isKey || !bytes.Equal(avccCfg, cfg) {
+		t.Fatalf("expected keyframe with valid avcC config")
+	}
+	if len(payload) != 4+len(idr) || int(binary.BigEndian.Uint32(payload[0:4])) != len(idr) {
+		t.Fatalf("unexpected AVCC payload framing: %x", payload)
+	}
+
+	pkt := PackH264Frame(1920, 1080, avccCfg, payload)
+	if pkt[0] != config.ChanVideo {
+		t.Fatalf("expected ChanVideo 0x01, got %x", pkt[0])
+	}
+	w := binary.BigEndian.Uint16(pkt[1:3])
+	h := binary.BigEndian.Uint16(pkt[3:5])
+	xw := binary.BigEndian.Uint16(pkt[9:11])
+	xh := binary.BigEndian.Uint16(pkt[11:13])
+	cfgLen := binary.BigEndian.Uint16(pkt[13:15])
+	if w != 1920 || h != 1080 || xw != 0 || xh != 0 || int(cfgLen) != len(avccCfg) {
+		t.Fatalf("invalid H264 header fields")
+	}
+
+	// P-frame (NAL type 1) -> pas d'avcC, isKey=false
+	pFrame := []byte{0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x12}
+	pCfg, pPay, pKey, err := AnnexBToAVCC(pFrame)
+	if err != nil {
+		t.Fatalf("AnnexBToAVCC delta failed: %v", err)
+	}
+	if pKey || len(pCfg) != 0 || len(pPay) != 4+3 {
+		t.Fatalf("unexpected delta frame result: isKey=%v cfg=%d pay=%d", pKey, len(pCfg), len(pPay))
+	}
+}
+
+func makeSolidRGBA(w, h int, c color.RGBA) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	return img
+}
+
+func TestDirtyRectEncoder(t *testing.T) {
+	enc := NewDirtyRectEncoder()
+	img1 := makeSolidRGBA(256, 256, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+
+	pkt1, changed1, err := enc.Encode(img1, false)
+	if err != nil || !changed1 || len(pkt1) < 15 {
+		t.Fatalf("first frame encode failed: changed=%v err=%v", changed1, err)
+	}
+	w := binary.BigEndian.Uint16(pkt1[1:3])
+	h := binary.BigEndian.Uint16(pkt1[3:5])
+	x := binary.BigEndian.Uint16(pkt1[5:7])
+	y := binary.BigEndian.Uint16(pkt1[7:9])
+	rw := binary.BigEndian.Uint16(pkt1[9:11])
+	rh := binary.BigEndian.Uint16(pkt1[11:13])
+	if w != 256 || h != 256 || x != 0 || y != 0 || rw != 256 || rh != 256 {
+		t.Fatalf("expected full frame header, got w=%d h=%d x=%d y=%d rw=%d rh=%d", w, h, x, y, rw, rh)
+	}
+
+	// Deuxième frame identique -> nil
+	pkt2, changed2, err := enc.Encode(img1, false)
+	if err != nil || changed2 || pkt2 != nil {
+		t.Fatalf("expected unchanged nil frame, got changed=%v len=%d err=%v", changed2, len(pkt2), err)
+	}
+
+	// Modification localisée dans le bloc (128..192, 64..128)
+	img3 := makeSolidRGBA(256, 256, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+	for py := 64; py < 128; py++ {
+		for px := 128; px < 192; px++ {
+			img3.SetRGBA(px, py, color.RGBA{R: 250, G: 10, B: 10, A: 255})
+		}
+	}
+	pkt3, changed3, err := enc.Encode(img3, false)
+	if err != nil || !changed3 || len(pkt3) < 15 {
+		t.Fatalf("dirty rect encode failed: changed=%v err=%v", changed3, err)
+	}
+	rx := binary.BigEndian.Uint16(pkt3[5:7])
+	ry := binary.BigEndian.Uint16(pkt3[7:9])
+	rrw := binary.BigEndian.Uint16(pkt3[9:11])
+	rrh := binary.BigEndian.Uint16(pkt3[11:13])
+	if rx != 128 || ry != 64 || rrw != 64 || rrh != 64 {
+		t.Fatalf("expected dirty tile (128,64,64,64), got (%d,%d,%d,%d)", rx, ry, rrw, rrh)
+	}
+}

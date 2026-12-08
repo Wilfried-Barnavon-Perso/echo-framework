@@ -90,7 +90,8 @@ export function serializeChatView(state: ChatViewState): ChatViewState {
 				terminalMode: tab.terminalMode,
 				terminalAccountId: tab.terminalAccountId,
 				terminalTarget: tab.terminalTarget,
-				agentLocked: tab.agentLocked
+				agentLocked: tab.agentLocked,
+				desktopDeviceId: tab.desktopDeviceId
 			}))
 		}
 	};

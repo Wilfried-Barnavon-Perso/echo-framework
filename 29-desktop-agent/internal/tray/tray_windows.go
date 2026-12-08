@@ -1,0 +1,722 @@
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build windows
+
+package tray
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+
+	"echo-desktop-agent/internal/config"
+	"echo-desktop-agent/internal/installer"
+	"echo-desktop-agent/internal/protocol"
+)
+
+const (
+	wmUser          = 0x0400
+	wmTrayIcon      = wmUser + 1
+	wmUpdateTray    = wmUser + 2
+	wmAuthAlert     = wmUser + 3
+	wmQuitTray      = wmUser + 4
+	wmHotKey        = 0x0312
+	wmCommand       = 0x0111
+	wmDestroy       = 0x0002
+	wmRButtonUp     = 0x0205
+	wmLButtonDblClk = 0x0203
+
+	nimAdd     = 0x00000000
+	nimModify  = 0x00000001
+	nimDelete  = 0x00000002
+	nifMessage = 0x00000001
+	nifIcon    = 0x00000002
+	nifTip     = 0x00000004
+	nifInfo    = 0x00000010
+	niifInfo   = 0x00000001
+	niifWarn   = 0x00000002
+
+	mfString    = 0x00000000
+	mfPopup     = 0x00000010
+	mfSeparator = 0x00000800
+	mfChecked   = 0x00000008
+	mfGrayed    = 0x00000001
+
+	tpmRightAlign  = 0x0008
+	tpmBottomAlign = 0x0020
+	tpmReturnCmd   = 0x0100
+
+	modAlt      = 0x0001
+	modControl  = 0x0002
+	modShift    = 0x0004
+	modNorepeat = 0x4000
+	vkKeyP      = 0x50
+
+	hotkeyKillSwitchID = 1
+
+	cmdTogglePause = 1001
+	cmdModePrivate = 1002
+	cmdModeObserve = 1003
+	cmdModeControl = 1004
+	cmdPairDialog  = 1005
+	cmdAutoStart   = 1006
+	cmdQuit        = 1007
+	cmdMonitorBase = 2000
+)
+
+var (
+	modUser32  = syscall.NewLazyDLL("user32.dll")
+	modShell32 = syscall.NewLazyDLL("shell32.dll")
+	modGdi32   = syscall.NewLazyDLL("gdi32.dll")
+	modKernel  = syscall.NewLazyDLL("kernel32.dll")
+
+	procGetModuleHandleW        = modKernel.NewProc("GetModuleHandleW")
+	procRegisterClassExW        = modUser32.NewProc("RegisterClassExW")
+	procCreateWindowExW         = modUser32.NewProc("CreateWindowExW")
+	procDestroyWindow           = modUser32.NewProc("DestroyWindow")
+	procDefWindowProcW          = modUser32.NewProc("DefWindowProcW")
+	procGetMessageW             = modUser32.NewProc("GetMessageW")
+	procTranslateMessage        = modUser32.NewProc("TranslateMessage")
+	procDispatchMessageW        = modUser32.NewProc("DispatchMessageW")
+	procPostMessageW            = modUser32.NewProc("PostMessageW")
+	procPostQuitMessage         = modUser32.NewProc("PostQuitMessage")
+	procRegisterWindowMessageW  = modUser32.NewProc("RegisterWindowMessageW")
+	procRegisterHotKey          = modUser32.NewProc("RegisterHotKey")
+	procUnregisterHotKey        = modUser32.NewProc("UnregisterHotKey")
+	procCreatePopupMenu         = modUser32.NewProc("CreatePopupMenu")
+	procDestroyMenu             = modUser32.NewProc("DestroyMenu")
+	procAppendMenuW             = modUser32.NewProc("AppendMenuW")
+	procTrackPopupMenu          = modUser32.NewProc("TrackPopupMenu")
+	procSetForegroundWindow     = modUser32.NewProc("SetForegroundWindow")
+	procGetCursorPos            = modUser32.NewProc("GetCursorPos")
+	procCreateIconIndirect      = modUser32.NewProc("CreateIconIndirect")
+	procDestroyIcon             = modUser32.NewProc("DestroyIcon")
+	procShellNotifyIconW        = modShell32.NewProc("Shell_NotifyIconW")
+	procCreateDIBSection        = modGdi32.NewProc("CreateDIBSection")
+	procCreateBitmap            = modGdi32.NewProc("CreateBitmap")
+	procDeleteObject            = modGdi32.NewProc("DeleteObject")
+)
+
+type wndClassExW struct {
+	cbSize        uint32
+	style         uint32
+	lpfnWndProc   uintptr
+	cbClsExtra    int32
+	cbWndExtra    int32
+	hInstance     uintptr
+	hIcon         uintptr
+	hCursor       uintptr
+	hbrBackground uintptr
+	lpszMenuName  *uint16
+	lpszClassName *uint16
+	hIconSm       uintptr
+}
+
+type point struct {
+	x int32
+	y int32
+}
+
+type msgWin struct {
+	hwnd    uintptr
+	message uint32
+	wParam  uintptr
+	lParam  uintptr
+	time    uint32
+	pt      point
+}
+
+type notifyIconDataW struct {
+	cbSize           uint32
+	hWnd             uintptr
+	uID              uint32
+	uFlags           uint32
+	uCallbackMessage uint32
+	hIcon            uintptr
+	szTip            [128]uint16
+	dwState          uint32
+	dwStateMask      uint32
+	szInfo           [256]uint16
+	uVersion         uint32
+	szInfoTitle      [64]uint16
+	dwInfoFlags      uint32
+	guidItem         [16]byte
+	hBalloonIcon     uintptr
+}
+
+type iconInfo struct {
+	fIcon    int32
+	xHotspot uint32
+	yHotspot uint32
+	hbmMask  uintptr
+	hbmColor uintptr
+}
+
+type bitmapInfoHeader struct {
+	biSize          uint32
+	biWidth         int32
+	biHeight        int32
+	biPlanes        uint16
+	biBitCount      uint16
+	biCompression   uint32
+	biSizeImage     uint32
+	biXPelsPerMeter int32
+	biYPelsPerMeter int32
+	biClrUsed       uint32
+	biClrImportant  uint32
+}
+
+type bitmapInfo struct {
+	bmiHeader bitmapInfoHeader
+	bmiColors [1]uint32
+}
+
+type trayRuntime struct {
+	client             *protocol.Client
+	onPairInput        func(input string) error
+	hwnd               uintptr
+	wmTaskbarCreated   uint32
+	iconGray           uintptr
+	iconBlue           uintptr
+	iconAmber          uintptr
+	iconEmerald        uintptr
+	mu                 sync.Mutex
+	pendingBalloonTit  string
+	pendingBalloonMsg  string
+	pendingBalloonFlag uint32
+}
+
+var (
+	activeTrayMu sync.Mutex
+	activeTray   *trayRuntime
+)
+
+func copyUTF16(dst []uint16, s string) {
+	u, _ := windows.UTF16FromString(s)
+	n := len(dst) - 1
+	if len(u) < n {
+		copy(dst, u)
+	} else if n > 0 {
+		copy(dst[:n], u[:n])
+		dst[n] = 0
+	}
+}
+
+func createColoredIcon(r, g, b byte) uintptr {
+	const size = 16
+	var bmi bitmapInfo
+	bmi.bmiHeader.biSize = uint32(unsafe.Sizeof(bmi.bmiHeader))
+	bmi.bmiHeader.biWidth = size
+	bmi.bmiHeader.biHeight = -size
+	bmi.bmiHeader.biPlanes = 1
+	bmi.bmiHeader.biBitCount = 32
+
+	var bits unsafe.Pointer
+	hColor, _, _ := procCreateDIBSection.Call(0, uintptr(unsafe.Pointer(&bmi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if hColor == 0 || bits == nil {
+		return 0
+	}
+	defer procDeleteObject.Call(hColor)
+
+	px := unsafe.Slice((*byte)(bits), size*size*4)
+	cx, cy := 7.5, 7.5
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			dx := float64(x) - cx
+			dy := float64(y) - cy
+			dist := dx*dx + dy*dy
+			off := (y*size + x) * 4
+			if dist <= 52.0 {
+				if dist >= 34.0 {
+					// Bordure blanche nette
+					px[off+0] = 255
+					px[off+1] = 255
+					px[off+2] = 255
+					px[off+3] = 255
+				} else {
+					px[off+0] = b
+					px[off+1] = g
+					px[off+2] = r
+					px[off+3] = 255
+				}
+			} else {
+				px[off+0] = 0
+				px[off+1] = 0
+				px[off+2] = 0
+				px[off+3] = 0
+			}
+		}
+	}
+
+	hMask, _, _ := procCreateBitmap.Call(size, size, 1, 1, 0)
+	if hMask == 0 {
+		return 0
+	}
+	defer procDeleteObject.Call(hMask)
+
+	ii := iconInfo{fIcon: 1, hbmMask: hMask, hbmColor: hColor}
+	hIcon, _, _ := procCreateIconIndirect.Call(uintptr(unsafe.Pointer(&ii)))
+	return hIcon
+}
+
+func (tr *trayRuntime) pickIconAndTip(st protocol.AgentStatus) (uintptr, string) {
+	devName := st.DeviceName
+	if devName == "" {
+		devName = "ECHO Desktop"
+	}
+	if st.AuthError == "expired" {
+		return tr.iconGray, fmt.Sprintf("%s — Jeton expiré (ré-appairage requis)", devName)
+	}
+	if st.AuthError == "revoked" {
+		return tr.iconGray, fmt.Sprintf("%s — Appareil révoqué", devName)
+	}
+	if st.Paused || !st.Connected {
+		if st.Paused {
+			return tr.iconGray, fmt.Sprintf("%s — En pause", devName)
+		}
+		return tr.iconGray, fmt.Sprintf("%s — Déconnecté", devName)
+	}
+	switch st.Mode {
+	case config.ModeObserve:
+		return tr.iconAmber, fmt.Sprintf("%s — Observation (RO)", devName)
+	case config.ModeControl:
+		return tr.iconEmerald, fmt.Sprintf("%s — Pilotage IA (RW)", devName)
+	default:
+		return tr.iconBlue, fmt.Sprintf("%s — Privé (IA bloquée)", devName)
+	}
+}
+
+func (tr *trayRuntime) updateNotifyIcon(action uint32) {
+	st := tr.client.Status()
+	icon, tip := tr.pickIconAndTip(st)
+	var nid notifyIconDataW
+	nid.cbSize = uint32(unsafe.Sizeof(nid))
+	nid.hWnd = tr.hwnd
+	nid.uID = 1
+	nid.uFlags = nifMessage | nifIcon | nifTip
+	nid.uCallbackMessage = wmTrayIcon
+	nid.hIcon = icon
+	copyUTF16(nid.szTip[:], tip)
+	_, _, _ = procShellNotifyIconW.Call(uintptr(action), uintptr(unsafe.Pointer(&nid)))
+}
+
+func (tr *trayRuntime) showBalloon(title, text string, flags uint32) {
+	st := tr.client.Status()
+	icon, tip := tr.pickIconAndTip(st)
+	var nid notifyIconDataW
+	nid.cbSize = uint32(unsafe.Sizeof(nid))
+	nid.hWnd = tr.hwnd
+	nid.uID = 1
+	nid.uFlags = nifMessage | nifIcon | nifTip | nifInfo
+	nid.uCallbackMessage = wmTrayIcon
+	nid.hIcon = icon
+	nid.dwInfoFlags = flags
+	copyUTF16(nid.szTip[:], tip)
+	copyUTF16(nid.szInfoTitle[:], title)
+	copyUTF16(nid.szInfo[:], text)
+	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+}
+
+func (tr *trayRuntime) postBalloon(title, text string, flags uint32) {
+	tr.mu.Lock()
+	tr.pendingBalloonTit = title
+	tr.pendingBalloonMsg = text
+	tr.pendingBalloonFlag = flags
+	tr.mu.Unlock()
+	if tr.hwnd != 0 {
+		_, _, _ = procPostMessageW.Call(tr.hwnd, wmAuthAlert, 0, 0)
+	}
+}
+
+func appendMenuStr(menu uintptr, flags uint32, id uintptr, label string) {
+	p, _ := windows.UTF16PtrFromString(label)
+	_, _, _ = procAppendMenuW.Call(menu, uintptr(flags), id, uintptr(unsafe.Pointer(p)))
+}
+
+func (tr *trayRuntime) showContextMenu() {
+	st := tr.client.Status()
+	hMenu, _, _ := procCreatePopupMenu.Call()
+	if hMenu == 0 {
+		return
+	}
+	defer procDestroyMenu.Call(hMenu)
+
+	stateLabel := "Déconnecté"
+	if st.AuthError == "expired" {
+		stateLabel = "Jeton expiré"
+	} else if st.AuthError == "revoked" {
+		stateLabel = "Révoqué"
+	} else if st.Paused {
+		stateLabel = "En pause"
+	} else if st.Connected {
+		stateLabel = "Connecté"
+	}
+	devLabel := st.DeviceName
+	if devLabel == "" {
+		devLabel = "Appareil"
+	}
+	appendMenuStr(hMenu, mfString|mfGrayed, 0, fmt.Sprintf("ECHO Desktop — %s (%s)", devLabel, stateLabel))
+	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
+
+	if st.Paused || !st.Connected {
+		appendMenuStr(hMenu, mfString, cmdTogglePause, "Connecter")
+	} else {
+		appendMenuStr(hMenu, mfString, cmdTogglePause, "Déconnecter (Pause)")
+	}
+
+	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
+	privFlags := uint32(mfString)
+	obsFlags := uint32(mfString)
+	ctrlFlags := uint32(mfString)
+	switch st.Mode {
+	case config.ModeObserve:
+		obsFlags |= mfChecked
+	case config.ModeControl:
+		ctrlFlags |= mfChecked
+	default:
+		privFlags |= mfChecked
+	}
+	appendMenuStr(hMenu, privFlags, cmdModePrivate, "Privé (None — IA bloquée)")
+	appendMenuStr(hMenu, obsFlags, cmdModeObserve, "Observation (RO — Vue seule)")
+	appendMenuStr(hMenu, ctrlFlags, cmdModeControl, "Pilotage (RW — Contrôle IA)")
+
+	hMonMenu, _, _ := procCreatePopupMenu.Call()
+	if hMonMenu != 0 {
+		if len(st.Monitors) == 0 {
+			appendMenuStr(hMonMenu, mfString|mfGrayed, 0, "Aucun écran détecté")
+		} else {
+			for _, m := range st.Monitors {
+				mFlags := uint32(mfString)
+				if m.ID == st.MonitorID {
+					mFlags |= mfChecked
+				}
+				label := fmt.Sprintf("#%d %s (%dx%d)", m.ID, m.Name, m.Width, m.Height)
+				appendMenuStr(hMonMenu, mFlags, uintptr(cmdMonitorBase+m.ID), label)
+			}
+		}
+		appendMenuStr(hMenu, mfPopup, hMonMenu, "Écran actif")
+	}
+
+	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
+	appendMenuStr(hMenu, mfString, cmdPairDialog, "Appairer / Ré-appairer…")
+
+	autoFlags := uint32(mfString)
+	if installer.IsAutoStartEnabled() {
+		autoFlags |= mfChecked
+	}
+	appendMenuStr(hMenu, autoFlags, cmdAutoStart, "Démarrer avec Windows")
+
+	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
+	appendMenuStr(hMenu, mfString, cmdQuit, "Quitter")
+
+	var pt point
+	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	_, _, _ = procSetForegroundWindow.Call(tr.hwnd)
+	cmdID, _, _ := procTrackPopupMenu.Call(
+		hMenu,
+		tpmRightAlign|tpmBottomAlign|tpmReturnCmd,
+		uintptr(pt.x),
+		uintptr(pt.y),
+		0,
+		tr.hwnd,
+		0,
+	)
+	if cmdID != 0 {
+		tr.handleMenuCommand(int(cmdID))
+	}
+}
+
+func (tr *trayRuntime) handleMenuCommand(id int) {
+	switch id {
+	case cmdTogglePause:
+		st := tr.client.Status()
+		tr.client.SetPaused(!st.Paused)
+	case cmdModePrivate:
+		tr.client.SetLocalMode(config.ModePrivate)
+	case cmdModeObserve:
+		tr.client.SetLocalMode(config.ModeObserve)
+	case cmdModeControl:
+		tr.client.SetLocalMode(config.ModeControl)
+	case cmdPairDialog:
+		go tr.openPairPrompt()
+	case cmdAutoStart:
+		_ = installer.SetAutoStart(!installer.IsAutoStartEnabled())
+	case cmdQuit:
+		_, _, _ = procPostQuitMessage.Call(0)
+	default:
+		if id > cmdMonitorBase {
+			tr.client.SetLocalMonitor(id - cmdMonitorBase)
+		}
+	}
+}
+
+func (tr *trayRuntime) openPairPrompt() {
+	psScript := `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'ECHO Desktop Agent — Appairage'
+$form.Size = New-Object System.Drawing.Size(500, 230)
+$form.StartPosition = 'CenterScreen'
+$form.FormBorderStyle = 'FixedDialog'
+$form.MaximizeBox = $false
+$form.MinimizeBox = $false
+$form.TopMost = $true
+
+$lbl = New-Object System.Windows.Forms.Label
+$lbl.Location = New-Object System.Drawing.Point(14, 14)
+$lbl.Size = New-Object System.Drawing.Size(460, 34)
+$lbl.Text = "Collez l'URI echo-desktop://pair?... ou saisissez l'URL d'échange et le code ecp_v1 :"
+$form.Controls.Add($lbl)
+
+$lblUri = New-Object System.Windows.Forms.Label
+$lblUri.Location = New-Object System.Drawing.Point(14, 52)
+$lblUri.Size = New-Object System.Drawing.Size(140, 20)
+$lblUri.Text = 'URI ou Exchange URL :'
+$form.Controls.Add($lblUri)
+
+$tbMain = New-Object System.Windows.Forms.TextBox
+$tbMain.Location = New-Object System.Drawing.Point(160, 50)
+$tbMain.Size = New-Object System.Drawing.Size(310, 22)
+$form.Controls.Add($tbMain)
+
+$lblCode = New-Object System.Windows.Forms.Label
+$lblCode.Location = New-Object System.Drawing.Point(14, 86)
+$lblCode.Size = New-Object System.Drawing.Size(140, 20)
+$lblCode.Text = 'Code (si URL seule) :'
+$form.Controls.Add($lblCode)
+
+$tbCode = New-Object System.Windows.Forms.TextBox
+$tbCode.Location = New-Object System.Drawing.Point(160, 84)
+$tbCode.Size = New-Object System.Drawing.Size(310, 22)
+$form.Controls.Add($tbCode)
+
+$btnOk = New-Object System.Windows.Forms.Button
+$btnOk.Location = New-Object System.Drawing.Point(295, 134)
+$btnOk.Size = New-Object System.Drawing.Size(84, 28)
+$btnOk.Text = 'Appairer'
+$btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
+$form.AcceptButton = $btnOk
+$form.Controls.Add($btnOk)
+
+$btnCancel = New-Object System.Windows.Forms.Button
+$btnCancel.Location = New-Object System.Drawing.Point(386, 134)
+$btnCancel.Size = New-Object System.Drawing.Size(84, 28)
+$btnCancel.Text = 'Annuler'
+$btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+$form.CancelButton = $btnCancel
+$form.Controls.Add($btnCancel)
+
+if ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  $u = $tbMain.Text.Trim()
+  $c = $tbCode.Text.Trim()
+  if ($u -ne '') {
+    if ($u.StartsWith('echo-desktop://')) {
+      [Console]::Out.WriteLine($u)
+    } elseif ($c -ne '') {
+      [Console]::Out.WriteLine($u + '|' + $c)
+    } else {
+      [Console]::Out.WriteLine($u)
+    }
+  }
+}
+`
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-Command", psScript)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	out, err := cmd.Output()
+	if err != nil {
+		return
+	}
+	raw := strings.TrimSpace(string(out))
+	if raw == "" || tr.onPairInput == nil {
+		return
+	}
+	if err := tr.onPairInput(raw); err != nil {
+		tr.postBalloon("Appairage ECHO échoué", err.Error(), niifWarn)
+		return
+	}
+	tr.postBalloon("ECHO Desktop Agent", "Appareil appairé avec succès.", niifInfo)
+}
+
+var trayWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	activeTrayMu.Lock()
+	tr := activeTray
+	activeTrayMu.Unlock()
+
+	if tr == nil {
+		r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+		return r
+	}
+
+	if tr.wmTaskbarCreated != 0 && msg == tr.wmTaskbarCreated {
+		tr.updateNotifyIcon(nimAdd)
+		return 0
+	}
+
+	switch msg {
+	case wmTrayIcon:
+		ev := uint32(lParam & 0xFFFF)
+		if ev == wmRButtonUp {
+			tr.showContextMenu()
+			return 0
+		}
+		if ev == wmLButtonDblClk {
+			st := tr.client.Status()
+			if st.Mode != config.ModePrivate {
+				tr.client.TriggerKillSwitch()
+				tr.showBalloon("Kill-Switch activé", "Mode repassé en Privé (IA bloquée).", niifInfo)
+			} else {
+				tr.showContextMenu()
+			}
+			return 0
+		}
+	case wmHotKey:
+		if wParam == hotkeyKillSwitchID {
+			tr.client.TriggerKillSwitch()
+			tr.showBalloon("Kill-Switch (Ctrl+Alt+Shift+P)", "Mode forcé sur Privé et entrées relâchées.", niifInfo)
+			return 0
+		}
+	case wmUpdateTray:
+		tr.updateNotifyIcon(nimModify)
+		return 0
+	case wmAuthAlert:
+		tr.mu.Lock()
+		tit := tr.pendingBalloonTit
+		txt := tr.pendingBalloonMsg
+		flg := tr.pendingBalloonFlag
+		tr.mu.Unlock()
+		if txt != "" {
+			tr.showBalloon(tit, txt, flg)
+		}
+		return 0
+	case wmQuitTray:
+		_, _, _ = procPostQuitMessage.Call(0)
+		return 0
+	case wmCommand:
+		tr.handleMenuCommand(int(wParam & 0xFFFF))
+		return 0
+	case wmDestroy:
+		_, _, _ = procPostQuitMessage.Call(0)
+		return 0
+	}
+
+	r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+	return r
+})
+
+// Run lance la boucle de messages Win32 du System Tray jusqu'à Quitter ou annulation de ctx.
+func Run(ctx context.Context, client *protocol.Client, onPairInput func(input string) error) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	hInst, _, _ := procGetModuleHandleW.Call(0)
+	clsName, _ := windows.UTF16PtrFromString("EchoDesktopTrayWindowClass")
+	winTitle, _ := windows.UTF16PtrFromString("ECHO Desktop Agent")
+	tbMsgName, _ := windows.UTF16PtrFromString("TaskbarCreated")
+
+	tr := &trayRuntime{
+		client:      client,
+		onPairInput: onPairInput,
+		iconGray:    createColoredIcon(107, 114, 128),
+		iconBlue:    createColoredIcon(59, 130, 246),
+		iconAmber:   createColoredIcon(245, 158, 11),
+		iconEmerald: createColoredIcon(16, 185, 129),
+	}
+	tbMsg, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(tbMsgName)))
+	tr.wmTaskbarCreated = uint32(tbMsg)
+
+	defer func() {
+		activeTrayMu.Lock()
+		if activeTray == tr {
+			activeTray = nil
+		}
+		activeTrayMu.Unlock()
+		for _, ic := range []uintptr{tr.iconGray, tr.iconBlue, tr.iconAmber, tr.iconEmerald} {
+			if ic != 0 {
+				_, _, _ = procDestroyIcon.Call(ic)
+			}
+		}
+	}()
+
+	activeTrayMu.Lock()
+	activeTray = tr
+	activeTrayMu.Unlock()
+
+	wc := wndClassExW{
+		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+		lpfnWndProc:   trayWndProcCB,
+		hInstance:     hInst,
+		lpszClassName: clsName,
+	}
+	_, _, _ = procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+
+	hwnd, _, callErr := procCreateWindowExW.Call(
+		0,
+		uintptr(unsafe.Pointer(clsName)),
+		uintptr(unsafe.Pointer(winTitle)),
+		0,
+		0, 0, 0, 0,
+		0, 0, hInst, 0,
+	)
+	if hwnd == 0 {
+		return fmt.Errorf("CreateWindowExW tray échoué: %w", callErr)
+	}
+	tr.hwnd = hwnd
+	defer procDestroyWindow.Call(hwnd)
+
+	tr.updateNotifyIcon(nimAdd)
+	defer func() {
+		var nid notifyIconDataW
+		nid.cbSize = uint32(unsafe.Sizeof(nid))
+		nid.hWnd = hwnd
+		nid.uID = 1
+		_, _, _ = procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
+	}()
+
+	_, _, _ = procRegisterHotKey.Call(hwnd, hotkeyKillSwitchID, modControl|modAlt|modShift|modNorepeat, vkKeyP)
+	defer procUnregisterHotKey.Call(hwnd, hotkeyKillSwitchID)
+
+	client.SetCallbacks(
+		func(_ protocol.AgentStatus) {
+			if tr.hwnd != 0 {
+				_, _, _ = procPostMessageW.Call(tr.hwnd, wmUpdateTray, 0, 0)
+			}
+		},
+		func(reason string) {
+			switch reason {
+			case "expired":
+				tr.postBalloon("ECHO Desktop — Jeton expiré", "Inactivité > 90 jours. Cliquez sur « Appairer / Ré-appairer… ».", niifWarn)
+			case "revoked":
+				tr.postBalloon("ECHO Desktop — Appareil révoqué", "Cet appareil a été révoqué depuis ECHO.", niifWarn)
+			case "replaced":
+				tr.postBalloon("ECHO Desktop — Session remplacée", "Une autre instance a pris la main (agent mis en pause).", niifWarn)
+			}
+		},
+	)
+
+	go func() {
+		<-ctx.Done()
+		if tr.hwnd != 0 {
+			_, _, _ = procPostMessageW.Call(tr.hwnd, wmQuitTray, 0, 0)
+		}
+	}()
+
+	var msg msgWin
+	for {
+		ret, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
+		if int32(ret) <= 0 {
+			break
+		}
+		_, _, _ = procTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
+		_, _, _ = procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
+	}
+	return nil
+}

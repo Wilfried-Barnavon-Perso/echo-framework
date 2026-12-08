@@ -1,6 +1,6 @@
 ---
 domain_id: agent_orchestration
-version: 6.38.1.1
+version: 6.38.1.2
 updated_at: 2026-12-07
 name: Orchestration Multi-Agents, Sous-Agents Autonomes, Data Broker & Skills
 description: Délégation par tranches supervisées (delegate_to_agent), pilotage unifié (control_subagents), Table Ronde Delphi (consult_council), Phalange Multi-Niveaux (consult_phalanx), Data Broker, gestion des Skills et routage cognitif.
@@ -32,7 +32,7 @@ keywords: [agent, sous-agent, subagent, delegation, slice, tranche, checkpoint, 
 | **`MODEL_PROMETHEUS:high`** / **`MODEL_ATHENA:medium`** → **`:high`** | Architecture complexe, délibération de Conseil critique, débogage systémique multi-composants. |
 | **`:xhigh`** (`APOLLO` / `PROMETHEUS`) | Effort ultime sur point dur critique sans escalader de moteur (à faible nombre de tours). |
 
-- **Spécificités des outils spécialisés** : `ask_data_broker` passe en `high` nominal par défaut et `delegate_to_n8n_grapher` reste en `medium` nominal, et `delegate_web_browsing` reste en modèle pur géré dynamiquement tour par tour (`low` en navigation, `high` en inspection/synthèse).
+- **Spécificités des outils spécialisés** : `ask_data_broker` passe en `high` nominal par défaut et `delegate_to_n8n_grapher` reste en `medium` nominal, tandis que `delegate_web_browsing` et `delegate_desktop_agent` restent en modèle pur géré dynamiquement tour par tour (`low` en action/navigation, `high` en inspection/synthèse).
 - Tout modèle demandé pour un Sous-Agent, Conseil ou Phalange (`target_model_key`, `strategist_model`, `worker_model`, `target_model`, `synthesis_model`) est plafonné par les **Vannes** de L'Utilisateur en mode `AUTO`, et remplacé par le palier configuré en mode `MANUAL`.
 - La Vanne **`Thinking Policy`** de l'Orchestrateur principal ne s'applique pas aux Sous-Agents (ceux-ci utilisent explicitement le suffixe `:level` fourni ou, à défaut, le niveau nominal du modèle).
 - **Effort de réflexion de l'Orchestrateur principal (`Thinking Policy` & `adapt_cognition`)** :
@@ -73,7 +73,7 @@ Les **Skills** définissent l'expertise métier et la méthodologie d'un Sous-Ag
 - `sub_sid` : Identifiant (`^[a-zA-Z0-9_-]{3,96}$`) choisi par Le Modèle principal (ex: `"audit_api"`, `"test_db"`) ou auto-généré si omis. **Pour lancer plusieurs Sous-Agents en parallèle dans le même tour**, Le Modèle DOIT émettre plusieurs appels `delegate_to_agent` simultanés avec des `sub_sid` explicites distincts.
 - `with_context_distillate: bool = False` : Lorsque `True` (actif **uniquement sans `sub_sid`**, lors d'une création initiale), injecte un résumé distillé de la conversation principale dans le prompt initial du Sous-Agent.
 - `target_model_key` (optionnel) : Couple `MODEL_*:level` parmi les 15 combinaisons (`MODEL_ZEPHYR:{minimal,low,medium,high}`, `MODEL_APOLLO|MODEL_PROMETHEUS:{low,medium,high,xhigh}` et `MODEL_ATHENA:{low,medium,high}` ; défaut `MODEL_APOLLO`, soit `high` nominal). Consulter la matrice §1.1 pour choisir l'effort adapté.
-- `can_delegate` (`bool`, défaut `False`) : Autorise Le Sous-Agent à mandater à son tour des Sous-Agents subordonnés (et les spécialistes hiérarchiques `ask_data_broker`, `delegate_to_n8n_grapher`, `delegate_deep_research`, `delegate_web_browsing`) tant que la profondeur reste `< 3` (profondeur max : 3 niveaux `Stratège` → `Capitaine` → `Hoplite`).
+- `can_delegate` (`bool`, défaut `False`) : Autorise Le Sous-Agent à mandater à son tour des Sous-Agents subordonnés (et les spécialistes hiérarchiques `ask_data_broker`, `delegate_to_n8n_grapher`, `delegate_deep_research`, `delegate_web_browsing`, `delegate_desktop_agent`) tant que la profondeur reste `< 3` (profondeur max : 3 niveaux `Stratège` → `Capitaine` → `Hoplite`).
 - `cohort_id` (`Optional[str]`, défaut `None`) : Identifiant passé **sans préfixe `phx_`** qui rattache Le Sous-Agent à une **Cohorte légère** pilotée directement sous Le Modèle principal sans déployer de `Stratège` intermédiaire via `consult_phalanx`. Normalisé en `group_id="phx_<id>"` sous le moteur `"phalanx"`, il active la coopération latérale entre pairs de la cohorte (`status`, `collect`, `steer`, `handoff`) via `control_subagents`.
 - `allowed_tools` (`Optional[List[str]]`, défaut `None`) : Restreint explicitement les outils métier du Sous-Agent. Les outils système (`tool_advisor`, `read_tool_output`, `delete_tool_output`) ainsi que `adapt_cognition` restent toujours accessibles, tandis que les outils UI, récursifs et de mémoire long-terme demeurent ABSOLUMENT INTERDITS (sauf déblocage des spécialistes hiérarchiques lorsque `can_delegate=True`).
 - **Gouvernance par Tranches Coopératives & 3 Statuts Non Terminaux à Reprendre** :

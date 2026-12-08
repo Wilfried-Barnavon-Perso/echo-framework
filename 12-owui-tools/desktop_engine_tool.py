@@ -1,0 +1,238 @@
+# -*- coding: utf-8 -*-
+# Copyright (c) 2025-2026 Wilfried BARNAVON
+# SPDX-License-Identifier: Apache-2.0
+"""
+title: ECHO Remote Desktop Engine
+author: Wilfried BARNAVON & ECHO Team
+version: 6.38.2.1
+description: Composant système interne : ECHO Remote Desktop Engine.
+"""
+# Règle : Conserver uniquement les 5 dernières versions dans l'historique.
+# Historique des versions :
+# 6.38.2.1: Création de desktop_engine_tool (list_desktop_devices, open_desktop_ui, delegate_desktop_agent).
+
+import sys
+from typing import Any, Literal, Optional
+
+from pydantic import BaseModel, Field
+
+sys.path.append("/app/backend/echo_libs")
+from echo_constants import (  # noqa: E402
+    ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC,
+    ECHO_SUBAGENT_CHECKPOINT_TURNS,
+    ECHO_SUBAGENT_CONTEXT,
+    get_headless_block_reason,
+)
+from echo_core import echo_tool, wrap_tool_output  # noqa: E402
+from echo_desktop_lib import (  # noqa: E402
+    DesktopToolDispatcher,
+    list_user_desktops,
+    open_desktop_ui_tab,
+    resolve_target_desktop,
+)
+from echo_events import EchoEvents  # noqa: E402
+from echo_paths import sanitize_echo_id  # noqa: E402
+from echo_subagent_hub import EchoSubagentController, validate_or_create_sub_sid  # noqa: E402
+
+try:
+    import echo_i18n
+except ImportError:
+    echo_i18n = None
+
+
+def _desktop_lang(user_id: Optional[str], metadata: Optional[dict] = None) -> str:
+    if echo_i18n is not None:
+        return echo_i18n.resolve_backend_lang(
+            user_id=None if user_id in (None, "system", "anonymous") else user_id,
+            meta_vars=(metadata or {}).get("variables")
+            if isinstance(metadata, dict)
+            else None,
+        )
+    return "en"
+
+
+class Tools:
+    """Outils ECHO de supervision visuelle/audio et pilotage de postes Windows distants."""
+
+    class Valves(BaseModel):
+        RPC_TIMEOUT_SEC: int = Field(
+            default=30,
+            description="Timeout RPC vers l'agent bureau distant (sec).",
+        )
+
+    def __init__(self) -> None:
+        self.valves = self.Valves()
+
+    @echo_tool
+    async def list_desktop_devices(
+        self,
+        __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
+    ) -> dict:
+        """Liste les PC Windows distants appairés de l'utilisateur avec leur statut live et leur mode d'accès IA."""
+        uid = (__user__ or {}).get("id", "anonymous")
+        devices = list_user_desktops(uid)
+        if not devices:
+            return wrap_tool_output(
+                text=(
+                    "Aucun PC Windows distant appairé n'est enregistré pour cet utilisateur. "
+                    "Ouvrez Réglages → Bureau distant dans ECHO-UI pour appairer un poste."
+                ),
+                status={"status": "success", "count": 0, "devices": []},
+            )
+
+        lines = [f"### PC distants enregistrés ({len(devices)})"]
+        for dev in devices:
+            name = dev.get("name") or dev.get("device_id")
+            dev_id = dev.get("device_id") or ""
+            online_lbl = "En ligne" if dev.get("online") else "Hors ligne"
+            mode = dev.get("mode") or "private"
+            monitors = dev.get("monitors") or []
+            enc = dev.get("active_encoder") or "-"
+            tok_warn = " | ⚠️ Jeton expiré" if dev.get("token_expired") else ""
+            lines.append(
+                f"- **{name}** (`{dev_id}`) : {online_lbl} | mode=`{mode}` | "
+                f"écrans={len(monitors)} | encodeur=`{enc}`{tok_warn}"
+            )
+        return wrap_tool_output(
+            text="\n".join(lines),
+            status={"status": "success", "count": len(devices), "devices": devices},
+        )
+
+    @echo_tool
+    async def open_desktop_ui(
+        self,
+        device_id: Optional[str] = None,
+        __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
+        __event_emitter__: Any = None,
+        __event_call__: Any = None,
+    ) -> dict:
+        """Ouvre l'onglet natif Bureau distant dans ECHO-UI sur le PC distant sélectionné."""
+        block_reason = get_headless_block_reason(__metadata__)
+        if block_reason:
+            return wrap_tool_output(
+                text=f"⛔ {block_reason}",
+                status={"status": "error", "error_code": "headless_blocked"},
+            )
+
+        uid = (__user__ or {}).get("id", "anonymous")
+        chat_id = (__metadata__ or {}).get("chat_id") or "default"
+        dev, err_code, err_msg = resolve_target_desktop(
+            uid,
+            device_id=device_id,
+            require_online=False,
+            require_non_private=False,
+        )
+        if err_code or not dev:
+            return wrap_tool_output(
+                text=f"❌ {err_msg or 'PC distant introuvable.'}",
+                status={"status": "error", "error_code": err_code or "device_not_found"},
+            )
+
+        events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=chat_id)
+        payload = await open_desktop_ui_tab(
+            uid,
+            chat_id,
+            dev["device_id"],
+            dev.get("name", ""),
+            events=events,
+        )
+        lang = _desktop_lang(uid, __metadata__)
+        dev_label = dev.get("name") or dev["device_id"]
+        opened_msg = (
+            echo_i18n.t("echo.tool.desktop.opened_ui", lang, device_name=dev_label)
+            if echo_i18n is not None
+            else f"🖥️ Onglet Bureau distant ouvert ({dev_label})."
+        )
+        if opened_msg == "echo.tool.desktop.opened_ui":
+            opened_msg = f"🖥️ Onglet Bureau distant ouvert ({dev_label})."
+        if __event_emitter__:
+            await events.status(opened_msg, done=True)
+
+        return wrap_tool_output(
+            text=f"✅ {opened_msg}",
+            status={
+                "status": "success",
+                "chat_id": chat_id,
+                "device_id": dev["device_id"],
+                "payload": payload,
+            },
+        )
+
+    @echo_tool
+    async def delegate_desktop_agent(
+        self,
+        task_objective: str,
+        device_id: Optional[str] = None,
+        sub_sid: Optional[str] = None,
+        cohort_id: Optional[str] = None,
+        target_model_key: Literal[
+            "MODEL_ZEPHYR",
+            "MODEL_APOLLO",
+            "MODEL_PROMETHEUS",
+            "MODEL_ATHENA",
+        ] = "MODEL_APOLLO",
+        __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
+        __event_call__: Any = None,
+        __event_emitter__: Any = None,
+    ) -> dict:
+        """Délègue une mission d'observation ou de pilotage d'un PC Windows distant au sous-agent Bureau distant."""
+        sub_context = ECHO_SUBAGENT_CONTEXT.get() or {}
+        chat_id = (__metadata__ or {}).get("chat_id", "default_session")
+        uid = (__user__ or {}).get("id", "anonymous")
+        events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=chat_id)
+
+        is_sub = bool(sub_context.get("is_subagent"))
+        parent_sub_sid = sub_context.get("sub_sid") if is_sub else None
+        depth = int(sub_context.get("depth") or 1) + 1 if is_sub else 1
+        group_id = sub_context.get("group_id") if is_sub else None
+        if cohort_id and str(cohort_id).strip():
+            clean_cid = sanitize_echo_id(str(cohort_id).strip(), fallback="cohort").replace("_", "-")
+            norm_gid = clean_cid if clean_cid.startswith("phx_") else f"phx_{clean_cid}"
+            if (not is_sub) or (not group_id):
+                group_id = norm_gid
+
+        sid = validate_or_create_sub_sid(sub_sid=sub_sid, prefix="thread_desktop")
+        lang = _desktop_lang(uid, __metadata__)
+
+        if events:
+            dev_hint = (device_id or "").strip() or "PC"
+            conn_msg = (
+                echo_i18n.t("echo.tool.desktop.connecting", lang, device_name=dev_hint)
+                if echo_i18n is not None
+                else f"🖥️ Connexion au bureau distant ({dev_hint})..."
+            )
+            if conn_msg == "echo.tool.desktop.connecting":
+                conn_msg = f"🖥️ Connexion au bureau distant ({dev_hint})..."
+            await events.status(conn_msg, done=False)
+
+        dispatcher = DesktopToolDispatcher(
+            sid=sid,
+            device_id=device_id,
+            chat_id=chat_id,
+            user_id=uid,
+            events=events,
+            rpc_timeout_sec=float(self.valves.RPC_TIMEOUT_SEC),
+            lang=lang,
+        )
+
+        return await EchoSubagentController.run_or_resume(
+            sub_sid=sid,
+            engine="desktop_agent",
+            task=task_objective,
+            target_model_key=target_model_key,
+            slice_max_turns=ECHO_SUBAGENT_CHECKPOINT_TURNS,
+            slice_timeout_sec=ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC,
+            autonomous_slice=False,
+            role_name="Bureau distant",
+            group_id=group_id,
+            parent_sid=parent_sub_sid,
+            depth=depth,
+            custom_dispatcher=dispatcher,
+            __user__=__user__,
+            __metadata__=__metadata__,
+            __event_call__=__event_call__,
+            __event_emitter__=__event_emitter__,
+        )

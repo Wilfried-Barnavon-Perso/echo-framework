@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-sync.sh
-# VERSION : 6.37.0.1
+# VERSION : 6.38.2.1
 # AUTEUR : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : 
@@ -12,11 +12,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.2.1: Synchronisation du code source 29-desktop-agent vers /opt/ECHO/desktop-agent pour cross-compilation BuildKit.
 # 6.37.0.1: Switched all CLI output and error messages to English.
 # 6.23.0.1: Pré-synchronisation de echo-globals.sh avant migration .secrets/.env, garde d'inode -ef et backfill ensure_echo_secrets sur instance existante.
 # 6.22.1.1: Initialisation unifiée de /opt/ECHO/.secrets/.env et du lien symbolique /opt/ECHO/.env via ensure_echo_env_layout.
 # 6.21.0.1: Auto-relance (--local-only) après synchronisation Git lorsque echo-sync.sh évolue.
-# 6.18.15.1: Garde d'existence /etc/cron.daily lors du nettoyage des liens symboliques.
 
 # --- 0. INITIALISATION CORE ---
 ECHO_ROOT="/opt/ECHO"
@@ -239,7 +239,7 @@ sync_resource() {
 # Distribution des Ressources
 
 echo "   🧹 Pre-purging application subsystems to remove stale files..."
-find "$ECHO_ROOT" -maxdepth 1 -type d \( -name "owui-*" -o -name "docker-*" \) -exec rm -rf {} +
+find "$ECHO_ROOT" -maxdepth 1 -type d \( -name "owui-*" -o -name "docker-*" -o -name "desktop-agent" \) -exec rm -rf {} +
 
 echo "   🔄 Dynamically synchronizing components (auto-routing)..."
 for dir in "$SRC_DIR"/*; do
@@ -253,6 +253,8 @@ for dir in "$SRC_DIR"/*; do
         sync_resource "$dir" "$ECHO_CONFIG"
     elif [[ "$base" == "_assets" ]]; then
         sync_resource "$dir/images" "$ECHO_ROOT/echo-images"
+    elif [[ "$base" == "29-desktop-agent" ]]; then
+        sync_resource "$dir" "$ECHO_ROOT/desktop-agent"
         
     # Routage dynamique pour tout dossier 'XX-owui-*' ou 'XX-docker-*'
     elif [[ "$base" =~ ^[0-9]+-(owui|docker)-.* ]]; then
@@ -285,9 +287,9 @@ fi
 # Nettoyage et Permissions
 echo "   🧹 Cleaning Windows line endings/BOM (preserving Docker cache)..."
 # Liste des dossiers à nettoyer (tous les dossiers de prod sous ECHO_ROOT + SRC_DIR pour éviter la recopie)
-PROD_DIRS="$SRC_DIR $ECHO_SCRIPTS $ECHO_CONFIG $ECHO_ROOT/owui-* $ECHO_ROOT/docker-*"
+PROD_DIRS="$SRC_DIR $ECHO_SCRIPTS $ECHO_CONFIG $ECHO_ROOT/owui-* $ECHO_ROOT/docker-* $ECHO_ROOT/desktop-agent"
 
-find $PROD_DIRS -type f \( -name "*.sh" -o -name "*.py" -o -name "*.yml" -o -name "*.md" -o -name "VERSION" -o -name "UI_VERSION" -o -name "Dockerfile" -o -name "requirements.txt" \) -exec bash -c '
+find $PROD_DIRS -type f \( -name "*.sh" -o -name "*.py" -o -name "*.yml" -o -name "*.md" -o -name "VERSION" -o -name "UI_VERSION" -o -name "Dockerfile" -o -name "requirements.txt" -o -name "*.go" -o -name "go.mod" -o -name "go.sum" -o -name "AGENT_VERSION" \) -exec bash -c '
 for f; do
     if grep -q $'\''\r'\'' "$f" 2>/dev/null || head -c 3 "$f" | grep -q $'\''\xEF\xBB\xBF'\'' 2>/dev/null; then
         sed -i '\''1s/^\xEF\xBB\xBF//; s/\r$//'\'' "$f"

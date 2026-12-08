@@ -1,0 +1,488 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
+<script lang="ts">
+	import { getContext, onDestroy, onMount, tick } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
+	import { toast } from 'svelte-sonner';
+	import Spinner from '$lib/components/common/Spinner.svelte';
+	import NativeDesktop from '$lib/components/chat/ChatTabs/NativeDesktop.svelte';
+	import EchoDesktopHeader from './EchoDesktopHeader.svelte';
+	import { showSettings } from '$lib/stores';
+	import { echoDesktopDevices, refreshEchoDesktopDevices } from '$lib/stores/echo';
+	import { getEchoToken } from '$lib/apis/echo';
+	import {
+		openEchoDesktopWs,
+		selectEchoDesktopMonitor,
+		setEchoDesktopMode,
+		type EchoDesktopDevice,
+		type EchoDesktopMode
+	} from '$lib/apis/echo/desktop';
+
+	export let deviceId: string = '';
+	export let active = true;
+	export let overlay = false;
+	export let onSelectDevice: ((nextDeviceId: string, nextLabel: string) => void) | null = null;
+
+	const i18n: Writable<i18nType> = getContext('i18n');
+	const AUDIO_MIME = 'audio/webm; codecs="opus"';
+
+	let mounted = false;
+	let loading = true;
+	let native: NativeDesktop | null = null;
+	let transport: 'h264' | 'jpeg' | '' = '';
+	let modeBusy = false;
+	let monitorBusy = false;
+	let streamStatus = '';
+	let streamError = '';
+
+	// Video WebSocket & reconnect state
+	let activeTargetId = '';
+	let videoWs: WebSocket | null = null;
+	let streamGeneration = 0;
+	let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	let reconnectAttempt = 0;
+
+	// Audio on-demand (MediaSource + Opus)
+	let audioSupported = true;
+	let audioEnabled = false;
+	let audioEl: HTMLAudioElement | null = null;
+	let audioWs: WebSocket | null = null;
+	let audioBuffer: SourceBuffer | null = null;
+	let audioQueue: ArrayBuffer[] = [];
+	let audioQueuedBytes = 0;
+	let audioUrl = '';
+
+	let selectedDevice: EchoDesktopDevice | null = null;
+	$: selectedDevice = deviceId
+		? $echoDesktopDevices.find((item) => item.device_id === deviceId) ?? null
+		: null;
+
+	$: if (mounted && !deviceId && $echoDesktopDevices.length > 0) {
+		const picked = $echoDesktopDevices.find((item) => item.online) ?? $echoDesktopDevices[0];
+		if (picked && picked.device_id !== deviceId) {
+			deviceId = picked.device_id;
+			onSelectDevice?.(picked.device_id, picked.name);
+		}
+	}
+
+	const send = (message: Record<string, unknown>) => {
+		if (videoWs?.readyState === WebSocket.OPEN) {
+			videoWs.send(JSON.stringify(message));
+		}
+	};
+
+	const sendFrameAck = () => {
+		send({
+			type: 'frameAck',
+			window: 3,
+			h264: native?.supportsH264?.() ?? typeof VideoDecoder !== 'undefined'
+		});
+	};
+
+	const stopAudio = () => {
+		if (audioWs) {
+			audioWs.onopen = audioWs.onmessage = audioWs.onclose = null;
+			audioWs.close();
+			audioWs = null;
+		}
+		if (audioBuffer) {
+			audioBuffer.onupdateend = audioBuffer.onerror = null;
+		}
+		audioBuffer = null;
+		audioQueue = [];
+		audioQueuedBytes = 0;
+		if (audioEl) {
+			audioEl.onerror = null;
+			audioEl.pause();
+			audioEl.removeAttribute('src');
+			audioEl.load();
+			audioEl = null;
+		}
+		if (audioUrl) {
+			URL.revokeObjectURL(audioUrl);
+			audioUrl = '';
+		}
+		audioEnabled = false;
+	};
+
+	const audioFailed = () => {
+		stopAudio();
+		toast.error($i18n.t('echo.desktop.audio_unavailable'));
+	};
+
+	const appendAudio = () => {
+		if (!audioEl || !audioBuffer || audioBuffer.updating) return;
+		try {
+			if (audioBuffer.buffered.length) {
+				const end = audioBuffer.buffered.end(audioBuffer.buffered.length - 1);
+				if (end - audioEl.currentTime > 0.5) {
+					audioEl.currentTime = end - 0.15;
+				}
+				if (audioEl.currentTime - audioBuffer.buffered.start(0) > 10) {
+					audioBuffer.remove(0, audioEl.currentTime - 5);
+					return;
+				}
+			}
+			const packet = audioQueue.shift();
+			if (packet) {
+				audioQueuedBytes -= packet.byteLength;
+				audioBuffer.appendBuffer(packet);
+			}
+		} catch {
+			audioFailed();
+		}
+	};
+
+	const toggleAudio = () => {
+		if (audioEnabled || audioEl) {
+			stopAudio();
+			return;
+		}
+		if (!selectedDevice?.online) return;
+		if (typeof MediaSource === 'undefined' || !MediaSource.isTypeSupported(AUDIO_MIME)) {
+			audioSupported = false;
+			toast.error($i18n.t('echo.desktop.audio_unsupported'));
+			return;
+		}
+
+		const targetId = selectedDevice.device_id;
+		const current = new Audio();
+		audioEl = current;
+		audioEnabled = true;
+
+		try {
+			const source = new MediaSource();
+			audioUrl = URL.createObjectURL(source);
+			current.src = audioUrl;
+			current.onerror = audioFailed;
+			source.addEventListener(
+				'sourceopen',
+				() => {
+					if (audioEl !== current) return;
+					try {
+						audioBuffer = source.addSourceBuffer(AUDIO_MIME);
+						audioBuffer.onupdateend = appendAudio;
+						audioBuffer.onerror = audioFailed;
+						audioWs = openEchoDesktopWs(targetId, 'audio', getEchoToken());
+						audioWs.onmessage = (event) => {
+							if (audioEl !== current) return;
+							if (typeof event.data === 'string') return;
+							if (!(event.data instanceof ArrayBuffer) || !event.data.byteLength) {
+								audioFailed();
+								return;
+							}
+							audioQueuedBytes += event.data.byteLength;
+							if (audioQueuedBytes > 65536) {
+								audioFailed();
+								return;
+							}
+							audioQueue.push(event.data);
+							appendAudio();
+						};
+						audioWs.onclose = () => {
+							if (audioEl === current) audioFailed();
+						};
+					} catch {
+						audioFailed();
+					}
+				},
+				{ once: true }
+			);
+			void current.play().catch(() => {
+				if (audioEl === current) audioFailed();
+			});
+		} catch {
+			audioFailed();
+		}
+	};
+
+	const disconnectVideo = () => {
+		streamGeneration++;
+		if (reconnectTimer !== null) {
+			clearTimeout(reconnectTimer);
+			reconnectTimer = null;
+		}
+		reconnectAttempt = 0;
+		transport = '';
+		streamStatus = '';
+		streamError = '';
+		if (videoWs) {
+			videoWs.onopen = videoWs.onmessage = videoWs.onclose = null;
+			videoWs.close();
+			videoWs = null;
+		}
+	};
+
+	const connectVideo = async (targetId: string) => {
+		const gen = ++streamGeneration;
+		streamError = '';
+		transport = '';
+		await tick();
+		if (gen !== streamGeneration || activeTargetId !== targetId) return;
+
+		let framePending = Promise.resolve();
+		const ws = openEchoDesktopWs(targetId, 'stream', getEchoToken(), () => {
+			if (gen !== streamGeneration) return;
+			sendFrameAck();
+		});
+		videoWs = ws;
+
+		ws.onmessage = async (event) => {
+			if (gen !== streamGeneration) return;
+			if (typeof event.data === 'string') {
+				try {
+					const payload = JSON.parse(event.data);
+					if (payload?.type === 'error' && payload?.message) {
+						streamError = String(payload.message);
+					}
+				} catch {
+					// Ignore non-JSON text frames
+				}
+				return;
+			}
+			if (!(event.data instanceof ArrayBuffer) || event.data.byteLength < 13) return;
+			const packet = event.data;
+			const header = new DataView(packet);
+			const w = header.getUint16(8);
+			const h = header.getUint16(10);
+			transport = !w && !h ? 'h264' : 'jpeg';
+			try {
+				framePending = framePending.then(async () => {
+					if (gen !== streamGeneration || !native) return;
+					await native.draw(packet);
+				});
+				await framePending;
+				if (gen !== streamGeneration) return;
+				sendFrameAck();
+				reconnectAttempt = 0;
+				streamStatus = '';
+				streamError = '';
+			} catch (reason) {
+				if (gen === streamGeneration) {
+					streamError = reason instanceof Error ? reason.message : String(reason);
+				}
+			}
+		};
+
+		ws.onclose = (ev) => {
+			if (gen !== streamGeneration) return;
+			transport = '';
+			videoWs = null;
+			if (
+				active &&
+				selectedDevice?.online &&
+				selectedDevice.device_id === targetId &&
+				ev.code !== 4004 &&
+				ev.code !== 1008
+			) {
+				const delay = Math.min(8000, 1000 * 2 ** reconnectAttempt);
+				reconnectAttempt += 1;
+				streamStatus = $i18n.t('echo.desktop.reconnecting');
+				reconnectTimer = setTimeout(() => {
+					reconnectTimer = null;
+					if (gen === streamGeneration && activeTargetId === targetId) {
+						void connectVideo(targetId);
+					}
+				}, delay);
+			} else if (ev.code === 4004 || ev.code === 1008) {
+				streamStatus = '';
+				streamError = ev.reason || '';
+			}
+		};
+	};
+
+	$: {
+		const nextTargetId = mounted && active && selectedDevice?.online ? selectedDevice.device_id : '';
+		if (nextTargetId !== activeTargetId) {
+			activeTargetId = nextTargetId;
+			disconnectVideo();
+			stopAudio();
+			if (nextTargetId) {
+				void connectVideo(nextTargetId);
+			}
+		}
+	}
+
+	const updateDeviceInStore = (updated: EchoDesktopDevice) => {
+		echoDesktopDevices.update((list) => {
+			const idx = list.findIndex((item) => item.device_id === updated.device_id);
+			if (idx >= 0) {
+				return list.map((item, i) => (i === idx ? updated : item));
+			}
+			return [updated, ...list];
+		});
+	};
+
+	const handleChangeMode = async (mode: EchoDesktopMode) => {
+		if (!selectedDevice || modeBusy) return;
+		modeBusy = true;
+		try {
+			const updated = await setEchoDesktopMode(selectedDevice.device_id, mode);
+			updateDeviceInStore(updated);
+			toast.success($i18n.t('echo.desktop.mode_updated'));
+		} catch (reason) {
+			toast.error(
+				reason instanceof Error ? reason.message : $i18n.t('echo.api.default_error')
+			);
+		} finally {
+			modeBusy = false;
+		}
+	};
+
+	const handleSelectMonitor = async (monitorId: number) => {
+		if (!selectedDevice || monitorBusy) return;
+		monitorBusy = true;
+		try {
+			const updated = await selectEchoDesktopMonitor(selectedDevice.device_id, monitorId);
+			updateDeviceInStore(updated);
+		} catch (reason) {
+			toast.error(
+				reason instanceof Error ? reason.message : $i18n.t('echo.api.default_error')
+			);
+		} finally {
+			monitorBusy = false;
+		}
+	};
+
+	const handlePaste = async () => {
+		if (!selectedDevice?.online) return;
+		try {
+			const text = await navigator.clipboard.readText();
+			if (text) {
+				send({ type: 'paste', text });
+			}
+		} catch (reason) {
+			toast.error(
+				reason instanceof Error ? reason.message : $i18n.t('echo.api.default_error')
+			);
+		}
+	};
+
+	const handleSelectDevice = (nextId: string) => {
+		if (!nextId) return;
+		deviceId = nextId;
+		const dev = $echoDesktopDevices.find((item) => item.device_id === nextId);
+		onSelectDevice?.(nextId, dev?.name ?? nextId);
+	};
+
+	const openDesktopSettings = () => {
+		showSettings.set('desktop');
+	};
+
+	onMount(async () => {
+		mounted = true;
+		audioSupported =
+			typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(AUDIO_MIME);
+		try {
+			await refreshEchoDesktopDevices();
+		} finally {
+			loading = false;
+		}
+	});
+
+	onDestroy(() => {
+		mounted = false;
+		activeTargetId = '';
+		disconnectVideo();
+		stopAudio();
+	});
+</script>
+
+<div class="h-full w-full flex flex-col overflow-hidden bg-white dark:bg-gray-950">
+	<EchoDesktopHeader
+		devices={$echoDesktopDevices}
+		device={selectedDevice}
+		{transport}
+		{audioEnabled}
+		{audioSupported}
+		{modeBusy}
+		{monitorBusy}
+		onSelectDevice={handleSelectDevice}
+		onChangeMode={handleChangeMode}
+		onSelectMonitor={handleSelectMonitor}
+		onToggleAudio={toggleAudio}
+		onPaste={handlePaste}
+		onOpenSettings={openDesktopSettings}
+	/>
+
+	<div class="relative flex-1 min-h-0 overflow-hidden bg-black">
+		{#if loading && $echoDesktopDevices.length === 0}
+			<div class="h-full w-full flex items-center justify-center bg-white dark:bg-gray-950">
+				<Spinner className="size-5" />
+			</div>
+		{:else if !selectedDevice}
+			<div
+				class="h-full w-full flex flex-col items-center justify-center gap-3 px-6 text-center bg-white dark:bg-gray-950"
+			>
+				<div class="text-sm font-semibold text-gray-800 dark:text-gray-100">
+					{$i18n.t('echo.desktop.empty_title')}
+				</div>
+				<p class="max-w-md text-xs text-gray-500 dark:text-gray-400">
+					{$i18n.t('echo.desktop.empty_desc')}
+				</p>
+				<button
+					type="button"
+					on:click={openDesktopSettings}
+					class="px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-900 text-white dark:bg-white dark:text-gray-900 hover:opacity-90 transition"
+				>
+					{$i18n.t('echo.desktop.open_settings')}
+				</button>
+			</div>
+		{:else if !selectedDevice.online}
+			<div
+				class="h-full w-full flex flex-col items-center justify-center gap-3 px-6 text-center bg-white dark:bg-gray-950"
+			>
+				<div class="text-sm font-semibold text-gray-800 dark:text-gray-100">
+					{selectedDevice.name}
+				</div>
+				{#if selectedDevice.os_info}
+					<div class="text-[11px] font-mono text-gray-500 dark:text-gray-400">
+						{selectedDevice.os_info}
+					</div>
+				{/if}
+				<div class="text-xs font-medium text-amber-600 dark:text-amber-400">
+					{$i18n.t('echo.desktop.offline_title')}
+				</div>
+				<p class="max-w-md text-xs text-gray-500 dark:text-gray-400">
+					{$i18n.t('echo.desktop.offline_desc')}
+				</p>
+				<div class="flex items-center gap-2">
+					<button
+						type="button"
+						on:click={() => refreshEchoDesktopDevices(true)}
+						class="px-3 py-1.5 rounded-lg text-xs font-medium border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition"
+					>
+						{$i18n.t('echo.desktop.refresh_btn')}
+					</button>
+					<button
+						type="button"
+						on:click={openDesktopSettings}
+						class="px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-900 text-white dark:bg-white dark:text-gray-900 hover:opacity-90 transition"
+					>
+						{$i18n.t('echo.desktop.open_settings')}
+					</button>
+				</div>
+			</div>
+		{:else}
+			<NativeDesktop bind:this={native} {send} hideCursor={true} />
+
+			{#if streamStatus || streamError}
+				<div
+					class="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-4"
+				>
+					<div
+						class="rounded-lg px-3 py-1.5 text-xs font-medium shadow-md backdrop-blur-sm {streamError
+							? 'bg-red-600/90 text-white'
+							: 'bg-gray-900/80 text-gray-100'}"
+					>
+						{streamError || streamStatus}
+					</div>
+				</div>
+			{/if}
+
+			{#if overlay}
+				<div class="absolute inset-0 z-10"></div>
+			{/if}
+		{/if}
+	</div>
+</div>

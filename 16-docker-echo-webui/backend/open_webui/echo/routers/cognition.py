@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Cognition Router
 author: Wilfried BARNAVON
-version: 6.38.0.1
+version: 6.38.2.1
 description: Routeur FastAPI pour la visualisation cognitive et des sous-agents (/echo/v1/cognition).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.2.1: Prise en charge de desktop_agent dans l'observabilité cognition (directive, inférence et classification).
 # 6.38.0.1: Extraction des transitions cognitives via ECHO_COGNITIVE_TOOL_NAME ("adapt_cognition") et target_model.
 # 6.37.0.1: Localisation i18n via resolve_api_lang(request, user), ajout request: Request = None et passage conditionnel lang à dispatch_message.  # noqa: E501
 # 6.29.1.1: Contrôle d'accès multi-membres des Canaux ECHO via resolve_authorized_chat_owner (observation read sur snapshot/browser-frames/browser-ws et require_owner sur contrôle/retain).
 # 6.21.9.1: Suppression du flux SSE GET /{chat_id}/stream et du polling SQLite 0.25s (_get_cognition_state_sig) au profit du push WS echo_cognition_update.
-# 6.19.0.1: Support de l'affichage hiérarchique Phalange (phx_*, parent_sub_sid, depth) dans les payloads cognition.
 
 from __future__ import annotations
 
@@ -210,13 +210,18 @@ def _sanitize_cognition_content(
             txt = part["text"]
             if step_index == 0 and (
                 ("<objective>" in txt and "<rules>" in txt)
-                or (role_id == "navigator" and "<objective>" in txt)
+                or (role_id in ("navigator", "desktop_agent") and "<objective>" in txt)
             ):
                 m_obj = _NAV_OBJ_RE.search(txt)
                 obj_txt = m_obj.group(1).strip() if m_obj else txt[:300].strip()
                 new_part = dict(part)
+                directive_key = (
+                    "echo.be.cognition.desktop_system_directive"
+                    if role_id == "desktop_agent"
+                    else "echo.be.cognition.nav_system_directive"
+                )
                 new_part["text"] = t(
-                    "echo.be.cognition.nav_system_directive",
+                    directive_key,
                     lang,
                     objective=obj_txt,
                 )
@@ -325,6 +330,8 @@ def _infer_engine_key(sid: str, role_id: str, meta: Dict[str, Any]) -> str:
         return explicit
     if sid.startswith("thread_web_") or role_id == "navigator":
         return "navigator"
+    if sid.startswith("thread_desktop_") or role_id == "desktop_agent":
+        return "desktop_agent"
     if sid.startswith("thread_council_"):
         return "council_synthesis" if sid.endswith("_synthesis") else "council"
     if sid.startswith("thread_phalanx_") or sid.startswith("thread_supervisor_"):
@@ -356,6 +363,13 @@ def _classify_thread(
     if engine_key == "navigator":
         fallback_label = t("echo.be.cognition.engine_navigator", lang)
         ttype, icon, color = spec.get("thread_type", "web"), spec.get("icon", "🌐"), spec.get("color", "cyan")
+    elif engine_key == "desktop_agent":
+        fallback_label = t("echo.be.cognition.engine_desktop_agent", lang)
+        ttype, icon, color = (
+            spec.get("thread_type", "desktop"),
+            spec.get("icon", "🖥️"),
+            spec.get("color", "cyan"),
+        )
     elif engine_key in ("council", "council_synthesis"):
         m = _COUNCIL_SID_RE.match(sid)
         suffix = m.group(2) if m else sid

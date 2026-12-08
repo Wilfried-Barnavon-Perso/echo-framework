@@ -21,7 +21,7 @@ class PanelTab(ViewModel):
         # Tolérance transitoire pré-migration / cache client
         # (Coffre porté vers /workspace/vault)
         'echo-cognition', 'echo-codex', 'echo-vault',
-        'echo-canvas', 'echo-browser'
+        'echo-canvas', 'echo-browser', 'echo-desktop'
     ]
     label: str
     terminalId: str | None = None
@@ -36,6 +36,7 @@ class PanelTab(ViewModel):
     terminalAccountId: str | None = None
     terminalTarget: str | None = None
     agentLocked: bool | None = None
+    desktopDeviceId: str | None = None
 
 
 class PanelGroup(ViewModel):

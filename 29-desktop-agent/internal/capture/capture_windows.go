@@ -1,0 +1,317 @@
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build windows
+
+package capture
+
+import (
+	"errors"
+	"fmt"
+	"image"
+	"sort"
+	"sync"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+const (
+	srcCopy           = 0x00CC0020
+	biRGB             = 0
+	dibRGBColors      = 0
+	monitorInfoPrim   = 0x00000001
+	cursorShowing     = 0x00000001
+	diNormal          = 0x0003
+	smCxScreen        = 0
+	smCyScreen        = 1
+	dpiAwareCtxPerMon = ^uintptr(3) // -4: DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+)
+
+var (
+	modUser32   = syscall.NewLazyDLL("user32.dll")
+	modGdi32    = syscall.NewLazyDLL("gdi32.dll")
+	modShcore   = syscall.NewLazyDLL("shcore.dll")
+
+	procSetProcessDpiAwarenessCtx = modUser32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDPIAware        = modUser32.NewProc("SetProcessDPIAware")
+	procSetProcessDpiAwareness    = modShcore.NewProc("SetProcessDpiAwareness")
+	procEnumDisplayMonitors       = modUser32.NewProc("EnumDisplayMonitors")
+	procGetMonitorInfoW           = modUser32.NewProc("GetMonitorInfoW")
+	procGetSystemMetrics          = modUser32.NewProc("GetSystemMetrics")
+	procGetDC                     = modUser32.NewProc("GetDC")
+	procReleaseDC                 = modUser32.NewProc("ReleaseDC")
+	procGetCursorInfo             = modUser32.NewProc("GetCursorInfo")
+	procGetIconInfo               = modUser32.NewProc("GetIconInfo")
+	procDrawIconEx                = modUser32.NewProc("DrawIconEx")
+
+	procCreateCompatibleDC = modGdi32.NewProc("CreateCompatibleDC")
+	procDeleteDC           = modGdi32.NewProc("DeleteDC")
+	procCreateDIBSection   = modGdi32.NewProc("CreateDIBSection")
+	procSelectObject       = modGdi32.NewProc("SelectObject")
+	procDeleteObject       = modGdi32.NewProc("DeleteObject")
+	procBitBlt             = modGdi32.NewProc("BitBlt")
+	procGdiFlush           = modGdi32.NewProc("GdiFlush")
+)
+
+type rect struct {
+	Left   int32
+	Top    int32
+	Right  int32
+	Bottom int32
+}
+
+type point struct {
+	X int32
+	Y int32
+}
+
+type monitorInfoExW struct {
+	cbSize    uint32
+	rcMonitor rect
+	rcWork    rect
+	dwFlags   uint32
+	szDevice  [32]uint16
+}
+
+type bitmapInfoHeader struct {
+	biSize          uint32
+	biWidth         int32
+	biHeight        int32
+	biPlanes        uint16
+	biBitCount      uint16
+	biCompression   uint32
+	biSizeImage     uint32
+	biXPelsPerMeter int32
+	biYPelsPerMeter int32
+	biClrUsed       uint32
+	biClrImportant  uint32
+}
+
+type bitmapInfo struct {
+	bmiHeader bitmapInfoHeader
+	bmiColors [1]uint32
+}
+
+type cursorInfo struct {
+	cbSize      uint32
+	flags       uint32
+	hCursor     uintptr
+	ptScreenPos point
+}
+
+type iconInfo struct {
+	fIcon    int32
+	xHotspot uint32
+	yHotspot uint32
+	hbmMask  uintptr
+	hbmColor uintptr
+}
+
+var (
+	enumMu       sync.Mutex
+	enumResults  []MonitorInfo
+	enumCallback = syscall.NewCallback(monitorEnumProc)
+)
+
+func monitorEnumProc(hMonitor uintptr, _ uintptr, _ uintptr, _ uintptr) uintptr {
+	var mi monitorInfoExW
+	mi.cbSize = uint32(unsafe.Sizeof(mi))
+	r1, _, _ := procGetMonitorInfoW.Call(hMonitor, uintptr(unsafe.Pointer(&mi)))
+	if r1 != 0 {
+		w := int(mi.rcMonitor.Right - mi.rcMonitor.Left)
+		h := int(mi.rcMonitor.Bottom - mi.rcMonitor.Top)
+		if w > 0 && h > 0 {
+			name := windows.UTF16ToString(mi.szDevice[:])
+			if name == "" {
+				name = fmt.Sprintf("DISPLAY%d", len(enumResults)+1)
+			}
+			enumResults = append(enumResults, MonitorInfo{
+				Name:    name,
+				Width:   w,
+				Height:  h,
+				Left:    int(mi.rcMonitor.Left),
+				Top:     int(mi.rcMonitor.Top),
+				Primary: (mi.dwFlags & monitorInfoPrim) != 0,
+			})
+		}
+	}
+	return 1
+}
+
+// InitDPIAwareness active Per-Monitor DPI Awareness V2 avant toute capture ou lecture de métriques.
+func InitDPIAwareness() {
+	if err := procSetProcessDpiAwarenessCtx.Find(); err == nil {
+		if r1, _, _ := procSetProcessDpiAwarenessCtx.Call(dpiAwareCtxPerMon); r1 != 0 {
+			return
+		}
+	}
+	if err := procSetProcessDpiAwareness.Find(); err == nil {
+		if r1, _, _ := procSetProcessDpiAwareness.Call(2); r1 == 0 {
+			return
+		}
+	}
+	if err := procSetProcessDPIAware.Find(); err == nil {
+		_, _, _ = procSetProcessDPIAware.Call()
+	}
+}
+
+// ListMonitors énumère les écrans actifs avec coordonnées virtuelles exactes (principal d'abord).
+func ListMonitors() ([]MonitorInfo, error) {
+	enumMu.Lock()
+	enumResults = nil
+	r1, _, callErr := procEnumDisplayMonitors.Call(0, 0, enumCallback, 0)
+	collected := append([]MonitorInfo(nil), enumResults...)
+	enumResults = nil
+	enumMu.Unlock()
+
+	if r1 == 0 && len(collected) == 0 {
+		w, _, _ := procGetSystemMetrics.Call(smCxScreen)
+		h, _, _ := procGetSystemMetrics.Call(smCyScreen)
+		if int(w) > 0 && int(h) > 0 {
+			return []MonitorInfo{{
+				ID:      1,
+				Name:    `\\.\DISPLAY1`,
+				Width:   int(w),
+				Height:  int(h),
+				Left:    0,
+				Top:     0,
+				Primary: true,
+			}}, nil
+		}
+		return nil, fmt.Errorf("échec EnumDisplayMonitors: %w", callErr)
+	}
+
+	sort.SliceStable(collected, func(i, j int) bool {
+		if collected[i].Primary != collected[j].Primary {
+			return collected[i].Primary
+		}
+		if collected[i].Left != collected[j].Left {
+			return collected[i].Left < collected[j].Left
+		}
+		return collected[i].Top < collected[j].Top
+	})
+	for i := range collected {
+		collected[i].ID = i + 1
+	}
+	return collected, nil
+}
+
+// CaptureMonitor capture l'écran spécifié en RGBA via GDI DIBSection top-down.
+func CaptureMonitor(mon MonitorInfo, drawCursor bool) (*image.RGBA, error) {
+	if mon.Width <= 0 || mon.Height <= 0 {
+		return nil, errors.New("dimensions moniteur invalides")
+	}
+
+	hdcScreen, _, callErr := procGetDC.Call(0)
+	if hdcScreen == 0 {
+		return nil, fmt.Errorf("GetDC(0) échoué: %w", callErr)
+	}
+	defer procReleaseDC.Call(0, hdcScreen)
+
+	hdcMem, _, callErr := procCreateCompatibleDC.Call(hdcScreen)
+	if hdcMem == 0 {
+		return nil, fmt.Errorf("CreateCompatibleDC échoué: %w", callErr)
+	}
+	defer procDeleteDC.Call(hdcMem)
+
+	var bmi bitmapInfo
+	bmi.bmiHeader.biSize = uint32(unsafe.Sizeof(bmi.bmiHeader))
+	bmi.bmiHeader.biWidth = int32(mon.Width)
+	bmi.bmiHeader.biHeight = -int32(mon.Height) // Top-down DIB
+	bmi.bmiHeader.biPlanes = 1
+	bmi.bmiHeader.biBitCount = 32
+	bmi.bmiHeader.biCompression = biRGB
+
+	var bitsPtr unsafe.Pointer
+	hBitmap, _, callErr := procCreateDIBSection.Call(
+		hdcMem,
+		uintptr(unsafe.Pointer(&bmi)),
+		dibRGBColors,
+		uintptr(unsafe.Pointer(&bitsPtr)),
+		0,
+		0,
+	)
+	if hBitmap == 0 || bitsPtr == nil {
+		return nil, fmt.Errorf("CreateDIBSection échoué: %w", callErr)
+	}
+	defer procDeleteObject.Call(hBitmap)
+
+	oldObj, _, _ := procSelectObject.Call(hdcMem, hBitmap)
+	defer procSelectObject.Call(hdcMem, oldObj)
+
+	r1, _, callErr := procBitBlt.Call(
+		hdcMem,
+		0,
+		0,
+		uintptr(mon.Width),
+		uintptr(mon.Height),
+		hdcScreen,
+		uintptr(int32(mon.Left)),
+		uintptr(int32(mon.Top)),
+		srcCopy,
+	)
+	if r1 == 0 {
+		return nil, fmt.Errorf("BitBlt échoué: %w", callErr)
+	}
+
+	if drawCursor {
+		drawCursorOnDC(hdcMem, mon)
+	}
+	_, _, _ = procGdiFlush.Call()
+
+	totalBytes := mon.Width * mon.Height * 4
+	src := unsafe.Slice((*byte)(bitsPtr), totalBytes)
+	img := image.NewRGBA(image.Rect(0, 0, mon.Width, mon.Height))
+	dst := img.Pix
+
+	// Conversion BGRA -> RGBA avec alpha opaque (255).
+	for i := 0; i < totalBytes; i += 4 {
+		dst[i+0] = src[i+2]
+		dst[i+1] = src[i+1]
+		dst[i+2] = src[i+0]
+		dst[i+3] = 255
+	}
+	return img, nil
+}
+
+func drawCursorOnDC(hdcMem uintptr, mon MonitorInfo) {
+	var ci cursorInfo
+	ci.cbSize = uint32(unsafe.Sizeof(ci))
+	r1, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci)))
+	if r1 == 0 || (ci.flags&cursorShowing) == 0 || ci.hCursor == 0 {
+		return
+	}
+
+	cx := int(ci.ptScreenPos.X) - mon.Left
+	cy := int(ci.ptScreenPos.Y) - mon.Top
+
+	var ii iconInfo
+	r2, _, _ := procGetIconInfo.Call(ci.hCursor, uintptr(unsafe.Pointer(&ii)))
+	if r2 != 0 {
+		if ii.hbmMask != 0 {
+			defer procDeleteObject.Call(ii.hbmMask)
+		}
+		if ii.hbmColor != 0 {
+			defer procDeleteObject.Call(ii.hbmColor)
+		}
+		cx -= int(ii.xHotspot)
+		cy -= int(ii.yHotspot)
+	}
+
+	if cx < -64 || cy < -64 || cx > mon.Width+64 || cy > mon.Height+64 {
+		return
+	}
+	_, _, _ = procDrawIconEx.Call(
+		hdcMem,
+		uintptr(int32(cx)),
+		uintptr(int32(cy)),
+		ci.hCursor,
+		0,
+		0,
+		0,
+		0,
+		diNormal,
+	)
+}

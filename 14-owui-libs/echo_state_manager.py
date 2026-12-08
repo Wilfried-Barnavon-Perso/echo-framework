@@ -4,33 +4,43 @@
 """
 title: ECHO Echo State Manager
 author: Wilfried BARNAVON
-version: 6.26.10.1
+version: 6.38.2.2
 description: Gestionnaire d'état SQLite et RAG.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.2.2: Expiration par inactivité des jetons ecd_v1 (DESKTOP_TOKEN_IDLE_TTL_SEC) et projection token_expired.
+# 6.38.2.1: Ajout du CRUD cryptographique desktop_devices (appairage ecp_v1, jeton ecd_v1, révocation) et cache _VERIFIED_IDENTITY_DBS.
 # 6.26.10.1: Confinement de _detach_or_delete_codex_rows aux symlinks/fichiers réellement présents dans chats/{cid}/files/ (sans rebond Vault global).  # noqa: E501
 # 6.26.7.1: Ajout KV_SECRET_FIELD_IDS, projection secret_kv_keys sans fuite et fusion granulaire Clé/Valeur dans EchoStateManager.  # noqa: E501
 # 6.26.5.1: Ajout SAFE_PUBLIC_VAULT_FIELD_IDS, list_vault_entries_safe, merge_vault_credential_update et raise_on_error.
-# 6.23.2.1: Ajout de delete_thread_step(sub_sid, step_index) sous _write_tx pour le rollback atomique des étapes orphelines.
-# 6.21.9.1: Notification bump_cognition_seq(self.chat_id) dans delete_thread pour rafraîchissement temps réel via WS.
 import contextlib
 import functools
+import hashlib
+import hmac
 import os
+import secrets
 import shutil
 import sqlite3
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import orjson as json
 import orjson as std_json
 
 from echo_constants import (
+    DESKTOP_DEVICE_ID_PREFIX,
+    DESKTOP_MODE_PRIVATE,
+    DESKTOP_PAIRING_PREFIX,
+    DESKTOP_PAIRING_TTL_SEC,
+    DESKTOP_TOKEN_IDLE_TTL_SEC,
+    DESKTOP_TOKEN_PREFIX,
     ECHO_TURN_CONTEXT,
     ECHO_UPLOADS_TRANSIT_DIR,
     ECHO_USERS_ROOT,
     FILE_INGESTION_STATUS,
     get_codex_workspace_resource_type,
+    parse_desktop_prefixed_secret,
 )
 from echo_db_schema import (
     DB_KIND_IDENTITY,
@@ -100,6 +110,8 @@ class BranchShadowsList(list):
 
 
 class EchoStateManager:
+    _VERIFIED_IDENTITY_DBS: Set[str] = set()
+
     def __init__(self, user_id: str = "system", chat_id: Optional[str] = None, db_root_dir: Optional[str] = None):
         if user_id and "/" in str(user_id):
             self.user_id = "system"
@@ -134,8 +146,9 @@ class EchoStateManager:
     @contextlib.contextmanager
     def _get_identity_connection(self, readonly: bool = False):
         """Ouvre une connexion pointant exclusivement vers identity.db."""
-        if not readonly and not os.path.exists(self.identity_db_path):
+        if not readonly and (not os.path.exists(self.identity_db_path) or self.identity_db_path not in self._VERIFIED_IDENTITY_DBS):
             ensure_db(self.identity_db_path, DB_KIND_IDENTITY)
+            self._VERIFIED_IDENTITY_DBS.add(self.identity_db_path)
         conn = open_db(self.identity_db_path, readonly=readonly)
         try:
             yield conn
@@ -1840,3 +1853,238 @@ class EchoStateManager:
         except Exception as e:
             print(f"[EchoStateManager] delete_resources_by_types_after error: {e}")
             return 0
+
+    @staticmethod
+    def _sha256_hex(value: str) -> str:
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _row_to_desktop_device(
+        row: tuple,
+        idle_ttl_sec: int = DESKTOP_TOKEN_IDLE_TTL_SEC,
+    ) -> Dict[str, Any]:
+        """Projette une ligne SQLite desktop_devices sans jamais exposer les hashes de secrets."""
+        paired = bool(row[8]) if len(row) > 8 else False
+        created_at = int(row[5] or 0)
+        last_seen_at = int(row[6] or 0)
+        revoked_at = int(row[7] or 0)
+        ref_ts = last_seen_at or created_at
+        token_expired = bool(
+            paired
+            and revoked_at == 0
+            and idle_ttl_sec > 0
+            and ref_ts > 0
+            and (int(time.time()) - ref_ts) > int(idle_ttl_sec)
+        )
+        return {
+            "device_id": row[0],
+            "user_id": row[1],
+            "name": row[2],
+            "os_info": row[3] or "",
+            "default_mode": row[4] or DESKTOP_MODE_PRIVATE,
+            "created_at": created_at,
+            "last_seen_at": last_seen_at,
+            "revoked_at": revoked_at,
+            "paired": paired,
+            "token_expired": token_expired,
+        }
+
+    def create_desktop_device_pairing(
+        self,
+        name: str,
+        device_id: Optional[str] = None,
+        ttl_sec: int = DESKTOP_PAIRING_TTL_SEC,
+    ) -> Dict[str, Any]:
+        """Crée ou régénère un code d'appairage jetable (usage unique, TTL borné) dans identity.db."""
+        clean_name = (name or "").strip()[:64]
+        if not device_id and not clean_name:
+            raise ValueError("Nom d'appareil invalide")
+        safe_uid = self.safe_uid
+        now = int(time.time())
+        expires_at = now + int(ttl_sec)
+        default_mode = DESKTOP_MODE_PRIVATE
+
+        with self._write_tx(identity=True) as conn:
+            if device_id:
+                row = conn.execute(
+                    "SELECT name, default_mode, revoked_at FROM desktop_devices WHERE device_id = ? AND user_id = ?",
+                    (device_id, safe_uid),
+                ).fetchone()
+                if not row or int(row[2] or 0) != 0:
+                    raise ValueError("Appareil introuvable ou revoque")
+                effective_name = clean_name or row[0]
+                if not effective_name:
+                    raise ValueError("Nom d'appareil invalide")
+                default_mode = row[1] or DESKTOP_MODE_PRIVATE
+                pairing_code = f"{DESKTOP_PAIRING_PREFIX}.{safe_uid}.{device_id}.{secrets.token_urlsafe(24)}"
+                pairing_hash = self._sha256_hex(pairing_code)
+                conn.execute(
+                    "UPDATE desktop_devices SET pairing_code_hash = ?, pairing_expires_at = ?, name = ? "
+                    "WHERE device_id = ? AND user_id = ?",
+                    (pairing_hash, expires_at, effective_name, device_id, safe_uid),
+                )
+            else:
+                effective_name = clean_name
+                device_id = f"{DESKTOP_DEVICE_ID_PREFIX}{secrets.token_hex(6)}"
+                pairing_code = f"{DESKTOP_PAIRING_PREFIX}.{safe_uid}.{device_id}.{secrets.token_urlsafe(24)}"
+                pairing_hash = self._sha256_hex(pairing_code)
+                conn.execute(
+                    "INSERT INTO desktop_devices "
+                    "(device_id, user_id, name, os_info, token_hash, pairing_code_hash, "
+                    "pairing_expires_at, default_mode, created_at, last_seen_at, revoked_at) "
+                    "VALUES (?, ?, ?, '', '', ?, ?, ?, ?, 0, 0)",
+                    (device_id, safe_uid, effective_name, pairing_hash, expires_at, default_mode, now),
+                )
+
+        return {
+            "device_id": device_id,
+            "user_id": safe_uid,
+            "name": effective_name,
+            "pairing_code": pairing_code,
+            "expires_at": expires_at,
+            "default_mode": default_mode,
+        }
+
+    def exchange_desktop_pairing_code(self, pairing_code: str, os_info: str = "") -> Optional[Dict[str, Any]]:
+        """Échange atomiquement un code d'appairage jetable contre un jeton device persistant."""
+        safe_uid = self.safe_uid
+        parsed = parse_desktop_prefixed_secret(pairing_code, DESKTOP_PAIRING_PREFIX)
+        if not parsed or parsed[0] != safe_uid:
+            return None
+        device_id = parsed[1]
+        now = int(time.time())
+        cand_hash = self._sha256_hex(pairing_code.strip())
+        clean_os = (os_info or "").strip()[:128]
+
+        with self._write_tx(identity=True) as conn:
+            row = conn.execute(
+                "SELECT name, pairing_code_hash, pairing_expires_at, default_mode, revoked_at "
+                "FROM desktop_devices WHERE device_id = ? AND user_id = ?",
+                (device_id, safe_uid),
+            ).fetchone()
+            if not row:
+                return None
+            name, pairing_code_hash, pairing_expires_at, default_mode, revoked_at = row
+            if (
+                int(revoked_at or 0) != 0
+                or not pairing_code_hash
+                or int(pairing_expires_at or 0) < now
+                or not hmac.compare_digest(cand_hash, pairing_code_hash)
+            ):
+                return None
+            token = f"{DESKTOP_TOKEN_PREFIX}.{safe_uid}.{device_id}.{secrets.token_urlsafe(32)}"
+            token_hash = self._sha256_hex(token)
+            conn.execute(
+                "UPDATE desktop_devices "
+                "SET token_hash = ?, pairing_code_hash = '', pairing_expires_at = 0, "
+                "os_info = CASE WHEN ? != '' THEN ? ELSE os_info END, last_seen_at = ? "
+                "WHERE device_id = ? AND user_id = ?",
+                (token_hash, clean_os, clean_os, now, device_id, safe_uid),
+            )
+
+        return {
+            "device_id": device_id,
+            "user_id": safe_uid,
+            "name": name,
+            "token": token,
+            "default_mode": default_mode or DESKTOP_MODE_PRIVATE,
+        }
+
+    def verify_desktop_device_token(
+        self,
+        token: str,
+        idle_ttl_sec: int = DESKTOP_TOKEN_IDLE_TTL_SEC,
+    ) -> Optional[Dict[str, Any]]:
+        """Vérifie un jeton device persistant en temps constant et retourne le descripteur public sûr."""
+        safe_uid = self.safe_uid
+        parsed = parse_desktop_prefixed_secret(token, DESKTOP_TOKEN_PREFIX)
+        if not parsed or parsed[0] != safe_uid:
+            return None
+        device_id = parsed[1]
+        cand_hash = self._sha256_hex(token.strip())
+        try:
+            with self._get_identity_connection(readonly=True) as conn:
+                row = conn.execute(
+                    "SELECT device_id, user_id, name, os_info, default_mode, created_at, "
+                    "last_seen_at, revoked_at, token_hash "
+                    "FROM desktop_devices WHERE device_id = ? AND user_id = ?",
+                    (device_id, safe_uid),
+                ).fetchone()
+        except (EchoDbMissingError, sqlite3.OperationalError):
+            return None
+        if not row:
+            return None
+        revoked_at = int(row[7] or 0)
+        token_hash = row[8] or ""
+        if revoked_at != 0 or not token_hash or not hmac.compare_digest(cand_hash, token_hash):
+            return None
+        created_at = int(row[5] or 0)
+        last_seen_at = int(row[6] or 0)
+        ref_ts = last_seen_at or created_at
+        if idle_ttl_sec > 0 and ref_ts > 0 and (int(time.time()) - ref_ts) > int(idle_ttl_sec):
+            return None
+        return self._row_to_desktop_device(row, idle_ttl_sec=idle_ttl_sec)
+
+    def list_desktop_devices(self, include_revoked: bool = False) -> List[Dict[str, Any]]:
+        """Liste les appareils Desktop de l'utilisateur courant dans identity.db."""
+        safe_uid = self.safe_uid
+        where_clause = "user_id = ?" if include_revoked else "user_id = ? AND revoked_at = 0"
+        try:
+            with self._get_identity_connection(readonly=True) as conn:
+                rows = conn.execute(
+                    f"SELECT device_id, user_id, name, os_info, default_mode, created_at, "
+                    f"last_seen_at, revoked_at, token_hash "
+                    f"FROM desktop_devices WHERE {where_clause} ORDER BY created_at DESC",
+                    (safe_uid,),
+                ).fetchall()
+            return [self._row_to_desktop_device(r) for r in rows]
+        except (EchoDbMissingError, sqlite3.OperationalError):
+            return []
+
+    def get_desktop_device(self, device_id: str) -> Optional[Dict[str, Any]]:
+        """Retourne le descripteur public sûr d'un appareil Desktop de l'utilisateur."""
+        if not device_id:
+            return None
+        safe_uid = self.safe_uid
+        try:
+            with self._get_identity_connection(readonly=True) as conn:
+                row = conn.execute(
+                    "SELECT device_id, user_id, name, os_info, default_mode, created_at, "
+                    "last_seen_at, revoked_at, token_hash "
+                    "FROM desktop_devices WHERE device_id = ? AND user_id = ?",
+                    (device_id, safe_uid),
+                ).fetchone()
+            return self._row_to_desktop_device(row) if row else None
+        except (EchoDbMissingError, sqlite3.OperationalError):
+            return None
+
+    def touch_desktop_device(self, device_id: str, os_info: Optional[str] = None) -> bool:
+        """Met à jour last_seen_at (et os_info si fourni) d'un appareil non révoqué."""
+        if not device_id:
+            return False
+        safe_uid = self.safe_uid
+        now = int(time.time())
+        clean_os = (os_info or "").strip()[:128]
+        with self._write_tx(identity=True) as conn:
+            cur = conn.execute(
+                "UPDATE desktop_devices "
+                "SET last_seen_at = ?, os_info = CASE WHEN ? != '' THEN ? ELSE os_info END "
+                "WHERE device_id = ? AND user_id = ? AND revoked_at = 0",
+                (now, clean_os, clean_os, device_id, safe_uid),
+            )
+            return cur.rowcount > 0
+
+    def revoke_desktop_device(self, device_id: str) -> bool:
+        """Révoque un appareil Desktop et invalide immédiatement son jeton et code d'appairage."""
+        if not device_id:
+            return False
+        safe_uid = self.safe_uid
+        now = int(time.time())
+        with self._write_tx(identity=True) as conn:
+            cur = conn.execute(
+                "UPDATE desktop_devices "
+                "SET revoked_at = ?, token_hash = '', pairing_code_hash = '', pairing_expires_at = 0 "
+                "WHERE device_id = ? AND user_id = ? AND revoked_at = 0",
+                (now, device_id, safe_uid),
+            )
+            return cur.rowcount > 0

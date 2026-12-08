@@ -57,6 +57,22 @@ RUN rm -rf static/pyodide && \
     node --max-old-space-size=6144 node_modules/vite/bin/vite.js build && \
     if [ "$USE_SLIM" = "true" ]; then find build -type f -name '*.map' -delete; fi
 
+######## ECHO Desktop Agent (Windows x64 cross-compile, CGO_ENABLED=0) ########
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS desktop-agent-build
+WORKDIR /src
+COPY --from=desktop_agent go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
+COPY --from=desktop_agent . .
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    AGENT_VER=$(tr -d '\r\n' < AGENT_VERSION 2>/dev/null || echo "6.38.2.1") && \
+    mkdir -p /out && \
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath \
+        -ldflags="-s -w -H=windowsgui -X echo-desktop-agent/internal/config.AgentVersion=${AGENT_VER}" \
+        -o /out/EchoDesktopAgent-Setup.exe ./cmd/echo-desktop-agent && \
+    printf '{"version":"%s","filename":"EchoDesktopAgent-Setup.exe","platform":"windows-x64"}\n' "${AGENT_VER}" > /out/manifest.json
+
 ######## WebUI backend ########
 FROM python:3.12-slim-trixie AS base
 
@@ -174,6 +190,8 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.12.10,source=/uv,target=/bin/uv \
 
 # copy built frontend files
 COPY --chown=$UID:$GID --from=build /app/build /app/build
+# copy compiled ECHO Desktop Windows agent + manifest
+COPY --chown=$UID:$GID --from=desktop-agent-build /out /app/static/desktop
 COPY --chown=$UID:$GID CHANGELOG.md /app/CHANGELOG.md
 COPY --chown=$UID:$GID LICENSE /app/LICENSE
 COPY --chown=$UID:$GID LICENSE_HISTORY /app/LICENSE_HISTORY
@@ -207,7 +225,7 @@ ENV WEBUI_BUILD_HASH=${BUILD_HASH}
 ENV DOCKER=true
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="6.38.0.1"
+LABEL version="6.38.2.2"
 LABEL description="ECHO-UI (Open WebUI v0.13.2 Fork)"
 
 CMD [ "bash", "start.sh"]

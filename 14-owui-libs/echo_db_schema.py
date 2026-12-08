@@ -3,16 +3,16 @@
 """
 title: ECHO DB Schema
 author: ECHO Framework
-version: 6.38.0.1
+version: 6.38.2.1
 description: Schéma déclaratif SQLite v3 et moteur de migration transactionnel (identity.db & session.db).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.2.1: Ajout de la table desktop_devices (5e table de identity.db) avec conservation de ECHO_DB_SCHEMA_VERSION = 3.
 # 6.38.0.1: Migration du filtre de suture cognitive vers ECHO_COGNITIVE_TOOL_NAME ("adapt_cognition").
 # 6.35.5.1: Backfill des message_shadows prioritaire depuis webui.db::chat_message (row.data + strip prefixe) avec repli legacy chat.chat.
 # 6.18.23.1: Schéma déclaratif SQLite v3 idempotent (parent_id et idx_shadows_parent_id sur message_shadows, PRAGMA foreign_keys=ON, rétro-conversion intégrale user/assistant depuis webui.db et CLI migrate_all).
 # 6.7.5.1: Normalisation None/list de msg["content"] et filtrage de "None" devant functionCall dans backfill_session_shadows_from_webui.
-# 5.237.20.2: Conformité stricte Gemini 3/4 (priorité functionCall sur text dans _migrate et regroupement des appels parallèles dans backfill_session_shadows_from_webui).
 
 import argparse
 from dataclasses import dataclass
@@ -194,7 +194,7 @@ SESSION_TABLES: Dict[str, TableSpec] = {
 
 
 # ==============================================================================
-# TABLES UTILISATEUR (identity.db) — 4 tables autorisées
+# TABLES UTILISATEUR (identity.db) — 5 tables autorisées
 # ==============================================================================
 
 IDENTITY_TABLES: Dict[str, TableSpec] = {
@@ -219,6 +219,27 @@ IDENTITY_TABLES: Dict[str, TableSpec] = {
     ),
     "echo_settings": TABLE_ECHO_SETTINGS,
     "echo_resources": TABLE_ECHO_RESOURCES,
+    "desktop_devices": TableSpec(
+        name="desktop_devices",
+        columns=(
+            ColumnSpec("device_id", "TEXT", notnull=True),
+            ColumnSpec("user_id", "TEXT", notnull=True),
+            ColumnSpec("name", "TEXT", notnull=True),
+            ColumnSpec("os_info", "TEXT", notnull=False, default_sql="''"),
+            ColumnSpec("token_hash", "TEXT", notnull=True, default_sql="''"),
+            ColumnSpec("pairing_code_hash", "TEXT", notnull=True, default_sql="''"),
+            ColumnSpec("pairing_expires_at", "INTEGER", notnull=True, default_sql="0"),
+            ColumnSpec("default_mode", "TEXT", notnull=True, default_sql="'private'"),
+            ColumnSpec("created_at", "INTEGER", notnull=True, default_sql="0"),
+            ColumnSpec("last_seen_at", "INTEGER", notnull=True, default_sql="0"),
+            ColumnSpec("revoked_at", "INTEGER", notnull=True, default_sql="0"),
+        ),
+        primary_key=("device_id",),
+        indexes=(
+            ("idx_desktop_devices_user", ("user_id",)),
+            ("idx_desktop_devices_revoked", ("revoked_at",)),
+        ),
+    ),
 }
 
 OBSOLETE_TABLES: Dict[str, Tuple[str, ...]] = {
