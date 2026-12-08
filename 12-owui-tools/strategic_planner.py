@@ -3,16 +3,16 @@
 """
 title: ECHO Strategic Planner
 author: ECHO Framework
-version: 6.38.1.1
+version: 6.40.1.1
 description: Composant système interne : ECHO Strategic Planner.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.1.1: Suppression du suivi tactique LLM dédié et raccordement de build_plan/process_plan/close_plan/delete_plan au moteur unifié echo_tasks (projection/purge UI et garde executing).
 # 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 # 6.37.0.1: Internationalisation i18n (echo_i18n) des statuts et confirmations utilisateur.
 # 6.33.1.1: Migration de build_plan et analyze_plan vers ECHO_THINKING_DEEP_SYNTHESIS (get_generation_config et call_cascade).
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 8 outils de planification.
-# 6.23.10.1: Adoption de extract_llm_response_text et rejet strict des sorties tronquées MAX_TOKENS avant écriture Git.
 
 import sys
 import uuid
@@ -27,13 +27,14 @@ from typing import Optional, Any, Literal
 # Importation ECHO Standard
 sys.path.append("/app/backend/echo_libs")
 import echo_i18n
+import echo_tasks
 from echo_core import wrap_tool_output, echo_tool, extract_llm_response_text
 from echo_events import EchoEvents
 from echo_gemini_client import EchoGeminiClient
 from echo_state_manager import EchoStateManager
 from echo_prompts import (
     SYS_PLANNER_BUILD, SYS_PLANNER_UPDATE,
-    SYS_PLANNER_UPDATE_TASKS, SYS_PLANNER_ANALYZE
+    SYS_PLANNER_ANALYZE
 )
 from echo_codex_git import CodexRepo
 from echo_paths import get_codex_lock, format_codex_storage_path
@@ -273,7 +274,8 @@ class Tools:
         # Séparation du contenu généré
         parts = plan_content.split("=== TASKS ===")
         plan_part = parts[0].replace("=== PLAN ===", "").strip()
-        tasks_part = parts[1].strip() if len(parts) > 1 else "- [ ] Aucune tâche."
+        raw_tasks_part = parts[1].strip() if len(parts) > 1 else "- [ ] Aucune tâche."
+        tasks_part = echo_tasks.render_tasks_markdown(echo_tasks.parse_tasks_markdown(raw_tasks_part))
 
         plan_filename = filename
         tasks_filename = f"tasks_{plan_id}_{slug}.md"
@@ -415,7 +417,7 @@ class Tools:
                 return wrap_tool_output(
                     text=(
                         f"Action refusée : Le plan `{plan_id}` est verrouillé stratégiquement en cours d'exécution "
-                        f"(statut `'executing'`). Le Modèle DOIT utiliser `update_tasks` pour pointer l'avancement "
+                        f"(statut `'executing'`). Le Modèle DOIT utiliser `manage_tasks` pour pointer l'avancement "
                         f"et `close_plan` pour clôturer le plan."
                     ),
                     status={
@@ -565,152 +567,6 @@ class Tools:
         )
 
     @echo_tool
-    async def update_tasks(
-        self,
-        plan_id: str,
-        instructions: str,
-        __user__: Optional[dict] = None,
-        __metadata__: Optional[dict] = None,
-        __event_emitter__: Optional[Any] = None,
-        __event_call__: Optional[Any] = None,
-    ) -> dict:
-        """Met à jour le statut des tâches (`[ ]`, `[/]`, `[x]`, `[!]`, `[-]`) dans le fichier de tâches d'un plan (`plan_id`)."""
-        events = EchoEvents(__event_emitter__, __event_call__)
-        user_id = __user__.get("id", "system") if __user__ else "system"
-        chat_id = (__metadata__ or {}).get("chat_id")
-        lang = echo_i18n.resolve_backend_lang(
-            user_id=user_id if user_id != "system" else None,
-            meta_vars=(__metadata__ or {}).get("variables")
-            if isinstance(__metadata__, dict)
-            else None,
-        )
-
-        if not chat_id:
-            return wrap_tool_output(
-                text="❌ Erreur: Aucun chat_id détecté.",
-                status={"status": "error", "error_code": "missing_context"},
-            )
-
-        # 1. Vérifier que le plan existe pour obtenir le nom de fichier
-        result = await self._read_plan_from_codex_async(user_id, chat_id, plan_id)
-        if not result:
-            return wrap_tool_output(
-                text=f"Plan `{plan_id}` introuvable dans le Codex.",
-                status={"status": "error", "error_code": "plan_not_found", "plan_id": plan_id},
-            )
-
-        current_status = self._extract_frontmatter_status(result["content"])
-        if current_status in self._PLAN_TERMINAL_STATUSES:
-            await events.status(echo_i18n.t("echo.tool.planner.plan_closed_refused", lang), done=True)
-            return wrap_tool_output(
-                text=(
-                    f"ACTION REFUSÉE : Le plan `{plan_id}` est clôturé au statut '{current_status}'. "
-                    f"La modification des tâches est ABSOLUMENT INTERDITE."
-                ),
-                status={
-                    "status": "error",
-                    "error_code": "plan_already_closed",
-                    "plan_id": plan_id,
-                    "current_status": current_status,
-                },
-            )
-
-        plan_filename = result["filename"]
-        tasks_filename = "tasks_" + plan_filename
-
-        # 2. Lecture des tâches
-        async with get_codex_lock(user_id, chat_id):
-            repo = CodexRepo(user_id, chat_id, CODEX_WORKSPACE_PLANS)
-            tasks_result = await asyncio.to_thread(repo.read_file, tasks_filename)
-        current_tasks = tasks_result["content"] if tasks_result else "- [ ] Aucune tâche trouvée."
-
-        # 3. Appel du modèle
-        user_prompt = (
-            f"## Tâches actuelles\n{current_tasks}\n\n"
-            f"## Instructions de pointage\n{instructions}"
-        )
-
-        payload = {
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": get_generation_config(PLANNER_MODEL_UPDATE),
-            "systemInstruction": {"parts": [{"text": SYS_PLANNER_UPDATE_TASKS}]},
-        }
-
-        res_json, model_key_used, reason = await EchoGeminiClient.call_cascade(
-            target_model_key=PLANNER_MODEL_UPDATE,
-            payload=payload,
-            user_id=user_id,
-            metadata=__metadata__,
-            events=events,
-            timeout=self.valves.PLANNER_TIMEOUT,
-            chat_id=chat_id,
-            include_thoughts=False,
-        )
-
-        if not res_json:
-            await events.status(echo_i18n.t("echo.tool.planner.tasks_update_failed", lang), done=True)
-            return wrap_tool_output(
-                text="Échec : aucun modèle disponible.",
-                status={"status": "error", "error_code": "cascade_exhausted"},
-                model_requested=PLANNER_MODEL_UPDATE,
-                model_used=model_key_used,
-            )
-
-        new_tasks_content, is_truncated, finish_reason = extract_llm_response_text(res_json)
-        if is_truncated:
-            await events.status(echo_i18n.t("echo.tool.planner.generation_truncated", lang, reason=finish_reason), done=True)
-            return wrap_tool_output(
-                text=f"❌ Opération annulée : La sortie du planificateur a été tronquée (`finishReason={finish_reason}`). Aucune écriture n'a été effectuée.",
-                status={"status": "error", "error_code": "output_truncated_max_tokens", "finish_reason": finish_reason},
-            )
-        if not new_tasks_content:
-            await events.status(echo_i18n.t("echo.tool.planner.tasks_empty_response", lang), done=True)
-            return wrap_tool_output(
-                text="Erreur : aucune tâche générée.",
-                status={"status": "error", "error_code": "empty_llm_output"},
-                model_requested=PLANNER_MODEL_UPDATE,
-                model_used=model_key_used,
-            )
-
-        # 4. Commit silencieux
-        async with get_codex_lock(user_id, chat_id):
-            tasks_commit_sha = await asyncio.to_thread(repo.commit_file, tasks_filename, new_tasks_content, f"Update tasks {plan_id}")
-
-        state = EchoStateManager(user_id=user_id, chat_id=chat_id)
-        existing_res = state.get_resource(plan_id) or {}
-        if existing_res:
-            state.save_resource(
-                id=plan_id,
-                name=existing_res.get("name") or plan_filename,
-                resource_type="plan",
-                status=current_status or existing_res.get("status") or "proposed",
-                mime="text/markdown",
-                plan_goal=existing_res.get("plan_goal") or "",
-                author_model=existing_res.get("author_model") or model_key_used,
-                git_tracked=True,
-                last_commit=(tasks_commit_sha or "")[:12],
-                commit_msg=f"Update tasks {plan_id}",
-                storage_path=format_codex_storage_path(plan_filename, CODEX_WORKSPACE_PLANS),
-            )
-
-        # 5. Évènement de notification UI
-        short_inst = instructions.replace('\n', ' ')
-        if len(short_inst) > 80:
-            short_inst = short_inst[:77] + "..."
-        await events.status(echo_i18n.t("echo.tool.planner.tasks_updated", lang, plan_id=plan_id, summary=short_inst), done=True)
-
-        return wrap_tool_output(
-            text=f"### Tâches du plan `{plan_id}` mises à jour\n\n"
-                 f"**Modèle :** {model_key_used}\n"
-                 f"**Fichier :** [{tasks_filename}](codex:current:{CODEX_WORKSPACE_PLANS}/{tasks_filename})\n\n"
-                 f"---\n\n{new_tasks_content}",
-            status={"status": "success", "plan_id": plan_id},
-            model_requested=PLANNER_MODEL_UPDATE,
-            model_used=model_key_used,
-            reason=reason,
-        )
-
-    @echo_tool
     async def process_plan(
         self, plan_id: str, user_already_validated: bool = False,
         __user__: Optional[dict] = None, __metadata__: Optional[dict] = None,
@@ -783,14 +639,27 @@ class Tools:
 
         # 3. Remplacement du statut dans le frontmatter (proposed -> executing)
         new_plan_content = self._replace_frontmatter_status(plan_content, "executing")
-        
+
         async with get_codex_lock(user_id, chat_id):
             repo = CodexRepo(user_id, chat_id, CODEX_WORKSPACE_PLANS)
-            exec_commit_sha = await asyncio.to_thread(repo.commit_file, plan_filename, new_plan_content, f"Start execution {plan_id}")
-            # 5. Lecture silencieuse des tâches
+            exec_commit_sha = await asyncio.to_thread(
+                repo.commit_file, plan_filename, new_plan_content, f"Start execution {plan_id}"
+            )
+            # 5. Lecture silencieuse et canonisation des tâches
             tasks_result = await asyncio.to_thread(repo.read_file, tasks_filename)
+            tasks_text = tasks_result["content"] if tasks_result else "- [ ] Fichier de tâches introuvable."
+            parsed_items = echo_tasks.parse_tasks_markdown(tasks_text)
+            canonical_tasks_text = echo_tasks.render_tasks_markdown(parsed_items)
+            if canonical_tasks_text.strip() != tasks_text.strip():
+                await asyncio.to_thread(
+                    repo.commit_file,
+                    tasks_filename,
+                    canonical_tasks_text,
+                    f"Normalize tasks {plan_id}",
+                )
+                tasks_text = canonical_tasks_text
 
-        # 4. Mise à jour de l'état SQLite
+        # 4. Mise à jour de l'état SQLite et projection UI unifiée
         state = EchoStateManager(user_id=user_id, chat_id=chat_id)
         existing_res = state.get_resource(plan_id) or {}
         state.save_resource(
@@ -806,8 +675,18 @@ class Tools:
             commit_msg=f"Start execution {plan_id}",
             storage_path=format_codex_storage_path(plan_filename, CODEX_WORKSPACE_PLANS),
         )
-
-        tasks_text = tasks_result["content"] if tasks_result else "- [ ] Fichier de tâches introuvable."
+        echo_tasks.clear_standalone_tasks(user_id, chat_id)
+        await echo_tasks.sync_tasks_to_ui(
+            chat_id,
+            parsed_items,
+            plan_meta={
+                "plan_id": plan_id,
+                "plan_file": plan_filename,
+                "plan_title": existing_res.get("name") or plan_filename,
+            },
+            event_emitter=__event_emitter__,
+            user_id=user_id,
+        )
 
         # 6. Évènement UI
         await events.status(echo_i18n.t("echo.tool.planner.execution_started", lang, plan_id=plan_id), done=True)
@@ -823,7 +702,7 @@ class Tools:
 Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
 
 1. SÉQUENTIALITÉ : Le Modèle DOIT exécuter les tâches strictement dans l'ordre de la liste ci-dessus.
-2. POINTAGE OBLIGATOIRE : Après CHAQUE tâche accomplie (ou échouée), le Modèle a l'OBLIGATION ABSOLUE d'utiliser l'outil `update_tasks` pour mettre à jour la liste.
+2. POINTAGE OBLIGATOIRE : Après CHAQUE tâche accomplie (ou échouée), le Modèle a l'OBLIGATION ABSOLUE d'utiliser l'outil `manage_tasks(action="update", updates=[...])` pour mettre à jour la liste (batch natif, rollup parent automatique, 0 appel LLM).
 3. ENDURANCE : Le Modèle DOIT POURSUIVRE l'exécution ininterrompue des tâches jusqu'à la finalisation intégrale du plan.
 4. CLÔTURE : Une fois la dernière tâche terminée, Le Modèle DOIT invoquer `close_plan(plan_id, final_status, execution_summary)` pour basculer le statut du plan en `success`, `partial`, `failed` ou `abandoned` ET consigner la section `## Synthèse d'exécution`.
 """
@@ -962,6 +841,9 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
             commit_msg=f"Close plan {plan_id} ({final_status_norm})",
             storage_path=format_codex_storage_path(plan_filename, CODEX_WORKSPACE_PLANS),
         )
+        await echo_tasks.clear_ui_tasks_if_plan(
+            chat_id, plan_id, event_emitter=__event_emitter__, user_id=user_id
+        )
 
         await events.status(echo_i18n.t("echo.tool.planner.plan_closed", lang, plan_id=plan_id, status=final_status_norm), done=True)
 
@@ -1012,6 +894,21 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
                 status={"status": "error", "error_code": "plan_not_found", "plan_id": plan_id},
             )
 
+        current_status = self._extract_frontmatter_status(result["content"])
+        if current_status == "executing":
+            return wrap_tool_output(
+                text=(
+                    f"ACTION REFUSÉE : Le plan `{plan_id}` est en cours d'exécution (`executing`). "
+                    "Le Modèle DOIT d'abord clôturer le plan via `close_plan` avant toute suppression."
+                ),
+                status={
+                    "status": "error",
+                    "error_code": "action_forbidden",
+                    "plan_id": plan_id,
+                    "current_status": current_status,
+                },
+            )
+
         plan_filename = result["filename"]
         tasks_filename = "tasks_" + plan_filename
 
@@ -1021,9 +918,12 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
             await asyncio.to_thread(repo.delete_file, plan_filename, f"Delete plan {plan_id}")
             await asyncio.to_thread(repo.delete_file, tasks_filename, f"Delete tasks {plan_id}")
 
-        # 2. Nettoyage du registre unifié
+        # 2. Nettoyage du registre unifié et de la projection UI si liée
         state = EchoStateManager(user_id=user_id, chat_id=chat_id)
         state.delete_resource(plan_id)
+        await echo_tasks.clear_ui_tasks_if_plan(
+            chat_id, plan_id, event_emitter=__event_emitter__, user_id=user_id
+        )
 
         await events.status(echo_i18n.t("echo.tool.planner.plan_deleted", lang, plan_id=plan_id), done=True)
 

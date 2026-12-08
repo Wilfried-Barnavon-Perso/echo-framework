@@ -3,16 +3,16 @@
 """
 title: ECHO Session Clone & Migration Engine
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.40.1.1
 description: Moteur partagé de duplication atomique des conteneurs de session ECHO (Clone, Fork et Migration).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.1.1: Élagage/purge de standalone_tasks et resynchronisation chat.tasks lors du clonage, fork partiel et reprise distillée.
 # 6.37.0.1: Internationalisation echo_i18n des messages de progression de sync_cloned_session.
 # 6.36.6.1: Purge de turn_thinking_boost lors du clonage, fork partiel et reprise de session.
 # 6.24.6.1: Purge des ressources volatiles 'terminal' lors du clonage, fork partiel ou reprise de session.
 # 6.21.12.1: Élagage des bornes context_checkpoint via prune_checkpoint_payload(cutoff_ts, live_msg_ids) dans sync_cloned_session.
-# 6.18.23.1: Durcissement SQLite WAL/NORMAL/busy_timeout via echo_db_schema.open_db(..., require_version=False) et réapplication WAL post-backup sur new_db dans backup_session_db.
 
 from contextlib import closing
 import asyncio
@@ -273,7 +273,7 @@ def purge_conversational_state(cur: sqlite3.Cursor) -> None:
             "DELETE FROM echo_settings WHERE key IN ("
             "'context_stats', 'previous_context_stats', 'last_model_id', "
             "'last_active_model', 'turn_origin_model', 'turn_thinking_boost', 'compaction_state', "
-            "'context_checkpoint', 'wm_state') "
+            "'context_checkpoint', 'wm_state', 'standalone_tasks') "
             "OR key LIKE 'aec_tier_%' OR key LIKE 'cascade_%'"
         )
     except Exception:
@@ -949,6 +949,36 @@ def sync_cloned_session(
                         (json.dumps(pruned_ckpt), int(cutoff_ts)),
                     )
             cur.execute(
+                "SELECT value, updated_at FROM echo_settings WHERE key = 'standalone_tasks'"
+            )
+            st_row = cur.fetchone()
+            if st_row is not None:
+                should_delete_st = False
+                row_upd = st_row["updated_at"]
+                if row_upd is not None and float(row_upd) > float(cutoff_ts):
+                    should_delete_st = True
+                if not should_delete_st and st_row["value"]:
+                    try:
+                        st_data = json.loads(st_row["value"])
+                        if isinstance(st_data, dict):
+                            json_upd = st_data.get("updated_at")
+                            if json_upd is not None and float(json_upd) > float(cutoff_ts):
+                                should_delete_st = True
+                            st_msg_id = st_data.get("message_id")
+                            if (
+                                not should_delete_st
+                                and st_msg_id
+                                and live_msg_ids is not None
+                                and st_msg_id not in live_msg_ids
+                            ):
+                                should_delete_st = True
+                    except Exception:
+                        pass
+                if should_delete_st:
+                    cur.execute(
+                        "DELETE FROM echo_settings WHERE key = 'standalone_tasks'"
+                    )
+            cur.execute(
                 "SELECT model_id FROM message_shadows "
                 "WHERE model_id IS NOT NULL AND model_id != '' "
                 "ORDER BY updated_at DESC, rowid DESC LIMIT 1"
@@ -1009,6 +1039,13 @@ def sync_cloned_session(
     except Exception:
         pass
 
+    try:
+        import echo_tasks
+
+        echo_tasks.resync_cloned_ui_tasks_sync(user_id, new_cid)
+    except Exception:
+        pass
+
     return cutoff_ts, is_partial_fork
 
 
@@ -1063,6 +1100,13 @@ def sync_resumed_session(
         for cid_target in (orig_cid, new_cid):
             wm._chat_states.pop((user_id, cid_target), None)
             wm._chat_states.pop(("system", cid_target), None)
+    except Exception:
+        pass
+
+    try:
+        import echo_tasks
+
+        echo_tasks.resync_cloned_ui_tasks_sync(user_id, new_cid)
     except Exception:
         pass
 

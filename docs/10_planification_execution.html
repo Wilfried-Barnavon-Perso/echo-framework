@@ -172,18 +172,22 @@
       <summary>Dossier d'Ingénierie : Planificateur Git, Sandbox Bubblewrap, CanvasRunHub IPC &amp; Automatisations
         RRULE</summary>
 
-      <h3>1. Planification Stratégique (<code>strategic_planner.py</code> v6.33.1.1)</h3>
+      <h3>1. Planification Stratégique (<code>strategic_planner.py</code> v6.40.1.1 &amp; <code>echo_tasks.py</code> v6.40.1.1)</h3>
       <ul>
-        <li><strong>Surface d'outils (8 méthodes)</strong> : <code>build_plan</code> (<code>MODEL_PROMETHEUS</code>,
+        <li><strong>Surface d'outils (7 méthodes)</strong> : <code>build_plan</code> (<code>MODEL_PROMETHEUS</code>,
           <code>override_thinking="high"</code>), <code>read_plan</code>, <code>update_plan</code>,
-          <code>update_tasks</code> (<code>MODEL_APOLLO</code>), <code>process_plan</code>, <code>close_plan</code>
-          (déterministe zéro-LLM), <code>delete_plan</code>, <code>analyze_plan</code> (<code>MODEL_PROMETHEUS</code>,
-          <code>override_thinking="high"</code>).</li>
-        <li><strong>Stockage &amp; Concurrence</strong> : Génère deux fichiers couplés dans le workspace Git dédié
+          <code>process_plan</code>, <code>close_plan</code> (déterministe zéro-LLM), <code>delete_plan</code>,
+          <code>analyze_plan</code> (<code>MODEL_PROMETHEUS</code>, <code>override_thinking="high"</code>). Le pointage
+          tactique des tâches (plans et checklists UI) est unifié en mode déterministe zéro-LLM dans
+          <code>manage_tasks</code> (<code>generalist_tools.py</code> v6.40.1.2) via <code>echo_tasks.py</code>.</li>
+        <li><strong>Stockage, Projection UI &amp; Concurrence</strong> : Génère deux fichiers couplés dans le workspace Git dédié
           <code>CODEX_WORKSPACE_PLANS</code> (<code>"plans"</code>) : <code>{plan_id}_{slug}.md</code> (avec suffixe
           UUID anti-collision) et <code>tasks_{plan_id}_{slug}.md</code>, indexés dans <code>echo_resources</code>
           (<code>storage_path="codex/plans/{filename}"</code>) sous le verrou asynchrone partagé
-          <code>get_codex_lock(user_id, chat_id)</code>.</li>
+          <code>get_codex_lock(user_id, chat_id)</code>. <code>echo_tasks.py</code> assure la projection temps réel de
+          l'arbre n-aire dans <code>chat.tasks</code> (<code>TaskList.svelte</code> via Socket.IO
+          <code>chat:message:tasks</code>) lors de l'exécution et sa purge automatique à <code>close_plan</code> ou
+          <code>delete_plan</code>.</li>
         <li><strong>Machine à états &amp; Gatekeepers</strong> : Transitions autorisées <code>proposed</code> &rarr;
           <code>executing</code> (uniquement via <code>process_plan</code> ; bloqué en contexte headless/automatisation
           si <code>user_already_validated=False</code> via <code>get_headless_block_reason</code>) et
@@ -258,7 +262,7 @@
       <a href="11_recherche_navigation.html">11. Recherche &amp; Navigation &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.40.1 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
+    <footer>ECHO Framework - Version 6.41.0 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
     </footer>
   </main>
 

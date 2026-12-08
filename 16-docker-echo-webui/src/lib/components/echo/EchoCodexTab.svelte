@@ -2392,7 +2392,7 @@ img, svg { max-width: 100%; height: auto; }
 								</div>
 							{:else if previewCaps.kind === 'markdown'}
 								<div bind:this={previewContainerRef} class="flex-1 overflow-y-auto p-4 prose prose-sm dark:prose-invert max-w-none bg-white dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800">
-									<Markdown id={`codex-${selectedPath}`} content={fileContent} />
+									<Markdown id={`codex-${selectedPath}`} content={fileContent} readOnlyTasks={!canEdit} />
 								</div>
 							{:else if previewCaps.kind === 'svg'}
 								<iframe

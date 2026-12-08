@@ -4,16 +4,16 @@
 """
 title: ECHO Echo State Manager
 author: Wilfried BARNAVON
-version: 6.39.6.1
+version: 6.40.1.1
 description: Gestionnaire d'état SQLite et RAG.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.1.1: Ajout de delete_session_setting (@_session_scope()) WAL-safe dans EchoStateManager.
 # 6.39.6.1: Normalisation default_mode via normalize_desktop_mode (private -> local_only).
 # 6.38.2.2: Expiration par inactivité des jetons ecd_v1 (DESKTOP_TOKEN_IDLE_TTL_SEC) et projection token_expired.
 # 6.38.2.1: Ajout du CRUD cryptographique desktop_devices (appairage ecp_v1, jeton ecd_v1, révocation) et cache _VERIFIED_IDENTITY_DBS.
 # 6.26.10.1: Confinement de _detach_or_delete_codex_rows aux symlinks/fichiers réellement présents dans chats/{cid}/files/ (sans rebond Vault global).  # noqa: E501
-# 6.26.7.1: Ajout KV_SECRET_FIELD_IDS, projection secret_kv_keys sans fuite et fusion granulaire Clé/Valeur dans EchoStateManager.  # noqa: E501
 import contextlib
 import functools
 import hashlib
@@ -816,6 +816,22 @@ class EchoStateManager:
         except Exception as e:
             print(f"[EchoStateManager] get_session_setting error: {e}")
             return None
+
+    @_session_scope()
+    def delete_session_setting(self, key: str, conn: Optional[sqlite3.Connection] = None) -> bool:
+        """Supprime une variable KV dans echo_settings de la session active (session.db)."""
+        try:
+            if conn is not None:
+                cur = conn.execute("DELETE FROM echo_settings WHERE key = ?", (key,))
+                return cur.rowcount > 0
+            with self._write_tx() as tx_conn:
+                cur = tx_conn.execute("DELETE FROM echo_settings WHERE key = ?", (key,))
+                return cur.rowcount > 0
+        except EchoDbMissingError:
+            return False
+        except Exception as e:
+            print(f"[EchoStateManager] delete_session_setting error: {e}")
+            return False
 
     def get_agy_endpoint(self) -> tuple[int, str]:
         """Analyse les verrous temporels de chaque URL. Retourne (index, url_saine)."""

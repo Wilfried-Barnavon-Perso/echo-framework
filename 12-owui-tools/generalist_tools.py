@@ -3,16 +3,16 @@
 """
 title: ECHO Generalist Tools
 author: Antigravity
-version: 6.38.1.1
+version: 6.40.1.2
 description: Composant système interne : ECHO Generalist Tools.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.1.2: Remplacement de l'ancien outil de checklist UI par l'outil unifié @echo_tool manage_tasks (modes standalone et plan, arbre n-aire, rollup, batch, i18n echo.tool.tasks.*, autorisé en CRON).
 # 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 # 6.37.0.1: Internationalisation i18n (echo_i18n) des statuts, confirmations et cartes ask_user_input.
 # 6.35.5.1: Helper _get_owned_chat_metadata priorisant Chats.get_chat_metadata_by_id sans hydrater chat_message.
 # 6.33.1.1: Migration de tool_advisor vers ECHO_THINKING_TOOL_SPECIALIST (get_generation_config et call_cascade).
-# 6.33.0.1: Alignement de delegate_to_new_chat sur le titre explicite (paramètre title) sans génération asynchrone de titre.
 
 # ECHO CONFIG NAME : ECHO Generalist Tools
 
@@ -30,6 +30,7 @@ from typing import Any, Literal, Optional
 # Importation ECHO Standard
 sys.path.append("/app/backend/echo_libs")
 import echo_i18n
+import echo_tasks
 from echo_core import echo_tool, paginate_lines_window, wrap_tool_output
 from echo_events import EchoEvents
 from echo_constants import (
@@ -37,6 +38,7 @@ from echo_constants import (
     ECHO_MAX_WAIT_TIMER,
     ECHO_SUBAGENT_CONTEXT,
     ECHO_THINKING_TOOL_SPECIALIST,
+    ECHO_TURN_CONTEXT,
     get_generation_config,
     get_headless_block_reason,
     MODEL_ENUM_REFERENCE,
@@ -73,9 +75,6 @@ from open_webui.tools.builtin import (
     update_automation as _owui_update_auto,
     toggle_automation as _owui_toggle_auto,
     delete_automation as _owui_delete_auto,
-    TaskItem as UiTaskItem,
-    create_tasks as _owui_create_tasks,
-    update_task as _owui_update_task,
     _get_user_tz,
     _ns_to_dt,
 )
@@ -120,6 +119,23 @@ async def safe_owui_call(func, *args, **kwargs):
             text=f"Exception interne de l'outil : {str(e)}", 
             status={"status": "error", "message": str(e)}, 
         )
+
+class TaskInputItem(BaseModel):
+    id: Optional[str] = Field(None, description="ID optionnel (ex: '1', '1.1'). Auto-généré si omis.")
+    parent_id: Optional[str] = Field(None, description="ID du parent pour créer une sous-tâche (ex: '1.2').")
+    content: str = Field(..., description="Libellé concis de la tâche.")
+    status: Literal["pending", "in_progress", "completed", "failed", "cancelled"] = Field(
+        "pending", description="Statut initial de la tâche."
+    )
+
+
+class TaskUpdateItem(BaseModel):
+    id: str = Field(..., description="ID exact de la tâche à mettre à jour (ex: '1.1').")
+    status: Optional[Literal["pending", "in_progress", "completed", "failed", "cancelled"]] = Field(
+        None, description="Nouveau statut ('pending', 'in_progress', 'completed', 'failed', 'cancelled')."
+    )
+    content: Optional[str] = Field(None, description="Nouveau libellé optionnel.")
+
 
 class Tools:
     class Valves(BaseModel):
@@ -1308,71 +1324,440 @@ class Tools:
         )
 
     @echo_tool
-    async def manage_ui_tasks(
+    async def manage_tasks(
         self,
-        action: Literal["create", "update"],
-        tasks: Optional[list[UiTaskItem]] = None,
-        task_id: Optional[str] = None,
-        status: Optional[Literal["pending", "in_progress", "completed", "cancelled"]] = None,
+        action: Literal["set", "update", "add", "remove", "read", "clear"],
+        tasks: Optional[list[TaskInputItem]] = None,
+        updates: Optional[list[TaskUpdateItem]] = None,
+        task_ids: Optional[list[str]] = None,
+        plan_id: Optional[str] = None,
         __user__: dict = {},
         __metadata__: dict = {},
         __event_emitter__: Any = None,
     ) -> dict:
-        """Crée (`create`) ou met à jour (`update`) la liste de tâches visibles en temps réel dans l'interface du chat principal."""
-        if ECHO_SUBAGENT_CONTEXT.get().get("is_subagent"):
+        """Gère la checklist de tâches en mode standalone ou adossée à un plan stratégique (`plan_id`)."""
+        if (ECHO_SUBAGENT_CONTEXT.get() or {}).get("is_subagent"):
             return wrap_tool_output(
-                text="Erreur : L'environnement d'exécution (Headless/Sous-agent) ne permet pas de modifier la checklist UI du chat principal.",
+                text=(
+                    "Erreur : L'environnement d'exécution (Headless/Sous-agent) ne permet pas "
+                    "de modifier les tâches ou la checklist du chat principal."
+                ),
                 status={"status": "error", "error_code": "headless_forbidden"},
             )
-        if action not in ("create", "update"):
-            return self._ui_tool_error(f"Action de tâches invalide : '{action}'. Valeurs autorisées : create, update.")
 
         chat_id = (__metadata__ or {}).get("chat_id")
-        if action == "create":
-            if task_id is not None or status is not None:
-                return self._ui_tool_error("Paramètre(s) hors-contrat pour action='create' : `task_id` et `status` sont interdits.")
+        if not chat_id:
+            return wrap_tool_output(
+                text="Erreur : Aucun chat_id détecté.",
+                status={"status": "error", "error_code": "missing_context"},
+            )
+        user_id = (__user__ or {}).get("id") or "system"
+
+        if action not in ("set", "update", "add", "remove", "read", "clear"):
+            return self._ui_tool_error(
+                f"Action de tâches invalide : '{action}'. Valeurs autorisées : set, update, add, remove, read, clear."
+            )
+
+        # Validation stricte des paramètres par action
+        clean_task_ids: list[str] = []
+        if action in ("set", "add"):
+            if updates is not None or task_ids is not None:
+                return self._ui_tool_error(
+                    f"Paramètre(s) hors-contrat pour action='{action}' : `updates` et `task_ids` sont interdits."
+                )
             if not tasks:
                 return wrap_tool_output(
-                    text="Erreur : Aucun item valide dans `tasks`. Chaque objet DOIT contenir une clé `content` non vide (ex: `[{\"content\": \"Étape 1\", \"status\": \"pending\"}]`).",
+                    text=(
+                        "Erreur : Aucun item valide dans `tasks`. "
+                        "Chaque objet DOIT contenir une clé `content` non vide."
+                    ),
                     status={"status": "error", "error_code": "invalid_tasks_payload"},
                 )
-            normalized_tasks = []
-            for item in tasks or []:
-                if hasattr(item, "model_dump"):
-                    d = item.model_dump(exclude_none=True)
-                elif isinstance(item, str):
-                    d = {"content": item}
-                elif isinstance(item, dict):
-                    d = dict(item)
-                else:
-                    continue
-                content = str(d.get("content") or d.get("title") or d.get("label") or d.get("text") or d.get("name") or d.get("description") or "").strip()
-                if not content:
-                    continue
-                norm_item = {"content": content}
-                if d.get("id") is not None and str(d.get("id")).strip():
-                    norm_item["id"] = str(d["id"]).strip()
-                if d.get("status"):
-                    norm_item["status"] = str(d["status"]).strip().lower()
-                normalized_tasks.append(norm_item)
-            if not normalized_tasks:
-                return wrap_tool_output(
-                    text="Erreur : Aucun item valide dans `tasks`. Chaque objet DOIT contenir une clé `content` non vide (ex: `[{\"content\": \"Étape 1\", \"status\": \"pending\"}]`).",
-                    status={"status": "error", "error_code": "invalid_tasks_payload"},
+        elif action == "update":
+            if tasks is not None or task_ids is not None:
+                return self._ui_tool_error(
+                    "Paramètre(s) hors-contrat pour action='update' : `tasks` et `task_ids` sont interdits."
                 )
-            return await safe_owui_call(_owui_create_tasks, tasks=normalized_tasks, __chat_id__=chat_id, __event_emitter__=__event_emitter__, __user__=__user__)
+            if not updates:
+                return self._ui_tool_error(
+                    "Le paramètre `updates` non vide est requis pour action='update'."
+                )
+        elif action == "remove":
+            if tasks is not None or updates is not None:
+                return self._ui_tool_error(
+                    "Paramètre(s) hors-contrat pour action='remove' : `tasks` et `updates` sont interdits."
+                )
+            clean_task_ids = self._normalize_id_list(task_ids)
+            if not clean_task_ids:
+                return self._ui_tool_error(
+                    "Le paramètre `task_ids` non vide est requis pour action='remove'."
+                )
+        else:  # read, clear
+            if tasks is not None or updates is not None or task_ids is not None:
+                return self._ui_tool_error(
+                    f"Paramètre(s) hors-contrat pour action='{action}' : "
+                    "`tasks`, `updates` et `task_ids` sont interdits."
+                )
 
-        # action == "update"
-        if tasks is not None:
-            return self._ui_tool_error("Paramètre hors-contrat pour action='update' : `tasks` est interdit.")
-        if not isinstance(task_id, str) or not task_id.strip():
-            return self._ui_tool_error("Le paramètre `task_id` non vide est requis pour action='update'.")
-        if status is None or not isinstance(status, str) or not status.strip():
-            return self._ui_tool_error("Le paramètre `status` ('pending', 'in_progress', 'completed', 'cancelled') est requis pour action='update'.")
-        eff_status = status.strip().lower()
-        if eff_status not in ("pending", "in_progress", "completed", "cancelled"):
-            return self._ui_tool_error(f"Statut de tâche invalide : '{eff_status}'.")
-        return await safe_owui_call(_owui_update_task, id=task_id.strip(), status=eff_status, __chat_id__=chat_id, __event_emitter__=__event_emitter__, __user__=__user__)
+        # Résolution cible : plan explicite, plan executing actif, ou standalone
+        clean_plan_id = plan_id.strip() if isinstance(plan_id, str) and plan_id.strip() else None
+        plan_meta: Optional[dict[str, str]] = None
+        if clean_plan_id:
+            plan_meta = echo_tasks.resolve_plan_files(user_id, chat_id, clean_plan_id)
+            if plan_meta is None:
+                return wrap_tool_output(
+                    text=f"Erreur : Plan `{clean_plan_id}` introuvable.",
+                    status={"status": "error", "error_code": "plan_not_found", "plan_id": clean_plan_id},
+                )
+            if plan_meta.get("status") in ("success", "partial", "failed", "abandoned"):
+                return wrap_tool_output(
+                    text=(
+                        f"Action refusée : Le plan `{clean_plan_id}` est déjà clôturé "
+                        f"(statut `'{plan_meta.get('status')}'`)."
+                    ),
+                    status={
+                        "status": "error",
+                        "error_code": "plan_already_closed",
+                        "plan_id": clean_plan_id,
+                        "current_status": plan_meta.get("status"),
+                    },
+                )
+            mode = "plan"
+            eff_plan_id: Optional[str] = plan_meta["plan_id"]
+            project_ui = plan_meta.get("status") == "executing"
+        else:
+            plan_meta = echo_tasks.find_executing_plan(user_id, chat_id)
+            if plan_meta is not None:
+                mode = "plan"
+                eff_plan_id = plan_meta["plan_id"]
+                project_ui = True
+            else:
+                mode = "standalone"
+                eff_plan_id = None
+                project_ui = True
+
+        turn_msg_id = (
+            (ECHO_TURN_CONTEXT.get() or {}).get("assistant_message_id")
+            or (__metadata__ or {}).get("message_id")
+        )
+
+        async def _load_current() -> tuple[list[dict[str, Any]], Optional[dict[str, Any]]]:
+            if mode == "plan" and eff_plan_id:
+                loaded = await echo_tasks.load_plan_tasks(user_id, chat_id, eff_plan_id)
+                if not loaded:
+                    return [], plan_meta
+                return loaded.get("items", []), loaded.get("plan_meta") or plan_meta
+            loaded_st = echo_tasks.load_standalone_tasks(user_id, chat_id)
+            return (loaded_st.get("items", []) if loaded_st else []), None
+
+        async def _persist_and_sync(
+            new_items: list[dict[str, Any]],
+            eff_meta: Optional[dict[str, Any]],
+            commit_msg: str,
+        ) -> tuple[list[dict[str, Any]], dict[str, Any], bool]:
+            if mode == "plan" and eff_plan_id:
+                saved = await echo_tasks.save_plan_tasks(
+                    user_id, chat_id, eff_plan_id, new_items, commit_msg=commit_msg
+                )
+                persisted_items = saved["items"]
+                saved_meta = saved.get("plan_meta") or eff_meta
+                if project_ui:
+                    await echo_tasks.sync_tasks_to_ui(
+                        chat_id,
+                        persisted_items,
+                        plan_meta=saved_meta,
+                        event_emitter=__event_emitter__,
+                        user_id=user_id,
+                    )
+                return persisted_items, echo_tasks.summarize_tasks(persisted_items), False
+
+            summary_st = echo_tasks.summarize_tasks(new_items)
+            auto_purged = not new_items or summary_st["all_terminal"]
+            if auto_purged:
+                echo_tasks.clear_standalone_tasks(user_id, chat_id)
+                await echo_tasks.sync_tasks_to_ui(
+                    chat_id, [], event_emitter=__event_emitter__, user_id=user_id
+                )
+                return new_items, summary_st, True
+
+            saved_st = echo_tasks.save_standalone_tasks(
+                user_id, chat_id, new_items, message_id=turn_msg_id
+            )
+            persisted_st = saved_st["items"]
+            await echo_tasks.sync_tasks_to_ui(
+                chat_id, persisted_st, event_emitter=__event_emitter__, user_id=user_id
+            )
+            return persisted_st, echo_tasks.summarize_tasks(persisted_st), False
+
+        async def _emit_light_status(desc: str) -> None:
+            if __event_emitter__:
+                await EchoEvents(__event_emitter__).status(desc, done=True)
+
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=user_id if user_id != "system" else None,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
+
+        if action == "read":
+            items, eff_meta = await _load_current()
+            summary = echo_tasks.summarize_tasks(items)
+            formatted = echo_tasks.format_tasks_for_llm(items, plan_meta=eff_meta)
+            await _emit_light_status(
+                echo_i18n.t(
+                    "echo.tool.tasks.read",
+                    lang,
+                    completed=summary["completed"],
+                    total=summary["leaves_total"],
+                )
+            )
+            return wrap_tool_output(
+                text=formatted,
+                status={
+                    "status": "success",
+                    "action": "read",
+                    "mode": mode,
+                    "plan_id": eff_plan_id,
+                    "summary": summary,
+                    "tasks_count": len(items),
+                },
+            )
+
+        if action == "clear":
+            if mode == "plan":
+                return wrap_tool_output(
+                    text=(
+                        f"Action refusée : Les tâches du plan `{eff_plan_id}` sont protégées. "
+                        "Utiliser `close_plan` pour clôturer le plan."
+                    ),
+                    status={
+                        "status": "error",
+                        "error_code": "active_plan_protected",
+                        "plan_id": eff_plan_id,
+                    },
+                )
+            echo_tasks.clear_standalone_tasks(user_id, chat_id)
+            await echo_tasks.sync_tasks_to_ui(
+                chat_id, [], event_emitter=__event_emitter__, user_id=user_id
+            )
+            summary = echo_tasks.summarize_tasks([])
+            await _emit_light_status(echo_i18n.t("echo.tool.tasks.cleared", lang))
+            return wrap_tool_output(
+                text="Checklist standalone effacée.",
+                status={
+                    "status": "success",
+                    "action": "clear",
+                    "mode": mode,
+                    "plan_id": None,
+                    "summary": summary,
+                },
+            )
+
+        if action == "set":
+            if mode == "plan" and (plan_meta or {}).get("status") == "executing":
+                return wrap_tool_output(
+                    text=(
+                        f"Action refusée : Le plan `{eff_plan_id}` est en cours d'exécution (`executing`). "
+                        "Le remplacement complet via `set` est interdit ; utiliser `update`, `add` ou `status='cancelled'`."
+                    ),
+                    status={
+                        "status": "error",
+                        "error_code": "active_plan_protected",
+                        "plan_id": eff_plan_id,
+                    },
+                )
+            items = echo_tasks.normalize_input_tasks(tasks or [])
+            if not items:
+                return wrap_tool_output(
+                    text=(
+                        "Erreur : Aucun item valide dans `tasks`. "
+                        "Chaque objet DOIT contenir une clé `content` non vide."
+                    ),
+                    status={"status": "error", "error_code": "invalid_tasks_payload"},
+                )
+            persisted, summary, auto_purged = await _persist_and_sync(
+                items, plan_meta if mode == "plan" else None, f"Set tasks {eff_plan_id}"
+            )
+            formatted = echo_tasks.format_tasks_for_llm(
+                persisted, plan_meta=(plan_meta if mode == "plan" else None)
+            )
+            if auto_purged:
+                formatted += "\n\n(Toutes les tâches étant terminales, la checklist UI a été purgée automatiquement.)"
+            await _emit_light_status(
+                echo_i18n.t(
+                    "echo.tool.tasks.created",
+                    lang,
+                    total=summary["leaves_total"],
+                )
+            )
+            return wrap_tool_output(
+                text=formatted,
+                status={
+                    "status": "success",
+                    "action": "set",
+                    "mode": mode,
+                    "plan_id": eff_plan_id,
+                    "summary": summary,
+                    "auto_purged": auto_purged,
+                },
+            )
+
+        if action == "update":
+            current_items, eff_meta = await _load_current()
+            if not current_items:
+                return wrap_tool_output(
+                    text="Erreur : Aucune tâche active à mettre à jour.",
+                    status={
+                        "status": "error",
+                        "error_code": "task_not_found",
+                        "plan_id": eff_plan_id,
+                    },
+                )
+            try:
+                updated_items, changes_log, not_found_ids = echo_tasks.apply_task_updates(
+                    current_items, updates or []
+                )
+            except ValueError as exc:
+                return self._ui_tool_error(str(exc), error_code="invalid_arguments")
+
+            if not changes_log and not_found_ids:
+                return wrap_tool_output(
+                    text=f"Erreur : Identifiant(s) de tâche introuvable(s) : {not_found_ids}.",
+                    status={
+                        "status": "error",
+                        "error_code": "task_not_found",
+                        "not_found_ids": not_found_ids,
+                        "plan_id": eff_plan_id,
+                    },
+                )
+
+            persisted, summary, auto_purged = await _persist_and_sync(
+                updated_items, eff_meta, f"Update tasks {eff_plan_id}"
+            )
+            formatted = echo_tasks.format_tasks_for_llm(persisted, plan_meta=eff_meta)
+            if auto_purged:
+                formatted += "\n\n(Toutes les tâches étant terminales, la checklist UI a été purgée automatiquement.)"
+            await _emit_light_status(
+                echo_i18n.t(
+                    "echo.tool.tasks.updated",
+                    lang,
+                    completed=summary["completed"],
+                    total=summary["leaves_total"],
+                )
+            )
+            return wrap_tool_output(
+                text=formatted,
+                status={
+                    "status": "success",
+                    "action": "update",
+                    "mode": mode,
+                    "plan_id": eff_plan_id,
+                    "changes": changes_log,
+                    "not_found_ids": not_found_ids,
+                    "summary": summary,
+                    "auto_purged": auto_purged,
+                },
+            )
+
+        if action == "add":
+            current_items, eff_meta = await _load_current()
+            try:
+                updated_items, added_ids = echo_tasks.add_tasks_to_tree(current_items, tasks or [])
+            except ValueError as exc:
+                return wrap_tool_output(
+                    text=f"Erreur : {exc}",
+                    status={
+                        "status": "error",
+                        "error_code": "task_not_found",
+                        "plan_id": eff_plan_id,
+                    },
+                )
+            if not added_ids:
+                return wrap_tool_output(
+                    text=(
+                        "Erreur : Aucun item valide à ajouter dans `tasks`. "
+                        "Chaque objet DOIT contenir une clé `content` non vide."
+                    ),
+                    status={"status": "error", "error_code": "invalid_tasks_payload"},
+                )
+            persisted, summary, auto_purged = await _persist_and_sync(
+                updated_items, eff_meta, f"Add tasks {eff_plan_id}"
+            )
+            formatted = echo_tasks.format_tasks_for_llm(persisted, plan_meta=eff_meta)
+            await _emit_light_status(
+                echo_i18n.t(
+                    "echo.tool.tasks.added",
+                    lang,
+                    count=len(added_ids),
+                    completed=summary["completed"],
+                    total=summary["leaves_total"],
+                )
+            )
+            return wrap_tool_output(
+                text=formatted,
+                status={
+                    "status": "success",
+                    "action": "add",
+                    "mode": mode,
+                    "plan_id": eff_plan_id,
+                    "added_ids": added_ids,
+                    "summary": summary,
+                    "auto_purged": auto_purged,
+                },
+            )
+
+        # action == "remove"
+        if mode == "plan" and (plan_meta or {}).get("status") == "executing":
+            return wrap_tool_output(
+                text=(
+                    f"Action interdite : Le plan `{eff_plan_id}` est en cours d'exécution (`executing`). "
+                    "La suppression de tâches est interdite ; utiliser `update` avec `status='cancelled'`."
+                ),
+                status={
+                    "status": "error",
+                    "error_code": "action_forbidden",
+                    "plan_id": eff_plan_id,
+                },
+            )
+        current_items, eff_meta = await _load_current()
+        updated_items, removed_ids, not_found_ids = echo_tasks.remove_tasks_from_tree(
+            current_items, clean_task_ids
+        )
+        if not removed_ids:
+            return wrap_tool_output(
+                text=f"Erreur : Aucune tâche trouvée pour les identifiants {clean_task_ids}.",
+                status={
+                    "status": "error",
+                    "error_code": "task_not_found",
+                    "not_found_ids": not_found_ids,
+                    "plan_id": eff_plan_id,
+                },
+            )
+        persisted, summary, auto_purged = await _persist_and_sync(
+            updated_items, eff_meta, f"Remove tasks {eff_plan_id}"
+        )
+        formatted = (
+            "Checklist standalone mise à jour et purgée (aucune tâche active restante)."
+            if auto_purged
+            else echo_tasks.format_tasks_for_llm(persisted, plan_meta=eff_meta)
+        )
+        await _emit_light_status(
+            echo_i18n.t("echo.tool.tasks.removed", lang, count=len(removed_ids))
+        )
+        return wrap_tool_output(
+            text=formatted,
+            status={
+                "status": "success",
+                "action": "remove",
+                "mode": mode,
+                "plan_id": eff_plan_id,
+                "removed_ids": removed_ids,
+                "not_found_ids": not_found_ids,
+                "summary": summary,
+                "auto_purged": auto_purged,
+            },
+        )
 
     @echo_tool
     async def tool_advisor(

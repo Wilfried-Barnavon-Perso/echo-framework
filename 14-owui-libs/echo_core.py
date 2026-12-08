@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.40.0.1
+version: 6.40.1.1
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.1.1: Injection du snapshot compact des tâches actives dans EchoCompactionEngine.build_sqlite_resources_snapshot.
 # 6.40.0.1: Suppression de l'injection tool_thought (multiparts type=="thought") dans unbox_tool_output.
 # 6.39.6.1: Préservation de videoMetadata et mediaResolution dans ensure_gemini_parts.
 # 6.37.0.1: Internationalisation echo_i18n des raisons de compaction EchoCompactionEngine.
 # 6.35.5.1: Chargement O(1) de la branche active via Chats.get_chat_metadata_by_id et ChatMessages.get_messages_map_by_chat_id dans EchoCompactionEngine.
-# 6.33.1.1: Filtrage composite ECHO_MODEL_THINKING_SET dans convert_owui_tools, normalisation parse_model_thinking_spec dans clamp_model et ECHO_THINKING_LIGHT_TASK dans execute_compaction.
 import os
 import re
 import hashlib
@@ -1894,6 +1894,16 @@ class EchoCompactionEngine:
                 lines.append(
                     f"- `{rid}` [{rtype}] : **{rname}**{loc} — Statut: `{rst}`{goal_str}"
                 )
+            try:
+                import echo_tasks
+
+                tasks_snapshot = echo_tasks.build_active_tasks_compaction_snapshot(user_id, chat_id)
+                if tasks_snapshot:
+                    if lines:
+                        lines.append("")
+                    lines.append(tasks_snapshot)
+            except Exception as te:
+                logger.warning(f"ECHO Compaction: Snapshot tâches partiel: {te}")
         except Exception as e:
             logger.warning(f"ECHO Compaction: Snapshot SQLite partiel: {e}")
         return "\n".join(lines)

@@ -3,16 +3,16 @@
 """
 title: ECHO Codex Editor
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.40.1.1
 description: Permet au modèle de manipuler un espace virtuel (Codex) avec versioning Git invisible et accès natif à Python/Bash sécurisés.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.1.1: Mise à jour du message d'espace plans lecture seule vers manage_tasks.
 # 6.37.0.1: Internationalisation echo_i18n des statuts Codex.
 # 6.33.1.1: Migration de summarize_codex vers ECHO_THINKING_TOOL_SPECIALIST (get_generation_config et call_cascade).
 # 6.33.0.1: Extension multi-chat de transfer_codex (source_chat_id, contrôle IDOR, verrou ordonné) et matrice hors plans/browserviews.
 # 6.31.0.1: Généralisation wrap_tool_output et error_code normalisés sur les 14 outils Codex.
-# 6.23.10.1: Masquage bijectif Base64, plafond net 128 Ko, rejet MAX_TOKENS dans edit_codex, alignement ECHO_CODEX_EDIT_TIMEOUT, truncated_lines dans read_codex et allow_existing sandbox.
 
 # ECHO CONFIG NAME : ECHO Codex
 
@@ -273,7 +273,7 @@ class Tools:
         """Vérifie si l'espace de travail accepte les écritures via les outils génériques Codex."""
         if not is_codex_workspace_generic_writable(workspace):
             hint = (
-                "Le Modèle DOIT utiliser les outils dédiés `build_plan`, `update_plan`, `update_tasks`, `process_plan`, `close_plan` ou `delete_plan`."
+                "Le Modèle DOIT utiliser les outils dédiés `build_plan`, `update_plan`, `manage_tasks`, `process_plan`, `close_plan` ou `delete_plan`."
                 if workspace == CODEX_WORKSPACE_PLANS
                 else "Le Modèle DOIT utiliser l'outil dédié `generate_image`."
             )

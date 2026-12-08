@@ -52,10 +52,14 @@
 	export let allowEmbeds = false;
 	export let allowHtml = true;
 	export let allowRemoteContent = true;
+	export let readOnlyTasks = false;
 
 	setContext('markdown', {
 		get allowRemoteContent() {
 			return allowRemoteContent;
+		},
+		get readOnlyTasks() {
+			return readOnlyTasks;
 		}
 	});
 

@@ -3,16 +3,16 @@
 """
 title: ECHO Prompts Library
 author: Wilfried BARNAVON
-version: 6.40.0.1
+version: 6.40.1.1
 description: Système de Registre Cognitif ECHO (Prompts Library).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.1.1: Suppression de SYS_PLANNER_UPDATE_TASKS, IDs canoniques dans SYS_PLANNER_BUILD et référence manage_tasks dans SYS_PLANNER_UPDATE.
 # 6.40.0.1: Ajout de SYS_EXPLORE_SENSORY_AUDIO/IMAGE/DOCUMENT et priorisation d'instruction ciblée dans TPL_EXPLORE_SENSORY.
 # 6.39.6.1: Mise à jour de SYS_DESKTOP_AGENT et orchestrateur sur 5 modes, desktop_observe/observe_desktop fMP4 et retrait desktop_capture_audio.
 # 6.38.2.1: Ajout de SYS_DESKTOP_AGENT (DESKTOP) et intégration de delegate_desktop_agent dans SYS_ORCHESTRATOR_PHALANX.
 # 6.38.0.1: Alignement de SYS_ORCHESTRATOR_PHALANX sur adapt_cognition.
-# 6.31.7.1: Enrichissement de SYS_ORCHESTRATOR_CONSULTANT pour prescrire les chemins et intitulés exacts ECHO-UI lors de toute action humaine requise.
 
 # ==============================================================================
 # Système de Registre Cognitif ECHO (Prompts Library)
@@ -289,8 +289,8 @@ status: proposed
 (Reformulation claire de l'objectif)
 
 === TASKS ===
-- [ ] Étape 1 : Analyse initiale
-  - [ ] Sous-tâche 1.1 (→ `outil`)
+- [ ] `1` Étape 1 : Analyse initiale
+  - [ ] `1.1` Sous-tâche (→ `outil`)
 </example>
 </output_format>"""
 
@@ -301,32 +301,12 @@ Le Modèle DOIT modifier le plan d'action stratégique existant selon les instru
 </mission>
 
 <rules>
-1. SCOPE STRATÉGIQUE : Le Modèle DOIT appliquer UNIQUEMENT les modifications demandées sur la stratégie. Il a l'INTERDICTION de manipuler ou de lister des tâches avec cet outil (il DOIT utiliser l'outil `update_tasks` pour cela).
+1. SCOPE STRATÉGIQUE : Le Modèle DOIT appliquer UNIQUEMENT les modifications demandées sur la stratégie. Il a l'INTERDICTION de manipuler ou de lister des tâches avec cet outil (il DOIT utiliser l'outil `manage_tasks` pour cela).
 2. STATUT IMMUABLE : Le Modèle DOIT conserver `status: proposed` dans le frontmatter YAML. Toute modification de statut (démarrage via `process_plan`, clôture via `close_plan`) est ABSOLUMENT INTERDITE avec cet outil.
 </rules>
 
 <output_format>
 Le Modèle DOIT retourner UNIQUEMENT le bloc Markdown brut du plan modifié (incluant le frontmatter YAML). 
-</output_format>"""
-
-# Variables attendues : Aucune
-SYS_PLANNER_UPDATE_TASKS = SYS_PLANNER_COMMON + """
-<mission>
-Le Modèle DOIT pointer l'état d'avancement de la liste des tâches selon les instructions fournies, sans en altérer la structure globale.
-</mission>
-
-<rules>
-1. CODIFICATION STRICTE DES STATUTS : Le Modèle DOIT utiliser EXCLUSIVEMENT la syntaxe suivante pour refléter l'état de chaque tâche :
-   - [ ] : Tâche en attente (Non commencée)
-   - [/] : Tâche en cours d'exécution
-   - [x] : Tâche terminée avec succès
-   - [!] : Tâche échouée ou bloquée (nécessite attention)
-   - [-] : Tâche ignorée ou obsolète
-2. CONSERVATION : Le Modèle DOIT préserver l'intégralité des tâches existantes, même celles non modifiées, pour retourner la liste complète.
-</rules>
-
-<output_format>
-Le Modèle DOIT retourner UNIQUEMENT le bloc Markdown brut de la liste des tâches modifiée. Aucun préambule, aucun frontmatter, aucune balise.
 </output_format>"""
 
 # Variables attendues : Aucune

@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.39.6.1
+version: 6.40.1.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.1.1: Unification des constantes SSOT de tâches (ECHO_TASK_STATUS_*, ECHO_STANDALONE_TASKS_SETTING_KEY, PLAN_TASK_STATUS) et mise à jour DELEGATE_AGENT_BLACKLIST (manage_tasks + mutators strategic_planner).
 # 6.39.6.1: 5 modes Desktop (local_only..agent_control), ECHO_MULTIMODAL_MAX_BYTES (30 MiB), ECHO_VIDEO_MIN_FPS (0.01), canal 0x03 fMP4, 1536/768.
 # 6.39.1.2: Ajout des constantes SSOT vidéo (ECHO_VIDEO_DEFAULT_FPS, ECHO_VIDEO_MIN_FPS, ECHO_VIDEO_MAX_FPS, ECHO_VIDEO_SKIP_NOREF_MAX_FPS).
 # 6.39.1.1: Alignement identité réseau AGY (Hub 2.38.0, IDE 2.10.0, cl=1038183979).
 # 6.38.2.3: Ajout du moteur sous-agent desktop_agent, constantes thinking/prune desktop et mises à jour des registres SSOT.
-# 6.38.2.2: Ajout des constantes SSOT DESKTOP_TOKEN_IDLE_TTL_SEC (90j) et DESKTOP_TOUCH_INTERVAL_SEC (3600s).
 
 import os
 import json
@@ -785,14 +785,34 @@ PLAN_STATUS = {
     "abandoned": "abandoned",   # Abandonné volontairement
 }
 
-# Notation Markdown des tâches individuelles dans le plan
-PLAN_TASK_STATUS = {
-    "pending":  "[ ]",   # En attente
-    "active":   "[/]",   # En cours
-    "done":     "[x]",   # Terminée
-    "failed":   "[!]",   # Échouée
-    "skipped":  "[-]",   # Ignorée/passée
+# Statuts unifiés des tâches (plans & checklists UI)
+ECHO_TASK_STATUS_MARKERS = {
+    "pending": "[ ]",      # En attente
+    "in_progress": "[/]",  # En cours
+    "completed": "[x]",    # Terminée
+    "failed": "[!]",       # Échouée / bloquée
+    "cancelled": "[-]",    # Annulée / ignorée
 }
+ECHO_TASK_STATUS_VALUES = ("pending", "in_progress", "completed", "failed", "cancelled")
+ECHO_TASK_TERMINAL_STATUSES = frozenset({"completed", "cancelled"})
+ECHO_TASK_STATUS_ALIASES = {
+    "pending": "pending",
+    "in_progress": "in_progress",
+    "active": "in_progress",
+    "running": "in_progress",
+    "completed": "completed",
+    "done": "completed",
+    "failed": "failed",
+    "error": "failed",
+    "blocked": "failed",
+    "cancelled": "cancelled",
+    "canceled": "cancelled",
+    "skipped": "cancelled",
+}
+ECHO_STANDALONE_TASKS_SETTING_KEY = "standalone_tasks"
+
+# Notation Markdown des tâches individuelles dans le plan (alignée sur SSOT)
+PLAN_TASK_STATUS = dict(ECHO_TASK_STATUS_MARKERS)
 
 # Types de ressources du Registre Unifié (echo_resources)
 RESOURCE_TYPES = {
@@ -1294,13 +1314,19 @@ DELEGATE_AGENT_BLACKLIST: frozenset = frozenset({
     "generate_image",               # Sous-agent d'imagerie avec Iframe HTMLResponse réservé au flux principal
     "close_image_session",          # Fermeture de session d'imagerie réservée au flux principal
     "ask_user_input",               # Modale interactive bloquée en mode Headless
-    "manage_ui_tasks",              # Checklist UI du chat principal réservée à l'Orchestrateur
+    "manage_tasks",                 # Checklist UI / tâches du chat principal réservées à l'Orchestrateur
     "delete_user_skill",            # Modale de confirmation bloquée en mode Headless
     "manage_identity",              # Gestion d'identités bloquée en mode Headless
     "open_codex_ui",                # Déclenchement UI HUD réservé au flux principal
     "open_browser_ui",              # Déclenchement UI onglet Navigateur Web réservé au flux principal
     "open_desktop_ui",              # Déclenchement UI onglet Bureau distant réservé au flux principal
     "delegate_to_new_chat",         # Création de conversation interactive (modale) réservée à l'Orchestrateur
+    # 3b. Planification stratégique (read_plan et analyze_plan restent autorisés)
+    "build_plan",
+    "update_plan",
+    "process_plan",
+    "close_plan",
+    "delete_plan",
     # 4. Méta-session (gestion des sessions du tool delegate)
     "control_subagents",
     "get_context_load",       # Dépend de l'état interne du Pipe principal

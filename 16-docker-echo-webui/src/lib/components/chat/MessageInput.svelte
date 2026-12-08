@@ -1775,9 +1775,9 @@
 						{/if}
 
 						<!-- Task list display -->
-						{#if isActive && chatTasks.length > 0}
+						{#if !askUser?.show && chatTasks.length > 0}
 							<div class="mx-1">
-								<TaskList tasks={chatTasks} />
+								<TaskList tasks={chatTasks} {chatId} active={isActive} />
 							</div>
 						{/if}
 

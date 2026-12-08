@@ -1,10 +1,10 @@
 ---
 domain_id: ui_calendar_and_automations
-version: 6.37.0.1
-updated_at: 2026-12-07
+version: 6.40.1.1
+updated_at: 2026-12-08
 name: Agenda de l'Interface Utilisateur, Automatisations CRON (RRULE), Saisie Interactive, Tâches UI & Lecture des Sorties Délestées
-description: Gestion complète du calendrier de l'Interface Utilisateur (manage_ui_calendar), programmation de tâches de fond CRON (manage_ui_automations, syntaxe RRULE iCalendar), ask_user_input, wait_timer, checklist UI (manage_ui_tasks) et exploitation paginée/purge des sorties d'outils délestées (read_tool_output, delete_tool_output).
-tools: [manage_ui_calendar, manage_ui_automations, ask_user_input, wait_timer, manage_ui_tasks, read_tool_output, delete_tool_output]
+description: Gestion complète du calendrier de l'Interface Utilisateur (manage_ui_calendar), programmation de tâches de fond CRON (manage_ui_automations, syntaxe RRULE iCalendar), ask_user_input, wait_timer, gestion unifiée des tâches et checklists UI (manage_tasks) et exploitation paginée/purge des sorties d'outils délestées (read_tool_output, delete_tool_output).
+tools: [manage_ui_calendar, manage_ui_automations, ask_user_input, wait_timer, manage_tasks, read_tool_output, delete_tool_output]
 keywords: [calendar, calendrier, agenda, event, événement, appointment, rendez-vous, reminder, rappel, automation, schedule, cron, rrule, dtstart, persistent_chat, existing_chat, new_chat, timer, temporisation, user_input, checklist, ui_task, tools_output, output_id, truncated, spillover, délestage]
 ---
 
@@ -29,7 +29,7 @@ Toutes les dates DOIVENT être alignées sur la référence temporelle `<artifac
 
 ## 2. AUTOMATISATIONS & TÂCHES DE FOND CRON (`manage_ui_automations`)
 Les automatisations programment l'exécution autonome d'un `prompt` par Le Modèle principal sans opérateur interactif :
-- **RÈGLE CRITIQUE D'AUTONOMIE CRON (`headless_forbidden`)** : Lors d'un déclenchement planifié sans humain, tout outil interactif ou d'ouverture de terminal (`ask_user_input`, `manage_identity`, `delete_user_skill`, `delegate_to_new_chat`, `manage_ui_tasks`, `manage_terminal(action="open"|"exec")`) échoue systématiquement en `headless_forbidden`. Le `prompt` programmé **DOIT être 100 % autonome** (aucune question à L'Utilisateur, aucune attente de confirmation ou de déverrouillage).
+- **RÈGLE CRITIQUE D'AUTONOMIE CRON (`headless_forbidden`)** : Lors d'un déclenchement planifié sans humain, tout outil interactif ou d'ouverture de terminal (`ask_user_input`, `manage_identity`, `delete_user_skill`, `delegate_to_new_chat`, `manage_terminal(action="open"|"exec")`) échoue systématiquement en `headless_forbidden`. En revanche, `manage_tasks` reste autorisé en automatisation CRON (interdit uniquement en Sous-Agent). Le `prompt` programmé **DOIT être 100 % autonome** (aucune question à L'Utilisateur, aucune attente de confirmation ou de déverrouillage).
 - **Signature unifiée** : `manage_ui_automations(action="list"|"read"|"create"|"update"|"toggle"|"delete", automation_ids=None, name=None, prompt=None, rrule=None, target_folder_name=None, target_mode=None, target_chat_id=None, query="", limit=30)` *(défaut `action="list"`)*.
 - **Paramètre `automation_ids`** : Accepte `str` (ou CSV) ou `list[str]` (`1..N` pour `read`, `toggle` et `delete`, exactement `1` pour `update`).
 
@@ -85,9 +85,17 @@ L'argument `rrule` dans `action="create"` et `action="update"` **DOIT IMPÉRATIV
 
 ---
 
-## 5. CHECKLIST UI TEMPS RÉEL (`manage_ui_tasks`)
-- **Checklist UI (`manage_ui_tasks(action="create"|"update", tasks=None, task_id=None, status=None)`)** :
-  - Réservée au Modèle principal (**ABSOLUMENT INTERDITE aux Sous-Agents headless**).
-  - Usage : suivi visuel léger des étapes d'une tâche courante affiché automatiquement sous forme de **barre de tâches au-dessus de la zone de saisie** (`pending`, `in_progress`, `completed`, `cancelled`), distinct de `strategic_planner` (planification/exécution persistée complexe).
-  - `action="create"` : requiert `tasks=[{"content": "...", "status": "pending", "id": "..."}]` (`content` requis non vide, `status` optionnel parmi `pending`, `in_progress`, `completed`, `cancelled` — défaut `pending` —, `id` optionnel auto-généré si omis).
-  - `action="update"` : Met à jour le statut d'une tâche existante (`pending`, `in_progress`, `completed`, `cancelled`). Les paramètres `task_id` et `status` sont **tous deux obligatoires** (aucun statut implicite par défaut n'est appliqué).
+## 5. GESTION UNIFIÉE DES TÂCHES & CHECKLIST UI (`manage_tasks`)
+- **Signature unifiée (`manage_tasks(action="set"|"update"|"add"|"remove"|"read"|"clear", tasks=None, updates=None, task_ids=None, plan_id=None)`)** :
+  - Réservée au Modèle principal et aux automatisations CRON (**ABSOLUMENT INTERDITE aux Sous-Agents headless** -> `headless_forbidden`).
+  - **6 actions** :
+    - `set` : initialise ou remplace la checklist (`tasks=[{"content": "...", "status": "pending", "id": "...", "parent_id": "..."}]`, supporte les sous-tâches via `parent_id`). Protégé sur un plan `'executing'` (`active_plan_protected`).
+    - `update` : mise à jour par lot (`updates=[{"id": "1.1", "status": "completed", "content": "..."}]`) avec **rollup automatique** des tâches parentes conteneurs et **cascade descendante** des statuts terminaux.
+    - `add` : ajoute des tâches à la racine ou sous un `parent_id` existant.
+    - `remove` : supprime les tâches ciblées par `task_ids` et leurs descendants (interdit sur plan `'executing'` -> utiliser `status="cancelled"`).
+    - `read` : restitue l'arbre complet et le récapitulatif d'avancement des feuilles.
+    - `clear` : efface la checklist `standalone` et la barre UI (refusé sur un plan actif -> utiliser `close_plan`).
+  - **5 statuts canoniques** : `pending`, `in_progress`, `completed`, `failed`, `cancelled`.
+  - **Mode `standalone` vs Plan (`executing`/`proposed`)** :
+    - Lorsque `plan_id` est omis, `manage_tasks` cible automatiquement le plan `'executing'` actif s'il existe, sinon bascule en checklist `standalone` (persistée en session et projetée en barre de tâches UI ; purgée automatiquement dès que toutes les feuilles deviennent terminales `completed`/`cancelled`).
+    - Lorsque `plan_id` est fourni, cible explicitement le plan (`proposed` modifiable hors projection UI, ou `executing` synchronisé avec la barre UI ; refusé si le plan est clôturé `plan_already_closed`).

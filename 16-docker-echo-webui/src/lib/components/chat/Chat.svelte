@@ -1431,6 +1431,7 @@
 				const fresh = await getChatById(localStorage.token, id, { signal, windowed: true });
 				if ($chatId !== id || joinedChatId !== id || signal.aborted) return;
 				chat = fresh;
+				chatTasks = fresh?.tasks ?? [];
 				if (fresh?.tree_index) treeIndex = fresh.tree_index;
 				if (fresh?.window_meta) {
 					const prevOldestId = windowMeta?.oldest_loaded_id;
@@ -1606,6 +1607,10 @@
 				await loadChat();
 				return;
 			}
+			if (type === 'chat:message:tasks') {
+				chatTasks = event?.data?.data?.tasks ?? [];
+				return;
+			}
 			if (type === 'chat:list') {
 				return;
 			}
@@ -1680,8 +1685,6 @@
 					message.files = isTemporaryChatId(event.chat_id)
 						? [...(message.files ?? []), ...data.files]
 						: data.files;
-				} else if (type === 'chat:message:tasks') {
-					chatTasks = data.tasks;
 				} else if (type === 'chat:message:embeds' || type === 'embeds') {
 					message.embeds = data.embeds;
 

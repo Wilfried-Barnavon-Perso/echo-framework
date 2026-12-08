@@ -201,8 +201,8 @@
           </tr>
           <tr>
             <td><code>strategic_planner.py</code></td>
-            <td>8</td>
-            <td><code>build_plan</code>, <code>read_plan</code>, <code>update_plan</code>, <code>update_tasks</code>,
+            <td>7</td>
+            <td><code>build_plan</code>, <code>read_plan</code>, <code>update_plan</code>,
               <code>process_plan</code>, <code>close_plan</code>, <code>delete_plan</code>, <code>analyze_plan</code>
             </td>
             <td><code>strategic_planner.md</code></td>
@@ -308,7 +308,7 @@
             <td><code>ask_user_input</code>, <code>wait_timer</code>, <code>list_ui_folders</code>,
               <code>list_ui_tags</code>, <code>list_ui_chats</code>, <code>read_ui_chat_transcript</code>,
               <code>delegate_to_new_chat</code>, <code>manage_ui_calendar</code>, <code>manage_ui_automations</code>,
-              <code>manage_ui_tasks</code>, <code>read_tool_output</code>, <code>delete_tool_output</code>,
+              <code>manage_tasks</code>, <code>read_tool_output</code>, <code>delete_tool_output</code>,
               <code>tool_advisor</code></td>
             <td><code>ui_calendar_and_automations.md</code> (+ <code>echo_ui_guide.md</code>,
               <code>ui_conversations.md</code>)</td>
@@ -330,11 +330,12 @@
           automatisation les appels interactifs et destructeurs (<code>ask_user_input</code>,
           <code>process_plan(user_already_validated=False)</code>, <code>manage_identity</code>,
           <code>delete_user_skill</code>).</li>
-        <li><strong>Listes Système Sous-Agents (<code>echo_constants.py</code> v6.34.0.2)</strong> :
+        <li><strong>Listes Système Sous-Agents (<code>echo_constants.py</code> v6.40.1.1)</strong> :
           <code>DELEGATE_AGENT_BLACKLIST</code> interdit aux sous-agents les outils récursifs/UI/long-terme
-          (<code>delegate_deep_research</code>, <code>delegate_to_n8n_grapher</code>, <code>ask_data_broker</code>,
-          <code>control_subagents</code>, <code>ask_user_input</code>, <code>manage_ui_tasks</code>,
-          <code>open_codex_ui</code>, <code>open_browser_ui</code>, <code>delegate_to_new_chat</code>,
+          (<code>delegate_deep_research</code>, <code>delegate_desktop_agent</code>, <code>delegate_to_n8n_grapher</code>,
+          <code>ask_data_broker</code>, <code>control_subagents</code>, <code>ask_user_input</code>, <code>manage_tasks</code>,
+          <code>build_plan</code>, <code>update_plan</code>, <code>process_plan</code>, <code>close_plan</code>, <code>delete_plan</code>,
+          <code>open_codex_ui</code>, <code>open_browser_ui</code>, <code>open_desktop_ui</code>, <code>delegate_to_new_chat</code>,
           <code>generate_rich_visualization</code>, <code>generate_image</code>, <code>close_image_session</code>,
           <code>show_image_to_user</code>, <code>delete_user_skill</code>, <code>manage_identity</code>,
           <code>update_meta_artifact</code>, <code>delete_meta_artifact_item</code>). À l'inverse,
@@ -371,7 +372,7 @@
       <a href="10_planification_execution.html">10. Planification &amp; Exécution &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.40.1 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.41.0 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

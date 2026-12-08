@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Codex Router
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.40.1.1
 description: Routeur FastAPI pour dépôts Codex et conteneurs de session (/echo/v1/codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.1.1: Purge défensive clear_ui_tasks_if_plan lors de la suppression d'un plan dans DELETE /file.
 # 6.37.0.1: Localisation i18n via resolve_api_lang(request, user) et ajout de request: Request = None sur les routes.  # noqa: E501
 # 6.32.2.1: Déduplication de _safe_record_removal_aec vers EchoStorageProvider.record_removal_aec (SSOT).
 # 6.29.1.1: Contrôle d'accès multi-membres des Canaux ECHO via resolve_authorized_chat_owner (read, write, require_owner sur /{chat_id}/chats et /ai-edit).  # noqa: E501
 # 6.26.13.1: Ajout des endpoints d'export ZIP streaming à la volée POST /{chat_id}/export-ticket (tickets jetables 60s) et GET /export/{ticket} (StreamingResponse application/zip, anti-buffering, usage unique).  # noqa: E501
-# 6.26.11.1: Support du paramètre optionnel commit sur GET /{chat_id}/download pour téléchargement et aperçu binaire historique, avec mutualisation _resolve_download_media_type.  # noqa: E501
 
 from __future__ import annotations
 
@@ -963,6 +963,12 @@ async def delete_codex_file(
 
             if plan_id:
                 await asyncio.to_thread(state.delete_resource, plan_id)
+            if plan_id:
+                try:
+                    import echo_tasks
+                    await echo_tasks.clear_ui_tasks_if_plan(safe_cid, plan_id, user_id=safe_uid)
+                except Exception:
+                    pass
             await sync_codex_registry_delete(safe_uid, safe_cid, ws, deleted_paths)
             await asyncio.to_thread(
                 _safe_record_removal_aec,
