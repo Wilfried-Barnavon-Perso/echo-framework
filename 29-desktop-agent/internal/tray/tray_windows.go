@@ -6,8 +6,13 @@
 package tray
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image/color"
+	"image/png"
+	"math"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -17,6 +22,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"echo-desktop-agent/internal/assets"
 	"echo-desktop-agent/internal/config"
 	"echo-desktop-agent/internal/installer"
 	"echo-desktop-agent/internal/protocol"
@@ -24,10 +30,12 @@ import (
 
 const (
 	wmUser          = 0x0400
+	wmApp           = 0x8000
 	wmTrayIcon      = wmUser + 1
 	wmUpdateTray    = wmUser + 2
 	wmAuthAlert     = wmUser + 3
 	wmQuitTray      = wmUser + 4
+	wmDoQuit        = wmApp + 3
 	wmHotKey        = 0x0312
 	wmCommand       = 0x0111
 	wmDestroy       = 0x0002
@@ -69,6 +77,7 @@ const (
 	cmdPairDialog  = 1005
 	cmdAutoStart   = 1006
 	cmdQuit        = 1007
+	cmdUninstall   = 1009
 	cmdMonitorBase = 2000
 )
 
@@ -103,6 +112,7 @@ var (
 	procCreateDIBSection        = modGdi32.NewProc("CreateDIBSection")
 	procCreateBitmap            = modGdi32.NewProc("CreateBitmap")
 	procDeleteObject            = modGdi32.NewProc("DeleteObject")
+	procMessageBoxW             = modUser32.NewProc("MessageBoxW")
 )
 
 type wndClassExW struct {
@@ -189,6 +199,7 @@ type trayRuntime struct {
 	iconAmber          uintptr
 	iconEmerald        uintptr
 	mu                 sync.Mutex
+	uninstalling       bool
 	pendingBalloonTit  string
 	pendingBalloonMsg  string
 	pendingBalloonFlag uint32
@@ -210,7 +221,7 @@ func copyUTF16(dst []uint16, s string) {
 	}
 }
 
-func createColoredIcon(r, g, b byte) uintptr {
+func createFallbackColoredIcon(r, g, b byte) uintptr {
 	const size = 16
 	var bmi bitmapInfo
 	bmi.bmiHeader.biSize = uint32(unsafe.Sizeof(bmi.bmiHeader))
@@ -264,6 +275,82 @@ func createColoredIcon(r, g, b byte) uintptr {
 
 	ii := iconInfo{fIcon: 1, hbmMask: hMask, hbmColor: hColor}
 	hIcon, _, _ := procCreateIconIndirect.Call(uintptr(unsafe.Pointer(&ii)))
+	return hIcon
+}
+
+func createEchoStatusIcon(r, g, b byte) uintptr {
+	const size = 32
+	img, err := png.Decode(bytes.NewReader(assets.TrayLogoPNG))
+	if err != nil {
+		return createFallbackColoredIcon(r, g, b)
+	}
+	bounds := img.Bounds()
+	if bounds.Dx() != size || bounds.Dy() != size {
+		return createFallbackColoredIcon(r, g, b)
+	}
+
+	var bmi bitmapInfo
+	bmi.bmiHeader.biSize = uint32(unsafe.Sizeof(bmi.bmiHeader))
+	bmi.bmiHeader.biWidth = size
+	bmi.bmiHeader.biHeight = -size
+	bmi.bmiHeader.biPlanes = 1
+	bmi.bmiHeader.biBitCount = 32
+
+	var bits unsafe.Pointer
+	hColor, _, _ := procCreateDIBSection.Call(0, uintptr(unsafe.Pointer(&bmi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if hColor == 0 || bits == nil {
+		return createFallbackColoredIcon(r, g, b)
+	}
+	defer procDeleteObject.Call(hColor)
+
+	px := unsafe.Slice((*byte)(bits), size*size*4)
+	maskBits := make([]byte, (size/8)*size)
+	maskStride := size / 8
+
+	const badgeCX = 24.5
+	const badgeCY = 24.5
+	const badgeOuterR = 6.2
+	const badgeWhiteR = 5.5
+	const badgeInnerR = 4.4
+
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			c := color.NRGBAModel.Convert(img.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.NRGBA)
+			pr, pg, pb, pa := c.R, c.G, c.B, c.A
+
+			d := math.Hypot(float64(x)-badgeCX, float64(y)-badgeCY)
+			if d <= badgeOuterR {
+				if d <= badgeInnerR {
+					pr, pg, pb, pa = r, g, b, 255
+				} else if d <= badgeWhiteR {
+					pr, pg, pb, pa = 255, 255, 255, 255
+				} else {
+					pr, pg, pb, pa = 15, 23, 42, 255
+				}
+			}
+
+			off := (y*size + x) * 4
+			px[off+0] = pb
+			px[off+1] = pg
+			px[off+2] = pr
+			px[off+3] = pa
+			if pa == 0 {
+				maskBits[y*maskStride+(x/8)] |= 1 << uint(7-(x%8))
+			}
+		}
+	}
+
+	hMask, _, _ := procCreateBitmap.Call(size, size, 1, 1, uintptr(unsafe.Pointer(&maskBits[0])))
+	if hMask == 0 {
+		return createFallbackColoredIcon(r, g, b)
+	}
+	defer procDeleteObject.Call(hMask)
+
+	ii := iconInfo{fIcon: 1, hbmMask: hMask, hbmColor: hColor}
+	hIcon, _, _ := procCreateIconIndirect.Call(uintptr(unsafe.Pointer(&ii)))
+	if hIcon == 0 {
+		return createFallbackColoredIcon(r, g, b)
+	}
 	return hIcon
 }
 
@@ -415,6 +502,8 @@ func (tr *trayRuntime) showContextMenu() {
 	appendMenuStr(hMenu, autoFlags, cmdAutoStart, "Démarrer avec Windows")
 
 	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
+	appendMenuStr(hMenu, mfString, cmdUninstall, "Désinstaller ECHO Desktop Agent…")
+	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
 	appendMenuStr(hMenu, mfString, cmdQuit, "Quitter")
 
 	var pt point
@@ -449,6 +538,8 @@ func (tr *trayRuntime) handleMenuCommand(id int) {
 		go tr.openPairPrompt()
 	case cmdAutoStart:
 		_ = installer.SetAutoStart(!installer.IsAutoStartEnabled())
+	case cmdUninstall:
+		go tr.confirmAndUninstall()
 	case cmdQuit:
 		_, _, _ = procPostQuitMessage.Call(0)
 	default:
@@ -458,49 +549,110 @@ func (tr *trayRuntime) handleMenuCommand(id int) {
 	}
 }
 
+func (tr *trayRuntime) confirmAndUninstall() {
+	tr.mu.Lock()
+	if tr.uninstalling {
+		tr.mu.Unlock()
+		return
+	}
+	tr.uninstalling = true
+	tr.mu.Unlock()
+	defer func() {
+		tr.mu.Lock()
+		tr.uninstalling = false
+		tr.mu.Unlock()
+	}()
+
+	const (
+		mbYesNo        = 0x00000004
+		mbIconQuestion = 0x00000020
+		mbDefButton2   = 0x00000100
+		mbTopMost      = 0x00040000
+		mbOK           = 0x00000000
+		mbIconError    = 0x00000010
+		idYes          = 6
+	)
+
+	msgPtr, _ := windows.UTF16PtrFromString("Voulez-vous vraiment désinstaller ECHO Desktop Agent ?\n\nCette action supprimera l'application, ses identifiants locaux et ses entrées système.")
+	titlePtr, _ := windows.UTF16PtrFromString("Désinstaller ECHO Desktop Agent")
+	ret, _, _ := procMessageBoxW.Call(
+		0,
+		uintptr(unsafe.Pointer(msgPtr)),
+		uintptr(unsafe.Pointer(titlePtr)),
+		mbYesNo|mbIconQuestion|mbDefButton2|mbTopMost,
+	)
+	if ret != idYes {
+		return
+	}
+
+	if err := installer.UninstallFromRunningInstance(); err != nil {
+		errPtr, _ := windows.UTF16PtrFromString(fmt.Sprintf("Échec de la désinstallation : %v", err))
+		errTitPtr, _ := windows.UTF16PtrFromString("ECHO Desktop Agent — Erreur")
+		_, _, _ = procMessageBoxW.Call(
+			0,
+			uintptr(unsafe.Pointer(errPtr)),
+			uintptr(unsafe.Pointer(errTitPtr)),
+			mbOK|mbIconError|mbTopMost,
+		)
+		return
+	}
+
+	if tr.hwnd != 0 {
+		_, _, _ = procPostMessageW.Call(tr.hwnd, wmDoQuit, 0, 0)
+	}
+}
+
 func (tr *trayRuntime) openPairPrompt() {
-	psScript := `
+	selfExe, _ := os.Executable()
+	escapedExe := strings.ReplaceAll(selfExe, "'", "''")
+	iconSnippet := ""
+	if escapedExe != "" {
+		iconSnippet = fmt.Sprintf("try { $form.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon('%s') } catch {}", escapedExe)
+	}
+
+	psScript := fmt.Sprintf(`
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'ECHO Desktop Agent — Appairage'
-$form.Size = New-Object System.Drawing.Size(500, 230)
+$form.Size = New-Object System.Drawing.Size(520, 235)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
 $form.MinimizeBox = $false
 $form.TopMost = $true
+%s
 
 $lbl = New-Object System.Windows.Forms.Label
 $lbl.Location = New-Object System.Drawing.Point(14, 14)
-$lbl.Size = New-Object System.Drawing.Size(460, 34)
-$lbl.Text = "Collez l'URI echo-desktop://pair?... ou saisissez l'URL d'échange et le code ecp_v1 :"
+$lbl.Size = New-Object System.Drawing.Size(480, 34)
+$lbl.Text = "Collez le lien echo-desktop://pair?... ou saisissez l'URL du serveur (appairage) et le code ecp_v1 :"
 $form.Controls.Add($lbl)
 
 $lblUri = New-Object System.Windows.Forms.Label
 $lblUri.Location = New-Object System.Drawing.Point(14, 52)
-$lblUri.Size = New-Object System.Drawing.Size(140, 20)
-$lblUri.Text = 'URI ou Exchange URL :'
+$lblUri.Size = New-Object System.Drawing.Size(175, 20)
+$lblUri.Text = 'Lien echo-desktop:// ou URL serveur :'
 $form.Controls.Add($lblUri)
 
 $tbMain = New-Object System.Windows.Forms.TextBox
-$tbMain.Location = New-Object System.Drawing.Point(160, 50)
-$tbMain.Size = New-Object System.Drawing.Size(310, 22)
+$tbMain.Location = New-Object System.Drawing.Point(195, 50)
+$tbMain.Size = New-Object System.Drawing.Size(295, 22)
 $form.Controls.Add($tbMain)
 
 $lblCode = New-Object System.Windows.Forms.Label
 $lblCode.Location = New-Object System.Drawing.Point(14, 86)
-$lblCode.Size = New-Object System.Drawing.Size(140, 20)
+$lblCode.Size = New-Object System.Drawing.Size(175, 20)
 $lblCode.Text = 'Code (si URL seule) :'
 $form.Controls.Add($lblCode)
 
 $tbCode = New-Object System.Windows.Forms.TextBox
-$tbCode.Location = New-Object System.Drawing.Point(160, 84)
-$tbCode.Size = New-Object System.Drawing.Size(310, 22)
+$tbCode.Location = New-Object System.Drawing.Point(195, 84)
+$tbCode.Size = New-Object System.Drawing.Size(295, 22)
 $form.Controls.Add($tbCode)
 
 $btnOk = New-Object System.Windows.Forms.Button
-$btnOk.Location = New-Object System.Drawing.Point(295, 134)
+$btnOk.Location = New-Object System.Drawing.Point(315, 134)
 $btnOk.Size = New-Object System.Drawing.Size(84, 28)
 $btnOk.Text = 'Appairer'
 $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
@@ -508,7 +660,7 @@ $form.AcceptButton = $btnOk
 $form.Controls.Add($btnOk)
 
 $btnCancel = New-Object System.Windows.Forms.Button
-$btnCancel.Location = New-Object System.Drawing.Point(386, 134)
+$btnCancel.Location = New-Object System.Drawing.Point(406, 134)
 $btnCancel.Size = New-Object System.Drawing.Size(84, 28)
 $btnCancel.Text = 'Annuler'
 $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
@@ -528,7 +680,7 @@ if ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     }
   }
 }
-`
+`, iconSnippet)
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-Command", psScript)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	out, err := cmd.Output()
@@ -597,7 +749,7 @@ var trayWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, l
 			tr.showBalloon(tit, txt, flg)
 		}
 		return 0
-	case wmQuitTray:
+	case wmQuitTray, wmDoQuit:
 		_, _, _ = procPostQuitMessage.Call(0)
 		return 0
 	case wmCommand:
@@ -625,10 +777,10 @@ func Run(ctx context.Context, client *protocol.Client, onPairInput func(input st
 	tr := &trayRuntime{
 		client:      client,
 		onPairInput: onPairInput,
-		iconGray:    createColoredIcon(107, 114, 128),
-		iconBlue:    createColoredIcon(59, 130, 246),
-		iconAmber:   createColoredIcon(245, 158, 11),
-		iconEmerald: createColoredIcon(16, 185, 129),
+		iconGray:    createEchoStatusIcon(107, 114, 128),
+		iconBlue:    createEchoStatusIcon(59, 130, 246),
+		iconAmber:   createEchoStatusIcon(245, 158, 11),
+		iconEmerald: createEchoStatusIcon(16, 185, 129),
 	}
 	tbMsg, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(tbMsgName)))
 	tr.wmTaskbarCreated = uint32(tbMsg)

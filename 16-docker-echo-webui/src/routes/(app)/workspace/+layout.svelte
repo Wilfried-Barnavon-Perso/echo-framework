@@ -16,6 +16,7 @@
 	import { getPromptItems } from '$lib/apis/prompts';
 	import { getArchivedChatCount } from '$lib/apis/chats';
 	import { listEchoSkills, listEchoMetaArtifacts, listEchoVaultSecrets } from '$lib/apis/echo';
+	import { listEchoDesktopDevices } from '$lib/apis/echo/desktop';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Sidebar from '$lib/components/icons/Sidebar.svelte';
 	import SplitCreateButton from '$lib/components/common/SplitCreateButton.svelte';
@@ -45,11 +46,12 @@
 
 	const loadWorkspaceCounts = async () => {
 		const token = localStorage.token || '';
-		const [promptRes, skillRes, metaRes, vaultRes, archivedCount] = await Promise.all([
+		const [promptRes, skillRes, metaRes, vaultRes, desktopRes, archivedCount] = await Promise.all([
 			getPromptItems(token, null, null, null, null, null, 1).catch(() => null),
 			listEchoSkills(token).catch(() => null),
 			listEchoMetaArtifacts(token).catch(() => null),
 			listEchoVaultSecrets(token).catch(() => null),
+			listEchoDesktopDevices().catch(() => null),
 			getArchivedChatCount(token).catch(() => null)
 		]);
 
@@ -60,6 +62,7 @@
 			skills: Array.isArray(skillRes) ? skillRes.length : null,
 			metaArtifacts: metaRes?.total ?? (Array.isArray(metaRes?.items) ? metaRes.items.length : null),
 			vault: vaultRes?.count ?? (Array.isArray(vaultRes?.items) ? vaultRes.items.length : null),
+			desktop: Array.isArray(desktopRes) ? desktopRes.length : null,
 			archived: typeof archivedCount === 'number' ? archivedCount : null,
 			tools: null
 		});
@@ -125,7 +128,7 @@
 						<div
 							class="flex min-w-0 mr-1.5 items-center gap-0.5 md:gap-1 scrollbar-none overflow-x-auto w-fit text-center text-sm font-normal bg-transparent py-1 touch-auto pointer-events-auto"
 						>
-							<!-- [ECHO-V6-HOOK] 5 Onglets Souverains : Skills, Mémoire, Prompts, Coffre & Identité, Archives -->
+							<!-- [ECHO-V6-HOOK] 6 Onglets Souverains : Skills, Mémoire, Prompts, Coffre & Identité, Bureau distant, Archives -->
 							<a
 								draggable="false"
 								data-sveltekit-keepfocus
@@ -194,6 +197,24 @@
 								{#if $workspaceCounts?.vault !== null && $workspaceCounts?.vault !== undefined}
 									<span class="text-xs opacity-75 font-mono">
 										{formatCount($workspaceCounts.vault)}
+									</span>
+								{/if}
+							</a>
+
+							<a
+								draggable="false"
+								data-sveltekit-keepfocus
+								aria-current={activeWorkspaceSection === 'desktop' ? 'page' : null}
+								class="min-w-fit px-2 py-1 text-sm inline-flex items-center gap-1.5 {activeWorkspaceSection ===
+								'desktop'
+									? 'text-gray-900 dark:text-gray-100 font-semibold'
+									: 'text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-200'} transition select-none"
+								href="/workspace/desktop"
+							>
+								<span>{$i18n.t('echo.workspace.desktop')}</span>
+								{#if $workspaceCounts?.desktop !== null && $workspaceCounts?.desktop !== undefined}
+									<span class="text-xs opacity-75 font-mono">
+										{formatCount($workspaceCounts.desktop)}
 									</span>
 								{/if}
 							</a>

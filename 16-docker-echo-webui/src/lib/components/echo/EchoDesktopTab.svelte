@@ -3,11 +3,11 @@
 	import { getContext, onDestroy, onMount, tick } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
+	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import NativeDesktop from '$lib/components/chat/ChatTabs/NativeDesktop.svelte';
 	import EchoDesktopHeader from './EchoDesktopHeader.svelte';
-	import { showSettings } from '$lib/stores';
 	import { echoDesktopDevices, refreshEchoDesktopDevices } from '$lib/stores/echo';
 	import { getEchoToken } from '$lib/apis/echo';
 	import {
@@ -366,7 +366,7 @@
 	};
 
 	const openDesktopSettings = () => {
-		showSettings.set('desktop');
+		goto('/workspace/desktop');
 	};
 
 	onMount(async () => {

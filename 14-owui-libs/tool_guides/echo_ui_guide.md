@@ -1,7 +1,7 @@
 ---
 domain_id: echo_ui_guide
-version: 6.38.2.2
-updated_at: 2026-12-07
+version: 6.39.0.1
+updated_at: 2026-12-08
 name: Guide de l'Interface Utilisateur ECHO-UI (Navigation, Canaux, Vannes, Onglets & Réglages)
 description: Parcours pas-à-pas dans l'interface ECHO-UI (barre latérale, canaux multi-utilisateurs, Vannes, filtres, commandes slash, onglets latéraux, Espace de travail, Coffre, Réglages et Authentification LLM) pour guider directement L'Utilisateur.
 tools: []
@@ -106,14 +106,15 @@ Pour afficher le chat et un outil côte à côte, glisser un onglet vers un bord
 ---
 
 ## 6. `ESPACE DE TRAVAIL`, `RÉGLAGES` (DONT `AUTHENTIFICATION LLM`) & `PANNEAU D'ADMINISTRATION`
-- **`Espace de travail`** *(barre latérale gauche — 5 onglets)* :
+- **`Espace de travail`** *(barre latérale gauche — 6 onglets)* :
   1. **`Skills`** : **`Nouvelle compétence`**, **`Éditer`**, **`Supprimer`**.
   2. **`Mémoire`** : filtres **`Tout`**, **`Mes Préférences`**, **`Apprentissages`**, niveaux **`1 - Isolé`** à **`5 - Règle absolue`**, filtre **`★ Règles absolues (Niveau 5)`**, actions **`Nouvelle entrée`**, **`★ Règle absolue`**, **`Éditer`** et **`Supprimer`**.
   3. **`Prompts`** : **`Créer`**, **`Importer un JSON`**, **`Exporter en JSON`** (invocables ensuite via `/commande`).
   4. **`Coffre & Identité`** : stockage chiffré des secrets (aucun secret ne doit être collé dans le chat). Cartes disponibles : **`Corporate (Entreprises & BODACC)`** et **`Emplois & Carrières (Omnisearch)`** (`Clés optionnelles`), **`Google Workspace MCP (Résident)`**, **`Microsoft 365 MCP (Résident)`**, **`Serveurs MCP Distants (HTTP/SSE)`**, **`Serveurs MCP à la demande (npx / uvx)`** (arguments séparés par des espaces dans **`Arguments`**, secrets en couples **`Clé / Valeur`**), **`Serveurs SSH Distants`** (alias, hôte, port, utilisateur, mot de passe/passphrase et/ou clé privée + certificat OpenSSH optionnel), **`Secrets de Workflows n8n`** (**Identifiant court**, rôle, valeur secrète), ainsi que **`+ Secret personnalisé`**. En bas de la page, **`Modifier`** permet une mise à jour partielle en préservant tout champ secret laissé vide.
-  5. **`Archives`** : recherche dans les conversations archivées, ouvrir, désarchiver, supprimer, **`Désarchiver tout`** et **`Exporter`**.
-- **`Réglages`** *(Menu utilisateur → **`Réglages`**, ou `/settings` / `/reglages` — 10 onglets)* :
-  - **`Général`**, **`Interface utilisateur`** (incluant **`Autoriser l'emplacement de l'utilisateur`** et **`Activer la mise en file d'attente de message`**), **`Notifications`** (choix du son — **`Écho — Hey !`** par défaut — et **Cibles de notification** Webhooks), **`Raccourcis`**, **`Audio`**, **`Contrôles des données`** (incluant **`Conversations archivées → Ouvrir`** redirigeant vers **`Espace de travail → Archives`**), **`Compte`** (**`Genre grammatical`** et **`Icône ECHO`**), **`Bureau distant`** (téléchargement de l'agent Windows Go **`EchoDesktopAgent-Setup.exe`**, génération de code d'appairage jetable 15 min et gestion des postes appairés), **`À propos`**, et **`Authentification LLM`**.
+  5. **`Bureau distant`** : téléchargement de l'agent Windows Go **`EchoDesktopAgent-Setup.exe`**, génération de code d'appairage jetable 15 min (lien `echo-desktop://`, URL du serveur et code) et gestion des postes appairés.
+  6. **`Archives`** : recherche dans les conversations archivées, ouvrir, désarchiver, supprimer, **`Désarchiver tout`** et **`Exporter`**.
+- **`Réglages`** *(Menu utilisateur → **`Réglages`**, ou `/settings` / `/reglages` — 9 onglets)* :
+  - **`Général`**, **`Interface utilisateur`** (incluant **`Autoriser l'emplacement de l'utilisateur`** et **`Activer la mise en file d'attente de message`**), **`Notifications`** (choix du son — **`Écho — Hey !`** par défaut — et **Cibles de notification** Webhooks), **`Raccourcis`**, **`Audio`**, **`Contrôles des données`** (incluant **`Conversations archivées → Ouvrir`** redirigeant vers **`Espace de travail → Archives`**), **`Compte`** (**`Genre grammatical`** et **`Icône ECHO`**), **`À propos`**, et **`Authentification LLM`**.
   - **`Authentification LLM`** *(section **`Profil`**)* :
     - **Connexion Google OAuth2** : 1) cliquer sur **`Connecter avec Google (OAuth2)`** ; 2) exécuter sur son poste la commande SSH affichée et saisir le **`Mot de passe temporaire`** jusqu'à l'affichage de **`Tunnel SSH connecté`** ; 3) cliquer sur **`Ouvrir l'autorisation Google`** et valider dans le navigateur.
     - **Clés API Google AI Studio** : renseigner **`Clé API Primaire`** (et **`Clé API Secondaire`** optionnelle), puis cliquer sur **`Enregistrer`**.

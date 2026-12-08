@@ -209,12 +209,7 @@ func deleteRegKeyIgnoreMissing(path string) {
 	}
 }
 
-// UninstallSelf arrête l'instance active, purge les clés registre/fichiers et planifie la suppression du dossier.
-func UninstallSelf() error {
-	if SendQuitToRunningInstance() {
-		time.Sleep(500 * time.Millisecond)
-	}
-
+func uninstallCore() error {
 	_ = SetAutoStart(false)
 	deleteRegKeyIgnoreMissing(regUninstallPath)
 	deleteRegKeyIgnoreMissing(regProtocolCmdPath)
@@ -229,8 +224,21 @@ func UninstallSelf() error {
 	_ = os.Remove(config.IPCFilePath())
 
 	installDir := config.InstallDir()
-	cmdLine := fmt.Sprintf(`ping -n 3 127.0.0.1 >NUL & rmdir /S /Q "%s"`, installDir)
+	cmdLine := fmt.Sprintf(`ping -n 4 127.0.0.1 >NUL & rmdir /S /Q "%s"`, installDir)
 	cmd := exec.Command("cmd.exe", "/C", cmdLine)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	return cmd.Start()
+}
+
+// UninstallSelf arrête l'instance active, purge les clés registre/fichiers et planifie la suppression du dossier.
+func UninstallSelf() error {
+	if SendQuitToRunningInstance() {
+		time.Sleep(500 * time.Millisecond)
+	}
+	return uninstallCore()
+}
+
+// UninstallFromRunningInstance purge les clés registre/fichiers et planifie la suppression du dossier depuis l'instance active.
+func UninstallFromRunningInstance() error {
+	return uninstallCore()
 }

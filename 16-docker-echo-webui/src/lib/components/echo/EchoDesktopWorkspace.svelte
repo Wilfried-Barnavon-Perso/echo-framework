@@ -3,12 +3,13 @@
 	import { onDestroy, onMount, getContext } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
+	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
-	import UserSettingField from './UserSettingField.svelte';
-	import UserSettingSection from './UserSettingSection.svelte';
-	import { chatId, showSettings } from '$lib/stores';
+	import UserSettingField from '$lib/components/chat/Settings/UserSettingField.svelte';
+	import UserSettingSection from '$lib/components/chat/Settings/UserSettingSection.svelte';
+	import { chatId, workspaceCounts } from '$lib/stores';
 	import {
 		echoDesktopDevices,
 		echoTabOpenRequest,
@@ -103,6 +104,25 @@
 		remainingSec = 0;
 	}
 
+	$: if (!loading) {
+		workspaceCounts.update((counts) => ({
+			...counts,
+			desktop: $echoDesktopDevices.length
+		}));
+	}
+
+	const copyToClipboard = async (value: string | null | undefined, successKey: string) => {
+		if (!value) return;
+		try {
+			await navigator.clipboard.writeText(value);
+			toast.success($i18n.t(successKey));
+		} catch (reason) {
+			toast.error(
+				reason instanceof Error ? reason.message : $i18n.t('echo.api.default_error')
+			);
+		}
+	};
+
 	const loadClientInfo = async () => {
 		try {
 			clientInfo = await getEchoDesktopClientInfo();
@@ -157,17 +177,8 @@
 		}
 	};
 
-	const handleCopySha256 = async () => {
-		if (!clientInfo?.sha256) return;
-		try {
-			await navigator.clipboard.writeText(clientInfo.sha256);
-			toast.success($i18n.t('echo.desktop.sha256_copied'));
-		} catch (reason) {
-			toast.error(
-				reason instanceof Error ? reason.message : $i18n.t('echo.api.default_error')
-			);
-		}
-	};
+	const handleCopySha256 = () =>
+		copyToClipboard(clientInfo?.sha256, 'echo.desktop.sha256_copied');
 
 	const handleGeneratePairing = async () => {
 		if (generatingPair) return;
@@ -186,17 +197,8 @@
 		}
 	};
 
-	const handleCopyPairingCode = async () => {
-		if (!activePairing?.pairing_code) return;
-		try {
-			await navigator.clipboard.writeText(activePairing.pairing_code);
-			toast.success($i18n.t('echo.desktop.code_copied'));
-		} catch (reason) {
-			toast.error(
-				reason instanceof Error ? reason.message : $i18n.t('echo.api.default_error')
-			);
-		}
-	};
+	const handleCopyPairingCode = () =>
+		copyToClipboard(activePairing?.pairing_code, 'echo.desktop.code_copied');
 
 	const handleRefreshDevices = async () => {
 		if (refreshingDevices) return;
@@ -240,13 +242,14 @@
 		}
 	};
 
-	const handleOpenTab = (dev: EchoDesktopDevice) => {
-		showSettings.set(false);
+	const handleOpenTab = async (dev: EchoDesktopDevice) => {
+		const targetChatId = $chatId || '';
 		echoTabOpenRequest.set({
-			chatId: $chatId || '',
+			chatId: targetChatId,
 			kind: 'echo-desktop',
 			payload: { deviceId: dev.device_id, name: dev.name }
 		});
+		await goto(targetChatId ? `/c/${targetChatId}` : '/');
 	};
 
 	const requestRevoke = (dev: EchoDesktopDevice) => {
@@ -290,7 +293,7 @@
 	});
 </script>
 
-<div id="tab-desktop" class="flex h-full flex-col text-sm">
+<div id="workspace-desktop" class="mx-auto flex w-full max-w-5xl flex-col py-3 pb-8 text-sm">
 	<div class="mb-3 flex shrink-0 items-start justify-between gap-3">
 		<div>
 			<div class="text-sm font-semibold text-gray-900 dark:text-gray-100">
@@ -302,7 +305,7 @@
 		</div>
 	</div>
 
-	<div class="flex-1 min-h-0 w-full overflow-y-auto scrollbar-hover pr-1.5">
+	<div class="w-full">
 		{#if loading}
 			<div class="flex h-40 items-center justify-center">
 				<Spinner className="size-5" />
@@ -461,6 +464,41 @@
 								>
 									{$i18n.t('echo.desktop.pair_open_uri_btn')}
 								</a>
+								<button
+									type="button"
+									on:click={() =>
+										copyToClipboard(
+											activePairing?.pair_uri,
+											'echo.desktop.pair_uri_copied'
+										)}
+									class={secondaryBtnClass}
+								>
+									{$i18n.t('echo.desktop.pair_copy_uri')}
+								</button>
+							</div>
+
+							<div class="flex flex-col gap-1">
+								<span class="text-[11px] text-blue-800/80 dark:text-blue-200/80">
+									{$i18n.t('echo.desktop.pair_url_label')}
+								</span>
+								<div class="flex items-center gap-2">
+									<code
+										class="flex-1 select-all truncate rounded-md border border-blue-500/20 bg-white/80 px-2 py-1 font-mono text-xs text-blue-950 dark:bg-black/30 dark:text-blue-100"
+									>
+										{activePairing.exchange_url}
+									</code>
+									<button
+										type="button"
+										on:click={() =>
+											copyToClipboard(
+												activePairing?.exchange_url,
+												'echo.desktop.pair_url_copied'
+											)}
+										class={secondaryBtnClass}
+									>
+										{$i18n.t('echo.desktop.copy_url_btn')}
+									</button>
+								</div>
 							</div>
 
 							<div class="flex flex-col gap-1">

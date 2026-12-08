@@ -33,3 +33,8 @@ func IsAutoStartEnabled() bool {
 func UninstallSelf() error {
 	return errInstallerWindowsOnly
 }
+
+// UninstallFromRunningInstance est sans effet hors Windows.
+func UninstallFromRunningInstance() error {
+	return nil
+}

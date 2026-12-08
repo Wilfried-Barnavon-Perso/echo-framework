@@ -1,7 +1,7 @@
 ---
 domain_id: remote_desktop
-version: 6.38.2.1
-updated_at: 2026-12-07
+version: 6.39.0.1
+updated_at: 2026-12-08
 name: Bureau Distant Souverain Windows (Observation & Pilotage)
 description: Supervision visuelle/audio et pilotage d'un poste Windows appairé via list_desktop_devices, open_desktop_ui et delegate_desktop_agent.
 tools: [list_desktop_devices, open_desktop_ui, delegate_desktop_agent]
@@ -14,7 +14,7 @@ keywords: [desktop, bureau, distant, remote, pc, windows, ecran, screen, souris,
 1. **`private`** (défaut à chaque connexion) : Aucune lecture d'écran, capture audio ni action de contrôle n'est autorisée pour Le Modèle.
 2. **`observe`** (lecture seule) : Autorise `desktop_screenshot` (avec zoom HD optionnel), `desktop_list_monitors`, `desktop_select_monitor` et `desktop_capture_audio`. Toute action motrice (souris, clavier, presse-papiers) est bloquée.
 3. **`control`** (lecture + écriture) : Autorise en plus `desktop_click`, `desktop_move`, `desktop_drag`, `desktop_type_text`, `desktop_press_key`, `desktop_scroll`, `desktop_wait` et `desktop_clipboard_write`.
-4. **Souveraineté Humaine Absolue** : Il est **ABSOLUMENT INTERDIT** au Modèle ou à tout Sous-Agent de modifier le mode d'un poste distant. Seul L'Utilisateur peut basculer entre `private`, `observe` et `control` depuis **ECHO-UI** (onglet **`Bureau distant`** ou **`Réglages → Bureau distant`**) ou via le **Tray Windows** (**`Ctrl+Alt+Shift+P`**).
+4. **Souveraineté Humaine Absolue** : Il est **ABSOLUMENT INTERDIT** au Modèle ou à tout Sous-Agent de modifier le mode d'un poste distant. Seul L'Utilisateur peut basculer entre `private`, `observe` et `control` depuis **ECHO-UI** (onglet **`Bureau distant`** ou **`Espace de travail → Bureau distant`**) ou via le **Tray Windows** (**`Ctrl+Alt+Shift+P`**).
 
 ---
 
