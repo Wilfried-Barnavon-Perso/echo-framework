@@ -62,3 +62,75 @@ func TestCropNormalizedResizeAndEncodeJPEG(t *testing.T) {
 		t.Fatalf("invalid JPEG magic bytes")
 	}
 }
+
+func TestResolveDXGIOutputIndexMatchHelper(t *testing.T) {
+	// Mono-écran
+	single := []dxgiOutputInfo{
+		{Index: 0, Name: `\\.\DISPLAY1`, Left: 0, Top: 0, Width: 1920, Height: 1080},
+	}
+	idx, ok := matchDXGIOutput(MonitorInfo{
+		Name:   `\\.\DISPLAY1`,
+		Left:   0,
+		Top:    0,
+		Width:  1920,
+		Height: 1080,
+	}, single)
+	if !ok || idx != 0 {
+		t.Fatalf("single monitor: expected (0, true), got (%d, %v)", idx, ok)
+	}
+
+	// Multi-écran réordonné : correspondance exacte par géométrie même si le nom diffère
+	reordered := []dxgiOutputInfo{
+		{Index: 0, Name: `\\.\DISPLAY2`, Left: -1920, Top: 0, Width: 1920, Height: 1080},
+		{Index: 1, Name: `\\.\DISPLAY1`, Left: 0, Top: 0, Width: 2560, Height: 1440},
+	}
+	idx, ok = matchDXGIOutput(MonitorInfo{
+		Name:   `\\.\DISPLAY9`,
+		Left:   -1920,
+		Top:    0,
+		Width:  1920,
+		Height: 1080,
+	}, reordered)
+	if !ok || idx != 0 {
+		t.Fatalf("reordered geometry: expected (0, true), got (%d, %v)", idx, ok)
+	}
+
+	// Repli par nom insensible à la casse lorsque la géométrie ne correspond pas
+	idx, ok = matchDXGIOutput(MonitorInfo{
+		Name:   `\\.\display1`,
+		Left:   0,
+		Top:    0,
+		Width:  1280,
+		Height: 720,
+	}, reordered)
+	if !ok || idx != 1 {
+		t.Fatalf("name fallback: expected (1, true), got (%d, %v)", idx, ok)
+	}
+
+	// Écran absent / sur adaptateur secondaire
+	idx, ok = matchDXGIOutput(MonitorInfo{
+		Name:   `\\.\DISPLAY3`,
+		Left:   2560,
+		Top:    0,
+		Width:  1920,
+		Height: 1080,
+	}, reordered)
+	if ok || idx != 0 {
+		t.Fatalf("absent monitor: expected (0, false), got (%d, %v)", idx, ok)
+	}
+}
+
+func TestResolveDXGIOutputIndexHostSmoke(t *testing.T) {
+	monitors, err := ListMonitors()
+	if err != nil {
+		// Hors Windows ou environnement headless sans moniteurs GDI
+		idx, ok := ResolveDXGIOutputIndex(MonitorInfo{Name: `\\.\DISPLAY1`, Width: 1920, Height: 1080})
+		if ok || idx != 0 {
+			t.Fatalf("expected (0, false) when ListMonitors fails, got (%d, %v)", idx, ok)
+		}
+		return
+	}
+	for _, mon := range monitors {
+		_, _ = ResolveDXGIOutputIndex(mon)
+	}
+}

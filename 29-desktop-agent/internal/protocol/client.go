@@ -65,6 +65,17 @@ type bgraVideoStreamer interface {
 	PushFrameBGRA(bgra []byte, w, h int, forceFull bool, changed bool) ([]byte, string, error)
 }
 
+type ddaGrabSession interface {
+	Done() <-chan struct{}
+	HasOutput() bool
+	Close()
+}
+
+type ddaGrabCapable interface {
+	ResolveDXGIOutputIndex(mon capture.MonitorInfo) (int, bool)
+	StartDDAGrab(outputIdx, width, height int, encoder string, fps int, onFrame func(packet []byte, isKey bool)) (ddaGrabSession, error)
+}
+
 // AudioStream abstrait une session de capture audio temps réel.
 type AudioStream interface {
 	Stop()
@@ -127,6 +138,14 @@ func (b *realBackend) CaptureMonitor(mon capture.MonitorInfo, drawCursor bool) (
 
 func (b *realBackend) NewStreamCapturer() *capture.StreamCapturer {
 	return capture.NewStreamCapturer()
+}
+
+func (b *realBackend) ResolveDXGIOutputIndex(mon capture.MonitorInfo) (int, bool) {
+	return capture.ResolveDXGIOutputIndex(mon)
+}
+
+func (b *realBackend) StartDDAGrab(outputIdx, width, height int, encoder string, fps int, onFrame func(packet []byte, isKey bool)) (ddaGrabSession, error) {
+	return video.StartFFmpegDDAGrab(outputIdx, width, height, encoder, fps, onFrame)
 }
 
 func (b *realBackend) DetectEncoders() []string {
@@ -995,10 +1014,34 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 	encs := append([]string(nil), c.encoders...)
 	c.mu.Unlock()
 
+	ddaEncoder := ""
+	for _, e := range encs {
+		if e == "jpeg" {
+			break
+		}
+		if video.SupportsDDAGrabZeroCopy(e) {
+			ddaEncoder = e
+			break
+		}
+	}
+
 	go func() {
 		defer close(vs.doneStream)
 
-		streamer := c.backend.NewVideoStreamer(encs, preferH264, func(pkt []byte, _ bool) {
+		if preferH264 && ddaEncoder != "" && !c.isSessionLocked() {
+			if ddaBackend, ok := c.backend.(ddaGrabCapable); ok {
+				c.runDDAGrabLoop(vCtx, conn, vs, ddaBackend, ddaEncoder)
+			}
+		}
+		if vCtx.Err() != nil {
+			return
+		}
+
+		vs.mu.Lock()
+		curPreferH264 := vs.preferH264
+		vs.mu.Unlock()
+
+		streamer := c.backend.NewVideoStreamer(encs, curPreferH264, func(pkt []byte, _ bool) {
 			if vCtx.Err() != nil {
 				return
 			}
@@ -1145,6 +1188,144 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 			}
 		}
 	}()
+}
+
+func (c *Client) runDDAGrabLoop(vCtx context.Context, conn *wsConn, vs *videoCtrlState, ddaBackend ddaGrabCapable, ddaEncoder string) {
+	paceTimer := time.NewTimer(time.Hour)
+	stopAndDrainTimer(paceTimer)
+	defer paceTimer.Stop()
+
+	retries := 0
+	for {
+		if vCtx.Err() != nil || c.isSessionLocked() {
+			return
+		}
+
+		vs.mu.Lock()
+		preferH264 := vs.preferH264
+		credit := vs.credit
+		curFPS := config.ClampLiveFPS(vs.fps)
+		vs.forceKey = false
+		vs.mu.Unlock()
+
+		if !preferH264 {
+			return
+		}
+
+		if credit <= 0 {
+			resetTimer(paceTimer, 4000*time.Millisecond)
+			select {
+			case <-vCtx.Done():
+				stopAndDrainTimer(paceTimer)
+				return
+			case <-vs.ackWakeCh:
+				stopAndDrainTimer(paceTimer)
+				continue
+			case <-paceTimer.C:
+				vs.mu.Lock()
+				if vs.credit < config.LiveMaxWindow {
+					vs.credit = config.LiveMaxWindow
+				}
+				vs.mu.Unlock()
+				continue
+			}
+		}
+
+		mon := c.currentMonitor()
+		outIdx, ok := ddaBackend.ResolveDXGIOutputIndex(mon)
+		if !ok {
+			return
+		}
+
+		var droppedDelta bool
+		var needKeyAfterDrain bool
+
+		onFrame := func(pkt []byte, isKey bool) {
+			if vCtx.Err() != nil {
+				return
+			}
+			vs.mu.Lock()
+			if droppedDelta {
+				if !isKey || vs.credit <= 0 {
+					vs.mu.Unlock()
+					return
+				}
+				droppedDelta = false
+				needKeyAfterDrain = false
+			} else if vs.credit <= 0 {
+				droppedDelta = true
+				needKeyAfterDrain = true
+				vs.mu.Unlock()
+				return
+			}
+			vs.mu.Unlock()
+
+			if err := conn.WriteBinary(pkt); err == nil {
+				vs.mu.Lock()
+				if vs.credit > 0 {
+					vs.credit--
+				}
+				vs.mu.Unlock()
+			}
+		}
+
+		ddaSess, err := ddaBackend.StartDDAGrab(outIdx, mon.Width, mon.Height, ddaEncoder, curFPS, onFrame)
+		if err != nil {
+			return
+		}
+
+		c.mu.Lock()
+		c.activeEnc = ddaEncoder + "+dda"
+		c.mu.Unlock()
+		c.sendStateSync("remote")
+		c.notifyStatus()
+
+	sessionWatch:
+		for {
+			select {
+			case <-vCtx.Done():
+				ddaSess.Close()
+				return
+			case <-vs.ackWakeCh:
+				vs.mu.Lock()
+				if needKeyAfterDrain && vs.credit > 0 {
+					vs.forceKey = true
+					needKeyAfterDrain = false
+				}
+				stillPrefer := vs.preferH264
+				wantKey := vs.forceKey
+				latestFPS := config.ClampLiveFPS(vs.fps)
+				vs.mu.Unlock()
+
+				if !stillPrefer || c.isSessionLocked() {
+					ddaSess.Close()
+					return
+				}
+				if wantKey || latestFPS != curFPS || c.currentMonitor().ID != mon.ID {
+					ddaSess.Close()
+					break sessionWatch
+				}
+			case <-ddaSess.Done():
+				hadOutput := ddaSess.HasOutput()
+				ddaSess.Close()
+				if !hadOutput || retries >= 1 {
+					return
+				}
+				retries++
+				resetTimer(paceTimer, 250*time.Millisecond)
+				select {
+				case <-vCtx.Done():
+					stopAndDrainTimer(paceTimer)
+					return
+				case <-paceTimer.C:
+				}
+				if c.isSessionLocked() {
+					return
+				}
+				break sessionWatch
+			}
+		}
+	}
 }
 
 func (c *Client) stopVideoStream() {

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"echo-desktop-agent/internal/config"
@@ -24,41 +25,73 @@ const (
 	h264FlushDelay   = 3 * time.Millisecond
 )
 
-var h264Candidates = []string{"h264_nvenc", "h264_qsv", "h264_amf", "libx264"}
+var h264Candidates = []string{"h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"}
 
 // DetectEncoders teste les encodeurs H.264 disponibles via ffmpeg et inclut toujours "jpeg".
 func DetectEncoders() []string {
 	var encoders []string
 	ffmpegPath, err := ffmpegbin.FindFFmpeg()
 	if err == nil && ffmpegPath != "" {
+		firstH264 := ""
 		for _, enc := range h264Candidates {
 			if probeFFmpegEncoder(ffmpegPath, enc) {
 				encoders = append(encoders, enc)
+				firstH264 = enc
 				break
 			}
+		}
+		if firstH264 != "" && firstH264 != "libx264" && probeFFmpegEncoder(ffmpegPath, "libx264") {
+			encoders = append(encoders, "libx264")
 		}
 	}
 	encoders = append(encoders, "jpeg")
 	return encoders
 }
 
+func appendH264EncoderArgs(args []string, encoder string, d3d11ZeroCopy bool) []string {
+	switch encoder {
+	case "h264_nvenc":
+		args = append(args, "-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-profile:v", "main", "-rc-lookahead", "0", "-spatial-aq", "0")
+		if !d3d11ZeroCopy {
+			args = append(args, "-pix_fmt", "nv12")
+		}
+		args = append(args, "-aud", "1")
+	case "h264_qsv":
+		args = append(args, "-c:v", "h264_qsv", "-preset", "veryfast", "-look_ahead", "0", "-pix_fmt", "nv12", "-aud", "1")
+	case "h264_amf":
+		args = append(args, "-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed", "-profile:v", "main")
+		if !d3d11ZeroCopy {
+			args = append(args, "-pix_fmt", "nv12")
+		}
+		args = append(args, "-aud", "1")
+	case "h264_mf":
+		args = append(args, "-c:v", "h264_mf", "-hw_encoding", "1", "-scenario", "display_remoting", "-rate_control", "cbr", "-pix_fmt", "nv12")
+	default:
+		args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-aud", "1")
+	}
+	return args
+}
+
+// SupportsDDAGrabZeroCopy indique si l'encodeur accepte les surfaces D3D11 directes de ddagrab.
+func SupportsDDAGrabZeroCopy(encoder string) bool {
+	return encoder == "h264_nvenc" || encoder == "h264_amf"
+}
+
 func probeFFmpegEncoder(ffmpegPath, encoder string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(
-		ctx,
-		ffmpegPath,
+	args := []string{
 		"-hide_banner",
 		"-loglevel", "error",
 		"-f", "lavfi",
-		"-i", "color=black:s=64x64:d=0.04",
+		"-i", "color=black:s=256x256:d=0.04",
 		"-frames:v", "1",
-		"-c:v", encoder,
-		"-pix_fmt", "yuv420p",
-		"-f", "null",
-		"-",
-	)
+	}
+	args = appendH264EncoderArgs(args, encoder, false)
+	args = append(args, "-f", "null", "-")
+
+	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
 	configureHiddenCmd(cmd)
 	return cmd.Run() == nil
 }
@@ -70,16 +103,17 @@ type FFmpegH264Session struct {
 	encoder string
 	onFrame func(packet []byte, isKey bool)
 
-	mu      sync.Mutex
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	closed  bool
-	sps     []byte
-	pps     []byte
-	rowBuf  []byte
-	doneCh  chan struct{}
-	cancel  context.CancelFunc
-	failed  bool
+	mu        sync.Mutex
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	closed    bool
+	sps       []byte
+	pps       []byte
+	rowBuf    []byte
+	doneCh    chan struct{}
+	cancel    context.CancelFunc
+	failed    bool
+	hasOutput atomic.Bool
 }
 
 func buildH264FFmpegArgs(w, h int, encoder string) []string {
@@ -101,24 +135,41 @@ func buildH264FFmpegArgsWithFormat(w, h int, encoder, pixFmt string, fps int) []
 		"-i", "pipe:0",
 		"-an",
 	}
-	switch encoder {
-	case "h264_nvenc":
-		args = append(args, "-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull", "-zerolatency", "1")
-	case "h264_qsv":
-		args = append(args, "-c:v", "h264_qsv", "-preset", "veryfast", "-look_ahead", "0")
-	case "h264_amf":
-		args = append(args, "-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed")
-	default:
-		args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", "baseline")
-	}
+	args = appendH264EncoderArgs(args, encoder, false)
 	args = append(args,
 		"-b:v", "6M",
 		"-maxrate", "8M",
 		"-bufsize", "4M",
-		"-pix_fmt", "yuv420p",
 		"-bf", "0",
 		"-g", strconv.Itoa(fps*2),
-		"-aud", "1",
+		"-flush_packets", "1",
+		"-f", "h264",
+		"pipe:1",
+	)
+	return args
+}
+
+func buildDDAGrabFFmpegArgs(outputIdx, w, h int, encoder string, fps int) []string {
+	fps = config.ClampLiveFPS(fps)
+	ew := w &^ 1
+	eh := h &^ 1
+	filter := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%d:draw_mouse=1:dup_frames=0", outputIdx, fps)
+	if ew != w || eh != h {
+		filter += fmt.Sprintf(":video_size=%dx%d", ew, eh)
+	}
+	args := []string{
+		"-hide_banner",
+		"-loglevel", "error",
+		"-filter_complex", filter,
+		"-an",
+	}
+	args = appendH264EncoderArgs(args, encoder, true)
+	args = append(args,
+		"-b:v", "6M",
+		"-maxrate", "8M",
+		"-bufsize", "4M",
+		"-bf", "0",
+		"-g", strconv.Itoa(fps*2),
 		"-flush_packets", "1",
 		"-f", "h264",
 		"pipe:1",
@@ -143,7 +194,7 @@ func StartFFmpegH264WithFormat(width, height int, encoder, pixFmt string, fps in
 		return nil, fmt.Errorf("ffmpeg not found: %w", err)
 	}
 	switch encoder {
-	case "h264_nvenc", "h264_qsv", "h264_amf":
+	case "h264_nvenc", "h264_qsv", "h264_amf", "h264_mf":
 	default:
 		encoder = "libx264"
 	}
@@ -191,6 +242,72 @@ func StartFFmpegH264WithFormat(width, height int, encoder, pixFmt string, fps in
 		close(sess.doneCh)
 	}()
 	return sess, nil
+}
+
+// StartFFmpegDDAGrab démarre une session ffmpeg zero-copy via ddagrab sur l'output DXGI indiqué.
+func StartFFmpegDDAGrab(outputIdx, width, height int, encoder string, fps int, onFrame func(packet []byte, isKey bool)) (*FFmpegH264Session, error) {
+	if outputIdx < 0 {
+		return nil, fmt.Errorf("invalid DXGI output index: %d", outputIdx)
+	}
+	ew := width &^ 1
+	eh := height &^ 1
+	if ew < 2 || eh < 2 {
+		return nil, errors.New("invalid H.264 video dimensions")
+	}
+	if !SupportsDDAGrabZeroCopy(encoder) {
+		return nil, fmt.Errorf("encoder %q does not support ddagrab zero-copy", encoder)
+	}
+	ffmpegPath, err := ffmpegbin.FindFFmpeg()
+	if err != nil {
+		return nil, fmt.Errorf("ffmpeg not found: %w", err)
+	}
+
+	args := buildDDAGrabFFmpegArgs(outputIdx, width, height, encoder, fps)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
+	configureHiddenCmd(cmd)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return nil, err
+	}
+
+	sess := &FFmpegH264Session{
+		width:   ew,
+		height:  eh,
+		encoder: encoder,
+		onFrame: onFrame,
+		cmd:     cmd,
+		doneCh:  make(chan struct{}),
+		cancel:  cancel,
+	}
+
+	go sess.readLoop(stdout)
+	go func() {
+		_ = cmd.Wait()
+		sess.mu.Lock()
+		sess.failed = true
+		sess.mu.Unlock()
+		close(sess.doneCh)
+	}()
+	return sess, nil
+}
+
+// Done retourne un canal fermé à la terminaison du processus ffmpeg.
+func (s *FFmpegH264Session) Done() <-chan struct{} {
+	return s.doneCh
+}
+
+// HasOutput indique si au moins une unité d'accès H.264 a déjà été émise.
+func (s *FFmpegH264Session) HasOutput() bool {
+	return s.hasOutput.Load()
 }
 
 func (s *FFmpegH264Session) IsFailed() bool {
@@ -355,6 +472,7 @@ func (s *FFmpegH264Session) emitAccessUnit(au []byte) {
 		avccCfg = nil
 	}
 	pkt := PackH264Frame(uint16(s.width), uint16(s.height), avccCfg, avccPayload)
+	s.hasOutput.Store(true)
 	if s.onFrame != nil {
 		s.onFrame(pkt, isKey)
 	}
@@ -453,7 +571,8 @@ func (s *FFmpegH264Session) readLoop(stdout io.ReadCloser) {
 type StreamEncoder struct {
 	mu           sync.Mutex
 	encoders     []string
-	h264Enc      string
+	h264Encoders []string
+	h264Idx      int
 	preferH264   bool
 	activeEnc    string
 	fps          int
@@ -470,26 +589,45 @@ func NewStreamEncoder(encoders []string, preferH264 bool, onH264Packet func(pack
 	if len(encoders) == 0 {
 		encoders = []string{"jpeg"}
 	}
-	var h264Enc string
+	var h264Encoders []string
+	seen := make(map[string]bool, len(encoders))
 	for _, enc := range encoders {
-		if enc != "jpeg" {
-			h264Enc = enc
-			break
+		if enc != "" && enc != "jpeg" && !seen[enc] {
+			seen[enc] = true
+			h264Encoders = append(h264Encoders, enc)
 		}
 	}
+	hasH264 := len(h264Encoders) > 0
 	active := "jpeg"
-	if preferH264 && h264Enc != "" {
-		active = h264Enc
+	if preferH264 && hasH264 {
+		active = h264Encoders[0]
 	}
 	return &StreamEncoder{
 		encoders:     append([]string(nil), encoders...),
-		h264Enc:      h264Enc,
-		preferH264:   preferH264 && h264Enc != "",
+		h264Encoders: h264Encoders,
+		preferH264:   preferH264 && hasH264,
 		activeEnc:    active,
 		fps:          config.LiveDefaultFPS,
 		dirty:        NewDirtyRectEncoder(),
 		onH264Packet: onH264Packet,
 	}
+}
+
+// PrimaryH264Encoder retourne le premier encodeur H.264 configuré ou "".
+func (se *StreamEncoder) PrimaryH264Encoder() string {
+	se.mu.Lock()
+	defer se.mu.Unlock()
+	if len(se.h264Encoders) == 0 {
+		return ""
+	}
+	return se.h264Encoders[0]
+}
+
+func (se *StreamEncoder) currentH264EncoderLocked() string {
+	if se.h264Idx < 0 || se.h264Idx >= len(se.h264Encoders) {
+		return ""
+	}
+	return se.h264Encoders[se.h264Idx]
 }
 
 // SetFPS met à jour le framerate cible (clampé) et réinitialise la session H.264 uniquement si le FPS change.
@@ -519,7 +657,8 @@ func (se *StreamEncoder) ActiveEncoder() string {
 // SetPreferH264 active ou désactive H.264 à chaud (repli instantané vers JPEG si false).
 func (se *StreamEncoder) SetPreferH264(prefer bool) {
 	se.mu.Lock()
-	want := prefer && se.h264Enc != ""
+	curEnc := se.currentH264EncoderLocked()
+	want := prefer && curEnc != ""
 	changed := se.preferH264 != want
 	se.preferH264 = want
 	if !want {
@@ -533,7 +672,7 @@ func (se *StreamEncoder) SetPreferH264(prefer bool) {
 			return
 		}
 	} else if changed {
-		se.activeEnc = se.h264Enc
+		se.activeEnc = curEnc
 	}
 	se.mu.Unlock()
 	if changed {
@@ -554,7 +693,7 @@ func (se *StreamEncoder) ForceKeyframe() {
 }
 
 func (se *StreamEncoder) ensureH264SessionLocked(w, h int, pixFmt string, forceFull bool) (*FFmpegH264Session, string, bool) {
-	if !se.preferH264 || se.h264Enc == "" || w < 2 || h < 2 {
+	if !se.preferH264 || se.currentH264EncoderLocked() == "" || w < 2 || h < 2 {
 		return nil, "jpeg", false
 	}
 	if forceFull && se.h264Sess != nil {
@@ -567,17 +706,25 @@ func (se *StreamEncoder) ensureH264SessionLocked(w, h int, pixFmt string, forceF
 	}
 	if se.h264Sess == nil {
 		fps := config.ClampLiveFPS(se.fps)
-		sess, err := StartFFmpegH264WithFormat(w, h, se.h264Enc, pixFmt, fps, se.onH264Packet)
-		if err != nil {
+		for se.h264Idx < len(se.h264Encoders) {
+			enc := se.h264Encoders[se.h264Idx]
+			sess, err := StartFFmpegH264WithFormat(w, h, enc, pixFmt, fps, se.onH264Packet)
+			if err != nil {
+				se.h264Idx++
+				continue
+			}
+			se.h264Sess = sess
+			se.h264W = w
+			se.h264H = h
+			se.h264PixFmt = pixFmt
+			se.activeEnc = enc
+			break
+		}
+		if se.h264Sess == nil {
 			se.preferH264 = false
 			se.activeEnc = "jpeg"
 			return nil, "jpeg", false
 		}
-		se.h264Sess = sess
-		se.h264W = w
-		se.h264H = h
-		se.h264PixFmt = pixFmt
-		se.activeEnc = se.h264Enc
 	}
 	return se.h264Sess, se.activeEnc, true
 }
@@ -587,10 +734,20 @@ func (se *StreamEncoder) fallbackFromFailedH264(sess *FFmpegH264Session) {
 	if se.h264Sess == sess {
 		se.h264Sess = nil
 	}
-	se.preferH264 = false
-	se.activeEnc = "jpeg"
+	if se.h264Idx < len(se.h264Encoders) {
+		se.h264Idx++
+	}
+	if next := se.currentH264EncoderLocked(); next != "" {
+		se.preferH264 = true
+		se.activeEnc = next
+	} else {
+		se.preferH264 = false
+		se.activeEnc = "jpeg"
+	}
 	se.mu.Unlock()
-	sess.Close()
+	if sess != nil {
+		sess.Close()
+	}
 	se.dirty.Reset()
 }
 
@@ -616,20 +773,33 @@ func (se *StreamEncoder) PushFrame(img *image.RGBA, forceFull bool) ([]byte, str
 	w := b.Dx() &^ 1
 	h := b.Dy() &^ 1
 
-	se.mu.Lock()
-	if sess, encName, ok := se.ensureH264SessionLocked(w, h, "rgba", forceFull); ok && sess != nil {
+	fellBack := false
+	for {
+		se.mu.Lock()
+		sess, encName, ok := se.ensureH264SessionLocked(w, h, "rgba", forceFull)
+		if !ok || sess == nil {
+			se.activeEnc = "jpeg"
+			se.mu.Unlock()
+			break
+		}
 		se.mu.Unlock()
+
 		if err := sess.WriteFrame(img); err == nil {
 			return nil, encName, nil
 		}
 		se.fallbackFromFailedH264(sess)
-		pkt, _, err := se.dirty.Encode(img, true)
-		return pkt, "jpeg", err
-	}
-	se.activeEnc = "jpeg"
-	se.mu.Unlock()
+		fellBack = true
 
-	pkt, _, err := se.dirty.Encode(img, forceFull)
+		se.mu.Lock()
+		retry := se.preferH264 && se.currentH264EncoderLocked() != ""
+		se.mu.Unlock()
+		if !retry {
+			break
+		}
+		forceFull = true
+	}
+
+	pkt, _, err := se.dirty.Encode(img, forceFull || fellBack)
 	return pkt, "jpeg", err
 }
 
@@ -641,32 +811,47 @@ func (se *StreamEncoder) PushFrameBGRA(bgra []byte, w, h int, forceFull bool, ch
 	ew := w &^ 1
 	eh := h &^ 1
 
-	se.mu.Lock()
-	if se.preferH264 && se.h264Enc != "" && ew >= 2 && eh >= 2 {
+	fellBack := false
+	for {
+		se.mu.Lock()
+		if !se.preferH264 || se.currentH264EncoderLocked() == "" || ew < 2 || eh < 2 {
+			se.activeEnc = "jpeg"
+			se.mu.Unlock()
+			break
+		}
 		if !changed && !forceFull && se.h264Sess != nil && se.h264W == ew && se.h264H == eh && !se.h264Sess.IsFailed() {
 			encName := se.activeEnc
 			se.mu.Unlock()
 			return nil, encName, nil
 		}
-		if sess, encName, ok := se.ensureH264SessionLocked(ew, eh, "bgra", forceFull); ok && sess != nil {
+		sess, encName, ok := se.ensureH264SessionLocked(ew, eh, "bgra", forceFull)
+		if !ok || sess == nil {
+			se.activeEnc = "jpeg"
 			se.mu.Unlock()
-			if err := sess.WriteBGRA(bgra, w, h); err == nil {
-				return nil, encName, nil
-			}
-			se.fallbackFromFailedH264(sess)
-			img := bgraToRGBAImage(bgra, w, h)
-			pkt, _, err := se.dirty.Encode(img, true)
-			return pkt, "jpeg", err
+			break
 		}
-	}
-	se.activeEnc = "jpeg"
-	se.mu.Unlock()
+		se.mu.Unlock()
 
-	if !changed && !forceFull {
+		if err := sess.WriteBGRA(bgra, w, h); err == nil {
+			return nil, encName, nil
+		}
+		se.fallbackFromFailedH264(sess)
+		fellBack = true
+
+		se.mu.Lock()
+		retry := se.preferH264 && se.currentH264EncoderLocked() != ""
+		se.mu.Unlock()
+		if !retry {
+			break
+		}
+		forceFull = true
+	}
+
+	if !changed && !forceFull && !fellBack {
 		return nil, "jpeg", nil
 	}
 	img := bgraToRGBAImage(bgra, w, h)
-	pkt, _, err := se.dirty.Encode(img, forceFull)
+	pkt, _, err := se.dirty.Encode(img, forceFull || fellBack)
 	return pkt, "jpeg", err
 }
 

@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"image"
 	"image/color"
+	"strings"
 	"testing"
 	"time"
 
@@ -264,5 +265,178 @@ func TestPushFrameBGRASkipUnchangedH264AndSetFPS(t *testing.T) {
 	p3, enc3, err3 := seJPEG.PushFrameBGRA(smallBGRA, 64, 64, true, false)
 	if err3 != nil || enc3 != "jpeg" || len(p3) == 0 {
 		t.Fatalf("expected forced full JPEG PushFrameBGRA packet, got len=%d enc=%q err=%v", len(p3), enc3, err3)
+	}
+}
+
+func hasArgPair(args []string, key, val string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == key && args[i+1] == val {
+			return true
+		}
+	}
+	return false
+}
+
+func hasArgFlag(args []string, flag string) bool {
+	for _, a := range args {
+		if a == flag {
+			return true
+		}
+	}
+	return false
+}
+
+func TestBuildH264FFmpegArgsPerEncoder(t *testing.T) {
+	nvenc := buildH264FFmpegArgsWithFormat(1920, 1080, "h264_nvenc", "bgra", 15)
+	for _, pair := range [][2]string{
+		{"-c:v", "h264_nvenc"},
+		{"-preset", "p1"},
+		{"-tune", "ull"},
+		{"-zerolatency", "1"},
+		{"-pix_fmt", "nv12"},
+		{"-aud", "1"},
+	} {
+		if !hasArgPair(nvenc, pair[0], pair[1]) {
+			t.Fatalf("h264_nvenc missing %s %s in %v", pair[0], pair[1], nvenc)
+		}
+	}
+
+	qsv := buildH264FFmpegArgsWithFormat(1920, 1080, "h264_qsv", "bgra", 15)
+	for _, pair := range [][2]string{
+		{"-c:v", "h264_qsv"},
+		{"-pix_fmt", "nv12"},
+		{"-aud", "1"},
+	} {
+		if !hasArgPair(qsv, pair[0], pair[1]) {
+			t.Fatalf("h264_qsv missing %s %s in %v", pair[0], pair[1], qsv)
+		}
+	}
+
+	amf := buildH264FFmpegArgsWithFormat(1920, 1080, "h264_amf", "bgra", 15)
+	for _, pair := range [][2]string{
+		{"-c:v", "h264_amf"},
+		{"-pix_fmt", "nv12"},
+		{"-aud", "1"},
+	} {
+		if !hasArgPair(amf, pair[0], pair[1]) {
+			t.Fatalf("h264_amf missing %s %s in %v", pair[0], pair[1], amf)
+		}
+	}
+
+	mf := buildH264FFmpegArgsWithFormat(1920, 1080, "h264_mf", "bgra", 15)
+	for _, pair := range [][2]string{
+		{"-c:v", "h264_mf"},
+		{"-hw_encoding", "1"},
+		{"-scenario", "display_remoting"},
+		{"-rate_control", "cbr"},
+		{"-pix_fmt", "nv12"},
+	} {
+		if !hasArgPair(mf, pair[0], pair[1]) {
+			t.Fatalf("h264_mf missing %s %s in %v", pair[0], pair[1], mf)
+		}
+	}
+	if hasArgFlag(mf, "-aud") {
+		t.Fatalf("h264_mf must not include -aud: %v", mf)
+	}
+
+	x264 := buildH264FFmpegArgsWithFormat(1920, 1080, "libx264", "rgba", 15)
+	for _, pair := range [][2]string{
+		{"-c:v", "libx264"},
+		{"-pix_fmt", "yuv420p"},
+		{"-aud", "1"},
+	} {
+		if !hasArgPair(x264, pair[0], pair[1]) {
+			t.Fatalf("libx264 missing %s %s in %v", pair[0], pair[1], x264)
+		}
+	}
+}
+
+func TestSupportsDDAGrabZeroCopyAndBuildArgs(t *testing.T) {
+	if !SupportsDDAGrabZeroCopy("h264_nvenc") || !SupportsDDAGrabZeroCopy("h264_amf") {
+		t.Fatalf("expected h264_nvenc and h264_amf to support ddagrab zero-copy")
+	}
+	for _, enc := range []string{"h264_qsv", "h264_mf", "libx264", "jpeg"} {
+		if SupportsDDAGrabZeroCopy(enc) {
+			t.Fatalf("expected %s not to support ddagrab zero-copy", enc)
+		}
+	}
+
+	evenArgs := buildDDAGrabFFmpegArgs(1, 1920, 1080, "h264_nvenc", 15)
+	if hasArgFlag(evenArgs, "-pix_fmt") {
+		t.Fatalf("ddagrab zero-copy args must not include -pix_fmt: %v", evenArgs)
+	}
+	evenFilter := ""
+	for i := 0; i+1 < len(evenArgs); i++ {
+		if evenArgs[i] == "-filter_complex" {
+			evenFilter = evenArgs[i+1]
+			break
+		}
+	}
+	if !strings.Contains(evenFilter, "ddagrab=output_idx=1:framerate=15:draw_mouse=1:dup_frames=0") {
+		t.Fatalf("unexpected ddagrab filter: %q", evenFilter)
+	}
+	if strings.Contains(evenFilter, ":video_size=") {
+		t.Fatalf("even dimensions must not include :video_size= in %q", evenFilter)
+	}
+
+	oddArgs := buildDDAGrabFFmpegArgs(0, 1921, 1081, "h264_amf", 15)
+	if hasArgFlag(oddArgs, "-pix_fmt") {
+		t.Fatalf("ddagrab h264_amf zero-copy args must not include -pix_fmt: %v", oddArgs)
+	}
+	oddFilter := ""
+	for i := 0; i+1 < len(oddArgs); i++ {
+		if oddArgs[i] == "-filter_complex" {
+			oddFilter = oddArgs[i+1]
+			break
+		}
+	}
+	if !strings.Contains(oddFilter, ":video_size=1920x1080") {
+		t.Fatalf("odd dimensions must include :video_size=1920x1080 in %q", oddFilter)
+	}
+}
+
+func TestStreamEncoderOrderedFallback(t *testing.T) {
+	se := NewStreamEncoder([]string{"h264_nvenc", "libx264", "jpeg"}, true, nil)
+	if got := se.PrimaryH264Encoder(); got != "h264_nvenc" {
+		t.Fatalf("expected PrimaryH264Encoder=h264_nvenc, got %q", got)
+	}
+	if got := se.ActiveEncoder(); got != "h264_nvenc" {
+		t.Fatalf("expected initial ActiveEncoder=h264_nvenc, got %q", got)
+	}
+
+	closed1 := make(chan struct{})
+	close(closed1)
+	sess1 := &FFmpegH264Session{doneCh: closed1}
+	se.mu.Lock()
+	se.h264Sess = sess1
+	se.mu.Unlock()
+
+	se.fallbackFromFailedH264(sess1)
+	if got := se.ActiveEncoder(); got != "libx264" {
+		t.Fatalf("expected fallback to libx264, got %q", got)
+	}
+	se.mu.Lock()
+	preferAfterFirst := se.preferH264
+	se.mu.Unlock()
+	if !preferAfterFirst {
+		t.Fatalf("expected preferH264=true while libx264 fallback remains")
+	}
+
+	closed2 := make(chan struct{})
+	close(closed2)
+	sess2 := &FFmpegH264Session{doneCh: closed2}
+	se.mu.Lock()
+	se.h264Sess = sess2
+	se.mu.Unlock()
+
+	se.fallbackFromFailedH264(sess2)
+	if got := se.ActiveEncoder(); got != "jpeg" {
+		t.Fatalf("expected final fallback to jpeg, got %q", got)
+	}
+	se.mu.Lock()
+	preferAfterSecond := se.preferH264
+	se.mu.Unlock()
+	if preferAfterSecond {
+		t.Fatalf("expected preferH264=false after exhausting all H.264 encoders")
 	}
 }

@@ -4,7 +4,9 @@
 	// Browsers only offer WebCodecs over HTTPS or localhost; the server sends JPEG otherwise.
 	let h264 = typeof VideoDecoder !== 'undefined';
 	let h264Failed = false;
+	let preferHardwareDecode = true;
 	let decoder: VideoDecoder | null = null;
+	let ctx2d: CanvasRenderingContext2D | null = null;
 	let pendingFrame: VideoFrame | null = null;
 	let pendingWidth = 0;
 	let pendingHeight = 0;
@@ -29,9 +31,13 @@
 			canvas.width = width;
 			canvas.height = height;
 		}
-		const ctx = canvas.getContext('2d', { alpha: false });
-		if (!ctx) return;
-		ctx.drawImage(image, x, y);
+		if (!ctx2d || ctx2d.canvas !== canvas) {
+			ctx2d =
+				canvas.getContext('2d', { alpha: false, desynchronized: true }) ??
+				canvas.getContext('2d', { alpha: false });
+		}
+		if (!ctx2d) return;
+		ctx2d.drawImage(image, x, y);
 		canvas.dataset.hasFrame = '1';
 	};
 
@@ -79,6 +85,7 @@
 		destroyed = true;
 		jpegQueue = [];
 		stopVideo();
+		ctx2d = null;
 	});
 
 	const decodeH264 = (packet: ArrayBuffer, configLength: number) => {
@@ -103,6 +110,11 @@
 						schedulePaint();
 					},
 					error: () => {
+						if (preferHardwareDecode) {
+							preferHardwareDecode = false;
+							stopVideo();
+							return;
+						}
 						h264Failed = true;
 						h264 = false;
 						stopVideo();
@@ -111,7 +123,8 @@
 				decoder.configure({
 					codec: `avc1.${profile}`,
 					description,
-					optimizeForLatency: true
+					optimizeForLatency: true,
+					hardwareAcceleration: preferHardwareDecode ? 'prefer-hardware' : 'no-preference'
 				});
 			}
 			if (!decoder || decoder.state === 'closed') {
@@ -126,6 +139,14 @@
 				})
 			);
 		} catch {
+			if (preferHardwareDecode) {
+				preferHardwareDecode = false;
+				stopVideo();
+				if (configLength > 0) {
+					decodeH264(packet, configLength);
+				}
+				return;
+			}
 			h264Failed = true;
 			h264 = false;
 			stopVideo();

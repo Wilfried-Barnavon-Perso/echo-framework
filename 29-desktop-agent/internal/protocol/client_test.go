@@ -1719,3 +1719,319 @@ func TestPressKeyRepeat(t *testing.T) {
 		t.Fatalf("timeout waiting for TestPressKeyRepeat")
 	}
 }
+
+type mockDDASession struct {
+	doneCh    chan struct{}
+	hasOutput atomic.Bool
+	closeOnce sync.Once
+	onFrame   func(packet []byte, isKey bool)
+}
+
+func newMockDDASession(onFrame func(packet []byte, isKey bool)) *mockDDASession {
+	return &mockDDASession{
+		doneCh:  make(chan struct{}),
+		onFrame: onFrame,
+	}
+}
+
+func (s *mockDDASession) Done() <-chan struct{} { return s.doneCh }
+func (s *mockDDASession) HasOutput() bool        { return s.hasOutput.Load() }
+func (s *mockDDASession) Close() {
+	s.closeOnce.Do(func() { close(s.doneCh) })
+}
+
+type mockDDABackend struct {
+	*mockBackend
+	encoders      []string
+	fallbackJPEG  bool
+	onStart       func(call int, sess *mockDDASession)
+	ddaMu         sync.Mutex
+	ddaStartCalls int
+	ddaSessions   []*mockDDASession
+}
+
+func (b *mockDDABackend) DetectEncoders() []string {
+	if len(b.encoders) > 0 {
+		return append([]string(nil), b.encoders...)
+	}
+	return []string{"h264_nvenc", "jpeg"}
+}
+
+func (b *mockDDABackend) NewVideoStreamer(encoders []string, preferH264 bool, onH264 func(packet []byte, isKey bool)) VideoStreamer {
+	if b.fallbackJPEG {
+		return video.NewStreamEncoder([]string{"jpeg"}, false, onH264)
+	}
+	return b.mockBackend.NewVideoStreamer(encoders, preferH264, onH264)
+}
+
+func (b *mockDDABackend) ResolveDXGIOutputIndex(_ capture.MonitorInfo) (int, bool) {
+	return 0, true
+}
+
+func (b *mockDDABackend) StartDDAGrab(_, _, _ int, _ string, _ int, onFrame func(packet []byte, isKey bool)) (ddaGrabSession, error) {
+	sess := newMockDDASession(onFrame)
+	b.ddaMu.Lock()
+	b.ddaStartCalls++
+	call := b.ddaStartCalls
+	b.ddaSessions = append(b.ddaSessions, sess)
+	b.ddaMu.Unlock()
+	if b.onStart != nil {
+		b.onStart(call, sess)
+	}
+	return sess, nil
+}
+
+func TestDDAGrabFallbackToP1WhenNoOutput(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverErr := make(chan error, 1)
+	doneServer := make(chan struct{})
+
+	backend := &mockDDABackend{
+		mockBackend:  &mockBackend{},
+		encoders:     []string{"h264_nvenc", "jpeg"},
+		fallbackJPEG: true,
+		onStart: func(_ int, sess *mockDDASession) {
+			sess.hasOutput.Store(false)
+			sess.Close()
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeUserView})
+		var syncView map[string]any
+		if err := conn.ReadJSON(&syncView); err != nil {
+			serverErr <- err
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "stream_start", "h264": true, "fps": 10})
+
+		seenDDA := false
+		seenJPEG := false
+		seenBinary := false
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) && (!seenDDA || !seenJPEG || !seenBinary) {
+			_ = conn.SetReadDeadline(deadline)
+			mt, data, err := conn.ReadMessage()
+			if err != nil {
+				serverErr <- err
+				return
+			}
+			if mt == websocket.BinaryMessage && len(data) > 0 {
+				if seenJPEG {
+					seenBinary = true
+				}
+				continue
+			}
+			var msg map[string]any
+			if err := json.Unmarshal(data, &msg); err != nil {
+				continue
+			}
+			if msg["type"] == "state_sync" {
+				if enc, _ := msg["active_encoder"].(string); enc == "h264_nvenc+dda" {
+					seenDDA = true
+				} else if enc == "jpeg" && seenDDA {
+					seenJPEG = true
+				}
+			}
+		}
+		if !seenDDA || !seenJPEG || !seenBinary {
+			t.Errorf("expected fallback sequence dda=%v -> jpeg=%v -> binary=%v", seenDDA, seenJPEG, seenBinary)
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "stream_stop"})
+	}))
+	defer srv.Close()
+
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", backend)
+	client.lockProbe = func() bool { return false }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-doneServer:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timeout waiting for TestDDAGrabFallbackToP1WhenNoOutput")
+	}
+
+	_, _, _, _, capCalls, _ := backend.stats()
+	if capCalls == 0 {
+		t.Fatalf("expected CaptureMonitor to be called on P1 fallback")
+	}
+}
+
+func TestDDAGrabDropDeltaOnZeroCreditAndKeyframeRecovery(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverErr := make(chan error, 1)
+	doneServer := make(chan struct{})
+	startedCh := make(chan *mockDDASession, 4)
+
+	backend := &mockDDABackend{
+		mockBackend:  &mockBackend{},
+		encoders:     []string{"h264_nvenc", "jpeg"},
+		fallbackJPEG: true,
+		onStart: func(_ int, sess *mockDDASession) {
+			sess.hasOutput.Store(true)
+			startedCh <- sess
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeUserView})
+		var syncView map[string]any
+		if err := conn.ReadJSON(&syncView); err != nil {
+			serverErr <- err
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "stream_start", "h264": true, "fps": 10})
+
+		var sess1 *mockDDASession
+		select {
+		case sess1 = <-startedCh:
+		case <-time.After(3 * time.Second):
+			t.Errorf("timeout waiting for first StartDDAGrab")
+			return
+		}
+
+		// Attendre le state_sync h264_nvenc+dda
+		for {
+			var syncMsg map[string]any
+			if err := conn.ReadJSON(&syncMsg); err != nil {
+				serverErr <- err
+				return
+			}
+			if syncMsg["type"] == "state_sync" && syncMsg["active_encoder"] == "h264_nvenc+dda" {
+				break
+			}
+		}
+
+		// Épuiser exactement la fenêtre de crédit (LiveMaxWindow trames)
+		for i := 0; i < config.LiveMaxWindow; i++ {
+			sess1.onFrame([]byte{config.ChanVideo, byte(i + 1)}, i == 0)
+			mt, data, err := conn.ReadMessage()
+			if err != nil || mt != websocket.BinaryMessage || len(data) != 2 {
+				t.Errorf("expected binary frame %d, got mt=%d len=%d err=%v", i, mt, len(data), err)
+				return
+			}
+		}
+
+		// Crédit à 0 : la delta-frame doit être droppée sans bloquer
+		doneDrop := make(chan struct{})
+		go func() {
+			sess1.onFrame([]byte{config.ChanVideo, 0xAA}, false)
+			close(doneDrop)
+		}()
+		select {
+		case <-doneDrop:
+		case <-time.After(200 * time.Millisecond):
+			t.Errorf("onFrame blocked on zero-credit delta drop")
+			return
+		}
+
+		// Envoyer frameAck rétablissant le crédit -> doit déclencher relance keyframe (2ème StartDDAGrab)
+		_ = conn.WriteJSON(map[string]any{"type": "frameAck", "window": 4})
+
+		var sess2 *mockDDASession
+		select {
+		case sess2 = <-startedCh:
+		case <-time.After(3 * time.Second):
+			t.Errorf("timeout waiting for keyframe recovery StartDDAGrab")
+			return
+		}
+
+		sess2.onFrame([]byte{config.ChanVideo, 0xBB}, true)
+		gotKey := false
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			_ = conn.SetReadDeadline(deadline)
+			mt, data, err := conn.ReadMessage()
+			if err != nil {
+				serverErr <- err
+				return
+			}
+			if mt == websocket.BinaryMessage && bytes.Equal(data, []byte{config.ChanVideo, 0xBB}) {
+				gotKey = true
+				break
+			}
+		}
+		if !gotKey {
+			t.Errorf("expected recovery keyframe after frameAck")
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "stream_stop"})
+	}))
+	defer srv.Close()
+
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", backend)
+	client.lockProbe = func() bool { return false }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-doneServer:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timeout waiting for TestDDAGrabDropDeltaOnZeroCreditAndKeyframeRecovery")
+	}
+
+	backend.ddaMu.Lock()
+	calls := backend.ddaStartCalls
+	backend.ddaMu.Unlock()
+	if calls < 2 {
+		t.Fatalf("expected >= 2 StartDDAGrab calls after zero-credit recovery, got %d", calls)
+	}
+}
