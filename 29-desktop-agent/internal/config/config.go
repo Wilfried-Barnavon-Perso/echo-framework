@@ -11,7 +11,7 @@ import (
 )
 
 // AgentVersion est la version embarquée de l'agent (surchargeable via -ldflags).
-var AgentVersion = "6.42.4.2"
+var AgentVersion = "6.43.0.1"
 
 // AgentBuildDate est l'horodatage UTC du build (injecté via -ldflags, "dev" en build local).
 var AgentBuildDate = "dev"

@@ -31,18 +31,6 @@ export const isPasteShortcut = (event: KeyboardEvent): boolean =>
 export const isCopyOrCutShortcut = (event: KeyboardEvent): boolean =>
 	(event.ctrlKey || event.metaKey) && !event.altKey && ['c', 'x'].includes(event.key.toLowerCase());
 
-export const readBrowserClipboardText = async (): Promise<string> => {
-	try {
-		if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
-			return '';
-		}
-		const text = await navigator.clipboard.readText();
-		return typeof text === 'string' ? text : '';
-	} catch {
-		return '';
-	}
-};
-
 export const writeBrowserClipboardText = async (text: string): Promise<boolean> => {
 	try {
 		if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {

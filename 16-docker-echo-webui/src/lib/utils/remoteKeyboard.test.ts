@@ -6,7 +6,6 @@ import {
 	buildRemoteKeyPayload,
 	isCopyOrCutShortcut,
 	isPasteShortcut,
-	readBrowserClipboardText,
 	writeBrowserClipboardText
 } from './remoteKeyboard';
 
@@ -79,25 +78,6 @@ describe('remoteKeyboard helpers', () => {
 		expect(isCopyOrCutShortcut(makeKeyEvent({ key: 'c', ctrlKey: true, altKey: true }))).toBe(false);
 		expect(isCopyOrCutShortcut(makeKeyEvent({ key: 'v', ctrlKey: true }))).toBe(false);
 		expect(isCopyOrCutShortcut(makeKeyEvent({ key: 'a', ctrlKey: true }))).toBe(false);
-	});
-
-	it('readBrowserClipboardText returns text or empty string on error/unavailability', async () => {
-		vi.stubGlobal('navigator', {
-			clipboard: {
-				readText: vi.fn().mockResolvedValue('hello clipboard')
-			}
-		});
-		expect(await readBrowserClipboardText()).toBe('hello clipboard');
-
-		vi.stubGlobal('navigator', {
-			clipboard: {
-				readText: vi.fn().mockRejectedValue(new Error('Permission denied'))
-			}
-		});
-		expect(await readBrowserClipboardText()).toBe('');
-
-		vi.stubGlobal('navigator', {});
-		expect(await readBrowserClipboardText()).toBe('');
 	});
 
 	it('writeBrowserClipboardText returns boolean status', async () => {

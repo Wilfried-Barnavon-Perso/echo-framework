@@ -12,6 +12,7 @@
 	import { echoDesktopDevices, refreshEchoDesktopDevices } from '$lib/stores/echo';
 	import { getEchoToken } from '$lib/apis/echo';
 	import {
+		hasEchoDesktopViewerStream,
 		openEchoDesktopWs,
 		selectEchoDesktopMonitor,
 		setEchoDesktopClipboard,
@@ -44,6 +45,7 @@
 	let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	let reconnectAttempt = 0;
 	let liveFps = 12;
+	let zoom = 1;
 
 	// Audio on-demand (MediaSource + Opus)
 	let audioSupported = true;
@@ -63,6 +65,10 @@
 	$: isLocalOnly = Boolean(selectedDevice && selectedDevice.mode === 'local_only');
 	$: isRemoteConsole = Boolean(selectedDevice && selectedDevice.mode === 'remote_console');
 	$: isViewerBlocked = isLocalOnly || isRemoteConsole;
+	$: if (isViewerBlocked) {
+		zoom = 1;
+		native?.resetZoom();
+	}
 	$: clipboardEnabled = Boolean(selectedDevice?.clipboard_enabled);
 	$: isInteractive = Boolean(selectedDevice?.online && selectedDevice.mode === 'user_control');
 	$: isBoundToOtherChat = Boolean(
@@ -421,7 +427,7 @@
 			!selectedDevice ||
 			clipboardBusy ||
 			!selectedDevice.online ||
-			selectedDevice.mode === 'local_only'
+			!hasEchoDesktopViewerStream(selectedDevice.mode)
 		) {
 			return;
 		}
@@ -483,6 +489,11 @@
 		onToggleClipboard={handleToggleClipboard}
 		onRefresh={handleRefreshStream}
 		onOpenSettings={openDesktopSettings}
+		{zoom}
+		onZoomIn={() => native?.zoomBy(0.25)}
+		onZoomOut={() => native?.zoomBy(-0.25)}
+		onZoomReset={() => native?.resetZoom()}
+		onOpenTouchKeyboard={() => native?.openTouchKeyboard()}
 	/>
 
 	<div class="relative flex-1 min-h-0 overflow-hidden bg-black">
@@ -624,6 +635,9 @@
 				interactive={isInteractive}
 				hideCursor={isInteractive}
 				{clipboardEnabled}
+				onZoomChange={(value) => {
+					zoom = value;
+				}}
 			/>
 
 			{#if amberBannerCount > 0}

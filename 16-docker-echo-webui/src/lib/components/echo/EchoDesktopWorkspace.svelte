@@ -15,15 +15,18 @@
 		echoTabOpenRequest,
 		refreshEchoDesktopDevices
 	} from '$lib/stores/echo';
+	import EchoDesktopModeSelector from './EchoDesktopModeSelector.svelte';
+	import EchoDesktopClipboardToggle from './EchoDesktopClipboardToggle.svelte';
 	import {
-		ECHO_DESKTOP_MODE_OPTIONS,
 		createEchoDesktopDevice,
 		downloadEchoDesktopBundle,
 		downloadEchoDesktopInstaller,
 		formatEchoDesktopEncoderLabel,
 		getEchoDesktopClientInfo,
+		hasEchoDesktopViewerStream,
 		rePairEchoDesktopDevice,
 		revokeEchoDesktopDevice,
+		setEchoDesktopClipboard,
 		setEchoDesktopMode,
 		triggerEchoBlobDownload,
 		type EchoDesktopClientInfo,
@@ -211,6 +214,25 @@
 		busyDeviceIds = { ...busyDeviceIds, [dev.device_id]: true };
 		try {
 			const updated = await setEchoDesktopMode(dev.device_id, mode);
+			echoDesktopDevices.update((list) =>
+				list.map((item) => (item.device_id === updated.device_id ? updated : item))
+			);
+		} catch (reason) {
+			toast.error(
+				reason instanceof Error ? reason.message : $i18n.t('echo.api.default_error')
+			);
+		} finally {
+			busyDeviceIds = { ...busyDeviceIds, [dev.device_id]: false };
+		}
+	};
+
+	const handleToggleClipboard = async (dev: EchoDesktopDevice) => {
+		if (busyDeviceIds[dev.device_id] || !dev.online || !hasEchoDesktopViewerStream(dev.mode)) {
+			return;
+		}
+		busyDeviceIds = { ...busyDeviceIds, [dev.device_id]: true };
+		try {
+			const updated = await setEchoDesktopClipboard(dev.device_id, !dev.clipboard_enabled);
 			echoDesktopDevices.update((list) =>
 				list.map((item) => (item.device_id === updated.device_id ? updated : item))
 			);
@@ -588,36 +610,17 @@
 										</div>
 
 										{#if dev.online}
-											<div
-												class="inline-flex items-center rounded-md border border-gray-200 bg-gray-100/70 p-0.5 dark:border-white/[0.08] dark:bg-white/[0.03]"
-												role="group"
-											>
-												{#each ECHO_DESKTOP_MODE_OPTIONS as modeItem (modeItem.id)}
-													{@const selected = dev.mode === modeItem.id}
-													<button
-														type="button"
-														disabled={!dev.online || busy}
-														title={$i18n.t(modeItem.tooltipKey)}
-														aria-label={`${modeItem.label} — ${$i18n.t(modeItem.tooltipKey)}`}
-														aria-pressed={selected}
-														on:click={() => handleChangeMode(dev, modeItem.id)}
-														class="rounded px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-45 {selected
-															? modeItem.id === 'agent_control'
-																? 'bg-red-500/15 text-red-700 dark:text-red-300'
-																: modeItem.id === 'user_control'
-																	? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
-																	: modeItem.id === 'agent_view'
-																		? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-																		: modeItem.id === 'user_view'
-																			? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-																			: modeItem.id === 'remote_console'
-																				? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
-																				: 'bg-white text-gray-900 shadow-xs dark:bg-gray-700 dark:text-white'
-															: 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'}"
-													>
-														{modeItem.label}
-													</button>
-												{/each}
+											<div class="flex flex-wrap items-center gap-1.5">
+												<EchoDesktopModeSelector
+													mode={dev.mode}
+													disabled={!dev.online || busy}
+													onChange={(nextMode) => handleChangeMode(dev, nextMode)}
+												/>
+												<EchoDesktopClipboardToggle
+													enabled={Boolean(dev.clipboard_enabled)}
+													disabled={!dev.online || !hasEchoDesktopViewerStream(dev.mode) || busy}
+													onToggle={() => handleToggleClipboard(dev)}
+												/>
 											</div>
 										{/if}
 									</div>

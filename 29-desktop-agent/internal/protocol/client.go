@@ -943,7 +943,7 @@ func (c *Client) applyModeTransition(mode, source string) string {
 	c.mu.Lock()
 	prevMode := c.mode
 	c.mode = mode
-	if mode == config.ModeLocalOnly {
+	if !config.AllowsViewerStream(mode) {
 		c.clipboardEnabled = false
 		c.lastClipboardText = ""
 	}
@@ -1104,6 +1104,9 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 			return
 		}
 		c.mu.Lock()
+		if enabled && !config.AllowsViewerStream(c.mode) {
+			enabled = false
+		}
 		c.clipboardEnabled = enabled
 		if !enabled {
 			c.lastClipboardText = ""
@@ -2222,6 +2225,21 @@ func (c *Client) SetLocalMode(mode string) {
 		return
 	}
 	c.applyModeTransition(norm, "local")
+}
+
+// SetLocalClipboardEnabled active ou désactive le partage du presse-papiers depuis le Tray Windows et synchronise le Hub.
+func (c *Client) SetLocalClipboardEnabled(enabled bool) {
+	c.mu.Lock()
+	if enabled && !config.AllowsViewerStream(c.mode) {
+		enabled = false
+	}
+	c.clipboardEnabled = enabled
+	if !enabled {
+		c.lastClipboardText = ""
+	}
+	c.mu.Unlock()
+	c.sendStateSync("local")
+	c.notifyStatus()
 }
 
 // TriggerKillSwitch coupe immédiatement les flux, relâche les entrées HID et met l'agent en pause (déconnexion WSS).

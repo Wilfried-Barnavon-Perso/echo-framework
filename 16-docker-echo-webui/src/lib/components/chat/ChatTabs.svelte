@@ -2587,28 +2587,6 @@
 									onCloseMenu={() => newTabDropdown?.close()}
 								/>
 							{/if}
-							{#if desktopEnabled}<button on:click={openDesktop}
-									><Icon name="monitor" size={14} /><span class="flex-1 text-start"
-										>{$i18n.t('Desktop')}</span
-									><HotkeyHint name="openDesktop" className="ms-auto" /></button
-								>{/if}
-							{#each newTabViews.filter((view) => view.kind !== 'echo-desktop') as view}
-								<button
-									on:click={() =>
-										openFeature(view.kind as any)}
-								>
-									{#if view.kind === 'comments'}
-										<Annotation className="size-3.5 shrink-0" />
-									{:else}
-										<Icon name={tabIcon(view.kind as PanelTab['kind'])} size={14} />
-									{/if}<span class="flex-1 text-start">{view.label}</span>
-									{#if view.kind === 'side'}
-										<HotkeyHint name="newChatTab" className="ms-auto" />
-									{:else if view.kind === 'comments'}
-										<HotkeyHint name="openComments" className="ms-auto" />
-									{/if}
-								</button>
-							{/each}
 							<DropdownSub maxWidth={240}>
 								<button
 									slot="trigger"
@@ -2665,6 +2643,29 @@
 									</span>
 								</button>
 							</DropdownSub>
+							<hr />
+							{#if desktopEnabled}<button on:click={openDesktop}
+									><Icon name="monitor" size={14} /><span class="flex-1 text-start"
+										>{$i18n.t('Desktop')}</span
+									><HotkeyHint name="openDesktop" className="ms-auto" /></button
+								>{/if}
+							{#each newTabViews.filter((view) => view.kind !== 'echo-desktop') as view}
+								<button
+									on:click={() =>
+										openFeature(view.kind as any)}
+								>
+									{#if view.kind === 'comments'}
+										<Annotation className="size-3.5 shrink-0" />
+									{:else}
+										<Icon name={tabIcon(view.kind as PanelTab['kind'])} size={14} />
+									{/if}<span class="flex-1 text-start">{view.label}</span>
+									{#if view.kind === 'side'}
+										<HotkeyHint name="newChatTab" className="ms-auto" />
+									{:else if view.kind === 'comments'}
+										<HotkeyHint name="openComments" className="ms-auto" />
+									{/if}
+								</button>
+							{/each}
 						</DropdownMenu>
 					</div>
 				</Dropdown>

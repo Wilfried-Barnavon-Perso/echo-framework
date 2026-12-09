@@ -6,7 +6,7 @@ package config
 import "testing"
 
 func TestModesAndPermissions(t *testing.T) {
-	if AgentVersion != "6.42.4.2" {
+	if AgentVersion != "6.43.0.1" {
 		t.Fatalf("unexpected AgentVersion: %q", AgentVersion)
 	}
 	if ChanTerminal != 0x04 {

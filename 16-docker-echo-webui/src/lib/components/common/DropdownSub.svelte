@@ -25,6 +25,11 @@
 
 		async function handleClick(event: MouseEvent) {
 			event.preventDefault();
+			event.stopPropagation();
+			if (open) {
+				open = false;
+				return;
+			}
 			await openSub(true);
 		}
 

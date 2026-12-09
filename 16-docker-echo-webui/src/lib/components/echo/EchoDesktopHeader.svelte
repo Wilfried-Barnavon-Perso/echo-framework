@@ -4,9 +4,11 @@
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import Icon from '$lib/components/chat/FileNav/Icon.svelte';
+	import EchoDesktopModeSelector from './EchoDesktopModeSelector.svelte';
+	import EchoDesktopClipboardToggle from './EchoDesktopClipboardToggle.svelte';
 	import {
-		ECHO_DESKTOP_MODE_OPTIONS,
 		formatEchoDesktopEncoderLabel,
+		hasEchoDesktopViewerStream,
 		type EchoDesktopDevice,
 		type EchoDesktopMode
 	} from '$lib/apis/echo/desktop';
@@ -26,12 +28,15 @@
 	export let onToggleClipboard: (() => Promise<void> | void) | null = null;
 	export let onRefresh: (() => void) | undefined = undefined;
 	export let onOpenSettings: (() => void) | null = null;
+	export let zoom = 1;
+	export let onZoomIn: (() => void) | null = null;
+	export let onZoomOut: (() => void) | null = null;
+	export let onZoomReset: (() => void) | null = null;
+	export let onOpenTouchKeyboard: (() => void) | null = null;
 
 	const i18n: Writable<i18nType> = getContext('i18n');
 
-	$: hasViewerStream = Boolean(
-		device?.online && device.mode !== 'local_only' && device.mode !== 'remote_console'
-	);
+	$: hasViewerStream = hasEchoDesktopViewerStream(device?.mode) && Boolean(device?.online);
 </script>
 
 <div
@@ -98,37 +103,11 @@
 	</div>
 
 	<div class="shrink-0 flex flex-wrap items-center gap-1.5">
-		<div
-			class="inline-flex items-center rounded-md border border-gray-200 dark:border-gray-700 bg-gray-100/80 dark:bg-gray-800/80 p-0.5"
-			role="group"
-		>
-			{#each ECHO_DESKTOP_MODE_OPTIONS as modeItem (modeItem.id)}
-				{@const selected = device?.mode === modeItem.id}
-				<button
-					type="button"
-					disabled={!device || !device.online || modeBusy}
-					title={$i18n.t(modeItem.tooltipKey)}
-					aria-label={`${modeItem.label} — ${$i18n.t(modeItem.tooltipKey)}`}
-					aria-pressed={selected}
-					on:click={() => onChangeMode?.(modeItem.id)}
-					class="px-2 py-0.5 rounded text-[11px] font-medium transition disabled:opacity-45 disabled:cursor-not-allowed {selected
-						? modeItem.id === 'agent_control'
-							? 'bg-red-500/15 text-red-700 dark:text-red-300'
-							: modeItem.id === 'user_control'
-								? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
-								: modeItem.id === 'agent_view'
-									? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-									: modeItem.id === 'user_view'
-										? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-										: modeItem.id === 'remote_console'
-											? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
-											: 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-xs'
-						: 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'}"
-				>
-					{modeItem.label}
-				</button>
-			{/each}
-		</div>
+		<EchoDesktopModeSelector
+			mode={device?.mode ?? 'local_only'}
+			disabled={!device || !device.online || modeBusy}
+			onChange={onChangeMode}
+		/>
 
 		{#if device?.online && device.mode === 'agent_control'}
 			<button
@@ -184,31 +163,73 @@
 			<Icon name="refresh" size={13} />
 		</button>
 
-		<button
-			type="button"
-			title={clipboardEnabled
-				? $i18n.t('echo.desktop.clipboard_on_tooltip')
-				: $i18n.t('echo.desktop.clipboard_off_tooltip')}
-			aria-label={clipboardEnabled
-				? $i18n.t('echo.desktop.clipboard_on_tooltip')
-				: $i18n.t('echo.desktop.clipboard_off_tooltip')}
-			aria-pressed={clipboardEnabled}
-			disabled={!device?.online || device.mode === 'local_only' || clipboardBusy}
-			on:click={() => onToggleClipboard?.()}
-			class="inline-flex h-6 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium transition disabled:opacity-40 disabled:cursor-not-allowed {clipboardEnabled
-				? 'border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300'
-				: 'border-gray-200 dark:border-gray-700 bg-white/80 dark:bg-gray-800/80 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'}"
-		>
-			<Icon name="copy" size={12} />
-			<span>{$i18n.t('echo.desktop.clipboard_label')}</span>
-			<span
-				class="rounded px-1 py-0 text-[9px] font-semibold uppercase {clipboardEnabled
-					? 'bg-blue-500/20 text-blue-700 dark:text-blue-200'
-					: 'bg-gray-200/80 text-gray-500 dark:bg-gray-700 dark:text-gray-400'}"
+		<EchoDesktopClipboardToggle
+			enabled={clipboardEnabled}
+			disabled={!hasViewerStream || clipboardBusy}
+			onToggle={onToggleClipboard}
+		/>
+
+		{#if hasViewerStream && onZoomIn && onZoomOut && onZoomReset}
+			<div
+				class="inline-flex h-6 items-center rounded-md border border-gray-200 dark:border-gray-700 bg-white/80 dark:bg-gray-800/80 text-[11px] font-medium text-gray-700 dark:text-gray-200"
 			>
-				{clipboardEnabled ? 'ON' : 'OFF'}
-			</span>
-		</button>
+				<button
+					type="button"
+					disabled={zoom <= 1}
+					title={$i18n.t('echo.desktop.zoom_out')}
+					aria-label={$i18n.t('echo.desktop.zoom_out')}
+					on:click={() => onZoomOut?.()}
+					class="inline-flex h-full w-5 items-center justify-center hover:bg-gray-100 dark:hover:bg-gray-700 rounded-l-md transition disabled:opacity-40 disabled:cursor-not-allowed"
+				>
+					−
+				</button>
+				<button
+					type="button"
+					title={$i18n.t('echo.desktop.zoom_reset')}
+					aria-label={$i18n.t('echo.desktop.zoom_reset')}
+					on:click={() => onZoomReset?.()}
+					class="inline-flex h-full px-1.5 items-center justify-center border-x border-gray-200 dark:border-gray-700 font-mono text-[10px] hover:bg-gray-100 dark:hover:bg-gray-700 transition"
+				>
+					{Math.round(zoom * 100)}%
+				</button>
+				<button
+					type="button"
+					disabled={zoom >= 4}
+					title={$i18n.t('echo.desktop.zoom_in')}
+					aria-label={$i18n.t('echo.desktop.zoom_in')}
+					on:click={() => onZoomIn?.()}
+					class="inline-flex h-full w-5 items-center justify-center hover:bg-gray-100 dark:hover:bg-gray-700 rounded-r-md transition disabled:opacity-40 disabled:cursor-not-allowed"
+				>
+					+
+				</button>
+			</div>
+		{/if}
+
+		{#if device?.online && device.mode === 'user_control' && onOpenTouchKeyboard}
+			<button
+				type="button"
+				title={$i18n.t('echo.desktop.touch_keyboard')}
+				aria-label={$i18n.t('echo.desktop.touch_keyboard')}
+				on:click={() => onOpenTouchKeyboard?.()}
+				class="hidden [@media(pointer:coarse)]:inline-flex h-6 w-6 items-center justify-center rounded-md border border-gray-200 dark:border-gray-700 bg-white/80 dark:bg-gray-800/80 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition"
+			>
+				<svg
+					width="13"
+					height="13"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.5"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					class="shrink-0"
+					aria-hidden="true"
+				>
+					<rect x="2" y="5" width="20" height="14" rx="2" />
+					<path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6" />
+				</svg>
+			</button>
+		{/if}
 
 		<button
 			type="button"

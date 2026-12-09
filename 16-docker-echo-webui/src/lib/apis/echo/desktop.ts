@@ -36,6 +36,10 @@ export const ECHO_DESKTOP_MODE_OPTIONS: readonly EchoDesktopModeOption[] = [
 	{ id: 'agent_control', label: 'Agent Control', tooltipKey: 'echo.desktop.mode_agent_control_tooltip' }
 ];
 
+export const hasEchoDesktopViewerStream = (
+	mode: EchoDesktopMode | null | undefined
+): boolean => Boolean(mode && mode !== 'local_only' && mode !== 'remote_console');
+
 export const getEchoDesktopModeLabel = (mode: EchoDesktopMode): string =>
 	ECHO_DESKTOP_MODE_OPTIONS.find((item) => item.id === mode)?.label ?? 'Local Only';
 

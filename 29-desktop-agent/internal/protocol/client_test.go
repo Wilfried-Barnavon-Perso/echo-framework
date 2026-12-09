@@ -2256,6 +2256,8 @@ func TestClipboardPermissionsReadWriteSyncAndReset(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	serverErr := make(chan error, 1)
 	doneServer := make(chan struct{})
+	reachedRemoteConsole := make(chan struct{})
+	reachedUserControl := make(chan struct{})
 
 	backend := &mockBackend{}
 
@@ -2400,7 +2402,60 @@ func TestClipboardPermissionsReadWriteSyncAndReset(t *testing.T) {
 			t.Errorf("expected clipboard_read hello-rpc, got %+v", resROn)
 		}
 
-		// 8. Retour en local_only -> clipboard_enabled réinitialisé à false.
+		// 8. Passage en remote_console depuis agent_control (clipboard_enabled=true) -> clipboard_enabled réinitialisé à false.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeRemoteConsole})
+		var syncRC map[string]any
+		if err := conn.ReadJSON(&syncRC); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncRC["mode"] != config.ModeRemoteConsole || syncRC["clipboard_enabled"] != false {
+			t.Errorf("expected remote_console to reset clipboard_enabled=false, got %+v", syncRC)
+		}
+
+		// 9. En remote_console, set_clipboard enabled=true est forcé à false.
+		_ = conn.WriteJSON(map[string]any{"type": "set_clipboard", "enabled": true})
+		var syncCBRC map[string]any
+		if err := conn.ReadJSON(&syncCBRC); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncCBRC["mode"] != config.ModeRemoteConsole || syncCBRC["clipboard_enabled"] != false {
+			t.Errorf("expected remote_console set_clipboard(true) to stay clipboard_enabled=false, got %+v", syncCBRC)
+		}
+
+		// 10. SetLocalClipboardEnabled(true) en remote_console reste false et émet state_sync local.
+		close(reachedRemoteConsole)
+		var syncLocalRC map[string]any
+		if err := conn.ReadJSON(&syncLocalRC); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncLocalRC["source"] != "local" || syncLocalRC["mode"] != config.ModeRemoteConsole || syncLocalRC["clipboard_enabled"] != false {
+			t.Errorf("expected local state_sync clipboard_enabled=false in remote_console, got %+v", syncLocalRC)
+		}
+
+		// 11. Passage en user_control puis SetLocalClipboardEnabled(true) -> source="local", clipboard_enabled=true.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeUserControl})
+		var syncUC2 map[string]any
+		if err := conn.ReadJSON(&syncUC2); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncUC2["mode"] != config.ModeUserControl {
+			t.Errorf("expected user_control sync, got %+v", syncUC2)
+		}
+		close(reachedUserControl)
+		var syncLocalUC map[string]any
+		if err := conn.ReadJSON(&syncLocalUC); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncLocalUC["source"] != "local" || syncLocalUC["mode"] != config.ModeUserControl || syncLocalUC["clipboard_enabled"] != true {
+			t.Errorf("expected local state_sync clipboard_enabled=true in user_control, got %+v", syncLocalUC)
+		}
+
+		// 12. Retour en local_only -> clipboard_enabled réinitialisé à false.
 		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeLocalOnly})
 		var syncReset map[string]any
 		if err := conn.ReadJSON(&syncReset); err != nil {
@@ -2422,6 +2477,32 @@ func TestClipboardPermissionsReadWriteSyncAndReset(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-reachedRemoteConsole:
+	case <-time.After(6 * time.Second):
+		t.Fatalf("timeout waiting for remote_console phase")
+	}
+
+	client.SetLocalClipboardEnabled(true)
+	if client.Status().ClipboardEnabled {
+		t.Fatalf("expected Status().ClipboardEnabled == false after SetLocalClipboardEnabled(true) in remote_console")
+	}
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-reachedUserControl:
+	case <-time.After(6 * time.Second):
+		t.Fatalf("timeout waiting for user_control phase")
+	}
+
+	client.SetLocalClipboardEnabled(true)
+	if !client.Status().ClipboardEnabled {
+		t.Fatalf("expected Status().ClipboardEnabled == true after SetLocalClipboardEnabled(true) in user_control")
+	}
 
 	select {
 	case err := <-serverErr:

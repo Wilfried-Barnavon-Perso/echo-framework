@@ -86,6 +86,7 @@ const (
 	cmdAbout             = 1012
 	cmdAutoUpdate        = 1013
 	cmdModeRemoteConsole = 1014
+	cmdToggleClipboard   = 1015
 	cmdMonitorBase       = 2000
 )
 
@@ -521,6 +522,14 @@ func (tr *trayRuntime) showContextMenu() {
 	appendMenuStr(hMenu, userCtrlFlags, cmdModeUserControl, "User Control")
 	appendMenuStr(hMenu, agentCtrlFlags, cmdModeAgentControl, "Agent Control")
 
+	cbFlags := uint32(mfString)
+	if !config.AllowsViewerStream(st.Mode) {
+		cbFlags |= mfGrayed
+	} else if st.ClipboardEnabled {
+		cbFlags |= mfChecked
+	}
+	appendMenuStr(hMenu, cbFlags, cmdToggleClipboard, "Clipboard sharing")
+
 	hMonMenu, _, _ := procCreatePopupMenu.Call()
 	if hMonMenu != 0 {
 		if len(st.Monitors) == 0 {
@@ -593,6 +602,11 @@ func (tr *trayRuntime) handleMenuCommand(id int) {
 		tr.client.SetLocalMode(config.ModeUserControl)
 	case cmdModeAgentControl:
 		tr.client.SetLocalMode(config.ModeAgentControl)
+	case cmdToggleClipboard:
+		st := tr.client.Status()
+		if config.AllowsViewerStream(st.Mode) {
+			tr.client.SetLocalClipboardEnabled(!st.ClipboardEnabled)
+		}
 	case cmdPairDialog:
 		go tr.openPairPrompt()
 	case cmdAutoStart:

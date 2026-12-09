@@ -4,16 +4,16 @@
 """
 title: ECHO Desktop Hub
 author: ECHO Framework
-version: 6.42.4.2
+version: 6.43.0.1
 description: Hub WSS multiplexé in-memory pour les agents ECHO Remote Desktop (B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.0.1: Reset et blocage de clipboard_enabled sur tous les modes hors DESKTOP_VIEWER_ALLOWED_MODES (local_only et remote_console, HTTP 423 desktop_remote_console).
 # 6.42.4.2: Support multi-sessions ConPTY PowerShell wint_* (canal 0x04, DesktopTerminalSession, exec OSC 777, signaux, verrou agent_locked=True, WS subscribe/send_user_bytes).
 # 6.42.4.1: Mode remote_console (coupure flux viewer/audio), verrou clipboard_enabled (OFF par défaut), set_clipboard_enabled, relais clipboard_sync/text et garde clipboard_read/write.
 # 6.42.2.1: Ajout de agent_version sur DesktopAgentSession, register_agent() et to_live_dict().
 # 6.41.12.1: Ajout de session_locked sur DesktopAgentSession, exposition dans to_live_dict() et parsing booléen strict dans state_sync.
-# 6.41.3.3: Cache/rejeu init segment WebM audio + alignement Cluster, broadcast parallèle asyncio.gather, garde state_sync audio_unavailable.
 
 import asyncio
 from dataclasses import dataclass, field
@@ -797,7 +797,7 @@ class EchoDesktopHub:
                 session.bound_chat_id = None
             if "clipboard_enabled" in msg:
                 session.clipboard_enabled = bool(msg.get("clipboard_enabled", False))
-            if session.mode == DESKTOP_MODE_LOCAL_ONLY:
+            if session.mode not in DESKTOP_VIEWER_ALLOWED_MODES:
                 session.clipboard_enabled = False
             if msg.get("monitor_id") is not None:
                 try:
@@ -1038,9 +1038,9 @@ class EchoDesktopHub:
                 buf = entry.get("buf")
                 if isinstance(buf, bytearray):
                     buf.clear()
+            session.clipboard_enabled = False
             session.pending_clip_buffers.clear()
         if mode == DESKTOP_MODE_LOCAL_ONLY:
-            session.clipboard_enabled = False
             await self._close_device_terminals(user_id, device_id, reason="desktop_local_only")
         await self.send_agent_json(session, {"type": "set_mode", "mode": mode})
         if had_video:
@@ -1063,7 +1063,13 @@ class EchoDesktopHub:
     ) -> Dict[str, Any]:
         """Active ou désactive le partage du presse-papiers du poste distant."""
         session = self._require_session(user_id, device_id)
-        if session.mode == DESKTOP_MODE_LOCAL_ONLY:
+        if session.mode not in DESKTOP_VIEWER_ALLOWED_MODES:
+            if session.mode == DESKTOP_MODE_REMOTE_CONSOLE:
+                raise DesktopAccessDeniedError(
+                    "desktop_remote_console",
+                    "Le poste est en mode Remote Console.",
+                    423,
+                )
             raise DesktopAccessDeniedError(
                 "desktop_local_only",
                 "Le poste est en mode Local Only.",
