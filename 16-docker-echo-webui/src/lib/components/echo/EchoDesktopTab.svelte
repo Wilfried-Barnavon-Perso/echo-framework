@@ -14,16 +14,16 @@
 	import {
 		openEchoDesktopWs,
 		selectEchoDesktopMonitor,
+		setEchoDesktopClipboard,
 		setEchoDesktopMode,
 		type EchoDesktopDevice,
 		type EchoDesktopMode
 	} from '$lib/apis/echo/desktop';
+	import { writeBrowserClipboardText } from '$lib/utils/remoteKeyboard';
 
 	export let deviceId: string = '';
-	export let excludedDeviceIds: string[] = [];
 	export let active = true;
 	export let overlay = false;
-	export let onSelectDevice: ((nextDeviceId: string, nextLabel: string) => void) | null = null;
 
 	const i18n: Writable<i18nType> = getContext('i18n');
 	const AUDIO_MIME = 'audio/webm; codecs="opus"';
@@ -33,6 +33,7 @@
 	let native: NativeDesktop | null = null;
 	let modeBusy = false;
 	let monitorBusy = false;
+	let clipboardBusy = false;
 	let streamStatus = '';
 	let streamError = '';
 
@@ -60,10 +61,14 @@
 		? $echoDesktopDevices.find((item) => item.device_id === deviceId) ?? null
 		: null;
 	$: isLocalOnly = Boolean(selectedDevice && selectedDevice.mode === 'local_only');
+	$: isRemoteConsole = Boolean(selectedDevice && selectedDevice.mode === 'remote_console');
+	$: isViewerBlocked = isLocalOnly || isRemoteConsole;
+	$: clipboardEnabled = Boolean(selectedDevice?.clipboard_enabled);
 	$: isInteractive = Boolean(selectedDevice?.online && selectedDevice.mode === 'user_control');
 	$: isBoundToOtherChat = Boolean(
 		selectedDevice?.online &&
 			selectedDevice.mode !== 'local_only' &&
+			selectedDevice.mode !== 'remote_console' &&
 			selectedDevice.mode !== 'user_view' &&
 			selectedDevice.bound_chat_id &&
 			$chatId &&
@@ -71,17 +76,6 @@
 	);
 	$: isSessionLocked = Boolean(selectedDevice?.session_locked);
 	$: amberBannerCount = (isSessionLocked ? 1 : 0) + (isBoundToOtherChat && selectedDevice ? 1 : 0);
-
-	$: if (mounted && !deviceId && $echoDesktopDevices.length > 0) {
-		const candidates = $echoDesktopDevices.filter(
-			(item) => !excludedDeviceIds.includes(item.device_id)
-		);
-		const picked = candidates.find((item) => item.online) ?? candidates[0];
-		if (picked && picked.device_id !== deviceId) {
-			deviceId = picked.device_id;
-			onSelectDevice?.(picked.device_id, picked.name);
-		}
-	}
 
 	const send = (message: Record<string, unknown>) => {
 		if (videoWs?.readyState === WebSocket.OPEN) {
@@ -190,7 +184,12 @@
 			stopAudio();
 			return;
 		}
-		if (!selectedDevice?.online || selectedDevice.mode === 'local_only') return;
+		if (
+			!selectedDevice?.online ||
+			selectedDevice.mode === 'local_only' ||
+			selectedDevice.mode === 'remote_console'
+		)
+			return;
 		if (typeof MediaSource === 'undefined' || !MediaSource.isTypeSupported(AUDIO_MIME)) {
 			audioSupported = false;
 			toast.error($i18n.t('echo.desktop.audio_unsupported'));
@@ -239,7 +238,8 @@
 								ev.code === 1000 ||
 								ev.code === 1001 ||
 								!selectedDevice?.online ||
-								selectedDevice.mode === 'local_only'
+								selectedDevice.mode === 'local_only' ||
+								selectedDevice.mode === 'remote_console'
 							) {
 								stopAudio();
 								return;
@@ -295,6 +295,12 @@
 					const payload = JSON.parse(event.data);
 					if (payload?.type === 'error' && payload?.message) {
 						streamError = String(payload.message);
+					} else if (
+						payload?.type === 'clipboard_sync' &&
+						typeof payload.text === 'string' &&
+						selectedDevice?.clipboard_enabled
+					) {
+						void writeBrowserClipboardText(payload.text);
 					}
 				} catch {
 					// Ignore non-JSON text frames
@@ -332,6 +338,7 @@
 				selectedDevice?.online &&
 				selectedDevice.device_id === targetId &&
 				selectedDevice.mode !== 'local_only' &&
+				selectedDevice.mode !== 'remote_console' &&
 				ev.code !== 4004 &&
 				ev.code !== 1008
 			) {
@@ -356,7 +363,7 @@
 
 	$: {
 		const nextTargetId =
-			mounted && active && selectedDevice?.online && selectedDevice.mode !== 'local_only'
+			mounted && active && selectedDevice?.online && !isViewerBlocked
 				? selectedDevice.device_id
 				: '';
 		if (nextTargetId !== activeTargetId) {
@@ -409,15 +416,29 @@
 		}
 	};
 
-	const handleSelectDevice = (nextId: string) => {
-		if (!nextId) return;
-		const dev = $echoDesktopDevices.find((item) => item.device_id === nextId);
-		if (excludedDeviceIds.includes(nextId)) {
-			onSelectDevice?.(nextId, dev?.name ?? nextId);
+	const handleToggleClipboard = async () => {
+		if (
+			!selectedDevice ||
+			clipboardBusy ||
+			!selectedDevice.online ||
+			selectedDevice.mode === 'local_only'
+		) {
 			return;
 		}
-		deviceId = nextId;
-		onSelectDevice?.(nextId, dev?.name ?? nextId);
+		clipboardBusy = true;
+		try {
+			const updated = await setEchoDesktopClipboard(
+				selectedDevice.device_id,
+				!clipboardEnabled
+			);
+			updateDeviceInStore(updated);
+		} catch (reason) {
+			toast.error(
+				reason instanceof Error ? reason.message : $i18n.t('echo.api.default_error')
+			);
+		} finally {
+			clipboardBusy = false;
+		}
 	};
 
 	const openDesktopSettings = () => {
@@ -447,19 +468,19 @@
 
 <div class="h-full w-full flex flex-col overflow-hidden bg-white dark:bg-gray-950">
 	<EchoDesktopHeader
-		devices={$echoDesktopDevices}
 		device={selectedDevice}
-		disabledDeviceIds={excludedDeviceIds}
 		{audioEnabled}
 		{audioSupported}
 		{liveFps}
 		{modeBusy}
 		{monitorBusy}
-		onSelectDevice={handleSelectDevice}
+		{clipboardEnabled}
+		{clipboardBusy}
 		onChangeMode={handleChangeMode}
 		onSelectMonitor={handleSelectMonitor}
 		onSelectFps={handleSelectFps}
 		onToggleAudio={toggleAudio}
+		onToggleClipboard={handleToggleClipboard}
 		onRefresh={handleRefreshStream}
 		onOpenSettings={openDesktopSettings}
 	/>
@@ -559,8 +580,51 @@
 					</button>
 				</div>
 			</div>
+		{:else if isRemoteConsole}
+			<div
+				class="h-full w-full flex flex-col items-center justify-center gap-3 px-6 text-center bg-white dark:bg-gray-950"
+			>
+				<div class="text-sm font-semibold text-gray-800 dark:text-gray-100">
+					{selectedDevice.name}
+				</div>
+				{#if selectedDevice.os_info}
+					<div class="text-[11px] font-mono text-gray-500 dark:text-gray-400">
+						{selectedDevice.os_info}
+					</div>
+				{/if}
+				<div class="text-xs font-medium text-teal-700 dark:text-teal-300">
+					{$i18n.t('echo.desktop.remote_console_title')}
+				</div>
+				<p class="max-w-md text-xs text-gray-500 dark:text-gray-400">
+					{$i18n.t('echo.desktop.remote_console_desc')}
+				</p>
+				<div class="flex flex-wrap items-center justify-center gap-2">
+					<button
+						type="button"
+						disabled={modeBusy}
+						on:click={() => handleChangeMode('user_view')}
+						class="px-3 py-1.5 rounded-lg text-xs font-medium border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition disabled:opacity-50"
+					>
+						{$i18n.t('echo.desktop.local_only_switch_user_view')}
+					</button>
+					<button
+						type="button"
+						disabled={modeBusy}
+						on:click={() => handleChangeMode('user_control')}
+						class="px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-900 text-white dark:bg-white dark:text-gray-900 hover:opacity-90 transition disabled:opacity-50"
+					>
+						{$i18n.t('echo.desktop.local_only_switch_user_control')}
+					</button>
+				</div>
+			</div>
 		{:else}
-			<NativeDesktop bind:this={native} {send} interactive={isInteractive} hideCursor={isInteractive} />
+			<NativeDesktop
+				bind:this={native}
+				{send}
+				interactive={isInteractive}
+				hideCursor={isInteractive}
+				{clipboardEnabled}
+			/>
 
 			{#if amberBannerCount > 0}
 				<div

@@ -1,11 +1,11 @@
 ---
 domain_id: code_and_files
-version: 6.41.12.1
+version: 6.42.4.1
 updated_at: 2026-12-09
 name: Registre Unifié, Explorateur de l'Espace Personnel & Sandbox d'Exécution de Code
-description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Sonde Sémantique, Multimédia, Image, Hash), exécution isolée de scripts Codex sandbox (.py / .js / .sh) et pilotage des terminaux interactifs Local/SSH (manage_terminal).
+description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Sonde Sémantique, Multimédia, Image, Hash), exécution isolée de scripts Codex sandbox (.py / .js / .sh) et pilotage des terminaux interactifs Local/SSH/Windows (manage_terminal).
 tools: [query_registry, read_raw_file_content, semantic_probe, read_multimedia_file, show_image_to_user, get_file_metadata, calculate_file_hashes, code_executor, control_sandbox_execution, manage_terminal]
-keywords: [registry, registre, file, fichier, code, execute, python, node, javascript, bash, shell_script, shell, sandbox, ssh, terminal, certificate, certificat, echo_monitor, fastapi, websocket, expose_app, server, uds, image, pdf, audio, video, multimedia, hash, sha256, metadata, probe, plans, generated, browserviews]
+keywords: [registry, registre, file, fichier, code, execute, python, node, javascript, bash, shell_script, shell, sandbox, ssh, windows, powershell, wint_, remote_console, terminal, certificate, certificat, echo_monitor, fastapi, websocket, expose_app, server, uds, image, pdf, audio, video, multimedia, hash, sha256, metadata, probe, plans, generated, browserviews]
 ---
 
 # MANUEL OPÉRATIONNEL : REGISTRE UNIFIÉ, FICHIERS & SANDBOX DE CODE (`code_and_files`)
@@ -51,7 +51,7 @@ Seul `show_image_to_user(target, workspace=None)` accepte un paramètre `workspa
 ## 3. SANDBOX D'EXÉCUTION DE CODE & TERMINAUX INTERACTIFS
 - **Arbitrage `code_executor` vs `manage_terminal`** :
   - **`code_executor`** : À privilégier pour tout script `.py`, `.js` ou `.sh` reproductible, traitement de données ou application web interactive déployée dans l'onglet **`Applications`**.
-  - **`manage_terminal`** : Réservé aux sessions shell interactives visibles et partagées avec L'Utilisateur dans un onglet **`Terminal`**, ainsi qu'à toute administration **SSH** distante.
+  - **`manage_terminal`** : Réservé aux sessions shell interactives visibles et partagées avec L'Utilisateur dans un onglet **`Terminal`**, pour les exécutions **Locales**, **SSH** distantes et **Windows PTY (PowerShell)**.
 
 ### 3.1 Séparation CRUD Fichiers (`Codex`) et Exécution (`Sandbox`)
 Il est ABSOLUMENT INTERDIT de passer du code brut à `code_executor`. Toute manipulation de fichier dans `/sandbox` DOIT passer par les outils du Codex avec `workspace="sandbox"` :
@@ -113,12 +113,13 @@ Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l
 - Lorsque L'Utilisateur ferme la vue **Applications**, `echo_monitor.is_window_closed("app_main")` retourne `True`, `wait_until_closed()` se débloque et le script dispose de `3 s` pour libérer ses ressources avant interruption forcée. Le Modèle PEUT appeler `control_sandbox_execution(action="listen", run_id=...)` pour suivre les journaux.
 
 ### 3.4 Pilotage Terminal Interactif & Exécution en Session PTY (`manage_terminal`)
-- **Signature** : `manage_terminal(action, mode=None, account_id=None, session_id=None, name=None, command=None, signal_key=None, signal_repeat=1, append_newline=True, tail_lines=100, wait_ms=400, timeout_sec=900)` avec `action` $\in$ `{"exec", "open", "list", "read", "write", "close"}`.
-- **Prérequis & Règle PTY Visible** : Exige une **conversation enregistrée** (si L'Utilisateur est en Conversation temporaire, lui demander de la sauvegarder d'abord via l'icône d'enregistrement en barre supérieure). Toute exécution `manage_terminal` s'opère exclusivement dans une **session PTY persistante et visible dans l'onglet `Terminal` de l'interface** (menu **`+`** → **`Nouveau terminal local`** / **`Terminal SSH · <compte>`** / **`Configurer un hôte SSH…`** ; aucune exécution cachée hors-PTY ; la session reste ouverte et interactive après `exec`) :
+- **Signature** : `manage_terminal(action, mode=None, account_id=None, device_id=None, session_id=None, name=None, command=None, signal_key=None, signal_repeat=1, append_newline=True, tail_lines=100, wait_ms=400, timeout_sec=900)` avec `action` $\in$ `{"exec", "open", "list", "read", "write", "close"}`.
+- **Prérequis & Règle PTY Visible** : Exige une **conversation enregistrée** (si L'Utilisateur est en Conversation temporaire, lui demander de la sauvegarder d'abord via l'icône d'enregistrement en barre supérieure). Toute exécution `manage_terminal` s'opère exclusivement dans une **session PTY persistante et visible dans l'onglet `Terminal` de l'interface** (menu **`+`** → **`Console locale`** / **`Consoles SSH ▸`** / **`Consoles PTY ▸`** ; aucune exécution cachée hors-PTY ; la session reste ouverte et interactive après `exec`) :
   - **Mode `local` (`term_*`)** : Shell local avec `/sandbox` en lecture/écriture et les espaces Codex en lecture seule, TTL d'inactivité **`7200s` (2 h)**.
   - **Mode `ssh` (`ssht_*`)** : Environnement SSH isolé en `read_only` **sans aucun accès aux volumes utilisateur ni au Codex**, TTL d'inactivité **`1800s` (30 min)**.
+  - **Mode `windows` (`wint_*`)** : Console PTY PowerShell 5.1 distante sur un poste Windows connecté via l'agent ECHO Desktop (canal binaire `0x04`), exigeant un poste en ligne en mode **`>= remote_console`** avec session Windows non verrouillée (`!session_locked`), TTL d'inactivité **`3600s` (1 h)**. Toute bascule du poste en `local_only`, verrouillage de session ou déconnexion clôt immédiatement ses terminaux `wint_*`.
 - **Quotas, Tampon & Rétention Post-Mort** :
-  - Plafonds : au plus **`2` terminaux locaux** et **`8` terminaux SSH** simultanés par conversation, et **`64` sessions actives globalement par service** (`terminal_quota_exceeded`, HTTP 429).
+  - Plafonds : au plus **`2` terminaux locaux**, **`8` terminaux SSH** et **`4` terminaux Windows PTY** simultanés par conversation, et **`64` sessions actives globalement par service** (`terminal_quota_exceeded`, HTTP 429).
   - Tampon circulaire de **`256 Ko`** par PTY (`tail_lines` défaut `100`, max `500`) et rétention post-mort de **`300s` (5 min)** après fermeture du processus ; `action="list"` distingue explicitement `active_count` et `total_retained`.
 - **Garde Headless & Droits Sous-Agents** :
   - `action="open"` et `action="exec"` sont **ABSOLUMENT INTERDITS** en contexte d'automatisation planifiée/CRON (`headless_forbidden`).
@@ -127,10 +128,11 @@ Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l
    - `timeout_sec` est borné à `1..3600s` (défaut `900s`). Un seul `exec` concurrent par PTY est autorisé (`terminal_busy`, HTTP 409).
    - **Ciblage ou auto-ouverture** :
      - Si `session_id` est fourni, la commande s'exécute dans la session active désignée (et réactive son onglet UI).
-     - Si `session_id` est omis, `mode` est déduit en `"ssh"` si `account_id` est fourni, sinon `"local"`. Le Système réutilise en priorité une session active déverrouillée correspondante (même `mode` et même `account_id`), ou à défaut ouvre automatiquement un nouvel onglet **`Terminal`** dans l'interface (`opened_automatically=True`).
+     - Si `session_id` est omis, `mode` est déduit en `"windows"` si `device_id` est fourni, `"ssh"` si `account_id` est fourni, sinon `"local"`. Le Système réutilise en priorité une session active déverrouillée correspondante (même `mode` et même `account_id`/`device_id`), ou à défaut ouvre automatiquement un nouvel onglet **`Terminal`** dans l'interface (`opened_automatically=True`).
    - **Cas `mode="ssh"`** : Le Modèle DOIT préalablement appeler `list_identities(service="ssh")` pour identifier `account_id`. En cas d'auto-ouverture SSH, la session s'ouvre en **`🔒 Lecture seule` (`agent_locked=True`)** et `action="exec"` retourne immédiatement `terminal_locked` sans exécuter la commande tant que L'Utilisateur n'a pas déverrouillé l'onglet.
+   - **Cas `mode="windows"`** : `device_id` désigne le poste Windows cible (si `device_id` et `account_id` sont omis, le Système sélectionne automatiquement l'unique poste en ligne en mode `>= remote_console`, ou invite à appeler `list_desktop_devices`). Comme SSH, toute session `wint_*` s'ouvre en **`🔒 Lecture seule` (`agent_locked=True`)** : `action="exec"` retourne immédiatement `terminal_locked` tant que L'Utilisateur n'a pas déverrouillé l'onglet (`🔓 Agent autorisé`).
 2. **Ouverture manuelle de session terminale interactive (`action="open"`)** :
-   - **Mode `local` vs `ssh`** : `mode` déduit automatiquement en `"ssh"` si `account_id` est fourni, sinon `"local"`. En mode `"local"`, `account_id` est interdit et la session s'ouvre **déverrouillée par défaut (`agent_locked=False`)**. En mode `"ssh"`, `account_id` est obligatoire et la session s'ouvre **verrouillée en lecture seule par défaut (`agent_locked=True`)**.
+   - **Mode `local` vs `ssh` vs `windows`** : `mode` déduit automatiquement en `"windows"` si `device_id` est fourni, `"ssh"` si `account_id` est fourni, sinon `"local"`. En mode `"local"`, `account_id` et `device_id` sont interdits et la session s'ouvre **déverrouillée par défaut (`agent_locked=False`)**. En mode `"ssh"` (`account_id` obligatoire) et en mode `"windows"` (`device_id` optionnel s'il n'y a qu'un poste éligible), la session s'ouvre **verrouillée en lecture seule par défaut (`agent_locked=True`)**.
    - Ouvre automatiquement l'onglet **`Terminal`** dans l'interface utilisateur et enregistre la session dans `query_registry(resource_type="terminal")`.
 3. **Liste, Lecture, Écriture & Fermeture (`list` | `read` | `write` | `close`)** :
    - `action="list"` : Restitue les sessions terminales de la conversation (`id`, `name`, `mode`, `target`, `alive`, `agent_locked`, `active_count`, `total_retained`) et réconcilie le registre.
@@ -138,6 +140,6 @@ Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l
    - `action="write"` : Exige `session_id` et (`command` non vide ou `signal_key` $\in$ `{"ctrl_a", "ctrl_c", "ctrl_d", "ctrl_e", "ctrl_l", "ctrl_r", "ctrl_u", "ctrl_z", "enter", "tab", "shift_tab", "esc", "backspace", "up", "down", "right", "left", "home", "end", "page_up", "page_down", "delete", "insert"}`), avec `append_newline=True` et `wait_ms` (`0..5000ms`, défaut `400ms`). Touches de navigation (flèches, home/end, page_up/page_down) via `signal_key` + `signal_repeat` (1..100) ; notation `^C`/`^M` dans `command` interdite (refusée).
    - `action="close"` : Exige `session_id` et ferme la session interactive.
 4. **Codes d'Erreur Explicites, Procédure UI sous Verrou (`terminal_locked`) & MPSI** :
-   - Codes d'erreur déterministes : `terminal_locked` (HTTP 423 sur `exec`/`write`/`close` ; `read` reste autorisé), `terminal_busy` (HTTP 409 : un seul `exec` concurrent par PTY), `terminal_closed` (HTTP 409), `terminal_quota_exceeded` (HTTP 429), `not_found` (HTTP 404), `vault_account_not_found`, `vault_config_invalid`, `headless_forbidden` (automatisations CRON sur `open`/`exec`).
+   - Codes d'erreur déterministes : `terminal_locked` (HTTP 423 sur `exec`/`write`/`close` ; `read` reste autorisé), `terminal_busy` (HTTP 409 : un seul `exec` concurrent par PTY), `terminal_closed` (HTTP 409), `terminal_quota_exceeded` (HTTP 429), `desktop_offline` (HTTP 409), `desktop_local_only` / `desktop_session_locked` (HTTP 423), `not_found` (HTTP 404), `vault_account_not_found`, `vault_config_invalid`, `headless_forbidden` (automatisations CRON sur `open`/`exec`).
    - **Procédure UI exacte sur `terminal_locked`** : Le Modèle **NE DOIT PAS** tenter de contournement ; Le Modèle **DOIT** demander à L'Utilisateur de cliquer sur le bouton ambre **`🔒 Lecture seule`** situé **en haut à droite de l'en-tête de l'onglet `Terminal`** concerné pour le basculer sur **`🔓 Agent autorisé`** (un second clic reverrouille le terminal pour reprendre la main).
    - **Procédure UI exacte sur `vault_account_not_found` / `vault_config_invalid` (MPSI)** : Il est **ABSOLUMENT INTERDIT** de demander à L'Utilisateur un mot de passe, une clé privée ou un certificat SSH en clair dans le chat. Le Modèle DOIT orienter L'Utilisateur vers **`Espace de travail → Coffre & Identité → Serveurs SSH Distants`** (également accessible depuis le menu **`+`** de l'onglet **`Terminal`** via **`Configurer un hôte SSH…`**).

@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 	"unsafe"
 
 	"echo-desktop-agent/internal/capture"
@@ -46,9 +47,10 @@ const (
 	smCXVirtualScreen = 78
 	smCYVirtualScreen = 79
 
-	cfUnicodeText = 13
-	gmemMoveable  = 0x0002
-	wheelDelta    = 120
+	cfUnicodeText         = 13
+	gmemMoveable          = 0x0002
+	maxClipboardReadBytes = 256 * 1024
+	wheelDelta            = 120
 
 	gaRoot                  = 2
 	processQueryLimitedInfo = 0x1000
@@ -69,6 +71,8 @@ var (
 	procCloseClipboard           = modUser32.NewProc("CloseClipboard")
 	procEmptyClipboard           = modUser32.NewProc("EmptyClipboard")
 	procSetClipboardData         = modUser32.NewProc("SetClipboardData")
+	procGetClipboardData         = modUser32.NewProc("GetClipboardData")
+	procIsClipboardFormatAvailable = modUser32.NewProc("IsClipboardFormatAvailable")
 	procGetForegroundWindow      = modUser32.NewProc("GetForegroundWindow")
 	procWindowFromPoint          = modUser32.NewProc("WindowFromPoint")
 	procGetWindowThreadProcessId = modUser32.NewProc("GetWindowThreadProcessId")
@@ -78,6 +82,7 @@ var (
 	procGlobalFree        = modKernel32.NewProc("GlobalFree")
 	procGlobalLock        = modKernel32.NewProc("GlobalLock")
 	procGlobalUnlock      = modKernel32.NewProc("GlobalUnlock")
+	procGlobalSize        = modKernel32.NewProc("GlobalSize")
 	procRtlMoveMemory     = modKernel32.NewProc("RtlMoveMemory")
 	procGetCurrentProcess = modKernel32.NewProc("GetCurrentProcess")
 	procOpenProcess       = modKernel32.NewProc("OpenProcess")
@@ -133,12 +138,14 @@ type Controller struct {
 	mu             sync.Mutex
 	pressedButtons uint32
 	pressedVKs     map[uint16]bool
+	activeCodeVK   map[string]uint16
 }
 
 // NewController initialise un contrôleur HID Windows.
 func NewController() *Controller {
 	return &Controller{
-		pressedVKs: make(map[uint16]bool),
+		pressedVKs:   make(map[uint16]bool),
+		activeCodeVK: make(map[string]uint16),
 	}
 }
 
@@ -510,23 +517,30 @@ func (c *Controller) TypeText(text string) error {
 			continue
 		}
 		if seg.Text != "" {
-			units := utf16.Encode([]rune(seg.Text))
-			if len(units) == 0 {
-				continue
-			}
-			events := make([]winKeybdInput, 0, len(units)*2)
-			for _, u := range units {
-				events = append(events,
-					winKeybdInput{inputType: inputKeybd, wScan: u, dwFlags: keyEventUnicode},
-					winKeybdInput{inputType: inputKeybd, wScan: u, dwFlags: keyEventUnicode | keyEventKeyUp},
-				)
-			}
-			if err := sendKeybdInputs(events...); err != nil {
+			if err := c.sendUnicodeRunesLocked(seg.Text); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func (c *Controller) sendUnicodeRunesLocked(text string) error {
+	if text == "" {
+		return nil
+	}
+	units := utf16.Encode([]rune(text))
+	if len(units) == 0 {
+		return nil
+	}
+	events := make([]winKeybdInput, 0, len(units)*2)
+	for _, u := range units {
+		events = append(events,
+			winKeybdInput{inputType: inputKeybd, wScan: u, dwFlags: keyEventUnicode},
+			winKeybdInput{inputType: inputKeybd, wScan: u, dwFlags: keyEventUnicode | keyEventKeyUp},
+		)
+	}
+	return sendKeybdInputs(events...)
 }
 
 func (c *Controller) pressComboLocked(combo string) error {
@@ -619,6 +633,86 @@ func (c *Controller) WriteClipboard(text string) error {
 	return nil
 }
 
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// ReadClipboard lit le texte UTF-16 du presse-papier Windows (CF_UNICODETEXT), plafonné à 256 KiB UTF-8.
+func (c *Controller) ReadClipboard() (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	avail, _, _ := procIsClipboardFormatAvailable.Call(cfUnicodeText)
+	if avail == 0 {
+		return "", nil
+	}
+
+	opened := false
+	for attempt := 0; attempt < 5; attempt++ {
+		r1, _, _ := procOpenClipboard.Call(0)
+		if r1 != 0 {
+			opened = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !opened {
+		return "", errors.New("unable to open Windows clipboard")
+	}
+	defer procCloseClipboard.Call()
+
+	hMem, _, _ := procGetClipboardData.Call(cfUnicodeText)
+	if hMem == 0 {
+		return "", nil
+	}
+
+	sz, _, _ := procGlobalSize.Call(hMem)
+	if sz < 2 {
+		return "", nil
+	}
+	maxCopy := uintptr(maxClipboardReadBytes * 2)
+	if sz < maxCopy {
+		maxCopy = sz
+	}
+	numUnits := int(maxCopy / 2)
+	if numUnits <= 0 {
+		return "", nil
+	}
+
+	ptr, _, callErr := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		return "", fmt.Errorf("GlobalLock failed: %w", callErr)
+	}
+	defer procGlobalUnlock.Call(hMem)
+
+	units := make([]uint16, numUnits)
+	_, _, _ = procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&units[0])), ptr, uintptr(numUnits*2))
+	runtime.KeepAlive(units)
+
+	end := len(units)
+	for i, u := range units {
+		if u == 0 {
+			end = i
+			break
+		}
+	}
+	text := string(utf16.Decode(units[:end]))
+	return truncateUTF8Bytes(text, maxClipboardReadBytes), nil
+}
+
+func isExtendedVK(vk uint16) bool {
+	return vk == 0xA3 || vk == 0xA5 || vk == 0x5B || vk == 0x5C || vk == 0x5D ||
+		(vk >= 0x21 && vk <= 0x28) || vk == 0x2C || vk == 0x2D || vk == 0x2E || vk == 0x6F ||
+		vk == 0x90 || (vk >= 0xAD && vk <= 0xB3)
+}
+
 // ReleaseAll relâche tous les boutons souris et touches maintenus enfoncés.
 func (c *Controller) ReleaseAll() error {
 	c.mu.Lock()
@@ -641,11 +735,10 @@ func (c *Controller) releaseAllLocked() error {
 
 	var keyEvs []winKeybdInput
 	for vk := range c.pressedVKs {
-		ext := vk == 0xA3 || vk == 0xA5 || vk == 0x5B || vk == 0x5C || vk == 0x5D ||
-			(vk >= 0x21 && vk <= 0x28) || vk == 0x2C || vk == 0x2D || vk == 0x2E || vk == 0x90
-		keyEvs = append(keyEvs, buildKeybdEvent(vk, 0, ext, false))
+		keyEvs = append(keyEvs, buildKeybdEvent(vk, 0, isExtendedVK(vk), false))
 	}
 	c.pressedVKs = make(map[uint16]bool)
+	c.activeCodeVK = make(map[string]uint16)
 
 	var firstErr error
 	if len(mouseEvs) > 0 {
@@ -780,19 +873,103 @@ func (c *Controller) HandleUIInput(payload map[string]any, mon capture.MonitorIn
 
 	case "key":
 		code, _ := payload["code"].(string)
+		key, _ := payload["key"].(string)
 		down, _ := payload["down"].(bool)
-		vk, scan, ext, ok := CodeToVK(code)
-		if !ok {
+		ctrl, _ := payload["ctrl"].(bool)
+		alt, _ := payload["alt"].(bool)
+		shift, _ := payload["shift"].(bool)
+		meta, _ := payload["meta"].(bool)
+		altGraph, _ := payload["altGraph"].(bool)
+
+		res := ResolveUIKeyEvent(UIKeyEvent{
+			Code:     code,
+			Key:      key,
+			Down:     down,
+			Ctrl:     ctrl,
+			Alt:      alt,
+			Shift:    shift,
+			Meta:     meta,
+			AltGraph: altGraph,
+		})
+
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.pressedVKs == nil {
+			c.pressedVKs = make(map[uint16]bool)
+		}
+		if c.activeCodeVK == nil {
+			c.activeCodeVK = make(map[string]uint16)
+		}
+
+		if !down {
+			if code != "" {
+				if trackedVK, tracked := c.activeCodeVK[code]; tracked {
+					delete(c.activeCodeVK, code)
+					delete(c.pressedVKs, trackedVK)
+					scan, ext := uint16(0), isExtendedVK(trackedVK)
+					if res.Kind == UIKeyVK && res.VK == trackedVK {
+						scan, ext = res.Scan, res.Extended
+					} else if cVK, cScan, cExt, ok := CodeToVK(code); ok && cVK == trackedVK {
+						scan, ext = cScan, cExt
+					}
+					return sendKeybdInputs(buildKeybdEvent(trackedVK, scan, ext, false))
+				}
+			}
+			if res.Kind != UIKeyVK {
+				return nil
+			}
+			delete(c.pressedVKs, res.VK)
+			return sendKeybdInputs(buildKeybdEvent(res.VK, res.Scan, res.Extended, false))
+		}
+
+		switch res.Kind {
+		case UIKeyIgnore:
+			return nil
+		case UIKeyUnicode:
+			heldLCtrl := c.pressedVKs[0xA2]
+			heldRAlt := c.pressedVKs[0xA5]
+			altGrActive := (altGraph || (ctrl && alt && !meta)) && (heldLCtrl || heldRAlt)
+			if altGrActive {
+				var rel []winKeybdInput
+				if heldRAlt {
+					rel = append(rel, buildKeybdEvent(0xA5, 0x38, true, false))
+				}
+				if heldLCtrl {
+					rel = append(rel, buildKeybdEvent(0xA2, 0x1D, false, false))
+				}
+				if err := sendKeybdInputs(rel...); err != nil {
+					return err
+				}
+			}
+			err := c.sendUnicodeRunesLocked(res.Text)
+			if altGrActive {
+				var rest []winKeybdInput
+				if heldLCtrl {
+					rest = append(rest, buildKeybdEvent(0xA2, 0x1D, false, true))
+				}
+				if heldRAlt {
+					rest = append(rest, buildKeybdEvent(0xA5, 0x38, true, true))
+				}
+				_ = sendKeybdInputs(rest...)
+			}
+			return err
+		case UIKeyVK:
+			c.pressedVKs[res.VK] = true
+			if code != "" {
+				c.activeCodeVK[code] = res.VK
+			}
+			return sendKeybdInputs(buildKeybdEvent(res.VK, res.Scan, res.Extended, true))
+		}
+		return nil
+
+	case "text":
+		text, _ := payload["text"].(string)
+		if text == "" {
 			return nil
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if down {
-			c.pressedVKs[vk] = true
-		} else {
-			delete(c.pressedVKs, vk)
-		}
-		return sendKeybdInputs(buildKeybdEvent(vk, scan, ext, down))
+		return c.sendUnicodeRunesLocked(text)
 
 	case "paste":
 		text, _ := payload["text"].(string)

@@ -27,6 +27,7 @@ import (
 	"echo-desktop-agent/internal/config"
 	"echo-desktop-agent/internal/credentials"
 	"echo-desktop-agent/internal/input"
+	"echo-desktop-agent/internal/terminal"
 	"echo-desktop-agent/internal/video"
 )
 
@@ -47,7 +48,17 @@ type mockBackend struct {
 	clipPayload     []byte
 	recordingActive bool
 	inputErr        error
+	clipboardText   string
+	clipboardErr    error
 	startLiveAudio  func(ctx context.Context, onChunk func([]byte)) (AudioStream, error)
+	termSessions    map[string][2]int
+	termWrites      map[string][][]byte
+	termResizes     map[string][][2]int
+	termClosed      []string
+	termCloseAll    int
+	onTermOut       func(string, []byte)
+	onTermExit      func(string, int, string)
+	termEcho        bool
 }
 
 func (m *mockBackend) ListMonitors() ([]capture.MonitorInfo, error) {
@@ -167,7 +178,21 @@ func (m *mockBackend) PressKey(combo string) error {
 	m.mu.Unlock()
 	return err
 }
-func (m *mockBackend) WriteClipboard(_ string) error                                  { return nil }
+func (m *mockBackend) WriteClipboard(text string) error {
+	m.mu.Lock()
+	m.clipboardText = text
+	err := m.clipboardErr
+	m.mu.Unlock()
+	return err
+}
+
+func (m *mockBackend) ReadClipboard() (string, error) {
+	m.mu.Lock()
+	txt := m.clipboardText
+	err := m.clipboardErr
+	m.mu.Unlock()
+	return txt, err
+}
 
 func (m *mockBackend) ReleaseAll() error {
 	m.mu.Lock()
@@ -181,6 +206,84 @@ func (m *mockBackend) HandleUIInput(_ map[string]any, _ capture.MonitorInfo) err
 	m.uiInputCalls++
 	m.mu.Unlock()
 	return nil
+}
+
+func (m *mockBackend) SetTerminalCallbacks(onOutput func(sessionID string, data []byte), onExit func(sessionID string, exitCode int, reason string)) {
+	m.mu.Lock()
+	m.onTermOut = onOutput
+	m.onTermExit = onExit
+	m.mu.Unlock()
+}
+
+func (m *mockBackend) OpenTerminal(sessionID string, cols, rows int) error {
+	m.mu.Lock()
+	if m.termSessions == nil {
+		m.termSessions = make(map[string][2]int)
+	}
+	m.termSessions[sessionID] = [2]int{cols, rows}
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockBackend) WriteTerminal(sessionID string, data []byte) error {
+	m.mu.Lock()
+	if m.termWrites == nil {
+		m.termWrites = make(map[string][][]byte)
+	}
+	cp := append([]byte(nil), data...)
+	m.termWrites[sessionID] = append(m.termWrites[sessionID], cp)
+	echo := m.termEcho
+	cb := m.onTermOut
+	m.mu.Unlock()
+	if echo && cb != nil {
+		cb(sessionID, append([]byte("ECHO:"), cp...))
+	}
+	return nil
+}
+
+func (m *mockBackend) ResizeTerminal(sessionID string, cols, rows int) error {
+	m.mu.Lock()
+	if m.termResizes == nil {
+		m.termResizes = make(map[string][][2]int)
+	}
+	m.termResizes[sessionID] = append(m.termResizes[sessionID], [2]int{cols, rows})
+	if _, ok := m.termSessions[sessionID]; ok {
+		m.termSessions[sessionID] = [2]int{cols, rows}
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockBackend) CloseTerminal(sessionID string) error {
+	m.mu.Lock()
+	_, existed := m.termSessions[sessionID]
+	if existed {
+		delete(m.termSessions, sessionID)
+	}
+	m.termClosed = append(m.termClosed, sessionID)
+	cb := m.onTermExit
+	m.mu.Unlock()
+	if existed && cb != nil {
+		cb(sessionID, 0, "closed")
+	}
+	return nil
+}
+
+func (m *mockBackend) CloseAllTerminals() {
+	m.mu.Lock()
+	m.termCloseAll++
+	sids := make([]string, 0, len(m.termSessions))
+	for sid := range m.termSessions {
+		sids = append(sids, sid)
+	}
+	m.termSessions = make(map[string][2]int)
+	cb := m.onTermExit
+	m.mu.Unlock()
+	if cb != nil {
+		for _, sid := range sids {
+			cb(sid, 0, "closed")
+		}
+	}
 }
 
 func (m *mockBackend) stats() (releaseCalls, uiInputCalls, abortCalls, liveAudioCalls, captureCalls, clickCount int) {
@@ -2036,5 +2139,668 @@ func TestDDAGrabDropDeltaOnZeroCreditAndKeyframeRecovery(t *testing.T) {
 	backend.ddaMu.Unlock()
 	if calls < 2 {
 		t.Fatalf("expected >= 2 StartDDAGrab calls after zero-credit recovery, got %d", calls)
+	}
+}
+
+func TestRemoteConsoleModeBlocksStreamInputAndRPC(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverErr := make(chan error, 1)
+	doneServer := make(chan struct{})
+
+	audioStream := &controllableAudioStream{
+		stoppedCh: make(chan struct{}),
+		doneCh:    make(chan struct{}),
+	}
+	backend := &mockBackend{
+		startLiveAudio: func(_ context.Context, _ func([]byte)) (AudioStream, error) {
+			return audioStream, nil
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+		if initSync["clipboard_enabled"] != false {
+			t.Errorf("expected initial clipboard_enabled=false, got %+v", initSync)
+		}
+
+		// Démarrer user_view + audio_start puis basculer vers remote_console.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeUserView})
+		var syncUV map[string]any
+		if err := conn.ReadJSON(&syncUV); err != nil || syncUV["mode"] != config.ModeUserView {
+			serverErr <- errors.New("expected user_view sync")
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "audio_start"})
+		var syncAudioOn map[string]any
+		if err := conn.ReadJSON(&syncAudioOn); err != nil || syncAudioOn["audio_active"] != true {
+			serverErr <- errors.New("expected audio_active=true in user_view")
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeRemoteConsole})
+		var syncRC map[string]any
+		if err := conn.ReadJSON(&syncRC); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncRC["mode"] != config.ModeRemoteConsole || syncRC["audio_active"] != false || syncRC["active_encoder"] != "" {
+			t.Errorf("expected remote_console to stop audio/video, got %+v", syncRC)
+		}
+
+		// En remote_console : stream_start, audio_start, input ignorés ; RPC -> 423 desktop_remote_console.
+		_ = conn.WriteJSON(map[string]any{"type": "stream_start", "h264": false})
+		_ = conn.WriteJSON(map[string]any{"type": "audio_start"})
+		_ = conn.WriteJSON(map[string]any{"type": "input", "payload": map[string]any{"type": "mouse", "x": 100, "y": 100}})
+		_ = conn.WriteJSON(map[string]any{"type": "rpc_req", "req_id": "rc-shot", "action": "screenshot", "params": map[string]any{}})
+
+		var rShot map[string]any
+		if err := conn.ReadJSON(&rShot); err != nil {
+			serverErr <- err
+			return
+		}
+		if rShot["ok"] != false || rShot["error_code"] != "desktop_remote_console" || int(rShot["http_status"].(float64)) != 423 {
+			t.Errorf("expected 423 desktop_remote_console, got %+v", rShot)
+		}
+
+		_, uiIn, _, liveAud, capCalls, _ := backend.stats()
+		if uiIn != 0 || liveAud != 1 || capCalls != 0 {
+			t.Errorf("remote_console allowed unexpected side-effects: uiIn=%d liveAud=%d capCalls=%d", uiIn, liveAud, capCalls)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", backend)
+	client.lockProbe = func() bool { return false }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-doneServer:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timeout waiting for TestRemoteConsoleModeBlocksStreamInputAndRPC")
+	}
+
+	if audioStream.stopCalls.Load() < 1 {
+		t.Fatalf("expected audioStream.Stop() called on transition to remote_console")
+	}
+}
+
+func TestClipboardPermissionsReadWriteSyncAndReset(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverErr := make(chan error, 1)
+	doneServer := make(chan struct{})
+
+	backend := &mockBackend{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+
+		// 1. En agent_control avec clipboard_enabled=false -> 423 desktop_clipboard_disabled.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeAgentControl})
+		var syncAC map[string]any
+		if err := conn.ReadJSON(&syncAC); err != nil {
+			serverErr <- err
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "rpc_req", "req_id": "cb-w-off", "action": "clipboard_write", "params": map[string]any{"text": "abc"}})
+		var resWOff map[string]any
+		if err := conn.ReadJSON(&resWOff); err != nil {
+			serverErr <- err
+			return
+		}
+		if resWOff["ok"] != false || resWOff["error_code"] != "desktop_clipboard_disabled" || int(resWOff["http_status"].(float64)) != 423 {
+			t.Errorf("expected 423 desktop_clipboard_disabled for clipboard_write, got %+v", resWOff)
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "rpc_req", "req_id": "cb-r-off", "action": "clipboard_read", "params": map[string]any{}})
+		var resROff map[string]any
+		if err := conn.ReadJSON(&resROff); err != nil {
+			serverErr <- err
+			return
+		}
+		if resROff["ok"] != false || resROff["error_code"] != "desktop_clipboard_disabled" || int(resROff["http_status"].(float64)) != 423 {
+			t.Errorf("expected 423 desktop_clipboard_disabled for clipboard_read, got %+v", resROff)
+		}
+
+		// 2. En user_control avec clipboard_enabled=false, paste est ignoré.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeUserControl})
+		var syncUC map[string]any
+		if err := conn.ReadJSON(&syncUC); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "input", "payload": map[string]any{"type": "paste", "text": "blocked"}})
+
+		// 3. Activer clipboard via set_clipboard -> state_sync clipboard_enabled=true.
+		_ = conn.WriteJSON(map[string]any{"type": "set_clipboard", "enabled": true})
+		var syncCBOn map[string]any
+		if err := conn.ReadJSON(&syncCBOn); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncCBOn["clipboard_enabled"] != true {
+			t.Errorf("expected clipboard_enabled=true in state_sync, got %+v", syncCBOn)
+		}
+		_, uiInBeforePaste, _, _, _, _ := backend.stats()
+		if uiInBeforePaste != 0 {
+			t.Errorf("expected blocked paste not to reach HandleUIInput, got uiIn=%d", uiInBeforePaste)
+		}
+
+		// 4. Anti-écho : paste "from-browser" puis Ctrl+C avec même texte ne doit PAS émettre clipboard_sync.
+		_ = conn.WriteJSON(map[string]any{"type": "input", "payload": map[string]any{"type": "paste", "text": "from-browser"}})
+		backend.mu.Lock()
+		backend.clipboardText = "from-browser"
+		backend.mu.Unlock()
+		_ = conn.WriteJSON(map[string]any{"type": "input", "payload": map[string]any{"type": "key", "code": "KeyC", "key": "c", "down": true, "ctrl": true}})
+		time.Sleep(120 * time.Millisecond)
+
+		// 5. Nouveau texte copié via Ctrl+C -> clipboard_sync émis (et aucun message from-browser avant lui).
+		backend.mu.Lock()
+		backend.clipboardText = "copied-on-pc"
+		backend.mu.Unlock()
+		_ = conn.WriteJSON(map[string]any{"type": "input", "payload": map[string]any{"type": "key", "code": "KeyC", "key": "c", "down": true, "ctrl": true}})
+
+		var syncCopy map[string]any
+		if err := conn.ReadJSON(&syncCopy); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncCopy["type"] != "clipboard_sync" || syncCopy["text"] != "copied-on-pc" {
+			t.Errorf("expected clipboard_sync copied-on-pc, got %+v", syncCopy)
+		}
+
+		// 6. Couper via Ctrl+X -> clipboard_sync émis.
+		backend.mu.Lock()
+		backend.clipboardText = "cut-on-pc"
+		backend.mu.Unlock()
+		_ = conn.WriteJSON(map[string]any{"type": "input", "payload": map[string]any{"type": "key", "code": "KeyX", "key": "x", "down": true, "ctrl": true}})
+
+		var syncCut map[string]any
+		if err := conn.ReadJSON(&syncCut); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncCut["type"] != "clipboard_sync" || syncCut["text"] != "cut-on-pc" {
+			t.Errorf("expected clipboard_sync cut-on-pc, got %+v", syncCut)
+		}
+
+		// 7. En agent_control avec clipboard_enabled=true -> clipboard_write & clipboard_read OK.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeAgentControl})
+		var syncAC2 map[string]any
+		if err := conn.ReadJSON(&syncAC2); err != nil {
+			serverErr <- err
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "rpc_req", "req_id": "cb-w-on", "action": "clipboard_write", "params": map[string]any{"text": "hello-rpc"}})
+		var resWOn map[string]any
+		if err := conn.ReadJSON(&resWOn); err != nil {
+			serverErr <- err
+			return
+		}
+		if resWOn["ok"] != true {
+			t.Errorf("expected clipboard_write ok, got %+v", resWOn)
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "rpc_req", "req_id": "cb-r-on", "action": "clipboard_read", "params": map[string]any{}})
+		var resROn map[string]any
+		if err := conn.ReadJSON(&resROn); err != nil {
+			serverErr <- err
+			return
+		}
+		resBody, _ := resROn["result"].(map[string]any)
+		if resROn["ok"] != true || resBody["action"] != "clipboard_read" || resBody["text"] != "hello-rpc" || int(resBody["length"].(float64)) != len("hello-rpc") {
+			t.Errorf("expected clipboard_read hello-rpc, got %+v", resROn)
+		}
+
+		// 8. Retour en local_only -> clipboard_enabled réinitialisé à false.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeLocalOnly})
+		var syncReset map[string]any
+		if err := conn.ReadJSON(&syncReset); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncReset["mode"] != config.ModeLocalOnly || syncReset["clipboard_enabled"] != false {
+			t.Errorf("expected local_only to reset clipboard_enabled=false, got %+v", syncReset)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", backend)
+	client.lockProbe = func() bool { return false }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-doneServer:
+	case <-time.After(6 * time.Second):
+		t.Fatalf("timeout waiting for TestClipboardPermissionsReadWriteSyncAndReset")
+	}
+
+	if client.Status().ClipboardEnabled {
+		t.Fatalf("expected Status().ClipboardEnabled == false after local_only")
+	}
+}
+
+func TestTerminalRPCBinaryBidirectionalResizeCloseAndModeTransitions(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverErr := make(chan error, 1)
+	doneServer := make(chan struct{})
+
+	backend := &mockBackend{termEcho: true}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+
+		// 1. En local_only : term_open et term_close refusés (423 desktop_local_only).
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": "t-open-local",
+			"action": "term_open",
+			"params": map[string]any{"session_id": "term-1", "cols": 100, "rows": 30},
+		})
+		var resLocal map[string]any
+		if err := conn.ReadJSON(&resLocal); err != nil {
+			serverErr <- err
+			return
+		}
+		if resLocal["ok"] != false || resLocal["error_code"] != "desktop_local_only" || int(resLocal["http_status"].(float64)) != 423 {
+			t.Errorf("expected 423 desktop_local_only for term_open, got %+v", resLocal)
+		}
+
+		// 2. Passage en remote_console : term_open accepté !
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeRemoteConsole})
+		var syncRC map[string]any
+		if err := conn.ReadJSON(&syncRC); err != nil {
+			serverErr <- err
+			return
+		}
+		if syncRC["mode"] != config.ModeRemoteConsole {
+			t.Errorf("expected remote_console sync, got %+v", syncRC)
+		}
+
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": "t-open-rc",
+			"action": "term_open",
+			"params": map[string]any{"session_id": "term-1", "cols": 110, "rows": 35},
+		})
+		var resOpen map[string]any
+		if err := conn.ReadJSON(&resOpen); err != nil {
+			serverErr <- err
+			return
+		}
+		resBody, _ := resOpen["result"].(map[string]any)
+		if resOpen["ok"] != true || resBody["session_id"] != "term-1" || int(resBody["cols"].(float64)) != 110 || int(resBody["rows"].(float64)) != 35 {
+			t.Errorf("expected term_open ok in remote_console, got %+v", resOpen)
+		}
+
+		// 3. Flux binaire 0x04 bidirectionnel : client -> agent (WriteTerminal) -> client (PackTerminalFrame).
+		inFrame, err := terminal.PackTerminalFrame("term-1", []byte("dir\r\n"))
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		if err := conn.WriteMessage(websocket.BinaryMessage, inFrame); err != nil {
+			serverErr <- err
+			return
+		}
+
+		mt, outFrame, err := conn.ReadMessage()
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		if mt != websocket.BinaryMessage {
+			t.Errorf("expected binary terminal output frame, got type %d", mt)
+		}
+		gotSID, gotOut, ok := terminal.UnpackTerminalFrame(outFrame)
+		if !ok || gotSID != "term-1" || string(gotOut) != "ECHO:dir\r\n" {
+			t.Errorf("unexpected terminal output frame: ok=%v sid=%q out=%q", ok, gotSID, gotOut)
+		}
+
+		// 4. term_resize -> ResizeTerminal.
+		_ = conn.WriteJSON(map[string]any{"type": "term_resize", "session_id": "term-1", "cols": 140, "rows": 45})
+		deadline := time.Now().Add(2 * time.Second)
+		resized := false
+		for time.Now().Before(deadline) {
+			backend.mu.Lock()
+			rs := backend.termResizes["term-1"]
+			if len(rs) > 0 && rs[0] == [2]int{140, 45} {
+				resized = true
+			}
+			backend.mu.Unlock()
+			if resized {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !resized {
+			t.Errorf("expected ResizeTerminal(term-1, 140, 45)")
+		}
+
+		// 5. Transition vers user_view ne ferme PAS les terminaux.
+		backend.mu.Lock()
+		closeAllBeforeUV := backend.termCloseAll
+		backend.mu.Unlock()
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeUserView})
+		var syncUV map[string]any
+		if err := conn.ReadJSON(&syncUV); err != nil {
+			serverErr <- err
+			return
+		}
+		backend.mu.Lock()
+		closeAllAfterUV := backend.termCloseAll
+		_, stillOpen := backend.termSessions["term-1"]
+		backend.mu.Unlock()
+		if closeAllAfterUV != closeAllBeforeUV || !stillOpen {
+			t.Errorf("expected terminal to remain active in user_view (before=%d after=%d open=%v)", closeAllBeforeUV, closeAllAfterUV, stillOpen)
+		}
+
+		// 6. term_close serveur -> CloseTerminal + term_exit JSON.
+		_ = conn.WriteJSON(map[string]any{"type": "term_close", "session_id": "term-1"})
+		var exitMsg map[string]any
+		if err := conn.ReadJSON(&exitMsg); err != nil {
+			serverErr <- err
+			return
+		}
+		if exitMsg["type"] != "term_exit" || exitMsg["session_id"] != "term-1" || exitMsg["reason"] != "closed" {
+			t.Errorf("expected term_exit on term_close, got %+v", exitMsg)
+		}
+
+		// 7. Rouvrir term-2 via RPC puis basculer vers local_only -> CloseAllTerminals + term_exit.
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": "t-open-2",
+			"action": "term_open",
+			"params": map[string]any{"session_id": "term-2"},
+		})
+		var resOpen2 map[string]any
+		if err := conn.ReadJSON(&resOpen2); err != nil || resOpen2["ok"] != true {
+			t.Errorf("expected term-2 open ok, got %+v (err=%v)", resOpen2, err)
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeLocalOnly})
+		seenLocalSync := false
+		seenTerm2Exit := false
+		for !seenLocalSync || !seenTerm2Exit {
+			var m map[string]any
+			if err := conn.ReadJSON(&m); err != nil {
+				serverErr <- err
+				return
+			}
+			switch m["type"] {
+			case "state_sync":
+				if m["mode"] == config.ModeLocalOnly {
+					seenLocalSync = true
+				}
+			case "term_exit":
+				if m["session_id"] == "term-2" {
+					seenTerm2Exit = true
+				}
+			}
+		}
+
+		// 8. Ouvrir term-3 puis RPC term_close en remote_console -> ok: true, closed: true + term_exit.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeRemoteConsole})
+		var syncRC2 map[string]any
+		if err := conn.ReadJSON(&syncRC2); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": "t-open-3",
+			"action": "term_open",
+			"params": map[string]any{"session_id": "term-3"},
+		})
+		var resOpen3 map[string]any
+		if err := conn.ReadJSON(&resOpen3); err != nil || resOpen3["ok"] != true {
+			t.Errorf("expected term-3 open ok, got %+v (err=%v)", resOpen3, err)
+		}
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": "t-close-rpc",
+			"action": "term_close",
+			"params": map[string]any{"session_id": "term-3"},
+		})
+		seenCloseRes := false
+		seenCloseExit := false
+		for !seenCloseRes || !seenCloseExit {
+			var m map[string]any
+			if err := conn.ReadJSON(&m); err != nil {
+				serverErr <- err
+				return
+			}
+			switch m["type"] {
+			case "rpc_res":
+				closeBody, _ := m["result"].(map[string]any)
+				if m["req_id"] != "t-close-rpc" || m["ok"] != true || closeBody["session_id"] != "term-3" || closeBody["closed"] != true {
+					t.Errorf("expected term_close rpc ok, got %+v", m)
+				}
+				seenCloseRes = true
+			case "term_exit":
+				if m["session_id"] != "term-3" || m["reason"] != "closed" {
+					t.Errorf("expected term_exit for term-3, got %+v", m)
+				}
+				seenCloseExit = true
+			}
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", backend)
+	client.lockProbe = func() bool { return false }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-doneServer:
+	case <-time.After(6 * time.Second):
+		t.Fatalf("timeout waiting for TestTerminalRPCBinaryBidirectionalResizeCloseAndModeTransitions")
+	}
+
+	// Vérifier que CloseAllTerminals() est aussi appelé à la sortie de runOnce.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		backend.mu.Lock()
+		ca := backend.termCloseAll
+		backend.mu.Unlock()
+		if ca >= 2 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	backend.mu.Lock()
+	ca := backend.termCloseAll
+	backend.mu.Unlock()
+	t.Fatalf("expected CloseAllTerminals() called on local_only and runOnce exit (>=2), got %d", ca)
+}
+
+func TestTerminalSessionLockedRejectsAndClosesTerminals(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverErr := make(chan error, 1)
+	doneServer := make(chan struct{})
+
+	var lockedFlag atomic.Bool
+	backend := &mockBackend{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+
+		// Passer en remote_console et ouvrir term-lock.
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeRemoteConsole})
+		var syncRC map[string]any
+		if err := conn.ReadJSON(&syncRC); err != nil {
+			serverErr <- err
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": "t-open-before-lock",
+			"action": "term_open",
+			"params": map[string]any{"session_id": "term-lock"},
+		})
+		var resOpen map[string]any
+		if err := conn.ReadJSON(&resOpen); err != nil || resOpen["ok"] != true {
+			t.Errorf("expected term_open ok before lock, got %+v (err=%v)", resOpen, err)
+		}
+
+		// Verrouiller la session Windows -> refreshSessionLock doit émettre state_sync(session_locked=true) + term_exit.
+		lockedFlag.Store(true)
+		seenLockedSync := false
+		seenTermExit := false
+		for !seenLockedSync || !seenTermExit {
+			var m map[string]any
+			if err := conn.ReadJSON(&m); err != nil {
+				serverErr <- err
+				return
+			}
+			switch m["type"] {
+			case "state_sync":
+				if m["session_locked"] == true {
+					seenLockedSync = true
+				}
+			case "term_exit":
+				if m["session_id"] == "term-lock" {
+					seenTermExit = true
+				}
+			}
+		}
+
+		// En session verrouillée : term_open refusé (423 desktop_session_locked).
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": "t-open-while-locked",
+			"action": "term_open",
+			"params": map[string]any{"session_id": "term-lock-2"},
+		})
+		var resLocked map[string]any
+		if err := conn.ReadJSON(&resLocked); err != nil {
+			serverErr <- err
+			return
+		}
+		if resLocked["ok"] != false || resLocked["error_code"] != "desktop_session_locked" || int(resLocked["http_status"].(float64)) != 423 {
+			t.Errorf("expected 423 desktop_session_locked for term_open, got %+v", resLocked)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", backend)
+	client.lockProbe = func() bool { return lockedFlag.Load() }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-doneServer:
+	case <-time.After(6 * time.Second):
+		t.Fatalf("timeout waiting for TestTerminalSessionLockedRejectsAndClosesTerminals")
 	}
 }

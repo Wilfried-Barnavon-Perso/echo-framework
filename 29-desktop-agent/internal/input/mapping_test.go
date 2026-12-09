@@ -117,3 +117,104 @@ func TestSplitTypedText(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveUIKeyEvent(t *testing.T) {
+	tests := []struct {
+		name string
+		ev   UIKeyEvent
+		want ResolvedUIKey
+	}{
+		{
+			name: "azerty_a_down_unicode",
+			ev:   UIKeyEvent{Code: "KeyQ", Key: "a", Down: true},
+			want: ResolvedUIKey{Kind: UIKeyUnicode, Text: "a"},
+		},
+		{
+			name: "azerty_a_up_ignored",
+			ev:   UIKeyEvent{Code: "KeyQ", Key: "a", Down: false},
+			want: ResolvedUIKey{Kind: UIKeyIgnore},
+		},
+		{
+			name: "azerty_accented_e_acute",
+			ev:   UIKeyEvent{Code: "Digit2", Key: "é", Down: true},
+			want: ResolvedUIKey{Kind: UIKeyUnicode, Text: "é"},
+		},
+		{
+			name: "azerty_altgr_at_flag",
+			ev:   UIKeyEvent{Code: "Digit0", Key: "@", Down: true, AltGraph: true},
+			want: ResolvedUIKey{Kind: UIKeyUnicode, Text: "@"},
+		},
+		{
+			name: "azerty_altgr_at_ctrl_alt",
+			ev:   UIKeyEvent{Code: "Digit0", Key: "@", Down: true, Ctrl: true, Alt: true},
+			want: ResolvedUIKey{Kind: UIKeyUnicode, Text: "@"},
+		},
+		{
+			name: "azerty_ctrl_a_uses_vk_a",
+			ev:   UIKeyEvent{Code: "KeyQ", Key: "a", Down: true, Ctrl: true},
+			want: ResolvedUIKey{Kind: UIKeyVK, VK: 0x41},
+		},
+		{
+			name: "azerty_ctrl_c_x_v_z_uppercase_key",
+			ev:   UIKeyEvent{Code: "KeyW", Key: "Z", Down: true, Ctrl: true, Shift: true},
+			want: ResolvedUIKey{Kind: UIKeyVK, VK: 0x5A},
+		},
+		{
+			name: "ctrl_c_shortcut",
+			ev:   UIKeyEvent{Code: "KeyC", Key: "c", Down: true, Ctrl: true},
+			want: ResolvedUIKey{Kind: UIKeyVK, VK: 0x43},
+		},
+		{
+			name: "ctrl_x_shortcut",
+			ev:   UIKeyEvent{Code: "KeyX", Key: "x", Down: true, Ctrl: true},
+			want: ResolvedUIKey{Kind: UIKeyVK, VK: 0x58},
+		},
+		{
+			name: "ctrl_v_shortcut",
+			ev:   UIKeyEvent{Code: "KeyV", Key: "v", Down: true, Ctrl: true},
+			want: ResolvedUIKey{Kind: UIKeyVK, VK: 0x56},
+		},
+		{
+			name: "dead_key_ignored",
+			ev:   UIKeyEvent{Code: "BracketLeft", Key: "Dead", Down: true},
+			want: ResolvedUIKey{Kind: UIKeyIgnore},
+		},
+		{
+			name: "process_key_ignored",
+			ev:   UIKeyEvent{Code: "KeyA", Key: "Process", Down: true},
+			want: ResolvedUIKey{Kind: UIKeyIgnore},
+		},
+		{
+			name: "unidentified_key_ignored",
+			ev:   UIKeyEvent{Code: "", Key: "Unidentified", Down: true},
+			want: ResolvedUIKey{Kind: UIKeyIgnore},
+		},
+		{
+			name: "arrow_left_vk_extended",
+			ev:   UIKeyEvent{Code: "ArrowLeft", Key: "ArrowLeft", Down: true},
+			want: ResolvedUIKey{Kind: UIKeyVK, VK: 0x25, Extended: true},
+		},
+		{
+			name: "f1_f12_vk",
+			ev:   UIKeyEvent{Code: "F12", Key: "F12", Down: true},
+			want: ResolvedUIKey{Kind: UIKeyVK, VK: 0x7B},
+		},
+		{
+			name: "legacy_without_key_field",
+			ev:   UIKeyEvent{Code: "KeyA", Down: true},
+			want: ResolvedUIKey{Kind: UIKeyVK, VK: 0x41},
+		},
+		{
+			name: "legacy_without_key_field_up",
+			ev:   UIKeyEvent{Code: "KeyA", Down: false},
+			want: ResolvedUIKey{Kind: UIKeyVK, VK: 0x41},
+		},
+	}
+
+	for _, tc := range tests {
+		got := ResolveUIKeyEvent(tc.ev)
+		if got != tc.want {
+			t.Fatalf("%s: ResolveUIKeyEvent(%+v) = %+v, want %+v", tc.name, tc.ev, got, tc.want)
+		}
+	}
+}

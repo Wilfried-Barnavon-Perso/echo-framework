@@ -4,16 +4,16 @@
 """
 title: ECHO Desktop Lib
 author: ECHO Framework
-version: 6.41.12.1
+version: 6.42.4.1
 description: Composant système interne : ECHO Desktop Lib (observateur & pilote Bureau Distant B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.42.4.1: Gestion 6e mode remote_console (desktop_remote_console), outil desktop_clipboard_read, filtrage clipboard_enabled dans DesktopToolDispatcher et i18n desktop_clipboard_disabled.
 # 6.41.12.1: Exposition session_locked, support repeat (1..50) sur desktop_press_key, garde caret/ANSI use_press_key sur desktop_type_text et mapping/abort desktop_session_locked.
 # 6.41.8.1: Passage de la capture post-action en opt-in sur paramètre return_screenshot=False par défaut (filtré hors RPC Go) et bascule _last_was_inspect conditionnelle.
 # 6.41.6.1: Durcissement anti-hallucination Desktop : statut "injected" sur actions HID, détection d'écran inchangé (screen_changed/_unchanged_streak) et mapping desktop_uipi_blocked i18n.
 # 6.41.0.2: Factorisation de prune_desktop_heavy_context vers echo_core.prune_inline_media_history.
-# 6.41.0.1: Propagation chat_id et contrôle bail exclusif desktop_bound_to_other_chat dans resolve_target_desktop, observe et Dispatcher.
 
 import asyncio
 import base64
@@ -29,6 +29,7 @@ from echo_constants import (
     DESKTOP_AI_CONTROL_MODES,
     DESKTOP_AI_OBSERVE_MODES,
     DESKTOP_MODE_LOCAL_ONLY,
+    DESKTOP_MODE_REMOTE_CONSOLE,
     DESKTOP_MODE_USER_VIEW,
     DESKTOP_MUTATING_ACTIONS,
     DESKTOP_OBSERVE_DEFAULT_DURATION_SEC,
@@ -276,6 +277,17 @@ DESKTOP_CONTROL_TOOLS_SCHEMA: List[dict] = [
                 "required": ["text"],
             },
         },
+        {
+            "name": "desktop_clipboard_read",
+            "description": (
+                "Lit le contenu texte actuel du presse-papiers du poste distant "
+                "(requiert agent_control et le switch Clipboard activé)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
     ]
 ]
 
@@ -297,6 +309,7 @@ _TOOL_TO_RPC_ACTION: Dict[str, str] = {
     "desktop_scroll": "scroll",
     "desktop_wait": "wait",
     "desktop_clipboard_write": "clipboard_write",
+    "desktop_clipboard_read": "clipboard_read",
 }
 
 
@@ -557,6 +570,7 @@ def list_user_desktops(user_id: str) -> List[Dict[str, Any]]:
             "active_encoder": str(live.get("active_encoder") or "") if online else "",
             "audio_active": bool(live.get("audio_active", False)) if online else False,
             "session_locked": bool(live.get("session_locked")) if online else False,
+            "clipboard_enabled": bool(live.get("clipboard_enabled", False)) if online else False,
             "bound_chat_id": live.get("bound_chat_id") if online else None,
             "token_expired": bool(dev.get("token_expired", False)),
             "last_seen_at": int(dev.get("last_seen_at") or 0),
@@ -572,7 +586,21 @@ def _format_desktop_list(devices: List[Dict[str, Any]]) -> str:
     )
 
 
+def _blocked_mode_error_code(mode: str) -> str:
+    if mode == DESKTOP_MODE_REMOTE_CONSOLE:
+        return "desktop_remote_console"
+    if mode == DESKTOP_MODE_USER_VIEW:
+        return "desktop_user_view"
+    return "desktop_local_only"
+
+
 def _mode_blocked_instruction(device_label: str, mode: str) -> str:
+    if mode == DESKTOP_MODE_REMOTE_CONSOLE:
+        return (
+            f"Le PC distant « {device_label} » est en mode Remote Console "
+            "(consoles terminales uniquement, accès visuel et pilotage Bureau désactivés). "
+            "Activez Agent View, User Control ou Agent Control dans ECHO-UI ou via le Tray Windows."
+        )
     if mode == DESKTOP_MODE_USER_VIEW:
         return (
             f"Le PC distant « {device_label} » est en mode User View (flux visuel réservé à l'utilisateur). "
@@ -592,7 +620,7 @@ def resolve_target_desktop(
     require_non_private: Optional[bool] = None,
     chat_id: Optional[str] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
-    """Résout le PC distant cible selon device_id, statut en ligne et matrice à 5 modes."""
+    """Résout le PC distant cible selon device_id, statut en ligne et matrice à 6 modes."""
     eff_require_observe = bool(require_ai_observe or (require_non_private is True))
     all_devices = list_user_desktops(user_id)
     active_devices = [d for d in all_devices if not bool(d.get("revoked_at"))]
@@ -647,7 +675,7 @@ def resolve_target_desktop(
                     m = normalize_desktop_mode(online_devs[0].get("mode"))
                     if m not in DESKTOP_AI_OBSERVE_MODES:
                         lbl = str(online_devs[0].get("name") or online_devs[0].get("device_id"))
-                        err_c = "desktop_user_view" if m == DESKTOP_MODE_USER_VIEW else "desktop_local_only"
+                        err_c = _blocked_mode_error_code(m)
                         return None, err_c, _mode_blocked_instruction(lbl, m)
                     chosen = online_devs[0]
                 elif len(allowed_devs) == 1:
@@ -692,11 +720,15 @@ def resolve_target_desktop(
                             ),
                         )
                 else:
-                    all_user_view = all(
-                        normalize_desktop_mode(d.get("mode")) == DESKTOP_MODE_USER_VIEW
+                    modes_set = {
+                        normalize_desktop_mode(d.get("mode"))
                         for d in online_devs
+                    }
+                    err_c = (
+                        _blocked_mode_error_code(next(iter(modes_set)))
+                        if len(modes_set) == 1
+                        else "desktop_local_only"
                     )
-                    err_c = "desktop_user_view" if all_user_view else "desktop_local_only"
                     return (
                         None,
                         err_c,
@@ -742,7 +774,7 @@ def resolve_target_desktop(
         return None, "desktop_offline", f"Le PC distant « {lbl} » est actuellement hors ligne."
     if eff_require_observe and chosen.get("mode") not in DESKTOP_AI_OBSERVE_MODES:
         m = normalize_desktop_mode(chosen.get("mode"))
-        err_c = "desktop_user_view" if m == DESKTOP_MODE_USER_VIEW else "desktop_local_only"
+        err_c = _blocked_mode_error_code(m)
         return None, err_c, _mode_blocked_instruction(lbl, m)
     if eff_require_observe:
         clean_cid = str(chat_id or "").strip()
@@ -827,7 +859,7 @@ def format_desktop_context_summary(ready_info: Dict[str, Any]) -> str:
     return f"mode={mode}, monitor_id={active_mid}{shot_dim} | Écrans : {monitors_str}"
 
 
-_DESKTOP_INJECTED_STATUS_ACTIONS = DESKTOP_MUTATING_ACTIONS - frozenset({"wait"})
+_DESKTOP_INJECTED_STATUS_ACTIONS = DESKTOP_MUTATING_ACTIONS - frozenset({"wait", "clipboard_read"})
 _DESKTOP_EFFECT_CHECK_ACTIONS = frozenset({"click", "drag", "type_text", "press_key", "scroll"})
 _DESKTOP_UNCHANGED_ERR_THRESHOLD = 2
 
@@ -859,6 +891,7 @@ class DesktopToolDispatcher:
             else "en"
         )
         self.current_mode: str = DESKTOP_MODE_LOCAL_ONLY
+        self._clipboard_enabled: bool = False
         self.monitors: List[Dict[str, Any]] = []
         self.monitor_id: int = 0
         self._last_was_inspect: bool = False
@@ -885,6 +918,8 @@ class DesktopToolDispatcher:
         if isinstance(snap, dict):
             if snap.get("mode"):
                 self.current_mode = normalize_desktop_mode(snap["mode"])
+            if "clipboard_enabled" in snap:
+                self._clipboard_enabled = bool(snap["clipboard_enabled"])
             if isinstance(snap.get("monitors"), list):
                 self.monitors = list(snap["monitors"])
             if snap.get("monitor_id") is not None:
@@ -900,8 +935,21 @@ class DesktopToolDispatcher:
         mode = normalize_desktop_mode(
             snap.get("mode") if isinstance(snap, dict) else self.current_mode
         )
+        clipboard_enabled = (
+            bool(snap.get("clipboard_enabled", self._clipboard_enabled))
+            if isinstance(snap, dict)
+            else self._clipboard_enabled
+        )
         if mode in DESKTOP_AI_CONTROL_MODES:
-            return list(DESKTOP_OBSERVE_TOOLS_SCHEMA) + list(DESKTOP_CONTROL_TOOLS_SCHEMA)
+            tools = list(DESKTOP_OBSERVE_TOOLS_SCHEMA)
+            for schema in DESKTOP_CONTROL_TOOLS_SCHEMA:
+                if not clipboard_enabled and schema.get("name") in (
+                    "desktop_clipboard_write",
+                    "desktop_clipboard_read",
+                ):
+                    continue
+                tools.append(schema)
+            return tools
         if mode in DESKTOP_AI_OBSERVE_MODES:
             return list(DESKTOP_OBSERVE_TOOLS_SCHEMA)
         return []
@@ -942,6 +990,7 @@ class DesktopToolDispatcher:
         self.device_id = str(dev.get("device_id") or "")
         self.device_name = str(dev.get("name") or self.device_id)
         self.current_mode = normalize_desktop_mode(dev.get("mode"))
+        self._clipboard_enabled = bool(dev.get("clipboard_enabled", False))
         self.monitors = list(dev.get("monitors") or [])
         self.monitor_id = int(dev.get("monitor_id") or 0)
 
@@ -1053,6 +1102,9 @@ class DesktopToolDispatcher:
         if err_code in ("desktop_local_only", "desktop_private"):
             self.current_mode = DESKTOP_MODE_LOCAL_ONLY
             return err_code
+        if err_code == "desktop_remote_console":
+            self.current_mode = DESKTOP_MODE_REMOTE_CONSOLE
+            return "desktop_remote_console"
         if err_code == "desktop_user_view":
             self.current_mode = DESKTOP_MODE_USER_VIEW
             return "desktop_user_view"
@@ -1063,6 +1115,29 @@ class DesktopToolDispatcher:
         if err_code == "desktop_session_locked":
             return "desktop_session_locked"
         return None
+
+    def _map_desktop_error_message(self, err_code: str, fallback: str) -> str:
+        if err_code == "desktop_uipi_blocked":
+            return self._status_text(
+                "echo.be.desktop.uipi_blocked",
+                "Action bloquée par Windows (UIPI) : la fenêtre cible dispose de privilèges élevés (administrateur, ex. Gestionnaire des tâches ou UAC) et ne peut pas être pilotée à distance. Cesser les tentatives sur cette fenêtre et informer l'Orchestrateur.",
+            )
+        if err_code == "desktop_session_locked":
+            return self._status_text(
+                "echo.be.desktop.session_locked",
+                "Action refusée : la session Windows du PC distant est verrouillée. Un déverrouillage physique est requis.",
+            )
+        if err_code == "desktop_clipboard_disabled":
+            return self._status_text(
+                "echo.be.desktop.clipboard_disabled",
+                "Action refusée : le partage du presse-papiers est désactivé sur ce poste (switch Clipboard sur OFF).",
+            )
+        if err_code == "desktop_remote_console":
+            return self._status_text(
+                "echo.be.desktop.remote_console_mode",
+                "Action refusée : le PC distant est en mode Remote Console (accès visuel et pilotage Bureau désactivés).",
+            )
+        return fallback
 
     def _build_rpc_params(self, fn_name: str, fn_args: Dict[str, Any]) -> Tuple[Dict[str, Any], float]:
         rpc_params: Dict[str, Any] = {}
@@ -1353,25 +1428,15 @@ class DesktopToolDispatcher:
                                 (res.get("error_code") if isinstance(res, dict) else None)
                                 or "desktop_rpc_failed"
                             )
-                            if err_c == "desktop_uipi_blocked":
-                                err_m = self._status_text(
-                                    "echo.be.desktop.uipi_blocked",
-                                    "Action bloquée par Windows (UIPI) : la fenêtre cible dispose de privilèges élevés (administrateur, ex. Gestionnaire des tâches ou UAC) et ne peut pas être pilotée à distance. Cesser les tentatives sur cette fenêtre et informer l'Orchestrateur.",
+                            raw_err_m = str(
+                                (
+                                    (res.get("error") or res.get("message"))
+                                    if isinstance(res, dict)
+                                    else None
                                 )
-                            elif err_c == "desktop_session_locked":
-                                err_m = self._status_text(
-                                    "echo.be.desktop.session_locked",
-                                    "Action refusée : la session Windows du PC distant est verrouillée. Un déverrouillage physique est requis.",
-                                )
-                            else:
-                                err_m = str(
-                                    (
-                                        (res.get("error") or res.get("message"))
-                                        if isinstance(res, dict)
-                                        else None
-                                    )
-                                    or "Échec de l'opération Desktop."
-                                )
+                                or "Échec de l'opération Desktop."
+                            )
+                            err_m = self._map_desktop_error_message(err_c, raw_err_m)
                             err_streak += 1
                             abort_reason = self._apply_mode_abort(err_c)
                             _resp = {
@@ -1419,7 +1484,7 @@ class DesktopToolDispatcher:
                     _resp = {
                         "status": "error",
                         "error_code": exc.error_code,
-                        "message": str(exc),
+                        "message": self._map_desktop_error_message(exc.error_code, str(exc)),
                     }
                 except DesktopOfflineError as exc:
                     err_streak += 1

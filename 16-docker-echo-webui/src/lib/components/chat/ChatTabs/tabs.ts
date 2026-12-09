@@ -37,7 +37,7 @@ export type PanelTab = {
 	connection?: TerminalConnection;
 	browserBaseUrl?: string;
 	context?: TerminalContext | null;
-	terminalMode?: 'local' | 'ssh';
+	terminalMode?: 'local' | 'ssh' | 'windows';
 	terminalAccountId?: string;
 	terminalTarget?: string;
 	agentLocked?: boolean;

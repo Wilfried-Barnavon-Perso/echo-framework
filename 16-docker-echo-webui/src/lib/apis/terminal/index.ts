@@ -213,7 +213,7 @@ export const terminalRequest = async <T>(
 	path: string,
 	options: RequestInit = {}
 ): Promise<T> => {
-	if (!get(config)?.features?.enable_tool_servers)
+	if (!connection.baseUrl.startsWith('/echo/v1/') && !get(config)?.features?.enable_tool_servers)
 		throw new TerminalRequestError('Tool servers are disabled', 403);
 	const response = await fetch(`${connection.baseUrl}${path}`, {
 		...options,

@@ -83,6 +83,8 @@
 	import Spinner from '../common/Spinner.svelte';
 	import Dropdown from '../common/Dropdown.svelte';
 	import DropdownMenu from '../common/DropdownMenu.svelte';
+	import DropdownSub from '../common/DropdownSub.svelte';
+	import { getEchoDesktopModeLabel, type EchoDesktopDevice } from '$lib/apis/echo/desktop';
 	import Icon from './FileNav/Icon.svelte';
 	import Annotation from '$lib/components/icons/Annotation.svelte';
 	import { fileIconName } from './FileNav/fileIcon';
@@ -120,6 +122,7 @@
 	} from '$lib/stores/echo';
 	import {
 		closeEchoTerminalSession,
+		ECHO_API_BASE_URL,
 		getEchoToken,
 		listEchoChatTerminals,
 		postEchoWmRpc,
@@ -388,12 +391,29 @@
 		dirtyFiles = { ...dirtyFiles };
 	};
 	$: if (mounted && viewReady) captureConnections($terminalServers, $settings, $config, $user);
-	const resolveWorkerSelectorForMode = (mode: 'local' | 'ssh', fallbackSelector: string) =>
-		mode === 'ssh' ? 'echo-client' : fallbackSelector;
+	const createEchoWindowsTerminalConnection = (): TerminalConnection => ({
+		selector: 'echo-desktop',
+		baseUrl: `${ECHO_API_BASE_URL}/terminals`,
+		key: getEchoToken(),
+		system: true
+	});
+	const resolveWorkerSelectorForMode = (
+		mode: 'local' | 'ssh' | 'windows',
+		fallbackSelector: string
+	) => (mode === 'windows' ? 'echo-desktop' : mode === 'ssh' ? 'echo-client' : fallbackSelector);
 	const resolveConnectionForMode = (
-		mode: 'local' | 'ssh',
-		fallbackConnection: TerminalConnection
+		mode: 'local' | 'ssh' | 'windows',
+		fallbackConnection: TerminalConnection | null
 	): { terminalId: string; connection: TerminalConnection } => {
+		if (mode === 'windows') {
+			return {
+				terminalId: 'echo-desktop',
+				connection: createEchoWindowsTerminalConnection()
+			};
+		}
+		if (!fallbackConnection) {
+			throw new Error('Terminal connection unavailable');
+		}
 		const selector = resolveWorkerSelectorForMode(mode, fallbackConnection.selector);
 		if (mode === 'ssh') {
 			const hasClientServer = ($terminalServers ?? []).some((server) => server.id === selector);
@@ -416,6 +436,12 @@
 		};
 	};
 	const tabConnection = (tab: PanelTab) => {
+		if (
+			tab.kind === 'terminal' &&
+			(tab.terminalMode === 'windows' || tab.terminalId === 'echo-desktop')
+		) {
+			return createEchoWindowsTerminalConnection();
+		}
 		const selector =
 			tab.kind === 'terminal' && tab.terminalMode === 'ssh'
 				? resolveWorkerSelectorForMode('ssh', tab.terminalId ?? '')
@@ -768,7 +794,14 @@
 		const req = $echoTabOpenRequest;
 		echoTabOpenRequest.set(null);
 		if (req.kind === 'terminal') {
-			if (selectedConnection) {
+			const mode: 'local' | 'ssh' | 'windows' =
+				req.payload?.mode === 'windows' ||
+				(!req.payload?.mode && req.payload?.sessionId?.startsWith('wint_'))
+					? 'windows'
+					: req.payload?.mode === 'ssh'
+						? 'ssh'
+						: 'local';
+			if (mode === 'windows' || selectedConnection) {
 				const targetSessionId = req.payload?.sessionId;
 				const existing = targetSessionId
 					? tabs.tabs.find((t) => t.kind === 'terminal' && t.sessionId === targetSessionId)
@@ -778,7 +811,6 @@
 						selectTab(existing.id);
 					}
 				} else {
-					const mode: 'local' | 'ssh' = req.payload?.mode === 'ssh' ? 'ssh' : 'local';
 					const { terminalId, connection } = resolveConnectionForMode(mode, selectedConnection);
 					let terminalNumber = 1;
 					while (
@@ -795,17 +827,19 @@
 							label:
 								req.payload?.name && req.payload.name !== 'Sandbox'
 									? req.payload.name
-									: mode === 'ssh'
-										? req.payload?.accountId || 'SSH'
-										: terminalNumber === 1
-											? $i18n.t('echo.terminal.default_name')
-											: `${$i18n.t('echo.terminal.default_name')} ${terminalNumber}`,
+									: mode === 'windows'
+										? req.payload?.accountId || $i18n.t('echo.terminal.pty_default_name')
+										: mode === 'ssh'
+											? req.payload?.accountId || 'SSH'
+											: terminalNumber === 1
+												? $i18n.t('echo.terminal.default_name')
+												: `${$i18n.t('echo.terminal.default_name')} ${terminalNumber}`,
 							terminalNumber,
 							sessionId: targetSessionId,
 							terminalMode: mode,
 							terminalAccountId: req.payload?.accountId || undefined,
 							terminalTarget: req.payload?.target || undefined,
-							agentLocked: req.payload?.agentLocked ?? mode === 'ssh',
+							agentLocked: req.payload?.agentLocked ?? (mode === 'ssh' || mode === 'windows'),
 							terminalId,
 							connection
 						},
@@ -1094,15 +1128,20 @@
 		dragged = false;
 	};
 	const newTerminal = (opts?: {
-		mode?: 'local' | 'ssh';
+		mode?: 'local' | 'ssh' | 'windows';
 		accountId?: string;
 		name?: string;
 		target?: string;
 	}) => {
-		if (!terminalEnabled || !selectedConnection) return;
 		const cleanOpts =
 			opts && typeof opts === 'object' && 'mode' in opts ? opts : { mode: 'local' as const };
-		const mode: 'local' | 'ssh' = cleanOpts.mode === 'ssh' ? 'ssh' : 'local';
+		const mode: 'local' | 'ssh' | 'windows' =
+			cleanOpts.mode === 'windows' ? 'windows' : cleanOpts.mode === 'ssh' ? 'ssh' : 'local';
+		if (mode === 'windows') {
+			if (terminalNeedsSavedChat || !cleanOpts.accountId) return;
+		} else {
+			if (!terminalEnabled || !selectedConnection) return;
+		}
 		const { terminalId, connection } = resolveConnectionForMode(mode, selectedConnection);
 		let terminalNumber = 1;
 		while (
@@ -1112,11 +1151,13 @@
 		}
 		const id = uuidv4();
 		const label =
-			mode === 'ssh'
-				? cleanOpts.name || cleanOpts.accountId || 'SSH'
-				: terminalNumber === 1
-					? $i18n.t('echo.terminal.default_name')
-					: `${$i18n.t('echo.terminal.default_name')} ${terminalNumber}`;
+			mode === 'windows'
+				? cleanOpts.name || cleanOpts.accountId || $i18n.t('echo.terminal.pty_default_name')
+				: mode === 'ssh'
+					? cleanOpts.name || cleanOpts.accountId || 'SSH'
+					: terminalNumber === 1
+						? $i18n.t('echo.terminal.default_name')
+						: `${$i18n.t('echo.terminal.default_name')} ${terminalNumber}`;
 		openPanel({
 			id,
 			kind: 'terminal',
@@ -1125,15 +1166,30 @@
 			terminalId,
 			connection,
 			terminalMode: mode,
-			terminalAccountId: mode === 'ssh' ? cleanOpts.accountId : undefined,
-			terminalTarget: mode === 'ssh' ? cleanOpts.target : undefined,
-			agentLocked: mode === 'ssh'
+			terminalAccountId: mode === 'ssh' || mode === 'windows' ? cleanOpts.accountId : undefined,
+			terminalTarget: mode === 'ssh' || mode === 'windows' ? cleanOpts.target : undefined,
+			agentLocked: mode === 'ssh' || mode === 'windows'
 		});
 		if (viewEntry && viewReady) startSession(viewEntry, tabs.tabs.find((tab) => tab.id === id)!);
 	};
 	const openSshVaultConfig = () => {
 		echoVaultTarget.set({ openSchema: 'ssh', ts: Date.now() });
 		void goto('/workspace/vault');
+	};
+	let newTabDropdown: Dropdown | null = null;
+	const openDesktopDevice = (dev: EchoDesktopDevice) => {
+		const existing = findEchoDesktopTab(tabs.tabs, dev.device_id);
+		if (existing) {
+			openPanel(existing);
+		} else {
+			openPanel({
+				id: `echo-desktop:${dev.device_id}`,
+				kind: 'echo-desktop',
+				label: dev.name || $i18n.t('echo.tabs.desktop'),
+				desktopDeviceId: dev.device_id
+			});
+		}
+		newTabDropdown?.close();
 	};
 	const openDesktop = () => {
 		if (!desktopEnabled || !selectedConnection) return;
@@ -1401,7 +1457,8 @@
 		($config?.features?.enable_tool_servers &&
 			selectedSystemTerminal &&
 			chatContextAvailable(selectedSystemTerminal)) ||
-		terminalEnabled
+		terminalEnabled ||
+		$echoDesktopDevices.length > 0
 	);
 	$: terminalMenuClickable = !!(terminalEnabled && selectedConnection && !terminalNeedsSavedChat);
 	$: if (!hasMessages) showOverview.set(false);
@@ -1752,6 +1809,8 @@
 
 			if (isDestroyed) return;
 
+			void refreshEchoDesktopDevices();
+
 			setTimeout(() => {
 				mounted = true;
 			}, 0);
@@ -2047,29 +2106,8 @@
 				{:else if tab.kind === 'echo-desktop'}
 					<EchoDesktopTab
 						deviceId={tab.desktopDeviceId ?? ''}
-						excludedDeviceIds={getOpenEchoDesktopDeviceIds(tabs.tabs, tab.id)}
 						active={panelVisible && visibleTabIds.has(tab.id)}
 						overlay={dragged}
-						onSelectDevice={(nextDeviceId, nextLabel) => {
-							if (!viewEntry) return;
-							const duplicate = viewEntry.state.panels.tabs.find(
-								(item) =>
-									item.id !== tab.id &&
-									item.kind === 'echo-desktop' &&
-									item.desktopDeviceId === nextDeviceId
-							);
-							if (duplicate) {
-								if (!tab.desktopDeviceId) void closeTab(tab.id);
-								selectTab(duplicate.id);
-								return;
-							}
-							if (tab.desktopDeviceId !== nextDeviceId || tab.label !== nextLabel) {
-								updateViewTab(viewEntry, tab.id, {
-									desktopDeviceId: nextDeviceId,
-									label: nextLabel || $i18n.t('echo.tabs.desktop')
-								});
-							}
-						}}
 					/>
 				{:else if tab.kind === 'side'}
 					<SideChat
@@ -2124,7 +2162,7 @@
 							terminalTarget={liveTerm?.target ?? tab.terminalTarget ?? ''}
 							agentLocked={liveTerm?.agent_locked ??
 								tab.agentLocked ??
-								tab.terminalMode === 'ssh'}
+								(tab.terminalMode === 'ssh' || tab.terminalMode === 'windows')}
 							onToggleLock={!termClosed &&
 							owner.chatId &&
 							tab.sessionId &&
@@ -2342,23 +2380,55 @@
 						</p>
 					</div>
 					<div class="flex w-full flex-wrap items-center justify-center gap-2">
-						{#if terminalMenuVisible && terminalMenuClickable}
+						{#if terminalMenuVisible && (terminalMenuClickable || !terminalNeedsSavedChat)}
 							<EchoTerminalCreateMenu
 								variant="pill"
-								clickable={true}
+								clickable={terminalMenuClickable}
+								windowsClickable={!terminalNeedsSavedChat}
 								onCreate={newTerminal}
 								onConfigureSsh={openSshVaultConfig}
+								onConfigureDesktops={() => {
+									newTabDropdown?.close();
+									void goto('/workspace/desktop');
+								}}
+								onCloseMenu={() => newTabDropdown?.close()}
 							/>
 						{/if}
 						{#each newTabViews as view (view.kind)}
-							<button
-								type="button"
-								class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white/80 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-800 dark:bg-gray-900/70 dark:text-gray-200 dark:hover:bg-gray-800"
-								on:click={() => openFeature(view.kind as any)}
-							>
-								<Icon name={tabIcon(view.kind as PanelTab['kind'])} size={14} />
-								<span>{view.label}</span>
-							</button>
+							{#if view.kind === 'echo-desktop'}
+								{@const onlineDevices = $echoDesktopDevices.filter((dev) => dev.online)}
+								{#if onlineDevices.length > 0}
+									{#each onlineDevices as dev (dev.device_id)}
+										<button
+											type="button"
+											class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white/80 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-800 dark:bg-gray-900/70 dark:text-gray-200 dark:hover:bg-gray-800"
+											on:click={() => openDesktopDevice(dev)}
+										>
+											<span class="size-1.5 rounded-full bg-emerald-500"></span>
+											<Icon name="monitor" size={14} />
+											<span>{dev.name}</span>
+										</button>
+									{/each}
+								{:else}
+									<button
+										type="button"
+										class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white/80 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-800 dark:bg-gray-900/70 dark:text-gray-200 dark:hover:bg-gray-800"
+										on:click={() => goto('/workspace/desktop')}
+									>
+										<Icon name="monitor" size={14} />
+										<span>{$i18n.t('echo.desktop.manage_devices')}</span>
+									</button>
+								{/if}
+							{:else}
+								<button
+									type="button"
+									class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white/80 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-800 dark:bg-gray-900/70 dark:text-gray-200 dark:hover:bg-gray-800"
+									on:click={() => openFeature(view.kind as any)}
+								>
+									<Icon name={tabIcon(view.kind as PanelTab['kind'])} size={14} />
+									<span>{view.label}</span>
+								</button>
+							{/if}
 						{/each}
 					</div>
 				</div>
@@ -2478,6 +2548,7 @@
 			</div>
 			{#if canOpenNewTab && viewReady && !chatLoading}
 				<Dropdown
+					bind:this={newTabDropdown}
 					align="start"
 					closeOnSelect
 					onOpenChange={(open) => {
@@ -2503,11 +2574,17 @@
 								<EchoTerminalCreateMenu
 									variant="menu"
 									clickable={terminalMenuClickable}
+									windowsClickable={!terminalNeedsSavedChat}
 									disabledReason={terminalNeedsSavedChat
 										? $i18n.t('echo.tabs.terminal_needs_chat')
 										: $i18n.t('Terminal connection unavailable')}
 									onCreate={newTerminal}
 									onConfigureSsh={openSshVaultConfig}
+									onConfigureDesktops={() => {
+										newTabDropdown?.close();
+										void goto('/workspace/desktop');
+									}}
+									onCloseMenu={() => newTabDropdown?.close()}
 								/>
 							{/if}
 							{#if desktopEnabled}<button on:click={openDesktop}
@@ -2515,7 +2592,7 @@
 										>{$i18n.t('Desktop')}</span
 									><HotkeyHint name="openDesktop" className="ms-auto" /></button
 								>{/if}
-							{#each newTabViews as view}
+							{#each newTabViews.filter((view) => view.kind !== 'echo-desktop') as view}
 								<button
 									on:click={() =>
 										openFeature(view.kind as any)}
@@ -2532,6 +2609,62 @@
 									{/if}
 								</button>
 							{/each}
+							<DropdownSub maxWidth={240}>
+								<button
+									slot="trigger"
+									type="button"
+									role="menuitem"
+									class="flex w-full h-[1.6875rem] items-center gap-2 rounded-xl! px-2! text-[0.8125rem] hover:bg-gray-50/60 dark:hover:bg-gray-800/60"
+								>
+									<Icon name="monitor" size={14} />
+									<span class="flex-1 text-start truncate">{$i18n.t('echo.desktop.menu_group')}</span>
+									<Icon name="chevron-right" size={13} class="ms-auto text-gray-400" />
+								</button>
+								{#if $echoDesktopDevices.length === 0}
+									<button
+										type="button"
+										disabled
+										class="opacity-50 cursor-not-allowed text-gray-400 dark:text-gray-500"
+									>
+										<span class="flex-1 text-start truncate">
+											{$i18n.t('echo.desktop.no_devices_short')}
+										</span>
+									</button>
+								{:else}
+									{#each $echoDesktopDevices as dev (dev.device_id)}
+										<button
+											type="button"
+											title={dev.os_info || dev.name}
+											on:click={() => openDesktopDevice(dev)}
+										>
+											<span
+												class="size-1.5 shrink-0 rounded-full {dev.online
+													? 'bg-emerald-500'
+													: 'bg-gray-400'}"
+											></span>
+											<span class="flex-1 truncate text-start">{dev.name}</span>
+											<span class="ms-auto shrink-0 text-[10px] text-gray-400 dark:text-gray-500">
+												{dev.online
+													? getEchoDesktopModeLabel(dev.mode)
+													: $i18n.t('echo.desktop.status_offline')}
+											</span>
+										</button>
+									{/each}
+								{/if}
+								<hr />
+								<button
+									type="button"
+									on:click={() => {
+										void goto('/workspace/desktop');
+										newTabDropdown?.close();
+									}}
+								>
+									<Icon name="settings" size={14} />
+									<span class="flex-1 text-start truncate">
+										{$i18n.t('echo.desktop.manage_devices')}
+									</span>
+								</button>
+							</DropdownSub>
 						</DropdownMenu>
 					</div>
 				</Dropdown>

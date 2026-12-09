@@ -1,9 +1,15 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import FrameCanvas from './FrameCanvas.svelte';
+	import {
+		buildRemoteKeyPayload,
+		isPasteShortcut,
+		readBrowserClipboardText
+	} from '$lib/utils/remoteKeyboard';
 	export let send: (message: Record<string, unknown>) => void;
 	export let interactive = true;
 	export let hideCursor = false;
+	export let clipboardEnabled = false;
 	let surface: HTMLDivElement;
 	let frames: FrameCanvas;
 	let pending: Record<string, unknown> | null = null;
@@ -71,13 +77,30 @@
 	}
 	const key = (event: KeyboardEvent, down: boolean) => {
 		if (!interactive) return;
-		if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') return;
+		if (clipboardEnabled && isPasteShortcut(event)) {
+			if (down) {
+				event.preventDefault();
+				event.stopPropagation();
+				flush();
+				void readBrowserClipboardText().then((text) => {
+					if (text) {
+						send({ type: 'paste', text });
+					} else {
+						send(buildRemoteKeyPayload(event, true));
+						send(buildRemoteKeyPayload(event, false));
+					}
+				});
+			} else {
+				event.preventDefault();
+			}
+			return;
+		}
 		if (event.isComposing) return;
 		event.preventDefault();
 		flush();
-		send({ type: 'key', code: event.code, down });
+		send(buildRemoteKeyPayload(event, down));
 		if (down && event.metaKey && !/^(Meta|Shift|Control|Alt)/.test(event.code))
-			send({ type: 'key', code: event.code, down: false });
+			send(buildRemoteKeyPayload(event, false));
 	};
 	onDestroy(() => {
 		if (interactive) release();
@@ -116,12 +139,20 @@
 	on:blur={() => { if (interactive) release(); }}
 	on:keydown={(event) => key(event, true)}
 	on:keyup={(event) => key(event, false)}
+	on:compositionend={(event) => {
+		if (interactive && event.data) {
+			send({ type: 'text', text: event.data });
+		}
+	}}
 	on:contextmenu={(event) => { if (interactive) event.preventDefault(); }}
 	on:paste={(event) => {
-		if (!interactive) return;
 		event.preventDefault();
 		event.stopPropagation();
-		send({ type: 'paste', text: event.clipboardData?.getData('text/plain') ?? '' });
+		if (!interactive || !clipboardEnabled) return;
+		const text = event.clipboardData?.getData('text/plain') ?? '';
+		if (text) {
+			send({ type: 'paste', text });
+		}
 	}}
 	on:wheel={(event) => {
 		if (!interactive) return;

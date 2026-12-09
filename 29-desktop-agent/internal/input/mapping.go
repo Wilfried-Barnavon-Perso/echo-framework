@@ -241,6 +241,87 @@ func MapClientPixelToMonitor(px, py int, mon capture.MonitorInfo) (int, int) {
 	return mon.Left + px, mon.Top + py
 }
 
+// UIKeyActionKind définit la stratégie d'injection Win32 pour un événement clavier opérateur.
+type UIKeyActionKind int
+
+const (
+	UIKeyIgnore UIKeyActionKind = iota
+	UIKeyUnicode
+	UIKeyVK
+)
+
+// UIKeyEvent décrit un événement clavier navigateur transmis par l'interface opérateur.
+type UIKeyEvent struct {
+	Code     string
+	Key      string
+	Down     bool
+	Ctrl     bool
+	Alt      bool
+	Shift    bool
+	Meta     bool
+	AltGraph bool
+}
+
+// ResolvedUIKey représente le résultat de résolution d'un événement clavier opérateur.
+type ResolvedUIKey struct {
+	Kind     UIKeyActionKind
+	Text     string
+	VK       uint16
+	Scan     uint16
+	Extended bool
+}
+
+// ResolveUIKeyEvent résout un événement clavier navigateur vers une injection Unicode, VK ou ignorée.
+func ResolveUIKeyEvent(ev UIKeyEvent) ResolvedUIKey {
+	switch ev.Key {
+	case "Dead", "Process", "Unidentified":
+		return ResolvedUIKey{Kind: UIKeyIgnore}
+	}
+
+	runes := []rune(ev.Key)
+	isAltGr := ev.AltGraph || (ev.Ctrl && ev.Alt && !ev.Meta)
+	if len(runes) == 1 && ((!ev.Ctrl && !ev.Meta && !ev.Alt) || isAltGr) {
+		if !ev.Down {
+			return ResolvedUIKey{Kind: UIKeyIgnore}
+		}
+		return ResolvedUIKey{
+			Kind: UIKeyUnicode,
+			Text: ev.Key,
+		}
+	}
+
+	if (ev.Ctrl || ev.Meta || ev.Alt) && !isAltGr && len(ev.Key) == 1 {
+		lower := strings.ToLower(ev.Key)
+		ch := lower[0]
+		var mappedCode string
+		if ch >= 'a' && ch <= 'z' {
+			mappedCode = "Key" + strings.ToUpper(lower)
+		} else if ch >= '0' && ch <= '9' {
+			mappedCode = "Digit" + lower
+		}
+		if mappedCode != "" {
+			if vk, scan, ext, ok := CodeToVK(mappedCode); ok {
+				return ResolvedUIKey{
+					Kind:     UIKeyVK,
+					VK:       vk,
+					Scan:     scan,
+					Extended: ext,
+				}
+			}
+		}
+	}
+
+	if vk, scan, ext, ok := CodeToVK(ev.Code); ok {
+		return ResolvedUIKey{
+			Kind:     UIKeyVK,
+			VK:       vk,
+			Scan:     scan,
+			Extended: ext,
+		}
+	}
+	return ResolvedUIKey{Kind: UIKeyIgnore}
+}
+
 // CodeToVK convertit un KeyboardEvent.code navigateur en code virtuel Windows (VK) + scan code.
 func CodeToVK(code string) (vk uint16, scan uint16, extended bool, ok bool) {
 	e, found := codeToVKMap[code]

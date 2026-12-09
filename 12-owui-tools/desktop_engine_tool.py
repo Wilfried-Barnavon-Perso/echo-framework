@@ -4,11 +4,12 @@
 """
 title: ECHO Remote Desktop Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.41.12.1
+version: 6.42.4.1
 description: Composant système interne : ECHO Remote Desktop Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.42.4.1: Exposition clipboard_enabled dans list_desktop_devices et documentation de la matrice à 6 modes (ajout remote_console).
 # 6.41.12.1: Exposition session_locked dans list_desktop_devices et toast warning + avertissement LLM dans observe_desktop si session verrouillée.
 # 6.41.0.1: Retrait encodeur_ui/active_encoder/audio_active de list_desktop_devices, ajout bound_to_this_chat/other et propagation chat_id.
 # 6.39.6.2: Ajout outil direct observe_desktop (i18n echo.tool.desktop.*), correctif user_id/chat_id/lang delegate_desktop_agent et 5 modes.
@@ -74,7 +75,7 @@ class Tools:
         __user__: Optional[dict] = None,
         __metadata__: Optional[dict] = None,
     ) -> dict:
-        """Liste les PC Windows distants appairés de l'utilisateur avec leur mode (5 niveaux) et capacités IA.
+        """Liste les PC Windows distants appairés de l'utilisateur avec leur mode (6 niveaux) et capacités IA.
 
         L'observation audiovisuelle IA (`observe_desktop` / `desktop_observe` via fMP4 RAM) est
         disponible dès que `ai_can_observe` vaut `True` et que le poste n'est pas lié à une autre conversation.
@@ -102,6 +103,7 @@ class Tools:
             mode = dev.get("mode") or DESKTOP_MODE_LOCAL_ONLY
             ai_obs = bool(dev.get("ai_can_observe", False))
             ai_ctrl = bool(dev.get("ai_can_control", False))
+            clip_on = bool(dev.get("clipboard_enabled", False))
             monitors = dev.get("monitors") or []
             bound_cid = str(dev.get("bound_chat_id") or "").strip()
             bound_to_this_chat = bool(chat_id and bound_cid == chat_id)
@@ -111,6 +113,7 @@ class Tools:
             lines.append(
                 f"- **{name}** (`{dev_id}`) : {online_lbl} | mode=`{mode}` | "
                 f"ai_can_observe=`{ai_obs}` | ai_can_control=`{ai_ctrl}` | "
+                f"clipboard_enabled=`{clip_on}` | "
                 f"session_locked=`{bool(dev.get('session_locked'))}` | "
                 f"écrans={len(monitors)}{bound_note}{tok_warn}"
             )
@@ -122,6 +125,7 @@ class Tools:
                 "mode": mode,
                 "ai_can_observe": ai_obs,
                 "ai_can_control": ai_ctrl,
+                "clipboard_enabled": clip_on,
                 "session_locked": bool(dev.get("session_locked")),
                 "monitor_id": int(dev.get("monitor_id") or 0),
                 "monitors": monitors,

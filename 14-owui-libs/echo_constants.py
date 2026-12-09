@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.41.6.2
+version: 6.42.4.2
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.42.4.2: Ajout des constantes Windows PTY ConPTY (TERMINAL_SESSION_PREFIX_WINDOWS, TERMINAL_MAX_WINDOWS_PER_CHAT, TERMINAL_WINDOWS_IDLE_TTL_SEC, DESKTOP_WS_CHAN_TERMINAL = 0x04).
+# 6.42.4.1: Ajout du 6e mode DESKTOP_MODE_REMOTE_CONSOLE, DESKTOP_TERMINAL_ALLOWED_MODES et de l'action clipboard_read dans DESKTOP_MUTATING_ACTIONS.
 # 6.41.6.2: Plafonnement de maxOutputTokens à 32768 pour MODEL_IMAGE_GEN (gemini-3.1-flash-image).
 # 6.41.6.1: Passage de ECHO_DESKTOP_ACT_THINKING_LEVEL de "low" à "medium" pour renforcer l'analyse visuelle post-action Desktop.
 # 6.40.1.2: Ajout de ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES (SSOT élagage inlineData sous-agents) et aliasing DESKTOP_PRUNE_KEEP_TAIL_MESSAGES.
-# 6.40.1.1: Unification des constantes SSOT de tâches (ECHO_TASK_STATUS_*, ECHO_STANDALONE_TASKS_SETTING_KEY, PLAN_TASK_STATUS) et mise à jour DELEGATE_AGENT_BLACKLIST (manage_tasks + mutators strategic_planner).
-# 6.39.6.1: 5 modes Desktop (local_only..agent_control), ECHO_MULTIMODAL_MAX_BYTES (30 MiB), ECHO_VIDEO_MIN_FPS (0.01), canal 0x03 fMP4, 1536/768.
 
 import os
 import json
@@ -859,18 +859,27 @@ TERMINAL_SESSION_STATUS = {
 }
 
 DESKTOP_MODE_LOCAL_ONLY = "local_only"
+DESKTOP_MODE_REMOTE_CONSOLE = "remote_console"
 DESKTOP_MODE_USER_VIEW = "user_view"
 DESKTOP_MODE_AGENT_VIEW = "agent_view"
 DESKTOP_MODE_USER_CONTROL = "user_control"
 DESKTOP_MODE_AGENT_CONTROL = "agent_control"
 DESKTOP_MODES = (
     DESKTOP_MODE_LOCAL_ONLY,
+    DESKTOP_MODE_REMOTE_CONSOLE,
     DESKTOP_MODE_USER_VIEW,
     DESKTOP_MODE_AGENT_VIEW,
     DESKTOP_MODE_USER_CONTROL,
     DESKTOP_MODE_AGENT_CONTROL,
 )
 DESKTOP_MODES_SET = frozenset(DESKTOP_MODES)
+DESKTOP_TERMINAL_ALLOWED_MODES = frozenset({
+    DESKTOP_MODE_REMOTE_CONSOLE,
+    DESKTOP_MODE_USER_VIEW,
+    DESKTOP_MODE_AGENT_VIEW,
+    DESKTOP_MODE_USER_CONTROL,
+    DESKTOP_MODE_AGENT_CONTROL,
+})
 DESKTOP_VIEWER_ALLOWED_MODES = frozenset({
     DESKTOP_MODE_USER_VIEW,
     DESKTOP_MODE_AGENT_VIEW,
@@ -1650,6 +1659,7 @@ ECHO_CLIENT_WORKER_BASE_URL = "http://echo-client:5000"
 ECHO_CLIENT_WORKER_WS_BASE_URL = "ws://echo-client:5000"
 TERMINAL_SESSION_PREFIX_LOCAL = "term_"
 TERMINAL_SESSION_PREFIX_SSH = "ssht_"
+TERMINAL_SESSION_PREFIX_WINDOWS = "wint_"
 ECHO_DEFAULT_CODE_EXECUTION_TIMEOUT = 900
 ECHO_MAX_CODE_EXECUTION_TIMEOUT = 3600
 SANDBOX_MAX_CONCURRENT_JOBS_PER_CHAT = 4
@@ -1670,8 +1680,10 @@ TERMINAL_MAX_BUFFER_BYTES = 262144
 TERMINAL_DEAD_RETENTION_SEC = 300.0
 TERMINAL_SSH_IDLE_TTL_SEC = 1800.0
 TERMINAL_LOCAL_IDLE_TTL_SEC = 7200.0
+TERMINAL_WINDOWS_IDLE_TTL_SEC = 3600.0
 TERMINAL_MAX_LOCAL_PER_CHAT = 2
 TERMINAL_MAX_SSH_PER_CHAT = 8
+TERMINAL_MAX_WINDOWS_PER_CHAT = 4
 TERMINAL_MAX_GLOBAL = 64
 
 # MCP Broker : timeouts et TTL d'inactivité des serveurs éphémères (stdio_mcp)
@@ -2143,6 +2155,7 @@ DESKTOP_RPC_DEFAULT_TIMEOUT_SEC = 30.0
 DESKTOP_WS_CHAN_VIDEO = 0x01           # Préfixe binaire flux frames H.264/JPEG
 DESKTOP_WS_CHAN_AUDIO = 0x02           # Préfixe binaire flux audio WebM/Opus
 DESKTOP_WS_CHAN_CLIP = 0x03            # Préfixe binaire transfert clip MP4
+DESKTOP_WS_CHAN_TERMINAL = 0x04        # Préfixe binaire flux PTY terminal Windows (bidirectionnel)
 DESKTOP_CLIP_CHUNK_BYTES = 262144      # 256 KiB
 DESKTOP_CLIP_MAX_BYTES = ECHO_MULTIMODAL_MAX_BYTES  # 30 MiB
 DESKTOP_OBSERVE_DEFAULT_DURATION_SEC = 3.0
@@ -2162,7 +2175,17 @@ DESKTOP_OBSERVE_ACTIONS = frozenset({
     "list_monitors",
     "select_monitor",
 })
-DESKTOP_MUTATING_ACTIONS = frozenset({"click", "move", "drag", "type_text", "press_key", "scroll", "wait", "clipboard_write"})
+DESKTOP_MUTATING_ACTIONS = frozenset({
+    "click",
+    "move",
+    "drag",
+    "type_text",
+    "press_key",
+    "scroll",
+    "wait",
+    "clipboard_write",
+    "clipboard_read",
+})
 DESKTOP_WAIT_MAX_MS = 10000
 DESKTOP_PRUNE_KEEP_TAIL_MESSAGES = ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES
 

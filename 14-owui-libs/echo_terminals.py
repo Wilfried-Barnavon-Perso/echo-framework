@@ -4,16 +4,16 @@
 """
 title: ECHO Terminals
 author: Wilfried BARNAVON
-version: 6.41.12.1
+version: 6.42.4.1
 description: Bibliothèque partagée d'initialisation de session, validation Vault SSH, client Worker terminal/SSH et synchronisation du registre echo_resources.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.42.4.1: Support mode='windows' (préfixe wint_*, délégation EchoDesktopHub ConPTY, agrégation windows_hub_reachable, verrou agent_locked=True forcé).
 # 6.41.12.1: Ajout du paramètre signal_repeat (1..100) transmis dans payload["signal_repeat"] par worker_write_terminal.
 # 6.38.1.1: Internationalisation echo.lib.terminals.* (_t_term, lang) et _load_and_validate_ssh_vault_account_with_code.
 # 6.28.0.1: Routage SSOT resolve_terminal_worker_base_url (Coding vs Client), agrégation parallèle multi-workers et tolérance aux pannes partielles lors de la réconciliation.
 # 6.26.12.1: Orientation MPSI SSH mise à jour vers 'Espace de travail → Coffre & Identité' dans load_and_validate_ssh_vault_account.
-# 6.26.0.1: Consommation stricte des constantes SSOT TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC (900s), TERMINAL_MAX_EXEC_TIMEOUT_SEC (3600s) et TERMINAL_DEFAULT_WAIT_MS (400ms).
 
 import asyncio
 import json
@@ -39,10 +39,17 @@ from echo_constants import (
     TERMINAL_MAX_WAIT_MS,
     TERMINAL_SESSION_PREFIX_LOCAL,
     TERMINAL_SESSION_PREFIX_SSH,
+    TERMINAL_SESSION_PREFIX_WINDOWS,
     TERMINAL_SESSION_STATUS,
     is_codex_workspace_versioned,
 )
 from echo_db_schema import DB_KIND_IDENTITY, DB_KIND_SESSION, ensure_db
+from echo_desktop_hub import (
+    DesktopAccessDeniedError,
+    DesktopOfflineError,
+    DesktopTerminalQuotaError,
+    get_desktop_hub,
+)
 from echo_http import _get_global_client
 from echo_paths import (
     get_echo_global_path,
@@ -85,7 +92,7 @@ _TERM_FALLBACK_EN: Dict[str, str] = {
         "❌ Invalid SSH configuration for '{account_id}': 'certificate' requires 'private_key'."
     ),
     "echo.lib.terminals.invalid_mode": (
-        "❌ Invalid terminal mode: {mode} (expected 'local' or 'ssh')."
+        "❌ Invalid terminal mode: {mode} (expected 'local', 'ssh', or 'windows')."
     ),
     "echo.lib.terminals.missing_session_context": (
         "❌ Missing session context (user_id / chat_id)."
@@ -119,6 +126,11 @@ TERMINAL_LOCKED_PAS_TEMPLATE = (
 
 _TERMINAL_MIME = "application/x-echo-terminal"
 logger = logging.getLogger(__name__)
+
+
+def is_windows_terminal_session(session_id: Optional[str]) -> bool:
+    """Retourne True si l'identifiant désigne une session PTY Windows (wint_*)."""
+    return bool(session_id and str(session_id).strip().startswith(TERMINAL_SESSION_PREFIX_WINDOWS))
 
 
 def format_terminal_locked_message(name: str, session_id: str) -> str:
@@ -389,9 +401,9 @@ def list_user_ssh_vault_targets_sync(user_id: str) -> List[Dict[str, Any]]:
 def _build_terminal_resource_fields(session_data: Dict[str, Any]) -> Dict[str, Any]:
     """Dérive les champs canoniques echo_resources depuis un TerminalSessionDict."""
     mode = str(session_data.get("mode") or "local").strip().lower()
-    if mode not in ("local", "ssh"):
+    if mode not in ("local", "ssh", "windows"):
         mode = "local"
-    account_id = str(session_data.get("account_id") or "").strip()
+    account_id = str(session_data.get("account_id") or session_data.get("device_id") or "").strip()
     target = str(session_data.get("target") or ("local:/sandbox" if mode == "local" else "")).strip()
     name = str(session_data.get("name") or account_id or "Terminal").strip()
     alive = bool(session_data.get("alive", True))
@@ -406,6 +418,8 @@ def _build_terminal_resource_fields(session_data: Dict[str, Any]) -> Dict[str, A
 
     if mode == "local":
         storage_path = "local:/sandbox"
+    elif mode == "windows":
+        storage_path = f"windows://{account_id}"
     elif account_id and target:
         storage_path = f"ssh://{account_id} ({target})"
     elif account_id:
@@ -485,6 +499,8 @@ def _reconcile_terminal_db_sync(
     live_sessions: List[Dict[str, Any]],
     worker_reachable: bool,
     reachable_workers: Optional[Set[str]] = None,
+    *,
+    windows_hub_reachable: bool = True,
 ) -> None:
     """Réconcilie echo_resources (lecture seule d'abord, écriture uniquement si écart réel)."""
     session_db_path = get_echo_session_path(user_id, chat_id, "db")
@@ -518,12 +534,17 @@ def _reconcile_terminal_db_sync(
     for sid, row in existing_by_id.items():
         if row.get("status") in active_statuses and sid not in live_by_id:
             row_meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-            owner_url = resolve_terminal_worker_base_url(
-                session_id=sid,
-                mode=row_meta.get("mode") if isinstance(row_meta.get("mode"), str) else None,
-            )
-            if reachable_workers is not None and owner_url not in reachable_workers:
-                continue
+            row_mode = row_meta.get("mode") if isinstance(row_meta.get("mode"), str) else None
+            if is_windows_terminal_session(sid) or (row_mode and row_mode.strip().lower() == "windows"):
+                if not windows_hub_reachable:
+                    continue
+            else:
+                owner_url = resolve_terminal_worker_base_url(
+                    session_id=sid,
+                    mode=row_mode,
+                )
+                if reachable_workers is not None and owner_url not in reachable_workers:
+                    continue
             mark_terminal_resource_closed_sync(user_id, chat_id, sid)
 
     for sid, sess in live_by_id.items():
@@ -658,31 +679,46 @@ async def _fetch_single_worker_terminals(
 async def _fetch_all_worker_terminals(
     user_id: str,
     chat_id: str,
-) -> Tuple[List[Dict[str, Any]], bool, Optional[str], Set[str]]:
-    """Interroge Coding Worker et Client Worker en parallèle et fusionne les sessions."""
-    worker_urls = (ECHO_CODING_WORKER_BASE_URL, ECHO_CLIENT_WORKER_BASE_URL)
-    results = await asyncio.gather(
-        *(_fetch_single_worker_terminals(url, user_id, chat_id) for url in worker_urls)
-    )
+    mode: Optional[str] = None,
+) -> Tuple[List[Dict[str, Any]], bool, Optional[str], Set[str], bool]:
+    """Interroge Coding Worker, Client Worker et Desktop Hub Windows et fusionne les sessions."""
+    eff_mode = (mode or "").strip().lower() or None
     merged: List[Dict[str, Any]] = []
     reachable_workers: Set[str] = set()
+    http_reachable = False
     errors: List[str] = []
 
-    for url, (items, ok, err) in zip(worker_urls, results):
-        if ok:
-            reachable_workers.add(url)
-            merged.extend(items)
-        elif err:
-            errors.append(err)
+    if eff_mode != "windows":
+        worker_urls = (ECHO_CODING_WORKER_BASE_URL, ECHO_CLIENT_WORKER_BASE_URL)
+        results = await asyncio.gather(
+            *(_fetch_single_worker_terminals(url, user_id, chat_id) for url in worker_urls)
+        )
+        for url, (items, ok, err) in zip(worker_urls, results):
+            if ok:
+                http_reachable = True
+                reachable_workers.add(url)
+                merged.extend(items)
+            elif err:
+                errors.append(err)
+
+    win_items: List[Dict[str, Any]] = []
+    win_hub_ok = False
+    try:
+        win_items = get_desktop_hub().list_terminals(user_id, chat_id)
+        win_hub_ok = True
+        if win_items:
+            merged.extend(win_items)
+    except Exception as exc:
+        errors.append(f"Erreur Desktop Hub : {exc}")
 
     merged.sort(key=_terminal_sort_key)
-    any_reachable = bool(reachable_workers)
+    any_reachable = win_hub_ok if eff_mode == "windows" else (http_reachable or bool(win_items))
     err_msg: Optional[str] = None
     if errors:
         err_msg = " ; ".join(errors)
         if any_reachable:
             logger.warning("[ECHO-TERMINALS] Récupération partielle des terminaux : %s", err_msg)
-    return merged, any_reachable, err_msg, reachable_workers
+    return merged, any_reachable, err_msg, reachable_workers, win_hub_ok
 
 
 async def _fetch_worker_terminals(
@@ -690,13 +726,13 @@ async def _fetch_worker_terminals(
     chat_id: str,
 ) -> Tuple[List[Dict[str, Any]], bool, Optional[str]]:
     """Interroge GET /api/terminals en parallèle et retourne (sessions_actives, worker_reachable, err_msg)."""
-    merged, any_reachable, err_msg, _ = await _fetch_all_worker_terminals(user_id, chat_id)
+    merged, any_reachable, err_msg, _, _ = await _fetch_all_worker_terminals(user_id, chat_id)
     return merged, any_reachable, err_msg
 
 
 async def reconcile_chat_terminals_registry(user_id: str, chat_id: str) -> List[Dict[str, Any]]:
     """Interroge les Workers et réconcilie echo_resources sans jamais matérialiser de BDD fantôme."""
-    live_sessions, worker_reachable, _, reachable_workers = await _fetch_all_worker_terminals(
+    live_sessions, worker_reachable, _, reachable_workers, win_hub_ok = await _fetch_all_worker_terminals(
         user_id,
         chat_id,
     )
@@ -707,6 +743,7 @@ async def reconcile_chat_terminals_registry(user_id: str, chat_id: str) -> List[
         live_sessions,
         worker_reachable,
         reachable_workers,
+        windows_hub_reachable=win_hub_ok,
     )
     return live_sessions
 
@@ -746,6 +783,32 @@ async def worker_exec_in_terminal(
             "session_id": clean_sid,
             "error": f"❌ timeout_sec ({safe_timeout}s) doit être compris entre 1 et {TERMINAL_MAX_EXEC_TIMEOUT_SEC}s.",
         }
+
+    if is_windows_terminal_session(clean_sid):
+        res_data = await get_desktop_hub().exec_in_terminal(
+            user_id,
+            chat_id,
+            clean_sid,
+            clean_cmd,
+            timeout_sec=safe_timeout,
+        )
+        if res_data.get("error_code") == "terminal_locked":
+            sess_name = str(res_data.get("name") or clean_sid)
+            return {
+                "status": "error",
+                "error_code": "terminal_locked",
+                "http_status": 423,
+                "session_id": clean_sid,
+                "name": sess_name,
+                "agent_locked": True,
+                "error": format_terminal_locked_message(sess_name, clean_sid),
+            }
+        out = dict(res_data)
+        if out.get("status") == "ok":
+            out["status"] = "success"
+        if isinstance(out.get("session"), dict):
+            await asyncio.to_thread(sync_terminal_resource_sync, user_id, chat_id, out["session"])
+        return out
 
     worker_url = resolve_terminal_worker_base_url(session_id=clean_sid)
     worker_label = _worker_label_for_url(worker_url)
@@ -825,7 +888,7 @@ async def worker_open_terminal(
         else "en"
     )
     clean_mode = (mode or "local").strip().lower()
-    if clean_mode not in ("local", "ssh"):
+    if clean_mode not in ("local", "ssh", "windows"):
         return {
             "status": "error",
             "error_code": "invalid_arguments",
@@ -840,8 +903,62 @@ async def worker_open_terminal(
 
     await asyncio.to_thread(ensure_echo_session_environment, user_id, chat_id)
 
-    ssh_config: Optional[Dict[str, Any]] = None
     clean_acc = (account_id or "").strip()
+    if clean_mode == "windows":
+        if not clean_acc:
+            return {
+                "status": "error",
+                "error_code": "invalid_arguments",
+                "error": "❌ Le paramètre 'device_id' (ou 'account_id') est obligatoire pour mode='windows'.",
+            }
+        dev = await asyncio.to_thread(
+            lambda: EchoStateManager(user_id=user_id).get_desktop_device(clean_acc)
+        )
+        if dev is None or dev.get("revoked_at"):
+            return {
+                "status": "error",
+                "error_code": "not_found",
+                "error": f"❌ Poste Windows '{clean_acc}' introuvable ou révoqué.",
+            }
+        try:
+            session_data = await get_desktop_hub().open_terminal(
+                user_id,
+                chat_id,
+                clean_acc,
+                name=(name or "").strip() or None,
+            )
+        except DesktopOfflineError as exc:
+            return {
+                "status": "error",
+                "error_code": exc.error_code or "desktop_offline",
+                "http_status": exc.status_code,
+                "error": str(exc),
+            }
+        except DesktopAccessDeniedError as exc:
+            return {
+                "status": "error",
+                "error_code": exc.error_code,
+                "http_status": exc.status_code,
+                "error": str(exc),
+            }
+        except DesktopTerminalQuotaError as exc:
+            return {
+                "status": "error",
+                "error_code": "terminal_quota_exceeded",
+                "http_status": 429,
+                "error": f"❌ {exc}",
+            }
+        except Exception as exc:
+            return {
+                "status": "error",
+                "error_code": "worker_error",
+                "error": _t_term("echo.lib.terminals.worker_open_error", eff_lang, exc=exc),
+            }
+        session_data["agent_locked"] = True
+        await asyncio.to_thread(sync_terminal_resource_sync, user_id, chat_id, session_data, message_id)
+        return {"status": "success", "session": session_data}
+
+    ssh_config: Optional[Dict[str, Any]] = None
     if clean_mode == "ssh":
         if load_and_validate_ssh_vault_account is _ORIG_LOAD_SSH_VAULT_FN:
             creds, err_msg, err_code = await asyncio.to_thread(
@@ -946,6 +1063,7 @@ async def worker_list_terminals(
     user_id: str,
     chat_id: str,
     lang: Optional[str] = None,
+    mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Liste les terminaux actifs d'une session et réconcilie le registre echo_resources."""
     eff_lang = lang or (
@@ -962,9 +1080,10 @@ async def worker_list_terminals(
             "error": _t_term("echo.lib.terminals.missing_session_context", eff_lang),
         }
 
-    live_sessions, worker_reachable, err_msg, reachable_workers = await _fetch_all_worker_terminals(
+    live_sessions, worker_reachable, err_msg, reachable_workers, win_hub_ok = await _fetch_all_worker_terminals(
         user_id,
         chat_id,
+        mode=mode,
     )
     await asyncio.to_thread(
         _reconcile_terminal_db_sync,
@@ -973,6 +1092,7 @@ async def worker_list_terminals(
         live_sessions,
         worker_reachable,
         reachable_workers,
+        windows_hub_reachable=win_hub_ok,
     )
     if not worker_reachable:
         final_err = err_msg or _t_term(
@@ -1012,6 +1132,29 @@ async def worker_read_terminal(
 
     safe_tail = max(1, min(int(tail_lines or TERMINAL_DEFAULT_READ_LINES), TERMINAL_MAX_READ_LINES))
     safe_cursor = max(0, int(since_cursor or 0))
+    if is_windows_terminal_session(clean_sid):
+        res = get_desktop_hub().read_terminal_buffer(
+            clean_sid,
+            tail_lines=safe_tail,
+            since_cursor=safe_cursor,
+        )
+        if res.get("status") == "error" or res.get("ok") is False:
+            return {
+                "status": "error",
+                "error_code": res.get("error_code") or "not_found",
+                "session_id": clean_sid,
+                "error": res.get("error") or f"❌ Session terminale '{clean_sid}' introuvable.",
+            }
+        return {
+            "status": "success",
+            "text": res.get("text", ""),
+            "output": res.get("output", res.get("text", "")),
+            "cursor": res.get("cursor", 0),
+            "truncated": bool(res.get("truncated")),
+            "total_buffered_bytes": res.get("total_buffered_bytes", 0),
+            "session": res.get("session") or {},
+        }
+
     worker_url = resolve_terminal_worker_base_url(session_id=clean_sid)
     worker_label = _worker_label_for_url(worker_url)
 
@@ -1072,6 +1215,45 @@ async def worker_write_terminal(
         except (TypeError, ValueError):
             safe_repeat = 1
         payload["signal_repeat"] = safe_repeat
+
+    if is_windows_terminal_session(clean_sid):
+        res = await get_desktop_hub().write_terminal_input(
+            clean_sid,
+            input_text=input_text,
+            actor=payload["actor"],
+            append_newline=bool(append_newline),
+            signal=signal,
+            signal_repeat=payload.get("signal_repeat", 1),
+            wait_ms=safe_wait,
+        )
+        if res.get("error_code") == "terminal_locked":
+            sess_name = str(res.get("name") or clean_sid)
+            return {
+                "status": "error",
+                "error_code": "terminal_locked",
+                "http_status": 423,
+                "session_id": clean_sid,
+                "name": sess_name,
+                "agent_locked": True,
+                "error": format_terminal_locked_message(sess_name, clean_sid),
+            }
+        if res.get("status") == "error" or res.get("ok") is False:
+            return {
+                "status": "error",
+                "error_code": res.get("error_code") or "worker_error",
+                "http_status": res.get("http_status", 400),
+                "session_id": clean_sid,
+                "error": res.get("error") or "Erreur écriture terminal.",
+            }
+        return {
+            "status": "success",
+            "session": res.get("session") or {},
+            "text": res.get("text") if "text" in res else res.get("output", ""),
+            "output": res.get("output", ""),
+            "cursor": res.get("cursor", 0),
+            "truncated": bool(res.get("truncated")),
+        }
+
     worker_url = resolve_terminal_worker_base_url(session_id=clean_sid)
     worker_label = _worker_label_for_url(worker_url)
 
@@ -1123,6 +1305,18 @@ async def worker_set_terminal_lock(
     if not clean_sid:
         return {"status": "error", "error_code": "invalid_arguments", "error": "❌ Le paramètre 'session_id' est obligatoire."}
 
+    if is_windows_terminal_session(clean_sid):
+        res = await get_desktop_hub().set_terminal_lock(
+            user_id,
+            chat_id,
+            clean_sid,
+            bool(agent_locked),
+        )
+        if isinstance(res, dict) and res.get("status") == "error":
+            return res
+        await asyncio.to_thread(sync_terminal_resource_sync, user_id, chat_id, res)
+        return {"status": "success", "session": res}
+
     worker_url = resolve_terminal_worker_base_url(session_id=clean_sid)
     worker_label = _worker_label_for_url(worker_url)
     try:
@@ -1168,6 +1362,40 @@ async def worker_close_terminal(
         return {"status": "error", "error_code": "invalid_arguments", "error": "❌ Le paramètre 'session_id' est obligatoire."}
 
     clean_actor = (actor or "agent").strip().lower()
+    if is_windows_terminal_session(clean_sid):
+        res = await get_desktop_hub().close_terminal(
+            user_id,
+            chat_id,
+            clean_sid,
+            actor=clean_actor,
+        )
+        if res.get("error_code") == "terminal_locked":
+            sess_name = str(res.get("name") or clean_sid)
+            return {
+                "status": "error",
+                "error_code": "terminal_locked",
+                "http_status": 423,
+                "session_id": clean_sid,
+                "name": sess_name,
+                "agent_locked": True,
+                "error": format_terminal_locked_message(sess_name, clean_sid),
+            }
+        if res.get("error_code") == "not_found":
+            await asyncio.to_thread(mark_terminal_resource_closed_sync, user_id, chat_id, clean_sid)
+            return {
+                "status": "terminated",
+                "id": clean_sid,
+                "already_closed": True,
+            }
+        if res.get("status") == "error":
+            return res
+        await asyncio.to_thread(mark_terminal_resource_closed_sync, user_id, chat_id, clean_sid)
+        return {
+            "status": res.get("status", "terminated"),
+            "id": res.get("id", clean_sid),
+            "already_closed": bool(res.get("already_closed")),
+        }
+
     worker_url = resolve_terminal_worker_base_url(session_id=clean_sid)
     worker_label = _worker_label_for_url(worker_url)
     try:

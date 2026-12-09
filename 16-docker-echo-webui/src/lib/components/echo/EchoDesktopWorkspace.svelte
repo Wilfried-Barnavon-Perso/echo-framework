@@ -610,7 +610,9 @@
 																		? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
 																		: modeItem.id === 'user_view'
 																			? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-																			: 'bg-white text-gray-900 shadow-xs dark:bg-gray-700 dark:text-white'
+																			: modeItem.id === 'remote_console'
+																				? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
+																				: 'bg-white text-gray-900 shadow-xs dark:bg-gray-700 dark:text-white'
 															: 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'}"
 													>
 														{modeItem.label}

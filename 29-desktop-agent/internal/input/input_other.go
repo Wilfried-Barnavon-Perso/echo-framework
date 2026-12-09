@@ -56,6 +56,11 @@ func (c *Controller) WriteClipboard(_ string) error {
 	return errInputWindowsOnly
 }
 
+// ReadClipboard n'est supporté que sous Windows.
+func (c *Controller) ReadClipboard() (string, error) {
+	return "", errInputWindowsOnly
+}
+
 // ReleaseAll n'est supporté que sous Windows.
 func (c *Controller) ReleaseAll() error {
 	return errInputWindowsOnly

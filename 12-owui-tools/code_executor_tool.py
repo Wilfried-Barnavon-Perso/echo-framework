@@ -3,16 +3,16 @@
 """
 title: ECHO Code Executor
 author: Wilfried BARNAVON
-version: 6.41.12.1
-description: Composant système interne : ECHO Code Executor (Python, Node.js, Bash & Terminaux Local/SSH).
+version: 6.42.4.1
+description: Composant système interne : ECHO Code Executor (Python, Node.js, Bash & Terminaux Local/SSH/Windows).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.42.4.1: Extension de manage_terminal à mode='windows' (device_id, auto-sélection PC, double verrou 🔒/🔓 et mode='windows' sur worker_list_terminals).
 # 6.41.12.1: Extension de manage_terminal(action='write') à 23 touches signal_key, ajout de signal_repeat (1..100) et garde caret.
 # 6.38.1.1: Propagation de ui_lang vers _open_and_broadcast_terminal et worker_open_terminal.
 # 6.37.0.1: Internationalisation echo_i18n des statuts code_executor et manage_terminal.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code PAS sur code_executor/control/manage_terminal.
-# 6.26.2.1: Distinction explicite active_count vs sessions récemment terminées dans manage_terminal(action='list').
 
 # ECHO CONFIG NAME : ECHO Code Sandbox
 
@@ -27,6 +27,7 @@ sys.path.append("/app/backend/echo_libs")
 from echo_constants import (  # noqa: E402
     CODEX_DIR_NAME,
     CODEX_WORKSPACE_SANDBOX,
+    DESKTOP_TERMINAL_ALLOWED_MODES,
     ECHO_CANVAS_IDLE_TTL_SEC,
     ECHO_CANVAS_MAX_LIFETIME_SEC,
     ECHO_CANVAS_READY_TIMEOUT_SEC,
@@ -44,6 +45,7 @@ from echo_constants import (  # noqa: E402
     is_automation_context,
 )
 from echo_core import echo_tool, wrap_tool_output  # noqa: E402
+from echo_desktop_lib import list_user_desktops  # noqa: E402
 from echo_events import EchoEvents  # noqa: E402
 import echo_i18n  # noqa: E402
 from echo_paths import get_echo_session_path, sanitize_echo_id, scope_subagent_sandbox_path  # noqa: E402
@@ -62,19 +64,76 @@ from echo_window_manager import get_window_manager  # noqa: E402
 async def _ensure_terminal_tab_open(uid: str, cid: str, sess: dict[str, Any]) -> None:
     """Ouvre ou réactive de façon idempotente l'onglet Terminal dans l'interface utilisateur."""
     wm = get_window_manager()
-    await wm.open_tab(
-        uid,
-        cid,
-        "terminal",
-        {
-            "sessionId": sess["id"],
-            "name": sess["name"],
-            "mode": sess["mode"],
-            "accountId": sess.get("account_id") or "",
-            "target": sess.get("target") or "",
-            "agentLocked": bool(sess.get("agent_locked")),
-            "auto": True,
-        },
+    payload: dict[str, Any] = {
+        "sessionId": sess["id"],
+        "name": sess["name"],
+        "mode": sess["mode"],
+        "accountId": sess.get("account_id") or "",
+        "target": sess.get("target") or "",
+        "agentLocked": bool(sess.get("agent_locked")),
+        "auto": True,
+    }
+    if sess.get("device_id"):
+        payload["deviceId"] = sess["device_id"]
+    await wm.open_tab(uid, cid, "terminal", payload)
+
+
+async def _resolve_windows_target_device(
+    uid: str,
+    clean_dev: str,
+    clean_acc: str,
+) -> tuple[Optional[str], Optional[dict[str, Any]]]:
+    """Résout device_id cible pour mode='windows' (auto-sélection si 1 seul PC éligible)."""
+    if clean_dev and clean_acc and clean_dev != clean_acc:
+        return None, wrap_tool_output(
+            text="❌ Conflit entre 'device_id' et 'account_id' pour mode='windows'.",
+            status={"status": "error", "error_code": "invalid_arguments"},
+        )
+    explicit_id = clean_dev or clean_acc
+    if explicit_id:
+        return explicit_id, None
+
+    desktops = await asyncio.to_thread(list_user_desktops, uid)
+    eligible = [
+        d for d in desktops
+        if d.get("online") and d.get("mode") in DESKTOP_TERMINAL_ALLOWED_MODES
+    ]
+    if len(eligible) == 1:
+        return str(eligible[0]["device_id"]), None
+
+    if len(eligible) > 1:
+        lines = [
+            f"- `{d.get('device_id')}` ({d.get('name') or 'PC Windows'}, mode `{d.get('mode')}`)"
+            for d in eligible
+        ]
+        return None, wrap_tool_output(
+            text=(
+                "❌ Plusieurs postes Windows sont en ligne et éligibles. "
+                "Préciser 'device_id' parmi :\n" + "\n".join(lines)
+            ),
+            status={"status": "error", "error_code": "invalid_arguments"},
+        )
+
+    if desktops:
+        lines = [
+            f"- `{d.get('device_id')}` ({d.get('name') or 'PC Windows'} : "
+            f"{'en ligne' if d.get('online') else 'hors ligne'}, mode `{d.get('mode')}`)"
+            for d in desktops
+        ]
+        return None, wrap_tool_output(
+            text=(
+                "❌ Aucun poste Windows en ligne en mode >= `remote_console`. "
+                "Appeler `list_desktop_devices` ou vérifier l'état des postes :\n" + "\n".join(lines)
+            ),
+            status={"status": "error", "error_code": "desktop_offline"},
+        )
+
+    return None, wrap_tool_output(
+        text=(
+            "❌ Aucun poste Windows configuré ou en ligne. "
+            "Appeler `list_desktop_devices` pour inspecter les appareils disponibles."
+        ),
+        status={"status": "error", "error_code": "desktop_offline"},
     )
 
 
@@ -687,8 +746,9 @@ class Tools:
     async def manage_terminal(
         self,
         action: Literal["exec", "open", "list", "read", "write", "close"],
-        mode: Optional[Literal["local", "ssh"]] = None,
+        mode: Optional[Literal["local", "ssh", "windows"]] = None,
         account_id: Optional[str] = None,
+        device_id: Optional[str] = None,
         session_id: Optional[str] = None,
         name: Optional[str] = None,
         command: Optional[str] = None,
@@ -703,7 +763,7 @@ class Tools:
         __event_call__: Any = None,
         __metadata__: Optional[dict] = None,
     ) -> dict | str:
-        """Pilote les sessions terminales interactives visibles dans l'interface (locales et SSH distantes) et y exécute des commandes."""
+        """Pilote les sessions terminales interactives visibles dans l'interface (locales, SSH et Windows PTY) et y exécute des commandes."""
         uid, cid, _ = _resolve_sandbox_identity(__user__, __metadata__)
         if not cid:
             return wrap_tool_output(
@@ -717,6 +777,7 @@ class Tools:
             meta_vars=(__metadata__ or {}).get("variables"),
         )
         clean_acc = (account_id or "").strip()
+        clean_dev = (device_id or "").strip()
         clean_sid = (session_id or "").strip()
         clean_name = (name or "").strip() or None
 
@@ -768,23 +829,40 @@ class Tools:
                         ),
                         status={"status": "error", "error_code": "invalid_arguments"},
                     )
-                if clean_acc and clean_acc != (sess.get("account_id") or ""):
+                target_check = clean_dev or clean_acc
+                if (
+                    target_check
+                    and target_check != (sess.get("account_id") or "")
+                    and target_check != (sess.get("device_id") or "")
+                ):
                     return wrap_tool_output(
-                        text=f"❌ Le paramètre account_id='{clean_acc}' ne correspond pas à la session '{clean_sid}'.",
+                        text=f"❌ Le paramètre cible '{target_check}' ne correspond pas à la session '{clean_sid}'.",
                         status={"status": "error", "error_code": "invalid_arguments"},
                     )
                 await _ensure_terminal_tab_open(uid, cid, sess)
                 opened_auto = False
             else:
-                eff_mode = (mode or ("ssh" if clean_acc else "local")).strip().lower()
-                if eff_mode not in ("local", "ssh"):
+                if mode is not None:
+                    eff_mode = mode.strip().lower()
+                elif clean_dev:
+                    eff_mode = "windows"
+                elif clean_acc:
+                    eff_mode = "ssh"
+                else:
+                    eff_mode = "local"
+                if eff_mode not in ("local", "ssh", "windows"):
                     return wrap_tool_output(
-                        text=f"❌ Mode terminal invalide : '{mode}' (attendu 'local' ou 'ssh').",
+                        text=f"❌ Mode terminal invalide : '{mode}' (attendu 'local', 'ssh' ou 'windows').",
                         status={"status": "error", "error_code": "invalid_arguments"},
                     )
-                if eff_mode == "local" and clean_acc:
+                if eff_mode == "local" and (clean_acc or clean_dev):
                     return wrap_tool_output(
-                        text="❌ Le paramètre 'account_id' est interdit lorsque mode='local'.",
+                        text="❌ Les paramètres 'account_id' et 'device_id' sont interdits lorsque mode='local'.",
+                        status={"status": "error", "error_code": "invalid_arguments"},
+                    )
+                if eff_mode == "ssh" and clean_dev:
+                    return wrap_tool_output(
+                        text="❌ Le paramètre 'device_id' est réservé à mode='windows'.",
                         status={"status": "error", "error_code": "invalid_arguments"},
                     )
                 if eff_mode == "ssh" and not clean_acc:
@@ -795,8 +873,18 @@ class Tools:
                         ),
                         status={"status": "error", "error_code": "invalid_arguments"},
                     )
+                target_acc = clean_acc
+                if eff_mode == "windows":
+                    resolved_dev, dev_err = await _resolve_windows_target_device(uid, clean_dev, clean_acc)
+                    if dev_err is not None:
+                        return dev_err
+                    target_acc = resolved_dev or ""
 
-                list_res = await worker_list_terminals(uid, cid)
+                list_res = await (
+                    worker_list_terminals(uid, cid, mode="windows")
+                    if eff_mode == "windows"
+                    else worker_list_terminals(uid, cid)
+                )
                 if list_res.get("status") != "success":
                     err_msg = list_res.get("error") or "Erreur liste terminaux."
                     list_err = {"status": "error", "error": err_msg}
@@ -814,11 +902,11 @@ class Tools:
                     matched = next(
                         (
                             s for s in live_items
-                            if s.get("mode") == "ssh" and s.get("account_id") == clean_acc and not s.get("agent_locked")
+                            if s.get("mode") == eff_mode and s.get("account_id") == target_acc and not s.get("agent_locked")
                         ),
                         None,
                     ) or next(
-                        (s for s in live_items if s.get("mode") == "ssh" and s.get("account_id") == clean_acc),
+                        (s for s in live_items if s.get("mode") == eff_mode and s.get("account_id") == target_acc),
                         None,
                     )
 
@@ -840,7 +928,7 @@ class Tools:
                         uid,
                         cid,
                         eff_mode,
-                        clean_acc or None,
+                        target_acc or None,
                         clean_name,
                         msg_id,
                         lang=ui_lang,
@@ -863,8 +951,13 @@ class Tools:
 
             if sess.get("agent_locked"):
                 lock_msg = format_terminal_locked_message(sess.get("name") or sess["id"], sess["id"])
+                mode_lbl = (
+                    "Windows"
+                    if sess.get("mode") == "windows"
+                    else ("SSH" if sess.get("mode") == "ssh" else "locale")
+                )
                 out_msg = (
-                    f"🖥️ Session terminale SSH '{sess['name']}' (`{sess['id']}`) ouverte dans l'interface "
+                    f"🖥️ Session terminale {mode_lbl} '{sess['name']}' (`{sess['id']}`) ouverte dans l'interface "
                     f"sur `{sess.get('target') or ''}`.\n{lock_msg}"
                     if opened_auto
                     else lock_msg
@@ -979,15 +1072,27 @@ class Tools:
             )
 
         if action == "open":
-            eff_mode = (mode or ("ssh" if clean_acc else "local")).strip().lower()
-            if eff_mode not in ("local", "ssh"):
+            if mode is not None:
+                eff_mode = mode.strip().lower()
+            elif clean_dev:
+                eff_mode = "windows"
+            elif clean_acc:
+                eff_mode = "ssh"
+            else:
+                eff_mode = "local"
+            if eff_mode not in ("local", "ssh", "windows"):
                 return wrap_tool_output(
-                    text=f"❌ Mode terminal invalide : '{mode}' (attendu 'local' ou 'ssh').",
+                    text=f"❌ Mode terminal invalide : '{mode}' (attendu 'local', 'ssh' ou 'windows').",
                     status={"status": "error", "error_code": "invalid_arguments"},
                 )
-            if eff_mode == "local" and clean_acc:
+            if eff_mode == "local" and (clean_acc or clean_dev):
                 return wrap_tool_output(
-                    text="❌ Le paramètre 'account_id' est interdit lorsque mode='local'.",
+                    text="❌ Les paramètres 'account_id' et 'device_id' sont interdits lorsque mode='local'.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            if eff_mode == "ssh" and clean_dev:
+                return wrap_tool_output(
+                    text="❌ Le paramètre 'device_id' est réservé à mode='windows'.",
                     status={"status": "error", "error_code": "invalid_arguments"},
                 )
             if eff_mode == "ssh" and not clean_acc:
@@ -998,6 +1103,12 @@ class Tools:
                     ),
                     status={"status": "error", "error_code": "invalid_arguments"},
                 )
+            target_acc = clean_acc
+            if eff_mode == "windows":
+                resolved_dev, dev_err = await _resolve_windows_target_device(uid, clean_dev, clean_acc)
+                if dev_err is not None:
+                    return dev_err
+                target_acc = resolved_dev or ""
 
             msg_id = str((__metadata__ or {}).get("message_id") or "").strip() or None
             await events.status(
@@ -1011,7 +1122,7 @@ class Tools:
                 uid,
                 cid,
                 eff_mode,
-                clean_acc or None,
+                target_acc or None,
                 clean_name,
                 msg_id,
                 lang=ui_lang,
@@ -1031,9 +1142,10 @@ class Tools:
                 return wrap_tool_output(text=err_msg, status=open_err)
 
             sess = open_res["session"]
-            if sess.get("mode") == "ssh":
+            if sess.get("mode") in ("ssh", "windows"):
+                mode_lbl = "Windows" if sess.get("mode") == "windows" else "SSH"
                 msg_text = (
-                    f"🖥️ Session terminale SSH '{sess['name']}' (`{sess['id']}`) ouverte sur `{sess.get('target') or ''}`.\n"
+                    f"🖥️ Session terminale {mode_lbl} '{sess['name']}' (`{sess['id']}`) ouverte sur `{sess.get('target') or ''}`.\n"
                     "🔒 Session ouverte verrouillée en lecture seule par défaut : "
                     "L'Utilisateur peut la déverrouiller dans l'interface si une interaction d'écriture par le Modèle est requise."
                 )

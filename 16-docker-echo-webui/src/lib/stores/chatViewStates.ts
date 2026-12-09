@@ -236,8 +236,15 @@ export function createViewSession(
 						terminalTarget: session.target || undefined,
 						agentLocked: session.agent_locked
 					});
-				} else if (tab.kind === 'terminal' && tab.terminalMode === 'ssh') {
-					throw new Error('Jeton ECHO ou conversation manquante pour ouvrir une session SSH.');
+				} else if (
+					tab.kind === 'terminal' &&
+					(tab.terminalMode === 'ssh' || tab.terminalMode === 'windows')
+				) {
+					throw new Error(
+						tab.terminalMode === 'windows'
+							? 'Jeton ECHO ou conversation manquante pour ouvrir une session PTY Windows.'
+							: 'Jeton ECHO ou conversation manquante pour ouvrir une session SSH.'
+					);
 				} else {
 					const session = await terminalRequest<{ id: string }>(
 						connection,

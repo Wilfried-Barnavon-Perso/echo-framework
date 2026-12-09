@@ -4,16 +4,16 @@
 """
 title: ECHO V6 Desktop Router
 author: Wilfried BARNAVON
-version: 6.42.2.1
+version: 6.42.4.1
 description: Routeur FastAPI souverain pour ECHO Remote Desktop (/echo/v1/desktop).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.42.4.1: Validation Pydantic du 6e mode remote_console, endpoint PATCH /devices/{id}/clipboard et exposition clipboard_enabled dans _merge_device_view().
 # 6.42.2.1: Propagation de agent_version depuis le handshake hello et exposition dans _merge_device_view().
 # 6.41.12.1: Exposition du booléen session_locked dans _merge_device_view (branches en ligne et hors ligne).
 # 6.41.2.1: Endpoint GET /agent/download (Bearer ecd_v1), métadonnées latest_agent_* dans ready et distinction remote_sync/state_sync.
 # 6.41.0.1: Propagation chat_id sur PATCH /devices/{id}/mode et exposition bound_chat_id dans _merge_device_view.
-# 6.39.6.1: Validation Pydantic des 5 modes canoniques, normalisation legacy et fermeture WS 4023 sur local_only.
 
 from __future__ import annotations
 
@@ -141,8 +141,19 @@ class CreateDesktopDeviceRequest(BaseModel):
 
 
 class UpdateDesktopModeRequest(BaseModel):
-    mode: Literal["local_only", "user_view", "agent_view", "user_control", "agent_control"]
+    mode: Literal[
+        "local_only",
+        "remote_console",
+        "user_view",
+        "agent_view",
+        "user_control",
+        "agent_control",
+    ]
     chat_id: Optional[str] = Field(default=None, max_length=128)
+
+
+class UpdateDesktopClipboardRequest(BaseModel):
+    enabled: bool
 
 
 class SelectDesktopMonitorRequest(BaseModel):
@@ -253,6 +264,7 @@ def _merge_device_view(row: Dict[str, Any], live: Optional[Dict[str, Any]]) -> D
             "active_encoder": str(live.get("active_encoder") or ""),
             "audio_active": bool(live.get("audio_active", False)),
             "session_locked": bool(live.get("session_locked", False)),
+            "clipboard_enabled": bool(live.get("clipboard_enabled", False)),
             "agent_version": str(live.get("agent_version") or ""),
             "bound_chat_id": live.get("bound_chat_id"),
             "video_viewers": int(live.get("video_viewers", 0)),
@@ -270,6 +282,7 @@ def _merge_device_view(row: Dict[str, Any], live: Optional[Dict[str, Any]]) -> D
             "active_encoder": "",
             "audio_active": False,
             "session_locked": False,
+            "clipboard_enabled": False,
             "agent_version": "",
             "bound_chat_id": None,
             "video_viewers": 0,
@@ -389,6 +402,45 @@ async def update_desktop_mode(
 
     merged = _merge_device_view(dev, live)
     await _broadcast_wm(safe_uid, merged, "mode_changed")
+    return {"device": merged}
+
+
+@router.patch("/devices/{device_id}/clipboard")
+async def update_desktop_clipboard(
+    device_id: str,
+    payload: UpdateDesktopClipboardRequest,
+    request: Request,
+    user=Depends(get_echo_verified_user),
+):
+    safe_uid = sanitize_echo_id(user.id)
+    lang = resolve_api_lang(request, user)
+    sm = EchoStateManager(user_id=safe_uid, chat_id=None)
+    dev = sm.get_desktop_device(device_id)
+    if not dev or int(dev.get("revoked_at") or 0) != 0:
+        raise HTTPException(
+            status_code=404,
+            detail=t("echo.be.desktop.device_not_found", lang),
+        )
+
+    try:
+        live = await get_desktop_hub().set_clipboard_enabled(
+            safe_uid,
+            device_id,
+            payload.enabled,
+        )
+    except DesktopOfflineError:
+        raise HTTPException(
+            status_code=409,
+            detail=t("echo.be.desktop.device_offline", lang),
+        )
+    except DesktopAccessDeniedError:
+        raise HTTPException(
+            status_code=423,
+            detail=t("echo.be.desktop.private_mode", lang),
+        )
+
+    merged = _merge_device_view(dev, live)
+    await _broadcast_wm(safe_uid, merged, "clipboard_changed")
     return {"device": merged}
 
 

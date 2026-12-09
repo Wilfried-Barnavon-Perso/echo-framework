@@ -324,7 +324,7 @@ export interface EchoTabOpenRequest {
 		deviceId?: string;
 		frameIndex?: number;
 		auto?: boolean;
-		mode?: 'local' | 'ssh';
+		mode?: 'local' | 'ssh' | 'windows';
 		accountId?: string;
 		name?: string;
 		target?: string;

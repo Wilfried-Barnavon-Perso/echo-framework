@@ -863,7 +863,7 @@ export interface EchoTerminalSessionInfo {
 	chat_id: string;
 	user_id?: string;
 	name: string;
-	mode: 'local' | 'ssh';
+	mode: 'local' | 'ssh' | 'windows';
 	account_id: string;
 	target: string;
 	alive: boolean;
@@ -904,7 +904,7 @@ export const listEchoChatTerminals = async (
 export const openEchoTerminalSession = async (
 	token: string,
 	chatId: string,
-	payload: { mode?: 'local' | 'ssh'; account_id?: string; name?: string }
+	payload: { mode?: 'local' | 'ssh' | 'windows'; account_id?: string; name?: string }
 ): Promise<EchoTerminalSessionInfo> =>
 	echoRequestJson<EchoTerminalSessionInfo>(
 		`/terminals/${encodeURIComponent(chatId)}/open`,

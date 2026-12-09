@@ -8,7 +8,7 @@
 
 	export let sessionId = '';
 	export let terminalName = '';
-	export let terminalMode: 'local' | 'ssh' = 'local';
+	export let terminalMode: 'local' | 'ssh' | 'windows' = 'local';
 	export let terminalTarget = '';
 	export let agentLocked = false;
 	export let closed = false;
@@ -20,7 +20,7 @@
 	let copied = false;
 	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
-	$: shortSessionId = sessionId ? sessionId.replace(/^term_/, '').slice(0, 8) : '';
+	$: shortSessionId = sessionId ? sessionId.replace(/^(term_|ssht_|wint_)/, '').slice(0, 8) : '';
 
 	const copySessionId = async () => {
 		if (!sessionId) return;
@@ -85,6 +85,21 @@
 					{terminalTarget}
 				</span>
 			{/if}
+		{:else if terminalMode === 'windows'}
+			<span
+				class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/25 shrink-0"
+				title={terminalTarget || $i18n.t('echo.terminal.pty_badge')}
+			>
+				{$i18n.t('echo.terminal.pty_badge')}
+			</span>
+			{#if terminalTarget}
+				<span
+					class="text-[11px] font-mono text-gray-500 dark:text-gray-400 truncate max-w-44"
+					title={terminalTarget}
+				>
+					{terminalTarget}
+				</span>
+			{/if}
 		{:else}
 			<Tooltip content={$i18n.t('echo.terminal.local_env_tooltip')} className="inline-flex shrink-0">
 				<span
@@ -96,7 +111,12 @@
 		{/if}
 
 		<span class="font-medium text-gray-700 dark:text-gray-200 truncate">
-			{terminalName || (terminalMode === 'ssh' ? 'SSH' : $i18n.t('echo.terminal.default_name'))}
+			{terminalName ||
+				(terminalMode === 'ssh'
+					? 'SSH'
+					: terminalMode === 'windows'
+						? $i18n.t('echo.terminal.pty_default_name')
+						: $i18n.t('echo.terminal.default_name'))}
 		</span>
 
 		{#if sessionId}

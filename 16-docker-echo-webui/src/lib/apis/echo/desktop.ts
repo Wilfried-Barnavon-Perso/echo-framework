@@ -11,6 +11,7 @@ import {
 
 export type EchoDesktopMode =
 	| 'local_only'
+	| 'remote_console'
 	| 'user_view'
 	| 'agent_view'
 	| 'user_control'
@@ -24,6 +25,11 @@ export interface EchoDesktopModeOption {
 
 export const ECHO_DESKTOP_MODE_OPTIONS: readonly EchoDesktopModeOption[] = [
 	{ id: 'local_only', label: 'Local Only', tooltipKey: 'echo.desktop.mode_local_only_tooltip' },
+	{
+		id: 'remote_console',
+		label: 'Remote Console',
+		tooltipKey: 'echo.desktop.mode_remote_console_tooltip'
+	},
 	{ id: 'user_view', label: 'User View', tooltipKey: 'echo.desktop.mode_user_view_tooltip' },
 	{ id: 'agent_view', label: 'Agent View', tooltipKey: 'echo.desktop.mode_agent_view_tooltip' },
 	{ id: 'user_control', label: 'User Control', tooltipKey: 'echo.desktop.mode_user_control_tooltip' },
@@ -46,6 +52,7 @@ export const normalizeEchoDesktopMode = (raw?: string | null): EchoDesktopMode =
 	}
 	if (
 		val === 'local_only' ||
+		val === 'remote_console' ||
 		val === 'user_view' ||
 		val === 'agent_view' ||
 		val === 'user_control' ||
@@ -79,6 +86,7 @@ const normalizeEchoDesktopDevice = (device: EchoDesktopDevice): EchoDesktopDevic
 	mode: normalizeEchoDesktopMode(device.mode),
 	default_mode: normalizeEchoDesktopMode(device.default_mode),
 	session_locked: Boolean(device.session_locked),
+	clipboard_enabled: Boolean(device.clipboard_enabled),
 	agent_version: typeof device.agent_version === 'string' ? device.agent_version : ''
 });
 
@@ -110,6 +118,7 @@ export interface EchoDesktopDevice {
 	active_encoder: string | null;
 	audio_active: boolean;
 	session_locked?: boolean;
+	clipboard_enabled?: boolean;
 	bound_chat_id?: string | null;
 	video_viewers: number;
 	audio_listeners: number;
@@ -213,6 +222,22 @@ export const selectEchoDesktopMonitor = async (
 		{
 			method: 'PATCH',
 			body: JSON.stringify({ monitor_id: monitorId })
+		}
+	);
+	return normalizeEchoDesktopDevice(res.device);
+};
+
+export const setEchoDesktopClipboard = async (
+	deviceId: string,
+	enabled: boolean,
+	token = getEchoToken()
+): Promise<EchoDesktopDevice> => {
+	const res = await echoRequestJson<{ device: EchoDesktopDevice }>(
+		`/desktop/devices/${encodeURIComponent(deviceId)}/clipboard`,
+		token,
+		{
+			method: 'PATCH',
+			body: JSON.stringify({ enabled })
 		}
 	);
 	return normalizeEchoDesktopDevice(res.device);

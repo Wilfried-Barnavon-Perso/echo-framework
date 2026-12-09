@@ -24,21 +24,23 @@ import (
 	"echo-desktop-agent/internal/input"
 	"echo-desktop-agent/internal/installer"
 	"echo-desktop-agent/internal/session"
+	"echo-desktop-agent/internal/terminal"
 	"echo-desktop-agent/internal/video"
 )
 
 // AgentStatus reflète l'état courant exposé au System Tray et aux callbacks.
 type AgentStatus struct {
-	Connected     bool                  `json:"connected"`
-	Paused        bool                  `json:"paused"`
-	Mode          string                `json:"mode"`
-	MonitorID     int                   `json:"monitor_id"`
-	Monitors      []capture.MonitorInfo `json:"monitors"`
-	Encoders      []string              `json:"encoders"`
-	ActiveEncoder string                `json:"active_encoder"`
-	AudioActive   bool                  `json:"audio_active"`
-	AuthError     string                `json:"auth_error"`
-	DeviceName    string                `json:"device_name"`
+	Connected        bool                  `json:"connected"`
+	Paused           bool                  `json:"paused"`
+	Mode             string                `json:"mode"`
+	ClipboardEnabled bool                  `json:"clipboard_enabled"`
+	MonitorID        int                   `json:"monitor_id"`
+	Monitors         []capture.MonitorInfo `json:"monitors"`
+	Encoders         []string              `json:"encoders"`
+	ActiveEncoder    string                `json:"active_encoder"`
+	AudioActive      bool                  `json:"audio_active"`
+	AuthError        string                `json:"auth_error"`
+	DeviceName       string                `json:"device_name"`
 }
 
 // UpdateInfo décrit une mise à jour disponible annoncée par le serveur.
@@ -107,13 +109,24 @@ type Backend interface {
 	TypeText(text string) error
 	PressKey(combo string) error
 	WriteClipboard(text string) error
+	ReadClipboard() (string, error)
 	ReleaseAll() error
 	HandleUIInput(payload map[string]any, mon capture.MonitorInfo) error
+	SetTerminalCallbacks(onOutput func(sessionID string, data []byte), onExit func(sessionID string, exitCode int, reason string))
+	OpenTerminal(sessionID string, cols, rows int) error
+	WriteTerminal(sessionID string, data []byte) error
+	ResizeTerminal(sessionID string, cols, rows int) error
+	CloseTerminal(sessionID string) error
+	CloseAllTerminals()
 }
 
 type realBackend struct {
-	ctrl    *input.Controller
-	clipMgr *video.ClipManager
+	ctrl       *input.Controller
+	clipMgr    *video.ClipManager
+	termMu     sync.Mutex
+	termMgr    *terminal.Manager
+	onTermOut  func(sessionID string, data []byte)
+	onTermExit func(sessionID string, exitCode int, reason string)
 }
 
 func newRealBackend() *realBackend {
@@ -208,12 +221,91 @@ func (b *realBackend) WriteClipboard(text string) error {
 	return b.ctrl.WriteClipboard(text)
 }
 
+func (b *realBackend) ReadClipboard() (string, error) {
+	return b.ctrl.ReadClipboard()
+}
+
 func (b *realBackend) ReleaseAll() error {
 	return b.ctrl.ReleaseAll()
 }
 
 func (b *realBackend) HandleUIInput(payload map[string]any, mon capture.MonitorInfo) error {
 	return b.ctrl.HandleUIInput(payload, mon)
+}
+
+func (b *realBackend) SetTerminalCallbacks(onOutput func(sessionID string, data []byte), onExit func(sessionID string, exitCode int, reason string)) {
+	b.termMu.Lock()
+	b.onTermOut = onOutput
+	b.onTermExit = onExit
+	b.termMu.Unlock()
+}
+
+func (b *realBackend) ensureTermMgr() *terminal.Manager {
+	b.termMu.Lock()
+	defer b.termMu.Unlock()
+	if b.termMgr == nil {
+		b.termMgr = terminal.NewManager(
+			func(sid string, data []byte) {
+				b.termMu.Lock()
+				cb := b.onTermOut
+				b.termMu.Unlock()
+				if cb != nil {
+					cb(sid, data)
+				}
+			},
+			func(sid string, exitCode int, reason string) {
+				b.termMu.Lock()
+				cb := b.onTermExit
+				b.termMu.Unlock()
+				if cb != nil {
+					cb(sid, exitCode, reason)
+				}
+			},
+		)
+	}
+	return b.termMgr
+}
+
+func (b *realBackend) getTermMgr() *terminal.Manager {
+	b.termMu.Lock()
+	mgr := b.termMgr
+	b.termMu.Unlock()
+	return mgr
+}
+
+func (b *realBackend) OpenTerminal(sessionID string, cols, rows int) error {
+	return b.ensureTermMgr().Open(sessionID, cols, rows)
+}
+
+func (b *realBackend) WriteTerminal(sessionID string, data []byte) error {
+	mgr := b.getTermMgr()
+	if mgr == nil {
+		return fmt.Errorf("unknown terminal session: %s", sessionID)
+	}
+	return mgr.Write(sessionID, data)
+}
+
+func (b *realBackend) ResizeTerminal(sessionID string, cols, rows int) error {
+	mgr := b.getTermMgr()
+	if mgr == nil {
+		return fmt.Errorf("unknown terminal session: %s", sessionID)
+	}
+	return mgr.Resize(sessionID, cols, rows)
+}
+
+func (b *realBackend) CloseTerminal(sessionID string) error {
+	mgr := b.getTermMgr()
+	if mgr == nil {
+		return nil
+	}
+	return mgr.Close(sessionID)
+}
+
+func (b *realBackend) CloseAllTerminals() {
+	mgr := b.getTermMgr()
+	if mgr != nil {
+		mgr.CloseAll()
+	}
 }
 
 type wsConn struct {
@@ -275,6 +367,8 @@ type Client struct {
 	authBlocked        bool
 	authError          string
 	mode               string
+	clipboardEnabled   bool
+	lastClipboardText  string
 	monitorID          int
 	monitors           []capture.MonitorInfo
 	encoders           []string
@@ -310,7 +404,7 @@ func NewClient(creds credentials.StoredCredentials, credPath string, backend Bac
 	mons, _ := backend.ListMonitors()
 	monID := pickDefaultMonitorID(mons, 0)
 
-	return &Client{
+	c := &Client{
 		backend:     backend,
 		credPath:    credPath,
 		creds:       creds,
@@ -322,6 +416,37 @@ func NewClient(creds credentials.StoredCredentials, credPath string, backend Bac
 		wakeCh:      make(chan struct{}, 1),
 		reconnectCh: make(chan struct{}, 1),
 	}
+	backend.SetTerminalCallbacks(c.onTerminalOutput, c.onTerminalExit)
+	return c
+}
+
+func (c *Client) onTerminalOutput(sessionID string, data []byte) {
+	c.mu.Lock()
+	conn := c.conn
+	c.mu.Unlock()
+	if conn == nil || len(data) == 0 {
+		return
+	}
+	pkt, err := terminal.PackTerminalFrame(sessionID, data)
+	if err != nil {
+		return
+	}
+	_ = conn.WriteBinary(pkt)
+}
+
+func (c *Client) onTerminalExit(sessionID string, exitCode int, reason string) {
+	c.mu.Lock()
+	conn := c.conn
+	c.mu.Unlock()
+	if conn == nil {
+		return
+	}
+	_ = conn.WriteJSON(map[string]any{
+		"type":       "term_exit",
+		"session_id": sessionID,
+		"exit_code":  exitCode,
+		"reason":     reason,
+	})
 }
 
 func pickDefaultMonitorID(mons []capture.MonitorInfo, preferred int) int {
@@ -402,16 +527,17 @@ func (c *Client) statusLocked() AgentStatus {
 	mons := append([]capture.MonitorInfo(nil), c.monitors...)
 	encs := append([]string(nil), c.encoders...)
 	return AgentStatus{
-		Connected:     c.connected,
-		Paused:        c.paused,
-		Mode:          c.mode,
-		MonitorID:     c.monitorID,
-		Monitors:      mons,
-		Encoders:      encs,
-		ActiveEncoder: c.activeEnc,
-		AudioActive:   c.audioActive,
-		AuthError:     c.authError,
-		DeviceName:    c.creds.DeviceName,
+		Connected:        c.connected,
+		Paused:           c.paused,
+		Mode:             c.mode,
+		ClipboardEnabled: c.clipboardEnabled,
+		MonitorID:        c.monitorID,
+		Monitors:         mons,
+		Encoders:         encs,
+		ActiveEncoder:    c.activeEnc,
+		AudioActive:      c.audioActive,
+		AuthError:        c.authError,
+		DeviceName:       c.creds.DeviceName,
 	}
 }
 
@@ -604,6 +730,8 @@ func (c *Client) runOnce(ctx context.Context, creds credentials.StoredCredential
 	c.authError = ""
 	// Verrou souverain : chaque nouvelle connexion démarre impérativement en mode local_only.
 	c.mode = config.ModeLocalOnly
+	c.clipboardEnabled = false
+	c.lastClipboardText = ""
 	if mid, ok := asInt(readyMsg["monitor_id"]); ok && mid > 0 {
 		c.monitorID = pickDefaultMonitorID(c.monitors, mid)
 	}
@@ -631,6 +759,7 @@ func (c *Client) runOnce(ctx context.Context, creds credentials.StoredCredential
 
 	sessionCtx, cancelSession := context.WithCancel(ctx)
 	defer cancelSession()
+	defer c.backend.CloseAllTerminals()
 
 	// Surveille les demandes de reconnexion / pause / arrêt.
 	go func() {
@@ -665,6 +794,16 @@ func (c *Client) runOnce(ctx context.Context, creds credentials.StoredCredential
 			closeCode = extractCloseCode(err)
 			break
 		}
+		if mtype == websocket.BinaryMessage {
+			if len(msgBytes) > 0 && msgBytes[0] == config.ChanTerminal {
+				if sid, payload, ok := terminal.UnpackTerminalFrame(msgBytes); ok {
+					if config.AllowsTerminal(c.currentMode()) && !c.isSessionLocked() {
+						_ = c.backend.WriteTerminal(sid, payload)
+					}
+				}
+			}
+			continue
+		}
 		if mtype != websocket.TextMessage {
 			continue
 		}
@@ -679,6 +818,7 @@ func (c *Client) runOnce(ctx context.Context, creds credentials.StoredCredential
 	c.stopVideoStream()
 	c.stopAudioStream()
 	c.backend.AbortClipRecording()
+	c.backend.CloseAllTerminals()
 	_ = c.backend.ReleaseAll()
 
 	c.mu.Lock()
@@ -686,6 +826,8 @@ func (c *Client) runOnce(ctx context.Context, creds credentials.StoredCredential
 		c.conn = nil
 	}
 	c.connected = false
+	c.clipboardEnabled = false
+	c.lastClipboardText = ""
 	c.activeEnc = ""
 	c.audioActive = false
 	c.audioErr = ""
@@ -708,14 +850,15 @@ func (c *Client) sendStateSync(source string) {
 	c.mu.Lock()
 	conn := c.conn
 	payload := map[string]any{
-		"type":           "state_sync",
-		"mode":           c.mode,
-		"monitor_id":     c.monitorID,
-		"monitors":       append([]capture.MonitorInfo(nil), c.monitors...),
-		"active_encoder": c.activeEnc,
-		"audio_active":   c.audioActive,
-		"session_locked": c.sessionLocked,
-		"source":         source,
+		"type":              "state_sync",
+		"mode":              c.mode,
+		"clipboard_enabled": c.clipboardEnabled,
+		"monitor_id":        c.monitorID,
+		"monitors":          append([]capture.MonitorInfo(nil), c.monitors...),
+		"active_encoder":    c.activeEnc,
+		"audio_active":      c.audioActive,
+		"session_locked":    c.sessionLocked,
+		"source":            source,
 	}
 	if c.audioErr != "" {
 		payload["audio_error"] = c.audioErr
@@ -755,6 +898,12 @@ func (c *Client) isSessionLocked() bool {
 	return c.sessionLocked
 }
 
+func (c *Client) isClipboardEnabled() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.clipboardEnabled
+}
+
 func (c *Client) requestKeyframe() {
 	c.mu.Lock()
 	vs := c.video
@@ -782,6 +931,7 @@ func (c *Client) refreshSessionLock() {
 	}
 	if locked {
 		_ = c.backend.ReleaseAll()
+		c.backend.CloseAllTerminals()
 	} else {
 		c.requestKeyframe()
 	}
@@ -793,9 +943,17 @@ func (c *Client) applyModeTransition(mode, source string) string {
 	c.mu.Lock()
 	prevMode := c.mode
 	c.mode = mode
+	if mode == config.ModeLocalOnly {
+		c.clipboardEnabled = false
+		c.lastClipboardText = ""
+	}
 	c.mu.Unlock()
 
 	if mode == config.ModeLocalOnly {
+		c.backend.CloseAllTerminals()
+	}
+
+	if !config.AllowsViewerStream(mode) {
 		c.stopVideoStream()
 		c.stopAudioStream()
 		c.backend.AbortClipRecording()
@@ -937,6 +1095,23 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 			c.notifyRemoteModeChange(prevMode, norm)
 		}
 
+	case "set_clipboard":
+		enabled, ok := msg["enabled"].(bool)
+		if !ok {
+			enabled, ok = msg["clipboard_enabled"].(bool)
+		}
+		if !ok {
+			return
+		}
+		c.mu.Lock()
+		c.clipboardEnabled = enabled
+		if !enabled {
+			c.lastClipboardText = ""
+		}
+		c.mu.Unlock()
+		c.sendStateSync("remote")
+		c.notifyStatus()
+
 	case "select_monitor":
 		mid, ok := asInt(msg["monitor_id"])
 		if !ok {
@@ -972,13 +1147,86 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 			return
 		}
 		payload, _ := msg["payload"].(map[string]any)
-		if payload != nil {
-			mon := c.currentMonitor()
-			_ = c.backend.HandleUIInput(payload, mon)
+		if payload == nil {
+			return
 		}
+		evType, _ := payload["type"].(string)
+		if evType == "paste" {
+			if !c.isClipboardEnabled() {
+				return
+			}
+			if text, _ := payload["text"].(string); text != "" {
+				c.mu.Lock()
+				c.lastClipboardText = text
+				c.mu.Unlock()
+			}
+		}
+		mon := c.currentMonitor()
+		_ = c.backend.HandleUIInput(payload, mon)
+		if evType == "key" && c.isClipboardEnabled() {
+			down, _ := payload["down"].(bool)
+			ctrl, _ := payload["ctrl"].(bool)
+			meta, _ := payload["meta"].(bool)
+			alt, _ := payload["alt"].(bool)
+			keyStr, _ := payload["key"].(string)
+			lowerKey := strings.ToLower(keyStr)
+			if down && (ctrl || meta) && !alt && (lowerKey == "c" || lowerKey == "x") {
+				go c.syncClipboardAfterCopy(ctx, conn)
+			}
+		}
+
+	case "term_resize":
+		if !config.AllowsTerminal(c.currentMode()) || c.isSessionLocked() {
+			return
+		}
+		sid, _ := msg["session_id"].(string)
+		if sid == "" {
+			return
+		}
+		cols, _ := asInt(msg["cols"])
+		rows, _ := asInt(msg["rows"])
+		cols, rows = terminal.ClampSize(cols, rows)
+		_ = c.backend.ResizeTerminal(sid, cols, rows)
+
+	case "term_close":
+		sid, _ := msg["session_id"].(string)
+		if sid == "" {
+			return
+		}
+		_ = c.backend.CloseTerminal(sid)
 
 	case "rpc_req":
 		go c.handleRPC(ctx, conn, msg)
+	}
+}
+
+func (c *Client) syncClipboardAfterCopy(ctx context.Context, conn *wsConn) {
+	timer := time.NewTimer(60 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+	}
+	if !c.isClipboardEnabled() {
+		return
+	}
+	text, err := c.backend.ReadClipboard()
+	if err != nil || text == "" {
+		return
+	}
+	c.mu.Lock()
+	if !c.clipboardEnabled || c.conn != conn || text == c.lastClipboardText {
+		c.mu.Unlock()
+		return
+	}
+	c.lastClipboardText = text
+	c.mu.Unlock()
+	if conn != nil {
+		_ = conn.WriteJSON(map[string]any{
+			"type": "clipboard_sync",
+			"text": text,
+		})
 	}
 }
 
@@ -1565,11 +1813,62 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 		replyErr("input_failed", defaultStatus, err.Error())
 	}
 
-	// Double verrou local souverain 5 modes.
+	// Double verrou local souverain 6 modes.
 	mode := c.currentMode()
+
+	if action == "term_open" || action == "term_close" {
+		if !config.AllowsTerminal(mode) {
+			replyErr("desktop_local_only", 423, "Desktop is in local_only mode")
+			return
+		}
+		if c.isSessionLocked() {
+			replyErr("desktop_session_locked", 423, "Windows session is locked")
+			return
+		}
+		sid, _ := params["session_id"].(string)
+		sid = strings.TrimSpace(sid)
+		if err := terminal.ValidateSessionID(sid); err != nil {
+			replyErr("invalid_session_id", 400, err.Error())
+			return
+		}
+		if action == "term_open" {
+			cols, okCols := asInt(params["cols"])
+			if !okCols || cols <= 0 {
+				cols = terminal.DefaultCols
+			}
+			rows, okRows := asInt(params["rows"])
+			if !okRows || rows <= 0 {
+				rows = terminal.DefaultRows
+			}
+			cols, rows = terminal.ClampSize(cols, rows)
+			if err := c.backend.OpenTerminal(sid, cols, rows); err != nil {
+				replyErr("term_open_failed", 500, err.Error())
+				return
+			}
+			replyOK(map[string]any{
+				"session_id": sid,
+				"cols":       cols,
+				"rows":       rows,
+			})
+			return
+		}
+		if err := c.backend.CloseTerminal(sid); err != nil {
+			replyErr("term_close_failed", 500, err.Error())
+			return
+		}
+		replyOK(map[string]any{
+			"session_id": sid,
+			"closed":     true,
+		})
+		return
+	}
 
 	if mode == config.ModeLocalOnly {
 		replyErr("desktop_local_only", 423, "Desktop is in local_only mode")
+		return
+	}
+	if mode == config.ModeRemoteConsole {
+		replyErr("desktop_remote_console", 423, "Desktop is in remote_console mode")
 		return
 	}
 	if mode == config.ModeUserView {
@@ -1590,6 +1889,10 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 	}
 	if config.MutatingActions[action] && action != "wait" && c.isSessionLocked() {
 		replyErr("desktop_session_locked", 423, "Windows session is locked")
+		return
+	}
+	if (action == "clipboard_write" || action == "clipboard_read") && !c.isClipboardEnabled() {
+		replyErr("desktop_clipboard_disabled", 423, "Desktop clipboard sharing is disabled")
 		return
 	}
 
@@ -1850,6 +2153,14 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 			return
 		}
 		replyOK(map[string]any{"action": "clipboard_write", "length": len(text)})
+
+	case "clipboard_read":
+		text, err := c.backend.ReadClipboard()
+		if err != nil {
+			replyErr("clipboard_failed", 500, err.Error())
+			return
+		}
+		replyOK(map[string]any{"action": "clipboard_read", "text": text, "length": len(text)})
 	}
 }
 

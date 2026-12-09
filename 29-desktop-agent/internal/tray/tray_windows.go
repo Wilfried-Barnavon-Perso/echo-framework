@@ -83,9 +83,10 @@ const (
 	cmdQuit             = 1009
 	cmdUninstall        = 1010
 	cmdInstallUpdate    = 1011
-	cmdAbout            = 1012
-	cmdAutoUpdate       = 1013
-	cmdMonitorBase      = 2000
+	cmdAbout             = 1012
+	cmdAutoUpdate        = 1013
+	cmdModeRemoteConsole = 1014
+	cmdMonitorBase       = 2000
 )
 
 var (
@@ -204,6 +205,7 @@ type trayRuntime struct {
 	wmTaskbarCreated   uint32
 	iconGray           uintptr
 	iconBlue           uintptr
+	iconTeal           uintptr
 	iconCyan           uintptr
 	iconAmber          uintptr
 	iconViolet         uintptr
@@ -385,6 +387,8 @@ func (tr *trayRuntime) pickIconAndTip(st protocol.AgentStatus) (uintptr, string)
 	}
 	label := config.ModeLabel(st.Mode)
 	switch st.Mode {
+	case config.ModeRemoteConsole:
+		return tr.iconTeal, fmt.Sprintf("%s — %s", devName, label)
 	case config.ModeUserView:
 		return tr.iconCyan, fmt.Sprintf("%s — %s", devName, label)
 	case config.ModeAgentView:
@@ -491,11 +495,14 @@ func (tr *trayRuntime) showContextMenu() {
 
 	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
 	localFlags := uint32(mfString)
+	remoteConsoleFlags := uint32(mfString)
 	userViewFlags := uint32(mfString)
 	agentViewFlags := uint32(mfString)
 	userCtrlFlags := uint32(mfString)
 	agentCtrlFlags := uint32(mfString)
 	switch st.Mode {
+	case config.ModeRemoteConsole:
+		remoteConsoleFlags |= mfChecked
 	case config.ModeUserView:
 		userViewFlags |= mfChecked
 	case config.ModeAgentView:
@@ -508,6 +515,7 @@ func (tr *trayRuntime) showContextMenu() {
 		localFlags |= mfChecked
 	}
 	appendMenuStr(hMenu, localFlags, cmdModeLocalOnly, "Local Only")
+	appendMenuStr(hMenu, remoteConsoleFlags, cmdModeRemoteConsole, "Remote Console")
 	appendMenuStr(hMenu, userViewFlags, cmdModeUserView, "User View")
 	appendMenuStr(hMenu, agentViewFlags, cmdModeAgentView, "Agent View")
 	appendMenuStr(hMenu, userCtrlFlags, cmdModeUserControl, "User Control")
@@ -575,6 +583,8 @@ func (tr *trayRuntime) handleMenuCommand(id int) {
 		tr.client.SetPaused(!st.Paused)
 	case cmdModeLocalOnly:
 		tr.client.SetLocalMode(config.ModeLocalOnly)
+	case cmdModeRemoteConsole:
+		tr.client.SetLocalMode(config.ModeRemoteConsole)
 	case cmdModeUserView:
 		tr.client.SetLocalMode(config.ModeUserView)
 	case cmdModeAgentView:
@@ -985,6 +995,7 @@ func Run(ctx context.Context, client *protocol.Client, onPairInput func(input st
 		onPairInput: onPairInput,
 		iconGray:    createEchoStatusIcon(107, 114, 128),
 		iconBlue:    createEchoStatusIcon(59, 130, 246),
+		iconTeal:    createEchoStatusIcon(20, 184, 166),
 		iconCyan:    createEchoStatusIcon(6, 182, 212),
 		iconAmber:   createEchoStatusIcon(245, 158, 11),
 		iconViolet:  createEchoStatusIcon(139, 92, 246),
@@ -999,7 +1010,7 @@ func Run(ctx context.Context, client *protocol.Client, onPairInput func(input st
 			activeTray = nil
 		}
 		activeTrayMu.Unlock()
-		for _, ic := range []uintptr{tr.iconGray, tr.iconBlue, tr.iconCyan, tr.iconAmber, tr.iconViolet, tr.iconEmerald} {
+		for _, ic := range []uintptr{tr.iconGray, tr.iconBlue, tr.iconTeal, tr.iconCyan, tr.iconAmber, tr.iconViolet, tr.iconEmerald} {
 			if ic != 0 {
 				_, _, _ = procDestroyIcon.Call(ic)
 			}

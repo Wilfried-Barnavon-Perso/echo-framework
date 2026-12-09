@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Terminals Router
 author: Wilfried BARNAVON
-version: 6.38.1.1
+version: 6.42.4.1
 description: Routeur FastAPI souverain pour la gestion des sessions terminales PTY et cibles SSH (/echo/v1/terminals).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.42.4.1: Support mode='windows' (device_id), mapping 409/423 et routes souveraines GET + WS /api/terminals/{session_id} pour les consoles PTY wint_* (XTerminal.svelte).
 # 6.38.1.1: HTTP 502 explicite sur worker_unreachable et garde _supports_lang_kwarg sur worker_open/list_terminals.
 # 6.37.0.1: Localisation i18n via resolve_api_lang(request, user) et ajout de request: Request = None sur les routes.  # noqa: E501
 # 6.25.3.1: Propagation de l'erreur terminal_quota_exceeded en HTTP 429 Too Many Requests dans _raise_worker_http_error.
@@ -17,12 +18,15 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 import sys
+import time
+import uuid
 from pathlib import Path
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,8 +35,20 @@ from open_webui.echo.runtime import ensure_echo_sys_path
 from open_webui.internal.db import get_async_session
 from open_webui.models.chats import Chats
 
+try:
+    from open_webui.utils.auth import decode_token  # type: ignore
+except ImportError:
+    decode_token = None  # type: ignore
+
+try:
+    from open_webui.models.users import Users  # type: ignore
+except ImportError:
+    Users = None  # type: ignore
+
 ensure_echo_sys_path()
 try:
+    from echo_constants import TERMINAL_SESSION_PREFIX_WINDOWS  # type: ignore
+    from echo_desktop_hub import get_desktop_hub  # type: ignore
     from echo_i18n import (  # type: ignore
         ECHO_LOCALE_COOKIE_NAME,
         get_default_locale,
@@ -41,6 +57,7 @@ try:
         resolve_user_locale_tz,
         t,
     )
+    from echo_paths import sanitize_echo_id  # type: ignore
     from echo_terminals import (  # type: ignore
         list_user_ssh_vault_targets_sync,
         worker_close_terminal,
@@ -53,6 +70,8 @@ except ImportError:
     local_libs = Path(__file__).resolve().parents[5] / "14-owui-libs"
     if local_libs.is_dir() and str(local_libs) not in sys.path:
         sys.path.insert(0, str(local_libs))
+    from echo_constants import TERMINAL_SESSION_PREFIX_WINDOWS  # type: ignore
+    from echo_desktop_hub import get_desktop_hub  # type: ignore
     from echo_i18n import (  # type: ignore
         ECHO_LOCALE_COOKIE_NAME,
         get_default_locale,
@@ -61,6 +80,7 @@ except ImportError:
         resolve_user_locale_tz,
         t,
     )
+    from echo_paths import sanitize_echo_id  # type: ignore
     from echo_terminals import (  # type: ignore
         list_user_ssh_vault_targets_sync,
         worker_close_terminal,
@@ -99,8 +119,9 @@ router = APIRouter()
 
 
 class OpenTerminalRequest(BaseModel):
-    mode: Literal["local", "ssh"] = "local"
+    mode: Literal["local", "ssh", "windows"] = "local"
     account_id: Optional[str] = None
+    device_id: Optional[str] = None
     name: Optional[str] = None
 
 
@@ -156,6 +177,13 @@ def _raise_worker_http_error(res: dict[str, Any], default_msg: str) -> None:
         raise HTTPException(status_code=429, detail=err_msg)
     if err_code == "worker_unreachable":
         raise HTTPException(status_code=502, detail=err_msg)
+    if err_code in ("desktop_offline", "terminal_closed", "terminal_busy"):
+        raise HTTPException(status_code=409, detail=err_msg)
+    if (
+        err_code in ("desktop_local_only", "desktop_session_locked", "terminal_locked")
+        or res.get("http_status") == 423
+    ):
+        raise HTTPException(status_code=423, detail=err_msg)
     low = err_msg.lower()
     status_code = 502 if ("injoignable" in low or "unreachable" in low) else 400
     raise HTTPException(status_code=status_code, detail=err_msg)
@@ -170,6 +198,186 @@ async def get_ssh_targets(
     _ = request
     items = await asyncio.to_thread(list_user_ssh_vault_targets_sync, user.id)
     return {"items": items, "count": len(items)}
+
+
+@router.get("/api/terminals/{session_id}")
+async def get_windows_terminal_info(
+    session_id: str,
+    request: Request = None,
+    user=Depends(get_echo_verified_user),
+) -> dict[str, Any]:
+    """Probe HTTP pour une session PTY Windows (wint_*) consommée par XTerminal.svelte."""
+    _ = request
+    clean_sid = (session_id or "").strip()
+    if not clean_sid.startswith(TERMINAL_SESSION_PREFIX_WINDOWS):
+        raise HTTPException(status_code=404, detail="Terminal session not found")
+    raw_uid = str(getattr(user, "id", None) or (user.get("id") if isinstance(user, dict) else "") or "")
+    safe_uid = sanitize_echo_id(raw_uid)
+    term = get_desktop_hub().get_terminal(clean_sid)
+    if term is None or term.user_id not in (safe_uid, raw_uid):
+        raise HTTPException(status_code=404, detail="Terminal session not found")
+    return term.to_dict()
+
+
+@router.websocket("/api/terminals/{session_id}")
+async def ws_windows_terminal_endpoint(websocket: WebSocket, session_id: str) -> None:
+    """Pont WebSocket XTerminal.svelte <-> EchoDesktopHub pour les sessions PTY Windows (wint_*)."""
+    await websocket.accept()
+    clean_sid = (session_id or "").strip()
+
+    try:
+        raw_auth = await asyncio.wait_for(websocket.receive_text(), timeout=10.0)
+        auth_data = json.loads(raw_auth)
+    except Exception:
+        try:
+            await websocket.close(code=4001)
+        except Exception:
+            pass
+        return
+
+    if not isinstance(auth_data, dict) or auth_data.get("type") != "auth":
+        try:
+            await websocket.close(code=4001)
+        except Exception:
+            pass
+        return
+
+    raw_token = str(auth_data.get("token") or websocket.cookies.get("token") or "").strip().strip('"')
+    if not raw_token:
+        try:
+            await websocket.close(code=4001)
+        except Exception:
+            pass
+        return
+
+    decode_fn = decode_token
+    users_cls = Users
+    if decode_fn is None:
+        try:
+            from open_webui.utils.auth import decode_token as _dt  # type: ignore
+
+            decode_fn = _dt
+        except ImportError:
+            decode_fn = None
+    if users_cls is None:
+        try:
+            from open_webui.models.users import Users as _U  # type: ignore
+
+            users_cls = _U
+        except ImportError:
+            users_cls = None
+
+    decoded = decode_fn(raw_token) if decode_fn is not None else None
+    if not isinstance(decoded, dict) or not decoded.get("id") or users_cls is None:
+        try:
+            await websocket.close(code=4001)
+        except Exception:
+            pass
+        return
+
+    user = await users_cls.get_user_by_id(decoded["id"])
+    if user is None or getattr(user, "role", "user") not in ("user", "admin"):
+        try:
+            await websocket.close(code=4001)
+        except Exception:
+            pass
+        return
+
+    if not clean_sid.startswith(TERMINAL_SESSION_PREFIX_WINDOWS):
+        try:
+            await websocket.close(code=4004)
+        except Exception:
+            pass
+        return
+
+    hub = get_desktop_hub()
+    term = hub.get_terminal(clean_sid)
+    if term is None:
+        try:
+            await websocket.close(code=4004)
+        except Exception:
+            pass
+        return
+
+    raw_uid = str(getattr(user, "id", "") or "")
+    safe_uid = sanitize_echo_id(raw_uid)
+    if term.user_id not in (safe_uid, raw_uid):
+        try:
+            await websocket.close(code=4003)
+        except Exception:
+            pass
+        return
+
+    sub_id = uuid.uuid4().hex
+    hub.subscribe_terminal_ws(clean_sid, sub_id, websocket)
+    try:
+        await websocket.send_text(json.dumps({"type": "chat", "chat_id": term.chat_id}))
+
+        buffered = bytes(term.buffer)
+        curr_cursor = term.cursor
+        is_trunc = term.truncated
+
+        try:
+            client_cursor = int(auth_data.get("cursor") or 0) if auth_data.get("resume") else 0
+        except (TypeError, ValueError):
+            client_cursor = 0
+
+        if client_cursor > 0 and curr_cursor >= client_cursor:
+            delta = curr_cursor - client_cursor
+            truncated_for_client = delta > len(buffered)
+            to_send = buffered[-delta:] if delta > 0 else b""
+        else:
+            truncated_for_client = is_trunc
+            to_send = buffered
+
+        if to_send:
+            await websocket.send_text(
+                json.dumps({"type": "output", "end": curr_cursor, "truncated": truncated_for_client})
+            )
+            await websocket.send_bytes(to_send)
+
+        if not term.alive:
+            try:
+                await websocket.close(code=1000)
+            except Exception:
+                pass
+            return
+
+        while True:
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            if msg.get("bytes"):
+                await hub.send_terminal_user_bytes(clean_sid, msg["bytes"])
+            elif msg.get("text"):
+                try:
+                    payload = json.loads(msg["text"])
+                except Exception:
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                p_type = payload.get("type")
+                if p_type == "resize":
+                    try:
+                        cols = int(payload.get("cols", 120))
+                        rows = int(payload.get("rows", 32))
+                    except (TypeError, ValueError):
+                        continue
+                    await hub.resize_terminal(clean_sid, cols, rows)
+                elif p_type == "ping":
+                    await websocket.send_text(json.dumps({"type": "pong"}))
+                elif p_type == "chat":
+                    await websocket.send_text(json.dumps({"type": "chat", "chat_id": term.chat_id}))
+                elif p_type == "activity":
+                    term.last_activity_at = time.time()
+                elif p_type in ("ack", "auth"):
+                    pass
+    except (WebSocketDisconnect, asyncio.CancelledError):
+        pass
+    except Exception as exc:
+        log.debug("Windows terminal WS ended (%s): %s", clean_sid, exc)
+    finally:
+        hub.unsubscribe_terminal_ws(clean_sid, sub_id)
 
 
 @router.get("/{chat_id}")
@@ -203,9 +411,14 @@ async def post_open_terminal(
     """Ouvre une session terminale locale ou SSH et diffuse son état via Window Manager."""
     lang = resolve_api_lang(request, user)
     clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
+    eff_account_id = (
+        (payload.device_id or payload.account_id or "").strip()
+        if payload.mode == "windows"
+        else (payload.account_id or "")
+    )
     open_kwargs: dict[str, Any] = {
         "mode": payload.mode,
-        "account_id": payload.account_id or "",
+        "account_id": eff_account_id,
         "name": payload.name or "",
     }
     if _supports_lang_kwarg(worker_open_terminal):

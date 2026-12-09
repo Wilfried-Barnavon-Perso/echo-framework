@@ -11,7 +11,7 @@ import (
 )
 
 // AgentVersion est la version embarquée de l'agent (surchargeable via -ldflags).
-var AgentVersion = "6.42.2.1"
+var AgentVersion = "6.42.4.2"
 
 // AgentBuildDate est l'horodatage UTC du build (injecté via -ldflags, "dev" en build local).
 var AgentBuildDate = "dev"
@@ -25,12 +25,16 @@ const (
 
 // Constantes SSOT alignées sur echo_constants.py (B2 — ECHO Remote Desktop).
 const (
-	ChanVideo byte = 0x01
-	ChanAudio byte = 0x02
-	ChanClip  byte = 0x03
+	ChanVideo    byte = 0x01
+	ChanAudio    byte = 0x02
+	ChanClip     byte = 0x03
+	ChanTerminal byte = 0x04
 
-	ModeLocalOnly    = "local_only"
-	ModeUserView     = "user_view"
+	TerminalMaxSessions = 8
+
+	ModeLocalOnly     = "local_only"
+	ModeRemoteConsole = "remote_console"
+	ModeUserView      = "user_view"
 	ModeAgentView    = "agent_view"
 	ModeUserControl  = "user_control"
 	ModeAgentControl = "agent_control"
@@ -88,6 +92,7 @@ var MutatingActions = map[string]bool{
 	"scroll":          true,
 	"wait":            true,
 	"clipboard_write": true,
+	"clipboard_read":  true,
 }
 
 // InstallDir retourne le répertoire d'installation utilisateur (%LOCALAPPDATA%\ECHO\DesktopAgent).
@@ -133,10 +138,10 @@ func SettingsFilePath() string {
 	return filepath.Join(InstallDir(), SettingsFileName)
 }
 
-// IsValidMode vérifie si le mode est un des 5 niveaux canoniques supportés.
+// IsValidMode vérifie si le mode est un des 6 niveaux canoniques supportés.
 func IsValidMode(mode string) bool {
 	switch mode {
-	case ModeLocalOnly, ModeUserView, ModeAgentView, ModeUserControl, ModeAgentControl:
+	case ModeLocalOnly, ModeRemoteConsole, ModeUserView, ModeAgentView, ModeUserControl, ModeAgentControl:
 		return true
 	default:
 		return false
@@ -148,6 +153,8 @@ func ParseMode(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case ModeLocalOnly, "private":
 		return ModeLocalOnly, true
+	case ModeRemoteConsole, "remote-console":
+		return ModeRemoteConsole, true
 	case ModeUserView:
 		return ModeUserView, true
 	case ModeAgentView, "observe":
@@ -172,6 +179,8 @@ func NormalizeMode(raw string) string {
 // ModeLabel retourne le libellé canonique Option A correspondant au mode.
 func ModeLabel(mode string) string {
 	switch NormalizeMode(mode) {
+	case ModeRemoteConsole:
+		return "Remote Console"
 	case ModeUserView:
 		return "User View"
 	case ModeAgentView:
@@ -185,9 +194,14 @@ func ModeLabel(mode string) string {
 	}
 }
 
+// AllowsTerminal indique si l'accès au terminal distant est autorisé dans ce mode.
+func AllowsTerminal(mode string) bool {
+	return IsValidMode(mode) && mode != ModeLocalOnly
+}
+
 // AllowsViewerStream indique si la diffusion vidéo/audio vers le viewer est autorisée.
 func AllowsViewerStream(mode string) bool {
-	return IsValidMode(mode) && mode != ModeLocalOnly
+	return IsValidMode(mode) && mode != ModeLocalOnly && mode != ModeRemoteConsole
 }
 
 // AllowsUIInput indique si le contrôle clavier/souris humain depuis l'UI est autorisé.
