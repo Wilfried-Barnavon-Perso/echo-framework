@@ -84,6 +84,7 @@ const (
 	cmdUninstall        = 1010
 	cmdInstallUpdate    = 1011
 	cmdAbout            = 1012
+	cmdAutoUpdate       = 1013
 	cmdMonitorBase      = 2000
 )
 
@@ -209,6 +210,7 @@ type trayRuntime struct {
 	mu                 sync.Mutex
 	uninstalling       bool
 	updating           bool
+	pendingAutoUpdate  bool
 	pendingBalloonTit  string
 	pendingBalloonMsg  string
 	pendingBalloonFlag uint32
@@ -536,6 +538,12 @@ func (tr *trayRuntime) showContextMenu() {
 	}
 	appendMenuStr(hMenu, autoFlags, cmdAutoStart, "Start with Windows")
 
+	autoUpdFlags := uint32(mfString)
+	if installer.IsAutoUpdateEnabled() {
+		autoUpdFlags |= mfChecked
+	}
+	appendMenuStr(hMenu, autoUpdFlags, cmdAutoUpdate, "Automatic updates")
+
 	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
 	appendMenuStr(hMenu, mfString, cmdAbout, "About ECHO Desktop Agent…")
 	appendMenuStr(hMenu, mfString, cmdUninstall, "Uninstall ECHO Desktop Agent…")
@@ -578,10 +586,21 @@ func (tr *trayRuntime) handleMenuCommand(id int) {
 		go tr.openPairPrompt()
 	case cmdAutoStart:
 		_ = installer.SetAutoStart(!installer.IsAutoStartEnabled())
+	case cmdAutoUpdate:
+		next := !installer.IsAutoUpdateEnabled()
+		if err := installer.SetAutoUpdateEnabled(next); err != nil {
+			tr.postBalloon("ECHO Desktop — Settings error", err.Error(), niifWarn)
+		} else if next {
+			tr.triggerOrDeferAutoUpdate()
+		} else {
+			tr.mu.Lock()
+			tr.pendingAutoUpdate = false
+			tr.mu.Unlock()
+		}
 	case cmdUninstall:
 		go tr.confirmAndUninstall()
 	case cmdInstallUpdate:
-		go tr.handleInstallUpdate()
+		go tr.handleInstallUpdate(false)
 	case cmdAbout:
 		go tr.showAbout()
 	case cmdQuit:
@@ -593,13 +612,52 @@ func (tr *trayRuntime) handleMenuCommand(id int) {
 	}
 }
 
-func (tr *trayRuntime) handleInstallUpdate() {
+func isIdleLocalMode(st protocol.AgentStatus) bool {
+	return !st.Paused && (st.Mode == "" || st.Mode == config.ModeLocalOnly)
+}
+
+func (tr *trayRuntime) canAutoApply(upd protocol.UpdateInfo) bool {
+	if upd.Version == "" || !installer.IsRunningFromInstallDir() {
+		return false
+	}
+	s := installer.LoadSettings()
+	return s.AutoUpdate && !installer.ShouldSkipAutoUpdate(s, upd.SHA256)
+}
+
+func (tr *trayRuntime) triggerOrDeferAutoUpdate() bool {
+	upd := tr.client.AvailableUpdate()
+	if !tr.canAutoApply(upd) {
+		tr.mu.Lock()
+		tr.pendingAutoUpdate = false
+		tr.mu.Unlock()
+		return false
+	}
+	if isIdleLocalMode(tr.client.Status()) {
+		tr.mu.Lock()
+		tr.pendingAutoUpdate = false
+		busy := tr.updating || tr.uninstalling
+		tr.mu.Unlock()
+		if !busy {
+			go tr.handleInstallUpdate(true)
+		}
+		return true
+	}
 	tr.mu.Lock()
-	if tr.updating {
+	tr.pendingAutoUpdate = true
+	tr.mu.Unlock()
+	return true
+}
+
+func (tr *trayRuntime) handleInstallUpdate(isAuto bool) {
+	tr.mu.Lock()
+	if tr.updating || tr.uninstalling {
 		tr.mu.Unlock()
 		return
 	}
 	tr.updating = true
+	if !isAuto {
+		tr.pendingAutoUpdate = false
+	}
 	tr.mu.Unlock()
 
 	resetUpdating := func() {
@@ -629,16 +687,40 @@ func (tr *trayRuntime) handleInstallUpdate() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	if _, err := installer.DownloadAndVerifyUpdate(ctx, downloadURL, creds.Token, upd.SHA256, tmpPath); err != nil {
+	actualSHA, err := installer.DownloadAndVerifyUpdate(ctx, downloadURL, creds.Token, upd.SHA256, tmpPath)
+	if err != nil {
 		resetUpdating()
 		tr.postBalloon("ECHO Desktop — Update failed", err.Error(), niifWarn)
 		return
+	}
+
+	var prevAutoSHA string
+	if isAuto {
+		s := installer.LoadSettings()
+		if !s.AutoUpdate || installer.ShouldSkipAutoUpdate(s, actualSHA) {
+			_ = os.Remove(tmpPath)
+			resetUpdating()
+			return
+		}
+		if !isIdleLocalMode(tr.client.Status()) {
+			_ = os.Remove(tmpPath)
+			tr.mu.Lock()
+			tr.pendingAutoUpdate = true
+			tr.mu.Unlock()
+			resetUpdating()
+			return
+		}
+		prevAutoSHA = s.LastAutoUpdateSHA256
+		_ = installer.RecordAutoUpdateApplied(actualSHA, upd.Version)
 	}
 
 	tr.client.SetPaused(true)
 	time.Sleep(150 * time.Millisecond)
 
 	if err := installer.ApplySelfUpdate(tmpPath, upd.Version); err != nil {
+		if isAuto {
+			_ = installer.RollbackAutoUpdateApplied(prevAutoSHA)
+		}
 		tr.client.SetPaused(false)
 		resetUpdating()
 		tr.postBalloon("ECHO Desktop — Update failed", err.Error(), niifWarn)
@@ -953,13 +1035,29 @@ func Run(ctx context.Context, client *protocol.Client, onPairInput func(input st
 		_, _, _ = procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
 	}()
 
+	if updatedVer := installer.ConsumePendingUpdateNotice(config.AgentVersion); updatedVer != "" {
+		tr.postBalloon(
+			"ECHO Desktop — Updated",
+			fmt.Sprintf("Automatically updated to v%s.", updatedVer),
+			niifInfo,
+		)
+	}
+
 	_, _, _ = procRegisterHotKey.Call(hwnd, hotkeyKillSwitchID, modControl|modAlt|modShift|modNorepeat, vkKeyP)
 	defer procUnregisterHotKey.Call(hwnd, hotkeyKillSwitchID)
 
 	client.SetCallbacks(
-		func(_ protocol.AgentStatus) {
+		func(st protocol.AgentStatus) {
 			if tr.hwnd != 0 {
 				_, _, _ = procPostMessageW.Call(tr.hwnd, wmUpdateTray, 0, 0)
+			}
+			if isIdleLocalMode(st) {
+				tr.mu.Lock()
+				pending := tr.pendingAutoUpdate
+				tr.mu.Unlock()
+				if pending {
+					tr.triggerOrDeferAutoUpdate()
+				}
 			}
 		},
 		func(reason string) {
@@ -1002,6 +1100,9 @@ func Run(ctx context.Context, client *protocol.Client, onPairInput func(input st
 		}
 		if tr.hwnd != 0 {
 			_, _, _ = procPostMessageW.Call(tr.hwnd, wmUpdateTray, 0, 0)
+		}
+		if tr.triggerOrDeferAutoUpdate() {
+			return
 		}
 		tr.postBalloon(
 			"ECHO Desktop — Update available",

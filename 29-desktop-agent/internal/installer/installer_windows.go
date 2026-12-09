@@ -289,6 +289,7 @@ func uninstallCore() error {
 	_ = os.Remove(config.IPCFilePath())
 	_ = os.Remove(config.FFmpegPath())
 	_ = os.Remove(config.FFmpegSHA256Path())
+	_ = os.Remove(config.SettingsFilePath())
 
 	installDir := config.InstallDir()
 	cmdLine := fmt.Sprintf(`ping -n 4 127.0.0.1 >NUL & rmdir /S /Q "%s"`, installDir)

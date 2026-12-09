@@ -264,8 +264,7 @@ sudo disable-bunkerweb</code></pre>
           <code>compute_echo_detected_origins()</code> détectent Compose V2/V1 et assemblent
           <code>01-config/stack-echo.yml</code> (et <code>01-config/bunkerweb-stack.yml</code> si actif).
         </li>
-        <li><strong>Pré-build isolé &amp; Watchtower</strong> : Arrête gracieusement <code>echo-watchtower</code> (avec
-          <code>trap EXIT</code> de reprise), purge les éventuels conteneurs Compose temporaires
+        <li><strong>Pré-build isolé</strong> : Purge les éventuels conteneurs Compose temporaires
           (<code>^[0-9a-f]{12}_echo-</code>) en état <code>Created</code>, compile l'image socle
           <code>echo-python-base:latest</code> (<code>CMAKE_BUILD_PARALLEL_LEVEL=2</code>, throttle 30 jours via
           <code>.last_base_pull</code>), puis pré-construit isolément <code>echo-webui</code> (allocation Node V8
@@ -403,7 +402,7 @@ sudo disable-bunkerweb</code></pre>
       <a href="16_infrastructure_globale.html">16. Périphériques &amp; Infra &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.41.10 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.41.12 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

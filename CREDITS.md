@@ -39,7 +39,6 @@ Ces projets constituent la colonne vertébrale absolue du framework ECHO.
 * **[SearXNG](https://github.com/searxng/searxng)** : Moteur de méta-recherche souverain préservant la confidentialité des recherches web du modèle. (AGPL-3.0 License)
 * **[SvelteKit](https://svelte.dev/)** : Framework frontend réactif (`@sveltejs/kit` / `svelte`) propulsant l'interface souveraine ECHO-UI et ses onglets natifs. (MIT License)
 * **[Twemoji](https://github.com/jdecked/twemoji)** : Bibliothèque d'icônes emoji open source utilisée pour le rendu graphique standardisé. (CC-BY 4.0)
-* **[Watchtower](https://github.com/containrrr/watchtower)** : Utilitaire gérant la mise à jour automatisée des conteneurs isolés. (Apache License 2.0)
 
 ---
 *Les attributions complètes et le périmètre dual des licences figurent dans [`NOTICE`](NOTICE). Ce document est tenu à jour conformément aux standards de développement ECHO (Voir AGENTS.md).*

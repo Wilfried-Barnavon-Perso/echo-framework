@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # ECHO FRAMEWORK
-# VERSION : 6.38.2.2
+# VERSION : 6.41.10.1
 # ==============================================================================
 # Ce fichier ne gere QUE la couche applicative "ECHO".
 # ==============================================================================
@@ -12,7 +12,6 @@
 # 1. Briques Core & Externes (Plage .100 - .199) :
 #    - echo-webui       : .100
 #    - searxng          : .101
-#    - watchtower       : .102
 #    - qdrant           : .103
 #
 # 2. Workers ECHO (Reflet strict du numéro de dossier source) :
@@ -29,11 +28,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.10.1: Suppression du service echo-watchtower et des labels com.centurylinklabs.watchtower.enable.
 # 6.38.2.2: Ajout de additional_contexts.desktop_agent sur echo-webui pour le stage BuildKit golang.
 # 6.38.2.1: Ajout du bypass ciblé CUSTOM_CONF_SERVER_HTTP_desktopagent (/echo/v1/desktop/agent/) sur echo-webui pour l'échange de code jetable et le tunnel WSS agent B2.
 # 6.37.0.3: Passage en anglais neutre des messages d'erreur HTTP BunkerWeb (403/429/500) sur echo-webui et echo-admin-manager.
 # 6.37.0.2: Exposition publique de /echo/v1/i18n/ dans CUSTOM_CONF_SERVER_HTTP_bypass pour le chargement du catalogue i18n avant authentification.
-# 6.37.0.1: Paramétrage dynamique de la variable d'environnement TZ=${TZ:-UTC} sur les 12 services Compose.
 
 name: echo
 
@@ -116,7 +115,6 @@ services:
       - /opt/ECHO/config/system-prompt.xml:/app/backend/data/system-prompt.xml:ro
       - echo-webui-data:/app/backend/data
     labels:
-      - "com.centurylinklabs.watchtower.enable=false"
       - "echo.hot-reload=true"
       # 🛡️ TUNING SECURE EDGE (BunkerWeb)
       - "bunkerweb.SERVER_NAME=ui.${ECHO_DOMAIN:-localhost}"
@@ -307,7 +305,6 @@ services:
     
     # Intégration BunkerWeb
     labels:
-      - "com.centurylinklabs.watchtower.enable=false"
       - "echo.hot-reload=true"
       - "bunkerweb.SERVER_NAME=am.${ECHO_DOMAIN:-localhost}"
       - "bunkerweb.USE_REVERSE_PROXY=yes"
@@ -410,7 +407,6 @@ services:
       - echo-mcp-cache:/app/mcp_cache:rw
       - echo-download-broker-data:/app/downloads:rw
     labels:
-      - "com.centurylinklabs.watchtower.enable=false"
       - "echo.hot-reload=true"
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8000/ping\")' 2>/dev/null || exit 1"]
@@ -445,7 +441,6 @@ services:
       - ${ECHO_CONFIG}/logging.json:/app/logging.json:ro
       - echo-webui-data:/app/backend/data:rw
     labels:
-      - "com.centurylinklabs.watchtower.enable=false"
       - "echo.hot-reload=true"
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:5000/health\")' 2>/dev/null || exit 1"]
@@ -479,7 +474,6 @@ services:
       - /opt/ECHO/owui-libs:/app/echo_libs:ro
       - ${ECHO_CONFIG}/logging.json:/app/logging.json:ro
     labels:
-      - "com.centurylinklabs.watchtower.enable=false"
       - "echo.hot-reload=true"
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:5000/health\")' 2>/dev/null || exit 1"]
@@ -507,7 +501,6 @@ services:
       - ${ECHO_CONFIG}/logging.json:/app/logging.json:ro
       - echo-download-broker-data:/app/downloads:rw
     labels:
-      - "com.centurylinklabs.watchtower.enable=false"
       - "echo.hot-reload=true"
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:5002/health\")' 2>/dev/null || exit 1"]
@@ -551,7 +544,6 @@ services:
       - echo-n8n-data:/home/node/.n8n:rw
       - ${ECHO_CONFIG}/logging.json:/app/logging.json:ro
     labels:
-      - "com.centurylinklabs.watchtower.enable=false"
       - "echo.hot-reload=true"
     healthcheck:
       test: ["CMD-SHELL", "python3 -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:5003/health\")' 2>/dev/null || exit 1"]
@@ -596,21 +588,6 @@ services:
       retries: 10
       start_period: 60s
 
-  # 5. Watchtower (Auto-Update)
-  echo-watchtower:
-    image: containrrr/watchtower:latest
-    container_name: echo-watchtower
-    restart: always
-    networks:
-      echo-network:
-        ipv4_address: ${ECHO_NET_MAIN_PREFIX}.102
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    environment:
-      - TZ=${TZ:-UTC}
-      - DOCKER_API_VERSION=1.44
-    command: --interval 3600 --cleanup
-
   # ============================================================================
   # SECTION 3 : INFRASTRUCTURE RAG & AUTOMATISATION
   # ============================================================================
@@ -627,8 +604,6 @@ services:
       - echo-qdrant-data:/qdrant/storage
     environment:
       - TZ=${TZ:-UTC}
-    labels:
-      - "com.centurylinklabs.watchtower.enable=false"
     healthcheck:
       test: ["CMD-SHELL", "grep -q ':18BD' /proc/net/tcp || exit 1"]
       interval: 10s
@@ -661,7 +636,6 @@ services:
         limits:
           memory: 3g
     labels:
-      - "com.centurylinklabs.watchtower.enable=false"
       - "echo.hot-reload=true"
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:7997/health\")' 2>/dev/null || exit 1"]
@@ -693,7 +667,6 @@ services:
       - /opt/ECHO/docker-download-broker/download_broker.py:/app/download_broker.py:ro
       - ${ECHO_CONFIG}/logging.json:/app/logging.json:ro
     labels:
-      - "com.centurylinklabs.watchtower.enable=false"
       - "echo.hot-reload=true"
     depends_on:
       echo-browser-worker:

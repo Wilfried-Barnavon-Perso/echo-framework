@@ -11,7 +11,7 @@ import (
 )
 
 // AgentVersion est la version embarquée de l'agent (surchargeable via -ldflags).
-var AgentVersion = "6.41.9.1"
+var AgentVersion = "6.41.11.1"
 
 // AgentBuildDate est l'horodatage UTC du build (injecté via -ldflags, "dev" en build local).
 var AgentBuildDate = "dev"
@@ -43,6 +43,7 @@ const (
 	IPCFileName         = "ipc.json"
 	FFmpegExeName       = "ffmpeg.exe"
 	FFmpegSHA256Name    = "ffmpeg.exe.sha256"
+	SettingsFileName    = "settings.json"
 
 	ScreenshotMaxDim          = 1536
 	ScreenshotCropMaxDim      = 768
@@ -125,6 +126,11 @@ func FFmpegPath() string {
 // FFmpegSHA256Path retourne le chemin du fichier marqueur SHA-256 du binaire ffmpeg.exe.
 func FFmpegSHA256Path() string {
 	return filepath.Join(InstallDir(), FFmpegSHA256Name)
+}
+
+// SettingsFilePath retourne le chemin du fichier JSON des préférences locales de l'agent.
+func SettingsFilePath() string {
+	return filepath.Join(InstallDir(), SettingsFileName)
 }
 
 // IsValidMode vérifie si le mode est un des 5 niveaux canoniques supportés.

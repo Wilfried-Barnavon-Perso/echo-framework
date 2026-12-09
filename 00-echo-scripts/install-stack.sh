@@ -3,18 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : install-stack.sh (VERSION COMPOSE STANDARDISÉE)
-# VERSION : 6.37.0.1
+# VERSION : 6.41.10.1
 # AUTEUR  : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : PROVISIONING ET LANCEMENT VIA DOCKER COMPOSE (ARCHITECTURE STANDALONE)
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.10.1: Suppression des hooks stop_watchtower_for_upgrade et restore_watchtower_on_exit.
 # 6.37.0.1: Switched all CLI output and error messages to English.
 # 6.28.0.1: Prise en charge du réseau echo-client (10.20.60.0/24, bridge déterministe br-echo-client) dans ensure_network.
 # 6.27.0.1: Attribution de noms de bridges déterministes (br-echo-net, br-echo-sandbox) et activation automatique de echo-firewall.sh start.
 # 6.25.0.1: Suppression du bloc Hot Reload post-déploiement (réservé exclusivement à echo-update.sh).
-# 6.18.15.1: Alignement helpers echo-globals.sh, attente Docker post-restart, garde /etc/cron.daily, exemption /swapfile WSL2 + chattr +C Btrfs.
 
 set -e # Arrêt en cas d'erreur critique
 
@@ -198,28 +198,6 @@ ensure_swap_and_vm_tuning() {
     echo "vm.swappiness=25" > /etc/sysctl.d/99-echo-vm.conf
 }
 
-WATCHTOWER_WAS_RUNNING=0
-
-# Restaure echo-watchtower si le script s'interrompt avant docker compose up -d
-restore_watchtower_on_exit() {
-    if [ "${WATCHTOWER_WAS_RUNNING:-0}" -eq 1 ]; then
-        if ! docker ps -q --filter "name=^echo-watchtower$" | grep -q .; then
-            echo "▶️  Restarting echo-watchtower..."
-            docker start echo-watchtower >/dev/null 2>&1 || true
-        fi
-        WATCHTOWER_WAS_RUNNING=0
-    fi
-}
-
-# Stoppe gracieusement echo-watchtower pour éviter toute race condition sur echo-searxng pendant build/up
-stop_watchtower_for_upgrade() {
-    if docker ps -q --filter "name=^echo-watchtower$" | grep -q .; then
-        WATCHTOWER_WAS_RUNNING=1
-        echo "⏸️  Temporarily stopping echo-watchtower during build/deployment..."
-        docker stop echo-watchtower >/dev/null 2>&1 || true
-    fi
-}
-
 # Purge les conteneurs temporaires Compose (<12hex>_echo-*) laissés en état Created après un run avorté
 cleanup_compose_staging_containers() {
     local orphan_containers
@@ -312,9 +290,6 @@ echo "   ✅ IP origins   : $ECHO_DETECTED_ORIGINS"
 mkdir -p "$ECHO_ROOT/models"
 
 # --- 2.5 Pré-construction de l'Image de Base ---
-trap restore_watchtower_on_exit EXIT
-stop_watchtower_for_upgrade
-
 echo "🏗️ Building shared base image (echo-python-base)..."
 docker build -t echo-python-base:latest "$ECHO_ROOT/docker-python-base"
 
@@ -346,8 +321,6 @@ echo_compose "${COMPOSE_ARGS[@]}" up -d --remove-orphans
 
 if [ $? -eq 0 ]; then
     echo "✅ Docker Compose stack active."
-    WATCHTOWER_WAS_RUNNING=0
-    trap - EXIT
 else
     echo "❌ Error while starting Docker Compose."
     exit 1

@@ -58,7 +58,7 @@ RUN rm -rf static/pyodide && \
     if [ "$USE_SLIM" = "true" ]; then find build -type f -name '*.map' -delete; fi
 
 ######## ECHO Desktop Agent (Windows x64 cross-compile, CGO_ENABLED=0) ########
-FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS desktop-agent-build
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS desktop-agent-build
 WORKDIR /src
 RUN apk add --no-cache curl unzip
 RUN --mount=type=cache,target=/tmp/ffmpeg-cache \
@@ -88,7 +88,7 @@ COPY --from=desktop_agent . .
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     cp /opt/ffmpegbin/ffmpeg.exe.gz /src/internal/ffmpegbin/ffmpeg.exe.gz && \
-    AGENT_VER=$(tr -d '\r\n' < AGENT_VERSION 2>/dev/null || echo "6.41.6.1") && \
+    AGENT_VER=$(tr -d '\r\n' < AGENT_VERSION 2>/dev/null || echo "6.41.10.1") && \
     BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) && \
     mkdir -p /out && \
     CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags embed_ffmpeg -trimpath \
@@ -248,7 +248,7 @@ ENV WEBUI_BUILD_HASH=${BUILD_HASH}
 ENV DOCKER=true
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="6.41.9.1"
+LABEL version="6.41.10.1"
 LABEL description="ECHO-UI (Open WebUI v0.13.2 Fork)"
 
 CMD [ "bash", "start.sh"]
