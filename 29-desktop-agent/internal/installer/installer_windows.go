@@ -79,10 +79,53 @@ func ConfirmInstallDialog(isUpgrade bool, installDir, version string) bool {
 	return ret == idYes
 }
 
-// CleanupOldBinary supprime l'éventuel binaire .old résiduel d'une mise à jour précédente.
+// CleanupOldBinary supprime les éventuels binaires .old* résiduels d'une mise à jour précédente.
 func CleanupOldBinary() {
-	oldExe := config.InstalledExePath() + ".old"
-	_ = os.Remove(oldExe)
+	matches, err := filepath.Glob(config.InstalledExePath() + ".old*")
+	if err != nil {
+		return
+	}
+	for _, p := range matches {
+		_ = os.Remove(p)
+	}
+}
+
+// KillPreviousInstances demande l'arrêt gracieux de l'instance active puis termine tout processus résiduel de l'agent.
+func KillPreviousInstances() {
+	if SendQuitToRunningInstance() {
+		time.Sleep(300 * time.Millisecond)
+	}
+
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return
+	}
+	defer func() { _ = windows.CloseHandle(snap) }()
+
+	var pe windows.ProcessEntry32
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	if err := windows.Process32First(snap, &pe); err != nil {
+		return
+	}
+
+	selfPID := uint32(os.Getpid())
+	installedLower := strings.ToLower(config.InstalledExeName)
+
+	for {
+		if pe.ProcessID != 0 && pe.ProcessID != selfPID {
+			exeName := strings.ToLower(windows.UTF16ToString(pe.ExeFile[:]))
+			if exeName == installedLower || strings.HasPrefix(exeName, installedLower+".old") {
+				if h, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pe.ProcessID); err == nil {
+					_ = windows.TerminateProcess(h, 0)
+					_, _ = windows.WaitForSingleObject(h, 1500)
+					_ = windows.CloseHandle(h)
+				}
+			}
+		}
+		if err := windows.Process32Next(snap, &pe); err != nil {
+			break
+		}
+	}
 }
 
 func normalizeWinPath(p string) string {
@@ -176,14 +219,9 @@ func InstallSelf(autoStart bool) (string, error) {
 	}
 
 	if normalizeWinPath(selfExe) != normalizeWinPath(installedExe) {
-		if _, statErr := os.Stat(installedExe); statErr == nil {
-			if SendQuitToRunningInstance() {
-				time.Sleep(500 * time.Millisecond)
-			}
-		}
+		KillPreviousInstances()
 		if err := copyFileAtomic(selfExe, installedExe); err != nil {
-			oldExe := installedExe + ".old"
-			_ = os.Remove(oldExe)
+			oldExe := fmt.Sprintf("%s.old.%d", installedExe, os.Getpid())
 			_ = os.Rename(installedExe, oldExe)
 			if retryErr := copyFileAtomic(selfExe, installedExe); retryErr != nil {
 				return "", fmt.Errorf("failed to copy executable to %s: %w", installedExe, retryErr)
@@ -300,9 +338,7 @@ func uninstallCore() error {
 
 // UninstallSelf arrête l'instance active, purge les clés registre/fichiers et planifie la suppression du dossier.
 func UninstallSelf() error {
-	if SendQuitToRunningInstance() {
-		time.Sleep(500 * time.Millisecond)
-	}
+	KillPreviousInstances()
 	return uninstallCore()
 }
 
@@ -314,8 +350,7 @@ func UninstallFromRunningInstance() error {
 // ApplySelfUpdate remplace l'exécutable installé en cours d'exécution via renommage .old et relance la nouvelle version.
 func ApplySelfUpdate(newExePath, newVersion string) error {
 	installedExe := config.InstalledExePath()
-	oldExe := installedExe + ".old"
-	_ = os.Remove(oldExe)
+	oldExe := fmt.Sprintf("%s.old.%d", installedExe, os.Getpid())
 
 	if err := os.Rename(installedExe, oldExe); err != nil {
 		_ = os.Remove(newExePath)

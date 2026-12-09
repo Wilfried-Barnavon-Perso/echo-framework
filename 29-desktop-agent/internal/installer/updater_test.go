@@ -11,8 +11,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"echo-desktop-agent/internal/config"
 )
 
 func TestCompareVersions(t *testing.T) {
@@ -316,4 +319,41 @@ func TestAgentSettingsAndAutoUpdateGuards(t *testing.T) {
 			t.Fatalf("expected pending notice purged after mismatch, got %q", after.PendingUpdatedNoticeVersion)
 		}
 	})
+}
+
+func TestCleanupOldBinaryAndKillPreviousInstances(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		CleanupOldBinary()
+		KillPreviousInstances()
+		t.Skip("Windows-specific binary cleanup test")
+	}
+
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	if err := os.MkdirAll(config.InstallDir(), 0o755); err != nil {
+		t.Fatalf("MkdirAll InstallDir: %v", err)
+	}
+
+	installedExe := config.InstalledExePath()
+	oldLegacy := installedExe + ".old"
+	oldPID := installedExe + ".old.4242"
+
+	for _, p := range []string{installedExe, oldLegacy, oldPID} {
+		if err := os.WriteFile(p, []byte("dummy"), 0o600); err != nil {
+			t.Fatalf("WriteFile(%s): %v", p, err)
+		}
+	}
+
+	CleanupOldBinary()
+
+	if _, err := os.Stat(oldLegacy); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to be removed, stat err=%v", oldLegacy, err)
+	}
+	if _, err := os.Stat(oldPID); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to be removed, stat err=%v", oldPID, err)
+	}
+	if _, err := os.Stat(installedExe); err != nil {
+		t.Fatalf("expected %s to still exist: %v", installedExe, err)
+	}
+
+	KillPreviousInstances()
 }

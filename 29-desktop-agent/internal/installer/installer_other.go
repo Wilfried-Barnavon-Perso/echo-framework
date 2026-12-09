@@ -47,6 +47,9 @@ func ConfirmInstallDialog(_ bool, _, _ string) bool {
 // CleanupOldBinary est sans effet hors Windows.
 func CleanupOldBinary() {}
 
+// KillPreviousInstances est sans effet hors Windows.
+func KillPreviousInstances() {}
+
 // ApplySelfUpdate n'est supporté que sous Windows.
 func ApplySelfUpdate(_, _ string) error {
 	return errInstallerWindowsOnly

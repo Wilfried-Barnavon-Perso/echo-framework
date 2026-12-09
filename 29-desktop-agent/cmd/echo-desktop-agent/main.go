@@ -134,6 +134,9 @@ func main() {
 		}
 	}
 
+	installer.KillPreviousInstances()
+	installer.CleanupOldBinary()
+
 	// Si un echo-pairing.json subsiste à côté du binaire sans credentials encore valides, le consommer.
 	if _, err := credentials.LoadCredentials(config.CredentialsPath()); err != nil {
 		consumeNearbyPairingIfNeeded(rootCtx, selfExe)

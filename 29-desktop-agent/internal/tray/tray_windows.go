@@ -109,6 +109,7 @@ var (
 	procUnregisterHotKey        = modUser32.NewProc("UnregisterHotKey")
 	procCreatePopupMenu         = modUser32.NewProc("CreatePopupMenu")
 	procDestroyMenu             = modUser32.NewProc("DestroyMenu")
+	procEndMenu                 = modUser32.NewProc("EndMenu")
 	procAppendMenuW             = modUser32.NewProc("AppendMenuW")
 	procTrackPopupMenu          = modUser32.NewProc("TrackPopupMenu")
 	procSetForegroundWindow     = modUser32.NewProc("SetForegroundWindow")
@@ -730,6 +731,9 @@ func (tr *trayRuntime) handleInstallUpdate(isAuto bool) {
 	if tr.hwnd != 0 {
 		_, _, _ = procPostMessageW.Call(tr.hwnd, wmDoQuit, 0, 0)
 	}
+	time.AfterFunc(time.Second, func() {
+		os.Exit(0)
+	})
 }
 
 // showAbout affiche la boîte "About" (version, build, auteur, licence).
@@ -950,6 +954,8 @@ var trayWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, l
 		}
 		return 0
 	case wmQuitTray, wmDoQuit:
+		_, _, _ = procEndMenu.Call()
+		_, _, _ = procDestroyWindow.Call(hwnd)
 		_, _, _ = procPostQuitMessage.Call(0)
 		return 0
 	case wmCommand:
