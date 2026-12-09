@@ -11,14 +11,17 @@
 	} from '$lib/apis/echo/desktop';
 
 	export let devices: EchoDesktopDevice[] = [];
+	export let disabledDeviceIds: string[] = [];
 	export let device: EchoDesktopDevice | null = null;
 	export let audioEnabled = false;
 	export let audioSupported = true;
+	export let liveFps = 12;
 	export let modeBusy = false;
 	export let monitorBusy = false;
 	export let onSelectDevice: ((deviceId: string) => void) | null = null;
 	export let onChangeMode: ((mode: EchoDesktopMode) => Promise<void> | void) | null = null;
 	export let onSelectMonitor: ((monitorId: number) => Promise<void> | void) | null = null;
+	export let onSelectFps: ((fps: number) => void) | null = null;
 	export let onToggleAudio: (() => void) | null = null;
 	export let onOpenSettings: (() => void) | null = null;
 
@@ -46,11 +49,17 @@
 			<select
 				aria-label={$i18n.t('echo.desktop.device_selector_label')}
 				value={device?.device_id ?? ''}
-				on:change={(event) => onSelectDevice?.(event.currentTarget.value)}
+				on:change={(event) => {
+					const nextId = event.currentTarget.value;
+					if (disabledDeviceIds.includes(nextId)) {
+						event.currentTarget.value = device?.device_id ?? '';
+					}
+					onSelectDevice?.(nextId);
+				}}
 				class="max-w-44 rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-850 px-2 py-0.5 text-[11px] font-medium text-gray-700 dark:text-gray-200 outline-none focus:border-gray-400 dark:focus:border-gray-500"
 			>
 				{#each devices as item (item.device_id)}
-					<option value={item.device_id}>
+					<option value={item.device_id} disabled={disabledDeviceIds.includes(item.device_id)}>
 						{item.name}
 					</option>
 				{/each}
@@ -120,6 +129,18 @@
 			>
 				{$i18n.t('echo.desktop.take_control')}
 			</button>
+		{/if}
+
+		{#if device?.online && device.mode !== 'local_only'}
+			<select
+				aria-label={$i18n.t('echo.desktop.fps_selector_label')}
+				value={liveFps}
+				on:change={(event) => onSelectFps?.(Number(event.currentTarget.value))}
+				class="rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-850 px-1.5 py-0.5 text-[11px] font-medium text-gray-700 dark:text-gray-200 outline-none focus:border-gray-400 dark:focus:border-gray-500"
+			>
+				<option value={12}>{$i18n.t('echo.desktop.fps_option', { fps: 12 })}</option>
+				<option value={24}>{$i18n.t('echo.desktop.fps_option', { fps: 24 })}</option>
+			</select>
 		{/if}
 
 		<button

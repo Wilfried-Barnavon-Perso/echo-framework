@@ -832,12 +832,13 @@ func TestKillSwitchPausesAgentUntilLocalResume(t *testing.T) {
 	}
 }
 
-func TestFrameAckWindowClampedToTwo(t *testing.T) {
+func TestFrameAckWindowClampedToLiveMaxWindow(t *testing.T) {
 	c := NewClient(credentials.StoredCredentials{Token: "ecd_v1.u1.d1.tok"}, "", &mockBackend{})
 	c.mu.Lock()
 	c.mode = config.ModeUserView
 	c.video = &videoCtrlState{
 		credit:    0,
+		fps:       config.LiveDefaultFPS,
 		ackWakeCh: make(chan struct{}, 1),
 	}
 	c.mu.Unlock()
@@ -847,16 +848,87 @@ func TestFrameAckWindowClampedToTwo(t *testing.T) {
 	c.video.mu.Lock()
 	gotHigh := c.video.credit
 	c.video.mu.Unlock()
-	if gotHigh != 2 {
-		t.Fatalf("expected frameAck window clamped to 2, got %d", gotHigh)
+	if gotHigh != config.LiveMaxWindow {
+		t.Fatalf("expected frameAck window clamped to %d, got %d", config.LiveMaxWindow, gotHigh)
 	}
 
-	c.handleServerMessage(ctx, nil, map[string]any{"type": "frameAck", "window": 1})
+	for w := 1; w <= config.LiveMaxWindow; w++ {
+		c.handleServerMessage(ctx, nil, map[string]any{"type": "frameAck", "window": w})
+		c.video.mu.Lock()
+		got := c.video.credit
+		c.video.mu.Unlock()
+		if got != w {
+			t.Fatalf("expected frameAck window=%d preserved, got %d", w, got)
+		}
+	}
+}
+
+func TestClampLiveFPS(t *testing.T) {
+	cases := []struct {
+		in   int
+		want int
+	}{
+		{0, config.LiveDefaultFPS},
+		{-5, config.LiveDefaultFPS},
+		{1, config.LiveMinFPS},
+		{12, 12},
+		{60, config.LiveMaxFPS},
+	}
+	for _, tc := range cases {
+		if got := config.ClampLiveFPS(tc.in); got != tc.want {
+			t.Fatalf("ClampLiveFPS(%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestFrameAckUpdatesFPSWithoutInterruptingAudio(t *testing.T) {
+	c := NewClient(credentials.StoredCredentials{Token: "ecd_v1.u1.d1.tok"}, "", &mockBackend{})
+	audioStream := &controllableAudioStream{
+		stoppedCh: make(chan struct{}),
+		doneCh:    make(chan struct{}),
+	}
+	c.mu.Lock()
+	c.mode = config.ModeUserView
+	c.audioActive = true
+	c.audioStream = audioStream
+	c.video = &videoCtrlState{
+		credit:    0,
+		fps:       config.LiveDefaultFPS,
+		ackWakeCh: make(chan struct{}, 1),
+	}
+	c.mu.Unlock()
+
+	ctx := context.Background()
+	c.handleServerMessage(ctx, nil, map[string]any{
+		"type":   "frameAck",
+		"window": 5,
+		"fps":    20,
+	})
 	c.video.mu.Lock()
-	gotLow := c.video.credit
+	gotCredit := c.video.credit
+	gotFPS := c.video.fps
 	c.video.mu.Unlock()
-	if gotLow != 1 {
-		t.Fatalf("expected frameAck window=1 preserved, got %d", gotLow)
+	if gotCredit != 5 || gotFPS != 20 {
+		t.Fatalf("expected credit=5 fps=20, got credit=%d fps=%d", gotCredit, gotFPS)
+	}
+
+	c.handleServerMessage(ctx, nil, map[string]any{
+		"type": "frameAck",
+		"fps":  60,
+	})
+	c.video.mu.Lock()
+	gotClampedFPS := c.video.fps
+	c.video.mu.Unlock()
+	if gotClampedFPS != config.LiveMaxFPS {
+		t.Fatalf("expected fps clamped to %d, got %d", config.LiveMaxFPS, gotClampedFPS)
+	}
+
+	c.mu.Lock()
+	stillAudioActive := c.audioActive
+	stillSameStream := c.audioStream == audioStream
+	c.mu.Unlock()
+	if !stillAudioActive || !stillSameStream || audioStream.stopCalls.Load() != 0 {
+		t.Fatalf("frameAck FPS update must not interrupt audio: active=%v same=%v stops=%d", stillAudioActive, stillSameStream, audioStream.stopCalls.Load())
 	}
 }
 

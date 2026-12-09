@@ -1,7 +1,7 @@
 ---
 domain_id: remote_desktop
-version: 6.41.1.1
-updated_at: 2026-12-08
+version: 6.41.8.1
+updated_at: 2026-12-09
 name: Bureau Distant Souverain Windows (Observation & Pilotage)
 description: Supervision visuelle/audio et pilotage d'un poste Windows appairé via list_desktop_devices, open_desktop_ui, observe_desktop et delegate_desktop_agent.
 tools: [list_desktop_devices, open_desktop_ui, observe_desktop, delegate_desktop_agent]
@@ -40,4 +40,5 @@ keywords: [desktop, bureau, distant, remote, pc, windows, ecran, screen, souris,
 ## 3. PRÉCISION VISUELLE & AUDIO DU SOUS-AGENT
 - **Coordonnées normalisées `0..1000`** : `(0, 0)` en haut-gauche, `(1000, 1000)` en bas-droite du moniteur actif.
 - **Zoom HD natif** : `desktop_screenshot(region=[x1, y1, x2, y2])` pour lire tout texte fin ou cible dense avant de cliquer.
+- **Capture post-action opt-in (`return_screenshot`)** : `False` par défaut sur les 8 actions motrices (`desktop_control`) et `desktop_select_monitor` (aucun retour visuel automatique). Passer `return_screenshot=True` pour capturer et joindre l'image post-action (avec calcul de `screen_changed`).
 - **Observation audiovisuelle (`desktop_observe`)** : Capture fMP4 + audio WASAPI en RAM (`[0.5, 120.0]s`, `fps` `[0.01, 24.0]`), utilisable seule ou couplée dans le même tour à des actions mutantes pour analyser leur effet en un rapport textuel horodaté.

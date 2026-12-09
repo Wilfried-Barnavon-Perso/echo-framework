@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	"testing"
+	"time"
 
 	"echo-desktop-agent/internal/config"
 )
@@ -158,5 +159,110 @@ func TestBuildH264FFmpegArgsRawvideoNoBufferDisabled(t *testing.T) {
 		if joined[forbidden] {
 			t.Fatalf("forbidden flag %q present in H.264 rawvideo args: %v", forbidden, args)
 		}
+	}
+}
+
+func TestBuildH264FFmpegArgsWithFormatBGRA(t *testing.T) {
+	hasPair := func(args []string, key, val string) bool {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == key && args[i+1] == val {
+				return true
+			}
+		}
+		return false
+	}
+
+	args := buildH264FFmpegArgsWithFormat(1920, 1080, "libx264", "bgra", 12)
+	for _, pair := range [][2]string{
+		{"-f", "rawvideo"},
+		{"-pix_fmt", "bgra"},
+		{"-r", "12"},
+		{"-g", "24"},
+		{"-b:v", "6M"},
+		{"-maxrate", "8M"},
+		{"-bufsize", "4M"},
+	} {
+		if !hasPair(args, pair[0], pair[1]) {
+			t.Fatalf("expected %s %s in args: %v", pair[0], pair[1], args)
+		}
+	}
+
+	clampedArgs := buildH264FFmpegArgsWithFormat(1920, 1080, "libx264", "bgra", 60)
+	if !hasPair(clampedArgs, "-r", "24") || !hasPair(clampedArgs, "-g", "48") {
+		t.Fatalf("expected clamped 24fps args (-r 24 -g 48), got %v", clampedArgs)
+	}
+}
+
+func TestH264ReadLoopFlushDelayAndBuffer(t *testing.T) {
+	if h264FlushDelay != 3*time.Millisecond {
+		t.Fatalf("expected h264FlushDelay=3ms, got %v", h264FlushDelay)
+	}
+	if h264ReadBufBytes != 512*1024 {
+		t.Fatalf("expected h264ReadBufBytes=512KiB, got %d", h264ReadBufBytes)
+	}
+}
+
+func TestPushFrameBGRASkipUnchangedH264AndSetFPS(t *testing.T) {
+	closedDone := make(chan struct{})
+	close(closedDone)
+	stubSess := &FFmpegH264Session{
+		width:  1280,
+		height: 720,
+		doneCh: closedDone,
+	}
+
+	se := NewStreamEncoder([]string{"libx264", "jpeg"}, true, nil)
+	se.mu.Lock()
+	se.h264Sess = stubSess
+	se.h264W = 1280
+	se.h264H = 720
+	se.h264PixFmt = "bgra"
+	se.mu.Unlock()
+
+	bgra := make([]byte, 1280*720*4)
+	pkt, enc, err := se.PushFrameBGRA(bgra, 1280, 720, false, false)
+	if err != nil || pkt != nil || enc != "libx264" {
+		t.Fatalf("expected unchanged H264 skip (nil, libx264, nil), got (len=%d, %q, %v)", len(pkt), enc, err)
+	}
+	se.mu.Lock()
+	sameSess := se.h264Sess == stubSess
+	se.mu.Unlock()
+	if !sameSess {
+		t.Fatalf("expected H.264 session preserved on unchanged frame skip")
+	}
+
+	// SetFPS avec la même valeur ne doit pas fermer ni réinitialiser la session.
+	se.SetFPS(config.LiveDefaultFPS)
+	se.mu.Lock()
+	stillSame := se.h264Sess == stubSess
+	se.mu.Unlock()
+	if !stillSame {
+		t.Fatalf("expected H.264 session preserved when FPS does not change")
+	}
+
+	// SetFPS avec une valeur différente doit fermer et réinitialiser h264Sess.
+	se.SetFPS(60)
+	se.mu.Lock()
+	gotFPS := se.fps
+	gotSess := se.h264Sess
+	se.mu.Unlock()
+	if gotFPS != config.LiveMaxFPS || gotSess != nil {
+		t.Fatalf("expected fps=%d and h264Sess=nil after FPS change, got fps=%d sess=%v", config.LiveMaxFPS, gotFPS, gotSess)
+	}
+
+	// Repli JPEG : skip si !changed && !forceFull, encode si changed || forceFull.
+	seJPEG := NewStreamEncoder([]string{"jpeg"}, false, nil)
+	smallBGRA := make([]byte, 64*64*4)
+	p1, enc1, err1 := seJPEG.PushFrameBGRA(smallBGRA, 64, 64, false, true)
+	if err1 != nil || enc1 != "jpeg" || len(p1) == 0 {
+		t.Fatalf("expected first JPEG PushFrameBGRA packet, got len=%d enc=%q err=%v", len(p1), enc1, err1)
+	}
+	p2, enc2, err2 := seJPEG.PushFrameBGRA(smallBGRA, 64, 64, false, false)
+	if err2 != nil || enc2 != "jpeg" || p2 != nil {
+		t.Fatalf("expected unchanged JPEG skip, got len=%d enc=%q err=%v", len(p2), enc2, err2)
+	}
+	p3, enc3, err3 := seJPEG.PushFrameBGRA(smallBGRA, 64, 64, true, false)
+	if err3 != nil || enc3 != "jpeg" || len(p3) == 0 {
+		t.Fatalf("expected forced full JPEG PushFrameBGRA packet, got len=%d enc=%q err=%v", len(p3), enc3, err3)
 	}
 }

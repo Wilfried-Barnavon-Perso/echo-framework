@@ -899,6 +899,8 @@
   "echo.desktop.empty_desc": "No Windows PC is paired with your account yet. Open settings to download the agent and generate a pairing code.",
   "echo.desktop.empty_title": "No remote desktop configured",
   "echo.desktop.encoder_label": "Encoder: {{encoder}}",
+  "echo.desktop.fps_option": "{{fps}} fps",
+  "echo.desktop.fps_selector_label": "Desktop frame rate",
   "echo.desktop.generate_pair_btn": "Generate pairing code",
   "echo.desktop.installer_downloaded": "Windows installer downloaded.",
   "echo.desktop.installer_meta": "Version {{version}} · {{size}} MB",

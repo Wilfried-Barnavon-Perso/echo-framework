@@ -899,6 +899,8 @@
   "echo.desktop.empty_desc": "Aucun PC Windows n'est encore appairé à votre compte. Ouvrez les paramètres pour télécharger l'agent et générer un code d'appairage.",
   "echo.desktop.empty_title": "Aucun bureau distant configuré",
   "echo.desktop.encoder_label": "Encodeur : {{encoder}}",
+  "echo.desktop.fps_option": "{{fps}} i/s",
+  "echo.desktop.fps_selector_label": "Fréquence d'images du bureau",
   "echo.desktop.generate_pair_btn": "Générer un code d'appairage",
   "echo.desktop.installer_downloaded": "Installeur Windows téléchargé.",
   "echo.desktop.installer_meta": "Version {{version}} · {{size}} Mo",

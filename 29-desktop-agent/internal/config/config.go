@@ -11,7 +11,7 @@ import (
 )
 
 // AgentVersion est la version embarquée de l'agent (surchargeable via -ldflags).
-var AgentVersion = "6.41.6.1"
+var AgentVersion = "6.41.9.1"
 
 // AgentBuildDate est l'horodatage UTC du build (injecté via -ldflags, "dev" en build local).
 var AgentBuildDate = "dev"
@@ -48,6 +48,10 @@ const (
 	ScreenshotCropMaxDim      = 768
 	ClipChunkBytes            = 256 * 1024
 	ClipMaxBytes              = 30 * 1024 * 1024
+	LiveMinFPS                = 1
+	LiveDefaultFPS            = 12
+	LiveMaxFPS                = 24
+	LiveMaxWindow             = 6
 	ObserveMinFPS             = 0.01
 	ObserveDefaultFPS         = 1.0
 	ObserveMaxFPS             = 24.0
@@ -198,4 +202,18 @@ func AllowsAIControl(mode string) bool {
 // OSInfoString retourne la chaîne synthétique d'identification OS/architecture.
 func OSInfoString() string {
 	return osPlatformLabel() + " " + runtime.GOARCH
+}
+
+// ClampLiveFPS borne le framerate du flux live entre LiveMinFPS et LiveMaxFPS (LiveDefaultFPS si <= 0).
+func ClampLiveFPS(fps int) int {
+	if fps <= 0 {
+		return LiveDefaultFPS
+	}
+	if fps < LiveMinFPS {
+		return LiveMinFPS
+	}
+	if fps > LiveMaxFPS {
+		return LiveMaxFPS
+	}
+	return fps
 }

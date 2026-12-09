@@ -55,6 +55,15 @@ type VideoStreamer interface {
 	Close()
 }
 
+type bgraStreamCapable interface {
+	NewStreamCapturer() *capture.StreamCapturer
+}
+
+type bgraVideoStreamer interface {
+	SetFPS(fps int)
+	PushFrameBGRA(bgra []byte, w, h int, forceFull bool, changed bool) ([]byte, string, error)
+}
+
 // AudioStream abstrait une session de capture audio temps réel.
 type AudioStream interface {
 	Stop()
@@ -113,6 +122,10 @@ func (b *realBackend) ListMonitors() ([]capture.MonitorInfo, error) {
 
 func (b *realBackend) CaptureMonitor(mon capture.MonitorInfo, drawCursor bool) (*image.RGBA, error) {
 	return capture.CaptureMonitor(mon, drawCursor)
+}
+
+func (b *realBackend) NewStreamCapturer() *capture.StreamCapturer {
+	return capture.NewStreamCapturer()
 }
 
 func (b *realBackend) DetectEncoders() []string {
@@ -220,6 +233,7 @@ func (w *wsConn) Close() {
 type videoCtrlState struct {
 	mu           sync.Mutex
 	credit       int
+	fps          int
 	preferH264   bool
 	forceKey     bool
 	ackWakeCh    chan struct{}
@@ -749,12 +763,16 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 		if v, ok := msg["h264"].(bool); ok {
 			preferH264 = v
 		}
+		fps := config.LiveDefaultFPS
+		if rawFPS, ok := asInt(msg["fps"]); ok && rawFPS > 0 {
+			fps = config.ClampLiveFPS(rawFPS)
+		}
 		if mid, ok := asInt(msg["monitor_id"]); ok && mid > 0 {
 			c.mu.Lock()
 			c.monitorID = pickDefaultMonitorID(c.monitors, mid)
 			c.mu.Unlock()
 		}
-		c.startVideoStream(ctx, conn, preferH264)
+		c.startVideoStream(ctx, conn, preferH264, fps)
 
 	case "stream_stop":
 		c.stopVideoStream()
@@ -774,12 +792,15 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 		if vs != nil {
 			vs.mu.Lock()
 			if w, ok := asInt(msg["window"]); ok && w > 0 {
-				if w > 2 {
-					w = 2
+				if w > config.LiveMaxWindow {
+					w = config.LiveMaxWindow
 				}
 				vs.credit = w
 			} else if vs.credit < 1 {
 				vs.credit = 1
+			}
+			if rawFPS, ok := asInt(msg["fps"]); ok && rawFPS > 0 {
+				vs.fps = config.ClampLiveFPS(rawFPS)
 			}
 			if h264Val, ok := msg["h264"].(bool); ok && !h264Val {
 				vs.preferH264 = false
@@ -876,12 +897,27 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 	}
 }
 
-func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 bool) {
+func stopAndDrainTimer(t *time.Timer) {
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+}
+
+func resetTimer(t *time.Timer, d time.Duration) {
+	stopAndDrainTimer(t)
+	t.Reset(d)
+}
+
+func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 bool, fps int) {
 	c.stopVideoStream()
 
 	vCtx, cancel := context.WithCancel(ctx)
 	vs := &videoCtrlState{
-		credit:       2,
+		credit:       config.LiveMaxWindow,
+		fps:          config.ClampLiveFPS(fps),
 		preferH264:   preferH264,
 		forceKey:     true,
 		ackWakeCh:    make(chan struct{}, 1),
@@ -911,6 +947,15 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 		})
 		defer streamer.Close()
 
+		var bgraCap *capture.StreamCapturer
+		bgraStreamer, hasBGRAStreamer := streamer.(bgraVideoStreamer)
+		if capBackend, ok := c.backend.(bgraStreamCapable); ok && hasBGRAStreamer {
+			bgraCap = capBackend.NewStreamCapturer()
+			if bgraCap != nil {
+				defer bgraCap.Close()
+			}
+		}
+
 		active := streamer.ActiveEncoder()
 		c.mu.Lock()
 		c.activeEnc = active
@@ -918,8 +963,9 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 		c.sendStateSync("remote")
 		c.notifyStatus()
 
-		ticker := time.NewTicker(50 * time.Millisecond) // 20 fps cible
-		defer ticker.Stop()
+		paceTimer := time.NewTimer(time.Hour)
+		stopAndDrainTimer(paceTimer)
+		defer paceTimer.Stop()
 
 		lastMonID := -1
 		for {
@@ -929,28 +975,32 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 
 			vs.mu.Lock()
 			credit := vs.credit
+			curFPS := config.ClampLiveFPS(vs.fps)
 			wantH264 := vs.preferH264
 			forceKey := vs.forceKey
 			vs.forceKey = false
 			vs.mu.Unlock()
 
 			if credit <= 0 {
+				resetTimer(paceTimer, 4000*time.Millisecond)
 				select {
 				case <-vCtx.Done():
+					stopAndDrainTimer(paceTimer)
 					return
 				case <-vs.ackWakeCh:
+					stopAndDrainTimer(paceTimer)
 					continue
-				case <-time.After(4000 * time.Millisecond):
+				case <-paceTimer.C:
 					vs.mu.Lock()
-					if vs.credit < 2 {
-						vs.credit = 2
+					if vs.credit < config.LiveMaxWindow {
+						vs.credit = config.LiveMaxWindow
 					}
-					vs.forceKey = true
 					vs.mu.Unlock()
 					continue
 				}
 			}
 
+			frameStart := time.Now()
 			mon := c.currentMonitor()
 			if lastMonID != -1 && mon.ID != lastMonID {
 				forceKey = true
@@ -960,11 +1010,31 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 			if !wantH264 {
 				streamer.SetPreferH264(false)
 			}
+			if hasBGRAStreamer {
+				bgraStreamer.SetFPS(curFPS)
+			}
 
-			img, err := c.backend.CaptureMonitor(mon, true)
-			if err == nil && img != nil {
-				pkt, usedEnc, encErr := streamer.PushFrame(img, forceKey)
-				if usedEnc != active {
+			var pkt []byte
+			var usedEnc string
+			var encErr error
+			var hasFrame bool
+
+			if bgraCap != nil && hasBGRAStreamer {
+				bgra, w, h, changed, capErr := bgraCap.CaptureBGRA(mon, true)
+				if capErr == nil && len(bgra) > 0 {
+					hasFrame = true
+					pkt, usedEnc, encErr = bgraStreamer.PushFrameBGRA(bgra, w, h, forceKey, changed)
+				}
+			} else {
+				img, capErr := c.backend.CaptureMonitor(mon, true)
+				if capErr == nil && img != nil {
+					hasFrame = true
+					pkt, usedEnc, encErr = streamer.PushFrame(img, forceKey)
+				}
+			}
+
+			if hasFrame {
+				if usedEnc != "" && usedEnc != active {
 					active = usedEnc
 					c.mu.Lock()
 					c.activeEnc = active
@@ -983,10 +1053,30 @@ func (c *Client) startVideoStream(ctx context.Context, conn *wsConn, preferH264 
 				}
 			}
 
-			select {
-			case <-vCtx.Done():
-				return
-			case <-ticker.C:
+		waitLoop:
+			for {
+				vs.mu.Lock()
+				latestFPS := config.ClampLiveFPS(vs.fps)
+				fk := vs.forceKey
+				vs.mu.Unlock()
+				if fk {
+					break
+				}
+				interval := time.Second / time.Duration(latestFPS)
+				rem := interval - time.Since(frameStart)
+				if rem <= 0 {
+					break
+				}
+				resetTimer(paceTimer, rem)
+				select {
+				case <-vCtx.Done():
+					stopAndDrainTimer(paceTimer)
+					return
+				case <-paceTimer.C:
+					break waitLoop
+				case <-vs.ackWakeCh:
+					stopAndDrainTimer(paceTimer)
+				}
 			}
 		}
 	}()

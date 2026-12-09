@@ -899,6 +899,8 @@
   "echo.desktop.empty_desc": "Nessun PC Windows è ancora associato al tuo account. Apri le impostazioni per scaricare l'agente e generare un codice di associazione.",
   "echo.desktop.empty_title": "Nessun desktop remoto configurato",
   "echo.desktop.encoder_label": "Codificatore: {{encoder}}",
+  "echo.desktop.fps_option": "{{fps}} fps",
+  "echo.desktop.fps_selector_label": "Frequenza fotogrammi del desktop",
   "echo.desktop.generate_pair_btn": "Genera codice di associazione",
   "echo.desktop.installer_downloaded": "Installer Windows scaricato.",
   "echo.desktop.installer_meta": "Versione {{version}} · {{size}} MB",

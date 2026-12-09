@@ -20,6 +20,7 @@
 	} from '$lib/apis/echo/desktop';
 
 	export let deviceId: string = '';
+	export let excludedDeviceIds: string[] = [];
 	export let active = true;
 	export let overlay = false;
 	export let onSelectDevice: ((nextDeviceId: string, nextLabel: string) => void) | null = null;
@@ -41,6 +42,7 @@
 	let streamGeneration = 0;
 	let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	let reconnectAttempt = 0;
+	let liveFps = 12;
 
 	// Audio on-demand (MediaSource + Opus)
 	let audioSupported = true;
@@ -69,7 +71,10 @@
 	);
 
 	$: if (mounted && !deviceId && $echoDesktopDevices.length > 0) {
-		const picked = $echoDesktopDevices.find((item) => item.online) ?? $echoDesktopDevices[0];
+		const candidates = $echoDesktopDevices.filter(
+			(item) => !excludedDeviceIds.includes(item.device_id)
+		);
+		const picked = candidates.find((item) => item.online) ?? candidates[0];
 		if (picked && picked.device_id !== deviceId) {
 			deviceId = picked.device_id;
 			onSelectDevice?.(picked.device_id, picked.name);
@@ -85,13 +90,21 @@
 	const sendFrameAck = (keyframe = false) => {
 		const msg: Record<string, unknown> = {
 			type: 'frameAck',
-			window: 2,
+			window: 6,
+			fps: liveFps,
 			h264: native?.supportsH264?.() ?? typeof VideoDecoder !== 'undefined'
 		};
 		if (keyframe) {
 			msg.keyframe = true;
 		}
 		send(msg);
+	};
+
+	const handleSelectFps = (nextFps: number) => {
+		liveFps = nextFps >= 24 ? 24 : 12;
+		if (videoWs?.readyState === WebSocket.OPEN) {
+			sendFrameAck(false);
+		}
 	};
 
 	const handleVisibilityChange = () => {
@@ -261,7 +274,6 @@
 		await tick();
 		if (gen !== streamGeneration || activeTargetId !== targetId) return;
 
-		let framePending = Promise.resolve();
 		const ws = openEchoDesktopWs(targetId, 'stream', getEchoToken(), () => {
 			if (gen !== streamGeneration) return;
 			sendFrameAck();
@@ -283,22 +295,19 @@
 			}
 			if (!(event.data instanceof ArrayBuffer) || event.data.byteLength < 13) return;
 			const packet = event.data;
-			const hadH264 = native?.supportsH264?.() ?? true;
-			const nextDraw = framePending
-				.catch(() => {})
-				.then(async () => {
-					if (gen !== streamGeneration || !native) return;
-					await native.draw(packet);
-				});
-			framePending = nextDraw.catch(() => {});
+			sendFrameAck();
+			reconnectAttempt = 0;
+			streamStatus = '';
+			streamError = '';
+			if (!native) return;
+			const hadH264 = native.supportsH264();
 			try {
-				await nextDraw;
+				await native.draw(packet);
 				if (gen !== streamGeneration) return;
-				const hasH264Now = native?.supportsH264?.() ?? false;
-				sendFrameAck(hadH264 && !hasH264Now);
-				reconnectAttempt = 0;
-				streamStatus = '';
-				streamError = '';
+				const hasH264Now = native.supportsH264();
+				if (hadH264 && !hasH264Now) {
+					sendFrameAck(true);
+				}
 			} catch (reason) {
 				if (gen === streamGeneration) {
 					streamError = reason instanceof Error ? reason.message : String(reason);
@@ -394,8 +403,12 @@
 
 	const handleSelectDevice = (nextId: string) => {
 		if (!nextId) return;
-		deviceId = nextId;
 		const dev = $echoDesktopDevices.find((item) => item.device_id === nextId);
+		if (excludedDeviceIds.includes(nextId)) {
+			onSelectDevice?.(nextId, dev?.name ?? nextId);
+			return;
+		}
+		deviceId = nextId;
 		onSelectDevice?.(nextId, dev?.name ?? nextId);
 	};
 
@@ -428,13 +441,16 @@
 	<EchoDesktopHeader
 		devices={$echoDesktopDevices}
 		device={selectedDevice}
+		disabledDeviceIds={excludedDeviceIds}
 		{audioEnabled}
 		{audioSupported}
+		{liveFps}
 		{modeBusy}
 		{monitorBusy}
 		onSelectDevice={handleSelectDevice}
 		onChangeMode={handleChangeMode}
 		onSelectMonitor={handleSelectMonitor}
+		onSelectFps={handleSelectFps}
 		onToggleAudio={toggleAudio}
 		onOpenSettings={openDesktopSettings}
 	/>

@@ -899,6 +899,8 @@
   "echo.desktop.empty_desc": "Es ist noch kein Windows-PC mit Ihrem Konto gekoppelt. Öffnen Sie die Einstellungen, um den Agenten herunterzuladen und einen Kopplungscode zu erzeugen.",
   "echo.desktop.empty_title": "Kein Remote-Desktop konfiguriert",
   "echo.desktop.encoder_label": "Encoder: {{encoder}}",
+  "echo.desktop.fps_option": "{{fps}} fps",
+  "echo.desktop.fps_selector_label": "Desktop-Bildrate",
   "echo.desktop.generate_pair_btn": "Kopplungscode generieren",
   "echo.desktop.installer_downloaded": "Windows-Installationsprogramm heruntergeladen.",
   "echo.desktop.installer_meta": "Version {{version}} · {{size}} MB",

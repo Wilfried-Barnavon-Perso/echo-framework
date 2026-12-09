@@ -3,54 +3,25 @@
 	let canvas: HTMLCanvasElement;
 	// Browsers only offer WebCodecs over HTTPS or localhost; the server sends JPEG otherwise.
 	let h264 = typeof VideoDecoder !== 'undefined';
+	let h264Failed = false;
 	let decoder: VideoDecoder | null = null;
-	let decoded = (frame: VideoFrame | null) => frame?.close();
-	export const supportsH264 = () => h264;
+	let pendingFrame: VideoFrame | null = null;
+	let pendingWidth = 0;
+	let pendingHeight = 0;
+	let paintRaf = 0;
+	let destroyed = false;
 
-	const stopVideo = () => {
-		if (decoder && decoder.state !== 'closed') decoder.close();
-		decoder = null;
+	type JpegJob = {
+		packet: ArrayBuffer;
+		width: number;
+		height: number;
+		x: number;
+		y: number;
 	};
-	onDestroy(stopVideo);
+	let jpegBusy = false;
+	let jpegQueue: JpegJob[] = [];
 
-	// Resolves with the frame, or null when this browser cannot decode the stream.
-	const decode = (packet: ArrayBuffer, configLength: number) =>
-		new Promise<VideoFrame | null>((resolve) => {
-			const timeout = setTimeout(() => decoded(null), 3000);
-			decoded = (frame) => {
-				clearTimeout(timeout);
-				decoded = (late) => late?.close();
-				resolve(frame);
-			};
-			try {
-				if (configLength) {
-					stopVideo();
-					const description = new Uint8Array(packet, 14, configLength);
-					const profile = Array.from(description.subarray(1, 4), (byte) =>
-						byte.toString(16).padStart(2, '0')
-					).join('');
-					decoder = new VideoDecoder({
-						output: (frame) => decoded(frame),
-						error: () => decoded(null)
-					});
-					decoder.configure({
-						codec: `avc1.${profile}`,
-						description,
-						optimizeForLatency: true
-					});
-				}
-				if (!decoder) throw new Error('Video started without a configuration');
-				decoder.decode(
-					new EncodedVideoChunk({
-						type: configLength ? 'key' : 'delta',
-						timestamp: performance.now() * 1000,
-						data: new Uint8Array(packet, 14 + configLength)
-					})
-				);
-			} catch {
-				decoded(null);
-			}
-		});
+	export const supportsH264 = () => h264 && !h264Failed;
 
 	const paint = (image: CanvasImageSource, width: number, height: number, x: number, y: number) => {
 		if (!canvas) return;
@@ -63,6 +34,117 @@
 		ctx.drawImage(image, x, y);
 		canvas.dataset.hasFrame = '1';
 	};
+
+	const schedulePaint = () => {
+		if (paintRaf || destroyed) return;
+		paintRaf = requestAnimationFrame(() => {
+			paintRaf = 0;
+			const frame = pendingFrame;
+			pendingFrame = null;
+			if (!frame) return;
+			try {
+				if (!destroyed && canvas) {
+					const width = frame.displayWidth || pendingWidth || canvas.width;
+					const height = frame.displayHeight || pendingHeight || canvas.height;
+					if (width > 0 && height > 0) {
+						paint(frame, width, height, 0, 0);
+					}
+				}
+			} finally {
+				frame.close();
+			}
+		});
+	};
+
+	const stopVideo = () => {
+		if (paintRaf) {
+			cancelAnimationFrame(paintRaf);
+			paintRaf = 0;
+		}
+		if (pendingFrame) {
+			pendingFrame.close();
+			pendingFrame = null;
+		}
+		if (decoder && decoder.state !== 'closed') {
+			try {
+				decoder.close();
+			} catch {
+				// Ignore already-closed decoder
+			}
+		}
+		decoder = null;
+	};
+
+	onDestroy(() => {
+		destroyed = true;
+		jpegQueue = [];
+		stopVideo();
+	});
+
+	const decodeH264 = (packet: ArrayBuffer, configLength: number) => {
+		try {
+			if (configLength > 0) {
+				stopVideo();
+				if (packet.byteLength < 14 + configLength) {
+					throw new Error('Invalid H.264 configuration packet');
+				}
+				const description = new Uint8Array(packet, 14, configLength);
+				const profile = Array.from(description.subarray(1, 4), (byte) =>
+					byte.toString(16).padStart(2, '0')
+				).join('');
+				decoder = new VideoDecoder({
+					output: (frame) => {
+						if (destroyed) {
+							frame.close();
+							return;
+						}
+						pendingFrame?.close();
+						pendingFrame = frame;
+						schedulePaint();
+					},
+					error: () => {
+						h264Failed = true;
+						h264 = false;
+						stopVideo();
+					}
+				});
+				decoder.configure({
+					codec: `avc1.${profile}`,
+					description,
+					optimizeForLatency: true
+				});
+			}
+			if (!decoder || decoder.state === 'closed') {
+				throw new Error('Video started without a configuration');
+			}
+			if (!configLength && decoder.decodeQueueSize > 3) return;
+			decoder.decode(
+				new EncodedVideoChunk({
+					type: configLength > 0 ? 'key' : 'delta',
+					timestamp: performance.now() * 1000,
+					data: new Uint8Array(packet, 14 + configLength)
+				})
+			);
+		} catch {
+			h264Failed = true;
+			h264 = false;
+			stopVideo();
+		}
+	};
+
+	const decodeAndPaintJpeg = async (job: JpegJob) => {
+		const image = await createImageBitmap(
+			new Blob([new Uint8Array(job.packet, 12)], { type: 'image/jpeg' })
+		);
+		try {
+			if (!destroyed && canvas) {
+				paint(image, job.width, job.height, job.x, job.y);
+			}
+		} finally {
+			image.close();
+		}
+	};
+
 	export const draw = async (packet: ArrayBuffer) => {
 		if (packet.byteLength < 13) throw new Error('Invalid screen update');
 		const header = new DataView(packet);
@@ -72,28 +154,34 @@
 		if (!width || !height || width > 8192 || height > 8192 || x + w > width || y + h > height)
 			throw new Error('Invalid screen dimensions');
 		if (!w && !h) {
-			if (!h264) return;
-			const frame = await decode(packet, header.getUint16(12));
-			if (!frame) {
-				// The next acknowledgment asks the server for JPEG and a full picture.
-				h264 = false;
-				stopVideo();
-				return;
-			}
-			try {
-				paint(frame, width, height, 0, 0);
-			} finally {
-				frame.close();
+			if (!h264 || h264Failed) return;
+			if (packet.byteLength < 14) throw new Error('Invalid screen update');
+			pendingWidth = width;
+			pendingHeight = height;
+			decodeH264(packet, header.getUint16(12));
+			return;
+		}
+		const job: JpegJob = { packet, width, height, x, y };
+		if (jpegBusy) {
+			const isFullFrame = x === 0 && y === 0 && w === width && h === height;
+			if (isFullFrame) {
+				jpegQueue = [job];
+			} else if (jpegQueue.length < 6) {
+				jpegQueue.push(job);
 			}
 			return;
 		}
-		const image = await createImageBitmap(
-			new Blob([new Uint8Array(packet, 12)], { type: 'image/jpeg' })
-		);
+		jpegBusy = true;
 		try {
-			paint(image, width, height, x, y);
+			await decodeAndPaintJpeg(job);
+			while (!destroyed && jpegQueue.length > 0) {
+				const nextJob = jpegQueue.shift();
+				if (nextJob) {
+					await decodeAndPaintJpeg(nextJob);
+				}
+			}
 		} finally {
-			image.close();
+			jpegBusy = false;
 		}
 	};
 </script>

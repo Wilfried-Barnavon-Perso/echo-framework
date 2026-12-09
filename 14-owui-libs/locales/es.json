@@ -899,6 +899,8 @@
   "echo.desktop.empty_desc": "Aún no hay ningún PC Windows emparejado con tu cuenta. Abre la configuración para descargar el agente y generar un código de emparejamiento.",
   "echo.desktop.empty_title": "Ningún escritorio remoto configurado",
   "echo.desktop.encoder_label": "Codificador: {{encoder}}",
+  "echo.desktop.fps_option": "{{fps}} fps",
+  "echo.desktop.fps_selector_label": "Frecuencia de fotogramas del escritorio",
   "echo.desktop.generate_pair_btn": "Generar código de emparejamiento",
   "echo.desktop.installer_downloaded": "Instalador de Windows descargado.",
   "echo.desktop.installer_meta": "Versión {{version}} · {{size}} MB",

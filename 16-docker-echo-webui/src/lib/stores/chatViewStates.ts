@@ -7,6 +7,7 @@ import { terminalRequest, type TerminalConnection } from '$lib/apis/terminal';
 import { createBrowserSession } from '$lib/apis/terminal/browser';
 import { isSavedChatId } from '$lib/utils/chatId';
 import {
+	deduplicateEchoDesktopTabs,
 	emptyTabs,
 	removeTab,
 	type ChatViewState,
@@ -56,7 +57,7 @@ function stripObsoleteEchoTabs(panels: PanelTabs): PanelTabs {
 			cleaned = removeTab(cleaned, tab.id);
 		}
 	}
-	return cleaned;
+	return deduplicateEchoDesktopTabs(cleaned);
 }
 
 export function serializeChatView(state: ChatViewState): ChatViewState {

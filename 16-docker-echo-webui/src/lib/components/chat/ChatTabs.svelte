@@ -67,6 +67,9 @@
 		setMainChatTab,
 		setSplitTabs,
 		fileTabId,
+		findEchoDesktopTab,
+		findUnassignedEchoDesktopTab,
+		getOpenEchoDesktopDeviceIds,
 		type PanelTab
 	} from './ChatTabs/tabs';
 	import {
@@ -106,10 +109,12 @@
 		echoCanvasFrames,
 		echoCodexTarget,
 		echoCognitionSelectedSubSid,
+		echoDesktopDevices,
 		echoOpenSecondaryTabsCount,
 		echoTabOpenRequest,
 		echoTerminalStates,
 		echoVaultTarget,
+		refreshEchoDesktopDevices,
 		refreshEchoSshTargets,
 		removeEchoCanvasFrames
 	} from '$lib/stores/echo';
@@ -700,6 +705,56 @@
 			);
 			return;
 		}
+		if (kind === 'echo-desktop') {
+			const unassigned = findUnassignedEchoDesktopTab(tabs.tabs);
+			if (unassigned) {
+				openPanel(unassigned, inSidePanel, backgroundOnly);
+				return;
+			}
+			const openIds = new Set(getOpenEchoDesktopDeviceIds(tabs.tabs));
+			const nextDev =
+				$echoDesktopDevices.find((item) => item.online && !openIds.has(item.device_id)) ??
+				$echoDesktopDevices.find((item) => !openIds.has(item.device_id));
+			if (nextDev) {
+				openPanel(
+					{
+						id: `echo-desktop:${nextDev.device_id}`,
+						kind: 'echo-desktop',
+						label: nextDev.name || view.label,
+						desktopDeviceId: nextDev.device_id
+					},
+					inSidePanel,
+					backgroundOnly
+				);
+				return;
+			}
+			const activeTab = tabs.tabs.find(
+				(item) => item.id === tabs.activeId && item.kind === 'echo-desktop'
+			);
+			let recentTab: PanelTab | undefined;
+			if (!activeTab) {
+				for (const entryId of [...tabs.history].reverse()) {
+					const found = tabs.tabs.find(
+						(item) => item.id === entryId && item.kind === 'echo-desktop'
+					);
+					if (found) {
+						recentTab = found;
+						break;
+					}
+				}
+			}
+			const existing = activeTab ?? recentTab ?? findEchoDesktopTab(tabs.tabs);
+			if (existing) {
+				openPanel(existing, inSidePanel, backgroundOnly);
+				return;
+			}
+			openPanel(
+				{ id: 'echo-desktop', kind: 'echo-desktop', label: view.label },
+				inSidePanel,
+				backgroundOnly
+			);
+			return;
+		}
 		openPanel({ id: kind, kind, label: view.label }, inSidePanel, backgroundOnly);
 	};
 
@@ -785,18 +840,52 @@
 			}
 			if (req.kind === 'echo-desktop') {
 				const devId = req.payload?.deviceId;
-				const tabId = devId ? `echo-desktop:${devId}` : 'echo-desktop';
 				const tabLabel = req.payload?.name || $i18n.t('echo.tabs.desktop');
-				openPanel(
-					{
-						id: tabId,
-						kind: 'echo-desktop',
-						label: tabLabel,
-						desktopDeviceId: devId
-					},
-					true,
-					req.payload?.auto === true
-				);
+				const auto = req.payload?.auto === true;
+				if (devId) {
+					const existing = findEchoDesktopTab(tabs.tabs, devId);
+					if (existing) {
+						openPanel(existing, true, auto);
+						if (req.payload?.name && existing.label !== req.payload.name) {
+							updateViewTab(viewEntry, existing.id, { label: req.payload.name });
+						}
+					} else {
+						const unassigned = findUnassignedEchoDesktopTab(tabs.tabs);
+						if (unassigned) {
+							openPanel(unassigned, true, auto);
+							updateViewTab(viewEntry, unassigned.id, {
+								desktopDeviceId: devId,
+								label: tabLabel
+							});
+						} else {
+							openPanel(
+								{
+									id: `echo-desktop:${devId}`,
+									kind: 'echo-desktop',
+									label: tabLabel,
+									desktopDeviceId: devId
+								},
+								true,
+								auto
+							);
+						}
+					}
+				} else {
+					const existing = findEchoDesktopTab(tabs.tabs);
+					if (existing) {
+						openPanel(existing, true, auto);
+					} else {
+						openPanel(
+							{
+								id: 'echo-desktop',
+								kind: 'echo-desktop',
+								label: tabLabel
+							},
+							true,
+							auto
+						);
+					}
+				}
 			} else if (req.kind === 'echo-vault') {
 				if (req.payload?.openSchema) {
 					echoVaultTarget.set({ openSchema: req.payload.openSchema, ts: Date.now() });
@@ -1958,10 +2047,23 @@
 				{:else if tab.kind === 'echo-desktop'}
 					<EchoDesktopTab
 						deviceId={tab.desktopDeviceId ?? ''}
+						excludedDeviceIds={getOpenEchoDesktopDeviceIds(tabs.tabs, tab.id)}
 						active={panelVisible && visibleTabIds.has(tab.id)}
 						overlay={dragged}
 						onSelectDevice={(nextDeviceId, nextLabel) => {
-							if (viewEntry && (tab.desktopDeviceId !== nextDeviceId || tab.label !== nextLabel)) {
+							if (!viewEntry) return;
+							const duplicate = viewEntry.state.panels.tabs.find(
+								(item) =>
+									item.id !== tab.id &&
+									item.kind === 'echo-desktop' &&
+									item.desktopDeviceId === nextDeviceId
+							);
+							if (duplicate) {
+								if (!tab.desktopDeviceId) void closeTab(tab.id);
+								selectTab(duplicate.id);
+								return;
+							}
+							if (tab.desktopDeviceId !== nextDeviceId || tab.label !== nextLabel) {
 								updateViewTab(viewEntry, tab.id, {
 									desktopDeviceId: nextDeviceId,
 									label: nextLabel || $i18n.t('echo.tabs.desktop')
@@ -2384,6 +2486,9 @@
 						}
 						if (open && !terminalNeedsSavedChat) {
 							void refreshEchoSshTargets();
+						}
+						if (open) {
+							void refreshEchoDesktopDevices();
 						}
 					}}
 				>

@@ -6,6 +6,7 @@
 package capture
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"image"
@@ -274,6 +275,177 @@ func CaptureMonitor(mon MonitorInfo, drawCursor bool) (*image.RGBA, error) {
 		dst[i+3] = 255
 	}
 	return img, nil
+}
+
+// StreamCapturer réutilise les objets GDI (DC, DIBSection) et tampons BGRA entre les trames du flux live.
+type StreamCapturer struct {
+	mu        sync.Mutex
+	monID     int
+	width     int
+	height    int
+	hdcScreen uintptr
+	hdcMem    uintptr
+	hBitmap   uintptr
+	oldObj    uintptr
+	bitsPtr   unsafe.Pointer
+	curBuf    []byte
+	prevBuf   []byte
+	hasPrev   bool
+}
+
+// NewStreamCapturer instancie un capteur GDI réutilisable sans allocation par image.
+func NewStreamCapturer() *StreamCapturer {
+	return &StreamCapturer{}
+}
+
+func (s *StreamCapturer) releaseLocked() {
+	if s.hdcMem != 0 && s.oldObj != 0 {
+		_, _, _ = procSelectObject.Call(s.hdcMem, s.oldObj)
+		s.oldObj = 0
+	}
+	if s.hBitmap != 0 {
+		_, _, _ = procDeleteObject.Call(s.hBitmap)
+		s.hBitmap = 0
+	}
+	s.bitsPtr = nil
+	if s.hdcMem != 0 {
+		_, _, _ = procDeleteDC.Call(s.hdcMem)
+		s.hdcMem = 0
+	}
+	if s.hdcScreen != 0 {
+		_, _, _ = procReleaseDC.Call(0, s.hdcScreen)
+		s.hdcScreen = 0
+	}
+	s.monID = 0
+	s.width = 0
+	s.height = 0
+	s.hasPrev = false
+}
+
+func (s *StreamCapturer) ensureResourcesLocked(mon MonitorInfo) error {
+	if s.hdcScreen != 0 && s.hdcMem != 0 && s.hBitmap != 0 && s.bitsPtr != nil &&
+		s.monID == mon.ID && s.width == mon.Width && s.height == mon.Height {
+		return nil
+	}
+
+	s.releaseLocked()
+
+	hdcScreen, _, callErr := procGetDC.Call(0)
+	if hdcScreen == 0 {
+		return fmt.Errorf("GetDC(0) failed: %w", callErr)
+	}
+	s.hdcScreen = hdcScreen
+
+	hdcMem, _, callErr := procCreateCompatibleDC.Call(hdcScreen)
+	if hdcMem == 0 {
+		s.releaseLocked()
+		return fmt.Errorf("CreateCompatibleDC failed: %w", callErr)
+	}
+	s.hdcMem = hdcMem
+
+	var bmi bitmapInfo
+	bmi.bmiHeader.biSize = uint32(unsafe.Sizeof(bmi.bmiHeader))
+	bmi.bmiHeader.biWidth = int32(mon.Width)
+	bmi.bmiHeader.biHeight = -int32(mon.Height) // Top-down DIB
+	bmi.bmiHeader.biPlanes = 1
+	bmi.bmiHeader.biBitCount = 32
+	bmi.bmiHeader.biCompression = biRGB
+
+	var bitsPtr unsafe.Pointer
+	hBitmap, _, callErr := procCreateDIBSection.Call(
+		hdcMem,
+		uintptr(unsafe.Pointer(&bmi)),
+		dibRGBColors,
+		uintptr(unsafe.Pointer(&bitsPtr)),
+		0,
+		0,
+	)
+	if hBitmap == 0 || bitsPtr == nil {
+		s.releaseLocked()
+		return fmt.Errorf("CreateDIBSection failed: %w", callErr)
+	}
+	s.hBitmap = hBitmap
+	s.bitsPtr = bitsPtr
+	s.oldObj, _, _ = procSelectObject.Call(hdcMem, hBitmap)
+
+	s.monID = mon.ID
+	s.width = mon.Width
+	s.height = mon.Height
+	s.hasPrev = false
+
+	totalBytes := mon.Width * mon.Height * 4
+	if cap(s.curBuf) < totalBytes {
+		s.curBuf = make([]byte, totalBytes)
+	} else {
+		s.curBuf = s.curBuf[:totalBytes]
+	}
+	if cap(s.prevBuf) < totalBytes {
+		s.prevBuf = make([]byte, totalBytes)
+	} else {
+		s.prevBuf = s.prevBuf[:totalBytes]
+	}
+	return nil
+}
+
+// CaptureBGRA capture l'écran directement en BGRA sans boucle de conversion et détecte les trames inchangées.
+func (s *StreamCapturer) CaptureBGRA(mon MonitorInfo, drawCursor bool) ([]byte, int, int, bool, error) {
+	if s == nil {
+		return nil, 0, 0, false, errors.New("nil StreamCapturer")
+	}
+	if mon.Width <= 0 || mon.Height <= 0 {
+		return nil, 0, 0, false, errors.New("invalid monitor dimensions")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensureResourcesLocked(mon); err != nil {
+		return nil, 0, 0, false, err
+	}
+
+	r1, _, callErr := procBitBlt.Call(
+		s.hdcMem,
+		0,
+		0,
+		uintptr(mon.Width),
+		uintptr(mon.Height),
+		s.hdcScreen,
+		uintptr(int32(mon.Left)),
+		uintptr(int32(mon.Top)),
+		srcCopy,
+	)
+	if r1 == 0 {
+		s.releaseLocked()
+		return nil, 0, 0, false, fmt.Errorf("BitBlt failed: %w", callErr)
+	}
+
+	if drawCursor {
+		drawCursorOnDC(s.hdcMem, mon)
+	}
+	_, _, _ = procGdiFlush.Call()
+
+	totalBytes := mon.Width * mon.Height * 4
+	src := unsafe.Slice((*byte)(s.bitsPtr), totalBytes)
+	copy(s.curBuf, src)
+
+	changed := !s.hasPrev || !bytes.Equal(s.curBuf, s.prevBuf)
+	if changed {
+		copy(s.prevBuf, s.curBuf)
+		s.hasPrev = true
+	}
+	return s.curBuf, mon.Width, mon.Height, changed, nil
+}
+
+// Close libère les objets GDI et tampons associés au capteur.
+func (s *StreamCapturer) Close() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.releaseLocked()
+	s.curBuf = nil
+	s.prevBuf = nil
 }
 
 func drawCursorOnDC(hdcMem uintptr, mon MonitorInfo) {

@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.41.6.1
+version: 6.41.6.2
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.6.2: Plafonnement de maxOutputTokens à 32768 pour MODEL_IMAGE_GEN (gemini-3.1-flash-image).
 # 6.41.6.1: Passage de ECHO_DESKTOP_ACT_THINKING_LEVEL de "low" à "medium" pour renforcer l'analyse visuelle post-action Desktop.
 # 6.40.1.2: Ajout de ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES (SSOT élagage inlineData sous-agents) et aliasing DESKTOP_PRUNE_KEEP_TAIL_MESSAGES.
 # 6.40.1.1: Unification des constantes SSOT de tâches (ECHO_TASK_STATUS_*, ECHO_STANDALONE_TASKS_SETTING_KEY, PLAN_TASK_STATUS) et mise à jour DELEGATE_AGENT_BLACKLIST (manage_tasks + mutators strategic_planner).
 # 6.39.6.1: 5 modes Desktop (local_only..agent_control), ECHO_MULTIMODAL_MAX_BYTES (30 MiB), ECHO_VIDEO_MIN_FPS (0.01), canal 0x03 fMP4, 1536/768.
-# 6.39.1.2: Ajout des constantes SSOT vidéo (ECHO_VIDEO_DEFAULT_FPS, ECHO_VIDEO_MIN_FPS, ECHO_VIDEO_MAX_FPS, ECHO_VIDEO_SKIP_NOREF_MAX_FPS).
 
 import os
 import json
@@ -552,7 +552,7 @@ ECHO_MODELS_REGISTRY = {
         "request_type": "image_gen",
         "generationConfig": {
             "temperature": 1.0,
-            "maxOutputTokens": 65535,
+            "maxOutputTokens": 32768,
             "responseModalities": ["TEXT", "IMAGE"],
             "imageConfig": {
                 "aspectRatio": "1:1"

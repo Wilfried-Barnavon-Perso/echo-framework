@@ -363,3 +363,48 @@ export function panelPositions(layout: PanelLayout) {
 
 export const fileTabId = (terminalId: string, path: string) =>
 	JSON.stringify(['file', terminalId, path]);
+
+export function findEchoDesktopTab(tabs: PanelTab[], deviceId?: string): PanelTab | undefined {
+	if (deviceId) {
+		return tabs.find((tab) => tab.kind === 'echo-desktop' && tab.desktopDeviceId === deviceId);
+	}
+	return tabs.find((tab) => tab.kind === 'echo-desktop');
+}
+
+export function findUnassignedEchoDesktopTab(tabs: PanelTab[]): PanelTab | undefined {
+	return tabs.find((tab) => tab.kind === 'echo-desktop' && !tab.desktopDeviceId);
+}
+
+export function getOpenEchoDesktopDeviceIds(tabs: PanelTab[], excludeTabId?: string): string[] {
+	const seen = new Set<string>();
+	for (const tab of tabs) {
+		if (tab.kind !== 'echo-desktop') continue;
+		if (excludeTabId && tab.id === excludeTabId) continue;
+		if (tab.desktopDeviceId) {
+			seen.add(tab.desktopDeviceId);
+		}
+	}
+	return Array.from(seen);
+}
+
+export function deduplicateEchoDesktopTabs(state: PanelTabs): PanelTabs {
+	let next = state;
+	const seenDeviceIds = new Set<string>();
+	let seenUnassigned = false;
+	for (const tab of state.tabs) {
+		if (tab.kind !== 'echo-desktop') continue;
+		const deviceId = tab.desktopDeviceId;
+		if (deviceId) {
+			if (seenDeviceIds.has(deviceId)) {
+				next = removeTab(next, tab.id);
+			} else {
+				seenDeviceIds.add(deviceId);
+			}
+		} else if (seenUnassigned) {
+			next = removeTab(next, tab.id);
+		} else {
+			seenUnassigned = true;
+		}
+	}
+	return next;
+}

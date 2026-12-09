@@ -4,19 +4,20 @@
 """
 title: ECHO Desktop Lib
 author: ECHO Framework
-version: 6.41.6.1
+version: 6.41.8.1
 description: Composant système interne : ECHO Desktop Lib (observateur & pilote Bureau Distant B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.8.1: Passage de la capture post-action en opt-in sur paramètre return_screenshot=False par défaut (filtré hors RPC Go) et bascule _last_was_inspect conditionnelle.
 # 6.41.6.1: Durcissement anti-hallucination Desktop : statut "injected" sur actions HID, détection d'écran inchangé (screen_changed/_unchanged_streak) et mapping desktop_uipi_blocked i18n.
 # 6.41.0.2: Factorisation de prune_desktop_heavy_context vers echo_core.prune_inline_media_history.
 # 6.41.0.1: Propagation chat_id et contrôle bail exclusif desktop_bound_to_other_chat dans resolve_target_desktop, observe et Dispatcher.
 # 6.39.6.1: observe_desktop_clip stateless (fMP4 RAM), desktop_observe, record_start/record_stop, 5 modes et retrait desktop_capture_audio.
-# 6.38.2.1: Création de echo_desktop_lib (résolution PC, schémas Gemini, élagage et DesktopToolDispatcher).
 
 import asyncio
 import base64
+import copy
 import hashlib
 import logging
 from typing import Any, Dict, List, Optional, Tuple
@@ -63,6 +64,18 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+def _with_return_screenshot_param(tool_schema: dict) -> dict:
+    """Injecte le paramètre optionnel return_screenshot dans un schéma d'outil."""
+    enriched = copy.deepcopy(tool_schema)
+    params = enriched.setdefault("parameters", {"type": "object", "properties": {}})
+    props = params.setdefault("properties", {})
+    props["return_screenshot"] = {
+        "type": "boolean",
+        "description": "Si true, capture et joint une capture d'écran après exécution (défaut false).",
+    }
+    return enriched
+
+
 DESKTOP_OBSERVE_TOOLS_SCHEMA: List[dict] = [
     {
         "name": "desktop_screenshot",
@@ -93,7 +106,7 @@ DESKTOP_OBSERVE_TOOLS_SCHEMA: List[dict] = [
             "properties": {},
         },
     },
-    {
+    _with_return_screenshot_param({
         "name": "desktop_select_monitor",
         "description": "Sélectionne le moniteur actif pour les prochaines captures et actions.",
         "parameters": {
@@ -106,7 +119,7 @@ DESKTOP_OBSERVE_TOOLS_SCHEMA: List[dict] = [
             },
             "required": ["monitor_id"],
         },
-    },
+    }),
     {
         "name": "desktop_observe",
         "description": (
@@ -154,112 +167,119 @@ DESKTOP_OBSERVE_TOOLS_SCHEMA: List[dict] = [
 
 
 DESKTOP_CONTROL_TOOLS_SCHEMA: List[dict] = [
-    {
-        "name": "desktop_click",
-        "description": "Clique aux coordonnées normalisées (x, y) dans 0..1000 sur le moniteur actif.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "x": {"type": "number", "description": "Coordonnée horizontale normalisée (0..1000)."},
-                "y": {"type": "number", "description": "Coordonnée verticale normalisée (0..1000)."},
-                "button": {
-                    "type": "string",
-                    "enum": ["left", "right", "middle"],
-                    "description": "Bouton de souris (défaut left).",
+    _with_return_screenshot_param(_schema)
+    for _schema in [
+        {
+            "name": "desktop_click",
+            "description": "Clique aux coordonnées normalisées (x, y) dans 0..1000 sur le moniteur actif.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "number", "description": "Coordonnée horizontale normalisée (0..1000)."},
+                    "y": {"type": "number", "description": "Coordonnée verticale normalisée (0..1000)."},
+                    "button": {
+                        "type": "string",
+                        "enum": ["left", "right", "middle"],
+                        "description": "Bouton de souris (défaut left).",
+                    },
+                    "clicks": {"type": "integer", "description": "Nombre de clics (ex: 1 ou 2)."},
                 },
-                "clicks": {"type": "integer", "description": "Nombre de clics (ex: 1 ou 2)."},
+                "required": ["x", "y"],
             },
-            "required": ["x", "y"],
         },
-    },
-    {
-        "name": "desktop_move",
-        "description": "Déplace le curseur aux coordonnées normalisées (x, y) dans 0..1000.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "x": {"type": "number", "description": "Coordonnée horizontale normalisée (0..1000)."},
-                "y": {"type": "number", "description": "Coordonnée verticale normalisée (0..1000)."},
+        {
+            "name": "desktop_move",
+            "description": "Déplace le curseur aux coordonnées normalisées (x, y) dans 0..1000.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "number", "description": "Coordonnée horizontale normalisée (0..1000)."},
+                    "y": {"type": "number", "description": "Coordonnée verticale normalisée (0..1000)."},
+                },
+                "required": ["x", "y"],
             },
-            "required": ["x", "y"],
         },
-    },
-    {
-        "name": "desktop_drag",
-        "description": "Effectue un glisser-déposer de (x1, y1) vers (x2, y2) en coordonnées normalisées 0..1000.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "x1": {"type": "number", "description": "Départ X normalisé (0..1000)."},
-                "y1": {"type": "number", "description": "Départ Y normalisé (0..1000)."},
-                "x2": {"type": "number", "description": "Arrivée X normalisé (0..1000)."},
-                "y2": {"type": "number", "description": "Arrivée Y normalisé (0..1000)."},
-                "button": {
-                    "type": "string",
-                    "enum": ["left", "right", "middle"],
-                    "description": "Bouton maintenu pendant le glisser (défaut left).",
+        {
+            "name": "desktop_drag",
+            "description": "Effectue un glisser-déposer de (x1, y1) vers (x2, y2) en coordonnées normalisées 0..1000.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "x1": {"type": "number", "description": "Départ X normalisé (0..1000)."},
+                    "y1": {"type": "number", "description": "Départ Y normalisé (0..1000)."},
+                    "x2": {"type": "number", "description": "Arrivée X normalisé (0..1000)."},
+                    "y2": {"type": "number", "description": "Arrivée Y normalisé (0..1000)."},
+                    "button": {
+                        "type": "string",
+                        "enum": ["left", "right", "middle"],
+                        "description": "Bouton maintenu pendant le glisser (défaut left).",
+                    },
+                },
+                "required": ["x1", "y1", "x2", "y2"],
+            },
+        },
+        {
+            "name": "desktop_type_text",
+            "description": "Saisit du texte au clavier dans le champ actif du poste distant.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "Texte exact à saisir."},
+                },
+                "required": ["text"],
+            },
+        },
+        {
+            "name": "desktop_press_key",
+            "description": "Envoie une touche ou combinaison clavier (ex: 'enter', 'ctrl+c', 'alt+tab').",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "combo": {"type": "string", "description": "Touche ou combinaison de touches."},
+                },
+                "required": ["combo"],
+            },
+        },
+        {
+            "name": "desktop_scroll",
+            "description": "Fait défiler la fenêtre aux coordonnées optionnelles (x, y) avec les deltas (dx, dy).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "number", "description": "Coordonnée X normalisée (0..1000)."},
+                    "y": {"type": "number", "description": "Coordonnée Y normalisée (0..1000)."},
+                    "dx": {"type": "number", "description": "Défilement horizontal."},
+                    "dy": {"type": "number", "description": "Défilement vertical (négatif=bas, positif=haut)."},
                 },
             },
-            "required": ["x1", "y1", "x2", "y2"],
         },
-    },
-    {
-        "name": "desktop_type_text",
-        "description": "Saisit du texte au clavier dans le champ actif du poste distant.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "text": {"type": "string", "description": "Texte exact à saisir."},
-            },
-            "required": ["text"],
-        },
-    },
-    {
-        "name": "desktop_press_key",
-        "description": "Envoie une touche ou combinaison clavier (ex: 'enter', 'ctrl+c', 'alt+tab').",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "combo": {"type": "string", "description": "Touche ou combinaison de touches."},
-            },
-            "required": ["combo"],
-        },
-    },
-    {
-        "name": "desktop_scroll",
-        "description": "Fait défiler la fenêtre aux coordonnées optionnelles (x, y) avec les deltas (dx, dy).",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "x": {"type": "number", "description": "Coordonnée X normalisée (0..1000)."},
-                "y": {"type": "number", "description": "Coordonnée Y normalisée (0..1000)."},
-                "dx": {"type": "number", "description": "Défilement horizontal."},
-                "dy": {"type": "number", "description": "Défilement vertical (négatif=bas, positif=haut)."},
+        {
+            "name": "desktop_wait",
+            "description": f"Suspend l'exécution pendant ms millisecondes (plafonné à {DESKTOP_WAIT_MAX_MS} ms).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ms": {"type": "integer", "description": f"Durée d'attente en ms (0..{DESKTOP_WAIT_MAX_MS})."},
+                },
             },
         },
-    },
-    {
-        "name": "desktop_wait",
-        "description": f"Suspend l'exécution pendant ms millisecondes (plafonné à {DESKTOP_WAIT_MAX_MS} ms).",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "ms": {"type": "integer", "description": f"Durée d'attente en ms (0..{DESKTOP_WAIT_MAX_MS})."},
+        {
+            "name": "desktop_clipboard_write",
+            "description": "Écrit une chaîne dans le presse-papiers du poste distant.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "Contenu texte à placer dans le presse-papiers."},
+                },
+                "required": ["text"],
             },
         },
-    },
-    {
-        "name": "desktop_clipboard_write",
-        "description": "Écrit une chaîne dans le presse-papiers du poste distant.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "text": {"type": "string", "description": "Contenu texte à placer dans le presse-papiers."},
-            },
-            "required": ["text"],
-        },
-    },
+    ]
 ]
+
+_RETURN_SCREENSHOT_ELIGIBLE_TOOLS = frozenset(
+    {s["name"] for s in DESKTOP_CONTROL_TOOLS_SCHEMA} | {"desktop_select_monitor"}
+)
 
 
 _TOOL_TO_RPC_ACTION: Dict[str, str] = {
@@ -1059,6 +1079,8 @@ class DesktopToolDispatcher:
                 rpc_params["button"] = fn_args["button"]
         else:
             for key, val in fn_args.items():
+                if key == "return_screenshot":
+                    continue
                 if val is not None:
                     rpc_params[key] = val
 
@@ -1083,7 +1105,7 @@ class DesktopToolDispatcher:
         self.last_abort_reason = None
         last_fn_name = "desktop_screenshot"
         last_succeeded_fn = ""
-        has_mutating_or_monitor_change = False
+        requested_post_screenshot = False
         has_effect_action = False
         mutating_slot_indices: List[int] = []
         self._last_was_inspect = False
@@ -1321,8 +1343,10 @@ class DesktopToolDispatcher:
                         else:
                             err_streak = 0
                             last_succeeded_fn = fn_name
-                            if action in DESKTOP_MUTATING_ACTIONS or fn_name == "desktop_select_monitor":
-                                has_mutating_or_monitor_change = True
+                            if fn_name in _RETURN_SCREENSHOT_ELIGIBLE_TOOLS and bool(
+                                fn_args.get("return_screenshot", False)
+                            ):
+                                requested_post_screenshot = True
 
                             _is_injected = action in _DESKTOP_INJECTED_STATUS_ACTIONS
                             _resp = {"status": "injected" if _is_injected else "success"}
@@ -1648,7 +1672,7 @@ class DesktopToolDispatcher:
             response_parts.append({"functionResponse": _efr})
 
         if (
-            has_mutating_or_monitor_change
+            requested_post_screenshot
             and last_succeeded_fn != "desktop_screenshot"
             and abort_reason is None
         ):
@@ -1676,6 +1700,7 @@ class DesktopToolDispatcher:
                     and post_res.get("ok")
                     and post_res.get("image_base64")
                 ):
+                    self._last_was_inspect = True
                     new_hash = self._hash_screen_b64(str(post_res["image_base64"]))
                     screen_changed = (self._last_screen_hash is None) or (new_hash != self._last_screen_hash)
                     self._last_screen_hash = new_hash

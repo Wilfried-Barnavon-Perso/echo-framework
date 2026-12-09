@@ -24,3 +24,19 @@ func ListMonitors() ([]MonitorInfo, error) {
 func CaptureMonitor(_ MonitorInfo, _ bool) (*image.RGBA, error) {
 	return nil, errCaptureWindowsOnly
 }
+
+// StreamCapturer n'est supporté que sous Windows.
+type StreamCapturer struct{}
+
+// NewStreamCapturer instancie un capteur stub hors Windows.
+func NewStreamCapturer() *StreamCapturer {
+	return &StreamCapturer{}
+}
+
+// CaptureBGRA n'est supporté que sous Windows.
+func (s *StreamCapturer) CaptureBGRA(_ MonitorInfo, _ bool) ([]byte, int, int, bool, error) {
+	return nil, 0, 0, false, errCaptureWindowsOnly
+}
+
+// Close est sans effet hors Windows.
+func (s *StreamCapturer) Close() {}

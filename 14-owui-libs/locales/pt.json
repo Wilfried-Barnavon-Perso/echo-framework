@@ -899,6 +899,8 @@
   "echo.desktop.empty_desc": "Nenhum PC Windows está pareado com sua conta ainda. Abra as configurações para baixar o agente e gerar um código de pareamento.",
   "echo.desktop.empty_title": "Nenhuma área de trabalho remota configurada",
   "echo.desktop.encoder_label": "Codificador: {{encoder}}",
+  "echo.desktop.fps_option": "{{fps}} fps",
+  "echo.desktop.fps_selector_label": "Taxa de quadros da área de trabalho",
   "echo.desktop.generate_pair_btn": "Gerar código de pareamento",
   "echo.desktop.installer_downloaded": "Instalador do Windows baixado.",
   "echo.desktop.installer_meta": "Versão {{version}} · {{size}} MB",
