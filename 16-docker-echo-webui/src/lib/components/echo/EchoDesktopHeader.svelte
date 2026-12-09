@@ -6,6 +6,7 @@
 	import Icon from '$lib/components/chat/FileNav/Icon.svelte';
 	import {
 		ECHO_DESKTOP_MODE_OPTIONS,
+		formatEchoDesktopEncoderLabel,
 		type EchoDesktopDevice,
 		type EchoDesktopMode
 	} from '$lib/apis/echo/desktop';
@@ -86,6 +87,23 @@
 					</option>
 				{/each}
 			</select>
+		{/if}
+
+		{#if device?.online && device.agent_version}
+			<span
+				class="hidden sm:inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10px] bg-gray-200/70 text-gray-700 dark:bg-gray-800 dark:text-gray-300"
+			>
+				v{device.agent_version}
+			</span>
+		{/if}
+
+		{#if device?.online && device.mode !== 'local_only' && device.active_encoder}
+			<span
+				class="hidden md:inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10px] bg-gray-200/70 text-gray-700 dark:bg-gray-800 dark:text-gray-300"
+				title={device.encoders?.length ? device.encoders.join(', ') : undefined}
+			>
+				{formatEchoDesktopEncoderLabel(device.active_encoder)}
+			</span>
 		{/if}
 	</div>
 

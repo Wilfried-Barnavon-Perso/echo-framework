@@ -880,6 +880,8 @@
   "echo.cortex.mode_manual": "Manual",
   "echo.cortex.tooltip": "Cortex {{mode}}",
   "echo.cortex.tooltip_with_model": "Cortex {{mode}} · {{model}}",
+  "echo.desktop.agent_update_badge": "v{{version}} disponível",
+  "echo.desktop.agent_version_label": "Agente: v{{version}}",
   "echo.desktop.audio_mute": "Silenciar áudio da área de trabalho (navegador)",
   "echo.desktop.audio_unavailable": "Fluxo de áudio da área de trabalho indisponível.",
   "echo.desktop.audio_unmute": "Ativar áudio da área de trabalho (navegador)",

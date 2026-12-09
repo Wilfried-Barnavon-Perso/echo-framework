@@ -56,11 +56,30 @@ export const normalizeEchoDesktopMode = (raw?: string | null): EchoDesktopMode =
 	return 'local_only';
 };
 
+export const formatEchoDesktopEncoderLabel = (activeEncoder?: string | null): string => {
+	const raw = String(activeEncoder ?? '').trim();
+	if (!raw) return '';
+	if (raw.endsWith('+dda')) {
+		return `${raw.slice(0, -4)} (D3D11 zero-copy)`;
+	}
+	if (raw === 'libx264') {
+		return 'libx264 (GDI + CPU)';
+	}
+	if (raw === 'jpeg') {
+		return 'jpeg (GDI)';
+	}
+	if (raw.endsWith('+gdi')) {
+		return `${raw.slice(0, -4)} (GDI + GPU)`;
+	}
+	return `${raw} (GDI + GPU)`;
+};
+
 const normalizeEchoDesktopDevice = (device: EchoDesktopDevice): EchoDesktopDevice => ({
 	...device,
 	mode: normalizeEchoDesktopMode(device.mode),
 	default_mode: normalizeEchoDesktopMode(device.default_mode),
-	session_locked: Boolean(device.session_locked)
+	session_locked: Boolean(device.session_locked),
+	agent_version: typeof device.agent_version === 'string' ? device.agent_version : ''
 });
 
 export interface EchoDesktopMonitor {
@@ -77,6 +96,7 @@ export interface EchoDesktopDevice {
 	user_id: string;
 	name: string;
 	os_info: string | null;
+	agent_version?: string | null;
 	default_mode: EchoDesktopMode;
 	created_at: number;
 	last_seen_at: number | null;

@@ -880,6 +880,8 @@
   "echo.cortex.mode_manual": "Manual",
   "echo.cortex.tooltip": "Cortex {{mode}}",
   "echo.cortex.tooltip_with_model": "Cortex {{mode}} · {{model}}",
+  "echo.desktop.agent_update_badge": "v{{version}} disponible",
+  "echo.desktop.agent_version_label": "Agente: v{{version}}",
   "echo.desktop.audio_mute": "Silenciar el audio del escritorio (navegador)",
   "echo.desktop.audio_unavailable": "Flujo de audio del escritorio no disponible.",
   "echo.desktop.audio_unmute": "Activar el audio del escritorio (navegador)",

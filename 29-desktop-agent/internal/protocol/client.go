@@ -565,11 +565,12 @@ func (c *Client) runOnce(ctx context.Context, creds credentials.StoredCredential
 	c.mu.Unlock()
 
 	hello := map[string]any{
-		"type":     "hello",
-		"token":    creds.Token,
-		"os":       config.OSInfoString(),
-		"monitors": mons,
-		"encoders": encs,
+		"type":          "hello",
+		"token":         creds.Token,
+		"os":            config.OSInfoString(),
+		"agent_version": config.AgentVersion,
+		"monitors":      mons,
+		"encoders":      encs,
 	}
 	if err := conn.WriteJSON(hello); err != nil {
 		conn.Close()

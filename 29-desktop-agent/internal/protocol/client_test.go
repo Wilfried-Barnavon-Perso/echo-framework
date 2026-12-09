@@ -270,6 +270,9 @@ func TestProtocolClientLifecycleAndFiveModeLock(t *testing.T) {
 		if hello["type"] != "hello" || hello["token"] != "ecd_v1.u1.d1.tok" {
 			t.Errorf("unexpected hello: %+v", hello)
 		}
+		if hello["agent_version"] != config.AgentVersion {
+			t.Errorf("unexpected agent_version in hello: got %v want %q", hello["agent_version"], config.AgentVersion)
+		}
 		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeAgentControl, "monitor_id": 1})
 
 		// Lit le state_sync initial confirmant mode=local_only (même si ready suggérait autre chose).

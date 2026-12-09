@@ -4,16 +4,16 @@
 """
 title: ECHO Desktop Hub
 author: ECHO Framework
-version: 6.41.12.1
+version: 6.42.2.1
 description: Hub WSS multiplexé in-memory pour les agents ECHO Remote Desktop (B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.42.2.1: Ajout de agent_version sur DesktopAgentSession, register_agent() et to_live_dict().
 # 6.41.12.1: Ajout de session_locked sur DesktopAgentSession, exposition dans to_live_dict() et parsing booléen strict dans state_sync.
 # 6.41.3.3: Cache/rejeu init segment WebM audio + alignement Cluster, broadcast parallèle asyncio.gather, garde state_sync audio_unavailable.
 # 6.41.3.2: Aplatissement SSOT de la clé "result" des réponses rpc_res de l'agent Go dans send_rpc (image_base64 au premier niveau).
 # 6.41.3.1: Suppression du drop silencieux 0.25s sur send_bytes (garde 10s vidéo / 5s audio avec fermeture WS 1011 sur viewer bloqué).
-# 6.41.2.1: Envoi set_mode avant stream_stop/audio_stop en local_only pour prévenir les state_sync périmés.
 
 import asyncio
 from dataclasses import dataclass, field
@@ -108,6 +108,7 @@ class DesktopAgentSession:
     name: str
     os_info: str
     ws: Any
+    agent_version: str = ""
     mode: str = DESKTOP_MODE_LOCAL_ONLY
     monitor_id: int = 0
     monitors: List[Dict[str, Any]] = field(default_factory=list)
@@ -140,6 +141,7 @@ class DesktopAgentSession:
             "active_encoder": self.active_encoder,
             "audio_active": self.audio_active,
             "session_locked": self.session_locked,
+            "agent_version": self.agent_version,
             "bound_chat_id": self.bound_chat_id,
             "video_viewers": len(self.video_subscribers),
             "audio_listeners": len(self.audio_subscribers),
@@ -215,6 +217,7 @@ class EchoDesktopHub:
         ws: Any,
         monitors: Optional[List[Dict[str, Any]]] = None,
         encoders: Optional[List[str]] = None,
+        agent_version: str = "",
     ) -> DesktopAgentSession:
         """Enregistre un agent connecté en mode privé strict par défaut."""
         key = (user_id, device_id)
@@ -245,6 +248,7 @@ class EchoDesktopHub:
             name=name,
             os_info=os_info,
             ws=ws,
+            agent_version=str(agent_version or "").strip()[:32],
             mode=DESKTOP_MODE_LOCAL_ONLY,
             monitor_id=initial_monitor_id,
             monitors=norm_monitors,

@@ -4,16 +4,16 @@
 """
 title: ECHO V6 Desktop Router
 author: Wilfried BARNAVON
-version: 6.41.12.1
+version: 6.42.2.1
 description: Routeur FastAPI souverain pour ECHO Remote Desktop (/echo/v1/desktop).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.42.2.1: Propagation de agent_version depuis le handshake hello et exposition dans _merge_device_view().
 # 6.41.12.1: Exposition du booléen session_locked dans _merge_device_view (branches en ligne et hors ligne).
 # 6.41.2.1: Endpoint GET /agent/download (Bearer ecd_v1), métadonnées latest_agent_* dans ready et distinction remote_sync/state_sync.
 # 6.41.0.1: Propagation chat_id sur PATCH /devices/{id}/mode et exposition bound_chat_id dans _merge_device_view.
 # 6.39.6.1: Validation Pydantic des 5 modes canoniques, normalisation legacy et fermeture WS 4023 sur local_only.
-# 6.38.2.2: Rafraîchissement horaire de last_seen_at sur session WSS continue via DESKTOP_TOUCH_INTERVAL_SEC.
 
 from __future__ import annotations
 
@@ -253,6 +253,7 @@ def _merge_device_view(row: Dict[str, Any], live: Optional[Dict[str, Any]]) -> D
             "active_encoder": str(live.get("active_encoder") or ""),
             "audio_active": bool(live.get("audio_active", False)),
             "session_locked": bool(live.get("session_locked", False)),
+            "agent_version": str(live.get("agent_version") or ""),
             "bound_chat_id": live.get("bound_chat_id"),
             "video_viewers": int(live.get("video_viewers", 0)),
             "audio_listeners": int(live.get("audio_listeners", 0)),
@@ -269,6 +270,7 @@ def _merge_device_view(row: Dict[str, Any], live: Optional[Dict[str, Any]]) -> D
             "active_encoder": "",
             "audio_active": False,
             "session_locked": False,
+            "agent_version": "",
             "bound_chat_id": None,
             "video_viewers": 0,
             "audio_listeners": 0,
@@ -603,6 +605,7 @@ async def ws_desktop_agent_connect(websocket: WebSocket):
         websocket,
         monitors=hello.get("monitors"),
         encoders=hello.get("encoders"),
+        agent_version=str(hello.get("agent_version") or "")[:32],
     )
 
     client_info = _compute_client_info()

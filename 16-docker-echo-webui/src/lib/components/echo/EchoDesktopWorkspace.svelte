@@ -20,6 +20,7 @@
 		createEchoDesktopDevice,
 		downloadEchoDesktopBundle,
 		downloadEchoDesktopInstaller,
+		formatEchoDesktopEncoderLabel,
 		getEchoDesktopClientInfo,
 		rePairEchoDesktopDevice,
 		revokeEchoDesktopDevice,
@@ -626,14 +627,33 @@
 											<span class="font-mono">{dev.os_info}</span>
 										{/if}
 										{#if dev.online}
+											{#if dev.agent_version}
+												<span class="font-mono">
+													{$i18n.t('echo.desktop.agent_version_label', {
+														version: dev.agent_version
+													})}
+												</span>
+												{#if clientInfo?.version && dev.agent_version !== clientInfo.version}
+													<span
+														class="rounded px-1.5 py-0.5 text-[10px] font-medium bg-amber-500/15 text-amber-700 dark:text-amber-300"
+													>
+														{$i18n.t('echo.desktop.agent_update_badge', {
+															version: clientInfo.version
+														})}
+													</span>
+												{/if}
+											{/if}
 											<span>
 												{$i18n.t('echo.desktop.monitors_count', {
 													count: dev.monitors?.length || 1
 												})}
 											</span>
-											<span>
+											<span
+												title={dev.encoders?.length ? dev.encoders.join(', ') : undefined}
+											>
 												{$i18n.t('echo.desktop.encoder_label', {
-													encoder: dev.active_encoder || 'auto'
+													encoder:
+														formatEchoDesktopEncoderLabel(dev.active_encoder) || 'auto'
 												})}
 											</span>
 										{/if}

@@ -880,6 +880,8 @@
   "echo.cortex.mode_manual": "Manuell",
   "echo.cortex.tooltip": "Cortex {{mode}}",
   "echo.cortex.tooltip_with_model": "Cortex {{mode}} · {{model}}",
+  "echo.desktop.agent_update_badge": "v{{version}} verfügbar",
+  "echo.desktop.agent_version_label": "Agent: v{{version}}",
   "echo.desktop.audio_mute": "Desktop-Ton stummschalten (Browser)",
   "echo.desktop.audio_unavailable": "Desktop-Audiostream nicht verfügbar.",
   "echo.desktop.audio_unmute": "Desktop-Ton aktivieren (Browser)",
