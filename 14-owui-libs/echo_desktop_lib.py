@@ -4,22 +4,23 @@
 """
 title: ECHO Desktop Lib
 author: ECHO Framework
-version: 6.41.8.1
+version: 6.41.12.1
 description: Composant système interne : ECHO Desktop Lib (observateur & pilote Bureau Distant B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.12.1: Exposition session_locked, support repeat (1..50) sur desktop_press_key, garde caret/ANSI use_press_key sur desktop_type_text et mapping/abort desktop_session_locked.
 # 6.41.8.1: Passage de la capture post-action en opt-in sur paramètre return_screenshot=False par défaut (filtré hors RPC Go) et bascule _last_was_inspect conditionnelle.
 # 6.41.6.1: Durcissement anti-hallucination Desktop : statut "injected" sur actions HID, détection d'écran inchangé (screen_changed/_unchanged_streak) et mapping desktop_uipi_blocked i18n.
 # 6.41.0.2: Factorisation de prune_desktop_heavy_context vers echo_core.prune_inline_media_history.
 # 6.41.0.1: Propagation chat_id et contrôle bail exclusif desktop_bound_to_other_chat dans resolve_target_desktop, observe et Dispatcher.
-# 6.39.6.1: observe_desktop_clip stateless (fMP4 RAM), desktop_observe, record_start/record_stop, 5 modes et retrait desktop_capture_audio.
 
 import asyncio
 import base64
 import copy
 import hashlib
 import logging
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 import orjson
@@ -220,7 +221,7 @@ DESKTOP_CONTROL_TOOLS_SCHEMA: List[dict] = [
         },
         {
             "name": "desktop_type_text",
-            "description": "Saisit du texte au clavier dans le champ actif du poste distant.",
+            "description": "Saisit du texte littéral dans le champ actif. Les retours à la ligne valident par la touche Entrée. Toute touche spéciale ou combinaison (Ctrl+C pour interrompre, flèches, Début/Fin, PageUp/PageDown, Échap, Tab, F1-F12) DOIT passer par desktop_press_key, jamais par une notation ^C/^M ou une séquence ANSI.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -231,11 +232,12 @@ DESKTOP_CONTROL_TOOLS_SCHEMA: List[dict] = [
         },
         {
             "name": "desktop_press_key",
-            "description": "Envoie une touche ou combinaison clavier (ex: 'enter', 'ctrl+c', 'alt+tab').",
+            "description": "Envoie une touche ou combinaison réelle (ex: 'enter', 'ctrl+c', 'alt+tab', 'home', 'end', 'left', 'pageup', 'esc', 'f5', 'win+r').",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "combo": {"type": "string", "description": "Touche ou combinaison de touches."},
+                    "repeat": {"type": "integer", "description": "Nombre de répétitions (1..50, défaut 1, ex: 10 × 'left')."},
                 },
                 "required": ["combo"],
             },
@@ -518,6 +520,15 @@ async def observe_desktop_clip(
             res.pop("video_bytes", None)
 
 
+_FORBIDDEN_CARET_KEY_RE = re.compile(r"^\^[A-Za-z@\[\\\]^_?]$")
+
+
+def _is_forbidden_key_text(text: str) -> bool:
+    if not text:
+        return False
+    return "\x1b" in text or bool(_FORBIDDEN_CARET_KEY_RE.fullmatch(text.strip()))
+
+
 def list_user_desktops(user_id: str) -> List[Dict[str, Any]]:
     """Retourne la liste fusionnée SQLite + live Hub des appareils Desktop sûrs d'un utilisateur."""
     if not user_id:
@@ -545,6 +556,7 @@ def list_user_desktops(user_id: str) -> List[Dict[str, Any]]:
             "monitors": list(live.get("monitors") or []) if online else [],
             "active_encoder": str(live.get("active_encoder") or "") if online else "",
             "audio_active": bool(live.get("audio_active", False)) if online else False,
+            "session_locked": bool(live.get("session_locked")) if online else False,
             "bound_chat_id": live.get("bound_chat_id") if online else None,
             "token_expired": bool(dev.get("token_expired", False)),
             "last_seen_at": int(dev.get("last_seen_at") or 0),
@@ -1048,6 +1060,8 @@ class DesktopToolDispatcher:
             return "desktop_bound_to_other_chat"
         if err_code == "desktop_offline":
             return "desktop_offline"
+        if err_code == "desktop_session_locked":
+            return "desktop_session_locked"
         return None
 
     def _build_rpc_params(self, fn_name: str, fn_args: Dict[str, Any]) -> Tuple[Dict[str, Any], float]:
@@ -1077,6 +1091,15 @@ class DesktopToolDispatcher:
                 rpc_params[coord] = fn_args[coord]
             if fn_args.get("button") is not None:
                 rpc_params["button"] = fn_args["button"]
+        elif fn_name == "desktop_press_key":
+            if fn_args.get("combo") is not None:
+                rpc_params["combo"] = fn_args["combo"]
+            if fn_args.get("repeat") is not None:
+                try:
+                    rep = int(fn_args["repeat"])
+                except (TypeError, ValueError):
+                    rep = 1
+                rpc_params["repeat"] = max(1, min(50, rep))
         else:
             for key, val in fn_args.items():
                 if key == "return_screenshot":
@@ -1303,6 +1326,17 @@ class DesktopToolDispatcher:
                                 "size_bytes": obs_res["size_bytes"],
                                 "truncated_by_size": obs_res["truncated_by_size"],
                             }
+                    elif fn_name == "desktop_type_text" and _is_forbidden_key_text(str(fn_args.get("text") or "")):
+                        err_streak += 1
+                        _resp = {
+                            "status": "error",
+                            "error_code": "use_press_key",
+                            "message": (
+                                "Notation caret ou séquence ANSI interdite dans desktop_type_text : "
+                                "utiliser desktop_press_key (ex: '^C' → 'ctrl+c', '^M' → 'enter', "
+                                "'^[' → 'esc', flèches → 'left'/'right'/'up'/'down', Début/Fin → 'home'/'end')."
+                            ),
+                        }
                     else:
                         rpc_params, call_timeout = self._build_rpc_params(fn_name, fn_args)
                         res = await hub.send_rpc(
@@ -1323,6 +1357,11 @@ class DesktopToolDispatcher:
                                 err_m = self._status_text(
                                     "echo.be.desktop.uipi_blocked",
                                     "Action bloquée par Windows (UIPI) : la fenêtre cible dispose de privilèges élevés (administrateur, ex. Gestionnaire des tâches ou UAC) et ne peut pas être pilotée à distance. Cesser les tentatives sur cette fenêtre et informer l'Orchestrateur.",
+                                )
+                            elif err_c == "desktop_session_locked":
+                                err_m = self._status_text(
+                                    "echo.be.desktop.session_locked",
+                                    "Action refusée : la session Windows du PC distant est verrouillée. Un déverrouillage physique est requis.",
                                 )
                             else:
                                 err_m = str(

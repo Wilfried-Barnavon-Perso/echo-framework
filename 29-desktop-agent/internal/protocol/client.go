@@ -23,6 +23,7 @@ import (
 	"echo-desktop-agent/internal/credentials"
 	"echo-desktop-agent/internal/input"
 	"echo-desktop-agent/internal/installer"
+	"echo-desktop-agent/internal/session"
 	"echo-desktop-agent/internal/video"
 )
 
@@ -246,17 +247,19 @@ type Client struct {
 	backend  Backend
 	credPath string
 
-	mu           sync.Mutex
-	creds        credentials.StoredCredentials
-	connected    bool
-	paused       bool
-	authBlocked  bool
-	authError    string
-	mode         string
-	monitorID    int
-	monitors     []capture.MonitorInfo
-	encoders     []string
-	activeEnc    string
+	mu                 sync.Mutex
+	creds              credentials.StoredCredentials
+	connected          bool
+	paused             bool
+	sessionLocked      bool
+	lockProbe          func() bool
+	authBlocked        bool
+	authError          string
+	mode               string
+	monitorID          int
+	monitors           []capture.MonitorInfo
+	encoders           []string
+	activeEnc          string
 	audioActive        bool
 	audioMu            sync.Mutex
 	audioGen           uint64
@@ -265,9 +268,9 @@ type Client struct {
 	audioErr           string
 	conn               *wsConn
 	audioStream        AudioStream
-	video        *videoCtrlState
-	wakeCh       chan struct{}
-	reconnectCh  chan struct{}
+	video              *videoCtrlState
+	wakeCh             chan struct{}
+	reconnectCh        chan struct{}
 	onStatus           func(AgentStatus)
 	onAuthFailed       func(string)
 	onRemoteModeChange func(prevMode, newMode string)
@@ -296,6 +299,7 @@ func NewClient(creds credentials.StoredCredentials, credPath string, backend Bac
 		monitorID:   monID,
 		monitors:    mons,
 		encoders:    encs,
+		lockProbe:   session.IsLocked,
 		wakeCh:      make(chan struct{}, 1),
 		reconnectCh: make(chan struct{}, 1),
 	}
@@ -593,6 +597,9 @@ func (c *Client) runOnce(ctx context.Context, creds credentials.StoredCredential
 	} else {
 		c.latestUpdate = UpdateInfo{}
 	}
+	if c.lockProbe != nil {
+		c.sessionLocked = c.lockProbe()
+	}
 	c.mu.Unlock()
 
 	if updateCb != nil {
@@ -612,6 +619,19 @@ func (c *Client) runOnce(ctx context.Context, creds credentials.StoredCredential
 		case <-c.reconnectCh:
 			cancelSession()
 			_ = rawConn.Close()
+		}
+	}()
+
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-sessionCtx.Done():
+				return
+			case <-t.C:
+				c.refreshSessionLock()
+			}
 		}
 	}()
 
@@ -674,6 +694,7 @@ func (c *Client) sendStateSync(source string) {
 		"monitors":       append([]capture.MonitorInfo(nil), c.monitors...),
 		"active_encoder": c.activeEnc,
 		"audio_active":   c.audioActive,
+		"session_locked": c.sessionLocked,
 		"source":         source,
 	}
 	if c.audioErr != "" {
@@ -708,6 +729,46 @@ func (c *Client) currentMode() string {
 	return c.mode
 }
 
+func (c *Client) isSessionLocked() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sessionLocked
+}
+
+func (c *Client) requestKeyframe() {
+	c.mu.Lock()
+	vs := c.video
+	c.mu.Unlock()
+	if vs != nil {
+		vs.mu.Lock()
+		vs.forceKey = true
+		vs.mu.Unlock()
+		signalNonBlocking(vs.ackWakeCh)
+	}
+}
+
+func (c *Client) refreshSessionLock() {
+	probe := c.lockProbe
+	if probe == nil {
+		return
+	}
+	locked := probe()
+	c.mu.Lock()
+	changed := c.sessionLocked != locked
+	c.sessionLocked = locked
+	c.mu.Unlock()
+	if !changed {
+		return
+	}
+	if locked {
+		_ = c.backend.ReleaseAll()
+	} else {
+		c.requestKeyframe()
+	}
+	c.sendStateSync("local")
+	c.notifyStatus()
+}
+
 func (c *Client) applyModeTransition(mode, source string) string {
 	c.mu.Lock()
 	prevMode := c.mode
@@ -727,6 +788,10 @@ func (c *Client) applyModeTransition(mode, source string) string {
 		_ = c.backend.ReleaseAll()
 	} else if prevMode != mode {
 		_ = c.backend.ReleaseAll()
+	}
+
+	if prevMode != mode && config.AllowsViewerStream(mode) {
+		c.requestKeyframe()
 	}
 
 	c.sendStateSync(source)
@@ -883,7 +948,7 @@ func (c *Client) handleServerMessage(ctx context.Context, conn *wsConn, msg map[
 		c.notifyStatus()
 
 	case "input":
-		if !config.AllowsUIInput(c.currentMode()) {
+		if !config.AllowsUIInput(c.currentMode()) || c.isSessionLocked() {
 			return
 		}
 		payload, _ := msg["payload"].(map[string]any)
@@ -1341,6 +1406,10 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 		replyErr("desktop_observe_only", 423, "Desktop mode forbids AI control")
 		return
 	}
+	if config.MutatingActions[action] && action != "wait" && c.isSessionLocked() {
+		replyErr("desktop_session_locked", 423, "Windows session is locked")
+		return
+	}
 
 	mon := c.currentMonitor()
 
@@ -1529,11 +1598,25 @@ func (c *Client) handleRPC(ctx context.Context, conn *wsConn, msg map[string]any
 
 	case "press_key":
 		combo := firstString(params, "combo", "key", "keys")
-		if err := c.backend.PressKey(combo); err != nil {
-			replyInputErr(err, 400)
-			return
+		repeat := 1
+		if r, ok := asInt(params["repeat"]); ok {
+			if r < 1 {
+				r = 1
+			} else if r > 50 {
+				r = 50
+			}
+			repeat = r
 		}
-		replyOK(map[string]any{"action": "press_key", "combo": combo})
+		for i := 0; i < repeat; i++ {
+			if i > 0 {
+				time.Sleep(15 * time.Millisecond)
+			}
+			if err := c.backend.PressKey(combo); err != nil {
+				replyInputErr(err, 400)
+				return
+			}
+		}
+		replyOK(map[string]any{"action": "press_key", "combo": combo, "repeat": repeat})
 
 	case "scroll":
 		x, okX := asFloat(params["x"])
@@ -1667,17 +1750,11 @@ func (c *Client) SetLocalMonitor(monitorID int) {
 	if found {
 		c.monitorID = monitorID
 	}
-	vs := c.video
 	c.mu.Unlock()
 	if !found {
 		return
 	}
-	if vs != nil {
-		vs.mu.Lock()
-		vs.forceKey = true
-		vs.mu.Unlock()
-		signalNonBlocking(vs.ackWakeCh)
-	}
+	c.requestKeyframe()
 	c.sendStateSync("local")
 	c.notifyStatus()
 }

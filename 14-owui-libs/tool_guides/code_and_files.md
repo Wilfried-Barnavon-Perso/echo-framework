@@ -1,7 +1,7 @@
 ---
 domain_id: code_and_files
-version: 6.40.0.1
-updated_at: 2026-12-08
+version: 6.41.12.1
+updated_at: 2026-12-09
 name: Registre Unifié, Explorateur de l'Espace Personnel & Sandbox d'Exécution de Code
 description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Sonde Sémantique, Multimédia, Image, Hash), exécution isolée de scripts Codex sandbox (.py / .js / .sh) et pilotage des terminaux interactifs Local/SSH (manage_terminal).
 tools: [query_registry, read_raw_file_content, semantic_probe, read_multimedia_file, show_image_to_user, get_file_metadata, calculate_file_hashes, code_executor, control_sandbox_execution, manage_terminal]
@@ -113,7 +113,7 @@ Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l
 - Lorsque L'Utilisateur ferme la vue **Applications**, `echo_monitor.is_window_closed("app_main")` retourne `True`, `wait_until_closed()` se débloque et le script dispose de `3 s` pour libérer ses ressources avant interruption forcée. Le Modèle PEUT appeler `control_sandbox_execution(action="listen", run_id=...)` pour suivre les journaux.
 
 ### 3.4 Pilotage Terminal Interactif & Exécution en Session PTY (`manage_terminal`)
-- **Signature** : `manage_terminal(action, mode=None, account_id=None, session_id=None, name=None, command=None, signal_key=None, append_newline=True, tail_lines=100, wait_ms=400, timeout_sec=900)` avec `action` $\in$ `{"exec", "open", "list", "read", "write", "close"}`.
+- **Signature** : `manage_terminal(action, mode=None, account_id=None, session_id=None, name=None, command=None, signal_key=None, signal_repeat=1, append_newline=True, tail_lines=100, wait_ms=400, timeout_sec=900)` avec `action` $\in$ `{"exec", "open", "list", "read", "write", "close"}`.
 - **Prérequis & Règle PTY Visible** : Exige une **conversation enregistrée** (si L'Utilisateur est en Conversation temporaire, lui demander de la sauvegarder d'abord via l'icône d'enregistrement en barre supérieure). Toute exécution `manage_terminal` s'opère exclusivement dans une **session PTY persistante et visible dans l'onglet `Terminal` de l'interface** (menu **`+`** → **`Nouveau terminal local`** / **`Terminal SSH · <compte>`** / **`Configurer un hôte SSH…`** ; aucune exécution cachée hors-PTY ; la session reste ouverte et interactive après `exec`) :
   - **Mode `local` (`term_*`)** : Shell local avec `/sandbox` en lecture/écriture et les espaces Codex en lecture seule, TTL d'inactivité **`7200s` (2 h)**.
   - **Mode `ssh` (`ssht_*`)** : Environnement SSH isolé en `read_only` **sans aucun accès aux volumes utilisateur ni au Codex**, TTL d'inactivité **`1800s` (30 min)**.
@@ -135,7 +135,7 @@ Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l
 3. **Liste, Lecture, Écriture & Fermeture (`list` | `read` | `write` | `close`)** :
    - `action="list"` : Restitue les sessions terminales de la conversation (`id`, `name`, `mode`, `target`, `alive`, `agent_locked`, `active_count`, `total_retained`) et réconcilie le registre.
    - `action="read"` : Exige `session_id` et lit les `tail_lines` dernières lignes nettoyées sans séquences ANSI (`1..500`, défaut `100`). **Autorisé y compris lorsque la session est verrouillée (`agent_locked=True`)**.
-   - `action="write"` : Exige `session_id` et (`command` non vide ou `signal_key` $\in$ `{"ctrl_c", "ctrl_d", "ctrl_z", "enter"}`), avec `append_newline=True` et `wait_ms` (`0..5000ms`, défaut `400ms`).
+   - `action="write"` : Exige `session_id` et (`command` non vide ou `signal_key` $\in$ `{"ctrl_a", "ctrl_c", "ctrl_d", "ctrl_e", "ctrl_l", "ctrl_r", "ctrl_u", "ctrl_z", "enter", "tab", "shift_tab", "esc", "backspace", "up", "down", "right", "left", "home", "end", "page_up", "page_down", "delete", "insert"}`), avec `append_newline=True` et `wait_ms` (`0..5000ms`, défaut `400ms`). Touches de navigation (flèches, home/end, page_up/page_down) via `signal_key` + `signal_repeat` (1..100) ; notation `^C`/`^M` dans `command` interdite (refusée).
    - `action="close"` : Exige `session_id` et ferme la session interactive.
 4. **Codes d'Erreur Explicites, Procédure UI sous Verrou (`terminal_locked`) & MPSI** :
    - Codes d'erreur déterministes : `terminal_locked` (HTTP 423 sur `exec`/`write`/`close` ; `read` reste autorisé), `terminal_busy` (HTTP 409 : un seul `exec` concurrent par PTY), `terminal_closed` (HTTP 409), `terminal_quota_exceeded` (HTTP 429), `not_found` (HTTP 404), `vault_account_not_found`, `vault_config_invalid`, `headless_forbidden` (automatisations CRON sur `open`/`exec`).

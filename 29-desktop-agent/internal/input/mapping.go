@@ -312,3 +312,53 @@ func ParseKeyCombo(combo string) []string {
 	}
 	return out
 }
+
+// TypedSegment représente un segment atomique de saisie clavier (texte Unicode ou combinaison).
+type TypedSegment struct {
+	Text  string
+	Combo string
+}
+
+// SplitTypedText découpe une chaîne en segments de texte imprimable et combinaisons de contrôle.
+func SplitTypedText(s string) []TypedSegment {
+	var out []TypedSegment
+	var buf strings.Builder
+	flushText := func() {
+		if buf.Len() > 0 {
+			out = append(out, TypedSegment{Text: buf.String()})
+			buf.Reset()
+		}
+	}
+	runes := []rune(s)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r >= 0x20 && r != 0x7f {
+			buf.WriteRune(r)
+			continue
+		}
+		var combo string
+		switch {
+		case r == '\r':
+			if i+1 < len(runes) && runes[i+1] == '\n' {
+				i++
+			}
+			combo = "enter"
+		case r == '\n':
+			combo = "enter"
+		case r == '\t':
+			combo = "tab"
+		case r == '\b' || r == 0x7f:
+			combo = "backspace"
+		case r == 0x1b:
+			combo = "escape"
+		case r >= 0x01 && r <= 0x1a:
+			combo = "ctrl+" + string(rune('a'+r-1))
+		}
+		if combo != "" {
+			flushText()
+			out = append(out, TypedSegment{Combo: combo})
+		}
+	}
+	flushText()
+	return out
+}

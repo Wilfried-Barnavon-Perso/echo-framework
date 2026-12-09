@@ -83,6 +83,18 @@
 		if (interactive) release();
 		else clearPending();
 	});
+	let prevFocus: HTMLElement | null = null;
+	const enter = () => {
+		if (!interactive || document.activeElement === surface) return;
+		prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		surface.focus({ preventScroll: true });
+	};
+	const leave = (event: PointerEvent) => {
+		if (!interactive || event.buttons !== 0 || document.activeElement !== surface) return;
+		surface.blur();
+		prevFocus?.focus({ preventScroll: true });
+		prevFocus = null;
+	};
 </script>
 
 <svelte:window on:blur={() => { if (interactive) release(); }} />
@@ -98,6 +110,8 @@
 	on:pointerdown={pointer}
 	on:pointermove={pointer}
 	on:pointerup={pointer}
+	on:pointerenter={enter}
+	on:pointerleave={leave}
 	on:pointercancel={() => { if (interactive) release(); }}
 	on:blur={() => { if (interactive) release(); }}
 	on:keydown={(event) => key(event, true)}

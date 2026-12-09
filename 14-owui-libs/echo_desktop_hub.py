@@ -4,16 +4,16 @@
 """
 title: ECHO Desktop Hub
 author: ECHO Framework
-version: 6.41.3.3
+version: 6.41.12.1
 description: Hub WSS multiplexé in-memory pour les agents ECHO Remote Desktop (B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.12.1: Ajout de session_locked sur DesktopAgentSession, exposition dans to_live_dict() et parsing booléen strict dans state_sync.
 # 6.41.3.3: Cache/rejeu init segment WebM audio + alignement Cluster, broadcast parallèle asyncio.gather, garde state_sync audio_unavailable.
 # 6.41.3.2: Aplatissement SSOT de la clé "result" des réponses rpc_res de l'agent Go dans send_rpc (image_base64 au premier niveau).
 # 6.41.3.1: Suppression du drop silencieux 0.25s sur send_bytes (garde 10s vidéo / 5s audio avec fermeture WS 1011 sur viewer bloqué).
 # 6.41.2.1: Envoi set_mode avant stream_stop/audio_stop en local_only pour prévenir les state_sync périmés.
-# 6.41.0.1: Bail exclusif bound_chat_id (423 desktop_bound_to_other_chat) et timeout non-bloquant 0.25s sur send_bytes vidéo/audio.
 
 import asyncio
 from dataclasses import dataclass, field
@@ -114,6 +114,7 @@ class DesktopAgentSession:
     encoders: List[str] = field(default_factory=list)
     active_encoder: str = ""
     audio_active: bool = False
+    session_locked: bool = False
     bound_chat_id: Optional[str] = None
     connected_at: float = field(default_factory=time.time)
     last_heartbeat_at: float = field(default_factory=time.time)
@@ -138,6 +139,7 @@ class DesktopAgentSession:
             "encoders": list(self.encoders),
             "active_encoder": self.active_encoder,
             "audio_active": self.audio_active,
+            "session_locked": self.session_locked,
             "bound_chat_id": self.bound_chat_id,
             "video_viewers": len(self.video_subscribers),
             "audio_listeners": len(self.audio_subscribers),
@@ -487,6 +489,8 @@ class EchoDesktopHub:
                 session.monitors = [m for m in msg["monitors"] if isinstance(m, dict)]
             if isinstance(msg.get("active_encoder"), str):
                 session.active_encoder = msg["active_encoder"]
+            if isinstance(msg.get("session_locked"), bool):
+                session.session_locked = msg["session_locked"]
             if msg.get("audio_active") is not None:
                 next_audio_active = bool(msg["audio_active"])
                 was_confirmed = session._audio_confirmed_active

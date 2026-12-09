@@ -486,24 +486,14 @@ func (c *Controller) Scroll(normX, normY, dx, dy float64, mon capture.MonitorInf
 	return sendMouseInputs(events...)
 }
 
-// TypeText saisit une chaîne Unicode complète via KEYEVENTF_UNICODE (avec support paires de substitution).
+// TypeText saisit une chaîne Unicode complète via KEYEVENTF_UNICODE et touches de contrôle réelles.
 func (c *Controller) TypeText(text string) error {
 	if text == "" {
 		return nil
 	}
-	normalized := strings.ReplaceAll(text, "\r\n", "\r")
-	normalized = strings.ReplaceAll(normalized, "\n", "\r")
-	units := utf16.Encode([]rune(normalized))
-	if len(units) == 0 {
+	segs := SplitTypedText(text)
+	if len(segs) == 0 {
 		return nil
-	}
-
-	events := make([]winKeybdInput, 0, len(units)*2)
-	for _, u := range units {
-		events = append(events,
-			winKeybdInput{inputType: inputKeybd, wScan: u, dwFlags: keyEventUnicode},
-			winKeybdInput{inputType: inputKeybd, wScan: u, dwFlags: keyEventUnicode | keyEventKeyUp},
-		)
 	}
 
 	c.mu.Lock()
@@ -511,11 +501,35 @@ func (c *Controller) TypeText(text string) error {
 	if err := checkForegroundUIPI(); err != nil {
 		return err
 	}
-	return sendKeybdInputs(events...)
+
+	for _, seg := range segs {
+		if seg.Combo != "" {
+			if err := c.pressComboLocked(seg.Combo); err != nil {
+				return err
+			}
+			continue
+		}
+		if seg.Text != "" {
+			units := utf16.Encode([]rune(seg.Text))
+			if len(units) == 0 {
+				continue
+			}
+			events := make([]winKeybdInput, 0, len(units)*2)
+			for _, u := range units {
+				events = append(events,
+					winKeybdInput{inputType: inputKeybd, wScan: u, dwFlags: keyEventUnicode},
+					winKeybdInput{inputType: inputKeybd, wScan: u, dwFlags: keyEventUnicode | keyEventKeyUp},
+				)
+			}
+			if err := sendKeybdInputs(events...); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
-// PressKey simule une touche ou combinaison (ex: "Ctrl+Shift+T", "Enter").
-func (c *Controller) PressKey(combo string) error {
+func (c *Controller) pressComboLocked(combo string) error {
 	codes := ParseKeyCombo(combo)
 	if len(codes) == 0 {
 		return errors.New("empty key combination")
@@ -535,12 +549,6 @@ func (c *Controller) PressKey(combo string) error {
 		keys = append(keys, resolvedKey{vk: vk, scan: scan, extended: ext})
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if err := checkForegroundUIPI(); err != nil {
-		return err
-	}
 	for _, k := range keys {
 		if err := sendKeybdInputs(buildKeybdEvent(k.vk, k.scan, k.extended, true)); err != nil {
 			return err
@@ -552,6 +560,17 @@ func (c *Controller) PressKey(combo string) error {
 		_ = sendKeybdInputs(buildKeybdEvent(k.vk, k.scan, k.extended, false))
 	}
 	return nil
+}
+
+// PressKey simule une touche ou combinaison (ex: "Ctrl+Shift+T", "Enter").
+func (c *Controller) PressKey(combo string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err := checkForegroundUIPI(); err != nil {
+		return err
+	}
+	return c.pressComboLocked(combo)
 }
 
 // WriteClipboard écrit du texte UTF-16 dans le presse-papier Windows (CF_UNICODETEXT).

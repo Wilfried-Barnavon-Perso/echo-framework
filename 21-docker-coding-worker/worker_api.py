@@ -3,7 +3,7 @@
 """
 ================================================================================
 MODULE : ECHO CODE WORKER API
-VERSION : 6.28.0.1
+VERSION : 6.41.12.1
 AUTEUR : Wilfried BARNAVON
 DATE MAJ : 2026-11-28
 
@@ -11,11 +11,11 @@ DATE MAJ : 2026-11-28
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.12.1: Extension _TERMINAL_SIGNAL_MAP à 23 touches et support signal_repeat (1..100) sur /api/terminals/<id>/input.
 # 6.28.0.1: Retrait du client SSH et restriction stricte des terminaux interactifs à mode='local' (préfixe term_).
 # 6.26.4.1: Namespace mnt+pid (unshare --mount-proc + SCM_CREDENTIALS), --cap-drop ALL, survie 50ms et replay WS.
 # 6.26.3.1: PID namespace par (user_id, chat_id) (ChatPidNamespaceManager), setsid -c PTY et proc.wait() reaping.
 # 6.26.2.1: Thread spawner résident immortel (_spawn_on_immortal_thread) préservant bwrap --die-with-parent face aux WorkerThreads anyio (10s), quotas/noms filtrés sur is_alive() et priorité 409 terminal_closed avant 423 terminal_locked.
-# 6.26.0.1: Consommation directe SSOT echo_constants (/app/echo_libs), résilience PTY EAGAIN/EINTR/EIO, streaming WS multi-lecteurs par curseur sur Condition, maintien d'activité WS et garde exec_in_progress sur TTL.
 
 import asyncio
 import errno
@@ -2115,10 +2115,12 @@ def openapi_spec():
 
 
 _TERMINAL_SIGNAL_MAP = {
-    "ctrl_c": "\x03",
-    "ctrl_d": "\x04",
-    "ctrl_z": "\x1a",
-    "enter": "\r",
+    "ctrl_a": "\x01", "ctrl_c": "\x03", "ctrl_d": "\x04", "ctrl_e": "\x05", "ctrl_l": "\x0c",
+    "ctrl_r": "\x12", "ctrl_u": "\x15", "ctrl_z": "\x1a",
+    "enter": "\r", "tab": "\t", "shift_tab": "\x1b[Z", "esc": "\x1b", "backspace": "\x7f",
+    "up": "\x1b[A", "down": "\x1b[B", "right": "\x1b[C", "left": "\x1b[D",
+    "home": "\x1b[H", "end": "\x1b[F", "page_up": "\x1b[5~", "page_down": "\x1b[6~",
+    "delete": "\x1b[3~", "insert": "\x1b[2~",
 }
 
 
@@ -2252,7 +2254,11 @@ def post_terminal_input(session_id):
         sig_key = str(sig_name).strip().lower()
         if sig_key not in _TERMINAL_SIGNAL_MAP:
             return jsonify({"status": "error", "error": f"Signal terminal invalide : {sig_key}"}), 400
-        payload_str = (str(raw_input) if raw_input is not None else "") + _TERMINAL_SIGNAL_MAP[sig_key]
+        try:
+            repeat = max(1, min(int(req_json.get("signal_repeat", 1) or 1), 100))
+        except (TypeError, ValueError):
+            repeat = 1
+        payload_str = (str(raw_input) if raw_input is not None else "") + _TERMINAL_SIGNAL_MAP[sig_key] * repeat
     elif raw_input is not None:
         text_input = str(raw_input)
         if append_newline and not text_input.endswith(("\n", "\r")):

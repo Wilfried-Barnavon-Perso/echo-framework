@@ -4,16 +4,16 @@
 """
 title: ECHO Terminals
 author: Wilfried BARNAVON
-version: 6.38.1.1
+version: 6.41.12.1
 description: Bibliothèque partagée d'initialisation de session, validation Vault SSH, client Worker terminal/SSH et synchronisation du registre echo_resources.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.12.1: Ajout du paramètre signal_repeat (1..100) transmis dans payload["signal_repeat"] par worker_write_terminal.
 # 6.38.1.1: Internationalisation echo.lib.terminals.* (_t_term, lang) et _load_and_validate_ssh_vault_account_with_code.
 # 6.28.0.1: Routage SSOT resolve_terminal_worker_base_url (Coding vs Client), agrégation parallèle multi-workers et tolérance aux pannes partielles lors de la réconciliation.
 # 6.26.12.1: Orientation MPSI SSH mise à jour vers 'Espace de travail → Coffre & Identité' dans load_and_validate_ssh_vault_account.
 # 6.26.0.1: Consommation stricte des constantes SSOT TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC (900s), TERMINAL_MAX_EXEC_TIMEOUT_SEC (3600s) et TERMINAL_DEFAULT_WAIT_MS (400ms).
-# 6.25.3.1: Suppression des exécutions hors-PTY (oneshot), ajout de worker_exec_in_terminal (POST /api/terminals/{id}/exec) et propagation HTTP 429 terminal_quota_exceeded.
 
 import asyncio
 import json
@@ -1050,6 +1050,7 @@ async def worker_write_terminal(
     actor: str = "agent",
     append_newline: bool = True,
     signal: Optional[str] = None,
+    signal_repeat: int = 1,
     wait_ms: int = TERMINAL_DEFAULT_WAIT_MS,
 ) -> Dict[str, Any]:
     """Envoie une entrée ou un signal à un terminal (traduit HTTP 423 en terminal_locked PAS)."""
@@ -1065,6 +1066,12 @@ async def worker_write_terminal(
         "signal": signal,
         "wait_ms": safe_wait,
     }
+    if signal is not None:
+        try:
+            safe_repeat = max(1, min(int(signal_repeat if signal_repeat is not None else 1), 100))
+        except (TypeError, ValueError):
+            safe_repeat = 1
+        payload["signal_repeat"] = safe_repeat
     worker_url = resolve_terminal_worker_base_url(session_id=clean_sid)
     worker_label = _worker_label_for_url(worker_url)
 

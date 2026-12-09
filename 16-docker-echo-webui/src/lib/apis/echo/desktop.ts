@@ -59,7 +59,8 @@ export const normalizeEchoDesktopMode = (raw?: string | null): EchoDesktopMode =
 const normalizeEchoDesktopDevice = (device: EchoDesktopDevice): EchoDesktopDevice => ({
 	...device,
 	mode: normalizeEchoDesktopMode(device.mode),
-	default_mode: normalizeEchoDesktopMode(device.default_mode)
+	default_mode: normalizeEchoDesktopMode(device.default_mode),
+	session_locked: Boolean(device.session_locked)
 });
 
 export interface EchoDesktopMonitor {
@@ -88,6 +89,7 @@ export interface EchoDesktopDevice {
 	encoders: string[];
 	active_encoder: string | null;
 	audio_active: boolean;
+	session_locked?: boolean;
 	bound_chat_id?: string | null;
 	video_viewers: number;
 	audio_listeners: number;

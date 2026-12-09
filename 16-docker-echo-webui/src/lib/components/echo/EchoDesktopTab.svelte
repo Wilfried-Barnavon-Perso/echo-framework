@@ -69,6 +69,8 @@
 			$chatId &&
 			selectedDevice.bound_chat_id !== $chatId
 	);
+	$: isSessionLocked = Boolean(selectedDevice?.session_locked);
+	$: amberBannerCount = (isSessionLocked ? 1 : 0) + (isBoundToOtherChat && selectedDevice ? 1 : 0);
 
 	$: if (mounted && !deviceId && $echoDesktopDevices.length > 0) {
 		const candidates = $echoDesktopDevices.filter(
@@ -104,6 +106,12 @@
 		liveFps = nextFps >= 24 ? 24 : 12;
 		if (videoWs?.readyState === WebSocket.OPEN) {
 			sendFrameAck(false);
+		}
+	};
+
+	const handleRefreshStream = () => {
+		if (videoWs?.readyState === WebSocket.OPEN) {
+			sendFrameAck(true);
 		}
 	};
 
@@ -452,6 +460,7 @@
 		onSelectMonitor={handleSelectMonitor}
 		onSelectFps={handleSelectFps}
 		onToggleAudio={toggleAudio}
+		onRefresh={handleRefreshStream}
 		onOpenSettings={openDesktopSettings}
 	/>
 
@@ -553,31 +562,42 @@
 		{:else}
 			<NativeDesktop bind:this={native} {send} interactive={isInteractive} hideCursor={isInteractive} />
 
-			{#if isBoundToOtherChat && selectedDevice}
+			{#if amberBannerCount > 0}
 				<div
-					class="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-4"
+					class="pointer-events-none absolute inset-x-0 top-3 z-20 flex flex-col items-center gap-2 px-4"
 				>
-					<div
-						class="pointer-events-auto flex items-center gap-2.5 rounded-lg border border-amber-500/40 bg-amber-950/90 px-3 py-1.5 text-xs text-amber-100 shadow-md backdrop-blur-sm"
-					>
-						<span>{$i18n.t('echo.desktop.bound_other_chat_notice')}</span>
-						<button
-							type="button"
-							disabled={modeBusy}
-							on:click={() => selectedDevice && handleChangeMode(selectedDevice.mode)}
-							class="shrink-0 rounded-md bg-amber-500 px-2.5 py-0.5 text-[11px] font-medium text-gray-950 hover:bg-amber-400 transition disabled:opacity-50"
+					{#if isSessionLocked}
+						<div
+							class="pointer-events-auto flex items-center gap-2.5 rounded-lg border border-amber-500/40 bg-amber-950/90 px-3 py-1.5 text-xs text-amber-100 shadow-md backdrop-blur-sm"
 						>
-							{$i18n.t('echo.desktop.claim_here_btn')}
-						</button>
-					</div>
+							<span>{$i18n.t('echo.desktop.session_locked_notice')}</span>
+						</div>
+					{/if}
+					{#if isBoundToOtherChat && selectedDevice}
+						<div
+							class="pointer-events-auto flex items-center gap-2.5 rounded-lg border border-amber-500/40 bg-amber-950/90 px-3 py-1.5 text-xs text-amber-100 shadow-md backdrop-blur-sm"
+						>
+							<span>{$i18n.t('echo.desktop.bound_other_chat_notice')}</span>
+							<button
+								type="button"
+								disabled={modeBusy}
+								on:click={() => selectedDevice && handleChangeMode(selectedDevice.mode)}
+								class="shrink-0 rounded-md bg-amber-500 px-2.5 py-0.5 text-[11px] font-medium text-gray-950 hover:bg-amber-400 transition disabled:opacity-50"
+							>
+								{$i18n.t('echo.desktop.claim_here_btn')}
+							</button>
+						</div>
+					{/if}
 				</div>
 			{/if}
 
 			{#if streamStatus || streamError}
 				<div
-					class="pointer-events-none absolute inset-x-0 {isBoundToOtherChat
-						? 'top-14'
-						: 'top-3'} z-20 flex justify-center px-4"
+					class="pointer-events-none absolute inset-x-0 {amberBannerCount >= 2
+						? 'top-24'
+						: amberBannerCount === 1
+							? 'top-14'
+							: 'top-3'} z-20 flex justify-center px-4"
 				>
 					<div
 						class="rounded-lg px-3 py-1.5 text-xs font-medium shadow-md backdrop-blur-sm {streamError

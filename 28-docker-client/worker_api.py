@@ -3,7 +3,7 @@
 """
 ================================================================================
 MODULE : ECHO CLIENT WORKER API
-VERSION : 6.29.0.1
+VERSION : 6.41.12.1
 AUTEUR : Wilfried BARNAVON
 DATE MAJ : 2026-11-29
 
@@ -11,6 +11,7 @@ DATE MAJ : 2026-11-29
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.12.1: Extension _TERMINAL_SIGNAL_MAP à 23 touches et support signal_repeat (1..100) sur /api/terminals/<id>/input.
 # 6.29.0.1: Définition de HOME dans le répertoire temporaire de session pour exécution read_only.
 # 6.28.0.1: Création du worker client SSH dédié sur echo-client (mode='ssh', préfixe ssht_, PTY WebSocket /api/terminals et exec OSC 777).
 
@@ -786,10 +787,12 @@ def openapi_spec():
 
 
 _TERMINAL_SIGNAL_MAP = {
-    "ctrl_c": "\x03",
-    "ctrl_d": "\x04",
-    "ctrl_z": "\x1a",
-    "enter": "\r",
+    "ctrl_a": "\x01", "ctrl_c": "\x03", "ctrl_d": "\x04", "ctrl_e": "\x05", "ctrl_l": "\x0c",
+    "ctrl_r": "\x12", "ctrl_u": "\x15", "ctrl_z": "\x1a",
+    "enter": "\r", "tab": "\t", "shift_tab": "\x1b[Z", "esc": "\x1b", "backspace": "\x7f",
+    "up": "\x1b[A", "down": "\x1b[B", "right": "\x1b[C", "left": "\x1b[D",
+    "home": "\x1b[H", "end": "\x1b[F", "page_up": "\x1b[5~", "page_down": "\x1b[6~",
+    "delete": "\x1b[3~", "insert": "\x1b[2~",
 }
 
 
@@ -929,7 +932,11 @@ def post_terminal_input(session_id):
         sig_key = str(sig_name).strip().lower()
         if sig_key not in _TERMINAL_SIGNAL_MAP:
             return jsonify({"status": "error", "error": f"Signal terminal invalide : {sig_key}"}), 400
-        payload_str = (str(raw_input) if raw_input is not None else "") + _TERMINAL_SIGNAL_MAP[sig_key]
+        try:
+            repeat = max(1, min(int(req_json.get("signal_repeat", 1) or 1), 100))
+        except (TypeError, ValueError):
+            repeat = 1
+        payload_str = (str(raw_input) if raw_input is not None else "") + _TERMINAL_SIGNAL_MAP[sig_key] * repeat
     elif raw_input is not None:
         text_input = str(raw_input)
         if append_newline and not text_input.endswith(("\n", "\r")):

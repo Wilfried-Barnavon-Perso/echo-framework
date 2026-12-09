@@ -23,6 +23,7 @@
 	export let onSelectMonitor: ((monitorId: number) => Promise<void> | void) | null = null;
 	export let onSelectFps: ((fps: number) => void) | null = null;
 	export let onToggleAudio: (() => void) | null = null;
+	export let onRefresh: (() => void) | undefined = undefined;
 	export let onOpenSettings: (() => void) | null = null;
 
 	const i18n: Writable<i18nType> = getContext('i18n');
@@ -160,6 +161,17 @@
 			{#if !audioEnabled}
 				<span class="pointer-events-none absolute h-px w-3.5 -rotate-45 bg-current"></span>
 			{/if}
+		</button>
+
+		<button
+			type="button"
+			title={$i18n.t('echo.desktop.refresh_stream')}
+			aria-label={$i18n.t('echo.desktop.refresh_stream')}
+			disabled={!device || !device.online || device.mode === 'local_only'}
+			on:click={() => onRefresh?.()}
+			class="relative inline-flex h-6 w-6 items-center justify-center rounded-md border border-gray-200 dark:border-gray-700 bg-white/80 dark:bg-gray-800/80 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed"
+		>
+			<Icon name="refresh" size={13} />
 		</button>
 
 		<button

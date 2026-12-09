@@ -66,3 +66,54 @@ func TestCodeToVKAndParseKeyCombo(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitTypedText(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  []TypedSegment
+	}{
+		{
+			name:  "crlf",
+			input: "dir\r\n",
+			want:  []TypedSegment{{Text: "dir"}, {Combo: "enter"}},
+		},
+		{
+			name:  "ctrl_c",
+			input: "\x03",
+			want:  []TypedSegment{{Combo: "ctrl+c"}},
+		},
+		{
+			name:  "tab",
+			input: "a\tb",
+			want:  []TypedSegment{{Text: "a"}, {Combo: "tab"}, {Text: "b"}},
+		},
+		{
+			name:  "unicode",
+			input: "é😀",
+			want:  []TypedSegment{{Text: "é😀"}},
+		},
+		{
+			name:  "escape",
+			input: "\x1b",
+			want:  []TypedSegment{{Combo: "escape"}},
+		},
+		{
+			name:  "nul_ignored",
+			input: "\x00x",
+			want:  []TypedSegment{{Text: "x"}},
+		},
+		{
+			name:  "backspace_del_lf",
+			input: "\b\x7f\n",
+			want:  []TypedSegment{{Combo: "backspace"}, {Combo: "backspace"}, {Combo: "enter"}},
+		},
+	}
+
+	for _, tc := range tests {
+		got := SplitTypedText(tc.input)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("%s: SplitTypedText(%q) = %#v, want %#v", tc.name, tc.input, got, tc.want)
+		}
+	}
+}

@@ -4,11 +4,12 @@
 """
 title: ECHO Remote Desktop Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.41.0.1
+version: 6.41.12.1
 description: Composant système interne : ECHO Remote Desktop Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.12.1: Exposition session_locked dans list_desktop_devices et toast warning + avertissement LLM dans observe_desktop si session verrouillée.
 # 6.41.0.1: Retrait encodeur_ui/active_encoder/audio_active de list_desktop_devices, ajout bound_to_this_chat/other et propagation chat_id.
 # 6.39.6.2: Ajout outil direct observe_desktop (i18n echo.tool.desktop.*), correctif user_id/chat_id/lang delegate_desktop_agent et 5 modes.
 # 6.38.2.1: Création de desktop_engine_tool (list_desktop_devices, open_desktop_ui, delegate_desktop_agent).
@@ -110,6 +111,7 @@ class Tools:
             lines.append(
                 f"- **{name}** (`{dev_id}`) : {online_lbl} | mode=`{mode}` | "
                 f"ai_can_observe=`{ai_obs}` | ai_can_control=`{ai_ctrl}` | "
+                f"session_locked=`{bool(dev.get('session_locked'))}` | "
                 f"écrans={len(monitors)}{bound_note}{tok_warn}"
             )
             llm_devices.append({
@@ -120,6 +122,7 @@ class Tools:
                 "mode": mode,
                 "ai_can_observe": ai_obs,
                 "ai_can_control": ai_ctrl,
+                "session_locked": bool(dev.get("session_locked")),
                 "monitor_id": int(dev.get("monitor_id") or 0),
                 "monitors": monitors,
                 "bound_to_this_chat": bound_to_this_chat,
@@ -167,6 +170,19 @@ class Tools:
 
         dev_id = str(dev.get("device_id") or "")
         dev_label = str(dev.get("name") or dev_id)
+        locked = bool(dev.get("session_locked"))
+        if locked and __event_emitter__:
+            warn_fallback = f"⚠️ Session Windows verrouillée sur {dev_label} : l'IA observe l'écran de verrouillage."
+            warn_msg = (
+                echo_i18n.t("echo.tool.desktop.session_locked_warning", lang, device_name=dev_label)
+                if echo_i18n is not None
+                else warn_fallback
+            )
+            if warn_msg == "echo.tool.desktop.session_locked_warning":
+                warn_msg = warn_fallback
+            await EchoEvents(__event_emitter__, None, user_id=uid, chat_id=chat_id).toast(
+                warn_msg, level="warning"
+            )
         if __event_emitter__:
             events = EchoEvents(__event_emitter__, None, user_id=uid, chat_id=chat_id)
             st_msg = (
@@ -221,8 +237,15 @@ class Tools:
             )
 
         trunc_note = " | ⚠️ clip tronqué à 30 MiB" if res.get("truncated_by_size") else ""
+        lock_prefix = (
+            "⚠️ Session Windows verrouillée : l'image montre l'écran de verrouillage Windows, "
+            "pas le bureau. Aucune action motrice n'est possible avant un déverrouillage physique "
+            "par L'Utilisateur.\n\n"
+            if locked
+            else ""
+        )
         header = (
-            f"🎬 **Observation `{dev_label}`** "
+            f"{lock_prefix}🎬 **Observation `{dev_label}`** "
             f"({res.get('duration_sec', 0):.1f}s @ {res.get('fps', 1.0):g} fps, "
             f"audio={'oui' if res.get('audio_included') else 'non'}{trunc_note}) :"
         )

@@ -38,6 +38,8 @@ type mockBackend struct {
 	mu              sync.Mutex
 	releaseCalls    int
 	clickCount      int
+	pressKeyCount   int
+	pressKeyCalls   []string
 	uiInputCalls    int
 	abortCalls      int
 	liveAudioCalls  int
@@ -157,8 +159,10 @@ func (m *mockBackend) TypeText(_ string) error {
 	return err
 }
 
-func (m *mockBackend) PressKey(_ string) error {
+func (m *mockBackend) PressKey(combo string) error {
 	m.mu.Lock()
+	m.pressKeyCount++
+	m.pressKeyCalls = append(m.pressKeyCalls, combo)
 	err := m.inputErr
 	m.mu.Unlock()
 	return err
@@ -1449,5 +1453,269 @@ func TestProtocolClientUIPIBlockedRPC(t *testing.T) {
 	case <-doneServer:
 	case <-time.After(5 * time.Second):
 		t.Fatalf("timeout waiting for UIPI RPC test")
+	}
+}
+
+func TestSessionLockedRejectsMotorRPC(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverErr := make(chan error, 1)
+	doneServer := make(chan struct{})
+
+	backend := &mockBackend{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeAgentControl})
+		var syncAC map[string]any
+		if err := conn.ReadJSON(&syncAC); err != nil {
+			serverErr <- err
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": "lock-click",
+			"action": "click",
+			"params": map[string]any{"x": 100, "y": 100},
+		})
+		var clickRes map[string]any
+		if err := conn.ReadJSON(&clickRes); err != nil {
+			serverErr <- err
+			return
+		}
+		if clickRes["ok"] != false || clickRes["error_code"] != "desktop_session_locked" {
+			t.Errorf("expected desktop_session_locked error, got %+v", clickRes)
+		}
+
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": "lock-wait",
+			"action": "wait",
+			"params": map[string]any{"ms": 1},
+		})
+		var waitRes map[string]any
+		if err := conn.ReadJSON(&waitRes); err != nil {
+			serverErr <- err
+			return
+		}
+		if waitRes["ok"] != true {
+			t.Errorf("expected wait ok=true while session locked, got %+v", waitRes)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", backend)
+	client.lockProbe = func() bool { return true }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-doneServer:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timeout waiting for TestSessionLockedRejectsMotorRPC")
+	}
+}
+
+func TestStateSyncIncludesSessionLocked(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverErr := make(chan error, 1)
+	doneServer := make(chan struct{})
+
+	backend := &mockBackend{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+		if locked, ok := initSync["session_locked"].(bool); !ok || !locked {
+			t.Errorf("expected initial state_sync session_locked == true, got %+v", initSync)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", backend)
+	client.lockProbe = func() bool { return true }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-doneServer:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timeout waiting for TestStateSyncIncludesSessionLocked")
+	}
+}
+
+func TestModeTransitionForcesKeyframe(t *testing.T) {
+	backend := &mockBackend{}
+	vs := &videoCtrlState{ackWakeCh: make(chan struct{}, 1)}
+	client := &Client{
+		backend: backend,
+		mode:    config.ModeLocalOnly,
+		video:   vs,
+	}
+
+	prev := client.applyModeTransition(config.ModeUserView, "remote")
+	if prev != config.ModeLocalOnly {
+		t.Fatalf("expected prevMode %s, got %s", config.ModeLocalOnly, prev)
+	}
+	vs.mu.Lock()
+	forced := vs.forceKey
+	vs.mu.Unlock()
+	if !forced {
+		t.Fatalf("expected video.forceKey == true after transition to %s", config.ModeUserView)
+	}
+}
+
+func TestPressKeyRepeat(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverErr := make(chan error, 1)
+	doneServer := make(chan struct{})
+
+	backend := &mockBackend{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		defer close(doneServer)
+
+		var hello map[string]any
+		if err := conn.ReadJSON(&hello); err != nil {
+			serverErr <- err
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "ready", "device_id": "d1", "mode": config.ModeLocalOnly, "monitor_id": 1})
+
+		var initSync map[string]any
+		if err := conn.ReadJSON(&initSync); err != nil {
+			serverErr <- err
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{"type": "set_mode", "mode": config.ModeAgentControl})
+		var syncAC map[string]any
+		if err := conn.ReadJSON(&syncAC); err != nil {
+			serverErr <- err
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": "pk-3",
+			"action": "press_key",
+			"params": map[string]any{"combo": "Tab", "repeat": 3},
+		})
+		var res3 map[string]any
+		if err := conn.ReadJSON(&res3); err != nil {
+			serverErr <- err
+			return
+		}
+		if res3["ok"] != true {
+			t.Errorf("expected ok=true for repeat=3, got %+v", res3)
+		}
+		backend.mu.Lock()
+		c3 := backend.pressKeyCount
+		backend.mu.Unlock()
+		if c3 != 3 {
+			t.Errorf("expected 3 PressKey calls, got %d", c3)
+		}
+
+		_ = conn.WriteJSON(map[string]any{
+			"type":   "rpc_req",
+			"req_id": "pk-999",
+			"action": "press_key",
+			"params": map[string]any{"combo": "Tab", "repeat": 999},
+		})
+		var res999 map[string]any
+		if err := conn.ReadJSON(&res999); err != nil {
+			serverErr <- err
+			return
+		}
+		if res999["ok"] != true {
+			t.Errorf("expected ok=true for repeat=999, got %+v", res999)
+		}
+		result999, _ := res999["result"].(map[string]any)
+		if rep, ok := result999["repeat"].(float64); !ok || int(rep) != 50 {
+			t.Errorf("expected clamped repeat=50 in reply, got %+v", res999)
+		}
+		backend.mu.Lock()
+		cTotal := backend.pressKeyCount
+		backend.mu.Unlock()
+		if cTotal != 53 {
+			t.Errorf("expected 53 total PressKey calls (3+50), got %d", cTotal)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(credentials.StoredCredentials{
+		WSURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Token: "ecd_v1.u1.d1.tok",
+	}, "", backend)
+	client.lockProbe = func() bool { return false }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go client.Run(ctx)
+
+	select {
+	case err := <-serverErr:
+		t.Fatalf("server error: %v", err)
+	case <-doneServer:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timeout waiting for TestPressKeyRepeat")
 	}
 }

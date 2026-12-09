@@ -12,7 +12,7 @@ Contraintes architecturales :
 
 ## 2. Cartographie des Fichiers et Algorithmes
 
-### `worker_api.py` (v6.29.0.1)
+### `worker_api.py` (v6.41.12.1)
 Serveur hybride ASGI/WSGI (`Starlette` + `WSGIMiddleware(Flask)` via `uvicorn`) exposé sur le port **5000**, consommant les constantes SSOT `echo_constants` depuis `/app/echo_libs` (repli relatif `../14-owui-libs` hors conteneur) avec repli local `TERMINAL_SESSION_PREFIX_SSH = "ssht_"`.
 - **Authentification SSH Éphémère (`_prepare_ssh_auth`, `_normalize_ssh_private_key`)** : Valide `host`/`user` (`_SSH_IDENT_RE`) et `port` (`1..65535`), écrit `id_key` et `id_key-cert.pub` en `0600` et configure `UserKnownHostsFile={ssh_tmp_dir}/known_hosts` avec `StrictHostKeyChecking=accept-new` dans `/tmp/echo_ssh_term_*`, et injecte le mot de passe ou la passphrase via `sshpass -e` et `env["SSHPASS"]` (`spawn_env["HOME"]` pointant sur le répertoire temporaire de session `self._ssh_tmp_dir` pour l'exécution sous `read_only: true`).
 - **`TerminalSession` & `TerminalSessionManager`** :
@@ -23,7 +23,7 @@ Serveur hybride ASGI/WSGI (`Starlette` + `WSGIMiddleware(Flask)` via `uvicorn`) 
   - `GET /health` $\rightarrow$ `{"status": "ok"}`.
   - `GET /api/config` $\rightarrow$ `{"features": {"terminal": True, "desktop": False}}`.
   - `GET /openapi.json` $\rightarrow$ spécification OpenAPI `3.1.0` (`title: "ECHO Client Worker"`, `version: "6.28.0.1"`).
-  - `GET /api/terminals`, `POST /api/terminals` (rejette `mode != "ssh"` en HTTP `400`, exige `ssh_config`), `GET /api/terminals/{session_id}`, `GET /api/terminals/{session_id}/buffer`, `POST /api/terminals/{session_id}/input`, `PATCH /api/terminals/{session_id}/lock`, `DELETE /api/terminals/{session_id}`.
+  - `GET /api/terminals`, `POST /api/terminals` (rejette `mode != "ssh"` en HTTP `400`, exige `ssh_config`), `GET /api/terminals/{session_id}`, `GET /api/terminals/{session_id}/buffer`, `POST /api/terminals/{session_id}/input` (23 signaux `_TERMINAL_SIGNAL_MAP` + `signal_repeat` `1..100`), `PATCH /api/terminals/{session_id}/lock`, `DELETE /api/terminals/{session_id}`.
   - `POST /api/terminals/{session_id}/exec` (ASGI non-bloquant avec sentinelle OSC 777 `\033]777;echo_done;{token};%d\007`).
   - `WS /api/terminals/{session_id}` (protocole JSON `auth`/`chat`/`resize`/`ping`/`activity`/`ack` + trames `output` avec curseur et streaming binaire via `threading.Condition`).
 

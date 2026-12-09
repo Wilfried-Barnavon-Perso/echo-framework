@@ -3,16 +3,16 @@
 """
 title: ECHO Code Executor
 author: Wilfried BARNAVON
-version: 6.38.1.1
+version: 6.41.12.1
 description: Composant système interne : ECHO Code Executor (Python, Node.js, Bash & Terminaux Local/SSH).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.41.12.1: Extension de manage_terminal(action='write') à 23 touches signal_key, ajout de signal_repeat (1..100) et garde caret.
 # 6.38.1.1: Propagation de ui_lang vers _open_and_broadcast_terminal et worker_open_terminal.
 # 6.37.0.1: Internationalisation echo_i18n des statuts code_executor et manage_terminal.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code PAS sur code_executor/control/manage_terminal.
 # 6.26.2.1: Distinction explicite active_count vs sessions récemment terminées dans manage_terminal(action='list').
-# 6.26.0.1: Consommation SSOT de TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC (900s), TERMINAL_MAX_EXEC_TIMEOUT_SEC (3600s), TERMINAL_DEFAULT_READ_LINES (100) et TERMINAL_DEFAULT_WAIT_MS (400ms) dans manage_terminal.
 
 # ECHO CONFIG NAME : ECHO Code Sandbox
 
@@ -692,7 +692,8 @@ class Tools:
         session_id: Optional[str] = None,
         name: Optional[str] = None,
         command: Optional[str] = None,
-        signal_key: Optional[Literal["ctrl_c", "ctrl_d", "ctrl_z", "enter"]] = None,
+        signal_key: Optional[Literal["ctrl_a", "ctrl_c", "ctrl_d", "ctrl_e", "ctrl_l", "ctrl_r", "ctrl_u", "ctrl_z", "enter", "tab", "shift_tab", "esc", "backspace", "up", "down", "right", "left", "home", "end", "page_up", "page_down", "delete", "insert"]] = None,
+        signal_repeat: int = 1,
         append_newline: bool = True,
         tail_lines: int = TERMINAL_DEFAULT_READ_LINES,
         wait_ms: int = TERMINAL_DEFAULT_WAIT_MS,
@@ -1117,12 +1118,35 @@ class Tools:
                     text="❌ Les paramètres 'session_id' et ('command' ou 'signal_key') sont obligatoires pour action='write'.",
                     status={"status": "error", "error_code": "invalid_arguments"},
                 )
+            if isinstance(signal_repeat, bool):
+                return wrap_tool_output(
+                    text="❌ Le paramètre 'signal_repeat' doit être un entier entre 1 et 100.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            try:
+                repeat_val = int(signal_repeat)
+            except (TypeError, ValueError):
+                return wrap_tool_output(
+                    text="❌ Le paramètre 'signal_repeat' doit être un entier entre 1 et 100.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            if not (1 <= repeat_val <= 100):
+                return wrap_tool_output(
+                    text="❌ Le paramètre 'signal_repeat' doit être compris entre 1 et 100.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            if command and re.fullmatch(r"\^[A-Za-z@\[\\\]^_?]", command.strip()):
+                return wrap_tool_output(
+                    text="❌ Notation caret interdite dans command : utiliser signal_key (ex: '^C' → 'ctrl_c', '^M' → 'enter', '^[' → 'esc', '^D' → 'ctrl_d', '^Z' → 'ctrl_z', '^L' → 'ctrl_l').",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
             res = await worker_write_terminal(
                 clean_sid,
                 input_text=command,
                 actor="agent",
                 append_newline=append_newline,
                 signal=signal_key,
+                signal_repeat=repeat_val,
                 wait_ms=wait_ms,
             )
             if res.get("error_code") == "terminal_locked":
