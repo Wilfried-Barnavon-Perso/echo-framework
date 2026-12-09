@@ -138,7 +138,7 @@
 			{/each}
 		</div>
 
-		{#if device?.online && (device.mode === 'agent_view' || device.mode === 'agent_control')}
+		{#if device?.online && device.mode === 'agent_control'}
 			<button
 				type="button"
 				disabled={modeBusy}

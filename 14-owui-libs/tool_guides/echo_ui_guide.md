@@ -1,7 +1,7 @@
 ---
 domain_id: echo_ui_guide
-version: 6.41.1.1
-updated_at: 2026-12-08
+version: 6.42.3.1
+updated_at: 2026-12-09
 name: Guide de l'Interface Utilisateur ECHO-UI (Navigation, Canaux, Vannes, Onglets & Réglages)
 description: Parcours pas-à-pas dans l'interface ECHO-UI (barre latérale, canaux multi-utilisateurs, Vannes, filtres, commandes slash, onglets latéraux, Espace de travail, Coffre, Réglages et Authentification LLM) pour guider directement L'Utilisateur.
 tools: []
@@ -97,7 +97,7 @@ Pour afficher le chat et un outil côte à côte, glisser un onglet vers un bord
 - **`Applications`** :
   - Affiche les applications web interactives sandboxées, avec pastille **`Actif`** / **`Arrêté`**, bouton de rechargement et fermeture.
 - **`Bureau distant`** :
-  - Affiche le flux vidéo du poste Windows appairé (ou le panneau de veille **`Local Only`** lorsqu'aucune diffusion n'est autorisée), le sélecteur d'écran, le sélecteur des **5 modes canoniques** (**`Local Only`**, **`User View`**, **`Agent View`**, **`User Control`**, **`Agent Control`**), le bouton rapide **`Reprendre la main`** (affiché lorsque Le Modèle observe ou pilote afin de basculer immédiatement vers **`User View`**), un bandeau indiquant si l'accès IA est actuellement lié à une autre conversation avec le bouton **`Utiliser ici`** permettant d'y transférer le bail exclusif, et le bouton d'écoute audio locale du navigateur (strictement distinct de l'écoute IA). Tout changement de mode depuis ECHO-UI déclenche une notification Windows sur le poste et tout changement effectué depuis le poste affiche un toast dans ECHO-UI ; le raccourci Windows **`Ctrl+Alt+Shift+P`** met immédiatement l'agent en Pause (déconnexion complète ; seul L'Utilisateur physiquement sur le PC peut reconnecter depuis le Tray Windows).
+  - Affiche le flux vidéo du poste Windows appairé (ou le panneau de veille **`Local Only`** lorsqu'aucune diffusion n'est autorisée), le sélecteur d'écran, le sélecteur des **5 modes canoniques** (**`Local Only`**, **`User View`**, **`Agent View`**, **`User Control`**, **`Agent Control`**), le bouton rapide **`Reprendre la main`** (affiché lorsque Le Modèle pilote en **`Agent Control`** afin de basculer immédiatement vers **`User View`**), un bandeau indiquant si l'accès IA est actuellement lié à une autre conversation avec le bouton **`Utiliser ici`** permettant d'y transférer le bail exclusif, et le bouton d'écoute audio locale du navigateur (strictement distinct de l'écoute IA). Tout changement de mode depuis ECHO-UI déclenche une notification Windows sur le poste et tout changement effectué depuis le poste affiche un toast dans ECHO-UI ; le raccourci Windows **`Ctrl+Alt+Shift+P`** met immédiatement l'agent en Pause (déconnexion complète ; seul L'Utilisateur physiquement sur le PC peut reconnecter depuis le Tray Windows).
 - **`Terminal`** (menu **`+`** → **`Nouveau terminal local`** / **`Terminal SSH · <compte>`** / **`Nouveau terminal SSH…`** / **`Configurer un hôte SSH…`**) & Verrou IA :
   - **Prérequis & Quotas** : conversation enregistrée obligatoire (sans conversation active enregistrée, le message **`Démarrez d'abord une conversation pour ouvrir un terminal`** s'affiche ; sauvegarder d'abord une Conversation temporaire) ; plafond de **2 terminaux locaux** et **8 terminaux SSH** par conversation.
   - **Ouverture & État initial du verrou** : **`Nouveau terminal local`** (**`Terminal local`**) s'ouvre déverrouillé (**`🔓 Agent autorisé`**) ; **`Terminal SSH · <compte>`** (**`SSH · <compte>`**, ou **`Nouveau terminal SSH…`** / **`Configurer un hôte SSH…`**) s'ouvre systématiquement verrouillé en **`🔒 Lecture seule`** (bouton ambre en haut à droite de l'en-tête du **`Terminal`**).
