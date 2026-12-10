@@ -42,8 +42,6 @@
 	let cursor = 0;
 	let outputEnd: number | null = null;
 	let outputPending = Promise.resolve();
-	let outputBatch = outputPending;
-	let outputBatchBytes = 0;
 	let reconnectTimer: ReturnType<typeof setTimeout>;
 	let reconnectDelay = 1000;
 	let reconnecting = false;
@@ -169,8 +167,8 @@
 					const data = new Uint8Array(event.data);
 					const end = outputEnd;
 					outputEnd = null;
-					// Let xterm batch parsing instead of scheduling a timer for every chunk.
-					outputPending = outputBatch.then(
+					// Serialize chunk writes so ws.onclose awaits every prior frame before appending status.
+					outputPending = outputPending.then(
 						() =>
 							new Promise<void>((resolve) => {
 								if (!term || destroyed) {
@@ -192,11 +190,6 @@
 								});
 							})
 					);
-					outputBatchBytes += data.byteLength;
-					if (outputBatchBytes >= 64 * 1024) {
-						outputBatch = outputPending;
-						outputBatchBytes = 0;
-					}
 				} else write(event.data);
 			};
 			ws.onclose = async (event) => {
@@ -212,7 +205,7 @@
 				if (event.code === 1000 || event.code === 4004) {
 					reconnecting = false;
 					onClosed();
-					write(`\r\n\x1b[90m[${$i18n.t('echo.terminal_ui.closed')}]\x1b[0m\r\n`);
+					write(`\x1b[999B\r\n\x1b[90m[${$i18n.t('echo.terminal_ui.closed')}]\x1b[0m\r\n`);
 					return;
 				}
 				reconnecting = true;
