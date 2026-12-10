@@ -3,18 +3,18 @@
 """
 ================================================================================
 MODULE : ECHO MCP BROKER
-VERSION : 6.26.12.1
+VERSION : 6.43.3.1
 AUTEUR : Wilfried BARNAVON & ECHO Team
-DATE MAJ : 2026-11-29
+DATE MAJ : 2026-12-10
 ===============================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.3.1: Retrait user_required_instructions de SERVICE_SCHEMAS et pointeur setup_guide='mcp_connectors_setup' sur AuthRequiredError.  # noqa: E501
 # 6.26.12.1: Orientation user_required_instructions (jobs_omnisearch, ssh) vers 'Espace de travail → Coffre & Identité'.  # noqa: E501
 # 6.26.8.1: Compatibilité duale MCP 1.x/2.x (stateless_http, json_response et désactivation DNS rebinding Host echo-mcp-broker).  # noqa: E501
 # 6.26.7.1: Retrait carte academic de SERVICE_SCHEMAS (8 services), kv_list sur MCP, args CLI et dé-jargonisation UI n8n.  # noqa: E501
 # 6.26.5.1: Refonte SERVICE_SCHEMAS Contrat C1 (9 services, optional_only, secret, n8n_workflows, sans LINKEDIN_COOKIE).
-# 6.25.2.1: Positionnement de 'description' (Rôle du serveur) en tête des champs de SERVICE_SCHEMAS['ssh'].
 import base64
 import json
 import logging
@@ -84,12 +84,6 @@ SERVICE_SCHEMAS = {
         "optional_only": True,
         "native_tools": ["search_french_company", "check_bodacc_announcements"],
         "account_default": "default",
-        "user_required_instructions": (
-            "La recherche d'entreprises (recherche-entreprises.api.gouv.fr) et la consultation des annonces "
-            "légales BODACC (bodacc-datadila.opendatasoft.com) fonctionnent nativement en Open Data sans "
-            "aucune clé API. Les champs pappers_key et sirene_key sont strictement optionnels pour enrichir "
-            "ou prioriser les requêtes via Pappers ou l'API INSEE Sirene."
-        ),
         "fields": [
             {
                 "id": "pappers_key",
@@ -115,25 +109,6 @@ SERVICE_SCHEMAS = {
         "optional_only": True,
         "native_tools": ["search_jobs", "get_job_details"],
         "account_default": "default",
-        "user_required_instructions": (
-            "DIRECTIVES DE CONFIGURATION DU SERVICE JOBS OMNISEARCH :\n"
-            "LinkedIn, Welcome to the Jungle et l'APEC fonctionnent nativement sans clé. "
-            "Les identifiants ci-dessous (France Travail, rotation Algolia WTTJ, DataDome APEC) sont "
-            "strictement optionnels.\n\n"
-            "1. FRANCE TRAVAIL (FRANCETRAVAIL.IO) :\n"
-            "   1. Se rendre sur https://francetravail.io/ et se connecter (compte développeur gratuit).\n"
-            "   2. Dans 'Mes applications', créer une application et associer le package 'Offres d'emploi v2'.\n"
-            "   3. Consigner dans 'Espace de travail → Coffre & Identité' pour le service 'jobs_omnisearch' :\n"
-            "      - 'FRANCE_TRAVAIL_CLIENT_ID' : Votre Client ID\n"
-            "      - 'FRANCE_TRAVAIL_CLIENT_SECRET' : Votre Client Secret\n\n"
-            "2. WELCOME TO THE JUNGLE (WTTJ) :\n"
-            "   - Pleinement opérationnel nativement via la clé publique Algolia intégrée.\n"
-            "   - En cas de rotation d'index, renseigner optionnellement 'WTTJ_ALGOLIA_API_KEY'.\n\n"
-            "3. APEC :\n"
-            "   - Les offres cadres de l'APEC sont automatiquement indexées dans le flux France Travail.\n"
-            "   - En direct, apec.fr applique un défi anti-bot (DataDome). "
-            "Pour débloquer l'accès direct, enregistrer optionnellement le cookie sous 'APEC_DATADOME_COOKIE'."
-        ),
         "fields": [
             {
                 "id": "FRANCE_TRAVAIL_CLIENT_ID",
@@ -175,46 +150,6 @@ SERVICE_SCHEMAS = {
         "command": "workspace-mcp",
         "optional_only": False,
         "account_default": "default",
-        "user_required_instructions": (
-            "DIRECTIVES IMPÉRATIVES D'AUTHENTIFICATION GOOGLE WORKSPACE :\n"
-            "1. PROSCRIPTION LOCALE : Le Modèle a l'INTERDICTION STRICTE de proposer ou d'afficher "
-            "des URLs de redirection locales (ex: http://localhost:8001/oauth2callback). "
-            "L'infrastructure opère dans un conteneur headless isolé inaccessible depuis le navigateur "
-            "de l'Utilisateur.\n"
-            "2. PRÉREQUIS GOOGLE CLOUD CONSOLE (SI PREMIÈRE CONFIGURATION) :\n"
-            "   a. L'Utilisateur DOIT créer un projet sur Google Cloud Console et activer les APIs requises "
-            "(Calendar, Gmail, Drive, Google People API [Contacts], Sheets, Docs, Slides, Tasks).\n"
-            "   b. Dans 'Identifiants', créer un ID client OAuth de type 'Application Web' et déclarer "
-            "impérativement l'URI de redirection autorisée : https://developers.google.com/oauthplayground\n"
-            "3. PÉRENNITÉ DU JETON (ANTI-EXPIRATION 7 JOURS) :\n"
-            "   Dans Google Cloud Console > 'Écran de consentement OAuth' (Google Auth Platform > Audience), "
-            "l'Utilisateur DOIT basculer le statut de publication de 'Testing' (Test) à 'In production' "
-            "(En production). Sans cette action, Google invalide déterministement "
-            "le Refresh Token tous les 7 jours (erreur invalid_grant).\n"
-            "4. GÉNÉRATION / RÉGÉNÉRATION DU REFRESH TOKEN (OAuth Playground) :\n"
-            "   a. L'Utilisateur DOIT accéder à https://developers.google.com/oauthplayground\n"
-            "   b. Ouvrir les paramètres (icône engrenage en haut à droite), cocher 'Use your own OAuth credentials' "
-            "et renseigner le 'OAuth Client ID' et le 'OAuth Client secret'.\n"
-            "   c. Dans 'Step 1 - Select & authorize APIs' > champ 'Input your own scopes', coller la liste "
-            "exhaustive suivante :\n"
-            "      openid https://www.googleapis.com/auth/userinfo.profile "
-            "https://www.googleapis.com/auth/userinfo.email "
-            "https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/drive "
-            "https://www.googleapis.com/auth/gmail.modify "
-            "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/contacts "
-            "https://www.googleapis.com/auth/spreadsheets "
-            "https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/presentations "
-            "https://www.googleapis.com/auth/tasks\n"
-            "   d. Cliquer sur 'Authorize APIs' et valider l'accès avec le compte Google cible.\n"
-            "   e. Dans 'Step 2 - Exchange authorization code for tokens', cliquer sur "
-            "'Exchange authorization code for tokens' et copier la valeur de 'Refresh token'.\n"
-            "5. CONSIGNATION DANS L'IDENTITY VAULT :\n"
-            "   Les 4 clés exactes suivantes DOIVENT être enregistrées dans l'Identity Vault sous le service "
-            "'google_workspace' (ou mettre à jour 'GOOGLE_OAUTH_REFRESH_TOKEN' s'il s'agit d'un simple "
-            "renouvellement) : "
-            "'USER_GOOGLE_EMAIL', 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', "
-            "'GOOGLE_OAUTH_REFRESH_TOKEN'."
-        ),
         "fields": [
             {
                 "id": "USER_GOOGLE_EMAIL",
@@ -256,28 +191,6 @@ SERVICE_SCHEMAS = {
         "command": "microsoft-mcp",
         "optional_only": False,
         "account_default": "default",
-        "user_required_instructions": (
-            "Le Modèle DOIT guider l'Utilisateur pour configurer Microsoft 365 si les identifiants "
-            "sont manquants ou invalides : "
-            "1. Demander à l'Utilisateur de créer une application sur le portail Azure (Entra ID) avec la "
-            "plateforme 'Application mobile et de bureau' (Redirect URI natif) et d'ajouter les permissions "
-            "Microsoft Graph déléguées requises : "
-            "Mail.ReadWrite, Mail.Send, Calendars.ReadWrite, User.Read, Files.ReadWrite.All, offline_access "
-            "(et optionnellement Contacts.ReadWrite si l'accès au carnet d'adresses Outlook est souhaité). "
-            "2. L'Utilisateur doit enregistrer dans l'Identity Vault pour le service 'microsoft_365' "
-            "les deux clés exactes suivantes : "
-            "'MICROSOFT_MCP_CLIENT_ID' (Client ID / Application ID Azure) et 'MICROSOFT_MCP_TENANT_ID' "
-            "(Tenant ID, ex: 'consumers' pour les comptes personnels @outlook/@hotmail, ou l'ID d'annuaire "
-            "de l'organisation). "
-            "3. Une fois les clés renseignées dans le Vault, le Modèle DOIT appeler la fonction "
-            "'authenticate_account' du MCP Microsoft. "
-            "4. Le Modèle DOIT restituer à l'Utilisateur l'URL de vérification ainsi que le 'User Code' "
-            "fournis par le MCP, et inviter l'Utilisateur à valider la connexion. "
-            "5. Après confirmation de l'Utilisateur, le Modèle DOIT appeler la fonction "
-            "'complete_authentication' avec un objet d'arguments vide {} "
-            "(le cache Device Flow étant persisté automatiquement par le Broker) "
-            "pour clore l'authentification MSAL."
-        ),
         "fields": [
             {
                 "id": "MICROSOFT_MCP_CLIENT_ID",
@@ -307,11 +220,6 @@ SERVICE_SCHEMAS = {
         "modal_hint": (
             "Demandez à ECHO dans le chat les valeurs à saisir pour le serveur MCP souhaité "
             "(ne lui communiquez jamais vos clés secrètes)."
-        ),
-        "user_required_instructions": (
-            "Renseigner l'URL HTTP/HTTPS complète du serveur MCP distant ainsi que son protocole de transport "
-            "('sse' ou 'streamable_http'). Le endpoint doit être joignable directement depuis le conteneur "
-            "réseau echo-mcp-broker. Les en-têtes d'authentification (ex: Bearer token) sont fournis en objet JSON."
         ),
         "fields": [
             {
@@ -371,12 +279,6 @@ SERVICE_SCHEMAS = {
             "Demandez à ECHO dans le chat les valeurs à saisir pour le serveur MCP souhaité "
             "(ne lui communiquez jamais vos clés secrètes)."
         ),
-        "user_required_instructions": (
-            "Les serveurs MCP Stdio s'exécutent de façon isolée dans le conteneur echo-mcp-broker "
-            "(via npx Node 22 ou uvx Python), sans accès au disque local Windows de l'Utilisateur. "
-            "Renseigner le champ 'args' sous forme de tableau JSON strict et 'env' (optionnel) sous forme "
-            "d'objet JSON de variables d'environnement."
-        ),
         "fields": [
             {
                 "id": "description",
@@ -428,15 +330,6 @@ SERVICE_SCHEMAS = {
         "account_placeholder": "ex: vps-prod, nas-local",
         "account_default": "",
         "validation_rule": "ssh_auth",
-        "user_required_instructions": (
-            "Pour ouvrir un terminal SSH ou autoriser l'Agent à administrer un serveur via SSH (manage_terminal), "
-            "L'Utilisateur DOIT saisir ses identifiants de manière sécurisée dans "
-            "'Espace de travail → Coffre & Identité' sous le service 'Serveurs SSH Distants' ('ssh'), "
-            "avec un alias de compte explicite (ex: 'vps-prod', 'nas-local'). "
-            "Renseigner 'description', 'host', 'user', ainsi que 'password' (ou passphrase) "
-            "et/ou 'private_key' (et 'certificate' OpenSSH optionnel). "
-            "Ne jamais transmettre de secrets en clair dans le chat (MPSI)."
-        ),
         "fields": [
             {
                 "id": "description",
@@ -511,11 +404,6 @@ SERVICE_SCHEMAS = {
         "modal_hint": (
             "ECHO sélectionne automatiquement ce secret grâce à son rôle lors de la "
             "création d'un workflow, sans jamais voir sa valeur."
-        ),
-        "user_required_instructions": (
-            "Le moteur n8n interne est déjà authentifié automatiquement. Ce service sert uniquement à stocker "
-            "les clés d'API et tokens tiers injectés de façon sécurisée dans les workflows via les macros "
-            "__ECHO_SECRET_<NOM>__."
         ),
         "fields": [
             {
@@ -600,14 +488,12 @@ app.add_middleware(WebUIUserMiddleware)
 def _build_broker_exception_response(exc: Exception, service_name: str = "") -> JSONResponse:
     if isinstance(exc, AuthRequiredError):
         logger.warning(f"Erreur de prérequis Proxy MCP : {exc}")
-        schema_def = SERVICE_SCHEMAS.get(service_name, {})
-        instructions = schema_def.get("user_required_instructions", "")
         return JSONResponse({
             "status": "error",
             "source": "auth_required",
             "service": service_name,
             "message": str(exc),
-            "user_required_instructions": instructions,
+            "setup_guide": "mcp_connectors_setup",
         }, status_code=400)
 
     if isinstance(exc, ValueError):

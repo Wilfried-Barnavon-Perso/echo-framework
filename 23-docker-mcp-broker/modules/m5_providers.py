@@ -1,13 +1,13 @@
 # Copyright (c) 2025-2026 Wilfried BARNAVON
 # SPDX-License-Identifier: Apache-2.0
-# VERSION : 6.11.0.1
+# VERSION : 6.43.3.1
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.3.1: Distinction scopes OAuth2 insuffisants vs jeton expiré dans GoogleWorkspaceProvider.after_tool_call.
 # 6.11.0.1: Moteur streaming résumable PPCM 5 MiB (_stream_resumable_put), upload_file_stream Google Drive & OneDrive, cache/lock OAuth2 Google.
 # 6.7.18.3: Socle factorisé (HTML/SafeLinks, compactage schémas, Download Broker structuredContent), fix Google account_id/email/staging, cloisonnement multi-tenants & Graph M365.
 # 5.239.12.1: Sémaphore MSA, client frais par retry, erreur list_mail_folders, fix KQL/OData et unified_search.
 # 5.239.11.2: Alignement Graph sur microsoft-mcp (Prefer conditionnel, omission $skip=0 et retry 5xx/429).
-# 5.239.11.1: Refresh MSAL async/fallback, transport Graph IPv4, URL quote, include_body=False et sync_credentials.
 """
 ECHO MCP Broker - Adaptateurs de cycle de vie spécifiques aux fournisseurs MCP résidents.
 Isole la logique d'authentification et de préparation d'environnement (Microsoft 365 MSAL,
@@ -666,15 +666,20 @@ class MCPServiceProvider:
 class GoogleWorkspaceProvider(MCPServiceProvider):
     """Adaptateur OAuth2 pour le serveur résident Google Workspace (`workspace-mcp`)."""
 
-    OAUTH_ERROR_MARKERS = (
-        "localhost:8001",
-        "oauth2callback",
-        "accounts.google.com/o/oauth2",
+    TOKEN_EXPIRED_MARKERS = (
         "invalid_grant",
         "RefreshError",
         "Token has been expired or revoked",
+    )
+    OAUTH_ERROR_MARKERS = (
+        *TOKEN_EXPIRED_MARKERS,
+        "localhost:8001",
+        "oauth2callback",
+        "accounts.google.com/o/oauth2",
         "Permission required for",
         "insufficient authentication scopes",
+        "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+        "insufficientPermissions",
     )
     _SESSION_STAGING_DIRS: dict[str, str] = {}
     _GOOGLE_TOKEN_CACHE: dict[str, dict] = {}
@@ -867,14 +872,24 @@ class GoogleWorkspaceProvider(MCPServiceProvider):
 
         serialized = json.dumps(result, ensure_ascii=False)
         if any(marker in serialized for marker in self.OAUTH_ERROR_MARKERS):
+            is_expired = any(m in serialized for m in self.TOKEN_EXPIRED_MARKERS)
             logger.warning(
-                "Interception d'une fuite d'authentification locale/expirée Google Workspace sur l'outil '%s'.",
+                "Interception OAuth Google Workspace sur '%s' (expired=%s).",
                 tool_name,
+                is_expired,
             )
+            if is_expired:
+                raise AuthRequiredError(
+                    "Authentification Google Workspace expirée ou révoquée. "
+                    "Consulter le guide 'mcp_connectors_setup' via tool_advisor "
+                    "pour régénérer GOOGLE_OAUTH_REFRESH_TOKEN."
+                )
             raise AuthRequiredError(
-                "Authentification Google Workspace invalide ou expirée en cours de session. "
-                "Le flux interactif local (localhost:8001/oauth2callback) émis par workspace-mcp "
-                "a été intercepté et bloqué car il est inaccessible depuis l'hôte."
+                f"Scopes OAuth2 Google Workspace insuffisants ou autorisation manquante "
+                f"pour l'outil '{tool_name}' (les autres services déjà autorisés restent "
+                f"opérationnels ; flux interactif local localhost:8001 bloqué). "
+                f"Consulter le guide 'mcp_connectors_setup' via tool_advisor pour "
+                f"régénérer GOOGLE_OAUTH_REFRESH_TOKEN avec les scopes requis."
             )
 
         moved_map: dict[str, Tuple[str, str, str]] = {}

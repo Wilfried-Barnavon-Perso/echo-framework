@@ -1,7 +1,7 @@
 ---
 domain_id: identity_and_api_mcp
-version: 6.37.0.1
-updated_at: 2026-12-07
+version: 6.43.3.1
+updated_at: 2026-12-10
 name: Coffre-Fort d'Identités (Identity Vault), Client API HTTP & Protocole MCP
 description: Découverte et gestion des secrets/comptes chiffrés (Identity Vault), requêtes HTTP universelles (call_api), instanciation/exécution sur les serveurs MCP et stratégies par service.
 tools: [list_identities_services, list_identities, manage_identity, call_api, list_mcp_functions, call_mcp_function, upload_file_to_drive]
@@ -23,7 +23,7 @@ L'Identity Vault centralise les identifiants d'API, secrets d'orchestration N8N,
 1. **Étape 1 — Découvrir les Services (`list_identities_services`)** :
    - Le Modèle **DOIT IMPÉRATIVEMENT** appeler `list_identities_services(category_filter="all")` avant d'interroger `list_identities`.
    - `category_filter` : `"all"`, `"mcp_native"`, `"mcp_resident"`, `"mcp_ephemeral"`, `"mcp_remote"`, `"orchestration"`, `"uncategorized"`.
-   - **Retour** : Restitue les `services_disponibles_via_mcp_broker` (incluant `n8n_workflows` sous `"orchestration"` et les éventuelles `user_required_instructions`) ainsi que la liste des `services_avec_identites_configurees`.
+   - **Retour** : Restitue les `services_disponibles_via_mcp_broker` (incluant `n8n_workflows` sous `"orchestration"`) ainsi que la liste des `services_avec_identites_configurees`.
 2. **Étape 2 — Lister les Comptes d'un Service (`list_identities`)** :
    - `list_identities(service="...")` : Le paramètre `service` est **strictement obligatoire** (ex: `"n8n_workflows"`, `"ssh"`, `"microsoft_365"`, `"google_workspace"`, `"remote_mcp"`, `"stdio_mcp"`). Retourne les `account_id` associés à ce service ainsi que leur `"description"`.
 
@@ -47,7 +47,7 @@ L'Identity Vault centralise les identifiants d'API, secrets d'orchestration N8N,
   - **Serveurs SSH Distants (`orchestration`, `service="ssh"`)** :
     - Clés : `"host"`, `"user"`, `"description"` (et `"port"` optionnel, défaut `"22"`).
     - `"password"`, `"private_key"` et le champ optionnel `"certificate"` (certificat public OpenSSH `*-cert.pub`, nécessitant `"private_key"`) DOIVENT être saisis par L'Utilisateur dans **`Espace de travail → Coffre & Identité → Serveurs SSH Distants`**, puis utilisés via `manage_terminal(action="open"|"exec", mode="ssh", account_id=...)` (ouvert en **`🔒 Lecture seule`** par défaut).
-  - **Instructions Spécifiques** : Si `list_identities_services` retourne des `user_required_instructions` pour le service visé, Le Modèle **DOIT** suivre scrupuleusement ces instructions (en appliquant la posture MPSI §1.0).
+  - **Configuration & Authentification MCP (`mcp_connectors_setup`)** : Pour toute configuration initiale d'un connecteur MCP (Google Workspace OAuth2, Microsoft 365 Entra ID, Jobs, Corporate, Remote/Stdio MCP) ou dès qu'un appel MCP retourne `setup_guide="mcp_connectors_setup"` ou une erreur d'authentification/scope, Le Modèle **DOIT** consulter `tool_advisor(target_tools="mcp_connectors_setup")` avant de guider L'Utilisateur (en appliquant la posture MPSI §1.0).
 
 ---
 
@@ -119,7 +119,7 @@ L'outil MCP route dynamiquement les requêtes vers les serveurs (`mcp_native`, `
 - **Autres Capacités & Support Universel MSA / Entra ID** : Agenda (`list_events`, `search_events`, `create_event`, `respond_event`), OneDrive (`list_files`, `search_files`, `create_file`, `update_file`, `delete_file` — Le Modèle DOIT utiliser `upload_file_to_drive(service="microsoft_365", ...)` pour pousser tout fichier local ECHO vers OneDrive, création et mise à jour via `overwrite_file_id`) et recherche transversale (`unified_search`). `unified_search`, `search_files` et `search_events` fonctionnent nativement sur comptes personnels MSA (`@live.fr`/`@outlook.com`) comme Entra ID. Le scope délégué optionnel `Contacts.ReadWrite` est requis sur l'application Azure si l'accès à `list_contacts`/`search_contacts` est utilisé.
 
 ### 3.2 Google Workspace (`google_workspace`)
-- **Configuration Vault** : Clés requises dans **`Espace de travail → Coffre & Identité → Google Workspace MCP (Résident)`** : `USER_GOOGLE_EMAIL`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REFRESH_TOKEN` (écran de consentement GCP sur *"In production"*). Si `user_google_email` est omis dans les arguments d'un outil, il est auto-injecté depuis `USER_GOOGLE_EMAIL` du Vault.
+- **Configuration Vault & OAuth2** : Clés requises dans **`Espace de travail → Coffre & Identité → Google Workspace MCP (Résident)`** : `USER_GOOGLE_EMAIL`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REFRESH_TOKEN` (si `user_google_email` est omis dans les arguments d'un outil, il est auto-injecté depuis `USER_GOOGLE_EMAIL`). Pour la création/régénération OAuth2 (Google Auth Platform, statut *"In production"*, 12 APIs GCP, scopes complets, interrupteur Apps Script `usersettings` et restriction Google Workspace pour Google Chat), Le Modèle **DOIT** consulter `tool_advisor(target_tools="mcp_connectors_setup")`.
 - **Syntaxe de Recherche Gmail & Drive** :
   - Gmail (`q`) : Syntaxe native Google (ex: `q="from:recrutement@societe.com has:attachment after:2026/01/01"`).
   - Drive : Opérateurs standard Google Drive (`name contains 'CV' and mimeType = 'application/pdf'`).
@@ -136,7 +136,7 @@ L'outil MCP route dynamiquement les requêtes vers les serveurs (`mcp_native`, `
     - `manage_contact` : `action="create"` (avec `given_name`, `family_name`, `email`, `phone`), `action="update"` (avec `contact_id` et champs modifiés), ou `action="delete"` (`contact_id`).
     - `manage_contact_group` : `action="create"` (avec `name`), `action="update"` (avec `group_id`, `name`), `action="delete"` (`group_id`), ou `action="modify_members"` (avec `group_id`, `resource_names_to_add`/`resource_names_to_remove`).
     - `manage_contacts_batch` : Opérations par lots avec `action="create"` (`contacts=[...]`), `action="update"` (`updates=[...]`), ou `action="delete"` (`contact_ids=[...]`).
-- **Outils Disponibles** : Gmail (`list_messages`, `get_message`, `send_message`), Drive (`search_drive_files`, `list_drive_items`, `get_drive_file_content`, `get_drive_file_download_url`, `create_drive_folder`, `create_drive_file`, `update_drive_file`, `import_to_google_doc`, `import_to_google_sheets`, `import_to_google_slides`, `manage_drive_access` — Le Modèle DOIT utiliser `upload_file_to_drive(service="google_workspace", ...)` avec `convert_to_native=True` optionnel pour pousser tout fichier local ECHO vers Google Drive), Calendar (`list_calendars`, `get_events`, `create_event`), Contacts (`list_contacts`, `list_contact_groups`, `get_contact`, `get_contact_group`, `manage_contact`, `manage_contact_group`, `manage_contacts_batch`), Docs, Sheets, Tasks.
+- **Outils Disponibles (12 services `workspace-mcp==2.10.0`)** : Gmail (messages, fils, pièces jointes, libellés, filtres), Drive (`search_drive_files`, `list_drive_items`, `get_drive_file_content`, `get_drive_file_download_url`, `create_drive_folder`, `create_drive_file`, `update_drive_file`, `import_to_google_doc`, `import_to_google_sheets`, `import_to_google_slides`, `manage_drive_access` — Le Modèle **DOIT** utiliser `upload_file_to_drive(service="google_workspace", ...)` avec `convert_to_native=True` optionnel pour pousser tout fichier local ECHO vers Google Drive), Calendar (`list_calendars`, `get_events`, `manage_event`, `manage_calendar`), Contacts (`list_contacts`, `list_contact_groups`, `get_contact`, `get_contact_group`, `manage_contact`, `manage_contact_group`, `manage_contacts_batch`), Docs (contenu, édition, commentaires), Sheets, Slides (`create_presentation`, `get_presentation`, `batch_update_presentation`, `render_page_to_image`), Tasks, Chat (`list_spaces`, `get_messages`, `send_message`, `search_messages`, `download_chat_attachment` — comptes Google Workspace uniquement), Forms (`create_form`, `get_form`, `list_form_responses`, `batch_update_form`), Apps Script (`get_script_project`, `manage_script_project`, `manage_script_content`, `run_script_function`, `manage_script_trigger`), Custom Search (`search_custom` optionnel — préférer `search_web` natif).
 
 ### 3.3 Agrégateur d'Emploi (`jobs_omnisearch`)
 - **Outils disponibles** : `search_jobs` et `get_job_details`.

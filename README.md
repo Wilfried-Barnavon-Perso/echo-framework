@@ -3,11 +3,11 @@
 <div align="center">
   <img src="docs/logo-echo-full.png" alt="ECHO Framework Logo" width="350">
   
-  # 🧠 ECHO Framework v6.43.3
+  # 🧠 ECHO Framework v6.43.4
   
   **The Sovereign Intelligence Orchestrator**
   
-  [![Version](https://img.shields.io/badge/version-6.43.3-8b5cf6.svg)](#)
+  [![Version](https://img.shields.io/badge/version-6.43.4-8b5cf6.svg)](#)
   [![Open WebUI](https://img.shields.io/badge/Powered%20by-Open%20WebUI-4CAF50.svg)](#)
   [![Gemini](https://img.shields.io/badge/AI-Google%20Gemini-F9AB00.svg)](#)
   [![License](https://img.shields.io/badge/license-Apache%202.0-purple.svg)](#)
@@ -75,7 +75,7 @@ ECHO acts as a **Kernel**: it enforces methodological discipline and execution d
   - **Browser Worker**: Asynchronous autonomous web browsing powered by Playwright with Zero-DOM-Trace architecture, off-DOM visual cursor overlay, anti-bot evasion, and precision visual targeting.
   - **ECHO Remote Desktop (Windows 11)**: Sovereign Go desktop agent with embedded `ffmpeg`, real-time H.264/Opus streaming, 5 granular human-controlled modes (`Local Only` → `Agent Control`), and 100% RAM stateless fMP4 audiovisual observation (`observe_desktop` / `delegate_desktop_agent`).
   - **Visual Studio, Supervised Imaging, ECHO Codex & Delphi V2**: In-memory self-verified 2D/3D interactive visualizations, creation studio, multi-image blending and iterative supervised image editing (`generate_image`), integrated CodeMirror 6 editor spanning **5 spaces** (`main`, `plans`, `generated`, `sandbox`, `files`) with **AI-assisted editing and Diff pre-validation**, virtualized hex viewer, live multimedia preview (Markdown, HTML, SVG, PDF, images with mobile pinch-zoom, instant copy and export), read-only cross-conversation lookup, **clickable Codex links** directly inside AI replies, parallelized **Delphi V2** multi-agent roundtables (`consult_council` with tool access, unanimous early consensus, and multi-round continuity), and multi-tier **Phalanxes** (`consult_phalanx` with hierarchical delegation, `handoff` relays, and sandbox isolation) backed by the `Skills` manager.
-  - **Window Manager (`EchoWM`), HUD, Subagents & Tool Advisor**: Multi-chat and multi-browser window manager with strict owner isolation, real-time sliced subagent tracking (`Subagents`), **Calendar**, recurring **Automations**, and **Inbox**, **Context Gauge & Cloud Quotas (5h / Weekly)** with turn-1 differential tracking and compaction counter, plus an **Operational Tool Advisor (`tool_advisor`)** backed by **13 specialized manuals** (including unified cross-conversation access `ui_conversations.md` and `remote_desktop.md`) covering a streamlined arsenal of **92 tools** across **20 modules**.
+  - **Window Manager (`EchoWM`), HUD, Subagents & Tool Advisor**: Multi-chat and multi-browser window manager with strict owner isolation, real-time sliced subagent tracking (`Subagents`), **Calendar**, recurring **Automations**, and **Inbox**, **Context Gauge & Cloud Quotas (5h / Weekly)** with turn-1 differential tracking and compaction counter, plus an **Operational Tool Advisor (`tool_advisor`)** backed by **14 specialized manuals** (including unified cross-conversation access `ui_conversations.md` and `remote_desktop.md`) covering a streamlined arsenal of **92 tools** across **20 modules**.
 
 ---
 

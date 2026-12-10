@@ -3,11 +3,11 @@
 <div align="center">
   <img src="docs/logo-echo-full.png" alt="ECHO Framework Logo" width="350">
   
-  # 🧠 ECHO Framework v6.43.3
+  # 🧠 ECHO Framework v6.43.4
   
   **The Sovereign Intelligence Orchestrator**
   
-  [![Version](https://img.shields.io/badge/version-6.43.3-8b5cf6.svg)](#)
+  [![Version](https://img.shields.io/badge/version-6.43.4-8b5cf6.svg)](#)
   [![Open WebUI](https://img.shields.io/badge/Powered%20by-Open%20WebUI-4CAF50.svg)](#)
   [![Gemini](https://img.shields.io/badge/AI-Google%20Gemini-F9AB00.svg)](#)
   [![License](https://img.shields.io/badge/license-Apache%202.0-purple.svg)](#)
@@ -75,7 +75,7 @@ ECHO agit comme un **Kernel** : il impose ses règles méthodologiques et son d�
   - **Browser Worker** : Navigation web autonome asynchrone propulsée par Playwright avec architecture Zéro-Trace DOM, curseur incrusté hors-DOM, contournement anti-bot et ciblage visuel de précision.
   - **ECHO Remote Desktop (Windows 11)** : Agent Go souverain avec `ffmpeg` embarqué, streaming temps réel H.264/Opus, 5 modes granulaires contrôlés par l'humain (`Local Only` → `Agent Control`) et observation audiovisuelle fMP4 sans état 100 % RAM (`observe_desktop` / `delegate_desktop_agent`).
   - **Studio Visuel, Imagerie Supervisée, ECHO Codex & Delphi V2** : Génération de visualisations interactives 2D/3D auto-vérifiées en mémoire vive, studio de création, fusion multi-images et retouche itérative d'images supervisées (`generate_image`), éditeur de code intégré (CodeMirror 6) sur **5 espaces** (`main`, `plans`, `generated`, `sandbox`, `files`) avec **édition assistée par IA et pré-validation Diff**, visionneuse hexadécimale virtualisée, prévisualisation multimédia en direct (Markdown, HTML, SVG, PDF, images avec zoom tactile mobile, copie et export instantanés), consultation inter-conversations en lecture seule, **liens Codex cliquables** directement dans les réponses de l'IA, tables rondes multi-agents parallélisées **Delphi V2** (`consult_council` avec outils autorisés, arrêt anticipé unanime et continuité multi-séances) et **Phalanges multi-niveaux** (`consult_phalanx` avec délégation hiérarchique, relais `handoff` et isolation sandbox) adossées au gestionnaire de compétences (`Skills`).
-  - **Window Manager (`EchoWM`), HUD, Sous-agents & Conseiller d'Outils** : Gestionnaire de fenêtres multi-chats et multi-navigateurs avec isolation stricte par propriétaire, suivi temps réel en tranches des sous-agents (`Sous-agents`), **Calendrier**, **Automatisations** récurrentes et **Boîte de réception**, **Jauge Contextuelle & Quotas Cloud (5h / Semaine)** avec suivi différentiel dès le premier tour et compteur de compaction, et **Expert-Conseil Opérationnel (`tool_advisor`)** adossé à **13 manuels spécialisés** (incluant l'accès unifié inter-conversations `ui_conversations.md` et `remote_desktop.md`) après consolidation de l'arsenal à **92 outils** répartis dans **20 modules**.
+  - **Window Manager (`EchoWM`), HUD, Sous-agents & Conseiller d'Outils** : Gestionnaire de fenêtres multi-chats et multi-navigateurs avec isolation stricte par propriétaire, suivi temps réel en tranches des sous-agents (`Sous-agents`), **Calendrier**, **Automatisations** récurrentes et **Boîte de réception**, **Jauge Contextuelle & Quotas Cloud (5h / Semaine)** avec suivi différentiel dès le premier tour et compteur de compaction, et **Expert-Conseil Opérationnel (`tool_advisor`)** adossé à **14 manuels spécialisés** (incluant l'accès unifié inter-conversations `ui_conversations.md` et `remote_desktop.md`) après consolidation de l'arsenal à **92 outils** répartis dans **20 modules**.
 
 ---
 

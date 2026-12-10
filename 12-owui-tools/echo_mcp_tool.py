@@ -3,16 +3,16 @@
 """
 title: ECHO Universal MCP Tool
 author: ECHO
-version: 6.37.0.1
+version: 6.43.3.1
 description: Outil universel d'interrogation et d'exécution sur l'infrastructure MCP via routage dynamique.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.3.1: Propagation de setup_guide dans _build_error_dict vers tool_advisor.
 # 6.37.0.1: Internationalisation echo_i18n des statuts list_mcp_functions, call_mcp_function et upload_file_to_drive.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et _wrap_mcp_error avec error_code sur les 3 outils MCP.
 # 6.26.8.1: En-tête Accept StreamableHTTP + déballage JSON-RPC 2.0 sur /mcp et désactivation du fallback compte unique sur stdio_mcp/remote_mcp hors 'default'.  # noqa: E501
 # 6.26.7.1: Garde explicite anti-ambiguïté multi-comptes dans _fetch_credentials (refus LIMIT 1 silencieux si >1 comptes sans account_id).  # noqa: E501
-# 6.26.5.1: Ajout _get_service_schema, FALLBACK_NATIVE_TOOLS, filtrage allowed_tool_names et garde native_tools.
 import os
 import sys
 import json
@@ -266,6 +266,8 @@ class Tools:
         }
         if isinstance(data, dict) and data.get("user_required_instructions"):
             err_out["user_required_instructions"] = data["user_required_instructions"]
+        if isinstance(data, dict) and data.get("setup_guide"):
+            err_out["setup_guide"] = data["setup_guide"]
         return err_out
 
     @staticmethod
