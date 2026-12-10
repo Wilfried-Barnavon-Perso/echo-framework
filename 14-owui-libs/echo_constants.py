@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.42.4.2
+version: 6.43.5.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.5.1: Ajout du mode AUTO (API_SERVICE_TIER_DEFAULT="AUTO", API_SERVICE_TIER_AUTO_CASCADE, get_api_service_tier_cascade) avec départ FLEX.
+# 6.43.4.1: Constantes SSOT staging MCP (MCP_STAGE_*, MCP_INLINE_MAX_FILE_BYTES, MCP_FILE_REF_PREFIX_*, MCP_STAGE_TICKET_PREFIX).
 # 6.42.4.2: Ajout des constantes Windows PTY ConPTY (TERMINAL_SESSION_PREFIX_WINDOWS, TERMINAL_MAX_WINDOWS_PER_CHAT, TERMINAL_WINDOWS_IDLE_TTL_SEC, DESKTOP_WS_CHAN_TERMINAL = 0x04).
 # 6.42.4.1: Ajout du 6e mode DESKTOP_MODE_REMOTE_CONSOLE, DESKTOP_TERMINAL_ALLOWED_MODES et de l'action clipboard_read dans DESKTOP_MUTATING_ACTIONS.
 # 6.41.6.2: Plafonnement de maxOutputTokens à 32768 pour MODEL_IMAGE_GEN (gemini-3.1-flash-image).
-# 6.41.6.1: Passage de ECHO_DESKTOP_ACT_THINKING_LEVEL de "low" à "medium" pour renforcer l'analyse visuelle post-action Desktop.
-# 6.40.1.2: Ajout de ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES (SSOT élagage inlineData sous-agents) et aliasing DESKTOP_PRUNE_KEEP_TAIL_MESSAGES.
 
 import os
 import json
@@ -251,18 +251,33 @@ GOOGLE_API_KEY_REGEX     = r"(?:AIza|AQ\.)[0-9A-Za-z_-]{35,}"
 GOOGLE_API_KEY_PATTERN   = GOOGLE_API_KEY_REGEX
 
 # --- PRIORITÉ API (serviceTier Code Assist v1internal & AI Studio v1beta) ---
-API_SERVICE_TIER_DEFAULT = "FLEX"
+API_SERVICE_TIER_DEFAULT = "AUTO"
 API_SERVICE_TIER_SETTING_KEY = "api_service_tier"
-API_SERVICE_TIER_LITERAL = Literal["FLEX", "STANDARD", "PRIORITY"]
+API_SERVICE_TIER_LITERAL = Literal["AUTO", "FLEX", "STANDARD", "PRIORITY"]
+API_SERVICE_TIER_AUTO_CASCADE = ("FLEX", "STANDARD", "PRIORITY")
 ECHO_API_SERVICE_TIERS = {
     "FLEX":     ("SERVICE_TIER_FLEX", "flex"),
     "PRIORITY": ("SERVICE_TIER_PRIORITY", "priority"),
 }
 
 
+def get_api_service_tier_cascade(tier: Optional[str]) -> tuple[str, ...]:
+    """Retourne la séquence ordonnée des paliers serviceTier à tenter pour un mode donné."""
+    normalized = tier or API_SERVICE_TIER_DEFAULT
+    if normalized == "AUTO":
+        return API_SERVICE_TIER_AUTO_CASCADE
+    if normalized in ("FLEX", "STANDARD", "PRIORITY"):
+        return (normalized,)
+    return API_SERVICE_TIER_AUTO_CASCADE if API_SERVICE_TIER_DEFAULT == "AUTO" else (API_SERVICE_TIER_DEFAULT,)
+
+
 def resolve_api_service_tier(tier: Optional[str], *, is_agy: bool) -> Optional[str]:
-    """Retourne la valeur protocolaire serviceTier (CA ou AI Studio), ou None pour STANDARD."""
-    pair = ECHO_API_SERVICE_TIERS.get(tier or "")
+    """Retourne la valeur protocolaire serviceTier (CA ou AI Studio), ou None pour STANDARD.
+
+    En mode AUTO, résout le palier initial (API_SERVICE_TIER_AUTO_CASCADE[0], soit FLEX).
+    """
+    effective_tier = API_SERVICE_TIER_AUTO_CASCADE[0] if tier == "AUTO" else (tier or "")
+    pair = ECHO_API_SERVICE_TIERS.get(effective_tier)
     return (pair[0] if is_agy else pair[1]) if pair else None
 
 # --- TIMING (certifiés par logs natifs IDE) ---
@@ -1982,6 +1997,17 @@ def sniff_audio_mime_type(data: bytes) -> str:
 
 # Plafond strict 4 Go aligné BunkerWeb
 ECHO_MAX_FILE_UPLOAD_SIZE_MB: int = 4096
+
+# MCP Broker : staging éphémère de fichiers pour call_mcp_function & streaming /upload_drive
+MCP_STAGE_CHUNK_BYTES: int = 262144                                          # 256 KiB
+MCP_STAGE_MAX_FILE_BYTES: int = ECHO_MAX_FILE_UPLOAD_SIZE_MB * 1024 * 1024   # 4 Go (aligné SSOT upload)
+MCP_STAGE_MIN_FREE_DISK_BYTES: int = 1024 * 1024 * 1024                      # 1 Go libre minimum sur /tmp
+MCP_INLINE_MAX_FILE_BYTES: int = 20 * 1024 * 1024                            # 20 Mo brut (anti-OOM JSON-RPC)
+MCP_STAGE_TTL_SEC: int = 600                                                 # 10 min TTL orphelins
+MCP_FILE_REF_PREFIX_PATH: str = "echo-file://"
+MCP_FILE_REF_PREFIX_B64: str = "echo-file-b64://"
+MCP_FILE_REF_PREFIX_TEXT: str = "echo-file-text://"
+MCP_STAGE_TICKET_PREFIX: str = "echo-stage://"
 
 # Compaction contextuelle v2 & Fenêtrage UI
 ECHO_COMPACTION_CHECKPOINT_VERSION: int = 2

@@ -1,6 +1,6 @@
 ---
 domain_id: identity_and_api_mcp
-version: 6.43.3.1
+version: 6.43.4.1
 updated_at: 2026-12-10
 name: Coffre-Fort d'Identités (Identity Vault), Client API HTTP & Protocole MCP
 description: Découverte et gestion des secrets/comptes chiffrés (Identity Vault), requêtes HTTP universelles (call_api), instanciation/exécution sur les serveurs MCP et stratégies par service.
@@ -62,6 +62,11 @@ L'outil MCP route dynamiquement les requêtes vers les serveurs (`mcp_native`, `
    - Si le statut retourné indique qu'une configuration est requise, Le Modèle DOIT configurer d'abord les identifiants du service via `manage_identity` ou guider vers **`Espace de travail → Coffre & Identité`**.
 2. **Appel d'une Fonction (`call_mcp_function`)** :
    - `call_mcp_function(service="...", function_name="...", arguments={...}, account_id=None)` : Exécute la méthode `function_name` sur le serveur `service` avec le dictionnaire `arguments` (`account_id` sélectionne le compte dans l'Identity Vault sans être transmis dans `arguments`, avec la même exigence d'appel préalable à `list_identities(service=...)` et passage explicite de `account_id`). Toute fonction non autorisée par la politique du serveur est rejetée avec `error_code="function_not_allowed"`.
+   - **Transmission de Fichiers ECHO dans `arguments` (`echo-file://`)** : Pour transmettre un fichier local ECHO (domaines `main`, `plans`, `generated`, `sandbox`, `files`, `browserviews`, `file_id` 8 hexadécimaux ou URN `codex:...`) à toute fonction MCP à n'importe quelle profondeur JSON (`str`, `list`, `dict` imbriqué ex. `attachments=[{"path": "echo-file://..."}]`), Le Modèle **DOIT** choisir le préfixe adapté au schéma de la fonction cible (inspecté via `list_mcp_functions`) :
+     - `echo-file://<ref>` : injecte un chemin local stagé dans le Broker (jusqu'à **4 Go**, purgé immédiatement après l'appel ; réservé aux serveurs `google_workspace`, `microsoft_365` et `stdio_mcp`).
+     - `echo-file-b64://<ref>` : injecte le contenu encodé en Base64 hors contexte LLM (plafonné à **20 Mo** brut ; compatible `remote_mcp`).
+     - `echo-file-text://<ref>` : injecte le contenu texte UTF-8 brut hors contexte LLM (plafonné à **20 Mo** brut ; compatible `remote_mcp`).
+     - Pour déposer un fichier sur **Google Drive ou OneDrive**, Le Modèle **DOIT** continuer à utiliser en priorité **`upload_file_to_drive`** (streaming direct zéro-disque jusqu'à 4 Go avec `convert_to_native`).
 3. **Envoi Sécurisé de Fichiers Locaux vers le Cloud (`upload_file_to_drive`)** :
    - `upload_file_to_drive(service, file_ref, workspace=None, remote_folder_id=None, remote_filename=None, overwrite_file_id=None, convert_to_native=False, conflict_behavior="replace", account_id=None)` :
      - `service` : `"google_workspace"` ou `"microsoft_365"`.

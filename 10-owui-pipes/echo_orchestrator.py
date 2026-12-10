@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.39.5.1
+version: 6.43.5.1
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.5.1: Mise à jour du descriptif Pipe.UserValves.API_PRIORITY pour exposer le mode par défaut AUTO.
 # 6.39.5.1: Garde multipart dans prepare_context lors de l'injection de sys_events_to_inject (préservation des parts image_url en liste).
 # 6.38.1.1: Exposition de thinking="boost" sur cible boostable depuis MODEL_ZEPHYR (target_model requis) et retour canonique boost_at_max.
 # 6.38.0.1: Renommage adapt_cognition(target_model, thinking, transition_plan) avec docstring PAS, suppression raison et cumul boost+escalade.
 # 6.37.0.2: Garde d'introspection inspect.signature sur EchoGeminiClient.stream avant transmission de lang=lang (rétrocompatibilité mocks/callers).
-# 6.37.0.1: Internationalisation echo_i18n (lang via resolve_backend_lang, Pipe.pipe, prepare_context, StreamProcessor).
 
 
 # ==============================================================================
@@ -1084,7 +1084,7 @@ class Pipe:
         ENABLE_PAID_CREDITS: bool = Field(default=False, description="Autoriser les crédits Google One AI (OAuth2).")
         API_PRIORITY: API_SERVICE_TIER_LITERAL = Field(
             default=API_SERVICE_TIER_DEFAULT,
-            description="Priorité API : FLEX (hors pic), STANDARD (normal), PRIORITY (haute priorité)."
+            description="Priorité API : AUTO (FLEX -> STANDARD -> PRIORITY sur 503), FLEX (hors pic), STANDARD (normal), PRIORITY (haute priorité)."
         )
         MAX_CASCADE_ATTEMPTS: int = Field(default=5, ge=3, le=10, description="Cascades maximales par tour.")
         ECHO_AUTO_CONTINUE_MAX: int = Field(default=2, ge=1, le=10, description="Relances max sur interruption (MAX_TOKENS).")

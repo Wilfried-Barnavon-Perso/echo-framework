@@ -1340,7 +1340,7 @@
   "echo.owui.echo_mcp_tool.name": "ECHO - Strumento MCP universale",
   "echo.owui.echo_orchestrator.description": "ECHO - Orchestratore",
   "echo.owui.echo_orchestrator.name": "Écho",
-  "echo.owui.echo_orchestrator.user_valves.API_PRIORITY.description": "Priorità API: FLEX (fuori picco), STANDARD (normale), PRIORITY (alta priorità).",
+  "echo.owui.echo_orchestrator.user_valves.API_PRIORITY.description": "Priorità API: AUTO (FLEX -> STANDARD -> PRIORITY su 503), FLEX (fuori picco), STANDARD (normale), PRIORITY (alta priorità).",
   "echo.owui.echo_orchestrator.user_valves.API_PRIORITY.title": "Priorità API",
   "echo.owui.echo_orchestrator.user_valves.COGNITIVE_MODE.description": "Modalità: AUTO (dinamica) o MANUAL (fissa).",
   "echo.owui.echo_orchestrator.user_valves.COGNITIVE_MODE.title": "Modalità cognitiva",

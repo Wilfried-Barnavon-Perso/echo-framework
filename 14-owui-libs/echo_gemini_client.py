@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Gemini Client
 author: Wilfried BARNAVON
-version: 6.37.0.2
+version: 6.43.5.2
 description: Client API LLM principal.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.5.2: Factorisation de call/stream via _RetryController, cascade serviceTier AUTO sur 503 (FLEX->STANDARD->PRIORITY) et garde _read_user_service_tier.
 # 6.37.0.2: Journalisation HTTP 400 structurée (call/stream) et arrêt immédiat sur FatalAPIError dans call_cascade.
 # 6.37.0.1: Internationalisation echo_i18n de describe_empty_llm_response et des statuts/toasts/yields call, stream, call_cascade.
 # 6.34.0.2: Repli sur API_SERVICE_TIER_DEFAULT dans _prepare_request_context lorsque api_service_tier est absent de identity.db.
 # 6.34.0.1: Injection factorisée de serviceTier (Code Assist & AI Studio) dans _prepare_request_context depuis identity.db (api_service_tier).
-# 6.33.1.1: Ajout du paramètre override_thinking à call_cascade avec filtrage des valeurs nominales pour préserver les surcharges explicites sur clamping et repli.
 import copy
 import re
 import time
@@ -26,7 +26,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import httpx
 import pybase64 as base64
-from typing import Any, AsyncGenerator, Dict, List, Literal, Optional, Type, Union
+from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, List, Literal, Optional, Type, Union
 from pydantic import BaseModel
 from echo_auth import EchoAuth
 import echo_i18n
@@ -35,7 +35,7 @@ from echo_state_manager import EchoStateManager
 from echo_http import _get_global_client, FatalAPIError
 from echo_core import clamp_model, split_thought_process
 from echo_protocol import get_ca_model_id, build_ca_generation_config, normalize_generation_config, normalize_response_schema
-from echo_constants import API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_SETTING_KEY, AUTH_METHOD_OAUTH2, COLLECTION_SESSION_RAG, ECHO_AGY_USER_AGENT, ECHO_AISTUDIO_API_CLIENT, ECHO_API_KEY_RETRIES, ECHO_API_MAX_RETRIES, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN, ECHO_GLOBAL_TENANT_PROJECT_ID, ECHO_LLM_CALL_TIMEOUT, ECHO_LLM_STREAM_TIMEOUT, ECHO_MODELS_REGISTRY, ECHO_QDRANT_URL, ECHO_RETRY_BASE_DELAY, ECHO_RETRY_JITTER_MAX, ECHO_RETRY_JITTER_MIN, ECHO_RETRY_MULTIPLIER, ECHO_RETRY_SERVER_MAX_WAIT_SEC, ECHO_SAFETY_SETTINGS, ECHO_USER_AGENT, EMBEDDING_DIM, GOOGLE_API_BASE_URL, GOOGLE_OAUTH_TOKEN_LIFETIME, build_httpx_timeout, format_google_diag_headers, get_descending_cascade, get_generation_config, parse_model_thinking_spec, resolve_api_service_tier
+from echo_constants import API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_SETTING_KEY, AUTH_METHOD_OAUTH2, COLLECTION_SESSION_RAG, ECHO_AGY_USER_AGENT, ECHO_AISTUDIO_API_CLIENT, ECHO_API_KEY_RETRIES, ECHO_API_MAX_RETRIES, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN, ECHO_GLOBAL_TENANT_PROJECT_ID, ECHO_LLM_CALL_TIMEOUT, ECHO_LLM_STREAM_TIMEOUT, ECHO_MODELS_REGISTRY, ECHO_QDRANT_URL, ECHO_RETRY_BASE_DELAY, ECHO_RETRY_JITTER_MAX, ECHO_RETRY_JITTER_MIN, ECHO_RETRY_MULTIPLIER, ECHO_RETRY_SERVER_MAX_WAIT_SEC, ECHO_SAFETY_SETTINGS, ECHO_USER_AGENT, EMBEDDING_DIM, GOOGLE_API_BASE_URL, GOOGLE_OAUTH_TOKEN_LIFETIME, build_httpx_timeout, format_google_diag_headers, get_api_service_tier_cascade, get_descending_cascade, get_generation_config, parse_model_thinking_spec, resolve_api_service_tier
 
 _SESSION_RAG_ENSURED_BASES: set[str] = set()
 _SESSION_RAG_INDEX_FIELDS: tuple[str, ...] = ("user_id", "chat_id", "source_id", "message_id")
@@ -107,6 +107,220 @@ def describe_empty_llm_response(
         "raw_message": "",
         "summary": echo_i18n.t("echo.lib.gemini.empty_response", lang),
     }
+
+
+def _read_user_service_tier(state_mgr: Any) -> str:
+    """Lit le palier API configuré depuis state_mgr en tolérant les stubs sans get_setting."""
+    get_setting_fn = getattr(state_mgr, "get_setting", None)
+    return (get_setting_fn(API_SERVICE_TIER_SETTING_KEY) if callable(get_setting_fn) else None) or API_SERVICE_TIER_DEFAULT
+
+
+class _RetryController:
+    """Machine à états de résilience partagée entre EchoGeminiClient.call et EchoGeminiClient.stream."""
+
+    def __init__(
+        self,
+        *,
+        auth_providers: List[Dict],
+        state_mgr: EchoStateManager,
+        raw_tier: Optional[str],
+        max_retries: int,
+        threshold: int,
+        eff_lang: str,
+        mode_label: str,
+    ) -> None:
+        self.auth_providers = auth_providers
+        self.state_mgr = state_mgr
+        self.tier_cascade = get_api_service_tier_cascade(raw_tier)
+        self.tier_idx = 0
+        self.max_retries = max_retries
+        self.threshold = threshold
+        self.eff_lang = eff_lang
+        self.mode_label = mode_label
+        self.active_idx = 0
+        self.attempt = 0
+        self.current_delay = ECHO_RETRY_BASE_DELAY
+        self.current_url_idx, self.base_url = state_mgr.get_agy_endpoint()
+        self.tried_urls = {self.current_url_idx}
+
+    @property
+    def provider(self) -> Dict:
+        return self.auth_providers[self.active_idx]
+
+    @property
+    def current_tier(self) -> str:
+        return self.tier_cascade[self.tier_idx]
+
+    @property
+    def current_limit(self) -> int:
+        return self.max_retries if self.provider.get("type") == AUTH_METHOD_OAUTH2 else self.threshold
+
+    def switch_provider(self) -> bool:
+        if self.active_idx < len(self.auth_providers) - 1:
+            self.active_idx += 1
+            self.tried_urls = {self.current_url_idx}
+            self.attempt = 0
+            self.current_delay = ECHO_RETRY_BASE_DELAY
+            self.tier_idx = 0
+            return True
+        return False
+
+    def try_escalate_tier(self, headers: Any) -> bool:
+        if self.tier_idx + 1 < len(self.tier_cascade):
+            prev_tier = self.current_tier
+            self.tier_idx += 1
+            diag = EchoGeminiClient._format_google_diag_headers(headers)
+            print(
+                f"[ECHO-TIER] ({self.mode_label}) Surcharge 503 sur {prev_tier} -> bascule vers {self.current_tier}{diag}",
+                flush=True,
+            )
+            return True
+        return False
+
+    def try_failover_agy_endpoint(self, reason_log: str) -> bool:
+        if self.provider.get("type") == AUTH_METHOD_OAUTH2:
+            reset_time = (
+                datetime.now(timezone.utc) + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)
+            ).isoformat()
+            self.state_mgr.lock_agy_endpoint(self.current_url_idx, reset_time)
+            new_idx, new_url = self.state_mgr.get_agy_endpoint()
+            if new_idx != self.current_url_idx and new_idx not in self.tried_urls:
+                self.current_url_idx = new_idx
+                self.base_url = new_url
+                self.tried_urls.add(new_idx)
+                print(reason_log, flush=True)
+                return True
+        return False
+
+    async def handle_http_error(
+        self,
+        status_code: int,
+        headers: Any,
+        read_body: Callable[[], Awaitable[str]],
+        target_model: str,
+        events: Optional[EchoEvents],
+    ) -> bool:
+        diag = EchoGeminiClient._format_google_diag_headers(headers)
+
+        # --- FAIL-FAST SUR ERREUR SYNTAXE ---
+        if status_code == 400:
+            body_text = await read_body()
+            stream_suffix = " Stream" if self.mode_label == "Stream" else ""
+            print(
+                f"[ECHO-HTTP] Erreur 400{stream_suffix} (Bad Request){diag} (model={target_model}): {body_text[:1500]}",
+                flush=True,
+            )
+            raise FatalAPIError(f"Erreur 400 (Bad Request) - Payload rejeté par l'API{diag}: {body_text}")
+
+        # --- BASCULEMENT IMMÉDIAT (DROITS/DISPO) ---
+        if status_code in (401, 403, 404):
+            prev_provider_type = self.provider.get("type")
+            if self.switch_provider():
+                print(
+                    f"[ECHO-RETRY] ({self.mode_label}) Modèle indisponible/401 sur {prev_provider_type}{diag}. Bascule provider...",
+                    flush=True,
+                )
+                return True
+
+        if status_code in (420, 429, 500, 503):
+            # 1. --- ESCALADE DE PALIER serviceTier SUR 503 ---
+            if status_code == 503 and self.try_escalate_tier(headers):
+                return True
+
+            # 2. --- FAST-FAILOVER INTRA-RETRY (OAuth2 uniquement) ---
+            if self.try_failover_agy_endpoint(
+                f"[ECHO-RETRY] ({self.mode_label}) Surcharge ({status_code}). Verrouillage endpoint et bascule immédiate...{diag}"
+            ):
+                return True
+
+            # 3. --- BACKOFF CLASSIQUE ---
+            limit = self.current_limit
+            if self.attempt < limit:
+                wait_msg = (
+                    f"⏳ Limite de débit API ({status_code})."
+                    if status_code in (420, 429)
+                    else f"⚠️ Surcharge API ({status_code})."
+                )
+                wait_time = self.current_delay * random.uniform(ECHO_RETRY_JITTER_MIN, ECHO_RETRY_JITTER_MAX)
+                err_text = await read_body()
+                server_delay = EchoGeminiClient._extract_server_retry_delay(headers, err_text)
+                if server_delay:
+                    wait_time = max(wait_time, server_delay)
+                print(
+                    f"[ECHO-RETRY] ({self.mode_label}) {wait_msg} Essai {self.attempt + 1}/{limit} dans {wait_time:.1f}s{diag}...",
+                    flush=True,
+                )
+                await asyncio.sleep(wait_time)
+                self.current_delay *= ECHO_RETRY_MULTIPLIER
+                self.attempt += 1
+                return True
+
+            # 4. --- CHANGEMENT DE PROVIDER (Si Backoff épuisé) ---
+            prev_provider_type = self.provider.get("type")
+            if self.switch_provider():
+                if events:
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.lib.gemini.source_overload_switch",
+                            self.eff_lang,
+                            provider_type=prev_provider_type,
+                        ),
+                        done=False,
+                    )
+                return True
+
+        return False
+
+    async def handle_exception(
+        self,
+        exc: Exception,
+        target_model: str,
+        events: Optional[EchoEvents],
+    ) -> bool:
+        if isinstance(exc, (httpx.TimeoutException, asyncio.TimeoutError)):
+            if self.try_failover_agy_endpoint(
+                f"[ECHO-RETRY] ({self.mode_label}) Timeout ({exc.__class__.__name__}) sur {target_model}. Verrouillage endpoint et bascule immédiate..."
+            ):
+                return True
+
+        limit = self.current_limit
+        if self.attempt < limit:
+            wait_time = self.current_delay * random.uniform(ECHO_RETRY_JITTER_MIN, ECHO_RETRY_JITTER_MAX)
+            if self.mode_label == "Non-Stream":
+                print(
+                    f"[EchoGemini] ⚠️ Tentative {self.attempt + 1}/{limit} échouée pour {target_model} : {exc.__class__.__name__} - {str(exc)}"
+                )
+            if events:
+                await events.status(
+                    echo_i18n.t(
+                        "echo.lib.gemini.reconnecting_attempt",
+                        self.eff_lang,
+                        attempt=self.attempt + 1,
+                        limit=limit,
+                        wait_time=f"{wait_time:.1f}",
+                    ),
+                    done=False,
+                )
+            await asyncio.sleep(wait_time)
+            self.current_delay *= ECHO_RETRY_MULTIPLIER
+            self.attempt += 1
+            return True
+
+        # --- CHANGEMENT DE PROVIDER AUSSI EN CAS D'ERREUR RÉSEAU FATALE ---
+        prev_provider_type = self.provider.get("type")
+        if self.switch_provider():
+            if events:
+                await events.status(
+                    echo_i18n.t(
+                        "echo.lib.gemini.fatal_source_switch",
+                        self.eff_lang,
+                        provider_type=prev_provider_type,
+                    ),
+                    done=False,
+                )
+            return True
+
+        return False
 
 
 class EchoGeminiClient:
@@ -478,6 +692,7 @@ class EchoGeminiClient:
         enable_paid_credits: bool = False,
         base_url: str = None,
         gen_config_override: Optional[Dict] = None,
+        service_tier_override: Optional[str] = None,
     ) -> Optional[Dict]:
         """
         Sélecteur de Protocole Symétrique : Prépare URL, Headers et Payload selon le backend.
@@ -520,8 +735,11 @@ class EchoGeminiClient:
         if gen_config_override:
             effective_gen_conf.update(_copy.deepcopy(gen_config_override))
 
-        uid = provider.get("user_id")
-        raw_tier = (EchoStateManager(user_id=uid).get_setting(API_SERVICE_TIER_SETTING_KEY) if uid else None) or API_SERVICE_TIER_DEFAULT
+        if service_tier_override is not None:
+            raw_tier = service_tier_override
+        else:
+            uid = provider.get("user_id")
+            raw_tier = (EchoStateManager(user_id=uid).get_setting(API_SERVICE_TIER_SETTING_KEY) if uid else None) or API_SERVICE_TIER_DEFAULT
         service_tier = resolve_api_service_tier(raw_tier, is_agy=is_agy)
 
         # --- CAS 1 : PROTOCOLE API ANTIGRAVITY (OAuth2) ---
@@ -946,17 +1164,22 @@ class EchoGeminiClient:
             auth_providers = await auth.get_ordered_auth_providers(user_id=user_id)
 
         if not auth_providers: raise ValueError(f"Aucune identité d'accès aux modèles configurée pour l'utilisateur {user_id}.")
-        active_idx = 0
-        current_delay = ECHO_RETRY_BASE_DELAY
 
         state_mgr = EchoStateManager(user_id=user_id)
-        current_url_idx, base_url = state_mgr.get_agy_endpoint()
-        tried_urls = {current_url_idx}
+        raw_tier = _read_user_service_tier(state_mgr)
+        retry = _RetryController(
+            auth_providers=auth_providers,
+            state_mgr=state_mgr,
+            raw_tier=raw_tier,
+            max_retries=max_retries,
+            threshold=threshold,
+            eff_lang=eff_lang,
+            mode_label="Non-Stream",
+        )
 
-        attempt = 0
-        while attempt <= max_retries:
+        while retry.attempt <= max_retries:
             client = await _get_global_client()
-            provider = auth_providers[active_idx]
+            provider = retry.provider
 
             # Préparation symétrique de la requête
             # MESSAGE_SHADOWS: Injection de contexte persistant (RAG-lite)
@@ -968,8 +1191,9 @@ class EchoGeminiClient:
                     "generateContent",
                     chat_id=chat_id,
                     enable_paid_credits=enable_paid_credits,
-                    base_url=base_url,
+                    base_url=retry.base_url,
                     gen_config_override=gen_config_override,
+                    service_tier_override=retry.current_tier,
                 )
                 if not req_ctx:
                     # Fail-over immédiat si configuration incomplète (ex: Project ID manquant)
@@ -982,12 +1206,9 @@ class EchoGeminiClient:
                             ),
                             done=False,
                         )
-                    if active_idx < len(auth_providers) - 1:
-                        active_idx += 1
-                        tried_urls = {current_url_idx}
-                        attempt = 0
+                    if retry.switch_provider():
                         continue
-                    else: raise Exception(f"Configuration d'authentification {provider['type']} invalide (Project ID manquant).")
+                    raise Exception(f"Configuration d'authentification {provider['type']} invalide (Project ID manquant).")
 
                 stream_content, content_length = EchoGeminiClient._prepare_zero_ram_content(req_ctx["payload"])
                 if stream_content:
@@ -1004,7 +1225,7 @@ class EchoGeminiClient:
                 if resp.status_code == 200:
                     # Déverrouillage proactif sur succès (Auto-Heal)
                     if provider.get("type") == AUTH_METHOD_OAUTH2:
-                        state_mgr.unlock_agy_endpoint(current_url_idx)
+                        state_mgr.unlock_agy_endpoint(retry.current_url_idx)
                     json_data = resp.json()
                     # NORMALISATION : Déballage automatique de l'enveloppe Code Assist (OAuth2)
                     unwrapped = json_data.get("response", json_data) if isinstance(json_data, dict) else json_data
@@ -1023,78 +1244,11 @@ class EchoGeminiClient:
                             )
                     return unwrapped
 
-                # --- FAIL-FAST SUR ERREUR SYNTAXE ---
-                if resp.status_code == 400:
-                    diag = EchoGeminiClient._format_google_diag_headers(resp.headers)
-                    print(
-                        f"[ECHO-HTTP] Erreur 400 (Bad Request){diag} (model={target_model}): {(resp.text or '')[:1500]}",
-                        flush=True,
-                    )
-                    raise FatalAPIError(f"Erreur 400 (Bad Request) - Payload rejeté par l'API{diag}: {resp.text}")
+                async def _read_resp_body() -> str:
+                    return resp.text or ""
 
-                # --- BASCULEMENT IMMÉDIAT (DROITS/DISPO) ---
-                if resp.status_code in [401, 403, 404]:
-                    if active_idx < len(auth_providers) - 1:
-                        print(f"[ECHO-RETRY] (Non-Stream) Modèle indisponible/401 sur {provider['type']}{EchoGeminiClient._format_google_diag_headers(resp.headers)}. Bascule provider...", flush=True)      
-                        active_idx += 1
-                        tried_urls = {current_url_idx}
-                        attempt = 0
-                        current_delay = ECHO_RETRY_BASE_DELAY
-                        continue
-
-                if resp.status_code in [420, 429, 500, 503]:
-                    # 1. --- FAST-FAILOVER INTRA-RETRY (OAuth2 uniquement) ---
-                    if provider.get("type") == AUTH_METHOD_OAUTH2:
-                        # Stratégie Agnostique : Verrou court fixe pour toutes les erreurs 429/50x
-                        reset_time = (datetime.now(timezone.utc) + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)).isoformat()
-                        
-                        # Verrouillage de l'URL actuelle
-                        state_mgr.lock_agy_endpoint(current_url_idx, reset_time)
-                        new_idx, new_url = state_mgr.get_agy_endpoint()
-                        
-                        # Si on obtient une nouvelle URL non encore essayée, on bascule immédiatement
-                        if new_idx != current_url_idx and new_idx not in tried_urls:
-                            print(f"[ECHO-RETRY] (Non-Stream) Surcharge ({resp.status_code}). Verrouillage endpoint et bascule immédiate...{EchoGeminiClient._format_google_diag_headers(resp.headers)}", flush=True)
-                            current_url_idx = new_idx
-                            base_url = new_url
-                            tried_urls.add(new_idx)
-                            continue
-
-                    # Détermination de la limite de tentatives (Backoff max vs Switch rapide)
-                    current_limit = max_retries if provider.get("type") == AUTH_METHOD_OAUTH2 else threshold
-
-                    # 2. --- BACKOFF CLASSIQUE ---
-                    if attempt < current_limit:
-                        wait_msg = f"⚠️ Surcharge API ({resp.status_code})."
-                        if resp.status_code in [420, 429]:
-                            wait_msg = f"⏳ Limite de débit API ({resp.status_code})."
-
-                        wait_time = current_delay * random.uniform(ECHO_RETRY_JITTER_MIN, ECHO_RETRY_JITTER_MAX)
-                        server_delay = EchoGeminiClient._extract_server_retry_delay(resp.headers, resp.text)
-                        if server_delay:
-                            wait_time = max(wait_time, server_delay)
-                        print(f"[ECHO-RETRY] (Non-Stream) {wait_msg} Essai {attempt + 1}/{current_limit} dans {wait_time:.1f}s{EchoGeminiClient._format_google_diag_headers(resp.headers)}...", flush=True)
-                        await asyncio.sleep(wait_time)
-                        current_delay *= ECHO_RETRY_MULTIPLIER
-                        attempt += 1
-                        continue
-
-                    # 3. --- CHANGEMENT DE PROVIDER (Si Backoff épuisé) ---
-                    if active_idx < len(auth_providers) - 1:
-                        active_idx += 1
-                        tried_urls = {current_url_idx}
-                        attempt = 0
-                        current_delay = ECHO_RETRY_BASE_DELAY
-                        if events:
-                            await events.status(
-                                echo_i18n.t(
-                                    "echo.lib.gemini.source_overload_switch",
-                                    eff_lang,
-                                    provider_type=provider["type"],
-                                ),
-                                done=False,
-                            )
-                        continue
+                if await retry.handle_http_error(resp.status_code, resp.headers, _read_resp_body, target_model, events):
+                    continue
 
                 if resp.status_code >= 400:
                     diag = EchoGeminiClient._format_google_diag_headers(resp.headers)
@@ -1104,53 +1258,8 @@ class EchoGeminiClient:
             except FatalAPIError as fe:
                 raise fe
             except Exception as e:
-                if isinstance(e, (httpx.TimeoutException, asyncio.TimeoutError)) and provider.get("type") == AUTH_METHOD_OAUTH2:
-                    reset_time = (datetime.now(timezone.utc) + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)).isoformat()
-                    state_mgr.lock_agy_endpoint(current_url_idx, reset_time)
-                    new_idx, new_url = state_mgr.get_agy_endpoint()
-                    if new_idx != current_url_idx and new_idx not in tried_urls:
-                        print(f"[ECHO-RETRY] (Non-Stream) Timeout ({e.__class__.__name__}) sur {target_model}. Verrouillage endpoint et bascule immédiate...", flush=True)
-                        current_url_idx = new_idx
-                        base_url = new_url
-                        tried_urls.add(new_idx)
-                        continue
-
-                current_limit = max_retries if provider.get("type") == AUTH_METHOD_OAUTH2 else threshold
-                if attempt < current_limit:
-                    wait_time = current_delay * random.uniform(ECHO_RETRY_JITTER_MIN, ECHO_RETRY_JITTER_MAX)
-                    print(f"[EchoGemini] ⚠️ Tentative {attempt + 1}/{current_limit} échouée pour {target_model} : {e.__class__.__name__} - {str(e)}")
-                    if events:
-                        await events.status(
-                            echo_i18n.t(
-                                "echo.lib.gemini.reconnecting_attempt",
-                                eff_lang,
-                                attempt=attempt + 1,
-                                limit=current_limit,
-                                wait_time=f"{wait_time:.1f}",
-                            ),
-                            done=False,
-                        )
-                    await asyncio.sleep(wait_time)
-                    current_delay *= ECHO_RETRY_MULTIPLIER
-                    attempt += 1
+                if await retry.handle_exception(e, target_model, events):
                     continue
-                else:
-                    # 3. --- CHANGEMENT DE PROVIDER AUSSI EN CAS D'ERREUR RÉSEAU FATALE ---
-                    if active_idx < len(auth_providers) - 1:
-                        active_idx += 1
-                        tried_urls = {current_url_idx}
-                        attempt = 0
-                        current_delay = ECHO_RETRY_BASE_DELAY
-                        if events:
-                            await events.status(
-                                echo_i18n.t(
-                                    "echo.lib.gemini.fatal_source_switch",
-                                    eff_lang,
-                                    provider_type=provider["type"],
-                                ),
-                                done=False,
-                            )
-                        continue
                 raise e
         raise Exception("Échec après épuisement total.")
 
@@ -1378,20 +1487,33 @@ class EchoGeminiClient:
         if not auth_providers:
             raise ValueError(f"🚫 Aucune identité d'accès aux modèles disponible pour l'utilisateur {user_id}.")
 
-        active_idx = 0
-        current_delay = ECHO_RETRY_BASE_DELAY
-
         state_mgr = EchoStateManager(user_id=user_id)
-        current_url_idx, base_url = state_mgr.get_agy_endpoint()
-        tried_urls = {current_url_idx}
+        raw_tier = _read_user_service_tier(state_mgr)
+        retry = _RetryController(
+            auth_providers=auth_providers,
+            state_mgr=state_mgr,
+            raw_tier=raw_tier,
+            max_retries=max_retries,
+            threshold=threshold,
+            eff_lang=eff_lang,
+            mode_label="Stream",
+        )
 
-        attempt = 0
-        while attempt <= max_retries:
+        while retry.attempt <= max_retries:
             client = await _get_global_client()
-            provider = auth_providers[active_idx]
+            provider = retry.provider
 
             try:
-                req_ctx = await EchoGeminiClient._prepare_request_context(provider, target_model, payload, "streamGenerateContent", chat_id=chat_id, enable_paid_credits=enable_paid_credits, base_url=base_url)
+                req_ctx = await EchoGeminiClient._prepare_request_context(
+                    provider,
+                    target_model,
+                    payload,
+                    "streamGenerateContent",
+                    chat_id=chat_id,
+                    enable_paid_credits=enable_paid_credits,
+                    base_url=retry.base_url,
+                    service_tier_override=retry.current_tier,
+                )
                 if not req_ctx:
                     if events:
                         await events.status(
@@ -1402,110 +1524,35 @@ class EchoGeminiClient:
                             ),
                             done=False,
                         )
-                    if active_idx < len(auth_providers) - 1:
-                        active_idx += 1
-                        tried_urls = {current_url_idx}
-                        attempt = 0
+                    if retry.switch_provider():
                         continue
-                    else:
-                        yield echo_i18n.t(
-                            "echo.lib.gemini.invalid_auth_config_project_id",
-                            eff_lang,
-                            provider_type=provider["type"],
-                        )
-                        return
+                    yield echo_i18n.t(
+                        "echo.lib.gemini.invalid_auth_config_project_id",
+                        eff_lang,
+                        provider_type=provider["type"],
+                    )
+                    return
 
-                async with client.stream("POST", req_ctx["url"], content=json.dumps(req_ctx["payload"]), headers=req_ctx["headers"], timeout=build_httpx_timeout(timeout)) as r:     
-                    # --- FAIL-FAST SUR ERREUR SYNTAXE ---
-                    if r.status_code == 400:
-                        body = await r.aread()
-                        body_text = body.decode("utf-8", errors="replace")
-                        diag = EchoGeminiClient._format_google_diag_headers(r.headers)
-                        print(
-                            f"[ECHO-HTTP] Erreur 400 Stream (Bad Request){diag} (model={target_model}): {body_text[:1500]}",
-                            flush=True,
-                        )
-                        raise FatalAPIError(f"Erreur 400 (Bad Request) - Payload rejeté par l'API{diag}: {body_text}")
-
-                    # --- BASCULEMENT IMMÉDIAT (DROITS/DISPO) ---
-                    if r.status_code in [401, 403, 404]:
-                        if active_idx < len(auth_providers) - 1:
-                            print(f"[ECHO-RETRY] (Stream) Modèle indisponible/401 sur {provider['type']}{EchoGeminiClient._format_google_diag_headers(r.headers)}. Bascule provider...", flush=True)  
-                            active_idx += 1
-                            tried_urls = {current_url_idx}
-                            attempt = 0
-                            current_delay = ECHO_RETRY_BASE_DELAY
-                            continue
-
-                    if r.status_code in [420, 429, 500, 503]:
-                        # 1. --- FAST-FAILOVER INTRA-RETRY (OAuth2 uniquement) ---
-                        if provider.get("type") == AUTH_METHOD_OAUTH2:
-                            # Stratégie Agnostique : Verrou court fixe pour toutes les erreurs 429/50x
-                            reset_time = (datetime.now(timezone.utc) + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)).isoformat()
-                            
-                            # Verrouillage de l'URL actuelle
-                            state_mgr.lock_agy_endpoint(current_url_idx, reset_time)
-                            new_idx, new_url = state_mgr.get_agy_endpoint()
-                            
-                            # Si on obtient une nouvelle URL non encore essayée, on bascule immédiatement
-                            if new_idx != current_url_idx and new_idx not in tried_urls:
-                                print(f"[ECHO-RETRY] (Stream) Surcharge ({r.status_code}). Verrouillage endpoint et bascule immédiate...{EchoGeminiClient._format_google_diag_headers(r.headers)}", flush=True)
-                                current_url_idx = new_idx
-                                base_url = new_url
-                                tried_urls.add(new_idx)
-                                continue
-
-                        # Détermination de la limite de tentatives (Backoff max vs Switch rapide)
-                        current_limit = max_retries if provider.get("type") == AUTH_METHOD_OAUTH2 else threshold
-
-                        # 2. --- BACKOFF CLASSIQUE ---
-                        if attempt < current_limit:
-                            wait_msg = f"⚠️ Surcharge API ({r.status_code})."
-                            if r.status_code in [420, 429]:
-                                wait_msg = f"⏳ Limite de débit API ({r.status_code})."
-
-                            wait_time = current_delay * random.uniform(ECHO_RETRY_JITTER_MIN, ECHO_RETRY_JITTER_MAX)
-                            err_text = ""
+                async with client.stream("POST", req_ctx["url"], content=json.dumps(req_ctx["payload"]), headers=req_ctx["headers"], timeout=build_httpx_timeout(timeout)) as r:
+                    if r.status_code != 200:
+                        async def _read_stream_body() -> str:
                             try:
-                                err_bytes = await r.aread()
-                                err_text = err_bytes.decode("utf-8", errors="ignore")
+                                return (await r.aread()).decode("utf-8", errors="replace")
                             except Exception:
-                                pass
-                            server_delay = EchoGeminiClient._extract_server_retry_delay(r.headers, err_text)
-                            if server_delay:
-                                wait_time = max(wait_time, server_delay)
-                            print(f"[ECHO-RETRY] (Stream) {wait_msg} Essai {attempt + 1}/{current_limit} dans {wait_time:.1f}s{EchoGeminiClient._format_google_diag_headers(r.headers)}...", flush=True)
-                            await asyncio.sleep(wait_time)
-                            current_delay *= ECHO_RETRY_MULTIPLIER
-                            attempt += 1
+                                return ""
+
+                        if await retry.handle_http_error(r.status_code, r.headers, _read_stream_body, target_model, events):
                             continue
 
-                        # 3. --- CHANGEMENT DE PROVIDER (Si Backoff épuisé) ---
-                        if active_idx < len(auth_providers) - 1:
-                            active_idx += 1
-                            tried_urls = {current_url_idx}
-                            attempt = 0
-                            current_delay = ECHO_RETRY_BASE_DELAY
-                            if events:
-                                await events.status(
-                                    echo_i18n.t(
-                                        "echo.lib.gemini.source_overload_switch",
-                                        eff_lang,
-                                        provider_type=provider["type"],
-                                    ),
-                                    done=False,
-                                )
-                            continue
-
-                    if r.status_code >= 400:
-                        diag = EchoGeminiClient._format_google_diag_headers(r.headers)
-                        if diag:
-                            print(f"[ECHO-HTTP] Erreur {r.status_code}{diag}", flush=True)
-                    r.raise_for_status()
+                        if r.status_code >= 400:
+                            diag = EchoGeminiClient._format_google_diag_headers(r.headers)
+                            if diag:
+                                print(f"[ECHO-HTTP] Erreur {r.status_code}{diag}", flush=True)
+                        r.raise_for_status()
 
                     # Déverrouillage proactif sur succès (Auto-Heal)
                     if provider.get("type") == AUTH_METHOD_OAUTH2:
-                        state_mgr.unlock_agy_endpoint(current_url_idx)
+                        state_mgr.unlock_agy_endpoint(retry.current_url_idx)
 
                     if process_callback:
                         try:
@@ -1544,55 +1591,9 @@ class EchoGeminiClient:
             except FatalAPIError as fe:
                 raise fe
             except Exception as e:
-                if isinstance(e, (httpx.TimeoutException, asyncio.TimeoutError)) and provider.get("type") == AUTH_METHOD_OAUTH2:
-                    reset_time = (datetime.now(timezone.utc) + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)).isoformat()
-                    state_mgr.lock_agy_endpoint(current_url_idx, reset_time)
-                    new_idx, new_url = state_mgr.get_agy_endpoint()
-                    if new_idx != current_url_idx and new_idx not in tried_urls:
-                        print(f"[ECHO-RETRY] (Stream) Timeout ({e.__class__.__name__}) sur {target_model}. Verrouillage endpoint et bascule immédiate...", flush=True)
-                        current_url_idx = new_idx
-                        base_url = new_url
-                        tried_urls.add(new_idx)
-                        continue
-
-                current_limit = max_retries if provider.get("type") == AUTH_METHOD_OAUTH2 else threshold
-                if attempt < current_limit:
-                    wait_time = current_delay * random.uniform(ECHO_RETRY_JITTER_MIN, ECHO_RETRY_JITTER_MAX)
-                    if events:
-                        await events.status(
-                            echo_i18n.t(
-                                "echo.lib.gemini.reconnecting_attempt",
-                                eff_lang,
-                                attempt=attempt + 1,
-                                limit=current_limit,
-                                wait_time=f"{wait_time:.1f}",
-                            ),
-                            done=False,
-                        )
-                    await asyncio.sleep(wait_time)
-                    current_delay *= ECHO_RETRY_MULTIPLIER
-                    attempt += 1
+                if await retry.handle_exception(e, target_model, events):
                     continue
-                else: 
-                    # 3. --- CHANGEMENT DE PROVIDER AUSSI EN CAS D'ERREUR RÉSEAU FATALE ---
-                    if active_idx < len(auth_providers) - 1:
-                        active_idx += 1
-                        tried_urls = {current_url_idx}
-                        attempt = 0
-                        current_delay = ECHO_RETRY_BASE_DELAY
-                        if events:
-                            await events.status(
-                                echo_i18n.t(
-                                    "echo.lib.gemini.fatal_source_switch",
-                                    eff_lang,
-                                    provider_type=provider["type"],
-                                ),
-                                done=False,
-                            )
-                        continue
-                    
-                    # Remplacement du 'yield' par un 'raise' pour déclencher la cascade dans le Pipe Engine
-                    raise e
+                raise e
 
     @staticmethod
     async def embed(

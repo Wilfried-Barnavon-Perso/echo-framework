@@ -1,13 +1,13 @@
 # Copyright (c) 2025-2026 Wilfried BARNAVON
 # SPDX-License-Identifier: Apache-2.0
-# VERSION : 6.43.3.1
+# VERSION : 6.43.4.1
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.4.1: Injection ALLOWED_FILE_DIRS dans GoogleWorkspaceProvider.prepare_env et alignement SSOT MAX_DRIVE_UPLOAD_BYTES.  # noqa: E501
 # 6.43.3.1: Distinction scopes OAuth2 insuffisants vs jeton expiré dans GoogleWorkspaceProvider.after_tool_call.
 # 6.11.0.1: Moteur streaming résumable PPCM 5 MiB (_stream_resumable_put), upload_file_stream Google Drive & OneDrive, cache/lock OAuth2 Google.
 # 6.7.18.3: Socle factorisé (HTML/SafeLinks, compactage schémas, Download Broker structuredContent), fix Google account_id/email/staging, cloisonnement multi-tenants & Graph M365.
 # 5.239.12.1: Sémaphore MSA, client frais par retry, erreur list_mail_folders, fix KQL/OData et unified_search.
-# 5.239.11.2: Alignement Graph sur microsoft-mcp (Prefer conditionnel, omission $skip=0 et retry 5xx/429).
 """
 ECHO MCP Broker - Adaptateurs de cycle de vie spécifiques aux fournisseurs MCP résidents.
 Isole la logique d'authentification et de préparation d'environnement (Microsoft 365 MSAL,
@@ -37,13 +37,14 @@ try:
 except ImportError:  # pragma: no cover
     BeautifulSoup = None
 from core.security import chat_id_var
+from core.stage_files import MCP_STAGE_MAX_FILE_BYTES, get_user_stage_root
 
 logger = logging.getLogger(__name__)
 
 MCP_CACHE_ROOT = os.environ.get("ECHO_MCP_CACHE_DIR", "/app/mcp_cache")
 MCP_DOWNLOADS_ROOT = os.environ.get("ECHO_DOWNLOADS_DIR", "/app/downloads")
 RESUMABLE_UPLOAD_CHUNK_BYTES = 5 * 1024 * 1024  # 5 MiB (PPCM de 256 KiB Google et 320 KiB Microsoft Graph)
-MAX_DRIVE_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024  # 4 Go
+MAX_DRIVE_UPLOAD_BYTES = MCP_STAGE_MAX_FILE_BYTES
 UPLOAD_CONCURRENCY_PER_ACCOUNT = 3
 
 _GOOGLE_NATIVE_CONVERSION_MAP: dict[str, tuple[str, str]] = {
@@ -817,6 +818,7 @@ class GoogleWorkspaceProvider(MCPServiceProvider):
         attachments_staging = os.path.join(temp_dir_path, "attachments")
         os.makedirs(attachments_staging, exist_ok=True)
         env["WORKSPACE_ATTACHMENT_DIR"] = attachments_staging
+        env["ALLOWED_FILE_DIRS"] = get_user_stage_root(user_id, create=True)
         session_key = cache_key or f"{self._sanitize_segment(user_id)}_default"
         self._SESSION_STAGING_DIRS[session_key] = attachments_staging
         stack.callback(self._SESSION_STAGING_DIRS.pop, session_key, None)

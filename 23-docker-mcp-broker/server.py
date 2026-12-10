@@ -3,18 +3,18 @@
 """
 ================================================================================
 MODULE : ECHO MCP BROKER
-VERSION : 6.43.3.1
+VERSION : 6.43.4.1
 AUTEUR : Wilfried BARNAVON & ECHO Team
 DATE MAJ : 2026-12-10
 ===============================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.4.1: Routes POST /stage_file, DELETE /stage_file/{ticket_id} et reset_stage_root au démarrage.  # noqa: E501
 # 6.43.3.1: Retrait user_required_instructions de SERVICE_SCHEMAS et pointeur setup_guide='mcp_connectors_setup' sur AuthRequiredError.  # noqa: E501
 # 6.26.12.1: Orientation user_required_instructions (jobs_omnisearch, ssh) vers 'Espace de travail → Coffre & Identité'.  # noqa: E501
 # 6.26.8.1: Compatibilité duale MCP 1.x/2.x (stateless_http, json_response et désactivation DNS rebinding Host echo-mcp-broker).  # noqa: E501
 # 6.26.7.1: Retrait carte academic de SERVICE_SCHEMAS (8 services), kv_list sur MCP, args CLI et dé-jargonisation UI n8n.  # noqa: E501
-# 6.26.5.1: Refonte SERVICE_SCHEMAS Contrat C1 (9 services, optional_only, secret, n8n_workflows, sans LINKEDIN_COOKIE).
 import base64
 import json
 import logging
@@ -28,6 +28,7 @@ except ImportError:
 from mcp.server.transport_security import TransportSecuritySettings
 
 from core.security import user_id_var, chat_id_var, credentials_var
+from core.stage_files import cleanup_stage_ticket, reset_stage_root, stage_file_stream, sweep_expired_stage_dirs
 from modules.m5_proxy_mcp import proxy_mcp_request, AuthRequiredError, _parse_and_validate_credentials
 from modules.m5_providers import get_service_provider
 from modules.m2_jobs_omnisearch import setup_jobs_omnisearch_mcp
@@ -35,6 +36,11 @@ from modules.m3_corporate import register_corporate_tools
 from modules.m4_academic import register_academic_tools
 
 logger = logging.getLogger(__name__)
+
+try:
+    reset_stage_root()
+except Exception as _stage_err:
+    logger.warning("Échec réinitialisation staging MCP au démarrage : %s", _stage_err)
 
 # Initialisation du serveur MCP avec protection DNS Rebinding désactivée
 # (Docker interne) et compatibilité duale MCP 1.x (FastMCP.__init__) / 2.x (streamable_http_app)
@@ -576,8 +582,45 @@ async def upload_drive_route(request: Request):
         return _build_broker_exception_response(e, service_name=service_name)
 
 
+async def stage_file_route(request: Request):
+    try:
+        raw_meta = request.headers.get("x-echo-stage-meta", "").strip()
+        if not raw_meta:
+            raise ValueError("En-tête x-echo-stage-meta manquant.")
+        meta = json.loads(base64.b64decode(raw_meta).decode("utf-8"))
+        if not isinstance(meta, dict):
+            raise ValueError("Métadonnées x-echo-stage-meta invalides.")
+
+        user_id = str(meta.get("user_id") or user_id_var.get() or "").strip()
+        if not user_id or user_id == "anonymous":
+            raise ValueError("user_id obligatoire et authentifié pour le staging.")
+
+        sweep_expired_stage_dirs()
+        res = await stage_file_stream(
+            user_id=user_id,
+            byte_stream=request.stream(),
+            filename=str(meta.get("filename") or ""),
+            total_size=int(meta.get("total_size") or 0),
+        )
+        return JSONResponse(res)
+    except Exception as e:
+        return _build_broker_exception_response(e)
+
+
+async def delete_stage_file_route(request: Request):
+    try:
+        ticket_id = str(request.path_params.get("ticket_id") or "")
+        user_id = str(request.headers.get("x-openwebui-user-id") or user_id_var.get() or "").strip()
+        cleanup_stage_ticket(user_id, ticket_id)
+        return JSONResponse({"status": "ok"})
+    except Exception as e:
+        return _build_broker_exception_response(e)
+
+
 app.add_route("/proxy_mcp", proxy_mcp_route, methods=["POST"])
 app.add_route("/upload_drive", upload_drive_route, methods=["POST"])
+app.add_route("/stage_file", stage_file_route, methods=["POST"])
+app.add_route("/stage_file/{ticket_id}", delete_stage_file_route, methods=["DELETE"])
 
 if __name__ == "__main__":
     # Démarrage du serveur sur le port 8000
