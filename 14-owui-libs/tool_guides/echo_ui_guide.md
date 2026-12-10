@@ -1,7 +1,7 @@
 ---
 domain_id: echo_ui_guide
-version: 6.43.0.1
-updated_at: 2026-12-09
+version: 6.43.6.1
+updated_at: 2026-12-10
 name: Guide de l'Interface Utilisateur ECHO-UI (Navigation, Canaux, Vannes, Onglets & Réglages)
 description: Parcours pas-à-pas dans l'interface ECHO-UI (barre latérale, canaux multi-utilisateurs, Vannes, filtres, commandes slash, onglets latéraux, Espace de travail, Coffre, Réglages et Authentification LLM) pour guider directement L'Utilisateur.
 tools: []
@@ -62,7 +62,7 @@ keywords: [interface, ui, user_interface, interface_utilisateur, echo-ui, user_h
   - **`Cognitive Mode`** : **`AUTO`** (adaptation dynamique jusqu'au plafond choisi avec repli automatique en cas d'indisponibilité) ou **`MANUAL`** (verrouille le fil principal sur le palier choisi ; les Sous-Agents conservent toujours un repli automatique en cas d'indisponibilité ou de blocage filtre).
   - **`Cognitive Model`** : palier cible (**`Zéphyr`**, **`Apollon`**, **`Prométhée`**, **`Athéna`**), affiché en temps réel à droite de la pilule **`Écho`**.
   - **`Thinking Policy`** : effort de réflexion de l'orchestrateur principal uniquement — **`AUTO`** (défaut : nominal avec Boost Thinking ponctuel à la demande sur le tour courant), **`DEFAULT`** (nominal fixe), **`CUT`** (-1 cran économique fixe), **`BOOST`** (+1 cran fixe) ou **`MAX`** (maximum supporté par le modèle).
-  - **`API Priority`** (`FLEX` hors pic par défaut, `STANDARD` normal, `PRIORITY` haute priorité), **`Enable Paid Credits`** (autoriser les crédits Google One AI), **`Max Cascade Attempts`** (nombre maximal de replis par tour), **`Echo Auto Continue Max`** (relances automatiques sur réponse longue).
+  - **`API Priority`** (`AUTO` par défaut : démarre en `FLEX` et escalade automatiquement sur erreur `503` vers `STANDARD` puis `PRIORITY` avant tout repli ; ou choix fixe `FLEX` hors pic, `STANDARD` normal, `PRIORITY` haute priorité), **`Enable Paid Credits`** (autoriser les crédits Google One AI), **`Max Cascade Attempts`** (nombre maximal de replis par tour), **`Echo Auto Continue Max`** (relances automatiques sur réponse longue).
 - **Menu `+` de la zone de saisie (Fichiers, Filtres & Vannes d'outils)** :
   - **Pièces jointes** : **`Téléverser des fichiers`** (jusqu'à **4 Go** avec progression en `%` ; glisser-déposer et copier-coller supportés), **`Capture`** (caméra ou capture d'écran), **`Joindre une page web`**.
   - **Partager son nom, surcharger sa position ou piloter l'auto-compaction** : ouvrir **`+`** (ou cliquer sur la pastille du filtre dans la barre de saisie) → cliquer sur l'icône **`Vannes`** de **`ECHO User Native Context Filter`** (**`Enable User Name`** pour partager son nom, **`Override Location`** pour saisir une ville ou adresse) ou de **`ECHO Context Compaction Filter`** (**`Enable Auto Compaction`** au seuil de 60 %).
