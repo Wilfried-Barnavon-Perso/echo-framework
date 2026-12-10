@@ -4,16 +4,16 @@
 """
 title: ECHO Desktop Hub
 author: ECHO Framework
-version: 6.43.0.1
+version: 6.43.1.1
 description: Hub WSS multiplexé in-memory pour les agents ECHO Remote Desktop (B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.1.1: Exécution PTY contingente à shell ('powershell' -> LF/CRLF vers CR et CR+CR sur multiligne sans altérer POSIX bash/sh, Ctrl+C sur timeout, nettoyage _clean_windows_exec_output sur prompt/sentinelle collés).
 # 6.43.0.1: Reset et blocage de clipboard_enabled sur tous les modes hors DESKTOP_VIEWER_ALLOWED_MODES (local_only et remote_console, HTTP 423 desktop_remote_console).
 # 6.42.4.2: Support multi-sessions ConPTY PowerShell wint_* (canal 0x04, DesktopTerminalSession, exec OSC 777, signaux, verrou agent_locked=True, WS subscribe/send_user_bytes).
 # 6.42.4.1: Mode remote_console (coupure flux viewer/audio), verrou clipboard_enabled (OFF par défaut), set_clipboard_enabled, relais clipboard_sync/text et garde clipboard_read/write.
 # 6.42.2.1: Ajout de agent_version sur DesktopAgentSession, register_agent() et to_live_dict().
-# 6.41.12.1: Ajout de session_locked sur DesktopAgentSession, exposition dans to_live_dict() et parsing booléen strict dans state_sync.
 
 import asyncio
 from dataclasses import dataclass, field
@@ -101,6 +101,14 @@ def _strip_ansi_and_cr(raw_text: str) -> str:
     return "\n".join(resolved_lines)
 
 
+_WIN_TRAILING_SENTINEL_RE = re.compile(
+    r"(?:\s*PS\s+[^\r\n>]*>\s*(?:>\s*)?)?(?:>\s*)?(?:\$__echo_ec\s*=\s*0;\s*\$global:LASTEXITCODE\s*=\s*0|if\s*\(\$LASTEXITCODE\s*-is\s*\[int\]).*$"
+)
+_WIN_TRAILING_OSC_RE = re.compile(
+    r"(?:\s*PS\s+[^\r\n>]*>\s*(?:>\s*)?)?(?:>\s*)?[^\r\n]*(?:777;echo_done;|echo_done;).*$"
+)
+
+
 def _clean_windows_exec_output(raw_slice_text: str, marker_start: int, clean_cmd: str, token: str) -> str:
     """Nettoie la sortie capturée avant la sentinelle OSC 777 (ANSI/CR, écho PowerShell et sentinelle)."""
     raw_before = raw_slice_text[:marker_start]
@@ -131,19 +139,35 @@ def _clean_windows_exec_output(raw_slice_text: str, marker_start: int, clean_cmd
 
     filtered: List[str] = []
     for ln in lines[idx:]:
-        if osc_needle in ln:
-            continue
         stripped_ln = ln.strip()
+        if stripped_ln == ">>":
+            continue
         if (
-            "$__echo_ec = 0; $global:LASTEXITCODE = 0" in stripped_ln
-            or stripped_ln.startswith("if ($LASTEXITCODE -is [int]")
-            or "777;echo_done;" in stripped_ln
+            "$__echo_ec = 0; $global:LASTEXITCODE = 0" in ln
+            or "if ($LASTEXITCODE -is [int]" in ln
         ):
+            prefix = _WIN_TRAILING_SENTINEL_RE.sub("", ln).rstrip()
+            if prefix:
+                filtered.append(prefix)
+            continue
+        if osc_needle in ln or "777;echo_done;" in ln:
+            prefix = _WIN_TRAILING_OSC_RE.sub("", ln).rstrip()
+            if prefix:
+                filtered.append(prefix)
             continue
         filtered.append(ln)
 
-    while filtered and re.fullmatch(r"(?:PS\s+[^\r\n>]*>\s*|>>\s*)", filtered[-1]):
+    while filtered and (
+        filtered[-1] == ""
+        or re.fullmatch(r"(?:PS\s+[^\r\n>]*>\s*(?:>\s*)?|>>\s*)", filtered[-1])
+    ):
         filtered.pop()
+    if filtered:
+        filtered[-1] = re.sub(
+            r"\s*PS\s+[A-Za-z]:\\[^\r\n>]*>\s*(?:>\s*)?$",
+            "",
+            filtered[-1],
+        ).rstrip()
     while filtered and filtered[0] == "":
         filtered.pop(0)
     while filtered and filtered[-1] == "":
@@ -248,6 +272,7 @@ class DesktopTerminalSession:
     device_name: str
     name: str
     mode: str = "windows"
+    shell: str = "powershell"
     account_id: str = ""
     target: str = ""
     agent_locked: bool = True
@@ -1267,6 +1292,7 @@ class EchoDesktopHub:
         name: Optional[str] = None,
         cols: int = 120,
         rows: int = 32,
+        shell: str = "powershell",
     ) -> Dict[str, Any]:
         """Ouvre une session PTY PowerShell (wint_*) sur un poste Windows autorisé (verrouillée par défaut)."""
         self._evict_expired_terminals()
@@ -1316,6 +1342,7 @@ class EchoDesktopHub:
         sid = f"{TERMINAL_SESSION_PREFIX_WINDOWS}{uuid.uuid4().hex[:12]}"
         safe_cols = max(10, min(int(cols or 120), 500))
         safe_rows = max(5, min(int(rows or 32), 200))
+        clean_shell = (shell or "powershell").strip().lower() or "powershell"
         clean_name = (name or "").strip() or f"{session.name} (PowerShell)"
         term = DesktopTerminalSession(
             session_id=sid,
@@ -1325,6 +1352,7 @@ class EchoDesktopHub:
             device_name=session.name,
             name=clean_name,
             mode="windows",
+            shell=clean_shell,
             account_id=device_id,
             target=f"{session.name} (PowerShell)",
             agent_locked=True,
@@ -1342,7 +1370,7 @@ class EchoDesktopHub:
                     "session_id": sid,
                     "cols": safe_cols,
                     "rows": safe_rows,
-                    "shell": "powershell",
+                    "shell": clean_shell,
                 },
                 chat_id=chat_id,
             )
@@ -1496,8 +1524,17 @@ class EchoDesktopHub:
             payload_str = (str(input_text) if input_text is not None else "") + _TERMINAL_SIGNAL_MAP[sig_key] * repeat
         elif input_text is not None:
             text_input = str(input_text)
-            if append_newline and not text_input.endswith(("\n", "\r")):
-                text_input += "\r"
+            clean_shell = (term.shell or "powershell").strip().lower()
+            if append_newline:
+                if clean_shell in ("powershell", "pwsh"):
+                    if text_input.endswith("\r\n"):
+                        text_input = text_input[:-2] + "\r"
+                    elif text_input.endswith("\n"):
+                        text_input = text_input[:-1] + "\r"
+                    elif not text_input.endswith("\r"):
+                        text_input += "\r"
+                elif not text_input.endswith(("\n", "\r")):
+                    text_input += "\r"
             payload_str = text_input
         else:
             return {
@@ -1637,12 +1674,21 @@ class EchoDesktopHub:
         async with term.exec_lock:
             prev_cursor = term.cursor
             token = uuid.uuid4().hex[:8]
-            sentinel_line = (
-                "if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { $__echo_ec = $LASTEXITCODE } "
-                "elseif (-not $?) { $__echo_ec = 1 } else { $__echo_ec = 0 }; "
-                f'[Console]::Out.Write("`n$([char]27)]777;echo_done;{token};$__echo_ec$([char]7)`n")'
-            )
-            wrapped_input = f"$__echo_ec = 0; $global:LASTEXITCODE = 0\r\n{clean_cmd}\r\n{sentinel_line}\r"
+            clean_shell = (term.shell or "powershell").strip().lower()
+            if clean_shell in ("powershell", "pwsh"):
+                sentinel_line = (
+                    "if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { $__echo_ec = $LASTEXITCODE } "
+                    "elseif (-not $?) { $__echo_ec = 1 } else { $__echo_ec = 0 }; "
+                    f'[Console]::Out.Write("`n$([char]27)]777;echo_done;{token};$__echo_ec$([char]7)`n")'
+                )
+                ps_cmd = clean_cmd.replace("\r\n", "\n").replace("\n", "\r")
+                trailing = "\r\r" if "\r" in ps_cmd else "\r"
+                wrapped_input = f"$__echo_ec = 0; $global:LASTEXITCODE = 0\r{ps_cmd}{trailing}{sentinel_line}\r"
+            else:
+                wrapped_input = (
+                    f"{{\n{clean_cmd}\n}}; __echo_rc=$?; "
+                    f"printf '\\033]777;echo_done;{token};%d\\007' $__echo_rc\n"
+                )
             marker_re = re.compile(rf"\x1b\]777;echo_done;{token};(-?\d+)\x07")
 
             term.last_activity_at = time.time()
@@ -1738,6 +1784,14 @@ class EchoDesktopHub:
 
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    if clean_shell in ("powershell", "pwsh"):
+                        try:
+                            await self.send_agent_binary(
+                                agent_sess,
+                                pack_terminal_frame(term.session_id, b"\x03"),
+                            )
+                        except Exception:
+                            pass
                     partial_out = _clean_windows_exec_output(raw_text, len(raw_text), clean_cmd, token)
                     return {
                         "status": "error",
