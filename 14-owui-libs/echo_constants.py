@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.43.5.1
+version: 6.43.8.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.8.1: Constantes SSOT codes d'erreur HTTP/gRPC et escalade serviceTier (ECHO_API_*_CODES, ECHO_GOOGLE_RPC_STATUS_TO_HTTP).
 # 6.43.5.1: Ajout du mode AUTO (API_SERVICE_TIER_DEFAULT="AUTO", API_SERVICE_TIER_AUTO_CASCADE, get_api_service_tier_cascade) avec départ FLEX.
 # 6.43.4.1: Constantes SSOT staging MCP (MCP_STAGE_*, MCP_INLINE_MAX_FILE_BYTES, MCP_FILE_REF_PREFIX_*, MCP_STAGE_TICKET_PREFIX).
 # 6.42.4.2: Ajout des constantes Windows PTY ConPTY (TERMINAL_SESSION_PREFIX_WINDOWS, TERMINAL_MAX_WINDOWS_PER_CHAT, TERMINAL_WINDOWS_IDLE_TTL_SEC, DESKTOP_WS_CHAN_TERMINAL = 0x04).
 # 6.42.4.1: Ajout du 6e mode DESKTOP_MODE_REMOTE_CONSOLE, DESKTOP_TERMINAL_ALLOWED_MODES et de l'action clipboard_read dans DESKTOP_MUTATING_ACTIONS.
-# 6.41.6.2: Plafonnement de maxOutputTokens à 32768 pour MODEL_IMAGE_GEN (gemini-3.1-flash-image).
 
 import os
 import json
@@ -279,6 +279,23 @@ def resolve_api_service_tier(tier: Optional[str], *, is_agy: bool) -> Optional[s
     effective_tier = API_SERVICE_TIER_AUTO_CASCADE[0] if tier == "AUTO" else (tier or "")
     pair = ECHO_API_SERVICE_TIERS.get(effective_tier)
     return (pair[0] if is_agy else pair[1]) if pair else None
+
+
+# --- CODES D'ERREUR API & STATUTS gRPC (SSOT _RetryController / SSE / JSON) ---
+ECHO_API_TIER_ESCALATION_CODES = frozenset({503, 504})
+ECHO_API_RETRYABLE_STATUS_CODES = frozenset({408, 420, 429, 500, 502, 503, 504})
+ECHO_API_PROVIDER_SWITCH_CODES = frozenset({401, 403, 404})
+ECHO_API_FATAL_STATUS_CODES = frozenset({400})
+ECHO_GOOGLE_RPC_STATUS_TO_HTTP: dict[str, int] = {
+    "INVALID_ARGUMENT":   400,
+    "UNAUTHENTICATED":    401,
+    "PERMISSION_DENIED":  403,
+    "NOT_FOUND":          404,
+    "RESOURCE_EXHAUSTED": 429,
+    "INTERNAL":           500,
+    "UNAVAILABLE":        503,
+    "DEADLINE_EXCEEDED":  504,
+}
 
 # --- TIMING (certifiés par logs natifs IDE) ---
 # Token TTL proactif : 55 min exact (confirmé par auth.log "token changed, handleAuthRefresh")

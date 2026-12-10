@@ -4,17 +4,18 @@
 """
 title: ECHO Echo Gemini Client
 author: Wilfried BARNAVON
-version: 6.43.5.2
+version: 6.43.8.1
 description: Client API LLM principal.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.8.1: Unification du parseur SSE/erreur JSON (_iter_sse_json_events, extract_api_error), garde has_committed_output/on_retry, escalade timeout/504 et retrait call_raw/embed.
 # 6.43.5.2: Factorisation de call/stream via _RetryController, cascade serviceTier AUTO sur 503 (FLEX->STANDARD->PRIORITY) et garde _read_user_service_tier.
 # 6.37.0.2: Journalisation HTTP 400 structurée (call/stream) et arrêt immédiat sur FatalAPIError dans call_cascade.
 # 6.37.0.1: Internationalisation echo_i18n de describe_empty_llm_response et des statuts/toasts/yields call, stream, call_cascade.
 # 6.34.0.2: Repli sur API_SERVICE_TIER_DEFAULT dans _prepare_request_context lorsque api_service_tier est absent de identity.db.
-# 6.34.0.1: Injection factorisée de serviceTier (Code Assist & AI Studio) dans _prepare_request_context depuis identity.db (api_service_tier).
 import copy
+import codecs
 import re
 import time
 import random
@@ -35,7 +36,7 @@ from echo_state_manager import EchoStateManager
 from echo_http import _get_global_client, FatalAPIError
 from echo_core import clamp_model, split_thought_process
 from echo_protocol import get_ca_model_id, build_ca_generation_config, normalize_generation_config, normalize_response_schema
-from echo_constants import API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_SETTING_KEY, AUTH_METHOD_OAUTH2, COLLECTION_SESSION_RAG, ECHO_AGY_USER_AGENT, ECHO_AISTUDIO_API_CLIENT, ECHO_API_KEY_RETRIES, ECHO_API_MAX_RETRIES, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN, ECHO_GLOBAL_TENANT_PROJECT_ID, ECHO_LLM_CALL_TIMEOUT, ECHO_LLM_STREAM_TIMEOUT, ECHO_MODELS_REGISTRY, ECHO_QDRANT_URL, ECHO_RETRY_BASE_DELAY, ECHO_RETRY_JITTER_MAX, ECHO_RETRY_JITTER_MIN, ECHO_RETRY_MULTIPLIER, ECHO_RETRY_SERVER_MAX_WAIT_SEC, ECHO_SAFETY_SETTINGS, ECHO_USER_AGENT, EMBEDDING_DIM, GOOGLE_API_BASE_URL, GOOGLE_OAUTH_TOKEN_LIFETIME, build_httpx_timeout, format_google_diag_headers, get_api_service_tier_cascade, get_descending_cascade, get_generation_config, parse_model_thinking_spec, resolve_api_service_tier
+from echo_constants import API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_SETTING_KEY, AUTH_METHOD_OAUTH2, COLLECTION_SESSION_RAG, ECHO_AGY_USER_AGENT, ECHO_AISTUDIO_API_CLIENT, ECHO_API_FATAL_STATUS_CODES, ECHO_API_KEY_RETRIES, ECHO_API_MAX_RETRIES, ECHO_API_PROVIDER_SWITCH_CODES, ECHO_API_RETRYABLE_STATUS_CODES, ECHO_API_TIER_ESCALATION_CODES, ECHO_COGNITIVE_TOOL_NAME, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN, ECHO_GLOBAL_TENANT_PROJECT_ID, ECHO_GOOGLE_RPC_STATUS_TO_HTTP, ECHO_LLM_CALL_TIMEOUT, ECHO_LLM_STREAM_TIMEOUT, ECHO_MODELS_REGISTRY, ECHO_QDRANT_URL, ECHO_RETRY_BASE_DELAY, ECHO_RETRY_JITTER_MAX, ECHO_RETRY_JITTER_MIN, ECHO_RETRY_MULTIPLIER, ECHO_RETRY_SERVER_MAX_WAIT_SEC, ECHO_SAFETY_SETTINGS, ECHO_USER_AGENT, EMBEDDING_DIM, GOOGLE_API_BASE_URL, GOOGLE_OAUTH_TOKEN_LIFETIME, build_httpx_timeout, format_google_diag_headers, get_api_service_tier_cascade, get_descending_cascade, get_generation_config, parse_model_thinking_spec, resolve_api_service_tier
 
 _SESSION_RAG_ENSURED_BASES: set[str] = set()
 _SESSION_RAG_INDEX_FIELDS: tuple[str, ...] = ("user_id", "chat_id", "source_id", "message_id")
@@ -109,6 +110,103 @@ def describe_empty_llm_response(
     }
 
 
+class _NonRetryableAPIError(RuntimeError):
+    """Erreur API HTTP/SSE non réessayable après épuisement des bascules."""
+
+
+def extract_api_error(data: Any) -> Optional[tuple[int, str, str]]:
+    """Extrait (code_http, message, raw_json) si une trame JSON/SSE contient un objet error."""
+    if not isinstance(data, dict):
+        return None
+    target = data.get("response") if isinstance(data.get("response"), dict) else data
+    err_obj = target.get("error") or data.get("error")
+    if not isinstance(err_obj, dict):
+        return None
+
+    raw_code = err_obj.get("code")
+    code = 0
+    if raw_code is not None and not isinstance(raw_code, bool):
+        try:
+            code = int(raw_code)
+        except (TypeError, ValueError):
+            code = 0
+    if not code:
+        code = ECHO_GOOGLE_RPC_STATUS_TO_HTTP.get(str(err_obj.get("status") or "").upper(), 0)
+
+    msg = str(err_obj.get("message") or err_obj.get("status") or "")
+    raw_json = json.dumps(err_obj).decode("utf-8")
+    return (code, msg, raw_json)
+
+
+def _has_irreversible_gemini_output(data: Any) -> bool:
+    """Retourne True dès qu'une trame contient une sortie irréversible (texte non-pensée ou outil non cognitif)."""
+    if not isinstance(data, dict):
+        return False
+    target = data.get("response") if isinstance(data.get("response"), dict) else data
+    candidates = target.get("candidates") or data.get("candidates")
+    if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+        return False
+    content = candidates[0].get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    if not isinstance(parts, list):
+        return False
+
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        fc = part.get("functionCall")
+        if isinstance(fc, dict) and fc.get("name") != ECHO_COGNITIVE_TOOL_NAME:
+            return True
+        if "text" in part and not part.get("thought"):
+            if str(part.get("text") or "").strip() not in ("", "N", "No", "Non", "None"):
+                return True
+    return False
+
+
+async def _iter_sse_json_events(response: httpx.Response) -> AsyncGenerator[dict, None]:
+    """Parseur SSE incrémental unique décodant les trames JSON complètes ou fragmentées."""
+    buffer = ""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="ignore")
+    buffered_lines: list[str] = []
+
+    async for chunk in response.aiter_bytes():
+        buffer += decoder.decode(chunk, final=False)
+        while "\n" in buffer:
+            line, buffer = buffer.split("\n", 1)
+            line = line.strip()
+            if line.startswith("data:"):
+                payload_part = line[5:].strip()
+                if payload_part == "[DONE]":
+                    buffered_lines = []
+                    return
+                buffered_lines.append(payload_part)
+            elif line == "" and buffered_lines:
+                full_json_str = "\n".join(buffered_lines)
+                buffered_lines = []
+                try:
+                    data = json.loads(full_json_str)
+                    if isinstance(data, dict):
+                        yield data
+                except json.JSONDecodeError:
+                    buffered_lines = [full_json_str]
+
+    buffer += decoder.decode(b"", final=True)
+    last_line = buffer.strip()
+    if last_line.startswith("data:"):
+        payload_part = last_line[5:].strip()
+        if payload_part == "[DONE]":
+            return
+        buffered_lines.append(payload_part)
+    if buffered_lines:
+        full_json_str = "\n".join(buffered_lines)
+        try:
+            data = json.loads(full_json_str)
+            if isinstance(data, dict):
+                yield data
+        except json.JSONDecodeError:
+            pass
+
+
 def _read_user_service_tier(state_mgr: Any) -> str:
     """Lit le palier API configuré depuis state_mgr en tolérant les stubs sans get_setting."""
     get_setting_fn = getattr(state_mgr, "get_setting", None)
@@ -165,13 +263,13 @@ class _RetryController:
             return True
         return False
 
-    def try_escalate_tier(self, headers: Any) -> bool:
+    def try_escalate_tier(self, headers: Any = None, *, reason: str = "Surcharge 503") -> bool:
         if self.tier_idx + 1 < len(self.tier_cascade):
             prev_tier = self.current_tier
             self.tier_idx += 1
             diag = EchoGeminiClient._format_google_diag_headers(headers)
             print(
-                f"[ECHO-TIER] ({self.mode_label}) Surcharge 503 sur {prev_tier} -> bascule vers {self.current_tier}{diag}",
+                f"[ECHO-TIER] ({self.mode_label}) {reason} sur {prev_tier} -> bascule vers {self.current_tier}{diag}",
                 flush=True,
             )
             return True
@@ -203,17 +301,17 @@ class _RetryController:
         diag = EchoGeminiClient._format_google_diag_headers(headers)
 
         # --- FAIL-FAST SUR ERREUR SYNTAXE ---
-        if status_code == 400:
+        if status_code in ECHO_API_FATAL_STATUS_CODES:
             body_text = await read_body()
             stream_suffix = " Stream" if self.mode_label == "Stream" else ""
             print(
-                f"[ECHO-HTTP] Erreur 400{stream_suffix} (Bad Request){diag} (model={target_model}): {body_text[:1500]}",
+                f"[ECHO-HTTP] Erreur {status_code}{stream_suffix} (Bad Request){diag} (model={target_model}): {body_text[:1500]}",
                 flush=True,
             )
-            raise FatalAPIError(f"Erreur 400 (Bad Request) - Payload rejeté par l'API{diag}: {body_text}")
+            raise FatalAPIError(f"Erreur {status_code} (Bad Request) - Payload rejeté par l'API{diag}: {body_text}")
 
         # --- BASCULEMENT IMMÉDIAT (DROITS/DISPO) ---
-        if status_code in (401, 403, 404):
+        if status_code in ECHO_API_PROVIDER_SWITCH_CODES:
             prev_provider_type = self.provider.get("type")
             if self.switch_provider():
                 print(
@@ -222,9 +320,11 @@ class _RetryController:
                 )
                 return True
 
-        if status_code in (420, 429, 500, 503):
-            # 1. --- ESCALADE DE PALIER serviceTier SUR 503 ---
-            if status_code == 503 and self.try_escalate_tier(headers):
+        if status_code in ECHO_API_RETRYABLE_STATUS_CODES:
+            # 1. --- ESCALADE DE PALIER serviceTier SUR SURCHARGE ---
+            if status_code in ECHO_API_TIER_ESCALATION_CODES and self.try_escalate_tier(
+                headers, reason=f"Surcharge {status_code}"
+            ):
                 return True
 
             # 2. --- FAST-FAILOVER INTRA-RETRY (OAuth2 uniquement) ---
@@ -278,6 +378,8 @@ class _RetryController:
         events: Optional[EchoEvents],
     ) -> bool:
         if isinstance(exc, (httpx.TimeoutException, asyncio.TimeoutError)):
+            if self.try_escalate_tier(None, reason=f"Timeout {exc.__class__.__name__}"):
+                return True
             if self.try_failover_agy_endpoint(
                 f"[ECHO-RETRY] ({self.mode_label}) Timeout ({exc.__class__.__name__}) sur {target_model}. Verrouillage endpoint et bascule immédiate..."
             ):
@@ -718,7 +820,7 @@ class EchoGeminiClient:
 
         p_type = provider.get("type")
         is_agy = (p_type == AUTH_METHOD_OAUTH2)
-        is_generation = method in ["generateContent", "streamGenerateContent", "embedContent"]
+        is_generation = method in ["generateContent", "streamGenerateContent"]
         headers = await EchoGeminiClient._get_auth_headers(provider, is_agy=is_agy, is_generation=is_generation)
 
         # --- CAS 1 & 2 : RÉSOLUTION DU MODÈLE TECHNIQUE VIA LE SSOT ---
@@ -761,42 +863,35 @@ class EchoGeminiClient:
                 # Extraction intelligente du texte pour l'ID de prompt
                 if "contents" in payload:
                     first_msg = payload.get("contents", [{}])[0].get("parts", [{}])[0].get("text", "")
-                elif "content" in payload:
-                    first_msg = payload.get("content", {}).get("parts", [{}])[0].get("text", "")
-                else: first_msg = ""
+                else:
+                    first_msg = ""
 
                 if first_msg:
                     prompt_id = f"agy-{hashlib.sha256(first_msg.encode()).hexdigest()[:16]}"
             except: pass
 
             # ENCAPSULATION DU PAYLOAD (Code Assist Strict)
-            if method == "embedContent":
-                request_body = {
-                    "content": payload.get("content", {}),
-                    "sessionId": chat_id
-                }
-            else:
-                # Harmonisation tool_config (owui) -> toolConfig (API)
-                t_conf = payload.get("toolConfig") or payload.get("tool_config")
+            # Harmonisation tool_config (owui) -> toolConfig (API)
+            t_conf = payload.get("toolConfig") or payload.get("tool_config")
 
-                # Adaptation generationConfig → protocole Code Assist (echo_protocol.py).
-                # Depuis echo_protocol v1.1 : thinkingConfig passe à travers (CA l'accepte).
-                # Cap maxOutputTokens à MAX_TOKENS_DEFAULT (65535 — corrige le 400 prod Gemini 3.1).
-                gen_conf = build_ca_generation_config(effective_gen_conf)
+            # Adaptation generationConfig → protocole Code Assist (echo_protocol.py).
+            # Depuis echo_protocol v1.1 : thinkingConfig passe à travers (CA l'accepte).
+            # Cap maxOutputTokens à MAX_TOKENS_DEFAULT (65535 — corrige le 400 prod Gemini 3.1).
+            gen_conf = build_ca_generation_config(effective_gen_conf)
 
-                request_body = {
-                    "contents": EchoGeminiClient._normalize_contents_for_api(payload.get("contents", [])),
-                    "systemInstruction": payload.get("systemInstruction"),
-                    "generationConfig": gen_conf,
-                    "tools": payload.get("tools"),
-                    "toolConfig": t_conf,
-                    "safetySettings": payload.get("safetySettings", ECHO_SAFETY_SETTINGS),
-                    "sessionId": chat_id,
-                    "serviceTier": service_tier,
-                }
-                
-                # Suppression des valeurs None (L'API Code Assist rejette les nulls explicites)
-                request_body = {k: v for k, v in request_body.items() if v is not None}
+            request_body = {
+                "contents": EchoGeminiClient._normalize_contents_for_api(payload.get("contents", [])),
+                "systemInstruction": payload.get("systemInstruction"),
+                "generationConfig": gen_conf,
+                "tools": payload.get("tools"),
+                "toolConfig": t_conf,
+                "safetySettings": payload.get("safetySettings", ECHO_SAFETY_SETTINGS),
+                "sessionId": chat_id,
+                "serviceTier": service_tier,
+            }
+
+            # Suppression des valeurs None (L'API Code Assist rejette les nulls explicites)
+            request_body = {k: v for k, v in request_body.items() if v is not None}
 
             wrapped_payload = {
                 "model": target_model,
@@ -1118,31 +1213,6 @@ class EchoGeminiClient:
         return len(points), ""
 
     @staticmethod
-    async def call_raw(target_model: str, payload: dict, user_id: str, method: str = "generateContent", chat_id: str = None) -> dict:
-        """Méthode bas niveau pour les appels non-content (Embed, CountTokens)."""
-        auth = EchoAuth(user_id=user_id)
-        auth_providers = await auth.get_ordered_auth_providers(user_id=user_id)
-        client = await _get_global_client()
-        
-        for provider in auth_providers:
-            try:
-                req_ctx = await EchoGeminiClient._prepare_request_context(provider, target_model, payload, method, chat_id=chat_id)
-                if not req_ctx: continue
-
-                resp = await client.post(req_ctx["url"], json=req_ctx["payload"], headers=req_ctx["headers"], timeout=60)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    return data.get("response", data)
-                
-                print(f"[EchoGemini] ⚠️ Échec provider {provider.get('type')} : HTTP {resp.status_code}{EchoGeminiClient._format_google_diag_headers(resp.headers)} - {resp.text[:200]}")
-                if resp.status_code in [403, 404]: continue # Failover
-                resp.raise_for_status()
-            except Exception as e: 
-                print(f"[EchoGemini] ⚠️ Exception sur provider {provider.get('type')} : {str(e)}")
-                continue
-        raise Exception(f"Aucune identité d'accès fonctionnelle après {len(auth_providers)} tentatives ({method}).")
-
-    @staticmethod
     async def call(
         target_model: str,
         payload: dict,
@@ -1223,10 +1293,21 @@ class EchoGeminiClient:
                     resp = await client.post(req_ctx["url"], json=req_ctx["payload"], headers=req_ctx["headers"], timeout=build_httpx_timeout(timeout))
 
                 if resp.status_code == 200:
+                    json_data = resp.json()
+                    api_err = extract_api_error(json_data)
+                    if api_err:
+                        err_code, err_msg, err_raw = api_err
+
+                        async def _read_json_err() -> str:
+                            return err_raw
+
+                        if await retry.handle_http_error(err_code, resp.headers, _read_json_err, target_model, events):
+                            continue
+                        raise _NonRetryableAPIError(f"Erreur API ({err_code}): {err_msg}")
+
                     # Déverrouillage proactif sur succès (Auto-Heal)
                     if provider.get("type") == AUTH_METHOD_OAUTH2:
                         state_mgr.unlock_agy_endpoint(retry.current_url_idx)
-                    json_data = resp.json()
                     # NORMALISATION : Déballage automatique de l'enveloppe Code Assist (OAuth2)
                     unwrapped = json_data.get("response", json_data) if isinstance(json_data, dict) else json_data
                     if isinstance(unwrapped, dict) and not unwrapped.get("candidates"):
@@ -1255,8 +1336,8 @@ class EchoGeminiClient:
                     if diag:
                         print(f"[ECHO-HTTP] Erreur {resp.status_code}{diag}", flush=True)
                 resp.raise_for_status()
-            except FatalAPIError as fe:
-                raise fe
+            except (FatalAPIError, httpx.HTTPStatusError, _NonRetryableAPIError):
+                raise
             except Exception as e:
                 if await retry.handle_exception(e, target_model, events):
                     continue
@@ -1477,6 +1558,7 @@ class EchoGeminiClient:
         chat_id: str = None,
         enable_paid_credits: bool = False,
         lang: Optional[str] = None,
+        on_retry: Optional[Callable[[], None]] = None,
     ) -> AsyncGenerator[Union[str, Dict], None]:
         eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         # Résolution des identités d'accès aux modèles (si non fourni par le pipe)
@@ -1502,6 +1584,7 @@ class EchoGeminiClient:
         while retry.attempt <= max_retries:
             client = await _get_global_client()
             provider = retry.provider
+            has_committed_output = False
 
             try:
                 req_ctx = await EchoGeminiClient._prepare_request_context(
@@ -1533,7 +1616,29 @@ class EchoGeminiClient:
                     )
                     return
 
-                async with client.stream("POST", req_ctx["url"], content=json.dumps(req_ctx["payload"]), headers=req_ctx["headers"], timeout=build_httpx_timeout(timeout)) as r:
+                stream_content, content_length = EchoGeminiClient._prepare_zero_ram_content(req_ctx["payload"])
+                if stream_content:
+                    req_headers = dict(req_ctx["headers"])
+                    if content_length:
+                        req_headers["Content-Length"] = content_length
+                    stream_ctx = client.stream(
+                        "POST",
+                        req_ctx["url"],
+                        content=stream_content,
+                        headers=req_headers,
+                        timeout=build_httpx_timeout(timeout),
+                    )
+                else:
+                    stream_ctx = client.stream(
+                        "POST",
+                        req_ctx["url"],
+                        content=json.dumps(req_ctx["payload"]),
+                        headers=req_ctx["headers"],
+                        timeout=build_httpx_timeout(timeout),
+                    )
+
+                should_retry = False
+                async with stream_ctx as r:
                     if r.status_code != 200:
                         async def _read_stream_body() -> str:
                             try:
@@ -1550,63 +1655,63 @@ class EchoGeminiClient:
                                 print(f"[ECHO-HTTP] Erreur {r.status_code}{diag}", flush=True)
                         r.raise_for_status()
 
-                    # Déverrouillage proactif sur succès (Auto-Heal)
-                    if provider.get("type") == AUTH_METHOD_OAUTH2:
-                        state_mgr.unlock_agy_endpoint(retry.current_url_idx)
-
                     if process_callback:
+                        # Déverrouillage proactif sur succès (Auto-Heal)
+                        if provider.get("type") == AUTH_METHOD_OAUTH2:
+                            state_mgr.unlock_agy_endpoint(retry.current_url_idx)
                         try:
-                            async for chunk in process_callback(r): yield chunk
+                            async for chunk in process_callback(r):
+                                yield chunk
                         except asyncio.CancelledError:
                             # Annulation uvicorn (shutdown container) — doit se propager.
                             print("[EchoGemini] ⚠️ Tâche SSE annulée (shutdown). Re-propagation.")
                             raise
-                    else:
-                        # Processeur par défaut pour les outils (Extraction Texte et Objets JSON)
-                        buffer = ""
-                        import codecs
-                        decoder = codecs.getincrementaldecoder("utf-8")(errors="ignore")
-                        buffered_lines = []
-                        try:
-                            async for chunk in r.aiter_bytes():
-                                buffer += decoder.decode(chunk, final=False)
-                                while "\n" in buffer:
-                                    line, buffer = buffer.split("\n", 1)
-                                    line = line.strip()
+                        break
 
-                                    if line.startswith("data: "):
-                                        buffered_lines.append(line[6:].strip())
-                                    elif line == "" and buffered_lines:
-                                        # Fin d'un bloc SSE : accumulation et parsing du JSON complet
-                                        full_json_str = "\n".join(buffered_lines)
-                                        try:
-                                            data = json.loads(full_json_str)
-                                            yield data
-                                        except: pass
-                                        buffered_lines = []
-                        except asyncio.CancelledError:
-                            print("[EchoGemini] ⚠️ Tâche SSE annulée (shutdown). Re-propagation.")
-                            raise
-                    break
-            except FatalAPIError as fe:
-                raise fe
+                    endpoint_unlocked = False
+                    try:
+                        async for data in _iter_sse_json_events(r):
+                            api_err = extract_api_error(data)
+                            if api_err:
+                                err_code, err_msg, err_raw = api_err
+                                if err_code in ECHO_API_FATAL_STATUS_CODES:
+                                    raise FatalAPIError(
+                                        f"Erreur {err_code} (Bad Request) - Payload rejeté par l'API: {err_raw}"
+                                    )
+                                if not has_committed_output:
+                                    async def _read_sse_err() -> str:
+                                        return err_raw
+
+                                    if await retry.handle_http_error(
+                                        err_code, r.headers, _read_sse_err, target_model, events
+                                    ):
+                                        if callable(on_retry):
+                                            on_retry()
+                                        should_retry = True
+                                        break
+                                    raise _NonRetryableAPIError(f"Erreur API SSE ({err_code}): {err_msg}")
+                                yield data
+                                break
+                            else:
+                                if not endpoint_unlocked and provider.get("type") == AUTH_METHOD_OAUTH2:
+                                    state_mgr.unlock_agy_endpoint(retry.current_url_idx)
+                                    endpoint_unlocked = True
+                                if not has_committed_output and _has_irreversible_gemini_output(data):
+                                    has_committed_output = True
+                                yield data
+                    except asyncio.CancelledError:
+                        print("[EchoGemini] ⚠️ Tâche SSE annulée (shutdown). Re-propagation.")
+                        raise
+
+                if should_retry:
+                    continue
+                break
+            except (FatalAPIError, httpx.HTTPStatusError, _NonRetryableAPIError):
+                raise
             except Exception as e:
-                if await retry.handle_exception(e, target_model, events):
+                if not has_committed_output and await retry.handle_exception(e, target_model, events):
+                    if callable(on_retry):
+                        on_retry()
                     continue
                 raise e
-
-    @staticmethod
-    async def embed(
-        model: str,
-        content: dict,
-        user_id: str,
-        auth_providers: Optional[List[Dict]] = None,
-        threshold: int = ECHO_API_KEY_RETRIES,
-        max_retries: int = ECHO_API_MAX_RETRIES,
-        events: Optional[EchoEvents] = None,
-        timeout: int = 30,
-        chat_id: str = None
-    ) -> dict:
-        """Legacy : Reste ici pour compatibilité, mais redirige vers call_raw."""
-        return await EchoGeminiClient.call_raw(model, {"content": content}, user_id, method="embedContent", chat_id=chat_id)
 

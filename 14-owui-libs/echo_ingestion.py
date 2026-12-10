@@ -4,16 +4,16 @@
 ECHO Ingestion Pipeline
 Gestion unifiée, asynchrone et Zéro-RAM de l'ingestion des fichiers (CAS 1, 2, 3, 4).
 Factorisé à partir de new_context_filter.py pour permettre le traitement en arrière-plan.
-version: 6.39.3.1
+version: 6.43.8.1
 description: Composant du système ECHO : Echo Ingestion.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.8.1: Migration du flux multimodal vers EchoGeminiClient.stream() avec résilience serviceTier/OAuth2 unifiée.
 # 6.39.3.1: Clarification sys_msg post-vectorisation entre search_sessions_context, semantic_probe et read_multimedia_file.
 # 6.37.0.1: Internationalisation echo_i18n des statuts d'ingestion utilisateur.
 # 6.26.10.1: Création de symlink pur sans shutil.copy2 dans _sync_file_to_global_vault vers le Vault global.
 # 6.18.23.1: Suppression de la création de symlinks dans ECHO_UPLOADS_TRANSIT_DIR (/uploads) au sein de _sync_file_to_global_vault.
-# 6.7.16.1: Initialisation indexée Qdrant via ensure_session_rag_collection, correction du compteur retourné par flush(), filtre user_id+chat_id+source_id et retour de storage_path.
 
 import os
 import asyncio
@@ -395,9 +395,6 @@ class EchoIngestionPipeline:
         """Pipeline RAG Streamé End-to-End."""
         from echo_constants import ECHO_MODELS_REGISTRY
         import copy
-        from echo_auth import EchoAuth
-        from echo_gemini_client import EchoGeminiClient
-        import json
 
         eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         u_ctx = {"id": user_id}
@@ -456,64 +453,27 @@ class EchoIngestionPipeline:
                 "contents": [{"role": "user", "parts": [{"text": extraction_prompt}, {"inline_data": {"mime_type": mime, "data": f"___ECHO_STREAM_FILE___{filepath}___"}}]}],
                 "generationConfig": base_gen
             }
-            
-            providers = await EchoAuth(user_id=user_id).get_ordered_auth_providers(user_id)
-            provider = providers[0] if providers else None
-            if not provider:
-                raise ValueError("Aucun fournisseur d'authentification valide.")
-                
-            req_ctx = await EchoGeminiClient._prepare_request_context(
-                provider, target_model=MODEL_DISTILLATION, payload=payload, method="streamGenerateContent", chat_id=chat_id
-            )
-            if not req_ctx:
-                raise ValueError("Erreur de préparation du contexte API.")
-                
-            stream_content, content_length = EchoGeminiClient._prepare_zero_ram_content(req_ctx["payload"])
-            if content_length:
-                req_ctx["headers"]["Content-Length"] = content_length
-                
-            async with httpx.AsyncClient(timeout=300) as client:
-                request = client.build_request(
-                    "POST", req_ctx["url"], 
-                    headers=req_ctx["headers"],
-                    content=stream_content
-                )
-                
-                response = await client.send(request, stream=True)
-                if response.status_code != 200:
-                    await response.aread()
-                    raise ValueError(f"Erreur API Gemini : {response.status_code} - {response.text}")
-                    
-                # SSE Stream Parsing
-                async for line in response.aiter_lines():
-                    if not line.strip():
-                        continue
-                        
-                    if line.startswith("data: "):
-                        data_str = line[6:]
-                        if data_str == "[DONE]": break
-                        try:
-                            data_json = json.loads(data_str)
-                            target = data_json.get("response", {}) if "response" in data_json else data_json
-                            candidates = target.get("candidates", [])
-                            if candidates:
-                                parts_list = candidates[0].get("content", {}).get("parts", [])
-                                if parts_list:
-                                    text_chunk = parts_list[0].get("text", "")
-                                    if text_chunk:
-                                        await splitter.feed(text_chunk)
-                                    else:
-                                        logger.warning(f"⚠️ Chunk texte vide: {data_json}")
-                                else:
-                                    logger.warning(f"⚠️ Pas de parts dans candidates: {data_json}")
-                            elif "error" in data_json:
-                                logger.error(f"❌ Erreur API dans le stream: {data_json}")
-                            else:
-                                logger.warning(f"⚠️ Pas de candidates dans data_json: {data_json}")
-                        except json.JSONDecodeError:
-                            logger.error(f"❌ JSONDecodeError sur: {data_str}")
-                    else:
-                        logger.error(f"❌ Ligne API non-SSE inattendue: {line}")
+
+            async for data_json in EchoGeminiClient.stream(
+                target_model=MODEL_DISTILLATION,
+                payload=payload,
+                user_id=user_id,
+                events=events,
+                timeout=300,
+                chat_id=chat_id,
+                lang=eff_lang,
+            ):
+                if not isinstance(data_json, dict):
+                    continue
+                target = data_json.get("response", {}) if "response" in data_json else data_json
+                candidates = target.get("candidates", [])
+                if candidates:
+                    parts_list = candidates[0].get("content", {}).get("parts", [])
+                    for part in parts_list:
+                        if isinstance(part, dict) and not part.get("thought"):
+                            text_chunk = part.get("text", "")
+                            if text_chunk:
+                                await splitter.feed(text_chunk)
         # Flush final
         qdrant_client = httpx.AsyncClient(timeout=60)
         try:
