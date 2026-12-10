@@ -7,6 +7,7 @@ package installer
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -34,7 +36,9 @@ const (
 	regProtocolPath    = `Software\Classes\` + config.PairURIScheme
 	regProtocolCmdPath = regProtocolPath + `\shell\open\command`
 
+	mbOK           = 0x00000000
 	mbYesNo        = 0x00000004
+	mbIconError    = 0x00000010
 	mbIconQuestion = 0x00000020
 	mbDefButton2   = 0x00000100
 	mbTopMost      = 0x00040000
@@ -208,6 +212,24 @@ func ConfirmInstallDialog(isUpgrade bool, installDir, version string) bool {
 		flags,
 	)
 	return ret == idYes
+}
+
+// ShowErrorDialog affiche une boîte de dialogue d'erreur Windows native.
+func ShowErrorDialog(title, message string) {
+	titPtr, err := windows.UTF16PtrFromString(title)
+	if err != nil {
+		return
+	}
+	msgPtr, err := windows.UTF16PtrFromString(message)
+	if err != nil {
+		return
+	}
+	_, _, _ = procMessageBoxW.Call(
+		0,
+		uintptr(unsafe.Pointer(msgPtr)),
+		uintptr(unsafe.Pointer(titPtr)),
+		uintptr(mbOK|mbIconError|mbTopMost),
+	)
 }
 
 type taskDialogButtonSpec struct {
@@ -649,7 +671,7 @@ func buildScheduledTaskXML(userSID, exePath, workDir string) (string, error) {
 		return "", err
 	}
 
-	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers>
     <LogonTrigger>
@@ -692,6 +714,37 @@ func currentUserSID() (string, error) {
 		return "", err
 	}
 	return tu.User.Sid.String(), nil
+}
+
+func encodeUTF16LE(s string) []byte {
+	runes := utf16.Encode([]rune(s))
+	buf := make([]byte, len(runes)*2)
+	for i, r := range runes {
+		binary.LittleEndian.PutUint16(buf[i*2:], r)
+	}
+	return buf
+}
+
+func encodeUTF16LEWithBOM(s string) []byte {
+	payload := encodeUTF16LE(s)
+	buf := make([]byte, 2+len(payload))
+	buf[0] = 0xFF
+	buf[1] = 0xFE
+	copy(buf[2:], payload)
+	return buf
+}
+
+func decodeSchtasksOutput(raw []byte) string {
+	if len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
+		data := raw[2:]
+		n := len(data) / 2
+		u16 := make([]uint16, n)
+		for i := 0; i < n; i++ {
+			u16[i] = binary.LittleEndian.Uint16(data[i*2:])
+		}
+		return string(utf16.Decode(u16))
+	}
+	return string(raw)
 }
 
 func runSchtasks(args ...string) ([]byte, error) {
@@ -738,7 +791,7 @@ func SetAutoStart(enabled bool) error {
 		}
 		tmpPath := tmpFile.Name()
 		defer func() { _ = os.Remove(tmpPath) }()
-		if _, err := tmpFile.WriteString(xmlData); err != nil {
+		if _, err := tmpFile.Write(encodeUTF16LEWithBOM(xmlData)); err != nil {
 			_ = tmpFile.Close()
 			return err
 		}
@@ -777,11 +830,11 @@ func SetAutoStart(enabled bool) error {
 // IsAutoStartEnabled indique si le démarrage automatique est actif pour le scope courant.
 func IsAutoStartEnabled() bool {
 	if config.ActiveInstallScope() == config.InstallScopeSystem {
-		out, err := runSchtasks("/Query", "/TN", config.ScheduledTaskPath, "/FO", "CSV", "/NH")
+		out, err := runSchtasks("/Query", "/TN", config.ScheduledTaskPath, "/XML")
 		if err != nil {
 			return false
 		}
-		return !strings.Contains(strings.ToLower(string(out)), "disabled")
+		return !strings.Contains(strings.ToLower(decodeSchtasksOutput(out)), "<enabled>false</enabled>")
 	}
 
 	k, err := registry.OpenKey(registry.CURRENT_USER, regRunPath, registry.QUERY_VALUE)
@@ -815,13 +868,59 @@ func resolveUninstallScope() string {
 	return scope
 }
 
+func buildDeferredCleanupPS(dirs []string) string {
+	seen := make(map[string]struct{}, len(dirs))
+	var quoted []string
+	for _, d := range dirs {
+		clean := filepath.Clean(strings.TrimSpace(d))
+		if clean == "" || clean == "." {
+			continue
+		}
+		key := strings.ToLower(clean)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		quoted = append(quoted, "'"+strings.ReplaceAll(clean, "'", "''")+"'")
+	}
+	if len(quoted) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(`$dirs = @(%s)
+for ($i = 0; $i -lt 30; $i++) {
+    Start-Sleep -Milliseconds 300
+    $remaining = $false
+    foreach ($d in $dirs) {
+        if (Test-Path -LiteralPath $d) {
+            Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if (Test-Path -LiteralPath $d) {
+            $remaining = $true
+        } else {
+            $p = Split-Path -Parent $d
+            if ($p -and (Test-Path -LiteralPath $p) -and (@(Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue).Count -eq 0)) {
+                Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    if (-not $remaining) { break }
+}`, strings.Join(quoted, ", "))
+}
+
 func uninstallCore(scope string, stopOthers bool) error {
 	if stopOthers {
 		KillPreviousInstances()
 	}
 
-	deleteScheduledTaskBestEffort()
-	deleteEmptyTaskFolderBestEffort()
+	hasSystemTask := scope == config.InstallScopeSystem
+	if !hasSystemTask {
+		_, err := runSchtasks("/Query", "/TN", config.ScheduledTaskPath)
+		hasSystemTask = err == nil
+	}
+	if hasSystemTask {
+		deleteScheduledTaskBestEffort()
+		deleteEmptyTaskFolderBestEffort()
+	}
 	deleteRunValueIgnoreMissing(registry.CURRENT_USER)
 	deleteRunValueIgnoreMissing(registry.LOCAL_MACHINE)
 	deleteProtocolAndUninstallKeys(registry.CURRENT_USER)
@@ -844,19 +943,13 @@ func uninstallCore(scope string, stopOthers bool) error {
 		_ = os.Remove(filepath.Join(dir, config.FFmpegSHA256Name))
 	}
 
-	cmdLine := fmt.Sprintf(
-		`ping -n 4 127.0.0.1 >NUL & rmdir /S /Q "%s" & rmdir "%s" 2>NUL`,
-		dataDir,
-		filepath.Dir(dataDir),
-	)
-	if !strings.EqualFold(filepath.Clean(installDir), filepath.Clean(dataDir)) {
-		cmdLine += fmt.Sprintf(
-			` & rmdir /S /Q "%s" & rmdir "%s" 2>NUL`,
-			installDir,
-			filepath.Dir(installDir),
-		)
+	psScript := buildDeferredCleanupPS([]string{dataDir, installDir})
+	if psScript == "" {
+		return nil
 	}
-	cmd := exec.Command("cmd.exe", "/C", cmdLine)
+	encoded := base64.StdEncoding.EncodeToString(encodeUTF16LE(psScript))
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded)
+	cmd.Dir = os.TempDir()
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	return cmd.Start()
 }

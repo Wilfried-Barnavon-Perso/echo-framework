@@ -9,7 +9,7 @@ import (
 )
 
 func TestModesAndPermissions(t *testing.T) {
-	if AgentVersion != "6.43.9.1" {
+	if AgentVersion != "6.43.9.2" {
 		t.Fatalf("unexpected AgentVersion: %q", AgentVersion)
 	}
 	if ChanTerminal != 0x04 {

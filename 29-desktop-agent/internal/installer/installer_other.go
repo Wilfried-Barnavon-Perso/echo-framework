@@ -101,3 +101,6 @@ func KillPreviousInstances() {}
 func ApplySelfUpdate(_, _ string) error {
 	return errInstallerWindowsOnly
 }
+
+// ShowErrorDialog est sans effet hors Windows.
+func ShowErrorDialog(_, _ string) {}

@@ -856,9 +856,13 @@ func (tr *trayRuntime) confirmAndUninstall() {
 		return
 	}
 
+	tr.client.SetPaused(true)
 	if tr.hwnd != 0 {
 		_, _, _ = procPostMessageW.Call(tr.hwnd, wmDoQuit, 0, 0)
 	}
+	time.AfterFunc(time.Second, func() {
+		os.Exit(0)
+	})
 }
 
 func (tr *trayRuntime) openPairPrompt() {

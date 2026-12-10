@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -111,6 +112,9 @@ func main() {
 		}
 		if err := installer.UninstallSelf(); err != nil {
 			fmt.Fprintf(os.Stderr, "Uninstall failed: %v\n", err)
+			if !*flagHeadless {
+				installer.ShowErrorDialog("ECHO Desktop Agent — Uninstall Error", err.Error())
+			}
 			os.Exit(1)
 		}
 		return
@@ -150,6 +154,9 @@ func main() {
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Elevation failed: %v\n", err)
+				if !*flagHeadless {
+					installer.ShowErrorDialog("ECHO Desktop Agent — Elevation Error", err.Error())
+				}
 				os.Exit(1)
 			}
 			return
@@ -158,11 +165,22 @@ func main() {
 		installedExe, err := installer.InstallSelfForScope(targetScope, true)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Installation failed: %v\n", err)
+			if !*flagHeadless {
+				installer.ShowErrorDialog("ECHO Desktop Agent — Installation Error", err.Error())
+			}
 			os.Exit(1)
 		}
 		if installedExe != "" {
 			consumeNearbyPairingIfNeeded(rootCtx, selfExe)
-			_ = exec.Command(installedExe).Start()
+			cmd := exec.Command(installedExe)
+			cmd.Dir = filepath.Dir(installedExe)
+			if err := cmd.Start(); err != nil {
+				fmt.Fprintf(os.Stderr, "Failed to start installed agent: %v\n", err)
+				if !*flagHeadless {
+					installer.ShowErrorDialog("ECHO Desktop Agent — Launch Error", fmt.Sprintf("Installed to %s, but failed to start: %v", installedExe, err))
+				}
+				os.Exit(1)
+			}
 			return
 		}
 	}
