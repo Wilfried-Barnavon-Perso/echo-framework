@@ -8,10 +8,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
 // AgentVersion est la version embarquée de l'agent (surchargeable via -ldflags).
-var AgentVersion = "6.43.0.1"
+var AgentVersion = "6.43.9.1"
 
 // AgentBuildDate est l'horodatage UTC du build (injecté via -ldflags, "dev" en build local).
 var AgentBuildDate = "dev"
@@ -48,6 +49,12 @@ const (
 	FFmpegExeName       = "ffmpeg.exe"
 	FFmpegSHA256Name    = "ffmpeg.exe.sha256"
 	SettingsFileName    = "settings.json"
+
+	InstallScopeUser    = "user"
+	InstallScopeSystem  = "system"
+	ScheduledTaskFolder = `\ECHO`
+	ScheduledTaskName   = "EchoDesktopAgent"
+	ScheduledTaskPath   = `\ECHO\EchoDesktopAgent`
 
 	ScreenshotMaxDim          = 1536
 	ScreenshotCropMaxDim      = 768
@@ -95,8 +102,25 @@ var MutatingActions = map[string]bool{
 	"clipboard_read":  true,
 }
 
-// InstallDir retourne le répertoire d'installation utilisateur (%LOCALAPPDATA%\ECHO\DesktopAgent).
-func InstallDir() string {
+var (
+	installScopeMu       sync.RWMutex
+	installScopeOverride string
+)
+
+// NormalizeInstallScope normalise un scope d'installation ("user" ou "system").
+func NormalizeInstallScope(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case InstallScopeUser:
+		return InstallScopeUser, true
+	case InstallScopeSystem:
+		return InstallScopeSystem, true
+	default:
+		return "", false
+	}
+}
+
+// UserInstallDir retourne le répertoire d'installation par utilisateur (%LOCALAPPDATA%\ECHO\DesktopAgent).
+func UserInstallDir() string {
 	base := os.Getenv("LOCALAPPDATA")
 	if base == "" {
 		if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
@@ -108,6 +132,100 @@ func InstallDir() string {
 	return filepath.Join(base, "ECHO", "DesktopAgent")
 }
 
+// SystemInstallDir retourne le répertoire d'installation système (%ProgramFiles%\ECHO\DesktopAgent).
+func SystemInstallDir() string {
+	base := strings.TrimSpace(os.Getenv("ProgramFiles"))
+	if base == "" && runtime.GOOS == "windows" {
+		base = strings.TrimSpace(os.Getenv("ProgramW6432"))
+	}
+	if base == "" {
+		if runtime.GOOS == "windows" {
+			base = filepath.Join("C:\\", "Program Files")
+		} else {
+			base = "/opt"
+		}
+	}
+	return filepath.Join(base, "ECHO", "DesktopAgent")
+}
+
+// DataDir retourne le répertoire persistant des données utilisateur (%LOCALAPPDATA%\ECHO\DesktopAgent).
+func DataDir() string {
+	return UserInstallDir()
+}
+
+// InstallDirForScope retourne le répertoire d'installation correspondant au scope donné.
+func InstallDirForScope(scope string) string {
+	if scope == InstallScopeSystem {
+		return SystemInstallDir()
+	}
+	return UserInstallDir()
+}
+
+// InstalledExePathForScope retourne le chemin complet de l'exécutable pour un scope donné.
+func InstalledExePathForScope(scope string) string {
+	return filepath.Join(InstallDirForScope(scope), InstalledExeName)
+}
+
+func canonicalDirPath(dir string) string {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return clean
+}
+
+// DetectScopeFromExePath déduit le scope d'installation à partir du chemin d'un exécutable.
+func DetectScopeFromExePath(exePath string) (string, bool) {
+	trimmed := strings.TrimSpace(exePath)
+	if trimmed == "" {
+		return "", false
+	}
+	parent := canonicalDirPath(filepath.Dir(trimmed))
+	if strings.EqualFold(parent, canonicalDirPath(SystemInstallDir())) {
+		return InstallScopeSystem, true
+	}
+	if strings.EqualFold(parent, canonicalDirPath(UserInstallDir())) {
+		return InstallScopeUser, true
+	}
+	return "", false
+}
+
+// SetInstallScopeOverride force explicitement le scope actif pour le processus courant.
+func SetInstallScopeOverride(scope string) {
+	installScopeMu.Lock()
+	defer installScopeMu.Unlock()
+	if norm, ok := NormalizeInstallScope(scope); ok {
+		installScopeOverride = norm
+		return
+	}
+	installScopeOverride = ""
+}
+
+// GetInstallScopeOverride retourne la surcharge explicite de scope ou une chaîne vide.
+func GetInstallScopeOverride() string {
+	installScopeMu.RLock()
+	defer installScopeMu.RUnlock()
+	return installScopeOverride
+}
+
+// ActiveInstallScope détermine le scope d'installation actif (surcharge, exécutable courant, puis user).
+func ActiveInstallScope() string {
+	if ov := GetInstallScopeOverride(); ov != "" {
+		return ov
+	}
+	if exePath, err := os.Executable(); err == nil && exePath != "" {
+		if scope, ok := DetectScopeFromExePath(exePath); ok {
+			return scope
+		}
+	}
+	return InstallScopeUser
+}
+
+// InstallDir retourne le répertoire d'installation actif selon le scope détecté ou surchargé.
+func InstallDir() string {
+	return InstallDirForScope(ActiveInstallScope())
+}
+
 // InstalledExePath retourne le chemin complet de l'exécutable installé.
 func InstalledExePath() string {
 	return filepath.Join(InstallDir(), InstalledExeName)
@@ -115,12 +233,12 @@ func InstalledExePath() string {
 
 // CredentialsPath retourne le chemin du fichier de secrets chiffré DPAPI.
 func CredentialsPath() string {
-	return filepath.Join(InstallDir(), CredentialsFileName)
+	return filepath.Join(DataDir(), CredentialsFileName)
 }
 
 // IPCFilePath retourne le chemin du fichier d'état IPC local.
 func IPCFilePath() string {
-	return filepath.Join(InstallDir(), IPCFileName)
+	return filepath.Join(DataDir(), IPCFileName)
 }
 
 // FFmpegPath retourne le chemin complet du binaire ffmpeg.exe extrait localement.
@@ -135,7 +253,7 @@ func FFmpegSHA256Path() string {
 
 // SettingsFilePath retourne le chemin du fichier JSON des préférences locales de l'agent.
 func SettingsFilePath() string {
-	return filepath.Join(InstallDir(), SettingsFileName)
+	return filepath.Join(DataDir(), SettingsFileName)
 }
 
 // IsValidMode vérifie si le mode est un des 6 niveaux canoniques supportés.

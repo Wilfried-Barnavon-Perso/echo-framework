@@ -610,7 +610,9 @@ func (tr *trayRuntime) handleMenuCommand(id int) {
 	case cmdPairDialog:
 		go tr.openPairPrompt()
 	case cmdAutoStart:
-		_ = installer.SetAutoStart(!installer.IsAutoStartEnabled())
+		if err := installer.SetAutoStart(!installer.IsAutoStartEnabled()); err != nil {
+			tr.postBalloon("ECHO Desktop — Settings error", err.Error(), niifWarn)
+		}
 	case cmdAutoUpdate:
 		next := !installer.IsAutoUpdateEnabled()
 		if err := installer.SetAutoUpdateEnabled(next); err != nil {
@@ -642,7 +644,7 @@ func isIdleLocalMode(st protocol.AgentStatus) bool {
 }
 
 func (tr *trayRuntime) canAutoApply(upd protocol.UpdateInfo) bool {
-	if upd.Version == "" || !installer.IsRunningFromInstallDir() {
+	if upd.Version == "" || !installer.IsRunningFromInstallDir() || !installer.CanModifyInstallDir() {
 		return false
 	}
 	s := installer.LoadSettings()
@@ -697,6 +699,26 @@ func (tr *trayRuntime) handleInstallUpdate(isAuto bool) {
 	upd := tr.client.AvailableUpdate()
 	if upd.Version == "" {
 		resetUpdating()
+		return
+	}
+
+	if !installer.CanModifyInstallDir() {
+		if isAuto {
+			resetUpdating()
+			return
+		}
+		cancelled, err := installer.RelaunchElevated(nil)
+		if err == nil && !cancelled {
+			if tr.hwnd != 0 {
+				_, _, _ = procPostMessageW.Call(tr.hwnd, wmDoQuit, 0, 0)
+			}
+			time.AfterFunc(time.Second, func() {
+				os.Exit(0)
+			})
+			return
+		}
+		resetUpdating()
+		tr.postBalloon("ECHO Desktop — Update failed", "Administrator privileges are required to update the system installation.", niifWarn)
 		return
 	}
 
@@ -767,9 +789,18 @@ func (tr *trayRuntime) showAbout() {
 		mbIconInformation = 0x00000040
 		mbTopMost         = 0x00040000
 	)
+	scopeLabel := "User"
+	if config.ActiveInstallScope() == config.InstallScopeSystem {
+		if installer.IsElevated() {
+			scopeLabel = "System (Elevated)"
+		} else {
+			scopeLabel = "System (Standard)"
+		}
+	}
 	text := fmt.Sprintf(
-		"ECHO Desktop Agent\n\nVersion: %s\nBuild: %s (%s/%s, %s)\nAuthor: %s\nLicense: %s\n\n%s",
+		"ECHO Desktop Agent\n\nVersion: %s\nBuild: %s (%s/%s, %s)\nInstall: %s\nLocation: %s\nAuthor: %s\nLicense: %s\n\n%s",
 		config.AgentVersion, config.AgentBuildDate, runtime.GOOS, runtime.GOARCH, runtime.Version(),
+		scopeLabel, config.InstallDir(),
 		config.AgentAuthor, config.AgentLicense, config.AgentCopyright,
 	)
 	msgPtr, _ := windows.UTF16PtrFromString(text)

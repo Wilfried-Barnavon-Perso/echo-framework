@@ -160,6 +160,7 @@ func FindNearbyPairingFile(exePath string) string {
 		addDir(cwd)
 	}
 	addDir(config.InstallDir())
+	addDir(config.DataDir())
 
 	for _, dir := range dirs {
 		cand := filepath.Join(dir, config.PairingFileName)

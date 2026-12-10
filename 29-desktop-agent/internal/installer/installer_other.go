@@ -5,9 +5,38 @@
 
 package installer
 
-import "errors"
+import (
+	"errors"
+
+	"echo-desktop-agent/internal/config"
+)
 
 var errInstallerWindowsOnly = errors.New("installer is only supported on Windows")
+
+// IsElevated retourne false hors Windows.
+func IsElevated() bool {
+	return false
+}
+
+// CanModifyInstallDir retourne false hors Windows.
+func CanModifyInstallDir() bool {
+	return false
+}
+
+// RelaunchElevated n'est supporté que sous Windows.
+func RelaunchElevated(_ []string) (bool, error) {
+	return false, errInstallerWindowsOnly
+}
+
+// DetectInstalledScope retourne une chaîne vide hors Windows.
+func DetectInstalledScope() string {
+	return ""
+}
+
+// RunningInstallScope retourne une chaîne vide hors Windows.
+func RunningInstallScope() string {
+	return ""
+}
 
 // IsRunningFromInstallDir retourne false hors Windows.
 func IsRunningFromInstallDir() bool {
@@ -19,6 +48,11 @@ func InstallSelf(_ bool) (string, error) {
 	return "", errInstallerWindowsOnly
 }
 
+// InstallSelfForScope n'est supporté que sous Windows.
+func InstallSelfForScope(_ string, _ bool) (string, error) {
+	return "", errInstallerWindowsOnly
+}
+
 // SetAutoStart n'est supporté que sous Windows.
 func SetAutoStart(_ bool) error {
 	return errInstallerWindowsOnly
@@ -26,6 +60,11 @@ func SetAutoStart(_ bool) error {
 
 // IsAutoStartEnabled retourne false hors Windows.
 func IsAutoStartEnabled() bool {
+	return false
+}
+
+// RunScheduledTask retourne false hors Windows.
+func RunScheduledTask() bool {
 	return false
 }
 
@@ -42,6 +81,14 @@ func UninstallFromRunningInstance() error {
 // ConfirmInstallDialog retourne true par défaut hors Windows.
 func ConfirmInstallDialog(_ bool, _, _ string) bool {
 	return true
+}
+
+// PromptInstallOptions retourne le scope utilisateur par défaut hors Windows.
+func PromptInstallOptions(existingScope, _ string) (bool, string) {
+	if norm, ok := config.NormalizeInstallScope(existingScope); ok {
+		return true, norm
+	}
+	return true, config.InstallScopeUser
 }
 
 // CleanupOldBinary est sans effet hors Windows.

@@ -84,8 +84,19 @@ func main() {
 	flagPair := flag.String("pair", "", "Pairing URI echo-desktop://pair?...")
 	flagHeadless := flag.Bool("headless", false, "Run without System Tray icon")
 	flagSilent := flag.Bool("silent", false, "Skip interactive confirmation dialog during installation")
+	flagScope := flag.String("scope", "", "Installation scope: user or system")
+	flagNoElevate := flag.Bool("no-elevate", false, "Skip automatic UAC elevation when launched from system install directory")
 	flagVersion := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
+
+	if *flagScope != "" {
+		normScope, ok := config.NormalizeInstallScope(*flagScope)
+		if !ok {
+			fmt.Fprintf(os.Stderr, "Invalid scope %q: must be 'user' or 'system'\n", *flagScope)
+			os.Exit(2)
+		}
+		config.SetInstallScopeOverride(normScope)
+	}
 
 	if *flagVersion {
 		fmt.Println(config.AgentVersion)
@@ -93,6 +104,11 @@ func main() {
 	}
 
 	if *flagUninstall {
+		if *flagScope == "" {
+			if detected := installer.DetectInstalledScope(); detected != "" {
+				config.SetInstallScopeOverride(detected)
+			}
+		}
 		if err := installer.UninstallSelf(); err != nil {
 			fmt.Fprintf(os.Stderr, "Uninstall failed: %v\n", err)
 			os.Exit(1)
@@ -107,20 +123,57 @@ func main() {
 
 	// Auto-installation lorsqu'on exécute l'installeur hors du répertoire cible.
 	if *flagInstall || (!installer.IsRunningFromInstallDir() && !*flagHeadless && *flagPair == "") {
-		if !*flagInstall && !*flagSilent {
-			_, statErr := os.Stat(config.InstalledExePath())
-			isUpgrade := statErr == nil
-			if !installer.ConfirmInstallDialog(isUpgrade, config.InstallDir(), config.AgentVersion) {
+		existingScope := installer.DetectInstalledScope()
+		var targetScope string
+		switch {
+		case *flagScope != "":
+			targetScope = config.ActiveInstallScope()
+		case *flagInstall || *flagSilent:
+			if existingScope != "" {
+				targetScope = existingScope
+			} else {
+				targetScope = config.InstallScopeUser
+			}
+		default:
+			proceed, chosen := installer.PromptInstallOptions(existingScope, config.AgentVersion)
+			if !proceed {
 				return
 			}
+			targetScope = chosen
 		}
-		installedExe, err := installer.InstallSelf(true)
-		if err == nil && installedExe != "" {
-			consumeNearbyPairingIfNeeded(rootCtx, selfExe)
-			cmd := exec.Command(installedExe)
-			if err := cmd.Start(); err == nil {
+
+		config.SetInstallScopeOverride(targetScope)
+		if targetScope == config.InstallScopeSystem && !installer.IsElevated() {
+			cancelled, err := installer.RelaunchElevated([]string{"--install", "--scope=system", "--silent"})
+			if cancelled {
 				return
 			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Elevation failed: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		}
+
+		installedExe, err := installer.InstallSelfForScope(targetScope, true)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Installation failed: %v\n", err)
+			os.Exit(1)
+		}
+		if installedExe != "" {
+			consumeNearbyPairingIfNeeded(rootCtx, selfExe)
+			_ = exec.Command(installedExe).Start()
+			return
+		}
+	}
+
+	// Si l'agent système est lancé sans élévation, tenter la tâche planifiée puis l'élévation UAC.
+	if installer.RunningInstallScope() == config.InstallScopeSystem && !installer.IsElevated() && !*flagHeadless && *flagPair == "" && !*flagNoElevate {
+		if installer.RunScheduledTask() {
+			return
+		}
+		if cancelled, err := installer.RelaunchElevated([]string{"--no-elevate"}); err == nil && !cancelled {
+			return
 		}
 	}
 

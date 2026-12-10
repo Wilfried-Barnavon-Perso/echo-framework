@@ -3,10 +3,13 @@
 
 package config
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestModesAndPermissions(t *testing.T) {
-	if AgentVersion != "6.43.0.1" {
+	if AgentVersion != "6.43.9.1" {
 		t.Fatalf("unexpected AgentVersion: %q", AgentVersion)
 	}
 	if ChanTerminal != 0x04 {
@@ -60,5 +63,55 @@ func TestModesAndPermissions(t *testing.T) {
 
 	if !MutatingActions["clipboard_read"] {
 		t.Fatalf("MutatingActions[\"clipboard_read\"] must be true")
+	}
+}
+
+func TestInstallScopesAndPaths(t *testing.T) {
+	localAppData := filepath.Join(t.TempDir(), "local")
+	programFiles := filepath.Join(t.TempDir(), "progfiles")
+	t.Setenv("LOCALAPPDATA", localAppData)
+	t.Setenv("ProgramFiles", programFiles)
+	SetInstallScopeOverride("")
+	t.Cleanup(func() {
+		SetInstallScopeOverride("")
+	})
+
+	if got := ActiveInstallScope(); got != InstallScopeUser {
+		t.Fatalf("ActiveInstallScope() default = %q, want %q", got, InstallScopeUser)
+	}
+	if InstallDir() != DataDir() {
+		t.Fatalf("InstallDir() = %q, want DataDir() = %q", InstallDir(), DataDir())
+	}
+
+	SetInstallScopeOverride(InstallScopeSystem)
+	if got := ActiveInstallScope(); got != InstallScopeSystem {
+		t.Fatalf("ActiveInstallScope() override = %q, want %q", got, InstallScopeSystem)
+	}
+	sysDir := SystemInstallDir()
+	dataDir := DataDir()
+	if InstallDir() != sysDir {
+		t.Fatalf("InstallDir() = %q, want SystemInstallDir() = %q", InstallDir(), sysDir)
+	}
+	if filepath.Dir(InstalledExePath()) != sysDir {
+		t.Fatalf("InstalledExePath() = %q not in %q", InstalledExePath(), sysDir)
+	}
+	if filepath.Dir(FFmpegPath()) != sysDir {
+		t.Fatalf("FFmpegPath() = %q not in %q", FFmpegPath(), sysDir)
+	}
+	if filepath.Dir(CredentialsPath()) != dataDir {
+		t.Fatalf("CredentialsPath() = %q not in DataDir %q", CredentialsPath(), dataDir)
+	}
+	if filepath.Dir(IPCFilePath()) != dataDir {
+		t.Fatalf("IPCFilePath() = %q not in DataDir %q", IPCFilePath(), dataDir)
+	}
+	if filepath.Dir(SettingsFilePath()) != dataDir {
+		t.Fatalf("SettingsFilePath() = %q not in DataDir %q", SettingsFilePath(), dataDir)
+	}
+
+	if scope, ok := DetectScopeFromExePath(InstalledExePathForScope(InstallScopeSystem)); !ok || scope != InstallScopeSystem {
+		t.Fatalf("DetectScopeFromExePath(system) = (%q, %v), want (%q, true)", scope, ok, InstallScopeSystem)
+	}
+	if scope, ok := DetectScopeFromExePath(InstalledExePathForScope(InstallScopeUser)); !ok || scope != InstallScopeUser {
+		t.Fatalf("DetectScopeFromExePath(user) = (%q, %v), want (%q, true)", scope, ok, InstallScopeUser)
 	}
 }
