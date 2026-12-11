@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Gemini Client
 author: Wilfried BARNAVON
-version: 6.43.8.1
+version: 6.43.11.1
 description: Client API LLM principal.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.11.1: Garde is_committed sur stream(), retrait functionCall de _has_irreversible_gemini_output() et logs [ECHO-SSE] sur trames error.
 # 6.43.8.1: Unification du parseur SSE/erreur JSON (_iter_sse_json_events, extract_api_error), garde has_committed_output/on_retry, escalade timeout/504 et retrait call_raw/embed.
 # 6.43.5.2: Factorisation de call/stream via _RetryController, cascade serviceTier AUTO sur 503 (FLEX->STANDARD->PRIORITY) et garde _read_user_service_tier.
 # 6.37.0.2: Journalisation HTTP 400 structurée (call/stream) et arrêt immédiat sur FatalAPIError dans call_cascade.
 # 6.37.0.1: Internationalisation echo_i18n de describe_empty_llm_response et des statuts/toasts/yields call, stream, call_cascade.
-# 6.34.0.2: Repli sur API_SERVICE_TIER_DEFAULT dans _prepare_request_context lorsque api_service_tier est absent de identity.db.
 import copy
 import codecs
 import re
@@ -36,7 +36,7 @@ from echo_state_manager import EchoStateManager
 from echo_http import _get_global_client, FatalAPIError
 from echo_core import clamp_model, split_thought_process
 from echo_protocol import get_ca_model_id, build_ca_generation_config, normalize_generation_config, normalize_response_schema
-from echo_constants import API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_SETTING_KEY, AUTH_METHOD_OAUTH2, COLLECTION_SESSION_RAG, ECHO_AGY_USER_AGENT, ECHO_AISTUDIO_API_CLIENT, ECHO_API_FATAL_STATUS_CODES, ECHO_API_KEY_RETRIES, ECHO_API_MAX_RETRIES, ECHO_API_PROVIDER_SWITCH_CODES, ECHO_API_RETRYABLE_STATUS_CODES, ECHO_API_TIER_ESCALATION_CODES, ECHO_COGNITIVE_TOOL_NAME, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN, ECHO_GLOBAL_TENANT_PROJECT_ID, ECHO_GOOGLE_RPC_STATUS_TO_HTTP, ECHO_LLM_CALL_TIMEOUT, ECHO_LLM_STREAM_TIMEOUT, ECHO_MODELS_REGISTRY, ECHO_QDRANT_URL, ECHO_RETRY_BASE_DELAY, ECHO_RETRY_JITTER_MAX, ECHO_RETRY_JITTER_MIN, ECHO_RETRY_MULTIPLIER, ECHO_RETRY_SERVER_MAX_WAIT_SEC, ECHO_SAFETY_SETTINGS, ECHO_USER_AGENT, EMBEDDING_DIM, GOOGLE_API_BASE_URL, GOOGLE_OAUTH_TOKEN_LIFETIME, build_httpx_timeout, format_google_diag_headers, get_api_service_tier_cascade, get_descending_cascade, get_generation_config, parse_model_thinking_spec, resolve_api_service_tier
+from echo_constants import API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_SETTING_KEY, AUTH_METHOD_OAUTH2, COLLECTION_SESSION_RAG, ECHO_AGY_USER_AGENT, ECHO_AISTUDIO_API_CLIENT, ECHO_API_FATAL_STATUS_CODES, ECHO_API_KEY_RETRIES, ECHO_API_MAX_RETRIES, ECHO_API_PROVIDER_SWITCH_CODES, ECHO_API_RETRYABLE_STATUS_CODES, ECHO_API_TIER_ESCALATION_CODES, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN, ECHO_GLOBAL_TENANT_PROJECT_ID, ECHO_GOOGLE_RPC_STATUS_TO_HTTP, ECHO_LLM_CALL_TIMEOUT, ECHO_LLM_STREAM_TIMEOUT, ECHO_MODELS_REGISTRY, ECHO_QDRANT_URL, ECHO_RETRY_BASE_DELAY, ECHO_RETRY_JITTER_MAX, ECHO_RETRY_JITTER_MIN, ECHO_RETRY_MULTIPLIER, ECHO_RETRY_SERVER_MAX_WAIT_SEC, ECHO_SAFETY_SETTINGS, ECHO_USER_AGENT, EMBEDDING_DIM, GOOGLE_API_BASE_URL, GOOGLE_OAUTH_TOKEN_LIFETIME, build_httpx_timeout, format_google_diag_headers, get_api_service_tier_cascade, get_descending_cascade, get_generation_config, parse_model_thinking_spec, resolve_api_service_tier
 
 _SESSION_RAG_ENSURED_BASES: set[str] = set()
 _SESSION_RAG_INDEX_FIELDS: tuple[str, ...] = ("user_id", "chat_id", "source_id", "message_id")
@@ -154,11 +154,11 @@ def _has_irreversible_gemini_output(data: Any) -> bool:
     for part in parts:
         if not isinstance(part, dict):
             continue
-        fc = part.get("functionCall")
-        if isinstance(fc, dict) and fc.get("name") != ECHO_COGNITIVE_TOOL_NAME:
-            return True
         if "text" in part and not part.get("thought"):
-            if str(part.get("text") or "").strip() not in ("", "N", "No", "Non", "None"):
+            raw_t = str(part.get("text") or "").replace("<think>", "").replace("</think>", "")
+            if "<EPHEMERAL_MESSAGE>" in raw_t or "CRITICAL INSTRUCTION" in raw_t:
+                continue
+            if raw_t.strip() not in ("", "N", "No", "Non", "None"):
                 return True
     return False
 
@@ -1559,6 +1559,7 @@ class EchoGeminiClient:
         enable_paid_credits: bool = False,
         lang: Optional[str] = None,
         on_retry: Optional[Callable[[], None]] = None,
+        is_committed: Optional[Callable[[], bool]] = None,
     ) -> AsyncGenerator[Union[str, Dict], None]:
         eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         # Résolution des identités d'accès aux modèles (si non fourni par le pipe)
@@ -1678,7 +1679,12 @@ class EchoGeminiClient:
                                     raise FatalAPIError(
                                         f"Erreur {err_code} (Bad Request) - Payload rejeté par l'API: {err_raw}"
                                     )
-                                if not has_committed_output:
+                                committed = bool(is_committed()) if callable(is_committed) else has_committed_output
+                                if not committed:
+                                    print(
+                                        f"[ECHO-SSE] ({retry.mode_label}) Erreur SSE {err_code} sur {retry.current_tier} (committed=False, model={target_model}) -> routage _RetryController",
+                                        flush=True,
+                                    )
                                     async def _read_sse_err() -> str:
                                         return err_raw
 
@@ -1690,6 +1696,10 @@ class EchoGeminiClient:
                                         should_retry = True
                                         break
                                     raise _NonRetryableAPIError(f"Erreur API SSE ({err_code}): {err_msg}")
+                                print(
+                                    f"[ECHO-SSE] ({retry.mode_label}) Erreur SSE {err_code} sur {retry.current_tier} (committed=True, model={target_model}) -> remontée directe sans retry",
+                                    flush=True,
+                                )
                                 yield data
                                 break
                             else:
@@ -1709,7 +1719,8 @@ class EchoGeminiClient:
             except (FatalAPIError, httpx.HTTPStatusError, _NonRetryableAPIError):
                 raise
             except Exception as e:
-                if not has_committed_output and await retry.handle_exception(e, target_model, events):
+                committed = bool(is_committed()) if callable(is_committed) else has_committed_output
+                if not committed and await retry.handle_exception(e, target_model, events):
                     if callable(on_retry):
                         on_retry()
                     continue

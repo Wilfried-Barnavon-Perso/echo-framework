@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.43.8.1
+version: 6.43.11.1
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.11.1: Purge d'état StreamProcessor.reset(), anti-outils fantômes sur retour anticipé et transmission is_committed.
 # 6.43.8.1: Factorisation StreamProcessor.consume()/reset() avec callback on_retry sur EchoGeminiClient.stream().
 # 6.43.5.1: Mise à jour du descriptif Pipe.UserValves.API_PRIORITY pour exposer le mode par défaut AUTO.
 # 6.39.5.1: Garde multipart dans prepare_context lors de l'injection de sys_events_to_inject (préservation des parts image_url en liste).
 # 6.38.1.1: Exposition de thinking="boost" sur cible boostable depuis MODEL_ZEPHYR (target_model requis) et retour canonique boost_at_max.
-# 6.38.0.1: Renommage adapt_cognition(target_model, thinking, transition_plan) avec docstring PAS, suppression raison et cumul boost+escalade.
 
 
 # ==============================================================================
@@ -858,6 +858,9 @@ class StreamProcessor:
         self.last_finish_reason = None
         self.is_generating_tool = False
         self.prompt_blocked = False
+        self._in_think = False
+        self._pending_tool_deltas = []
+        self._buffered_none_text = ""
 
     def _create_tool_call_part(self, func_call: dict, tool_index: int) -> Optional[dict]:
         name = func_call["name"]
@@ -898,9 +901,9 @@ class StreamProcessor:
         return [{"role": "model", "parts": fused_parts}]
 
     async def consume(self, events_iter: AsyncGenerator[Union[str, Dict], None]) -> AsyncGenerator[Union[str, Dict], None]:
-        in_think = False
-        pending_tool_deltas = []
-        buffered_none_text = ""
+        self._in_think = False
+        self._pending_tool_deltas = []
+        self._buffered_none_text = ""
         async for data in events_iter:
             if isinstance(data, str):
                 yield data
@@ -919,14 +922,16 @@ class StreamProcessor:
                         ),
                     )
                     log.error(f"[StreamProcessor] Erreur reçue dans la trame SSE : {err_code} - {err_msg}")
-                    if in_think:
-                        in_think = False
+                    if self._in_think:
+                        self._in_think = False
                     yield echo_i18n.t(
                         "echo.pipe.sse_api_error",
                         self.lang,
                         err_code=err_code,
                         err_msg=err_msg,
                     )
+                    self.accumulated_calls.clear()
+                    self._pending_tool_deltas.clear()
                     return
                 if "usageMetadata" in target:
                     if self.usage_stats is None:
@@ -941,13 +946,15 @@ class StreamProcessor:
                         log.warning(
                             f"[StreamProcessor] Requête bloquée ({diag_empty['reason']}) : {diag_empty['raw_message']}"
                         )
-                        if in_think:
-                            in_think = False
+                        if self._in_think:
+                            self._in_think = False
                         yield echo_i18n.t(
                             "echo.pipe.prompt_blocked_yield",
                             self.lang,
                             summary=diag_empty["summary"],
                         )
+                        self.accumulated_calls.clear()
+                        self._pending_tool_deltas.clear()
                         return
                 if cand:
                     finish_reason = cand[0].get("finishReason")
@@ -965,69 +972,71 @@ class StreamProcessor:
                                 self.lang,
                                 summary=diag_empty["summary"],
                             )
+                            self.accumulated_calls.clear()
+                            self._pending_tool_deltas.clear()
                             return
                     if content:
                         for part in content.get("parts", []):
                             if "thoughtSignature" in part:
                                 self.captured_sig = part["thoughtSignature"]
                             if part.get("thought"):
-                                if not in_think:
-                                    in_think = True
+                                if not self._in_think:
+                                    self._in_think = True
                                 chunk_text = part.get("text", "").replace("<think>", "").replace("</think>", "")
                                 if chunk_text:
                                     yield {"choices": [{"index": 0, "delta": {"reasoning_content": chunk_text}}]}
                             elif part.get("functionCall"):
                                 # [AUTO-CONTINUE] Verrouillage d'état lors de la construction d'un appel d'outil
                                 self.is_generating_tool = True
-                                if in_think:
-                                    in_think = False
+                                if self._in_think:
+                                    self._in_think = False
                                 if self.escalation_requested:
                                     self.is_generating_tool = False
                                     continue
                                 tool_call = self._create_tool_call_part(part["functionCall"], len(self.accumulated_calls))
                                 if tool_call:
-                                    pending_tool_deltas.append({"choices": [{"index": 0, "delta": {"tool_calls": [tool_call]}}]})
+                                    self._pending_tool_deltas.append({"choices": [{"index": 0, "delta": {"tool_calls": [tool_call]}}]})
                                 # [AUTO-CONTINUE] Libération du verrou après complétion de l'appel d'outil
                                 self.is_generating_tool = False
                             elif "text" in part:
                                 if self.escalation_requested:
                                     continue
-                                if in_think:
-                                    in_think = False
+                                if self._in_think:
+                                    self._in_think = False
                                 raw_t = part["text"].replace("<think>", "").replace("</think>", "")
                                 if "<EPHEMERAL_MESSAGE>" in raw_t or "CRITICAL INSTRUCTION" in raw_t:
                                     continue
                                 if not self.accumulated_text:
-                                    candidate = buffered_none_text + raw_t
+                                    candidate = self._buffered_none_text + raw_t
                                     if candidate.strip() in ("N", "No", "Non", "None"):
-                                        buffered_none_text = candidate
+                                        self._buffered_none_text = candidate
                                         continue
-                                    if buffered_none_text:
+                                    if self._buffered_none_text:
                                         raw_t = candidate
-                                        buffered_none_text = ""
+                                        self._buffered_none_text = ""
                                 self.accumulated_text += raw_t; yield raw_t
             except Exception as e:
                 chunk_repr = str(data)
                 if self.logger:
                     self.logger.log("stream_decode_error", {"error": str(e), "chunk": chunk_repr})
                 log.error(f"[StreamProcessor] Erreur de décodage du flux: {e} - Chunk: {chunk_repr[:200]}")
-                if in_think:
-                    in_think = False
+                if self._in_think:
+                    self._in_think = False
                 yield echo_i18n.t(
                     "echo.pipe.stream_decode_error",
                     self.lang,
                     error=str(e),
                 )
-        if in_think:
-            in_think = False
-        if buffered_none_text:
-            if (pending_tool_deltas or self.escalation_requested) and buffered_none_text.strip() == "None":
+        if self._in_think:
+            self._in_think = False
+        if self._buffered_none_text:
+            if (self._pending_tool_deltas or self.escalation_requested) and self._buffered_none_text.strip() == "None":
                 pass
             else:
-                self.accumulated_text += buffered_none_text
-                yield buffered_none_text
-        if not self.escalation_requested and pending_tool_deltas:
-            for delta_chunk in pending_tool_deltas:
+                self.accumulated_text += self._buffered_none_text
+                yield self._buffered_none_text
+        if not self.escalation_requested and self._pending_tool_deltas:
+            for delta_chunk in self._pending_tool_deltas:
                 yield delta_chunk
         if self.logger:
             self.logger.log("api_response", self.full_raw_accumulator)
@@ -1645,6 +1654,8 @@ class Pipe:
                         stream_kwargs["lang"] = lang
                     if "on_retry" in stream_sig.parameters or has_var_kw:
                         stream_kwargs["on_retry"] = _on_stream_retry
+                    if "is_committed" in stream_sig.parameters or has_var_kw:
+                        stream_kwargs["is_committed"] = lambda: bool(proc.accumulated_text)
                 except (TypeError, ValueError):
                     pass
 
