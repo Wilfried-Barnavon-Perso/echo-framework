@@ -3,16 +3,16 @@
 """
 title: ECHO Agent Orchestration
 author: ECHO Framework
-version: 6.33.1.1
+version: 6.37.0.1
 description: Composant système interne : ECHO Agent Orchestration.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des statuts et confirmations utilisateur.
 # 6.33.1.1: Passage à ECHO_MODEL_THINKING_LITERAL (défauts MODEL_PROMETHEUS:medium / MODEL_APOLLO:medium) dans consult_council/consult_phalanx et migration vers ECHO_THINKING_TOOL_SPECIALIST / ECHO_THINKING_DEEP_SYNTHESIS.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 7 outils @echo_tool.
 # 6.23.1.1: Préfixage anti-collision m{idx}_{sid} sur multiplier > 1, bornage SSOT cid/clean_pid, consommation USR_ORCHESTRATOR_COUNCIL_* (echo_prompts) et garde [POSITION_STABILISEE] sans angle mort.
 # 6.23.0.1: Concile de Delphes V2 (allowed_tools, cache KV chaud, historique 100%, unanimité [POSITION_STABILISEE], continuité multi-séances via council_state:<cid>).
-# 6.20.3.2: Enrichissement reST (:param) des docstrings Skills (forge_skill, read_skill, search_skill, delete_user_skill).
 
 import sys
 import orjson as json
@@ -27,6 +27,7 @@ sys.path.append("/app/backend/echo_libs")
 from echo_core import echo_tool, wrap_tool_output
 from echo_protocol import SkillRouterOutput
 from echo_events import EchoEvents
+import echo_i18n
 from echo_gemini_client import EchoGeminiClient
 from echo_state_manager import EchoStateManager
 from echo_subagent_hub import EchoSubagentController, get_subagent_system_prompt, save_subagent_meta
@@ -216,6 +217,10 @@ class Tools:
         """
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=None if user_id == "system" else user_id,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
 
         skills = get_all_skills(user_id)
         if not skills:
@@ -229,7 +234,9 @@ class Tools:
 
         system_prompt = SYS_ORCHESTRATOR_SKILL_ROUTER.format(catalog_json=catalog_json)
 
-        await events.status("🔍 Recherche sémantique de l'expertise requise...")
+        await events.status(
+            echo_i18n.t("echo.tool.orchestration.searching_skill", lang)
+        )
 
         res, model_used, _ = await EchoGeminiClient.call_cascade(
             target_model_key="MODEL_APOLLO",
@@ -304,6 +311,10 @@ class Tools:
         """
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=None if user_id == "system" else user_id,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
 
         content = await asyncio.to_thread(get_skill_content, user_id, skill_id)
         if not content:
@@ -320,16 +331,29 @@ class Tools:
             )
 
         fence = "````" if "```" in content else "```"
-        msg_md = (
-            f"Confirmez-vous la suppression définitive de l'expertise **{skill_id}** ?\n\n"
-            f"{fence}\n{content}\n{fence}"
+        confirm_intro = echo_i18n.t(
+            "echo.tool.orchestration.confirm_delete_skill_body",
+            lang,
+            skill_id=skill_id,
         )
+        msg_md = f"{confirm_intro}\n\n{fence}\n{content}\n{fence}"
 
         if __event_emitter__:
-            await events.status(f"Validation requise pour supprimer le skill {skill_id}...", done=False)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.orchestration.awaiting_skill_delete",
+                    lang,
+                    skill_id=skill_id,
+                ),
+                done=False,
+            )
 
         user_confirmed = await events.confirm(
-            f"Supprimer la compétence « {skill_id} »",
+            echo_i18n.t(
+                "echo.tool.orchestration.confirm_delete_skill_title",
+                lang,
+                skill_id=skill_id,
+            ),
             msg_md,
             timeout_seconds=timeout_seconds,
         )
@@ -339,21 +363,40 @@ class Tools:
                 success = await asyncio.to_thread(delete_skill, user_id, skill_id)
             if success:
                 if __event_emitter__:
-                    await events.status(f"Skill {skill_id} supprimé avec succès.", done=True)
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.tool.orchestration.skill_deleted",
+                            lang,
+                            skill_id=skill_id,
+                        ),
+                        done=True,
+                    )
                 return wrap_tool_output(
                     text=f"Le skill '{skill_id}' a été supprimé.",
                     status={"status": "success", "skill_id": skill_id},
                 )
             else:
                 if __event_emitter__:
-                    await events.status(f"Erreur système lors de la suppression de {skill_id}.", done=True)
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.tool.orchestration.skill_delete_error",
+                            lang,
+                            skill_id=skill_id,
+                        ),
+                        done=True,
+                    )
                 return wrap_tool_output(
                     text=f"❌ Impossible de supprimer le skill '{skill_id}'.",
                     status={"status": "error", "error_code": "delete_failed", "skill_id": skill_id},
                 )
         else:
             if __event_emitter__:
-                await events.status("Suppression non confirmée par l'utilisateur.", done=True)
+                await events.status(
+                    echo_i18n.t(
+                        "echo.tool.orchestration.skill_delete_cancelled", lang
+                    ),
+                    done=True,
+                )
             return wrap_tool_output(
                 text="L'utilisateur a refusé ou délai expiré.",
                 status={"status": "cancelled", "error_code": "user_cancelled", "skill_id": skill_id},
@@ -541,10 +584,20 @@ class Tools:
                 participant_idx += 1
 
         max_turns_per_round = self.user_valves.COUNCIL_EXPERT_MAX_TOOL_TURNS_PER_ROUND
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=None if user_id == "system" else user_id,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
 
         await events.status(
-            f"🏛️ Conseil [{cid}] convoqué : {len(roster)} experts, {effective_rounds} tours, "
-            f"{max_turns_per_round} tours d'outils/tour..."
+            echo_i18n.t(
+                "echo.tool.orchestration.council_convened",
+                lang,
+                cid=cid,
+                experts=len(roster),
+                rounds=effective_rounds,
+                turns=max_turns_per_round,
+            )
         )
 
         # ── Phase 1 & 2 : Boucle des tours (protocole Delphi via EchoSubagentController, verrouillé par council_id) ──
@@ -580,7 +633,14 @@ class Tools:
 
             for round_num in range(1, effective_rounds + 1):
                 await events.status(
-                    f"🏛️ Conseil [{cid}] — Séance #{session_num}, Tour {round_num}/{effective_rounds}..."
+                    echo_i18n.t(
+                        "echo.tool.orchestration.council_round",
+                        lang,
+                        cid=cid,
+                        session=session_num,
+                        round_num=round_num,
+                        total_rounds=effective_rounds,
+                    )
                 )
 
                 # Construction du prompt par participant
@@ -736,12 +796,23 @@ class Tools:
                     )
                 ):
                     await events.status(
-                        f"🏛️ Conseil [{cid}] — Séance #{session_num} stabilisée à l'unanimité au tour {round_num}/{effective_rounds}."
+                        echo_i18n.t(
+                            "echo.tool.orchestration.council_stabilized",
+                            lang,
+                            cid=cid,
+                            session=session_num,
+                            round_num=round_num,
+                            total_rounds=effective_rounds,
+                        )
                     )
                     break
 
             # ── Phase 3 : Synthèse finale ──
-            await events.status("📝 Synthèse du conseil en cours...")
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.orchestration.council_synthesizing", lang
+                )
+            )
 
             transcript = f"### SÉANCE #{session_num} — QUESTION\n{question}\n\n"
             for rnd, responses in enumerate(all_rounds, 1):
@@ -792,7 +863,10 @@ class Tools:
                 council_state_mgr.save_session_setting(state_key, state_payload)
 
         roster_summary = ", ".join(f"{p['alias']} ({p['name']})" for p in roster)
-        await events.status("🏛️ Conseil terminé.", done=True)
+        await events.status(
+            echo_i18n.t("echo.tool.orchestration.council_finished", lang),
+            done=True,
+        )
         is_synth_err = str(synthesis_text).strip().startswith("❌")
         synth_status = (
             {"status": "error", "error_code": "synthesis_failed", "council_id": cid}
@@ -852,8 +926,17 @@ class Tools:
             current_time=datetime.datetime.now().isoformat(),
         )
 
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=None if user_id == "system" else user_id,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
         await events.status(
-            f"🛡️ Phalange [{group_id}] — Déploiement du Stratège ({strategist_model})..."
+            echo_i18n.t(
+                "echo.tool.orchestration.phalanx_deploying",
+                lang,
+                group_id=group_id,
+                model=strategist_model,
+            )
         )
         res = await EchoSubagentController.run_or_resume(
             user_id=user_id,

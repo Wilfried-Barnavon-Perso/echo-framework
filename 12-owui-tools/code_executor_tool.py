@@ -3,16 +3,16 @@
 """
 title: ECHO Code Executor
 author: Wilfried BARNAVON
-version: 6.31.0.1
-description: Composant système interne : ECHO Code Executor (Python, Node.js, Bash & Terminaux Local/SSH).
+version: 6.44.4.1
+description: Composant système interne : ECHO Code Executor (Python, Node.js, Bash & Terminaux Local/SSH/Windows).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code PAS sur code_executor/control/manage_terminal.
-# 6.26.2.1: Distinction explicite active_count vs sessions récemment terminées dans manage_terminal(action='list').
-# 6.26.0.1: Consommation SSOT de TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC (900s), TERMINAL_MAX_EXEC_TIMEOUT_SEC (3600s), TERMINAL_DEFAULT_READ_LINES (100) et TERMINAL_DEFAULT_WAIT_MS (400ms) dans manage_terminal.
-# 6.25.3.1: Refonte de manage_terminal(action="exec") en macro factorisée sur session PTY visible (_open_and_broadcast_terminal + worker_exec_in_terminal + garde agent_locked).
-# 6.25.1.1: Support symétrique mode="local"|"ssh" sur manage_terminal(action="exec") via worker_exec_local_oneshot et normalisation PAS des error_code.
+# 6.44.4.1: Correction du message de retour manage_terminal(action='open') selon l'état réel agent_locked (verrouillée vs déverrouillée).
+# 6.44.2.1: Support récursif (recursive=True) sur manage_sftp(action='download'|'upload') avec résumé répertoires/fichiers/liens ignorés.
+# 6.44.1.1: Propagation shell_profile/still_running dans manage_terminal(action='exec') et affichage du profil shell SSH dans action='list'.
+# 6.44.0.1: Exposition des cibles SSH et de leurs capacités (ssh/sftp) dans manage_terminal(action='list') et gestion sftp_unsupported.
+# 6.43.15.1: Ajout de l'outil manage_sftp (zéro transit contenu LLM) et transmission user_id/chat_id dans manage_terminal pour ssh_read/ssh_exec.
 
 # ECHO CONFIG NAME : ECHO Code Sandbox
 
@@ -23,10 +23,13 @@ import sys
 import uuid
 from typing import Any, List, Literal, Optional
 
+import httpx
+
 sys.path.append("/app/backend/echo_libs")
 from echo_constants import (  # noqa: E402
     CODEX_DIR_NAME,
     CODEX_WORKSPACE_SANDBOX,
+    DESKTOP_TERMINAL_ALLOWED_MODES,
     ECHO_CANVAS_IDLE_TTL_SEC,
     ECHO_CANVAS_MAX_LIFETIME_SEC,
     ECHO_CANVAS_READY_TIMEOUT_SEC,
@@ -44,8 +47,21 @@ from echo_constants import (  # noqa: E402
     is_automation_context,
 )
 from echo_core import echo_tool, wrap_tool_output  # noqa: E402
+from echo_desktop_lib import list_user_desktops  # noqa: E402
 from echo_events import EchoEvents  # noqa: E402
+from echo_http import get_internal_http_client  # noqa: E402
+import echo_i18n  # noqa: E402
 from echo_paths import get_echo_session_path, sanitize_echo_id, scope_subagent_sandbox_path  # noqa: E402
+from echo_sftp import (  # noqa: E402
+    sftp_delete,
+    sftp_download_to_codex,
+    sftp_list,
+    sftp_mkdir,
+    sftp_rename,
+    sftp_stat,
+    sftp_upload_from_codex,
+)
+import echo_terminals as _echo_terminals  # noqa: E402
 from echo_terminals import (  # noqa: E402
     format_terminal_locked_message,
     worker_close_terminal,
@@ -55,25 +71,85 @@ from echo_terminals import (  # noqa: E402
     worker_read_terminal,
     worker_write_terminal,
 )
+list_user_ssh_vault_targets_sync = getattr(
+    _echo_terminals, "list_user_ssh_vault_targets_sync", None
+)
 from echo_window_manager import get_window_manager  # noqa: E402
 
 
 async def _ensure_terminal_tab_open(uid: str, cid: str, sess: dict[str, Any]) -> None:
     """Ouvre ou réactive de façon idempotente l'onglet Terminal dans l'interface utilisateur."""
     wm = get_window_manager()
-    await wm.open_tab(
-        uid,
-        cid,
-        "terminal",
-        {
-            "sessionId": sess["id"],
-            "name": sess["name"],
-            "mode": sess["mode"],
-            "accountId": sess.get("account_id") or "",
-            "target": sess.get("target") or "",
-            "agentLocked": bool(sess.get("agent_locked")),
-            "auto": True,
-        },
+    payload: dict[str, Any] = {
+        "sessionId": sess["id"],
+        "name": sess["name"],
+        "mode": sess["mode"],
+        "accountId": sess.get("account_id") or "",
+        "target": sess.get("target") or "",
+        "agentLocked": bool(sess.get("agent_locked")),
+        "auto": True,
+    }
+    if sess.get("device_id"):
+        payload["deviceId"] = sess["device_id"]
+    await wm.open_tab(uid, cid, "terminal", payload)
+
+
+async def _resolve_windows_target_device(
+    uid: str,
+    clean_dev: str,
+    clean_acc: str,
+) -> tuple[Optional[str], Optional[dict[str, Any]]]:
+    """Résout device_id cible pour mode='windows' (auto-sélection si 1 seul PC éligible)."""
+    if clean_dev and clean_acc and clean_dev != clean_acc:
+        return None, wrap_tool_output(
+            text="❌ Conflit entre 'device_id' et 'account_id' pour mode='windows'.",
+            status={"status": "error", "error_code": "invalid_arguments"},
+        )
+    explicit_id = clean_dev or clean_acc
+    if explicit_id:
+        return explicit_id, None
+
+    desktops = await asyncio.to_thread(list_user_desktops, uid)
+    eligible = [
+        d for d in desktops
+        if d.get("online") and d.get("mode") in DESKTOP_TERMINAL_ALLOWED_MODES
+    ]
+    if len(eligible) == 1:
+        return str(eligible[0]["device_id"]), None
+
+    if len(eligible) > 1:
+        lines = [
+            f"- `{d.get('device_id')}` ({d.get('name') or 'PC Windows'}, mode `{d.get('mode')}`)"
+            for d in eligible
+        ]
+        return None, wrap_tool_output(
+            text=(
+                "❌ Plusieurs postes Windows sont en ligne et éligibles. "
+                "Préciser 'device_id' parmi :\n" + "\n".join(lines)
+            ),
+            status={"status": "error", "error_code": "invalid_arguments"},
+        )
+
+    if desktops:
+        lines = [
+            f"- `{d.get('device_id')}` ({d.get('name') or 'PC Windows'} : "
+            f"{'en ligne' if d.get('online') else 'hors ligne'}, mode `{d.get('mode')}`)"
+            for d in desktops
+        ]
+        return None, wrap_tool_output(
+            text=(
+                "❌ Aucun poste Windows en ligne en mode >= `remote_console`. "
+                "Appeler `list_desktop_devices` ou vérifier l'état des postes :\n" + "\n".join(lines)
+            ),
+            status={"status": "error", "error_code": "desktop_offline"},
+        )
+
+    return None, wrap_tool_output(
+        text=(
+            "❌ Aucun poste Windows configuré ou en ligne. "
+            "Appeler `list_desktop_devices` pour inspecter les appareils disponibles."
+        ),
+        status={"status": "error", "error_code": "desktop_offline"},
     )
 
 
@@ -84,6 +160,7 @@ async def _open_and_broadcast_terminal(
     account_id: Optional[str],
     name: Optional[str],
     msg_id: Optional[str],
+    lang: Optional[str] = None,
 ) -> dict[str, Any]:
     """Ouvre une session terminale PTY via le Worker et diffuse son onglet UI."""
     res = await worker_open_terminal(
@@ -93,6 +170,7 @@ async def _open_and_broadcast_terminal(
         account_id=account_id,
         name=name,
         message_id=msg_id,
+        lang=lang,
     )
     if res.get("status") != "success":
         return res
@@ -172,7 +250,6 @@ class Tools:
                 status={"status": "error", "error_code": "access_denied"},
             )
 
-        import httpx
         try:
             if action == "kill":
                 if sub_sid and not clean_rid:
@@ -190,18 +267,19 @@ class Tools:
                         )
                     killed_rids: list[str] = []
                     pids: list[Any] = []
-                    async with httpx.AsyncClient(timeout=10.0) as client:
-                        for rid in owned_rids:
-                            res = await client.post(
-                                f"{sandbox_base}/kill",
-                                json={"user_id": uid, "chat_id": cid, "run_id": rid},
-                            )
-                            data = res.json()
-                            if data.get("status") == "killed":
-                                killed_rids.extend(data.get("run_ids") or [rid])
-                                pids.extend(data.get("pids") or ([data["pid"]] if "pid" in data else []))
-                            wm.pop_sandbox_run_owner(uid, cid, rid)
-                            wm.clear_sandbox_stream_offsets(uid, cid, rid)
+                    client = get_internal_http_client()
+                    for rid in owned_rids:
+                        res = await client.post(
+                            f"{sandbox_base}/kill",
+                            json={"user_id": uid, "chat_id": cid, "run_id": rid},
+                            timeout=10.0,
+                        )
+                        data = res.json()
+                        if data.get("status") == "killed":
+                            killed_rids.extend(data.get("run_ids") or [rid])
+                            pids.extend(data.get("pids") or ([data["pid"]] if "pid" in data else []))
+                        wm.pop_sandbox_run_owner(uid, cid, rid)
+                        wm.clear_sandbox_stream_offsets(uid, cid, rid)
                     if killed_rids:
                         msg = f"Processus Sandbox arrêté (run_id: {', '.join(killed_rids)} | PID: {', '.join(str(p) for p in pids)})."
                         return wrap_tool_output(text=msg, status={"status": "killed", "run_ids": killed_rids, "pids": pids})
@@ -210,11 +288,12 @@ class Tools:
                         status={"status": "warning", "reason": "no_active_process"},
                     )
 
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    res = await client.post(
-                        f"{sandbox_base}/kill",
-                        json={"user_id": uid, "chat_id": cid, "run_id": clean_rid or None},
-                    )
+                client = get_internal_http_client()
+                res = await client.post(
+                    f"{sandbox_base}/kill",
+                    json={"user_id": uid, "chat_id": cid, "run_id": clean_rid or None},
+                    timeout=10.0,
+                )
                 data = res.json()
                 wm.pop_sandbox_run_owner(uid, cid, clean_rid or None)
                 wm.clear_sandbox_stream_offsets(uid, cid, clean_rid or None)
@@ -231,44 +310,49 @@ class Tools:
             bounded_wait = max(0, min(int(wait_sec or 0), SANDBOX_LISTEN_MAX_WAIT_SEC)) if action == "listen" else 0
             out_off, err_off = wm.get_sandbox_stream_offsets(uid, cid, clean_rid) if (action == "listen" and clean_rid) else (0, 0)
 
-            async with httpx.AsyncClient(timeout=bounded_wait + 10.0) as client:
-                if action == "listen" and not clean_rid:
-                    list_res = await client.get(f"{sandbox_base}/status", params={"user_id": uid, "chat_id": cid})
-                    jobs = list_res.json().get("jobs", [])
-                    running = [
-                        j for j in jobs
-                        if j.get("state") == "running"
-                        and wm.is_run_owned_by_subagent(uid, cid, j.get("run_id", ""), sub_sid)
-                    ]
-                    if len(running) == 1:
-                        clean_rid = running[0]["run_id"]
-                        out_off, err_off = wm.get_sandbox_stream_offsets(uid, cid, clean_rid)
-                    elif not running:
-                        return wrap_tool_output(
-                            text=(
-                                "⚠️ Aucun processus actif à écouter. "
-                                "Utiliser action='status' pour lister les run_id terminés."
-                            ),
-                            status={"status": "warning", "reason": "no_active_process"},
-                        )
-                    else:
-                        rids_str = ", ".join(j["run_id"] for j in running)
-                        return wrap_tool_output(
-                            text=f"⚠️ Plusieurs processus actifs ({rids_str}). Spécifier le paramètre run_id.",
-                            status={"status": "warning", "reason": "multiple_active_processes"},
-                        )
-
-                res = await client.get(
+            client = get_internal_http_client()
+            if action == "listen" and not clean_rid:
+                list_res = await client.get(
                     f"{sandbox_base}/status",
-                    params={
-                        "user_id": uid,
-                        "chat_id": cid,
-                        "run_id": clean_rid,
-                        "wait_sec": bounded_wait,
-                        "stdout_offset": out_off,
-                        "stderr_offset": err_off,
-                    },
+                    params={"user_id": uid, "chat_id": cid},
+                    timeout=bounded_wait + 10.0,
                 )
+                jobs = list_res.json().get("jobs", [])
+                running = [
+                    j for j in jobs
+                    if j.get("state") == "running"
+                    and wm.is_run_owned_by_subagent(uid, cid, j.get("run_id", ""), sub_sid)
+                ]
+                if len(running) == 1:
+                    clean_rid = running[0]["run_id"]
+                    out_off, err_off = wm.get_sandbox_stream_offsets(uid, cid, clean_rid)
+                elif not running:
+                    return wrap_tool_output(
+                        text=(
+                            "⚠️ Aucun processus actif à écouter. "
+                            "Utiliser action='status' pour lister les run_id terminés."
+                        ),
+                        status={"status": "warning", "reason": "no_active_process"},
+                    )
+                else:
+                    rids_str = ", ".join(j["run_id"] for j in running)
+                    return wrap_tool_output(
+                        text=f"⚠️ Plusieurs processus actifs ({rids_str}). Spécifier le paramètre run_id.",
+                        status={"status": "warning", "reason": "multiple_active_processes"},
+                    )
+
+            res = await client.get(
+                f"{sandbox_base}/status",
+                params={
+                    "user_id": uid,
+                    "chat_id": cid,
+                    "run_id": clean_rid,
+                    "wait_sec": bounded_wait,
+                    "stdout_offset": out_off,
+                    "stderr_offset": err_off,
+                },
+                timeout=bounded_wait + 10.0,
+            )
             data = res.json()
             if not clean_rid:
                 jobs = data.get("jobs", [])
@@ -350,10 +434,22 @@ class Tools:
             )
 
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
+        ui_lang = echo_i18n.resolve_backend_lang(
+            user_id=None if uid == "system" else uid,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
 
         if timeout_sec > ECHO_MAX_CODE_EXECUTION_TIMEOUT:
             err_msg = f"timeout_sec ({timeout_sec}s) dépasse la limite autorisée ({ECHO_MAX_CODE_EXECUTION_TIMEOUT}s)."
-            await events.status(f"Erreur: {err_msg}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.code_executor.timeout_exceeded_status",
+                    ui_lang,
+                    timeout=timeout_sec,
+                    limit=ECHO_MAX_CODE_EXECUTION_TIMEOUT,
+                ),
+                done=True,
+            )
             return wrap_tool_output(
                 text=f"❌ {err_msg}",
                 status={"status": "error", "error_code": "timeout_exceeded"},
@@ -380,36 +476,57 @@ class Tools:
         wm.set_sandbox_run_owner(uid, cid, run_id, sub_sid)
         ext = file_path.split(".")[-1]
         runtime_icon = "🐍" if ext == "py" else "📦" if ext == "js" else "🐚" if ext == "sh" else "⚙️"
-        mode_label = "arrière-plan" if background else "synchrone"
-        await events.status(f"{runtime_icon} Exécution {mode_label} de {file_path} ({run_id}, Timeout: {actual_timeout}s)")
+        await events.status(
+            echo_i18n.t(
+                "echo.tool.code_executor.executing_background",
+                ui_lang,
+                icon=runtime_icon,
+                file_path=file_path,
+                run_id=run_id,
+                timeout=actual_timeout,
+            )
+            if background
+            else echo_i18n.t(
+                "echo.tool.code_executor.executing_sync",
+                ui_lang,
+                icon=runtime_icon,
+                file_path=file_path,
+                run_id=run_id,
+                timeout=actual_timeout,
+            )
+        )
 
         try:
-            import httpx
             sandbox_base = ECHO_CODING_WORKER_BASE_URL
             callback_token = wm.issue_sandbox_callback_token(uid, cid)
             try:
-                async with httpx.AsyncClient(timeout=actual_timeout + 30.0) as client:
-                    response = await client.post(
-                        ECHO_CODING_WORKER_URL,
-                        json={
-                            "file_path": effective_file_path,
-                            "sub_sid": sub_sid,
-                            "dependencies": dependencies,
-                            "user_id": uid,
-                            "chat_id": cid,
-                            "run_id": run_id,
-                            "callback_token": callback_token,
-                            "timeout": actual_timeout,
-                            "max_output_length": ECHO_MAX_TOOL_TEXT_OUTPUT_CHARS,
-                            "background": background,
-                            "idle_ttl_sec": ECHO_CANVAS_IDLE_TTL_SEC,
-                            "max_lifetime_sec": ECHO_CANVAS_MAX_LIFETIME_SEC,
-                        },
-                    )
+                client = get_internal_http_client()
+                response = await client.post(
+                    ECHO_CODING_WORKER_URL,
+                    json={
+                        "file_path": effective_file_path,
+                        "sub_sid": sub_sid,
+                        "dependencies": dependencies,
+                        "user_id": uid,
+                        "chat_id": cid,
+                        "run_id": run_id,
+                        "callback_token": callback_token,
+                        "timeout": actual_timeout,
+                        "max_output_length": ECHO_MAX_TOOL_TEXT_OUTPUT_CHARS,
+                        "background": background,
+                        "idle_ttl_sec": ECHO_CANVAS_IDLE_TTL_SEC,
+                        "max_lifetime_sec": ECHO_CANVAS_MAX_LIFETIME_SEC,
+                    },
+                    timeout=actual_timeout + 30.0,
+                )
             except asyncio.CancelledError:
                 try:
-                    async with httpx.AsyncClient(timeout=5.0) as kclient:
-                        await kclient.post(f"{sandbox_base}/kill", json={"user_id": uid, "chat_id": cid, "run_id": run_id})
+                    kclient = get_internal_http_client()
+                    await kclient.post(
+                        f"{sandbox_base}/kill",
+                        json={"user_id": uid, "chat_id": cid, "run_id": run_id},
+                        timeout=5.0,
+                    )
                 except Exception:
                     pass
                 wm.pop_sandbox_run_owner(uid, cid, run_id)
@@ -425,7 +542,14 @@ class Tools:
             if response.status_code != 200:
                 wm.pop_sandbox_run_owner(uid, cid, run_id)
                 err_msg = f"Erreur Worker (HTTP {response.status_code})"
-                await events.status(err_msg, done=True)
+                await events.status(
+                    echo_i18n.t(
+                        "echo.tool.code_executor.worker_http_error",
+                        ui_lang,
+                        status_code=response.status_code,
+                    ),
+                    done=True,
+                )
                 return wrap_tool_output(
                     text=f"❌ {err_msg}",
                     status={
@@ -443,18 +567,19 @@ class Tools:
 
                 wdata: dict[str, Any] = {}
                 try:
-                    async with httpx.AsyncClient(timeout=ECHO_CANVAS_READY_TIMEOUT_SEC + 2.0) as wclient:
-                        wres = await wclient.get(
-                            f"{sandbox_base}/wait_ready",
-                            params={
-                                "user_id": uid,
-                                "chat_id": cid,
-                                "run_id": run_id,
-                                "timeout": ECHO_CANVAS_READY_TIMEOUT_SEC,
-                            },
-                        )
-                        if wres.status_code == 200:
-                            wdata = wres.json()
+                    wclient = get_internal_http_client()
+                    wres = await wclient.get(
+                        f"{sandbox_base}/wait_ready",
+                        params={
+                            "user_id": uid,
+                            "chat_id": cid,
+                            "run_id": run_id,
+                            "timeout": ECHO_CANVAS_READY_TIMEOUT_SEC,
+                        },
+                        timeout=ECHO_CANVAS_READY_TIMEOUT_SEC + 2.0,
+                    )
+                    if wres.status_code == 200:
+                        wdata = wres.json()
                 except Exception:
                     wdata = {}
 
@@ -478,13 +603,14 @@ class Tools:
                 if job_state not in ("running", None):
                     err_status_data: dict[str, Any] = {}
                     try:
-                        async with httpx.AsyncClient(timeout=5.0) as st_client:
-                            st_res = await st_client.get(
-                                f"{sandbox_base}/status",
-                                params={"user_id": uid, "chat_id": cid, "run_id": run_id},
-                            )
-                            if st_res.status_code == 200:
-                                err_status_data = st_res.json()
+                        st_client = get_internal_http_client()
+                        st_res = await st_client.get(
+                            f"{sandbox_base}/status",
+                            params={"user_id": uid, "chat_id": cid, "run_id": run_id},
+                            timeout=5.0,
+                        )
+                        if st_res.status_code == 200:
+                            err_status_data = st_res.json()
                     except Exception:
                         pass
                     stderr_chunk = err_status_data.get("stderr_chunk", "")
@@ -504,7 +630,13 @@ class Tools:
                     wm.clear_sandbox_stream_offsets(uid, cid, run_id)
 
                     if job_state == "completed" and rc_val in (0, None):
-                        await events.status("Exécution terminée.", done=True)
+                        await events.status(
+                            echo_i18n.t(
+                                "echo.tool.code_executor.execution_done",
+                                ui_lang,
+                            ),
+                            done=True,
+                        )
                         return wrap_tool_output(
                             text=stdout_chunk or init_out,
                             status={
@@ -517,7 +649,14 @@ class Tools:
                             },
                         )
 
-                    await events.status(f"Échec au démarrage ({run_id})", done=True)
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.tool.code_executor.startup_failed",
+                            ui_lang,
+                            run_id=run_id,
+                        ),
+                        done=True,
+                    )
                     err_parts = [
                         f"❌ Échec du processus Sandbox au démarrage (`run_id`: `{run_id}`, "
                         f"`state`: `{job_state}`, `exit_code`: `{rc_val}`)."
@@ -540,7 +679,14 @@ class Tools:
                 ready_wids = [str(w) for w in (wdata.get("ready_windows") or []) if w]
                 wids_list = frame_wids or ready_wids
                 ui_ready = bool(wdata.get("ui_ready", worker_res.get("ui_ready", False)))
-                await events.status(f"Serveur/Tâche Sandbox {run_id} actif en arrière-plan.", done=True)
+                await events.status(
+                    echo_i18n.t(
+                        "echo.tool.code_executor.background_active",
+                        ui_lang,
+                        run_id=run_id,
+                    ),
+                    done=True,
+                )
                 msg = (
                     f"Processus Sandbox démarré en arrière-plan (`run_id`: `{run_id}`, `pid`: `{worker_res.get('pid')}`).\n"
                     f"Utiliser `control_sandbox_execution(action='listen'|'status'|'kill', run_id='{run_id}')` pour superviser."
@@ -611,7 +757,10 @@ class Tools:
             if worker_res.get("error"):
                 echo_status["error"] = worker_res["error"]
 
-            await events.status("Exécution terminée.", done=True)
+            await events.status(
+                echo_i18n.t("echo.tool.code_executor.execution_done", ui_lang),
+                done=True,
+            )
             return wrap_tool_output(text=text_out, status=echo_status)
         except Exception as e:
             wm.pop_sandbox_run_owner(uid, cid, run_id)
@@ -625,12 +774,14 @@ class Tools:
     async def manage_terminal(
         self,
         action: Literal["exec", "open", "list", "read", "write", "close"],
-        mode: Optional[Literal["local", "ssh"]] = None,
+        mode: Optional[Literal["local", "ssh", "windows"]] = None,
         account_id: Optional[str] = None,
+        device_id: Optional[str] = None,
         session_id: Optional[str] = None,
         name: Optional[str] = None,
         command: Optional[str] = None,
-        signal_key: Optional[Literal["ctrl_c", "ctrl_d", "ctrl_z", "enter"]] = None,
+        signal_key: Optional[Literal["ctrl_a", "ctrl_c", "ctrl_d", "ctrl_e", "ctrl_l", "ctrl_r", "ctrl_u", "ctrl_z", "enter", "tab", "shift_tab", "esc", "backspace", "up", "down", "right", "left", "home", "end", "page_up", "page_down", "delete", "insert"]] = None,
+        signal_repeat: int = 1,
         append_newline: bool = True,
         tail_lines: int = TERMINAL_DEFAULT_READ_LINES,
         wait_ms: int = TERMINAL_DEFAULT_WAIT_MS,
@@ -640,7 +791,7 @@ class Tools:
         __event_call__: Any = None,
         __metadata__: Optional[dict] = None,
     ) -> dict | str:
-        """Pilote les sessions terminales interactives visibles dans l'interface (locales et SSH distantes) et y exécute des commandes."""
+        """Pilote les sessions terminales interactives visibles dans l'interface (locales, SSH et Windows PTY) et y exécute des commandes."""
         uid, cid, _ = _resolve_sandbox_identity(__user__, __metadata__)
         if not cid:
             return wrap_tool_output(
@@ -649,7 +800,12 @@ class Tools:
             )
 
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
+        ui_lang = echo_i18n.resolve_backend_lang(
+            user_id=None if uid == "system" else uid,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
         clean_acc = (account_id or "").strip()
+        clean_dev = (device_id or "").strip()
         clean_sid = (session_id or "").strip()
         clean_name = (name or "").strip() or None
 
@@ -701,23 +857,40 @@ class Tools:
                         ),
                         status={"status": "error", "error_code": "invalid_arguments"},
                     )
-                if clean_acc and clean_acc != (sess.get("account_id") or ""):
+                target_check = clean_dev or clean_acc
+                if (
+                    target_check
+                    and target_check != (sess.get("account_id") or "")
+                    and target_check != (sess.get("device_id") or "")
+                ):
                     return wrap_tool_output(
-                        text=f"❌ Le paramètre account_id='{clean_acc}' ne correspond pas à la session '{clean_sid}'.",
+                        text=f"❌ Le paramètre cible '{target_check}' ne correspond pas à la session '{clean_sid}'.",
                         status={"status": "error", "error_code": "invalid_arguments"},
                     )
                 await _ensure_terminal_tab_open(uid, cid, sess)
                 opened_auto = False
             else:
-                eff_mode = (mode or ("ssh" if clean_acc else "local")).strip().lower()
-                if eff_mode not in ("local", "ssh"):
+                if mode is not None:
+                    eff_mode = mode.strip().lower()
+                elif clean_dev:
+                    eff_mode = "windows"
+                elif clean_acc:
+                    eff_mode = "ssh"
+                else:
+                    eff_mode = "local"
+                if eff_mode not in ("local", "ssh", "windows"):
                     return wrap_tool_output(
-                        text=f"❌ Mode terminal invalide : '{mode}' (attendu 'local' ou 'ssh').",
+                        text=f"❌ Mode terminal invalide : '{mode}' (attendu 'local', 'ssh' ou 'windows').",
                         status={"status": "error", "error_code": "invalid_arguments"},
                     )
-                if eff_mode == "local" and clean_acc:
+                if eff_mode == "local" and (clean_acc or clean_dev):
                     return wrap_tool_output(
-                        text="❌ Le paramètre 'account_id' est interdit lorsque mode='local'.",
+                        text="❌ Les paramètres 'account_id' et 'device_id' sont interdits lorsque mode='local'.",
+                        status={"status": "error", "error_code": "invalid_arguments"},
+                    )
+                if eff_mode == "ssh" and clean_dev:
+                    return wrap_tool_output(
+                        text="❌ Le paramètre 'device_id' est réservé à mode='windows'.",
                         status={"status": "error", "error_code": "invalid_arguments"},
                     )
                 if eff_mode == "ssh" and not clean_acc:
@@ -728,8 +901,18 @@ class Tools:
                         ),
                         status={"status": "error", "error_code": "invalid_arguments"},
                     )
+                target_acc = clean_acc
+                if eff_mode == "windows":
+                    resolved_dev, dev_err = await _resolve_windows_target_device(uid, clean_dev, clean_acc)
+                    if dev_err is not None:
+                        return dev_err
+                    target_acc = resolved_dev or ""
 
-                list_res = await worker_list_terminals(uid, cid)
+                list_res = await (
+                    worker_list_terminals(uid, cid, mode="windows")
+                    if eff_mode == "windows"
+                    else worker_list_terminals(uid, cid)
+                )
                 if list_res.get("status") != "success":
                     err_msg = list_res.get("error") or "Erreur liste terminaux."
                     list_err = {"status": "error", "error": err_msg}
@@ -747,11 +930,11 @@ class Tools:
                     matched = next(
                         (
                             s for s in live_items
-                            if s.get("mode") == "ssh" and s.get("account_id") == clean_acc and not s.get("agent_locked")
+                            if s.get("mode") == eff_mode and s.get("account_id") == target_acc and not s.get("agent_locked")
                         ),
                         None,
                     ) or next(
-                        (s for s in live_items if s.get("mode") == "ssh" and s.get("account_id") == clean_acc),
+                        (s for s in live_items if s.get("mode") == eff_mode and s.get("account_id") == target_acc),
                         None,
                     )
 
@@ -762,18 +945,32 @@ class Tools:
                 else:
                     opened_auto = True
                     msg_id = str((__metadata__ or {}).get("message_id") or "").strip() or None
-                    await events.status(f"🖥️ Ouverture automatique du terminal {eff_mode}...")
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.tool.code_executor.terminal_auto_opening",
+                            ui_lang,
+                            mode=eff_mode,
+                        )
+                    )
                     open_res = await _open_and_broadcast_terminal(
                         uid,
                         cid,
                         eff_mode,
-                        clean_acc or None,
+                        target_acc or None,
                         clean_name,
                         msg_id,
+                        lang=ui_lang,
                     )
                     if open_res.get("status") != "success":
                         err_msg = open_res.get("error") or "Erreur ouverture terminal."
-                        await events.status(err_msg, done=True)
+                        await events.status(
+                            open_res.get("error")
+                            or echo_i18n.t(
+                                "echo.tool.code_executor.terminal_open_error",
+                                ui_lang,
+                            ),
+                            done=True,
+                        )
                         open_err: dict[str, Any] = {"status": "error", "error": err_msg}
                         if open_res.get("error_code"):
                             open_err["error_code"] = open_res["error_code"]
@@ -782,13 +979,24 @@ class Tools:
 
             if sess.get("agent_locked"):
                 lock_msg = format_terminal_locked_message(sess.get("name") or sess["id"], sess["id"])
+                mode_lbl = (
+                    "Windows"
+                    if sess.get("mode") == "windows"
+                    else ("SSH" if sess.get("mode") == "ssh" else "locale")
+                )
                 out_msg = (
-                    f"🖥️ Session terminale SSH '{sess['name']}' (`{sess['id']}`) ouverte dans l'interface "
+                    f"🖥️ Session terminale {mode_lbl} '{sess['name']}' (`{sess['id']}`) ouverte dans l'interface "
                     f"sur `{sess.get('target') or ''}`.\n{lock_msg}"
                     if opened_auto
                     else lock_msg
                 )
-                await events.status("Terminal verrouillé en lecture seule.", done=True)
+                await events.status(
+                    echo_i18n.t(
+                        "echo.tool.code_executor.terminal_readonly_locked",
+                        ui_lang,
+                    ),
+                    done=True,
+                )
                 return wrap_tool_output(
                     text=out_msg,
                     status={
@@ -804,11 +1012,24 @@ class Tools:
                     },
                 )
 
-            await events.status(f"🖥️ Exécution dans '{sess['name']}' (`{sess['id']}`)...")
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.code_executor.terminal_executing",
+                    ui_lang,
+                    name=sess["name"],
+                    session_id=sess["id"],
+                )
+            )
             exec_res = await worker_exec_in_terminal(uid, cid, sess["id"], clean_cmd, timeout_sec=timeout_sec)
             if exec_res.get("error_code") == "terminal_locked":
                 lock_msg = format_terminal_locked_message(sess.get("name") or sess["id"], sess["id"])
-                await events.status("Terminal verrouillé en lecture seule.", done=True)
+                await events.status(
+                    echo_i18n.t(
+                        "echo.tool.code_executor.terminal_readonly_locked",
+                        ui_lang,
+                    ),
+                    done=True,
+                )
                 return wrap_tool_output(
                     text=lock_msg,
                     status={
@@ -824,55 +1045,99 @@ class Tools:
                     },
                 )
 
-            exit_code = exec_res.get("exit_code", -1)
+            exit_code = exec_res.get("exit_code")
+            still_running = bool(exec_res.get("still_running", False))
+            shell_profile = exec_res.get("shell_profile")
             out_text = exec_res.get("output") or ""
             err_text = exec_res.get("error") or ""
             if exec_res.get("status") != "success":
+                err_exit_code = -1 if exit_code is None else exit_code
                 full_text = (
                     f"{out_text}\n\n⚠️ {err_text}".strip()
                     if (out_text and err_text)
-                    else (out_text or err_text or f"❌ Échec d'exécution (code {exit_code}).")
+                    else (out_text or err_text or f"❌ Échec d'exécution (code {err_exit_code}).")
                 )
-                await events.status(f"Échec dans '{sess['name']}' (code {exit_code}).", done=True)
-                return wrap_tool_output(
-                    text=full_text,
-                    status={
-                        "status": "error",
-                        "error_code": exec_res.get("error_code") or "execution_failed",
-                        "session_id": sess["id"],
-                        "name": sess["name"],
-                        "mode": sess["mode"],
-                        "target": sess.get("target") or "",
-                        "exit_code": exit_code,
-                        "opened_automatically": opened_auto,
-                        "error": err_text or f"Exit code {exit_code}",
-                    },
+                await events.status(
+                    echo_i18n.t(
+                        "echo.tool.code_executor.terminal_exec_failed",
+                        ui_lang,
+                        name=sess["name"],
+                        exit_code=err_exit_code,
+                    ),
+                    done=True,
                 )
-
-            await events.status(f"Exécution terminée dans '{sess['name']}' (code 0).", done=True)
-            return wrap_tool_output(
-                text=out_text if out_text else "(Commande exécutée avec succès, aucune sortie)",
-                status={
-                    "status": "success",
+                err_status = {
+                    "status": "error",
+                    "error_code": exec_res.get("error_code") or "execution_failed",
                     "session_id": sess["id"],
                     "name": sess["name"],
                     "mode": sess["mode"],
                     "target": sess.get("target") or "",
-                    "exit_code": 0,
+                    "exit_code": err_exit_code,
                     "opened_automatically": opened_auto,
-                },
+                    "error": err_text or f"Exit code {err_exit_code}",
+                }
+                if shell_profile:
+                    err_status["shell_profile"] = shell_profile
+                return wrap_tool_output(
+                    text=full_text,
+                    status=err_status,
+                )
+
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.code_executor.terminal_exec_done",
+                    ui_lang,
+                    name=sess["name"],
+                ),
+                done=True,
+            )
+            ok_status = {
+                "status": "success",
+                "session_id": sess["id"],
+                "name": sess["name"],
+                "mode": sess["mode"],
+                "target": sess.get("target") or "",
+                "exit_code": exit_code,
+                "opened_automatically": opened_auto,
+            }
+            if shell_profile:
+                ok_status["shell_profile"] = shell_profile
+            if still_running or exit_code is None:
+                ok_status["still_running"] = still_running
+            if out_text:
+                ok_text = out_text
+            elif still_running:
+                ok_text = "(Commande envoyée en mode brut, sortie en cours ou en attente)"
+            else:
+                ok_text = "(Commande exécutée avec succès, aucune sortie)"
+            return wrap_tool_output(
+                text=ok_text,
+                status=ok_status,
             )
 
         if action == "open":
-            eff_mode = (mode or ("ssh" if clean_acc else "local")).strip().lower()
-            if eff_mode not in ("local", "ssh"):
+            if mode is not None:
+                eff_mode = mode.strip().lower()
+            elif clean_dev:
+                eff_mode = "windows"
+            elif clean_acc:
+                eff_mode = "ssh"
+            else:
+                eff_mode = "local"
+            if eff_mode not in ("local", "ssh", "windows"):
                 return wrap_tool_output(
-                    text=f"❌ Mode terminal invalide : '{mode}' (attendu 'local' ou 'ssh').",
+                    text=f"❌ Mode terminal invalide : '{mode}' (attendu 'local', 'ssh' ou 'windows').",
                     status={"status": "error", "error_code": "invalid_arguments"},
                 )
-            if eff_mode == "local" and clean_acc:
+            if eff_mode == "local" and (clean_acc or clean_dev):
                 return wrap_tool_output(
-                    text="❌ Le paramètre 'account_id' est interdit lorsque mode='local'.",
+                    text="❌ Les paramètres 'account_id' et 'device_id' sont interdits lorsque mode='local'.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            if eff_mode == "ssh" and clean_dev:
+                return wrap_tool_output(
+                    text="❌ Le paramètre 'device_id' est réservé à mode='windows'.",
                     status={"status": "error", "error_code": "invalid_arguments"},
                 )
             if eff_mode == "ssh" and not clean_acc:
@@ -883,38 +1148,75 @@ class Tools:
                     ),
                     status={"status": "error", "error_code": "invalid_arguments"},
                 )
+            target_acc = clean_acc
+            if eff_mode == "windows":
+                resolved_dev, dev_err = await _resolve_windows_target_device(uid, clean_dev, clean_acc)
+                if dev_err is not None:
+                    return dev_err
+                target_acc = resolved_dev or ""
 
             msg_id = str((__metadata__ or {}).get("message_id") or "").strip() or None
-            await events.status(f"🖥️ Ouverture d'un terminal {eff_mode}...")
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.code_executor.terminal_opening",
+                    ui_lang,
+                    mode=eff_mode,
+                )
+            )
             open_res = await _open_and_broadcast_terminal(
                 uid,
                 cid,
                 eff_mode,
-                clean_acc or None,
+                target_acc or None,
                 clean_name,
                 msg_id,
+                lang=ui_lang,
             )
             if open_res.get("status") != "success":
                 err_msg = open_res.get("error") or "Erreur ouverture terminal."
-                await events.status(err_msg, done=True)
+                await events.status(
+                    open_res.get("error")
+                    or echo_i18n.t(
+                        "echo.tool.code_executor.terminal_open_error", ui_lang
+                    ),
+                    done=True,
+                )
                 open_err = {"status": "error", "error": err_msg}
                 if open_res.get("error_code"):
                     open_err["error_code"] = open_res["error_code"]
                 return wrap_tool_output(text=err_msg, status=open_err)
 
             sess = open_res["session"]
-            if sess.get("mode") == "ssh":
-                msg_text = (
-                    f"🖥️ Session terminale SSH '{sess['name']}' (`{sess['id']}`) ouverte sur `{sess.get('target') or ''}`.\n"
-                    "🔒 Session ouverte verrouillée en lecture seule par défaut : "
-                    "L'Utilisateur peut la déverrouiller dans l'interface si une interaction d'écriture par le Modèle est requise."
-                )
+            sess_mode = sess.get("mode")
+            is_locked = bool(
+                sess.get("agent_locked", sess_mode in ("ssh", "windows"))
+            )
+            if sess_mode in ("ssh", "windows"):
+                mode_lbl = "Windows" if sess_mode == "windows" else "SSH"
+                if is_locked:
+                    msg_text = (
+                        f"🖥️ Session terminale {mode_lbl} '{sess['name']}' (`{sess['id']}`) ouverte sur `{sess.get('target') or ''}`.\n"
+                        "🔒 Session ouverte verrouillée en lecture seule : "
+                        "L'Utilisateur peut la déverrouiller dans l'interface si une interaction d'écriture par le Modèle est requise."
+                    )
+                else:
+                    msg_text = (
+                        f"🖥️ Session terminale {mode_lbl} '{sess['name']}' (`{sess['id']}`) "
+                        f"ouverte sur `{sess.get('target') or ''}` (🔓 déverrouillée)."
+                    )
             else:
                 msg_text = (
                     f"🖥️ Session terminale locale '{sess['name']}' (`{sess['id']}`) "
                     f"ouverte sur `{sess.get('target') or 'local:/sandbox'}` (🔓 déverrouillée)."
                 )
-            await events.status(f"Terminal '{sess['name']}' ouvert.", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.code_executor.terminal_opened",
+                    ui_lang,
+                    name=sess["name"],
+                ),
+                done=True,
+            )
             return wrap_tool_output(text=msg_text, status={"status": "success", "session": sess})
 
         if action == "list":
@@ -945,6 +1247,53 @@ class Tools:
                         f"| `{item.get('target', '')}` | {alive_lbl} | {lock_lbl} |"
                     )
                 text_out = "\n".join(lines)
+
+            ssh_targets: list[dict[str, Any]] = []
+            if callable(list_user_ssh_vault_targets_sync):
+                try:
+                    raw_targets = await asyncio.to_thread(
+                        list_user_ssh_vault_targets_sync, uid
+                    )
+                    if isinstance(raw_targets, list):
+                        ssh_targets = raw_targets
+                except Exception:
+                    ssh_targets = []
+            if ssh_targets:
+                target_lines = ["", "**Cibles SSH configurées :**"]
+                for tgt in ssh_targets:
+                    acc_id = str(tgt.get("account_id") or "").strip()
+                    user_str = str(tgt.get("user") or "").strip()
+                    host_str = str(tgt.get("host") or "").strip()
+                    port_val = tgt.get("port") or 22
+                    endpoint = (
+                        f"{user_str}@{host_str}:{port_val}"
+                        if user_str and host_str
+                        else host_str
+                    )
+                    caps = tgt.get("capabilities")
+                    eff_shell = (
+                        (caps.get("shell") if isinstance(caps, dict) else None)
+                        or tgt.get("shell")
+                    )
+                    if isinstance(caps, dict):
+                        ssh_lbl = (
+                            "oui"
+                            if caps.get("ssh") is True
+                            else ("non" if caps.get("ssh") is False else "inconnu")
+                        )
+                        sftp_lbl = (
+                            "oui"
+                            if caps.get("sftp") is True
+                            else ("non" if caps.get("sftp") is False else "inconnu")
+                        )
+                        ssh_part = f"SSH={ssh_lbl} ({eff_shell})" if eff_shell else f"SSH={ssh_lbl}"
+                        caps_lbl = f"{ssh_part}, SFTP={sftp_lbl}"
+                    else:
+                        caps_lbl = f"non sondé ({eff_shell})" if eff_shell else "non sondé"
+                    ep_part = f" ({endpoint})" if endpoint else ""
+                    target_lines.append(f"- `{acc_id}`{ep_part} : {caps_lbl}")
+                text_out = f"{text_out}\n" + "\n".join(target_lines)
+
             return wrap_tool_output(
                 text=text_out,
                 status={
@@ -953,6 +1302,7 @@ class Tools:
                     "active_count": active_count,
                     "total_retained": len(items),
                     "items": items,
+                    "ssh_targets": ssh_targets,
                 },
             )
 
@@ -962,7 +1312,23 @@ class Tools:
                     text="❌ Le paramètre 'session_id' est obligatoire pour action='read'.",
                     status={"status": "error", "error_code": "invalid_arguments"},
                 )
-            res = await worker_read_terminal(clean_sid, tail_lines=tail_lines)
+            res = await worker_read_terminal(
+                clean_sid,
+                tail_lines=tail_lines,
+                user_id=uid,
+                chat_id=cid,
+                actor="agent",
+            )
+            if res.get("error_code") == "terminal_locked":
+                return wrap_tool_output(
+                    text=res.get("error") or format_terminal_locked_message(clean_sid, clean_sid),
+                    status={
+                        "status": "error",
+                        "error_code": "terminal_locked",
+                        "session_id": clean_sid,
+                        "agent_locked": True,
+                    },
+                )
             if res.get("status") != "success":
                 return wrap_tool_output(text=res.get("error") or "Erreur lecture terminal.", status=res)
             text_out = res.get("text") or ""
@@ -983,13 +1349,38 @@ class Tools:
                     text="❌ Les paramètres 'session_id' et ('command' ou 'signal_key') sont obligatoires pour action='write'.",
                     status={"status": "error", "error_code": "invalid_arguments"},
                 )
+            if isinstance(signal_repeat, bool):
+                return wrap_tool_output(
+                    text="❌ Le paramètre 'signal_repeat' doit être un entier entre 1 et 100.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            try:
+                repeat_val = int(signal_repeat)
+            except (TypeError, ValueError):
+                return wrap_tool_output(
+                    text="❌ Le paramètre 'signal_repeat' doit être un entier entre 1 et 100.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            if not (1 <= repeat_val <= 100):
+                return wrap_tool_output(
+                    text="❌ Le paramètre 'signal_repeat' doit être compris entre 1 et 100.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            if command and re.fullmatch(r"\^[A-Za-z@\[\\\]^_?]", command.strip()):
+                return wrap_tool_output(
+                    text="❌ Notation caret interdite dans command : utiliser signal_key (ex: '^C' → 'ctrl_c', '^M' → 'enter', '^[' → 'esc', '^D' → 'ctrl_d', '^Z' → 'ctrl_z', '^L' → 'ctrl_l').",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
             res = await worker_write_terminal(
                 clean_sid,
                 input_text=command,
                 actor="agent",
                 append_newline=append_newline,
                 signal=signal_key,
+                signal_repeat=repeat_val,
                 wait_ms=wait_ms,
+                user_id=uid,
+                chat_id=cid,
             )
             if res.get("error_code") == "terminal_locked":
                 sess_name = str(res.get("name") or clean_sid)
@@ -1052,5 +1443,318 @@ class Tools:
 
         return wrap_tool_output(
             text=f"❌ Action terminale invalide : '{action}'.",
+            status={"status": "error", "error_code": "invalid_arguments"},
+        )
+
+    @echo_tool
+    async def manage_sftp(
+        self,
+        action: Literal["list", "stat", "download", "upload", "mkdir", "rename", "delete"],
+        account_id: str,
+        remote_path: str = ".",
+        workspace: Literal["main", "sandbox"] = "sandbox",
+        local_path: str = "",
+        new_remote_path: str = "",
+        overwrite: bool = False,
+        parents: bool = False,
+        recursive: bool = False,
+        __user__: Optional[dict] = None,
+        __event_emitter__: Any = None,
+        __event_call__: Any = None,
+        __metadata__: Optional[dict] = None,
+    ) -> dict | str:
+        """Exécute des opérations SFTP distantes et des transferts streaming directs avec Codex (main/sandbox)."""
+        uid, cid, sub_sid = _resolve_sandbox_identity(__user__, __metadata__)
+        if not cid:
+            return wrap_tool_output(
+                text="❌ Contexte de session manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
+
+        if is_automation_context(__metadata__):
+            return wrap_tool_output(
+                text="❌ Action refusée : l'accès SFTP distant est interdit en contexte headless/automatisé.",
+                status={"status": "error", "error_code": "headless_forbidden"},
+            )
+
+        clean_acc = (account_id or "").strip()
+        if not clean_acc:
+            return wrap_tool_output(
+                text="❌ Le paramètre 'account_id' est obligatoire.",
+                status={"status": "error", "error_code": "invalid_arguments"},
+            )
+
+        events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
+        ui_lang = echo_i18n.resolve_backend_lang(
+            user_id=None if uid == "system" else uid,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
+        await events.status(f"SFTP ({action}) sur '{clean_acc}'...")
+
+        if action == "list":
+            res = await sftp_list(
+                uid,
+                cid,
+                clean_acc,
+                remote_path=remote_path,
+                actor="agent",
+                lang=ui_lang,
+            )
+            if res.get("status") == "error":
+                await events.status(res.get("error") or "❌ Échec listing SFTP.", done=True)
+                return wrap_tool_output(text=res.get("error") or "❌ Erreur listing SFTP.", status=res)
+
+            entries = res.get("entries") or []
+            resolved_path = str(res.get("path") or remote_path)
+            total = int(res.get("total", len(entries)))
+            truncated = bool(res.get("truncated"))
+            lines = [f"📁 {resolved_path} ({len(entries)}/{total} entrées)"]
+            for item in entries:
+                kind_label = "Dossier" if item.get("is_dir") else ("Lien" if item.get("is_link") else "Fichier")
+                size_val = item.get("size")
+                size_label = "-" if item.get("is_dir") or size_val is None else f"{size_val} o"
+                lines.append(f"{kind_label} | {size_label} | {item.get('name', '')}")
+            if truncated:
+                lines.append(f"⚠️ Liste tronquée ({len(entries)} affichées sur {total}).")
+
+            status_out: dict[str, Any] = {
+                "status": "success",
+                "action": "list",
+                "account_id": res.get("account_id") or clean_acc,
+                "target": res.get("target") or "",
+                "path": resolved_path,
+                "total": total,
+                "returned": len(entries),
+                "truncated": truncated,
+            }
+            if not truncated and len(entries) <= 100:
+                status_out["entries"] = entries
+
+            await events.status(f"✅ SFTP (list) terminé sur '{clean_acc}'.", done=True)
+            return wrap_tool_output(text="\n".join(lines), status=status_out)
+
+        if action == "stat":
+            res = await sftp_stat(
+                uid,
+                cid,
+                clean_acc,
+                remote_path=remote_path,
+                actor="agent",
+                lang=ui_lang,
+            )
+            if res.get("status") == "error":
+                await events.status(res.get("error") or "❌ Échec stat SFTP.", done=True)
+                return wrap_tool_output(text=res.get("error") or "❌ Erreur stat SFTP.", status=res)
+
+            kind_label = "Dossier" if res.get("is_dir") else ("Lien" if res.get("is_link") else "Fichier")
+            size_val = res.get("size")
+            size_label = "-" if size_val is None else f"{size_val} o"
+            text_out = (
+                f"📄 {res.get('path') or remote_path}\n"
+                f"Type: {kind_label} | Taille: {size_label} | Permissions: {res.get('permissions')}"
+            )
+            await events.status(f"✅ SFTP (stat) terminé sur '{clean_acc}'.", done=True)
+            return wrap_tool_output(text=text_out, status=res)
+
+        if action == "download":
+            res = await sftp_download_to_codex(
+                uid,
+                cid,
+                clean_acc,
+                remote_path=remote_path,
+                workspace=workspace,
+                local_path=local_path,
+                overwrite=overwrite,
+                recursive=recursive,
+                actor="agent",
+                sub_sid=sub_sid,
+                lang=ui_lang,
+            )
+            if res.get("status") == "error":
+                await events.status(res.get("error") or "❌ Échec téléchargement SFTP.", done=True)
+                return wrap_tool_output(text=res.get("error") or "❌ Erreur téléchargement SFTP.", status=res)
+
+            ws_out = res.get("workspace") or workspace
+            local_out = res.get("local_path") or local_path
+            size_out = res.get("size_bytes", 0)
+            commit_hash = res.get("commit_hash")
+            aec_event_id = res.get("aec_event_id")
+            dl_status: dict[str, Any] = {
+                "status": "success",
+                "action": "download",
+                "account_id": res.get("account_id") or clean_acc,
+                "target": res.get("target") or "",
+                "remote_path": res.get("remote_path") or remote_path,
+                "workspace": ws_out,
+                "local_path": local_out,
+                "size_bytes": size_out,
+                "commit_hash": commit_hash,
+                "aec_event_id": aec_event_id,
+            }
+            if res.get("is_dir"):
+                files_count = res.get("files_count", 0)
+                dirs_count = res.get("dirs_count", 0)
+                skipped_links = res.get("skipped_symlinks", 0)
+                dir_summary = (
+                    f"⬇️ Dossier téléchargé depuis `{res.get('remote_path') or remote_path}` "
+                    f"vers `{ws_out}/{local_out}` ({files_count} fichier(s), "
+                    f"{dirs_count} dossier(s), {size_out} o"
+                )
+                if skipped_links > 0:
+                    dir_summary += f", {skipped_links} lien(s) symbolique(s) ignoré(s)"
+                dir_summary += ")"
+                summary_parts = [dir_summary]
+                dl_status.update(
+                    {
+                        "recursive": True,
+                        "is_dir": True,
+                        "files_count": files_count,
+                        "dirs_count": dirs_count,
+                        "skipped_symlinks": skipped_links,
+                        "files": res.get("files") or [],
+                    }
+                )
+            else:
+                summary_parts = [
+                    f"⬇️ Téléchargé depuis `{res.get('remote_path') or remote_path}` vers `{ws_out}/{local_out}` ({size_out} o)."
+                ]
+            if commit_hash:
+                summary_parts.append(f"Commit: `{commit_hash}`")
+            if aec_event_id:
+                summary_parts.append(f"Événement AEC: `{aec_event_id}`")
+
+            await events.status(f"✅ SFTP (download) terminé : {ws_out}/{local_out}.", done=True)
+            return wrap_tool_output(
+                text=" ".join(summary_parts),
+                status=dl_status,
+            )
+
+        if action == "upload":
+            eff_remote = "" if (remote_path or "").strip() in ("", ".") else remote_path.strip()
+            res = await sftp_upload_from_codex(
+                uid,
+                cid,
+                clean_acc,
+                workspace=workspace,
+                local_path=local_path,
+                remote_path=eff_remote,
+                overwrite=overwrite,
+                recursive=recursive,
+                actor="agent",
+                sub_sid=sub_sid,
+                lang=ui_lang,
+            )
+            if res.get("status") == "error":
+                await events.status(res.get("error") or "❌ Échec téléversement SFTP.", done=True)
+                return wrap_tool_output(text=res.get("error") or "❌ Erreur téléversement SFTP.", status=res)
+
+            ws_out = res.get("workspace") or workspace
+            local_out = res.get("local_path") or local_path
+            remote_out = res.get("remote_path") or eff_remote
+            size_out = res.get("size_bytes", 0)
+            up_status: dict[str, Any] = {
+                "status": "success",
+                "action": "upload",
+                "account_id": res.get("account_id") or clean_acc,
+                "target": res.get("target") or "",
+                "workspace": ws_out,
+                "local_path": local_out,
+                "remote_path": remote_out,
+                "size_bytes": size_out,
+            }
+            if res.get("is_dir"):
+                files_count = res.get("files_count", 0)
+                dirs_count = res.get("dirs_count", 0)
+                skipped_links = res.get("skipped_symlinks", 0)
+                text_out = (
+                    f"⬆️ Dossier téléversé `{ws_out}/{local_out}` vers `{remote_out}` "
+                    f"({files_count} fichier(s), {dirs_count} dossier(s), {size_out} o"
+                )
+                if skipped_links > 0:
+                    text_out += f", {skipped_links} lien(s) symbolique(s) ignoré(s)"
+                text_out += ")."
+                up_status.update(
+                    {
+                        "recursive": True,
+                        "is_dir": True,
+                        "files_count": files_count,
+                        "dirs_count": dirs_count,
+                        "skipped_symlinks": skipped_links,
+                        "files": res.get("files") or [],
+                    }
+                )
+            else:
+                text_out = f"⬆️ Téléversé `{ws_out}/{local_out}` vers `{remote_out}` ({size_out} o)."
+            await events.status(f"✅ SFTP (upload) terminé : {remote_out}.", done=True)
+            return wrap_tool_output(
+                text=text_out,
+                status=up_status,
+            )
+
+        if action == "mkdir":
+            res = await sftp_mkdir(
+                uid,
+                cid,
+                clean_acc,
+                remote_path=remote_path,
+                parents=parents,
+                actor="agent",
+                lang=ui_lang,
+            )
+            if res.get("status") == "error":
+                await events.status(res.get("error") or "❌ Échec mkdir SFTP.", done=True)
+                return wrap_tool_output(text=res.get("error") or "❌ Erreur mkdir SFTP.", status=res)
+
+            await events.status(f"✅ Répertoire SFTP créé : {res.get('path') or remote_path}.", done=True)
+            return wrap_tool_output(
+                text=f"📁 Répertoire distant créé : `{res.get('path') or remote_path}`.",
+                status=res,
+            )
+
+        if action == "rename":
+            res = await sftp_rename(
+                uid,
+                cid,
+                clean_acc,
+                old_path=remote_path,
+                new_path=new_remote_path,
+                actor="agent",
+                lang=ui_lang,
+            )
+            if res.get("status") == "error":
+                await events.status(res.get("error") or "❌ Échec rename SFTP.", done=True)
+                return wrap_tool_output(text=res.get("error") or "❌ Erreur rename SFTP.", status=res)
+
+            old_out = res.get("old_path") or remote_path
+            new_out = res.get("new_path") or new_remote_path
+            await events.status(f"✅ Renommé SFTP : {old_out} -> {new_out}.", done=True)
+            return wrap_tool_output(
+                text=f"✏️ Ressource distante déplacée : `{old_out}` -> `{new_out}`.",
+                status=res,
+            )
+
+        if action == "delete":
+            res = await sftp_delete(
+                uid,
+                cid,
+                clean_acc,
+                remote_path=remote_path,
+                recursive=recursive,
+                actor="agent",
+                lang=ui_lang,
+            )
+            if res.get("status") == "error":
+                await events.status(res.get("error") or "❌ Échec suppression SFTP.", done=True)
+                return wrap_tool_output(text=res.get("error") or "❌ Erreur suppression SFTP.", status=res)
+
+            await events.status(f"✅ Ressource SFTP supprimée : {res.get('path') or remote_path}.", done=True)
+            return wrap_tool_output(
+                text=f"🗑️ Ressource distante supprimée : `{res.get('path') or remote_path}`.",
+                status=res,
+            )
+
+        await events.status(f"❌ Action SFTP invalide : '{action}'.", done=True)
+        return wrap_tool_output(
+            text=f"❌ Action SFTP invalide : '{action}'.",
             status={"status": "error", "error_code": "invalid_arguments"},
         )

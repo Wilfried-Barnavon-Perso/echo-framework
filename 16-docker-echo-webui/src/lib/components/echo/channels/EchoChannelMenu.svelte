@@ -1,6 +1,8 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
 	import { getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 
 	const saveAs = (blob: Blob, filename: string): void => {
@@ -40,7 +42,7 @@
 	import MapIcon from '$lib/components/icons/Map.svelte';
 	import TrashIcon from '$lib/components/layout/Sidebar/icons/Trash.svelte';
 
-	const i18n: any = getContext('i18n');
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	export let channel: EchoChannelSummary;
 	export let isMaster: boolean = false;
@@ -149,7 +151,7 @@
 		try {
 			const data = (await getChatById(token, channel.channel_id)) as ChannelChatPayload | null;
 			if (!data) {
-				toast.error('Impossible de charger le contenu du canal.');
+				toast.error($i18n.t('echo.channels.load_content_error'));
 				return null;
 			}
 			return data;
@@ -211,7 +213,7 @@
 			doc.setFontSize(fontSize);
 			const lineHeight = 4.5;
 
-			const paragraphs = (chatText || '(Aucun message)').split('\n');
+			const paragraphs = (chatText || $i18n.t('echo.channels.pdf_no_messages')).split('\n');
 			for (const paragraph of paragraphs) {
 				const lines = doc.splitTextToSize(paragraph || ' ', usableWidth) as string[];
 				for (const line of lines) {
@@ -228,7 +230,7 @@
 			doc.save(`channel-${sanitizeFileName(channel.title)}.pdf`);
 		} catch (error) {
 			console.error('Error generating channel PDF', error);
-			toast.error('Impossible de générer le PDF du canal.');
+			toast.error($i18n.t('echo.channels.pdf_generate_error'));
 		}
 	};
 
@@ -241,7 +243,7 @@
 		if (ok) {
 			toast.success($i18n.t('Copied to clipboard'));
 		} else {
-			toast.error('Impossible de copier dans le presse-papiers.');
+			toast.error($i18n.t('echo.channels.clipboard_copy_error'));
 		}
 	};
 
@@ -250,21 +252,23 @@
 		if (!chatData) return;
 
 		const messages = extractOrderedMessages(chatData);
-		const titleEscaped = escapeHtml(channel.title || 'Canal');
+		const titleEscaped = escapeHtml(channel.title || $i18n.t('echo.channels.channel_default_title'));
 		const renderedMessages = messages
 			.map((msg) => {
 				const author = escapeHtml(formatMessageAuthor(msg));
 				const body = escapeHtml(formatMessageBody(msg));
 				const ts =
 					typeof msg.timestamp === 'number' && msg.timestamp > 0
-						? new Date(msg.timestamp * (msg.timestamp < 1e12 ? 1000 : 1)).toLocaleString()
+						? new Date(msg.timestamp * (msg.timestamp < 1e12 ? 1000 : 1)).toLocaleString(
+								$i18n.language || undefined
+							)
 						: '';
 				return `<article class="msg"><header><strong>${author}</strong>${ts ? `<span>${escapeHtml(ts)}</span>` : ''}</header><pre>${body}</pre></article>`;
 			})
 			.join('');
 
 		const html = `<!doctype html>
-<html lang="fr">
+<html lang="${$i18n.language || 'en'}">
 <head>
 <meta charset="utf-8" />
 <title># ${titleEscaped}</title>
@@ -279,7 +283,7 @@
 </head>
 <body>
 	<h1># ${titleEscaped}</h1>
-	${renderedMessages || '<p class="empty">Aucun message dans ce canal.</p>'}
+	${renderedMessages || `<p class="empty">${escapeHtml($i18n.t('echo.channels.print_no_messages'))}</p>`}
 </body>
 </html>`;
 
@@ -306,7 +310,7 @@
 			const doc = iframe.contentDocument || iframe.contentWindow?.document;
 			if (!doc) {
 				cleanup();
-				toast.error('Impossible de préparer l’impression.');
+				toast.error($i18n.t('echo.channels.print_prepare_error'));
 				return;
 			}
 			doc.open();
@@ -316,7 +320,7 @@
 			const win = iframe.contentWindow;
 			if (!win) {
 				cleanup();
-				toast.error('Impossible de lancer l’impression.');
+				toast.error($i18n.t('echo.channels.print_launch_error'));
 				return;
 			}
 
@@ -327,7 +331,7 @@
 					win.print();
 				} catch (err) {
 					console.error('Print error', err);
-					toast.error('Impossible de lancer l’impression.');
+					toast.error($i18n.t('echo.channels.print_launch_error'));
 					cleanup();
 				}
 			}, 100);
@@ -344,7 +348,7 @@
 		try {
 			await leaveEchoChannel(getEchoToken(), channel.channel_id);
 			await refreshEchoChannels();
-			toast.success('Vous avez quitté le canal.');
+			toast.success($i18n.t('echo.channels.left_success'));
 			onLeft?.(channel.channel_id);
 		} catch (error) {
 			toast.error(`${error}`);
@@ -359,7 +363,7 @@
 		try {
 			await deleteEchoChannel(getEchoToken(), channel.channel_id);
 			await refreshEchoChannels();
-			toast.success('Canal supprimé.');
+			toast.success($i18n.t('echo.channels.deleted_success'));
 			onDeleted?.(channel.channel_id);
 		} catch (error) {
 			toast.error(`${error}`);
@@ -548,7 +552,7 @@
 					<path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
 					<rect x="6" y="14" width="12" height="8" />
 				</svg>
-				<div class="flex items-center">Imprimer</div>
+				<div class="flex items-center">{$i18n.t('echo.channels.print')}</div>
 			</button>
 
 			{#if isMaster}
@@ -595,7 +599,7 @@
 						<polyline points="16 17 21 12 16 7" />
 						<line x1="21" y1="12" x2="9" y2="12" />
 					</svg>
-					<div class="flex items-center">Quitter le canal</div>
+					<div class="flex items-center">{$i18n.t('echo.channels.leave_channel')}</div>
 				</button>
 			{:else}
 				<button
@@ -610,7 +614,7 @@
 					}}
 				>
 					<TrashIcon className="size-3.5" strokeWidth="1.5" />
-					<div class="flex items-center">Supprimer le canal</div>
+					<div class="flex items-center">{$i18n.t('echo.channels.delete_channel')}</div>
 				</button>
 			{/if}
 		</DropdownMenu>
@@ -619,9 +623,9 @@
 
 <ConfirmDialog
 	bind:show={showLeaveConfirm}
-	title="Quitter le canal ?"
-	message={`Vous ne recevrez plus les messages de « ${channel.title} » et votre Écho partenaire sera désactivé dans ce canal.`}
-	confirmLabel="Quitter"
+	title={$i18n.t('echo.channels.leave_confirm_title')}
+	message={$i18n.t('echo.channels.leave_confirm_message', { title: channel.title })}
+	confirmLabel={$i18n.t('echo.channels.leave_confirm_btn')}
 	on:confirm={() => {
 		void confirmLeaveHandler();
 	}}
@@ -629,9 +633,9 @@
 
 <ConfirmDialog
 	bind:show={showDeleteConfirm}
-	title="Supprimer le canal ?"
-	message={`Le canal « ${channel.title} » et tout son historique partagé seront définitivement supprimés pour l’ensemble des participants.`}
-	confirmLabel="Supprimer"
+	title={$i18n.t('echo.channels.delete_confirm_title')}
+	message={$i18n.t('echo.channels.delete_confirm_message', { title: channel.title })}
+	confirmLabel={$i18n.t('echo.common.delete')}
 	on:confirm={() => {
 		void confirmDeleteHandler();
 	}}

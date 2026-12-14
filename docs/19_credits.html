@@ -43,7 +43,7 @@
         L'intelligence brute et les modèles de raisonnement profonds (Gemini 4 Carbon, Neon, Hydrogen et Gemini 3.5 / 3.1 Flash-Lite, Flash-Image) pilotés via l'API
         Google AI Studio et Code Assist.</li>
       <li><strong><a href="https://qdrant.tech/" target="_blank" rel="noopener">Qdrant</a></strong> : Le moteur de base
-        de données vectorielle ultra-performant, supportant la "Mémoire Organique à Long Terme" et la fusion sémantique.
+        de données vectorielle, assurant la « Mémoire Organique à Long Terme » et la fusion sémantique.
         <span class="badge badge-blue">Apache 2.0</span>
       </li>
       <li><strong><a href="https://www.sqlite.org/" target="_blank" rel="noopener">SQLite</a></strong> : Le moteur de
@@ -59,6 +59,10 @@
     <p><em>(Par ordre alphabétique)</em></p>
 
     <ul>
+      <li><strong><a href="https://github.com/ronf/asyncssh" target="_blank" rel="noopener">asyncssh</a></strong> :
+        Bibliothèque Python asynchrone implémentant les protocoles SSH2 et SFTP pour les consoles distantes et les
+        transferts de fichiers dans <code>28-docker-client</code> et <code>ECHO-UI</code>. <span
+          class="badge badge-blue">EPL-2.0 / GPL-2.0-or-later</span></li>
       <li><strong><a href="https://getbootstrap.com/" target="_blank" rel="noopener">Bootstrap 5.3</a></strong> :
         Framework CSS/JS responsive utilisé par les consoles d'administration et portails utilisateur ECHO. <span
           class="badge badge-purple">MIT License</span></li>
@@ -76,8 +80,11 @@
         Implémentation asynchrone du protocole Microsoft Edge Read-Aloud pour la synthèse vocale neuronale multilingue
         en streaming au sein du Pont Audio In-Process. <span class="badge badge-blue">LGPL-3.0</span></li>
       <li><strong><a href="https://ffmpeg.org/" target="_blank" rel="noopener">FFmpeg</a></strong> : Le couteau suisse
-        du traitement multimédia, assurant l'encodage et le décodage audio/vidéo. <span class="badge badge-blue">GPL /
-          LGPL</span></li>
+        du traitement multimédia, assurant l'encodage et le décodage audio/vidéo (incluant le binaire embarqué de
+        <code>29-desktop-agent</code>). <span class="badge badge-blue">GPL / LGPL</span></li>
+      <li><strong><a href="https://go.dev/" target="_blank" rel="noopener">Go (1.26.0)</a></strong> : Langage et chaîne
+        de compilation utilisés pour la cross-compilation autonome de l'agent Windows <code>29-desktop-agent</code>.
+        <span class="badge badge-blue">BSD-3-Clause</span></li>
       <li><strong><a href="https://www.python-httpx.org/" target="_blank" rel="noopener">httpx</a></strong> : Client
         HTTP/2 asynchrone hautement performant, utilisé pour les requêtes furtives (Stealth) du Web Engine. <span
           class="badge badge-blue">BSD-3-Clause</span></li>
@@ -109,16 +116,18 @@
       <li><strong><a href="https://playwright.dev/" target="_blank" rel="noopener">Playwright</a></strong> : Framework
         d'automatisation de navigateur (Headless Chromium) au cœur de l'agent de navigation autonome. <span
           class="badge badge-blue">Apache 2.0</span></li>
+      <li><strong><a href="https://github.com/jiaaro/pydub" target="_blank" rel="noopener">Pydub</a></strong> :
+        Bibliothèque Python assurant la manipulation et la normalisation des flux audio dans le Pont Audio In-Process.
+        <span class="badge badge-purple">MIT License</span></li>
       <li><strong><a href="https://github.com/searxng/searxng" target="_blank" rel="noopener">SearXNG</a></strong> :
         Moteur de méta-recherche souverain préservant la confidentialité des recherches web du modèle. <span
           class="badge badge-orange">AGPL-3.0</span></li>
       <li><strong><a href="https://github.com/jdecked/twemoji" target="_blank" rel="noopener">Twemoji</a></strong> :
         Bibliothèque d'icônes emoji open source utilisée pour le rendu graphique standardisé. <span
           class="badge badge-blue">CC-BY 4.0</span></li>
-      <li><strong><a href="https://github.com/containrrr/watchtower" target="_blank"
-            rel="noopener">Watchtower</a></strong> : Utilitaire gérant la mise à jour automatisée des conteneurs isolés.
-        <span class="badge badge-blue">Apache 2.0</span>
-      </li>
+      <li><strong><a href="https://xtermjs.org/" target="_blank" rel="noopener">Xterm.js (<code>@xterm/xterm</code>)</a></strong> :
+        Émulateur de terminal interactif utilisé dans ECHO-UI pour les consoles locales, SSH et Windows ConPTY. <span
+          class="badge badge-purple">MIT License</span></li>
     </ul>
 
     <h2>3. Écosystème &amp; Dépendances Complémentaires</h2>
@@ -143,6 +152,10 @@
         <li><code>filetype</code></li>
         <li><code>flask</code></li>
         <li><code>flask-cors</code></li>
+        <li><code>github.com/go-ole/go-ole</code> (MIT)</li>
+        <li><code>github.com/gorilla/websocket</code> (BSD-2-Clause)</li>
+        <li><code>github.com/moutend/go-wca</code> (MIT)</li>
+        <li><code>golang.org/x/sys</code> (BSD-3-Clause)</li>
         <li><code>h2</code></li>
         <li><code>html2text</code></li>
         <li><code>html5lib</code></li>
@@ -175,6 +188,7 @@
         <li><code>py3-pip</code></li>
         <li><code>pybase64</code></li>
         <li><code>pydantic</code></li>
+        <li><code>pydub</code></li>
         <li><code>pyodide</code></li>
         <li><code>pyotp</code></li>
         <li><code>pypdf2</code></li>
@@ -212,7 +226,7 @@
     </div>
 
     <footer>
-      ECHO Framework - Version 6.36.3 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
+      ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
     </footer>
   </main>
 

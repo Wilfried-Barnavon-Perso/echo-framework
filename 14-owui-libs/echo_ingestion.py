@@ -4,21 +4,23 @@
 ECHO Ingestion Pipeline
 Gestion unifiée, asynchrone et Zéro-RAM de l'ingestion des fichiers (CAS 1, 2, 3, 4).
 Factorisé à partir de new_context_filter.py pour permettre le traitement en arrière-plan.
-version: 6.26.10.1
+version: 6.43.14.1
 description: Composant du système ECHO : Echo Ingestion.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.14.1: Remontée top-level des imports zipfile, copy, ECHO_MODELS_REGISTRY et EchoAEC.
+# 6.43.8.1: Migration du flux multimodal vers EchoGeminiClient.stream() avec résilience serviceTier/OAuth2 unifiée.
+# 6.39.3.1: Clarification sys_msg post-vectorisation entre search_sessions_context, semantic_probe et read_multimedia_file.
+# 6.37.0.1: Internationalisation echo_i18n des statuts d'ingestion utilisateur.
 # 6.26.10.1: Création de symlink pur sans shutil.copy2 dans _sync_file_to_global_vault vers le Vault global.
-# 6.18.23.1: Suppression de la création de symlinks dans ECHO_UPLOADS_TRANSIT_DIR (/uploads) au sein de _sync_file_to_global_vault.
-# 6.7.16.1: Initialisation indexée Qdrant via ensure_session_rag_collection, correction du compteur retourné par flush(), filtre user_id+chat_id+source_id et retour de storage_path.
-# 6.7.4.1: Bascule de la description d'images OOXML (_extract_and_describe_zip_images) sur MODEL_DISTILLATION et factorisation de son import global.
-# 6.7.1.1: Mise en conformité PAS des prompts et directives.
 
 import os
 import asyncio
 import logging
 import base64
+import copy
+import zipfile
 import httpx
 import uuid as _uuid_module
 import time
@@ -29,12 +31,15 @@ try:
 except ImportError:
     aiofiles = None
 
+from typing import Optional
+import echo_i18n
 from echo_paths import resolve_upload_file_path, get_echo_session_path, get_echo_global_path, format_codex_storage_path
 from echo_gemini_client import EchoGeminiClient
 from echo_state_manager import EchoStateManager
+from echo_aec import EchoAEC
 from echo_prompts import SYS_INGEST_EXTRACT, USR_INGEST_SYNTHESIS
 from echo_constants import (
-    CODEX_WORKSPACE_MAIN, MODEL_DISTILLATION,
+    CODEX_WORKSPACE_MAIN, MODEL_DISTILLATION, ECHO_MODELS_REGISTRY,
     get_gemini_mime, is_text_mime,
     FILE_INGESTION_STATUS,
     MAX_DIRECT_TEXT_INJECT_SIZE, MAX_DIRECT_MMEDIA_INJECT_SIZE,
@@ -185,8 +190,9 @@ class EchoIngestionPipeline:
         self.valves = valves
         self.ooxml_semaphore = asyncio.Semaphore(2)
 
-    async def _convert_unsupported_file(self, path: str, ext: str, filename: str, user_id: str, chat_id: str, events: any) -> str:
+    async def _convert_unsupported_file(self, path: str, ext: str, filename: str, user_id: str, chat_id: str, events: any, lang: Optional[str] = None) -> str:
         """Convertit un fichier non supporté nativement en texte Markdown, écrit sur disque."""
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         if ext in CONVERTIBLE_OFFICE_EXTENSIONS:
             try:
                 md_path = os.path.splitext(path)[0] + "_converted.md"
@@ -195,7 +201,15 @@ class EchoIngestionPipeline:
                     return md_path
 
                 from markitdown import MarkItDown
-                await events.status(f"📄 Conversion Office de {filename}...", False)
+                if events:
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.lib.ingestion.office_converting",
+                            eff_lang,
+                            filename=filename,
+                        ),
+                        False,
+                    )
                 md_converter = MarkItDown()
                 loop = asyncio.get_event_loop()
                 result = await loop.run_in_executor(None, md_converter.convert, path)
@@ -205,7 +219,7 @@ class EchoIngestionPipeline:
                     raise ValueError("Conversion vide — fichier probablement corrompu.")
 
                 if ext in OOXML_IMAGE_EXTENSIONS:
-                    image_descriptions = await self._describe_ooxml_images(path, filename, user_id, chat_id, events)
+                    image_descriptions = await self._describe_ooxml_images(path, filename, user_id, chat_id, events, lang=eff_lang)
                     if image_descriptions:
                         converted_text += "\n\n---\n## Images extraites du document\n\n"
                         converted_text += "\n\n".join(image_descriptions)
@@ -225,16 +239,25 @@ class EchoIngestionPipeline:
                 return None
         return None
 
-    async def _describe_ooxml_images(self, path: str, filename: str, user_id: str, chat_id: str, events: any) -> list:
+    async def _describe_ooxml_images(self, path: str, filename: str, user_id: str, chat_id: str, events: any, lang: Optional[str] = None) -> list:
         """Extrait les images d'un OOXML (docx/pptx) et les décrit via MODEL_ZEPHYR."""
-        import zipfile
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         descriptions = []
         try:
             with zipfile.ZipFile(path, 'r') as z:
                 image_files = [n for n in z.namelist() if '/media/' in n and any(n.lower().endswith(e) for e in ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'))]
                 if not image_files: return []
 
-                await events.status(f"🖼️ Description de {len(image_files)} image(s) de {filename}...", False)
+                if events:
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.lib.ingestion.ooxml_describing_images",
+                            eff_lang,
+                            count=len(image_files),
+                            filename=filename,
+                        ),
+                        False,
+                    )
                 u_ctx = {"id": user_id}
                 m_ctx = {"chat_id": chat_id}
 
@@ -368,19 +391,23 @@ class EchoIngestionPipeline:
     async def _index_and_summarize_streamed(
         self, file_id: str, filename: str, mime: str, 
         user_id: str, chat_id: str, events: any,
-        filepath: str, is_text: bool
+        filepath: str, is_text: bool,
+        lang: Optional[str] = None,
     ) -> dict:
         """Pipeline RAG Streamé End-to-End."""
-        from echo_constants import ECHO_MODELS_REGISTRY
-        import copy
-        from echo_auth import EchoAuth
-        from echo_gemini_client import EchoGeminiClient
-        import json
-        
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         u_ctx = {"id": user_id}
         m_ctx = {"chat_id": chat_id}
-        
-        await events.status(f"Vectorisation de {filename}...", False)
+
+        if events:
+            await events.status(
+                echo_i18n.t(
+                    "echo.lib.ingestion.vectorizing",
+                    eff_lang,
+                    filename=filename,
+                ),
+                False,
+            )
         splitter = AgnosticStreamingSplitter(filename, file_id, user_id, chat_id, u_ctx, m_ctx)
         
         if is_text:
@@ -408,7 +435,15 @@ class EchoIngestionPipeline:
                         break
         else:
             # Flux Multimédia : Pipeline B64 injecté
-            await events.status(f"👁️ Analyse multimodale de {filename}...", False)
+            if events:
+                await events.status(
+                    echo_i18n.t(
+                        "echo.lib.ingestion.multimodal_analyzing",
+                        eff_lang,
+                        filename=filename,
+                    ),
+                    False,
+                )
             extraction_prompt = SYS_INGEST_EXTRACT
             
             base_gen = copy.deepcopy(ECHO_MODELS_REGISTRY.get(MODEL_DISTILLATION, ECHO_MODELS_REGISTRY.get("MODEL_ZEPHYR", {})).get("generationConfig", {}))
@@ -417,64 +452,27 @@ class EchoIngestionPipeline:
                 "contents": [{"role": "user", "parts": [{"text": extraction_prompt}, {"inline_data": {"mime_type": mime, "data": f"___ECHO_STREAM_FILE___{filepath}___"}}]}],
                 "generationConfig": base_gen
             }
-            
-            providers = await EchoAuth(user_id=user_id).get_ordered_auth_providers(user_id)
-            provider = providers[0] if providers else None
-            if not provider:
-                raise ValueError("Aucun fournisseur d'authentification valide.")
-                
-            req_ctx = await EchoGeminiClient._prepare_request_context(
-                provider, target_model=MODEL_DISTILLATION, payload=payload, method="streamGenerateContent", chat_id=chat_id
-            )
-            if not req_ctx:
-                raise ValueError("Erreur de préparation du contexte API.")
-                
-            stream_content, content_length = EchoGeminiClient._prepare_zero_ram_content(req_ctx["payload"])
-            if content_length:
-                req_ctx["headers"]["Content-Length"] = content_length
-                
-            async with httpx.AsyncClient(timeout=300) as client:
-                request = client.build_request(
-                    "POST", req_ctx["url"], 
-                    headers=req_ctx["headers"],
-                    content=stream_content
-                )
-                
-                response = await client.send(request, stream=True)
-                if response.status_code != 200:
-                    await response.aread()
-                    raise ValueError(f"Erreur API Gemini : {response.status_code} - {response.text}")
-                    
-                # SSE Stream Parsing
-                async for line in response.aiter_lines():
-                    if not line.strip():
-                        continue
-                        
-                    if line.startswith("data: "):
-                        data_str = line[6:]
-                        if data_str == "[DONE]": break
-                        try:
-                            data_json = json.loads(data_str)
-                            target = data_json.get("response", {}) if "response" in data_json else data_json
-                            candidates = target.get("candidates", [])
-                            if candidates:
-                                parts_list = candidates[0].get("content", {}).get("parts", [])
-                                if parts_list:
-                                    text_chunk = parts_list[0].get("text", "")
-                                    if text_chunk:
-                                        await splitter.feed(text_chunk)
-                                    else:
-                                        logger.warning(f"⚠️ Chunk texte vide: {data_json}")
-                                else:
-                                    logger.warning(f"⚠️ Pas de parts dans candidates: {data_json}")
-                            elif "error" in data_json:
-                                logger.error(f"❌ Erreur API dans le stream: {data_json}")
-                            else:
-                                logger.warning(f"⚠️ Pas de candidates dans data_json: {data_json}")
-                        except json.JSONDecodeError:
-                            logger.error(f"❌ JSONDecodeError sur: {data_str}")
-                    else:
-                        logger.error(f"❌ Ligne API non-SSE inattendue: {line}")
+
+            async for data_json in EchoGeminiClient.stream(
+                target_model=MODEL_DISTILLATION,
+                payload=payload,
+                user_id=user_id,
+                events=events,
+                timeout=300,
+                chat_id=chat_id,
+                lang=eff_lang,
+            ):
+                if not isinstance(data_json, dict):
+                    continue
+                target = data_json.get("response", {}) if "response" in data_json else data_json
+                candidates = target.get("candidates", [])
+                if candidates:
+                    parts_list = candidates[0].get("content", {}).get("parts", [])
+                    for part in parts_list:
+                        if isinstance(part, dict) and not part.get("thought"):
+                            text_chunk = part.get("text", "")
+                            if text_chunk:
+                                await splitter.feed(text_chunk)
         # Flush final
         qdrant_client = httpx.AsyncClient(timeout=60)
         try:
@@ -490,7 +488,15 @@ class EchoIngestionPipeline:
         brief_summary = ""
                 
         if not brief_summary:
-            await events.status(f"Génération du résumé Smart Context pour {filename}...", False)
+            if events:
+                await events.status(
+                    echo_i18n.t(
+                        "echo.lib.ingestion.smart_context_summarizing",
+                        eff_lang,
+                        filename=filename,
+                    ),
+                    False,
+                )
             search_query = "Introduction, résumé exécutif, objectif principal, description technique complète."
             query_vector = await EchoGeminiClient.generate_embedding(search_query, "query", u_ctx, m_ctx)
             
@@ -531,9 +537,20 @@ class EchoIngestionPipeline:
             if not brief_summary or brief_summary == "Analyse indisponible.":
                 brief_summary = "L'indexation a été réalisée sans erreur, mais le résumé a échoué."
                 
-        sys_msg = "> ⚙️ INFORMATION SYSTÈME : Les détails du fichier sont vectorisés et accessibles via `search_sessions_context`" if is_text else "> ⚙️ INFORMATION SYSTÈME : Le document complexe est vectorisé ; pour une analyse structurelle/visuelle profonde, le Modèle DOIT privilégier l'outil `semantic_probe`"
+        if is_text:
+            sys_msg = (
+                "> ⚙️ INFORMATION SYSTÈME : Les détails du fichier sont vectorisés "
+                "et accessibles via `search_sessions_context`"
+            )
+        else:
+            sys_msg = (
+                "> ⚙️ INFORMATION SYSTÈME : La transcription/extraction initiale est vectorisée "
+                "(`search_sessions_context` pour localiser un passage ou horodatage) ; pour interroger "
+                "le fichier brut, Le Modèle DOIT appeler `semantic_probe` (question ciblée) ou "
+                "`read_multimedia_file` (description exhaustive horodatée, avec `start_time`/`end_time`/`fps` "
+                "optionnels sur audio/vidéo)."
+            )
         
-        from echo_aec import EchoAEC
         res_text = EchoAEC.render_smart_context(
             filename=filename,
             mime=mime,
@@ -544,8 +561,9 @@ class EchoIngestionPipeline:
         )
         return {"status": "success", "type": FILE_INGESTION_STATUS["VECTORIZED_SUM_UP"], "source_id": file_id, "fid": file_id, "name": filename, "mime": mime, "storage_path": filepath, "content": res_text}
 
-    async def process_file_task(self, user_id: str, file_obj: dict, chat_id: str, events: any) -> dict:
+    async def process_file_task(self, user_id: str, file_obj: dict, chat_id: str, events: any, lang: Optional[str] = None) -> dict:
         """Point d'entrée principal pour l'ingestion d'un fichier."""
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         file_id = file_obj.get("id") or file_obj.get("file", {}).get("id")
         filename = file_obj.get("name") or file_obj.get("file", {}).get("meta", {}).get("name", "inconnu")
         mime = file_obj.get("mime_type") or file_obj.get("file", {}).get("meta", {}).get("content_type", "application/octet-stream")
@@ -561,7 +579,15 @@ class EchoIngestionPipeline:
             size = await asyncio.to_thread(os.path.getsize, path)
         except Exception as e:
             logger.error(f"!! Erreur d'accès/déplacement pour {filename}: {e}")
-            if events: await events.status(f"❌ Erreur I/O pour {filename}", False)
+            if events:
+                await events.status(
+                    echo_i18n.t(
+                        "echo.lib.ingestion.io_error",
+                        eff_lang,
+                        filename=filename,
+                    ),
+                    False,
+                )
             return {"status": "error", "fid": file_id, "name": filename, "error": f"Erreur I/O: {str(e)}"}
 
         mime, is_supported = get_gemini_mime(path)
@@ -572,7 +598,7 @@ class EchoIngestionPipeline:
         max_convert_bytes = getattr(self.valves, 'MAX_OFFICE_FILE_SIZE_MB', DEFAULT_MAX_OFFICE_CONVERT_SIZE_MB) * 1024 * 1024
 
         if not is_supported and ext in CONVERTIBLE_OFFICE_EXTENSIONS and getattr(self.valves, 'ENABLE_OFFICE_CONVERSION', False) and size <= max_convert_bytes:
-            converted_path = await self._convert_unsupported_file(path, ext, filename, user_id, chat_id, events)
+            converted_path = await self._convert_unsupported_file(path, ext, filename, user_id, chat_id, events, lang=eff_lang)
             if converted_path and os.path.exists(converted_path):
                 # On conserve l'original pour OWUI, mais on crée le symlink pour le MD dans le chat courant
                 converted_filename = os.path.basename(converted_path)
@@ -604,19 +630,35 @@ class EchoIngestionPipeline:
                     with open(path, "r", encoding="utf-8", errors="ignore") as f: return f.read()
                 content = await asyncio.to_thread(read_text)
                 ext_str = os.path.splitext(filename)[1].strip('.')
-                lang = ext_str if ext_str else ""
+                code_lang = ext_str if ext_str else ""
                 return {
                     "status": "success", "type": FILE_INGESTION_STATUS["PUT_IN_CONTEXT"], "fid": file_id, "name": filename, "mime": mime, "sub_type": "text",
                     "storage_path": path,
-                    "content": f"📄 **Fichier : {filename}**\n```{lang}\n{content}\n```\n\n"
+                    "content": f"📄 **Fichier : {filename}**\n```{code_lang}\n{content}\n```\n\n"
                 }
             except Exception as e:
-                if events: await events.status(f"❌ Erreur extraction pour {filename}", False)
+                if events:
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.lib.ingestion.extract_error",
+                            eff_lang,
+                            filename=filename,
+                        ),
+                        False,
+                    )
                 return {"status": "error", "fid": file_id, "name": filename, "error": str(e)}
 
         if is_supported and any(x in mime for x in ["image/", "audio/", "video/", "application/pdf"]) and size < MAX_DIRECT_MMEDIA_INJECT_SIZE:
             try:
-                await events.status(f"Encapsulation de {filename}...", False)
+                if events:
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.lib.ingestion.encapsulating",
+                            eff_lang,
+                            filename=filename,
+                        ),
+                        False,
+                    )
                 def read_b64():
                     with open(path, "rb") as f: return base64.b64encode(f.read()).decode("utf-8")
                 b64 = await asyncio.to_thread(read_b64)
@@ -626,13 +668,21 @@ class EchoIngestionPipeline:
                     "content": {"anchor": f"📎 **Fichier joint : {filename}** ({mime})", "mime": mime, "data": b64}
                 }
             except Exception as e:
-                if events: await events.status(f"❌ Erreur binaire pour {filename}", False)
+                if events:
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.lib.ingestion.binary_error",
+                            eff_lang,
+                            filename=filename,
+                        ),
+                        False,
+                    )
                 return {"status": "error", "fid": file_id, "name": filename, "mime": mime, "error": f"Erreur binaire : {str(e)}"}
 
         if is_supported and getattr(self.valves, 'ENABLE_SMART_CONTEXT', True):
             try:
                 return await self._index_and_summarize_streamed(
-                    file_id, filename, mime, user_id, chat_id, events, path, is_txt
+                    file_id, filename, mime, user_id, chat_id, events, path, is_txt, lang=eff_lang
                 )
             except Exception as e:
                 logger.error(f"!! Exception CAS 3 pour {filename}: {e}")

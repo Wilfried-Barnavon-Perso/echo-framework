@@ -7,6 +7,7 @@ import { terminalRequest, type TerminalConnection } from '$lib/apis/terminal';
 import { createBrowserSession } from '$lib/apis/terminal/browser';
 import { isSavedChatId } from '$lib/utils/chatId';
 import {
+	deduplicateEchoDesktopTabs,
 	emptyTabs,
 	removeTab,
 	type ChatViewState,
@@ -56,7 +57,7 @@ function stripObsoleteEchoTabs(panels: PanelTabs): PanelTabs {
 			cleaned = removeTab(cleaned, tab.id);
 		}
 	}
-	return cleaned;
+	return deduplicateEchoDesktopTabs(cleaned);
 }
 
 export function serializeChatView(state: ChatViewState): ChatViewState {
@@ -90,7 +91,8 @@ export function serializeChatView(state: ChatViewState): ChatViewState {
 				terminalMode: tab.terminalMode,
 				terminalAccountId: tab.terminalAccountId,
 				terminalTarget: tab.terminalTarget,
-				agentLocked: tab.agentLocked
+				agentLocked: tab.agentLocked,
+				desktopDeviceId: tab.desktopDeviceId
 			}))
 		}
 	};
@@ -234,8 +236,15 @@ export function createViewSession(
 						terminalTarget: session.target || undefined,
 						agentLocked: session.agent_locked
 					});
-				} else if (tab.kind === 'terminal' && tab.terminalMode === 'ssh') {
-					throw new Error('Jeton ECHO ou conversation manquante pour ouvrir une session SSH.');
+				} else if (
+					tab.kind === 'terminal' &&
+					(tab.terminalMode === 'ssh' || tab.terminalMode === 'windows')
+				) {
+					throw new Error(
+						tab.terminalMode === 'windows'
+							? 'Jeton ECHO ou conversation manquante pour ouvrir une session PTY Windows.'
+							: 'Jeton ECHO ou conversation manquante pour ouvrir une session SSH.'
+					);
 				} else {
 					const session = await terminalRequest<{ id: string }>(
 						connection,
@@ -251,7 +260,7 @@ export function createViewSession(
 			const errMsg = error instanceof Error ? error.message : String(error);
 			entry.sessionErrors[id] = errMsg;
 			const latestTab = entry.state.panels.tabs.find((t) => t.id === id);
-			if (latestTab?.kind === 'terminal' && !latestTab.sessionId) {
+			if (latestTab?.kind === 'terminal' && latestTab.terminalMode !== 'ssh' && !latestTab.sessionId) {
 				changeChatView(
 					entry,
 					{ ...entry.state, panels: removeTab(entry.state.panels, id) },

@@ -1,13 +1,13 @@
 # Copyright (c) 2025-2026 Wilfried BARNAVON
 # SPDX-License-Identifier: Apache-2.0
-# VERSION : 6.26.9.1
+# VERSION : 6.43.4.1
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.4.1: Résolution récursive des tickets echo-stage:// (path/b64/text) et purge garantie en finally.  # noqa: E501
 # 6.26.9.1: Auto-purge par inactivité (3600s) sur mcp_ephemeral via echo_constants et factorisation éviction/RPC.
 # 6.26.7.1: Support args CLI shlex.split, isolation cache par account_id et copie défensive headers.
 # 6.26.5.1: Durcissement stdio_mcp (args/env JSON) et remote_mcp (transport/headers JSON, User-Agent Broker).
 # 6.7.18.1: Suppression injection aveugle account_id dans args et propagation account_id/credentials/cache_key aux hooks provider.  # noqa: E501
-# 5.239.11.1: before_tool_call/sync_credentials avant _get_or_create_session (Graph Zéro-Stdio) et account_id.
 
 import asyncio
 import json
@@ -27,6 +27,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.client.session import ClientSession
 
 from core.security import user_id_var, chat_id_var
+from core.stage_files import cleanup_stage_ticket, resolve_stage_tickets_in_args
 from modules.m5_providers import AuthRequiredError, get_service_provider
 
 for _libs_dir in (
@@ -533,60 +534,75 @@ async def proxy_mcp_request(payload: dict) -> dict:
     if not service or not method:
         raise ValueError("Paramètres 'service' ou 'rpc_request.method' manquants.")
 
-    _, credentials_dict = _parse_and_validate_credentials(service, credentials)
-    cache_key_preview, _ = _build_cache_key(user_id, service, credentials, account_id=account_id)
-    provider = get_service_provider(service)
-    await provider.sync_credentials(user_id, credentials_dict)
-
-    if method == "tools/call":
-        name = params.get("name")
-        args = dict(params.get("arguments") or {})
-        args, short_circuit = await provider.before_tool_call(
-            user_id,
-            name,
-            args,
-            chat_id=chat_id,
-            credentials=credentials_dict,
-            account_id=account_id,
-        )
-        if short_circuit is not None:
-            return short_circuit
-    elif method != "tools/list":
-        raise ValueError(f"Méthode non supportée par le proxy : {method}")
-
-    holder, cache_key = await _acquire_session_holder(
-        user_id, service, credentials, account_id=account_id
-    )
-    session = holder.session
+    declared_tickets = [str(t) for t in (payload.get("stage_tickets") or []) if t]
+    all_tickets: set[str] = set(declared_tickets)
 
     try:
-        if method == "tools/list":
-            tools_res = await _execute_session_rpc(
+        schema_def, credentials_dict = _parse_and_validate_credentials(service, credentials)
+        cache_key_preview, _ = _build_cache_key(user_id, service, credentials, account_id=account_id)
+        provider = get_service_provider(service)
+        await provider.sync_credentials(user_id, credentials_dict)
+
+        if method == "tools/call":
+            name = params.get("name")
+            args = dict(params.get("arguments") or {})
+            allow_local_path = schema_def.get("category") in ("mcp_resident", "mcp_ephemeral")
+            args, consumed_tickets = resolve_stage_tickets_in_args(
+                user_id, args, allow_local_path=allow_local_path
+            )
+            all_tickets.update(consumed_tickets)
+            args, short_circuit = await provider.before_tool_call(
+                user_id,
+                name,
+                args,
+                chat_id=chat_id,
+                credentials=credentials_dict,
+                account_id=account_id,
+            )
+            if short_circuit is not None:
+                return short_circuit
+        elif method != "tools/list":
+            raise ValueError(f"Méthode non supportée par le proxy : {method}")
+
+        holder, cache_key = await _acquire_session_holder(
+            user_id, service, credentials, account_id=account_id
+        )
+        session = holder.session
+
+        try:
+            if method == "tools/list":
+                tools_res = await _execute_session_rpc(
+                    holder,
+                    lambda: session.list_tools(),
+                    "de tools/list",
+                    service,
+                )
+                dumped_tools = _dump(tools_res)
+                return await provider.after_list_tools(
+                    user_id, dumped_tools, credentials=credentials_dict
+                )
+
+            call_res = await _execute_session_rpc(
                 holder,
-                lambda: session.list_tools(),
-                "de tools/list",
+                lambda: session.call_tool(name, args),
+                f"de l'appel '{name}'",
                 service,
             )
-            dumped_tools = _dump(tools_res)
-            return await provider.after_list_tools(
-                user_id, dumped_tools, credentials=credentials_dict
+            dumped = _dump(call_res)
+            return await provider.after_tool_call(
+                user_id,
+                name,
+                dumped,
+                chat_id=chat_id,
+                credentials=credentials_dict,
+                cache_key=cache_key or cache_key_preview,
             )
-
-        call_res = await _execute_session_rpc(
-            holder,
-            lambda: session.call_tool(name, args),
-            f"de l'appel '{name}'",
-            service,
-        )
-        dumped = _dump(call_res)
-        return await provider.after_tool_call(
-            user_id,
-            name,
-            dumped,
-            chat_id=chat_id,
-            credentials=credentials_dict,
-            cache_key=cache_key or cache_key_preview,
-        )
-    except BaseException:
-        await _evict_session(cache_key, expected_holder=holder)
-        raise
+        except BaseException:
+            await _evict_session(cache_key, expected_holder=holder)
+            raise
+    finally:
+        for ticket_id in all_tickets:
+            try:
+                cleanup_stage_ticket(user_id, ticket_id)
+            except Exception as cleanup_exc:
+                logger.warning("Échec purge ticket staging '%s' : %s", ticket_id, cleanup_exc)

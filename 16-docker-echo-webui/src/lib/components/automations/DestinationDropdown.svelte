@@ -81,13 +81,13 @@
 				? `#${channelName(selectedChannel)}`
 				: $i18n.t('Choose channel')
 			: target_type === 'existing_chat'
-				? chat_title || $i18n.t('Existing chat')
+				? chat_title || $i18n.t('echo.automation.existing_chat')
 				: target_type === 'persistent_chat'
 					? chat_title
-						? `${$i18n.t('Dedicated chat')} · ${chat_title}`
+						? `${$i18n.t('echo.automation.dedicated_chat')} · ${chat_title}`
 						: selectedFolder
-							? `${$i18n.t('Dedicated chat')} · ${folderName(selectedFolder)}`
-							: $i18n.t('Dedicated chat')
+							? `${$i18n.t('echo.automation.dedicated_chat')} · ${folderName(selectedFolder)}`
+							: $i18n.t('echo.automation.dedicated_chat')
 					: selectedFolder
 						? folderName(selectedFolder)
 						: $i18n.t('New chat');
@@ -269,7 +269,7 @@
 					>
 						<div class="flex min-w-0 items-center gap-1.5">
 							<ChatBubble className="size-3.5 shrink-0" />
-							<span class="min-w-0 truncate">{$i18n.t('Dedicated chat')}</span>
+							<span class="min-w-0 truncate">{$i18n.t('echo.automation.dedicated_chat')}</span>
 						</div>
 						{#if target_type === 'persistent_chat'}
 							<Check className="size-3.5 shrink-0" strokeWidth="2" />
@@ -313,7 +313,7 @@
 							<span class="min-w-0 truncate">
 								{target_type === 'existing_chat' && chat_title
 									? chat_title
-									: $i18n.t('Existing chat')}
+									: $i18n.t('echo.automation.existing_chat')}
 							</span>
 						</div>
 						<div class="flex shrink-0 items-center gap-1 text-gray-500">
@@ -414,7 +414,7 @@
 						on:click={() => (tab = '')}
 					>
 						<ChevronLeft />
-						<span>{$i18n.t('Existing chat')}</span>
+						<span>{$i18n.t('echo.automation.existing_chat')}</span>
 					</button>
 
 					<div class="flex shrink-0 items-center gap-1.5 px-2 py-1">
@@ -423,7 +423,7 @@
 							bind:value={chatSearch}
 							on:input={handleChatSearchInput}
 							class="w-full bg-transparent text-[0.8125rem] outline-hidden"
-							placeholder={$i18n.t('Search chats')}
+							placeholder={$i18n.t('echo.automation.search_chats')}
 							autocomplete="off"
 							on:click|stopPropagation
 						/>

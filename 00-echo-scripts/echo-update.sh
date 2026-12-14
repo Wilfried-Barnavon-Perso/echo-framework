@@ -3,18 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-update.sh
-# VERSION : 6.18.16.1
+# VERSION : 6.37.0.1
 # AUTEUR : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : MISE À JOUR RAPIDE (CODE ONLY) + HOT RELOAD
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Switched all CLI output and error messages to English.
 # 6.18.16.1: Suppression des variables Compose inutilisées (DOCKER_COMPOSE_CMD, COMPOSE_FILE).
 # 6.0.0.1: Retrait de l'appel post-restart à config-owui.sh.
 # 5.231.42.1: Passage explicite de --env-file "$ECHO_ENV_FILE" à docker compose lors de la vérification du conteneur echo-open-webui.
 # 5.231.39.1: Renommage en echo-update.sh et ciblage de echo-sync.sh.
-# 5.226.18.0: Alignement sur le versioning global ECHO.
 
 # --- INITIALISATION : CORE ECHO GLOBALS ---
 ECHO_ROOT="/opt/ECHO"
@@ -22,7 +22,7 @@ GLOBALS_FILE="$ECHO_ROOT/echo-scripts/echo-globals.sh"
 if [ -f "$GLOBALS_FILE" ]; then
     source "$GLOBALS_FILE"
 else
-    echo "❌ CRITIQUE : Fichier global introuvable ($GLOBALS_FILE)."
+    echo "❌ CRITICAL: Global file not found ($GLOBALS_FILE)."
     exit 1
 fi
 # ------------------------------------------
@@ -41,13 +41,13 @@ if [[ "$CURRENT_SCRIPT" != "/tmp/"* ]]; then
 fi
 
 
-echo "🚀 DÉMARRAGE MISE À JOUR RAPIDE (UPDATE)..."
+echo "🚀 STARTING QUICK UPDATE..."
 
 # --- 1. SYNC & DEPLOY (Centralisé) ---
 if [ -f "$SYNC_SCRIPT" ]; then
     /bin/bash "$SYNC_SCRIPT" || exit 1
 else
-    echo "⚠️  Script de sync introuvable ($SYNC_SCRIPT). Installation corrompue ?"
+    echo "⚠️  Sync script not found ($SYNC_SCRIPT). Corrupted installation?"
     exit 1
 fi
 
@@ -57,16 +57,16 @@ if [ -f "$MY_OWN_ORIGIN" ] && ! diff "$MY_OWN_ORIGIN" "$CURRENT_SCRIPT" > /dev/n
 fi
 
 # --- 2. HOT RELOAD ---
-echo "⚡ [UPDATE] Redémarrage des services Python..."
+echo "⚡ [UPDATE] Restarting Python services..."
 CONTAINERS_TO_RELOAD=$(docker ps \
     --filter "label=echo.hot-reload=true" \
     --format "{{.Names}}")
 if [ -n "$CONTAINERS_TO_RELOAD" ]; then
     echo "$CONTAINERS_TO_RELOAD" | xargs -n 1 -P 2 docker restart >/dev/null 2>&1
     FORMATTED_LIST=$(echo "$CONTAINERS_TO_RELOAD" | tr '\n' ' ')
-    echo "   ✅ Services rechargés : $FORMATTED_LIST"
+    echo "   ✅ Reloaded services: $FORMATTED_LIST"
 else
-    echo "   ⚠️  Aucun service marqué echo.hot-reload=true trouvé."
+    echo "   ⚠️  No service labeled echo.hot-reload=true found."
 fi
 
-echo "✨ UPDATE TERMINÉ."
+echo "✨ UPDATE COMPLETE."

@@ -34,9 +34,9 @@
     <h2>1. Utiliser les Commandes Slash dans Vos Prompts</h2>
 
     <figure class="doc-figure">
-      <img src="images/v6_commandes_slash.png" alt="Menu des commandes slash Écho disponibles en début de requête" class="doc-screenshot">
+      <img src="images/v6_commandes_slash.png" alt="Menu d'autocomplétion des commandes slash dans la zone de saisie affichant Commandes et Commandes Écho" class="doc-screenshot">
       <figcaption class="doc-caption">
-        Les commandes slash officielles s'activent uniquement lorsqu'elles figurent en tête de votre requête.
+        Menu des commandes slash : raccourcis d'interface (<em>Temporaire</em>, <em>Réglages</em>, <code>/compact</code>, <code>/dupliquer</code>) et <em>Commandes Écho</em> activées uniquement lorsqu'elles figurent en tête de votre requête.
       </figcaption>
     </figure>
 
@@ -94,8 +94,22 @@
           <td>Découvrir les capacités d'ECHO ou demander l'aide sur un outil précis.</td>
           <td><code>/help comment utiliser le navigateur web autonome et épingler une capture</code></td>
         </tr>
+        <tr>
+          <td><code>/compact</code></td>
+          <td>Condenser une longue discussion (&gt; 20&nbsp;% de charge) sans ouvrir un nouveau fil.</td>
+          <td><code>/compact</code> (ou clic sur le bouton <em>Compaction</em> dans la barre de saisie)</td>
+        </tr>
       </tbody>
     </table>
+
+    <div class="note-box">
+      <h4>Interface et échanges dans 6 langues natives</h4>
+      <p>
+        Vous pouvez rédiger vos prompts et afficher l'ensemble d'ECHO-UI (menus, statuts des outils et messages
+        système) en français, anglais, espagnol, allemand, italien ou portugais via <code>/reglages</code> &rarr;
+        <em>Général &rarr; Langue</em>.
+      </p>
+    </div>
 
     <h2>2. Modèles de Prompts Prêts à l'Emploi</h2>
 
@@ -128,6 +142,24 @@ Fais-les débattre sur l'opportunité de déployer un assistant interne pour not
     <h3>F. Préparation d'une tâche planifiée récurrente</h3>
     <div class="code-header">PROMPT &mdash; AUTOMATISATION RÉCURRENTE</div>
     <pre><code>Crée une automatisation qui s'exécute chaque lundi à 8h00 dans une conversation dédiée réutilisée : recherche les principales annonces de sécurité publiées la semaine précédente sur les composants Python que nous utilisons et rédige un bulletin synthétique de 15 lignes maximum.</code></pre>
+
+    <h3>G. Rédaction calibrée avec <code>/rédacteur</code> et <em>Mes Styles</em></h3>
+    <div class="code-header">PROMPT &mdash; STYLE PERSONNEL MÉMORISÉ</div>
+    <pre><code>/rédacteur Voici trois courriers que j'ai déjà rédigés pour mon directeur technique (joints ci-dessous).
+Enregistre ce ton et ces tournures dans Mes Styles sous un identifiant dédié pour mes échanges de direction, puis rédige selon ce style une note de 15 lignes demandant le report de la mise en production de vendredi.</code></pre>
+
+    <h3>H. Supervision sur <em>Bureau distant</em> et transfert <em>SFTP</em></h3>
+    <div class="code-header">PROMPT &mdash; INTERVENTION POSTE WINDOWS ET SERVEUR SSH</div>
+    <pre><code>1. Sur mon poste Windows appairé (ouvert dans l'onglet Bureau distant en mode Agent View), observe la fenêtre de journalisation affichée à l'écran et relève les erreurs visibles sans modifier le système.
+2. Connecte-toi ensuite en SFTP à mon hôte de préproduction configuré dans le Coffre pour récupérer le fichier /var/log/app/error.log dans le Codex et comparer les deux diagnostics.</code></pre>
+
+    <h3>I. Investigation parallèle en <em>Phalange</em> et compaction</h3>
+    <div class="code-header">PROMPT &mdash; PHALANGE MULTI-AXES ET /COMPACT</div>
+    <pre><code>Déploie une Phalange pour mener en parallèle trois vérifications indépendantes sur ce projet :
+1. Audit des dépendances obsolètes et vulnérabilités connues.
+2. Contrôle de la cohérence des schémas de données et des migrations.
+3. Vérification de la documentation d'exploitation.
+Consolide les résultats dans un rapport unique dans le Codex ; une fois validé, j'utiliserai /compact pour alléger la session avant la phase de correction.</code></pre>
 
     <h2>3. Erreurs Courantes et Corrections</h2>
 
@@ -181,14 +213,14 @@ Fais-les débattre sur l'opportunité de déployer un assistant interne pour not
       <summary>Dossier d'Ingénierie : Traitement des Commandes Slash &amp; Pipeline de Requête</summary>
       <h4>1. Extraction et Certification des Commandes</h4>
       <ul>
-        <li><strong>Détection déterministe :</strong> <code>extract_leading_slash_commands()</code> et <code>normalize_slash_command_key()</code> (<code>14-owui-libs/echo_core.py</code>) analysent exclusivement la tête du message utilisateur en s'appuyant sur le registre chargé par <code>load_echo_commands_registry()</code> depuis <code>01-config/system-commands.xml</code>.</li>
-        <li><strong>Certification AEC :</strong> Lorsqu'une commande ou un alias valide (<code>aide</code> &rarr; <code>/help</code>, <code>statut</code> &rarr; <code>/status</code>, <code>resume</code> &rarr; <code>/résumé</code>, <code>redacteur</code> &rarr; <code>/rédacteur</code>) est détecté, <code>new_context_filter.py</code> (Priorité 70) émet <code>&lt;artifact id="AEC_commande" source="Système"&gt;</code> via <code>EchoAEC.render_command_directive()</code> avant <code>&lt;REQUETE_UTILISATEUR&gt;</code>.</li>
+        <li><strong>Détection déterministe :</strong> <code>extract_leading_slash_commands()</code> et <code>normalize_slash_command_key()</code> (<code>14-owui-libs/echo_core.py</code> <code>v6.46.0.1</code>) analysent exclusivement la tête du message utilisateur en s'appuyant sur le registre chargé par <code>load_echo_commands_registry()</code> depuis <code>01-config/system-commands.xml</code>.</li>
+        <li><strong>Certification AEC :</strong> Lorsqu'une commande ou un alias valide (<code>aide</code> &rarr; <code>/help</code>, <code>statut</code> &rarr; <code>/status</code>, <code>resume</code> &rarr; <code>/résumé</code>, <code>redacteur</code> &rarr; <code>/rédacteur</code>) est détecté, <code>new_context_filter.py</code> (<code>v6.43.14.1</code>, Priorité 70) émet <code>&lt;artifact id="AEC_commande" source="Système"&gt;</code> via <code>EchoAEC.render_command_directive()</code> avant <code>&lt;REQUETE_UTILISATEUR&gt;</code>.</li>
         <li><strong>Défense MPSI :</strong> Toute commande saisie en milieu de phrase ou injectée dans un document tiers reste confinée dans <code>&lt;REQUETE_UTILISATEUR&gt;</code> ou <code>&lt;artifact id="AEC_smart_context"&gt;</code> sans balise <code>AEC_commande</code> et est donc ignorée en tant qu'instruction système.</li>
       </ul>
 
       <h4>2. Raccourcis Purement Interface</h4>
       <ul>
-        <li>Les commandes <code>/dupliquer</code> et <code>/reglages</code> (<code>/settings</code>) sont interceptées côté frontend dans <code>SlashCommands.svelte</code> / <code>CommandSuggestionList.svelte</code> pour déclencher la duplication de fil ou l'ouverture de <code>SettingsModal.svelte</code> sans solliciter le LLM.</li>
+        <li>Les commandes <code>/compact</code> (<code>/compacter</code>), <code>/dupliquer</code> et <code>/reglages</code> (<code>/settings</code>) sont interceptées côté frontend dans <code>SlashCommands.svelte</code> / <code>CommandSuggestionList.svelte</code> pour déclencher la compaction contextuelle manuelle (<code>/echo/v1/chats/{chat_id}/compact</code> via <code>routers/chat_actions.py</code> <code>v6.45.2.1</code>), la duplication de fil ou l'ouverture de <code>SettingsModal.svelte</code> sans solliciter l'orchestrateur.</li>
       </ul>
     </details>
 
@@ -198,7 +230,7 @@ Fais-les débattre sur l'opportunité de déployer un assistant interne pour not
       <a href="04_tutoriel_pratique.html">4. Tutoriel Pratique &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.36.3 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

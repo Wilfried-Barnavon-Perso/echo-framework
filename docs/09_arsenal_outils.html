@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description"
-    content="Présentation générale de l'arsenal des 88 outils d'ECHO v6 : domaines fonctionnels, exécution parallèle, gestion des sorties volumineuses et garde-fous.">
+    content="Présentation générale de l'arsenal des 92 outils d'ECHO v6 répartis en 20 modules : domaines fonctionnels, exécution parallèle, gestion des sorties volumineuses et garde-fous.">
   <title>ECHO v6 - 9. L'Arsenal des Outils</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -20,8 +20,8 @@
       <h4>Pourquoi des outils spécialisés ?</h4>
       <p>
         Un modèle de langage seul ne peut ni vérifier une page Web publiée ce matin, ni exécuter un calcul Python exact,
-        ni consulter votre agenda ou vos fichiers locaux. L'Arsenal d'ECHO met à disposition <strong>88 actions
-          spécialisées</strong> réparties en <strong>19 boîtes d'outils</strong>, afin que l'assistant agisse sur des
+        ni consulter votre agenda ou vos fichiers locaux. L'Arsenal d'ECHO met à disposition <strong>92 actions
+          spécialisées</strong> réparties en <strong>20 boîtes d'outils</strong>, afin que l'assistant agisse sur des
         faits
         vérifiés plutôt que de supposer une réponse.
       </p>
@@ -43,7 +43,7 @@
     <h2>1. Cartographie des capacités disponibles</h2>
 
     <p>
-      Les 19 domaines de l'Arsenal couvrent cinq grands axes d'action. Les chapitres suivants détaillent chacun d'eux du
+      Les 20 domaines de l'Arsenal couvrent cinq grands axes d'action. Les chapitres suivants détaillent chacun d'eux du
       point de vue pratique.
     </p>
 
@@ -58,11 +58,11 @@
       </thead>
       <tbody>
         <tr>
-          <td>Organiser un projet complexe ou lancer un calcul / une application</td>
-          <td>Planification structurée, tâches suivies, exécution isolée de code, accès serveur distant, agenda et
-            automatisations</td>
-          <td>Plan validé avant action, exécution sécurisée, vue interactive dans l'onglet
-            <strong>Applications</strong>, tâches planifiées</td>
+          <td>Organiser un projet complexe, lancer un calcul ou piloter un poste distant</td>
+          <td>Planification structurée, tâches suivies, exécution isolée de code, accès serveur SSH/SFTP, bureau distant
+            Windows, agenda et automatisations</td>
+          <td>Plan validé avant action, exécution sécurisée, vue interactive dans <strong>Applications</strong>,
+            <strong>Terminal</strong> ou <strong>Bureau distant</strong>, tâches planifiées</td>
           <td><a href="10_planification_execution.html">10. Planification &amp; Exécution</a></td>
         </tr>
         <tr>
@@ -106,8 +106,8 @@
       <div class="card">
         <h3>Manuels consultés à la demande</h3>
         <p>
-          Plutôt que d'encombrer la mémoire de travail de l'assistant avec 88 notices techniques permanentes, un
-          conseiller interne consulte l'un des <strong>12 manuels opérationnels</strong> uniquement lorsqu'une procédure
+          Plutôt que d'encombrer la mémoire de travail de l'assistant avec 92 notices techniques permanentes, un
+          conseiller interne consulte l'un des <strong>14 manuels opérationnels</strong> uniquement lorsqu'une procédure
           complexe ou une option de l'interface le requiert.
         </p>
       </div>
@@ -152,21 +152,22 @@
     </div>
 
     <details class="tech-spec" id="dossier-ingenierie">
-      <summary>Dossier d'Ingénierie : Cartographie des 19 Modules (88 Outils), Décorateur <code>@echo_tool</code> &amp;
+      <summary>Dossier d'Ingénierie : Cartographie des 20 Modules (92 Outils), Décorateur <code>@echo_tool</code> &amp;
         Régimes de Délestage</summary>
 
       <h3>1. Séparation Interface / Connaissance (<code>12-owui-tools/</code> &amp;
         <code>14-owui-libs/tool_guides/</code>)</h3>
       <p>
-        Les <strong>88 méthodes publiques</strong> réparties dans les <strong>19 modules Python</strong> de
-        <code>12-owui-tools/</code> exposent des docstrings réduites à une phrase fonctionnelle pure, diminuant
-        d'environ <strong>80 %</strong> l'empreinte du schéma OpenAPI envoyé au LLM. La documentation détaillée
-        (contrats
-        d'arguments, prérequis, gestion d'erreurs et guide ECHO-UI) est externalisée dans les <strong>12 manuels
-          Markdown</strong> de <code>14-owui-libs/tool_guides/*.md</code>, indexés par
-        <code>EchoToolGuidesManager</code>
-        (<code>echo_tool_guides.py</code> v6.24.0.1, invalidation par <code>st_mtime_ns</code>) et consultés par
-        <code>tool_advisor</code> (<code>MODEL_APOLLO</code>, <code>override_thinking="medium"</code>).
+        Les <strong>92 méthodes publiques</strong> décorées <code>@echo_tool</code>, réparties dans les
+        <strong>20 modules Python</strong> de <code>12-owui-tools/</code>, exposent des docstrings réduites à une
+        phrase fonctionnelle pure, diminuant d'environ <strong>80 %</strong> l'empreinte du schéma OpenAPI envoyé au LLM.
+        La documentation détaillée (contrats d'arguments, prérequis, gestion d'erreurs et guides ECHO-UI) est
+        externalisée dans les <strong>14 manuels Markdown</strong> de <code>14-owui-libs/tool_guides/*.md</code> (12
+        manuels documentant 91 outils et 2 guides conceptuels transverses : <code>echo_ui_guide.md</code> et
+        <code>mcp_connectors_setup.md</code> ; <code>tool_advisor</code> constituant le 92<sup>e</sup> outil), indexés
+        par <code>EchoToolGuidesManager</code> (<code>echo_tool_guides.py</code> v6.24.0.1, invalidation par
+        <code>st_mtime_ns</code>) et consultés par <code>tool_advisor</code> (<code>MODEL_APOLLO</code>,
+        <code>override_thinking="medium"</code>).
       </p>
 
       <table>
@@ -201,17 +202,25 @@
           </tr>
           <tr>
             <td><code>strategic_planner.py</code></td>
-            <td>8</td>
-            <td><code>build_plan</code>, <code>read_plan</code>, <code>update_plan</code>, <code>update_tasks</code>,
+            <td>7</td>
+            <td><code>build_plan</code>, <code>read_plan</code>, <code>update_plan</code>,
               <code>process_plan</code>, <code>close_plan</code>, <code>delete_plan</code>, <code>analyze_plan</code>
             </td>
             <td><code>strategic_planner.md</code></td>
           </tr>
           <tr>
             <td><code>code_executor_tool.py</code></td>
-            <td>3</td>
-            <td><code>code_executor</code>, <code>control_sandbox_execution</code>, <code>manage_terminal</code></td>
+            <td>4</td>
+            <td><code>code_executor</code>, <code>control_sandbox_execution</code>, <code>manage_terminal</code>,
+              <code>manage_sftp</code></td>
             <td><code>code_and_files.md</code></td>
+          </tr>
+          <tr>
+            <td><code>desktop_engine_tool.py</code></td>
+            <td>4</td>
+            <td><code>list_desktop_devices</code>, <code>observe_desktop</code>, <code>open_desktop_ui</code>,
+              <code>delegate_desktop_agent</code></td>
+            <td><code>remote_desktop.md</code></td>
           </tr>
           <tr>
             <td><code>file_content_explorer.py</code></td>
@@ -288,7 +297,7 @@
             <td><code>echo_mcp_tool.py</code></td>
             <td>3</td>
             <td><code>list_mcp_functions</code>, <code>call_mcp_function</code>, <code>upload_file_to_drive</code></td>
-            <td><code>identity_and_api_mcp.md</code></td>
+            <td><code>identity_and_api_mcp.md</code> (+ <code>mcp_connectors_setup.md</code>)</td>
           </tr>
           <tr>
             <td><code>identity_vault_tool.py</code></td>
@@ -308,7 +317,7 @@
             <td><code>ask_user_input</code>, <code>wait_timer</code>, <code>list_ui_folders</code>,
               <code>list_ui_tags</code>, <code>list_ui_chats</code>, <code>read_ui_chat_transcript</code>,
               <code>delegate_to_new_chat</code>, <code>manage_ui_calendar</code>, <code>manage_ui_automations</code>,
-              <code>manage_ui_tasks</code>, <code>read_tool_output</code>, <code>delete_tool_output</code>,
+              <code>manage_tasks</code>, <code>read_tool_output</code>, <code>delete_tool_output</code>,
               <code>tool_advisor</code></td>
             <td><code>ui_calendar_and_automations.md</code> (+ <code>echo_ui_guide.md</code>,
               <code>ui_conversations.md</code>)</td>
@@ -318,28 +327,31 @@
 
       <h3>2. Décorateur <code>@echo_tool</code>, Contextes &amp; Parallélisme</h3>
       <ul>
-        <li><strong>Standardisation <code>@echo_tool</code> (<code>echo_core.py</code> v6.35.5.1)</strong> : Compatible
+        <li><strong>Standardisation <code>@echo_tool</code> (<code>echo_core.py</code> v6.46.0.1)</strong> : Compatible
           <code>async def</code> et <code>def</code>, injecte <code>__user__</code> et <code>__metadata__</code> dans
           <code>__signature__</code>, pose le garde-fou anti-réentrance <code>_ECHO_IN_TOOL_CALL</code> et centralise le
           drainage AEC (<code>_drain_tool_aec_events</code> protégé par <code>_get_aec_drain_lock(chat_id)</code>),
-          ainsi que la généralisation de wrap_tool_output (HTTP int, statuts terminaux, channel_forbidden et
-          normalisation dicts/Pydantic dans _finalize_tool_result) sur les 88 méthodes publiques.</li>
+          ainsi que la généralisation de <code>wrap_tool_output</code> (HTTP int, statuts terminaux,
+          <code>channel_forbidden</code> et normalisation dicts/Pydantic dans <code>_finalize_tool_result</code>) sur les
+          92 méthodes publiques.</li>
         <li><strong>Propagation &amp; Gardes Headless</strong> : Propage les <code>ContextVar</code>
           <code>ECHO_SUBAGENT_CONTEXT</code> et <code>ECHO_AUTOMATION_CONTEXT</code> (avec reset garanti en
           <code>finally</code>). La fonction <code>get_headless_block_reason</code> bloque en contexte sous-agent ou
           automatisation les appels interactifs et destructeurs (<code>ask_user_input</code>,
           <code>process_plan(user_already_validated=False)</code>, <code>manage_identity</code>,
           <code>delete_user_skill</code>).</li>
-        <li><strong>Listes Système Sous-Agents (<code>echo_constants.py</code> v6.34.0.2)</strong> :
+        <li><strong>Listes Système Sous-Agents (<code>echo_constants.py</code> v6.45.3.1)</strong> :
           <code>DELEGATE_AGENT_BLACKLIST</code> interdit aux sous-agents les outils récursifs/UI/long-terme
-          (<code>delegate_deep_research</code>, <code>delegate_to_n8n_grapher</code>, <code>ask_data_broker</code>,
-          <code>control_subagents</code>, <code>ask_user_input</code>, <code>manage_ui_tasks</code>,
-          <code>open_codex_ui</code>, <code>open_browser_ui</code>, <code>delegate_to_new_chat</code>,
+          (<code>delegate_deep_research</code>, <code>delegate_desktop_agent</code>, <code>delegate_to_n8n_grapher</code>,
+          <code>ask_data_broker</code>, <code>control_subagents</code>, <code>ask_user_input</code>, <code>manage_tasks</code>,
+          <code>build_plan</code>, <code>update_plan</code>, <code>process_plan</code>, <code>close_plan</code>, <code>delete_plan</code>,
+          <code>open_codex_ui</code>, <code>open_browser_ui</code>, <code>open_desktop_ui</code>, <code>delegate_to_new_chat</code>,
           <code>generate_rich_visualization</code>, <code>generate_image</code>, <code>close_image_session</code>,
           <code>show_image_to_user</code>, <code>delete_user_skill</code>, <code>manage_identity</code>,
-          <code>update_meta_artifact</code>, <code>delete_meta_artifact_item</code>). À l'inverse,
-          <code>DELEGATE_AGENT_SYSTEM_TOOLS</code> garantit l'accès à <code>tool_advisor</code>,
-          <code>read_tool_output</code> et <code>delete_tool_output</code>.</li>
+          <code>update_meta_artifact</code>, <code>delete_meta_artifact_item</code>), avec déblocage ciblé des
+          spécialistes hiérarchiques (<code>DELEGATE_HIERARCHICAL_SPECIALIST_TOOLS</code>) lorsque
+          <code>can_delegate=True</code>. À l'inverse, <code>DELEGATE_AGENT_SYSTEM_TOOLS</code> garantit l'accès à
+          <code>tool_advisor</code>, <code>read_tool_output</code> et <code>delete_tool_output</code>.</li>
         <li><strong>Parallélisme Intra-Tour</strong> : Plafonné à <code>ECHO_MAX_PARALLEL_TOOLS_PER_TURN = 5</code> dans
           <code>open_webui/utils/middleware.py</code> (Phase A séquentielle de pré-validation, Phase B
           <code>asyncio.gather</code> sous <code>asyncio.Semaphore(5)</code>) ainsi que dans
@@ -371,7 +383,7 @@
       <a href="10_planification_execution.html">10. Planification &amp; Exécution &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.36.3 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

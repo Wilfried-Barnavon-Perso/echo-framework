@@ -16,12 +16,15 @@
 	export let onUpload: (e: any) => void = () => {};
 	export let onComments: () => void = () => {};
 	export let onFork: () => void = () => {};
+	export let onCompact: () => void = () => {};
 	export let onSettings: () => void = () => {};
 	export let onTemporary: () => void = () => {};
 	export let insertTextHandler: (text: string) => void = () => {};
 	export let canComments: boolean | (() => boolean) = false;
 	export let canFork: boolean | (() => boolean) = false;
 	export let forkDisabled: boolean | (() => boolean) = false;
+	export let canCompact: boolean | (() => boolean) = false;
+	export let compactDisabled: boolean | (() => boolean) = false;
 	export let canTemporary: boolean | (() => boolean) = false;
 	export let temporaryEnabled: boolean | (() => boolean) = false;
 	export let hasChatContent = false;
@@ -30,6 +33,8 @@
 	$: commentsAvailable = typeof canComments === 'function' ? canComments() : canComments;
 	$: forkAvailable = typeof canFork === 'function' ? canFork() : canFork;
 	$: isForkDisabled = typeof forkDisabled === 'function' ? forkDisabled() : forkDisabled;
+	$: compactAvailable = typeof canCompact === 'function' ? canCompact() : canCompact;
+	$: isCompactDisabled = typeof compactDisabled === 'function' ? compactDisabled() : compactDisabled;
 	$: temporaryAvailable = typeof canTemporary === 'function' ? canTemporary() : canTemporary;
 	$: isTemporaryEnabled =
 		typeof temporaryEnabled === 'function' ? temporaryEnabled() : temporaryEnabled;
@@ -90,6 +95,8 @@
 					canComments={commentsAvailable}
 					canFork={forkAvailable}
 					forkDisabled={isForkDisabled}
+					canCompact={compactAvailable}
+					compactDisabled={isCompactDisabled}
 					canTemporary={temporaryAvailable}
 					temporaryEnabled={isTemporaryEnabled}
 					{hasChatContent}
@@ -119,6 +126,9 @@
 						} else if (type === 'command' && data.id === 'fork') {
 							command({ id: data.id, label: data.id });
 							onFork();
+						} else if (type === 'command' && data.id === 'compact') {
+							command({ id: data.id, label: data.id });
+							onCompact();
 						} else if (type === 'command' && data.id === 'settings') {
 							command({ id: data.id, label: data.id });
 							onSettings();

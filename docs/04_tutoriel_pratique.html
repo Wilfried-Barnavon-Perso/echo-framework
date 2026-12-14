@@ -26,7 +26,10 @@
       <h4>Prérequis et fil rouge du tutoriel</h4>
       <p>
         Vous devez disposer d'une session ECHO-UI connectée avec une authentification Google active. Aucune ligne de
-        code n'est à écrire : vous pilotez Écho en langage naturel et observez ses productions dans le panneau latéral.
+        code n'est à écrire : vous pilotez Écho en langage naturel et observez ses productions dans les onglets du
+        panneau latéral (<em>Sous-Agents &amp; Outils</em>, <em>Codex &amp; Fichiers</em>, <em>Navigateur Web</em>,
+        <em>Applications</em>, complétés selon vos besoins par <em>Consoles</em> Local/SSH/Windows + <em>SFTP</em> et
+        <em>Bureau distant</em>).
       </p>
     </div>
 
@@ -92,9 +95,9 @@ Ne lance aucune exécution avant ma validation.</code></pre>
     </p>
 
     <figure class="doc-figure">
-      <img src="images/v6_onglet_sous_agents.png" alt="Onglet Sous-Agents et Outils en écran scindé affichant une Table Ronde Delphi V2 active (badge Prométhée, 2 membres) avec contrôles Pause, Stop et barre de diffusion multi-destinataires" class="doc-screenshot">
+      <img src="images/v6_onglet_sous_agents.png" alt="Onglet Sous-Agents et Outils en écran scindé affichant une Table Ronde delphi-latency-monitor terminée (badge Apollon, 3 membres) avec barre de diffusion multi-destinataires" class="doc-screenshot">
       <figcaption class="doc-caption">
-        L'onglet Sous-Agents &amp; Outils en action : délibération d'une <strong>Table Ronde</strong> Delphi V2 (badge <strong>Prométhée</strong>, 2 membres), suivi en direct, barre de diffusion multi-destinataires et contrôles <strong>Pause</strong> / <strong>Stop</strong>.
+        L'onglet Sous-Agents &amp; Outils en action : délibération d'une <strong>Table Ronde</strong> (<code>delphi-latency-monitor</code>, badge <strong>Apollon</strong>, 3 membres), bascule <em>Conversations</em> / <em>Appels d'outils</em>, bouton <em>Reprendre le suivi temps réel</em> et barre de diffusion multi-destinataires (<code>Tous</code> ou ciblage par <code>@</code>).
       </figcaption>
     </figure>
 
@@ -119,9 +122,9 @@ Ne lance aucune exécution avant ma validation.</code></pre>
     </p>
 
     <figure class="doc-figure">
-      <img src="images/v6_onglet_codex.png" alt="Onglet Codex et Fichiers ouvrant estimateur_vram.py dans l'éditeur CodeMirror 6 colorisé avec la barre d'édition IA" class="doc-screenshot">
+      <img src="images/v6_onglet_codex.png" alt="Onglet Codex et Fichiers ouvrant latency_monitor.html en mode Aperçu avec le bouton Exporter (.zip) et la barre chronologique de révisions" class="doc-screenshot">
       <figcaption class="doc-caption">
-        L'onglet Codex &amp; Fichiers : fichier <code>estimateur_vram.py</code> ouvert dans l'éditeur CodeMirror 6 colorisé avec la barre d'édition assistée par IA et le sélecteur d'espace.
+        L'onglet Codex &amp; Fichiers : fichier <code>latency_monitor.html</code> consulté en mode <em>Aperçu</em> dans l'espace <code>Main [LECTURE-ÉCRITURE]</code>, bouton <strong>Exporter (.zip)</strong> et barre chronologique (<code>◀</code> / <code>▶</code>, <em>Revenir au présent</em>, <em>Restaurer</em>) sur une révision antérieure.
       </figcaption>
     </figure>
 
@@ -133,19 +136,19 @@ Ne lance aucune exécution avant ma validation.</code></pre>
     </figure>
 
     <ol>
-      <li>Cliquez sur le lien Codex inséré dans la réponse d'Écho (ou ouvrez l'onglet <strong>Codex &amp; Fichiers</strong> dans l'espace <code>Main [RW]</code>).</li>
-      <li>Prévisualisez le rendu Markdown, puis passez en mode <strong>Éditeur</strong> pour corriger un passage et sauvegardez avec <code>Ctrl+S</code>.</li>
+      <li>Cliquez sur le lien Codex inséré dans la réponse d'Écho (ou ouvrez l'onglet <strong>Codex &amp; Fichiers</strong> dans l'espace <code>Main [LECTURE-ÉCRITURE]</code>).</li>
+      <li>Prévisualisez le rendu (Markdown ou HTML via <em>Aperçu</em>), puis passez en mode <strong>Code</strong> pour éditer un passage et sauvegarder avec <code>Ctrl+S</code>.</li>
       <li>Testez l'action d'édition assistée par IA pour reformuler un paragraphe en inspectant le diff proposé avant de valider.</li>
-      <li>Feuilletez les révisions du document avec les boutons <strong>◀</strong> / <strong>▶</strong> de la barre de versions pour inspecter ou restaurer une version antérieure, puis utilisez les boutons <strong>Exporter</strong>, <strong>Copier</strong> ou <strong>Imprimer</strong>.</li>
-      <li>Ouvrez enfin l'onglet <strong>Applications</strong> pour manipuler le tableau comparatif interactif.</li>
+      <li>Feuilletez les révisions du document avec les boutons <strong>◀</strong> / <strong>▶</strong> de la barre chronologique pour comparer une version antérieure, revenir au présent ou cliquer sur <strong>Restaurer</strong>, puis utilisez <strong>Exporter (.zip)</strong> pour archiver l'espace ou les actions unitaires (<em>Exporter</em>, <em>Copier</em>, <em>Imprimer</em>).</li>
+      <li>Ouvrez enfin l'onglet <strong>Applications</strong> pour manipuler le tableau comparatif interactif (ou testez le résultat dans une <em>Console</em> Local/SSH/Windows avec <em>SFTP</em> ou via l'onglet <em>Bureau distant</em> selon votre environnement).</li>
     </ol>
 
     <h2>Phase 5 : Capitaliser pour Vos Prochaines Sessions</h2>
 
     <ul>
-      <li>Ouvrez <strong>Espace de travail &rarr; Mémoire</strong> pour vérifier les préférences éventuellement retenues par Écho et filtrer les <strong>Axiomes (Niveau 5)</strong>.</li>
-      <li>Si ce format d'audit vous sert chaque mois, ouvrez le menu <code>...</code> de la conversation dans la barre latérale et cliquez sur <strong>Planifier une automatisation</strong>.</li>
-      <li>Si la conversation continue longtemps et approche la charge de contexte critique, déclenchez <strong>Poursuivre dans une nouvelle conversation</strong> pour repartir sur un fil allégé tout en conservant le résumé et vos livrables.</li>
+      <li>Ouvrez <strong>Espace de travail &rarr; Mémoire</strong> pour vérifier les préférences, apprentissages ou styles (<em>Mes Styles</em>) retenus par Écho et filtrer les <strong>Règles absolues (Niveau 5)</strong>.</li>
+      <li>Si ce format d'audit vous sert chaque mois, ouvrez le menu <code>...</code> de la conversation dans la barre latérale et cliquez sur <strong>Planifier une automatisation</strong> (vers une nouvelle conversation, une discussion dédiée, un dossier, un fil existant ou un <code># Canal</code>).</li>
+      <li>Si la conversation continue longtemps, déclenchez <code>/compact</code> (ou le bouton <em>Compaction</em> du compositeur) pour condenser l'historique sur place, ou <strong>Poursuivre dans une nouvelle conversation</strong> à l'approche de la saturation pour repartir sur un fil allégé tout en conservant le résumé et vos livrables.</li>
     </ul>
 
     <div class="warning-box">
@@ -161,21 +164,21 @@ Ne lance aucune exécution avant ma validation.</code></pre>
       <summary>Dossier d'Ingénierie : Chaîne Technique du Fil Rouge</summary>
       <h4>1. Planification &amp; Suivi</h4>
       <ul>
-        <li><code>build_plan</code> et <code>process_plan</code> (<code>12-owui-tools/strategic_planner.py</code>) écrivent les fichiers <code>{plan_id}_{slug}.md</code> et <code>tasks_{plan_id}_{slug}.md</code> dans <code>CODEX_WORKSPACE_PLANS</code> (<code>codex/plans/</code>) sous verrou <code>get_codex_lock</code> avec synchronisation dans <code>session.db::echo_resources</code>.</li>
+        <li><code>build_plan</code> et <code>process_plan</code> (<code>12-owui-tools/strategic_planner.py</code> <code>v6.40.1.1</code>) écrivent les fichiers <code>{plan_id}_{slug}.md</code> et <code>tasks_{plan_id}_{slug}.md</code> dans <code>CODEX_WORKSPACE_PLANS</code> (<code>codex/plans/</code>) sous verrou <code>get_codex_lock</code> avec synchronisation dans <code>session.db::echo_resources</code>.</li>
       </ul>
 
       <h4>2. Navigateur Live, Clips MP4 &amp; Rétention</h4>
       <ul>
-        <li><code>delegate_web_browsing</code> (<code>navigation_engine_tool.py</code>) s'exécute via <code>BrowserToolDispatcher</code> et <code>EchoSubagentController</code> (<code>14-owui-libs/echo_subagent_hub.py</code>), sous sémaphore <code>ECHO_MAX_CONCURRENT_BROWSERS = 2</code>.</li>
+        <li><code>delegate_web_browsing</code> (<code>12-owui-tools/navigation_engine_tool.py</code> <code>v6.45.1.1</code>) s'exécute via <code>BrowserToolDispatcher</code> et <code>EchoSubagentController</code> (<code>14-owui-libs/echo_subagent_hub.py</code> <code>v6.41.0.2</code>), sous sémaphore <code>ECHO_MAX_CONCURRENT_BROWSERS = 2</code>.</li>
         <li><code>EchoBrowserTab.svelte</code> consomme le flux WebSocket binaire <code>/echo/v1/cognition/{chat_id}/browser-ws</code> (header Big-Endian 16 octets + JPEG brut rendu par <code>createImageBitmap</code> sur <code>&lt;canvas&gt;</code>) et les clips H.264 MP4 via <code>/clip</code>.</li>
         <li>Les captures non épinglées (<code>status="transient"</code> dans <code>browserviews/</code>) sont soumises au délai de grâce <code>BROWSER_TRANSIENT_GRACE_SEC = 1800.0</code> et au plafond FIFO <code>50</code> clips / <code>60 Mo</code> ; <code>POST /retain</code> passe leur statut à <code>"retained"</code>.</li>
       </ul>
 
-      <h4>3. Sous-Agents, Codex &amp; Applications</h4>
+      <h4>3. Sous-Agents, Codex, Consoles &amp; Applications</h4>
       <ul>
         <li>Les tranches supervisées (<code>ECHO_SUBAGENT_CHECKPOINT_TURNS = 8</code>, <code>ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC = 120</code>) sont observées via <code>/echo/v1/cognition/{chat_id}/stream</code> (SSE) et pilotées par <code>POST /{chat_id}/threads/{sub_sid}/message</code> et <code>/control</code>.</li>
-        <li><code>codex_links_filter.py</code> (Priorité 80) valide l'existence physique des fichiers via <code>check_codex_file_exists</code> et transforme les URN <code>codex:...</code> en ancres <code>#codex:</code> ouvertes nativement dans <code>EchoCodexTab.svelte</code> (éditeur CodeMirror 6 <code>EchoCodexEditor.svelte</code>).</li>
-        <li>Les vues riches et applications s'affichent dans <code>EchoCanvasTab.svelte</code> (attribut <code>sandbox</code> strict sans <code>allow-same-origin</code>).</li>
+        <li><code>codex_links_filter.py</code> (<code>v6.35.1.1</code>, Priorité 80) valide l'existence physique des fichiers via <code>check_codex_file_exists</code> et transforme les URN <code>codex:...</code> en ancres <code>#codex:</code> ouvertes nativement dans <code>EchoCodexTab.svelte</code> (éditeur CodeMirror 6 <code>EchoCodexEditor.svelte</code> et export ZIP streaming <code>routers/codex.py</code> <code>v6.45.1.1</code>).</li>
+        <li>Les vues riches et applications s'affichent dans <code>EchoCanvasTab.svelte</code> (attribut <code>sandbox</code> strict sans <code>allow-same-origin</code>), tandis que <code>EchoTerminalCreateMenu.svelte</code>, <code>EchoSftpBrowser.svelte</code> et <code>EchoDesktopTab.svelte</code> ouvrent respectivement les consoles Local/SSH/Windows (<code>/echo/v1/terminals</code>) et le bureau distant (<code>/echo/v1/desktop</code>).</li>
       </ul>
     </details>
 
@@ -185,7 +188,7 @@ Ne lance aucune exécution avant ma validation.</code></pre>
       <a href="05_hld_architecture.html">5. High-Level Design (HLD) &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.36.3 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

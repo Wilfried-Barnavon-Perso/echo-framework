@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description"
-    content="Planification stratégique, exécution de scripts en sandbox isolée, applications web temps réel, accès SSH, calendrier et automatisations dans ECHO v6.">
+    content="Planification stratégique, exécution de scripts en sandbox isolée, applications web temps réel, terminaux SSH/SFTP/Windows PTY, Bureau distant souverain, calendrier et automatisations dans ECHO v6.">
   <title>ECHO v6 - 10. Planification &amp; Exécution</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -74,12 +74,13 @@
       </p>
     </div>
 
-    <h2>2. Zone d'exécution sécurisée, Applications et Terminal</h2>
+    <h2>2. Zone d'exécution sécurisée, Applications, Terminaux &amp; Bureau distant</h2>
 
     <p>
       L'assistant dispose d'un environnement d'exécution cloisonné capable d'exécuter des scripts Python, JavaScript et
       Bash, d'installer des bibliothèques à la volée et de lire (sans pouvoir les altérer) vos fichiers déposés,
-      documents Codex ou captures de navigation.
+      documents Codex ou captures de navigation. Il peut également interagir avec vos serveurs distants et vos postes
+      Windows appairés sous votre contrôle direct.
     </p>
 
     <div class="grid-container">
@@ -99,13 +100,22 @@
         </p>
       </div>
       <div class="card">
-        <h3>Terminal interactif &amp; SSH</h3>
+        <h3>Terminaux (Local, SSH &amp; Windows) &amp; SFTP</h3>
         <p>
-          Dès qu'une conversation est enregistrée, vous pouvez ouvrir un terminal shell interactif depuis le menu
-          <code>+</code> (<strong>Nouveau terminal</strong>). Pour administrer un serveur distant, l'assistant utilise
-          les alias configurés dans <strong>Espace de travail &rarr; Coffre &amp; Identité</strong> sans jamais exposer
-          vos mots de passe ou clés
-          privées dans le chat.
+          Dès qu'une conversation est enregistrée, le menu <code>+</code> ouvre des sessions locales, des terminaux SSH
+          dotés d'une bascule <strong>SSH | Split | SFTP</strong> (explorateur et transferts récursifs de fichiers sans
+          saturer la conversation) ou des consoles PowerShell sur poste Windows appairé, avec droits granulaires
+          (<code>SSH R/X</code>, <code>SFTP RO/RW</code>) et verrou d'interaction.
+        </p>
+      </div>
+      <div class="card">
+        <h3>Bureau distant Windows (6 modes)</h3>
+        <p>
+          Depuis <strong>Espace de travail &rarr; Bureau distant</strong> ou l'onglet dédié, vous connectez un agent
+          Windows 11 et choisissez l'un des <strong>6 modes</strong> (<em>Local Only</em> par défaut, <em>Remote
+            Console</em>, <em>User View</em>, <em>Agent View</em>, <em>User Control</em>, <em>Agent Control</em>). Le
+          partage du presse-papiers est désactivé par défaut et le raccourci <code>Ctrl+Alt+Shift+P</code> coupe
+          immédiatement toute session distante.
         </p>
       </div>
     </div>
@@ -119,10 +129,30 @@
     </figure>
 
     <figure class="doc-figure">
-      <img src="images/v6_onglet_terminal.png"
-        alt="Onglet Console connecté au bac à sable local affichant la pastille Local, le verrou Agent autorisé, Python 3.14.10 et /main"
+      <img src="images/v6_menu_terminal_sftp.png"
+        alt="Menu de création du panneau latéral proposant Console locale, Consoles SSH, Consoles PTY et Bureaux distants"
         class="doc-screenshot">
-      <p class="doc-caption">Onglet <strong>Console</strong> : en-tête de session affichant la pastille <code>Local</code>, le verrou d'interaction (<code>Agent autorisé</code>) et le shell confiné sous Python <code>3.14.10</code> dans <code>/main</code>.</p>
+      <p class="doc-caption">Menu unifié <code>+</code> du panneau latéral permettant d'ouvrir une <em>Console
+          locale</em>, des <em>Consoles SSH</em>, des <em>Consoles PTY</em> Windows ou un onglet <em>Bureaux
+          distants</em>.</p>
+    </figure>
+
+    <figure class="doc-figure">
+      <img src="images/v6_onglet_terminal.png"
+        alt="Onglet Terminal SSH en vue partagée Split affichant la console Windows à gauche, l'explorateur SFTP à droite et la pastille SSH R/X SFTP RW"
+        class="doc-screenshot">
+      <p class="doc-caption">Onglet <strong>Terminal</strong> en mode <code>Split</code> (<code>SSH | Split | SFTP</code>) :
+        console distante à gauche, explorateur de fichiers SFTP avec transferts récursifs vers/depuis le Codex à droite,
+        et indicateur de droits <code>SSH R/X &middot; SFTP RW</code>.</p>
+    </figure>
+
+    <figure class="doc-figure">
+      <img src="images/v6_bureau_distant.png"
+        alt="Espace de travail Bureau distant montrant le téléchargement de l'agent Windows 11, l'appairage et la barre de sélection des 6 modes"
+        class="doc-screenshot">
+      <p class="doc-caption"><strong>Espace de travail &rarr; Bureau distant</strong> : distribution de l'agent Windows
+        11, appairage par code éphémère, sélection parmi les <strong>6 modes</strong> d'accès et interrupteur
+        <strong>Presse-papiers</strong>.</p>
     </figure>
 
     <div class="warning-box">
@@ -150,40 +180,52 @@
     </figure>
 
     <p>
-      Lors de la création d'une automatisation (ou depuis le menu contextuel <code>...</code> d'une conversation),
-      trois modes de destination permettent de choisir où apparaîtront les résultats :
+      Lors de la création d'une automatisation (ou depuis le menu contextuel <code>...</code> d'une conversation ou d'un
+      canal), un menu de destination à 5 entrées permet de cibler l'un des <strong>quatre modes de destination</strong>
+      suivants :
     </p>
 
     <ul>
-      <li><strong>Nouvelle conversation</strong> : crée un fil distinct dans le dossier cible à chaque exécution.</li>
-      <li><strong>Conversation existante</strong> : ajoute les comptes rendus périodiques à la suite d'une discussion
+      <li><strong>Nouvelle conversation</strong> (avec classement optionnel dans un <strong>Dossier</strong> cible) :
+        crée un fil distinct à chaque exécution.</li>
+      <li><strong>Discussion dédiée</strong> (avec <strong>Dossier</strong> optionnel) : crée une conversation unique au
+        premier déclenchement puis y regroupe tous les passages suivants.</li>
+      <li><strong>Discussion existante</strong> : ajoute les comptes rendus périodiques à la suite d'une conversation
         déjà ouverte.</li>
-      <li><strong>Conversation dédiée réutilisée</strong> : crée une conversation unique au premier déclenchement puis y
-        regroupe tous les passages suivants.</li>
+      <li><strong>Canal ECHO</strong> : publie automatiquement les résultats directement dans le canal collaboratif
+        sélectionné.</li>
     </ul>
 
     <figure class="doc-figure">
       <img src="images/v6_automatisations_cibles.png"
-        alt="Modale de configuration des automatisations avec sélection de cible dans ECHO-UI" class="doc-screenshot">
-      <p class="doc-caption">Configuration d'une automatisation planifiée et choix de sa conversation cible.</p>
+        alt="Modale de création d'automatisation affichant le menu de destination à 5 choix : Nouvelle conversation, Discussion dédiée, Dossier, Discussion existante et Canal"
+        class="doc-screenshot">
+      <p class="doc-caption">Configuration d'une automatisation planifiée : menu de ciblage proposant <em>Nouvelle
+          conversation</em>, <em>Discussion dédiée</em>, <em>Dossier</em>, <em>Discussion existante</em> et
+        <em>Canal</em>.</p>
     </figure>
 
     <details class="tech-spec" id="dossier-ingenierie">
-      <summary>Dossier d'Ingénierie : Planificateur Git, Sandbox Bubblewrap, CanvasRunHub IPC &amp; Automatisations
-        RRULE</summary>
+      <summary>Dossier d'Ingénierie : Planificateur Git, Sandbox Bubblewrap, Terminaux &amp; SFTP, Bureau Distant &amp;
+        Automatisations RRULE</summary>
 
-      <h3>1. Planification Stratégique (<code>strategic_planner.py</code> v6.33.1.1)</h3>
+      <h3>1. Planification Stratégique (<code>strategic_planner.py</code> v6.40.1.1 &amp; <code>echo_tasks.py</code>
+        v6.40.1.2)</h3>
       <ul>
-        <li><strong>Surface d'outils (8 méthodes)</strong> : <code>build_plan</code> (<code>MODEL_PROMETHEUS</code>,
+        <li><strong>Surface d'outils (7 méthodes)</strong> : <code>build_plan</code> (<code>MODEL_PROMETHEUS</code>,
           <code>override_thinking="high"</code>), <code>read_plan</code>, <code>update_plan</code>,
-          <code>update_tasks</code> (<code>MODEL_APOLLO</code>), <code>process_plan</code>, <code>close_plan</code>
-          (déterministe zéro-LLM), <code>delete_plan</code>, <code>analyze_plan</code> (<code>MODEL_PROMETHEUS</code>,
-          <code>override_thinking="high"</code>).</li>
-        <li><strong>Stockage &amp; Concurrence</strong> : Génère deux fichiers couplés dans le workspace Git dédié
+          <code>process_plan</code>, <code>close_plan</code> (déterministe zéro-LLM), <code>delete_plan</code>,
+          <code>analyze_plan</code> (<code>MODEL_PROMETHEUS</code>, <code>override_thinking="high"</code>). Le pointage
+          tactique des tâches (plans et checklists UI) est unifié en mode déterministe zéro-LLM dans
+          <code>manage_tasks</code> (<code>generalist_tools.py</code> v6.46.0.1) via <code>echo_tasks.py</code>.</li>
+        <li><strong>Stockage, Projection UI &amp; Concurrence</strong> : Génère deux fichiers couplés dans le workspace Git dédié
           <code>CODEX_WORKSPACE_PLANS</code> (<code>"plans"</code>) : <code>{plan_id}_{slug}.md</code> (avec suffixe
           UUID anti-collision) et <code>tasks_{plan_id}_{slug}.md</code>, indexés dans <code>echo_resources</code>
           (<code>storage_path="codex/plans/{filename}"</code>) sous le verrou asynchrone partagé
-          <code>get_codex_lock(user_id, chat_id)</code>.</li>
+          <code>get_codex_lock(user_id, chat_id)</code>. <code>echo_tasks.py</code> assure la projection temps réel de
+          l'arbre n-aire dans <code>chat.tasks</code> (<code>TaskList.svelte</code> via Socket.IO
+          <code>chat:message:tasks</code>) lors de l'exécution et sa purge automatique à <code>close_plan</code> ou
+          <code>delete_plan</code>.</li>
         <li><strong>Machine à états &amp; Gatekeepers</strong> : Transitions autorisées <code>proposed</code> &rarr;
           <code>executing</code> (uniquement via <code>process_plan</code> ; bloqué en contexte headless/automatisation
           si <code>user_already_validated=False</code> via <code>get_headless_block_reason</code>) et
@@ -193,17 +235,17 @@
           <code>[/]</code>, <code>[x]</code>, <code>[!]</code>, <code>[-]</code>.</li>
       </ul>
 
-      <h3>2. Sandbox d'Exécution &amp; Terminal PTY (<code>code_executor_tool.py</code> v6.31.0.1 &amp;
-        <code>21-docker-coding-worker</code>)</h3>
+      <h3>2. Sandbox d'Exécution, Terminaux PTY, SFTP &amp; Bureau Distant (<code>code_executor_tool.py</code> v6.44.4.1 &amp;
+        <code>desktop_engine_tool.py</code> v6.42.4.1)</h3>
       <ul>
-        <li><strong>Confinement Bubblewrap (<code>worker_api.py</code> v6.26.4.1)</strong> : Exécution ASGI/WSGI hybride
-          (Starlette + Flask + <code>uvicorn</code> sur port <code>5000</code>, Python 3.14, Node.js 22.x LTS, Bash avec
-          pré-validation <code>bash -n</code>). Isolation par namespaces (<code>(mnt_ns, pid_ns)</code> dédiés par
-          <code>(user_id, chat_id)</code> avec reaper <code>PID 1</code> et <code>--cap-drop ALL</code>,
-          <code>--unshare-user --uid 65534 --gid 65534</code>, <code>--unshare-ipc</code>, <code>--unshare-uts</code>,
-          <code>--unshare-cgroup</code>, <code>--die-with-parent</code>), <code>/sandbox</code> en RW, montages RO
-          stricts de <code>/main</code>, <code>/plans</code>, <code>/generated</code>, <code>/files</code>,
-          <code>/browserviews</code> et <code>/echo_libs_sandbox</code>, et dépendances dynamiques
+        <li><strong>Confinement Bubblewrap (<code>21-docker-coding-worker/worker_api.py</code> v6.43.13.1)</strong> :
+          Exécution ASGI/WSGI hybride (Starlette + Flask + <code>uvicorn</code> sur port <code>5000</code>, Python
+          3.14, Node.js 22.x LTS, Bash avec pré-validation <code>bash -n</code>). Isolation par namespaces
+          (<code>(mnt_ns, pid_ns)</code> dédiés par <code>(user_id, chat_id)</code> avec reaper <code>PID 1</code> et
+          <code>--cap-drop ALL</code>, <code>--unshare-user --uid 65534 --gid 65534</code>, <code>--unshare-ipc</code>,
+          <code>--unshare-uts</code>, <code>--unshare-cgroup</code>, <code>--die-with-parent</code>), <code>/sandbox</code>
+          en RW, montages RO stricts de <code>/main</code>, <code>/plans</code>, <code>/generated</code>,
+          <code>/files</code>, <code>/browserviews</code> et <code>/echo_libs_sandbox</code>, et dépendances dynamiques
           <code>pip</code>/<code>npm</code> dans <code>/.deps</code> sous verrou <code>_get_session_deps_lock</code>.
         </li>
         <li><strong>Quotas, Isolation &amp; Contrôle</strong> : Isolation des jobs par <code>(uid, cid, sub_sid)</code>
@@ -223,31 +265,64 @@
           vérifié par <code>_verify_job_owns_tcp_port</code>, proxy interne <code>/app_proxy/{run_id}</code> +
           <code>/ws/app/{run_id}</code>). Relais vers <code>EchoCanvasTab.svelte</code> via webhook HMAC
           <code>POST /echo/v1/wm/internal/sandbox_event</code> et proxy HTTP/WS sans cookie SSO par capability ticket
-          HMAC <code>/echo/v1/wm/app/{ticket}</code> (<code>routers/wm.py</code> v6.17.4.1, avec shim HTML et polyfill
+          HMAC <code>/echo/v1/wm/app/{ticket}</code> (<code>routers/wm.py</code> v6.37.0.1, avec shim HTML et polyfill
           RAM <code>localStorage</code>/<code>sessionStorage</code> face à l'origine nulle).</li>
-        <li><strong>SSH &amp; Terminal PTY</strong> : <code>manage_terminal</code> (actions <code>exec</code>,
-          <code>open</code>, <code>list</code>, <code>read</code>, <code>write</code>, <code>close</code>) unifie
-          l'exécution SSH one-shot (<code>POST /ssh</code>) et les sessions PTY interactives Local/SSH
-          (<code>/api/terminals*</code> et <code>WS /api/terminals/{session_id}</code>) sous <code>bwrap</code>
-          éphémère, avec clé privée (<code>chmod 0o600</code>), certificat OpenSSH (<code>CertificateFile</code>),
-          <code>sshpass</code> déchiffrés côté serveur depuis l'Identity Vault (<code>service="ssh"</code>), verrou
-          serveur <code>agent_locked</code> (rejet HTTP <code>423 Locked</code> en lecture seule), PTY
-          <code>preexec_fn</code> (<code>os.setsid()</code> + <code>TIOCSCTTY</code>), buffer circulaire 64 Ko,
-          <code>EchoTerminalHeader.svelte</code> et <code>XTerminal.svelte</code>.</li>
+        <li><strong>Terminaux PTY (Local <code>term_*</code>, SSH <code>ssht_*</code>, Windows <code>wint_*</code>)</strong> :
+          <code>manage_terminal</code> (actions <code>exec</code>, <code>open</code>, <code>list</code>,
+          <code>read</code>, <code>write</code>, <code>close</code>) opère exclusivement dans des sessions PTY
+          persistantes et visibles dans <code>EchoTerminalHeader.svelte</code> / <code>XTerminal.svelte</code>
+          (<code>routers/terminals.py</code> v6.44.2.1). Les terminaux locaux (<code>term_*</code>, TTL
+          <code>7200s</code>) tournent dans <code>21-docker-coding-worker</code> sous <code>bwrap</code> ; les
+          terminaux SSH (<code>ssht_*</code>, TTL <code>1800s</code>) résident dans le conteneur isolé sans volumes
+          <code>28-docker-client/worker_api.py</code> (v6.44.1.1, rootfs RO, clé privée <code>0600</code>,
+          certificat OpenSSH, <code>sshpass</code> depuis Identity Vault et sonde <code>POST /api/ssh/probe</code>) ;
+          les consoles PTY PowerShell Windows (<code>wint_*</code>, TTL <code>3600s</code>) transitent par le canal
+          binaire <code>0x04</code> (ConPTY + Job Object) de <code>29-desktop-agent</code> (v6.43.9.2). Codec PTY
+          SSOT <code>echo_terminal_codec.py</code> (v6.44.5.1 : 23 signaux, normalisation <code>\r</code>, profils
+          <code>auto</code>/<code>posix</code>/<code>cmd</code>/<code>powershell</code>/<code>raw</code>, sentinelle
+          OSC 777), tampon circulaire de <strong><code>262 144</code> octets</strong> (<code>TERMINAL_MAX_BUFFER_BYTES</code>,
+          <code>echo_constants.py</code> v6.45.3.1), quotas de <code>2</code> locaux / <code>8</code> SSH /
+          <code>4</code> Windows PTY par chat (<code>64</code> global) et verrou <code>agent_locked</code> (rejet HTTP
+          <code>423 Locked</code> en lecture seule).</li>
+        <li><strong>Explorateur &amp; Transferts SFTP (<code>manage_sftp</code> &amp; <code>echo_sftp.py</code>
+            v6.44.3.1)</strong> : Client streaming <code>asyncssh</code> sur <code>28-docker-client</code> (9 routes
+          ASGI <code>/api/sftp/*</code>) et interface <code>EchoSftpBrowser.svelte</code> (mode
+          <code>SSH | Split | SFTP</code>), supportant <code>list</code> (plafonné à <code>500</code> entrées),
+          <code>stat</code>, <code>mkdir</code>, <code>rename</code>, <code>delete</code> et transferts directs
+          <code>download</code>/<code>upload</code> (unitaires et <code>recursive=True</code>) entre hôte distant et
+          Codex (<code>main</code> : <code>25 Mo</code>/fichier, <code>200</code> fichiers, <code>100 Mo</code> total ;
+          <code>sandbox</code> : <code>512 Mo</code>/fichier, <code>500</code> fichiers, <code>1 Go</code> total) sous
+          droits granulaires par chat (<code>ssh_read</code>, <code>ssh_exec</code>, <code>sftp_ro</code>,
+          <code>sftp_rw</code>) sans transiter par le contexte LLM.</li>
+        <li><strong>ECHO Remote Desktop (<code>desktop_engine_tool.py</code> v6.42.4.1, <code>routers/desktop.py</code>
+            v6.42.4.1 &amp; <code>29-desktop-agent</code> v6.43.9.2)</strong> : Agent Windows 11 Go <code>1.26.0</code>
+          (<code>CGO_ENABLED=0</code>, <code>ffmpeg</code> embarqué, installation dual-scope User/System, identité
+          scellée par DPAPI), tunnel sortant <code>WSS /echo/v1/desktop/agent/connect</code> à 4 canaux binaires
+          (<code>0x01</code> vidéo H.264 <code>ddagrab</code>/GDI/JPEG, <code>0x02</code> audio WASAPI Opus,
+          <code>0x03</code> clips fMP4 RAM max <code>30 MiB</code>, <code>0x04</code> ConPTY PowerShell), matrice stricte
+          à <strong>6 modes</strong> (<code>local_only</code> imposé à chaque connexion, <code>remote_console</code>,
+          <code>user_view</code>, <code>agent_view</code>, <code>user_control</code>, <code>agent_control</code>), bail
+          exclusif <code>bound_chat_id</code>, verrou <code>clipboard_enabled=False</code> par défaut et kill-switch
+          global <code>Ctrl+Alt+Shift+P</code>.</li>
       </ul>
 
-      <h3>3. Agenda &amp; Automatisations CRON (<code>generalist_tools.py</code> v6.35.5.1)</h3>
+      <h3>3. Agenda &amp; Automatisations CRON (<code>generalist_tools.py</code> v6.46.0.1)</h3>
       <ul>
         <li><strong>Calendrier UI</strong> : Outil unifié <code>manage_ui_calendar</code> (actions <code>list</code>,
           <code>read</code>, <code>create</code>, <code>update</code>, <code>delete</code>) opérant directement sur la
           table <code>calendar</code> de <code>webui.db</code> avec dates ISO 8601 alignées sur
           <code>AEC_temporalite</code>.</li>
-        <li><strong>Automatisations RRULE</strong> : Outil unifié <code>manage_ui_automations</code> (actions
-          <code>list</code>, <code>read</code>, <code>create</code>, <code>update</code>, <code>toggle</code>,
-          <code>delete</code>) imposant la syntaxe iCalendar RFC 5545 (clause <code>DTSTART:YYYYMMDDTHHMMSS</code>
-          requise avec <code>COUNT</code>), forçant le modèle cible sur <code>OWUI_ORCHESTRATOR_MODEL</code>
-          (<code>echo_orchestrator</code>), et gérant les 3 modes <code>new_chat</code>, <code>existing_chat</code>
-          (<code>target_chat_id="current"</code>) et <code>persistent_chat</code> avec file d'attente anti-chevauchement
+        <li><strong>Automatisations RRULE (4 modes backend / 5 entrées UI)</strong> : Outil unifié
+          <code>manage_ui_automations</code> (actions <code>list</code>, <code>read</code>, <code>create</code>,
+          <code>update</code>, <code>toggle</code>, <code>delete</code>) imposant la syntaxe iCalendar RFC 5545
+          (clause <code>DTSTART:YYYYMMDDTHHMMSS</code> requise avec <code>COUNT</code>), forçant le modèle cible sur
+          <code>OWUI_ORCHESTRATOR_MODEL</code> (<code>echo_orchestrator</code>). Le modèle de données
+          (<code>models/automations.py</code>) et la modale UI (<code>AutomationModal.svelte</code> /
+          <code>DestinationDropdown.svelte</code> à 5 entrées incluant le sélecteur de <code>Dossier</code>) exposent
+          <strong>4 modes de destination</strong> : <code>chat</code> (<code>new_chat</code> dans
+          <code>manage_ui_automations</code>, avec <code>folder_id</code> optionnel), <code>persistent_chat</code>
+          (avec <code>folder_id</code> optionnel), <code>existing_chat</code> (<code>target_chat_id="current"</code> ou
+          UUID) et <code>channel</code> (publication directe dans un Canal ECHO), avec file d'attente anti-chevauchement
           (coalescing) plafonnée à <code>ECHO_AUTOMATION_QUEUE_MAX_WAIT_SEC = 10800s</code> (3 heures).</li>
       </ul>
     </details>
@@ -258,7 +333,7 @@
       <a href="11_recherche_navigation.html">11. Recherche &amp; Navigation &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.36.3 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
+    <footer>ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
     </footer>
   </main>
 

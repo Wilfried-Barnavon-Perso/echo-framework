@@ -20,7 +20,7 @@ import logging
 import os
 import random
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Optional
 from uuid import uuid4
 
@@ -337,6 +337,28 @@ def _build_automation_user_message(
     return msg
 
 
+def _build_automation_prompt_variables(user) -> dict:
+    # [ECHO-V6-HOOK] Injecte les variables temporelles/identitaires côté serveur (absentes hors UI).
+    raw_tz = getattr(user, 'timezone', None) or os.environ.get('TZ') or None
+    tz = _resolve_tz(raw_tz)
+    now_dt = datetime.now(tz) if tz is not None else datetime.now().astimezone()
+    eff_tz = raw_tz if tz is not None else (os.environ.get('TZ') or str(now_dt.tzinfo or 'UTC'))
+    user_info = (getattr(user, 'info', None) or {}) if user is not None else {}
+    user_location = user_info.get('location') if isinstance(user_info, dict) else None
+    variables = {
+        '{{USER_NAME}}': (getattr(user, 'name', None) or 'Unknown'),
+        '{{USER_EMAIL}}': (getattr(user, 'email', None) or 'Unknown'),
+        '{{CURRENT_DATETIME}}': now_dt.strftime('%Y-%m-%d %H:%M:%S'),
+        '{{CURRENT_DATE}}': now_dt.strftime('%Y-%m-%d'),
+        '{{CURRENT_TIME}}': now_dt.strftime('%H:%M:%S'),
+        '{{CURRENT_WEEKDAY}}': now_dt.strftime('%A'),
+        '{{CURRENT_TIMEZONE}}': eff_tz,
+    }
+    if user_location:
+        variables['{{USER_LOCATION}}'] = str(user_location)
+    return variables
+
+
 async def _build_chat_completion_form_data(
     app,
     automation: AutomationModel,
@@ -359,6 +381,7 @@ async def _build_chat_completion_form_data(
         'user_message': user_message,
         'session_id': f'automation:{automation.id}',
         'automation_id': automation.id,
+        'variables': _build_automation_prompt_variables(user),
         'background_tasks': {},
     }
     # Match the chat UI's memory preference, including inherited defaults.

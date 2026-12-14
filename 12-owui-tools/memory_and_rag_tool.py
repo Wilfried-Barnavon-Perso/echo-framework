@@ -3,40 +3,41 @@
 """
 title: ECHO Memory & RAG Tool
 author: Wilfried BARNAVON
-version: 6.31.0.1
+version: 6.46.0.1
 description: ECHO Toolbox pour gestion RAG (Sessions & Codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.31.0.1: Généralisation wrap_tool_output et error_code sur l'ensemble des 6 outils Qdrant/RAG.
-# 6.30.2.1: Retrait des Méta-Artéfacts de canal (is_channel_memory) et support double périmètre lecture seule search_sessions_context en contexte echo_partner (canal local via master_uid vs inter-sessions personnel via owner_uid).
-# 6.29.1.1: Isolation vectorielle Qdrant des Canaux ECHO (is_channel_memory + chat_id en echo_0, exclusion must_not hors canal/echo_partner, et filtrage search_sessions_context sur channel_id).
-# 6.5.2.1: Abaissement de la limite par défaut max_fragments de 20 à 10 extraits dans search_sessions_context.
-# 5.239.14.2: Refonte de search_sessions_context en 3 modes explicites (inventory, chronological, semantic), seuil COSINE/cosine_threshold strict, retours PAS impersonnels et horodatage ISO 8601 UTC.
+# 6.46.0.1: Factorisation _StatusScope (clôture garantie done=True) et _resolve_lang, validation runtime META_ARTIFACT_NAMES et normalisation strip.
+# 6.45.3.1: Support des 3 registres META_ARTIFACT_LITERAL (dont writing_styles), memory_id déterministe via normalize_meta_memory_id/build_meta_artifact_point_id, ensure_meta_artifacts_collection, conservation des tags si tags=None et tri global par importance/date.
+# 6.43.14.1: Bascule des appels Qdrant sur get_internal_http_client() et remontée top-level des constantes echo_constants.
+# 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
+# 6.37.0.2: Internationalisation i18n (echo_i18n) des statuts RAG et mémoire.
 
 from typing import Optional, Any, Literal
 from datetime import datetime, timezone
+import contextlib
 import difflib
 import sys
 import logging
 import time
-import uuid
 import httpx
 from pydantic import BaseModel, Field
 
 # Importations ECHO Strictes (Volume Docker)
 sys.path.append("/app/backend/echo_libs")
+import echo_i18n
 from echo_events import EchoEvents
 from echo_core import echo_tool, wrap_tool_output, EchoCompactionEngine  # noqa: E402
 from echo_gemini_client import EchoGeminiClient
 from echo_session_gc import build_branch_rag_filter
 from echo_constants import (
-    COLLECTION_META_ARTIFACTS, EMBEDDING_DIM,
+    COLLECTION_META_ARTIFACTS, COLLECTION_SESSION_RAG,
     MEMORY_IMPORTANCE_WEIGHTS, MEMORY_IMPORTANCE_LABELS,
-    ECHO_QDRANT_URL
+    ECHO_QDRANT_URL, ECHO_SUBAGENT_CONTEXT, META_ARTIFACT_LITERAL,
+    META_ARTIFACT_NAMES, build_meta_artifact_point_id, normalize_meta_memory_id
 )
-from echo_prompts import SYS_RAG_DISTILL
-from echo_protocol import RagDistillOutput
+from echo_http import get_internal_http_client
 from echo_channels import resolve_active_channel_context
 
 try:
@@ -49,6 +50,28 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("ECHO-MEMORY-TOOL")
 
 
+class _StatusScope:
+    """Garantit la clôture done=True du dernier statut UI actif en sortie anticipée ou erreur."""
+
+    def __init__(self, events: EchoEvents):
+        self._events = events
+        self._active_text: Optional[str] = None
+
+    async def step(self, text: str) -> None:
+        self._active_text = text
+        await self._events.status(text, done=False)
+
+    async def done(self, text: str) -> None:
+        self._active_text = None
+        await self._events.status(text, done=True)
+
+    async def aclose(self) -> None:
+        if self._active_text is not None:
+            text = self._active_text
+            self._active_text = None
+            await self._events.status(text, done=True)
+
+
 class Tools:
     class Valves(BaseModel):
         SCORE_THRESHOLD: float = Field(default=0.45, description="Seuil de confiance minimal pour la recherche sémantique (0.0 à 1.0).")
@@ -57,31 +80,13 @@ class Tools:
 
     def __init__(self):
         self.valves = self.Valves()
-        self._collection_verified = False
 
-    async def _ensure_collection(self, client: httpx.AsyncClient):
-        """
-        Vérifie l'existence de la collection Qdrant et la crée si nécessaire.
-        Ne valide le flag que si la création réussit réellement.
-        """
-        if self._collection_verified:
-            return
-        try:
-            resp = await client.get(f"{ECHO_QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}")
-            if resp.status_code == 404:
-                logger.info(f"[ECHO-MEMORY] 🏗️ Création collection {COLLECTION_META_ARTIFACTS} ({EMBEDDING_DIM}d)...")
-                create_payload = {"vectors": {"size": EMBEDDING_DIM, "distance": "Cosine"}}
-                cr = await client.put(
-                    f"{ECHO_QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}",
-                    json=create_payload
-                )
-                if cr.status_code not in (200, 201):
-                    logger.error(f"[ECHO-MEMORY] ❌ Échec création collection ({cr.status_code}): {cr.text}")
-                    return  # Ne pas valider si la création a échoué
-                logger.info(f"[ECHO-MEMORY] ✅ Collection {COLLECTION_META_ARTIFACTS} créée.")
-            self._collection_verified = True
-        except Exception as e:
-            logger.error(f"[ECHO-MEMORY] ❌ _ensure_collection : {e}")
+    @staticmethod
+    def _resolve_lang(user_id: Any, metadata: Optional[dict]) -> str:
+        return echo_i18n.resolve_backend_lang(
+            user_id=str(user_id or ""),
+            meta_vars=metadata.get("variables") if isinstance(metadata, dict) else None,
+        )
 
     def _parse_iso_date(self, date_str: Optional[str], is_end_of_day: bool = False) -> Optional[int]:
         if not date_str:
@@ -124,6 +129,7 @@ class Tools:
         must_filters: list,
         payload_keys: list,
         max_pages: Optional[int] = None,
+        timeout: Any = 60.0,
     ) -> tuple:
         """Parcourt les métadonnées légères (sans texte ni vecteur) de Qdrant par pages de 256."""
         all_points = []
@@ -143,7 +149,7 @@ class Tools:
             }
             if next_offset is not None:
                 body["offset"] = next_offset
-            resp = await client.post(url, json=body)
+            resp = await client.post(url, json=body, timeout=timeout)
             if resp.status_code == 404:
                 return [], False, None
             if resp.status_code != 200:
@@ -163,6 +169,7 @@ class Tools:
         collection: str,
         point_ids: list,
         payload_keys: list,
+        timeout: Any = 60.0,
     ) -> tuple:
         """Hydrate uniquement les payloads des IDs ciblés en une requête POST /points."""
         if not point_ids:
@@ -170,6 +177,7 @@ class Tools:
         resp = await client.post(
             f"{ECHO_QDRANT_URL}/collections/{collection}/points",
             json={"ids": point_ids, "with_payload": payload_keys, "with_vector": False},
+            timeout=timeout,
         )
         if resp.status_code != 200:
             return None, f"❌ Erreur Qdrant : {resp.text}"
@@ -183,19 +191,60 @@ class Tools:
     @echo_tool
     async def update_meta_artifact(
         self,
-        artifact_name: Literal["Profil d'Alignement", "Hypothèses d'Apprentissage"],
-        fact: str,
-        importance: Literal["1", "2", "3", "4", "5"],
+        artifact_name: META_ARTIFACT_LITERAL = Field(
+            ...,
+            description=(
+                "Registre cible exclusif : 'alignment_profile' (PACP : posture vers L'Utilisateur, psychologie, "
+                "objectifs stratégiques et connaissances durables sur L'Utilisateur), 'learning_hypotheses' "
+                "(PRAC : tactique technique Outils/Sous-Agents et calibrage d'efficience interne d'ECHO uniquement), "
+                "ou 'writing_styles' (PACP/Rédacteur : style d'écriture propre de L'Utilisateur par destinataire/cadre "
+                "avec marqueurs et courts extraits verbatim sans secrets, uniquement pour écrire en son nom)."
+            ),
+        ),
+        memory_id: str = Field(
+            ...,
+            description=(
+                "Identifiant snake_case stable (convention : pref_*, learn_*, style_*). "
+                "Réutiliser le memory_id existant pour mettre à jour, promouvoir ou enrichir une entrée sans doublon."
+            ),
+        ),
+        fact: str = Field(
+            ...,
+            description="Énoncé autonome et dense à mémoriser (pour writing_styles : Cible/Cadre + Marqueurs + courts extraits verbatim).",
+        ),
+        importance: Literal["1", "2", "3", "4", "5"] = Field(
+            ...,
+            description="Niveau d'importance PGCU obligatoire de '1' (Trivial) à '5' (Axiome).",
+        ),
+        tags: Optional[list[str]] = Field(
+            default=None,
+            description="Liste optionnelle de 1 à 5 mots-clés courts (préservée si omise lors d'une mise à jour).",
+        ),
         __user__: Optional[dict] = None,
         __metadata__: Optional[dict] = None,
-        __event_emitter__: Optional[Any] = None
+        __event_emitter__: Optional[Any] = None,
     ) -> dict:
-        """Consigne de manière persistante un fait (`fact`) dans un Méta-Artéfact (`Profil d'Alignement` ou `Hypothèses d'Apprentissage`) avec niveau d'importance obligatoire de '1' à '5', et retourne son `memory_id`."""
+        """Consigne ou met à jour de manière persistante un fait dans un Méta-Artéfact (`alignment_profile`, `learning_hypotheses` ou `writing_styles`) et retourne son `memory_id`."""
         events = EchoEvents(__event_emitter__)
         if not __user__ or not __user__.get("id") or not __metadata__:
             return wrap_tool_output(
                 text="❌ Contexte manquant.",
                 status={"status": "error", "error_code": "missing_context"},
+            )
+
+        user_id = __user__.get("id")
+        chat_id = __metadata__.get("chat_id")
+        lang = self._resolve_lang(user_id, __metadata__)
+
+        if artifact_name not in META_ARTIFACT_NAMES:
+            return wrap_tool_output(
+                text=f"❌ Paramètre `artifact_name` invalide : {artifact_name}.",
+                status={"status": "error", "error_code": "invalid_parameter"},
+            )
+        if not isinstance(fact, str) or not fact.strip():
+            return wrap_tool_output(
+                text="❌ Paramètre `fact` vide ou invalide.",
+                status={"status": "error", "error_code": "invalid_parameter"},
             )
 
         try:
@@ -208,53 +257,61 @@ class Tools:
                 status={"status": "error", "error_code": "invalid_parameter"},
             )
 
-        user_id = __user__.get("id")
-        chat_id = __metadata__.get("chat_id")
-        await events.status(f"🧠 Mémorisation dans le Méta-Artéfact ({artifact_name})...")
-        try:
-            # Extraction memory_id + tags via LLM
-            distilled = await EchoGeminiClient.call_distillation(
-                prompt=f"Fait à distiller : {fact}",
-                __user__=__user__,
-                __metadata__=__metadata__,
-                system_instruction=SYS_RAG_DISTILL.format(fact=fact),
-                response_schema=RagDistillOutput,
-            )
-            memory_id = distilled.get("memory_id", distilled.get("slug", f"note_{uuid.uuid4().hex[:8]}")) if distilled else f"note_{uuid.uuid4().hex[:8]}"
-            tags = distilled.get("tags", ["user_pref"]) if distilled else ["user_pref"]
-
-            # Vectorisation
-            vector = await EchoGeminiClient.generate_embedding(fact, "document", __user__, __metadata__, title=memory_id)
-            if not vector:
-                return wrap_tool_output(
-                    text="❌ Échec vectorisation.",
-                    status={"status": "error", "error_code": "embedding_failed"},
+        async with contextlib.aclosing(_StatusScope(events)) as st:
+            await st.step(echo_i18n.t("echo.tool.memory.saving_meta_artifact", lang, artifact=artifact_name))
+            try:
+                clean_memory_id = normalize_meta_memory_id(
+                    memory_id, artifact_name=artifact_name, fallback_text=fact
                 )
 
-            # UUIDv5 déterministe (anti-doublons)
-            point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{user_id}_{memory_id}"))
+                # Vectorisation
+                vector = await EchoGeminiClient.generate_embedding(
+                    fact, "document", __user__, __metadata__, title=clean_memory_id
+                )
+                if not vector:
+                    return wrap_tool_output(
+                        text="❌ Échec vectorisation.",
+                        status={"status": "error", "error_code": "embedding_failed"},
+                    )
 
-            async with httpx.AsyncClient(timeout=self.valves.RECALL_TIMEOUT) as client:
-                await self._ensure_collection(client)
-                # Préservation du score memory_importance maximal en cas de mise à jour concurrente/itérative
+                # UUIDv5 déterministe (anti-doublons)
+                point_id = build_meta_artifact_point_id(str(user_id), clean_memory_id)
+
+                client = get_internal_http_client()
+                ok, ensure_err = await EchoGeminiClient.ensure_meta_artifacts_collection(client)
+                if not ok:
+                    return wrap_tool_output(
+                        text=f"❌ Erreur Qdrant : {ensure_err}",
+                        status={"status": "error", "error_code": "qdrant_error"},
+                    )
+                # Préservation du score memory_importance maximal et des tags existants si tags=None
+                existing_payload: dict[str, Any] = {}
                 try:
                     existing_resp = await client.get(
-                        f"{ECHO_QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}/points/{point_id}"
+                        f"{ECHO_QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}/points/{point_id}",
+                        timeout=self.valves.RECALL_TIMEOUT,
                     )
                     if existing_resp.status_code == 200:
-                        existing_payload = existing_resp.json().get("result", {}).get("payload", {})
+                        existing_payload = existing_resp.json().get("result", {}).get("payload", {}) or {}
                         existing_imp = int(existing_payload.get("memory_importance", 1))
                         imp_val = max(imp_val, existing_imp)
                 except Exception:
                     pass
+
+                if tags is None:
+                    raw_existing_tags = existing_payload.get("tags") or []
+                    final_tags = [str(t).strip() for t in raw_existing_tags if str(t).strip()]
+                else:
+                    final_tags = [str(t).strip() for t in tags if str(t).strip()][:8]
+
                 point_payload = {
                     "user_id": user_id,
                     "chat_id": chat_id,
-                    "memory_id": memory_id,
+                    "memory_id": clean_memory_id,
                     "summary": fact,
                     "artifact_name": artifact_name,
                     "memory_importance": imp_val,
-                    "tags": tags,
+                    "tags": final_tags,
                     "timestamp": int(time.time()),
                 }
                 upsert_payload = {"points": [{
@@ -263,7 +320,8 @@ class Tools:
                 }]}
                 resp = await client.put(
                     f"{ECHO_QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}/points",
-                    json=upsert_payload
+                    json=upsert_payload,
+                    timeout=self.valves.RECALL_TIMEOUT,
                 )
                 if resp.status_code != 200:
                     return wrap_tool_output(
@@ -272,20 +330,21 @@ class Tools:
                     )
                 imp_label = MEMORY_IMPORTANCE_LABELS.get(imp_val, str(imp_val))
                 if self.valves.DEBUG_MODE:
-                    print(f"[ECHO-MEMORY] ✅ save_memory : {memory_id} inséré avec succès. (Tags: {tags}, Imp: {imp_val} - {imp_label})", flush=True)
+                    print(f"[ECHO-MEMORY] ✅ save_memory : {clean_memory_id} inséré avec succès. (Tags: {final_tags}, Imp: {imp_val} - {imp_label})", flush=True)
+                await st.done(echo_i18n.t("echo.tool.memory.index_done", lang))
                 return wrap_tool_output(
                     text=(
-                        f"✅ Souvenir `{memory_id}` enregistré dans la base vectorielle "
+                        f"✅ Souvenir `{clean_memory_id}` enregistré dans la base vectorielle "
                         f"(Niveau {imp_val} - {imp_label})."
                     ),
-                    status={"status": "success", "memory_id": memory_id, "importance": imp_val},
+                    status={"status": "success", "memory_id": clean_memory_id, "importance": imp_val},
                 )
 
-        except Exception as e:
-            return wrap_tool_output(
-                text=f"❌ Erreur : {str(e)}",
-                status={"status": "error", "error_code": "internal_error"},
-            )
+            except Exception as e:
+                return wrap_tool_output(
+                    text=f"❌ Erreur : {str(e)}",
+                    status={"status": "error", "error_code": "internal_error"},
+                )
 
     # ==========================================================================
     # LECTURE : Recherche sémantique
@@ -294,8 +353,14 @@ class Tools:
     @echo_tool
     async def search_meta_artifacts(
         self,
-        query: Optional[str] = None,
-        artifact_name: Optional[Literal["Profil d'Alignement", "Hypothèses d'Apprentissage"]] = None,
+        query: Optional[str] = Field(
+            default=None,
+            description="Requête sémantique ciblée ; omettre pour une lecture globale ordonnée par importance et date.",
+        ),
+        artifact_name: Optional[META_ARTIFACT_LITERAL] = Field(
+            default=None,
+            description="Filtre de registre ('alignment_profile', 'learning_hypotheses', 'writing_styles') ; None pour consulter les 3.",
+        ),
         limit: int = 20,
         start_date: str = "",
         end_date: str = "",
@@ -304,7 +369,7 @@ class Tools:
         __event_emitter__: Optional[Any] = None,
         __event_call__: Optional[Any] = None
     ) -> dict:
-        """Recherche par similarité sémantique (`query` défini) ou lit chronologiquement (`query` omis) les faits stockés dans les Méta-Artéfacts long-terme."""
+        """Recherche par similarité sémantique (`query` défini) ou lit par importance décroissante et date récente (`query` omis) les faits stockés dans les Méta-Artéfacts long-terme."""
 
         events = EchoEvents(__event_emitter__, __event_call__)
         if not __user__ or not __user__.get("id") or not __metadata__:
@@ -314,9 +379,23 @@ class Tools:
             )
 
         user_id = __user__.get("id")
-        try:
-            async with httpx.AsyncClient(timeout=self.valves.RECALL_TIMEOUT) as client:
-                await self._ensure_collection(client)
+        lang = self._resolve_lang(user_id, __metadata__)
+        clean_query = query.strip() if isinstance(query, str) else ""
+        if artifact_name is not None and artifact_name not in META_ARTIFACT_NAMES:
+            return wrap_tool_output(
+                text=f"❌ Paramètre `artifact_name` invalide : {artifact_name}.",
+                status={"status": "error", "error_code": "invalid_parameter"},
+            )
+
+        async with contextlib.aclosing(_StatusScope(events)) as st:
+            try:
+                client = get_internal_http_client()
+                ok, ensure_err = await EchoGeminiClient.ensure_meta_artifacts_collection(client)
+                if not ok:
+                    return wrap_tool_output(
+                        text=f"❌ Erreur Qdrant : {ensure_err}",
+                        status={"status": "error", "error_code": "qdrant_error"},
+                    )
                 qdrant_filter: dict[str, Any] = {"must": [{"key": "user_id", "match": {"value": user_id}}]}
                 if artifact_name:
                     qdrant_filter["must"].append({"key": "artifact_name", "match": {"value": artifact_name}})
@@ -331,10 +410,10 @@ class Tools:
                         rng["lte"] = ts_end
                     qdrant_filter["must"].append({"key": "timestamp", "range": rng})
 
-                if query:
+                if clean_query:
                     # RECHERCHE SÉMANTIQUE
-                    await events.status("🧠 Recherche sémantique ciblée...")
-                    vector = await EchoGeminiClient.generate_embedding(query, "query", __user__, __metadata__)
+                    await st.step(echo_i18n.t("echo.tool.memory.semantic_search", lang))
+                    vector = await EchoGeminiClient.generate_embedding(clean_query, "query", __user__, __metadata__)
                     if not vector:
                         return wrap_tool_output(
                             text="❌ Échec vectorisation.",
@@ -350,7 +429,8 @@ class Tools:
                     }
                     resp = await client.post(
                         f"{ECHO_QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}/points/search",
-                        json=search_payload
+                        json=search_payload,
+                        timeout=self.valves.RECALL_TIMEOUT,
                     )
                     if resp.status_code != 200:
                         return wrap_tool_output(
@@ -360,6 +440,7 @@ class Tools:
                     candidates = resp.json().get("result", [])
 
                     if not candidates:
+                        await st.done(echo_i18n.t("echo.tool.memory.search_done", lang))
                         return wrap_tool_output(text="Aucun souvenir trouvé.", status={"status": "success", "results": []})
 
                     # --- RERANKING PAR IMPORTANCE ---
@@ -376,13 +457,14 @@ class Tools:
 
                     if not reranked:
                         if self.valves.DEBUG_MODE:
-                            print(f"[ECHO-MEMORY] search_memory : Aucun souvenir pour '{query}' après reranking (seuil {self.valves.SCORE_THRESHOLD}).", flush=True)
+                            print(f"[ECHO-MEMORY] search_memory : Aucun souvenir pour '{clean_query}' après reranking (seuil {self.valves.SCORE_THRESHOLD}).", flush=True)
+                        await st.done(echo_i18n.t("echo.tool.memory.search_done", lang))
                         return wrap_tool_output(
                             text="Aucun souvenir pertinent après reranking.",
                             status={"status": "success", "results": []})
 
                     if self.valves.DEBUG_MODE:
-                        print(f"[ECHO-MEMORY] search_memory : {len(reranked)} résultats retournés pour '{query}' après reranking.", flush=True)
+                        print(f"[ECHO-MEMORY] search_memory : {len(reranked)} résultats retournés pour '{clean_query}' après reranking.", flush=True)
 
                     md = "🧠 **Souvenirs retrouvés (Recherche)**\n\n"
                     for r in reranked:
@@ -399,23 +481,25 @@ class Tools:
                             f"  > {p.get('summary', '')}\n\n"
                         )
 
-                    await events.status("🧠 Recherche terminée.", done=True)
+                    await st.done(echo_i18n.t("echo.tool.memory.search_done", lang))
                     return wrap_tool_output(
                         text=md,
                         status={"status": "success", "mode": "semantic", "count": len(reranked)},
                     )
 
                 else:
-                    # LECTURE GLOBALE CHRONOLOGIQUE
-                    await events.status("🧠 Lecture globale de la mémoire...")
+                    # LECTURE GLOBALE ORDONNÉE PAR IMPORTANCE ET DATE
+                    await st.step(echo_i18n.t("echo.tool.memory.global_read", lang))
                     scroll_payload = {
                         "filter": qdrant_filter,
-                        "limit": limit,
-                        "with_payload": True
+                        "limit": max(limit, 200),
+                        "with_payload": True,
+                        "with_vector": False,
                     }
                     resp = await client.post(
                         f"{ECHO_QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}/points/scroll",
-                        json=scroll_payload
+                        json=scroll_payload,
+                        timeout=self.valves.RECALL_TIMEOUT,
                     )
                     if resp.status_code != 200:
                         return wrap_tool_output(
@@ -425,10 +509,20 @@ class Tools:
 
                     points = resp.json().get("result", {}).get("points", [])
                     if not points:
+                        await st.done(echo_i18n.t("echo.tool.memory.global_read_done", lang))
                         return wrap_tool_output(
                             text="La base vectorielle des souvenirs est actuellement vide pour ce contexte.",
                             status={"status": "success", "mode": "chronological", "results": []},
                         )
+
+                    points.sort(
+                        key=lambda p: (
+                            int((p.get("payload") or {}).get("memory_importance", (p.get("payload") or {}).get("importance", 1))),
+                            int((p.get("payload") or {}).get("timestamp", 0)),
+                        ),
+                        reverse=True,
+                    )
+                    points = points[:limit]
 
                     if self.valves.DEBUG_MODE:
                         print(f"[ECHO-MEMORY] read_memory_global : {len(points)} souvenirs trouvés pour {user_id}.", flush=True)
@@ -448,17 +542,17 @@ class Tools:
                             f"  > {pay.get('summary', '')}\n\n"
                         )
 
-                    await events.status("🧠 Lecture globale terminée.", done=True)
+                    await st.done(echo_i18n.t("echo.tool.memory.global_read_done", lang))
                     return wrap_tool_output(
                         text=md,
                         status={"status": "success", "mode": "chronological", "count": len(points)},
                     )
 
-        except Exception as e:
-            return wrap_tool_output(
-                text=f"❌ Erreur : {str(e)}",
-                status={"status": "error", "error_code": "internal_error"},
-            )
+            except Exception as e:
+                return wrap_tool_output(
+                    text=f"❌ Erreur : {str(e)}",
+                    status={"status": "error", "error_code": "internal_error"},
+                )
 
     # ==========================================================================
     # SUPPRESSION : Oublier un souvenir
@@ -481,37 +575,52 @@ class Tools:
             )
 
         user_id = __user__.get("id")
-        await events.status(f"🧠 Suppression du souvenir '{memory_id}'...")
-        try:
-            point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{user_id}_{memory_id}"))
+        lang = self._resolve_lang(user_id, __metadata__)
+        clean_memory_id = memory_id.strip() if isinstance(memory_id, str) else ""
+        if not clean_memory_id:
+            return wrap_tool_output(
+                text="❌ Paramètre `memory_id` vide ou invalide.",
+                status={"status": "error", "error_code": "invalid_parameter"},
+            )
 
-            async with httpx.AsyncClient(timeout=self.valves.RECALL_TIMEOUT) as client:
-                await self._ensure_collection(client)
+        async with contextlib.aclosing(_StatusScope(events)) as st:
+            await st.step(echo_i18n.t("echo.tool.memory.deleting_memory", lang, memory_id=clean_memory_id))
+            try:
+                point_id = build_meta_artifact_point_id(str(user_id), clean_memory_id)
+
+                client = get_internal_http_client()
+                ok, ensure_err = await EchoGeminiClient.ensure_meta_artifacts_collection(client)
+                if not ok:
+                    return wrap_tool_output(
+                        text=f"❌ Erreur Qdrant : {ensure_err}",
+                        status={"status": "error", "error_code": "qdrant_error"},
+                    )
                 delete_payload = {
                     "points": [point_id]
                 }
                 resp = await client.post(
                     f"{ECHO_QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}/points/delete",
-                    json=delete_payload
+                    json=delete_payload,
+                    timeout=self.valves.RECALL_TIMEOUT,
                 )
                 if resp.status_code != 200:
                     return wrap_tool_output(
                         text=f"❌ Erreur Qdrant : {resp.text}",
                         status={"status": "error", "error_code": "qdrant_error"},
                     )
-                await events.status("🧠 Suppression terminée.", done=True)
+                await st.done(echo_i18n.t("echo.tool.memory.delete_done", lang))
                 if self.valves.DEBUG_MODE:
-                    print(f"[ECHO-MEMORY] ✅ forget_memory : {memory_id} supprimé avec succès.", flush=True)
+                    print(f"[ECHO-MEMORY] ✅ forget_memory : {clean_memory_id} supprimé avec succès.", flush=True)
                 return wrap_tool_output(
-                    text=f"✅ Souvenir `{memory_id}` supprimé avec succès.",
-                    status={"status": "success", "memory_id": memory_id},
+                    text=f"✅ Souvenir `{clean_memory_id}` supprimé avec succès.",
+                    status={"status": "success", "memory_id": clean_memory_id},
                 )
 
-        except Exception as e:
-            return wrap_tool_output(
-                text=f"❌ Erreur : {str(e)}",
-                status={"status": "error", "error_code": "internal_error"},
-            )
+            except Exception as e:
+                return wrap_tool_output(
+                    text=f"❌ Erreur : {str(e)}",
+                    status={"status": "error", "error_code": "internal_error"},
+                )
 
     # ==========================================================================
     # MÉMOIRE VECTORISÉE DE SESSION : Écriture + Lecture documentaire sur la session
@@ -537,36 +646,38 @@ class Tools:
 
         user_id = __user__.get("id")
         chat_id = __metadata__.get("chat_id")
-        
-        # PURGE PRÉVENTIVE DES VECTEURS FANTÔMES (Data Leak)
-        await events.status(f"🧠 Nettoyage préalable de la source {source_id}...")
-        await self.delete_session_context_source(source_id, __user__, __metadata__, __event_emitter__, __event_call__)
+        lang = self._resolve_lang(user_id, __metadata__)
 
-        await events.status(f"🧠 Indexation dans la Mémoire Vectorisée de Session ({source_id})...", done=False)
+        async with contextlib.aclosing(_StatusScope(events)) as st:
+            # PURGE PRÉVENTIVE DES VECTEURS FANTÔMES (Data Leak)
+            await st.step(echo_i18n.t("echo.tool.memory.cleaning_source", lang, source_id=source_id))
+            await self.delete_session_context_source(source_id, __user__, __metadata__, __event_emitter__, __event_call__)
 
-        try:
-            nb_points, err = await EchoGeminiClient.index_text_in_ephemeral_rag(
-                distillate=text,
-                source_id=source_id,
-                uid=user_id,
-                chat_id=chat_id,
-                __user__=__user__,
-                __metadata__=__metadata__
-            )
-            if nb_points == 0:
-                return wrap_tool_output(
-                    text=f"❌ Échec indexation Mémoire Vectorisée de Session ({source_id}) : {err}",
-                    status={"status": "error", "error_code": "index_failed", "source_id": source_id},
+            await st.step(echo_i18n.t("echo.tool.memory.indexing_source", lang, source_id=source_id))
+
+            try:
+                nb_points, err = await EchoGeminiClient.index_text_in_ephemeral_rag(
+                    distillate=text,
+                    source_id=source_id,
+                    uid=user_id,
+                    chat_id=chat_id,
+                    __user__=__user__,
+                    __metadata__=__metadata__
                 )
-            await events.status("🧠 Indexation terminée.", done=True)
-            return wrap_tool_output(
-                text=f"✅ `{source_id}` indexé dans la Mémoire Vectorisée de Session ({nb_points} fragments).",
-                status={"status": "success", "source_id": source_id, "vectors": nb_points})
-        except Exception as e:
-            return wrap_tool_output(
-                text=f"❌ Erreur : {str(e)}",
-                status={"status": "error", "error_code": "internal_error"},
-            )
+                if nb_points == 0:
+                    return wrap_tool_output(
+                        text=f"❌ Échec indexation Mémoire Vectorisée de Session ({source_id}) : {err}",
+                        status={"status": "error", "error_code": "index_failed", "source_id": source_id},
+                    )
+                await st.done(echo_i18n.t("echo.tool.memory.index_done", lang))
+                return wrap_tool_output(
+                    text=f"✅ `{source_id}` indexé dans la Mémoire Vectorisée de Session ({nb_points} fragments).",
+                    status={"status": "success", "source_id": source_id, "vectors": nb_points})
+            except Exception as e:
+                return wrap_tool_output(
+                    text=f"❌ Erreur : {str(e)}",
+                    status={"status": "error", "error_code": "internal_error"},
+                )
 
     @echo_tool
     async def delete_session_context_source(
@@ -587,19 +698,20 @@ class Tools:
 
         user_id = __user__.get("id")
         chat_id = __metadata__.get("chat_id")
-        await events.status(f"🧠 Suppression de la source {source_id}...")
+        lang = self._resolve_lang(user_id, __metadata__)
 
-        try:
-            from echo_constants import COLLECTION_SESSION_RAG
-            async with httpx.AsyncClient(timeout=self.valves.RECALL_TIMEOUT) as client:
+        async with contextlib.aclosing(_StatusScope(events)) as st:
+            await st.step(echo_i18n.t("echo.tool.memory.deleting_source", lang, source_id=source_id))
+
+            try:
+                client = get_internal_http_client()
                 must_filters = [
                     {"key": "user_id", "match": {"value": user_id}},
                     {"key": "chat_id", "match": {"value": chat_id}},
                     {"key": "source_id", "match": {"value": source_id}}
                 ]
-                
+
                 # Isolation RAG : Si le caller est un sous-agent, il ne peut manipuler que ses propres créations.
-                from echo_constants import ECHO_SUBAGENT_CONTEXT
                 sub_ctx = ECHO_SUBAGENT_CONTEXT.get()
                 if sub_ctx.get("is_subagent") and sub_ctx.get("sub_sid"):
                     must_filters.append({"key": "sub_sid", "match": {"value": sub_ctx["sub_sid"]}})
@@ -608,7 +720,8 @@ class Tools:
                 }
                 count_resp = await client.post(
                     f"{ECHO_QDRANT_URL}/collections/{COLLECTION_SESSION_RAG}/points/count",
-                    json=count_payload
+                    json=count_payload,
+                    timeout=self.valves.RECALL_TIMEOUT,
                 )
                 if count_resp.status_code != 200:
                     return wrap_tool_output(
@@ -631,7 +744,8 @@ class Tools:
                 }
                 del_resp = await client.post(
                     f"{ECHO_QDRANT_URL}/collections/{COLLECTION_SESSION_RAG}/points/delete",
-                    json=delete_payload
+                    json=delete_payload,
+                    timeout=self.valves.RECALL_TIMEOUT,
                 )
                 if del_resp.status_code != 200:
                     return wrap_tool_output(
@@ -639,17 +753,17 @@ class Tools:
                         status={"status": "error", "error_code": "qdrant_error"},
                     )
 
-                await events.status(f"🧠 Source {source_id} supprimée.", done=True)
+                await st.done(echo_i18n.t("echo.tool.memory.source_deleted", lang, source_id=source_id))
                 return wrap_tool_output(
                     text=f"Source purgée avec succès ({count} vecteurs supprimés).",
                     status={"status": "success", "source_id": source_id, "deleted_count": count},
                 )
 
-        except Exception as e:
-            return wrap_tool_output(
-                text=f"Erreur lors de la suppression : {str(e)}",
-                status={"status": "error", "error_code": "internal_error"},
-            )
+            except Exception as e:
+                return wrap_tool_output(
+                    text=f"Erreur lors de la suppression : {str(e)}",
+                    status={"status": "error", "error_code": "internal_error"},
+                )
 
     @echo_tool
     async def search_sessions_context(
@@ -677,6 +791,13 @@ class Tools:
                 text="❌ Contexte manquant.",
                 status={"status": "error", "error_code": "missing_context"},
             )
+
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=str(__user__.get("id") or ""),
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         # --- Validation stricte du contrat d'arguments (zéro repli défensif) ---
         if mode not in ("inventory", "chronological", "semantic"):
@@ -846,231 +967,235 @@ class Tools:
         scope = "globale" if global_search else "locale"
 
         try:
-            from echo_constants import COLLECTION_SESSION_RAG, ECHO_SUBAGENT_CONTEXT
             sub_ctx = ECHO_SUBAGENT_CONTEXT.get()
-            async with httpx.AsyncClient(timeout=self.valves.RECALL_TIMEOUT) as client:
-                must_filters = [{"key": "user_id", "match": {"value": qdrant_user_id}}]
-                if matching_chat_ids is not None:
-                    must_filters.append({"key": "chat_id", "match": {"any": matching_chat_ids}})
-                    scope = f"filtrée sur tag '{tag.strip()}' ({len(matching_chat_ids)} chats)"
-                elif not global_search:
-                    must_filters.append({"key": "chat_id", "match": {"value": chat_id}})
-                    active_ids = await EchoCompactionEngine.load_active_branch_ids(chat_id)
-                    if active_ids:
-                        must_filters.append(build_branch_rag_filter(active_ids))
-                if source_id and source_id.strip():
-                    must_filters.append({"key": "source_id", "match": {"value": source_id.strip()}})
-                if sub_ctx and sub_ctx.get("is_subagent") and sub_ctx.get("sub_sid"):
-                    must_filters.append({
-                        "should": [
-                            {"is_empty": {"key": "sub_sid"}},
-                            {"key": "sub_sid", "match": {"value": sub_ctx["sub_sid"]}},
-                        ]
-                    })
-
-                if ts_start is not None or ts_end is not None:
-                    rng = {}
-                    if ts_start is not None:
-                        rng["gte"] = ts_start
-                    if ts_end is not None:
-                        rng["lte"] = ts_end
-                    must_filters.append({"key": "timestamp", "range": rng})
-
-                # --- MODE 1 : INVENTAIRE DES SOURCES ---
-                if mode == "inventory":
-                    await events.status(f"🧠 Inventaire du RAG Session ({scope})...")
-                    max_pages = 16 if (global_search or matching_chat_ids is not None) else None
-                    pts, truncated, err = await self._scroll_session_headers(
-                        client, COLLECTION_SESSION_RAG, must_filters,
-                        ["source_id", "timestamp", "chunk_index", "tags"],
-                        max_pages=max_pages,
-                    )
-                    if err:
-                        return wrap_tool_output(
-                            text=err,
-                            status={"status": "error", "error_code": "qdrant_error"},
-                        )
-                    if not pts:
-                        await events.status("🧠 Inventaire terminé.", done=True)
-                        return wrap_tool_output(text="Aucune ressource indexée trouvée.", status={"status": "success", "results": []})
-
-                    sources: dict = {}
-                    tags_set = set()
-                    for p in pts:
-                        pid = p.get("id")
-                        pay = p.get("payload") or {}
-                        for t in (pay.get("tags") or []):
-                            tags_set.add(t)
-                        sid = pay.get("source_id")
-                        if not sid:
-                            continue
-                        ts = pay.get("timestamp") or 0
-                        cidx = pay.get("chunk_index") or 0
-                        ord_key = (ts, cidx)
-                        if sid not in sources:
-                            sources[sid] = {
-                                "count": 1,
-                                "min_key": ord_key, "min_ts": ts, "oldest_id": pid,
-                                "max_key": ord_key, "max_ts": ts, "newest_id": pid,
-                            }
-                        else:
-                            entry = sources[sid]
-                            entry["count"] += 1
-                            if ord_key < entry["min_key"]:
-                                entry["min_key"], entry["min_ts"], entry["oldest_id"] = ord_key, ts, pid
-                            if ord_key >= entry["max_key"]:
-                                entry["max_key"], entry["max_ts"], entry["newest_id"] = ord_key, ts, pid
-
-                    boundary_ids = list({
-                        bid for s in sources.values()
-                        for bid in (s["oldest_id"], s["newest_id"]) if bid is not None
-                    })
-                    hydrated, err = await self._fetch_session_points(
-                        client, COLLECTION_SESSION_RAG, boundary_ids, ["text"]
-                    )
-                    if err:
-                        return wrap_tool_output(
-                            text=err,
-                            status={"status": "error", "error_code": "qdrant_error"},
-                        )
-
-                    def _preview(pt_id: Any) -> str:
-                        raw = (hydrated.get(pt_id) or {}).get("text", "")
-                        clean = raw[:120].replace("\n", " ").strip()
-                        return f"{clean}..." if len(raw) > 120 else clean
-
-                    trunc_note = " *(plafonné aux 4096 premiers fragments)*" if truncated else ""
-                    md = f"### 🧠 Inventaire RAG Session ({scope}){trunc_note}\n\n"
-                    md += "**Sources indexées (`source_id`) :**\n"
-                    for sid, data in sorted(sources.items(), key=lambda x: x[1]["max_ts"], reverse=True):
-                        cnt = data["count"]
-                        min_str = self._format_rag_ts(data["min_ts"])
-                        max_str = self._format_rag_ts(data["max_ts"])
-                        if cnt == 1 or data["oldest_id"] == data["newest_id"]:
-                            md += f"- **`{sid}`** — **{cnt} fragment** | [{max_str}] : _{_preview(data['newest_id'])}_\n"
-                        else:
-                            md += (
-                                f"- **`{sid}`** — **{cnt} fragments** | du **{min_str}** au **{max_str}**\n"
-                                f"  - Plus ancien [{min_str}] : _{_preview(data['oldest_id'])}_\n"
-                                f"  - Plus récent [{max_str}] : _{_preview(data['newest_id'])}_\n"
-                            )
-                    md += f"\n**Tags détectés :** `{', '.join(sorted(tags_set))}`"
-                    await events.status("🧠 Inventaire terminé.", done=True)
-                    return wrap_tool_output(
-                        text=md,
-                        status={"status": "success", "mode": "inventory", "sources_count": len(sources)},
-                    )
-
-                # --- MODE 2 : LECTURE CHRONOLOGIQUE ---
-                if mode == "chronological":
-                    effective_order = sort_order or "newest_first"
-                    await events.status(f"🧠 Lecture chronologique RAG ({scope} | {effective_order})...")
-                    max_pages = 16 if (global_search or matching_chat_ids is not None) else None
-                    pts, truncated, err = await self._scroll_session_headers(
-                        client, COLLECTION_SESSION_RAG, must_filters,
-                        ["source_id", "timestamp", "chunk_index"],
-                        max_pages=max_pages,
-                    )
-                    if err:
-                        return wrap_tool_output(
-                            text=err,
-                            status={"status": "error", "error_code": "qdrant_error"},
-                        )
-                    if not pts:
-                        await events.status("🧠 Lecture chronologique terminée.", done=True)
-                        return wrap_tool_output(text="Aucune information trouvée.", status={"status": "success", "results": []})
-
-                    if effective_order == "oldest_first":
-                        pts.sort(key=lambda p: ((p.get("payload") or {}).get("timestamp") or 0, (p.get("payload") or {}).get("chunk_index") or 0))
-                    else:
-                        pts.sort(key=lambda p: (-((p.get("payload") or {}).get("timestamp") or 0), (p.get("payload") or {}).get("chunk_index") or 0))
-
-                    candidate_pts = pts[: max_fragments * 2]
-                    hydrated, err = await self._fetch_session_points(
-                        client, COLLECTION_SESSION_RAG,
-                        [p["id"] for p in candidate_pts if "id" in p],
-                        ["source_id", "timestamp", "text"],
-                    )
-                    if err:
-                        return wrap_tool_output(
-                            text=err,
-                            status={"status": "error", "error_code": "qdrant_error"},
-                        )
-
-                    ordered_candidates = [
-                        {"id": p["id"], "payload": hydrated.get(p["id"], p.get("payload") or {})}
-                        for p in candidate_pts if p.get("id") in hydrated
+            client = get_internal_http_client()
+            must_filters = [{"key": "user_id", "match": {"value": qdrant_user_id}}]
+            if matching_chat_ids is not None:
+                must_filters.append({"key": "chat_id", "match": {"any": matching_chat_ids}})
+                scope = f"filtrée sur tag '{tag.strip()}' ({len(matching_chat_ids)} chats)"
+            elif not global_search:
+                must_filters.append({"key": "chat_id", "match": {"value": chat_id}})
+                active_ids = await EchoCompactionEngine.load_active_branch_ids(chat_id)
+                if active_ids:
+                    must_filters.append(build_branch_rag_filter(active_ids))
+            if source_id and source_id.strip():
+                must_filters.append({"key": "source_id", "match": {"value": source_id.strip()}})
+            if sub_ctx and sub_ctx.get("is_subagent") and sub_ctx.get("sub_sid"):
+                must_filters.append({
+                    "should": [
+                        {"is_empty": {"key": "sub_sid"}},
+                        {"key": "sub_sid", "match": {"value": sub_ctx["sub_sid"]}},
                     ]
-                    selected = self._deduplicate_snippets(ordered_candidates, max_fragments)
-                    if not selected:
-                        return wrap_tool_output(text="Aucune information trouvée.", status={"status": "success", "results": []})
+                })
 
-                    total_lbl = f"{len(pts)}+" if truncated else str(len(pts))
-                    md = f"### 📖 Lecture chronologique RAG ({scope} | tri: {effective_order} | {len(selected)} sur {total_lbl} fragments)\n\n"
-                    for item in selected:
-                        pay = item["payload"]
-                        src = pay.get("source_id", "Inconnu")
-                        ts_str = self._format_rag_ts(pay.get("timestamp"))
-                        md += f"**Source `{src}` [{ts_str}]**\n> {pay.get('text', '')}\n\n"
-                    await events.status("🧠 Lecture chronologique terminée.", done=True)
-                    return wrap_tool_output(
-                        text=md,
-                        status={"status": "success", "mode": "chronological", "count": len(selected)},
-                    )
+            if ts_start is not None or ts_end is not None:
+                rng = {}
+                if ts_start is not None:
+                    rng["gte"] = ts_start
+                if ts_end is not None:
+                    rng["lte"] = ts_end
+                must_filters.append({"key": "timestamp", "range": rng})
 
-                # --- MODE 3 : RECHERCHE SÉMANTIQUE ---
-                effective_order = sort_order or "cosine_desc"
-                await events.status(f"🧠 Recherche dans la Mémoire Vectorisée de Session ({scope})...")
-                vector = await EchoGeminiClient.generate_embedding(query, "query", __user__, __metadata__)
-                if not vector:
-                    return wrap_tool_output(
-                        text="❌ Échec vectorisation.",
-                        status={"status": "error", "error_code": "embedding_failed"},
-                    )
-
-                search_payload = {
-                    "vector": vector,
-                    "limit": max_fragments * 2,
-                    "with_payload": True,
-                    "score_threshold": c_min,
-                    "filter": {"must": must_filters},
-                }
-                resp = await client.post(
-                    f"{ECHO_QDRANT_URL}/collections/{COLLECTION_SESSION_RAG}/points/search",
-                    json=search_payload,
+            # --- MODE 1 : INVENTAIRE DES SOURCES ---
+            if mode == "inventory":
+                await events.status(echo_i18n.t("echo.tool.memory.rag_inventory", lang, scope=scope))
+                max_pages = 16 if (global_search or matching_chat_ids is not None) else None
+                pts, truncated, err = await self._scroll_session_headers(
+                    client, COLLECTION_SESSION_RAG, must_filters,
+                    ["source_id", "timestamp", "chunk_index", "tags"],
+                    max_pages=max_pages,
+                    timeout=self.valves.RECALL_TIMEOUT,
                 )
-                if resp.status_code == 404:
-                    return wrap_tool_output(text="Aucune information trouvée.", status={"status": "success", "results": []})
-                if resp.status_code != 200:
+                if err:
                     return wrap_tool_output(
-                        text=f"❌ Erreur Qdrant : {resp.text}",
+                        text=err,
+                        status={"status": "error", "error_code": "qdrant_error"},
+                    )
+                if not pts:
+                    await events.status(echo_i18n.t("echo.tool.memory.rag_inventory_done", lang), done=True)
+                    return wrap_tool_output(text="Aucune ressource indexée trouvée.", status={"status": "success", "results": []})
+
+                sources: dict = {}
+                tags_set = set()
+                for p in pts:
+                    pid = p.get("id")
+                    pay = p.get("payload") or {}
+                    for t in (pay.get("tags") or []):
+                        tags_set.add(t)
+                    sid = pay.get("source_id")
+                    if not sid:
+                        continue
+                    ts = pay.get("timestamp") or 0
+                    cidx = pay.get("chunk_index") or 0
+                    ord_key = (ts, cidx)
+                    if sid not in sources:
+                        sources[sid] = {
+                            "count": 1,
+                            "min_key": ord_key, "min_ts": ts, "oldest_id": pid,
+                            "max_key": ord_key, "max_ts": ts, "newest_id": pid,
+                        }
+                    else:
+                        entry = sources[sid]
+                        entry["count"] += 1
+                        if ord_key < entry["min_key"]:
+                            entry["min_key"], entry["min_ts"], entry["oldest_id"] = ord_key, ts, pid
+                        if ord_key >= entry["max_key"]:
+                            entry["max_key"], entry["max_ts"], entry["newest_id"] = ord_key, ts, pid
+
+                boundary_ids = list({
+                    bid for s in sources.values()
+                    for bid in (s["oldest_id"], s["newest_id"]) if bid is not None
+                })
+                hydrated, err = await self._fetch_session_points(
+                    client, COLLECTION_SESSION_RAG, boundary_ids, ["text"],
+                    timeout=self.valves.RECALL_TIMEOUT,
+                )
+                if err:
+                    return wrap_tool_output(
+                        text=err,
                         status={"status": "error", "error_code": "qdrant_error"},
                     )
 
-                results = [r for r in (resp.json().get("result") or []) if r.get("score", 0.0) >= c_min]
-                if not results:
-                    return wrap_tool_output(text="Aucune information trouvée.", status={"status": "success", "results": []})
+                def _preview(pt_id: Any) -> str:
+                    raw = (hydrated.get(pt_id) or {}).get("text", "")
+                    clean = raw[:120].replace("\n", " ").strip()
+                    return f"{clean}..." if len(raw) > 120 else clean
 
-                if effective_order == "newest_first":
-                    results.sort(key=lambda x: (-((x.get("payload") or {}).get("timestamp") or 0), (x.get("payload") or {}).get("chunk_index") or 0))
-                elif effective_order == "oldest_first":
-                    results.sort(key=lambda x: ((x.get("payload") or {}).get("timestamp") or 0, (x.get("payload") or {}).get("chunk_index") or 0))
-                else:
-                    results.sort(key=lambda x: x.get("score", 0.0), reverse=True)
-
-                selected = self._deduplicate_snippets(results, max_fragments)
-                md = f"### 📖 Extraits RAG trouvés ({scope} | seuil: {threshold_label} | tri: {effective_order})\n\n"
-                for r in selected:
-                    pay = r["payload"]
-                    src = pay.get("source_id", "Inconnu")
-                    ts_str = self._format_rag_ts(pay.get("timestamp"))
-                    md += f"**Source `{src}` (Score: {r.get('score', 0.0):.2f} | {ts_str})**\n> {pay.get('text', '')}\n\n"
-
-                await events.status("🧠 Recherche RAG terminée.", done=True)
+                trunc_note = " *(plafonné aux 4096 premiers fragments)*" if truncated else ""
+                md = f"### 🧠 Inventaire RAG Session ({scope}){trunc_note}\n\n"
+                md += "**Sources indexées (`source_id`) :**\n"
+                for sid, data in sorted(sources.items(), key=lambda x: x[1]["max_ts"], reverse=True):
+                    cnt = data["count"]
+                    min_str = self._format_rag_ts(data["min_ts"])
+                    max_str = self._format_rag_ts(data["max_ts"])
+                    if cnt == 1 or data["oldest_id"] == data["newest_id"]:
+                        md += f"- **`{sid}`** — **{cnt} fragment** | [{max_str}] : _{_preview(data['newest_id'])}_\n"
+                    else:
+                        md += (
+                            f"- **`{sid}`** — **{cnt} fragments** | du **{min_str}** au **{max_str}**\n"
+                            f"  - Plus ancien [{min_str}] : _{_preview(data['oldest_id'])}_\n"
+                            f"  - Plus récent [{max_str}] : _{_preview(data['newest_id'])}_\n"
+                        )
+                md += f"\n**Tags détectés :** `{', '.join(sorted(tags_set))}`"
+                await events.status(echo_i18n.t("echo.tool.memory.rag_inventory_done", lang), done=True)
                 return wrap_tool_output(
                     text=md,
-                    status={"status": "success", "mode": "semantic", "count": len(selected)},
+                    status={"status": "success", "mode": "inventory", "sources_count": len(sources)},
                 )
+
+            # --- MODE 2 : LECTURE CHRONOLOGIQUE ---
+            if mode == "chronological":
+                effective_order = sort_order or "newest_first"
+                await events.status(echo_i18n.t("echo.tool.memory.rag_chronological", lang, scope=scope, order=effective_order))
+                max_pages = 16 if (global_search or matching_chat_ids is not None) else None
+                pts, truncated, err = await self._scroll_session_headers(
+                    client, COLLECTION_SESSION_RAG, must_filters,
+                    ["source_id", "timestamp", "chunk_index"],
+                    max_pages=max_pages,
+                    timeout=self.valves.RECALL_TIMEOUT,
+                )
+                if err:
+                    return wrap_tool_output(
+                        text=err,
+                        status={"status": "error", "error_code": "qdrant_error"},
+                    )
+                if not pts:
+                    await events.status(echo_i18n.t("echo.tool.memory.rag_chronological_done", lang), done=True)
+                    return wrap_tool_output(text="Aucune information trouvée.", status={"status": "success", "results": []})
+
+                if effective_order == "oldest_first":
+                    pts.sort(key=lambda p: ((p.get("payload") or {}).get("timestamp") or 0, (p.get("payload") or {}).get("chunk_index") or 0))
+                else:
+                    pts.sort(key=lambda p: (-((p.get("payload") or {}).get("timestamp") or 0), (p.get("payload") or {}).get("chunk_index") or 0))
+
+                candidate_pts = pts[: max_fragments * 2]
+                hydrated, err = await self._fetch_session_points(
+                    client, COLLECTION_SESSION_RAG,
+                    [p["id"] for p in candidate_pts if "id" in p],
+                    ["source_id", "timestamp", "text"],
+                    timeout=self.valves.RECALL_TIMEOUT,
+                )
+                if err:
+                    return wrap_tool_output(
+                        text=err,
+                        status={"status": "error", "error_code": "qdrant_error"},
+                    )
+
+                ordered_candidates = [
+                    {"id": p["id"], "payload": hydrated.get(p["id"], p.get("payload") or {})}
+                    for p in candidate_pts if p.get("id") in hydrated
+                ]
+                selected = self._deduplicate_snippets(ordered_candidates, max_fragments)
+                if not selected:
+                    return wrap_tool_output(text="Aucune information trouvée.", status={"status": "success", "results": []})
+
+                total_lbl = f"{len(pts)}+" if truncated else str(len(pts))
+                md = f"### 📖 Lecture chronologique RAG ({scope} | tri: {effective_order} | {len(selected)} sur {total_lbl} fragments)\n\n"
+                for item in selected:
+                    pay = item["payload"]
+                    src = pay.get("source_id", "Inconnu")
+                    ts_str = self._format_rag_ts(pay.get("timestamp"))
+                    md += f"**Source `{src}` [{ts_str}]**\n> {pay.get('text', '')}\n\n"
+                await events.status(echo_i18n.t("echo.tool.memory.rag_chronological_done", lang), done=True)
+                return wrap_tool_output(
+                    text=md,
+                    status={"status": "success", "mode": "chronological", "count": len(selected)},
+                )
+
+            # --- MODE 3 : RECHERCHE SÉMANTIQUE ---
+            effective_order = sort_order or "cosine_desc"
+            await events.status(echo_i18n.t("echo.tool.memory.rag_session_search", lang, scope=scope))
+            vector = await EchoGeminiClient.generate_embedding(query, "query", __user__, __metadata__)
+            if not vector:
+                return wrap_tool_output(
+                    text="❌ Échec vectorisation.",
+                    status={"status": "error", "error_code": "embedding_failed"},
+                )
+
+            search_payload = {
+                "vector": vector,
+                "limit": max_fragments * 2,
+                "with_payload": True,
+                "score_threshold": c_min,
+                "filter": {"must": must_filters},
+            }
+            resp = await client.post(
+                f"{ECHO_QDRANT_URL}/collections/{COLLECTION_SESSION_RAG}/points/search",
+                json=search_payload,
+                timeout=self.valves.RECALL_TIMEOUT,
+            )
+            if resp.status_code == 404:
+                return wrap_tool_output(text="Aucune information trouvée.", status={"status": "success", "results": []})
+            if resp.status_code != 200:
+                return wrap_tool_output(
+                    text=f"❌ Erreur Qdrant : {resp.text}",
+                    status={"status": "error", "error_code": "qdrant_error"},
+                )
+
+            results = [r for r in (resp.json().get("result") or []) if r.get("score", 0.0) >= c_min]
+            if not results:
+                return wrap_tool_output(text="Aucune information trouvée.", status={"status": "success", "results": []})
+
+            if effective_order == "newest_first":
+                results.sort(key=lambda x: (-((x.get("payload") or {}).get("timestamp") or 0), (x.get("payload") or {}).get("chunk_index") or 0))
+            elif effective_order == "oldest_first":
+                results.sort(key=lambda x: ((x.get("payload") or {}).get("timestamp") or 0, (x.get("payload") or {}).get("chunk_index") or 0))
+            else:
+                results.sort(key=lambda x: x.get("score", 0.0), reverse=True)
+
+            selected = self._deduplicate_snippets(results, max_fragments)
+            md = f"### 📖 Extraits RAG trouvés ({scope} | seuil: {threshold_label} | tri: {effective_order})\n\n"
+            for r in selected:
+                pay = r["payload"]
+                src = pay.get("source_id", "Inconnu")
+                ts_str = self._format_rag_ts(pay.get("timestamp"))
+                md += f"**Source `{src}` (Score: {r.get('score', 0.0):.2f} | {ts_str})**\n> {pay.get('text', '')}\n\n"
+
+            await events.status(echo_i18n.t("echo.tool.memory.rag_search_done", lang), done=True)
+            return wrap_tool_output(
+                text=md,
+                status={"status": "success", "mode": "semantic", "count": len(selected)},
+            )
 
         except Exception as e:
             return wrap_tool_output(

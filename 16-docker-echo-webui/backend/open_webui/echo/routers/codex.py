@@ -3,20 +3,21 @@
 """
 title: ECHO V6 Codex Router
 author: Wilfried BARNAVON
-version: 6.32.2.1
+version: 6.45.1.1
 description: Routeur FastAPI pour dépôts Codex et conteneurs de session (/echo/v1/codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.45.1.1: Résolution du nom propre Files depuis session.db::echo_resources, filtrage des artefacts internes, tri chronologique décroissant, et nom propre dans /file et /download.  # noqa: E501
+# 6.40.1.1: Purge défensive clear_ui_tasks_if_plan lors de la suppression d'un plan dans DELETE /file.
+# 6.37.0.1: Localisation i18n via resolve_api_lang(request, user) et ajout de request: Request = None sur les routes.  # noqa: E501
 # 6.32.2.1: Déduplication de _safe_record_removal_aec vers EchoStorageProvider.record_removal_aec (SSOT).
 # 6.29.1.1: Contrôle d'accès multi-membres des Canaux ECHO via resolve_authorized_chat_owner (read, write, require_owner sur /{chat_id}/chats et /ai-edit).  # noqa: E501
-# 6.26.13.1: Ajout des endpoints d'export ZIP streaming à la volée POST /{chat_id}/export-ticket (tickets jetables 60s) et GET /export/{ticket} (StreamingResponse application/zip, anti-buffering, usage unique).  # noqa: E501
-# 6.26.11.1: Support du paramètre optionnel commit sur GET /{chat_id}/download pour téléchargement et aperçu binaire historique, avec mutualisation _resolve_download_media_type.  # noqa: E501
-# 6.26.10.1: Ouverture DELETE /{chat_id}/file aux 5 domaines (is_codex_domain_user_deletable), garde plans 409 si executing, détachement files + Chats.detach_files_from_chat et EchoAEC.record_resource_removal_event.  # noqa: E501
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import mimetypes
 import os
@@ -27,10 +28,10 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
@@ -77,8 +78,18 @@ try:
         is_codex_workspace_versioned,
     )
     from echo_gemini_client import EchoGeminiClient  # type: ignore
+    from echo_i18n import (  # type: ignore
+        ECHO_LOCALE_COOKIE_NAME,
+        get_default_locale,
+        normalize_lang,
+        resolve_request_lang,
+        resolve_user_locale_tz,
+        t,
+    )
     from echo_paths import (  # type: ignore
+        extract_clean_filename,
         get_codex_lock,
+        get_echo_db_path,
         get_echo_global_path,
         get_echo_session_path,
         resolve_confined_codex_path,
@@ -120,8 +131,18 @@ except ImportError:
         is_codex_workspace_versioned,
     )
     from echo_gemini_client import EchoGeminiClient  # type: ignore
+    from echo_i18n import (  # type: ignore
+        ECHO_LOCALE_COOKIE_NAME,
+        get_default_locale,
+        normalize_lang,
+        resolve_request_lang,
+        resolve_user_locale_tz,
+        t,
+    )
     from echo_paths import (  # type: ignore
+        extract_clean_filename,
         get_codex_lock,
+        get_echo_db_path,
         get_echo_global_path,
         get_echo_session_path,
         resolve_confined_codex_path,
@@ -130,9 +151,66 @@ except ImportError:
     from echo_prompts import SYS_CODEX_EDIT  # type: ignore
     from echo_state_manager import EchoStateManager  # type: ignore
 
+try:
+    from open_webui.echo.http_utils import resolve_api_lang  # type: ignore
+except ImportError:
+    def resolve_api_lang(request: Any = None, user: Any = None) -> str:
+        if request is not None:
+            cookies = getattr(request, "cookies", None) or {}
+            headers = getattr(request, "headers", None) or {}
+            cookie_val = cookies.get(ECHO_LOCALE_COOKIE_NAME) if hasattr(cookies, "get") else None
+            has_cookie = isinstance(cookie_val, str) and bool(cookie_val.strip())
+            has_accept = hasattr(headers, "items") and any(
+                isinstance(k, str) and k.lower() == "accept-language" and isinstance(v, str) and v.strip()
+                for k, v in headers.items()
+            )
+            if has_cookie or has_accept:
+                return resolve_request_lang(headers, cookies)
+        uid = getattr(user, "id", None) if user is not None else None
+        if uid is None and isinstance(user, dict):
+            uid = user.get("id")
+        if uid:
+            bcp47, _ = resolve_user_locale_tz(str(uid), None)
+            return normalize_lang(bcp47)
+        return normalize_lang(get_default_locale())
+
 log = logging.getLogger(__name__)
 
 router = APIRouter()
+
+_RESOLVE_OWNER_ACCEPTS_REQUEST = (
+    "request" in inspect.signature(resolve_authorized_chat_owner).parameters
+)
+_UNLINK_ACCEPTS_LANG = (
+    "lang" in inspect.signature(EchoStorageProvider.unlink_file_from_chat).parameters
+)
+
+
+async def _resolve_owner(
+    chat_id: str,
+    user: Any,
+    *,
+    permission: str = "read",
+    require_owner: bool = False,
+    allow_unsaved_owner: bool = False,
+    request: Any = None,
+):
+    if _RESOLVE_OWNER_ACCEPTS_REQUEST:
+        return await resolve_authorized_chat_owner(
+            chat_id,
+            user,
+            permission=permission,
+            require_owner=require_owner,
+            allow_unsaved_owner=allow_unsaved_owner,
+            request=request,
+        )
+    return await resolve_authorized_chat_owner(
+        chat_id,
+        user,
+        permission=permission,
+        require_owner=require_owner,
+        allow_unsaved_owner=allow_unsaved_owner,
+    )
 
 _PLAN_FRONTMATTER_RE = re.compile(r"^(---\r?\n)(.*?)(\r?\n---(?:\r?\n|$))", re.DOTALL)
 _PLAN_STATUS_RE = re.compile(r"^status:\s*['\"]?([a-zA-Z0-9_-]+)['\"]?\s*$", re.MULTILINE)
@@ -210,7 +288,11 @@ _UNSAFE_INLINE_MIMES = frozenset({
 })
 
 
-def _format_hex_preview(raw_bytes: bytes, limit: int = 4096) -> str:
+def _format_hex_preview(
+    raw_bytes: bytes,
+    limit: int = 4096,
+    lang: Optional[str] = None,
+) -> str:
     """Formate un aperçu hexadécimal (16 octets par ligne + colonne ASCII)."""
     chunk = raw_bytes[:limit]
     lines = []
@@ -222,7 +304,7 @@ def _format_hex_preview(raw_bytes: bytes, limit: int = 4096) -> str:
         ascii_part = "".join(chr(b) if 32 <= b < 127 else "." for b in row)
         lines.append(f"{offset:08x}  {hex_part:<48}  |{ascii_part}|")
     if len(raw_bytes) > limit:
-        lines.append(f"... ({len(raw_bytes) - limit} octets supplémentaires tronqués)")
+        lines.append(t("echo.be.codex.hex_truncated", lang, count=len(raw_bytes) - limit))
     return "\n".join(lines)
 
 
@@ -246,15 +328,83 @@ def _resolve_safe_files_path(
         raise HTTPException(status_code=400, detail=str(e))
 
 
+def _is_internal_files_artifact(name: str) -> bool:
+    """Retourne True pour les artéfacts internes temporaires ou convertis du dossier files."""
+    return name.endswith("_converted.md") or (
+        name.startswith("tmp_stream_") and name.endswith(".txt")
+    )
+
+
+def _load_session_files_resource_index(
+    safe_uid: str,
+    safe_cid: str,
+) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
+    """Charge l'index (by_id, by_basename) des ressources de session sans matérialiser session.db."""
+    if not safe_uid or not safe_cid:
+        return {}, {}
+    db_path = get_echo_db_path(safe_uid, safe_cid)
+    if not os.path.isfile(db_path):
+        return {}, {}
+    try:
+        resources = EchoStateManager(user_id=safe_uid, chat_id=safe_cid).get_resources() or []
+    except Exception:
+        return {}, {}
+
+    by_id: dict[str, tuple[str, str]] = {}
+    by_basename: dict[str, tuple[str, str]] = {}
+    for r in resources:
+        if not isinstance(r, dict):
+            continue
+        rid = str(r.get("id") or "").strip()
+        rname = str(r.get("name") or "").strip()
+        if rid and rname.startswith(f"{rid}_"):
+            rname = rname[len(rid) + 1:]
+        clean_name = os.path.basename(rname.replace("\\", "/").strip("/")) if rname else ""
+        if rid and clean_name:
+            by_id[rid] = (rid, clean_name)
+        sp = str(r.get("storage_path") or "").strip()
+        if sp and clean_name:
+            by_basename[os.path.basename(sp)] = (rid, clean_name)
+    return by_id, by_basename
+
+
+def _resolve_files_display_meta(
+    item_name: str,
+    by_id: dict[str, tuple[str, str]],
+    by_basename: dict[str, tuple[str, str]],
+) -> tuple[str, str]:
+    """Résout (display_name, file_id) d'une entrée du conteneur 'files'."""
+    if item_name in by_basename:
+        rid, cname = by_basename[item_name]
+        return cname, rid
+    if "_" in item_name:
+        prefix, rest = item_name.split("_", 1)
+        if prefix in by_id:
+            rid, cname = by_id[prefix]
+            return cname or rest, rid
+    stem = os.path.splitext(item_name)[0]
+    if stem and stem in by_id:
+        rid, cname = by_id[stem]
+        return cname or item_name, rid
+
+    clean = extract_clean_filename(item_name)
+    if clean != item_name and "_" in item_name:
+        return clean, item_name.split("_", 1)[0]
+    return item_name, ""
+
+
 def _list_files_entries_sync(
     files_dir: str,
     target_dir: str,
     safe_uid: str = "",
+    safe_cid: str = "",
 ) -> list[dict]:
     """Liste de manière synchrone les entrées du conteneur 'files' pour asyncio.to_thread."""
     entries: list[dict] = []
     if not os.path.isdir(target_dir):
         return entries
+
+    by_id, by_basename = _load_session_files_resource_index(safe_uid, safe_cid)
 
     raw_roots = [files_dir]
     if safe_uid:
@@ -270,13 +420,7 @@ def _list_files_entries_sync(
                 continue
         return False
 
-    def _sort_key(e: os.DirEntry) -> tuple[bool, str]:
-        try:
-            return (not e.is_dir(), e.name.lower())
-        except OSError:
-            return (True, e.name.lower())
-
-    for item in sorted(os.scandir(target_dir), key=_sort_key):
+    for item in os.scandir(target_dir):
         if item.is_symlink() and not _is_in_roots(os.path.realpath(item.path)):
             continue
         try:
@@ -284,26 +428,69 @@ def _list_files_entries_sync(
             st = item.stat()
         except OSError:
             continue
+        if not is_dir and _is_internal_files_artifact(item.name):
+            continue
         rel_item_path = os.path.relpath(item.path, files_dir).replace("\\", "/")
-        mime, _ = mimetypes.guess_type(item.name)
+        if is_dir:
+            display_name, file_id = item.name, ""
+            lang_detected = "folder"
+        else:
+            display_name, file_id = _resolve_files_display_meta(item.name, by_id, by_basename)
+            lang_detected = CodexRepo.detect_language(display_name)
+            if lang_detected == "plaintext" and display_name != item.name:
+                fallback_lang = CodexRepo.detect_language(item.name)
+                if fallback_lang != "plaintext":
+                    lang_detected = fallback_lang
+        mime = (
+            mimetypes.guess_type(display_name)[0]
+            or mimetypes.guess_type(item.name)[0]
+            or "application/octet-stream"
+        )
         entries.append({
-            "name": item.name,
+            "name": display_name,
             "path": rel_item_path,
             "filename": rel_item_path,
+            "file_id": file_id,
+            "short_id": file_id[:8] if file_id else "",
             "type": "directory" if is_dir else "file",
-            "lang": "folder" if is_dir else CodexRepo.detect_language(item.name),
+            "lang": lang_detected,
             "size": st.st_size if not is_dir else 0,
-            "mime": mime or "application/octet-stream",
+            "mime": mime,
             "updated_at": int(st.st_mtime),
         })
+    entries.sort(
+        key=lambda e: (
+            e["type"] != "directory",
+            -int(e["updated_at"]),
+            str(e["name"]).lower(),
+            str(e["path"]).lower(),
+        )
+    )
     return entries
 
 
-def _read_files_entry_sync(target_file: str, path: str) -> dict:
+def _read_files_entry_sync(
+    target_file: str,
+    path: str,
+    lang: Optional[str] = None,
+    safe_uid: str = "",
+    safe_cid: str = "",
+) -> dict:
     """Lit un fichier du conteneur 'files' avec fallback aperçu hexadécimal."""
     st = os.stat(target_file)
-    mime, _ = mimetypes.guess_type(target_file)
-    mime_type = mime or "application/octet-stream"
+    if safe_uid and safe_cid:
+        by_id, by_basename = _load_session_files_resource_index(safe_uid, safe_cid)
+        display_name, file_id = _resolve_files_display_meta(
+            os.path.basename(target_file), by_id, by_basename
+        )
+    else:
+        display_name, file_id = path, ""
+
+    mime_type = (
+        mimetypes.guess_type(display_name)[0]
+        or mimetypes.guess_type(target_file)[0]
+        or "application/octet-stream"
+    )
     is_binary = False
     content = ""
     hex_preview = None
@@ -314,17 +501,26 @@ def _read_files_entry_sync(target_file: str, path: str) -> dict:
         is_binary = True
         with open(target_file, "rb") as f:
             raw_bytes = f.read(4096)
-        hex_preview = _format_hex_preview(raw_bytes)
+        hex_preview = _format_hex_preview(raw_bytes, lang=lang)
+
+    content_or_none = None if is_binary else content
+    detected_lang = CodexRepo.detect_language(display_name, content_or_none)
+    if detected_lang == "plaintext" and display_name != path:
+        fallback_lang = CodexRepo.detect_language(path, content_or_none)
+        if fallback_lang != "plaintext":
+            detected_lang = fallback_lang
 
     payload_res = {
         "path": path,
-        "content": content if not is_binary else None,
+        "display_name": display_name,
+        "file_id": file_id,
+        "content": content_or_none,
         "is_binary": is_binary,
         "mime": mime_type,
         "mime_type": mime_type,
         "size_bytes": st.st_size,
         "total_lines": len(content.splitlines()) if not is_binary else 0,
-        "language": CodexRepo.detect_language(path, None if is_binary else content),
+        "language": detected_lang,
     }
     if hex_preview is not None:
         payload_res["hex_preview"] = hex_preview
@@ -407,27 +603,26 @@ def _has_exportable_files_sync(root_dir: str) -> bool:
 async def create_codex_export_ticket(
     chat_id: str,
     workspace: str = Query(default="main"),
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Émet un ticket éphémère authentifié pour exporter un workspace ZIP."""
-    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="read", allow_unsaved_owner=True
+    lang = resolve_api_lang(request, user)
+    _owner_uid, safe_uid, _chat = await _resolve_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id, fallback="")
     if not safe_uid or not safe_cid:
         raise HTTPException(
             status_code=400,
-            detail="Identifiant utilisateur ou session invalide.",
+            detail=t("echo.be.codex.invalid_user_or_session", lang),
         )
 
     ws = (workspace or "main").strip()
     if not is_codex_workspace_exportable(ws):
         raise HTTPException(
             status_code=400,
-            detail=(
-                f"Export ZIP non pris en charge pour l'espace '{ws}' "
-                "(autorisés : main, sandbox, generated)."
-            ),
+            detail=t("echo.be.codex.export_unsupported_workspace", lang, workspace=ws),
         )
 
     root_dir = resolve_codex_export_root(safe_uid, safe_cid, ws)
@@ -435,7 +630,7 @@ async def create_codex_export_ticket(
     if not has_files:
         raise HTTPException(
             status_code=404,
-            detail="Aucun fichier exportable dans cet espace de travail.",
+            detail=t("echo.be.codex.no_exportable_files", lang),
         )
 
     ticket, filename = _issue_export_ticket(safe_uid, safe_cid, ws)
@@ -449,13 +644,17 @@ async def create_codex_export_ticket(
 
 
 @router.get("/export/{ticket}")
-async def stream_codex_export_archive(ticket: str):
+async def stream_codex_export_archive(
+    ticket: str,
+    request: Request = None,
+):
     """Streame l'archive ZIP d'un workspace via un ticket à usage unique."""
+    lang = resolve_api_lang(request)
     entry = _consume_export_ticket((ticket or "").strip())
     if entry is None:
         raise HTTPException(
             status_code=404,
-            detail="Ticket d'export invalide ou expiré.",
+            detail=t("echo.be.codex.invalid_export_ticket", lang),
         )
 
     root_dir = resolve_codex_export_root(
@@ -464,7 +663,7 @@ async def stream_codex_export_archive(ticket: str):
     if not os.path.isdir(root_dir):
         raise HTTPException(
             status_code=404,
-            detail="Espace de travail introuvable.",
+            detail=t("echo.be.codex.workspace_not_found", lang),
         )
 
     filename = entry["filename"]
@@ -486,11 +685,17 @@ async def stream_codex_export_archive(ticket: str):
 @router.get("/{chat_id}/chats")
 async def get_codex_chats(
     chat_id: str,
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Retourne la conversation courante et les autres conversations de l'utilisateur disposant d'un Codex ou de fichiers."""
-    _owner_uid, safe_uid, chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="read", require_owner=True, allow_unsaved_owner=True
+    _owner_uid, safe_uid, chat = await _resolve_owner(
+        chat_id,
+        user,
+        permission="read",
+        require_owner=True,
+        allow_unsaved_owner=True,
+        request=request,
     )
     safe_cid = sanitize_echo_id(chat_id)
     chats_data = await asyncio.to_thread(
@@ -519,22 +724,29 @@ async def get_codex_tree(
     chat_id: str,
     workspace: str = Query(default="main"),
     path: str = Query(default=""),
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Retourne l'arborescence du répertoire pour l'espace de travail ou le conteneur de fichiers."""
-    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="read", allow_unsaved_owner=True
+    lang = resolve_api_lang(request, user)
+    _owner_uid, safe_uid, _chat = await _resolve_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
 
     if ws != "files" and ws not in ECHO_CODEX_WORKSPACES:
-        raise HTTPException(status_code=400, detail=f"Espace de travail Codex invalide : '{ws}'")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.codex.invalid_workspace", lang, workspace=ws),
+        )
 
     if ws == "files":
         files_dir = get_echo_session_path(safe_uid, safe_cid, "files")
         target_dir = _resolve_safe_files_path(safe_uid, files_dir, path, allow_empty=True)
-        entries = await asyncio.to_thread(_list_files_entries_sync, files_dir, target_dir, safe_uid)
+        entries = await asyncio.to_thread(
+            _list_files_entries_sync, files_dir, target_dir, safe_uid, safe_cid
+        )
         return JSONResponse(content={
             "workspace": "files",
             "writable": False,
@@ -593,28 +805,35 @@ async def get_codex_file(
     workspace: str = Query(default="main"),
     path: str = Query(default=""),
     commit: Optional[str] = Query(default=None),
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Lit un fichier du dépôt Codex ou du conteneur de fichiers avec métadonnées."""
-    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="read", allow_unsaved_owner=True
+    lang = resolve_api_lang(request, user)
+    _owner_uid, safe_uid, _chat = await _resolve_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
 
     if not path:
-        raise HTTPException(status_code=400, detail="Le paramètre 'path' est obligatoire.")
+        raise HTTPException(status_code=400, detail=t("echo.be.codex.path_required", lang))
 
     if ws == "files":
         files_dir = get_echo_session_path(safe_uid, safe_cid, "files")
         target_file = _resolve_safe_files_path(safe_uid, files_dir, path, allow_empty=False)
         if not os.path.isfile(target_file):
-            raise HTTPException(status_code=404, detail="Fichier introuvable.")
-        payload_res = await asyncio.to_thread(_read_files_entry_sync, target_file, path)
+            raise HTTPException(status_code=404, detail=t("echo.be.codex.file_not_found", lang))
+        payload_res = await asyncio.to_thread(
+            _read_files_entry_sync, target_file, path, lang, safe_uid, safe_cid
+        )
         return JSONResponse(content=payload_res)
 
     if ws not in ECHO_CODEX_WORKSPACES:
-        raise HTTPException(status_code=400, detail=f"Espace de travail invalide : '{ws}'")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.codex.invalid_workspace", lang, workspace=ws),
+        )
 
     try:
         res = await asyncio.to_thread(_read_repo_file_sync, safe_uid, safe_cid, ws, path, commit)
@@ -622,7 +841,7 @@ async def get_codex_file(
         raise HTTPException(status_code=400, detail=str(e))
 
     if res is None:
-        raise HTTPException(status_code=404, detail="Fichier introuvable dans le dépôt Codex.")
+        raise HTTPException(status_code=404, detail=t("echo.be.codex.file_not_found_repo", lang))
 
     mime_guessed, _ = mimetypes.guess_type(path)
     if res.get("is_binary"):
@@ -631,7 +850,7 @@ async def get_codex_file(
             raw_bytes = raw_content[:4096]
         else:
             raw_bytes = str(raw_content).encode("latin-1", errors="replace")[:4096]
-        res["hex_preview"] = _format_hex_preview(raw_bytes)
+        res["hex_preview"] = _format_hex_preview(raw_bytes, lang=lang)
         res["content"] = None
         res["mime_type"] = mime_guessed or "application/octet-stream"
     else:
@@ -645,11 +864,13 @@ async def get_codex_file(
 async def save_codex_file(
     chat_id: str,
     payload: FileSavePayload,
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Crée ou met à jour un fichier dans un workspace modifiable (main, sandbox) avec commit Git Dulwich."""
-    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="write", allow_unsaved_owner=True
+    lang = resolve_api_lang(request, user)
+    _owner_uid, safe_uid, _chat = await _resolve_owner(
+        chat_id, user, permission="write", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (payload.workspace or "main").strip()
@@ -657,12 +878,12 @@ async def save_codex_file(
     if not is_codex_workspace_generic_writable(ws):
         raise HTTPException(
             status_code=403,
-            detail=f"L'espace de travail '{ws}' est en lecture seule ou réservé aux générateurs spécialisés.",
+            detail=t("echo.be.codex.workspace_ro_or_specialized", lang, workspace=ws),
         )
 
     clean_path = payload.path.strip().lstrip("/\\")
     if not clean_path:
-        raise HTTPException(status_code=400, detail="Chemin de fichier invalide.")
+        raise HTTPException(status_code=400, detail=t("echo.be.codex.invalid_file_path", lang))
 
     author = getattr(user, "name", None) or getattr(user, "email", None) or "ECHO Codex UI"
 
@@ -679,7 +900,7 @@ async def save_codex_file(
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         if not commit_hash:
-            raise HTTPException(status_code=500, detail="Échec de l'enregistrement ou du commit dans le dépôt Codex.")
+            raise HTTPException(status_code=500, detail=t("echo.be.codex.save_commit_failed", lang))
 
         await sync_codex_registry_save(
             safe_uid,
@@ -705,11 +926,13 @@ async def delete_codex_file(
     workspace: str = Query(default="main"),
     path: str = Query(default=""),
     recursive: bool = Query(default=True),
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Supprime un fichier, plan ou média généré, ou détache un fichier utilisateur de la conversation."""
-    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="write", allow_unsaved_owner=True
+    lang = resolve_api_lang(request, user)
+    _owner_uid, safe_uid, _chat = await _resolve_owner(
+        chat_id, user, permission="write", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
@@ -717,28 +940,42 @@ async def delete_codex_file(
     if not is_codex_domain_user_deletable(ws):
         raise HTTPException(
             status_code=403,
-            detail=f"L'espace de travail '{ws}' est en lecture seule.",
+            detail=t("echo.be.codex.workspace_readonly", lang, workspace=ws),
         )
 
     clean_path = path.strip().lstrip("/\\")
     if not clean_path:
-        raise HTTPException(status_code=400, detail="Chemin de fichier invalide.")
+        raise HTTPException(status_code=400, detail=t("echo.be.codex.invalid_file_path", lang))
 
     if ws == CODEX_FILES_DOMAIN_NAME:
         async with get_codex_lock(safe_uid, safe_cid):
             try:
-                unlink_res = await asyncio.to_thread(
-                    EchoStorageProvider.unlink_file_from_chat,
-                    safe_uid,
-                    safe_cid,
-                    clean_path,
-                )
+                if _UNLINK_ACCEPTS_LANG:
+                    unlink_res = await asyncio.to_thread(
+                        EchoStorageProvider.unlink_file_from_chat,
+                        safe_uid,
+                        safe_cid,
+                        clean_path,
+                        lang,
+                    )
+                else:
+                    unlink_res = await asyncio.to_thread(
+                        EchoStorageProvider.unlink_file_from_chat,
+                        safe_uid,
+                        safe_cid,
+                        clean_path,
+                    )
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
             if not unlink_res.get("found"):
                 raise HTTPException(
                     status_code=404,
-                    detail=f"Fichier '{clean_path}' introuvable dans '{ws}'.",
+                    detail=t(
+                        "echo.be.codex.file_not_found_in_workspace",
+                        lang,
+                        path=clean_path,
+                        workspace=ws,
+                    ),
                 )
 
         detached_file_ids = await Chats.detach_files_from_chat(
@@ -774,7 +1011,7 @@ async def delete_codex_file(
             if os.path.isdir(target_abs):
                 raise HTTPException(
                     status_code=400,
-                    detail="La suppression de dossier n'est pas autorisée dans 'plans'.",
+                    detail=t("echo.be.codex.plans_dir_delete_forbidden", lang),
                 )
 
             parent_dir, base_name = posixpath.split(safe_rel)
@@ -790,7 +1027,10 @@ async def delete_codex_file(
             plan_abs = os.path.join(repo.repo_path, *plan_rel.split("/"))
             tasks_abs = os.path.join(repo.repo_path, *tasks_rel.split("/"))
             if not os.path.lexists(plan_abs) and not os.path.lexists(tasks_abs):
-                raise HTTPException(status_code=404, detail=f"Plan '{safe_rel}' introuvable.")
+                raise HTTPException(
+                    status_code=404,
+                    detail=t("echo.be.codex.plan_not_found", lang, path=safe_rel),
+                )
 
             plan_id: Optional[str] = None
             if os.path.lexists(plan_abs):
@@ -808,7 +1048,7 @@ async def delete_codex_file(
                         if status_match and status_match.group(1).strip().lower() == "executing":
                             raise HTTPException(
                                 status_code=409,
-                                detail="Impossible de supprimer un plan en cours d'exécution.",
+                                detail=t("echo.be.codex.plan_executing_delete_forbidden", lang),
                             )
                         id_match = _PLAN_ID_RE.search(fm_body)
                         if id_match:
@@ -841,6 +1081,12 @@ async def delete_codex_file(
 
             if plan_id:
                 await asyncio.to_thread(state.delete_resource, plan_id)
+            if plan_id:
+                try:
+                    import echo_tasks
+                    await echo_tasks.clear_ui_tasks_if_plan(safe_cid, plan_id, user_id=safe_uid)
+                except Exception:
+                    pass
             await sync_codex_registry_delete(safe_uid, safe_cid, ws, deleted_paths)
             await asyncio.to_thread(
                 _safe_record_removal_aec,
@@ -891,7 +1137,10 @@ async def delete_codex_file(
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         if res is None:
-            raise HTTPException(status_code=404, detail="Fichier introuvable ou erreur de suppression dans le Codex.")
+            raise HTTPException(
+                status_code=404,
+                detail=t("echo.be.codex.delete_failed_or_not_found", lang),
+            )
 
         if ws in (CODEX_WORKSPACE_MAIN, CODEX_WORKSPACE_GENERATED):
             await sync_codex_registry_delete(
@@ -966,11 +1215,13 @@ async def get_codex_log(
     workspace: str = Query(default="main"),
     path: str = Query(default=""),
     limit: int = Query(default=30, ge=1, le=100),
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Retourne l'historique des commits Dulwich pour l'espace de travail ou un fichier spécifique."""
-    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="read", allow_unsaved_owner=True
+    lang = resolve_api_lang(request, user)
+    _owner_uid, safe_uid, _chat = await _resolve_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
@@ -979,7 +1230,10 @@ async def get_codex_log(
         return JSONResponse(content={"workspace": "files", "logs": []})
 
     if ws not in ECHO_CODEX_WORKSPACES:
-        raise HTTPException(status_code=400, detail=f"Espace de travail invalide : '{ws}'")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.codex.invalid_workspace", lang, workspace=ws),
+        )
 
     def _get_log_sync() -> list:
         repo = CodexRepo(user_id=safe_uid, chat_id=safe_cid, workspace=ws)
@@ -999,11 +1253,13 @@ async def get_codex_diff(
     commit_a: str = Query(...),
     commit_b: Optional[str] = Query(default=None),
     workspace: str = Query(default="main"),
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Retourne le diff textuel unifié entre deux commits Dulwich."""
-    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="read", allow_unsaved_owner=True
+    lang = resolve_api_lang(request, user)
+    _owner_uid, safe_uid, _chat = await _resolve_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
@@ -1012,7 +1268,10 @@ async def get_codex_diff(
         return JSONResponse(content={"diff": "", "workspace": "files"})
 
     if ws not in ECHO_CODEX_WORKSPACES:
-        raise HTTPException(status_code=400, detail=f"Espace de travail invalide : '{ws}'")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.codex.invalid_workspace", lang, workspace=ws),
+        )
 
     def _get_diff_sync() -> str:
         repo = CodexRepo(user_id=safe_uid, chat_id=safe_cid, workspace=ws)
@@ -1040,24 +1299,26 @@ async def download_codex_file(
     workspace: str = Query(default="main"),
     path: str = Query(default=""),
     commit: Optional[str] = Query(default=None),
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Télécharge un fichier Codex ou de session avec protection anti-traversal."""
-    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="read", allow_unsaved_owner=True
+    lang = resolve_api_lang(request, user)
+    _owner_uid, safe_uid, _chat = await _resolve_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
     commit_ref = (commit or "").strip()
 
     if not path:
-        raise HTTPException(status_code=400, detail="Le paramètre 'path' est obligatoire.")
+        raise HTTPException(status_code=400, detail=t("echo.be.codex.path_required", lang))
 
     if commit_ref:
         if ws not in ECHO_CODEX_WORKSPACES or not is_codex_workspace_versioned(ws):
             raise HTTPException(
                 status_code=400,
-                detail=f"L'espace '{ws}' n'est pas versionné par Git.",
+                detail=t("echo.be.codex.workspace_not_versioned", lang, workspace=ws),
             )
         try:
             hist = await asyncio.to_thread(
@@ -1066,7 +1327,10 @@ async def download_codex_file(
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         if hist is None:
-            raise HTTPException(status_code=404, detail="Fichier ou commit introuvable.")
+            raise HTTPException(
+                status_code=404,
+                detail=t("echo.be.codex.file_or_commit_not_found", lang),
+            )
         raw_text = hist.get("content") or ""
         raw_bytes = (
             raw_text.encode("latin-1")
@@ -1093,7 +1357,23 @@ async def download_codex_file(
         files_dir = get_echo_session_path(safe_uid, safe_cid, "files")
         target_path = _resolve_safe_files_path(safe_uid, files_dir, path, allow_empty=False)
         if not os.path.isfile(target_path):
-            raise HTTPException(status_code=404, detail="Fichier introuvable sur le disque.")
+            raise HTTPException(
+                status_code=404,
+                detail=t("echo.be.codex.file_not_found_on_disk", lang),
+            )
+
+        def _resolve_files_download_name() -> str:
+            by_id, by_basename = _load_session_files_resource_index(safe_uid, safe_cid)
+            dname, _ = _resolve_files_display_meta(
+                os.path.basename(target_path), by_id, by_basename
+            )
+            return dname
+
+        display_name = await asyncio.to_thread(_resolve_files_download_name)
+        download_filename = (
+            os.path.basename(display_name.replace("\\", "/").strip("/"))
+            or os.path.basename(target_path)
+        )
     elif ws in ECHO_CODEX_WORKSPACES:
         def _resolve_repo_download_path() -> str:
             repo = CodexRepo(user_id=safe_uid, chat_id=safe_cid, workspace=ws)
@@ -1107,15 +1387,30 @@ async def download_codex_file(
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         if os.path.islink(target_path) or not os.path.isfile(target_path):
-            raise HTTPException(status_code=404, detail="Fichier introuvable sur le disque.")
+            raise HTTPException(
+                status_code=404,
+                detail=t("echo.be.codex.file_not_found_on_disk", lang),
+            )
+        download_filename = os.path.basename(target_path)
     else:
-        raise HTTPException(status_code=400, detail=f"Espace de travail invalide : '{ws}'")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.codex.invalid_workspace", lang, workspace=ws),
+        )
 
-    media_type = _resolve_download_media_type(target_path)
+    media_type = _resolve_download_media_type(download_filename)
+    if media_type == "application/octet-stream" and download_filename != os.path.basename(target_path):
+        dl_ext = os.path.splitext(download_filename)[1].lower()
+        dl_guessed = (
+            _CODEX_FALLBACK_MIME_BY_EXT.get(dl_ext)
+            or mimetypes.guess_type(download_filename)[0]
+        )
+        if not dl_guessed or dl_guessed.lower() not in _UNSAFE_INLINE_MIMES:
+            media_type = _resolve_download_media_type(target_path)
 
     return FileResponse(
         path=target_path,
-        filename=os.path.basename(target_path),
+        filename=download_filename,
         media_type=media_type,
         headers={"X-Content-Type-Options": "nosniff"},
     )
@@ -1125,11 +1420,13 @@ async def download_codex_file(
 async def mkdir_codex(
     chat_id: str,
     payload: MkdirPayload,
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Crée un dossier dans un espace de travail Codex inscriptible."""
-    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="write", allow_unsaved_owner=True
+    lang = resolve_api_lang(request, user)
+    _owner_uid, safe_uid, _chat = await _resolve_owner(
+        chat_id, user, permission="write", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (payload.workspace or "main").strip()
@@ -1137,7 +1434,7 @@ async def mkdir_codex(
     if ws not in ECHO_CODEX_WORKSPACES or not is_codex_workspace_generic_writable(ws):
         raise HTTPException(
             status_code=403,
-            detail=f"L'espace '{ws}' est en lecture seule.",
+            detail=t("echo.be.codex.workspace_readonly", lang, workspace=ws),
         )
 
     async with get_codex_lock(safe_uid, safe_cid):
@@ -1156,11 +1453,13 @@ async def mkdir_codex(
 async def rename_codex(
     chat_id: str,
     payload: RenamePayload,
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Renomme ou déplace un fichier/dossier dans un espace Codex inscriptible."""
-    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="write", allow_unsaved_owner=True
+    lang = resolve_api_lang(request, user)
+    _owner_uid, safe_uid, _chat = await _resolve_owner(
+        chat_id, user, permission="write", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (payload.workspace or "main").strip()
@@ -1168,7 +1467,7 @@ async def rename_codex(
     if ws not in ECHO_CODEX_WORKSPACES or not is_codex_workspace_generic_writable(ws):
         raise HTTPException(
             status_code=403,
-            detail=f"L'espace '{ws}' est en lecture seule.",
+            detail=t("echo.be.codex.workspace_readonly", lang, workspace=ws),
         )
 
     rename_msg = f"Renommage UI : {payload.old_path} -> {payload.new_path}"
@@ -1192,7 +1491,7 @@ async def rename_codex(
         if move_res is None:
             raise HTTPException(
                 status_code=400,
-                detail="Impossible de renommer (source introuvable ou cible déjà existante).",
+                detail=t("echo.be.codex.rename_failed", lang),
             )
 
         await sync_codex_registry_relocate(
@@ -1221,11 +1520,13 @@ async def rename_codex(
 async def restore_codex_file(
     chat_id: str,
     payload: RestorePayload,
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Restaure un fichier à un commit historique dans un espace Codex inscriptible."""
-    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="write", allow_unsaved_owner=True
+    lang = resolve_api_lang(request, user)
+    _owner_uid, safe_uid, _chat = await _resolve_owner(
+        chat_id, user, permission="write", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (payload.workspace or "main").strip()
@@ -1233,13 +1534,13 @@ async def restore_codex_file(
     if ws not in ECHO_CODEX_WORKSPACES or not is_codex_workspace_generic_writable(ws):
         raise HTTPException(
             status_code=403,
-            detail=f"L'espace '{ws}' est en lecture seule.",
+            detail=t("echo.be.codex.workspace_readonly", lang, workspace=ws),
         )
 
     if not is_codex_workspace_versioned(ws):
         raise HTTPException(
             status_code=403,
-            detail=f"L'espace '{ws}' n'est pas versionné par Git.",
+            detail=t("echo.be.codex.workspace_not_versioned", lang, workspace=ws),
         )
 
     async with get_codex_lock(safe_uid, safe_cid):
@@ -1251,7 +1552,7 @@ async def restore_codex_file(
             if hist is None:
                 raise HTTPException(
                     status_code=404,
-                    detail="Fichier ou commit introuvable pour restauration.",
+                    detail=t("echo.be.codex.restore_target_not_found", lang),
                 )
             commit_hash = await asyncio.to_thread(
                 repo.commit_file,
@@ -1293,11 +1594,13 @@ async def upload_codex_file(
     file: UploadFile = File(...),
     workspace: str = Form(default="main"),
     path: str = Form(default=""),
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Importe un fichier (texte ou binaire) dans un espace Codex inscriptible avec commit Git Dulwich."""
-    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="write", allow_unsaved_owner=True
+    lang = resolve_api_lang(request, user)
+    _owner_uid, safe_uid, _chat = await _resolve_owner(
+        chat_id, user, permission="write", allow_unsaved_owner=True, request=request
     )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (workspace or "main").strip()
@@ -1305,18 +1608,18 @@ async def upload_codex_file(
     if ws not in ECHO_CODEX_WORKSPACES or not is_codex_workspace_generic_writable(ws):
         raise HTTPException(
             status_code=403,
-            detail=f"L'espace '{ws}' est en lecture seule.",
+            detail=t("echo.be.codex.workspace_readonly", lang, workspace=ws),
         )
 
     raw_filename = os.path.basename((file.filename or "").replace("\\", "/").strip())
     if not raw_filename or raw_filename in (".", ".."):
-        raise HTTPException(status_code=400, detail="Nom de fichier invalide.")
+        raise HTTPException(status_code=400, detail=t("echo.be.codex.invalid_filename", lang))
 
     clean_dir = (path or "").replace("\\", "/").strip("/")
     target_rel_path = f"{clean_dir}/{raw_filename}" if clean_dir else raw_filename
     parts = [p for p in target_rel_path.split("/") if p]
     if not parts or any(p in (".", "..") for p in parts):
-        raise HTTPException(status_code=400, detail="Chemin cible invalide.")
+        raise HTTPException(status_code=400, detail=t("echo.be.codex.invalid_target_path", lang))
     normalized_rel_path = "/".join(parts)
 
     raw_bytes = await file.read()
@@ -1364,11 +1667,18 @@ async def upload_codex_file(
 async def ai_edit_codex_file(
     chat_id: str,
     payload: AiEditPayload,
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Exécute une édition LLM one-shot sur un fichier Codex (sans commit automatique)."""
-    _owner_uid, safe_uid, _chat = await resolve_authorized_chat_owner(
-        chat_id, user, permission="write", require_owner=True, allow_unsaved_owner=True
+    ui_lang = resolve_api_lang(request, user)
+    _owner_uid, safe_uid, _chat = await _resolve_owner(
+        chat_id,
+        user,
+        permission="write",
+        require_owner=True,
+        allow_unsaved_owner=True,
+        request=request,
     )
     safe_cid = sanitize_echo_id(chat_id)
     ws = (payload.workspace or "main").strip()
@@ -1376,30 +1686,39 @@ async def ai_edit_codex_file(
     if ws not in ECHO_CODEX_WORKSPACES or not is_codex_workspace_generic_writable(ws):
         raise HTTPException(
             status_code=403,
-            detail=f"L'espace '{ws}' est en lecture seule.",
+            detail=t("echo.be.codex.workspace_readonly", ui_lang, workspace=ws),
         )
 
     clean_path = payload.path.strip().lstrip("/\\")
     parts = [p for p in clean_path.replace("\\", "/").split("/") if p]
     if not clean_path or not parts or any(p in (".", "..") for p in parts):
-        raise HTTPException(status_code=400, detail="Chemin de fichier invalide.")
+        raise HTTPException(status_code=400, detail=t("echo.be.codex.invalid_file_path", ui_lang))
 
     raw_instruction = (payload.instruction or "").strip()
     if payload.quick_action:
         qa_key = payload.quick_action.strip()
         if qa_key not in CODEX_QUICK_ACTIONS:
-            raise HTTPException(status_code=400, detail=f"Action rapide Codex inconnue : '{qa_key}'")
+            raise HTTPException(
+                status_code=400,
+                detail=t("echo.be.codex.unknown_quick_action", ui_lang, action=qa_key),
+            )
         qa_text = CODEX_QUICK_ACTIONS[qa_key]
         effective_instruction = f"{qa_text}\n\n{raw_instruction}" if raw_instruction else qa_text
     else:
         effective_instruction = raw_instruction
 
     if not effective_instruction:
-        raise HTTPException(status_code=400, detail="Une instruction ou une action rapide est obligatoire.")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.codex.instruction_or_action_required", ui_lang),
+        )
 
     target_model = (payload.model or "MODEL_APOLLO").strip() or "MODEL_APOLLO"
     if target_model not in _ALLOWED_AI_EDIT_MODELS or target_model not in ECHO_MODELS_REGISTRY:
-        raise HTTPException(status_code=400, detail=f"Modèle Codex AI non autorisé : '{target_model}'")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.codex.unauthorized_ai_model", ui_lang, model=target_model),
+        )
 
     lang = (payload.language or "").strip() or CodexRepo.detect_language(clean_path)
 
@@ -1428,11 +1747,11 @@ async def ai_edit_codex_file(
     )
 
     if not data:
-        raise HTTPException(status_code=502, detail="L'éditeur Codex AI n'a produit aucun résultat.")
+        raise HTTPException(status_code=502, detail=t("echo.be.codex.ai_edit_no_result", ui_lang))
 
     candidates = data.get("candidates", [])
     if not candidates or not candidates[0].get("content"):
-        raise HTTPException(status_code=502, detail="Réponse LLM invalide pour l'édition Codex AI.")
+        raise HTTPException(status_code=502, detail=t("echo.be.codex.ai_edit_invalid_response", ui_lang))
 
     parts_llm = candidates[0]["content"].get("parts", [])
     text_parts = [p.get("text", "") for p in parts_llm if not p.get("thought")]
@@ -1444,7 +1763,7 @@ async def ai_edit_codex_file(
             modified_content = "\n".join(lines[1:-1])
 
     if not modified_content:
-        raise HTTPException(status_code=502, detail="L'éditeur Codex AI a retourné un contenu vide.")
+        raise HTTPException(status_code=502, detail=t("echo.be.codex.ai_edit_empty_content", ui_lang))
 
     return JSONResponse(
         content={

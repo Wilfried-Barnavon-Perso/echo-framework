@@ -3,21 +3,23 @@
 """
 title: ECHO Explorateur de l'Espace Personnel
 author: Wilfried BARNAVON
-version: 6.33.1.1
+version: 6.40.0.1
 description: Composant système interne : ECHO Explorateur de l'Espace Personnel.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.0.1: Retrait des pensées transmises (include_thoughts=False), détection stricte réponse vide/bloquée, prompts MIME dédiés et marqueurs PDF.
+# 6.39.6.1: Alignement MAX_MULTIMODAL_SIZE_KB sur ECHO_MULTIMODAL_MAX_BYTES (30 MiB) et fps arrondi à 2 décimales [0.01, max_allowed_fps].
+# 6.39.2.1: Plages temporelles (start_time/end_time), fps adaptatif (FFmpeg + videoMetadata.fps), _probe_media_info et get_file_metadata enrichi.
+# 6.37.0.1: Internationalisation echo_i18n des statuts et appels EchoUI.image_viewer(..., lang=lang).
 # 6.33.1.1: Migration de semantic_probe (segments et consolidation Map-Reduce) vers la constante SSOT ECHO_THINKING_TOOL_SPECIALIST.
-# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 6 outils d'exploration.
-# 6.14.2.1: Externalisation binaire des images de show_image_to_user via save_embed_binary_asset (echo-asset://).  # noqa: E501
-# 6.7.18.1: Télémétrie événementielle ciblée aux jalons réels (suppression des heartbeats 15s) et clôture done=True garantie.  # noqa: E501
-# 6.7.13.1: Parallélisation intra-appel Map-Reduce avec backpressure global (MAX_CONCURRENT_SEGMENTS), streaming PDF incrémental O(1) RAM, fail-fast, heartbeat agrégé et verrou FFmpeg loop-safe.  # noqa: E501
 
 import io
 import os
 import re
 import sys
+import json
+import math
 import struct
 import shutil
 import base64
@@ -31,13 +33,14 @@ from fastapi.responses import HTMLResponse
 # Importations ECHO Standard
 sys.path.append("/app/backend/echo_libs")
 from echo_events import EchoEvents  # noqa: E402
+import echo_i18n  # noqa: E402
 from echo_core import wrap_tool_output, echo_tool  # noqa: E402
 from echo_paths import (  # noqa: E402
     extract_clean_filename,
     resolve_extended_file_path,
     save_embed_binary_asset,
 )
-from echo_gemini_client import EchoGeminiClient  # noqa: E402
+from echo_gemini_client import EchoGeminiClient, describe_empty_llm_response  # noqa: E402
 from echo_http import load_image_as_base64  # noqa: E402
 from echo_ui import EchoUI  # noqa: E402
 from echo_constants import (  # noqa: E402
@@ -45,13 +48,25 @@ from echo_constants import (  # noqa: E402
     ECHO_API_MAX_RETRIES,
     ECHO_MAX_CONCURRENT_MULTIMODAL_SEGMENTS,
     ECHO_MAX_CONTEXT_SIZE,
+    ECHO_MULTIMODAL_MAX_BYTES,
     ECHO_THINKING_TOOL_SPECIALIST,
     ECHO_UPLOADS_TRANSIT_DIR,
+    ECHO_VIDEO_DEFAULT_FPS,
+    ECHO_VIDEO_MAX_FPS,
+    ECHO_VIDEO_MIN_FPS,
+    ECHO_VIDEO_SKIP_NOREF_MAX_FPS,
     get_generation_config,
     get_gemini_mime,
     is_text_mime,
 )
-from echo_prompts import SYS_EXPLORE_SENSORY, SYS_EXPLORER_PROBE, USR_EXPLORE_SENSORY  # noqa: E402
+from echo_prompts import (  # noqa: E402
+    SYS_EXPLORE_SENSORY,
+    SYS_EXPLORE_SENSORY_AUDIO,
+    SYS_EXPLORE_SENSORY_DOCUMENT,
+    SYS_EXPLORE_SENSORY_IMAGE,
+    SYS_EXPLORER_PROBE,
+    USR_EXPLORE_SENSORY,
+)
 from echo_subagent_hub import extract_response_parts_and_text  # noqa: E402
 
 
@@ -59,7 +74,10 @@ class Tools:
     class Valves(BaseModel):
         PROBE_TIMEOUT: int = Field(default=120, description="Délai d'attente maximum (secondes) pour le sondage sémantique.")
         MAX_READ_SIZE_KB: int = Field(default=16, description="Taille maximale (en Ko) pour la lecture brute (RAW).")
-        MAX_MULTIMODAL_SIZE_KB: int = Field(default=30720, description="Taille maximale (en Ko) pour l'injection multimédia (défaut: 30 Mo).")
+        MAX_MULTIMODAL_SIZE_KB: int = Field(
+            default=ECHO_MULTIMODAL_MAX_BYTES // 1024,
+            description="Taille maximale (en Ko) pour l'injection multimédia (défaut: 30 MiB).",
+        )
         MAX_CONCURRENT_TRANSCODES: int = Field(default=1, description="Nombre maximal de transcodages FFmpeg simultanés (anti-saturation CPU/RAM multi-chat).")
         MAX_CONCURRENT_SEGMENTS: int = Field(
             default=ECHO_MAX_CONCURRENT_MULTIMODAL_SEGMENTS,
@@ -119,7 +137,13 @@ class Tools:
 
         MAX_CHARS = self.valves.MAX_READ_SIZE_KB * 1024
         safe_name = extract_clean_filename(fpath)
-        await events.status(f"📂 Lecture : {safe_name}...")
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=None if uid in ("system", "anonymous") else uid,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
+        await events.status(
+            echo_i18n.t("echo.tool.explorer.reading_file", lang, filename=safe_name)
+        )
 
         try:
             new_offset = byte_offset
@@ -191,7 +215,9 @@ class Tools:
                     new_offset = f.tell()
                 res_text = f"--- CONTENU HEXADECIMAL ---\n\n{content}"
 
-            await events.status("Lecture terminée.", done=True)
+            await events.status(
+                echo_i18n.t("echo.tool.explorer.read_done", lang), done=True
+            )
             return wrap_tool_output(
                 text=res_text,
                 status={"status": "success", "new_offset": str(new_offset), "total_size": str(size)},
@@ -203,27 +229,108 @@ class Tools:
             )
 
     @staticmethod
-    def _format_hms(seconds: float) -> str:
-        """Formate un nombre de secondes en HH:MM:SS."""
-        total = max(0, int(round(seconds)))
-        h, rem = divmod(total, 3600)
+    def _parse_timecode_to_seconds(raw: Optional[Union[str, int, float]]) -> Optional[float]:
+        """Parse un repère temporel (secondes, '12.5s', 'MM:SS(.mmm)', 'HH:MM:SS(.mmm)') en secondes."""
+        if raw is None:
+            return None
+        if isinstance(raw, bool):
+            raise ValueError("Un booléen n'est pas un repère temporel valide.")
+        if isinstance(raw, (int, float)):
+            val = float(raw)
+            if not math.isfinite(val) or val < 0.0:
+                raise ValueError(f"Repère temporel invalide : {raw!r}")
+            return val
+        if not isinstance(raw, str):
+            raise ValueError(f"Type de repère temporel non supporté : {type(raw).__name__}")
+        s = raw.strip()
+        if not s:
+            return None
+        if ":" in s:
+            parts = [p.strip() for p in s.split(":")]
+            if len(parts) == 2:
+                h = 0
+                m_str, sec_str = parts
+            elif len(parts) == 3:
+                h_str, m_str, sec_str = parts
+                if not re.fullmatch(r"\d+", h_str):
+                    raise ValueError(f"Heures invalides dans le repère temporel : {raw!r}")
+                h = int(h_str)
+            else:
+                raise ValueError(f"Format horaire invalide : {raw!r}")
+            if not re.fullmatch(r"\d+", m_str) or not re.fullmatch(r"\d+(?:\.\d+)?", sec_str):
+                raise ValueError(f"Minutes ou secondes invalides dans le repère temporel : {raw!r}")
+            m = int(m_str)
+            sec = float(sec_str)
+            if not (0 <= m < 60) or not math.isfinite(sec) or not (0.0 <= sec < 60.0):
+                raise ValueError(f"Composantes temporelles hors bornes [0..59] : {raw!r}")
+            total = h * 3600.0 + m * 60.0 + sec
+            if not math.isfinite(total) or total < 0.0:
+                raise ValueError(f"Repère temporel hors bornes : {raw!r}")
+            return total
+        num_str = s[:-1].strip() if s.lower().endswith("s") else s
+        try:
+            val = float(num_str)
+        except ValueError as exc:
+            raise ValueError(f"Repère temporel numérique invalide : {raw!r}") from exc
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError(f"Repère temporel négatif ou non fini : {raw!r}")
+        return val
+
+    @staticmethod
+    def _parse_fps_fraction(raw: Optional[str]) -> Optional[float]:
+        """Parse une fraction FPS ('30000/1001') ou un flottant ('25') dans l'intervalle (0.0, 1000.0]."""
+        if raw is None:
+            return None
+        s = str(raw).strip()
+        if not s:
+            return None
+        try:
+            if "/" in s:
+                parts = s.split("/")
+                if len(parts) != 2:
+                    return None
+                num = float(parts[0].strip())
+                den = float(parts[1].strip())
+                if not math.isfinite(num) or not math.isfinite(den) or den <= 0.0:
+                    return None
+                val = num / den
+            else:
+                val = float(s)
+        except (ValueError, ZeroDivisionError):
+            return None
+        if not math.isfinite(val) or val <= 0.0 or val > 1000.0:
+            return None
+        return val
+
+    @staticmethod
+    def _format_hms(seconds: float, include_ms: bool = False) -> str:
+        """Formate un nombre de secondes en HH:MM:SS (ou HH:MM:SS.mmm si include_ms=True et ms > 0)."""
+        if not include_ms:
+            total = max(0, int(round(seconds)))
+            h, rem = divmod(total, 3600)
+            m, s = divmod(rem, 60)
+            return f"{h:02d}:{m:02d}:{s:02d}"
+        total_ms = max(0, int(round(seconds * 1000.0)))
+        total_sec, ms = divmod(total_ms, 1000)
+        h, rem = divmod(total_sec, 3600)
         m, s = divmod(rem, 60)
-        return f"{h:02d}:{m:02d}:{s:02d}"
+        return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}" if ms > 0 else f"{h:02d}:{m:02d}:{s:02d}"
 
     @classmethod
     def _shift_timestamps(cls, text: str, offset_sec: float) -> str:
-        """Recale dynamiquement les horodatages [HH:MM:SS] ou [MM:SS] d'un rapport selon l'offset temporel du segment."""
+        """Recale dynamiquement les horodatages [HH:MM:SS(.mmm)] ou [MM:SS(.mmm)] d'un rapport selon l'offset temporel."""
         if not text or offset_sec <= 0:
             return text
-        delta = int(round(offset_sec))
+        offset_has_ms = abs(offset_sec - round(offset_sec)) > 1e-3
 
         def _parse_and_shift(ts_str: str) -> str:
-            parts = [int(p) for p in ts_str.split(":")]
+            parts = ts_str.split(":")
             if len(parts) == 3:
-                sec = parts[0] * 3600 + parts[1] * 60 + parts[2]
+                sec = int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
             else:
-                sec = parts[0] * 60 + parts[1]
-            return cls._format_hms(sec + delta)
+                sec = int(parts[0]) * 60 + float(parts[1])
+            use_ms = ("." in ts_str) or offset_has_ms
+            return cls._format_hms(sec + offset_sec, include_ms=use_ms)
 
         def _replacer(match: re.Match) -> str:
             t1 = _parse_and_shift(match.group(1))
@@ -233,7 +340,7 @@ class Tools:
             return f"[{t1}]"
 
         return re.sub(
-            r"\[(\d{1,2}:\d{2}(?::\d{2})?)(?:\s*-\s*(\d{1,2}:\d{2}(?::\d{2})?))?\]",
+            r"\[(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?)(?:\s*-\s*(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?))?\]",
             _replacer,
             text,
         )
@@ -389,44 +496,78 @@ class Tools:
 
             return "ffmpeg"
 
-    async def _probe_media_duration(self, fpath: str) -> Optional[float]:
-        """Sonde la durée exacte (en secondes) d'un flux audio ou vidéo via ffprobe ou ffmpeg."""
+    async def _probe_media_info(self, fpath: str) -> Tuple[Optional[float], Optional[float]]:
+        """Sonde la durée (en secondes) et le FPS vidéo natif d'un média via ffprobe ou ffmpeg."""
+        duration: Optional[float] = None
+        native_fps: Optional[float] = None
+
         ffprobe_bin = shutil.which("ffprobe")
         if ffprobe_bin:
             try:
                 proc = await asyncio.create_subprocess_exec(
                     ffprobe_bin,
                     "-v", "error",
-                    "-show_entries", "format=duration",
-                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    "-show_entries", "format=duration:stream=codec_type,avg_frame_rate,r_frame_rate",
+                    "-of", "json",
                     fpath,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
                 stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=15.0)
-                val = stdout.decode("utf-8", errors="ignore").strip()
-                if val and val != "N/A":
-                    dur = float(val)
-                    if dur > 0:
-                        return dur
+                raw_json = stdout.decode("utf-8", errors="ignore").strip()
+                if raw_json:
+                    data = json.loads(raw_json)
+                    fmt_dur = (data.get("format") or {}).get("duration")
+                    if fmt_dur and str(fmt_dur) != "N/A":
+                        dur = float(fmt_dur)
+                        if math.isfinite(dur) and dur > 0:
+                            duration = dur
+                    for stream in data.get("streams") or []:
+                        if (stream.get("codec_type") or "").lower() == "video":
+                            native_fps = (
+                                self._parse_fps_fraction(stream.get("avg_frame_rate"))
+                                or self._parse_fps_fraction(stream.get("r_frame_rate"))
+                            )
+                            break
             except Exception:
                 pass
 
-        ffmpeg_bin = await self._ensure_ffmpeg_bin()
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                ffmpeg_bin, "-hide_banner", "-i", fpath,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=15.0)
-            err_txt = stderr.decode("utf-8", errors="ignore")
-            m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err_txt)
-            if m:
-                return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
-        except Exception:
-            pass
-        return None
+        if duration is None or native_fps is None:
+            ffmpeg_bin = await self._ensure_ffmpeg_bin()
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    ffmpeg_bin, "-hide_banner", "-i", fpath,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                _, stderr = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+                err_txt = stderr.decode("utf-8", errors="ignore")
+                if duration is None:
+                    m_dur = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err_txt)
+                    if m_dur:
+                        dur = int(m_dur.group(1)) * 3600 + int(m_dur.group(2)) * 60 + float(m_dur.group(3))
+                        if math.isfinite(dur) and dur > 0:
+                            duration = dur
+                if native_fps is None:
+                    for line in err_txt.splitlines():
+                        if "Video:" in line:
+                            m_fps = re.search(r"(\d+(?:\.\d+)?)\s*fps", line)
+                            if not m_fps:
+                                m_fps = re.search(r"(\d+(?:\.\d+)?)\s*tbr", line)
+                            if m_fps:
+                                val = float(m_fps.group(1))
+                                if math.isfinite(val) and 0.0 < val <= 1000.0:
+                                    native_fps = val
+                            break
+            except Exception:
+                pass
+
+        return duration, native_fps
+
+    async def _probe_media_duration(self, fpath: str) -> Optional[float]:
+        """Sonde la durée exacte (en secondes) d'un flux audio ou vidéo via _probe_media_info."""
+        duration, _ = await self._probe_media_info(fpath)
+        return duration
 
     @staticmethod
     def _get_ffmpeg_muxer_and_mime(mime: str, ext: str) -> Tuple[List[str], str]:
@@ -455,11 +596,16 @@ class Tools:
         ], "video/mp4"
 
     @staticmethod
-    def _trim_fmp4_to_max_bytes(buf: bytearray, max_bytes: int) -> Tuple[Optional[bytes], float]:
+    def _trim_fmp4_to_max_bytes(
+        buf: bytearray,
+        max_bytes: int,
+        target_fps: float = ECHO_VIDEO_DEFAULT_FPS,
+    ) -> Tuple[Optional[bytes], float]:
         """
         Tronque un buffer fMP4 en mémoire vive exactement à la fin du dernier couple complet
-        (moof + mdat) inférieur ou égal à max_bytes, et calcule la durée vidéo exacte extraite (1 trame = 1s à 1 fps).
+        (moof + mdat) inférieur ou égal à max_bytes, et calcule la durée vidéo exacte extraite selon target_fps.
         """
+        safe_fps = max(float(target_fps), ECHO_VIDEO_MIN_FPS)
         pos = 0
         last_valid_end = 0
         video_frames = 0
@@ -508,7 +654,7 @@ class Tools:
             pos += sz
 
         if has_moov and last_valid_end > 0 and video_frames > 0:
-            return bytes(buf[:last_valid_end]), float(video_frames)
+            return bytes(buf[:last_valid_end]), float(video_frames) / safe_fps
         return None, 0.0
 
     async def _extract_media_segment_bytes(
@@ -519,11 +665,12 @@ class Tools:
         end_sec: float,
         max_bytes: int,
         allow_overflow: bool = False,
+        target_fps: float = ECHO_VIDEO_DEFAULT_FPS,
     ) -> Tuple[Optional[bytes], str, int, float]:
         """
         Extrait une tranche [start_sec, end_sec] 100% en mémoire vive via FFmpeg (pipe:1) sous régulation CPU/RAM :
-        - Vidéo : décimation temporelle à 1 fps (-vf fps=1) en résolution spatiale native intacte + piste audio copiée bit-à-bit (-c:a copy),
-          saut natif des trames non-référencées au décodage (-skip_frame noref), bridage strict à 2 threads CPU (-threads 2, -filter_threads 1),
+        - Vidéo : décimation temporelle à target_fps (-vf fps=...) en résolution spatiale native intacte + piste audio copiée bit-à-bit (-c:a copy),
+          saut conditionnel des trames non-référencées au décodage (-skip_frame noref si fps <= ECHO_VIDEO_SKIP_NOREF_MAX_FPS), bridage à 2 threads CPU,
           priorité OS minimale (nice 19 / IDLE_PRIORITY_CLASS) et sérialisation inter-chats via sémaphore (_get_ffmpeg_semaphore).
         - Audio : copie binaire directe (-c copy).
         Retourne (raw_bytes, out_mime, status_code, actual_duration_sec) où status_code vaut :
@@ -534,18 +681,25 @@ class Tools:
         ffmpeg_bin = await self._ensure_ffmpeg_bin()
         seg_duration = max(0.1, end_sec - start_sec)
         is_video = mime.startswith("video/")
-        # Optimisation CPU : en entrée vidéo, -skip_frame noref court-circuite le décodage des B-frames non-référencées
-        # (~19% d'économie CPU), et -threads 2 borne le décodeur pour préserver au moins 2 vCPU sur 4 pour Open WebUI.
-        input_args = ["-threads", "2", "-skip_frame", "noref"] if is_video else []
+        safe_fps = max(ECHO_VIDEO_MIN_FPS, min(float(target_fps), ECHO_VIDEO_MAX_FPS))
+        # Optimisation CPU : en entrée vidéo à bas FPS, -skip_frame noref court-circuite les B-frames non-référencées ;
+        # au-delà de ECHO_VIDEO_SKIP_NOREF_MAX_FPS, il est désactivé pour préserver toutes les B-frames.
+        input_args = (
+            ["-threads", "2", "-skip_frame", "noref"]
+            if (is_video and safe_fps <= ECHO_VIDEO_SKIP_NOREF_MAX_FPS)
+            else (["-threads", "2"] if is_video else [])
+        )
+        fps_expr = f"{safe_fps:.3f}".rstrip("0").rstrip(".")
+        gop_size = str(max(10, int(round(safe_fps * 2.0))))
         codec_args = (
             [
                 "-filter_threads", "1",
-                "-vf", "fps=1,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                "-vf", f"fps={fps_expr},scale=trunc(iw/2)*2:trunc(ih/2)*2",
                 "-pix_fmt", "yuv420p",
                 "-c:v", "libx264",
                 "-preset", "veryfast",
                 "-qp", "26",
-                "-g", "10",
+                "-g", gop_size,
                 "-bf", "0",
                 "-threads", "2",
                 "-c:a", "copy",
@@ -597,8 +751,9 @@ class Tools:
 
             if overflow:
                 if fmt_mime == "video/mp4":
-                    trimmed, trimmed_dur = self._trim_fmp4_to_max_bytes(buf, max_bytes)
-                    if trimmed is not None and trimmed_dur >= 5.0:
+                    trimmed, trimmed_dur = self._trim_fmp4_to_max_bytes(buf, max_bytes, target_fps=safe_fps)
+                    min_trimmed_dur = min(5.0, max(1.0, seg_duration * 0.25))
+                    if trimmed is not None and trimmed_dur >= min_trimmed_dur:
                         return trimmed, 0, trimmed_dur
                 return None, 1, 0.0
             if proc.returncode != 0 or len(buf) == 0:
@@ -673,22 +828,37 @@ class Tools:
                     pass
 
     async def _iter_in_memory_segments(
-        self, fpath: str, mime: str
+        self,
+        fpath: str,
+        mime: str,
+        start_sec: Optional[float] = None,
+        end_sec: Optional[float] = None,
+        effective_fps: float = ECHO_VIDEO_DEFAULT_FPS,
+        duration: Optional[float] = None,
     ) -> AsyncGenerator[Tuple[str, str, float, Optional[str], bool], None]:
         """
         Générateur JIT de segments multimodaux en mémoire vive :
-        - Fast-Path Zéro-RAM sur fichier direct si Taille <= MAX_MULTIMODAL_SIZE_KB et Durée <= 45 min / 1M tokens.
-        - Segmentation en mémoire vive (FFmpeg pipe:1 ou pypdf BytesIO) avec troncature fMP4 zéro-perte ou dichotomie sinon.
+        - Fast-Path Zéro-RAM sur fichier direct si aucune fenêtre temporelle, Taille <= MAX_MULTIMODAL_SIZE_KB et Durée <= plafond tokens.
+        - Segmentation en mémoire vive (FFmpeg pipe:1 ou pypdf BytesIO) sur [start_sec, end_sec] avec troncature fMP4 zéro-perte ou dichotomie.
         """
         max_bytes = self.valves.MAX_MULTIMODAL_SIZE_KB * 1024
-        max_duration_sec = int(2700 * (ECHO_MAX_CONTEXT_SIZE / 1048576))
         file_size = os.path.getsize(fpath)
 
         is_av = mime.startswith(("audio/", "video/"))
-        duration = await self._probe_media_duration(fpath) if is_av else None
+        is_video = mime.startswith("video/")
+        if is_av and duration is None:
+            duration = await self._probe_media_duration(fpath)
 
-        # 1. Fast-Path : Le fichier respecte à la fois le plafond d'octets (30 Mo) et le plafond temporel (45 min / 1M tokens)
-        if file_size <= max_bytes and (duration is None or duration <= max_duration_sec):
+        base_max_duration_sec = float(int(2700 * (ECHO_MAX_CONTEXT_SIZE / 1048576)))
+        max_duration_sec = (
+            max(10.0, base_max_duration_sec / max(effective_fps, 1.0))
+            if is_video
+            else base_max_duration_sec
+        )
+        has_time_window = (start_sec is not None) or (end_sec is not None)
+
+        # 1. Fast-Path : Pas de fenêtre temporelle, Taille <= plafond octets et Durée <= plafond tokens
+        if (not has_time_window) and file_size <= max_bytes and (duration is None or duration <= max_duration_sec):
             yield f"___ECHO_STREAM_FILE___{fpath}___", mime, 0.0, None, False
             return
 
@@ -701,38 +871,45 @@ class Tools:
 
         # 3. Segmentation Audio/Vidéo en mémoire vive (sans recouvrement : overlap = 0)
         if is_av:
-            is_video = mime.startswith("video/")
-            if duration and duration > 0:
+            win_start = start_sec if start_sec is not None else 0.0
+            win_end = end_sec if end_sec is not None else duration
+            if win_end is not None and win_end > win_start:
                 if is_video:
-                    # Pour la vidéo, les 30 Mo s'appliquent au flux décimé à 1 fps + audio copy :
-                    # on découpe initialement uniquement selon le plafond temporel (45 min / 1M tokens).
-                    step_sec = float(max_duration_sec)
+                    step_sec = max_duration_sec
                 else:
-                    bps = file_size / duration
+                    bps = (file_size / duration) if (duration and duration > 0) else 0.0
                     safe_target_bytes = int(max_bytes * 0.85)
-                    step_by_size = (safe_target_bytes / bps) if bps > 0 else float(max_duration_sec)
-                    step_sec = max(15.0, min(float(max_duration_sec), step_by_size))
+                    step_by_size = (safe_target_bytes / bps) if bps > 0 else max_duration_sec
+                    step_sec = max(15.0, min(max_duration_sec, step_by_size))
 
                 queue: List[Tuple[float, float]] = []
-                cur = 0.0
-                while cur < duration:
-                    nxt = min(duration, cur + step_sec)
+                cur = win_start
+                while cur < win_end:
+                    nxt = min(win_end, cur + step_sec)
                     queue.append((cur, nxt))
-                    if nxt >= duration:
+                    if nxt >= win_end:
                         break
                     cur = nxt
+                unknown_end = False
             else:
-                # Si la durée d'en-tête est absente (Duration: N/A), progresse par fenêtres bout-à-bout jusqu'à EOF
-                step_sec = float(max_duration_sec) if is_video else 300.0
-                queue = [(0.0, step_sec)]
+                # Si la borne de fin est inconnue (Duration: N/A et end_sec absent), progresse par fenêtres jusqu'à EOF
+                step_sec = max_duration_sec if is_video else 300.0
+                queue = [(win_start, win_start + step_sec)]
+                unknown_end = True
 
-            unknown_dur = not (duration and duration > 0)
+            min_split_span = max(2.0, min(10.0, 10.0 / max(effective_fps, 1.0)))
             while queue:
                 s_sec, e_sec = queue.pop(0)
                 span = e_sec - s_sec
-                can_split = span > 10.0
+                can_split = span > min_split_span
                 raw_bytes, seg_mime, status_code, actual_dur = await self._extract_media_segment_bytes(
-                    fpath, mime, s_sec, e_sec, max_bytes, allow_overflow=not can_split
+                    fpath,
+                    mime,
+                    s_sec,
+                    e_sec,
+                    max_bytes,
+                    allow_overflow=not can_split,
+                    target_fps=effective_fps,
                 )
                 if status_code == 1 and can_split:
                     # Subdivision dichotomique bout-à-bout (sans recouvrement) si le flux non-fMP4 extrait dépasse 30 Mo
@@ -745,16 +922,25 @@ class Tools:
                     if can_split and (e_sec - effective_end) > 1.0:
                         queue.insert(0, (effective_end, e_sec))
                     is_full_single = (
-                        (not unknown_dur)
+                        (not has_time_window)
+                        and (not unknown_end)
                         and (s_sec == 0.0)
-                        and (effective_end >= duration - 1.0)
+                        and (duration is not None and effective_end >= duration - 1.0)
                         and (len(queue) == 0)
                     )
-                    if unknown_dur and not queue and len(raw_bytes) > 4096:
+                    if unknown_end and not queue and len(raw_bytes) > 4096:
                         queue.append((effective_end, effective_end + step_sec))
                     has_more = bool(queue)
                     marker = EchoGeminiClient.register_memory_stream(raw_bytes)
-                    label = None if is_full_single else f"Segment [{self._format_hms(s_sec)} - {self._format_hms(effective_end)}]"
+                    if is_full_single:
+                        label = None
+                    elif has_time_window and len(queue) == 0 and abs(s_sec - win_start) < 1e-3:
+                        label = (
+                            f"Extrait [{self._format_hms(s_sec, include_ms=True)} - "
+                            f"{self._format_hms(effective_end, include_ms=True)}]"
+                        )
+                    else:
+                        label = f"Segment [{self._format_hms(s_sec)} - {self._format_hms(effective_end)}]"
                     yield marker, seg_mime, s_sec, label, has_more
             return
 
@@ -772,23 +958,26 @@ class Tools:
         uid: str,
         metadata: dict,
         events: EchoEvents,
-    ) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]]:
+    ) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
         """
         Exécute de façon factorisée l'appel EchoGeminiClient.call_cascade sur MODEL_APOLLO
-        avec gestion des timeouts et extraction des pensées.
-        Retourne (clean_text, thought_text, model_used, reason, error_msg).
+        avec gestion des timeouts et validation stricte de la réponse.
+        Retourne (clean_text, model_used, reason, error_msg).
         """
+        cid = metadata.get("chat_id") if isinstance(metadata, dict) else None
         cascade_task = asyncio.create_task(
             EchoGeminiClient.call_cascade(
                 target_model_key="MODEL_APOLLO",
                 payload=payload,
                 user_id=uid,
+                chat_id=cid,
                 metadata=metadata,
                 events=events,
                 threshold=ECHO_API_KEY_RETRIES,
                 max_retries=ECHO_API_MAX_RETRIES,
                 timeout=self.valves.PROBE_TIMEOUT,
-                include_thoughts=True,
+                include_thoughts=False,
+                override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
             )
         )
 
@@ -800,32 +989,52 @@ class Tools:
             await asyncio.gather(cascade_task, return_exceptions=True)
             raise
         except Exception as e:
-            return None, None, None, None, str(e)
+            return None, None, None, str(e)
 
         if cascade_task.exception():
-            return None, None, None, None, str(cascade_task.exception())
+            return None, None, None, str(cascade_task.exception())
 
         data, model_used, reason = cascade_task.result()
         if not data:
-            return None, None, model_used, reason, "Cascade épuisée : aucun modèle disponible."
+            return None, model_used, reason, "Cascade épuisée : aucun modèle disponible."
 
-        target = data.get("response", {}) if "response" in data else data
-        candidates = target.get("candidates", [])
-        if not candidates:
-            return None, None, model_used, reason, "Réponse vide du modèle."
-        parts, clean = extract_response_parts_and_text({"candidates": candidates})
-        thought = "\n\n".join(
-            p.get("text", "").strip()
-            for p in parts
-            if p.get("thought") and p.get("text")
-        ) or None
-        return clean, thought, model_used, reason, None
+        target = data.get("response") if isinstance(data, dict) and isinstance(data.get("response"), dict) else data
+        if not isinstance(target, dict):
+            return None, model_used, reason, "Réponse invalide du modèle."
+
+        candidates = target.get("candidates") or []
+        if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+            diag = describe_empty_llm_response(data)
+            err_msg = diag["summary"] if diag["kind"] != "empty" else "Réponse vide du modèle."
+            return None, model_used, reason, err_msg
+
+        raw_parts = (candidates[0].get("content") or {}).get("parts") or []
+        if not isinstance(raw_parts, list) or not raw_parts:
+            diag = describe_empty_llm_response(data)
+            err_msg = diag["summary"] if diag["kind"] != "empty" else "Réponse vide du modèle."
+            return None, model_used, reason, err_msg
+
+        sentinel = "__ECHO_EMPTY_MULTIMODAL_RESPONSE__"
+        _, clean = extract_response_parts_and_text(target, fallback_error=sentinel)
+        if not clean or clean == sentinel:
+            diag = describe_empty_llm_response(data)
+            err_msg = (
+                diag["summary"]
+                if diag["kind"] != "empty"
+                else "Réponse vide du modèle (aucun contenu textuel exploitable)."
+            )
+            return None, model_used, reason, err_msg
+
+        return clean, model_used, reason, None
 
     async def _execute_multimodal_analysis(
         self,
         file_id: str,
         user_prompt: str,
         mode: Literal["probe", "sensory"],
+        start_time: Optional[str] = None,
+        end_time: Optional[str] = None,
+        fps: Optional[float] = None,
         __user__: dict = {},
         __metadata__: dict = {},
         __event_emitter__: Any = None,
@@ -833,9 +1042,36 @@ class Tools:
     ) -> Any:
         """
         Pipeline maître factorisé pour semantic_probe ("probe") et read_multimedia_file ("sensory").
-        Gère la résolution multi-espaces, le streaming Zéro-RAM ou la segmentation Map-Reduce 100% en mémoire vive,
-        le recalage chronologique des timestamps et la synthèse de consolidation.
+        Gère la validation temporelle/FPS, la résolution multi-espaces, le streaming Zéro-RAM ou la segmentation
+        Map-Reduce en mémoire vive, le recalage chronologique des timestamps et la synthèse de consolidation.
         """
+        try:
+            start_sec = self._parse_timecode_to_seconds(start_time)
+            end_sec = self._parse_timecode_to_seconds(end_time)
+        except ValueError as exc:
+            return wrap_tool_output(
+                text=f"❌ Plage temporelle invalide : {exc}",
+                status={"status": "error", "error_code": "invalid_time_range"},
+            )
+        if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+            return wrap_tool_output(
+                text=(
+                    f"❌ Plage temporelle invalide : end_time ({end_sec:g}s) "
+                    f"doit être strictement supérieur à start_time ({start_sec:g}s)."
+                ),
+                status={"status": "error", "error_code": "invalid_time_range"},
+            )
+        if fps is not None:
+            try:
+                fps_val = float(fps)
+                if isinstance(fps, bool) or not math.isfinite(fps_val) or fps_val <= 0.0:
+                    raise ValueError("fps doit être un nombre fini strictement positif.")
+            except (TypeError, ValueError) as exc:
+                return wrap_tool_output(
+                    text=f"❌ Paramètre fps invalide : {exc}",
+                    status={"status": "error", "error_code": "invalid_fps"},
+                )
+
         events = EchoEvents(__event_emitter__, __event_call__)
         uid = __user__.get("id", "system") if __user__ else "system"
         cid = __metadata__.get("chat_id") if __metadata__ else None
@@ -854,12 +1090,68 @@ class Tools:
             )
 
         safe_name = extract_clean_filename(fpath)
+        is_av = mime.startswith(("audio/", "video/"))
+        is_video = mime.startswith("video/")
+        duration: Optional[float] = None
+        native_fps: Optional[float] = None
+        effective_fps: float = ECHO_VIDEO_DEFAULT_FPS
+        fps_clamped = False
+        param_warnings: List[str] = []
 
-        system_prompt = (
-            SYS_EXPLORE_SENSORY.format(filename=safe_name)
-            if mode == "sensory"
-            else SYS_EXPLORER_PROBE
-        )
+        if not is_av:
+            if start_sec is not None or end_sec is not None:
+                param_warnings.append(f"Plage temporelle ignorée pour un fichier non audio/vidéo ({mime}).")
+                start_sec = None
+                end_sec = None
+            if fps is not None:
+                param_warnings.append(f"Paramètre fps ignoré pour un fichier non vidéo ({mime}).")
+        else:
+            duration, native_fps = await self._probe_media_info(fpath)
+            if duration is not None and start_sec is not None and start_sec >= duration:
+                return wrap_tool_output(
+                    text=(
+                        f"❌ Plage temporelle hors limites : start_time ({start_sec:g}s) "
+                        f">= durée du média ({duration:.3f}s)."
+                    ),
+                    status={
+                        "status": "error",
+                        "error_code": "time_range_out_of_bounds",
+                        "duration_sec": round(duration, 3),
+                    },
+                )
+            if duration is not None and end_sec is not None and end_sec > duration:
+                param_warnings.append(
+                    f"end_time ({end_sec:g}s) borné à la durée du média ({duration:.3f}s)."
+                )
+                end_sec = duration
+            if is_video:
+                max_allowed_fps = (
+                    min(native_fps, ECHO_VIDEO_MAX_FPS)
+                    if (native_fps is not None and native_fps > 0)
+                    else ECHO_VIDEO_MAX_FPS
+                )
+                requested_fps = float(fps) if fps is not None else ECHO_VIDEO_DEFAULT_FPS
+                effective_fps = round(max(ECHO_VIDEO_MIN_FPS, min(requested_fps, max_allowed_fps)), 2)
+                fps_clamped = (fps is not None) and (abs(effective_fps - requested_fps) > 1e-3)
+                if fps_clamped:
+                    param_warnings.append(
+                        f"FPS demandé {requested_fps:g} ramené à {effective_fps:g} fps "
+                        f"(plage autorisée [{ECHO_VIDEO_MIN_FPS:g}, {max_allowed_fps:g}] fps)."
+                    )
+            elif fps is not None:
+                param_warnings.append("Paramètre fps ignoré pour un flux audio.")
+
+        if mode == "sensory":
+            if is_video:
+                system_prompt = SYS_EXPLORE_SENSORY.format(filename=safe_name)
+            elif mime.startswith("audio/"):
+                system_prompt = SYS_EXPLORE_SENSORY_AUDIO.format(filename=safe_name)
+            elif mime.startswith("image/"):
+                system_prompt = SYS_EXPLORE_SENSORY_IMAGE.format(filename=safe_name)
+            else:
+                system_prompt = SYS_EXPLORE_SENSORY_DOCUMENT.format(filename=safe_name)
+        else:
+            system_prompt = SYS_EXPLORER_PROBE
 
         seg_sem = self._get_segment_semaphore()
         abort_event = asyncio.Event()
@@ -870,12 +1162,21 @@ class Tools:
         completed_count = 0
         is_multi_segment = False
         prefix_err = "❌ Erreur de l'agent sensoriel" if mode == "sensory" else "❌ Erreur Sonde"
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=None if uid in ("system", "anonymous") else uid,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
+        status_err = (
+            echo_i18n.t("echo.tool.explorer.sensory_error", lang)
+            if mode == "sensory"
+            else echo_i18n.t("echo.tool.explorer.probe_error", lang)
+        )
 
         try:
             init_hb = (
-                f"👁️ Préparation et analyse multimodale de {safe_name}..."
+                echo_i18n.t("echo.tool.explorer.sensory_preparing", lang, filename=safe_name)
                 if mode == "sensory"
-                else f"🤖 Préparation et sondage sémantique de {safe_name}..."
+                else echo_i18n.t("echo.tool.explorer.probe_preparing", lang, filename=safe_name)
             )
             await events.status(init_hb, False)
 
@@ -909,13 +1210,18 @@ class Tools:
                 async def _process_segment() -> None:
                     nonlocal first_error, completed_count
                     try:
+                        media_part: Dict[str, Any] = {
+                            "inline_data": {"mime_type": seg_mime, "data": data_marker}
+                        }
+                        if is_video and abs(effective_fps - ECHO_VIDEO_DEFAULT_FPS) > 1e-3:
+                            media_part["videoMetadata"] = {"fps": effective_fps}
                         payload = {
                             "contents": [
                                 {
                                     "role": "user",
                                     "parts": [
                                         {"text": seg_prompt},
-                                        {"inline_data": {"mime_type": seg_mime, "data": data_marker}},
+                                        media_part,
                                     ],
                                 }
                             ],
@@ -923,7 +1229,7 @@ class Tools:
                             "systemInstruction": {"parts": [{"text": system_prompt}]},
                         }
                         meta_copy = dict(__metadata__) if isinstance(__metadata__, dict) else __metadata__
-                        clean, thought, model_used, reason, err = await self._call_apollo_with_heartbeat(
+                        clean, model_used, reason, err = await self._call_apollo_with_heartbeat(
                             payload=payload,
                             uid=uid,
                             metadata=meta_copy,
@@ -937,18 +1243,26 @@ class Tools:
                         segment_results[cur_idx] = {
                             "label": seg_label,
                             "clean": self._shift_timestamps(clean or "", start_offset_sec),
-                            "thought": thought,
                             "model_used": model_used,
                             "reason": reason,
                         }
                         completed_count += 1
                         if is_multi_segment:
                             await _emit_progress(
-                                f"👁️ Analyse multimodale de {safe_name} ({completed_count}/{launched_count} terminés)..."
+                                echo_i18n.t(
+                                    "echo.tool.explorer.sensory_segment_progress",
+                                    lang,
+                                    filename=safe_name,
+                                    completed=completed_count,
+                                    launched=launched_count,
+                                )
                                 if mode == "sensory"
-                                else (
-                                    f"🤖 Sondage sémantique de {safe_name} "
-                                    f"({completed_count}/{launched_count} terminés)..."
+                                else echo_i18n.t(
+                                    "echo.tool.explorer.probe_segment_progress",
+                                    lang,
+                                    filename=safe_name,
+                                    completed=completed_count,
+                                    launched=launched_count,
                                 )
                             )
                     except asyncio.CancelledError:
@@ -968,7 +1282,14 @@ class Tools:
                 task.add_done_callback(lambda _fut: _release_resources())
                 return task
 
-            seg_iter = self._iter_in_memory_segments(fpath, mime).__aiter__()
+            seg_iter = self._iter_in_memory_segments(
+                fpath,
+                mime,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                effective_fps=effective_fps,
+                duration=duration,
+            ).__aiter__()
             try:
                 while True:
                     acquired = await self._acquire_or_abort(seg_sem, abort_event)
@@ -990,32 +1311,57 @@ class Tools:
                         break
 
                     launched_count += 1
-                    if seg_label is not None or launched_count > 1:
+                    if has_more or launched_count > 1:
                         is_multi_segment = True
 
                     if is_multi_segment:
                         await _emit_progress(
-                            f"👁️ Analyse multimodale de {safe_name} ({completed_count}/{launched_count} terminés)..."
+                            echo_i18n.t(
+                                "echo.tool.explorer.sensory_segment_progress",
+                                lang,
+                                filename=safe_name,
+                                completed=completed_count,
+                                launched=launched_count,
+                            )
                             if mode == "sensory"
-                            else (
-                                f"🤖 Sondage sémantique de {safe_name} "
-                                f"({completed_count}/{launched_count} terminés)..."
+                            else echo_i18n.t(
+                                "echo.tool.explorer.probe_segment_progress",
+                                lang,
+                                filename=safe_name,
+                                completed=completed_count,
+                                launched=launched_count,
                             )
                         )
                     else:
                         await _emit_progress(
-                            f"👁️ Analyse multimodale de {safe_name}..."
+                            echo_i18n.t(
+                                "echo.tool.explorer.sensory_analyzing",
+                                lang,
+                                filename=safe_name,
+                            )
                             if mode == "sensory"
-                            else f"🤖 Sondage sémantique de {safe_name}..."
+                            else echo_i18n.t(
+                                "echo.tool.explorer.probe_analyzing",
+                                lang,
+                                filename=safe_name,
+                            )
                         )
 
-                    seg_prompt = (
-                        f"[CONTEXTE DE SEGMENTATION : {seg_label} du fichier '{safe_name}'. "
-                        f"Pour tout horodatage, partir de 00:00:00 au début de cet extrait ; le système recalera automatiquement l'offset.]\n\n"
-                        f"{user_prompt}"
-                        if seg_label
-                        else user_prompt
-                    )
+                    if seg_label:
+                        if is_av:
+                            seg_prompt = (
+                                f"[CONTEXTE DE SEGMENTATION : {seg_label} du fichier '{safe_name}'. "
+                                f"Pour tout horodatage, partir de 00:00:00 au début de cet extrait ; le système recalera automatiquement l'offset.]\n\n"
+                                f"{user_prompt}"
+                            )
+                        else:
+                            seg_prompt = (
+                                f"[CONTEXTE DE SEGMENTATION : {seg_label} du fichier '{safe_name}'. "
+                                f"Se concentrer strictement sur les pages de cet extrait en conservant les repères de pagination.]\n\n"
+                                f"{user_prompt}"
+                            )
+                    else:
+                        seg_prompt = user_prompt
                     task = _launch_segment_task(
                         cur_idx=launched_count - 1,
                         data_marker=data_marker,
@@ -1061,45 +1407,51 @@ class Tools:
                     await asyncio.gather(*segment_tasks, return_exceptions=True)
 
             if first_error:
-                await events.status(prefix_err, True)
+                await events.status(status_err, True)
                 return wrap_tool_output(
                     text=f"{prefix_err} : {first_error}",
                     status={"status": "error", "error_code": "multimodal_analysis_error"},
                 )
 
             segment_outputs: List[Tuple[Optional[str], str]] = []
-            thoughts_acc: List[str] = []
             last_model_used = "MODEL_APOLLO"
             last_reason = None
             for idx in sorted(segment_results.keys()):
                 res = segment_results[idx]
                 lbl = res["label"]
                 segment_outputs.append((lbl, res["clean"]))
-                if res["thought"]:
-                    thoughts_acc.append(f"[{lbl}] {res['thought']}" if lbl else res["thought"])
                 if res["model_used"]:
                     last_model_used = res["model_used"]
                 if res["reason"]:
                     last_reason = res["reason"]
 
             if not segment_outputs:
-                await events.status("❌ Aucun segment exploitable.", True)
+                await events.status(
+                    echo_i18n.t("echo.tool.explorer.no_usable_segments", lang),
+                    True,
+                )
                 return wrap_tool_output(
                     text="❌ Aucun segment exploitable n'a pu être extrait du fichier.",
                     status={"status": "error", "error_code": "no_segments_extracted"},
                 )
 
-            # Assemblage final (Fast-Path mono-segment vs Map-Reduce multi-segments)
-            if len(segment_outputs) == 1 and segment_outputs[0][0] is None:
-                final_clean = segment_outputs[0][1]
+            reduce_fallback = False
+            seg_icon = "⏱️" if is_av else "📄"
+            # Assemblage final (Fast-Path mono-segment / mono-extrait vs Map-Reduce multi-segments)
+            if len(segment_outputs) == 1:
+                lbl, final_clean = segment_outputs[0]
                 if mode == "sensory":
-                    final_text = f"### 👁️ Rapport de Distillation ({safe_name})\n{final_clean}"
+                    final_text = (
+                        f"### 👁️ Rapport de Distillation ({safe_name} — {lbl})\n{final_clean}"
+                        if lbl
+                        else f"### 👁️ Rapport de Distillation ({safe_name})\n{final_clean}"
+                    )
                 else:
-                    final_text = final_clean
+                    final_text = f"#### {seg_icon} {lbl}\n{final_clean}" if lbl else final_clean
             else:
                 if mode == "sensory":
                     blocks = [
-                        f"#### ⏱️ {lbl}\n{txt}" if lbl else txt
+                        f"#### {seg_icon} {lbl}\n{txt}" if lbl else txt
                         for lbl, txt in segment_outputs
                     ]
                     final_text = (
@@ -1111,9 +1463,10 @@ class Tools:
                     compiled_notes = "\n\n".join(
                         [f"=== {lbl or f'Segment {i + 1}'} ===\n{txt}" for i, (lbl, txt) in enumerate(segment_outputs)]
                     )
+                    seg_scope_note = "(horodatages déjà recalés)" if is_av else "(pagination conservée)"
                     reduce_prompt = (
                         f"Requête d'extraction initiale : {user_prompt}\n\n"
-                        f"Voici les relevés extraits segment par segment du fichier '{safe_name}' (horodatages déjà recalés) :\n\n"
+                        f"Voici les relevés extraits segment par segment du fichier '{safe_name}' {seg_scope_note} :\n\n"
                         f"{compiled_notes}\n\n"
                         "Le Modèle DOIT synthétiser et consolider ces relevés en une réponse unique, directe, précise et rigoureuse "
                         "répondant exactement à la requête initiale, en conservant les citations, données et repères temporels ou paginés pertinents."
@@ -1124,39 +1477,70 @@ class Tools:
                         "systemInstruction": {"parts": [{"text": SYS_EXPLORER_PROBE}]},
                     }
                     await _emit_progress(
-                        f"🤖 Consolidation Map-Reduce des {len(segment_outputs)} segments de {safe_name}..."
+                        echo_i18n.t(
+                            "echo.tool.explorer.map_reduce_consolidating",
+                            lang,
+                            count=len(segment_outputs),
+                            filename=safe_name,
+                        )
                     )
-                    red_clean, red_thought, red_model, red_reason, red_err = await self._call_apollo_with_heartbeat(
+                    reduce_meta = dict(__metadata__) if isinstance(__metadata__, dict) else __metadata__
+                    red_clean, red_model, red_reason, red_err = await self._call_apollo_with_heartbeat(
                         payload=reduce_payload,
                         uid=uid,
-                        metadata=__metadata__,
+                        metadata=reduce_meta,
                         events=events,
                     )
                     if not red_err and red_clean:
                         final_text = red_clean
-                        if red_thought:
-                            thoughts_acc.append(f"[Consolidation] {red_thought}")
                         if red_model:
                             last_model_used = red_model
                         if red_reason:
                             last_reason = red_reason
                     else:
+                        reduce_fallback = True
+                        param_warnings.append(
+                            f"Consolidation multi-segments indisponible ({red_err or 'réponse vide'}) ; "
+                            "restitution des relevés par segment."
+                        )
                         final_text = compiled_notes
 
-            done_msg = "✅ Distillation sensorielle terminée." if mode == "sensory" else "✅ Analyse terminée."
+            if param_warnings:
+                final_text = "> ℹ️ " + " | ".join(param_warnings) + "\n\n" + final_text
+
+            done_msg = (
+                echo_i18n.t("echo.tool.explorer.sensory_done", lang)
+                if mode == "sensory"
+                else echo_i18n.t("echo.tool.explorer.probe_done", lang)
+            )
             await events.status(done_msg, True)
-            combined_thought = "\n\n".join(thoughts_acc) if thoughts_acc else None
+
+            status_meta: Dict[str, Any] = {"status": "success", "segments": len(segment_outputs)}
+            if duration is not None:
+                status_meta["duration_sec"] = round(duration, 3)
+            if is_video:
+                status_meta["applied_fps"] = effective_fps
+                if native_fps is not None:
+                    status_meta["native_fps"] = round(native_fps, 3)
+                status_meta["fps_clamped"] = fps_clamped
+            if start_sec is not None:
+                status_meta["start_time_sec"] = round(start_sec, 3)
+            if end_sec is not None:
+                status_meta["end_time_sec"] = round(end_sec, 3)
+            if reduce_fallback:
+                status_meta["reduce_fallback"] = True
+            if param_warnings:
+                status_meta["warnings"] = param_warnings
 
             return wrap_tool_output(
                 text=final_text,
                 model_requested="MODEL_APOLLO",
                 model_used=last_model_used,
-                status={"status": "success", "segments": len(segment_outputs)},
-                echo_tool_multiparts=[{"type": "thought", "content": combined_thought}] if combined_thought else [],
+                status=status_meta,
                 reason=last_reason,
             )
         except Exception as e:
-            await events.status(prefix_err, True)
+            await events.status(status_err, True)
             return wrap_tool_output(
                 text=f"{prefix_err} : {str(e)}",
                 status={"status": "error", "error_code": "multimodal_exception"},
@@ -1167,16 +1551,22 @@ class Tools:
         self,
         file_id: str,
         query: str,
+        start_time: Optional[str] = None,
+        end_time: Optional[str] = None,
+        fps: Optional[float] = None,
         __user__: dict = {},
         __metadata__: dict = {},
         __event_emitter__: Any = None,
         __event_call__: Any = None,
-    ) -> Any:
-        """Extrait de manière chirurgicale les données, réponses ou concepts ciblés (query) d'un document ou média volumineux."""
+    ) -> dict:
+        """Extrait de manière ciblée les réponses ou données (query) d'un fichier ou média brut (PDF, image, audio, vidéo), avec plage temporelle et cadence vidéo (fps) optionnelles."""  # noqa: E501
         return await self._execute_multimodal_analysis(
             file_id=file_id,
             user_prompt=query,
             mode="probe",
+            start_time=start_time,
+            end_time=end_time,
+            fps=fps,
             __user__=__user__,
             __metadata__=__metadata__,
             __event_emitter__=__event_emitter__,
@@ -1188,17 +1578,23 @@ class Tools:
         self,
         file_id: str,
         instruction: Optional[str] = None,
+        start_time: Optional[str] = None,
+        end_time: Optional[str] = None,
+        fps: Optional[float] = None,
         __user__: dict = {},
         __metadata__: dict = {},
         __event_emitter__: Any = None,
         __event_call__: Any = None,
-    ) -> Any:
-        """Génère un rapport textuel descriptif complet et horodaté d'un fichier multimédia (image, audio, vidéo)."""
+    ) -> dict:
+        """Génère une transcription/description exhaustive d'un fichier multimédia (image, document PDF, ou flux audio/vidéo horodaté), avec plage temporelle et cadence vidéo (fps) optionnelles."""  # noqa: E501
         user_prompt = instruction.strip() if instruction and instruction.strip() else USR_EXPLORE_SENSORY
         return await self._execute_multimodal_analysis(
             file_id=file_id,
             user_prompt=user_prompt,
             mode="sensory",
+            start_time=start_time,
+            end_time=end_time,
+            fps=fps,
             __user__=__user__,
             __metadata__=__metadata__,
             __event_emitter__=__event_emitter__,
@@ -1215,10 +1611,17 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> Union[dict, Tuple[HTMLResponse, dict]]:
-        """Affiche une image locale (ID Registre, Nom de fichier ou Workspace) ou distante (URL http/https) dans une Iframe interactive intégrée à la réponse."""
+        """
+        Affiche une image locale (ID Registre, Nom de fichier ou Workspace) ou distante (URL http/https)
+        dans une Iframe interactive intégrée à la réponse.
+        """
         events = EchoEvents(__event_emitter__, __event_call__)
         uid = __user__.get("id", "anonymous")
         cid = __metadata__.get("chat_id") if __metadata__ else None
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=None if uid in ("system", "anonymous") else uid,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
         is_url = target.lower().startswith(("http://", "https://"))
 
         # Sécurité anti-chemins absolus
@@ -1231,7 +1634,9 @@ class Tools:
         try:
             max_bytes = int(self.valves.MAX_MULTIMODAL_SIZE_KB) * 1024
             if is_url:
-                await events.status("🌐 Vérification et récupération de l'image distante...")
+                await events.status(
+                    echo_i18n.t("echo.tool.explorer.fetching_remote_image", lang)
+                )
             loaded = await load_image_as_base64(
                 target=target,
                 user_id=uid,
@@ -1253,10 +1658,25 @@ class Tools:
                 else:
                     viewer_src = data_uri
                 if is_url:
-                    title = f"Image Distante : {fname}"
-                    await events.status("✅ Image distante intégrée.", done=True)
+                    title = echo_i18n.t(
+                        "echo.tool.explorer.remote_image_title",
+                        lang,
+                        filename=fname,
+                    )
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.tool.explorer.remote_image_embedded", lang
+                        ),
+                        done=True,
+                    )
                     return (
-                        EchoUI.image_viewer(viewer_src, title=title, filename=fname, is_remote_fallback=False),
+                        EchoUI.image_viewer(
+                            viewer_src,
+                            title=title,
+                            filename=fname,
+                            is_remote_fallback=False,
+                            lang=lang,
+                        ),
                         wrap_tool_output(
                             text=(
                                 f"✅ Image distante `{fname}` ({mime}) vérifiée et rendue dans l'Iframe de la "
@@ -1267,10 +1687,23 @@ class Tools:
                             status={"status": "success", "filename": fname, "mime": mime},
                         ),
                     )
-                title = f"Espace Personnel : {fname}"
-                await events.status("✅ Image affichée.", done=True)
+                title = echo_i18n.t(
+                    "echo.tool.explorer.personal_space_title",
+                    lang,
+                    filename=fname,
+                )
+                await events.status(
+                    echo_i18n.t("echo.tool.explorer.image_displayed", lang),
+                    done=True,
+                )
                 return (
-                    EchoUI.image_viewer(viewer_src, title=title, filename=fname, is_remote_fallback=False),
+                    EchoUI.image_viewer(
+                        viewer_src,
+                        title=title,
+                        filename=fname,
+                        is_remote_fallback=False,
+                        lang=lang,
+                    ),
                     wrap_tool_output(
                         text=(
                             f"✅ Image locale `{fname}` ({mime}, titre : `{title}`) rendue dans l'Iframe de la "
@@ -1284,7 +1717,10 @@ class Tools:
 
             err_code = loaded.get("error_code", "")
             if err_code == "ssrf_blocked":
-                await events.status("❌ URL bloquée par la politique de sécurité.", done=True)
+                await events.status(
+                    echo_i18n.t("echo.tool.explorer.url_ssrf_blocked", lang),
+                    done=True,
+                )
                 return wrap_tool_output(
                     text=(
                         "❌ Sécurité SSRF : L'accès aux adresses locales, privées ou internes "
@@ -1293,14 +1729,20 @@ class Tools:
                     status={"status": "error", "error_code": "ssrf_blocked"},
                 )
             if err_code == "too_large":
-                await events.status("❌ Image trop volumineuse.", done=True)
+                await events.status(
+                    echo_i18n.t("echo.tool.explorer.image_too_large", lang),
+                    done=True,
+                )
                 return wrap_tool_output(
                     text=f"❌ L'image dépasse la limite autorisée ({self.valves.MAX_MULTIMODAL_SIZE_KB} Ko).",
                     status={"status": "error", "error_code": "too_large"},
                 )
             if err_code == "invalid_mime" and is_url:
                 content_type = loaded.get("content_type", "")
-                await events.status("❌ Le lien ne pointe pas vers une image valide.", done=True)
+                await events.status(
+                    echo_i18n.t("echo.tool.explorer.invalid_image_url", lang),
+                    done=True,
+                )
                 return wrap_tool_output(
                     text=(
                         f"❌ Ressource distante rejetée : type MIME détecté `{content_type or 'inconnu'}` "
@@ -1310,7 +1752,9 @@ class Tools:
                     status={"status": "error", "error_code": "invalid_mime"},
                 )
             if err_code == "http_404":
-                await events.status("❌ Image introuvable (404).", done=True)
+                await events.status(
+                    echo_i18n.t("echo.tool.explorer.image_404", lang), done=True
+                )
                 return wrap_tool_output(
                     text=(
                         "❌ Ressource distante introuvable (HTTP 404). Lien mort : il est ABSOLUMENT "
@@ -1321,10 +1765,19 @@ class Tools:
                 )
             if loaded.get("remote_fallback"):
                 fname = loaded.get("filename") or "image_distante.png"
-                title = f"Image Distante : {fname}"
+                title = echo_i18n.t(
+                    "echo.tool.explorer.remote_image_title", lang, filename=fname
+                )
                 http_status = loaded.get("http_status")
                 if http_status:
-                    await events.status(f"⚠️ Accès serveur restreint ({http_status}), affichage direct dans l'Iframe...", done=True)
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.tool.explorer.remote_restricted_iframe",
+                            lang,
+                            status=http_status,
+                        ),
+                        done=True,
+                    )
                     msg_txt = (
                         f"⚠️ Requête serveur filtrée par l'hôte distant (HTTP {http_status}) : "
                         f"l'image `{fname}` est montée en lien direct dans l'Iframe du navigateur de "
@@ -1333,7 +1786,12 @@ class Tools:
                         "redondante dans sa réponse."
                     )
                 else:
-                    await events.status("⚠️ Délai serveur dépassé, affichage direct dans l'Iframe...", done=True)
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.tool.explorer.remote_timeout_iframe", lang
+                        ),
+                        done=True,
+                    )
                     msg_txt = (
                         f"⚠️ Délai de téléchargement serveur expiré : l'image `{fname}` est montée en "
                         "lien direct dans l'Iframe du navigateur de L'Utilisateur. L'affichage visuel "
@@ -1341,7 +1799,13 @@ class Tools:
                         "d'émettre une balise Markdown `![...](...)` redondante dans sa réponse."
                     )
                 return (
-                    EchoUI.image_viewer(target, title=title, filename=fname, is_remote_fallback=True),
+                    EchoUI.image_viewer(
+                        target,
+                        title=title,
+                        filename=fname,
+                        is_remote_fallback=True,
+                        lang=lang,
+                    ),
                     wrap_tool_output(
                         text=msg_txt,
                         status={"status": "warning"},
@@ -1366,7 +1830,7 @@ class Tools:
         __metadata__: dict = {},
         __event_emitter__: Any = None,
     ) -> dict:
-        """Récupère la taille et le type MIME d'un fichier de l'Espace Personnel."""
+        """Récupère les métadonnées d'un fichier de l'Espace Personnel (taille, MIME, et durée/FPS natif pour audio et vidéo)."""
         uid = __user__.get("id", "anonymous")
         cid = __metadata__.get("chat_id") if __metadata__ else None
         fpath = self._resolve_extended_file_path(uid, cid, file_id)
@@ -1378,9 +1842,34 @@ class Tools:
         stat = os.stat(fpath)
         mime, _ = get_gemini_mime(fpath)
         fname = extract_clean_filename(fpath)
+        text_lines = [
+            f"📊 **{fname}**",
+            f"Taille: {stat.st_size} octets",
+            f"Type: {mime}",
+        ]
+        status_payload: Dict[str, Any] = {
+            "status": "success",
+            "filename": fname,
+            "size_bytes": stat.st_size,
+            "mime": mime,
+        }
+        if mime.startswith(("audio/", "video/")):
+            duration, native_fps = await self._probe_media_info(fpath)
+            if duration is not None:
+                duration_hms = self._format_hms(duration, include_ms=True)
+                text_lines.append(f"Durée: {duration_hms} ({duration:.3f}s)")
+                status_payload["duration_sec"] = round(duration, 3)
+                status_payload["duration_hms"] = duration_hms
+            if native_fps is not None and mime.startswith("video/"):
+                max_sampling_fps = round(min(native_fps, ECHO_VIDEO_MAX_FPS), 3)
+                text_lines.append(
+                    f"FPS natif: {native_fps:.3f} (échantillonnage max autorisé: {max_sampling_fps:g} fps)"
+                )
+                status_payload["native_fps"] = round(native_fps, 3)
+                status_payload["max_sampling_fps"] = max_sampling_fps
         return wrap_tool_output(
-            text=f"📊 **{fname}**\nTaille: {stat.st_size} octets\nType: {mime}",
-            status={"status": "success", "filename": fname, "size_bytes": stat.st_size, "mime": mime},
+            text="\n".join(text_lines),
+            status=status_payload,
         )
 
     @echo_tool

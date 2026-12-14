@@ -122,7 +122,7 @@
 			<span
 				class="shrink-0 rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600 dark:bg-gray-850 dark:text-gray-300"
 			>
-				{$config?.features?.auth_trusted_header ? 'Authentification gérée par le portail SSO' : 'Compte local'}
+				{$config?.features?.auth_trusted_header ? $i18n.t('echo.account.sso_managed') : $i18n.t('echo.account.local_account')}
 			</span>
 		</div>
 
@@ -151,27 +151,27 @@
 			</UserSettingField>
 
 			<UserSettingField
-				label="Genre grammatical"
-				description="Définit l'accord dans ECHO et l'icône par défaut si aucun avatar personnalisé n'est défini."
+				label={$i18n.t('echo.account.gender_label')}
+				description={$i18n.t('echo.account.gender_description')}
 			>
 				<SettingsSelect
 					bind:value={gender}
-					ariaLabel="Genre grammatical"
+					ariaLabel={$i18n.t('echo.account.gender_label')}
 					on:change={handleGenderChange}
 				>
-					<option value="X">Neutre / Non précisé</option>
-					<option value="M">Homme</option>
-					<option value="F">Femme</option>
+					<option value="X">{$i18n.t('echo.account.gender_neutral')}</option>
+					<option value="M">{$i18n.t('echo.account.gender_male')}</option>
+					<option value="F">{$i18n.t('echo.account.gender_female')}</option>
 				</SettingsSelect>
 			</UserSettingField>
 
-			<UserSettingRow label={$config?.features?.auth_trusted_header ? 'E-mail SSO' : 'E-mail'}>
+			<UserSettingRow label={$config?.features?.auth_trusted_header ? $i18n.t('echo.account.sso_email') : $i18n.t('echo.account.email')}>
 				<span class="font-mono text-xs text-gray-700 dark:text-gray-200">
 					{$user?.email || '—'}
 				</span>
 			</UserSettingRow>
 
-			<UserSettingRow label="Rôle">
+			<UserSettingRow label={$i18n.t('echo.account.role')}>
 				<span
 					class="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium capitalize text-gray-700 dark:bg-gray-800 dark:text-gray-200"
 				>

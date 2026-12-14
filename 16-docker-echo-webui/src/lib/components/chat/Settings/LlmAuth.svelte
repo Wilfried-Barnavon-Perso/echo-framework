@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 
 	import { getEchoToken } from '$lib/apis/echo';
@@ -20,7 +22,7 @@
 	import UserSettingRow from './UserSettingRow.svelte';
 	import UserSettingSection from './UserSettingSection.svelte';
 
-	const i18n: any = getContext('i18n');
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	let loading = true;
 	let refreshing = false;
@@ -81,7 +83,7 @@
 			await navigator.clipboard.writeText(text);
 			toast.success(successLabel);
 		} catch {
-			toast.error($i18n.t('Failed to copy to clipboard'));
+			toast.error($i18n.t('echo.llm_auth.copy_failed'));
 		}
 	};
 
@@ -162,7 +164,7 @@
 			wasFlowActive = false;
 			stopPolling();
 			await fetchStatus(false, true);
-			toast.info($i18n.t('OAuth2 connection cancelled'));
+			toast.info($i18n.t('echo.llm_auth.oauth_cancelled'));
 		} catch (err) {
 			toast.error(`${err}`);
 		} finally {
@@ -182,7 +184,7 @@
 			if (slot === 'primary') primaryKeyInput = '';
 			else secondaryKeyInput = '';
 			await fetchStatus(false, true);
-			toast.success($i18n.t('API key validated and saved'));
+			toast.success($i18n.t('echo.llm_auth.api_key_saved'));
 		} catch (err) {
 			toast.error(`${err}`);
 		} finally {
@@ -195,7 +197,7 @@
 		try {
 			await deleteLlmApiKey(getEchoToken(), slot);
 			await fetchStatus(false, true);
-			toast.success($i18n.t('API key deleted'));
+			toast.success($i18n.t('echo.llm_auth.api_key_deleted'));
 		} catch (err) {
 			toast.error(`${err}`);
 		}
@@ -208,7 +210,7 @@
 			stopPolling();
 			await resetLlmAuth(getEchoToken());
 			await fetchStatus(false, true);
-			toast.success($i18n.t('LLM authentication has been reset'));
+			toast.success($i18n.t('echo.llm_auth.reset_success'));
 		} catch (err) {
 			toast.error(`${err}`);
 		} finally {
@@ -228,7 +230,7 @@
 <div id="tab-llm-auth" class="flex h-full flex-col text-sm">
 	<div class="flex items-center justify-between gap-2 pb-2">
 		<h2 class="text-sm font-medium text-gray-900 dark:text-white">
-			{$i18n.t('settings.personal.llm_auth.title')}
+			{$i18n.t('echo.llm_auth.title')}
 		</h2>
 		<button
 			type="button"
@@ -252,12 +254,12 @@
 			{@const snap = statusData.snapshot}
 			{@const flow = statusData.pkce_flow}
 
-			<UserSettingSection first title={$i18n.t('settings.personal.llm_auth.statusSection.title')}>
+			<UserSettingSection first title={$i18n.t('echo.llm_auth.status_section_title')}>
 				<div class="flex flex-col gap-2 rounded-xl border border-gray-100/70 bg-gray-50/40 p-3 dark:border-white/[0.06] dark:bg-white/[0.02]">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="flex flex-col gap-0.5">
 							<div class="flex items-center gap-2 text-xs font-medium text-gray-900 dark:text-gray-100">
-								<span>{snap.user_email || $i18n.t('No Google account connected')}</span>
+								<span>{snap.user_email || $i18n.t('echo.llm_auth.no_google_account')}</span>
 								{#if snap.user_tier}
 									<span class="rounded-md bg-blue-500/10 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
 										{snap.user_tier}
@@ -265,13 +267,13 @@
 								{/if}
 							</div>
 							<div class="text-[11px] text-gray-500 dark:text-gray-400">
-								{$i18n.t('Active sources')}:
+								{$i18n.t('echo.llm_auth.active_sources')}:
 								{snap.auth_sources?.length ? snap.auth_sources.join(' > ') : $i18n.t('None')}
 								{#if snap.project_id}
-									· Project: {snap.project_id}
+									· {$i18n.t('echo.llm_auth.project')}: {snap.project_id}
 								{/if}
 								{#if snap.credits_val && snap.credits_val !== '0'}
-									· {$i18n.t('Credits')}: {snap.credits_val}
+									· {$i18n.t('echo.llm_auth.credits')}: {snap.credits_val}
 								{/if}
 							</div>
 						</div>
@@ -283,7 +285,7 @@
 							<span
 								class="size-1.5 rounded-full {statusData.oauth_connected ? 'bg-emerald-500' : 'bg-gray-400'}"
 							></span>
-							{statusData.oauth_connected ? $i18n.t('OAuth2 Active') : $i18n.t('OAuth2 Inactive')}
+							{statusData.oauth_connected ? $i18n.t('echo.llm_auth.oauth_active') : $i18n.t('echo.llm_auth.oauth_inactive')}
 						</span>
 					</div>
 
@@ -294,7 +296,7 @@
 								<div class="flex flex-col gap-1 rounded-lg bg-white/70 p-2 dark:bg-black/20">
 									<div class="flex items-center justify-between text-[11px]">
 										<span class="text-gray-600 dark:text-gray-300">
-											{$i18n.t('5h Quota Window')}
+											{$i18n.t('echo.llm_auth.quota_5h_window')}
 											{#if snap.quota_5h_disabled}({$i18n.t('Disabled')}){/if}
 										</span>
 										<span class="font-medium tabular-nums">{pct5h}%</span>
@@ -312,7 +314,7 @@
 								{@const pctW = formatFractionPercent(snap.quota_weekly_fraction)}
 								<div class="flex flex-col gap-1 rounded-lg bg-white/70 p-2 dark:bg-black/20">
 									<div class="flex items-center justify-between text-[11px]">
-										<span class="text-gray-600 dark:text-gray-300">{$i18n.t('Weekly Quota Window')}</span>
+										<span class="text-gray-600 dark:text-gray-300">{$i18n.t('echo.llm_auth.quota_weekly_window')}</span>
 										<span class="font-medium tabular-nums">{pctW}%</span>
 									</div>
 									<div class="h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-white/10">
@@ -346,11 +348,11 @@
 				</div>
 			</UserSettingSection>
 
-			<UserSettingSection title={$i18n.t('settings.personal.llm_auth.oauthSection.title')}>
+			<UserSettingSection title={$i18n.t('echo.llm_auth.oauth_section_title')}>
 				{#if !flow.active}
 					<UserSettingRow
-						label={$i18n.t('settings.personal.llm_auth.oauthConnect.label')}
-						description={$i18n.t('settings.personal.llm_auth.oauthConnect.description')}
+						label={$i18n.t('echo.llm_auth.oauth_connect_label')}
+						description={$i18n.t('echo.llm_auth.oauth_connect_description')}
 					>
 						<button
 							type="button"
@@ -363,8 +365,8 @@
 							{/if}
 							<span>
 								{statusData.oauth_connected
-									? $i18n.t('Reconnect Google (OAuth2)')
-									: $i18n.t('Connect Google (OAuth2)')}
+									? $i18n.t('echo.llm_auth.reconnect_google')
+									: $i18n.t('echo.llm_auth.connect_google')}
 							</span>
 						</button>
 					</UserSettingRow>
@@ -383,11 +385,11 @@
 											: 'bg-amber-500 animate-pulse'}"
 									></span>
 									{flow.ssh_tunnel_connected
-										? $i18n.t('SSH Tunnel Connected')
-										: $i18n.t('Waiting for SSH Tunnel...')}
+										? $i18n.t('echo.llm_auth.ssh_tunnel_connected')
+										: $i18n.t('echo.llm_auth.ssh_tunnel_waiting')}
 								</span>
 								<span class="text-[11px] tabular-nums text-gray-500 dark:text-gray-400">
-									{$i18n.t('Expires in')} {formatCountdown(localExpiresIn)}
+									{$i18n.t('echo.llm_auth.expires_in')} {formatCountdown(localExpiresIn)}
 								</span>
 							</div>
 
@@ -403,7 +405,7 @@
 
 						<div class="flex flex-col gap-1.5">
 							<div class="text-xs font-medium text-gray-800 dark:text-gray-200">
-								1. {$i18n.t('Run this SSH command in your terminal')}
+								1. {$i18n.t('echo.llm_auth.run_ssh_command')}
 							</div>
 							<div class="flex items-center gap-2">
 								<code class="flex-1 overflow-x-auto rounded-lg border border-gray-200/70 bg-white px-2.5 py-1.5 font-mono text-[11px] text-gray-800 dark:border-white/[0.08] dark:bg-black/30 dark:text-gray-200">
@@ -412,20 +414,20 @@
 								<button
 									type="button"
 									class={secondaryBtnClass}
-									on:click={() => copyText(flow.ssh_command, $i18n.t('SSH command copied'))}
+									on:click={() => copyText(flow.ssh_command, $i18n.t('echo.llm_auth.ssh_command_copied'))}
 								>
 									{$i18n.t('Copy')}
 								</button>
 							</div>
 							<div class="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300">
-								<span>{$i18n.t('Temporary password')}:</span>
+								<span>{$i18n.t('echo.llm_auth.temp_password')}:</span>
 								<code class="rounded bg-gray-200/70 px-1.5 py-0.5 font-mono text-[11px] dark:bg-white/10">
 									{flow.temp_password}
 								</code>
 								<button
 									type="button"
 									class={secondaryBtnClass}
-									on:click={() => copyText(flow.temp_password, $i18n.t('Password copied'))}
+									on:click={() => copyText(flow.temp_password, $i18n.t('echo.llm_auth.password_copied'))}
 								>
 									{$i18n.t('Copy')}
 								</button>
@@ -434,7 +436,7 @@
 
 						<div class="flex flex-col gap-1.5">
 							<div class="text-xs font-medium text-gray-800 dark:text-gray-200">
-								2. {$i18n.t('Authorize ECHO with Google')}
+								2. {$i18n.t('echo.llm_auth.authorize_google')}
 							</div>
 							<div>
 								<a
@@ -443,7 +445,7 @@
 									rel="noopener noreferrer"
 									class="inline-flex h-7 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white transition hover:bg-blue-700"
 								>
-									{$i18n.t('Open Google Authorization')}
+									{$i18n.t('echo.llm_auth.open_google_auth')}
 								</a>
 							</div>
 						</div>
@@ -451,9 +453,9 @@
 				{/if}
 			</UserSettingSection>
 
-			<UserSettingSection title={$i18n.t('settings.personal.llm_auth.apiKeysSection.title')}>
+			<UserSettingSection title={$i18n.t('echo.llm_auth.api_keys_section_title')}>
 				<div class="mb-2 text-xs text-gray-500 dark:text-gray-400">
-					{$i18n.t('settings.personal.llm_auth.apiKeysSection.description')}
+					{$i18n.t('echo.llm_auth.api_keys_section_description')}
 					<a
 						href="https://aistudio.google.com/apikey"
 						target="_blank"
@@ -466,9 +468,9 @@
 
 				<UserSettingField
 					forId="llm-auth-primary-key"
-					label={$i18n.t('settings.personal.llm_auth.primaryKey.label')}
+					label={$i18n.t('echo.llm_auth.primary_key_label')}
 					description={statusData.api_keys.primary_configured
-						? `${$i18n.t('Configured')}: ${statusData.api_keys.primary_masked}`
+						? `${$i18n.t('echo.llm_auth.configured')}: ${statusData.api_keys.primary_masked}`
 						: $i18n.t('Not configured')}
 				>
 					<div class="flex items-center gap-2">
@@ -509,9 +511,9 @@
 
 				<UserSettingField
 					forId="llm-auth-secondary-key"
-					label={$i18n.t('settings.personal.llm_auth.secondaryKey.label')}
+					label={$i18n.t('echo.llm_auth.secondary_key_label')}
 					description={statusData.api_keys.secondary_configured
-						? `${$i18n.t('Configured')}: ${statusData.api_keys.secondary_masked}`
+						? `${$i18n.t('echo.llm_auth.configured')}: ${statusData.api_keys.secondary_masked}`
 						: $i18n.t('Not configured')}
 				>
 					<div class="flex items-center gap-2">
@@ -551,10 +553,10 @@
 				</UserSettingField>
 			</UserSettingSection>
 
-			<UserSettingSection title={$i18n.t('settings.personal.llm_auth.dangerSection.title')}>
+			<UserSettingSection title={$i18n.t('echo.llm_auth.danger_section_title')}>
 				<UserSettingRow
-					label={$i18n.t('settings.personal.llm_auth.reset.label')}
-					description={$i18n.t('settings.personal.llm_auth.reset.description')}
+					label={$i18n.t('echo.llm_auth.reset_label')}
+					description={$i18n.t('echo.llm_auth.reset_description')}
 				>
 					<button
 						type="button"
@@ -565,7 +567,7 @@
 						}}
 					>
 						{#if resetting}<Spinner className="size-3.5" />{/if}
-						<span>{$i18n.t('Reset LLM Authentication')}</span>
+						<span>{$i18n.t('echo.llm_auth.reset_button')}</span>
 					</button>
 				</UserSettingRow>
 			</UserSettingSection>
@@ -575,10 +577,8 @@
 
 <ConfirmDialog
 	bind:show={showResetConfirm}
-	title={$i18n.t('Reset LLM Authentication?')}
-	message={$i18n.t(
-		'This will delete your Google OAuth2 tokens and AI Studio API keys from ECHO. You will need to re-authenticate.'
-	)}
+	title={$i18n.t('echo.llm_auth.reset_confirm_title')}
+	message={$i18n.t('echo.llm_auth.reset_confirm_message')}
 	confirmLabel={$i18n.t('Reset')}
 	on:confirm={handleResetAuth}
 />

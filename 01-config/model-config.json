@@ -7,7 +7,15 @@
         "function_calling": "native"
     },
     "meta": {
-        "description": "ECHO - Orchestrateur",
+        "description": "ECHO - Orchestrator",
+        "i18n": {
+            "fr": { "description": "ECHO - Orchestrateur" },
+            "en": { "description": "ECHO - Orchestrator" },
+            "es": { "description": "ECHO - Orquestador" },
+            "de": { "description": "ECHO - Orchestrator" },
+            "it": { "description": "ECHO - Orchestratore" },
+            "pt": { "description": "ECHO - Orquestrador" }
+        },
         "capabilities": {
             "file_context": false,
             "vision": true,

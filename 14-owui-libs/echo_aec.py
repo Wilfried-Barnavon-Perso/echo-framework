@@ -4,16 +4,16 @@
 """
 title: ECHO AEC Manager
 author: Wilfried BARNAVON
-version: 6.32.2.1
+version: 6.43.14.1
 description: Composant système interne : ECHO AEC Manager.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.14.1: Ajout de EchoAEC.record_resource_import_event pour tracer les imports de fichiers dans main et sandbox.
+# 6.37.0.1: Ajout du paramètre optionnel language dans EchoAEC.render_identity_context (<langue>).
 # 6.32.2.1: Ajout du paramètre optionnel deleted_from_vault dans record_resource_removal_event pour l'événement vault_file_deleted.  # noqa: E501
 # 6.26.10.1: Ajout de EchoAEC.record_resource_removal_event factorisé par resource_type/workspace et restriction de purge_orphaned_events à ("aec_directive",).  # noqa: E501
 # 6.21.7.1: Ajout de EchoAEC.render_voice_mode_directive pour l'injection SSOT de la modalité vocale directe bornée au tour courant.
-# 6.7.20.1: Ajout de EchoAEC.render_command_directive pour l'émission certifiée de <artifact id="AEC_commande"> (Priorité 4).
-# 6.6.3.1: Ajout du champ optionnel <genre> dans EchoAEC.render_identity_context.
 
 import time
 import uuid
@@ -162,6 +162,48 @@ class EchoAEC:
         )
 
     @staticmethod
+    def record_resource_import_event(
+        state_manager: Any,
+        workspace: str,
+        target_name: str,
+        *,
+        source_label: str = "SFTP",
+        remote_path: Optional[str] = None,
+        size_bytes: Optional[int] = None,
+        actor: str = "user",
+    ) -> Optional[str]:
+        """Enregistre un aec_event lors de l'import dans main ou sandbox."""
+        if state_manager is None or not target_name:
+            return None
+        ws = (workspace or "").strip().lower()
+        if ws not in ("main", "sandbox"):
+            return None
+        ws_label = "Main" if ws == "main" else "Sandbox"
+        is_user = (actor or "").strip().lower() == "user"
+        actor_label = "L'Utilisateur" if is_user else "le Modèle"
+        size_hint = (
+            f", {int(size_bytes)} octets" if size_bytes is not None else ""
+        )
+        src_hint = f" depuis {source_label}" if source_label else ""
+        remote_hint = f" ({remote_path})" if remote_path else ""
+        summary = (
+            f"Import de fichier ({ws_label}) : '{target_name}' "
+            f"a été importé{src_hint}{remote_hint} "
+            f"dans l'espace {ws_label} par {actor_label}{size_hint}. "
+            f"Le fichier est disponible dans {ws_label}/{target_name}."
+        )
+        event_name = (
+            "codex_file_imported" if ws == "main" else "sandbox_file_imported"
+        )
+        return EchoAEC.record_event(
+            state_manager=state_manager,
+            event_name=event_name,
+            summary=summary,
+            status="active",
+            resource_type="aec_event",
+        )
+
+    @staticmethod
     def purge_orphaned_events(state_manager: Any, t_pivot: float) -> int:
         """
         Purge les directives AEC ('aec_directive') dont created_at > t_pivot.
@@ -249,7 +291,11 @@ class EchoAEC:
         return f'<artifact id="AEC_commande" source="{source}" command="{command_slash}">\n{directive_text.strip()}\n</artifact>\n\n'
 
     @staticmethod
-    def render_identity_context(name: str, gender: Optional[str] = None) -> str:
+    def render_identity_context(
+        name: str,
+        gender: Optional[str] = None,
+        language: Optional[str] = None,
+    ) -> str:
         """Génère la balise XML <artifact id="AEC_identite">."""
         genre_line = ""
         clean_gender = str(gender).strip() if gender is not None else ""
@@ -258,10 +304,15 @@ class EchoAEC:
                 clean_gender.upper(), clean_gender
             )
             genre_line = f"  <genre>{gender_label}</genre>\n"
+        lang_line = ""
+        clean_lang = str(language).strip() if language is not None else ""
+        if clean_lang:
+            lang_line = f"  <langue>{clean_lang}</langue>\n"
         return (
             f'<artifact id="AEC_identite">\n'
             f'  <utilisateur>{name}</utilisateur>\n'
             f'{genre_line}'
+            f'{lang_line}'
             f'</artifact>\n\n'
         )
 

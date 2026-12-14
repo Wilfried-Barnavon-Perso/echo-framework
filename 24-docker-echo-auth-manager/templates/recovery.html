@@ -1,22 +1,21 @@
 {% extends "base.html" %}
 
-{% block title %}ECHO Auth - Récupération{% endblock %}
+{% block title %}{{ t('echo.auth.recovery.title') }}{% endblock %}
 
 {% block content %}
 <div style="text-align: center; margin-bottom: 1.5rem;">
-    <h2 style="margin-top: 0; font-size: 1.2rem; color: #fff;">Récupération de compte</h2>
-    <p style="font-size: 0.85rem; color: var(--text-muted);">Saisissez votre Email pour retrouver votre question de
-        sécurité.</p>
+    <h2 style="margin-top: 0; font-size: 1.2rem; color: #fff;">{{ t('echo.auth.recovery.heading') }}</h2>
+    <p style="font-size: 0.85rem; color: var(--text-muted);">{{ t('echo.auth.recovery.subtitle') }}</p>
 </div>
 
 {% if not question %}
 <form method="POST" action="/recovery/step1">
     <input type="hidden" name="next" value="{{ next }}">
     <div class="form-group">
-        <label for="email">Adresse E-mail</label>
-        <input type="email" id="email" name="email" required autofocus placeholder="votre.email@example.com">
+        <label for="email">{{ t('echo.auth.recovery.email_label') }}</label>
+        <input type="email" id="email" name="email" required autofocus placeholder="{{ t('echo.auth.recovery.email_placeholder') }}">
     </div>
-    <button type="submit" class="btn">Continuer</button>
+    <button type="submit" class="btn">{{ t('echo.auth.recovery.continue_btn') }}</button>
 </form>
 {% else %}
 <form method="POST" action="/recovery/step2">
@@ -24,7 +23,7 @@
     <input type="hidden" name="next" value="{{ next }}">
 
     <div class="form-group">
-        <label>Question de sécurité :</label>
+        <label>{{ t('echo.auth.recovery.question_label') }}</label>
         <div
             style="padding: 1rem; background: rgba(0,0,0,0.3); border-radius: 8px; margin-bottom: 1rem; font-weight: 500;">
             {{ question }}
@@ -32,26 +31,26 @@
     </div>
 
     <div class="form-group">
-        <label for="security_answer">Votre réponse secrète</label>
+        <label for="security_answer">{{ t('echo.auth.recovery.answer_label') }}</label>
         <input type="text" id="security_answer" name="security_answer" required autofocus>
     </div>
 
     <div class="form-group">
-        <label for="totp_code">Code MFA Actuel</label>
+        <label for="totp_code">{{ t('echo.auth.recovery.totp_label') }}</label>
         <input type="text" id="totp_code" name="totp_code" required inputmode="numeric" pattern="[0-9]*" maxlength="6"
             placeholder="000000">
     </div>
 
     <div class="form-group">
-        <label for="new_password">Nouveau mot de passe</label>
+        <label for="new_password">{{ t('echo.auth.recovery.new_password_label') }}</label>
         <input type="password" id="new_password" name="new_password" required minlength="8">
     </div>
 
-    <button type="submit" class="btn">Réinitialiser le mot de passe</button>
+    <button type="submit" class="btn">{{ t('echo.auth.recovery.submit') }}</button>
 </form>
 {% endif %}
 
 <div class="links">
-    <a href="/login?next={{ next | urlencode }}">Retour à la connexion</a>
+    <a href="/login?next={{ next | urlencode }}">{{ t('echo.auth.recovery.back_to_login') }}</a>
 </div>
 {% endblock %}

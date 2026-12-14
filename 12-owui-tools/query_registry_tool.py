@@ -3,24 +3,29 @@
 """
 title: ECHO Resource Registry
 author: Wilfried BARNAVON
-version: 6.31.3.1
+version: 6.43.14.1
 description: Composant système interne : ECHO Resource Registry.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.14.1: Remontée top-level des imports json (_std_json) et RESOURCE_STATUS_MAP.
 # 6.31.3.1: Réconciliation des terminaux SSH (TERMINAL_SESSION_PREFIX_SSH) en plus des locaux lors d'un appel query_registry par resource_id.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code dans query_registry.
 # 6.24.6.1: Prise en charge de resource_type="terminal" avec réconciliation via reconcile_chat_terminals_registry et formatage des métadonnées dans _format_resource_detail.
 # 6.13.1.1: Affichage des métadonnées clip vidéo MP4 dans _format_resource_detail pour resource_type="browserview".
-# 6.6.5.1: Prise en charge de resource_type="browserview" et affichage de ses métadonnées dans _format_resource_detail.
 
 # ECHO CONFIG NAME : ECHO Registry
 
 import sys
+import json as _std_json
 from typing import Optional, Any, Literal
 
 sys.path.append("/app/backend/echo_libs")
-from echo_constants import TERMINAL_SESSION_PREFIX_LOCAL, TERMINAL_SESSION_PREFIX_SSH
+from echo_constants import (
+    RESOURCE_STATUS_MAP,
+    TERMINAL_SESSION_PREFIX_LOCAL,
+    TERMINAL_SESSION_PREFIX_SSH,
+)
 from echo_core import echo_tool, EchoCompactionEngine, wrap_tool_output
 from echo_session_gc import resource_provenance
 from echo_state_manager import EchoStateManager
@@ -65,7 +70,6 @@ class Tools:
 
         # Validation Stricte centralisée
         if status and resource_type:
-            from echo_constants import RESOURCE_STATUS_MAP
             valid_statuses = RESOURCE_STATUS_MAP.get(resource_type, None)
 
             # Cas 1 : Le type est purement statique (pas de statut admis)
@@ -211,7 +215,6 @@ class Tools:
             meta = r.get("metadata") or {}
             if isinstance(meta, str):
                 try:
-                    import json as _std_json
                     meta = _std_json.loads(meta)
                 except Exception:
                     meta = {}
@@ -233,7 +236,6 @@ class Tools:
             meta = r.get("metadata") or {}
             if isinstance(meta, str):
                 try:
-                    import json as _std_json
                     meta = _std_json.loads(meta)
                 except Exception:
                     meta = {}

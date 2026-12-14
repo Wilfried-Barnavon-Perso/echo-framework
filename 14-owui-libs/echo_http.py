@@ -4,23 +4,25 @@
 """
 title: ECHO Echo Http
 author: Wilfried BARNAVON
-version: 6.21.8.1
+version: 6.43.14.1
 description: Client HTTP bas niveau (H2). Utilisation de l'UA furtif global.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.14.1: Ajout du pool HTTP/1.1 interne mutualisé par boucle événementielle get_internal_http_client().
+# 6.37.0.1: Paramètre optionnel locale dans get_stealth_headers pour Accept-Language dynamique via echo_i18n.
 # 6.21.8.1: Alignement de l'en-tête sec-ch-ua sur Chromium/Google Chrome 142 dans get_stealth_headers.
 # 5.239.16.1: Suppression de la fermeture destructive old_client.aclose() sur inactivité dans _get_global_client pour prévenir la clôture de requêtes longues en vol.
 # 5.231.59.1: Factorisation de load_image_as_base64 (encapsulation pybase64 locale/distante avec garde SSRF, sniff_image_mime et option disallow_svg).
-# 5.231.49.1: Factorisation de is_safe_public_url (garde SSRF IPv4/IPv6), sniff_image_mime (magic bytes) et extract_url_filename.
-# 5.226.18.0: Alignement sur le versioning global ECHO.
 import asyncio
 import ipaddress
 import mimetypes
 import os
+import threading
 import httpx
 import pybase64
 import time
+import weakref
 from urllib.parse import urlparse, unquote
 from typing import Any, Dict, Optional
 from echo_constants import (
@@ -32,6 +34,14 @@ from echo_constants import (
     ECHO_STEALTH_USER_AGENT,
 )
 from echo_paths import extract_clean_filename, resolve_extended_file_path
+try:
+    from echo_i18n import build_accept_language, get_default_locale
+except ImportError:
+    def get_default_locale() -> str:
+        return "en-US"
+
+    def build_accept_language(bcp47: str) -> str:
+        return "en-US,en;q=0.9"
 
 
 class FatalAPIError(Exception):
@@ -71,12 +81,35 @@ async def _get_global_client(
     return _SHARED_ASYNC_CLIENT
 
 
-def get_stealth_headers(url: Optional[str] = None) -> Dict[str, str]:
+_INTERNAL_HTTP_CLIENTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
+_INTERNAL_HTTP_LOCK = threading.RLock()
+
+
+def get_internal_http_client() -> httpx.AsyncClient:
+    """Pool HTTP/1.1 mutualisé (http2=False, keepalive_expiry=30.0) dédié aux RPC Docker internes, indexé par event loop."""
+    loop = asyncio.get_running_loop()
+    with _INTERNAL_HTTP_LOCK:
+        client = _INTERNAL_HTTP_CLIENTS.get(loop)
+        if client is None or client.is_closed:
+            limits = httpx.Limits(
+                max_keepalive_connections=ECHO_HTTP_MAX_KEEPALIVE,
+                max_connections=ECHO_HTTP_MAX_CONNECTIONS,
+                keepalive_expiry=30.0,
+            )
+            client = httpx.AsyncClient(timeout=30.0, limits=limits, http2=False)
+            _INTERNAL_HTTP_CLIENTS[loop] = client
+        return client
+
+
+def get_stealth_headers(
+    url: Optional[str] = None,
+    locale: Optional[str] = None,
+) -> Dict[str, str]:
     """Génère des en-têtes HTTP de haute fidélité pour simuler un navigateur réel (Stealth)."""
     headers = {
         "User-Agent": ECHO_STEALTH_USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-        "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Accept-Language": build_accept_language(locale or get_default_locale()),
         "Cache-Control": "max-age=0",
         "sec-ch-ua": '"Chromium";v="142", "Not_A Brand";v="24", "Google Chrome";v="142"',
         "sec-ch-ua-mobile": "?0",
@@ -374,4 +407,3 @@ async def load_image_as_base64(
             "error_code": "read_error",
             "error": f"Erreur lecture fichier image : {str(e)}",
         }
-

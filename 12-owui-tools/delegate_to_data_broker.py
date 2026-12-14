@@ -3,16 +3,16 @@
 """
 title: ECHO Delegate to Data Broker
 author: ECHO
-version: 6.31.0.1
+version: 6.37.0.1
 description: Délégation de collecte de données externes structurées au Data Broker autonome.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des statuts ask_data_broker.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code PAS dans ask_data_broker.
 # 6.23.0.1: Ajout de sub_sid, cohort_id, allowed_tools et propagation hiérarchique (parent_sid, group_id, depth+1) dans ask_data_broker.
 # 6.11.0.1: Exposition de upload_file_to_drive dans la liste allowed du Data Broker.
 # 6.7.7.1: Passage de ask_data_broker sur ECHO_SUBAGENT_CHECKPOINT_TURNS (8) et ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC (120).
-# 6.7.1.1: Délégation directe de ask_data_broker via EchoSubagentController.run_or_resume (engine="data_broker").
 from pydantic import BaseModel, Field
 from typing import Any, List, Optional
 import sys
@@ -25,6 +25,7 @@ from echo_constants import (  # noqa: E402
 )
 from echo_core import echo_tool, wrap_tool_output  # noqa: E402
 from echo_events import EchoEvents  # noqa: E402
+import echo_i18n  # noqa: E402
 from echo_paths import sanitize_echo_id  # noqa: E402
 from echo_prompts import SYS_BROKER_DELEGATE  # noqa: E402
 from echo_state_manager import EchoStateManager  # noqa: E402
@@ -106,7 +107,13 @@ class Tools:
             else SYS_BROKER_DELEGATE
         )
 
-        await events.status("🔌 Data Broker : Collecte en cours...")
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=None if user_id == "system" else user_id,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
+        await events.status(
+            echo_i18n.t("echo.tool.data_broker.collecting", lang)
+        )
 
         try:
             result = await EchoSubagentController.run_or_resume(
@@ -136,12 +143,21 @@ class Tools:
                 else "success"
             )
             if r_st == "error":
-                await events.status("❌ Data Broker : Échec de la collecte.", done=True)
+                await events.status(
+                    echo_i18n.t("echo.tool.data_broker.failed", lang),
+                    done=True,
+                )
                 return result
             if r_st == "checkpoint":
-                await events.status("⏸️ Data Broker : Point de contrôle atteint.", done=True)
+                await events.status(
+                    echo_i18n.t("echo.tool.data_broker.checkpoint", lang),
+                    done=True,
+                )
                 return result
-            await events.status("✅ Data Broker : Collecte terminée.", done=True)
+            await events.status(
+                echo_i18n.t("echo.tool.data_broker.completed", lang),
+                done=True,
+            )
             if isinstance(result, dict) and "text" in result:
                 result["text"] = f"Rapport du Data Broker :\n{result['text']}"
                 return result

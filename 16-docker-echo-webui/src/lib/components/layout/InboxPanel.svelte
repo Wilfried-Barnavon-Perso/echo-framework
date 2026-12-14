@@ -193,7 +193,7 @@
 				disabled={clearing || !!selecting || !!deletingId}
 				on:click={clearAll}
 			>
-				{$i18n.t('Clear all')}
+				{$i18n.t('echo.inbox.clear_all')}
 			</button>
 		</div>
 	{/if}
@@ -286,7 +286,7 @@
 				<button
 					type="button"
 					class="mt-1.5 me-1.5 shrink-0 rounded-md p-1 text-gray-400 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-gray-200 hover:text-gray-700 dark:hover:bg-gray-800 dark:hover:text-gray-200 transition-opacity disabled:opacity-40"
-					aria-label={$i18n.t('Delete notification')}
+					aria-label={$i18n.t('echo.inbox.delete_notification')}
 					title={$i18n.t('Delete')}
 					disabled={!!selecting || clearing || deletingId === item.id}
 					on:click={() => removeItem(item)}

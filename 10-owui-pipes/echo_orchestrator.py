@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.35.5.1
+version: 6.43.11.1
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.35.5.1: Lecture légère de chat.meta via Chats.get_chat_metadata_by_id dans tags_generation.
-# 6.35.4.1: Affichage de la priorité API (user_valves.API_PRIORITY en minuscules) dans _get_ui_display (MODEL_* [ai_id · eff_thinking - priority]).
-# 6.35.1.1: Suppression de Pipe.Valves.MAX_CONTEXT_SIZE au profit du SSOT ECHO_MAX_CONTEXT_SIZE (seul DEBUG_MODE reste configurable).
-# 6.34.0.2: Alignement description UserValves.API_PRIORITY sur l'ordre FLEX/STANDARD/PRIORITY (défaut FLEX).
-# 6.34.0.1: Ajout de UserValves.API_PRIORITY (STANDARD/FLEX/PRIORITY) et persistance dans identity.db (api_service_tier).
+# 6.43.11.1: Purge d'état StreamProcessor.reset(), anti-outils fantômes sur retour anticipé et transmission is_committed.
+# 6.43.8.1: Factorisation StreamProcessor.consume()/reset() avec callback on_retry sur EchoGeminiClient.stream().
+# 6.43.5.1: Mise à jour du descriptif Pipe.UserValves.API_PRIORITY pour exposer le mode par défaut AUTO.
+# 6.39.5.1: Garde multipart dans prepare_context lors de l'injection de sys_events_to_inject (préservation des parts image_url en liste).
+# 6.38.1.1: Exposition de thinking="boost" sur cible boostable depuis MODEL_ZEPHYR (target_model requis) et retour canonique boost_at_max.
 
 
 # ==============================================================================
@@ -21,10 +21,10 @@ description: ECHO - Orchestrateur
 # ==============================================================================
 import sys
 import asyncio
+import inspect
 import secrets
 import re
 import time
-import codecs
 import json
 import orjson as std_json
 from datetime import datetime, timedelta
@@ -35,6 +35,7 @@ sys.path.append("/app/backend/echo_libs")
 
 # --- IMPORTATIONS ECHO STRICTES (Consolidées) ---
 from echo_events import EchoEvents
+import echo_i18n
 from echo_state_manager import EchoStateManager
 from echo_core import (
     split_thought_process,
@@ -44,6 +45,7 @@ from echo_core import (
     resolve_placeholders,
     ensure_gemini_parts,
     unbox_tool_output,
+    wrap_tool_output,
     convert_owui_tools,
     attach_thought_signature,
     load_assembled_system_prompt,
@@ -60,10 +62,13 @@ from echo_constants import (
     ECHO_MODELS_REGISTRY, get_model_identity, get_generation_config,
     get_descending_cascade, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN,
     resolve_thinking_level, ECHO_THINKING_LIGHT_TASK,
+    ECHO_THINKING_POLICY_DEFAULT, ECHO_THINKING_POLICY_LITERAL,
+    can_auto_boost_thinking,
     AEC_REMINDERS,
     ECHO_TURN_CONTEXT,
     ECHO_CHANNEL_THINKING_LEVEL, ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
     API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_LITERAL, API_SERVICE_TIER_SETTING_KEY,
+    ECHO_COGNITIVE_TOOL_NAME,
 )
 from echo_auth import EchoAuth
 from echo_paths import resolve_upload_file_path
@@ -334,11 +339,23 @@ class Orchestrator:
                     )
         return existing_asst_sh
 
-    async def prepare_context(self, body: Dict, chat_id: str, target_model: str, __metadata__: Optional[Dict] = None, events: Optional[EchoEvents] = None) -> List[Dict]:
+    async def prepare_context(
+        self,
+        body: Dict,
+        chat_id: str,
+        target_model: str,
+        __metadata__: Optional[Dict] = None,
+        events: Optional[EchoEvents] = None,
+        lang: Optional[str] = None,
+    ) -> List[Dict]:
         """RESTAURATION Bit-Perfect avec Contrôle Temporel Strict (Anti-Ghosting)."""
         messages = body.get("messages", [])
         meta = {**(__metadata__ or {}), **body.get("metadata", {})}
         model_id = target_model
+        eff_lang = lang or echo_i18n.resolve_backend_lang(
+            user_id=getattr(self.user_data_manager.state_manager, "user_id", None),
+            meta_vars=meta.get("variables") if isinstance(meta, dict) else None,
+        )
 
         branch_messages = None
         if chat_id and messages:
@@ -390,11 +407,22 @@ class Orchestrator:
                             self.user_data_manager.save_session_setting(setting_key, str(current_tier))
 
                             if events:
-                                await events.status(f"🛤️ Alignement du Modèle : {reminder['id']}", done=True)
+                                await events.status(
+                                    echo_i18n.t(
+                                        "echo.pipe.model_alignment_status",
+                                        eff_lang,
+                                        reminder_id=reminder["id"],
+                                    ),
+                                    done=True,
+                                )
 
             if sys_events_to_inject:
                 aec_text = EchoAEC.render_system_events(sys_events=sys_events_to_inject)
-                messages[-1]["content"] = aec_text + str(messages[-1].get("content") or "")
+                last_content = messages[-1].get("content")
+                if isinstance(last_content, list):
+                    messages[-1]["content"] = [{"type": "text", "text": aec_text}] + list(last_content)
+                else:
+                    messages[-1]["content"] = aec_text + str(last_content or "")
 
         # --- RÉSOLUTION DU CHECKPOINT DE COMPACTION CONTEXTUELLE IN-PLACE ---
         ckpt_prefix = []
@@ -641,7 +669,7 @@ class Orchestrator:
             has_tool_msgs = any(m.get("role") == "tool" for m in non_u_msgs)
             sh_has_tool_resp = is_multi_sh and any(
                 any(
-                    isinstance(p, dict) and "functionResponse" in p and p["functionResponse"].get("name") != "new_cognitive_level"
+                    isinstance(p, dict) and "functionResponse" in p and p["functionResponse"].get("name") != ECHO_COGNITIVE_TOOL_NAME
                     for p in msg.get("parts", [])
                 )
                 for msg in existing_asst_sh
@@ -685,8 +713,8 @@ class Orchestrator:
                     parts = msg.get("parts", [])
                     is_ncl = any(
                         isinstance(p, dict) and (
-                            p.get("functionCall", {}).get("name") == "new_cognitive_level"
-                            or p.get("functionResponse", {}).get("name") == "new_cognitive_level"
+                            p.get("functionCall", {}).get("name") == ECHO_COGNITIVE_TOOL_NAME
+                            or p.get("functionResponse", {}).get("name") == ECHO_COGNITIVE_TOOL_NAME
                         )
                         for p in parts
                     )
@@ -774,7 +802,13 @@ class Orchestrator:
             max_tokens = ECHO_MAX_CONTEXT_SIZE
 
             if size > max_tokens * CONTEXT_WARNING_THRESHOLD:
-                await events.toast("⚠️ Approche de la limite contextuelle. Migration de session recommandée (Action 'Poursuivre dans une nouvelle conversation').", "warning", "ECHO V5")
+                await events.toast(
+                    echo_i18n.t(
+                        "echo.pipe.context_limit_warning_toast", eff_lang
+                    ),
+                    "warning",
+                    "ECHO V5",
+                )
 
             if size > max_tokens * CONTEXT_TRUNCATE_THRESHOLD:
                 system_parts = final_contents[0] if final_contents and final_contents[0].get("role") == "system" else None
@@ -784,7 +818,13 @@ class Orchestrator:
                     if not removed:
                         break
                     size -= removed
-                await events.toast("🚨 Troncature active : les messages les plus anciens sont ignorés pour éviter le crash.", "error", "ECHO V5")
+                await events.toast(
+                    echo_i18n.t(
+                        "echo.pipe.truncation_active_toast", eff_lang
+                    ),
+                    "error",
+                    "ECHO V5",
+                )
 
         if self.logger:
             self.logger.log("context_reconstructed", final_contents)
@@ -794,20 +834,38 @@ class Orchestrator:
 # SECTION 6 : STREAM PROCESSOR
 # ==============================================================================
 class StreamProcessor:
-    def __init__(self, user_data_manager: UserDataManager, chat_id=None, events=None, logger=None):
+    def __init__(
+        self,
+        user_data_manager: UserDataManager,
+        chat_id=None,
+        events=None,
+        logger=None,
+        lang: Optional[str] = None,
+    ):
         self.user_data_manager = user_data_manager; self.chat_id = chat_id
         self.events = events or EchoEvents(); self.logger = logger
-        self.usage_stats = None; self.captured_sig = None; self.accumulated_text = ""
-        self.accumulated_calls = []; self.full_raw_accumulator = []
+        self.lang = lang
+        self.reset()
+
+    def reset(self) -> None:
+        self.usage_stats = None
+        self.captured_sig = None
+        self.accumulated_text = ""
+        self.accumulated_calls = []
+        self.full_raw_accumulator = []
         self.escalation_requested = None
         # [AUTO-CONTINUE] Suivi granulaire de l'état du flux pour la détection des troncatures
-        self.last_finish_reason = None; self.is_generating_tool = False
+        self.last_finish_reason = None
+        self.is_generating_tool = False
         self.prompt_blocked = False
+        self._in_think = False
+        self._pending_tool_deltas = []
+        self._buffered_none_text = ""
 
     def _create_tool_call_part(self, func_call: dict, tool_index: int) -> Optional[dict]:
         name = func_call["name"]
         args = func_call.get("args", {})
-        if name == "new_cognitive_level":
+        if name == ECHO_COGNITIVE_TOOL_NAME:
             self.escalation_requested = args
             return None
         tc_id = f"echo-{secrets.token_hex(8)}"
@@ -842,127 +900,143 @@ class StreamProcessor:
             return []
         return [{"role": "model", "parts": fused_parts}]
 
-    async def process(self, response) -> AsyncGenerator[Union[str, Dict], None]:
-        in_think = False; buffer = ""; decoder = codecs.getincrementaldecoder("utf-8")(errors="ignore")
-        buffered_lines = []
-        pending_tool_deltas = []
-        buffered_none_text = ""
-        async for chunk in response.aiter_bytes():
-            buffer += decoder.decode(chunk, final=False)
-            while "\n" in buffer:
-                line, buffer = buffer.split("\n", 1); line = line.strip()
-                if line.startswith("data:"):
-                    buffered_lines.append(line[6:].strip())
-                elif line == "" and buffered_lines:
-                    # Fin d'un bloc SSE : accumulation et parsing du JSON complet
-                    full_json_str = "\n".join(buffered_lines)
-                    buffered_lines = []
-                    try:
-                        data = std_json.loads(full_json_str); self.full_raw_accumulator.append(data)
-                        target = data.get("response", {}) if "response" in data else data
-                        if "error" in target or "error" in data:
-                            err_info = target.get("error") or data.get("error") or {}
-                            err_code = err_info.get("code", "UNKNOWN")
-                            err_msg = err_info.get("message", "Erreur API non spécifiée")
-                            log.error(f"[StreamProcessor] Erreur reçue dans la trame SSE : {err_code} - {err_msg}")
-                            if in_think:
-                                in_think = False
-                            yield f"\n\n> ❌ **Erreur API d'inférence** (`{err_code}`) : {err_msg}\n"
-                            return
-                        if "usageMetadata" in target:
-                            if self.usage_stats is None:
-                                self.usage_stats = {}
-                            self.usage_stats.update(target["usageMetadata"])
+    async def consume(self, events_iter: AsyncGenerator[Union[str, Dict], None]) -> AsyncGenerator[Union[str, Dict], None]:
+        self._in_think = False
+        self._pending_tool_deltas = []
+        self._buffered_none_text = ""
+        async for data in events_iter:
+            if isinstance(data, str):
+                yield data
+                continue
+            try:
+                self.full_raw_accumulator.append(data)
+                target = data.get("response", {}) if "response" in data else data
+                if "error" in target or "error" in data:
+                    err_info = target.get("error") or data.get("error") or {}
+                    err_code = err_info.get("code", "UNKNOWN")
+                    err_msg = err_info.get(
+                        "message",
+                        echo_i18n.t(
+                            "echo.pipe.unspecified_api_error",
+                            self.lang,
+                        ),
+                    )
+                    log.error(f"[StreamProcessor] Erreur reçue dans la trame SSE : {err_code} - {err_msg}")
+                    if self._in_think:
+                        self._in_think = False
+                    yield echo_i18n.t(
+                        "echo.pipe.sse_api_error",
+                        self.lang,
+                        err_code=err_code,
+                        err_msg=err_msg,
+                    )
+                    self.accumulated_calls.clear()
+                    self._pending_tool_deltas.clear()
+                    return
+                if "usageMetadata" in target:
+                    if self.usage_stats is None:
+                        self.usage_stats = {}
+                    self.usage_stats.update(target["usageMetadata"])
 
-                        cand = data.get("candidates", []) or data.get("response", {}).get("candidates", [])
-                        if not cand and (target.get("promptFeedback") or data.get("promptFeedback")):
-                            diag_empty = describe_empty_llm_response(data)
-                            if diag_empty["is_prompt_blocked"]:
-                                self.prompt_blocked = True
-                                log.warning(
-                                    f"[StreamProcessor] Requête bloquée ({diag_empty['reason']}) : {diag_empty['raw_message']}"
-                                )
-                                if in_think:
-                                    in_think = False
-                                yield (
-                                    f"\n\n> ⚠️ **{diag_empty['summary']}** "
-                                    f"Modifiez ou supprimez votre dernier message avant de reformuler.\n"
-                                )
-                                return
-                        if cand:
-                            finish_reason = cand[0].get("finishReason")
-                            content = cand[0].get("content")
-                            if finish_reason:
-                                # [AUTO-CONTINUE] Capture systématique de la raison d'arrêt pour déclenchement ultérieur
-                                self.last_finish_reason = finish_reason
-                                if finish_reason == "STOP":
-                                    # Libération immédiate de l'interface Open WebUI pendant que l'API Google calcule l'usageMetadata
-                                    yield ""
-                                elif not content and finish_reason != "MAX_TOKENS":
-                                    diag_empty = describe_empty_llm_response(data)
-                                    yield f"\n\n> ⚠️ **{diag_empty['summary']}**\n"
-                                    return
-                            if content:
-                                for part in content.get("parts", []):
-                                    if "thoughtSignature" in part:
-                                        self.captured_sig = part["thoughtSignature"]
-                                    if part.get("thought"):
-                                        if not in_think:
-                                            in_think = True
-                                        chunk_text = part.get("text", "").replace("<think>", "").replace("</think>", "")
-                                        if chunk_text:
-                                            yield {"choices": [{"index": 0, "delta": {"reasoning_content": chunk_text}}]}
-                                    elif part.get("functionCall"):
-                                        # [AUTO-CONTINUE] Verrouillage d'état lors de la construction d'un appel d'outil
-                                        self.is_generating_tool = True
-                                        if in_think:
-                                            in_think = False
-                                        if self.escalation_requested:
-                                            self.is_generating_tool = False
-                                            continue
-                                        tool_call = self._create_tool_call_part(part["functionCall"], len(self.accumulated_calls))
-                                        if tool_call:
-                                            pending_tool_deltas.append({"choices": [{"index": 0, "delta": {"tool_calls": [tool_call]}}]})
-                                        # [AUTO-CONTINUE] Libération du verrou après complétion de l'appel d'outil
-                                        self.is_generating_tool = False
-                                    elif "text" in part:
-                                        if self.escalation_requested:
-                                            continue
-                                        if in_think:
-                                            in_think = False
-                                        raw_t = part["text"].replace("<think>", "").replace("</think>", "")
-                                        if "<EPHEMERAL_MESSAGE>" in raw_t or "CRITICAL INSTRUCTION" in raw_t:
-                                            continue
-                                        if not self.accumulated_text:
-                                            candidate = buffered_none_text + raw_t
-                                            if candidate.strip() in ("N", "No", "Non", "None"):
-                                                buffered_none_text = candidate
-                                                continue
-                                            if buffered_none_text:
-                                                raw_t = candidate
-                                                buffered_none_text = ""
-                                        self.accumulated_text += raw_t; yield raw_t
-                    except std_json.JSONDecodeError:
-                        # Trame réseau probablement fragmentée, réintégration dans le tampon d'attente
-                        buffered_lines = [full_json_str]
-                        continue
-                    except Exception as e:
-                        if self.logger:
-                            self.logger.log("stream_decode_error", {"error": str(e), "chunk": full_json_str})
-                        log.error(f"[StreamProcessor] Erreur de décodage du flux: {e} - Chunk: {full_json_str[:200]}")
-                        if in_think:
-                            in_think = False
-                        yield f"\n\n> ❌ **Erreur critique de décodage du flux API** : {str(e)}\n"
-        if in_think:
-            in_think = False
-        if buffered_none_text:
-            if (pending_tool_deltas or self.escalation_requested) and buffered_none_text.strip() == "None":
+                cand = data.get("candidates", []) or data.get("response", {}).get("candidates", [])
+                if not cand and (target.get("promptFeedback") or data.get("promptFeedback")):
+                    diag_empty = describe_empty_llm_response(data, lang=self.lang)
+                    if diag_empty["is_prompt_blocked"]:
+                        self.prompt_blocked = True
+                        log.warning(
+                            f"[StreamProcessor] Requête bloquée ({diag_empty['reason']}) : {diag_empty['raw_message']}"
+                        )
+                        if self._in_think:
+                            self._in_think = False
+                        yield echo_i18n.t(
+                            "echo.pipe.prompt_blocked_yield",
+                            self.lang,
+                            summary=diag_empty["summary"],
+                        )
+                        self.accumulated_calls.clear()
+                        self._pending_tool_deltas.clear()
+                        return
+                if cand:
+                    finish_reason = cand[0].get("finishReason")
+                    content = cand[0].get("content")
+                    if finish_reason:
+                        # [AUTO-CONTINUE] Capture systématique de la raison d'arrêt pour déclenchement ultérieur
+                        self.last_finish_reason = finish_reason
+                        if finish_reason == "STOP":
+                            # Libération immédiate de l'interface Open WebUI pendant que l'API Google calcule l'usageMetadata
+                            yield ""
+                        elif not content and finish_reason != "MAX_TOKENS":
+                            diag_empty = describe_empty_llm_response(data, lang=self.lang)
+                            yield echo_i18n.t(
+                                "echo.pipe.empty_response_yield",
+                                self.lang,
+                                summary=diag_empty["summary"],
+                            )
+                            self.accumulated_calls.clear()
+                            self._pending_tool_deltas.clear()
+                            return
+                    if content:
+                        for part in content.get("parts", []):
+                            if "thoughtSignature" in part:
+                                self.captured_sig = part["thoughtSignature"]
+                            if part.get("thought"):
+                                if not self._in_think:
+                                    self._in_think = True
+                                chunk_text = part.get("text", "").replace("<think>", "").replace("</think>", "")
+                                if chunk_text:
+                                    yield {"choices": [{"index": 0, "delta": {"reasoning_content": chunk_text}}]}
+                            elif part.get("functionCall"):
+                                # [AUTO-CONTINUE] Verrouillage d'état lors de la construction d'un appel d'outil
+                                self.is_generating_tool = True
+                                if self._in_think:
+                                    self._in_think = False
+                                if self.escalation_requested:
+                                    self.is_generating_tool = False
+                                    continue
+                                tool_call = self._create_tool_call_part(part["functionCall"], len(self.accumulated_calls))
+                                if tool_call:
+                                    self._pending_tool_deltas.append({"choices": [{"index": 0, "delta": {"tool_calls": [tool_call]}}]})
+                                # [AUTO-CONTINUE] Libération du verrou après complétion de l'appel d'outil
+                                self.is_generating_tool = False
+                            elif "text" in part:
+                                if self.escalation_requested:
+                                    continue
+                                if self._in_think:
+                                    self._in_think = False
+                                raw_t = part["text"].replace("<think>", "").replace("</think>", "")
+                                if "<EPHEMERAL_MESSAGE>" in raw_t or "CRITICAL INSTRUCTION" in raw_t:
+                                    continue
+                                if not self.accumulated_text:
+                                    candidate = self._buffered_none_text + raw_t
+                                    if candidate.strip() in ("N", "No", "Non", "None"):
+                                        self._buffered_none_text = candidate
+                                        continue
+                                    if self._buffered_none_text:
+                                        raw_t = candidate
+                                        self._buffered_none_text = ""
+                                self.accumulated_text += raw_t; yield raw_t
+            except Exception as e:
+                chunk_repr = str(data)
+                if self.logger:
+                    self.logger.log("stream_decode_error", {"error": str(e), "chunk": chunk_repr})
+                log.error(f"[StreamProcessor] Erreur de décodage du flux: {e} - Chunk: {chunk_repr[:200]}")
+                if self._in_think:
+                    self._in_think = False
+                yield echo_i18n.t(
+                    "echo.pipe.stream_decode_error",
+                    self.lang,
+                    error=str(e),
+                )
+        if self._in_think:
+            self._in_think = False
+        if self._buffered_none_text:
+            if (self._pending_tool_deltas or self.escalation_requested) and self._buffered_none_text.strip() == "None":
                 pass
             else:
-                self.accumulated_text += buffered_none_text
-                yield buffered_none_text
-        if not self.escalation_requested and pending_tool_deltas:
-            for delta_chunk in pending_tool_deltas:
+                self.accumulated_text += self._buffered_none_text
+                yield self._buffered_none_text
+        if not self.escalation_requested and self._pending_tool_deltas:
+            for delta_chunk in self._pending_tool_deltas:
                 yield delta_chunk
         if self.logger:
             self.logger.log("api_response", self.full_raw_accumulator)
@@ -1005,14 +1079,17 @@ class Pipe:
             default="MODEL_ATHENA",
             description="Cible : plafond en AUTO, forcé en MANUAL."
         )
-        THINKING_POLICY: Literal["DEFAULT", "CUT", "BOOST", "MAX"] = Field(
-            default="DEFAULT",
-            description="Effort de réflexion de l'orchestrateur : DEFAULT (nominal), CUT (-1 cran), BOOST (+1 cran), MAX (maximum supporté)."
+        THINKING_POLICY: ECHO_THINKING_POLICY_LITERAL = Field(
+            default=ECHO_THINKING_POLICY_DEFAULT,
+            description=(
+                "Effort de réflexion de l'orchestrateur : AUTO (nominal + boost ponctuel sur le tour), "
+                "DEFAULT (nominal fixe), CUT (-1 cran fixe), BOOST (+1 cran fixe), MAX (maximum supporté)."
+            )
         )
         ENABLE_PAID_CREDITS: bool = Field(default=False, description="Autoriser les crédits Google One AI (OAuth2).")
         API_PRIORITY: API_SERVICE_TIER_LITERAL = Field(
             default=API_SERVICE_TIER_DEFAULT,
-            description="Priorité API : FLEX (hors pic), STANDARD (normal), PRIORITY (haute priorité)."
+            description="Priorité API : AUTO (FLEX -> STANDARD -> PRIORITY sur 503), FLEX (hors pic), STANDARD (normal), PRIORITY (haute priorité)."
         )
         MAX_CASCADE_ATTEMPTS: int = Field(default=5, ge=3, le=10, description="Cascades maximales par tour.")
         ECHO_AUTO_CONTINUE_MAX: int = Field(default=2, ge=1, le=10, description="Relances max sur interruption (MAX_TOKENS).")
@@ -1038,6 +1115,19 @@ class Pipe:
         # COUPE-CIRCUIT (FAST-TRACK) : Tâches d'arrière-plan Open WebUI
         # ==============================================================================
         safe_metadata = __metadata__ or {}
+        _pipe_uid = __user__.get("id") if isinstance(__user__, dict) else None
+        _meta_vars = (
+            safe_metadata.get("variables")
+            if isinstance(safe_metadata, dict)
+            else None
+        ) or (
+            (body.get("metadata") or {}).get("variables")
+            if isinstance(body.get("metadata"), dict)
+            else None
+        )
+        lang = echo_i18n.resolve_backend_lang(
+            request=__request__, user_id=_pipe_uid, meta_vars=_meta_vars
+        )
         if safe_metadata.get("task") is not None:
             gemini_contents = []
             for msg in body.get("messages", []):
@@ -1136,14 +1226,16 @@ class Pipe:
                 except (KeyError, IndexError):
                     pass
             except Exception as e:
-                yield f"ECHO Fast-Track Error: {str(e)}"
+                yield echo_i18n.t(
+                    "echo.pipe.fast_track_error", lang, error=str(e)
+                )
             return
 
         # ==============================================================================
         # SUITE NORMALE DU PIPE ECHO (Agentivité, RAG, Outils...)
         # ==============================================================================
         if not __user__:
-            yield "❌ Identité manquante."; return
+            yield echo_i18n.t("echo.pipe.missing_identity", lang); return
         user_valves = __user__.get("valves") or self.UserValves()
         chat_id = kwargs.get("__chat_id__") or body.get("chat_id") or (__metadata__.get("chat_id") if __metadata__ else None)
         events = EchoEvents(__event_emitter__, user_id=__user__["id"], chat_id=chat_id)
@@ -1245,17 +1337,15 @@ class Pipe:
             auth_providers = await echo_auth.get_ordered_auth_providers(__user__["id"])
 
             if not auth_providers:
-                yield (
-                    "🔐 **Authentification LLM Requise**\n\n"
-                    "Aucun fournisseur d'accès Google (OAuth2 Code Assist ou clé API AI Studio) n'est configuré pour votre compte.\n\n"
-                    "Veuillez ouvrir **Paramètres > Profil > Authentification LLM** pour connecter votre compte Google ou enregistrer une clé API."
-                )
+                yield echo_i18n.t("echo.pipe.auth_required", lang)
                 return
 
             # --- [NOUVEAU] ROUTAGE DYNAMIQUE (Fluctuation Continue) ---
             is_auto = user_valves.COGNITIVE_MODE == "AUTO"
             selected_model = user_valves.COGNITIVE_MODEL
             last_model = orch.user_data_manager.get_last_active_model()
+            is_thinking_auto = (not chan_ctx) and (user_valves.THINKING_POLICY == "AUTO")
+            turn_thinking_boost = False
 
             # Reverse-lookup (Auto-heal SQLite)
             if last_model and last_model != "aucun" and last_model not in ECHO_MODELS_REGISTRY:
@@ -1268,14 +1358,16 @@ class Pipe:
                 if not _found_model:
                     last_model = MODEL_ZEPHYR  # Fallback sécurisé pour les orphelins
 
-            def _get_ui_display(model_key: str, is_fallback: bool = False) -> str:
+            def _get_ui_display(model_key: str, is_fallback: bool = False, boost: Optional[bool] = None) -> str:
                 config = ECHO_MODELS_REGISTRY.get(model_key, {})
                 ai_id = config.get("ai_studio_id")
+                eff_boost = turn_thinking_boost if boost is None else bool(boost)
                 eff_thinking = resolve_thinking_level(
                     model_key,
                     override_thinking=ECHO_CHANNEL_THINKING_LEVEL if chan_ctx else None,
                     thinking_policy=None if chan_ctx else user_valves.THINKING_POLICY,
                     is_fallback_cascade=is_fallback,
+                    turn_thinking_boost=eff_boost,
                 )
                 eff_priority = (
                     getattr(user_valves, "API_PRIORITY", None) or API_SERVICE_TIER_DEFAULT
@@ -1294,8 +1386,13 @@ class Pipe:
                 target_model = (last_model or MODEL_ZEPHYR) if is_auto else selected_model
                 saved_turn_origin = orch.user_data_manager.state_manager.get_session_setting("turn_origin_model")
                 origine_model = saved_turn_origin if saved_turn_origin else (last_model or "aucun")
+                saved_boost = orch.user_data_manager.state_manager.get_session_setting("turn_thinking_boost")
+                turn_thinking_boost = bool(
+                    is_thinking_auto and str(saved_boost or "").strip().lower() in ("1", "true", "boost")
+                )
             elif is_auto:
                 # Nouveau tour utilisateur : Calcul normal de la cible et fixation du Verrou de Tour
+                turn_thinking_boost = False
                 ceiling = selected_model
                 if last_model and last_model != "aucun":
                     # Clamping dynamique via la hiérarchie du SSOT
@@ -1308,24 +1405,45 @@ class Pipe:
                     else:
                         target_model = last_model
                     origine_model = last_model
-                    await events.status(f"🧠  Reprise du contexte ({_get_ui_display(target_model)})...")
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.pipe.resuming_context",
+                            lang,
+                            display=_get_ui_display(target_model),
+                        )
+                    )
                 else:
                     target_model = MODEL_ZEPHYR
                     origine_model = "aucun"
-                    await events.status(f"🧠  Initialisation de session ({_get_ui_display(MODEL_ZEPHYR)})...")
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.pipe.initializing_session",
+                            lang,
+                            display=_get_ui_display(MODEL_ZEPHYR),
+                        )
+                    )
                 # Enregistrement du Verrou de Tour pour les sous-tours d'outils subséquents
                 orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", origine_model)
+                orch.user_data_manager.state_manager.save_session_setting("turn_thinking_boost", "0")
             else:
+                turn_thinking_boost = False
                 target_model = selected_model
                 origine_model = last_model if last_model else "aucun"
                 orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", origine_model)
-                await events.status(f"Model Fixé : {_get_ui_display(target_model)}")
+                orch.user_data_manager.state_manager.save_session_setting("turn_thinking_boost", "0")
+                await events.status(
+                    echo_i18n.t(
+                        "echo.pipe.model_fixed",
+                        lang,
+                        display=_get_ui_display(target_model),
+                    )
+                )
 
             # L'origine est passée à l'Orchestrateur pour la résolution des placeholders
             orch.model_origin = origine_model
 
             # Reconstruction contexte (Bit-Perfect)
-            context = await orch.prepare_context(body, chat_id, target_model, __metadata__, events)
+            context = await orch.prepare_context(body, chat_id, target_model, __metadata__, events, lang=lang)
 
             if target_model and origine_model and target_model != origine_model and origine_model != "aucun":
                 orch._mutate_context_identity(context, target_model, origine_model)
@@ -1355,9 +1473,11 @@ class Pipe:
             applied_model = target_model
             is_fallback_cascade = False
             last_emitted_model: Optional[str] = None
+            reasoning_open_in_stream = False
 
             while cascade_attempt < max_cascade_attempts:
                 cascade_attempt += 1
+                needs_reasoning_sep = reasoning_open_in_stream
 
                 # 0. Diffusion temps réel du modèle actif vers la pastille UI
                 if target_model and target_model != last_emitted_model:
@@ -1397,6 +1517,7 @@ class Pipe:
                     is_fallback_cascade=is_fallback_cascade,
                     include_thoughts=True,
                     thinking_policy=None if chan_ctx else user_valves.THINKING_POLICY,
+                    turn_thinking_boost=turn_thinking_boost,
                 )
                 if chan_ctx:
                     gen_config["maxOutputTokens"] = ECHO_CHANNEL_MAX_OUTPUT_TOKENS
@@ -1410,49 +1531,95 @@ class Pipe:
                 raw_tools = filter_tools_for_channel(body.get("tools"), chan_ctx) if chan_ctx else body.get("tools")
                 tools = convert_owui_tools(raw_tools, model_policy)
 
-                # --- [NOUVEAU] INJECTION OUTIL CHANGEMENT COGNITIF (BIDIRECTIONNEL) ---
-                if is_auto:
-                    target_identity = get_model_identity(target_model)
-                    failed_identities = {get_model_identity(fm) for fm in failed_models_this_turn}
-                    menu_escalade = [
-                        m for m in allowed_for_policy
-                        if m != target_identity and m not in failed_identities
-                    ]
+                # --- [NOUVEAU] INJECTION OUTIL CHANGEMENT COGNITIF (BIDIRECTIONNEL + BOOST THINKING) ---
+                target_identity = get_model_identity(target_model)
+                failed_identities = {get_model_identity(fm) for fm in failed_models_this_turn}
+                menu_escalade = (
+                    [m for m in allowed_for_policy if m != target_identity and m not in failed_identities]
+                    if is_auto else []
+                )
+                can_boost_current = is_thinking_auto and can_auto_boost_thinking(target_identity)
+                can_boost_target = is_thinking_auto and any(
+                    can_auto_boost_thinking(m) for m in menu_escalade
+                )
+                expose_thinking = can_boost_current or can_boost_target
 
+                if menu_escalade or can_boost_current:
+                    desc_ncl = (
+                        "Exécute une adaptation cognitive dynamique selon le Protocole PCD.\n"
+                        "Règles opératoires impératives :\n"
+                        "1) Exclusivité d'appel : Cet outil DOIT être l'unique appel d'outil du tour. "
+                        "Il est ABSOLUMENT INTERDIT de l'émettre en parallèle d'un autre outil ; "
+                        "tout appel parallèle est annulé et DOIT être réémis après la transition."
+                    )
+                    if can_boost_current:
+                        desc_ncl += (
+                            "\n2) Mode d'adaptation : Le Modèle DOIT renseigner `target_model` (changement de moteur) "
+                            "et/ou `thinking='boost'` (surcroît ponctuel d'effort +1 cran)."
+                            "\n3) Portée de `thinking='boost'` : Actif exclusivement jusqu'à la fin du tour Utilisateur courant "
+                            "(sous-tours d'outils inclus), avec retour automatique à l'effort nominal au tour Utilisateur suivant. "
+                            "Il est ABSOLUMENT INTERDIT d'appeler `adapt_cognition` pour redescendre l'effort sur le même moteur."
+                        )
+                    elif can_boost_target:
+                        desc_ncl += (
+                            "\n2) Mode d'adaptation : Le moteur actif fonctionne déjà à son effort maximal ; "
+                            "Le Modèle DOIT renseigner `target_model` et PEUT combiner `thinking='boost'` "
+                            "(surcroît ponctuel d'effort +1 cran appliqué au moteur cible pour le tour Utilisateur courant)."
+                            "\n3) Portée de `thinking='boost'` : Actif exclusivement jusqu'à la fin du tour Utilisateur courant "
+                            "(sous-tours d'outils inclus), avec retour automatique à l'effort nominal au tour Utilisateur suivant."
+                        )
+
+                    props_ncl = {}
                     if menu_escalade:
-                        escalation_tool = {
-                            "name": "new_cognitive_level",
+                        props_ncl["target_model"] = {
+                            "type": "string",
+                            "enum": menu_escalade,
                             "description": (
-                                "Outil de transition cognitive dynamique exécutant le Protocole PCD (le niveau actuel est exclu de l'enum `niveau_requis`).\n\n"
-                                "**Exclusivité d'appel d'outil** : Le Modèle doit circonscrire l'appel à `new_cognitive_level` au sein d'un appel isolé de tout autre appel parallèle à un autre outil."
+                                "Moteur cognitif cible (le moteur actif est exclu). "
+                                "Optionnel uniquement si `thinking='boost'` est demandé sur le moteur actif."
+                                if can_boost_current else
+                                "Moteur cognitif cible requis (le moteur actif est exclu)."
                             ),
-                            "parameters": {
-                                "type": "object",
-                                "properties": {
-                                    "niveau_requis": {
-                                        "type": "string",
-                                        "enum": menu_escalade,
-                                        "description": "Identifiant du modèle cognitif cible requis dans le contexte actuel.",
-                                    },
-                                    "plan_de_transfert": {
-                                        "type": "string",
-                                        "description": (
-                                            "Plan de relais Markdown à haut SNR transmis au niveau cible. DOIT structurer : "
-                                            "1) Objectif, 2) Analyse de l'état courant, 3) Amorce de stratégie, 4) Contraintes repérées."
-                                        ),
-                                    },
-                                    "raison": {
-                                        "type": "string",
-                                        "description": "Justification synthétique du changement de niveau cognitif.",
-                                    },
-                                },
-                                "required": ["niveau_requis", "plan_de_transfert"],
-                            },
                         }
-                        if not tools:
-                            tools = [{"functionDeclarations": []}]
-                        decl_key = "functionDeclarations" if "functionDeclarations" in tools[0] else "function_declarations"
-                        tools[0][decl_key].append(escalation_tool)
+                    if expose_thinking:
+                        props_ncl["thinking"] = {
+                            "type": "string",
+                            "enum": ["default", "boost"] if menu_escalade else ["boost"],
+                            "description": (
+                                "Effort de réflexion pour le tour Utilisateur courant uniquement "
+                                "('default' = effort nominal ; 'boost' = +1 cran d'effort, coût et latence accrus, "
+                                "réservé aux délibérations denses, larges ou critiques)."
+                            ),
+                        }
+                    props_ncl["transition_plan"] = {
+                        "type": "string",
+                        "description": (
+                            "Plan de relais Markdown à haut SNR transmis à l'étape cognitive suivante. "
+                            "DOIT structurer : 1) Objectif, 2) État courant et acquis, "
+                            "3) Stratégie d'action immédiate, 4) Contraintes."
+                        ),
+                    }
+
+                    if menu_escalade and not can_boost_current:
+                        req_fields = ["target_model", "transition_plan"]
+                    elif menu_escalade and can_boost_current:
+                        req_fields = ["transition_plan"]
+                    else:
+                        req_fields = ["thinking", "transition_plan"]
+
+                    escalation_tool = {
+                        "name": ECHO_COGNITIVE_TOOL_NAME,
+                        "description": desc_ncl,
+                        "parameters": {
+                            "type": "object",
+                            "properties": props_ncl,
+                            "required": req_fields,
+                        },
+                    }
+                    if not tools:
+                        tools = [{"functionDeclarations": []}]
+                    decl_key = "functionDeclarations" if "functionDeclarations" in tools[0] else "function_declarations"
+                    tools[0][decl_key].append(escalation_tool)
 
                 if tools:
                     payload["tools"] = tools
@@ -1460,29 +1627,68 @@ class Pipe:
 
                 if orch.logger:
                     orch.logger.log("google_request", payload, metadata={"cascade_attempt": cascade_attempt, "model": target_model})
-                proc = StreamProcessor(orch.user_data_manager, chat_id, events, logger=orch.logger)
+                proc = StreamProcessor(orch.user_data_manager, chat_id, events, logger=orch.logger, lang=lang)
 
                 # Tentative d'appel au moteur Gemini
+                stream_kwargs: Dict[str, Any] = {
+                    "target_model": target_model,
+                    "payload": payload,
+                    "user_id": __user__["id"],
+                    "events": events,
+                    "chat_id": chat_id,
+                    "enable_paid_credits": user_valves.ENABLE_PAID_CREDITS,
+                }
+
+                def _on_stream_retry() -> None:
+                    nonlocal needs_reasoning_sep
+                    proc.reset()
+                    needs_reasoning_sep = reasoning_open_in_stream
+
+                try:
+                    stream_sig = inspect.signature(EchoGeminiClient.stream)
+                    has_var_kw = any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in stream_sig.parameters.values()
+                    )
+                    if "lang" in stream_sig.parameters or has_var_kw:
+                        stream_kwargs["lang"] = lang
+                    if "on_retry" in stream_sig.parameters or has_var_kw:
+                        stream_kwargs["on_retry"] = _on_stream_retry
+                    if "is_committed" in stream_sig.parameters or has_var_kw:
+                        stream_kwargs["is_committed"] = lambda: bool(proc.accumulated_text)
+                except (TypeError, ValueError):
+                    pass
+
                 try:
                     # Appel au client factorisé (Agnostique)
-                    async for chunk in EchoGeminiClient.stream(
-                        target_model=target_model,
-                        payload=payload,
-                        user_id=__user__["id"],
-                        events=events,
-                        process_callback=proc.process,
-                        chat_id=chat_id,
-                        enable_paid_credits=user_valves.ENABLE_PAID_CREDITS,
-                    ):
+                    async for chunk in proc.consume(EchoGeminiClient.stream(**stream_kwargs)):
                         # On ne yield le texte que si aucune escalade n'est en cours (Gateway Pattern)
-                        if isinstance(chunk, dict) or not proc.escalation_requested:
+                        if isinstance(chunk, dict):
+                            choices = chunk.get("choices")
+                            delta = (
+                                choices[0].get("delta")
+                                if isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                                else None
+                            )
+                            if isinstance(delta, dict) and delta.get("reasoning_content"):
+                                if needs_reasoning_sep:
+                                    yield {"choices": [{"index": 0, "delta": {"reasoning_content": "\n\n---\n\n"}}]}
+                                    needs_reasoning_sep = False
+                                reasoning_open_in_stream = True
+                            yield chunk
+                        elif not proc.escalation_requested:
+                            if chunk:
+                                reasoning_open_in_stream = False
+                                needs_reasoning_sep = False
                             yield chunk
                 except Exception as e:
                     log.error(f"[PipeEngine] Erreur API lors de l'appel Gemini: {e}")
                     # Payload rejeté (400) : le contexte est invalide pour TOUS les modèles.
                     # Une cascade ne peut pas corriger l'erreur et masquerait la cause réelle.
                     if isinstance(e, FatalAPIError):
-                        yield f"❌ Requête rejetée par l'API (400, payload invalide), sans cascade. ({str(e)})"
+                        yield echo_i18n.t(
+                            "echo.pipe.fatal_api_400", lang, error=str(e)
+                        )
                         break
                     # GESTION DES ÉCHECS TECHNIQUES — CASCADE DESCENDANTE
                     if is_auto and cascade_attempt < max_cascade_attempts:
@@ -1493,8 +1699,24 @@ class Pipe:
                             failed_models_this_turn.add(prev_model)
                             is_fallback_cascade = True
 
-                            await events.status(f"⚡ {prev_model} indisponible → cascade vers {target_model}")
-                            await events.toast(f"⚡ Cascade : {prev_model} → {target_model} (erreur: {str(e)[:80]})", "warning")
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.pipe.cascade_status",
+                                    lang,
+                                    prev_model=prev_model,
+                                    target_model=target_model,
+                                )
+                            )
+                            await events.toast(
+                                echo_i18n.t(
+                                    "echo.pipe.cascade_toast",
+                                    lang,
+                                    prev_model=prev_model,
+                                    target_model=target_model,
+                                    error=str(e)[:80],
+                                ),
+                                "warning",
+                            )
 
                             # Inscription de la directive épurée (drainée au début du tour suivant)
                             from echo_aec import EchoAEC
@@ -1510,11 +1732,19 @@ class Pipe:
                             # Plus de modèle inférieur → échec terminal
                             resume_time = datetime.now().astimezone() + timedelta(minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN)
                             time_str = resume_time.strftime("%H:%M:%S")
-                            yield f"❌ Cascade épuisée : tous les modèles sont indisponibles. Reprise estimée dans {ECHO_ENDPOINT_LOCK_TIMEOUT_MIN} min (vers {time_str}). ({str(e)})"
+                            yield echo_i18n.t(
+                                "echo.pipe.cascade_exhausted",
+                                lang,
+                                minutes=ECHO_ENDPOINT_LOCK_TIMEOUT_MIN,
+                                time_str=time_str,
+                                error=str(e),
+                            )
                             break
                         continue
                     else:
-                        yield f"❌ Erreur critique lors de la communication API : {str(e)}"
+                        yield echo_i18n.t(
+                            "echo.pipe.api_critical_error", lang, error=str(e)
+                        )
                         break
 
                 # --- [NOUVEAU] ACCUMULATION DES TOKENS (SOUVERAINETÉ) ---
@@ -1531,66 +1761,185 @@ class Pipe:
                     )
 
                 # --- [NOUVEAU] GESTION DE LA CASCADE ---
-                if is_auto and proc.escalation_requested:
+                if (is_auto or is_thinking_auto) and proc.escalation_requested:
                     req = proc.escalation_requested
-                    target_req = req.get("niveau_requis")
+                    target_req = req.get("target_model")
+                    raw_thinking = req.get("thinking")
+                    thinking_req = str(raw_thinking).strip().lower() if raw_thinking is not None else "default"
 
-                    # Mapping explicite pour gérer la montée ET la redescente
-                    new_target = get_model_identity(target_req)
-
-                    if not new_target or new_target == "UNKNOWN":
+                    def _append_ncl_error(
+                        error_code: str,
+                        text_msg: str,
+                        model_requested: Optional[str] = None,
+                        warning: Optional[str] = None,
+                    ) -> None:
                         sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                        valid_choices = ", ".join(allowed_for_policy)
-                        # Signalement d'erreur de paramètre au modèle actuel
+                        err_status: Dict[str, Any] = {
+                            "status": "error",
+                            "error_code": error_code,
+                            "model_used": target_model,
+                        }
+                        if model_requested is not None:
+                            err_status["model_requested"] = model_requested
+                        if warning is not None:
+                            err_status["warning"] = warning
+                        wrapped = wrap_tool_output(text=text_msg, status=err_status, skip_truncation=True)
                         context.append({
                             "role": "model",
-                            "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
+                            "parts": [{"functionCall": {"name": ECHO_COGNITIVE_TOOL_NAME, "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
                         })
                         context.append({
                             "role": "user",
-                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "message": f"ERREUR : Niveau '{target_req}' inconnu. Le Modèle DOIT choisir parmi {valid_choices}."}, "id": sys_tc_id}}]
+                            "parts": list(unbox_tool_output(
+                                ECHO_COGNITIVE_TOOL_NAME,
+                                wrapped,
+                                model_id=target_model,
+                                model_origin=orch.model_origin,
+                                call_id=sys_tc_id,
+                            )),
                         })
+
+                    if thinking_req not in ("default", "boost"):
+                        _append_ncl_error(
+                            "invalid_thinking",
+                            f"ERREUR : Effort '{raw_thinking}' inconnu. Choisir 'default' ou 'boost'.",
+                        )
                         continue
 
-                    # Vérification des droits (Valve)
-                    if new_target not in allowed_for_policy:
-                        await events.status(f"⚠️  Transfert vers {new_target} refusé (Plafond {selected_model}).")
-                        sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                        # Signalement de refus au modèle actuel
-                        context.append({
-                            "role": "model",
-                            "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
-                        })
-                        context.append({
-                            "role": "user",
-                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": target_req, "model_used": target_model, "warning": f"{target_req} unavailable (policy)", "message": f"Transfert vers {target_req} refusé. Le Modèle DOIT traiter la requête avec {target_model}."}, "id": sys_tc_id}}]
-                        })
-                        continue  # On reboucle avec le MÊME target_model
-
-                    if new_target == target_model:
-                        sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                        await events.status(f"⚠️ï¸  Auto-transfert annulé ({target_req}).")
-                        context.append({
-                            "role": "model",
-                            "parts": [{"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}, "thoughtSignature": proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION}]
-                        })
-                        context.append({
-                            "role": "user",
-                            "parts": [{"functionResponse": {"name": "new_cognitive_level", "response": {"status": "error", "model_requested": target_req, "model_used": target_model, "warning": "Déjà sur le modèle", "message": f"ERREUR : Le système est déjà sur le modèle {target_req}. Le Modèle DOIT poursuivre sa tâche."}, "id": sys_tc_id}}]
-                        })
+                    if thinking_req == "boost" and not is_thinking_auto:
+                        _append_ncl_error(
+                            "boost_unavailable",
+                            f"Boost Thinking indisponible (politique active : {user_valves.THINKING_POLICY}). Le Modèle DOIT traiter la requête avec {target_model}.",
+                        )
                         continue
 
-                    await events.status(f"🚀 Transfert cognitif vers {_get_ui_display(new_target)}...")
+                    if not target_req or not str(target_req).strip():
+                        new_target = target_model
+                        effective_target_req = target_model
+                    else:
+                        # Mapping explicite pour gérer la montée ET la redescente
+                        new_target = get_model_identity(target_req)
+                        effective_target_req = target_req
+
+                        if not new_target or new_target == "UNKNOWN":
+                            valid_choices = ", ".join(allowed_for_policy)
+                            _append_ncl_error(
+                                "unknown_model",
+                                f"ERREUR : Niveau '{target_req}' inconnu. Le Modèle DOIT choisir parmi {valid_choices}.",
+                                model_requested=str(target_req),
+                            )
+                            continue
+
+                        if not is_auto and new_target != target_model:
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.pipe.transfer_refused_manual",
+                                    lang,
+                                    model=new_target,
+                                )
+                            )
+                            _append_ncl_error(
+                                "manual_mode_locked",
+                                f"Mode MANUAL actif sur {target_model} : changement de modèle refusé.",
+                                model_requested=str(target_req),
+                                warning="Mode MANUAL",
+                            )
+                            continue
+
+                        # Vérification des droits (Valve)
+                        if new_target not in allowed_for_policy:
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.pipe.transfer_refused_ceiling",
+                                    lang,
+                                    model=new_target,
+                                    ceiling=selected_model,
+                                )
+                            )
+                            _append_ncl_error(
+                                "model_unavailable_policy",
+                                f"Transfert vers {target_req} refusé. Le Modèle DOIT traiter la requête avec {target_model}.",
+                                model_requested=str(target_req),
+                                warning=f"{target_req} unavailable (policy)",
+                            )
+                            continue  # On reboucle avec le MÊME target_model
+
+                    new_boost = bool(thinking_req == "boost" and is_thinking_auto and can_auto_boost_thinking(new_target))
+
+                    if new_target == target_model and (new_boost == turn_thinking_boost or not new_boost):
+                        is_boost_at_max = bool(
+                            thinking_req == "boost" and not can_auto_boost_thinking(target_model)
+                        )
+                        is_manual_downscale = bool(turn_thinking_boost and not new_boost)
+                        if is_boost_at_max:
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.pipe.self_transfer_cancelled",
+                                    lang,
+                                    model=effective_target_req,
+                                )
+                            )
+                            _append_ncl_error(
+                                "boost_at_max",
+                                f"ERREUR : {target_model} fonctionne déjà à son effort de réflexion maximal. Le Modèle DOIT spécifier un target_model supérieur ou poursuivre sa tâche.",
+                                model_requested=effective_target_req,
+                                warning="Effort déjà maximal",
+                            )
+                            continue
+                        await events.status(
+                            echo_i18n.t(
+                                "echo.pipe.downscale_refused",
+                                lang,
+                                model=target_model,
+                            )
+                            if is_manual_downscale
+                            else echo_i18n.t(
+                                "echo.pipe.self_transfer_cancelled",
+                                lang,
+                                model=effective_target_req,
+                            )
+                        )
+                        err_msg = (
+                            f"ERREUR : Le retour au niveau nominal sur {target_model} est automatique au tour Utilisateur suivant. Le Modèle DOIT poursuivre sa tâche sans appeler `{ECHO_COGNITIVE_TOOL_NAME}`."
+                            if is_manual_downscale else
+                            f"ERREUR : Le système est déjà sur {target_model} au même niveau d'effort. Le Modèle DOIT poursuivre sa tâche."
+                        )
+                        _append_ncl_error(
+                            "manual_downscale_forbidden" if is_manual_downscale else "already_at_target",
+                            err_msg,
+                            model_requested=effective_target_req,
+                            warning="Déjà au niveau demandé",
+                        )
+                        continue
+
+                    is_same_model = (new_target == target_model)
+                    if is_same_model:
+                        await events.status(
+                            echo_i18n.t(
+                                "echo.pipe.instant_boost_thinking",
+                                lang,
+                                display=_get_ui_display(new_target, boost=new_boost),
+                            )
+                        )
+                    else:
+                        await events.status(
+                            echo_i18n.t(
+                                "echo.pipe.cognitive_transfer",
+                                lang,
+                                display=_get_ui_display(new_target, boost=new_boost),
+                            )
+                        )
 
                     if proc.captured_sig:
-                        orch.user_data_manager.save_call_bridge(f"esc-{secrets.token_hex(4)}", proc.captured_sig, "new_cognitive_level", req, message_id=suture_msg_id)
+                        orch.user_data_manager.save_call_bridge(f"esc-{secrets.token_hex(4)}", proc.captured_sig, ECHO_COGNITIVE_TOOL_NAME, req, message_id=suture_msg_id)
 
-                    plan_md = req.get("plan_de_transfert", "Exécution du relais.")
+                    plan_md = req.get("transition_plan", "Exécution du relais.")
 
-                    # 1. Mutation Chirurgicale de l'identité dans le contexte
-                    orch._mutate_context_identity(context, new_target, target_model)
-                    # Mise à jour du Verrou de Tour : l'ancien modèle devient l'origine scellée pour la suite du tour
-                    orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", target_model)
+                    if not is_same_model:
+                        # 1. Mutation Chirurgicale de l'identité dans le contexte (uniquement si changement de modèle)
+                        orch._mutate_context_identity(context, new_target, target_model)
+                        # Mise à jour du Verrou de Tour : l'ancien modèle devient l'origine scellée pour la suite du tour
+                        orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", target_model)
 
                     # 2. Suture Sémantique (Relais Protocolé avec réinjection signée du texte précédent)
                     sig_to_apply = proc.captured_sig or MAGIC_KEY_SKIP_VALIDATION
@@ -1599,7 +1948,7 @@ class Pipe:
                         model_parts.append({"text": proc.accumulated_text})
 
                     sys_tc_id = f"echo-sys-{secrets.token_hex(4)}"
-                    model_parts.append({"functionCall": {"name": "new_cognitive_level", "args": req, "id": sys_tc_id}})
+                    model_parts.append({"functionCall": {"name": ECHO_COGNITIVE_TOOL_NAME, "args": req, "id": sys_tc_id}})
 
                     # Récupération des appels parallèles orphelins
                     if proc.accumulated_calls:
@@ -1618,30 +1967,49 @@ class Pipe:
                     model_msg = {"role": "model", "parts": model_parts}
                     cascade_history.append(model_msg)
 
-                    # Structure status alignée sur wrap_tool_output (KEYs uniquement)
+                    # Structure status alignée sur wrap_tool_output + unbox_tool_output
                     escalation_status = {
                         "status": "success",
-                        "model_requested": target_req,
-                        "model_used": target_req,  # À ce stade l'escalade est approuvée (clamping fait en amont)
+                        "model_requested": effective_target_req,
+                        "model_used": new_target,
+                        "thinking": "boost" if new_boost else "default",
+                        "plan": plan_md,
                     }
-                    msg = f"Transfert effectué vers {target_req}."
+                    if is_same_model:
+                        msg = f"Boost Thinking activé sur {new_target} pour ce tour."
+                    elif new_boost:
+                        msg = f"Transfert effectué vers {new_target} (avec Boost Thinking)."
+                    elif thinking_req == "boost":
+                        msg = f"Transfert effectué vers {new_target} (effort déjà maximal ; boost sans effet)."
+                    else:
+                        msg = f"Transfert effectué vers {new_target}."
                     if proc.accumulated_text and proc.accumulated_text.strip():
                         msg += (
                             " Le préambule textuel précédent a déjà été affiché à l'Utilisateur : "
                             "Le Modèle DOIT poursuivre directement le traitement de la requête sans répéter les salutations ni l'annonce de transition."
                         )
-                    user_resp_parts = [{"functionResponse": {"name": "new_cognitive_level", "response": {**escalation_status, "message": msg, "plan": plan_md}, "id": sys_tc_id}}]
+                    user_resp_parts = list(unbox_tool_output(
+                        ECHO_COGNITIVE_TOOL_NAME,
+                        wrap_tool_output(text=msg, status=escalation_status, skip_truncation=True),
+                        model_id=new_target,
+                        model_origin=target_model,
+                        call_id=sys_tc_id,
+                    ))
 
                     # Annulation formelle des appels parallèles orphelins pour préserver le schéma strict
                     if proc.accumulated_calls:
                         for c in proc.accumulated_calls:
-                            cancel_resp = {
-                                "name": c["name"],
-                                "response": {"status": "error", "message": "Exécution annulée (Adaptation cognitive prioritaire). Le Modèle DOIT relancer cet outil."},
-                            }
-                            if "id" in c:
-                                cancel_resp["id"] = c["id"]
-                            user_resp_parts.append({"functionResponse": cancel_resp})
+                            user_resp_parts.extend(unbox_tool_output(
+                                c["name"],
+                                wrap_tool_output(
+                                    text="Exécution annulée (Adaptation cognitive prioritaire). Le Modèle DOIT relancer cet outil.",
+                                    status={"status": "error", "error_code": "cognitive_transition_priority"},
+                                    skip_truncation=True,
+                                ),
+                                model_id=new_target,
+                                model_origin=target_model,
+                                call_id=c.get("id"),
+                            ))
 
                     user_msg = {"role": "user", "parts": user_resp_parts}
                     cascade_history.append(user_msg)
@@ -1653,6 +2021,8 @@ class Pipe:
                     orch.user_data_manager.save_session_setting("last_model_id", target_model)
                     applied_model = new_target
                     is_fallback_cascade = False
+                    turn_thinking_boost = new_boost
+                    orch.user_data_manager.state_manager.save_session_setting("turn_thinking_boost", "1" if new_boost else "0")
                     continue
                 else:
                     # [NOUVEAU] INDEXATION FINALE (SUTURE)
@@ -1680,16 +2050,34 @@ class Pipe:
                         if proc.is_generating_tool:
                             # Cas 1 : L'interruption a eu lieu durant la structuration JSON d'un appel de fonction.
                             # Le payload partiel est rejeté par le StreamProcessor. On injecte une directive punitive pour forcer la concision.
-                            await events.status("⚠️ Appel d'outil tronqué (MAX_TOKENS). Reprise et correction...")
-                            await events.toast("Appel d'outil trop volumineux : Reprise automatique de la génération.", "warning")
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.pipe.tool_truncated_status", lang
+                                )
+                            )
+                            await events.toast(
+                                echo_i18n.t(
+                                    "echo.pipe.tool_truncated_toast", lang
+                                ),
+                                "warning",
+                            )
                             texte_outil = "Erreur : L'appel d'outil précédent a échoué car les arguments étaient trop volumineux (limite MAX_TOKENS atteinte). Le Modèle DOIT relancer l'outil avec des paramètres strictement plus concis ou expliquer la situation."
                             xml_outil = f'<artifact id="AEC_directive" source="Système">\\n{texte_outil}\\n</artifact>'
                             user_resp_parts = [{"text": xml_outil}]
                         else:
                             # Cas 2 : L'interruption a eu lieu sur du texte brut.
                             # Le texte existant a déjà été indexé. On injecte une directive de continuation pure.
-                            await events.status("🔄 Reprise automatique de la génération (MAX_TOKENS)...")
-                            await events.toast("Limite de contexte (MAX_TOKENS) atteinte : Reprise automatique.", "info")
+                            await events.status(
+                                echo_i18n.t(
+                                    "echo.pipe.auto_continue_status", lang
+                                )
+                            )
+                            await events.toast(
+                                echo_i18n.t(
+                                    "echo.pipe.auto_continue_toast", lang
+                                ),
+                                "info",
+                            )
                             texte_gene = "Erreur : La génération a été interrompue car la limite de tokens (MAX_TOKENS) a été atteinte. Le Modèle DOIT poursuivre la génération du texte à partir du point de troncature exact, sans introduction."
                             xml_gene = f'<artifact id="AEC_directive" source="Système">\\n{texte_gene}\\n</artifact>'
                             user_resp_parts = [{"text": xml_gene}]

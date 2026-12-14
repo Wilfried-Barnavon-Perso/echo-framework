@@ -4,17 +4,17 @@
 """
 ================================================================================
 MODULE : ECHO USER MANAGER - DATA EXPORT SERVICE (TAR.XZ)
-VERSION : 6.35.5.1
+VERSION : 6.37.0.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation des étapes et messages de progression d'export utilisateur.
 # 6.35.5.1: Export RGPD chat_message étendu aux chats possédés avec décodage JSON complet des colonnes message.
 # 5.237.20.1: Décodage JSON natif de full_parts_json (message_shadows) et content_json (cognitive_threads) dans dump_sqlite_db_to_json.
 # 5.237.5.1: Sanctuarisation de l'archive pendant le téléchargement (is_downloading),
 #            purge conditionnée au succès strict à 100% et exposition de expires_at.
 # 5.237.2.2: Priorité système minimale (nice 19, ionice idle c3, XZ_OPT="-T2 -1", IDLE_PRIORITY_CLASS) et régulation I/O.
-# 5.237.2.1: Pipeline d'export asynchrone avec suivi de progression temps réel (0-100%), TTL de rétention (15 min) et annulation.
 
 from contextlib import closing
 import datetime
@@ -35,6 +35,8 @@ from core.config import (
     HAS_HTTPX,
     QDRANT_URL,
     WEBUI_DB_PATH,
+    echo_t as t,
+    get_portal_lang,
     httpx,
     sanitize_echo_id,
 )
@@ -95,8 +97,9 @@ def cleanup_expired_export_jobs():
                     pass
 
 
-def get_user_export_status(user_key: str) -> dict:
+def get_user_export_status(user_key: str, lang: str | None = None) -> dict:
     """Retourne l'état courant de l'export d'un utilisateur pour le polling JS."""
+    eff_lang = lang or get_portal_lang()
     cleanup_expired_export_jobs()
     key = str(user_key or "anonymous").strip().lower()
     with _EXPORT_JOBS_LOCK:
@@ -106,7 +109,7 @@ def get_user_export_status(user_key: str) -> dict:
                 "is_running": False,
                 "ready": False,
                 "percent": 0.0,
-                "step": "Prêt",
+                "step": t("echo.portal.user.export.step_ready", eff_lang),
                 "filename": None,
                 "size_fmt": None,
                 "error": None,
@@ -155,18 +158,20 @@ def start_user_export_job(
     user_id: str | None,
     email: str,
     display_name: str,
+    lang: str | None = None,
 ) -> dict:
     """Déclenche la préparation asynchrone de l'archive .tar.xz dans un thread d'arrière-plan."""
+    eff_lang = lang or get_portal_lang()
     cleanup_expired_export_jobs()
     key = str(user_id or email).strip().lower()
 
     with _EXPORT_JOBS_LOCK:
         existing = _EXPORT_JOBS.get(key)
         if existing and existing.get("is_running"):
-            return get_user_export_status(key)
+            return get_user_export_status(key, lang=eff_lang)
 
         if existing and existing.get("ready") and existing.get("archive_path") and os.path.isfile(existing["archive_path"]):
-            return get_user_export_status(key)
+            return get_user_export_status(key, lang=eff_lang)
 
         stop_event = threading.Event()
         _EXPORT_STOP_EVENTS[key] = stop_event
@@ -175,7 +180,7 @@ def start_user_export_job(
             "is_downloading": False,
             "ready": False,
             "percent": 2.0,
-            "step": "Initialisation de l'exportation...",
+            "step": t("echo.portal.user.export.step_init", eff_lang),
             "archive_path": None,
             "filename": None,
             "tmp_dir": None,
@@ -208,6 +213,7 @@ def start_user_export_job(
                     progress_cb=_progress_cb,
                     stop_event=stop_event,
                     user_key=key,
+                    lang=eff_lang,
                 )
                 if stop_event.is_set():
                     shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -222,7 +228,7 @@ def start_user_export_job(
                         "is_downloading": False,
                         "ready": True,
                         "percent": 100.0,
-                        "step": "Archive prête pour le téléchargement !",
+                        "step": t("echo.portal.user.export.step_archive_ready", eff_lang),
                         "archive_path": arch_path,
                         "filename": dl_name,
                         "tmp_dir": tmp_dir,
@@ -239,7 +245,7 @@ def start_user_export_job(
                         "is_downloading": False,
                         "ready": False,
                         "percent": 0.0,
-                        "step": "Échec de l'exportation",
+                        "step": t("echo.portal.user.export.step_failed", eff_lang),
                         "error": str(e),
                         "created_at": time.time(),
                         "expires_at": time.time() + 60,
@@ -251,7 +257,7 @@ def start_user_export_job(
 
     th = threading.Thread(target=_worker, name=f"export_{key[:12]}", daemon=True)
     th.start()
-    return get_user_export_status(key)
+    return get_user_export_status(key, lang=eff_lang)
 
 
 def count_user_qdrant_points(user_id: str | None) -> dict:
@@ -493,8 +499,10 @@ def _copy_user_domain_tree(
     progress_cb=None,
     base_pct: float = 10.0,
     span_pct: float = 25.0,
+    lang: str | None = None,
 ) -> dict:
     """Copie l'arbre du domaine utilisateur (/users/<uid>) avec dumps JSON des bases SQLite et suivi de progression."""
+    eff_lang = lang or get_portal_lang()
     summary = {"files_copied": 0, "bytes_copied": 0, "sessions_exported": 0}
     if not src_user_dir or not os.path.isdir(src_user_dir):
         return summary
@@ -550,7 +558,12 @@ def _copy_user_domain_tree(
                     curr_pct = base_pct + (sub_ratio * span_pct)
                     progress_cb(
                         curr_pct,
-                        f"Copie des fichiers personnels ({summary['files_copied']} fichiers - {_format_bytes(summary['bytes_copied'])})...",
+                        t(
+                            "echo.portal.user.export.step_copy_files",
+                            eff_lang,
+                            count=summary["files_copied"],
+                            size=_format_bytes(summary["bytes_copied"]),
+                        ),
                     )
 
                 # Régulation I/O : micro-pause tous les 10 Mo pour céder les accès disque à la production
@@ -569,14 +582,16 @@ def build_user_export_archive(
     progress_cb=None,
     stop_event=None,
     user_key: str | None = None,
+    lang: str | None = None,
 ) -> tuple[str, str, str]:
     """
     Construit l'archive .tar.xz complète des données de l'utilisateur (Open WebUI + Qdrant JSON)
     avec suivi de progression temps réel et prise en charge de l'interruption (stop_event).
     Retourne (archive_path, download_filename, tmp_dir).
     """
+    eff_lang = lang or get_portal_lang()
     if stop_event and stop_event.is_set():
-        raise RuntimeError("Export annulé par l'utilisateur")
+        raise RuntimeError(t("echo.portal.user.export.err_cancelled", eff_lang))
 
     safe_key = sanitize_echo_id(user_id or email.split("@")[0], fallback="user")
     ts_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -594,11 +609,11 @@ def build_user_export_archive(
 
     # 1. Export JSON des enregistrements Open WebUI (webui.db)
     if progress_cb:
-        progress_cb(5.0, "Export JSON du profil et historique des conversations (webui.db)...")
+        progress_cb(5.0, t("echo.portal.user.export.step_webui_json", eff_lang))
 
     if stop_event and stop_event.is_set():
         shutil.rmtree(tmp_dir, ignore_errors=True)
-        raise RuntimeError("Export annulé par l'utilisateur")
+        raise RuntimeError(t("echo.portal.user.export.err_cancelled", eff_lang))
 
     webui_records = export_webui_user_records(user_id, email)
     resolved_uid = webui_records.get("user_id") or user_id
@@ -607,11 +622,11 @@ def build_user_export_archive(
 
     # 2. Copie du domaine de données utilisateur (/app/backend/data/users/<user_id>) + dumps SQLite JSON
     if progress_cb:
-        progress_cb(10.0, "Analyse et copie des données du domaine utilisateur...")
+        progress_cb(10.0, t("echo.portal.user.export.step_user_domain", eff_lang))
 
     if stop_event and stop_event.is_set():
         shutil.rmtree(tmp_dir, ignore_errors=True)
-        raise RuntimeError("Export annulé par l'utilisateur")
+        raise RuntimeError(t("echo.portal.user.export.err_cancelled", eff_lang))
 
     domain_summary = {"files_copied": 0, "bytes_copied": 0, "sessions_exported": 0}
     if resolved_uid:
@@ -622,15 +637,16 @@ def build_user_export_archive(
             progress_cb=progress_cb,
             base_pct=10.0,
             span_pct=25.0,
+            lang=eff_lang,
         )
 
     # 3. Export JSON des collections Qdrant (echo_meta_artifacts & echo_session_rag)
     if progress_cb:
-        progress_cb(35.0, "Exportation des souvenirs et segments vectoriels Qdrant...")
+        progress_cb(35.0, t("echo.portal.user.export.step_qdrant", eff_lang))
 
     if stop_event and stop_event.is_set():
         shutil.rmtree(tmp_dir, ignore_errors=True)
-        raise RuntimeError("Export annulé par l'utilisateur")
+        raise RuntimeError(t("echo.portal.user.export.err_cancelled", eff_lang))
 
     meta_points = scroll_user_qdrant_collection(COLLECTION_META_ARTIFACTS, resolved_uid)
     rag_points = scroll_user_qdrant_collection(COLLECTION_SESSION_RAG, resolved_uid)
@@ -662,7 +678,10 @@ def build_user_export_archive(
         )
 
     if progress_cb:
-        progress_cb(43.0, f"Export Qdrant terminé ({len(meta_points) + len(rag_points)} points).")
+        progress_cb(
+            43.0,
+            t("echo.portal.user.export.step_qdrant_done", eff_lang, count=len(meta_points) + len(rag_points)),
+        )
 
     # 4. Manifeste de l'archive
     manifest = {
@@ -692,7 +711,7 @@ def build_user_export_archive(
     tar_used = False
 
     if progress_cb:
-        progress_cb(45.0, "Démarrage de la compression de l'archive tar.xz...")
+        progress_cb(45.0, t("echo.portal.user.export.step_compress_start", eff_lang))
 
     if os.name != "nt" and shutil.which("tar"):
         try:
@@ -730,7 +749,7 @@ def build_user_export_archive(
                     except Exception:
                         pass
                     shutil.rmtree(tmp_dir, ignore_errors=True)
-                    raise RuntimeError("Export annulé par l'utilisateur")
+                    raise RuntimeError(t("echo.portal.user.export.err_cancelled", eff_lang))
 
                 cur_sz = os.path.getsize(archive_path) if os.path.isfile(archive_path) else 0
                 cur_sz_fmt = _format_bytes(cur_sz)
@@ -757,13 +776,20 @@ def build_user_export_archive(
                 if progress_cb:
                     progress_cb(
                         overall_pct,
-                        f"Compression tar.xz en cours... {tar_pct:.0f}% (Archive : {cur_sz_fmt})",
+                        t(
+                            "echo.portal.user.export.step_compressing",
+                            eff_lang,
+                            pct=f"{tar_pct:.0f}",
+                            size=cur_sz_fmt,
+                        ),
                     )
                 time.sleep(1.0)
 
             if proc.returncode != 0:
                 err_msg = (proc.stderr.read() if proc.stderr else "").strip()[:200]
-                raise RuntimeError(f"Échec de la commande tar (code {proc.returncode}): {err_msg}")
+                raise RuntimeError(
+                    t("echo.portal.user.export.err_tar", eff_lang, code=proc.returncode, err=err_msg)
+                )
             tar_used = True
         except RuntimeError:
             raise
@@ -776,21 +802,33 @@ def build_user_export_archive(
 
     if not tar_used or not os.path.isfile(archive_path):
         if progress_cb:
-            progress_cb(60.0, "Compression de l'archive tar.xz en cours...")
+            progress_cb(60.0, t("echo.portal.user.export.step_compressing_fallback", eff_lang))
         with tarfile.open(archive_path, mode="w:xz") as tf:
             items = os.listdir(staging_dir)
             for idx, item in enumerate(items):
                 if stop_event and stop_event.is_set():
                     shutil.rmtree(tmp_dir, ignore_errors=True)
-                    raise RuntimeError("Export annulé par l'utilisateur")
+                    raise RuntimeError(t("echo.portal.user.export.err_cancelled", eff_lang))
                 tf.add(os.path.join(staging_dir, item), arcname=item)
                 if progress_cb:
                     p = 45.0 + ((idx + 1) / max(1, len(items))) * 50.0
-                    progress_cb(p, f"Compression {item}... ({idx + 1}/{len(items)})")
+                    progress_cb(
+                        p,
+                        t(
+                            "echo.portal.user.export.step_compress_item",
+                            eff_lang,
+                            item=item,
+                            idx=idx + 1,
+                            total=len(items),
+                        ),
+                    )
 
     if progress_cb:
         final_sz = os.path.getsize(archive_path) if os.path.isfile(archive_path) else 0
-        progress_cb(98.0, f"Archive compressée ({_format_bytes(final_sz)}). Finalisation...")
+        progress_cb(
+            98.0,
+            t("echo.portal.user.export.step_finalizing", eff_lang, size=_format_bytes(final_sz)),
+        )
 
     shutil.rmtree(staging_dir, ignore_errors=True)
     return archive_path, download_filename, tmp_dir

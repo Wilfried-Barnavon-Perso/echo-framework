@@ -3,16 +3,16 @@
 """
 title: ECHO N8N Orchestrator
 author: ECHO
-version: 6.31.0.1
+version: 6.43.14.1
 description: Outil agentique de cycle de vie et d'exécution N8N (Phase 2 & 3). Refactorisation institutionnelle et N8N Grapher.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.14.1: Bascule des appels internes echo-n8n-worker sur get_internal_http_client() (appels externes api.n8n.io inchangés).
+# 6.37.0.1: Internationalisation echo_i18n des statuts delegate_to_n8n_grapher.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) sur les 5 outils N8N.
 # 6.26.12.1: Orientation MPSI mise à jour vers 'Espace de travail → Coffre & Identité' dans _check_secrets.
 # 6.26.5.1: Guidance MPSI vers Coffre & Identité dans _check_secrets et prise en charge api_key dans _extract_raw_n8n_secret.
-# 6.24.2.1: Priorité execution_failed sur payload_too_large en run_oneshot(sync=True) avec troncature Head+Tail UTF-8 (_truncate_sync_error_logs).
-# 6.24.1.1: Ajout de manage_n8n_workflow(action="stop", execution_id=...) non-destructif et normalisation intégrale des retours d'erreur via _n8n_error et wrap_tool_output.
 
 import sys
 import asyncio
@@ -27,6 +27,8 @@ sys.path.append("/app/backend/echo_libs")
 from echo_state_manager import EchoStateManager
 from echo_core import echo_tool, wrap_tool_output
 from echo_events import EchoEvents
+from echo_http import get_internal_http_client
+import echo_i18n
 from echo_constants import (
     ECHO_N8N_WORKER_URL,
     ECHO_SUBAGENT_CHECKPOINT_TURNS,
@@ -345,17 +347,18 @@ class Tools:
                     daemon_n8n_id = str(wf_res["status"]).replace("deployed_as_", "").strip() or None
 
             try:
-                async with httpx.AsyncClient(timeout=20.0) as client:
-                    resp = await client.post(
-                        f"{ECHO_N8N_WORKER_URL}/stop",
-                        json={
-                            "user_id": uid,
-                            "chat_id": cid,
-                            "n8n_workflow_id": wf_id_clean or None,
-                            "execution_id": exec_id_clean or None,
-                            "daemon_n8n_id": daemon_n8n_id,
-                        },
-                    )
+                client = get_internal_http_client()
+                resp = await client.post(
+                    f"{ECHO_N8N_WORKER_URL}/stop",
+                    json={
+                        "user_id": uid,
+                        "chat_id": cid,
+                        "n8n_workflow_id": wf_id_clean or None,
+                        "execution_id": exec_id_clean or None,
+                        "daemon_n8n_id": daemon_n8n_id,
+                    },
+                    timeout=20.0,
+                )
                 if resp.status_code != 200:
                     return self._n8n_error(
                         f"Erreur API Worker HTTP {resp.status_code} : {resp.text}",
@@ -457,14 +460,15 @@ class Tools:
 
                 try:
                     safe_wf_id = sanitize_echo_id(wf_id_clean, "n8n_workflow_id")
-                    async with httpx.AsyncClient(timeout=20.0) as client:
-                        resp = await client.delete(
-                            f"{ECHO_N8N_WORKER_URL}/workflow/{target_delete_id}",
-                            params={"user_id": uid, "chat_id": cid, "echo_workflow_id": safe_wf_id},
-                        )
-                        if resp.status_code == 200:
-                            data = resp.json()
-                            logs.append(f"Processus N8N tués: {data.get('killed_processes', 0)}")
+                    client = get_internal_http_client()
+                    resp = await client.delete(
+                        f"{ECHO_N8N_WORKER_URL}/workflow/{target_delete_id}",
+                        params={"user_id": uid, "chat_id": cid, "echo_workflow_id": safe_wf_id},
+                        timeout=20.0,
+                    )
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        logs.append(f"Processus N8N tués: {data.get('killed_processes', 0)}")
                 except Exception as e:
                     logs.append(f"Avertissement: Impossible de contacter le worker N8N ({e})")
 
@@ -526,59 +530,63 @@ class Tools:
             state.update_resource_status(wf_id_clean, "executing")
 
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(300.0)) as client:
-                    payload = {
-                        "user_id": uid,
-                        "chat_id": cid,
-                        "n8n_workflow_id": wf_id_clean,
-                        "workflow_json": workflow_json,
-                        "sync": sync,
-                    }
-                    resp = await client.post(f"{ECHO_N8N_WORKER_URL}/execute", json=payload)
+                client = get_internal_http_client()
+                payload = {
+                    "user_id": uid,
+                    "chat_id": cid,
+                    "n8n_workflow_id": wf_id_clean,
+                    "workflow_json": workflow_json,
+                    "sync": sync,
+                }
+                resp = await client.post(
+                    f"{ECHO_N8N_WORKER_URL}/execute",
+                    json=payload,
+                    timeout=httpx.Timeout(300.0),
+                )
 
-                    if resp.status_code == 200:
-                        res = resp.json()
-                        status = res.get("status")
-                        if sync:
-                            logs = res.get("stdout", "") + "\n" + res.get("stderr", "")
-                            logs = self._redact_injected_secrets(logs, uid, original_workflow_json)
-                            if status != "success":
-                                state.update_resource_status(wf_id_clean, "error")
-                                bounded_logs = self._truncate_sync_error_logs(logs)
-                                return self._n8n_error(
-                                    f"[N8N EXECUTION : {str(status).upper()}]\n{bounded_logs}\n\n[INFO SYSTEM] Tâche synchrone terminée en erreur.",
-                                    error_code="execution_failed",
-                                )
-                            if len(logs.encode("utf-8")) >= 8192:
-                                state.update_resource_status(wf_id_clean, "ready")
-                                return self._n8n_error(
-                                    "[Erreur Système] Payload excessif (>8Ko) bloqué en mode Synchrone. Le Modèle DOIT réexécuter l'instance en mode asynchrone (sync=False) ou modifier l'architecture du graphe N8N pour filtrer/stocker la donnée en interne.",
-                                    error_code="payload_too_large",
-                                )
-                            state.update_resource_status(wf_id_clean, "ready")
-                            return wrap_tool_output(
-                                text=f"[N8N EXECUTION : SUCCESS]\n{logs}\n\n[INFO SYSTEM] Tâche synchrone terminée.",
-                                status={"status": "success"},
+                if resp.status_code == 200:
+                    res = resp.json()
+                    status = res.get("status")
+                    if sync:
+                        logs = res.get("stdout", "") + "\n" + res.get("stderr", "")
+                        logs = self._redact_injected_secrets(logs, uid, original_workflow_json)
+                        if status != "success":
+                            state.update_resource_status(wf_id_clean, "error")
+                            bounded_logs = self._truncate_sync_error_logs(logs)
+                            return self._n8n_error(
+                                f"[N8N EXECUTION : {str(status).upper()}]\n{bounded_logs}\n\n[INFO SYSTEM] Tâche synchrone terminée en erreur.",
+                                error_code="execution_failed",
                             )
-                        exec_id = res.get("execution_id", "inconnu")
+                        if len(logs.encode("utf-8")) >= 8192:
+                            state.update_resource_status(wf_id_clean, "ready")
+                            return self._n8n_error(
+                                "[Erreur Système] Payload excessif (>8Ko) bloqué en mode Synchrone. Le Modèle DOIT réexécuter l'instance en mode asynchrone (sync=False) ou modifier l'architecture du graphe N8N pour filtrer/stocker la donnée en interne.",
+                                error_code="payload_too_large",
+                            )
+                        state.update_resource_status(wf_id_clean, "ready")
                         return wrap_tool_output(
-                            text=(
-                                f"[N8N EXECUTION : ASYNCHRONE DÉMARRÉE]\n"
-                                f"L'exécution de la tâche (ID: {exec_id}) a bien été lancée en tâche de fond.\n\n"
-                                "[INFO SYSTEM] Le workflow N8N tourne en arrière-plan. Ses résultats "
-                                "(et ses logs stdout/stderr) seront écrits dans des fichiers qui seront "
-                                "automatiquement ingérés dès la fin du traitement. "
-                                "Le Modèle PEUT passer à la tâche suivante."
-                            ),
-                            status={
-                                "status": "success",
-                                "execution_id": exec_id,
-                                "n8n_workflow_id": wf_id_clean,
-                            },
+                            text=f"[N8N EXECUTION : SUCCESS]\n{logs}\n\n[INFO SYSTEM] Tâche synchrone terminée.",
+                            status={"status": "success"},
                         )
-                    state.update_resource_status(wf_id_clean, "ready")
-                    safe_err = self._redact_injected_secrets(resp.text, uid, original_workflow_json)
-                    return self._n8n_error(f"Erreur API Worker HTTP {resp.status_code}: {safe_err}", error_code="execution_error")
+                    exec_id = res.get("execution_id", "inconnu")
+                    return wrap_tool_output(
+                        text=(
+                            f"[N8N EXECUTION : ASYNCHRONE DÉMARRÉE]\n"
+                            f"L'exécution de la tâche (ID: {exec_id}) a bien été lancée en tâche de fond.\n\n"
+                            "[INFO SYSTEM] Le workflow N8N tourne en arrière-plan. Ses résultats "
+                            "(et ses logs stdout/stderr) seront écrits dans des fichiers qui seront "
+                            "automatiquement ingérés dès la fin du traitement. "
+                            "Le Modèle PEUT passer à la tâche suivante."
+                        ),
+                        status={
+                            "status": "success",
+                            "execution_id": exec_id,
+                            "n8n_workflow_id": wf_id_clean,
+                        },
+                    )
+                state.update_resource_status(wf_id_clean, "ready")
+                safe_err = self._redact_injected_secrets(resp.text, uid, original_workflow_json)
+                return self._n8n_error(f"Erreur API Worker HTTP {resp.status_code}: {safe_err}", error_code="execution_error")
             except Exception as e:
                 state.update_resource_status(wf_id_clean, "ready")
                 return self._n8n_error(f"Erreur de communication avec le worker: {str(e)}", error_code="execution_error")
@@ -608,51 +616,58 @@ class Tools:
                 else ""
             )
 
-            async with httpx.AsyncClient(timeout=httpx.Timeout(60.0)) as client:
-                if old_n8n_id:
-                    try:
-                        await client.delete(f"{ECHO_N8N_WORKER_URL}/workflow/{old_n8n_id}")
-                    except Exception:
-                        pass
-
-                payload = {
-                    "user_id": uid,
-                    "chat_id": cid,
-                    "n8n_workflow_id": wf_id_clean,
-                    "workflow_json": workflow_json,
-                }
-                resp = await client.post(f"{ECHO_N8N_WORKER_URL}/deploy", json=payload)
-
-                if resp.status_code != 200:
-                    safe_err = self._redact_injected_secrets(resp.text, uid, original_workflow_json)
-                    return self._n8n_error(f"Erreur Déploiement HTTP {resp.status_code} : {safe_err}", error_code="deploy_failed")
-
-                result = resp.json()
-                status = result.get("status")
-                real_n8n_id = result.get("n8n_id")
-
-                if status in ("success", "warning"):
-                    state.update_resource_status(wf_id_clean, f"deployed_as_{real_n8n_id}")
-
-                    if status == "success":
-                        return wrap_tool_output(
-                            text=(
-                                "[DÉMON DÉPLOYÉ ET ACTIF]\n"
-                                f"Workflow actif dans N8N avec l'ID natif {real_n8n_id}."
-                            ),
-                            status={
-                                "status": "success",
-                                "n8n_id": real_n8n_id,
-                                "n8n_workflow_id": wf_id_clean,
-                            },
-                        )
-                    detail = result.get("detail", "Activation non confirmée.")
-                    return wrap_tool_output(
-                        text=f"[DÉMON CRÉÉ — ACTIVATION PARTIELLE]\nID natif : {real_n8n_id}. Détail : {detail}",
-                        status={"status": "warning", "n8n_id": real_n8n_id},
+            client = get_internal_http_client()
+            if old_n8n_id:
+                try:
+                    await client.delete(
+                        f"{ECHO_N8N_WORKER_URL}/workflow/{old_n8n_id}",
+                        timeout=httpx.Timeout(60.0),
                     )
+                except Exception:
+                    pass
+
+            payload = {
+                "user_id": uid,
+                "chat_id": cid,
+                "n8n_workflow_id": wf_id_clean,
+                "workflow_json": workflow_json,
+            }
+            resp = await client.post(
+                f"{ECHO_N8N_WORKER_URL}/deploy",
+                json=payload,
+                timeout=httpx.Timeout(60.0),
+            )
+
+            if resp.status_code != 200:
                 safe_err = self._redact_injected_secrets(resp.text, uid, original_workflow_json)
-                return self._n8n_error(f"Erreur Déploiement : {safe_err}", error_code="deploy_failed")
+                return self._n8n_error(f"Erreur Déploiement HTTP {resp.status_code} : {safe_err}", error_code="deploy_failed")
+
+            result = resp.json()
+            status = result.get("status")
+            real_n8n_id = result.get("n8n_id")
+
+            if status in ("success", "warning"):
+                state.update_resource_status(wf_id_clean, f"deployed_as_{real_n8n_id}")
+
+                if status == "success":
+                    return wrap_tool_output(
+                        text=(
+                            "[DÉMON DÉPLOYÉ ET ACTIF]\n"
+                            f"Workflow actif dans N8N avec l'ID natif {real_n8n_id}."
+                        ),
+                        status={
+                            "status": "success",
+                            "n8n_id": real_n8n_id,
+                            "n8n_workflow_id": wf_id_clean,
+                        },
+                    )
+                detail = result.get("detail", "Activation non confirmée.")
+                return wrap_tool_output(
+                    text=f"[DÉMON CRÉÉ — ACTIVATION PARTIELLE]\nID natif : {real_n8n_id}. Détail : {detail}",
+                    status={"status": "warning", "n8n_id": real_n8n_id},
+                )
+            safe_err = self._redact_injected_secrets(resp.text, uid, original_workflow_json)
+            return self._n8n_error(f"Erreur Déploiement : {safe_err}", error_code="deploy_failed")
         except Exception as e:
             return self._n8n_error(f"Exception : {repr(e)}", error_code="deploy_failed")
 
@@ -843,19 +858,19 @@ class Tools:
             return self._n8n_error("Erreur : Authentification requise.", error_code="missing_context")
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.get(f"{ECHO_N8N_WORKER_URL}/system-info")
-                if resp.status_code == 200:
-                    data = resp.json()
-                    return wrap_tool_output(
-                        text=f"### N8N Version : {data.get('version', 'inconnue')}\n\n{data.get('documentation', '')}",
-                        status={"status": "success"},
-                    )
-                else:
-                    return self._n8n_error(
-                        f"Erreur : Impossible de joindre la documentation N8N (HTTP {resp.status_code}).",
-                        error_code="execution_error",
-                    )
+            client = get_internal_http_client()
+            resp = await client.get(f"{ECHO_N8N_WORKER_URL}/system-info", timeout=10.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                return wrap_tool_output(
+                    text=f"### N8N Version : {data.get('version', 'inconnue')}\n\n{data.get('documentation', '')}",
+                    status={"status": "success"},
+                )
+            else:
+                return self._n8n_error(
+                    f"Erreur : Impossible de joindre la documentation N8N (HTTP {resp.status_code}).",
+                    error_code="execution_error",
+                )
         except Exception as e:
             return self._n8n_error(
                 f"Erreur technique lors de la requête de documentation : {str(e)}",
@@ -912,7 +927,13 @@ class Tools:
             else default_allowed
         )
 
-        await events.status("⚙️ N8N Grapher : Conception du graphe en cours...")
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=None if user_id == "system" else user_id,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
+        await events.status(
+            echo_i18n.t("echo.tool.n8n.designing_graph", lang)
+        )
 
         try:
             from echo_prompts import SYS_ORCHESTRATOR_N8N_GRAPHER
@@ -949,12 +970,21 @@ class Tools:
                 else "success"
             )
             if r_st == "error":
-                await events.status("❌ N8N Grapher : Échec de génération.", done=True)
+                await events.status(
+                    echo_i18n.t("echo.tool.n8n.generation_failed", lang),
+                    done=True,
+                )
                 return result
             if r_st == "checkpoint":
-                await events.status("⏸️ N8N Grapher : Point de contrôle atteint.", done=True)
+                await events.status(
+                    echo_i18n.t("echo.tool.n8n.checkpoint", lang),
+                    done=True,
+                )
                 return result
-            await events.status("✅ N8N Grapher : Diagramme achevé et testé.", done=True)
+            await events.status(
+                echo_i18n.t("echo.tool.n8n.completed", lang),
+                done=True,
+            )
             if isinstance(result, dict) and "text" in result:
                 result["text"] = f"Rapport N8N Grapher :\n{result['text']}"
                 return result

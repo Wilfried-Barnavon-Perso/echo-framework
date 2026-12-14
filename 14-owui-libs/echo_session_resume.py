@@ -3,11 +3,12 @@
 """
 title: ECHO Session Resume Engine
 author: Wilfried BARNAVON
-version: 6.18.23.1
+version: 6.37.0.1
 description: Logique pure de migration et distillation d'une conversation vers un nouveau chat (sans HUD JS).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des erreurs ResumeSessionError dans resume_chat_in_new_session.
 # 6.18.23.1: Extraction de la logique de reprise hors de resume_in_new_chat_action.py pour exposition REST /echo/v1/chats/{chat_id}/resume.
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ sys.path.append("/app/backend/echo_libs")
 from echo_constants import OWUI_ORCHESTRATOR_MODEL  # noqa: E402
 from echo_core import split_thought_process  # noqa: E402
 from echo_gemini_client import EchoGeminiClient  # noqa: E402
+import echo_i18n  # noqa: E402
 from echo_paths import get_chat_clone_lock, get_echo_session_path  # noqa: E402
 from echo_prompts import USR_ACTION_RESUME_GLOBAL, USR_ACTION_RESUME_RECENT  # noqa: E402
 from echo_session_clone import duplicate_session_rag, sync_resumed_session  # noqa: E402
@@ -217,13 +219,22 @@ async def resume_chat_in_new_session(
     old_chat_id: str,
     user_name: str = "",
     user_email: str = "",
+    lang: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Distille une conversation existante et clone son état ECHO dans un nouveau chat."""
+    eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
     if not old_chat_id or not user_id:
-        raise ResumeSessionError("Identifiants de conversation ou d'utilisateur manquants.", 400)
+        raise ResumeSessionError(
+            echo_i18n.t("echo.lib.session_resume.missing_ids", eff_lang), 400
+        )
 
     if not Chats or not ChatForm:
-        raise ResumeSessionError("API Open WebUI Chats indisponible.", 503)
+        raise ResumeSessionError(
+            echo_i18n.t(
+                "echo.lib.session_resume.chats_api_unavailable", eff_lang
+            ),
+            503,
+        )
 
     if hasattr(Chats, "get_chat_by_id_and_user_id"):
         old_chat = await _call_owui(Chats.get_chat_by_id_and_user_id, old_chat_id, user_id)
@@ -233,11 +244,18 @@ async def resume_chat_in_new_session(
             old_chat = None
 
     if not old_chat:
-        raise ResumeSessionError("Conversation introuvable ou accès refusé.", 404)
+        raise ResumeSessionError(
+            echo_i18n.t("echo.lib.session_resume.chat_not_found", eff_lang), 404
+        )
 
     messages = _extract_active_branch(old_chat)
     if not messages:
-        raise ResumeSessionError("Aucun message trouvé dans la branche active de cette session.", 400)
+        raise ResumeSessionError(
+            echo_i18n.t(
+                "echo.lib.session_resume.no_messages_in_branch", eff_lang
+            ),
+            400,
+        )
 
     full_history_text, recent_history_text = await asyncio.to_thread(_prepare_transcripts, messages)
     prompt_global = USR_ACTION_RESUME_GLOBAL.format(full_history=full_history_text)
@@ -268,7 +286,9 @@ async def resume_chat_in_new_session(
 
     if not distilled_global and not distilled_recent:
         raise ResumeSessionError(
-            "Échec de la distillation cognitive (API indisponible). La session actuelle reste intacte.",
+            echo_i18n.t(
+                "echo.lib.session_resume.distillation_failed", eff_lang
+            ),
             502,
         )
 
@@ -348,14 +368,26 @@ async def resume_chat_in_new_session(
         )
     except Exception as exc:
         logger.error(f"[ECHO-RESUME] Erreur insert_new_chat: {exc}")
-        raise ResumeSessionError(f"Échec de la création de la nouvelle conversation : {exc}", 500) from exc
+        raise ResumeSessionError(
+            echo_i18n.t(
+                "echo.lib.session_resume.create_chat_failed",
+                eff_lang,
+                error=exc,
+            ),
+            500,
+        ) from exc
 
     new_chat_id = (
         getattr(created_chat, "id", None)
         or (created_chat.get("id") if isinstance(created_chat, dict) else None)
     )
     if not new_chat_id:
-        raise ResumeSessionError("Échec de la création de la nouvelle conversation (ID nul).", 500)
+        raise ResumeSessionError(
+            echo_i18n.t(
+                "echo.lib.session_resume.create_chat_null_id", eff_lang
+            ),
+            500,
+        )
 
     if old_tags and hasattr(Chats, "update_chat_tags_by_id"):
         try:
@@ -400,7 +432,14 @@ async def resume_chat_in_new_session(
                 await _call_owui(Chats.delete_chat_by_id_and_user_id, new_chat_id, user_id)
         except Exception:
             pass
-        raise ResumeSessionError(f"Échec lors de la duplication du conteneur de session : {exc}", 500) from exc
+        raise ResumeSessionError(
+            echo_i18n.t(
+                "echo.lib.session_resume.clone_container_failed",
+                eff_lang,
+                error=exc,
+            ),
+            500,
+        ) from exc
 
     if rag_report is not None:
         rag_payload = {

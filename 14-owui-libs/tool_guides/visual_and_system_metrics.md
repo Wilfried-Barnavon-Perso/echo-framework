@@ -1,11 +1,11 @@
 ---
 domain_id: visual_and_system_metrics
-version: 6.36.1.1
-updated_at: 2026-12-06
+version: 6.46.2.1
+updated_at: 2026-12-14
 name: Moteur de Rendu Visuel Interactif (ECHO Visual), Génération d'Images & Jauge de Contexte
 description: "Génération et retouche d'images (generate_image, close_image_session), visualisations et schémas interactifs (generate_rich_visualization : 17 moteurs 2D/3D) et surveillance de la charge du contexte (get_context_load)."
 tools: [generate_rich_visualization, generate_image, close_image_session, get_context_load]
-keywords: [image, photo, illustration, dessin, generer_image, retouche, aspect_ratio, dlg_img, generated, visualisation, schema, 3d, graphique, echarts, mermaid, mindmap, markmap, leaflet, timeline, gantt, cytoscape, science, bio, chem, aframe, contexte, tokens]
+keywords: [image, photo, illustration, drawing, dessin, generer_image, edit_image, retouche, aspect_ratio, dlg_img, generated, visualization, visualisation, diagram, chart, schema, 3d, graph, graphique, echarts, mermaid, mindmap, markmap, leaflet, timeline, gantt, cytoscape, science, bio, chem, aframe, context, contexte, tokens, context_load, compact, compacter, compaction]
 ---
 
 # MANUEL OPÉRATIONNEL : MOTEUR VISUEL, IMAGERIE & JAUGE DE CONTEXTE (`visual_and_system_metrics`)
@@ -36,7 +36,7 @@ keywords: [image, photo, illustration, dessin, generer_image, retouche, aspect_r
 
 ## 2. GÉNÉRATION ET RETOUCHE D'IMAGES (`generate_image`, `close_image_session`)
 - **Contrainte d'environnement** : Outils strictement réservés au Modèle principal (**ABSOLUMENT INTERDITS depuis un Sous-Agent headless**). Les images produites sont nommées automatiquement avec un radical de `3..10` caractères ASCII `snake_case` suivi de l'extension (`.png`, `.jpg`, `.webp` ou `.gif`, soit `<= 14` caractères au total), soumises à contrôle qualité multimodal automatique, versionnées à chaque essai/retouche dans le workspace `generated` du Codex (`generated/<short_name>.<ext>`, `resource_type="generated"`), et affichées à L'Utilisateur dans l'Iframe.
-- **Guidage UI** : L'Utilisateur peut retrouver, parcourir les versions et exporter ses images générées dans **`Codex & Fichiers → Generated [RO]`** (bouton **`Exporter (.zip)`**).
+- **Guidage UI** : L'Utilisateur peut retrouver, parcourir les versions et exporter ses images générées dans **`Codex & Fichiers → Generated [LECTURE SEULE]`** (bouton **`Exporter (.zip)`**).
 - **Spécifications des Paramètres de `generate_image`** :
   - `prompt` (`str`, requis) : Description exhaustive de l'image à produire (sujet, cadrage, style artistique, éclairage, palette, texte éventuel) ou instructions chirurgicales de correction/retouche lors de la reprise d'un `sub_sid`. Rédiger selon le protocole **PAS** (haut SNR, factuel, impératif).
   - `aspect_ratio` (`Literal["1:1", "3:4", "4:3", "9:16", "16:9"]`, défaut `"1:1"`) : Ratio géométrique cible (`"1:1"` carré, `"4:3"` / `"16:9"` paysage, `"3:4"` / `"9:16"` portrait).
@@ -58,5 +58,5 @@ keywords: [image, photo, illustration, dessin, generer_image, retouche, aspect_r
 ## 3. SURVEILLANCE DE LA SATURATION DU CONTEXTE (`get_context_load`)
 - **Contrainte d'environnement** : **Réservé au Modèle principal — ABSOLUMENT INTERDIT depuis un Sous-Agent headless**.
 - Retourne un objet JSON contenant `context_load_percent`, `used_tokens` (entier), `total_limit`, `status` (`"SAFE"` $\le 40\%$, `"WARNING"` $> 40\%$, `"CRITICAL"` $> 60\%$) et `details: {"prompt": ..., "candidates": ...}`. Au 1er tour d'un chat neuf ou sur une conversation temporaire non sauvegardée, aucune métrique n'est encore enregistrée (`status="warning"`).
-- **Compaction Automatique & Escalade Cognitive** : Le seuil `status="CRITICAL"` (`> 60%`) coïncide avec le déclenchement de la compaction contextuelle automatique in-place (`AEC_context_checkpoint`, cible `< 20%`). Si `status` atteint `"CRITICAL"`, Le Modèle PEUT mobiliser `MODEL_PROMETHEUS` ou `MODEL_ATHENA` et DOIT déléguer les opérations lourdes aux Sous-Agents (`delegate_to_agent`) pour préserver la fenêtre d'attention.
+- **Compaction Automatique, Manuelle (`/compact`) & Escalade Cognitive** : Le seuil `status="CRITICAL"` (`> 60%`) coïncide avec le déclenchement de la compaction contextuelle automatique in-place (`AEC_context_checkpoint`, cible `< 20%`). En complément du déclenchement automatique (`> 60%`), L'Utilisateur peut déclencher manuellement la compaction in-place via `/compact` (`/compacter`) dès `> 20 %` (enveloppe cible identique $\le 20\%$, hors conversation temporaire et Canal). Si `status` atteint `"CRITICAL"`, Le Modèle PEUT mobiliser `MODEL_PROMETHEUS` ou `MODEL_ATHENA` et DOIT déléguer les opérations lourdes aux Sous-Agents (`delegate_to_agent`) pour préserver la fenêtre d'attention.
 - **Guidage UI** : L'Utilisateur peut consulter ses jetons consommés, son identité Google et ses quotas Cloud par un **clic sur la jauge de contexte** en bas du chat, ou forcer leur rafraîchissement immédiat par un **double-clic**.

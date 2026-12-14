@@ -3,22 +3,23 @@
 """
 title: ECHO Navigation Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.33.1.1
+version: 6.45.1.1
 description: Composant système interne : ECHO Navigation Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.33.1.1: Migration de analyze_web_page vers ECHO_THINKING_TOOL_SPECIALIST (get_generation_config et call_cascade).
-# 6.31.0.1: Généralisation wrap_tool_output et error_code normalisés sur les 7 outils Playwright.
-# 6.23.0.1: Ajout de cohort_id et propagation hiérarchique dans delegate_web_browsing, import BrowserToolDispatcher depuis echo_browser_lib.
-# 6.15.0.1: Remontée du code HTTP dans analyze_web_page et archive_web_page ; passage de get_browser_frames_history en lecture seule non destructive avec contrôle disque et métadonnées (session_id, url, http_status, action).
-# 6.13.1.1: Suppression du code mort _deploy_navigation_monitor, ajout de has_clip dans get_browser_frames_history et synchronisation SSE dans retain_browser_frame.
+# 6.45.1.1: Remplacement de tmp_stream_*.txt dans files/ par EchoGeminiClient.register_memory_stream + release_memory_stream en bloc finally dans analyze_web_page.  # noqa: E501
+# 6.43.14.1: Remontée top-level des imports orjson et constantes echo_constants.
+# 6.38.1.1: Repli dégradé en anglais ('en') lorsque echo_i18n est indisponible.
+# 6.37.0.2: Internationalisation echo_i18n des statuts et propagation lang vers BrowserToolDispatcher.
+# 6.37.0.1: Injection locale/timezone utilisateur dans _verify_engine_status (/start_session) via echo_i18n.
 
 import os
 import time
 import sys
 import uuid
 import urllib.parse
+import orjson as json
 from pydantic import BaseModel, Field
 from typing import Optional, Literal, Any
 
@@ -49,6 +50,8 @@ from echo_constants import (
     ECHO_SUBAGENT_CHECKPOINT_TURNS,
     ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC,
     ECHO_SUBAGENT_CONTEXT,
+    ECHO_THINKING_TOOL_SPECIALIST,
+    get_generation_config,
 )
 from echo_subagent_hub import (
     EchoSubagentController,
@@ -56,22 +59,58 @@ from echo_subagent_hub import (
     validate_or_create_sub_sid,
 )
 
+try:
+    import echo_i18n
+    from echo_i18n import resolve_user_locale_tz
+except ImportError:
+    echo_i18n = None
+    resolve_user_locale_tz = None
+
+
+def _nav_lang(user_id: Optional[str], metadata: Optional[dict] = None) -> str:
+    if echo_i18n is not None:
+        return echo_i18n.resolve_backend_lang(
+            user_id=None if user_id in (None, "system", "anonymous") else user_id,
+            meta_vars=(metadata or {}).get("variables")
+            if isinstance(metadata, dict)
+            else None,
+        )
+    return "en"
+
+
 async def _verify_engine_status(
     timeout: int,
     session_id: str,
     user_id: str,
     u_valves: Any,
     events: EchoEvents,
-    chat_id: Optional[str] = None
+    chat_id: Optional[str] = None,
+    lang: Optional[str] = None,
 ) -> bool:
     res = await req_to_browser(timeout, "/action", {"session_id": session_id, "action": "ping"}, user_id)
     if res.get("message") == "RESTART_REQUIRED" or res.get("error_type") == "SESSION_NOT_FOUND":
-        await events.status("🌐 Moteur de navigation initialisation...", done=False)
+        eff_lang = lang or _nav_lang(user_id)
+        init_msg = (
+            echo_i18n.t("echo.tool.navigation.engine_initializing", eff_lang)
+            if echo_i18n is not None
+            else "🌐 Initializing browser engine..."
+        )
+        await events.status(init_msg, done=False)
+        eff_locale, eff_tz = ("en-US", "UTC")
+        if resolve_user_locale_tz is not None:
+            try:
+                loc, tz = resolve_user_locale_tz(user_id)
+                eff_locale = loc or "en-US"
+                eff_tz = tz or "UTC"
+            except Exception:
+                pass
         start_res = await req_to_browser(timeout, "/start_session", {
             "session_id": session_id,
             "chat_id": chat_id or session_id,
             "idle_timeout": 900,
-            "mode": getattr(u_valves, 'BROWSER_MODE', 'desktop')
+            "mode": getattr(u_valves, 'BROWSER_MODE', 'desktop'),
+            "locale": eff_locale,
+            "timezone_id": eff_tz,
         }, user_id)
         return start_res.get("status") == "success"
     return True
@@ -142,6 +181,7 @@ class Tools:
             prune_threshold=getattr(u_valves, "PRUNE_CONTENT_THRESHOLD", PRUNE_CONTENT_THRESHOLD),
             analyze_page_cb=_analyze_cb,
             archive_page_cb=_archive_cb,
+            lang=_nav_lang(uid, __metadata__),
         )
 
         return await EchoSubagentController.run_or_resume(
@@ -172,13 +212,14 @@ class Tools:
         chat_id = (__metadata__ or {}).get("chat_id", "default_session")
         uid = (__user__ or {}).get("id", "anonymous")
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=chat_id)
+        lang = _nav_lang(uid, __metadata__)
         sub_ctx = ECHO_SUBAGENT_CONTEXT.get()
         sub_sid = sub_ctx.get("sub_sid") if sub_ctx else None
         base_session_id = sub_sid if sub_sid else chat_id
         ephem_session_id = f"{base_session_id}_analyze_{uuid.uuid4().hex[:6]}"
         u_valves = (__user__ or {}).get("valves", self.UserValves())
         
-        if not await _verify_engine_status(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, u_valves, events, chat_id=chat_id):
+        if not await _verify_engine_status(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, u_valves, events, chat_id=chat_id, lang=lang):
             return wrap_tool_output(
                 text="Erreur critique : Session perdue.",
                 status={"status": "error", "error_code": "invalid_url"},
@@ -187,10 +228,18 @@ class Tools:
         browser = EchoBrowserLib(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, chat_id=chat_id)
         nav_res: Any = None
         try:
-            await events.status(f"🌐 Navigation vers {url}...")
+            await events.status(
+                echo_i18n.t("echo.tool.navigation.navigating_to", lang, url=url)
+                if echo_i18n is not None
+                else f"🌐 Navigating to {url}..."
+            )
             nav_res = await browser.action_browser_control(command="navigate", value=url)
             
-            await events.status("🧠 Extraction sémantique Markdown...")
+            await events.status(
+                echo_i18n.t("echo.tool.navigation.extracting_markdown", lang)
+                if echo_i18n is not None
+                else "🧠 Semantic Markdown extraction..."
+            )
             res_action = await browser.action_inspect_page(target="read_text")
             markdown_text = res_action.get("content", "")
         finally:
@@ -204,35 +253,44 @@ class Tools:
         http_status_label = f"{http_status} {http_status_text}".strip() if http_status is not None else ""
         http_line = f"\nStatut HTTP reçu : {http_status_label}" if http_status is not None else ""
 
-        vault_dir = get_echo_session_path(uid, chat_id, "files")
-        os.makedirs(vault_dir, exist_ok=True)
-        tmp_path = os.path.join(vault_dir, f"tmp_stream_{uuid.uuid4().hex[:8]}.txt")
-        
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.write(markdown_text)
-            
-        await events.status("🧠 Analyse par le sous-agent...")
-        
-        from echo_constants import ECHO_THINKING_TOOL_SPECIALIST, get_generation_config
-        
-        analyse_model = clamp_model("MODEL_APOLLO", __metadata__, user_id=uid)
-        payload = {
-            "contents": [{"role": "user", "parts": [
-                {"text": f"<instruction>\nLe Modèle doit analyser ce document Web pour accomplir cette tâche : {query}{http_line}\nLa réponse doit être factuelle, précise et issue du texte.\n</instruction>"},
-                {"inlineData": {"mimeType": "text/plain", "data": f"___ECHO_STREAM_FILE___{tmp_path}___"}}
-            ]}],
-            "systemInstruction": {"parts": [{"text": SYS_NAV_BROWSER}]},
-            "generationConfig": get_generation_config(analyse_model, override_thinking=ECHO_THINKING_TOOL_SPECIALIST)
-        }
-        
-        data, model_used, _ = await EchoGeminiClient.call_cascade(
-            target_model_key=analyse_model,
-            payload=payload,
-            user_id=uid, metadata=__metadata__, events=events, timeout=120, include_thoughts=False,
-            override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
-        )
-        
-        if os.path.exists(tmp_path): os.remove(tmp_path)
+        mem_marker = EchoGeminiClient.register_memory_stream(markdown_text.encode("utf-8"))
+        try:
+            await events.status(
+                echo_i18n.t("echo.tool.navigation.subagent_analyzing", lang)
+                if echo_i18n is not None
+                else "🧠 Subagent analyzing..."
+            )
+
+            analyse_model = clamp_model("MODEL_APOLLO", __metadata__, user_id=uid)
+            payload = {
+                "contents": [{"role": "user", "parts": [
+                    {
+                        "text": (
+                            f"<instruction>\nLe Modèle doit analyser ce document Web pour accomplir cette tâche : "
+                            f"{query}{http_line}\n"
+                            "La réponse doit être factuelle, précise et issue du texte.\n</instruction>"
+                        )
+                    },
+                    {"inlineData": {"mimeType": "text/plain", "data": mem_marker}},
+                ]}],
+                "systemInstruction": {"parts": [{"text": SYS_NAV_BROWSER}]},
+                "generationConfig": get_generation_config(
+                    analyse_model, override_thinking=ECHO_THINKING_TOOL_SPECIALIST
+                ),
+            }
+
+            data, model_used, _ = await EchoGeminiClient.call_cascade(
+                target_model_key=analyse_model,
+                payload=payload,
+                user_id=uid,
+                metadata=__metadata__,
+                events=events,
+                timeout=120,
+                include_thoughts=False,
+                override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
+            )
+        finally:
+            EchoGeminiClient.release_memory_stream(mem_marker)
 
         if data is None:
             distillate = ""
@@ -259,13 +317,14 @@ class Tools:
         chat_id = (__metadata__ or {}).get("chat_id", "default_session")
         uid = (__user__ or {}).get("id", "anonymous")
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=chat_id)
+        lang = _nav_lang(uid, __metadata__)
         sub_ctx = ECHO_SUBAGENT_CONTEXT.get()
         sub_sid = sub_ctx.get("sub_sid") if sub_ctx else None
         base_session_id = sub_sid if sub_sid else chat_id
         ephem_session_id = f"{base_session_id}_archive_{uuid.uuid4().hex[:6]}"
         u_valves = (__user__ or {}).get("valves", self.UserValves())
         
-        if not await _verify_engine_status(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, u_valves, events, chat_id=chat_id):
+        if not await _verify_engine_status(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, u_valves, events, chat_id=chat_id, lang=lang):
             return wrap_tool_output(
                 text="Erreur critique : Session perdue.",
                 status={"status": "error", "error_code": "session_lost"},
@@ -274,10 +333,18 @@ class Tools:
         browser = EchoBrowserLib(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, chat_id=chat_id)
         nav_res: Any = None
         try:
-            await events.status(f"🌐 Navigation vers {url}...")
+            await events.status(
+                echo_i18n.t("echo.tool.navigation.navigating_to", lang, url=url)
+                if echo_i18n is not None
+                else f"🌐 Navigating to {url}..."
+            )
             nav_res = await browser.action_browser_control(command="navigate", value=url)
             
-            await events.status("🧠 Extraction sémantique (Markdown)...")
+            await events.status(
+                echo_i18n.t("echo.tool.navigation.extracting_markdown", lang)
+                if echo_i18n is not None
+                else "🧠 Semantic extraction (Markdown)..."
+            )
             res_action = await browser.action_inspect_page(target="read_text")
             markdown_text = res_action.get("content", "")
         finally:
@@ -321,7 +388,14 @@ class Tools:
             storage_path=filepath
         )
         
-        await events.status(f"✅ Archive {filename} sauvegardée.", done=True)
+        await events.status(
+            echo_i18n.t(
+                "echo.tool.navigation.archive_saved", lang, filename=filename
+            )
+            if echo_i18n is not None
+            else f"✅ Archive {filename} saved.",
+            done=True,
+        )
         return wrap_tool_output(
             text=(
                 f"Succès : La page {url} a été archivée physiquement ({filename}). "
@@ -356,7 +430,6 @@ class Tools:
     @echo_tool
     async def get_browser_frames_history(self, depth: Optional[int] = 10, __user__: Optional[dict] = None, __metadata__: Optional[dict] = None) -> dict:
         """Consulte l'historique des captures d'écran de navigation de la session."""
-        import orjson as json
         chat_id = (__metadata__ or {}).get("chat_id") or "default_session"
         uid = (__user__ or {}).get("id", "anonymous")
         state_manager = EchoStateManager(user_id=uid, chat_id=chat_id)
@@ -438,7 +511,6 @@ class Tools:
         __metadata__: Optional[dict] = None,
     ) -> dict:
         """Marque une capture de navigation comme conservée durablement ou éphémère."""
-        import orjson as json
         chat_id = (__metadata__ or {}).get("chat_id")
         uid = (__user__ or {}).get("id", "anonymous")
         if not chat_id:
@@ -519,7 +591,6 @@ class Tools:
         __event_call__: Any = None,
     ) -> dict:
         """Ouvre l'onglet natif Navigateur Web (et positionne optionnellement sur une capture)."""
-        import orjson as json
         chat_id = (__metadata__ or {}).get("chat_id") or "default"
         uid = (__user__ or {}).get("id", "anonymous")
         payload = {"frameIndex": frame_index} if frame_index is not None else {}

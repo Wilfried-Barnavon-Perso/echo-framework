@@ -4,22 +4,23 @@
 r"""
 # ================================================================================
 # MODULE : ECHO ADMIN MANAGER SERVER
-# VERSION : 6.22.1.1
+# VERSION : 6.45.3.1
 # ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.45.3.1: Import SSOT de META_ARTIFACT_* et build_meta_artifact_point_id depuis echo_constants (avec repli local) et ajout de DEFAULT_MAINT_CONFIG["exempt_styles_ttl"] = True.
+# 6.37.0.1: Internationalisation du portail Admin (echo_i18n, fallback local 14-owui-libs, get_portal_lang et context_processor).
 # 6.22.1.1: Unification /app/secrets/.env, RESTORE_EXTRA_CONTAINERS (echo-auth-manager), SESSION_COOKIE_NAME et secret_key HKDF/SHA-256 stable.
 # 6.21.10.1: Isolation de RCLONE_CONF_DIR sous /backups/rclone (echo-backups) hors du volume partagé echo-webui-data.
 # 6.20.4.1: Ajout de TMP_UPLOADS_DIR (/app/backend/data/.tmp_uploads) et exposition dans DIRS["tmp_uploads"].
-# 6.18.5.1: Ajout de la constante MAX_ECHO_USERS = 50 (plafond Clause 4 Open WebUI).
-# 6.18.0.1: Ajout des constantes SSOT BACKUP_AUX_CONTAINERS (couvrant tous les écrivains :rw ECHO v6) et BROWSER_WORKER_URL.
 
 import hashlib
 import os
 import sys
 import secrets
-from flask import Flask  # pyright: ignore[reportMissingImports]
+import uuid
+from flask import Flask, has_request_context, request  # pyright: ignore[reportMissingImports]
 
 # ==============================================================================
 # SECTION 1 : GESTION DES DÉPENDANCES
@@ -55,14 +56,81 @@ except ImportError:
     HAS_SCHEDULER = False
 
 ECHO_LIBS_DIR = "/app/echo_libs"
-if ECHO_LIBS_DIR not in sys.path:
+if not os.path.isdir(ECHO_LIBS_DIR):
+    ECHO_LIBS_DIR = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "..", "14-owui-libs")
+    )
+if ECHO_LIBS_DIR not in sys.path and os.path.isdir(ECHO_LIBS_DIR):
     sys.path.append(ECHO_LIBS_DIR)
 try:
-    from echo_constants import ECHO_GC_GRACE_PERIOD_SEC
+    from echo_constants import (
+        COLLECTION_META_ARTIFACTS,
+        COLLECTION_SESSION_RAG,
+        ECHO_GC_GRACE_PERIOD_SEC,
+        META_ARTIFACT_ALIGNMENT_PROFILE,
+        META_ARTIFACT_DEFAULT_PREFIXES,
+        META_ARTIFACT_LEARNING_HYPOTHESES,
+        META_ARTIFACT_WRITING_STYLES,
+        build_meta_artifact_point_id,
+    )
+    from echo_i18n import (
+        BCP47_BY_LANG,
+        ECHO_LOCALE_COOKIE_NAME,
+        SUPPORTED_LANGS,
+        get_default_locale,
+        normalize_lang,
+        resolve_request_lang,
+        t as echo_t,
+    )
     HAS_ECHO_LIBS = True
 except ImportError:
     ECHO_GC_GRACE_PERIOD_SEC = None
+    COLLECTION_META_ARTIFACTS = "echo_meta_artifacts"
+    COLLECTION_SESSION_RAG = "echo_session_rag"
+    META_ARTIFACT_ALIGNMENT_PROFILE = "alignment_profile"
+    META_ARTIFACT_LEARNING_HYPOTHESES = "learning_hypotheses"
+    META_ARTIFACT_WRITING_STYLES = "writing_styles"
+    META_ARTIFACT_DEFAULT_PREFIXES = {
+        META_ARTIFACT_ALIGNMENT_PROFILE: "pref",
+        META_ARTIFACT_LEARNING_HYPOTHESES: "learn",
+        META_ARTIFACT_WRITING_STYLES: "style",
+    }
+
+    def build_meta_artifact_point_id(user_id: str, memory_id: str) -> str:
+        return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{user_id}_{memory_id}"))
+    BCP47_BY_LANG = {
+        "fr": "fr-FR",
+        "en": "en-US",
+        "es": "es-ES",
+        "de": "de-DE",
+        "it": "it-IT",
+        "pt": "pt-PT",
+    }
+    ECHO_LOCALE_COOKIE_NAME = "echo_locale"
+    SUPPORTED_LANGS = ("fr", "en", "es", "de", "it", "pt")
+
+    def get_default_locale() -> str:
+        return os.getenv("ECHO_DEFAULT_LOCALE", "en-US").strip() or "en-US"
+
+    def normalize_lang(raw=None, default: str = "en") -> str:
+        return default
+
+    def resolve_request_lang(_headers=None, _cookies=None) -> str:
+        return "en"
+
+    def echo_t(key: str, _lang=None, **_kwargs) -> str:
+        return str(key)
+
     HAS_ECHO_LIBS = False
+
+LANG_LABELS = {
+    "fr": "Français",
+    "en": "English",
+    "es": "Español",
+    "de": "Deutsch",
+    "it": "Italiano",
+    "pt": "Português",
+}
 
 # ==============================================================================
 # SECTION 2 : CONFIGURATION & CHEMINS
@@ -122,6 +190,33 @@ app.config['SESSION_COOKIE_NAME'] = 'echo_am_session'
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 
+
+def get_portal_lang() -> str:
+    """Résout la langue du portail Admin (cookie/Accept-Language ou défaut)."""
+    if has_request_context():
+        return resolve_request_lang(request.headers, request.cookies)
+    return normalize_lang(get_default_locale())
+
+
+def get_cookie_domain() -> str:
+    """Calcule un domaine de cookie SSO sûr pour les sous-domaines ECHO."""
+    d = (os.environ.get("ECHO_DOMAIN", "") or "").strip()
+    return f".{d}" if (d and d != "localhost" and "." in d) else ""
+
+
+@app.context_processor
+def inject_i18n_context():
+    lang = get_portal_lang()
+    return {
+        "lang": lang,
+        "bcp47": BCP47_BY_LANG.get(lang, "en-US"),
+        "t": lambda key, **kw: echo_t(key, lang, **kw),
+        "supported_langs": SUPPORTED_LANGS,
+        "lang_labels": LANG_LABELS,
+        "echo_cookie_domain": get_cookie_domain(),
+        "echo_locale_cookie": ECHO_LOCALE_COOKIE_NAME,
+    }
+
 backup_scheduler = BackgroundScheduler() if HAS_SCHEDULER else None
 
 # Traqueur d'État Global pour les tâches asynchrones (Sauvegarde, Pruning, Consolidation)
@@ -168,8 +263,6 @@ WEBUI_URL = "http://echo-webui:8080"
 QDRANT_URL = "http://echo-qdrant:6333"
 N8N_WORKER_URL = "http://echo-n8n-worker:5003"
 BROWSER_WORKER_URL = os.environ.get("NAVIGATION_ENGINE_URL", "http://echo-browser-worker:5002").rstrip("/")
-COLLECTION_META_ARTIFACTS = "echo_meta_artifacts"
-COLLECTION_SESSION_RAG = "echo_session_rag"
 
 DIRS = {
     "uploads": UPLOADS_DIR,
@@ -199,7 +292,8 @@ DEFAULT_MAINT_CONFIG = {
     },
     "purge_orphaned_chats": True,
     "purge_dead_branches": True,
-    "purge_orphaned_users": True
+    "purge_orphaned_users": True,
+    "exempt_styles_ttl": True
 }
 
 AUTH_SETTINGS_PATH = "/app/auth-data/auth-settings.json"

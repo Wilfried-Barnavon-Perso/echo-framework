@@ -3,16 +3,16 @@
 """
 title: ECHO Browser Lib
 author: ECHO Framework
-version: 6.33.1.1
+version: 6.43.14.1
 description: Composant système interne : ECHO Browser Lib.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.33.1.1: Migration de BrowserToolDispatcher.get_thinking_override vers les constantes SSOT ECHO_BROWSER_INSPECT_THINKING_LEVEL / ECHO_BROWSER_NAV_THINKING_LEVEL.
-# 6.32.1.1: Prise en charge de _frame.png dans la purge des captures legacy et fichiers orphelins de browserviews/.
-# 6.23.0.1: Migration de BrowserToolDispatcher, deploy_browser_navigation_monitor et helpers DOM/sémaphore depuis echo_subagent_hub pour supprimer la dépendance circulaire.
-# 6.18.0.1: Extraction du helper synchrone SSOT cleanup_expired_browserviews_sync (partagé ECHO-UI et Admin Manager) et délégation asyncio.to_thread.
-# 6.16.0.1: Suppression de iter_screencast_stream SSE et ajout de build_browser_ws_url et resolve_chat_browser_session_id.
+# 6.43.14.1: Mutualisation des requêtes browser-worker via get_internal_http_client() (suppression de _get_browser_client).
+# 6.38.1.2: Délégation de l'élagage inlineData dans prune_browser_heavy_context à echo_core.prune_inline_media_history (avec garde-fou parts non vide).
+# 6.38.1.1: Repli dégradé passé en anglais ('en') lorsque echo_i18n est indisponible.
+# 6.37.0.2: Internationalisation echo_i18n des statuts BrowserToolDispatcher.
+# 6.37.0.1: Résolution locale/timezone utilisateur via echo_i18n dans start_session et ensure_engine_ready.
 
 import asyncio
 import json
@@ -20,7 +20,6 @@ import os
 import threading
 import time
 import uuid
-import httpx
 import logging
 from typing import Any, Callable, Dict, List, Optional
 
@@ -37,6 +36,7 @@ from echo_constants import (
     ECHO_BROWSER_NAV_THINKING_LEVEL,
     ECHO_MAX_CONCURRENT_BROWSERS,
     ECHO_MAX_PARALLEL_TOOLS_PER_TURN,
+    ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES,
     NAVIGATION_ENGINE_URL,
     DEFAULT_VISION_GRID_STEP,
     EPHEMERAL_RENDER_ENDPOINT,
@@ -45,8 +45,27 @@ from echo_constants import (
     EPHEMERAL_RENDER_SETTLE_MS,
     PRUNE_CONTENT_THRESHOLD,
 )
+from echo_core import prune_inline_media_history
+from echo_http import get_internal_http_client
 from echo_paths import get_echo_session_path, sanitize_echo_id
 from echo_state_manager import EchoStateManager
+
+try:
+    import echo_i18n
+    from echo_i18n import resolve_user_locale_tz
+except ImportError:
+    echo_i18n = None
+    resolve_user_locale_tz = None
+
+
+def _resolve_browser_locale_tz(user_id: Optional[str]) -> tuple[str, str]:
+    if resolve_user_locale_tz is not None:
+        try:
+            loc, tz = resolve_user_locale_tz(user_id)
+            return (loc or "en-US", tz or "UTC")
+        except Exception:
+            pass
+    return ("en-US", "UTC")
 
 logger = logging.getLogger(__name__)
 
@@ -130,22 +149,11 @@ BROWSER_TOOLS_SCHEMA = [
     }
 ]
 
-_browser_http_client = None
-
-def _get_browser_client(timeout: int) -> httpx.AsyncClient:
-    global _browser_http_client
-    if _browser_http_client is None or _browser_http_client.is_closed:
-        _browser_http_client = httpx.AsyncClient(
-            timeout=timeout,
-            limits=httpx.Limits(max_keepalive_connections=20, max_connections=100)
-        )
-    return _browser_http_client
-
 async def req_to_browser(timeout: int, endpoint: str, data: dict = None, user_id: str = "anonymous") -> dict:
     """Effectue une requête POST asynchrone vers le Browser Agent."""
     url = f"{NAVIGATION_ENGINE_URL}{endpoint}"
     headers = {"Content-Type": "application/json", "X-OpenWebUI-User-Id": str(user_id)}
-    client = _get_browser_client(timeout)
+    client = get_internal_http_client()
     try:
         # Le timeout doit être passé par requête pour overrider le timeout d'initialisation du Singleton
         resp = await client.post(url, json=data or {}, headers=headers, timeout=timeout)
@@ -166,7 +174,7 @@ async def get_active_browser_sessions(
         params["user_id"] = str(user_id)
     if chat_id:
         params["chat_id"] = str(chat_id)
-    client = _get_browser_client(int(max(1, timeout)))
+    client = get_internal_http_client()
     try:
         resp = await client.get(url, params=params, timeout=timeout)
         if resp.status_code != 200:
@@ -473,12 +481,25 @@ class EchoBrowserLib:
     async def ping(self) -> dict:
         return await self._action("ping")
 
-    async def start_session(self, idle_timeout: int, mode: str) -> dict:
+    async def start_session(
+        self,
+        idle_timeout: int,
+        mode: str,
+        locale: Optional[str] = None,
+        timezone_id: Optional[str] = None,
+    ) -> dict:
+        eff_locale, eff_tz = (
+            (locale, timezone_id)
+            if (locale and timezone_id)
+            else _resolve_browser_locale_tz(self.user_id)
+        )
         return await req_to_browser(self.timeout, "/start_session", {
-            "session_id": self.session_id, 
+            "session_id": self.session_id,
             "chat_id": self.chat_id,
-            "idle_timeout": idle_timeout, 
-            "mode": mode
+            "idle_timeout": idle_timeout,
+            "mode": mode,
+            "locale": locale or eff_locale,
+            "timezone_id": timezone_id or eff_tz,
         }, self.user_id)
 
     async def start_screencast(self) -> dict:
@@ -565,12 +586,13 @@ def prune_browser_heavy_context(
     history_list: List[dict], threshold: int, is_zooming: bool = False
 ) -> None:
     """Élagage proactif des payloads DOM/A11y/inlineData anciens dans l'historique navigateur."""
+    prune_inline_media_history(
+        history_list,
+        keep_tail=ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES,
+        skip_tail_prune=is_zooming,
+    )
     heavy_keys = ("dom_map", "a11y_tree", "content", "html", "search_dom")
-    for i, msg in enumerate(history_list):
-        if "parts" in msg and not is_zooming and i < len(history_list) - 4:
-            msg["parts"] = [
-                p for p in msg["parts"] if "inlineData" not in p
-            ]
+    for msg in history_list:
         for part in msg.get("parts", []):
             if "functionResponse" in part:
                 fr = part["functionResponse"]
@@ -784,12 +806,18 @@ class BrowserToolDispatcher:
         prune_threshold: int = PRUNE_CONTENT_THRESHOLD,
         analyze_page_cb: Any = None,
         archive_page_cb: Any = None,
+        lang: Optional[str] = None,
     ):
         self.sid = sid
         self.browser_session_id = browser_session_id or sid
         self.chat_id = chat_id
         self.user_id = user_id
         self.events = events
+        self.lang = lang or (
+            echo_i18n.resolve_backend_lang(user_id=user_id)
+            if echo_i18n is not None
+            else "en"
+        )
         self.http_timeout = http_timeout
         self.browser_mode = browser_mode
         self.show_browser_hud = show_browser_hud
@@ -918,9 +946,13 @@ class BrowserToolDispatcher:
             or res.get("error_type") == "SESSION_NOT_FOUND"
         ):
             if self.events:
-                await self.events.status(
-                    "🌐 Moteur de navigation initialisation...", done=False
+                msg = (
+                    echo_i18n.t("echo.lib.browser.engine_initializing", self.lang)
+                    if echo_i18n is not None
+                    else "🌐 Initializing browser engine..."
                 )
+                await self.events.status(msg, done=False)
+            eff_locale, eff_tz = _resolve_browser_locale_tz(self.user_id)
             start_res = await req_to_browser(
                 self.http_timeout,
                 "/start_session",
@@ -929,6 +961,8 @@ class BrowserToolDispatcher:
                     "chat_id": self.chat_id or self.browser_session_id,
                     "idle_timeout": 900,
                     "mode": self.browser_mode,
+                    "locale": eff_locale,
+                    "timezone_id": eff_tz,
                 },
                 self.user_id,
             )
@@ -946,16 +980,30 @@ class BrowserToolDispatcher:
         nav_res: Optional[dict] = None
         if start_url:
             if self.events:
-                await self.events.status(
-                    f"🌐 Navigation vers {start_url}...", done=False
+                msg = (
+                    echo_i18n.t(
+                        "echo.lib.browser.navigating_to",
+                        self.lang,
+                        url=start_url,
+                    )
+                    if echo_i18n is not None
+                    else f"🌐 Navigating to {start_url}..."
                 )
+                await self.events.status(msg, done=False)
             nav_res = await self.browser.action_browser_control(
                 command="navigate", value=start_url
             )
         if self.events:
-            await self.events.status(
-                f"📸 [{self.sid}] Extraction de la carte DOM...", done=False
+            msg = (
+                echo_i18n.t(
+                    "echo.lib.browser.extracting_dom",
+                    self.lang,
+                    sid=self.sid,
+                )
+                if echo_i18n is not None
+                else f"📸 [{self.sid}] Extracting DOM map..."
             )
+            await self.events.status(msg, done=False)
         res_view = await self.browser.highlight()
         if isinstance(res_view, dict) and isinstance(nav_res, dict):
             if nav_res.get("status") == "error":
@@ -1077,9 +1125,18 @@ class BrowserToolDispatcher:
                     fn_args["download_file_id"] = f"DL_{uuid.uuid4().hex[:8]}"
 
                 if self.events:
-                    await self.events.status(
-                        f"🖱️ [{self.sid}] {fn_name}({fn_args})", done=False
+                    msg = (
+                        echo_i18n.t(
+                            "echo.lib.browser.action_status",
+                            self.lang,
+                            sid=self.sid,
+                            fn_name=fn_name,
+                            fn_args=fn_args,
+                        )
+                        if echo_i18n is not None
+                        else f"🖱️ [{self.sid}] {fn_name}({fn_args})"
                     )
+                    await self.events.status(msg, done=False)
 
                 _resp: dict = {"status": "error", "message": "Outil inconnu."}
                 is_err = False

@@ -1,4 +1,6 @@
+import { get } from 'svelte/store';
 import { echoRequestJson, getEchoToken } from '$lib/apis/echo';
+import i18n from '$lib/i18n';
 
 export interface ResumeChatRagReport {
 	complete: boolean;
@@ -12,6 +14,19 @@ export interface ResumeChatResponse {
 	new_chat_id: string;
 	title: string;
 	rag_report: ResumeChatRagReport;
+}
+
+export interface CompactChatResponse {
+	ok: boolean;
+	compaction_count?: number;
+	compacted_turns?: number;
+	keep_recent_turns?: number;
+	model_used?: string | null;
+	checkpoint_tokens?: number;
+	tail_tokens_est?: number;
+	reason?: string;
+	current_pct?: number;
+	threshold_pct?: number;
 }
 
 export interface EchoCompactionCheckpoint {
@@ -48,7 +63,18 @@ export const resumeChatInNewSession = async (
 		`/chats/${encodeURIComponent(chatId)}/resume`,
 		token,
 		{ method: 'POST' },
-		'Impossible de poursuivre cette conversation dans un nouveau chat'
+		get(i18n).t('echo.api.chat_resume_error')
+	);
+
+export const compactChatContext = async (
+	token: string,
+	chatId: string
+): Promise<CompactChatResponse> =>
+	echoRequestJson<CompactChatResponse>(
+		`/chats/${encodeURIComponent(chatId)}/compact`,
+		token,
+		{ method: 'POST' },
+		get(i18n).t('echo.api.chat_compact_error')
 	);
 
 export const getEchoChatWindow = async (
@@ -73,7 +99,7 @@ export const getEchoChatWindow = async (
 		`/chats/${encodeURIComponent(chatId)}/window${qs ? `?${qs}` : ''}`,
 		token,
 		{ method: 'GET' },
-		'Impossible de charger la tranche de conversation'
+		get(i18n).t('echo.api.chat_window_error')
 	);
 };
 
@@ -89,5 +115,5 @@ export const fetchEchoMessageDetails = async (
 			method: 'POST',
 			body: JSON.stringify({ message_ids: messageIds })
 		},
-		'Impossible de charger les détails du message'
+		get(i18n).t('echo.api.chat_message_details_error')
 	);

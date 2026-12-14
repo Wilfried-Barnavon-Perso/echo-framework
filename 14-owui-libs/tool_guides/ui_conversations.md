@@ -1,11 +1,11 @@
 ---
 domain_id: ui_conversations
-version: 6.36.1.1
-updated_at: 2026-12-06
+version: 6.37.0.1
+updated_at: 2026-12-07
 name: Conversations de l'Interface Utilisateur, État d'Exécution, Transcripts, Dossiers & Étiquettes
 description: Découverte et filtrage SQL des conversations existantes, inspection de leur état d'exécution temps réel (running, pending_approval, queued, error, idle), lecture paginée et assainie des transcripts (list_ui_chats, read_ui_chat_transcript), exploration des dossiers et étiquettes (list_ui_folders, list_ui_tags), et délégation interactive vers une nouvelle conversation (delegate_to_new_chat).
 tools: [list_ui_chats, read_ui_chat_transcript, list_ui_folders, list_ui_tags, delegate_to_new_chat]
-keywords: [conversation, conversations, chat, chats, chat_id, transcript, transcripts, historique, running, en_cours, idle, queued, pending_approval, dossier, dossiers, folder, folder_id, tag, tags, etiquette, etiquettes, nouvelle_conversation, deleguer_chat]
+keywords: [conversation, conversations, chat, chats, chat_id, transcript, transcripts, history, historique, running, en_cours, idle, queued, pending_approval, folder, folders, dossier, dossiers, folder_id, tag, tags, label, etiquette, etiquettes, new_chat, nouvelle_conversation, delegate_chat, deleguer_chat]
 ---
 
 # MANUEL OPÉRATIONNEL : CONVERSATIONS UI, ÉTAT RUNTIME, TRANSCRIPTS, DOSSIERS & ÉTIQUETTES (`ui_conversations`)

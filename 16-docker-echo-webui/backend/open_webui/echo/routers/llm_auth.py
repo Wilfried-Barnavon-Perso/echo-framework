@@ -3,11 +3,12 @@
 """
 title: ECHO V6 LLM Authentication Router
 author: Wilfried BARNAVON
-version: 6.21.8.1
+version: 6.37.0.1
 description: Routeur FastAPI pour l'authentification LLM (OAuth2 Google PKCE + SSH éphémère, clés AI Studio, quotas et réinitialisation) (/echo/v1/llm-auth).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Localisation i18n via resolve_api_lang(request, user) et ajout de request: Request = None sur les routes.  # noqa: E501
 # 6.21.8.1: Validation des clés API AI Studio via /models?pageSize=1000 et en-têtes x-goog-api-key, User-Agent et x-goog-api-client (ECHO_AISTUDIO_API_CLIENT).
 # 6.18.23.1: Création du routeur souverain /echo/v1/llm-auth remplaçant le flux inline du pipe et reset_auth_action.py.
 
@@ -23,7 +24,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from open_webui.echo.http_utils import get_echo_verified_user
+from open_webui.echo.http_utils import get_echo_verified_user, resolve_api_lang
 from open_webui.echo.identity_bridge import ensure_user_identity_db
 from open_webui.echo.runtime import ensure_echo_sys_path
 
@@ -39,6 +40,7 @@ try:
         GOOGLE_API_BASE_URL,
         GOOGLE_API_KEY_PATTERN,
     )
+    from echo_i18n import t  # type: ignore
     from echo_paths import sanitize_echo_id  # type: ignore
 except ImportError:
     local_libs = Path(__file__).resolve().parents[5] / "14-owui-libs"
@@ -54,6 +56,7 @@ except ImportError:
         GOOGLE_API_BASE_URL,
         GOOGLE_API_KEY_PATTERN,
     )
+    from echo_i18n import t  # type: ignore
     from echo_paths import sanitize_echo_id  # type: ignore
 
 log = logging.getLogger(__name__)
@@ -161,20 +164,25 @@ async def _stop_existing_flow(safe_uid: str, stop_message: str) -> Optional[dict
     return entry
 
 
-async def _run_pkce_await_task(safe_uid: str, auth_service: AuthService, entry: dict[str, Any]) -> None:
+async def _run_pkce_await_task(
+    safe_uid: str,
+    auth_service: AuthService,
+    entry: dict[str, Any],
+    lang: Optional[str] = None,
+) -> None:
     """Exécute await_pkce_callback() en tâche de fond et consigne le résultat final."""
     success = False
-    message = "Échec de l'authentification OAuth2."
+    message = t("echo.be.llm_auth.oauth_failed", lang)
     try:
         success, message = await auth_service.await_pkce_callback()
     except asyncio.CancelledError:
         success = False
-        message = "Connexion OAuth2 annulée."
+        message = t("echo.be.llm_auth.oauth_cancelled", lang)
         raise
     except Exception as exc:
         log.error(f"[ECHO-LLM-AUTH] Erreur tâche PKCE ({safe_uid}): {exc}", exc_info=True)
         success = False
-        message = f"Erreur OAuth2 : {exc}"
+        message = t("echo.be.llm_auth.oauth_error", lang, error=str(exc))
     finally:
         async with _FLOWS_LOCK:
             if _ACTIVE_PKCE_FLOWS.get(safe_uid) is entry:
@@ -221,7 +229,7 @@ def _rebuild_priority(auth: EchoAuth, safe_uid: str) -> None:
     auth.save_api_key("google_auth_priority", ",".join(priority), safe_uid)
 
 
-async def _validate_google_api_key(api_key: str) -> None:
+async def _validate_google_api_key(api_key: str, lang: Optional[str] = None) -> None:
     test_url = f"{GOOGLE_API_BASE_URL}/models?pageSize=1000"
     try:
         async with httpx.AsyncClient() as client:
@@ -233,21 +241,23 @@ async def _validate_google_api_key(api_key: str) -> None:
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"Impossible de joindre Google AI Studio pour valider la clé : {exc}",
+            detail=t("echo.be.llm_auth.aistudio_unreachable", lang, error=str(exc)),
         ) from exc
 
     if resp.status_code != 200:
         raise HTTPException(
             status_code=400,
-            detail=f"Clé API rejetée par Google AI Studio (HTTP {resp.status_code}).",
+            detail=t("echo.be.llm_auth.aistudio_key_rejected", lang, status=resp.status_code),
         )
 
 
 @router.get("/status")
 async def get_llm_auth_status(
     refresh: bool = False,
+    request: Request = None,
     user=Depends(get_echo_verified_user),
 ) -> dict[str, Any]:
+    _ = request
     safe_uid = sanitize_echo_id(user.id)
     user_email = getattr(user, "email", "") or ""
     user_name = getattr(user, "name", "") or ""
@@ -275,13 +285,14 @@ async def start_llm_oauth(
     request: Request,
     user=Depends(get_echo_verified_user),
 ) -> dict[str, Any]:
+    lang = resolve_api_lang(request, user)
     safe_uid = sanitize_echo_id(user.id)
     user_email = getattr(user, "email", "") or ""
     user_name = getattr(user, "name", "") or ""
     await asyncio.to_thread(ensure_user_identity_db, user.id, user_email, user_name)
 
     async with _FLOWS_LOCK:
-        await _stop_existing_flow(safe_uid, "Remplacé par une nouvelle tentative d'authentification")
+        await _stop_existing_flow(safe_uid, t("echo.be.llm_auth.replaced_by_new_attempt", lang))
 
         auth_service = AuthService(user_id=safe_uid)
         try:
@@ -290,10 +301,13 @@ async def start_llm_oauth(
             )
         except Exception as exc:
             log.error(f"[ECHO-LLM-AUTH] Échec démarrage PKCE/SSH ({safe_uid}): {exc}", exc_info=True)
-            raise HTTPException(status_code=503, detail=f"Impossible de démarrer le tunnel SSH/PKCE : {exc}") from exc
+            raise HTTPException(
+                status_code=503,
+                detail=t("echo.be.llm_auth.ssh_pkce_start_failed", lang, error=str(exc)),
+            ) from exc
 
         if not ok:
-            raise HTTPException(status_code=500, detail="Initialisation du flux PKCE refusée.")
+            raise HTTPException(status_code=500, detail=t("echo.be.llm_auth.pkce_init_refused", lang))
 
         ssh_command = _build_ssh_command(server_ip, ssh_port, cb_port)
         entry: dict[str, Any] = {
@@ -310,7 +324,9 @@ async def start_llm_oauth(
             "active": True,
             "last_result": None,
         }
-        entry["task"] = asyncio.create_task(_run_pkce_await_task(safe_uid, auth_service, entry))
+        entry["task"] = asyncio.create_task(
+            _run_pkce_await_task(safe_uid, auth_service, entry, lang=lang)
+        )
         _ACTIVE_PKCE_FLOWS[safe_uid] = entry
 
         return {
@@ -320,15 +336,19 @@ async def start_llm_oauth(
 
 
 @router.post("/oauth/cancel")
-async def cancel_llm_oauth(user=Depends(get_echo_verified_user)) -> dict[str, Any]:
+async def cancel_llm_oauth(
+    request: Request = None,
+    user=Depends(get_echo_verified_user),
+) -> dict[str, Any]:
+    lang = resolve_api_lang(request, user)
     safe_uid = sanitize_echo_id(user.id)
 
     async with _FLOWS_LOCK:
-        entry = await _stop_existing_flow(safe_uid, "Annulé par l'utilisateur")
+        entry = await _stop_existing_flow(safe_uid, t("echo.be.llm_auth.cancelled_by_user", lang))
         if entry is not None:
             entry["last_result"] = {
                 "success": False,
-                "message": "Connexion OAuth2 annulée par l'utilisateur.",
+                "message": t("echo.be.llm_auth.oauth_cancelled_by_user", lang),
                 "finished_at": time.time(),
             }
 
@@ -342,13 +362,15 @@ async def cancel_llm_oauth(user=Depends(get_echo_verified_user)) -> dict[str, An
 @router.put("/api-key")
 async def upsert_llm_api_key(
     payload: ApiKeyPayload,
+    request: Request = None,
     user=Depends(get_echo_verified_user),
 ) -> dict[str, Any]:
+    lang = resolve_api_lang(request, user)
     raw_key = (payload.api_key or "").strip()
     if not raw_key or not re.match(GOOGLE_API_KEY_PATTERN, raw_key):
         raise HTTPException(
             status_code=400,
-            detail="Format de clé API invalide (attendu : AIza… ou AQ.…).",
+            detail=t("echo.be.llm_auth.invalid_api_key_format", lang),
         )
 
     safe_uid = sanitize_echo_id(user.id)
@@ -356,7 +378,7 @@ async def upsert_llm_api_key(
     user_name = getattr(user, "name", "") or ""
     await asyncio.to_thread(ensure_user_identity_db, user.id, user_email, user_name)
 
-    await _validate_google_api_key(raw_key)
+    await _validate_google_api_key(raw_key, lang=lang)
 
     def _save_slot_sync() -> str:
         auth = EchoAuth(user_id=safe_uid)
@@ -381,8 +403,10 @@ async def upsert_llm_api_key(
 @router.delete("/api-key/{slot}")
 async def delete_llm_api_key(
     slot: Literal["primary", "secondary"],
+    request: Request = None,
     user=Depends(get_echo_verified_user),
 ) -> dict[str, Any]:
+    _ = request
     safe_uid = sanitize_echo_id(user.id)
     user_email = getattr(user, "email", "") or ""
     user_name = getattr(user, "name", "") or ""
@@ -399,14 +423,18 @@ async def delete_llm_api_key(
 
 
 @router.delete("/reset")
-async def reset_llm_auth(user=Depends(get_echo_verified_user)) -> dict[str, Any]:
+async def reset_llm_auth(
+    request: Request = None,
+    user=Depends(get_echo_verified_user),
+) -> dict[str, Any]:
+    lang = resolve_api_lang(request, user)
     safe_uid = sanitize_echo_id(user.id)
     user_email = getattr(user, "email", "") or ""
     user_name = getattr(user, "name", "") or ""
     await asyncio.to_thread(ensure_user_identity_db, user.id, user_email, user_name)
 
     async with _FLOWS_LOCK:
-        await _stop_existing_flow(safe_uid, "Réinitialisation de l'authentification LLM")
+        await _stop_existing_flow(safe_uid, t("echo.be.llm_auth.auth_reset", lang))
         _ACTIVE_PKCE_FLOWS.pop(safe_uid, None)
 
     def _reset_sync() -> int:

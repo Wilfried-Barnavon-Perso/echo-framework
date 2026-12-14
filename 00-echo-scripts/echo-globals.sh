@@ -3,17 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-globals.sh
-# VERSION : 6.28.0.1
+# VERSION : 6.37.0.1
 # AUTEUR : Wilfried BARNAVON
 # ROLE : Centralisation des constantes de chemins pour le framework ECHO
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Switched all CLI log and error messages to English.
 # 6.28.0.1: Ajout de ECHO_DOCKER_CLIENT et ECHO_NET_CLIENT_PREFIX ("10.20.60").
 # 6.23.0.2: Durcissement de ensure_echo_env_layout (garde d'inode -ef) et préservation des secrets quotés dans generate_secret/ensure_echo_secrets.
 # 6.22.1.1: Unification /opt/ECHO/.secrets/.env (+ symlink .env), purge .owui-admin-secret et génération ECHO_BACKUP_ENCRYPTION_KEY (64 chars).
 # 6.21.11.1: Génération de ECHO_AUTH_ENCRYPTION_KEY (64 chars) dans ensure_echo_secrets pour le chiffrement AEAD de totp_secret.
-# 6.18.15.1: Factorisation détection WSL2/systemd, init_echo_compose_cmd, echo_compose, build_echo_compose_args, has_active_echo_domain, detect_echo_webui_port, compute_echo_detected_origins, restart_docker_daemon_and_wait.
 
 # Racine principale du framework
 export ECHO_ROOT="/opt/ECHO"
@@ -97,7 +97,7 @@ generate_secret() {
         secret=$(dd if=/dev/urandom bs=512 count=1 2>/dev/null | LC_ALL=C tr -dc 'A-Za-z0-9' | head -c "$length")
         sed -i "/^${key}=/d" "$target_env" 2>/dev/null || true
         echo "${key}=${secret}" >> "$target_env"
-        echo "   🔑 Génération du secret : $key"
+        echo "   🔑 Generating secret: $key"
     fi
 }
 
@@ -151,7 +151,7 @@ init_echo_compose_cmd() {
     elif command -v docker-compose >/dev/null 2>&1; then
         ECHO_COMPOSE_CMD=("docker-compose")
     else
-        echo "❌ CRITIQUE : Ni 'docker compose' (V2) ni 'docker-compose' (V1) n'est installé." >&2
+        echo "❌ CRITICAL: Neither 'docker compose' (V2) nor 'docker-compose' (V1) is installed." >&2
         return 1
     fi
     DOCKER_COMPOSE_CMD="${ECHO_COMPOSE_CMD[*]}"
@@ -242,7 +242,7 @@ restart_docker_daemon_and_wait() {
     until docker info >/dev/null 2>&1; do
         retries=$((retries - 1))
         if [ "$retries" -le 0 ]; then
-            echo "❌ CRITIQUE : Le démon Docker ne répond plus après redémarrage." >&2
+            echo "❌ CRITICAL: Docker daemon is not responding after restart." >&2
             return 1
         fi
         sleep 2

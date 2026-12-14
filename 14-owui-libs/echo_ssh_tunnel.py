@@ -3,16 +3,16 @@
 """
 title: ECHO SSH Tunnel Server
 author: Wilfried BARNAVON
-version: 6.36.0.1
+version: 6.37.0.1
 description: Serveur SSH ephemere (asyncssh) pour le flow OAuth2 PKCE ECHO.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des messages utilisateur et terminal SSH.
 # 6.36.0.1: Durcissement de la clé hôte SSH éphémère en RSA-3072 (key_size=3072, palier CNSA 1.0 / NSA PP-26-4956).
 # 6.5.0.1: Prise en charge des sessions terminales passives interactives pour l'authentification OAuth2 PKCE sans flag -N, notification temps réel et déconnexion RFC 4253 propre.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
 # 1.0: Allocation dynamique dans une plage unique (bug : callback expose).
-# 1.1: Separation en deux plages : ssh_range (Docker-expose) et
 # callback_range (interne uniquement). Le port callback n'est
 # accessible que via le tunnel SSH authentifie.
 
@@ -23,6 +23,8 @@ import secrets
 import socket
 from typing import Optional, Tuple
 
+import echo_i18n
+
 logger = logging.getLogger("echo.ssh_tunnel")
 
 
@@ -30,7 +32,11 @@ logger = logging.getLogger("echo.ssh_tunnel")
 # Utilitaires réseau
 # ---------------------------------------------------------------------------
 
-def find_free_port_in_range(start: int, end: int) -> int:
+def find_free_port_in_range(
+    start: int,
+    end: int,
+    lang: Optional[str] = None,
+) -> int:
     """
     Trouve le premier port TCP libre dans [start, end] (bind sur 0.0.0.0).
     Lève RuntimeError si aucun port disponible.
@@ -43,8 +49,14 @@ def find_free_port_in_range(start: int, end: int) -> int:
                 return port
             except OSError:
                 continue
-    raise RuntimeError(f"Aucun port libre dans la plage {start}-{end}. "
-                       f"Trop d'authentifications simultanées ?")
+    raise RuntimeError(
+        echo_i18n.t(
+            "echo.lib.ssh.no_free_port",
+            lang,
+            start=start,
+            end=end,
+        )
+    )
 
 
 def get_server_ip(request=None) -> str:
@@ -119,24 +131,30 @@ class EchoSSHTunnelServer:
         self._stop_task:     Optional[asyncio.Task] = None
         self._active_sessions: set = set()
         self._active_connections: set = set()
+        self._lang: Optional[str] = None
 
     # ------------------------------------------------------------------
     # Interface publique
     # ------------------------------------------------------------------
 
-    async def start(self, request=None) -> Tuple[str, int, int, str]:
+    async def start(
+        self,
+        request=None,
+        lang: Optional[str] = None,
+    ) -> Tuple[str, int, int, str]:
         """
         Demarre le serveur SSH sur le premier port libre dans ssh_range.
         Robuste TOCTOU : tente directement asyncssh.create_server() sur chaque port
         de la plage SSH, sans pre-verification separee (pas de race condition).
         Retourne (server_ip, ssh_port, callback_port, temp_password).
         """
+        eff_lang = lang or echo_i18n.resolve_backend_lang(request=request)
+        self._lang = eff_lang
         try:
             import asyncssh  # type: ignore
         except ImportError as e:
             raise RuntimeError(
-                "asyncssh non disponible. Verifiez ENABLE_PIP_INSTALL_FRONTMATTER_REQUIREMENTS=true "
-                "dans Open WebUI et relancez le pipe."
+                echo_i18n.t("echo.lib.ssh.asyncssh_missing", eff_lang)
             ) from e
 
         # Mot de passe jetable et cle hote (communs a toutes les tentatives)
@@ -145,7 +163,9 @@ class EchoSSHTunnelServer:
         host_key = asyncssh.generate_private_key("ssh-rsa", key_size=3072)
 
         # Alloue le port callback separement (plage interne, non exposee)
-        self._callback_port = find_free_port_in_range(self._cb_start, self._cb_end)
+        self._callback_port = find_free_port_in_range(
+            self._cb_start, self._cb_end, lang=eff_lang
+        )
 
         # Fabrique la classe serveur (depend de callback_port, deja fixe)
         server_class = self._make_server_class()
@@ -170,8 +190,13 @@ class EchoSSHTunnelServer:
                 continue
         else:
             raise RuntimeError(
-                f"Aucun port SSH libre dans la plage {self._ssh_start}-{self._ssh_end}. "
-                f"Trop d'authentifications simultanees ? (derniere erreur: {last_err})"
+                echo_i18n.t(
+                    "echo.lib.ssh.no_free_ssh_port",
+                    eff_lang,
+                    start=self._ssh_start,
+                    end=self._ssh_end,
+                    error=last_err,
+                )
             )
 
         # Auto-stop apres timeout
@@ -185,12 +210,19 @@ class EchoSSHTunnelServer:
         return server_ip, self._ssh_port, self._callback_port, self._temp_password
 
 
-    async def stop(self, message: str = "Serveur arrêté") -> None:
+    async def stop(
+        self,
+        message: Optional[str] = None,
+        lang: Optional[str] = None,
+    ) -> None:
         """Arrête proprement le serveur SSH et annule l'auto-stop."""
         if self._stop_task and not self._stop_task.done():
             self._stop_task.cancel()
 
-        status_msg = str(message or "Serveur arrêté")
+        eff_lang = lang or self._lang
+        status_msg = str(
+            message or echo_i18n.t("echo.lib.ssh.server_stopped", eff_lang)
+        )
 
         # 1. Notification et clôture des canaux terminaux actifs
         for session in list(self._active_sessions):
@@ -274,9 +306,12 @@ class EchoSSHTunnelServer:
 
             def session_started(self):
                 if self._chan and not self._chan.is_closing():
+                    wait_msg = echo_i18n.t(
+                        "echo.lib.ssh.waiting_oauth2", server_self._lang
+                    )
                     self._chan.write(
                         "\r\n============================================================\r\n"
-                        "  Connexion SSH établie, en attente de l'Authentification OAuth2...\r\n"
+                        f"  {wait_msg}\r\n"
                         "============================================================\r\n"
                     )
 
@@ -350,4 +385,6 @@ class EchoSSHTunnelServer:
         await asyncio.sleep(self._timeout)
         if self.is_active:
             logger.info(f"[ECHO SSH] Timeout {self._timeout}s — arrêt automatique.")
-            await self.stop(message="Authentification OAuth2 : Délai dépassé")
+            await self.stop(
+                message=echo_i18n.t("echo.lib.ssh.oauth2_timeout", self._lang)
+            )

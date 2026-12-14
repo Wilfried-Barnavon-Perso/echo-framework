@@ -3,19 +3,22 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.34.0.2
+version: 6.45.3.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.34.0.2: Priorité API par défaut passée à FLEX et ordre API_SERVICE_TIER_LITERAL aligné sur FLEX/STANDARD/PRIORITY.
-# 6.34.0.1: Ajout des constantes SSOT de priorité API (API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_SETTING_KEY, API_SERVICE_TIER_LITERAL, ECHO_API_SERVICE_TIERS) et du traducteur resolve_api_service_tier.
-# 6.33.1.1: Effort de réflexion configurable (supported_thinking_levels, défaut "medium" Athena/Prometheus/Apollo, ECHO_MODEL_THINKING_LITERAL/ENUM/SET, parse_model_thinking_spec, resolve_thinking_level et constantes ECHO_THINKING_*).
-# 6.33.0.1: Restriction CODEX_TRANSFER_SOURCES à main/generated/sandbox/files (exclusion plans et browserviews).
-# 6.32.3.1: Ajout de delegate_to_new_chat dans DELEGATE_AGENT_BLACKLIST.
+# 6.45.3.1: Ajout de META_ARTIFACT_WRITING_STYLES ("writing_styles"), META_ARTIFACT_DEFAULT_PREFIXES, META_MEMORY_ID_RE, build_meta_artifact_point_id, normalize_meta_memory_id et recadrage AEC_REMINDERS PACP/PRAC.
+# 6.44.0.1: Ajout de SSH_HOST_CAPABILITIES_SETTING_KEY et SSH_PROBE_TIMEOUT_SEC (15.0) pour le sondage des protocoles SSH/SFTP.
+# 6.43.14.2: Ajout des constantes SSOT de matrice de droits SSH/SFTP (ECHO_REMOTE_PERMISSIONS_*) et SFTP Client Worker (SFTP_*).
+# 6.43.14.1: Remontée top-level de l'import stdlib copy.
+# 6.43.8.1: Constantes SSOT codes d'erreur HTTP/gRPC et escalade serviceTier (ECHO_API_*_CODES, ECHO_GOOGLE_RPC_STATUS_TO_HTTP).
 
 import os
+import re
 import json
+import copy
+import uuid
 import contextvars
 from typing import Any, Dict, List, Literal, Optional, Set
 
@@ -111,16 +114,16 @@ BROWSER_VIEWS_DIR_NAME = "browserviews"
 ECHO_SESSION_DOMAINS = ["codex", "files", BROWSER_VIEWS_DIR_NAME, "db", "n8n_workflows", "dependencies", "tools_output"]
 ECHO_GLOBAL_DOMAINS = ["skills", "files", "chats", "n8n_workflow_templates"]
 
-# Identité Réseau (Antigravity Hub 2.35.0 / IDE 2.9.0 — aligné sur agy.exe & product.json:ideVersion)
+# Identité Réseau (Antigravity Hub 2.38.0 / IDE 2.10.0 — aligné sur agy.exe & product.json:ideVersion)
 # Format natif AGY Hub : "antigravity/hub/{hubVersion} (os_type=...; arch=...; cl=...; auth_method=personal_consumer; proxy_client=antigravity/{ideVersion})"
 # ECHO tourne sous Docker Linux — on émet l'identité réelle de la plateforme hôte.
 # Méthode de repérage dans agy.exe :
-#   - _AGY_LS_CL : motif ASCII 'changelist <CL> with baseline' (ex: changelist 1028571191)
+#   - _AGY_LS_CL : motif ASCII 'changelist <CL> with baseline' (ex: changelist 1038183979)
 #   - _AGY_HUB_VERSION : table JSON contenant '"execution_id"' (champ "version" / agy.exe)
 #   - _AGY_IDE_VERSION : Antigravity IDE resources/app/product.json (champ "ideVersion")
-_AGY_HUB_VERSION = "2.35.0"      # Version Hub CLI agy.exe — à synchroniser lors des mises à jour
-_AGY_IDE_VERSION = "2.9.0"       # Miroir de product.json:ideVersion — à synchroniser lors des mises à jour
-_AGY_LS_CL       = "1028571191"  # Changelist language_server (--stamp)
+_AGY_HUB_VERSION = "2.38.0"      # Version Hub CLI agy.exe — à synchroniser lors des mises à jour
+_AGY_IDE_VERSION = "2.10.0"      # Miroir de product.json:ideVersion — à synchroniser lors des mises à jour
+_AGY_LS_CL       = "1038183979"  # Changelist language_server (--stamp)
 ECHO_USER_AGENT             = f"antigravity/{_AGY_IDE_VERSION}"
 ECHO_AGY_USER_AGENT         = (
     f"antigravity/hub/{_AGY_HUB_VERSION} "
@@ -251,19 +254,51 @@ GOOGLE_API_KEY_REGEX     = r"(?:AIza|AQ\.)[0-9A-Za-z_-]{35,}"
 GOOGLE_API_KEY_PATTERN   = GOOGLE_API_KEY_REGEX
 
 # --- PRIORITÉ API (serviceTier Code Assist v1internal & AI Studio v1beta) ---
-API_SERVICE_TIER_DEFAULT = "FLEX"
+API_SERVICE_TIER_DEFAULT = "AUTO"
 API_SERVICE_TIER_SETTING_KEY = "api_service_tier"
-API_SERVICE_TIER_LITERAL = Literal["FLEX", "STANDARD", "PRIORITY"]
+API_SERVICE_TIER_LITERAL = Literal["AUTO", "FLEX", "STANDARD", "PRIORITY"]
+API_SERVICE_TIER_AUTO_CASCADE = ("FLEX", "STANDARD", "PRIORITY")
 ECHO_API_SERVICE_TIERS = {
     "FLEX":     ("SERVICE_TIER_FLEX", "flex"),
     "PRIORITY": ("SERVICE_TIER_PRIORITY", "priority"),
 }
 
 
+def get_api_service_tier_cascade(tier: Optional[str]) -> tuple[str, ...]:
+    """Retourne la séquence ordonnée des paliers serviceTier à tenter pour un mode donné."""
+    normalized = tier or API_SERVICE_TIER_DEFAULT
+    if normalized == "AUTO":
+        return API_SERVICE_TIER_AUTO_CASCADE
+    if normalized in ("FLEX", "STANDARD", "PRIORITY"):
+        return (normalized,)
+    return API_SERVICE_TIER_AUTO_CASCADE if API_SERVICE_TIER_DEFAULT == "AUTO" else (API_SERVICE_TIER_DEFAULT,)
+
+
 def resolve_api_service_tier(tier: Optional[str], *, is_agy: bool) -> Optional[str]:
-    """Retourne la valeur protocolaire serviceTier (CA ou AI Studio), ou None pour STANDARD."""
-    pair = ECHO_API_SERVICE_TIERS.get(tier or "")
+    """Retourne la valeur protocolaire serviceTier (CA ou AI Studio), ou None pour STANDARD.
+
+    En mode AUTO, résout le palier initial (API_SERVICE_TIER_AUTO_CASCADE[0], soit FLEX).
+    """
+    effective_tier = API_SERVICE_TIER_AUTO_CASCADE[0] if tier == "AUTO" else (tier or "")
+    pair = ECHO_API_SERVICE_TIERS.get(effective_tier)
     return (pair[0] if is_agy else pair[1]) if pair else None
+
+
+# --- CODES D'ERREUR API & STATUTS gRPC (SSOT _RetryController / SSE / JSON) ---
+ECHO_API_TIER_ESCALATION_CODES = frozenset({503, 504})
+ECHO_API_RETRYABLE_STATUS_CODES = frozenset({408, 420, 429, 500, 502, 503, 504})
+ECHO_API_PROVIDER_SWITCH_CODES = frozenset({401, 403, 404})
+ECHO_API_FATAL_STATUS_CODES = frozenset({400})
+ECHO_GOOGLE_RPC_STATUS_TO_HTTP: dict[str, int] = {
+    "INVALID_ARGUMENT":   400,
+    "UNAUTHENTICATED":    401,
+    "PERMISSION_DENIED":  403,
+    "NOT_FOUND":          404,
+    "RESOURCE_EXHAUSTED": 429,
+    "INTERNAL":           500,
+    "UNAVAILABLE":        503,
+    "DEADLINE_EXCEEDED":  504,
+}
 
 # --- TIMING (certifiés par logs natifs IDE) ---
 # Token TTL proactif : 55 min exact (confirmé par auth.log "token changed, handleAuthRefresh")
@@ -340,6 +375,7 @@ ECHO_COGNITIVE_DISTILLATION_TOOLS: frozenset = frozenset({
     "consult_phalanx",
     "delegate_deep_research",
     "delegate_web_browsing",
+    "delegate_desktop_agent",
     "delegate_to_n8n_grapher",
     "ask_data_broker",
     "build_plan",
@@ -446,14 +482,14 @@ AEC_REMINDERS = [
         "context_pct": 0.12,
         "token_threshold": int(ECHO_MAX_CONTEXT_SIZE * 0.12),  # 12% (~125 829 tokens)
         "tool_calls_threshold": 30,
-        "message": "Rappel : Le Modèle DOIT s'assurer de mettre à jour judicieusement, et appliquer, ses Hypothèses d'Apprentissage et le plan stratégique en cours pour éviter la vision tunnel. Appliquer le PRAC."
+        "message": "Rappel : Le Modèle DOIT appliquer et consigner dans learning_hypotheses uniquement les deltas de tactique technique et d'efficience opératoire d'ECHO, tout en maintenant le plan en cours contre la vision tunnel. Appliquer le PRAC."
     },
     {
         "id": "alignment",
         "context_pct": 0.10,
         "token_threshold": int(ECHO_MAX_CONTEXT_SIZE * 0.10),  # 10% (~104 857 tokens)
         "tool_calls_threshold": 28,
-        "message": "Rappel : Le Modèle DOIT s'assurer de maintenir et respecter scrupuleusement le Profil d'Alignement et les préférences de l'Utilisateur. Appliquer le PACP."
+        "message": "Rappel : Le Modèle DOIT maintenir et respecter le Profil d'Alignement (alignment_profile : posture relationnelle, profil psychologique/stratégique et connaissances durables sur l'Utilisateur). Appliquer le PACP."
     },
     {
         "id": "efficiency",
@@ -471,7 +507,9 @@ AEC_REMINDERS = [
 
 
 ECHO_THINKING_LEVELS_ORDER: tuple[str, ...] = ("minimal", "low", "medium", "high", "xhigh")
-ECHO_THINKING_POLICIES: tuple[str, ...] = ("DEFAULT", "CUT", "BOOST", "MAX")
+ECHO_THINKING_POLICIES: tuple[str, ...] = ("AUTO", "DEFAULT", "CUT", "BOOST", "MAX")
+ECHO_THINKING_POLICY_DEFAULT: str = "AUTO"
+ECHO_THINKING_POLICY_LITERAL = Literal.__getitem__(ECHO_THINKING_POLICIES)
 
 # Constantes sémantiques SSOT des surcharges statiques internes
 ECHO_THINKING_FAST_UTILITY: str = "minimal"
@@ -480,6 +518,9 @@ ECHO_THINKING_TOOL_SPECIALIST: str = "medium"
 ECHO_THINKING_DEEP_SYNTHESIS: str = "high"
 ECHO_BROWSER_NAV_THINKING_LEVEL: str = "low"
 ECHO_BROWSER_INSPECT_THINKING_LEVEL: str = "high"
+ECHO_DESKTOP_ACT_THINKING_LEVEL: str = "medium"
+ECHO_DESKTOP_INSPECT_THINKING_LEVEL: str = "high"
+ECHO_COGNITIVE_TOOL_NAME: str = "adapt_cognition"
 
 # ==============================================================================
 # REGISTRE COGNITIF ECHO (SINGLE SOURCE OF TRUTH)
@@ -489,7 +530,7 @@ ECHO_MODELS_REGISTRY = {
         "ai_studio_id": "gemini-4-carbon",
         "ca_model_id":  "gemini-4-carbon-high",
         "hierarchy": 3,
-        "supported_thinking_levels": ("low", "medium", "high", "xhigh"),
+        "supported_thinking_levels": ("low", "medium", "high"),
         "generationConfig": {
             "maxOutputTokens": 65535,
             "thinkingConfig": {"thinkingLevel": "medium"}
@@ -512,7 +553,7 @@ ECHO_MODELS_REGISTRY = {
         "supported_thinking_levels": ("low", "medium", "high", "xhigh"),
         "generationConfig": {
             "maxOutputTokens": 65535,
-            "thinkingConfig": {"thinkingLevel": "medium"}
+            "thinkingConfig": {"thinkingLevel": "high"}
         }
     },
     "MODEL_ZEPHYR": {
@@ -546,7 +587,7 @@ ECHO_MODELS_REGISTRY = {
         "request_type": "image_gen",
         "generationConfig": {
             "temperature": 1.0,
-            "maxOutputTokens": 65535,
+            "maxOutputTokens": 32768,
             "responseModalities": ["TEXT", "IMAGE"],
             "imageConfig": {
                 "aspectRatio": "1:1"
@@ -588,6 +629,56 @@ ECHO_SAFETY_SETTINGS = [
 
 EMBEDDING_DIM      = 1024               # Dimension Harrier-OSS
 COLLECTION_META_ARTIFACTS = "echo_meta_artifacts"
+META_ARTIFACT_ALIGNMENT_PROFILE: str = "alignment_profile"
+META_ARTIFACT_LEARNING_HYPOTHESES: str = "learning_hypotheses"
+META_ARTIFACT_WRITING_STYLES: str = "writing_styles"
+META_ARTIFACT_NAMES: tuple[str, str, str] = (
+    META_ARTIFACT_ALIGNMENT_PROFILE,
+    META_ARTIFACT_LEARNING_HYPOTHESES,
+    META_ARTIFACT_WRITING_STYLES,
+)
+META_ARTIFACT_LITERAL = Literal[
+    "alignment_profile",
+    "learning_hypotheses",
+    "writing_styles",
+]
+META_ARTIFACT_DEFAULT_PREFIXES: dict[str, str] = {
+    META_ARTIFACT_ALIGNMENT_PROFILE: "pref",
+    META_ARTIFACT_LEARNING_HYPOTHESES: "learn",
+    META_ARTIFACT_WRITING_STYLES: "style",
+}
+META_ARTIFACT_LEGACY_TO_CANONICAL: dict[str, str] = {
+    "Profil d'Alignement": META_ARTIFACT_ALIGNMENT_PROFILE,
+    "Hypothèses d'Apprentissage": META_ARTIFACT_LEARNING_HYPOTHESES,
+}
+META_MEMORY_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
+
+
+def build_meta_artifact_point_id(user_id: str, memory_id: str) -> str:
+    """Génère l'UUIDv5 Qdrant déterministe scopé par utilisateur et memory_id."""
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{user_id}_{memory_id}"))
+
+
+def normalize_meta_memory_id(
+    raw_id: Optional[str],
+    artifact_name: str = META_ARTIFACT_ALIGNMENT_PROFILE,
+    fallback_text: str = "",
+) -> str:
+    """Normalise ou génère un memory_id conforme à META_MEMORY_ID_RE sans appel LLM."""
+    candidate = (raw_id or "").strip()
+    if candidate:
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", candidate).strip("_-")[:80]
+        if slug and META_MEMORY_ID_RE.match(slug):
+            return slug
+    prefix = META_ARTIFACT_DEFAULT_PREFIXES.get(artifact_name, "note")
+    base = re.sub(
+        r"[^a-zA-Z0-9_-]+", "_", (fallback_text or "").strip().lower()
+    ).strip("_-")[:32]
+    if base:
+        slug = f"{prefix}_{base}"[:80]
+        if META_MEMORY_ID_RE.match(slug):
+            return slug
+    return f"{prefix}_{uuid.uuid4().hex[:8]}"
 COLLECTION_SESSION_RAG    = "echo_session_rag"
 SESSION_RAG_CONVERSATION_SOURCE_ID = "conversation_history"
 
@@ -657,6 +748,7 @@ def resolve_thinking_level(
     override_thinking: Optional[str] = None,
     thinking_policy: Optional[str] = None,
     is_fallback_cascade: bool = False,
+    turn_thinking_boost: bool = False,
 ) -> Optional[str]:
     """Résout le thinkingLevel effectif selon le SSOT, la politique utilisateur et les cascades."""
     registry = globals().get("ECHO_MODELS_REGISTRY", {})
@@ -672,7 +764,11 @@ def resolve_thinking_level(
     if supported and thinking_policy:
         pol = str(thinking_policy).strip().upper()
         idx = supported.index(lvl)
-        if pol == "CUT":
+        if pol == "AUTO":
+            if turn_thinking_boost:
+                # Boost ponctuel +1 cran sur le tour courant
+                lvl = supported[min(len(supported) - 1, idx + 1)]
+        elif pol == "CUT":
             lvl = supported[max(0, idx - 1)]
         elif pol == "BOOST":
             lvl = supported[min(len(supported) - 1, idx + 1)]
@@ -686,18 +782,25 @@ def resolve_thinking_level(
     return lvl
 
 
+def can_auto_boost_thinking(model_key: str) -> bool:
+    """Retourne True si le modèle peut monter d'un cran en politique AUTO."""
+    base = resolve_thinking_level(model_key, thinking_policy="AUTO", turn_thinking_boost=False)
+    boosted = resolve_thinking_level(model_key, thinking_policy="AUTO", turn_thinking_boost=True)
+    return bool(base and boosted and boosted != base)
+
+
 def get_generation_config(
     model_key: str = "MODEL_ZEPHYR",
     override_thinking: Optional[str] = None,
     is_fallback_cascade: bool = False,
     include_thoughts: Optional[bool] = None,
     thinking_policy: Optional[str] = None,
+    turn_thinking_boost: bool = False,
 ) -> dict:
     """
     Extrait le generationConfig depuis le SSOT.
     Résout dynamiquement le thinkingLevel via resolve_thinking_level (surcharge, politique, cascade).
     """
-    import copy
     # Récupération sécurisée du dictionnaire global
     registry = globals().get("ECHO_MODELS_REGISTRY", {})
     base_gen = copy.deepcopy(registry.get(model_key, registry.get("MODEL_ZEPHYR", {})).get("generationConfig", {}))
@@ -707,6 +810,7 @@ def get_generation_config(
             override_thinking=override_thinking,
             thinking_policy=thinking_policy,
             is_fallback_cascade=is_fallback_cascade,
+            turn_thinking_boost=turn_thinking_boost,
         )
         if lvl is not None:
             base_gen["thinkingConfig"]["thinkingLevel"] = lvl
@@ -754,14 +858,34 @@ PLAN_STATUS = {
     "abandoned": "abandoned",   # Abandonné volontairement
 }
 
-# Notation Markdown des tâches individuelles dans le plan
-PLAN_TASK_STATUS = {
-    "pending":  "[ ]",   # En attente
-    "active":   "[/]",   # En cours
-    "done":     "[x]",   # Terminée
-    "failed":   "[!]",   # Échouée
-    "skipped":  "[-]",   # Ignorée/passée
+# Statuts unifiés des tâches (plans & checklists UI)
+ECHO_TASK_STATUS_MARKERS = {
+    "pending": "[ ]",      # En attente
+    "in_progress": "[/]",  # En cours
+    "completed": "[x]",    # Terminée
+    "failed": "[!]",       # Échouée / bloquée
+    "cancelled": "[-]",    # Annulée / ignorée
 }
+ECHO_TASK_STATUS_VALUES = ("pending", "in_progress", "completed", "failed", "cancelled")
+ECHO_TASK_TERMINAL_STATUSES = frozenset({"completed", "cancelled"})
+ECHO_TASK_STATUS_ALIASES = {
+    "pending": "pending",
+    "in_progress": "in_progress",
+    "active": "in_progress",
+    "running": "in_progress",
+    "completed": "completed",
+    "done": "completed",
+    "failed": "failed",
+    "error": "failed",
+    "blocked": "failed",
+    "cancelled": "cancelled",
+    "canceled": "cancelled",
+    "skipped": "cancelled",
+}
+ECHO_STANDALONE_TASKS_SETTING_KEY = "standalone_tasks"
+
+# Notation Markdown des tâches individuelles dans le plan (alignée sur SSOT)
+PLAN_TASK_STATUS = dict(ECHO_TASK_STATUS_MARKERS)
 
 # Types de ressources du Registre Unifié (echo_resources)
 RESOURCE_TYPES = {
@@ -774,6 +898,7 @@ RESOURCE_TYPES = {
     "n8n_template": "n8n_template", # Modèles N8N
     "n8n_workflow": "n8n_workflow", # Workflows N8N
     "terminal": "terminal", # Sessions terminales interactives (Sandbox locale & SSH)
+    "desktop": "desktop",   # Bureaux distants appairés (Agent souverain ECHO B2)
 }
 
 # ==============================================================================
@@ -806,6 +931,66 @@ TERMINAL_SESSION_STATUS = {
     "CLOSED":          "closed",
 }
 
+DESKTOP_MODE_LOCAL_ONLY = "local_only"
+DESKTOP_MODE_REMOTE_CONSOLE = "remote_console"
+DESKTOP_MODE_USER_VIEW = "user_view"
+DESKTOP_MODE_AGENT_VIEW = "agent_view"
+DESKTOP_MODE_USER_CONTROL = "user_control"
+DESKTOP_MODE_AGENT_CONTROL = "agent_control"
+DESKTOP_MODES = (
+    DESKTOP_MODE_LOCAL_ONLY,
+    DESKTOP_MODE_REMOTE_CONSOLE,
+    DESKTOP_MODE_USER_VIEW,
+    DESKTOP_MODE_AGENT_VIEW,
+    DESKTOP_MODE_USER_CONTROL,
+    DESKTOP_MODE_AGENT_CONTROL,
+)
+DESKTOP_MODES_SET = frozenset(DESKTOP_MODES)
+DESKTOP_TERMINAL_ALLOWED_MODES = frozenset({
+    DESKTOP_MODE_REMOTE_CONSOLE,
+    DESKTOP_MODE_USER_VIEW,
+    DESKTOP_MODE_AGENT_VIEW,
+    DESKTOP_MODE_USER_CONTROL,
+    DESKTOP_MODE_AGENT_CONTROL,
+})
+DESKTOP_VIEWER_ALLOWED_MODES = frozenset({
+    DESKTOP_MODE_USER_VIEW,
+    DESKTOP_MODE_AGENT_VIEW,
+    DESKTOP_MODE_USER_CONTROL,
+    DESKTOP_MODE_AGENT_CONTROL,
+})
+DESKTOP_UI_INPUT_ALLOWED_MODES = frozenset({DESKTOP_MODE_USER_CONTROL})
+DESKTOP_AI_OBSERVE_MODES = frozenset({
+    DESKTOP_MODE_AGENT_VIEW,
+    DESKTOP_MODE_USER_CONTROL,
+    DESKTOP_MODE_AGENT_CONTROL,
+})
+DESKTOP_AI_CONTROL_MODES = frozenset({DESKTOP_MODE_AGENT_CONTROL})
+DESKTOP_LEGACY_MODE_MAP = {
+    "private": DESKTOP_MODE_LOCAL_ONLY,
+    "observe": DESKTOP_MODE_AGENT_VIEW,
+    "control": DESKTOP_MODE_AGENT_CONTROL,
+}
+
+
+def normalize_desktop_mode(raw: Any) -> str:
+    """Normalise un mode Remote Desktop (incluant la migration des anciens modes)."""
+    val = str(raw or "").strip().lower()
+    if val in DESKTOP_MODES_SET:
+        return val
+    if val in DESKTOP_LEGACY_MODE_MAP:
+        return DESKTOP_LEGACY_MODE_MAP[val]
+    return DESKTOP_MODE_LOCAL_ONLY
+
+
+DESKTOP_DEVICE_STATUS = {
+    "ONLINE_PRIVATE":  "online_private",
+    "ONLINE_OBSERVE":  "online_observe",
+    "ONLINE_CONTROL":  "online_control",
+    "OFFLINE":         "offline",
+    "REVOKED":         "revoked",
+}
+
 BROWSER_CLIP_MIME = "video/mp4"
 BROWSER_CLIP_EXT = "_clip.mp4"
 BROWSER_TRANSIENT_GRACE_SEC = 1800.0
@@ -824,6 +1009,7 @@ RESOURCE_STATUS_MAP = {
     "n8n_template": [], # Hub global statique, pas de statut
     "browserview":  list(BROWSER_VIEW_STATUS.values()),
     "terminal":     list(TERMINAL_SESSION_STATUS.values()),
+    "desktop":      list(DESKTOP_DEVICE_STATUS.values()),
 }
 
 # ==============================================================================
@@ -930,6 +1116,11 @@ ECHO_MAX_PARALLEL_TOOLS_PER_TURN = 5      # Sémaphore max d'outils exécutés e
 ECHO_MAX_PARALLEL_SUBAGENTS = 4           # Sémaphore max de sous-agents simultanés en vol par chat_id
 ECHO_MAX_CONCURRENT_BROWSERS = 2          # Sémaphore global max d'instances Playwright Chromium actives simultanément
 ECHO_MAX_CONCURRENT_MULTIMODAL_SEGMENTS = 3  # Sémaphore global max de segments multimodaux (<= 30 Mo) analysés en parallèle vers Gemini
+ECHO_MULTIMODAL_MAX_BYTES = 30 * 1024 * 1024  # Plafond SSOT multimodal (30 MiB)
+ECHO_VIDEO_DEFAULT_FPS = 1.0  # Cadence d'échantillonnage vidéo par défaut (alignée sur le défaut Gemini)
+ECHO_VIDEO_MIN_FPS = 0.01  # Plancher SSOT d'échantillonnage vidéo (1 image toutes les 100s max)
+ECHO_VIDEO_MAX_FPS = 24.0  # Plafond SSOT API Gemini videoMetadata.fps (plage officielle (0.0, 24.0])
+ECHO_VIDEO_SKIP_NOREF_MAX_FPS = 2.0  # Seuil au-delà duquel -skip_frame noref est désactivé pour préserver les B-frames
 ECHO_SUBAGENT_CHECKPOINT_TURNS = 8        # Nombre de tours d'outils LLM par tranche supervisée avant point de contrôle coopératif (suspended_checkpoint)
 ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC = 120 # Durée max (secondes) d'une tranche supervisée avant point de contrôle coopératif en fin de tour
 ECHO_SUBAGENT_MAX_CONSECUTIVE_ERRORS = 3  # Disjoncteur PARE : 3 erreurs d'outils consécutives -> pause immédiate (suspended_pare_alert)
@@ -958,6 +1149,7 @@ DELEGATE_HIERARCHICAL_SPECIALIST_TOOLS: frozenset = frozenset({
     "delegate_to_n8n_grapher",
     "delegate_deep_research",
     "delegate_web_browsing",
+    "delegate_desktop_agent",
 })
 
 # Alias de rétrocompatibilité
@@ -1140,6 +1332,22 @@ ECHO_SUBAGENT_ENGINES_REGISTRY: dict = {
         "sid_prefix": "dlg_img",
         "default_allowed_tools": [],
     },
+    "desktop_agent": {
+        "thread_type": "desktop",
+        "icon": "🖥️",
+        "color": "cyan",
+        "member_role": "agent",
+        "role_order": 100,
+        "has_tool_loop": True,
+        "is_addressable": True,
+        "default_slice_limit": ECHO_SUBAGENT_CHECKPOINT_TURNS,
+        "default_slice_timeout_sec": ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC,
+        "default_label": "Bureau distant",
+        "default_model": "MODEL_APOLLO",
+        "autonomous_slice": False,
+        "sid_prefix": "thread_desktop",
+        "default_allowed_tools": None,
+    },
 }
 
 # ⚠️  MAINTENANCE OBLIGATOIRE
@@ -1172,6 +1380,7 @@ DELEGATE_AGENT_BLACKLIST: frozenset = frozenset({
     # 1. Récursion (depth=1 guard — le seul guard de profondeur nécessaire)
     "delegate_to_agent",
     "delegate_deep_research",
+    "delegate_desktop_agent",
     "delegate_to_n8n_grapher",
     "ask_data_broker",
     # 1b. Orchestration cognitive (chacun lance des agents en interne)
@@ -1187,12 +1396,19 @@ DELEGATE_AGENT_BLACKLIST: frozenset = frozenset({
     "generate_image",               # Sous-agent d'imagerie avec Iframe HTMLResponse réservé au flux principal
     "close_image_session",          # Fermeture de session d'imagerie réservée au flux principal
     "ask_user_input",               # Modale interactive bloquée en mode Headless
-    "manage_ui_tasks",              # Checklist UI du chat principal réservée à l'Orchestrateur
+    "manage_tasks",                 # Checklist UI / tâches du chat principal réservées à l'Orchestrateur
     "delete_user_skill",            # Modale de confirmation bloquée en mode Headless
     "manage_identity",              # Gestion d'identités bloquée en mode Headless
     "open_codex_ui",                # Déclenchement UI HUD réservé au flux principal
     "open_browser_ui",              # Déclenchement UI onglet Navigateur Web réservé au flux principal
+    "open_desktop_ui",              # Déclenchement UI onglet Bureau distant réservé au flux principal
     "delegate_to_new_chat",         # Création de conversation interactive (modale) réservée à l'Orchestrateur
+    # 3b. Planification stratégique (read_plan et analyze_plan restent autorisés)
+    "build_plan",
+    "update_plan",
+    "process_plan",
+    "close_plan",
+    "delete_plan",
     # 4. Méta-session (gestion des sessions du tool delegate)
     "control_subagents",
     "get_context_load",       # Dépend de l'état interne du Pipe principal
@@ -1516,6 +1732,7 @@ ECHO_CLIENT_WORKER_BASE_URL = "http://echo-client:5000"
 ECHO_CLIENT_WORKER_WS_BASE_URL = "ws://echo-client:5000"
 TERMINAL_SESSION_PREFIX_LOCAL = "term_"
 TERMINAL_SESSION_PREFIX_SSH = "ssht_"
+TERMINAL_SESSION_PREFIX_WINDOWS = "wint_"
 ECHO_DEFAULT_CODE_EXECUTION_TIMEOUT = 900
 ECHO_MAX_CODE_EXECUTION_TIMEOUT = 3600
 SANDBOX_MAX_CONCURRENT_JOBS_PER_CHAT = 4
@@ -1536,9 +1753,37 @@ TERMINAL_MAX_BUFFER_BYTES = 262144
 TERMINAL_DEAD_RETENTION_SEC = 300.0
 TERMINAL_SSH_IDLE_TTL_SEC = 1800.0
 TERMINAL_LOCAL_IDLE_TTL_SEC = 7200.0
+TERMINAL_WINDOWS_IDLE_TTL_SEC = 3600.0
 TERMINAL_MAX_LOCAL_PER_CHAT = 2
 TERMINAL_MAX_SSH_PER_CHAT = 8
+TERMINAL_MAX_WINDOWS_PER_CHAT = 4
 TERMINAL_MAX_GLOBAL = 64
+
+# Matrice de droits agent SSH / SFTP (identity.db -> session.db effectif)
+ECHO_REMOTE_PERMISSIONS_SETTING_KEY = "ssh_sftp_permissions"
+ECHO_REMOTE_PERMISSIONS_KEYS: tuple[str, ...] = (
+    "ssh_read", "ssh_exec", "sftp_ro", "sftp_rw",
+)
+ECHO_REMOTE_PERMISSIONS_DEFAULT: dict[str, bool] = {
+    "ssh_read": True,
+    "ssh_exec": False,
+    "sftp_ro": True,
+    "sftp_rw": False,
+}
+
+# SFTP Client Worker (echo-client)
+SFTP_SESSION_PREFIX = "sftp_"
+SFTP_IDLE_TTL_SEC = 1800.0
+SFTP_MAX_PER_CHAT = 8
+SFTP_MAX_GLOBAL = 64
+SFTP_CHUNK_BYTES = 65536
+SFTP_OP_TIMEOUT_SEC = 30.0
+SFTP_TRANSFER_TIMEOUT_SEC = 600.0
+SFTP_MAX_MAIN_FILE_BYTES = CODEX_TRANSFER_MAX_FILE_BYTES_MAIN
+SFTP_MAX_SANDBOX_FILE_BYTES = CODEX_TRANSFER_MAX_FILE_BYTES_SANDBOX
+SFTP_LIST_MAX_ENTRIES = 500
+SSH_HOST_CAPABILITIES_SETTING_KEY = "ssh_host_capabilities"
+SSH_PROBE_TIMEOUT_SEC = 15.0
 
 # MCP Broker : timeouts et TTL d'inactivité des serveurs éphémères (stdio_mcp)
 MCP_EPHEMERAL_IDLE_TTL_SEC = 3600.0
@@ -1572,6 +1817,7 @@ DEFAULT_EDGE_EMBEDDING_TIMEOUT = 180
 CONTEXT_WARNING_THRESHOLD = 0.80  # Alerte jaune
 CONTEXT_TRUNCATE_THRESHOLD = 0.90 # Alerte rouge et Troncature
 PRUNE_CONTENT_THRESHOLD = 60000   # Seuil de tolérance (caractères) pour la troncature des UI brutes (env. 15k tokens)
+ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES = 4  # Nombre de messages récents conservant leurs inlineData dans les sous-agents
 DEFAULT_VISION_GRID_STEP = 48     # Pas du maillage (pixels) pour la grille de vision spatiale (Anti-bot/Captcha)
 CHARS_PER_TOKEN = 3.2             # Heuristique calibrée Gemini (FR / JSON / Code)
 
@@ -1836,6 +2082,17 @@ def sniff_audio_mime_type(data: bytes) -> str:
 # Plafond strict 4 Go aligné BunkerWeb
 ECHO_MAX_FILE_UPLOAD_SIZE_MB: int = 4096
 
+# MCP Broker : staging éphémère de fichiers pour call_mcp_function & streaming /upload_drive
+MCP_STAGE_CHUNK_BYTES: int = 262144                                          # 256 KiB
+MCP_STAGE_MAX_FILE_BYTES: int = ECHO_MAX_FILE_UPLOAD_SIZE_MB * 1024 * 1024   # 4 Go (aligné SSOT upload)
+MCP_STAGE_MIN_FREE_DISK_BYTES: int = 1024 * 1024 * 1024                      # 1 Go libre minimum sur /tmp
+MCP_INLINE_MAX_FILE_BYTES: int = 20 * 1024 * 1024                            # 20 Mo brut (anti-OOM JSON-RPC)
+MCP_STAGE_TTL_SEC: int = 600                                                 # 10 min TTL orphelins
+MCP_FILE_REF_PREFIX_PATH: str = "echo-file://"
+MCP_FILE_REF_PREFIX_B64: str = "echo-file-b64://"
+MCP_FILE_REF_PREFIX_TEXT: str = "echo-file-text://"
+MCP_STAGE_TICKET_PREFIX: str = "echo-stage://"
+
 # Compaction contextuelle v2 & Fenêtrage UI
 ECHO_COMPACTION_CHECKPOINT_VERSION: int = 2
 ECHO_COMPACTION_MAX_CHECKPOINTS: int = 64
@@ -1991,3 +2248,66 @@ def prune_checkpoint_payload(
     ckpt["version"] = ECHO_COMPACTION_CHECKPOINT_VERSION
     ckpt["checkpoints"] = checkpoints
     return ckpt
+
+
+# ==============================================================================
+# ECHO REMOTE DESKTOP (B2 — AGENT SOUVERAIN WSS / H.264 WEBCODECS)
+# ==============================================================================
+DESKTOP_DEVICE_ID_PREFIX = "desk_"
+DESKTOP_TOKEN_PREFIX = "ecd_v1"
+DESKTOP_PAIRING_PREFIX = "ecp_v1"
+DESKTOP_PAIRING_TTL_SEC = 900          # 15 minutes (code jetable à usage unique)
+DESKTOP_TOKEN_IDLE_TTL_SEC = 90 * 86400  # 90 j max d'inactivité (0 = désactivé)
+DESKTOP_TOUCH_INTERVAL_SEC = 3600        # Rafraîchissement horaire max de last_seen_at sur session continue
+DESKTOP_HEARTBEAT_SEC = 25             # < BunkerWeb REVERSE_PROXY_READ_TIMEOUT (600s)
+DESKTOP_HANDSHAKE_TIMEOUT_SEC = 10.0
+DESKTOP_RPC_DEFAULT_TIMEOUT_SEC = 30.0
+DESKTOP_WS_CHAN_VIDEO = 0x01           # Préfixe binaire flux frames H.264/JPEG
+DESKTOP_WS_CHAN_AUDIO = 0x02           # Préfixe binaire flux audio WebM/Opus
+DESKTOP_WS_CHAN_CLIP = 0x03            # Préfixe binaire transfert clip MP4
+DESKTOP_WS_CHAN_TERMINAL = 0x04        # Préfixe binaire flux PTY terminal Windows (bidirectionnel)
+DESKTOP_CLIP_CHUNK_BYTES = 262144      # 256 KiB
+DESKTOP_CLIP_MAX_BYTES = ECHO_MULTIMODAL_MAX_BYTES  # 30 MiB
+DESKTOP_OBSERVE_DEFAULT_DURATION_SEC = 3.0
+DESKTOP_OBSERVE_MIN_DURATION_SEC = 0.5
+DESKTOP_OBSERVE_MAX_DURATION_SEC = 120.0
+DESKTOP_SCREENSHOT_MAX_DIM = 1536
+DESKTOP_SCREENSHOT_CROP_MAX_DIM = 768
+DESKTOP_RELEASES_DIR = os.path.join(ECHO_BASE_DATA_DIR, "echo_desktop_releases")
+DESKTOP_RELEASES_FALLBACK_DIR = "/app/static/desktop"
+DESKTOP_INSTALLER_FILENAME = "EchoDesktopAgent-Setup.exe"
+DESKTOP_PAIR_URI_SCHEME = "echo-desktop"
+DESKTOP_OBSERVE_ACTIONS = frozenset({
+    "screenshot",
+    "observe_clip",
+    "record_start",
+    "record_stop",
+    "list_monitors",
+    "select_monitor",
+})
+DESKTOP_MUTATING_ACTIONS = frozenset({
+    "click",
+    "move",
+    "drag",
+    "type_text",
+    "press_key",
+    "scroll",
+    "wait",
+    "clipboard_write",
+    "clipboard_read",
+})
+DESKTOP_WAIT_MAX_MS = 10000
+DESKTOP_PRUNE_KEEP_TAIL_MESSAGES = ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES
+
+
+def parse_desktop_prefixed_secret(raw: str, expected_prefix: str) -> Optional[tuple]:
+    """Parse '<prefix>.<safe_uid>.<device_id>.<secret>' -> (safe_uid, device_id, secret) ou None."""
+    if not isinstance(raw, str):
+        return None
+    parts = raw.strip().split(".")
+    if len(parts) != 4 or parts[0] != expected_prefix:
+        return None
+    safe_uid, device_id, secret = parts[1], parts[2], parts[3]
+    if not safe_uid or not device_id.startswith(DESKTOP_DEVICE_ID_PREFIX) or len(secret) < 16:
+        return None
+    return safe_uid, device_id, secret

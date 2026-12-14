@@ -211,10 +211,13 @@
   $: isPartnerEcho = Boolean(channelMeta?.is_partner_echo);
   $: isChannelEcho0 = Boolean(channelMeta?.is_echo0);
   $: channelEchoLabel = isPartnerEcho
-    ? `Écho #${channelMeta?.echo_number ?? '?'} (pour ${channelMeta?.partner_owner_name || $i18n.t('Unknown User')})`
+    ? $i18n.t("echo.response.echo_for_user", {
+        num: channelMeta?.echo_number ?? "?",
+        user: channelMeta?.partner_owner_name || $i18n.t("Unknown User"),
+      })
     : isChannelEcho0
-      ? 'Écho #0'
-      : '';
+      ? "Écho #0"
+      : "";
   $: localizedModelName =
     channelEchoLabel ||
     (model

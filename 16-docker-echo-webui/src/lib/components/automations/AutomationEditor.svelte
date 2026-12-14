@@ -300,7 +300,7 @@
 					<span
 						class="inline-flex items-center rounded-md bg-red-50 px-1.5 py-0.5 text-[0.6875rem] font-medium text-red-600 dark:bg-red-950/40 dark:text-red-400"
 					>
-						{$i18n.t('Target chat deleted')}
+						{$i18n.t('echo.automation.target_chat_deleted')}
 					</span>
 				{:else}
 					<button
@@ -309,8 +309,8 @@
 						on:click={() => goto(`/c/${automation.data.target?.chat_id}`)}
 					>
 						{automation.data.target?.type === 'persistent_chat'
-							? `${$i18n.t('Dedicated chat')}: `
-							: ''}{automation.target_chat_title || $i18n.t('Existing chat')}
+							? `${$i18n.t('echo.automation.dedicated_chat')}: `
+							: ''}{automation.target_chat_title || $i18n.t('echo.automation.existing_chat')}
 					</button>
 				{/if}
 			{:else if automation.data.target?.type === 'channel'}
@@ -318,7 +318,7 @@
 					<span
 						class="inline-flex items-center rounded-md bg-red-50 px-1.5 py-0.5 text-[0.6875rem] font-medium text-red-600 dark:bg-red-950/40 dark:text-red-400"
 					>
-						{$i18n.t('Target channel deleted')}
+						{$i18n.t('echo.automation.target_channel_deleted')}
 					</span>
 				{:else}
 					<button
@@ -331,7 +331,7 @@
 				{/if}
 			{:else if automation.data.target?.type === 'persistent_chat'}
 				<span class="min-w-0 truncate text-xs text-gray-700 dark:text-gray-300">
-					{$i18n.t('Dedicated chat (created on first run)')}{automation.folder_id
+					{$i18n.t('echo.automation.dedicated_chat_first_run')}{automation.folder_id
 						? ` · ${getFolderName(automation.folder_id)}`
 						: ''}
 				</span>
@@ -413,7 +413,7 @@
 							<span class="text-gray-500 dark:text-gray-400">{formatTime(run.created_at)}</span>
 							{#if run.status === 'queued'}
 								<span class="text-[0.6875rem] text-amber-600 dark:text-amber-400">
-									{$i18n.t('Queued')}
+									{$i18n.t('echo.automation.queued')}
 								</span>
 							{:else if run.status === 'running'}
 								<span class="text-[0.6875rem] text-sky-600 dark:text-sky-400">

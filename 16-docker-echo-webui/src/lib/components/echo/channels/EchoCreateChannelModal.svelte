@@ -1,7 +1,9 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { tick } from 'svelte';
+	import { tick, getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import Modal from '$lib/components/common/Modal.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -16,6 +18,7 @@
 
 	export let show = false;
 
+	const i18n: Writable<i18nType> = getContext('i18n');
 	const MAX_TOTAL_MEMBERS = 8;
 	const MAX_INVITES = MAX_TOTAL_MEMBERS - 1;
 
@@ -44,7 +47,7 @@
 			invitableUsers = await listEchoInvitableUsers(token);
 		} catch (err: any) {
 			invitableUsers = [];
-			toast.error(err?.message || 'Impossible de charger les utilisateurs invitables.');
+			toast.error(err?.message || $i18n.t('echo.channels.invitable_load_error'));
 		} finally {
 			loadingUsers = false;
 		}
@@ -74,7 +77,7 @@
 			return;
 		}
 		if (selectedIds.length >= MAX_INVITES) {
-			toast.warning(`Capacité maximale atteinte (${MAX_TOTAL_MEMBERS} participants au total).`);
+			toast.warning($i18n.t('echo.channels.create_max_capacity', { max: MAX_TOTAL_MEMBERS }));
 			return;
 		}
 		selectedIds = [...selectedIds, uid];
@@ -83,13 +86,13 @@
 	const handleSubmit = async () => {
 		const cleanTitle = title.trim();
 		if (!cleanTitle) {
-			toast.error('Veuillez saisir un nom pour le canal.');
+			toast.error($i18n.t('echo.channels.title_required'));
 			titleInputEl?.focus();
 			return;
 		}
 		const token = getEchoToken();
 		if (!token) {
-			toast.error('Session expirée : veuillez vous reconnecter.');
+			toast.error($i18n.t('echo.channels.session_expired'));
 			return;
 		}
 		submitting = true;
@@ -107,34 +110,34 @@
 			}
 			await refreshEchoChannels(token);
 			show = false;
-			toast.success(`Canal « ${created?.title || cleanTitle} » créé.`);
+			toast.success($i18n.t('echo.channels.created_success', { title: created?.title || cleanTitle }));
 			if (created?.channel_id) {
 				await goto(`/c/${created.channel_id}`);
 			}
 		} catch (err: any) {
-			toast.error(err?.message || 'Impossible de créer le canal.');
+			toast.error(err?.message || $i18n.t('echo.channels.create_error'));
 		} finally {
 			submitting = false;
 		}
 	};
 </script>
 
-<Modal size="sm" bind:show ariaLabel="Créer un canal ECHO">
+<Modal size="sm" bind:show ariaLabel={$i18n.t('echo.channels.create_modal_aria')}>
 	<div class="p-5 text-gray-900 dark:text-gray-100">
 		<div class="flex items-center justify-between pb-3 border-b border-gray-100 dark:border-gray-800">
 			<div class="flex items-center gap-2">
-				<span class="text-base font-semibold">Nouveau Canal ECHO</span>
+				<span class="text-base font-semibold">{$i18n.t('echo.channels.new_channel_title')}</span>
 				<span
 					class="px-2 py-0.5 text-[11px] font-medium rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border border-indigo-500/20"
 				>
-					Multi-utilisateurs
+					{$i18n.t('echo.channels.multi_users_badge')}
 				</span>
 			</div>
 			<button
 				type="button"
 				class="inline-flex items-center justify-center p-1.5 max-md:size-9 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition"
 				on:click={() => (show = false)}
-				aria-label="Fermer"
+				aria-label={$i18n.t('echo.common.close')}
 			>
 				<svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 					<path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -149,7 +152,7 @@
 					for="echo-channel-title-input"
 					class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5"
 				>
-					Nom du canal
+					{$i18n.t('echo.channels.channel_name_label')}
 				</label>
 				<input
 					id="echo-channel-title-input"
@@ -157,7 +160,7 @@
 					bind:value={title}
 					type="text"
 					maxlength="200"
-					placeholder="Ex. Architecture, Veille, Projet..."
+					placeholder={$i18n.t('echo.channels.channel_name_placeholder')}
 					class="w-full px-3 py-2 max-md:py-2 text-sm max-md:text-base rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-850 text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
 					disabled={submitting}
 				/>
@@ -166,7 +169,7 @@
 			<!-- Posture initiale d'Écho #0 -->
 			<div>
 				<div class="text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
-					Posture initiale d’Écho #0
+					{$i18n.t('echo.channels.initial_posture_label')}
 				</div>
 				<div class="grid grid-cols-2 gap-2">
 					<button
@@ -180,11 +183,11 @@
 					>
 						<span class="text-xs font-semibold flex items-center gap-1">
 							<span>@</span>
-							<span>Sur appel</span>
-							<span class="text-[11px] font-normal opacity-80">(Recommandé)</span>
+							<span>{$i18n.t('echo.channels.mode_on_mention_word')}</span>
+							<span class="text-[11px] font-normal opacity-80">{$i18n.t('echo.channels.recommended_parens')}</span>
 						</span>
 						<span class="text-[11px] mt-0.5 opacity-80 leading-tight">
-							Répond uniquement sur @Écho, /commande ou réponse directe.
+							{$i18n.t('echo.channels.mode_mention_desc')}
 						</span>
 					</button>
 
@@ -199,10 +202,10 @@
 					>
 						<span class="text-xs font-semibold flex items-center gap-1">
 							<span>👂</span>
-							<span>Autonome</span>
+							<span>{$i18n.t('echo.channels.mode_autonomous')}</span>
 						</span>
 						<span class="text-[11px] mt-0.5 opacity-80 leading-tight">
-							Sentinelle silencieuse intervenant si pertinent après pause.
+							{$i18n.t('echo.channels.mode_autonomous_desc')}
 						</span>
 					</button>
 				</div>
@@ -212,17 +215,20 @@
 			<div>
 				<div class="flex items-center justify-between mb-1.5">
 					<span class="text-xs font-medium text-gray-700 dark:text-gray-300">
-						Inviter des participants
+						{$i18n.t('echo.channels.invite_participants_label')}
 					</span>
 					<span class="text-[11px] font-mono text-gray-500 dark:text-gray-400">
-						{1 + selectedIds.length} / {MAX_TOTAL_MEMBERS} participants
+						{$i18n.t('echo.channels.participants_total_ratio', {
+							count: 1 + selectedIds.length,
+							max: MAX_TOTAL_MEMBERS
+						})}
 					</span>
 				</div>
 
 				<input
 					type="text"
 					bind:value={searchQuery}
-					placeholder="Filtrer par nom..."
+					placeholder={$i18n.t('echo.channels.filter_by_name_placeholder')}
 					class="w-full px-3 py-1.5 max-md:py-2 mb-2 text-xs max-md:text-base rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500/50"
 					disabled={submitting}
 				/>
@@ -233,11 +239,11 @@
 					{#if loadingUsers}
 						<div class="flex items-center justify-center gap-2 py-6 text-xs text-gray-500">
 							<Spinner className="size-4" />
-							<span>Chargement des utilisateurs...</span>
+							<span>{$i18n.t('echo.channels.loading_users')}</span>
 						</div>
 					{:else if filteredUsers.length === 0}
 						<div class="py-5 text-center text-xs text-gray-400">
-							Aucun utilisateur disponible.
+							{$i18n.t('echo.channels.no_users_available')}
 						</div>
 					{:else}
 						{#each filteredUsers as item (item.id)}
@@ -289,7 +295,7 @@
 					on:click={() => (show = false)}
 					disabled={submitting}
 				>
-					Annuler
+					{$i18n.t('echo.common.cancel')}
 				</button>
 				<button
 					type="submit"
@@ -298,9 +304,9 @@
 				>
 					{#if submitting}
 						<Spinner className="size-3.5" />
-						<span>Création...</span>
+						<span>{$i18n.t('echo.channels.creating')}</span>
 					{:else}
-						<span>Créer le canal</span>
+						<span>{$i18n.t('echo.channels.create_btn')}</span>
 					{/if}
 				</button>
 			</div>

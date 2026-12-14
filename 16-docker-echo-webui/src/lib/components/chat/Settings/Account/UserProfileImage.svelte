@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
 	import { createEventDispatcher, getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 
-	const i18n = getContext('i18n');
+	const i18n: Writable<i18nType> = getContext('i18n');
 	const dispatch = createEventDispatcher();
 
 	import { canvasPixelTest, generateInitialsImage } from '$lib/utils';
@@ -140,7 +142,7 @@
 					on:click={async () => {
 						profileImageUrl = defaultProfileImageUrl || `${WEBUI_BASE_URL}/user.png`;
 						dispatch('avatarModeChange', { isDefault: true });
-					}}>Icône ECHO</button
+					}}>{$i18n.t('echo.account.echo_icon')}</button
 				>
 				<span class="text-[0.6875rem] text-gray-300 dark:text-gray-700">·</span>
 				<button
@@ -206,7 +208,7 @@
 				on:click={async () => {
 					profileImageUrl = defaultProfileImageUrl || `${WEBUI_BASE_URL}/user.png`;
 					dispatch('avatarModeChange', { isDefault: true });
-				}}>Icône ECHO</button
+				}}>{$i18n.t('echo.account.echo_icon')}</button
 			>
 
 			<button

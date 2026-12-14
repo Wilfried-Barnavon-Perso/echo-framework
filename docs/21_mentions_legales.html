@@ -107,12 +107,15 @@
     <div class="warning-box">
       <p><strong>Supervision Humaine Obligatoire (Human-in-the-Loop) :</strong></p>
       <p>
-        L'Utilisateur demeure l'autorité décisionnelle finale. Toute modification de fichiers sur le Codex Git
-        (<code>echo_codex_tool</code>), toute exécution de commandes ou de scripts dans le conteneur d'exécution
-        (<code>code_executor_tool</code>), et tout déploiement de scénarios automatisés
-        (<code>n8n_orchestrator_tool</code>) requièrent la validation ou la délégation expresse et avertie de
-        l'Utilisateur. L'Auteur décline toute responsabilité en cas de perte de données ou de dysfonctionnement survenu
-        suite à l'exécution de code ou de commandes générées par les modèles.
+        L'Utilisateur demeure l'autorité décisionnelle finale. Toute modification de fichiers dans l'espace de travail
+        Codex, toute exécution de commandes ou de scripts dans l'environnement isolé d'exécution, tout transfert distant
+        et tout déploiement de scénarios automatisés requièrent la validation ou la délégation expresse et avertie de
+        l'Utilisateur. Concernant le contrôle à distance d'un poste Windows via <strong>ECHO Remote Desktop</strong>,
+        l'agent local démarre verrouillé par défaut en mode privé (<em>Local Only</em>), désactive le partage du
+        presse-papiers par défaut et n'autorise l'observation ou le pilotage que selon 6 modes gradués explicitement
+        sélectionnés par l'Utilisateur (avec coupure d'urgence instantanée via <code>Ctrl+Alt+Shift+P</code>). L'Auteur
+        décline toute responsabilité en cas de perte de données ou de dysfonctionnement survenu suite à l'exécution de
+        code, de commandes ou d'actions générées par les modèles.
       </p>
     </div>
     <p>
@@ -142,27 +145,30 @@
     </p>
     <ul>
       <li><strong>Comptes et Sessions :</strong> Identifiants, courriels et empreintes cryptographiques des mots de
-        passe gérés au sein de la base interne d'Open WebUI.</li>
+        passe gérés au sein de la base interne de l'instance.</li>
       <li><strong>Historique Conversationnel :</strong> Échanges textuels, contextes enrichis et signatures cognitives
-        persistés dans la table <code>message_shadows</code> de la base SQLite locale <code>session.db</code>.</li>
-      <li><strong>Mémoire Sémantique à Long Terme :</strong> Profils de préférences (PACP), hypothèses d'apprentissage
-        (PRAC) et résumés vectorisés stockés dans la base vectorielle locale <strong>Qdrant</strong>.</li>
-      <li><strong>Espaces de Travail et Fichiers :</strong> Dépôts Git locaux du Codex hébergeant les documents et plans
-        de travail.</li>
-      <li><strong>Coffre-fort d'Identités (Identity Vault) :</strong> Chiffrement et stockage local des clés et
-        identifiants secondaires délégués par l'utilisateur.</li>
+        persistés dans la base locale de session.</li>
+      <li><strong>Mémoire Sémantique à Long Terme :</strong> Profils d'alignement, styles d'écriture, hypothèses
+        internes d'apprentissage et résumés vectorisés stockés dans la base vectorielle locale.</li>
+      <li><strong>Espaces de Travail et Fichiers :</strong> Dépôts locaux du Codex hébergeant les documents et plans
+        de travail versionnés.</li>
+      <li><strong>Coffre-fort d'Identités :</strong> Chiffrement et stockage local des clés et identifiants secondaires
+        délégués par l'utilisateur.</li>
+      <li><strong>Postes Windows Appairés (ECHO Remote Desktop) :</strong> Identifiants de liaison chiffrés localement
+        sur le poste client via le mécanisme natif Windows DPAPI, verrouillés par défaut en mode privé local
+        (<em>Local Only</em>) et soumis à un consentement explicite selon 6 modes d'accès.</li>
       <li><strong>Journaux de Sécurité :</strong> Adresses IP et en-têtes analysés localement par le pare-feu applicatif
-        <strong>BunkerWeb</strong> pour la prévention des attaques et la limitation de débit.
+        local pour la prévention des attaques et la limitation de débit.
       </li>
     </ul>
 
     <h3>Inférence Vectorielle Déportée (Edge Computing)</h3>
     <p>
-      Pour la vectorisation des documents et de l'historique conversationnel (RAG), ECHO privilégie l'inférence
-      directement sur le poste de l'utilisateur via le composant natif <code>EchoEdgeEmbedding</code> d'ECHO-UI. Sur tout
-      navigateur compatible WebGPU, le modèle d'embedding (Harrier ONNX FP16) s'exécute dans la mémoire GPU locale du
-      client. Aucun texte n'est transmis à un service externe pour la génération d'embeddings. En cas d'indisponibilité
-      matérielle, le traitement bascule sur le conteneur CPU local de l'hôte.
+      Pour la vectorisation des documents et de l'historique conversationnel, ECHO privilégie l'inférence directement
+      sur le poste de l'utilisateur via le module d'indexation locale intégré à ECHO-UI. Sur tout navigateur compatible
+      WebGPU, le modèle d'indexation sémantique s'exécute dans la mémoire graphique locale du client. Aucun texte n'est
+      transmis à un service externe pour la génération d'empreintes vectorielles. En cas d'indisponibilité matérielle,
+      le traitement bascule sur le moteur local du serveur hôte.
     </p>
 
     <h2>5. Services Tiers et Inférence Cloud (Google Gemini)</h2>
@@ -209,9 +215,11 @@
     <ul>
       <li>Auprès de l'<strong>Opérateur de l'instance</strong> concernée, qui détient l'accès d'administration aux bases
         de données.</li>
-      <li>Via le portail self-service <strong>ECHO User Manager</strong> (<code>my.&lt;domaine&gt;</code>) permettant l'export intégral <code>.tar.xz</code> et la suppression autonome du compte, ainsi que via les fonctionnalités natives intégrées dans ECHO, notamment la section native <strong>Espace de travail &gt; Mémoire</strong>
-        permettant à l'utilisateur de consulter et supprimer ses souvenirs vectoriels dans Qdrant, ou les options de suppression
-        d'historique dans ECHO-UI.</li>
+      <li>Via le portail self-service <strong>ECHO User Manager</strong> (<code>my.&lt;domaine&gt;</code>) permettant
+        l'export intégral de vos données et la suppression autonome du compte, ainsi que via les fonctionnalités natives
+        intégrées dans ECHO, notamment l'espace <strong>Espace de travail &gt; Mémoire</strong> permettant à
+        l'utilisateur de consulter et supprimer ses souvenirs vectoriels dans sa mémoire locale, ou les options de
+        suppression d'historique dans ECHO-UI.</li>
     </ul>
     <p>
       L'Auteur du Framework ne détenant aucun accès aux environnements privés déployés, il est techniquement et
@@ -234,7 +242,7 @@
         WAF["BunkerWeb WAF (Reverse Proxy / TLS)"]
         OWUI["Open WebUI Core (SQLite WAL)"]
         StateManager["ECHO State Manager (session.db SQLite)"]
-        QdrantDB["Qdrant Vector DB (Stockage mémoires PACP/PRAC)"]
+        QdrantDB["Qdrant Vector DB (Stockage mémoires PACP/PRAC/Styles)"]
         CodexGit["Codex Git Local (/app/backend/data/users/{uid}/chats/{cid}/codex)"]
         VaultDB["Identity Vault (Secrets chiffrés locaux)"]
         WorkerCode["21-docker-coding-worker (Sandbox isolée)"]
@@ -289,21 +297,21 @@
             <td><strong>Identité &amp; Coffre (<code>identity.db</code>)</strong></td>
             <td>SQLite (WAL mode) + AEAD AES-256-GCM</td>
             <td><code>/app/backend/data/users/{uid}/identity.db</code></td>
-            <td>Préférences utilisateur, ressources globales, secrets chiffrés <code>identity_vault</code></td>
+            <td>Préférences utilisateur, ressources globales, secrets chiffrés <code>identity_vault</code> et postes <code>desktop_devices</code></td>
             <td><code>echo-network</code> (<code>10.20.40.0/24</code>) — Confiné par utilisateur</td>
           </tr>
           <tr>
             <td><strong>Session State (<code>session.db</code>)</strong></td>
             <td>SQLite (WAL mode)</td>
             <td><code>/app/backend/data/users/{uid}/chats/{cid}/session.db</code></td>
-            <td>Shadows de messages, métriques tokens, threads cognitifs, HUDs WM</td>
+            <td>Shadows de messages (<code>message_shadows</code>), métriques tokens, threads cognitifs, HUDs WM</td>
             <td><code>echo-network</code> (<code>10.20.40.0/24</code>) — Confiné par session</td>
           </tr>
           <tr>
             <td><strong>Mémoire Vectorielle (<code>echo-qdrant</code>)</strong></td>
             <td>Qdrant (Vecteurs 1024-d + Payload)</td>
             <td><code>/qdrant/storage</code> (collections <code>echo_meta_artifacts</code> et <code>echo_session_rag</code>)</td>
-            <td>Souvenirs PACP/PRAC, résumés vectorisés et indexation sémantique des échanges</td>
+            <td>Souvenirs PACP/PRAC/Styles, résumés vectorisés et indexation sémantique des échanges</td>
             <td><code>echo-network</code> (<code>10.20.40.0/24</code>) — Port interne 6333 isolé</td>
           </tr>
           <tr>
@@ -380,8 +388,15 @@
             <td><strong>Client SSH (<code>echo-client</code>)</strong></td>
             <td>Conteneur stateless (<code>read_only: true</code>)</td>
             <td><code>tmpfs /tmp</code> éphémère (<code>64m</code>)</td>
-            <td>Sessions terminales SSH sortantes (<code>ssht_*</code>) sans <code>echo-webui-data</code></td>
+            <td>Sessions terminales SSH sortantes (<code>ssht_*</code>) et transferts SFTP sans <code>echo-webui-data</code></td>
             <td><code>echo-client</code> (<code>10.20.60.0/24</code>, <code>br-echo-client</code>) — Isolé vers <code>echo-webui</code> et WAN uniquement</td>
+          </tr>
+          <tr>
+            <td><strong>ECHO Remote Desktop (<code>29-desktop-agent</code>)</strong></td>
+            <td>Stockage local Windows DPAPI</td>
+            <td><code>%LOCALAPPDATA%\ECHO\DesktopAgent\credentials.dpapi</code></td>
+            <td>Jeton d'appairage <code>ecd_v1</code>, verrou <code>local_only</code> par défaut, 6 modes explicites, clipboard OFF par défaut</td>
+            <td>Connexion sortante WSS vers <code>/echo/v1/desktop/agent/connect</code> (kill-switch <code>Ctrl+Alt+Shift+P</code>)</td>
           </tr>
         </tbody>
       </table>
@@ -393,6 +408,10 @@
         <li><strong>Sélection du Tier d'Inférence :</strong> Il est recommandé d'utiliser exclusivement des identifiants
           Google Cloud Vertex AI ou Google Cloud Code Assist d'entreprise pour bénéficier d'un accord formel de
           sous-traitance (DPA).</li>
+        <li><strong>Périmètre d'Agentivité :</strong> Les outils locaux (<code>echo_codex_tool</code>,
+          <code>code_executor_tool</code>, <code>n8n_orchestrator_tool</code>, <code>desktop_engine_tool</code>) et le
+          module <code>EchoEdgeEmbedding</code> opèrent exclusivement dans l'environnement contrôlé par l'Opérateur et
+          l'Utilisateur.</li>
         <li><strong>Politique de Secrets :</strong> L'outil <code>identity_vault_tool</code> chiffre applicativement
           chaque secret en AEAD <code>AES-256-GCM</code> (avec dérivation <code>HKDF-SHA256</code> par utilisateur à
           partir de <code>ECHO_VAULT_ENCRYPTION_KEY</code> et liaison <code>AAD = user_id:service:account_id</code> dans
@@ -407,7 +426,7 @@
     </div>
 
     <footer>
-      ECHO Framework - Version 6.36.3 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
+      ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
     </footer>
   </main>
 

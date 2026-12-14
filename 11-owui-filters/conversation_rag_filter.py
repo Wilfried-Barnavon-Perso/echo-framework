@@ -3,22 +3,24 @@
 """
 title: ECHO Session RAG Conversation Filter
 author: ECHO Framework
-version: 6.35.1.1
+version: 6.43.14.1
 description: Composant système interne : ECHO Session RAG Conversation Filter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.14.1: Remontée top-level des imports re et datetime.
 # 6.35.1.1: Suppression de la Valve ENABLE_CONVERSATION_RAG et passage de priority en json_schema_extra={"hidden": True}.
 # 6.7.5.1: Extraction None-safe de msg["content"] et p["text"] dans outlet.
 # 5.239.13.1: Marquage rag_index_state différé au succès effectif de l'upsert Qdrant (_on_rag_indexed) et garde anti-double indexation _RAG_INFLIGHT.
 # 5.235.5.1: Clôture d'un tour de parole conditionnée à la présence d'au moins un message assistant lors de messages user consécutifs.
-# 5.226.18.0: Alignement sur le versioning global ECHO.
 
 from typing import Optional, Any
 from pydantic import BaseModel, Field
 import asyncio
+import datetime
 import functools
 import logging
+import re
 
 # Importations ECHO Standard
 import sys
@@ -42,8 +44,6 @@ class Filter:
 
     def _format_messages(self, messages: list) -> str:
         """Formate les messages en texte brut avec protection Base64."""
-        import re
-        import datetime
         formatted = []
         b64_pattern = re.compile(r'data:[a-zA-Z0-9/+-.]+;base64,[a-zA-Z0-9+/]+={0,2}')
         

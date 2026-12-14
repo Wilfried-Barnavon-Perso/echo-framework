@@ -4,16 +4,16 @@
 """
 title: ECHO Subagent Hub
 author: Wilfried BARNAVON
-version: 6.33.1.1
+version: 6.41.0.2
 description: Contrôleur exécutif unifié des sous-agents, tranches supervisées, ToolDispatcher et file FIFO hybride.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.33.1.1: Support natif des couples MODEL_*:level, persistance et synchronisation en vol de thinking_level (run_slice/deliver_to_subagent/run_or_resume/handoff) et migration summarize/run_cognitive_step vers ECHO_THINKING_*.
-# 6.31.0.1: Ajout error_code explicites et statuts agrégés summarize/resume dans EchoSubagentController.
-# 6.25.1.1: Déduplication de la clé racine "error" dans _invoke_single_tool après _is_tool_response_error lorsque "text" et "status" dict sont présents.
-# 6.23.3.1: Factorisation de _list_known_sub_sids unifiant cognitive_threads et subagent_meta:* dans _expand_descendant_sids et resolve_target_sub_sids (visibilité status/resume/close après rollback du step 0).
-# 6.23.2.1: Diagnostic agnostique des blocages/réponses vides via describe_empty_llm_response/PromptBlockedError et rollback du step user non répondu dans run_or_resume/run_cognitive_step.
+# 6.41.0.2: Déduplication des tours user consécutifs (_append_or_merge_user_turn) et élagage multimodal pré-LLM dès le 1er tour (prune_inline_media_history) dans EchoAgentRunner.run_slice.
+# 6.41.0.1: Suspension immédiate du moteur desktop_agent sur abort_reason desktop_bound_to_other_chat.
+# 6.39.6.1: Extension de l'arrêt immédiat du moteur desktop_agent sur desktop_local_only et desktop_user_view.
+# 6.38.2.1: Intégration du moteur spécialiste desktop_agent (DesktopToolDispatcher, arrêt immédiat desktop_private/offline, reconstruction à froid sur resume).  # noqa: E501
+# 6.38.1.1: Propagation de lang vers EchoGeminiClient.call_cascade, _run_dispatch_batch et run_human_subagent_turn.
 
 from __future__ import annotations
 
@@ -38,8 +38,10 @@ from echo_constants import (
     DELEGATE_AGENT_BLACKLIST,
     DELEGATE_AGENT_SYSTEM_TOOLS,
     DELEGATE_HIERARCHICAL_SPECIALIST_TOOLS,
+    DESKTOP_RPC_DEFAULT_TIMEOUT_SEC,
     ECHO_API_KEY_RETRIES,
     ECHO_API_MAX_RETRIES,
+    ECHO_COGNITIVE_TOOL_NAME,
     ECHO_LLM_CALL_TIMEOUT,
     ECHO_MAX_CONTEXT_SIZE,
     ECHO_MAX_PARALLEL_SUBAGENTS,
@@ -82,6 +84,8 @@ from echo_browser_lib import (
     prune_browser_heavy_context,
 )
 from echo_core import split_thought_process
+from echo_desktop_lib import DesktopToolDispatcher, format_desktop_context_summary
+import echo_i18n
 from echo_protocol import HandoffSpec
 
 ORCH_OPEN_TAG = "<REQUETE_ORCHESTRATEUR>"
@@ -738,7 +742,11 @@ def mark_subagent_purged(
     role_id = (
         "navigator"
         if (sid.startswith("thread_web_") or meta.get("engine") == "navigator")
-        else str(meta.get("engine") or "delegate")
+        else (
+            "desktop_agent"
+            if (sid.startswith("thread_desktop_") or meta.get("engine") == "desktop_agent")
+            else str(meta.get("engine") or "delegate")
+        )
     )
     EchoAgentRunner._seal_dangling_function_calls(
         state_manager,
@@ -1052,7 +1060,7 @@ def _resolve_sub_tools_from_runtime(
 def build_subagent_cognitive_level_decl(
     current_model_key: str, metadata: Optional[dict], user_id: str = ""
 ) -> Optional[dict]:
-    """Construit la déclaration Gemini `new_cognitive_level` si la politique cognitive l'autorise."""
+    """Construit la déclaration Gemini `adapt_cognition` si la politique cognitive l'autorise."""
     policy = (
         (metadata or {}).get("_echo_model_policy")
         or (metadata or {}).get("echo_model_policy")
@@ -1074,32 +1082,31 @@ def build_subagent_cognitive_level_decl(
     if not menu:
         return None
     return {
-        "name": "new_cognitive_level",
+        "name": ECHO_COGNITIVE_TOOL_NAME,
         "description": (
-            "Outil de transition cognitive dynamique exécutant le Protocole PCD (le niveau actuel est exclu de l'enum `niveau_requis`).\n\n"
-            "**Exclusivité d'appel d'outil** : Le Modèle doit circonscrire l'appel à `new_cognitive_level` au sein d'un appel isolé de tout autre appel parallèle à un autre outil."
+            "Exécute un changement de moteur cognitif selon le Protocole PCD.\n"
+            "Exclusivité d'appel : Cet outil DOIT être l'unique appel d'outil du tour. "
+            "Il est ABSOLUMENT INTERDIT de l'émettre en parallèle d'un autre outil ; "
+            "tout appel parallèle est annulé et DOIT être réémis après la transition."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "niveau_requis": {
+                "target_model": {
                     "type": "string",
                     "enum": menu,
-                    "description": "Identifiant du modèle cognitif cible requis dans le contexte actuel.",
+                    "description": "Moteur cognitif cible requis (le moteur actif est exclu).",
                 },
-                "plan_de_transfert": {
+                "transition_plan": {
                     "type": "string",
                     "description": (
-                        "Plan de relais Markdown à haut SNR transmis au niveau cible. DOIT structurer : "
-                        "1) Objectif, 2) Analyse de l'état courant, 3) Amorce de stratégie, 4) Contraintes repérées."
+                        "Plan de relais Markdown à haut SNR transmis à l'étape cognitive suivante. "
+                        "DOIT structurer : 1) Objectif, 2) État courant et acquis, "
+                        "3) Stratégie d'action immédiate, 4) Contraintes."
                     ),
                 },
-                "raison": {
-                    "type": "string",
-                    "description": "Justification synthétique du changement de niveau cognitif.",
-                },
             },
-            "required": ["niveau_requis", "plan_de_transfert"],
+            "required": ["target_model", "transition_plan"],
         },
     }
 
@@ -1182,7 +1189,7 @@ def resolve_delegate_tools(
                 allowed_tools is None
                 or k in allowed_tools
                 or k in DELEGATE_AGENT_SYSTEM_TOOLS
-                or k == "new_cognitive_level"
+                or k == ECHO_COGNITIVE_TOOL_NAME
             )
         }
     else:
@@ -1197,7 +1204,7 @@ def resolve_delegate_tools(
                 allowed_tools is None
                 or k in allowed_tools
                 or k in DELEGATE_AGENT_SYSTEM_TOOLS
-                or k == "new_cognitive_level"
+                or k == ECHO_COGNITIVE_TOOL_NAME
             )
         }
     return sub_tools, body_tools_specs
@@ -1250,7 +1257,7 @@ def build_function_declarations(
                 allowed_tools is not None
                 and fn_name not in allowed_tools
                 and fn_name not in DELEGATE_AGENT_SYSTEM_TOOLS
-                and fn_name != "new_cognitive_level"
+                and fn_name != ECHO_COGNITIVE_TOOL_NAME
             ):
                 continue
             decls.append({
@@ -1563,10 +1570,17 @@ class StandardToolDispatcher:
         __metadata__: Optional[dict] = None,
         __event_emitter__: Any = None,
         __event_call__: Any = None,
+        lang: Optional[str] = None,
     ):
         self.sid = sid
         self.chat_id = chat_id
         self.user_id = user_id
+        self.lang = lang or echo_i18n.resolve_backend_lang(
+            user_id=user_id,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
         self.state = state
         self._base_sub_tools: dict[str, dict[str, Any]] = dict(sub_tools or {})
         self.body_tools_specs = body_tools_specs or []
@@ -1601,7 +1615,7 @@ class StandardToolDispatcher:
                 self._active_allowed_tools is None
                 or k in self._active_allowed_tools
                 or k in DELEGATE_AGENT_SYSTEM_TOOLS
-                or k == "new_cognitive_level"
+                or k == ECHO_COGNITIVE_TOOL_NAME
             )
         }
         self._fn_decls = build_function_declarations(
@@ -1634,7 +1648,7 @@ class StandardToolDispatcher:
                 norm_allowed is None
                 or k in norm_allowed
                 or k in DELEGATE_AGENT_SYSTEM_TOOLS
-                or k == "new_cognitive_level"
+                or k == ECHO_COGNITIVE_TOOL_NAME
             )
         }
         self._fn_decls = build_function_declarations(
@@ -1646,7 +1660,7 @@ class StandardToolDispatcher:
 
     def get_tool_declarations(self) -> List[dict]:
         base = [
-            d for d in self._fn_decls if d.get("name") != "new_cognitive_level"
+            d for d in self._fn_decls if d.get("name") != ECHO_COGNITIVE_TOOL_NAME
         ]
         cog_decl = build_subagent_cognitive_level_decl(
             self.current_model_key, self._metadata, user_id=self.user_id
@@ -1681,9 +1695,9 @@ class StandardToolDispatcher:
         escalated_model: Optional[str] = None
         is_err = False
 
-        if fn_name == "new_cognitive_level" and callable_fn is None:
-            target_req = (fn_args or {}).get("niveau_requis")
-            plan_md = (fn_args or {}).get("plan_de_transfert", "Exécution du relais.")
+        if fn_name == ECHO_COGNITIVE_TOOL_NAME and callable_fn is None:
+            target_req = (fn_args or {}).get("target_model")
+            plan_md = (fn_args or {}).get("transition_plan", "Exécution du relais.")
             policy = (
                 (self._metadata or {}).get("_echo_model_policy")
                 or (self._metadata or {}).get("echo_model_policy")
@@ -1803,8 +1817,8 @@ class StandardToolDispatcher:
                 result = {"status": "error", "message": str(e)}
                 is_err = True
 
-        if fn_name == "new_cognitive_level" and not is_err:
-            new_lvl = (fn_args or {}).get("niveau_requis")
+        if fn_name == ECHO_COGNITIVE_TOOL_NAME and not is_err:
+            new_lvl = (fn_args or {}).get("target_model")
             if new_lvl:
                 escalated_model = clamp_model(
                     str(new_lvl), self._metadata or {}, self.user_id
@@ -1850,9 +1864,9 @@ class StandardToolDispatcher:
         current_model_key: str,
         history: List[dict],
     ) -> tuple[List[dict], int, int, Optional[str], str]:
-        # 1. Règle d'exclusivité de new_cognitive_level
+        # 1. Règle d'exclusivité de adapt_cognition
         has_cog_switch = any(
-            fc.get("name") == "new_cognitive_level" for fc in tool_calls
+            fc.get("name") == ECHO_COGNITIVE_TOOL_NAME for fc in tool_calls
         )
         if has_cog_switch and len(tool_calls) > 1:
             response_parts: List[dict] = []
@@ -1860,7 +1874,7 @@ class StandardToolDispatcher:
             for fc in tool_calls:
                 fn_name = fc.get("name", "")
                 fn_id = fc.get("id")
-                if fn_name == "new_cognitive_level":
+                if fn_name == ECHO_COGNITIVE_TOOL_NAME:
                     part_resp, _, esc = await self._invoke_single_tool(
                         fn_name, fc.get("args", {}) or {}, fn_id
                     )
@@ -1873,7 +1887,7 @@ class StandardToolDispatcher:
                         "response": {
                             "status": "cancelled_cognitive_escalation",
                             "message": (
-                                "Appel annulé : new_cognitive_level doit être exécuté seul. "
+                                f"Appel annulé : {ECHO_COGNITIVE_TOOL_NAME} doit être exécuté seul. "
                                 "Réémettre cet appel après la transition cognitive."
                             ),
                         },
@@ -1881,7 +1895,7 @@ class StandardToolDispatcher:
                     if fn_id:
                         _cfr["id"] = fn_id
                     response_parts.append({"functionResponse": _cfr})
-            return response_parts, 1, 0, escalated, "new_cognitive_level"
+            return response_parts, 1, 0, escalated, ECHO_COGNITIVE_TOOL_NAME
 
         # 2. Plafonnement par tour uniquement (ECHO_MAX_PARALLEL_TOOLS_PER_TURN = 5)
         allowed_calls = tool_calls[:ECHO_MAX_PARALLEL_TOOLS_PER_TURN]
@@ -1894,7 +1908,14 @@ class StandardToolDispatcher:
             fn_args = fc.get("args", {}) or {}
             fn_id = fc.get("id")
             if self.events:
-                await self.events.status(f"🔧 [{self.sid}] {fn_name}...")
+                await self.events.status(
+                    echo_i18n.t(
+                        "echo.lib.subagent.tool_running",
+                        self.lang,
+                        sid=self.sid,
+                        fn_name=fn_name,
+                    )
+                )
             async with sem:
                 return await self._invoke_single_tool(fn_name, fn_args, fn_id)
 
@@ -1957,6 +1978,33 @@ class StandardToolDispatcher:
             escalated_model,
             last_fn_name,
         )
+
+
+def _append_or_merge_user_turn(
+    history: List[dict],
+    state: Any,
+    sid: str,
+    chat_id: Optional[str],
+    role_id: str,
+    new_parts: List[dict],
+) -> bool:
+    """Ajoute un tour user ou le fusionne dans le dernier tour s'il est déjà user (anti-HTTP 400). Retourne True si nouvel append."""
+    if history and isinstance(history[-1], dict) and history[-1].get("role") == "user":
+        existing_parts = history[-1].get("parts")
+        if not isinstance(existing_parts, list):
+            existing_parts = []
+            history[-1]["parts"] = existing_parts
+        existing_parts.extend(new_parts)
+        state.save_thread_step(
+            sid, chat_id, role_id, len(history) - 1, "user", existing_parts
+        )
+        return False
+    parts_copy = list(new_parts)
+    history.append({"role": "user", "parts": parts_copy})
+    state.save_thread_step(
+        sid, chat_id, role_id, len(history) - 1, "user", parts_copy
+    )
+    return True
 
 
 class EchoAgentRunner:
@@ -2049,13 +2097,22 @@ class EchoAgentRunner:
         key_switch_threshold: int = ECHO_API_KEY_RETRIES,
         max_retries: int = ECHO_API_MAX_RETRIES,
         __metadata__: Optional[dict] = None,
+        lang: Optional[str] = None,
     ) -> dict:
         from echo_core import (
             estimate_token_size,
+            prune_inline_media_history,
             smart_truncate_history,
             wrap_tool_output,
         )
         from echo_gemini_client import EchoGeminiClient, PromptBlockedError, describe_empty_llm_response
+
+        eff_lang = lang or echo_i18n.resolve_backend_lang(
+            user_id=user_id,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
 
         eff_max_turns = int(
             slice_max_turns if slice_max_turns is not None else slice_max_calls
@@ -2135,18 +2192,17 @@ class EchoAgentRunner:
                                 "text": wrap_human_turn(q_text)
                             })
                     if injected_parts:
-                        history.append({"role": "user", "parts": injected_parts})
-                        state.save_thread_step(
-                            sid,
-                            chat_id,
-                            role_id,
-                            len(history) - 1,
-                            "user",
-                            injected_parts,
+                        _append_or_merge_user_turn(
+                            history, state, sid, chat_id, role_id, injected_parts
                         )
                         if events:
                             await events.status(
-                                f"💬 [{sid}] {len(injected_parts)} directive(s) en file intégrée(s) en vol..."
+                                echo_i18n.t(
+                                    "echo.lib.subagent.queued_directives_injected",
+                                    eff_lang,
+                                    sid=sid,
+                                    count=len(injected_parts),
+                                )
                             )
 
                 # Synchronisation dynamique en vol (allowed_tools & model_key modifiés par steer)
@@ -2188,7 +2244,14 @@ class EchoAgentRunner:
                     )
                     if events:
                         await events.status(
-                            f"⏸️ [{sid}] Mis en pause ({slice_turns_used}/{eff_max_turns} tours, {total_calls_used} outils).",
+                            echo_i18n.t(
+                                "echo.lib.subagent.paused",
+                                eff_lang,
+                                sid=sid,
+                                slice_turns=slice_turns_used,
+                                max_turns=eff_max_turns,
+                                total_calls=total_calls_used,
+                            ),
                             done=True,
                         )
                     return _attach_post_hooks(wrap_tool_output(
@@ -2230,11 +2293,19 @@ class EchoAgentRunner:
 
                 fn_decls = dispatcher.get_tool_declarations()
 
+                # 2b. Élagage multimodal pré-LLM (indispensable dès le 1er tour après rechargement SQLite)
+                if isinstance(dispatcher, BrowserToolDispatcher):
+                    prune_browser_heavy_context(
+                        history, dispatcher.prune_threshold, dispatcher.is_zooming
+                    )
+                else:
+                    prune_inline_media_history(history)
+
                 # 3. Défense passive : Troncature de l'historique
                 sys_tokens = estimate_token_size(final_system) if final_system else 0
                 current_size = estimate_token_size(history) + sys_tokens
                 if current_size > ECHO_MAX_CONTEXT_SIZE * CONTEXT_TRUNCATE_THRESHOLD:
-                    keep_idx = 1 if role_id == "navigator" else 0
+                    keep_idx = 1 if role_id in ("navigator", "desktop_agent") else 0
                     while (
                         current_size
                         > ECHO_MAX_CONTEXT_SIZE * CONTEXT_TRUNCATE_THRESHOLD
@@ -2274,14 +2345,27 @@ class EchoAgentRunner:
                 # 5. Appel LLM via EchoGeminiClient.call_cascade
                 if events:
                     if eff_max_turns == 0:
-                        pre_status_msg = f"🧠 [{sid}] Délibération directe..."
+                        pre_status_msg = echo_i18n.t(
+                            "echo.lib.subagent.direct_deliberation",
+                            eff_lang,
+                            sid=sid,
+                        )
                     elif is_slice_exhausted:
-                        pre_status_msg = (
-                            f"📝 [{sid}] Synthèse d'étape ({slice_turns_used}/{eff_max_turns} tours, {total_calls_used} outils)..."
+                        pre_status_msg = echo_i18n.t(
+                            "echo.lib.subagent.step_synthesis",
+                            eff_lang,
+                            sid=sid,
+                            slice_turns=slice_turns_used,
+                            max_turns=eff_max_turns,
+                            total_calls=total_calls_used,
                         )
                     else:
-                        pre_status_msg = (
-                            f"🧠 [{sid}] Raisonnement en cours (Tour {slice_turns_used + 1}/{eff_max_turns})..."
+                        pre_status_msg = echo_i18n.t(
+                            "echo.lib.subagent.reasoning",
+                            eff_lang,
+                            sid=sid,
+                            turn=slice_turns_used + 1,
+                            max_turns=eff_max_turns,
                         )
                     await events.status(pre_status_msg, done=False)
                 try:
@@ -2296,6 +2380,7 @@ class EchoAgentRunner:
                         timeout=ECHO_LLM_CALL_TIMEOUT,
                         include_thoughts=False,
                         override_thinking=override_think,
+                        lang=eff_lang,
                     )
                 except asyncio.CancelledError:
                     raise
@@ -2513,7 +2598,14 @@ class EchoAgentRunner:
                         )
                         if events:
                             await events.status(
-                                f"⏸️ [{sid}] Point de contrôle atteint ({slice_turns_used}/{eff_max_turns} tours, {total_calls_used} outils cumulés).",
+                                echo_i18n.t(
+                                    "echo.lib.subagent.checkpoint_reached",
+                                    eff_lang,
+                                    sid=sid,
+                                    slice_turns=slice_turns_used,
+                                    max_turns=eff_max_turns,
+                                    total_calls=total_calls_used,
+                                ),
                                 done=True,
                             )
                         header = (
@@ -2566,7 +2658,14 @@ class EchoAgentRunner:
                     )
                     if events:
                         await events.status(
-                            f"✅ [{sid}] Terminé ({slice_turns_used}/{eff_max_turns} tours, {total_calls_used} outils au total).",
+                            echo_i18n.t(
+                                "echo.lib.subagent.completed",
+                                eff_lang,
+                                sid=sid,
+                                slice_turns=slice_turns_used,
+                                max_turns=eff_max_turns,
+                                total_calls=total_calls_used,
+                            ),
                             done=True,
                         )
                     turns_rem = max(0, eff_max_turns - slice_turns_used)
@@ -2871,7 +2970,12 @@ class EchoAgentRunner:
                     final_status_for_hook = "completed"
                     if events:
                         await events.status(
-                            f"🤝 [{sid}] Relais handoff transmis vers {target_handoff_sid}.",
+                            echo_i18n.t(
+                                "echo.lib.subagent.handoff_sent",
+                                eff_lang,
+                                sid=sid,
+                                target_sid=target_handoff_sid,
+                            ),
                             done=True,
                         )
                     return _attach_post_hooks(wrap_tool_output(
@@ -2882,6 +2986,64 @@ class EchoAgentRunner:
                             "sid": sid,
                             "sub_sid": sid,
                             "_tail_handoff": pending_handoff,
+                        }),
+                    ))
+
+                abort_reason = getattr(dispatcher, "abort_reason", None)
+                if abort_reason in (
+                    "desktop_local_only",
+                    "desktop_user_view",
+                    "desktop_private",
+                    "desktop_bound_to_other_chat",
+                    "desktop_offline",
+                ):
+                    checkpoint_reason = abort_reason
+                    final_status_for_hook = "suspended"
+                    if abort_reason == "desktop_local_only":
+                        abort_msg = (
+                            f"🔒 Sous-agent `{sid}` suspendu : le poste distant est passé en mode `local_only` (Local Only)."
+                        )
+                    elif abort_reason == "desktop_user_view":
+                        abort_msg = (
+                            f"👁️ Sous-agent `{sid}` suspendu : le poste distant est passé en mode `user_view` (User View)."
+                        )
+                    elif abort_reason == "desktop_private":
+                        abort_msg = (
+                            f"🔒 Sous-agent `{sid}` suspendu : le poste distant est passé en mode `private`."
+                        )
+                    elif abort_reason == "desktop_bound_to_other_chat":
+                        abort_msg = (
+                            f"🔒 Sous-agent `{sid}` suspendu : le poste distant est désormais lié à une autre conversation."
+                        )
+                    else:
+                        abort_msg = (
+                            f"🔌 Sous-agent `{sid}` suspendu : le poste distant est passé hors-ligne (poste déconnecté)."
+                        )
+                    update_subagent_meta_fields(
+                        state,
+                        sid,
+                        status="suspended",
+                        checkpoint_reason=abort_reason,
+                        slice_turns_used=slice_turns_used,
+                        slice_turns_limit=eff_max_turns,
+                        slice_timeout_sec=slice_timeout_sec,
+                        slice_calls_used=slice_turns_used,
+                        slice_calls_limit=eff_max_turns,
+                        total_turns_used=total_turns_used,
+                        total_calls_used=total_calls_used,
+                        consecutive_errors=consecutive_errors,
+                        last_output_preview=f"Interruption bureau distant ({abort_reason})",
+                    )
+                    if events:
+                        await events.status(abort_msg, done=True)
+                    return _attach_post_hooks(wrap_tool_output(
+                        text=abort_msg,
+                        status=_merge_telemetry({
+                            "status": "error",
+                            "error_code": abort_reason,
+                            "subagent_status": "suspended",
+                            "sid": sid,
+                            "sub_sid": sid,
                         }),
                     ))
 
@@ -2912,7 +3074,11 @@ class EchoAgentRunner:
                     )
                     if events:
                         await events.status(
-                            f"⚠️ [{sid}] Disjoncteur PARE (3 erreurs consécutives) — mise en pause.",
+                            echo_i18n.t(
+                                "echo.lib.subagent.pare_circuit_breaker",
+                                eff_lang,
+                                sid=sid,
+                            ),
                             done=True,
                         )
                     return _attach_post_hooks(wrap_tool_output(
@@ -3157,12 +3323,14 @@ class EchoSubagentController:
         __metadata__: Optional[dict] = None,
         __event_emitter__: Any = None,
         __event_call__: Any = None,
+        lang: Optional[str] = None,
     ) -> dict:
         from echo_aec import EchoAEC
         from echo_core import clamp_model, wrap_tool_output
         from echo_events import EchoEvents
         from echo_prompts import (
             ECHO_FOUNDATION_KERNEL,
+            SYS_DESKTOP_AGENT,
             SYS_NAV_BROWSER,
             TPL_ORCHESTRATOR_PHALANX_COMMAND_RIGHTS,
             TPL_ORCHESTRATOR_PHALANX_CONTEXT,
@@ -3171,12 +3339,22 @@ class EchoSubagentController:
         from echo_skills import get_skill_content, parse_skill_metadata
         from echo_state_manager import EchoStateManager
 
+        eff_lang = lang or echo_i18n.resolve_backend_lang(
+            user_id=user_id,
+            meta_vars=(__metadata__ or {}).get("variables")
+            if isinstance(__metadata__, dict)
+            else None,
+        )
         state = EchoStateManager(user_id=user_id, chat_id=chat_id)
         events = EchoEvents(
             __event_emitter__, __event_call__, user_id=user_id, chat_id=chat_id
         )
 
-        prefix = "thread_web" if engine == "navigator" else "dlg"
+        prefix = (
+            "thread_web"
+            if engine == "navigator"
+            else ("thread_desktop" if engine == "desktop_agent" else "dlg")
+        )
         sid = validate_or_create_sub_sid(
             sub_sid=sub_sid, prefix=prefix, skill_id=skill_id
         )
@@ -3191,7 +3369,11 @@ class EchoSubagentController:
         eff_engine = (
             engine
             or existing_meta.get("engine")
-            or ("navigator" if sid.startswith("thread_web_") else "delegate")
+            or (
+                "navigator"
+                if sid.startswith("thread_web_")
+                else ("desktop_agent" if sid.startswith("thread_desktop_") else "delegate")
+            )
         )
         if eff_engine in ("council_synthesis",):
             return wrap_tool_output(
@@ -3313,6 +3495,9 @@ class EchoSubagentController:
         if eff_engine == "navigator":
             eff_role_name = eff_role_name or "Navigateur Web"
             role_id = "navigator"
+        elif eff_engine == "desktop_agent":
+            eff_role_name = eff_role_name or "Bureau distant"
+            role_id = "desktop_agent"
         else:
             role_id = "delegate"
             stored_sys = (
@@ -3421,9 +3606,11 @@ class EchoSubagentController:
                 try:
                     history = state.get_thread_history(sid)
 
-                    # Construction du ToolDispatcher (Standard ou Navigateur Web)
+                    # Construction du ToolDispatcher (Standard, Navigateur Web ou Bureau Distant)
                     nav_res_view: Optional[dict] = None
                     is_initial_nav = False
+                    desk_ready: Optional[dict] = None
+                    is_initial_desktop = False
                     if eff_engine == "navigator":
                         if dispatcher is None:
                             parent_sub_sid = (
@@ -3455,10 +3642,15 @@ class EchoSubagentController:
                                 prune_threshold=existing_meta.get(
                                     "prune_threshold", PRUNE_CONTENT_THRESHOLD
                                 ),
+                                lang=eff_lang,
                             )
                         if events:
                             await events.status(
-                                f"📡 Agent Navigateur [{dispatcher.browser_session_id[:12]}]: Prise de contrôle...",
+                                echo_i18n.t(
+                                    "echo.lib.subagent.navigator_takeover",
+                                    eff_lang,
+                                    browser_sid=dispatcher.browser_session_id[:12],
+                                ),
                                 done=False,
                             )
                         await dispatcher.acquire_browser_slot()
@@ -3504,6 +3696,92 @@ class EchoSubagentController:
                             )
                             pending_user_step_idx = 0
                             effective_task = ""
+                    elif eff_engine == "desktop_agent":
+                        if dispatcher is None:
+                            dispatcher = DesktopToolDispatcher(
+                                sid=sid,
+                                device_id=existing_meta.get("desktop_device_id"),
+                                chat_id=chat_id,
+                                user_id=user_id,
+                                events=events,
+                                rpc_timeout_sec=float(
+                                    existing_meta.get("rpc_timeout_sec")
+                                    or DESKTOP_RPC_DEFAULT_TIMEOUT_SEC
+                                ),
+                                lang=eff_lang,
+                                device_name=str(
+                                    existing_meta.get("desktop_device_name") or ""
+                                ),
+                            )
+                        desk_ready = await dispatcher.ensure_engine_ready(
+                            open_tab=(len(history) == 0)
+                        )
+                        if not desk_ready.get("ok"):
+                            update_subagent_status(state, sid, "error")
+                            return wrap_tool_output(
+                                text=f"❌ {desk_ready.get('message', 'Bureau distant indisponible.')}",
+                                status={
+                                    "status": "error",
+                                    "error_code": (
+                                        desk_ready.get("error_code")
+                                        or "desktop_unavailable"
+                                    ),
+                                    "sid": sid,
+                                    "sub_sid": sid,
+                                },
+                            )
+                        if events:
+                            takeover_msg = echo_i18n.t(
+                                "echo.lib.subagent.desktop_takeover",
+                                eff_lang,
+                                device_name=(
+                                    dispatcher.device_name
+                                    or dispatcher.device_id
+                                    or sid[:12]
+                                ),
+                            )
+                            if takeover_msg == "echo.lib.subagent.desktop_takeover":
+                                takeover_msg = (
+                                    f"🖥️ Prise en main du bureau distant "
+                                    f"« {dispatcher.device_name or dispatcher.device_id or sid[:12]} »..."
+                                )
+                            await events.status(takeover_msg, done=False)
+                        if not history:
+                            is_initial_desktop = True
+                            desktop_prompt = SYS_DESKTOP_AGENT.format(
+                                task_objective=(
+                                    effective_task or "Inspecter le bureau distant."
+                                ),
+                                device_name=(
+                                    dispatcher.device_name or dispatcher.device_id
+                                ),
+                                device_mode=dispatcher.current_mode,
+                                monitors_summary=format_desktop_context_summary(
+                                    desk_ready
+                                ),
+                            )
+                            init_parts: List[dict] = [{"text": desktop_prompt}]
+                            shot = desk_ready.get("initial_screenshot")
+                            if isinstance(shot, dict) and shot.get("image_base64"):
+                                init_parts.append({
+                                    "inlineData": {
+                                        "mimeType": (
+                                            shot.get("mime_type") or "image/jpeg"
+                                        ),
+                                        "data": shot["image_base64"],
+                                    }
+                                })
+                            history.append({"role": "user", "parts": init_parts})
+                            state.save_thread_step(
+                                sid,
+                                chat_id,
+                                "desktop_agent",
+                                0,
+                                "user",
+                                init_parts,
+                            )
+                            pending_user_step_idx = 0
+                            effective_task = ""
                     elif dispatcher is None:
                         sub_tools, body_specs = resolve_delegate_tools(
                             chat_id=chat_id,
@@ -3537,6 +3815,7 @@ class EchoSubagentController:
                             or {"chat_id": chat_id},
                             __event_emitter__=__event_emitter__,
                             __event_call__=__event_call__,
+                            lang=eff_lang,
                         )
 
                     # Scellement préventif si l'historique existant avait une functionCall orpheline
@@ -3554,6 +3833,13 @@ class EchoSubagentController:
                         and not is_initial_nav
                         and nav_res_view is not None
                         and bool(start_url or nav_res_view.get("nav_error"))
+                    )
+                    attach_resume_desktop_shot = (
+                        eff_engine == "desktop_agent"
+                        and not is_initial_desktop
+                        and isinstance(desk_ready, dict)
+                        and isinstance(desk_ready.get("initial_screenshot"), dict)
+                        and bool(desk_ready["initial_screenshot"].get("image_base64"))
                     )
 
                     # Injection de la tâche/directive ou d'une instruction de continuation de tranche
@@ -3577,16 +3863,19 @@ class EchoSubagentController:
                             user_parts.append(
                                 {"text": format_browser_dom_view(nav_res_view)}
                             )
-                        history.append({"role": "user", "parts": user_parts})
-                        state.save_thread_step(
-                            sid,
-                            chat_id,
-                            role_id,
-                            len(history) - 1,
-                            "user",
-                            user_parts,
+                        elif attach_resume_desktop_shot and desk_ready is not None:
+                            shot = desk_ready["initial_screenshot"]
+                            user_parts.append({
+                                "inlineData": {
+                                    "mimeType": shot.get("mime_type") or "image/jpeg",
+                                    "data": shot["image_base64"],
+                                }
+                            })
+                        added_new = _append_or_merge_user_turn(
+                            history, state, sid, chat_id, role_id, user_parts
                         )
-                        pending_user_step_idx = len(history) - 1
+                        if added_new:
+                            pending_user_step_idx = len(history) - 1
                     elif (
                         history
                         and history[-1].get("role") == "model"
@@ -3603,16 +3892,19 @@ class EchoSubagentController:
                             user_parts.append(
                                 {"text": format_browser_dom_view(nav_res_view)}
                             )
-                        history.append({"role": "user", "parts": user_parts})
-                        state.save_thread_step(
-                            sid,
-                            chat_id,
-                            role_id,
-                            len(history) - 1,
-                            "user",
-                            user_parts,
+                        elif attach_resume_desktop_shot and desk_ready is not None:
+                            shot = desk_ready["initial_screenshot"]
+                            user_parts.append({
+                                "inlineData": {
+                                    "mimeType": shot.get("mime_type") or "image/jpeg",
+                                    "data": shot["image_base64"],
+                                }
+                            })
+                        added_new = _append_or_merge_user_turn(
+                            history, state, sid, chat_id, role_id, user_parts
                         )
-                        pending_user_step_idx = len(history) - 1
+                        if added_new:
+                            pending_user_step_idx = len(history) - 1
 
                     nav_meta_fields = (
                         {
@@ -3625,6 +3917,16 @@ class EchoSubagentController:
                         }
                         if eff_engine == "navigator"
                         and isinstance(dispatcher, BrowserToolDispatcher)
+                        else {}
+                    )
+                    desktop_meta_fields = (
+                        {
+                            "desktop_device_id": dispatcher.device_id,
+                            "desktop_device_name": dispatcher.device_name,
+                            "rpc_timeout_sec": dispatcher.rpc_timeout_sec,
+                        }
+                        if eff_engine == "desktop_agent"
+                        and isinstance(dispatcher, DesktopToolDispatcher)
                         else {}
                     )
 
@@ -3662,6 +3964,7 @@ class EchoSubagentController:
                             "slice_calls_limit": eff_max_turns,
                             "status": "running",
                             **nav_meta_fields,
+                            **desktop_meta_fields,
                         },
                     )
 
@@ -3683,6 +3986,7 @@ class EchoSubagentController:
                         key_switch_threshold=key_switch_threshold,
                         max_retries=max_retries,
                         __metadata__=__metadata__,
+                        lang=eff_lang,
                     )
                     completed_normally = True
 
@@ -4628,10 +4932,18 @@ class EchoSubagentController:
         events: Any = None,
         metadata: Optional[dict] = None,
         fallback_error: str = "❌ Cascade épuisée.",
-    ) -> Tuple[str, str, Any]:
+        lang: Optional[str] = None,
+    ) -> tuple[str, str, Any]:
         """Exécute un appel cognitif unitaire avec persistance meta + thread_step et isolation des pensées."""
         from echo_gemini_client import EchoGeminiClient, PromptBlockedError
         from echo_state_manager import EchoStateManager
+
+        eff_lang = lang or echo_i18n.resolve_backend_lang(
+            user_id=user_id,
+            meta_vars=(metadata or {}).get("variables")
+            if isinstance(metadata, dict)
+            else None,
+        )
 
         clean_target, spec_thinking = parse_model_thinking_spec(target_model_key)
         eff_target_model = clean_target or target_model_key
@@ -4703,6 +5015,7 @@ class EchoSubagentController:
                 include_thoughts=False,
                 response_schema=response_schema,
                 override_thinking=eff_override_thinking,
+                lang=eff_lang,
             )
         except PromptBlockedError as pbe:
             state.delete_thread_step(sub_sid, eff_step)
@@ -4750,6 +5063,7 @@ class EchoSubagentController:
         sids: List[str],
         directive: str,
         origin: str = "human",
+        lang: Optional[str] = None,
     ) -> None:
         """Exécute en parallèle la relance des sous-agents ciblés par dispatch_message."""
         await asyncio.gather(
@@ -4760,6 +5074,7 @@ class EchoSubagentController:
                     sub_sid=sid,
                     directive=directive,
                     origin=origin,
+                    lang=lang,
                 )
                 for sid in sids
             ),
@@ -4775,15 +5090,22 @@ class EchoSubagentController:
         target_ids: List[str],
         directive: str,
         origin: str = "human",
+        lang: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Résout les cibles adressables (unitaire, liste ou groupe) et prépare file FIFO ou relance."""
         from echo_state_manager import EchoStateManager
 
+        eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
         state = EchoStateManager(user_id=user_id, chat_id=chat_id)
         raw_targets = None if target_ids == ["all"] else target_ids
         resolved_sids = resolve_target_sub_sids(state, chat_id, raw_targets)
         if not resolved_sids:
-            return {"error": "Aucun sous-agent cible trouvé.", "status_code": 404}
+            return {
+                "error": echo_i18n.t(
+                    "echo.lib.subagent.dispatch_no_target", eff_lang
+                ),
+                "status_code": 404,
+            }
 
         addressable_sids: List[str] = []
         for sid in resolved_sids:
@@ -4797,7 +5119,9 @@ class EchoSubagentController:
 
         if not addressable_sids:
             return {
-                "error": "Ce thread de synthèse ou d'évaluation n'accepte pas de consigne interactive.",
+                "error": echo_i18n.t(
+                    "echo.lib.subagent.dispatch_not_addressable", eff_lang
+                ),
                 "status_code": 400,
             }
 
@@ -4827,6 +5151,7 @@ class EchoSubagentController:
                 sids=started_sids,
                 directive=directive,
                 origin=origin,
+                lang=eff_lang,
             )
             if started_sids
             else None
@@ -4847,15 +5172,21 @@ class EchoSubagentController:
 
 
 async def run_human_subagent_turn(
-    user_id: str, chat_id: str, sub_sid: str, content: str
+    user_id: str,
+    chat_id: str,
+    sub_sid: str,
+    content: str,
+    lang: Optional[str] = None,
 ) -> dict:
     """Wrapper rétrocompatible exécutant un tour humain via EchoSubagentController.run_or_resume."""
+    eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
     res = await EchoSubagentController.run_or_resume(
         user_id=user_id,
         chat_id=chat_id,
         sub_sid=sub_sid,
         directive=content,
         origin="human",
+        lang=eff_lang,
     )
     reply_text = (
         str(res.get("text") or "")

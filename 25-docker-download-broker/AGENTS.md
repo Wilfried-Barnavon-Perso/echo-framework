@@ -8,14 +8,14 @@ Ce dossier contient le service **ECHO Download Broker**. C'est un démon asynchr
 
 ## 2. Cartographie des Fichiers et Algorithmes
 
-### `download_broker.py` (v5.231.37.1)
+### `download_broker.py` (v6.45.1.1)
 Démon Python asynchrone exécutant une boucle de scrutation (`asyncio.sleep(3)`).
 - **Garbage Collection des Branches Mortes** : Parcourt `/app/downloads/{uid}/{cid}` (en ignorant les répertoires système préfixés par `.` ou `_`) et supprime immédiatement (`shutil.rmtree`) tout répertoire de téléchargement dont le dossier de chat correspondant n'existe plus dans le Vault (`/app/backend/data/users/{uid}/chats/{cid}`).
 - **Collecte des Flux N8N (`/n8n/{wf_id}/`), Browser (`/browser/`) & MCP (`/mcp/`)** :
   - Applique une **Sécurité MTime (`time.time() - st_mtime >= 3.0s`)** et ignore les fichiers `.part` pour garantir que l'écriture du fichier par N8N, Playwright ou le MCP Broker est totalement achevée.
   - Valide strictement les préfixes `fid` hexadécimaux de 8 caractères (`[0-9a-f]{8}` via `_extract_hex_fid_and_rest`) afin d'éviter toute troncature accidentelle de noms de fichiers contenant un underscore après 8 caractères quelconques (ex: `20261031_rapport.pdf`).
   - Déplace atomiquement (`shutil.move`) le fichier vers le Vault Global de l'utilisateur (`/users/{uid}/files/`) avec préfixage UUID anti-collision, et crée un **lien symbolique (`os.symlink`)** dans le dossier `files` du chat.
-  - Enregistre la ressource dans la base SQLite de la session via `EchoStateManager.save_resource()` avec le type `binary`, le MIME détecté par `get_gemini_mime()`, et le statut **`pending_ingestion`** (`FILE_INGESTION_STATUS['PENDING_INGESTION']`).
+  - Enregistre la ressource dans la base SQLite de la session via `EchoStateManager.save_resource()` avec le nom d'origine sans préfixe `{fid}_` (`name`), le type `binary`, le MIME détecté par `get_gemini_mime()`, et le statut **`pending_ingestion`** (`FILE_INGESTION_STATUS['PENDING_INGESTION']`), tout en conservant `storage_path` préfixé sur disque.
 
 ### `Dockerfile` & `requirements.txt`
 - Hérite de l'image mutualisée **`FROM echo-python-base:latest`** et monte en lecture seule `/opt/ECHO/owui-libs:/app/backend/echo_libs:ro`, avec bloc `LABEL` (`version="6.18.6.1"`) positionné tout en bas avant `CMD` et en-têtes `SPDX-License-Identifier: Apache-2.0`.

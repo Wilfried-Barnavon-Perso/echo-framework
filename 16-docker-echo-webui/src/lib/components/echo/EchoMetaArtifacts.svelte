@@ -1,7 +1,10 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { getContext, onMount } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
+	import { workspaceCounts } from '$lib/stores';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import {
 		listEchoMetaArtifacts,
@@ -13,12 +16,67 @@
 		type EchoMetaArtifactsResponse
 	} from '$lib/apis/echo';
 
+	type MetaTab = 'all' | 'pacp' | 'prac' | 'styles';
+	type MetaArtifactName = 'alignment_profile' | 'learning_hypotheses' | 'writing_styles';
+	type MetaCountKey = 'pacp' | 'prac' | 'styles';
+
+	interface ArtifactCategoryMeta {
+		name: MetaArtifactName;
+		tab: Exclude<MetaTab, 'all'>;
+		countKey: MetaCountKey;
+		labelKey: string;
+		tabActiveClass: string;
+		textClass: string;
+		idPlaceholderKey: string;
+		summaryPlaceholderKey: string;
+	}
+
+	const ARTIFACT_CATEGORIES: ArtifactCategoryMeta[] = [
+		{
+			name: 'alignment_profile',
+			tab: 'pacp',
+			countKey: 'pacp',
+			labelKey: 'echo.meta.cat_preferences',
+			tabActiveClass: 'bg-blue-600 text-white',
+			textClass: 'text-blue-500',
+			idPlaceholderKey: 'echo.meta.field_id_placeholder',
+			summaryPlaceholderKey: 'echo.meta.field_summary_placeholder'
+		},
+		{
+			name: 'learning_hypotheses',
+			tab: 'prac',
+			countKey: 'prac',
+			labelKey: 'echo.meta.cat_learnings',
+			tabActiveClass: 'bg-purple-600 text-white',
+			textClass: 'text-purple-500',
+			idPlaceholderKey: 'echo.meta.field_id_placeholder_learning',
+			summaryPlaceholderKey: 'echo.meta.field_summary_placeholder_learning'
+		},
+		{
+			name: 'writing_styles',
+			tab: 'styles',
+			countKey: 'styles',
+			labelKey: 'echo.meta.cat_styles',
+			tabActiveClass: 'bg-emerald-600 text-white',
+			textClass: 'text-emerald-600 dark:text-emerald-400',
+			idPlaceholderKey: 'echo.meta.field_id_placeholder_style',
+			summaryPlaceholderKey: 'echo.meta.field_summary_placeholder_style'
+		}
+	];
+
+	const CATEGORY_BY_NAME: Record<string, ArtifactCategoryMeta> = Object.fromEntries(
+		ARTIFACT_CATEGORIES.map((cat) => [cat.name, cat])
+	);
+	const CATEGORY_BY_TAB: Record<string, ArtifactCategoryMeta> = Object.fromEntries(
+		ARTIFACT_CATEGORIES.map((cat) => [cat.tab, cat])
+	);
+
 	let items: EchoMetaArtifactItem[] = [];
 	let loading = true;
-	let counts = { pacp: 0, prac: 0, axioms: 0 };
+	let counts = { pacp: 0, prac: 0, styles: 0, axioms: 0 };
 
 	// Filtres
-	let activeTab: 'all' | 'pacp' | 'prac' = 'all';
+	let activeTab: MetaTab = 'all';
 	let onlyLevel5 = false;
 	let selectedImportance: number | null = null;
 	let query = '';
@@ -28,36 +86,38 @@
 	let showModal = false;
 	let modalMode: 'create' | 'edit' = 'create';
 	let formMemoryId = '';
-	let formArtifactName = "Profil d'Alignement";
+	let formArtifactName = 'alignment_profile';
 	let formSummary = '';
 	let formImportance = 3;
 	let formTagsInput = '';
 	let isSaving = false;
 
-	const IMPORTANCE_LABELS: Record<number, { label: string; color: string; bg: string }> = {
-		1: { label: '1 - Isolé', color: 'text-gray-500', bg: 'bg-gray-100 dark:bg-gray-800' },
-		2: { label: '2 - Occasionnel', color: 'text-blue-500', bg: 'bg-blue-50 dark:bg-blue-950/40' },
-		3: { label: '3 - Utile', color: 'text-emerald-500', bg: 'bg-emerald-50 dark:bg-emerald-950/40' },
-		4: { label: '4 - Majeur', color: 'text-purple-500', bg: 'bg-purple-50 dark:bg-purple-950/40' },
+	const i18n: Writable<i18nType> = getContext('i18n');
+
+	const IMPORTANCE_LABELS: Record<number, { labelKey: string; color: string; bg: string }> = {
+		1: { labelKey: 'echo.meta.importance_1', color: 'text-gray-500', bg: 'bg-gray-100 dark:bg-gray-800' },
+		2: { labelKey: 'echo.meta.importance_2', color: 'text-blue-500', bg: 'bg-blue-50 dark:bg-blue-950/40' },
+		3: { labelKey: 'echo.meta.importance_3', color: 'text-emerald-500', bg: 'bg-emerald-50 dark:bg-emerald-950/40' },
+		4: { labelKey: 'echo.meta.importance_4', color: 'text-purple-500', bg: 'bg-purple-50 dark:bg-purple-950/40' },
 		5: {
-			label: '5 - Règle absolue',
+			labelKey: 'echo.meta.importance_5',
 			color: 'text-amber-500 dark:text-amber-400 font-bold',
 			bg: 'bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700/60'
 		}
 	};
 
 	const categoryLabel = (artifactName: string): string =>
-		artifactName === "Profil d'Alignement" ? 'Mes Préférences' : 'Apprentissages';
+		$i18n.t((CATEGORY_BY_NAME[artifactName] || ARTIFACT_CATEGORIES[0]).labelKey);
+
+	const categoryTextClass = (artifactName: string): string =>
+		(CATEGORY_BY_NAME[artifactName] || ARTIFACT_CATEGORIES[0]).textClass;
+
+	$: selectedCategoryMeta = CATEGORY_BY_NAME[formArtifactName] || ARTIFACT_CATEGORIES[0];
 
 	const loadArtifacts = async () => {
 		loading = true;
 		try {
-			const artName =
-				activeTab === 'pacp'
-					? "Profil d'Alignement"
-					: activeTab === 'prac'
-						? "Hypothèses d'Apprentissage"
-						: undefined;
+			const artName = activeTab === 'all' ? undefined : CATEGORY_BY_TAB[activeTab]?.name;
 
 			const impFilter = onlyLevel5
 				? 5
@@ -72,9 +132,13 @@
 				q: query.trim() || undefined
 			});
 			items = res.items || [];
-			counts = res.counts || { pacp: 0, prac: 0, axioms: 0 };
+			counts = res.counts || { pacp: 0, prac: 0, styles: 0, axioms: 0 };
+			workspaceCounts.update((wc) => ({
+				...wc,
+				metaArtifacts: (counts.pacp || 0) + (counts.prac || 0) + (counts.styles || 0)
+			}));
 		} catch (err: any) {
-			toast.error(err.message || 'Impossible de charger la mémoire');
+			toast.error(err.message || $i18n.t('echo.meta.load_error'));
 		} finally {
 			loading = false;
 		}
@@ -83,7 +147,7 @@
 	const openCreateModal = () => {
 		modalMode = 'create';
 		formMemoryId = '';
-		formArtifactName = activeTab === 'prac' ? "Hypothèses d'Apprentissage" : "Profil d'Alignement";
+		formArtifactName = (activeTab !== 'all' && CATEGORY_BY_TAB[activeTab]?.name) || 'alignment_profile';
 		formSummary = '';
 		formImportance = onlyLevel5 ? 5 : 3;
 		formTagsInput = '';
@@ -107,7 +171,7 @@
 
 	const handleSave = async () => {
 		if (!formSummary.trim()) {
-			toast.error('Le contenu de l’entrée est obligatoire.');
+			toast.error($i18n.t('echo.meta.content_required'));
 			return;
 		}
 
@@ -126,7 +190,7 @@
 					memory_importance: formImportance,
 					tags: parsedTags
 				});
-				toast.success('Entrée ajoutée à la mémoire.');
+				toast.success($i18n.t('echo.meta.create_success'));
 			} else {
 				await updateEchoMetaArtifact(localStorage.token || '', formMemoryId, {
 					summary: formSummary.trim(),
@@ -134,12 +198,12 @@
 					memory_importance: formImportance,
 					tags: parsedTags
 				});
-				toast.success('Entrée mise à jour.');
+				toast.success($i18n.t('echo.meta.update_success'));
 			}
 			showModal = false;
 			await loadArtifacts();
 		} catch (err: any) {
-			toast.error(err.message || "Erreur lors de l'enregistrement");
+			toast.error(err.message || $i18n.t('echo.meta.save_error'));
 		} finally {
 			isSaving = false;
 		}
@@ -148,29 +212,29 @@
 	const handlePromote = async (item: EchoMetaArtifactItem) => {
 		try {
 			await promoteEchoMetaArtifact(localStorage.token || '', item.memory_id);
-			toast.success(`Entrée "${item.memory_id}" promue en règle absolue (niveau 5).`);
+			toast.success($i18n.t('echo.meta.promote_success', { id: item.memory_id }));
 			await loadArtifacts();
 		} catch (err: any) {
-			toast.error(err.message || 'Erreur lors de la promotion');
+			toast.error(err.message || $i18n.t('echo.meta.promote_error'));
 		}
 	};
 
 	const handleDelete = async (item: EchoMetaArtifactItem) => {
 		const confirmed = window.confirm(
-			`Êtes-vous certain de vouloir supprimer l’entrée "${item.memory_id}" ?\nElle sera définitivement supprimée de la mémoire.`
+			$i18n.t('echo.meta.delete_confirm', { id: item.memory_id })
 		);
 		if (!confirmed) return;
 
 		try {
 			await deleteEchoMetaArtifact(localStorage.token || '', item.memory_id);
-			toast.success('Entrée supprimée de la mémoire.');
+			toast.success($i18n.t('echo.meta.delete_success'));
 			await loadArtifacts();
 		} catch (err: any) {
-			toast.error(err.message || 'Erreur lors de la suppression');
+			toast.error(err.message || $i18n.t('echo.meta.delete_error'));
 		}
 	};
 
-	const setTab = (tab: 'all' | 'pacp' | 'prac') => {
+	const setTab = (tab: MetaTab) => {
 		activeTab = tab;
 		loadArtifacts();
 	};
@@ -181,10 +245,10 @@
 	};
 
 	const formatTimestamp = (ts: number) => {
-		if (!ts) return 'Date inconnue';
+		if (!ts) return $i18n.t('echo.meta.unknown_date');
 		try {
 			const d = new Date(ts * 1000);
-			return d.toLocaleString('fr-FR', {
+			return d.toLocaleString($i18n.language || undefined, {
 				day: '2-digit',
 				month: '2-digit',
 				year: 'numeric',
@@ -206,10 +270,10 @@
 	<div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
 		<div>
 			<h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-gray-100">
-				Mémoire &amp; Préférences
+				{$i18n.t('echo.meta.title')}
 			</h1>
 			<p class="text-sm text-gray-500 dark:text-gray-400 mt-1">
-				Préférences utilisateur et apprentissages retenus par l'assistant.
+				{$i18n.t('echo.meta.subtitle')}
 			</p>
 		</div>
 
@@ -222,7 +286,7 @@
 				<svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
 				</svg>
-				Nouvelle entrée
+				{$i18n.t('echo.meta.new_entry')}
 			</button>
 		</div>
 	</div>
@@ -237,28 +301,20 @@
 					: 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}"
 				on:click={() => setTab('all')}
 			>
-				Tout
+				{$i18n.t('echo.meta.tab_all')}
 			</button>
-			<button
-				type="button"
-				class="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-sm font-medium rounded-xl transition {activeTab === 'pacp'
-					? 'bg-blue-600 text-white'
-					: 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}"
-				on:click={() => setTab('pacp')}
-			>
-				<span>Mes Préférences</span>
-				<span class="px-1.5 py-0.2 text-xs rounded-full bg-white/20 dark:bg-white/10">{counts.pacp}</span>
-			</button>
-			<button
-				type="button"
-				class="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-sm font-medium rounded-xl transition {activeTab === 'prac'
-					? 'bg-purple-600 text-white'
-					: 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}"
-				on:click={() => setTab('prac')}
-			>
-				<span>Apprentissages</span>
-				<span class="px-1.5 py-0.2 text-xs rounded-full bg-white/20 dark:bg-white/10">{counts.prac}</span>
-			</button>
+			{#each ARTIFACT_CATEGORIES as cat}
+				<button
+					type="button"
+					class="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-sm font-medium rounded-xl transition {activeTab === cat.tab
+						? cat.tabActiveClass
+						: 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}"
+					on:click={() => setTab(cat.tab)}
+				>
+					<span>{$i18n.t(cat.labelKey)}</span>
+					<span class="px-1.5 py-0.2 text-xs rounded-full bg-white/20 dark:bg-white/10">{counts[cat.countKey]}</span>
+				</button>
+			{/each}
 		</div>
 
 		<button
@@ -269,7 +325,7 @@
 				: 'border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30'}"
 			on:click={toggleOnlyLevel5}
 		>
-			<span>★ Règles absolues (Niveau 5)</span>
+			<span>★ {$i18n.t('echo.meta.axioms_filter')}</span>
 			<span class="px-1.5 py-0.2 text-xs rounded-full {onlyLevel5 ? 'bg-white/20' : 'bg-amber-500/15'}">{counts.axioms}</span>
 		</button>
 	</div>
@@ -286,7 +342,7 @@
 				type="text"
 				bind:value={query}
 				on:keydown={(e) => e.key === 'Enter' && loadArtifacts()}
-				placeholder="Rechercher dans la mémoire (mot-clé, tag, identifiant)..."
+				placeholder={$i18n.t('echo.meta.search_placeholder')}
 				class="w-full pl-9 pr-4 py-2 text-sm rounded-xl bg-gray-50 dark:bg-gray-850 border border-gray-200 dark:border-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
 			/>
 		</div>
@@ -298,12 +354,12 @@
 			disabled={onlyLevel5}
 			class="px-3 py-2 text-sm rounded-xl bg-gray-50 dark:bg-gray-850 border border-gray-200 dark:border-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
 		>
-			<option value={null}>Toutes les importances</option>
-			<option value={1}>1 - Isolé</option>
-			<option value={2}>2 - Occasionnel</option>
-			<option value={3}>3 - Utile</option>
-			<option value={4}>4 - Majeur</option>
-			<option value={5}>5 - Règle absolue</option>
+			<option value={null}>{$i18n.t('echo.meta.all_importances')}</option>
+			<option value={1}>{$i18n.t('echo.meta.importance_1')}</option>
+			<option value={2}>{$i18n.t('echo.meta.importance_2')}</option>
+			<option value={3}>{$i18n.t('echo.meta.importance_3')}</option>
+			<option value={4}>{$i18n.t('echo.meta.importance_4')}</option>
+			<option value={5}>{$i18n.t('echo.meta.importance_5')}</option>
 		</select>
 
 		<button
@@ -311,7 +367,7 @@
 			class="px-4 py-2 text-sm font-medium rounded-xl text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 transition"
 			on:click={loadArtifacts}
 		>
-			Filtrer
+			{$i18n.t('echo.meta.filter_button')}
 		</button>
 	</div>
 
@@ -319,7 +375,7 @@
 	{#if loading}
 		<div class="flex flex-col items-center justify-center flex-1 py-16">
 			<Spinner className="size-8 text-purple-500" />
-			<p class="text-sm text-gray-500 dark:text-gray-400 mt-3">Chargement de la mémoire...</p>
+			<p class="text-sm text-gray-500 dark:text-gray-400 mt-3">{$i18n.t('echo.meta.loading')}</p>
 		</div>
 	{:else if items.length === 0}
 		<div class="flex flex-col items-center justify-center flex-1 py-16 border-2 border-dashed border-gray-200 dark:border-gray-800 rounded-2xl text-center p-6">
@@ -328,11 +384,11 @@
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09zM18.259 8.715L18 9.75l-.259-1.035a3.375 3.375 0 00-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 002.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 002.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 00-2.456 2.456zM16.894 20.567L16.5 21.75l-.394-1.183a2.25 2.25 0 00-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 001.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 001.423 1.423l1.183.394-1.183.394a2.25 2.25 0 00-1.423 1.423z" />
 				</svg>
 			</div>
-			<h3 class="text-base font-semibold text-gray-900 dark:text-gray-100">Aucune entrée trouvée</h3>
+			<h3 class="text-base font-semibold text-gray-900 dark:text-gray-100">{$i18n.t('echo.meta.empty_title')}</h3>
 			<p class="text-sm text-gray-500 dark:text-gray-400 mt-1 max-w-sm">
 				{query || selectedImportance || onlyLevel5
-					? 'Aucune entrée ne correspond aux critères de filtre.'
-					: 'Aucune préférence ni apprentissage enregistré dans cette vue.'}
+					? $i18n.t('echo.meta.empty_filtered')
+					: $i18n.t('echo.meta.empty_view')}
 			</p>
 			{#if !query && !onlyLevel5}
 				<button
@@ -340,7 +396,7 @@
 					class="mt-4 px-4 py-2 text-sm font-medium rounded-xl text-blue-600 bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-400 transition"
 					on:click={openCreateModal}
 				>
-					Nouvelle entrée
+					{$i18n.t('echo.meta.new_entry')}
 				</button>
 			{/if}
 		</div>
@@ -355,12 +411,14 @@
 								{item.memory_id}
 							</span>
 							<span class="inline-flex px-2 py-0.5 text-xs rounded-full {IMPORTANCE_LABELS[item.memory_importance]?.bg} {IMPORTANCE_LABELS[item.memory_importance]?.color}">
-								{IMPORTANCE_LABELS[item.memory_importance]?.label || item.memory_importance}
+								{IMPORTANCE_LABELS[item.memory_importance]
+									? $i18n.t(IMPORTANCE_LABELS[item.memory_importance].labelKey)
+									: item.memory_importance}
 							</span>
 						</div>
 
 						<!-- Catégorie -->
-						<div class="text-xs font-semibold {item.artifact_name === "Profil d'Alignement" ? 'text-blue-500' : 'text-purple-500'}">
+						<div class="text-xs font-semibold {categoryTextClass(item.artifact_name)}">
 							{categoryLabel(item.artifact_name)}
 						</div>
 
@@ -389,11 +447,11 @@
 							{#if item.memory_importance < 5}
 								<button
 									type="button"
-									title="Promouvoir immédiatement au niveau 5 (Règle absolue)"
+									title={$i18n.t('echo.meta.promote_title')}
 									class="px-2 py-1 text-xs font-medium rounded-lg text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition"
 									on:click={() => handlePromote(item)}
 								>
-									★ Règle absolue
+									★ {$i18n.t('echo.meta.promote_button')}
 								</button>
 							{/if}
 							<button
@@ -401,14 +459,14 @@
 								class="px-2 py-1 text-xs font-medium rounded-lg text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition"
 								on:click={() => openEditModal(item)}
 							>
-								Éditer
+								{$i18n.t('echo.meta.edit_button')}
 							</button>
 							<button
 								type="button"
 								class="px-2 py-1 text-xs font-medium rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10 transition"
 								on:click={() => handleDelete(item)}
 							>
-								Supprimer
+								{$i18n.t('echo.common.delete')}
 							</button>
 						</div>
 					</div>
@@ -425,11 +483,13 @@
 			<!-- Header Modale -->
 			<div class="flex items-center justify-between px-6 py-4 border-b border-gray-100 dark:border-gray-800">
 				<h3 class="text-lg font-bold text-gray-900 dark:text-gray-100">
-					{modalMode === 'create' ? 'Nouvelle entrée' : `Édition : ${formMemoryId}`}
+					{modalMode === 'create'
+						? $i18n.t('echo.meta.new_entry')
+						: $i18n.t('echo.meta.modal_edit_title', { id: formMemoryId })}
 				</h3>
 				<button
 					type="button"
-					aria-label="Fermer"
+					aria-label={$i18n.t('echo.common.close')}
 					class="p-1 rounded-lg text-gray-400 hover:text-gray-500 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
 					on:click={closeModal}
 				>
@@ -443,71 +503,72 @@
 			<div class="p-6 space-y-4">
 				<div>
 					<label for="meta-id-input" class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-						Identifiant unique (optionnel)
+						{$i18n.t('echo.meta.field_id_label')}
 					</label>
 					<input
 						id="meta-id-input"
 						type="text"
 						bind:value={formMemoryId}
 						disabled={modalMode === 'edit'}
-						placeholder="ex: pref_concision_code"
+						placeholder={$i18n.t(selectedCategoryMeta.idPlaceholderKey)}
 						class="w-full px-3 py-2 text-sm rounded-xl bg-gray-50 dark:bg-gray-850 border border-gray-200 dark:border-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
 					/>
 				</div>
 
 				<div>
 					<label for="meta-type-select" class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-						Catégorie
+						{$i18n.t('echo.meta.field_category_label')}
 					</label>
 					<select
 						id="meta-type-select"
 						bind:value={formArtifactName}
 						class="w-full px-3 py-2 text-sm rounded-xl bg-gray-50 dark:bg-gray-850 border border-gray-200 dark:border-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
 					>
-						<option value="Profil d'Alignement">Mes Préférences</option>
-						<option value="Hypothèses d'Apprentissage">Apprentissages</option>
+						{#each ARTIFACT_CATEGORIES as cat}
+							<option value={cat.name}>{$i18n.t(cat.labelKey)}</option>
+						{/each}
 					</select>
 				</div>
 
 				<div>
 					<label for="meta-imp-select" class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-						Niveau d'importance
+						{$i18n.t('echo.meta.field_importance_label')}
 					</label>
 					<select
 						id="meta-imp-select"
 						bind:value={formImportance}
 						class="w-full px-3 py-2 text-sm rounded-xl bg-gray-50 dark:bg-gray-850 border border-gray-200 dark:border-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
 					>
-						<option value={1}>1 - Isolé (observation ponctuelle)</option>
-						<option value={2}>2 - Occasionnel (2 occurrences)</option>
-						<option value={3}>3 - Utile (pertinence avérée)</option>
-						<option value={4}>4 - Majeur (règle forte)</option>
-						<option value={5}>5 - Règle absolue (toujours appliquée)</option>
+						<option value={1}>{$i18n.t('echo.meta.importance_opt_1')}</option>
+						<option value={2}>{$i18n.t('echo.meta.importance_opt_2')}</option>
+						<option value={3}>{$i18n.t('echo.meta.importance_opt_3')}</option>
+						<option value={4}>{$i18n.t('echo.meta.importance_opt_4')}</option>
+						<option value={5}>{$i18n.t('echo.meta.importance_opt_5')}</option>
 					</select>
 				</div>
 
 				<div>
 					<label for="meta-summary-input" class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-						Contenu de la préférence ou de l'apprentissage
+						{$i18n.t('echo.meta.field_summary_label')}
 					</label>
 					<textarea
 						id="meta-summary-input"
 						bind:value={formSummary}
 						rows="4"
-						placeholder="Décrivez précisément la préférence, le fait ou la règle à retenir..."
+						placeholder={$i18n.t(selectedCategoryMeta.summaryPlaceholderKey)}
 						class="w-full px-3 py-2 text-sm rounded-xl bg-gray-50 dark:bg-gray-850 border border-gray-200 dark:border-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
 					></textarea>
 				</div>
 
 				<div>
 					<label for="meta-tags-input" class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-						Tags (séparés par des virgules)
+						{$i18n.t('echo.meta.field_tags_label')}
 					</label>
 					<input
 						id="meta-tags-input"
 						type="text"
 						bind:value={formTagsInput}
-						placeholder="ex: style, concision, architecture"
+						placeholder={$i18n.t('echo.meta.field_tags_placeholder')}
 						class="w-full px-3 py-2 text-sm rounded-xl bg-gray-50 dark:bg-gray-850 border border-gray-200 dark:border-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
 					/>
 				</div>
@@ -521,7 +582,7 @@
 					on:click={closeModal}
 					disabled={isSaving}
 				>
-					Annuler
+					{$i18n.t('echo.common.cancel')}
 				</button>
 				<button
 					type="button"
@@ -531,9 +592,9 @@
 				>
 					{#if isSaving}
 						<Spinner className="size-4 mr-2" />
-						Enregistrement...
+						{$i18n.t('echo.meta.saving')}
 					{:else}
-						Enregistrer
+						{$i18n.t('echo.common.save')}
 					{/if}
 				</button>
 			</div>

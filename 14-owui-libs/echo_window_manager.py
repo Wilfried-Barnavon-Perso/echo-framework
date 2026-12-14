@@ -4,16 +4,16 @@
 """
 title: ECHO Window Manager
 author: Wilfried BARNAVON
-version: 6.29.1.1
+version: 6.43.15.1
 description: Gestionnaire de fenêtres et d'exécutions JS agnostique, multi-chats et multi-navigateurs.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.15.1: Ajout de broadcast_remote_permissions (echo_remote_permissions) pour synchroniser en temps réel la matrice de droits SSH/SFTP.
+# 6.43.14.1: Bascule des appels coding-worker sur get_internal_http_client() et remontée top-level de get_model_identity.
+# 6.38.2.1: Ajout de broadcast_desktop_state (echo_desktop_state) pur RAM via send_to_user.
 # 6.29.1.1: Ajout de self._channel_members (RAM), set_channel_members/get_channel_members, send_to_user strict et broadcast_to_chat multi-membres sans SQLite webui.db.
 # 6.24.6.1: Ajout de broadcast_terminal_state (echo_terminal_state) pour la diffusion temps réel des sessions terminales.
-# 6.23.4.1: Ajout de broadcast_active_model (echo_active_model) et de l'action RPC get_active_model pour la pastille Écho v6.
-# 6.21.9.1: Ajout de notify_cognition_update (bus WS echo_cognition_update), capture de _loop dans subscribe et cache _chat_owner_cache.
-# 6.20.3.1: Ajout de broadcast_wait_timer (echo_wait_timer) pour la diffusion temps réel du minuteur vers le bus WM.
 
 import asyncio
 import base64
@@ -28,12 +28,13 @@ import time
 import uuid
 from typing import Any, Dict, Optional, Set, Tuple
 
-from echo_constants import ECHO_BASE_DATA_DIR, ECHO_UCTP_CHUNK_SIZE, ECHO_USERS_ROOT
+from echo_constants import ECHO_BASE_DATA_DIR, ECHO_UCTP_CHUNK_SIZE, ECHO_USERS_ROOT, get_model_identity
 try:
     from echo_constants import ECHO_CODING_WORKER_BASE_URL, ECHO_CODING_WORKER_URL
 except ImportError:
     ECHO_CODING_WORKER_URL = "http://echo-coding-worker:5000/execute"
     ECHO_CODING_WORKER_BASE_URL = "http://echo-coding-worker:5000"
+from echo_http import get_internal_http_client
 from echo_paths import sanitize_echo_id
 from echo_state_manager import EchoStateManager
 
@@ -410,6 +411,41 @@ class EchoWindowManager:
         else:
             await self.broadcast(user_id, event)
 
+    async def broadcast_remote_permissions(
+        self,
+        user_id: str,
+        chat_id: str,
+        permissions_state: Dict[str, Any],
+    ) -> None:
+        """Diffuse en temps réel la matrice de droits SSH/SFTP du chat."""
+        event = {
+            "type": "echo_remote_permissions",
+            "chat_id": chat_id,
+            "permissions": (permissions_state or {}).get("permissions") or {},
+            "defaults": (permissions_state or {}).get("defaults") or {},
+            "overridden": bool(
+                (permissions_state or {}).get("overridden", False)
+            ),
+        }
+        if chat_id:
+            await self.broadcast_to_chat(user_id, chat_id, event)
+        else:
+            await self.broadcast(user_id, event)
+
+    async def broadcast_desktop_state(
+        self,
+        user_id: str,
+        device_data: Dict[str, Any],
+        action: str = "updated",
+    ) -> int:
+        """Diffuse en temps réel sur le bus WM l'état d'un PC Desktop (strictement privé à user_id)."""
+        event = {
+            "type": "echo_desktop_state",
+            "action": action,
+            "device": device_data or {},
+        }
+        return await self.send_to_user(user_id, event)
+
     async def broadcast_browser_frame(
         self,
         user_id: str,
@@ -565,22 +601,21 @@ class EchoWindowManager:
     async def _fire_and_forget_sandbox_kill(self, uid: str, cid: str, run_id: str) -> None:
         """Envoie un /kill asynchrone sans bloquer lors du remplacement d'une frame Canvas."""
         try:
-            import httpx
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                await client.post(
-                    f"{ECHO_CODING_WORKER_BASE_URL}/kill",
-                    json={"user_id": uid, "chat_id": cid, "run_id": run_id},
-                )
+            client = get_internal_http_client()
+            await client.post(
+                f"{ECHO_CODING_WORKER_BASE_URL}/kill",
+                json={"user_id": uid, "chat_id": cid, "run_id": run_id},
+                timeout=3.0,
+            )
         except Exception:
             pass
 
     async def _fire_and_forget_canvas_signal(self, uid: str, cid: str, run_id: str, body: Dict[str, Any]) -> None:
         """Pousse un signal Canvas (/canvas_signal) vers CanvasRunHub sans bloquer le routeur RPC."""
         try:
-            import httpx
             payload = {"user_id": uid, "chat_id": cid, "run_id": run_id, **body}
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                await client.post(f"{ECHO_CODING_WORKER_BASE_URL}/canvas_signal", json=payload)
+            client = get_internal_http_client()
+            await client.post(f"{ECHO_CODING_WORKER_BASE_URL}/canvas_signal", json=payload, timeout=3.0)
         except Exception:
             pass
 
@@ -767,12 +802,12 @@ class EchoWindowManager:
             if not active_frames:
                 return
 
-            import httpx
-            async with httpx.AsyncClient(timeout=1.5) as client:
-                res = await client.get(
-                    f"{ECHO_CODING_WORKER_BASE_URL}/status",
-                    params={"user_id": owner_uid, "chat_id": chat_id},
-                )
+            client = get_internal_http_client()
+            res = await client.get(
+                f"{ECHO_CODING_WORKER_BASE_URL}/status",
+                params={"user_id": owner_uid, "chat_id": chat_id},
+                timeout=1.5,
+            )
             if res.status_code != 200:
                 return
             jobs = res.json().get("jobs", [])
@@ -919,15 +954,14 @@ class EchoWindowManager:
     async def _kill_sandbox_async(self, uid: str, cid: str = "", run_id: Optional[str] = None) -> None:
         """Envoie un POST /kill asynchrone (timeout 3.0s) vers le Coding Worker."""
         try:
-            import httpx
             payload: Dict[str, Any] = {
                 "user_id": sanitize_echo_id(uid, fallback="system"),
                 "chat_id": sanitize_echo_id(cid, fallback=""),
             }
             if run_id:
                 payload["run_id"] = sanitize_echo_id(run_id, fallback="")
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                await client.post(f"{ECHO_CODING_WORKER_BASE_URL}/kill", json=payload)
+            client = get_internal_http_client()
+            await client.post(f"{ECHO_CODING_WORKER_BASE_URL}/kill", json=payload, timeout=3.0)
         except Exception:
             pass
 
@@ -1136,7 +1170,6 @@ class EchoWindowManager:
         """Normalise un identifiant de modèle brut vers sa clé canonique MODEL_*."""
         if not raw_model or raw_model == "aucun":
             return None
-        from echo_constants import get_model_identity
         resolved = get_model_identity(str(raw_model).strip())
         return resolved if resolved and resolved != "UNKNOWN" else None
 
@@ -1235,12 +1268,12 @@ class EchoWindowManager:
             if target_rid:
                 self.revoke_app_run_tickets(target_rid)
             try:
-                import httpx
-                async with httpx.AsyncClient(timeout=5.0) as client:
-                    await client.post(
-                        f"{ECHO_CODING_WORKER_BASE_URL}/kill",
-                        json={"user_id": owner_uid, "chat_id": chat_id, "run_id": target_rid or None},
-                    )
+                client = get_internal_http_client()
+                await client.post(
+                    f"{ECHO_CODING_WORKER_BASE_URL}/kill",
+                    json={"user_id": owner_uid, "chat_id": chat_id, "run_id": target_rid or None},
+                    timeout=5.0,
+                )
             except Exception:
                 pass
             await self.broadcast_canvas_status(

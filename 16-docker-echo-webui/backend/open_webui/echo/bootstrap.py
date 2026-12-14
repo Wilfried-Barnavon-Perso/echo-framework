@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Declarative Lifespan Bootstrap
 author: Wilfried BARNAVON
-version: 6.35.5.1
+version: 6.38.0.1
 description: Provisioning déclaratif au démarrage FastAPI remplaçant intégralement config-owui.sh.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.38.0.1: Injection automatique de meta.i18n (6 langues) sur Tools et Functions depuis echo.owui.* de 14-owui-libs/locales/.
 # 6.35.5.1: Ajout de _ensure_chat_message_schema() garantissant la colonne JSON chat_message.data en SQLite avant echo_migrations.
 # 6.35.1.1: Ajout de _has_visible_valves() pour alimenter FunctionMeta.has_valves dans _sync_functions (hors champs hidden=True).
 # 6.31.10.1: Consommation du SSOT GENDER_AVATAR_FILES depuis identity_bridge dans _sync_branding_assets.
 # 6.21.0.1: Exécution asynchrone au démarrage des migrations ponctuelles 14-owui-libs/migrations/ persistées dans echo.applied_migrations.
-# 6.20.0.1: Simplification de la purge des fonctions ghosts via set(existing_map.keys()) - set(discovered.keys()) et retrait de LEGACY_OBSOLETE_ACTION_IDS (redondant avec echo-sync.sh).
 
 from __future__ import annotations
 
@@ -59,6 +59,46 @@ log = logging.getLogger(__name__)
 DEFAULT_ADMIN_EMAIL = "admin@echo.local"
 DEFAULT_ADMIN_NAME = "ECHO Architect"
 PUBLIC_READ_GRANT = [{"principal_type": "user", "principal_id": "*", "permission": "read"}]
+_OWUI_I18N_PREFIX = "echo.owui."
+
+
+def _build_plugins_i18n_index() -> dict[str, dict[str, dict[str, str]]]:
+    """Construit l'index i18n {plugin_id: {lang: {meta_key: val}}}."""
+    ensure_echo_sys_path()
+    try:
+        from echo_i18n import SUPPORTED_LANGS, get_catalog
+    except Exception as exc:
+        log.warning(
+            "[ECHO-BOOTSTRAP] echo_i18n indisponible (%s), "
+            "i18n plugins ignorée.",
+            exc,
+        )
+        return {}
+
+    index: dict[str, dict[str, dict[str, str]]] = {}
+    prefix_len = len(_OWUI_I18N_PREFIX)
+    for lang in SUPPORTED_LANGS:
+        catalog = get_catalog(lang)
+        if not isinstance(catalog, dict):
+            continue
+        for full_key, val in catalog.items():
+            if not (
+                isinstance(full_key, str)
+                and full_key.startswith(_OWUI_I18N_PREFIX)
+                and isinstance(val, str)
+                and val.strip()
+            ):
+                continue
+            rest = full_key[prefix_len:]
+            dot_idx = rest.find(".")
+            if dot_idx <= 0 or dot_idx >= len(rest) - 1:
+                continue
+            plugin_id = rest[:dot_idx]
+            meta_key = rest[dot_idx + 1:]
+            index.setdefault(plugin_id, {}).setdefault(
+                lang, {}
+            )[meta_key] = val
+    return index
 
 
 def _list_plugin_ids(directory: Path) -> list[str]:
@@ -119,6 +159,7 @@ async def _sync_tools(root: Path, owner_id: str) -> list[str]:
         await Tools.delete_tool_by_id(old_id)
         log.info("[ECHO-BOOTSTRAP] Tool ghost purgé : %s", old_id)
 
+    i18n_index = _build_plugins_i18n_index()
     synced_ids: list[str] = []
     for tool_id in discovered_ids:
         loaded = await load_echo_tool_from_disk(tool_id, sync_db_specs_on_reload=False)
@@ -131,6 +172,7 @@ async def _sync_tools(root: Path, owner_id: str) -> list[str]:
             description=description,
             manifest=frontmatter,
             has_user_valves=hasattr(instance, "UserValves"),
+            i18n=i18n_index.get(tool_id) or None,
         )
         specs = get_tool_specs(instance)
 
@@ -205,6 +247,7 @@ async def _sync_functions(root: Path, owner_id: str) -> dict[str, list[str]]:
         await Functions.delete_function_by_id(old_id)
         log.info("[ECHO-BOOTSTRAP] Function ghost purgée : %s", old_id)
 
+    i18n_index = _build_plugins_i18n_index()
     for func_id, _dir_type in sorted(discovered.items()):
         loaded = await load_echo_function_from_disk(func_id)
         if loaded is None:
@@ -212,11 +255,14 @@ async def _sync_functions(root: Path, owner_id: str) -> dict[str, list[str]]:
         instance, ftype, frontmatter, _mod, content, _reloaded = loaded
         name = frontmatter.get("title") or func_id
         description = frontmatter.get("description") or name
-        meta = FunctionMeta(
-            description=description,
-            manifest=frontmatter,
-            has_valves=_has_visible_valves(instance),
-        )
+        meta_kwargs: dict[str, Any] = {
+            "description": description,
+            "manifest": frontmatter,
+            "has_valves": _has_visible_valves(instance),
+        }
+        if func_i18n := i18n_index.get(func_id):
+            meta_kwargs["i18n"] = func_i18n
+        meta = FunctionMeta(**meta_kwargs)
         # Invariant ECHO : pipes, filters et actions sont globaux ; events ont is_global=False
         is_global = ftype != "event"
 

@@ -1,23 +1,23 @@
 {% extends "base.html" %}
 
-{% block title %}ECHO Auth - Connexion{% endblock %}
+{% block title %}{{ t('echo.auth.login.title') }}{% endblock %}
 
 {% block content %}
 <form method="POST" action="/login">
     <input type="hidden" name="next" value="{{ next }}">
 
     <div class="form-group">
-        <label for="email">Adresse E-mail</label>
-        <input type="email" id="email" name="email" value="{{ email_prefill | default('') }}" required autofocus placeholder="votre.adresse@email">
+        <label for="email">{{ t('echo.auth.login.email_label') }}</label>
+        <input type="email" id="email" name="email" value="{{ email_prefill | default('') }}" required autofocus placeholder="{{ t('echo.auth.login.email_placeholder') }}">
     </div>
 
     <div class="form-group">
-        <label for="password">Mot de passe</label>
+        <label for="password">{{ t('echo.auth.login.password_label') }}</label>
         <input type="password" id="password" name="password" required placeholder="****************">
     </div>
 
     <div class="form-group">
-        <label for="totp">Code MFA (Optionnel si premier login)</label>
+        <label for="totp">{{ t('echo.auth.login.totp_label') }}</label>
         <input type="text" id="totp" name="totp" placeholder="000000" inputmode="numeric" pattern="[0-9]*" maxlength="6"
             autocomplete="off">
     </div>
@@ -27,18 +27,17 @@
             style="display: flex; align-items: center; gap: 0.6rem; cursor: pointer; color: var(--text-main); font-size: 0.9rem; user-select: none;">
             <input type="checkbox" id="trusted_device" name="trusted_device" value="1"
                 style="width: 1.15rem; height: 1.15rem; accent-color: var(--accent); cursor: pointer;">
-            <span>Ce terminal est de confiance.</span>
+            <span>{{ t('echo.auth.login.trusted_device') }}</span>
         </label>
     </div>
 
     <div id="trusted-warning"
         style="display: none; padding: 0.75rem 1rem; border-radius: 8px; margin-bottom: 1rem; font-size: 0.8rem; background: rgba(234, 179, 8, 0.1); border: 1px solid rgba(234, 179, 8, 0.25); color: #fef08a; line-height: 1.4;">
-        ⚠️ <strong>Attention :</strong> Cochez cette case uniquement sur votre poste personnel sécurisé. Sur un terminal
-        public ou partagé, votre session resterait accessible.
+        ⚠️ <strong>{{ t('echo.auth.login.trusted_warning_title') }}</strong> {{ t('echo.auth.login.trusted_warning_body') }}
     </div>
 
     <div class="form-group" style="margin-bottom: 0.75rem;">
-        <label for="session_duration">Durée de validité de la session</label>
+        <label for="session_duration">{{ t('echo.auth.login.session_duration_label') }}</label>
         <select id="session_duration" name="session_duration"
             style="width: 100%; padding: 0.75rem 1rem; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--border-color); border-radius: 8px; color: var(--text-main); font-size: 0.95rem; outline: none; transition: border-color 0.2s; box-sizing: border-box;">
         </select>
@@ -52,14 +51,14 @@
         style="padding: 0.65rem 0.85rem; border-radius: 8px; margin-bottom: 0.85rem; font-size: 0.8rem; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.08); color: var(--text-muted, #94a3b8); line-height: 1.45;">
         {% if attempts_remaining is not none %}
         <div style="margin-bottom: 0.25rem;">
-            🎯 Essais restants (Compte non-enrôlé) : <strong id="attempts-remaining-val" style="color: var(--text-main, #f8fafc);">{{ attempts_remaining }} / {{ max_attempts }}</strong>
+            🎯 {{ t('echo.auth.login.attempts_remaining_label') }} <strong id="attempts-remaining-val" style="color: var(--text-main, #f8fafc);">{{ attempts_remaining }} / {{ max_attempts }}</strong>
         </div>
         <div>
-            ⚖️ <strong>Sanction après {{ max_attempts }} échecs :</strong> {{ sanction_label }}
+            ⚖️ <strong>{{ t('echo.auth.login.sanction_after_label', max=max_attempts) }}</strong> {{ sanction_label }}
         </div>
         {% else %}
         <div>
-            🛡️ <strong>Conditions d'accès :</strong> Délai entre essais : <strong>{{ retry_delay_sec }}s</strong> • Non-enrôlé : <strong>{{ max_attempts }} essai(s) max</strong> avant <em>{{ sanction_label }}</em>.
+            🛡️ <strong>{{ t('echo.auth.login.access_conditions_label') }}</strong> {{ t('echo.auth.login.policy_summary', delay=retry_delay_sec, max=max_attempts, sanction=sanction_label) }}
         </div>
         {% endif %}
     </div>
@@ -68,11 +67,11 @@
         style="display: none; padding: 0.75rem 1rem; border-radius: 8px; margin-bottom: 1rem; font-size: 0.85rem; line-height: 1.4; text-align: center;">
     </div>
 
-    <button type="submit" id="login-submit-btn" class="btn">Connexion Sécurisée</button>
+    <button type="submit" id="login-submit-btn" class="btn">{{ t('echo.auth.login.submit') }}</button>
 </form>
 
 <div class="links">
-    <a href="/recovery?next={{ next | urlencode }}">Mot de passe ou MFA perdu ?</a>
+    <a href="/recovery?next={{ next | urlencode }}">{{ t('echo.auth.login.forgot_link') }}</a>
 </div>
 
 <style>
@@ -84,6 +83,18 @@
 
 <script>
     (function () {
+        const I18N = window.ECHO_I18N || {};
+        const BCP47 = window.ECHO_BCP47 || 'en-US';
+        const fmt = function (key, vars) {
+            let txt = String(I18N[key] || key);
+            if (vars) {
+                Object.keys(vars).forEach(function (k) {
+                    txt = txt.split('{{' + k + '}}').join(String(vars[k]));
+                });
+            }
+            return txt;
+        };
+
         const trustedCheckbox = document.getElementById('trusted_device');
         const trustedWarning = document.getElementById('trusted-warning');
         const durationSelect = document.getElementById('session_duration');
@@ -93,21 +104,21 @@
         const maxTrusted = parseInt("{{ trusted_timeout | default(2160) }}", 10);
 
         const UNTRUSTED_OPTIONS = [
-            { h: 1, label: "1 heure" },
-            { h: 2, label: "2 heures" },
-            { h: 4, label: "4 heures" },
-            { h: 8, label: "8 heures" },
-            { h: 12, label: "12 heures" },
-            { h: 24, label: "24 heures (Limite sans confiance)" }
+            { h: 1, label: I18N.opt_untrusted_1h || "1h" },
+            { h: 2, label: I18N.opt_untrusted_2h || "2h" },
+            { h: 4, label: I18N.opt_untrusted_4h || "4h" },
+            { h: 8, label: I18N.opt_untrusted_8h || "8h" },
+            { h: 12, label: I18N.opt_untrusted_12h || "12h" },
+            { h: 24, label: I18N.opt_untrusted_24h || "24h" }
         ];
 
         const TRUSTED_OPTIONS = [
-            { h: 168, label: "1 Semaine (7 jours)" },
-            { h: 720, label: "1 Mois (30 jours)" },
-            { h: 2160, label: "3 Mois (90 jours)" },
-            { h: 4380, label: "6 Mois (180 jours)" },
-            { h: 8760, label: "1 An (365 jours)" },
-            { h: 0, label: "Éternelle (Révocation manuelle)" }
+            { h: 168, label: I18N.opt_trusted_1w || "7d" },
+            { h: 720, label: I18N.opt_trusted_1m || "30d" },
+            { h: 2160, label: I18N.opt_trusted_3m || "90d" },
+            { h: 4380, label: I18N.opt_trusted_6m || "180d" },
+            { h: 8760, label: I18N.opt_trusted_1y || "365d" },
+            { h: 0, label: I18N.opt_trusted_eternal || "Eternal" }
         ];
 
         function populateOptions(isTrusted) {
@@ -124,7 +135,8 @@
             }
 
             if (options.length === 0) {
-                options = isTrusted ? [{ h: maxTrusted, label: maxTrusted + " heures" }] : [{ h: maxUntrusted, label: maxUntrusted + " heures" }];
+                const hoursLbl = I18N.hours_unit || "h";
+                options = isTrusted ? [{ h: maxTrusted, label: maxTrusted + " " + hoursLbl }] : [{ h: maxUntrusted, label: maxUntrusted + " " + hoursLbl }];
             }
 
             options.forEach(opt => {
@@ -149,24 +161,23 @@
         function updatePreview() {
             const h = parseInt(durationSelect.value, 10);
             if (h === 0) {
-                previewEl.innerHTML = "♾️ <strong>Expiration :</strong> Aucune (Session permanente sur ce terminal)";
+                previewEl.innerHTML = "♾️ <strong>" + (I18N.expiry_label || "Expiration:") + "</strong> " + (I18N.expiry_none || "None");
                 return;
             }
 
             const now = new Date();
             const target = new Date(now.getTime() + h * 3600 * 1000);
-            const pad = (n) => String(n).padStart(2, '0');
-            const dateStr = pad(target.getDate()) + "/" + pad(target.getMonth() + 1) + "/" + target.getFullYear() + " à " + pad(target.getHours()) + ":" + pad(target.getMinutes()) + ":" + pad(target.getSeconds());
+            const dateStr = target.toLocaleString(BCP47);
 
             let delayStr = "";
             if (h >= 24) {
                 const days = Math.floor(h / 24);
-                delayStr = "dans " + days + "j (" + h + "h)";
+                delayStr = fmt('in_days', { days: days, hours: h });
             } else {
-                delayStr = "dans " + h + "h 00m";
+                delayStr = fmt('in_hours', { hours: h });
             }
 
-            previewEl.innerHTML = "⏳ <strong>Expiration :</strong> " + dateStr + " <span style='opacity: 0.85;'>(" + delayStr + ")</span>";
+            previewEl.innerHTML = "⏳ <strong>" + (I18N.expiry_label || "Expiration:") + "</strong> " + dateStr + " <span style='opacity: 0.85;'>(" + delayStr + ")</span>";
         }
 
         trustedCheckbox.addEventListener('change', function () {
@@ -197,7 +208,8 @@
         const attemptsRemainingVal = document.getElementById('attempts-remaining-val');
 
         function formatCountdown(sec) {
-            if (sec <= 0) return "0s";
+            const sUnit = I18N.sec_unit || "s";
+            if (sec <= 0) return "0" + sUnit;
             const pad = (n) => String(n).padStart(2, '0');
             if (sec >= 3600) {
                 const h = Math.floor(sec / 3600);
@@ -210,7 +222,7 @@
                 const s = sec % 60;
                 return pad(m) + ":" + pad(s);
             }
-            return sec + "s";
+            return sec + sUnit;
         }
 
         if (countdownBanner && submitBtn) {
@@ -219,11 +231,11 @@
                 countdownBanner.style.background = 'rgba(239, 68, 68, 0.14)';
                 countdownBanner.style.border = '1px solid rgba(239, 68, 68, 0.35)';
                 countdownBanner.style.color = '#fca5a5';
-                countdownBanner.innerHTML = '🔒 <strong>Sanction appliquée (0/' + maxAttempts + ' essai restant) :</strong> Compte verrouillé définitivement en attente de réinitialisation du MFA par l\'Administrateur.';
+                countdownBanner.innerHTML = fmt('lockout_perm_banner', { max: maxAttempts });
                 submitBtn.disabled = true;
                 submitBtn.style.opacity = '0.5';
                 submitBtn.style.cursor = 'not-allowed';
-                submitBtn.textContent = '🔒 Compte verrouillé (Attente Admin)';
+                submitBtn.textContent = I18N.lockout_perm_btn || 'Locked';
             } else if (lockoutSec > 0) {
                 countdownBanner.style.display = 'block';
                 countdownBanner.style.background = 'rgba(239, 68, 68, 0.14)';
@@ -235,22 +247,23 @@
 
                 const tickLockout = function () {
                     if (lockoutSec > 0) {
-                        countdownBanner.innerHTML = '🔒 <strong>Sanction active (0/' + maxAttempts + ' essai restant — ' + sanctionLabel + ') :</strong> Nouvel essai dans <strong>' + formatCountdown(lockoutSec) + '</strong>';
-                        submitBtn.textContent = '⏳ Verrouillé (' + formatCountdown(lockoutSec) + ')';
+                        const cd = formatCountdown(lockoutSec);
+                        countdownBanner.innerHTML = fmt('lockout_temp_banner', { max: maxAttempts, sanction: sanctionLabel, countdown: cd });
+                        submitBtn.textContent = fmt('lockout_temp_btn', { countdown: cd });
                         lockoutSec--;
                     } else {
                         clearInterval(lockoutInterval);
                         countdownBanner.style.background = 'rgba(34, 197, 94, 0.12)';
                         countdownBanner.style.border = '1px solid rgba(34, 197, 94, 0.3)';
                         countdownBanner.style.color = '#86efac';
-                        countdownBanner.innerHTML = '✅ Temporisation terminée — Quota réinitialisé (' + maxAttempts + '/' + maxAttempts + ' essais disponibles).';
+                        countdownBanner.innerHTML = fmt('lockout_done_banner', { max: maxAttempts });
                         if (attemptsRemainingVal) {
                             attemptsRemainingVal.textContent = maxAttempts + ' / ' + maxAttempts;
                         }
                         submitBtn.disabled = false;
                         submitBtn.style.opacity = '1';
                         submitBtn.style.cursor = 'pointer';
-                        submitBtn.textContent = 'Connexion Sécurisée';
+                        submitBtn.textContent = I18N.submit_btn || 'Sign In';
                     }
                 };
                 tickLockout();
@@ -266,8 +279,8 @@
 
                 const tickCooldown = function () {
                     if (cooldownSec > 0) {
-                        countdownBanner.innerHTML = '⏱️ <strong>Délai entre essais :</strong> Prochaine tentative autorisée dans <strong>' + cooldownSec + 's</strong>';
-                        submitBtn.textContent = '⏳ Patientez ' + cooldownSec + 's...';
+                        countdownBanner.innerHTML = fmt('cooldown_banner', { sec: cooldownSec });
+                        submitBtn.textContent = fmt('cooldown_btn', { sec: cooldownSec });
                         cooldownSec--;
                     } else {
                         clearInterval(cooldownInterval);
@@ -275,7 +288,7 @@
                         submitBtn.disabled = false;
                         submitBtn.style.opacity = '1';
                         submitBtn.style.cursor = 'pointer';
-                        submitBtn.textContent = 'Connexion Sécurisée';
+                        submitBtn.textContent = I18N.submit_btn || 'Sign In';
                     }
                 };
                 tickCooldown();

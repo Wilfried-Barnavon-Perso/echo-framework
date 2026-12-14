@@ -3,22 +3,22 @@
 """
 title: ECHO Protocol Adapter
 author: Wilfried BARNAVON
-version: 6.29.1.1
+version: 6.45.3.1
 description: Couche de traduction parametres ECHO -> format API Gemini. Deux backends : AI Studio (cle API) et Code Assist v1internal (OAuth2). Fonctions pures -- aucun appel reseau, aucun etat. Point de modification unique pour adapter les requetes CA.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.45.3.1: Suppression du schéma obsolète RagDistillOutput.
+# 6.43.14.1: Remontée top-level de ECHO_MODELS_REGISTRY.
 # 6.29.1.1: Ajout des modèles Pydantic contraints ChannelSentinelOutput et ChannelPartnerWhisperOutput pour les Canaux ECHO.
 # 6.19.0.1: Remplacement de SupervisorCriticOutput/WorkerFeedbackItem par le modèle Pydantic HandoffSpec (acquis, ressources, mission).
 # 6.7.4.1: Alignement du modèle de repli de get_ca_model_id sur gemini-3.5-flash-lite.
-# 5.233.0.1: Ajout de normalize_response_schema, normalize_generation_config et des modèles Pydantic SSOT de sorties JSON contraintes (responseSchema Gemini 3+).
-# 5.226.18.0: Alignement sur le versioning global ECHO.
 
 import copy
 from typing import Any, Dict, List, Literal, Optional, Type, Union
 from pydantic import BaseModel, Field
 
-from echo_constants import get_generation_config
+from echo_constants import ECHO_MODELS_REGISTRY, get_generation_config
 
 # Champs de generationConfig exclus du payload Code Assist v1internal.
 # Seul endroit a modifier si un champ doit etre exclu.
@@ -60,11 +60,6 @@ GEMINI_TYPE_MAPPING: Dict[str, str] = {
 # ==============================================================================
 # MODÈLES PYDANTIC SSOT POUR SORTIES JSON CONTRAINTES (GEMINI 3+ responseSchema)
 # ==============================================================================
-
-class RagDistillOutput(BaseModel):
-    memory_id: str = Field(description="Identifiant unique du souvenir consolidé.")
-    tags: List[str] = Field(default_factory=list, description="Liste des tags identifiés.")
-
 
 class SkillRouterOutput(BaseModel):
     best_matches: List[str] = Field(default_factory=list, description="Liste des compétences pertinentes sélectionnées.")
@@ -237,7 +232,6 @@ def get_ca_model_id(echo_model: str) -> str:
     """
     Traduit un nom abstrait ECHO vers l'ID interne Code Assist.
     """
-    from echo_constants import ECHO_MODELS_REGISTRY
     config = ECHO_MODELS_REGISTRY.get(echo_model)
     return config["ca_model_id"] if config else ECHO_MODELS_REGISTRY.get("MODEL_ZEPHYR", {}).get("ca_model_id", "gemini-3.5-flash-lite")
 

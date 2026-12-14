@@ -67,6 +67,9 @@
 		setMainChatTab,
 		setSplitTabs,
 		fileTabId,
+		findEchoDesktopTab,
+		findUnassignedEchoDesktopTab,
+		getOpenEchoDesktopDeviceIds,
 		type PanelTab
 	} from './ChatTabs/tabs';
 	import {
@@ -80,6 +83,8 @@
 	import Spinner from '../common/Spinner.svelte';
 	import Dropdown from '../common/Dropdown.svelte';
 	import DropdownMenu from '../common/DropdownMenu.svelte';
+	import DropdownSub from '../common/DropdownSub.svelte';
+	import { getEchoDesktopModeLabel, type EchoDesktopDevice } from '$lib/apis/echo/desktop';
 	import Icon from './FileNav/Icon.svelte';
 	import Annotation from '$lib/components/icons/Annotation.svelte';
 	import { fileIconName } from './FileNav/fileIcon';
@@ -99,25 +104,37 @@
 	import EchoCanvasTab from '$lib/components/echo/EchoCanvasTab.svelte';
 	import EchoTerminalHeader from '$lib/components/echo/EchoTerminalHeader.svelte';
 	import EchoTerminalCreateMenu from '$lib/components/echo/EchoTerminalCreateMenu.svelte';
+	import EchoDesktopTab from '$lib/components/echo/EchoDesktopTab.svelte';
+	import EchoSftpBrowser from '$lib/components/echo/EchoSftpBrowser.svelte';
 	import {
 		echoBrowserTarget,
 		echoCanvasActiveFrame,
 		echoCanvasFrames,
+		echoChatRemotePermissions,
 		echoCodexTarget,
 		echoCognitionSelectedSubSid,
+		echoDesktopDevices,
 		echoOpenSecondaryTabsCount,
+		echoSshTargets,
 		echoTabOpenRequest,
 		echoTerminalStates,
 		echoVaultTarget,
+		probeAndStoreEchoSshTarget,
+		refreshEchoChatRemotePermissions,
+		refreshEchoDesktopDevices,
 		refreshEchoSshTargets,
 		removeEchoCanvasFrames
 	} from '$lib/stores/echo';
 	import {
 		closeEchoTerminalSession,
+		ECHO_API_BASE_URL,
 		getEchoToken,
 		listEchoChatTerminals,
 		postEchoWmRpc,
-		setEchoTerminalLock
+		resetEchoChatRemotePermissions,
+		setEchoTerminalLock,
+		updateEchoChatRemotePermissions,
+		type EchoSshHostCapabilities
 	} from '$lib/apis/echo';
 	import FileNav from './FileNav.svelte';
 	import PyodideFileNav from './PyodideFileNav.svelte';
@@ -382,12 +399,29 @@
 		dirtyFiles = { ...dirtyFiles };
 	};
 	$: if (mounted && viewReady) captureConnections($terminalServers, $settings, $config, $user);
-	const resolveWorkerSelectorForMode = (mode: 'local' | 'ssh', fallbackSelector: string) =>
-		mode === 'ssh' ? 'echo-client' : fallbackSelector;
+	const createEchoWindowsTerminalConnection = (): TerminalConnection => ({
+		selector: 'echo-desktop',
+		baseUrl: `${ECHO_API_BASE_URL}/terminals`,
+		key: getEchoToken(),
+		system: true
+	});
+	const resolveWorkerSelectorForMode = (
+		mode: 'local' | 'ssh' | 'windows',
+		fallbackSelector: string
+	) => (mode === 'windows' ? 'echo-desktop' : mode === 'ssh' ? 'echo-client' : fallbackSelector);
 	const resolveConnectionForMode = (
-		mode: 'local' | 'ssh',
-		fallbackConnection: TerminalConnection
+		mode: 'local' | 'ssh' | 'windows',
+		fallbackConnection: TerminalConnection | null
 	): { terminalId: string; connection: TerminalConnection } => {
+		if (mode === 'windows') {
+			return {
+				terminalId: 'echo-desktop',
+				connection: createEchoWindowsTerminalConnection()
+			};
+		}
+		if (!fallbackConnection) {
+			throw new Error('Terminal connection unavailable');
+		}
 		const selector = resolveWorkerSelectorForMode(mode, fallbackConnection.selector);
 		if (mode === 'ssh') {
 			const hasClientServer = ($terminalServers ?? []).some((server) => server.id === selector);
@@ -410,6 +444,12 @@
 		};
 	};
 	const tabConnection = (tab: PanelTab) => {
+		if (
+			tab.kind === 'terminal' &&
+			(tab.terminalMode === 'windows' || tab.terminalId === 'echo-desktop')
+		) {
+			return createEchoWindowsTerminalConnection();
+		}
 		const selector =
 			tab.kind === 'terminal' && tab.terminalMode === 'ssh'
 				? resolveWorkerSelectorForMode('ssh', tab.terminalId ?? '')
@@ -435,8 +475,28 @@
 			if (tab.kind === 'terminal' && tab.sessionId) {
 				updateViewTab(owner, tab.id, { sessionId: undefined });
 			}
-			void createViewSession(owner, tab.id, connection).then((errMsg) => {
+			void createViewSession(owner, tab.id, connection).then(async (errMsg) => {
 				if (!errMsg) return;
+				if (tab.kind === 'terminal' && tab.terminalMode === 'ssh' && tab.terminalAccountId) {
+					const caps = await probeAndStoreEchoSshTarget(
+						tab.terminalAccountId,
+						owner.chatId || undefined,
+						true
+					);
+					if (caps && caps.sftp === true && caps.ssh === false) {
+						delete owner.sessionErrors[tab.id];
+						const { [tab.id]: _cleared, ...restFailures } = sessionFailures;
+						sessionFailures = restFailures;
+						sshViewModes = { ...sshViewModes, [tab.id]: 'sftp' };
+						toast.info($i18n.t('echo.terminal.fallback_sftp_only'));
+						return;
+					}
+					changeChatView(
+						owner,
+						{ ...owner.state, panels: removeTab(owner.state.panels, tab.id) },
+						true
+					);
+				}
 				if (owner === viewEntry) {
 					tabs = owner.state.panels;
 					if (!tabs.tabs.length || tabs.tabs.every((t) => t.kind === 'chat')) {
@@ -518,7 +578,9 @@
 		'echo-cognition': 'spark',
 		'echo-codex': 'code',
 		'echo-browser': 'browser',
-		'echo-canvas': 'monitor'
+		'echo-canvas': 'monitor',
+		'echo-desktop': 'monitor',
+		'echo-sftp': 'folder'
 	};
 	const tabIcon = (kind: PanelTab['kind']): string => TAB_ICONS[kind] ?? 'page';
 	const domId = (id: string) => `chat-panel-${encodeURIComponent(id)}`;
@@ -668,7 +730,8 @@
 			| 'echo-cognition'
 			| 'echo-codex'
 			| 'echo-browser'
-			| 'echo-canvas',
+			| 'echo-canvas'
+			| 'echo-desktop',
 		inSidePanel = false,
 		backgroundOnly = false
 	) => {
@@ -697,14 +760,77 @@
 			);
 			return;
 		}
+		if (kind === 'echo-desktop') {
+			const unassigned = findUnassignedEchoDesktopTab(tabs.tabs);
+			if (unassigned) {
+				openPanel(unassigned, inSidePanel, backgroundOnly);
+				return;
+			}
+			const openIds = new Set(getOpenEchoDesktopDeviceIds(tabs.tabs));
+			const nextDev =
+				$echoDesktopDevices.find((item) => item.online && !openIds.has(item.device_id)) ??
+				$echoDesktopDevices.find((item) => !openIds.has(item.device_id));
+			if (nextDev) {
+				openPanel(
+					{
+						id: `echo-desktop:${nextDev.device_id}`,
+						kind: 'echo-desktop',
+						label: nextDev.name || view.label,
+						desktopDeviceId: nextDev.device_id
+					},
+					inSidePanel,
+					backgroundOnly
+				);
+				return;
+			}
+			const activeTab = tabs.tabs.find(
+				(item) => item.id === tabs.activeId && item.kind === 'echo-desktop'
+			);
+			let recentTab: PanelTab | undefined;
+			if (!activeTab) {
+				for (const entryId of [...tabs.history].reverse()) {
+					const found = tabs.tabs.find(
+						(item) => item.id === entryId && item.kind === 'echo-desktop'
+					);
+					if (found) {
+						recentTab = found;
+						break;
+					}
+				}
+			}
+			const existing = activeTab ?? recentTab ?? findEchoDesktopTab(tabs.tabs);
+			if (existing) {
+				openPanel(existing, inSidePanel, backgroundOnly);
+				return;
+			}
+			openPanel(
+				{ id: 'echo-desktop', kind: 'echo-desktop', label: view.label },
+				inSidePanel,
+				backgroundOnly
+			);
+			return;
+		}
 		openPanel({ id: kind, kind, label: view.label }, inSidePanel, backgroundOnly);
 	};
 
-	$: if ($echoTabOpenRequest && $echoTabOpenRequest.chatId === chatId && viewReady && viewEntry) {
+	$: if (
+		$echoTabOpenRequest &&
+		($echoTabOpenRequest.chatId === chatId ||
+			($echoTabOpenRequest.kind === 'echo-desktop' && !$echoTabOpenRequest.chatId)) &&
+		viewReady &&
+		viewEntry
+	) {
 		const req = $echoTabOpenRequest;
 		echoTabOpenRequest.set(null);
 		if (req.kind === 'terminal') {
-			if (selectedConnection) {
+			const mode: 'local' | 'ssh' | 'windows' =
+				req.payload?.mode === 'windows' ||
+				(!req.payload?.mode && req.payload?.sessionId?.startsWith('wint_'))
+					? 'windows'
+					: req.payload?.mode === 'ssh'
+						? 'ssh'
+						: 'local';
+			if (mode === 'windows' || selectedConnection) {
 				const targetSessionId = req.payload?.sessionId;
 				const existing = targetSessionId
 					? tabs.tabs.find((t) => t.kind === 'terminal' && t.sessionId === targetSessionId)
@@ -714,7 +840,6 @@
 						selectTab(existing.id);
 					}
 				} else {
-					const mode: 'local' | 'ssh' = req.payload?.mode === 'ssh' ? 'ssh' : 'local';
 					const { terminalId, connection } = resolveConnectionForMode(mode, selectedConnection);
 					let terminalNumber = 1;
 					while (
@@ -731,17 +856,25 @@
 							label:
 								req.payload?.name && req.payload.name !== 'Sandbox'
 									? req.payload.name
-									: mode === 'ssh'
-										? req.payload?.accountId || 'SSH'
-										: terminalNumber === 1
-											? 'Console'
-											: `Console ${terminalNumber}`,
+									: mode === 'windows'
+										? req.payload?.accountId || $i18n.t('echo.terminal.pty_default_name')
+										: mode === 'ssh'
+											? req.payload?.accountId || 'SSH'
+											: terminalNumber === 1
+												? $i18n.t('echo.terminal.default_name')
+												: `${$i18n.t('echo.terminal.default_name')} ${terminalNumber}`,
 							terminalNumber,
 							sessionId: targetSessionId,
 							terminalMode: mode,
 							terminalAccountId: req.payload?.accountId || undefined,
 							terminalTarget: req.payload?.target || undefined,
-							agentLocked: req.payload?.agentLocked ?? mode === 'ssh',
+							agentLocked:
+								req.payload?.agentLocked ??
+								(mode === 'windows'
+									? true
+									: mode === 'ssh'
+										? !($echoChatRemotePermissions[chatId ?? '']?.permissions?.ssh_exec ?? false)
+										: false),
 							terminalId,
 							connection
 						},
@@ -774,7 +907,55 @@
 			if (req.kind === 'echo-canvas' && req.payload?.frameId && chatId) {
 				echoCanvasActiveFrame.update((curr) => ({ ...curr, [chatId]: req.payload!.frameId! }));
 			}
-			if (req.kind === 'echo-vault') {
+			if (req.kind === 'echo-desktop') {
+				const devId = req.payload?.deviceId;
+				const tabLabel = req.payload?.name || $i18n.t('echo.tabs.desktop');
+				const auto = req.payload?.auto === true;
+				if (devId) {
+					const existing = findEchoDesktopTab(tabs.tabs, devId);
+					if (existing) {
+						openPanel(existing, true, auto);
+						if (req.payload?.name && existing.label !== req.payload.name) {
+							updateViewTab(viewEntry, existing.id, { label: req.payload.name });
+						}
+					} else {
+						const unassigned = findUnassignedEchoDesktopTab(tabs.tabs);
+						if (unassigned) {
+							openPanel(unassigned, true, auto);
+							updateViewTab(viewEntry, unassigned.id, {
+								desktopDeviceId: devId,
+								label: tabLabel
+							});
+						} else {
+							openPanel(
+								{
+									id: `echo-desktop:${devId}`,
+									kind: 'echo-desktop',
+									label: tabLabel,
+									desktopDeviceId: devId
+								},
+								true,
+								auto
+							);
+						}
+					}
+				} else {
+					const existing = findEchoDesktopTab(tabs.tabs);
+					if (existing) {
+						openPanel(existing, true, auto);
+					} else {
+						openPanel(
+							{
+								id: 'echo-desktop',
+								kind: 'echo-desktop',
+								label: tabLabel
+							},
+							true,
+							auto
+						);
+					}
+				}
+			} else if (req.kind === 'echo-vault') {
 				if (req.payload?.openSchema) {
 					echoVaultTarget.set({ openSchema: req.payload.openSchema, ts: Date.now() });
 				}
@@ -832,6 +1013,22 @@
 			if (!tabs.tabs.length || tabs.tabs.every((t) => t.kind === 'chat')) {
 				showTabs.set(false);
 			}
+		}
+	}
+
+	let sshViewModes: Record<string, 'ssh' | 'split' | 'sftp'> = {};
+	let probingTabIds: Record<string, boolean> = {};
+	let lastPermsCid = '';
+	$: if (viewReady && viewEntry?.chatId) {
+		const cid = viewEntry.chatId;
+		const hasRemoteTab = tabs.tabs.some(
+			(t) => (t.kind === 'terminal' && t.terminalMode === 'ssh') || t.kind === 'echo-sftp'
+		);
+		if (!hasRemoteTab) {
+			if (lastPermsCid === cid) lastPermsCid = '';
+		} else if (cid !== lastPermsCid) {
+			lastPermsCid = cid;
+			void refreshEchoChatRemotePermissions(cid);
 		}
 	}
 
@@ -982,15 +1179,20 @@
 		dragged = false;
 	};
 	const newTerminal = (opts?: {
-		mode?: 'local' | 'ssh';
+		mode?: 'local' | 'ssh' | 'windows';
 		accountId?: string;
 		name?: string;
 		target?: string;
 	}) => {
-		if (!terminalEnabled || !selectedConnection) return;
 		const cleanOpts =
 			opts && typeof opts === 'object' && 'mode' in opts ? opts : { mode: 'local' as const };
-		const mode: 'local' | 'ssh' = cleanOpts.mode === 'ssh' ? 'ssh' : 'local';
+		const mode: 'local' | 'ssh' | 'windows' =
+			cleanOpts.mode === 'windows' ? 'windows' : cleanOpts.mode === 'ssh' ? 'ssh' : 'local';
+		if (mode === 'windows') {
+			if (terminalNeedsSavedChat || !cleanOpts.accountId) return;
+		} else {
+			if (!terminalEnabled || !selectedConnection) return;
+		}
 		const { terminalId, connection } = resolveConnectionForMode(mode, selectedConnection);
 		let terminalNumber = 1;
 		while (
@@ -1000,11 +1202,22 @@
 		}
 		const id = uuidv4();
 		const label =
-			mode === 'ssh'
-				? cleanOpts.name || cleanOpts.accountId || 'SSH'
-				: terminalNumber === 1
-					? 'Console'
-					: `Console ${terminalNumber}`;
+			mode === 'windows'
+				? cleanOpts.name || cleanOpts.accountId || $i18n.t('echo.terminal.pty_default_name')
+				: mode === 'ssh'
+					? cleanOpts.name || cleanOpts.accountId || 'SSH'
+					: terminalNumber === 1
+						? $i18n.t('echo.terminal.default_name')
+						: `${$i18n.t('echo.terminal.default_name')} ${terminalNumber}`;
+		const cid = viewEntry?.chatId || chatId || '';
+		const knownTarget =
+			mode === 'ssh' && cleanOpts.accountId
+				? $echoSshTargets.find((t) => t.account_id === cleanOpts.accountId)
+				: undefined;
+		const sshOnlyFallback =
+			mode === 'ssh' &&
+			knownTarget?.capabilities?.ssh === false &&
+			knownTarget?.capabilities?.sftp === true;
 		openPanel({
 			id,
 			kind: 'terminal',
@@ -1013,15 +1226,52 @@
 			terminalId,
 			connection,
 			terminalMode: mode,
-			terminalAccountId: mode === 'ssh' ? cleanOpts.accountId : undefined,
-			terminalTarget: mode === 'ssh' ? cleanOpts.target : undefined,
-			agentLocked: mode === 'ssh'
+			terminalAccountId: mode === 'ssh' || mode === 'windows' ? cleanOpts.accountId : undefined,
+			terminalTarget: mode === 'ssh' || mode === 'windows' ? cleanOpts.target : undefined,
+			agentLocked:
+				mode === 'windows'
+					? true
+					: mode === 'ssh'
+						? !(
+								$echoChatRemotePermissions[viewEntry?.chatId ?? chatId ?? '']?.permissions
+									?.ssh_exec ?? false
+							)
+						: false
 		});
-		if (viewEntry && viewReady) startSession(viewEntry, tabs.tabs.find((tab) => tab.id === id)!);
+		if (mode === 'ssh') {
+			if (sshOnlyFallback) {
+				sshViewModes = { ...sshViewModes, [id]: 'sftp' };
+			} else {
+				if (viewEntry && viewReady) startSession(viewEntry, tabs.tabs.find((tab) => tab.id === id)!);
+				if (!knownTarget?.capabilities && cleanOpts.accountId) {
+					void probeAndStoreEchoSshTarget(cleanOpts.accountId, cid || undefined, true);
+				}
+			}
+			if (cid) {
+				void refreshEchoChatRemotePermissions(cid);
+			}
+		} else if (viewEntry && viewReady) {
+			startSession(viewEntry, tabs.tabs.find((tab) => tab.id === id)!);
+		}
 	};
 	const openSshVaultConfig = () => {
 		echoVaultTarget.set({ openSchema: 'ssh', ts: Date.now() });
 		void goto('/workspace/vault');
+	};
+	let newTabDropdown: Dropdown | null = null;
+	const openDesktopDevice = (dev: EchoDesktopDevice) => {
+		const existing = findEchoDesktopTab(tabs.tabs, dev.device_id);
+		if (existing) {
+			openPanel(existing);
+		} else {
+			openPanel({
+				id: `echo-desktop:${dev.device_id}`,
+				kind: 'echo-desktop',
+				label: dev.name || $i18n.t('echo.tabs.desktop'),
+				desktopDeviceId: dev.device_id
+			});
+		}
+		newTabDropdown?.close();
 	};
 	const openDesktop = () => {
 		if (!desktopEnabled || !selectedConnection) return;
@@ -1289,7 +1539,8 @@
 		($config?.features?.enable_tool_servers &&
 			selectedSystemTerminal &&
 			chatContextAvailable(selectedSystemTerminal)) ||
-		terminalEnabled
+		terminalEnabled ||
+		$echoDesktopDevices.length > 0
 	);
 	$: terminalMenuClickable = !!(terminalEnabled && selectedConnection && !terminalNeedsSavedChat);
 	$: if (!hasMessages) showOverview.set(false);
@@ -1343,10 +1594,11 @@
 		{ kind: 'preview', label: $i18n.t('Preview'), available: showPreviewTab },
 		{ kind: 'voice', label: $i18n.t('Voice'), available: $showCallOverlay },
 		{ kind: 'comments', label: $i18n.t('Comments'), available: showCommentsTab },
-		{ kind: 'echo-cognition', label: 'Sous-Agents & Outils', available: true },
-		{ kind: 'echo-codex', label: 'Codex & Fichiers', available: true },
-		{ kind: 'echo-browser', label: 'Navigateur Web', available: true },
-		{ kind: 'echo-canvas', label: 'Applications', available: true }
+		{ kind: 'echo-cognition', label: $i18n.t('echo.tabs.cognition'), available: true },
+		{ kind: 'echo-codex', label: $i18n.t('echo.tabs.codex'), available: true },
+		{ kind: 'echo-browser', label: $i18n.t('echo.tabs.browser'), available: true },
+		{ kind: 'echo-canvas', label: $i18n.t('echo.tabs.canvas'), available: true },
+		{ kind: 'echo-desktop', label: $i18n.t('echo.tabs.desktop'), available: true }
 	];
 
 	$: newTabViews = availableViews.filter(
@@ -1638,6 +1890,8 @@
 			await tick();
 
 			if (isDestroyed) return;
+
+			void refreshEchoDesktopDevices();
 
 			setTimeout(() => {
 				mounted = true;
@@ -1931,6 +2185,19 @@
 					<EchoBrowserTab chatId={owner.chatId ?? chatId ?? ''} />
 				{:else if tab.kind === 'echo-canvas'}
 					<EchoCanvasTab chatId={owner.chatId ?? chatId ?? ''} />
+				{:else if tab.kind === 'echo-desktop'}
+					<EchoDesktopTab
+						deviceId={tab.desktopDeviceId ?? ''}
+						active={panelVisible && visibleTabIds.has(tab.id)}
+						overlay={dragged}
+					/>
+				{:else if tab.kind === 'echo-sftp'}
+					<EchoSftpBrowser
+						chatId={owner.chatId ?? chatId ?? ''}
+						accountId={tab.terminalAccountId ?? ''}
+						targetLabel={tab.terminalTarget ?? ''}
+						mode="tab"
+					/>
 				{:else if tab.kind === 'side'}
 					<SideChat
 						bind:this={sideViews[tab.id]}
@@ -1968,6 +2235,7 @@
 						owner.chatId && tab.sessionId
 							? $echoTerminalStates[owner.chatId]?.[tab.sessionId]
 							: undefined}
+					{@const liveMode = liveTerm?.mode ?? tab.terminalMode ?? 'local'}
 					{@const termClosed = isTerminalTabClosed(
 						tab,
 						owner.chatId,
@@ -1975,16 +2243,143 @@
 						closedTerminalTabs,
 						sessionFailures
 					)}
+					{@const sshAccountId = liveTerm?.account_id || tab.terminalAccountId || ''}
+					{@const sshTargetItem =
+						liveMode === 'ssh' && sshAccountId
+							? $echoSshTargets.find((t) => t.account_id === sshAccountId)
+							: undefined}
+					{@const sshCapabilities =
+						liveMode === 'ssh'
+							? ((liveTerm?.capabilities ??
+									sshTargetItem?.capabilities ??
+									null) as EchoSshHostCapabilities | null)
+							: null}
+					{@const rawSshView =
+						sshViewModes[tab.id] ??
+						(sshCapabilities?.ssh === false && sshCapabilities?.sftp !== false ? 'sftp' : 'ssh')}
+					{@const effectiveSshView =
+						liveMode !== 'ssh'
+							? 'ssh'
+							: sshCapabilities?.ssh === false && sshCapabilities?.sftp !== false
+								? 'sftp'
+								: sshCapabilities?.sftp === false
+									? 'ssh'
+									: rawSshView}
 					<div class="flex h-full min-h-0 flex-col">
 						<EchoTerminalHeader
 							sessionId={tab.sessionId ?? ''}
 							closed={termClosed}
 							terminalName={liveTerm?.name || tab.label}
-							terminalMode={liveTerm?.mode ?? tab.terminalMode ?? 'local'}
+							terminalMode={liveMode}
 							terminalTarget={liveTerm?.target ?? tab.terminalTarget ?? ''}
 							agentLocked={liveTerm?.agent_locked ??
 								tab.agentLocked ??
-								tab.terminalMode === 'ssh'}
+								(liveMode === 'windows'
+									? true
+									: liveMode === 'ssh'
+										? !($echoChatRemotePermissions[owner.chatId ?? '']?.permissions?.ssh_exec ?? false)
+										: false)}
+							remotePermissions={liveMode === 'ssh'
+								? ($echoChatRemotePermissions[owner.chatId ?? '']?.permissions ??
+									liveTerm?.permissions ??
+									null)
+								: null}
+							remotePermissionsOverridden={liveMode === 'ssh'
+								? !!$echoChatRemotePermissions[owner.chatId ?? '']?.overridden
+								: false}
+							onUpdateRemotePermissions={liveMode === 'ssh' &&
+							!termClosed &&
+							owner.chatId &&
+							!owner.pending.has(tab.id)
+								? async (patch) => {
+										const token = getEchoToken();
+										if (!token || !owner.chatId) return;
+										try {
+											const next = await updateEchoChatRemotePermissions(
+												token,
+												owner.chatId,
+												patch
+											);
+											echoChatRemotePermissions.update((all) => ({
+												...all,
+												[owner.chatId!]: next
+											}));
+										} catch (err) {
+											toast.error(
+												err instanceof Error
+													? err.message
+													: $i18n.t('echo.api.remote_permissions_error')
+											);
+										}
+									}
+								: null}
+							onResetRemotePermissions={liveMode === 'ssh' &&
+							!termClosed &&
+							owner.chatId &&
+							!owner.pending.has(tab.id)
+								? async () => {
+										const token = getEchoToken();
+										if (!token || !owner.chatId) return;
+										try {
+											const next = await resetEchoChatRemotePermissions(
+												token,
+												owner.chatId
+											);
+											echoChatRemotePermissions.update((all) => ({
+												...all,
+												[owner.chatId!]: next
+											}));
+										} catch (err) {
+											toast.error(
+												err instanceof Error
+													? err.message
+													: $i18n.t('echo.api.remote_permissions_error')
+											);
+										}
+									}
+								: null}
+							sshViewMode={effectiveSshView}
+							sshCapabilities={sshCapabilities}
+							probingCapabilities={!!probingTabIds[tab.id]}
+							onChangeSshViewMode={liveMode === 'ssh'
+								? (nextMode) => {
+										sshViewModes = { ...sshViewModes, [tab.id]: nextMode };
+										if (
+											(nextMode === 'ssh' || nextMode === 'split') &&
+											!tab.sessionId &&
+											sshCapabilities?.ssh !== false &&
+											!owner.pending.has(tab.id)
+										) {
+											startSession(owner, tab);
+										}
+									}
+								: null}
+							onProbeCapabilities={liveMode === 'ssh'
+								? async () => {
+										const acc = liveTerm?.account_id || tab.terminalAccountId || '';
+										if (!acc || probingTabIds[tab.id]) return;
+										probingTabIds = { ...probingTabIds, [tab.id]: true };
+										try {
+											const caps = await probeAndStoreEchoSshTarget(
+												acc,
+												owner.chatId || undefined,
+												false
+											);
+											if (caps) {
+												toast.success($i18n.t('echo.terminal.probe_success'));
+												if (caps.ssh === false && caps.sftp === true) {
+													sshViewModes = { ...sshViewModes, [tab.id]: 'sftp' };
+												} else if (caps.sftp === false && caps.ssh === true) {
+													sshViewModes = { ...sshViewModes, [tab.id]: 'ssh' };
+												}
+											}
+										} catch (e: any) {
+											toast.error(e?.message || $i18n.t('echo.api.ssh_probe_error'));
+										} finally {
+											probingTabIds = { ...probingTabIds, [tab.id]: false };
+										}
+									}
+								: null}
 							onToggleLock={!termClosed &&
 							owner.chatId &&
 							tab.sessionId &&
@@ -2016,68 +2411,95 @@
 											toast.error(
 												err instanceof Error
 													? err.message
-													: 'Impossible de modifier le verrou de la console.'
+													: $i18n.t('echo.tabs.terminal_lock_error')
 											);
 										}
 									}
 								: null}
 						/>
-						<div class="relative flex-1 min-h-0">
-							{#if owner.pending.has(tab.id)}
-								<p
-									role="status"
-									class="flex h-full items-center justify-center p-4 text-center text-xs text-gray-400 dark:text-gray-500"
-								>
-									{$i18n.t('Connecting…')}
-								</p>
-							{:else if !tab.sessionId || (failure && failure.status !== 404)}
-								<div
-									role="status"
-									class="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-xs text-gray-400 dark:text-gray-500"
-								>
-									{#if !tab.sessionId}
-										<p>Console close</p>
-									{:else}
-										<p>
-											{failure?.message ??
-												owner.sessionErrors[tab.id] ??
-												$i18n.t('Session no longer available')}
-										</p>
-										<button
-											class="underline"
-											on:click={() => {
-												delete sessionFailures[tab.id];
-												sessionFailures = { ...sessionFailures };
-												sessionAttempts = {
-													...sessionAttempts,
-													[tab.id]: (sessionAttempts[tab.id] ?? 0) + 1
-												};
-											}}>{$i18n.t('Retry')}</button
+						{#if liveMode === 'ssh' && effectiveSshView === 'sftp'}
+							<div class="relative flex-1 min-w-0 min-h-0 overflow-hidden">
+								<EchoSftpBrowser
+									chatId={owner.chatId ?? ''}
+									accountId={sshAccountId}
+									targetLabel={liveTerm?.target || tab.terminalTarget || ''}
+									embedded={true}
+									mode="drawer"
+								/>
+							</div>
+						{:else}
+							<div class="relative flex flex-1 min-h-0 min-w-0 overflow-hidden">
+								<div class="relative flex-1 min-w-0 min-h-0">
+									{#if owner.pending.has(tab.id)}
+										<p
+											role="status"
+											class="flex h-full items-center justify-center p-4 text-center text-xs text-gray-400 dark:text-gray-500"
 										>
+											{$i18n.t('Connecting…')}
+										</p>
+									{:else if !tab.sessionId || (failure && failure.status !== 404)}
+										<div
+											role="status"
+											class="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-xs text-gray-400 dark:text-gray-500"
+										>
+											{#if !tab.sessionId}
+												<p>{$i18n.t('echo.tabs.terminal_closed')}</p>
+											{:else}
+												<p>
+													{failure?.message ??
+														owner.sessionErrors[tab.id] ??
+														$i18n.t('Session no longer available')}
+												</p>
+												<button
+													class="underline"
+													on:click={() => {
+														delete sessionFailures[tab.id];
+														sessionFailures = { ...sessionFailures };
+														sessionAttempts = {
+															...sessionAttempts,
+															[tab.id]: (sessionAttempts[tab.id] ?? 0) + 1
+														};
+													}}>{$i18n.t('Retry')}</button
+												>
+											{/if}
+										</div>
+									{:else}
+										{#key `${tab.sessionId}:${sessionAttempts[tab.id] ?? 0}`}
+											<XTerminal
+												bind:this={terminalViews[tab.id]}
+												connection={connection!}
+												chatId={owner.chatId}
+												sessionId={tab.sessionId}
+												active={panelVisible && visibleTabIds.has(tab.id)}
+												overlay={dragged}
+												readOnly={termClosed}
+												onUnavailable={(message, status) => {
+													if (owner === viewEntry)
+														sessionFailures = { ...sessionFailures, [tab.id]: { message, status } };
+												}}
+												onClosed={() => {
+													if (owner === viewEntry)
+														closedTerminalTabs = { ...closedTerminalTabs, [tab.id]: true };
+												}}
+											/>
+										{/key}
 									{/if}
 								</div>
-							{:else}
-								{#key `${tab.sessionId}:${sessionAttempts[tab.id] ?? 0}`}
-									<XTerminal
-										bind:this={terminalViews[tab.id]}
-										connection={connection!}
-										chatId={owner.chatId}
-										sessionId={tab.sessionId}
-										active={panelVisible && visibleTabIds.has(tab.id)}
-										overlay={dragged}
-										readOnly={termClosed}
-										onUnavailable={(message, status) => {
-											if (owner === viewEntry)
-												sessionFailures = { ...sessionFailures, [tab.id]: { message, status } };
-										}}
-										onClosed={() => {
-											if (owner === viewEntry)
-												closedTerminalTabs = { ...closedTerminalTabs, [tab.id]: true };
-										}}
-									/>
-								{/key}
-							{/if}
-						</div>
+								{#if liveMode === 'ssh' && effectiveSshView === 'split'}
+									<div
+										class="w-[42%] min-w-72 max-w-[520px] max-sm:w-full shrink-0 border-l border-gray-200 dark:border-gray-800 max-sm:absolute max-sm:inset-y-0 max-sm:right-0 max-sm:z-20 bg-white dark:bg-gray-900 overflow-hidden"
+									>
+										<EchoSftpBrowser
+											chatId={owner.chatId ?? ''}
+											accountId={sshAccountId}
+											targetLabel={liveTerm?.target || tab.terminalTarget || ''}
+											embedded={true}
+											mode="drawer"
+										/>
+									</div>
+								{/if}
+							</div>
+						{/if}
 					</div>
 				{:else if tab.untitled && connection}
 					<UntitledFile
@@ -2195,30 +2617,62 @@
 				<div class="flex w-full max-w-sm flex-col items-center gap-3 text-center">
 					<div class="space-y-1">
 						<div class="text-sm font-medium text-gray-700 dark:text-gray-200">
-							Espaces de travail de la session
+							{$i18n.t('echo.tabs.workspace_title')}
 						</div>
 						<p class="text-xs text-gray-500 dark:text-gray-400">
-							Sélectionnez un panneau à ouvrir ou utilisez le bouton + de la barre d'onglets.
+							{$i18n.t('echo.tabs.workspace_hint')}
 						</p>
 					</div>
 					<div class="flex w-full flex-wrap items-center justify-center gap-2">
-						{#if terminalMenuVisible && terminalMenuClickable}
+						{#if terminalMenuVisible && (terminalMenuClickable || !terminalNeedsSavedChat)}
 							<EchoTerminalCreateMenu
 								variant="pill"
-								clickable={true}
+								clickable={terminalMenuClickable}
+								windowsClickable={!terminalNeedsSavedChat}
 								onCreate={newTerminal}
 								onConfigureSsh={openSshVaultConfig}
+								onConfigureDesktops={() => {
+									newTabDropdown?.close();
+									void goto('/workspace/desktop');
+								}}
+								onCloseMenu={() => newTabDropdown?.close()}
 							/>
 						{/if}
 						{#each newTabViews as view (view.kind)}
-							<button
-								type="button"
-								class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white/80 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-800 dark:bg-gray-900/70 dark:text-gray-200 dark:hover:bg-gray-800"
-								on:click={() => openFeature(view.kind as any)}
-							>
-								<Icon name={tabIcon(view.kind as PanelTab['kind'])} size={14} />
-								<span>{view.label}</span>
-							</button>
+							{#if view.kind === 'echo-desktop'}
+								{@const onlineDevices = $echoDesktopDevices.filter((dev) => dev.online)}
+								{#if onlineDevices.length > 0}
+									{#each onlineDevices as dev (dev.device_id)}
+										<button
+											type="button"
+											class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white/80 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-800 dark:bg-gray-900/70 dark:text-gray-200 dark:hover:bg-gray-800"
+											on:click={() => openDesktopDevice(dev)}
+										>
+											<span class="size-1.5 rounded-full bg-emerald-500"></span>
+											<Icon name="monitor" size={14} />
+											<span>{dev.name}</span>
+										</button>
+									{/each}
+								{:else}
+									<button
+										type="button"
+										class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white/80 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-800 dark:bg-gray-900/70 dark:text-gray-200 dark:hover:bg-gray-800"
+										on:click={() => goto('/workspace/desktop')}
+									>
+										<Icon name="monitor" size={14} />
+										<span>{$i18n.t('echo.desktop.manage_devices')}</span>
+									</button>
+								{/if}
+							{:else}
+								<button
+									type="button"
+									class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white/80 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-800 dark:bg-gray-900/70 dark:text-gray-200 dark:hover:bg-gray-800"
+									on:click={() => openFeature(view.kind as any)}
+								>
+									<Icon name={tabIcon(view.kind as PanelTab['kind'])} size={14} />
+									<span>{view.label}</span>
+								</button>
+							{/if}
 						{/each}
 					</div>
 				</div>
@@ -2290,7 +2744,7 @@
 							title={tab.kind === 'chat'
 								? title
 								: isClosedTerm
-									? `${tab.label} (Clos)`
+									? `${tab.label} (${$i18n.t('echo.tabs.closed')})`
 									: (tab.directory ?? tab.path ?? tab.label)}
 							aria-label={tab.kind === 'chat' ? title : undefined}
 							class="flex h-full items-center gap-1.5 min-w-0"
@@ -2338,6 +2792,7 @@
 			</div>
 			{#if canOpenNewTab && viewReady && !chatLoading}
 				<Dropdown
+					bind:this={newTabDropdown}
 					align="start"
 					closeOnSelect
 					onOpenChange={(open) => {
@@ -2346,6 +2801,9 @@
 						}
 						if (open && !terminalNeedsSavedChat) {
 							void refreshEchoSshTargets();
+						}
+						if (open) {
+							void refreshEchoDesktopDevices();
 						}
 					}}
 				>
@@ -2360,19 +2818,82 @@
 								<EchoTerminalCreateMenu
 									variant="menu"
 									clickable={terminalMenuClickable}
+									windowsClickable={!terminalNeedsSavedChat}
 									disabledReason={terminalNeedsSavedChat
-										? "Démarrez d'abord une conversation pour ouvrir une console"
+										? $i18n.t('echo.tabs.terminal_needs_chat')
 										: $i18n.t('Terminal connection unavailable')}
 									onCreate={newTerminal}
 									onConfigureSsh={openSshVaultConfig}
+									onConfigureDesktops={() => {
+										newTabDropdown?.close();
+										void goto('/workspace/desktop');
+									}}
+									onCloseMenu={() => newTabDropdown?.close()}
 								/>
 							{/if}
+							<DropdownSub maxWidth={240}>
+								<button
+									slot="trigger"
+									type="button"
+									role="menuitem"
+									class="flex w-full h-[1.6875rem] items-center gap-2 rounded-xl! px-2! text-[0.8125rem] hover:bg-gray-50/60 dark:hover:bg-gray-800/60"
+								>
+									<Icon name="monitor" size={14} />
+									<span class="flex-1 text-start truncate">{$i18n.t('echo.desktop.menu_group')}</span>
+									<Icon name="chevron-right" size={13} class="ms-auto text-gray-400" />
+								</button>
+								{#if $echoDesktopDevices.length === 0}
+									<button
+										type="button"
+										disabled
+										class="opacity-50 cursor-not-allowed text-gray-400 dark:text-gray-500"
+									>
+										<span class="flex-1 text-start truncate">
+											{$i18n.t('echo.desktop.no_devices_short')}
+										</span>
+									</button>
+								{:else}
+									{#each $echoDesktopDevices as dev (dev.device_id)}
+										<button
+											type="button"
+											title={dev.os_info || dev.name}
+											on:click={() => openDesktopDevice(dev)}
+										>
+											<span
+												class="size-1.5 shrink-0 rounded-full {dev.online
+													? 'bg-emerald-500'
+													: 'bg-gray-400'}"
+											></span>
+											<span class="flex-1 truncate text-start">{dev.name}</span>
+											<span class="ms-auto shrink-0 text-[10px] text-gray-400 dark:text-gray-500">
+												{dev.online
+													? getEchoDesktopModeLabel(dev.mode)
+													: $i18n.t('echo.desktop.status_offline')}
+											</span>
+										</button>
+									{/each}
+								{/if}
+								<hr />
+								<button
+									type="button"
+									on:click={() => {
+										void goto('/workspace/desktop');
+										newTabDropdown?.close();
+									}}
+								>
+									<Icon name="settings" size={14} />
+									<span class="flex-1 text-start truncate">
+										{$i18n.t('echo.desktop.manage_devices')}
+									</span>
+								</button>
+							</DropdownSub>
+							<hr />
 							{#if desktopEnabled}<button on:click={openDesktop}
 									><Icon name="monitor" size={14} /><span class="flex-1 text-start"
 										>{$i18n.t('Desktop')}</span
 									><HotkeyHint name="openDesktop" className="ms-auto" /></button
 								>{/if}
-							{#each newTabViews as view}
+							{#each newTabViews.filter((view) => view.kind !== 'echo-desktop') as view}
 								<button
 									on:click={() =>
 										openFeature(view.kind as any)}

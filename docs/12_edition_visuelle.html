@@ -92,13 +92,13 @@
     </p>
 
     <figure class="doc-figure">
-      <img src="images/v6_onglet_codex.png" alt="Onglet Codex et Fichiers d'ECHO-UI ouvrant estimateur_vram.py dans l'éditeur CodeMirror 6 avec boutons d'édition IA" class="doc-screenshot">
-      <p class="doc-caption">Onglet <strong>Codex &amp; Fichiers</strong> : édition colorisée de <code>estimateur_vram.py</code> sous CodeMirror 6 avec barre d'actions assistées par IA.</p>
+      <img src="images/v6_onglet_codex.png" alt="Onglet Codex et Fichiers d'ECHO-UI ouvrant latency_monitor.html en mode Aperçu avec le bouton Exporter (.zip) et la barre chronologique (1/2)" class="doc-screenshot">
+      <p class="doc-caption">Onglet <strong>Codex &amp; Fichiers</strong> : prévisualisation de <code>latency_monitor.html</code>, bouton <strong>Exporter (.zip)</strong> de l'espace actif et barre chronologique <code>(1/2)</code> avec actions <em>Revenir au présent</em> et <em>Restaurer</em>.</p>
     </figure>
 
     <figure class="doc-figure">
-      <img src="images/v6_codex_diff_git.png" alt="Historique Git et vue Diff unifiée numérotée de synthese_qubits.md dans l'onglet Codex et Fichiers" class="doc-screenshot">
-      <p class="doc-caption">Suivi des révisions dans <strong>Codex &amp; Fichiers</strong> : historique Git complet et comparatif Diff unifié numéroté de <code>synthese_qubits.md</code>.</p>
+      <img src="images/v6_codex_diff_git.png" alt="Onglet Codex et Fichiers affichant la vue Diff IA sur latency_monitor.html avec les boutons Accepter &amp; Commiter, Appliquer dans l'éditeur et Rejeter" class="doc-screenshot">
+      <p class="doc-caption">Édition assistée dans <strong>Codex &amp; Fichiers</strong> : proposition IA en vue <strong>Diff IA</strong> sur <code>latency_monitor.html</code> avec boutons <em>Accepter &amp; Commiter</em>, <em>Appliquer dans l'éditeur</em> et <em>Rejeter</em>.</p>
     </figure>
 
     <h3>Les cinq espaces disponibles</h3>
@@ -152,10 +152,11 @@
         </p>
       </div>
       <div class="card">
-        <h3>Édition assistée &amp; Contrôle Diff</h3>
+        <h3>Édition assistée &amp; Contrôle Diff IA</h3>
         <p>
-          Depuis l'onglet, vous pouvez demander une modification ciblée par consigne libre ou action rapide et inspecter
-          le comparatif ligne par ligne avant d'accepter le changement.
+          Depuis l'onglet, vous pouvez demander une modification ciblée par consigne libre ou action rapide, inspecter
+          le comparatif ligne par ligne dans la vue <strong>Diff IA</strong>, puis choisir <strong>Accepter &amp; Commiter</strong>,
+          <strong>Appliquer dans l'éditeur</strong> ou <strong>Rejeter</strong>.
         </p>
       </div>
       <div class="card">
@@ -174,7 +175,9 @@
         l'enregistrer immédiatement dans <code>main</code>. De même, les références de fichiers cliquables insérées par
         l'assistant ouvrent directement l'onglet <strong>Codex &amp; Fichiers</strong> sur le document ciblé (et sont
         neutralisées si le fichier n'existe pas réellement). Une barre d'outils unifiée permet également d'importer (y
-        compris par glisser-déposer), exporter, copier ou imprimer un document ou une sélection.
+        compris par glisser-déposer), exporter un fichier ou l'intégralité d'un espace (<code>main</code>,
+        <code>sandbox</code>, <code>generated</code>) via <strong>Exporter (.zip)</strong>, copier ou imprimer un
+        document.
       </p>
     </div>
 
@@ -186,14 +189,14 @@
     <details class="tech-spec" id="dossier-ingenierie">
       <summary>Dossier d'Ingénierie : Moteurs Visuels, Boucle Image, Codex Dulwich (14 Outils) &amp; CodeMirror 6</summary>
 
-      <h3>1. Rendu Visuel Interactif &amp; Imagerie (<code>universal_visual_generator.py</code> v6.33.1.1 &amp; <code>echo_visuals.py</code> v5.237.19.1)</h3>
+      <h3>1. Rendu Visuel Interactif &amp; Imagerie (<code>universal_visual_generator.py</code> v6.38.1.1 &amp; <code>echo_visuals.py</code> v5.237.19.1)</h3>
       <ul>
         <li><strong><code>generate_rich_visualization</code> (17 moteurs)</strong> : Pilote par Data Islands isolés sous <code>MODEL_APOLLO</code> (<code>thinking="medium"</code>) les 17 moteurs (<code>mermaid</code>, <code>sketch</code>, <code>markmap</code>, <code>bpmn</code>, <code>gantt</code>, <code>cytoscape</code>, <code>timeline</code>, <code>vega</code>, <code>wavedrom</code>, <code>leaflet</code>, <code>svg</code>, <code>echarts</code> 2D/3D-GL, <code>science</code> Plotly 2D/3D, <code>aframe</code>, <code>astro</code>, <code>bio</code> 3Dmol.js, <code>chem</code>).</li>
-        <li><strong>Contrôle Qualité Zéro-Disque</strong> : Boucle jusqu'à <code>GEN_SCHEMA_MAX_TRIES = 2</code> essais : assemblage <code>EchoUI.build_rich_view_html</code>, rasterisation incognito 100 % RAM via <code>render_ephemeral_html</code> &rarr; <code>POST /render_ephemeral_view</code> (<code>browser_api.py</code> v6.16.0.1, viewport <code>1200&times;800</code>, settle <code>250 ms</code>, capture erreurs JS/DOM), et audit multimodal par <code>_run_visual_critic</code> (<code>SYS_VISUAL_SCHEMA_CRITIC</code>, <code>response_schema=VisualCriticOutput</code>, approbation dès <code>score &gt;= 6</code>).</li>
+        <li><strong>Contrôle Qualité Zéro-Disque</strong> : Boucle jusqu'à <code>GEN_SCHEMA_MAX_TRIES = 2</code> essais : assemblage <code>EchoUI.build_rich_view_html</code>, rasterisation incognito 100 % RAM via <code>render_ephemeral_html</code> &rarr; <code>POST /render_ephemeral_view</code> (<code>browser_api.py</code> v6.43.14.1, viewport <code>1200&times;800</code>, settle <code>250 ms</code>, capture erreurs JS/DOM), et audit multimodal par <code>_run_visual_critic</code> (<code>SYS_VISUAL_SCHEMA_CRITIC</code>, <code>response_schema=VisualCriticOutput</code>, approbation dès <code>score &gt;= 6</code>).</li>
         <li><strong><code>generate_image</code> &amp; <code>close_image_session</code></strong> : Fil multimodal persistant <code>dlg_img_&lt;hex8&gt;</code> dans <code>cognitive_threads</code>. Accepte jusqu'à <code>IMAGE_GEN_MAX_INPUT_IMAGES = 10</code> images sources encodées via <code>load_image_as_base64</code>. Boucle générateur <code>MODEL_IMAGE_GEN</code> (<code>SYS_VISUAL_IMAGE_GEN</code>, ratios <code>1:1</code>, <code>3:4</code>, <code>4:3</code>, <code>9:16</code>, <code>16:9</code>) &harr; critique <code>MODEL_APOLLO</code> (<code>SYS_VISUAL_IMAGE_CRITIC</code>, <code>VisualCriticOutput</code>, <code>GEN_IMG_MAX_TRIES = 3</code>). Nom court <code>&lt; 15</code> caractères (<code>_sanitize_image_short_name</code>), commits Git séquentiels sur <code>CODEX_WORKSPACE_GENERATED</code> (<code>"generated"</code>), indexation <code>echo_resources</code> (<code>resource_type="generated"</code>), externalisation <code>echo-asset://</code> dans <code>tools_output/embeds/</code> et affichage via <code>EchoUI.image_viewer</code> avec galerie multi-essais.</li>
       </ul>
 
-      <h3>2. Noyau Codex &amp; Arsenal Git (<code>echo_codex_tool.py</code> v6.33.1.1 &amp; <code>echo_codex_git.py</code> v6.33.0.1)</h3>
+      <h3>2. Noyau Codex &amp; Arsenal Git (<code>echo_codex_tool.py</code> v6.40.1.1 &amp; <code>echo_codex_git.py</code> v6.33.0.1)</h3>
       <ul>
         <li><strong>14 outils exposés</strong> : <code>create_codex</code>, <code>read_codex</code>, <code>edit_codex</code>, <code>delete_codex</code>, <code>create_codex_directory</code>, <code>move_codex</code>, <code>transfer_codex</code>, <code>list_codex</code>, <code>list_other_chats_ids</code>, <code>search_codex</code>, <code>history_codex</code>, <code>restore_codex</code>, <code>summarize_codex</code>, <code>open_codex_ui</code>.</li>
         <li><strong>Gouvernance &amp; Concurrence</strong> : Registre SSOT <code>ECHO_CODEX_WORKSPACES</code> (<code>main</code>, <code>plans</code>, <code>generated</code> versionnés via <code>dulwich</code> avec <code>core.autocrlf = false</code> ; <code>sandbox</code> non versionné). Verrou asynchrone partagé <code>get_codex_lock(user_id, chat_id)</code> couvrant mutations et synchronisation SQLite (<code>sync_codex_registry_save</code> / <code>delete</code> / <code>relocate</code>).</li>
@@ -204,7 +207,7 @@
 
       <h3>3. Interface SvelteKit, API Codex &amp; Liens Cliquables</h3>
       <ul>
-        <li><strong>Routeur &amp; Éditeur (<code>routers/codex.py</code> v6.26.13.1 &amp; <code>EchoCodexTab.svelte</code>)</strong> : Intégration CodeMirror 6 (<code>EchoCodexEditor.svelte</code> + <code>codexLanguages.ts</code>), barre basse de navigation chronologique V5 (<code>◀</code> / <code>▶</code>, <em>Revenir au présent</em>, <em>Restaurer</em>) adossée à <code>get_log</code> filtré par changement de blob, édition IA one-shot (<code>POST /{chat_id}/ai-edit</code> via <code>EchoGeminiClient.call_cascade</code> et <code>SYS_CODEX_EDIT</code>), visionneuse hexadécimale (<code>_format_hex_preview</code>), téléchargement sécurisé (<code>GET /download</code> avec support <code>?commit=</code>, <code>resolve_confined_codex_path</code>, <code>X-Content-Type-Options: nosniff</code> et défense XSS HTML/SVG en <code>application/octet-stream</code>) et export ZIP streaming à la volée des workspaces <code>main</code>, <code>sandbox</code> et <code>generated</code> (<code>POST /{chat_id}/export-ticket</code> + <code>GET /export/{ticket}</code> via <code>iter_codex_zip_stream</code> avec Data Descriptor, Store/Deflate niveau 1, ZIP64 et contrôle anti-symlink).</li>
+        <li><strong>Routeur &amp; Éditeur (<code>routers/codex.py</code> v6.45.1.1 &amp; <code>EchoCodexTab.svelte</code>)</strong> : Intégration CodeMirror 6 (<code>EchoCodexEditor.svelte</code> + <code>codexLanguages.ts</code>), barre basse de navigation chronologique V5 (<code>◀</code> / <code>▶</code>, <em>Revenir au présent</em>, <em>Restaurer</em>) adossée à <code>get_log</code> filtré par changement de blob, édition IA one-shot (<code>POST /{chat_id}/ai-edit</code> via <code>EchoGeminiClient.call_cascade</code> et <code>SYS_CODEX_EDIT</code>, vue <em>Diff IA</em> avec <em>Accepter &amp; Commiter</em>, <em>Appliquer dans l'éditeur</em> et <em>Rejeter</em>), visionneuse hexadécimale (<code>_format_hex_preview</code>), téléchargement sécurisé (<code>GET /download</code> avec support <code>?commit=</code>, <code>resolve_confined_codex_path</code>, <code>X-Content-Type-Options: nosniff</code> et défense XSS HTML/SVG en <code>application/octet-stream</code>) et export ZIP streaming à la volée des workspaces <code>main</code>, <code>sandbox</code> et <code>generated</code> (<code>POST /{chat_id}/export-ticket</code> + <code>GET /export/{ticket}</code> via <code>iter_codex_zip_stream</code> avec Data Descriptor, Store/Deflate niveau 1, ZIP64 et contrôle anti-symlink).</li>
         <li><strong>Bijection des Liens (<code>codex_links_filter.py</code> v6.35.1.1)</strong> : Exécuté en priorité <code>80</code>. En Outlet, valide l'existence physique via <code>check_codex_file_exists</code> hors blocs de code et transforme les URN <code>[label](codex:scope:ws/path)</code> en ancres <code>#codex:...</code> interceptées par <code>(app)/+layout.svelte</code> (<code>window.echoOpenCodex</code>), ou neutralise en texte brut les références inexistantes. En Inlet, restaure l'URN canonique pour préserver la suture bit-perfect.</li>
       </ul>
     </details>
@@ -215,7 +218,7 @@
       <a href="13_memoire_actions.html">13. Mémoire &amp; Actions &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.36.3 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

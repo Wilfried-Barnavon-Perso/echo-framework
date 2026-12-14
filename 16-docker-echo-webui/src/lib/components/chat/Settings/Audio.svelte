@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
 	import { createEventDispatcher, onMount, getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 
 	import { settings, config } from '$lib/stores';
 	import { getVoices as _getVoices } from '$lib/apis/audio';
@@ -12,7 +14,7 @@
 	import UserSettingSection from './UserSettingSection.svelte';
 	const dispatch = createEventDispatcher();
 
-	const i18n = getContext('i18n');
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	export let saveSettings: Function;
 
@@ -191,21 +193,21 @@
 			</UserSettingField>
 		</UserSettingSection>
 
-		<UserSettingSection title="Moteur Audio ECHO">
+		<UserSettingSection title={$i18n.t('echo.audio.engine_title')}>
 			<UserSettingRow
-				label="Mode d'appel vocal"
-				description="Pipeline conversationnel unifié sans fournisseur tiers"
+				label={$i18n.t('echo.audio.voice_call_mode_label')}
+				description={$i18n.t('echo.audio.voice_call_mode_description')}
 			>
 				<span class="font-mono text-xs text-gray-700 dark:text-gray-200">
 					Standard — /echo/v1/audio
 				</span>
 			</UserSettingRow>
-			<UserSettingRow label="Moteur STT">
+			<UserSettingRow label={$i18n.t('echo.audio.stt_engine_label')}>
 				<span class="font-mono text-xs text-gray-700 dark:text-gray-200">
 					ECHO Audio ({sttModel})
 				</span>
 			</UserSettingRow>
-			<UserSettingRow label="Moteur TTS">
+			<UserSettingRow label={$i18n.t('echo.audio.tts_engine_label')}>
 				<span class="font-mono text-xs text-gray-700 dark:text-gray-200">
 					ECHO Edge-TTS ({ttsModel})
 				</span>

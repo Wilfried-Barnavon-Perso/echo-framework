@@ -4,11 +4,12 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - CORE SECURITY & SSO
-VERSION : 6.22.1.1
+VERSION : 6.37.0.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation des erreurs SSO et messages de changement de mot de passe système.
 # 6.22.1.1: Lecture dynamique .secrets/.env (get_instance_secret) et vérification temps constant hmac.compare_digest sur X-Echo-Sso-Secret.
 # 6.18.23.1: Ajout du helper centralisé open_sqlite_db (PRAGMA journal_mode=WAL, synchronous=NORMAL, busy_timeout et fermeture garantie) et bascule de check_sso_auth.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
@@ -24,6 +25,8 @@ from core.config import (
     SECRETS_DIR,
     WEBUI_DB_PATH,
     app,
+    echo_t as t,
+    get_portal_lang,
     paramiko,
     parse_env_content,
     read_host_env_dict,
@@ -130,12 +133,21 @@ def check_sso_auth():
 
     webui_user = request.headers.get("X-Webui-User")
     sso_secret = request.headers.get("X-Echo-Sso-Secret", "").strip()
+    lang = get_portal_lang()
 
     if not sso_secret or not hmac.compare_digest(sso_secret, expected_secret):
-        return "<h1>Accès Refusé</h1><p>Absence de validation WAF ou discordance de la clé SSO.</p>", 401
+        return (
+            f"<h1>{t('echo.portal.admin.err.access_denied_title', lang)}</h1>"
+            f"<p>{t('echo.portal.admin.err.waf_secret_mismatch', lang)}</p>",
+            401,
+        )
     
     if not webui_user:
-        return "<h1>Accès Refusé</h1><p>Identité utilisateur manquante.</p>", 401
+        return (
+            f"<h1>{t('echo.portal.admin.err.access_denied_title', lang)}</h1>"
+            f"<p>{t('echo.portal.admin.err.missing_identity', lang)}</p>",
+            401,
+        )
 
     try:
         # Vérification stricte des droits Admin
@@ -146,13 +158,19 @@ def check_sso_auth():
             session['logged_in'] = True
             session['username'] = webui_user
         else:
-            return "<h1>Accès Interdit</h1><p>Privilèges administrateur requis pour cette console.</p>", 403
+            return (
+                f"<h1>{t('echo.portal.admin.err.forbidden_title', lang)}</h1>"
+                f"<p>{t('echo.portal.admin.err.admin_required', lang)}</p>",
+                403,
+            )
     except Exception as e:
         print(f"[ECHO-AUTH] Erreur lecture DB SSO : {e}")
-        return "<h1>Erreur Interne</h1>", 500
+        return f"<h1>{t('echo.portal.admin.err.internal_error_title', lang)}</h1>", 500
 
-def change_system_password(username, current_pwd, new_pwd):
-    if not DOCKER_AVAILABLE: return False, "Module SSH absent"
+def change_system_password(username, current_pwd, new_pwd, lang: str | None = None):
+    eff_lang = lang or get_portal_lang()
+    if not DOCKER_AVAILABLE:
+        return False, t("echo.portal.admin.err.ssh_missing", eff_lang)
     try:
         ssh = paramiko.SSHClient(); ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         ssh.connect(HOST_GATEWAY, username=username, password=current_pwd, timeout=10)
@@ -162,6 +180,7 @@ def change_system_password(username, current_pwd, new_pwd):
         chan.send(f'{new_pwd}\n'); time.sleep(0.5)
         chan.send(f'{new_pwd}\n'); time.sleep(1)
         out = chan.recv(4096).decode('utf-8', errors='ignore'); ssh.close()
-        if "updated successfully" in out or "mis à jour avec succès" in out: return True, "Succès"
-        return False, "Refus système"
+        if "updated successfully" in out or "mis à jour avec succès" in out:
+            return True, t("echo.portal.admin.msg.success", eff_lang)
+        return False, t("echo.portal.admin.err.system_refused", eff_lang)
     except Exception as e: return False, str(e)

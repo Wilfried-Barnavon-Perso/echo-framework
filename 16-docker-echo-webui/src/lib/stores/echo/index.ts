@@ -1,14 +1,21 @@
 // Copyright (c) 2025-2026 Wilfried BARNAVON
 // SPDX-License-Identifier: Apache-2.0
 import { get, writable } from 'svelte/store';
+import { toast } from 'svelte-sonner';
+import i18n from '$lib/i18n';
 import { chatId } from '$lib/stores';
 import {
 	ECHO_API_BASE_URL,
 	buildEchoWsUrl,
+	getEchoChatRemotePermissions,
 	getEchoCognitionSnapshot,
 	getEchoTerminalSshTargets,
 	getEchoToken,
+	probeEchoSshTarget,
 	registerEchoWmWsTransport,
+	type EchoChatRemotePermissionsState,
+	type EchoRemotePermissions,
+	type EchoSshHostCapabilities,
 	type EchoSshTargetItem,
 	type EchoTerminalSessionInfo
 } from '$lib/apis/echo';
@@ -22,7 +29,16 @@ import {
 	type EchoChannelSummary,
 	type EchoPartnerWhisper
 } from '$lib/apis/echo/channels';
+import {
+	getEchoDesktopModeLabel,
+	listEchoDesktopDevices,
+	normalizeEchoDesktopMode,
+	type EchoDesktopDevice,
+	type EchoDesktopMode
+} from '$lib/apis/echo/desktop';
 import { isSavedChatId } from '$lib/utils/chatId';
+
+export type { EchoDesktopDevice, EchoDesktopMode };
 
 export interface EchoContextGaugePayload {
 	chat_id?: string;
@@ -217,13 +233,33 @@ export interface EchoCognitionGroup {
 	merged_steps?: EchoCognitionStep[];
 }
 
+export interface EchoCognitionToolCall {
+	entry_id?: string;
+	source?: 'orchestrator' | 'subagent' | string;
+	call_id?: string | null;
+	signature?: string | null;
+	function_name: string;
+	args?: any;
+	args_json?: any;
+	message_id?: string | null;
+	timestamp?: number;
+	sub_sid?: string | null;
+	group_id?: string | null;
+	group_label?: string | null;
+	actor_label?: string | null;
+	actor_icon?: string | null;
+	actor_color?: string | null;
+	step_index?: number | null;
+	part_index?: number | null;
+}
+
 export interface EchoCognitionSnapshot {
 	chat_id: string;
 	threads: Record<string, EchoCognitionStep[]>;
 	thread_meta: Record<string, EchoCognitionThreadMeta>;
 	grouped_threads?: EchoCognitionGroup[];
 	queued_messages: Record<string, EchoCognitionQueuedMsg[]>;
-	tool_calls: any[];
+	tool_calls: EchoCognitionToolCall[];
 	active_count: number;
 	purged_count?: number;
 	running_count: number;
@@ -233,29 +269,33 @@ export interface EchoCognitionSnapshot {
 
 export const ECHO_COGNITIVE_MODELS: Record<
 	string,
-	{ key: string; label: string; icon: string; badgeClass: string }
+	{ key: string; label: string; labelKey: string; icon: string; badgeClass: string }
 > = {
 	MODEL_ZEPHYR: {
 		key: 'MODEL_ZEPHYR',
-		label: 'Zéphyr',
+		label: 'Zephyr',
+		labelKey: 'echo.cognition.model_zephyr',
 		icon: '⚡',
 		badgeClass: 'bg-sky-500/15 text-sky-400 border-sky-500/30'
 	},
 	MODEL_APOLLO: {
 		key: 'MODEL_APOLLO',
-		label: 'Apollon',
+		label: 'Apollo',
+		labelKey: 'echo.cognition.model_apollo',
 		icon: '☀️',
 		badgeClass: 'bg-amber-500/15 text-amber-400 border-amber-500/30'
 	},
 	MODEL_PROMETHEUS: {
 		key: 'MODEL_PROMETHEUS',
-		label: 'Prométhée',
+		label: 'Prometheus',
+		labelKey: 'echo.cognition.model_prometheus',
 		icon: '🔥',
 		badgeClass: 'bg-orange-500/15 text-orange-400 border-orange-500/30'
 	},
 	MODEL_ATHENA: {
 		key: 'MODEL_ATHENA',
-		label: 'Athéna',
+		label: 'Athena',
+		labelKey: 'echo.cognition.model_athena',
 		icon: '🦉',
 		badgeClass: 'bg-purple-500/15 text-purple-400 border-purple-500/30'
 	}
@@ -272,6 +312,7 @@ export type EchoTabKind =
 	| 'echo-browser'
 	| 'echo-canvas'
 	| 'echo-vault'
+	| 'echo-desktop'
 	| 'terminal';
 
 export interface EchoTabOpenRequest {
@@ -285,9 +326,10 @@ export interface EchoTabOpenRequest {
 		commitHash?: string;
 		targetChatId?: string;
 		sessionId?: string;
+		deviceId?: string;
 		frameIndex?: number;
 		auto?: boolean;
-		mode?: 'local' | 'ssh';
+		mode?: 'local' | 'ssh' | 'windows';
 		accountId?: string;
 		name?: string;
 		target?: string;
@@ -304,9 +346,31 @@ export interface EchoWaitTimerState {
 	active: boolean;
 }
 
+export interface EchoCompactionStatus {
+	chat_id: string;
+	active: boolean;
+	stage: 'preparing' | 'distilling' | 'sealing' | 'done' | string;
+	model?: string | null;
+	delta_turns?: number;
+	keep_recent_turns?: number;
+}
+
 export const echoContextGauge = writable<EchoContextGaugePayload | null>(null);
 export const echoActiveModel = writable<string | null>(null);
 export const echoChatCheckpoints = writable<Record<string, EchoCompactionCheckpoint[]>>({});
+export const echoCompactionStatus = writable<Record<string, EchoCompactionStatus | null>>({});
+export const setEchoCompactionStatus = (chatId: string, status: EchoCompactionStatus | null) => {
+	if (!chatId) return;
+	echoCompactionStatus.update((all) => {
+		if (!status || !status.active) {
+			if (!(chatId in all)) return all;
+			const next = { ...all };
+			delete next[chatId];
+			return next;
+		}
+		return { ...all, [chatId]: status };
+	});
+};
 export const echoWaitTimers = writable<Record<string, EchoWaitTimerState | null>>({});
 export const clearEchoWaitTimer = (chatId: string) => {
 	if (!chatId) return;
@@ -429,11 +493,25 @@ export const removeEchoCanvasFrames = (chatId: string, frameIds?: string[]): voi
 export const echoTerminalStates = writable<Record<string, Record<string, EchoTerminalSessionInfo>>>(
 	{}
 );
+export const echoChatRemotePermissions = writable<Record<string, EchoChatRemotePermissionsState>>(
+	{}
+);
+export const DEFAULT_ECHO_REMOTE_PERMISSIONS: EchoRemotePermissions = {
+	ssh_read: true,
+	ssh_exec: false,
+	sftp_ro: true,
+	sftp_rw: false
+};
 export const echoSshTargets = writable<EchoSshTargetItem[]>([]);
+export const echoDesktopDevices = writable<EchoDesktopDevice[]>([]);
 
 let _sshTargetsInFlight: Promise<EchoSshTargetItem[]> | null = null;
 let _sshTargetsFetchedAt = 0;
 const SSH_TARGETS_TTL_MS = 15_000;
+
+let _desktopDevicesInFlight: Promise<EchoDesktopDevice[]> | null = null;
+let _desktopDevicesFetchedAt = 0;
+const DESKTOP_DEVICES_TTL_MS = 15_000;
 
 export const refreshEchoSshTargets = async (force = false): Promise<EchoSshTargetItem[]> => {
 	const token = getEchoToken();
@@ -461,6 +539,153 @@ export const refreshEchoSshTargets = async (force = false): Promise<EchoSshTarge
 	return _sshTargetsInFlight;
 };
 
+export const probeAndStoreEchoSshTarget = async (
+	accountId: string,
+	chatId?: string,
+	silent = true
+): Promise<EchoSshHostCapabilities | null> => {
+	const cleanAcc = String(accountId || '').trim();
+	const cid = String(chatId || '').trim();
+	const token = getEchoToken();
+	if (!token || !cleanAcc) {
+		return null;
+	}
+	try {
+		const res = await probeEchoSshTarget(token, cleanAcc, cid || undefined);
+		const caps = res.capabilities;
+		echoSshTargets.update((items) => {
+			let changed = false;
+			const next = items.map((item) => {
+				if (item.account_id === cleanAcc) {
+					changed = true;
+					return { ...item, capabilities: caps };
+				}
+				return item;
+			});
+			return changed ? next : items;
+		});
+		if (cid) {
+			echoTerminalStates.update((all) => {
+				const chatMap = all[cid];
+				if (!chatMap) return all;
+				let changed = false;
+				const nextChatMap: Record<string, EchoTerminalSessionInfo> = {};
+				for (const [sid, session] of Object.entries(chatMap)) {
+					if (session && session.account_id === cleanAcc) {
+						nextChatMap[sid] = {
+							...session,
+							capabilities: caps
+						};
+						changed = true;
+					} else {
+						nextChatMap[sid] = session;
+					}
+				}
+				return changed ? { ...all, [cid]: nextChatMap } : all;
+			});
+		}
+		return caps;
+	} catch (err) {
+		if (!silent) {
+			throw err;
+		}
+		return null;
+	}
+};
+
+export const refreshEchoChatRemotePermissions = async (
+	chatId: string
+): Promise<EchoChatRemotePermissionsState | null> => {
+	const cid = String(chatId || '').trim();
+	const token = getEchoToken();
+	if (!cid || !token) {
+		return null;
+	}
+	try {
+		const state = await getEchoChatRemotePermissions(token, cid);
+		echoChatRemotePermissions.update((all) => ({
+			...all,
+			[cid]: state
+		}));
+		return state;
+	} catch {
+		return null;
+	}
+};
+
+export const refreshEchoDesktopDevices = async (force = false): Promise<EchoDesktopDevice[]> => {
+	const token = getEchoToken();
+	if (!token) {
+		echoDesktopDevices.set([]);
+		return [];
+	}
+	const now = Date.now();
+	if (
+		!force &&
+		_desktopDevicesFetchedAt > 0 &&
+		now - _desktopDevicesFetchedAt < DESKTOP_DEVICES_TTL_MS
+	) {
+		return get(echoDesktopDevices);
+	}
+	if (_desktopDevicesInFlight) {
+		return _desktopDevicesInFlight;
+	}
+	_desktopDevicesInFlight = listEchoDesktopDevices(token)
+		.then((items) => {
+			echoDesktopDevices.set(items);
+			_desktopDevicesFetchedAt = Date.now();
+			return items;
+		})
+		.catch(() => get(echoDesktopDevices))
+		.finally(() => {
+			_desktopDevicesInFlight = null;
+		});
+	return _desktopDevicesInFlight;
+};
+
+const applyEchoDesktopStateEvent = (action: string, device?: Partial<EchoDesktopDevice>): void => {
+	const deviceId = device?.device_id;
+	if (!deviceId) {
+		void refreshEchoDesktopDevices(true);
+		return;
+	}
+	if (action === 'revoked') {
+		echoDesktopDevices.update((list) => list.filter((item) => item.device_id !== deviceId));
+		return;
+	}
+	const prev = get(echoDesktopDevices).find((item) => item.device_id === deviceId);
+	const nextMode = device.mode !== undefined ? normalizeEchoDesktopMode(device.mode) : undefined;
+	const patch: Partial<EchoDesktopDevice> = { ...device };
+	if (nextMode !== undefined) {
+		patch.mode = nextMode;
+	}
+	if (device.default_mode !== undefined) {
+		patch.default_mode = normalizeEchoDesktopMode(device.default_mode);
+	}
+	echoDesktopDevices.update((list) => {
+		const idx = list.findIndex((item) => item.device_id === deviceId);
+		if (idx >= 0) {
+			return list.map((item, i) => (i === idx ? ({ ...item, ...patch } as EchoDesktopDevice) : item));
+		}
+		return [
+			{
+				...patch,
+				mode: normalizeEchoDesktopMode(patch.mode),
+				default_mode: normalizeEchoDesktopMode(patch.default_mode)
+			} as EchoDesktopDevice,
+			...list
+		];
+	});
+	if (action === 'state_sync' && prev && nextMode && prev.mode !== nextMode) {
+		toast.info(
+			get(i18n).t('echo.desktop.mode_changed_from_pc', {
+				name: String(patch.name || prev.name || deviceId),
+				mode: getEchoDesktopModeLabel(nextMode)
+			})
+		);
+	}
+};
+
 export const requestEchoTabOpen = (
 	chatId: string,
 	kind: EchoTabKind,
@@ -474,6 +699,7 @@ export const echoEdgeEmbedState = writable<
 >('idle');
 export const echoEdgeEmbedProgress = writable<number>(0);
 export const echoEdgeEmbedReason = writable<string>('');
+export const echoEdgeEmbedReasonParams = writable<Record<string, string>>({});
 export const echoEdgeEmbedDtype = writable<'fp16' | 'fp32'>('fp16');
 export const ECHO_EDGE_TARGET_REPO = 'onnx-community/harrier-oss-v1-0.6b-ONNX';
 
@@ -777,6 +1003,14 @@ const openWmSocket = () => {
 						[cid]: data.payload.checkpoints
 					}));
 				}
+			} else if (data.type === 'echo_compaction_status' && data.payload) {
+				const cid = String(data.payload.chat_id || data.chat_id || '');
+				if (cid) {
+					setEchoCompactionStatus(
+						cid,
+						data.payload.active ? (data.payload as EchoCompactionStatus) : null
+					);
+				}
 			} else if (data.type === 'echo_open_tab') {
 				const cid = data.chat_id || wmGetActiveChatId() || '';
 				if ((cid || data.kind === 'echo-vault') && data.kind) {
@@ -803,6 +1037,53 @@ const openWmSocket = () => {
 						};
 					});
 				}
+			} else if (data.type === 'echo_remote_permissions') {
+				const cid = String(data.chat_id || wmGetActiveChatId() || '');
+				const rawPerms = data.permissions as Partial<EchoRemotePermissions> | undefined;
+				if (cid && rawPerms) {
+					const perms: EchoRemotePermissions = {
+						...DEFAULT_ECHO_REMOTE_PERMISSIONS,
+						...rawPerms
+					};
+					const defaults: EchoRemotePermissions = {
+						...DEFAULT_ECHO_REMOTE_PERMISSIONS,
+						...((data.defaults as Partial<EchoRemotePermissions> | undefined) || {})
+					};
+					const overridden = Boolean(data.overridden);
+					echoChatRemotePermissions.update((all) => ({
+						...all,
+						[cid]: {
+							chat_id: cid,
+							permissions: perms,
+							defaults,
+							overridden
+						}
+					}));
+					echoTerminalStates.update((all) => {
+						const chatMap = all[cid];
+						if (!chatMap) return all;
+						let changed = false;
+						const nextChatMap: Record<string, EchoTerminalSessionInfo> = {};
+						for (const [sid, session] of Object.entries(chatMap)) {
+							if (session && (session.mode === 'ssh' || sid.startsWith('ssht_'))) {
+								nextChatMap[sid] = {
+									...session,
+									permissions: perms,
+									agent_locked: !perms.ssh_exec
+								};
+								changed = true;
+							} else {
+								nextChatMap[sid] = session;
+							}
+						}
+						return changed ? { ...all, [cid]: nextChatMap } : all;
+					});
+				}
+			} else if (data.type === 'echo_desktop_state') {
+				applyEchoDesktopStateEvent(
+					String(data.action || 'updated'),
+					data.device as Partial<EchoDesktopDevice> | undefined
+				);
 			} else if (data.type === 'echo_browser_frame') {
 				const cid = data.chat_id || wmGetActiveChatId() || '';
 				const frame = data.frame || data.payload || data;
@@ -1144,15 +1425,21 @@ const probeEchoWebGPU = async (): Promise<{
 	compatible: boolean;
 	dtype?: 'fp16' | 'fp32';
 	reason?: string;
+	reasonParams?: Record<string, string>;
 }> => {
 	if (typeof window === 'undefined' || !window.isSecureContext) {
 		return {
 			compatible: false,
-			reason: 'Contexte non sécurisé (HTTPS ou localhost requis pour WebGPU)'
+			reason: 'echo.edge.reason_insecure_context',
+			reasonParams: {}
 		};
 	}
 	if (typeof navigator === 'undefined' || !(navigator as any).gpu) {
-		return { compatible: false, reason: 'WebGPU non exposé par le navigateur' };
+		return {
+			compatible: false,
+			reason: 'echo.edge.reason_not_exposed',
+			reasonParams: {}
+		};
 	}
 
 	const gpu = (navigator as any).gpu;
@@ -1180,17 +1467,26 @@ const probeEchoWebGPU = async (): Promise<{
 		} catch (e: any) {
 			return {
 				compatible: false,
-				reason: e?.message || lastErr || 'Erreur lors de requestAdapter'
+				reason: e?.message || lastErr || 'echo.edge.reason_adapter_error',
+				reasonParams: {}
 			};
 		}
 	}
 
 	if (!adapter) {
-		return { compatible: false, reason: lastErr || 'Adaptateur WebGPU refusé' };
+		return {
+			compatible: false,
+			reason: lastErr || 'echo.edge.reason_adapter_denied',
+			reasonParams: {}
+		};
 	}
 
 	if (adapter.isFallbackAdapter || (adapter.info && adapter.info.isFallbackAdapter)) {
-		return { compatible: false, reason: 'Adaptateur WebGPU logiciel (fallback) rejeté' };
+		return {
+			compatible: false,
+			reason: 'echo.edge.reason_fallback_rejected',
+			reasonParams: {}
+		};
 	}
 
 	const hasFp16 = Boolean(adapter.features && adapter.features.has('shader-f16'));
@@ -1202,7 +1498,11 @@ const probeEchoWebGPU = async (): Promise<{
 		(limits.maxStorageBufferBindingSize &&
 			limits.maxStorageBufferBindingSize < EDGE_MIN_BUFFER_BYTES)
 	) {
-		return { compatible: false, reason: 'Limites de buffer VRAM insuffisantes (< 128 Mo)' };
+		return {
+			compatible: false,
+			reason: 'echo.edge.reason_vram_limits',
+			reasonParams: {}
+		};
 	}
 
 	try {
@@ -1212,13 +1512,18 @@ const probeEchoWebGPU = async (): Promise<{
 			'requestDevice'
 		);
 		if (!device) {
-			return { compatible: false, reason: 'Allocation GPUDevice refusée' };
+			return {
+				compatible: false,
+				reason: 'echo.edge.reason_device_denied',
+				reasonParams: {}
+			};
 		}
 		device.destroy();
 	} catch (e: any) {
 		return {
 			compatible: false,
-			reason: `Allocation GPUDevice (${dtype}) échouée: ${e?.message || 'erreur inconnue'}`
+			reason: 'echo.edge.reason_device_failed',
+			reasonParams: { dtype, error: e?.message || '' }
 		};
 	}
 
@@ -1414,7 +1719,8 @@ export const startEchoEdgeEmbedding = (_isMobile: () => boolean = () => false): 
 
 	if (isTrueMobileDevice()) {
 		echoEdgeEmbedState.set('incompatible');
-		echoEdgeEmbedReason.set('Appareil mobile détecté');
+		echoEdgeEmbedReasonParams.set({});
+		echoEdgeEmbedReason.set('echo.edge.reason_mobile_detected');
 		return () => {};
 	}
 
@@ -1430,6 +1736,7 @@ export const startEchoEdgeEmbedding = (_isMobile: () => boolean = () => false): 
 
 	echoEdgeEmbedState.set('probing');
 	echoEdgeEmbedProgress.set(0);
+	echoEdgeEmbedReasonParams.set({});
 	echoEdgeEmbedReason.set('');
 
 	edgeInitPromise = (async () => {
@@ -1439,8 +1746,9 @@ export const startEchoEdgeEmbedding = (_isMobile: () => boolean = () => false): 
 			if (!edgeActive) return;
 
 			if (!probe.compatible) {
-				const reason = probe.reason || 'WebGPU incompatible';
+				const reason = probe.reason || 'echo.edge.reason_incompatible';
 				currentState = 'incompatible';
+				echoEdgeEmbedReasonParams.set(probe.reasonParams || {});
 				echoEdgeEmbedReason.set(reason);
 				echoEdgeEmbedState.set('incompatible');
 				notifyEdgeBackendIncompatible(reason);
@@ -1486,6 +1794,7 @@ export const startEchoEdgeEmbedding = (_isMobile: () => boolean = () => false): 
 			}
 
 			echoEdgeEmbedProgress.set(100);
+			echoEdgeEmbedReasonParams.set({});
 			echoEdgeEmbedReason.set('');
 			currentState = 'ready';
 			echoEdgeEmbedState.set('ready');
@@ -1494,8 +1803,9 @@ export const startEchoEdgeEmbedding = (_isMobile: () => boolean = () => false): 
 		} catch (err: any) {
 			if (!edgeActive) return;
 			console.warn('Échec initialisation Edge Embedding WebGPU:', err);
-			const reason = err?.message || 'Échec initialisation WebGPU';
+			const reason = err?.message || 'echo.edge.reason_init_failed';
 			currentState = 'incompatible';
+			echoEdgeEmbedReasonParams.set({});
 			echoEdgeEmbedReason.set(reason);
 			echoEdgeEmbedState.set('incompatible');
 			notifyEdgeBackendIncompatible(reason);

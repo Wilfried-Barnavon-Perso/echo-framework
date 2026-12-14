@@ -1,6 +1,11 @@
 <script lang="ts">
+	import { getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import type { EchoCompactionCheckpoint } from '$lib/apis/echo/chat_actions';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	export let checkpoint: EchoCompactionCheckpoint | null = null;
 	export let hasOlder = false;
@@ -26,11 +31,11 @@
 	<div class="flex flex-wrap items-center justify-center gap-2">
 		{#if checkpoint}
 			<span class="inline-flex items-center gap-1.5 rounded-full border border-gray-200/80 bg-gray-50/70 px-2.5 py-0.5 text-[0.7rem] font-medium text-gray-600 dark:border-gray-800 dark:bg-gray-900/60 dark:text-gray-300">
-				<span>Compaction #{checkpoint.compaction_count}</span>
+				<span>{$i18n.t('echo.compaction.label', { count: checkpoint.compaction_count })}</span>
 				{#if Number(checkpoint.pivot_turn_idx) > 0}
 					<span class="text-gray-400 dark:text-gray-500">·</span>
 					<span class="text-gray-500 dark:text-gray-400">
-						{checkpoint.pivot_turn_idx} tours consolidés
+						{$i18n.t('echo.compaction.consolidated_turns', { count: checkpoint.pivot_turn_idx })}
 					</span>
 				{/if}
 			</span>
@@ -45,9 +50,9 @@
 			>
 				{#if loading}
 					<Spinner className="size-3" />
-					<span>Chargement...</span>
+					<span>{$i18n.t('echo.common.loading')}</span>
 				{:else}
-					<span>Charger les messages précédents</span>
+					<span>{$i18n.t('echo.compaction.load_previous')}</span>
 				{/if}
 			</button>
 		{/if}

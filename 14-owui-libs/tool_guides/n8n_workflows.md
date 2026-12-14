@@ -1,11 +1,11 @@
 ---
 domain_id: n8n_workflows
-version: 6.31.7.1
-updated_at: 2026-12-01
+version: 6.37.0.1
+updated_at: 2026-12-07
 name: Orchestration & Automatisation N8N
 description: Conception déléguée (N8N Grapher Prometheus), recherche Hub N8N, gestion de templates globaux, exécution éphémère Oneshot et déploiement de Daemons persistants.
 tools: [manage_n8n_template, manage_n8n_workflow, n8n_hub, query_n8n_documentation, delegate_to_n8n_grapher]
-keywords: [n8n, workflow, automatisation, daemon, oneshot, template, grapher, hub, sub_sid, cohort_id, allowed_tools, __ECHO_SECRET_, __ECHO_DOWNLOAD_DIR__]
+keywords: [n8n, workflow, automation, automatisation, daemon, oneshot, template, grapher, hub, sub_sid, cohort_id, allowed_tools, deploy, webhook, __ECHO_SECRET_, __ECHO_DOWNLOAD_DIR__]
 ---
 
 # MANUEL OPÉRATIONNEL : ORCHESTRATION N8N (`n8n_workflows`)

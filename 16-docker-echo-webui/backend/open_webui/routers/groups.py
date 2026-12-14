@@ -41,10 +41,32 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _raise_groups_disabled() -> None:
+def _t_owui(
+    key: str,
+    request: Optional[Request] = None,
+    fallback: str = '',
+    **kwargs: object,
+) -> str:
+    try:
+        from open_webui.echo.http_utils import _load_echo_i18n, resolve_api_lang
+
+        lang = resolve_api_lang(request)
+        text = _load_echo_i18n().t(key, lang, **kwargs)
+        if text != key:
+            return text
+    except Exception:
+        pass
+    return fallback.format(**kwargs) if fallback and kwargs else (fallback or key)
+
+
+def _raise_groups_disabled(request: Optional[Request] = None) -> None:
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail='Groupes et permissions désactivés dans ECHO.',
+        detail=_t_owui(
+            'echo.be.owui.groups_disabled',
+            request,
+            fallback='Groups and permissions are disabled in ECHO.',
+        ),
     )
 
 # Get Functions
@@ -79,7 +101,7 @@ async def create_new_group(
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    _raise_groups_disabled()
+    _raise_groups_disabled(request)
     try:
         group = await Groups.insert_new_group(user.id, form_data, db=db)
         if group:
@@ -195,7 +217,7 @@ async def update_group_by_id(
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    _raise_groups_disabled()
+    _raise_groups_disabled(request)
     try:
         changes = {}
         group = await Groups.update_group_by_id(id, form_data, db=db, changes=changes)
@@ -239,7 +261,7 @@ async def add_user_to_group(
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    _raise_groups_disabled()
+    _raise_groups_disabled(request)
     try:
         if form_data.user_ids:
             form_data.user_ids = await Users.get_valid_user_ids(form_data.user_ids, db=db)
@@ -282,7 +304,7 @@ async def remove_users_from_group(
     user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    _raise_groups_disabled()
+    _raise_groups_disabled(request)
     try:
         group = await Groups.remove_users_from_group(id, form_data.user_ids, db=db)
         if group:
@@ -321,7 +343,7 @@ async def remove_users_from_group(
 async def delete_group_by_id(
     request: Request, id: str, user=Depends(get_admin_user), db: AsyncSession = Depends(get_async_session)
 ):
-    _raise_groups_disabled()
+    _raise_groups_disabled(request)
     try:
         changes = {}
         result = await Groups.delete_group_by_id(id, db=db, changes=changes)

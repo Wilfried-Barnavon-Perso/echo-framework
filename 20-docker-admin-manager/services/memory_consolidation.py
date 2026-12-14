@@ -4,11 +4,12 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - MEMORY CONSOLIDATION (LVL1 -> LVL2)
-VERSION : 5.226.18.0
+VERSION : 6.45.3.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.45.3.1: Exclusion stricte de META_ARTIFACT_WRITING_STYLES en requête Qdrant et en boucle, ségrégation par artifact_name lors du clustering et préfixage par META_ARTIFACT_DEFAULT_PREFIXES.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
 from collections import Counter
 import math
@@ -18,7 +19,10 @@ from core.config import (
     COLLECTION_META_ARTIFACTS,
     DEFAULT_MAINT_CONFIG,
     HAS_HTTPX,
+    META_ARTIFACT_DEFAULT_PREFIXES,
+    META_ARTIFACT_WRITING_STYLES,
     QDRANT_URL,
+    build_meta_artifact_point_id,
     httpx,
 )
 
@@ -70,10 +74,15 @@ def consolidate_memories_for_user(user_id: str, config: dict) -> dict:
         count_resp = httpx.post(
             f"{QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}/points/count",
             json={
-                "filter": {"must": [
-                    {"key": "user_id",          "match": {"value": user_id}},
-                    {"key": "memory_importance", "match": {"value": 1}}
-                ]},
+                "filter": {
+                    "must": [
+                        {"key": "user_id",          "match": {"value": user_id}},
+                        {"key": "memory_importance", "match": {"value": 1}}
+                    ],
+                    "must_not": [
+                        {"key": "artifact_name", "match": {"value": META_ARTIFACT_WRITING_STYLES}}
+                    ],
+                },
                 "exact": True
             }, timeout=10
         )
@@ -86,10 +95,15 @@ def consolidate_memories_for_user(user_id: str, config: dict) -> dict:
         scroll_resp = httpx.post(
             f"{QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}/points/scroll",
             json={
-                "filter": {"must": [
-                    {"key": "user_id",          "match": {"value": user_id}},
-                    {"key": "memory_importance", "match": {"value": 1}}
-                ]},
+                "filter": {
+                    "must": [
+                        {"key": "user_id",          "match": {"value": user_id}},
+                        {"key": "memory_importance", "match": {"value": 1}}
+                    ],
+                    "must_not": [
+                        {"key": "artifact_name", "match": {"value": META_ARTIFACT_WRITING_STYLES}}
+                    ],
+                },
                 "limit": 200,
                 "with_payload": True,
                 "with_vector": True    # Clé REST Qdrant (singulier) : zéro appel embedding
@@ -108,10 +122,15 @@ def consolidate_memories_for_user(user_id: str, config: dict) -> dict:
         for p in points:
             if p["id"] in assigned or not p.get("vector"):
                 continue
+            p_art = (p.get("payload") or {}).get("artifact_name")
+            if p_art == META_ARTIFACT_WRITING_STYLES:
+                continue
             cluster = [p]
             assigned.add(p["id"])
             for q in points:
                 if q["id"] in assigned or not q.get("vector"):
+                    continue
+                if (q.get("payload") or {}).get("artifact_name") != p_art:
                     continue
                 if _cosine_sim(p["vector"], q["vector"]) >= sim_threshold:
                     cluster.append(q)
@@ -137,8 +156,13 @@ def consolidate_memories_for_user(user_id: str, config: dict) -> dict:
             a_names = [pt["payload"].get("artifact_name") for pt in cluster if pt.get("payload") and pt["payload"].get("artifact_name")]
             major_artifact = Counter(a_names).most_common(1)[0][0] if a_names else None
             
-            new_memory_id = f"consolidated_{uuid.uuid4().hex[:8]}"
-            new_id        = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{user_id}_{new_memory_id}"))
+            prefix = META_ARTIFACT_DEFAULT_PREFIXES.get(major_artifact or "", "consolidated")
+            new_memory_id = (
+                f"{prefix}_consolidated_{uuid.uuid4().hex[:8]}"
+                if prefix != "consolidated"
+                else f"consolidated_{uuid.uuid4().hex[:8]}"
+            )
+            new_id = build_meta_artifact_point_id(user_id, new_memory_id)
 
             payload_data = {
                 "user_id":           user_id,

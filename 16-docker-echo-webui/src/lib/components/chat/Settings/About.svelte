@@ -68,7 +68,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.`;
 	</h2>
 
 	<div class="flex-1 min-h-0 overflow-y-auto scrollbar-hover pr-1.5">
-		<UserSettingSection title="Versions" first>
+		<UserSettingSection title={$i18n.t('echo.about.versions_title')} first>
 			<UserSettingRow label="ECHO Framework">
 				<span class="text-xs text-gray-700 dark:text-gray-200 font-mono">
 					v{$config?.echo_version ?? WEBUI_VERSION}
@@ -81,43 +81,41 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.`;
 				</div>
 			</UserSettingRow>
 
-			<UserSettingRow label="Import de fichiers">
+			<UserSettingRow label={$i18n.t('echo.about.file_import_label')}>
 				<span class="text-xs text-gray-700 dark:text-gray-200 font-mono">
-					4 Go max (flux zéro-RAM ECHO)
+					{$i18n.t('echo.about.file_import_limit')}
 				</span>
 			</UserSettingRow>
 		</UserSettingSection>
 
-		<UserSettingSection title="Licences & Attributions">
+		<UserSettingSection title={$i18n.t('echo.about.licenses_title')}>
 			<div class="flex flex-col gap-3 text-xs text-gray-600 dark:text-gray-400">
 				<div>
 					<div class="font-medium text-gray-800 dark:text-gray-200">
 						ECHO Framework / ECHO-UI
 					</div>
 					<div>
-						Apache License 2.0 — Copyright © 2025-2026 Wilfried BARNAVON (attributions dans NOTICE)
+						{$i18n.t('echo.about.echo_license_notice')}
 					</div>
 				</div>
 
 				<div>
 					<div class="font-medium text-gray-800 dark:text-gray-200">
-						Fondation UI forkée depuis Open WebUI v0.13.2
+						{$i18n.t('echo.about.owui_foundation')}
 					</div>
 					<div>
 						Open WebUI License — Copyright © 2023- Open WebUI Inc. [Created by Timothy Jaeryang
 						Baek] — All rights reserved.
 					</div>
 					<div class="mt-0.5 text-gray-500 dark:text-gray-500">
-						Conformément à la Clause 4 de la Open WebUI License, l'adaptation de l'identité
-						visuelle est autorisée pour les déploiements n'excédant pas 50 utilisateurs finaux sur
-						toute période glissante de 30 jours (voir LICENSE_HISTORY pour les licences amont antérieures). Toute suppression du plafond de 50 utilisateurs en conservant ECHO-UI requiert un accord officiel préalable avec Open WebUI Inc.
+						{$i18n.t('echo.about.owui_clause4_notice')}
 					</div>
 
 					<details class="mt-1.5">
 						<summary
 							class="cursor-pointer select-none text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200"
 						>
-							Afficher le texte intégral de la Open WebUI License
+							{$i18n.t('echo.about.show_full_license')}
 						</summary>
 						<pre
 							class="mt-2 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg border border-gray-200 bg-gray-50 p-2.5 text-[11px] leading-relaxed text-gray-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-gray-300">{openWebUiLicenseText}</pre>

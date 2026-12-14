@@ -1,6 +1,8 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Markdown from '$lib/components/chat/Messages/Markdown.svelte';
@@ -13,6 +15,8 @@
 	import { echoActiveChannelStates, echoPartnerWhispers } from '$lib/stores/echo';
 
 	export let chatId: string = '';
+
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	let mounted = false;
 	let loadedChatId = '';
@@ -164,7 +168,7 @@
 			''
 		).trim();
 		if (!textToPublish) {
-			toast.error('Le message à publier est vide.');
+			toast.error($i18n.t('echo.channels.partner_empty_message'));
 			return;
 		}
 		actionBusy = true;
@@ -178,7 +182,7 @@
 			editingProposal = false;
 			proposalDraft = '';
 		} catch (err: any) {
-			toast.error(err?.message || 'Impossible de publier le message dans le canal.');
+			toast.error(err?.message || $i18n.t('echo.channels.partner_publish_error'));
 		} finally {
 			actionBusy = false;
 		}
@@ -197,7 +201,7 @@
 			clearWhisperLocal(normalizedChatId);
 			editingProposal = false;
 		} catch (err: any) {
-			toast.error(err?.message || 'Impossible d’ignorer cette proposition.');
+			toast.error(err?.message || $i18n.t('echo.channels.partner_dismiss_error'));
 		} finally {
 			actionBusy = false;
 		}
@@ -254,7 +258,7 @@
 				await scrollDrawerToBottom();
 			}
 		} catch (err: any) {
-			toast.error(err?.message || `Impossible de joindre Écho #${echoNumber}.`);
+			toast.error(err?.message || $i18n.t('echo.channels.partner_unreachable', { num: echoNumber }));
 		} finally {
 			replyBusy = false;
 		}
@@ -282,7 +286,7 @@
 			await loadPartnerState(normalizedChatId);
 		} catch (err: any) {
 			if (!replyInput) replyInput = hintText;
-			toast.error(err?.message || 'Impossible de rédiger le brouillon.');
+			toast.error(err?.message || $i18n.t('echo.channels.partner_draft_error'));
 		} finally {
 			draftBusy = false;
 		}
@@ -309,13 +313,13 @@
 						<div class="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
 							<span>✨ Écho #{echoNumber}</span>
 							<span class="font-normal text-amber-700/90 dark:text-amber-300/90">
-								— Je voudrais dire :
+								— {$i18n.t('echo.channels.whisper_want_to_say')}
 							</span>
 						</div>
 						<span
 							class="px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-amber-500/15 text-amber-800 dark:text-amber-300"
 						>
-							Chuchotement privé
+							{$i18n.t('echo.channels.whisper_private_badge')}
 						</span>
 					</div>
 
@@ -358,7 +362,7 @@
 							{:else}
 								<span>✅</span>
 							{/if}
-							<span>Oui (Publier)</span>
+							<span>{$i18n.t('echo.channels.whisper_publish_btn')}</span>
 						</button>
 
 						<button
@@ -368,7 +372,7 @@
 							on:click={handleDismiss}
 						>
 							<span>❌</span>
-							<span>Non</span>
+							<span>{$i18n.t('echo.common.no')}</span>
 						</button>
 
 						<button
@@ -378,7 +382,7 @@
 							on:click={toggleEditProposal}
 						>
 							<span>✏️</span>
-							<span>{editingProposal ? 'Aperçu' : 'Ajuster'}</span>
+							<span>{editingProposal ? $i18n.t('echo.channels.whisper_preview') : $i18n.t('echo.channels.whisper_adjust')}</span>
 						</button>
 
 						<button
@@ -387,7 +391,7 @@
 							on:click={openPrivateDrawer}
 						>
 							<span>💬</span>
-							<span>Répondre à Écho #{echoNumber}...</span>
+							<span>{$i18n.t('echo.channels.whisper_reply_to', { num: echoNumber })}</span>
 						</button>
 					</div>
 				</div>
@@ -402,8 +406,8 @@
 						<span>✨</span>
 						<span>
 							{drawerOpen
-								? `Masquer le tiroir privé Écho #${echoNumber}`
-								: `Tiroir privé Écho #${echoNumber}`}
+								? $i18n.t('echo.channels.drawer_hide', { num: echoNumber })
+								: $i18n.t('echo.channels.drawer_show', { num: echoNumber })}
 						</span>
 						{#if visiblePartnerMessages.length > 0}
 							<span
@@ -426,18 +430,18 @@
 					>
 						<div
 							class="min-w-0 flex-1 flex items-center gap-1.5 font-semibold text-gray-800 dark:text-gray-200"
-							title={`Dialogue privé avec Écho #${echoNumber} (Invisible aux autres membres)`}
+							title={$i18n.t('echo.channels.drawer_title_attr', { num: echoNumber })}
 						>
-							<span class="truncate">✨ Dialogue privé avec Écho #{echoNumber}</span>
+							<span class="truncate">{$i18n.t('echo.channels.drawer_header', { num: echoNumber })}</span>
 							<span class="hidden sm:inline shrink-0 text-[10px] font-normal text-gray-500 dark:text-gray-400">
-								(Invisible aux autres membres)
+								{$i18n.t('echo.channels.drawer_invisible_hint')}
 							</span>
 						</div>
 						<button
 							type="button"
 							class="shrink-0 inline-flex items-center justify-center size-7 max-md:size-9 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-200/60 dark:hover:bg-gray-800/60 transition"
 							on:click={() => (drawerOpen = false)}
-							aria-label="Fermer le tiroir privé"
+							aria-label={$i18n.t('echo.channels.drawer_close_aria')}
 						>
 							×
 						</button>
@@ -450,11 +454,11 @@
 						{#if loadingPartner && visiblePartnerMessages.length === 0}
 							<div class="flex items-center justify-center gap-2 py-4 text-gray-400">
 								<Spinner className="size-4" />
-								<span>Chargement de l’historique privé...</span>
+								<span>{$i18n.t('echo.channels.drawer_loading_history')}</span>
 							</div>
 						{:else if visiblePartnerMessages.length === 0}
 							<div class="py-3 text-center text-gray-400 text-[11px]">
-								Posez une question en privé à Écho #{echoNumber} ou cliquez sur « Réponds pour moi » pour qu'il rédige une intervention pour le canal.
+								{$i18n.t('echo.channels.drawer_empty_hint', { num: echoNumber })}
 							</div>
 						{:else}
 							{#each visiblePartnerMessages as msg (msg.id)}
@@ -464,7 +468,7 @@
 										<span
 											class="px-2 py-0.5 rounded-full bg-gray-100/80 dark:bg-gray-800/70 text-[10px] text-gray-500 dark:text-gray-400 italic"
 										>
-											{msg.meta?.display_label || 'Action partenaire'}
+											{msg.meta?.display_label || $i18n.t('echo.channels.partner_action_fallback')}
 										</span>
 									</div>
 								{:else}
@@ -475,7 +479,7 @@
 												: 'bg-white dark:bg-gray-850 border border-gray-200 dark:border-gray-800 text-gray-800 dark:text-gray-100'}"
 										>
 											<div class="text-[10px] font-semibold opacity-75 mb-0.5">
-												{isUserMsg ? 'Vous' : `Écho #${echoNumber}`}
+												{isUserMsg ? $i18n.t('echo.channels.sender_you') : `Écho #${echoNumber}`}
 											</div>
 											{#if isUserMsg}
 												<div class="whitespace-pre-wrap">{msg.content}</div>
@@ -484,8 +488,8 @@
 													id={msg.id}
 													content={extractVisibleAssistantText(msg) ||
 														(msg.error
-															? '❌ Erreur lors de la génération.'
-															: '(Aucune réponse générée)')}
+															? $i18n.t('echo.channels.partner_gen_error')
+															: $i18n.t('echo.channels.partner_no_response'))}
 													done={true}
 													allowHtml={false}
 													allowRemoteContent={false}
@@ -499,7 +503,7 @@
 						{#if replyBusy}
 							<div class="flex items-center gap-1.5 text-[11px] text-gray-400">
 								<Spinner className="size-3.5" />
-								<span>Écho #{echoNumber} réfléchit...</span>
+								<span>{$i18n.t('echo.channels.partner_thinking', { num: echoNumber })}</span>
 							</div>
 						{/if}
 					</div>
@@ -511,7 +515,7 @@
 						<input
 							type="text"
 							bind:value={replyInput}
-							placeholder={`Écrire en privé à Écho #${echoNumber}...`}
+							placeholder={$i18n.t('echo.channels.drawer_input_placeholder', { num: echoNumber })}
 							class="min-w-0 flex-1 basis-full sm:basis-auto px-3 py-1.5 max-md:text-base max-md:py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-850 text-xs text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500/50"
 							disabled={replyBusy || draftBusy}
 						/>
@@ -520,13 +524,13 @@
 							class="inline-flex items-center justify-center shrink-0 whitespace-nowrap flex-1 sm:flex-none px-3 py-1.5 max-md:py-2 max-md:min-h-9 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold disabled:opacity-50 transition"
 							disabled={replyBusy || draftBusy || !replyInput.trim()}
 						>
-							Envoyer
+							{$i18n.t('echo.channels.send_btn')}
 						</button>
 						<button
 							type="button"
 							class="inline-flex items-center justify-center shrink-0 whitespace-nowrap flex-1 sm:flex-none gap-1 px-3 py-1.5 max-md:py-2 max-md:min-h-9 rounded-xl border border-amber-500/40 bg-amber-50/80 dark:bg-amber-950/30 hover:bg-amber-100/70 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 font-semibold disabled:opacity-50 transition"
 							disabled={replyBusy || actionBusy || draftBusy}
-							title="Écho rédige une intervention pour le canal (la zone de saisie sert de consigne facultative). Vous validez avant publication."
+							title={$i18n.t('echo.channels.draft_btn_title')}
 							on:click={handleDraft}
 						>
 							{#if draftBusy}
@@ -534,7 +538,7 @@
 							{:else}
 								<span>✍️</span>
 							{/if}
-							<span>Réponds pour moi</span>
+							<span>{$i18n.t('echo.channels.draft_btn')}</span>
 						</button>
 					</form>
 				</div>

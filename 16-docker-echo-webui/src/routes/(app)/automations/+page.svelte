@@ -238,7 +238,7 @@
 		const target = automation.data.target;
 		if (target?.type === 'channel') {
 			if (automation.target_chat_exists === false) {
-				return $i18n.t('Target channel deleted');
+				return $i18n.t('echo.automation.target_channel_deleted');
 			}
 			const channel = ($echoChannelsList ?? []).find((c) => c.channel_id === target.channel_id);
 			const title = automation.target_chat_title || channel?.title;
@@ -246,13 +246,13 @@
 		}
 		if (target?.type === 'existing_chat') {
 			return automation.target_chat_exists === false
-				? $i18n.t('Target chat deleted')
-				: automation.target_chat_title || $i18n.t('Existing chat');
+				? $i18n.t('echo.automation.target_chat_deleted')
+				: automation.target_chat_title || $i18n.t('echo.automation.existing_chat');
 		}
 		if (target?.type === 'persistent_chat') {
 			return automation.target_chat_title
-				? `${$i18n.t('Dedicated chat')}: ${automation.target_chat_title}`
-				: $i18n.t('Dedicated chat');
+				? `${$i18n.t('echo.automation.dedicated_chat')}: ${automation.target_chat_title}`
+				: $i18n.t('echo.automation.dedicated_chat');
 		}
 		return automation.folder_id ? $i18n.t('Folder') : $i18n.t('New chat');
 	};
@@ -325,7 +325,7 @@
 				if (!existingChat) {
 					isActive = false;
 					toast.warning(
-						`${automation.name || $i18n.t('Automation')}: ${$i18n.t('Target chat deleted')}`
+						`${automation.name || $i18n.t('Automation')}: ${$i18n.t('echo.automation.target_chat_deleted')}`
 					);
 				}
 			} else if (data?.target?.type === 'channel') {
@@ -340,7 +340,7 @@
 				) {
 					isActive = false;
 					toast.warning(
-						`${automation.name || $i18n.t('Automation')}: ${$i18n.t('Target channel deleted')}`
+						`${automation.name || $i18n.t('Automation')}: ${$i18n.t('echo.automation.target_channel_deleted')}`
 					);
 				}
 			}

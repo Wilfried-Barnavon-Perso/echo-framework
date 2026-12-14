@@ -3,16 +3,16 @@
 """
 title: ECHO Session GC
 author: ECHO Framework
-version: 6.35.5.1
+version: 6.40.1.1
 description: Purge des branches mortes, filtrage RAG par branche active et provenance des productions (stdlib-only).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.40.1.1: Purge transactionnelle de standalone_tasks dans purge_dead_set et nettoyage best-effort de chat.tasks dans gc_session_db.
 # 6.35.5.1: Priorité SSoT chat_message et tolérance chat.chat NULL/squelette dans load_owui_live_message_ids et load_owui_live_parent_map.
 # 6.21.12.1: Élagage des bornes context_checkpoint via prune_checkpoint_payload(dead_msg_ids) sous SAVEPOINT echo_purge_dead dans purge_dead_set.
 # 6.18.23.1: Ajout de load_owui_live_parent_map et sync_shadow_parent_ids dans gc_session_db pour resynchroniser les parent_id lors des re-parentages Open WebUI.
 # 5.237.20.2: Auto-migration ensure_db en amont de gc_session_db (hors dry_run) pour la maintenance nocturne admin-manager.
-# 5.237.20.1: Simplification de compute_dead_set et purge_dead_set sur le schéma v2 (message_shadows, call_bridge, rag_index_state).
 
 import argparse
 from dataclasses import dataclass
@@ -358,6 +358,7 @@ def purge_dead_set(
         "message_shadows": 0,
         "rag_index_state": 0,
         "call_bridge": 0,
+        "standalone_tasks": 0,
     }
     if dead.is_empty:
         return counts
@@ -390,6 +391,22 @@ def purge_dead_set(
                         "UPDATE echo_settings SET value = ? WHERE key = 'context_checkpoint'",
                         (new_ckpt_val,),
                     )
+
+        st_cur = session_conn.execute(
+            "SELECT value FROM echo_settings WHERE key = 'standalone_tasks'"
+        )
+        st_row = st_cur.fetchone()
+        if st_row is not None and st_row[0]:
+            try:
+                st_data = json.loads(st_row[0])
+                st_msg_id = st_data.get("message_id") if isinstance(st_data, dict) else None
+                if st_msg_id and st_msg_id in dead.message_ids:
+                    session_conn.execute(
+                        "DELETE FROM echo_settings WHERE key = 'standalone_tasks'"
+                    )
+                    counts["standalone_tasks"] = 1
+            except Exception:
+                pass
 
         if dry_run:
             session_conn.execute("ROLLBACK TO SAVEPOINT echo_purge_dead")
@@ -518,7 +535,21 @@ def gc_session_db(
                 "rag_seeds": [],
             }
 
+        exec_plan_dead = False
+        if not dry_run and dead.message_ids:
+            try:
+                plan_rows = conn.execute(
+                    "SELECT message_id FROM echo_resources "
+                    "WHERE resource_type = 'plan' AND status = 'executing' "
+                    "AND message_id IS NOT NULL"
+                ).fetchall()
+                exec_plan_dead = any(r[0] in dead.message_ids for r in plan_rows)
+            except Exception:
+                exec_plan_dead = False
+
         counts = purge_dead_set(conn, dead, dry_run=dry_run)
+        if not dry_run and (counts.get("standalone_tasks") or exec_plan_dead):
+            _clear_webui_chat_tasks_best_effort(webui_conn, chat_id)
         return {
             "chat_id": chat_id,
             "status": "purged",
@@ -539,6 +570,49 @@ def gc_session_db(
         raise
     finally:
         conn.close()
+
+
+def _clear_webui_chat_tasks_best_effort(
+    webui_conn: Optional[sqlite3.Connection],
+    chat_id: str,
+) -> None:
+    """Vide chat.tasks dans webui.db de façon non bloquante (supporte connexion RO)."""
+    if not chat_id:
+        return
+    try:
+        if webui_conn is not None:
+            cols = {
+                r[1] for r in webui_conn.execute("PRAGMA table_info(chat)").fetchall()
+            }
+            if "tasks" in cols:
+                try:
+                    webui_conn.execute(
+                        "UPDATE chat SET tasks = '[]' WHERE id = ?",
+                        (chat_id,),
+                    )
+                    webui_conn.commit()
+                    return
+                except sqlite3.OperationalError:
+                    db_rows = webui_conn.execute("PRAGMA database_list").fetchall()
+                    db_file = next(
+                        (r[2] for r in db_rows if len(r) >= 3 and r[1] == "main" and r[2]),
+                        None,
+                    )
+                    if db_file:
+                        import echo_tasks
+
+                        echo_tasks.sync_chat_tasks_db_sync(chat_id, [], webui_db_path=db_file)
+                        return
+            else:
+                return
+    except Exception:
+        pass
+    try:
+        import echo_tasks
+
+        echo_tasks.sync_chat_tasks_db_sync(chat_id, [])
+    except Exception:
+        pass
 
 
 def gc_all(

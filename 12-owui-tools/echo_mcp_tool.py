@@ -3,16 +3,16 @@
 """
 title: ECHO Universal MCP Tool
 author: ECHO
-version: 6.31.0.1
+version: 6.43.14.1
 description: Outil universel d'interrogation et d'exécution sur l'infrastructure MCP via routage dynamique.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.14.1: Bascule des appels internes echo-mcp-broker sur get_internal_http_client() avec timeouts explicites.
+# 6.43.4.1: Support universel echo-file://, echo-file-b64:// et echo-file-text:// dans call_mcp_function via POST /stage_file.  # noqa: E501
+# 6.43.3.1: Propagation de setup_guide dans _build_error_dict vers tool_advisor.
+# 6.37.0.1: Internationalisation echo_i18n des statuts list_mcp_functions, call_mcp_function et upload_file_to_drive.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et _wrap_mcp_error avec error_code sur les 3 outils MCP.
-# 6.26.8.1: En-tête Accept StreamableHTTP + déballage JSON-RPC 2.0 sur /mcp et désactivation du fallback compte unique sur stdio_mcp/remote_mcp hors 'default'.  # noqa: E501
-# 6.26.7.1: Garde explicite anti-ambiguïté multi-comptes dans _fetch_credentials (refus LIMIT 1 silencieux si >1 comptes sans account_id).  # noqa: E501
-# 6.26.5.1: Ajout _get_service_schema, FALLBACK_NATIVE_TOOLS, filtrage allowed_tool_names et garde native_tools.
-# 6.11.0.1: Ajout de upload_file_to_drive (streaming 256 KiB vers /upload_drive, resolve_user_exportable_file_path) et user_required_instructions.
 import os
 import sys
 import json
@@ -24,8 +24,19 @@ from typing import Any, AsyncIterator, Literal, Optional
 from pydantic import BaseModel
 
 sys.path.append("/app/backend/echo_libs")
+from echo_constants import (  # noqa: E402
+    MCP_FILE_REF_PREFIX_B64,
+    MCP_FILE_REF_PREFIX_PATH,
+    MCP_FILE_REF_PREFIX_TEXT,
+    MCP_INLINE_MAX_FILE_BYTES,
+    MCP_STAGE_CHUNK_BYTES,
+    MCP_STAGE_MAX_FILE_BYTES,
+    MCP_STAGE_TICKET_PREFIX,
+)
 from echo_core import echo_tool, wrap_tool_output  # noqa: E402
 from echo_events import EchoEvents  # noqa: E402
+from echo_http import get_internal_http_client  # noqa: E402
+import echo_i18n  # noqa: E402
 from echo_paths import extract_clean_filename, resolve_user_exportable_file_path  # noqa: E402
 
 FALLBACK_NATIVE_TOOLS: dict[str, list[str]] = {
@@ -45,17 +56,18 @@ class Tools:
         self.mcp_native_url = "http://echo-mcp-broker:8000/mcp"
         self.proxy_url = "http://echo-mcp-broker:8000/proxy_mcp"
         self.upload_drive_url = "http://echo-mcp-broker:8000/upload_drive"
+        self.stage_file_url = "http://echo-mcp-broker:8000/stage_file"
 
     async def _get_service_schema(self, service: str) -> dict:
         """Récupère dynamiquement le schéma de routage d'un serveur MCP."""
         try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.get(self.schemas_url, timeout=2.0)
-                schemas = resp.json()
-                if isinstance(schemas, dict):
-                    entry = schemas.get(service)
-                    if isinstance(entry, dict) and entry:
-                        return entry
+            client = get_internal_http_client()
+            resp = await client.get(self.schemas_url, timeout=2.0)
+            schemas = resp.json()
+            if isinstance(schemas, dict):
+                entry = schemas.get(service)
+                if isinstance(entry, dict) and entry:
+                    return entry
         except Exception:
             pass
         if service in FALLBACK_NATIVE_TOOLS:
@@ -265,6 +277,8 @@ class Tools:
         }
         if isinstance(data, dict) and data.get("user_required_instructions"):
             err_out["user_required_instructions"] = data["user_required_instructions"]
+        if isinstance(data, dict) and data.get("setup_guide"):
+            err_out["setup_guide"] = data["setup_guide"]
         return err_out
 
     @staticmethod
@@ -274,6 +288,164 @@ class Tools:
         status_meta["status"] = "error"
         status_meta.setdefault("error_code", default_code)
         return wrap_tool_output(text=f"❌ {msg}", status=status_meta)
+
+    async def _cleanup_staged_tickets(self, user_id: str, tickets: list[str]) -> None:
+        if not tickets:
+            return
+        client = get_internal_http_client()
+        for ticket_id in tickets:
+            if not ticket_id:
+                continue
+            try:
+                await client.delete(
+                    f"{self.stage_file_url}/{ticket_id}",
+                    headers={"x-openwebui-user-id": str(user_id)},
+                    timeout=httpx.Timeout(10.0, connect=5.0),
+                )
+            except Exception:
+                pass
+
+    async def _prepare_staged_arguments(
+        self,
+        user_id: str,
+        chat_id: str,
+        arguments: dict,
+        category: Optional[str],
+    ) -> tuple[dict, list[str], Optional[dict]]:
+        def _parse_file_ref(val: str) -> Optional[tuple[str, str]]:
+            if val.startswith(MCP_FILE_REF_PREFIX_PATH):
+                return "path", val[len(MCP_FILE_REF_PREFIX_PATH):]
+            if val.startswith(MCP_FILE_REF_PREFIX_B64):
+                return "b64", val[len(MCP_FILE_REF_PREFIX_B64):]
+            if val.startswith(MCP_FILE_REF_PREFIX_TEXT):
+                return "text", val[len(MCP_FILE_REF_PREFIX_TEXT):]
+            return None
+
+        refs: list[tuple[str, str]] = []
+        seen_refs: set[tuple[str, str]] = set()
+
+        def _collect_file_refs(node: Any) -> None:
+            if isinstance(node, dict):
+                for v in node.values():
+                    _collect_file_refs(v)
+            elif isinstance(node, list):
+                for item in node:
+                    _collect_file_refs(item)
+            elif isinstance(node, str):
+                parsed = _parse_file_ref(node)
+                if parsed is not None and parsed not in seen_refs:
+                    seen_refs.add(parsed)
+                    refs.append(parsed)
+
+        _collect_file_refs(arguments)
+        if not refs:
+            return arguments, [], None
+
+        if category == "mcp_native":
+            msg = "Le staging de fichiers (echo-file://) n'est pas supporté pour les serveurs MCP natifs."
+            return arguments, [], {
+                "status": "error",
+                "error_code": "file_staging_unsupported",
+                "error": msg,
+                "message": msg,
+            }
+
+        ref_map: dict[tuple[str, str], str] = {}
+        created_tickets: list[str] = []
+
+        async def _fail(code: str, msg: str) -> tuple[dict, list[str], dict]:
+            await self._cleanup_staged_tickets(user_id, created_tickets)
+            return arguments, [], {
+                "status": "error",
+                "error_code": code,
+                "error": msg,
+                "message": msg,
+            }
+
+        client = get_internal_http_client()
+        for mode, raw_ref in refs:
+            if mode == "path" and category == "mcp_remote":
+                return await _fail(
+                    "file_staging_unsupported_for_remote",
+                    "Le passage par chemin local (echo-file://) n'est pas supporté pour un serveur MCP distant. "
+                    "Utiliser echo-file-b64:// ou echo-file-text://.",
+                )
+
+            local_path = resolve_user_exportable_file_path(
+                user_id=user_id, chat_id=chat_id, target=raw_ref
+            )
+            if not local_path:
+                return await _fail(
+                    "file_not_found",
+                    f"Fichier introuvable ou inaccessible pour la référence : {raw_ref}",
+                )
+
+            try:
+                total_size = os.path.getsize(local_path)
+            except OSError as size_err:
+                return await _fail("file_not_found", f"Impossible de lire la taille du fichier : {size_err}")
+
+            if mode in ("b64", "text") and total_size > MCP_INLINE_MAX_FILE_BYTES:
+                return await _fail(
+                    "file_too_large_inline",
+                    f"Fichier trop volumineux pour {mode} ({total_size} > {MCP_INLINE_MAX_FILE_BYTES} octets).",
+                )
+            if mode == "path" and total_size > MCP_STAGE_MAX_FILE_BYTES:
+                return await _fail(
+                    "file_too_large",
+                    f"Fichier trop volumineux pour le staging ({total_size} > {MCP_STAGE_MAX_FILE_BYTES} octets).",
+                )
+
+            clean_name = extract_clean_filename(local_path) or os.path.basename(local_path)
+            meta_b64 = base64.b64encode(
+                json.dumps(
+                    {"user_id": user_id, "filename": clean_name, "total_size": total_size},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+            ).decode("ascii")
+
+            try:
+                resp = await client.post(
+                    self.stage_file_url,
+                    headers={
+                        "x-openwebui-user-id": str(user_id),
+                        "x-echo-stage-meta": meta_b64,
+                        "Content-Type": "application/octet-stream",
+                        "Content-Length": str(total_size),
+                    },
+                    content=self._iter_local_file_chunks(local_path),
+                    timeout=httpx.Timeout(600.0, connect=10.0),
+                )
+                try:
+                    data = resp.json()
+                except Exception:
+                    data = {"message": resp.text or f"HTTP {resp.status_code}"}
+                ticket = str(data.get("ticket") or "").strip() if isinstance(data, dict) else ""
+                if resp.status_code >= 400 or not ticket:
+                    err_msg = (
+                        str(data.get("message") or data.get("error") or f"HTTP {resp.status_code}")
+                        if isinstance(data, dict)
+                        else f"HTTP {resp.status_code}"
+                    )
+                    return await _fail("file_staging_error", err_msg)
+            except Exception as exc:
+                return await _fail("file_staging_error", str(exc))
+
+            created_tickets.append(ticket)
+            ref_map[(mode, raw_ref)] = f"{MCP_STAGE_TICKET_PREFIX}{mode}:{ticket}"
+
+        def _rewrite_node(node: Any) -> Any:
+            if isinstance(node, dict):
+                return {k: _rewrite_node(v) for k, v in node.items()}
+            if isinstance(node, list):
+                return [_rewrite_node(item) for item in node]
+            if isinstance(node, str):
+                parsed = _parse_file_ref(node)
+                if parsed is not None:
+                    return ref_map[parsed]
+            return node
+
+        return _rewrite_node(arguments), created_tickets, None
 
     async def _execute_broker_rpc(
         self,
@@ -285,96 +457,99 @@ class Tools:
         rpc: dict,
         timeout_sec: float,
         category: Optional[str] = None,
+        stage_tickets: Optional[list[str]] = None,
     ) -> tuple[dict, str]:
         if category is None:
             category = await self._get_category(service)
         timeout = httpx.Timeout(timeout_sec, connect=10.0)
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            if category == "mcp_native":
-                b64_creds = (
-                    base64.b64encode(credentials.encode("utf-8")).decode("ascii")
-                    if credentials
-                    else ""
-                )
-                headers = {
-                    "Accept": "application/json, text/event-stream",
-                    "x-openwebui-user-id": str(user_id),
-                    "x-openwebui-chat-id": chat_id,
-                    "x-echo-credentials": b64_creds,
-                }
-                resp = await client.post(self.mcp_native_url, json=rpc, headers=headers)
-                data: Any = None
-                try:
-                    data = resp.json()
-                except Exception:
-                    content_type = (resp.headers.get("content-type") or "").lower()
-                    if "text/event-stream" in content_type or "data:" in resp.text:
-                        for line in resp.text.splitlines():
-                            stripped_line = line.strip()
-                            if stripped_line.startswith("data:"):
-                                payload_str = stripped_line[5:].strip()
-                                if payload_str:
-                                    try:
-                                        data = json.loads(payload_str)
-                                        break
-                                    except Exception:
-                                        pass
-                    if data is None:
-                        data = {
-                            "status": "error",
-                            "message": resp.text or f"HTTP {resp.status_code}",
-                        }
-                if isinstance(data, dict) and data.get("jsonrpc") == "2.0":
-                    if data.get("error") is not None:
-                        err_obj = data["error"]
-                        err_msg = (
-                            err_obj.get("message")
-                            if isinstance(err_obj, dict)
-                            else str(err_obj)
-                        )
-                        data = {
-                            "status": "error",
-                            "error": err_msg,
-                            "message": err_msg,
-                            "jsonrpc_error": err_obj,
-                        }
-                    elif isinstance(data.get("result"), dict):
-                        data = data["result"]
-                is_err = (
-                    resp.status_code >= 400
-                    or (isinstance(data, dict) and (
-                        data.get("status") == "error"
-                        or data.get("isError") is True
-                        or "error" in data
-                    ))
-                )
-                status_val = "error" if is_err else "success"
-            else:
-                payload = {
-                    "user_id": user_id,
-                    "chat_id": chat_id,
-                    "service": service,
-                    "account_id": account_id,
-                    "credentials": credentials,
-                    "rpc_request": rpc,
-                }
-                resp = await client.post(self.proxy_url, json=payload)
-                try:
-                    data = resp.json()
-                except Exception:
-                    data = {"status": "error", "message": resp.text or f"HTTP {resp.status_code}"}
-                is_err = (
-                    resp.status_code >= 400
-                    or (isinstance(data, dict) and (
-                        data.get("status") == "error"
-                        or data.get("isError") is True
-                        or (
-                            isinstance(data.get("structuredContent"), dict)
-                            and data["structuredContent"].get("status") == "error"
-                        )
-                    ))
-                )
-                status_val = "error" if is_err else "success"
+        client = get_internal_http_client()
+        if category == "mcp_native":
+            b64_creds = (
+                base64.b64encode(credentials.encode("utf-8")).decode("ascii")
+                if credentials
+                else ""
+            )
+            headers = {
+                "Accept": "application/json, text/event-stream",
+                "x-openwebui-user-id": str(user_id),
+                "x-openwebui-chat-id": chat_id,
+                "x-echo-credentials": b64_creds,
+            }
+            resp = await client.post(self.mcp_native_url, json=rpc, headers=headers, timeout=timeout)
+            data: Any = None
+            try:
+                data = resp.json()
+            except Exception:
+                content_type = (resp.headers.get("content-type") or "").lower()
+                if "text/event-stream" in content_type or "data:" in resp.text:
+                    for line in resp.text.splitlines():
+                        stripped_line = line.strip()
+                        if stripped_line.startswith("data:"):
+                            payload_str = stripped_line[5:].strip()
+                            if payload_str:
+                                try:
+                                    data = json.loads(payload_str)
+                                    break
+                                except Exception:
+                                    pass
+                if data is None:
+                    data = {
+                        "status": "error",
+                        "message": resp.text or f"HTTP {resp.status_code}",
+                    }
+            if isinstance(data, dict) and data.get("jsonrpc") == "2.0":
+                if data.get("error") is not None:
+                    err_obj = data["error"]
+                    err_msg = (
+                        err_obj.get("message")
+                        if isinstance(err_obj, dict)
+                        else str(err_obj)
+                    )
+                    data = {
+                        "status": "error",
+                        "error": err_msg,
+                        "message": err_msg,
+                        "jsonrpc_error": err_obj,
+                    }
+                elif isinstance(data.get("result"), dict):
+                    data = data["result"]
+            is_err = (
+                resp.status_code >= 400
+                or (isinstance(data, dict) and (
+                    data.get("status") == "error"
+                    or data.get("isError") is True
+                    or "error" in data
+                ))
+            )
+            status_val = "error" if is_err else "success"
+        else:
+            payload = {
+                "user_id": user_id,
+                "chat_id": chat_id,
+                "service": service,
+                "account_id": account_id,
+                "credentials": credentials,
+                "rpc_request": rpc,
+            }
+            if stage_tickets:
+                payload["stage_tickets"] = list(stage_tickets)
+            resp = await client.post(self.proxy_url, json=payload, timeout=timeout)
+            try:
+                data = resp.json()
+            except Exception:
+                data = {"status": "error", "message": resp.text or f"HTTP {resp.status_code}"}
+            is_err = (
+                resp.status_code >= 400
+                or (isinstance(data, dict) and (
+                    data.get("status") == "error"
+                    or data.get("isError") is True
+                    or (
+                        isinstance(data.get("structuredContent"), dict)
+                        and data["structuredContent"].get("status") == "error"
+                    )
+                ))
+            )
+            status_val = "error" if is_err else "success"
         return data, status_val
 
     @echo_tool
@@ -396,12 +571,28 @@ class Tools:
             )
 
         events = EchoEvents(__event_emitter__, __event_call__)
-        await events.status(f"🌐 Routage dynamique pour l'interrogation de '{service}'...")
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=__user__.get("id"),
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
+        await events.status(
+            echo_i18n.t(
+                "echo.tool.mcp.routing_query", lang, service=service
+            )
+        )
 
         chat_id = str((__metadata__ or {}).get("chat_id") or "")
         credentials, cred_err = self._fetch_credentials(__user__["id"], service, account_id)
         if cred_err is not None:
-            await events.status(f"⚠️ Accès à '{service}' : {cred_err['message'][:120]}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.access_warning",
+                    lang,
+                    service=service,
+                    message=cred_err["message"][:120],
+                ),
+                done=True,
+            )
             return self._wrap_mcp_error(cred_err, default_code="credentials_error")
         rpc = {"jsonrpc": "2.0", "method": "tools/list", "id": 1}
 
@@ -419,9 +610,22 @@ class Tools:
             )
             if status_val == "error":
                 err_dict = self._build_error_dict(service, "tools/list", data)
-                await events.status(f"⚠️ Accès à '{service}' : {err_dict['message'][:120]}", done=True)
+                await events.status(
+                    echo_i18n.t(
+                        "echo.tool.mcp.access_warning",
+                        lang,
+                        service=service,
+                        message=err_dict["message"][:120],
+                    ),
+                    done=True,
+                )
                 return self._wrap_mcp_error(err_dict, default_code="mcp_rpc_error")
-            await events.status(f"✅ Schémas récupérés pour '{service}'.", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.schemas_fetched", lang, service=service
+                ),
+                done=True,
+            )
             catalog_text = self._format_tools_catalog(
                 data,
                 query=query,
@@ -433,7 +637,15 @@ class Tools:
             )
         except Exception as e:
             err = self._format_transport_error(service, "tools/list", e)
-            await events.status(f"❌ Erreur sur '{service}' : {err['message']}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.service_error",
+                    lang,
+                    service=service,
+                    message=err["message"],
+                ),
+                done=True,
+            )
             return self._wrap_mcp_error(err, default_code="transport_error")
 
     @echo_tool
@@ -461,26 +673,46 @@ class Tools:
             )
 
         events = EchoEvents(__event_emitter__, __event_call__)
-        await events.status(f"⚙️ Exécution de la fonction '{function_name}' sur '{service}'...")
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=__user__.get("id"),
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
+        await events.status(
+            echo_i18n.t(
+                "echo.tool.mcp.executing_function",
+                lang,
+                function_name=function_name,
+                service=service,
+            )
+        )
 
         arguments = arguments or {}
         chat_id = str((__metadata__ or {}).get("chat_id") or "")
         credentials, cred_err = self._fetch_credentials(__user__["id"], service, account_id)
         if cred_err is not None:
-            await events.status(f"⚠️ Accès à '{service}' : {cred_err['message'][:120]}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.access_warning",
+                    lang,
+                    service=service,
+                    message=cred_err["message"][:120],
+                ),
+                done=True,
+            )
             return self._wrap_mcp_error(cred_err, default_code="credentials_error")
-        rpc = {
-            "jsonrpc": "2.0",
-            "method": "tools/call",
-            "params": {"name": function_name, "arguments": arguments},
-            "id": 1,
-        }
-
         schema = await self._get_service_schema(service)
         native_tools = schema.get("native_tools")
         if isinstance(native_tools, list) and native_tools and function_name not in native_tools:
             msg = f"Fonction '{function_name}' non exposée par '{service}'."
-            await events.status(f"⚠️ {msg}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.function_not_exposed_status",
+                    lang,
+                    function_name=function_name,
+                    service=service,
+                ),
+                done=True,
+            )
             return wrap_tool_output(
                 text=f"❌ {msg}",
                 status={
@@ -492,6 +724,23 @@ class Tools:
                 },
             )
 
+        arguments, staged_tickets, stage_err = await self._prepare_staged_arguments(
+            __user__["id"], chat_id, arguments, schema.get("category")
+        )
+        if stage_err is not None:
+            await events.status(stage_err["message"][:120], done=True)
+            return self._wrap_mcp_error(
+                stage_err,
+                default_code=stage_err.get("error_code", "file_staging_error"),
+            )
+
+        rpc = {
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": function_name, "arguments": arguments},
+            "id": 1,
+        }
+
         try:
             data, status_val = await self._execute_broker_rpc(
                 service=service,
@@ -502,26 +751,47 @@ class Tools:
                 rpc=rpc,
                 timeout_sec=90.0,
                 category=schema.get("category"),
+                stage_tickets=staged_tickets,
             )
             if status_val == "error":
                 err_dict = self._build_error_dict(service, function_name, data)
                 await events.status(
-                    f"⚠️ Erreur sur '{service}' ({function_name}) : {err_dict['message'][:120]}",
+                    echo_i18n.t(
+                        "echo.tool.mcp.function_error_status",
+                        lang,
+                        service=service,
+                        function_name=function_name,
+                        message=err_dict["message"][:120],
+                    ),
                     done=True,
                 )
                 return self._wrap_mcp_error(err_dict, default_code="mcp_rpc_error")
-            await events.status("✅ Exécution terminée.", done=True)
+            await events.status(
+                echo_i18n.t("echo.tool.mcp.execution_done", lang), done=True
+            )
             return wrap_tool_output(
                 text=json.dumps(self._compact_mcp_payload(data), ensure_ascii=False),
                 status={"status": "success", "service": service, "action": function_name},
             )
         except Exception as e:
+            if staged_tickets:
+                await self._cleanup_staged_tickets(__user__["id"], staged_tickets)
             err = self._format_transport_error(service, function_name, e)
-            await events.status(f"❌ Erreur sur '{service}' : {err['message']}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.service_error",
+                    lang,
+                    service=service,
+                    message=err["message"],
+                ),
+                done=True,
+            )
             return self._wrap_mcp_error(err, default_code="transport_error")
 
     @staticmethod
-    async def _iter_local_file_chunks(file_path: str, chunk_size: int = 262144) -> AsyncIterator[bytes]:
+    async def _iter_local_file_chunks(
+        file_path: str, chunk_size: int = MCP_STAGE_CHUNK_BYTES
+    ) -> AsyncIterator[bytes]:
         fh = await asyncio.to_thread(open, file_path, "rb")
         try:
             while True:
@@ -564,7 +834,13 @@ class Tools:
             )
 
         events = EchoEvents(__event_emitter__, __event_call__)
-        await events.status(f"☁️ Préparation de l'envoi vers '{service}'...")
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=uid,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
+        await events.status(
+            echo_i18n.t("echo.tool.mcp.preparing_upload", lang, service=service)
+        )
         chat_id = str((__metadata__ or {}).get("chat_id") or "")
 
         local_path = resolve_user_exportable_file_path(
@@ -575,7 +851,14 @@ class Tools:
         )
         if not local_path:
             msg = f"Fichier local introuvable ou non exportable : '{file_ref}'."
-            await events.status(f"⚠️ {msg}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.local_file_not_found",
+                    lang,
+                    file_ref=file_ref,
+                ),
+                done=True,
+            )
             return wrap_tool_output(
                 text=f"❌ {msg}",
                 status={
@@ -593,7 +876,15 @@ class Tools:
 
         credentials, cred_err = self._fetch_credentials(uid, service, account_id)
         if cred_err is not None:
-            await events.status(f"⚠️ Accès à '{service}' : {cred_err['message'][:120]}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.access_warning",
+                    lang,
+                    service=service,
+                    message=cred_err["message"][:120],
+                ),
+                done=True,
+            )
             return self._wrap_mcp_error(cred_err, default_code="credentials_error")
 
         meta_obj = {
@@ -623,12 +914,13 @@ class Tools:
             headers["x-echo-credentials"] = b64_creds
 
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=10.0)) as client:
-                resp = await client.post(
-                    self.upload_drive_url,
-                    content=self._iter_local_file_chunks(local_path),
-                    headers=headers,
-                )
+            client = get_internal_http_client()
+            resp = await client.post(
+                self.upload_drive_url,
+                content=self._iter_local_file_chunks(local_path),
+                headers=headers,
+                timeout=httpx.Timeout(600.0, connect=10.0),
+            )
             try:
                 data = resp.json()
             except Exception:
@@ -637,12 +929,25 @@ class Tools:
             if resp.status_code >= 400 or (isinstance(data, dict) and data.get("status") == "error"):
                 err_dict = self._build_error_dict(service, "upload_file_to_drive", data)
                 await events.status(
-                    f"⚠️ Erreur sur '{service}' (upload_file_to_drive) : {err_dict['message'][:120]}",
+                    echo_i18n.t(
+                        "echo.tool.mcp.upload_error_status",
+                        lang,
+                        service=service,
+                        message=err_dict["message"][:120],
+                    ),
                     done=True,
                 )
                 return self._wrap_mcp_error(err_dict, default_code="upload_error")
 
-            await events.status(f"✅ Fichier '{target_name}' envoyé sur '{service}'.", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.upload_success",
+                    lang,
+                    target_name=target_name,
+                    service=service,
+                ),
+                done=True,
+            )
             return wrap_tool_output(
                 text=json.dumps(data, ensure_ascii=False),
                 status={
@@ -654,5 +959,13 @@ class Tools:
             )
         except Exception as e:
             err = self._format_transport_error(service, "upload_file_to_drive", e)
-            await events.status(f"❌ Erreur sur '{service}' : {err['message']}", done=True)
+            await events.status(
+                echo_i18n.t(
+                    "echo.tool.mcp.service_error",
+                    lang,
+                    service=service,
+                    message=err["message"],
+                ),
+                done=True,
+            )
             return self._wrap_mcp_error(err, default_code="transport_error")

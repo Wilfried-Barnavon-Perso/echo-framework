@@ -1,4 +1,6 @@
+import { get } from 'svelte/store';
 import { echoRequestJson } from '$lib/apis/echo';
+import i18n from '$lib/i18n';
 
 export type ApiKeySlot = 'primary' | 'secondary';
 
@@ -70,7 +72,7 @@ export const getLlmAuthStatus = async (
 		`/llm-auth/status${query}`,
 		token,
 		{ method: 'GET' },
-		'Impossible de récupérer le statut d’authentification LLM'
+		get(i18n).t('echo.api.llm_auth_status_error')
 	);
 };
 
@@ -79,7 +81,7 @@ export const startLlmOAuthFlow = async (token: string): Promise<OAuthStartRespon
 		'/llm-auth/oauth/start',
 		token,
 		{ method: 'POST' },
-		'Impossible de démarrer la connexion OAuth2 Google'
+		get(i18n).t('echo.api.llm_auth_oauth_start_error')
 	);
 
 export const cancelLlmOAuthFlow = async (token: string): Promise<{ status: string }> =>
@@ -87,7 +89,7 @@ export const cancelLlmOAuthFlow = async (token: string): Promise<{ status: strin
 		'/llm-auth/oauth/cancel',
 		token,
 		{ method: 'POST' },
-		'Impossible d’annuler la connexion OAuth2'
+		get(i18n).t('echo.api.llm_auth_oauth_cancel_error')
 	);
 
 export const saveLlmApiKey = async (
@@ -102,7 +104,7 @@ export const saveLlmApiKey = async (
 			method: 'PUT',
 			body: JSON.stringify(slot ? { api_key: apiKey, slot } : { api_key: apiKey })
 		},
-		'Impossible de valider ou d’enregistrer la clé API'
+		get(i18n).t('echo.api.llm_auth_key_save_error')
 	);
 
 export const deleteLlmApiKey = async (
@@ -113,7 +115,7 @@ export const deleteLlmApiKey = async (
 		`/llm-auth/api-key/${encodeURIComponent(slot)}`,
 		token,
 		{ method: 'DELETE' },
-		'Impossible de supprimer la clé API'
+		get(i18n).t('echo.api.llm_auth_key_delete_error')
 	);
 
 export const resetLlmAuth = async (
@@ -123,5 +125,5 @@ export const resetLlmAuth = async (
 		'/llm-auth/reset',
 		token,
 		{ method: 'DELETE' },
-		'Impossible de réinitialiser l’authentification LLM'
+		get(i18n).t('echo.api.llm_auth_reset_error')
 	);

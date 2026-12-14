@@ -4,16 +4,16 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - MAINTENANCE & BACKUP SCHEDULER
-VERSION : 6.22.1.1
+VERSION : 6.37.0.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation des statuts temps réel et rapports HTML de sauvegarde et cycle nocturne.
 # 6.22.1.1: Sauvegarde chiffrée en streaming 1-passe EBKP1 (AES-256-GCM .tar.xz.enc) Fail-Closed et détection encrypted dans get_backup_list.
 # 6.21.10.1: Inclusion de RCLONE_CONF_DIR (/backups/rclone) et SETTINGS_FILE (/backups/settings.json) dans tar_sources.
 # 6.18.23.1: Bascule du checkpoint WAL auth.db sur open_sqlite_db (PRAGMA busy_timeout=5000, fermeture garantie).
 # 6.18.0.1: Alignement de l'arrêt/redémarrage coordonné backup et reprise nocturne sur BACKUP_AUX_CONTAINERS (ECHO v6).
-# 6.5.0.1: Checkpoint WAL SQLite sur auth.db avant archivage et inclusion de SECRETS_DIR et HOST_ENV_FILE dans la sauvegarde tar.xz.
 import datetime
 import glob
 import html
@@ -42,6 +42,8 @@ from core.config import (
     TARGET_CONTAINER,
     backup_scheduler,
     docker,
+    echo_t as t,
+    get_portal_lang,
     paramiko,
     psutil,
 )
@@ -104,35 +106,46 @@ def _get_proc_file_offset(pid: int, target_path: str) -> int:
             pass
     return max_pos
 
-def _build_ext_status_html(ext_mode: str, sets: dict, ext_error: str | None) -> tuple[str, str]:
+def _build_ext_status_html(
+    ext_mode: str,
+    sets: dict,
+    ext_error: str | None,
+    lang: str | None = None,
+) -> tuple[str, str]:
     """Construit le badge HTML et le détail d'erreur éventuel pour l'externalisation."""
+    eff_lang = lang or get_portal_lang()
     if ext_mode == "local":
-        return "<span class='badge bg-secondary'>Désactivée (Local)</span>", ""
+        lbl = t("echo.portal.admin.backup.ext_disabled_local", eff_lang)
+        return f"<span class='badge bg-secondary'>{html.escape(lbl)}</span>", ""
     if ext_error:
         target = sets.get("rclone_remote", "") if ext_mode == "rclone" else sets.get("sftp_host", "")
         target_html = f" <small class='text-muted'>({html.escape(target)})</small>" if target else ""
+        lbl = t("echo.portal.admin.backup.ext_remote_failed", eff_lang)
         return (
-            f"<span class='badge bg-warning text-dark'>Échec Distant</span>{target_html}",
+            f"<span class='badge bg-warning text-dark'>{html.escape(lbl)}</span>{target_html}",
             f"<div class='text-warning x-small mt-1'>⚠️ {html.escape(ext_error)}</div>",
         )
     if ext_mode == "rclone":
         remote_lbl = html.escape(sets.get("rclone_remote", ""))
-        return f"<span class='badge bg-success'>Cloud Rclone OK</span> <small class='text-muted'>({remote_lbl})</small>", ""
+        lbl = t("echo.portal.admin.backup.ext_rclone_ok", eff_lang)
+        return f"<span class='badge bg-success'>{html.escape(lbl)}</span> <small class='text-muted'>({remote_lbl})</small>", ""
     sftp_lbl = html.escape(f"{sets.get('sftp_host', '')}:{sets.get('sftp_path', '/backups/echo')}")
-    return f"<span class='badge bg-success'>NAS SFTP OK</span> <small class='text-muted'>({sftp_lbl})</small>", ""
+    lbl = t("echo.portal.admin.backup.ext_sftp_ok", eff_lang)
+    return f"<span class='badge bg-success'>{html.escape(lbl)}</span> <small class='text-muted'>({sftp_lbl})</small>", ""
 
-def perform_backup_task(record_report: bool = False):
+def perform_backup_task(record_report: bool = False, lang: str | None = None):
+    eff_lang = lang or get_portal_lang()
     if not DOCKER_AVAILABLE:
         return None
     if record_report and MAINTENANCE_STATE.get("is_running"):
-        return "Opération déjà en cours"
+        return t("echo.portal.admin.maint.already_running", eff_lang)
 
     t_start = time.time()
     MAINTENANCE_STATE["is_running"] = True
     MAINTENANCE_STATE["task_type"] = "backup"
     MAINTENANCE_STATE["start_time"] = t_start
     MAINTENANCE_STATE["percent"] = 2
-    MAINTENANCE_STATE["status"] = "Sauvegarde (1/3) : Estimation du volume de données..."
+    MAINTENANCE_STATE["status"] = t("echo.portal.admin.backup.status_estimating", eff_lang)
 
     archive_name = f"echo_backup_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.tar.xz.enc"
     fpath = os.path.join(BACKUP_DIR, archive_name)
@@ -142,7 +155,7 @@ def perform_backup_task(record_report: bool = False):
         backup_key = get_instance_secret("ECHO_BACKUP_ENCRYPTION_KEY")
         if not backup_key or not HAS_ECHO_LIBS or encrypt_backup_stream is None:
             raise RuntimeError(
-                "ECHO_BACKUP_ENCRYPTION_KEY absente ou moteur echo_crypto indisponible : sauvegarde refusée (Fail-Closed)."
+                t("echo.portal.admin.backup.err_missing_crypto_key", eff_lang)
             )
 
         sets = load_settings()
@@ -177,7 +190,11 @@ def perform_backup_task(record_report: bool = False):
         total_src_bytes = max(1, sum(_get_tree_size(d) for d in tar_sources))
 
         MAINTENANCE_STATE["percent"] = 5
-        MAINTENANCE_STATE["status"] = f"Sauvegarde (1/{step_total}) : Arrêt temporaire des services critiques ECHO..."
+        MAINTENANCE_STATE["status"] = t(
+            "echo.portal.admin.backup.status_stopping",
+            eff_lang,
+            total=step_total,
+        )
 
         client = docker.from_env()
         target = client.containers.get(TARGET_CONTAINER)
@@ -244,9 +261,12 @@ def perform_backup_task(record_report: bool = False):
                 cur_arch = os.path.getsize(part_path) if os.path.exists(part_path) else 0
                 span = 50.0 if has_ext else 90.0
                 MAINTENANCE_STATE["percent"] = round(5.0 + (tar_pct / 100.0) * span, 1)
-                MAINTENANCE_STATE["status"] = (
-                    f"Sauvegarde (2/{step_total}) : Compression & chiffrement AES-256-GCM... {tar_pct:.0f}% "
-                    f"(Archive : {human_size(cur_arch)})"
+                MAINTENANCE_STATE["status"] = t(
+                    "echo.portal.admin.backup.status_compressing",
+                    eff_lang,
+                    total=step_total,
+                    pct=f"{tar_pct:.0f}",
+                    size=human_size(cur_arch),
                 )
             except Exception:
                 pass
@@ -266,14 +286,27 @@ def perform_backup_task(record_report: bool = False):
                 pass
 
         if enc_errors:
-            raise RuntimeError(f"Échec chiffrement sauvegarde : {enc_errors[0]}")
+            raise RuntimeError(
+                t("echo.portal.admin.backup.err_encrypt", eff_lang, err=enc_errors[0])
+            )
         if proc_tar.returncode != 0:
             err_tar = "".join(stderr_chunks).strip()[:200]
-            raise RuntimeError(f"Échec compression tar (code {proc_tar.returncode}): {err_tar}")
+            raise RuntimeError(
+                t(
+                    "echo.portal.admin.backup.err_tar",
+                    eff_lang,
+                    code=proc_tar.returncode,
+                    err=err_tar,
+                )
+            )
 
         os.replace(part_path, fpath)
 
-        MAINTENANCE_STATE["status"] = f"Sauvegarde (2/{step_total}) : Redémarrage des services..."
+        MAINTENANCE_STATE["status"] = t(
+            "echo.portal.admin.backup.status_restarting",
+            eff_lang,
+            total=step_total,
+        )
         target.start()
         for c_aux in aux_containers:
             try:
@@ -303,15 +336,19 @@ def perform_backup_task(record_report: bool = False):
 
         # Phase 3 : Externalisation
         if ext_mode == "sftp":
-            t = None
+            transport = None
             sftp = None
             try:
                 import stat
                 MAINTENANCE_STATE["percent"] = 56
-                MAINTENANCE_STATE["status"] = f"Sauvegarde (3/3) : Connexion NAS SFTP ({sets.get('sftp_host')})..."
-                t = paramiko.Transport((sets.get("sftp_host"), int(sets.get("sftp_port", 22))))
-                t.connect(username=sets.get("sftp_user"), password=sets.get("sftp_pass"))
-                sftp = paramiko.SFTPClient.from_transport(t)
+                MAINTENANCE_STATE["status"] = t(
+                    "echo.portal.admin.backup.status_sftp_connect",
+                    eff_lang,
+                    host=sets.get("sftp_host", ""),
+                )
+                transport = paramiko.Transport((sets.get("sftp_host"), int(sets.get("sftp_port", 22))))
+                transport.connect(username=sets.get("sftp_user"), password=sets.get("sftp_pass"))
+                sftp = paramiko.SFTPClient.from_transport(transport)
                 r_dir = (sets.get("sftp_path") or "/backups/echo").rstrip("/") or "/"
                 _sftp_mkdir_p(sftp, r_dir)
 
@@ -319,16 +356,19 @@ def perform_backup_task(record_report: bool = False):
                     tot = max(1, total)
                     up_pct = min(100.0, (sent * 100.0) / tot)
                     MAINTENANCE_STATE["percent"] = round(56.0 + (up_pct / 100.0) * 40.0, 1)
-                    MAINTENANCE_STATE["status"] = (
-                        f"Sauvegarde (3/3) : Transfert NAS SFTP... {up_pct:.1f}% "
-                        f"({sent / (1024**2):.1f} MB / {tot / (1024**2):.1f} MB)"
+                    MAINTENANCE_STATE["status"] = t(
+                        "echo.portal.admin.backup.status_sftp_transfer",
+                        eff_lang,
+                        pct=f"{up_pct:.1f}",
+                        sent=f"{sent / (1024**2):.1f}",
+                        total=f"{tot / (1024**2):.1f}",
                     )
 
                 sftp.put(fpath, f"{r_dir.rstrip('/')}/{os.path.basename(fpath)}", callback=_sftp_cb)
 
                 # Cleanup distant SFTP
                 MAINTENANCE_STATE["percent"] = 97
-                MAINTENANCE_STATE["status"] = "Sauvegarde (3/3) : Élagage distant SFTP..."
+                MAINTENANCE_STATE["status"] = t("echo.portal.admin.backup.status_sftp_prune", eff_lang)
                 cmode, cval = sets.get("ext_cleanup_mode", "count"), int(sets.get("ext_cleanup_value", 5))
                 f_stat = [f for f in sftp.listdir_attr(r_dir) if stat.S_ISREG(f.st_mode) and f.filename.startswith("echo_backup_")]
                 f_stat.sort(key=lambda x: x.st_mtime, reverse=True)
@@ -348,9 +388,9 @@ def perform_backup_task(record_report: bool = False):
                         sftp.close()
                     except Exception:
                         pass
-                if t:
+                if transport:
                     try:
-                        t.close()
+                        transport.close()
                     except Exception:
                         pass
 
@@ -359,10 +399,14 @@ def perform_backup_task(record_report: bool = False):
                 remote = sets.get("rclone_remote", "")
                 conf_path = RCLONE_CONF_PATH
                 if not (conf_path and os.path.exists(conf_path) and remote):
-                    raise RuntimeError("Profil Rclone non configuré ou fichier rclone.conf introuvable.")
+                    raise RuntimeError(t("echo.portal.admin.backup.err_rclone_missing", eff_lang))
 
                 MAINTENANCE_STATE["percent"] = 56
-                MAINTENANCE_STATE["status"] = f"Sauvegarde (3/3) : Initialisation transfert Cloud Rclone ({remote})..."
+                MAINTENANCE_STATE["status"] = t(
+                    "echo.portal.admin.backup.status_rclone_init",
+                    eff_lang,
+                    remote=remote,
+                )
                 proc_rc = subprocess.Popen(
                     ['rclone', '--config', conf_path, 'copy', fpath, remote],
                     stderr=subprocess.PIPE,
@@ -373,9 +417,13 @@ def perform_backup_task(record_report: bool = False):
                         pos = _get_proc_file_offset(proc_rc.pid, fpath)
                         up_pct = min(99.9, (pos * 100.0) / arch_size)
                         MAINTENANCE_STATE["percent"] = round(56.0 + (up_pct / 100.0) * 40.0, 1)
-                        MAINTENANCE_STATE["status"] = (
-                            f"Sauvegarde (3/3) : Transfert Cloud Rclone ({remote})... {up_pct:.1f}% "
-                            f"({pos / (1024**2):.1f} MB / {arch_size / (1024**2):.1f} MB)"
+                        MAINTENANCE_STATE["status"] = t(
+                            "echo.portal.admin.backup.status_rclone_transfer",
+                            eff_lang,
+                            remote=remote,
+                            pct=f"{up_pct:.1f}",
+                            sent=f"{pos / (1024**2):.1f}",
+                            total=f"{arch_size / (1024**2):.1f}",
                         )
                     except Exception:
                         pass
@@ -386,7 +434,7 @@ def perform_backup_task(record_report: bool = False):
                     raise subprocess.CalledProcessError(proc_rc.returncode, 'rclone', stderr=err_rc)
 
                 MAINTENANCE_STATE["percent"] = 97
-                MAINTENANCE_STATE["status"] = "Sauvegarde (3/3) : Élagage distant Rclone..."
+                MAINTENANCE_STATE["status"] = t("echo.portal.admin.backup.status_rclone_prune", eff_lang)
                 cmode, cval = sets.get("ext_cleanup_mode", "count"), int(sets.get("ext_cleanup_value", 5))
                 if cmode == 'days' and cval > 0:
                     subprocess.run(['rclone', '--config', conf_path, 'delete', remote, '--min-age', f"{cval}d"], check=False)
@@ -412,11 +460,11 @@ def perform_backup_task(record_report: bool = False):
                 print(f"Rclone Backup Error: {e}")
 
         MAINTENANCE_STATE["percent"] = 100
-        MAINTENANCE_STATE["status"] = "Sauvegarde terminée."
+        MAINTENANCE_STATE["status"] = t("echo.portal.admin.backup.status_done", eff_lang)
 
         dur_sec = max(1, int(time.time() - t_start))
         dur_str = f"{dur_sec // 60}m {dur_sec % 60:02d}s" if dur_sec >= 60 else f"{dur_sec}s"
-        ext_badge, ext_detail = _build_ext_status_html(ext_mode, sets, ext_error)
+        ext_badge, ext_detail = _build_ext_status_html(ext_mode, sets, ext_error, lang=eff_lang)
 
         backup_info = {
             "archive_name": archive_name,
@@ -433,10 +481,10 @@ def perform_backup_task(record_report: bool = False):
         if record_report:
             report_html = f"""
             <div style='line-height: 1.45;'>
-                <b><i class='bi bi-hdd-network text-success'></i> Sauvegarde Manuelle Complète</b><br>
-                📦 <b>Archive</b> : <code>{html.escape(archive_name)}</code> <i>({human_size(arch_size)})</i><br>
-                ⏱️ <b>Durée</b> : {dur_str} &nbsp;|&nbsp; 🗂️ <b>Rétention locale</b> : {local_kept} archive(s)<br>
-                ☁️ <b>Externalisation</b> : {ext_badge}{ext_detail}
+                <b><i class='bi bi-hdd-network text-success'></i> {html.escape(t('echo.portal.admin.backup.report_title', eff_lang))}</b><br>
+                📦 <b>{html.escape(t('echo.portal.admin.backup.report_archive', eff_lang))}</b> : <code>{html.escape(archive_name)}</code> <i>({human_size(arch_size)})</i><br>
+                ⏱️ <b>{html.escape(t('echo.portal.admin.backup.report_duration', eff_lang))}</b> : {dur_str} &nbsp;|&nbsp; 🗂️ <b>{html.escape(t('echo.portal.admin.backup.report_local_retention', eff_lang))}</b> : {local_kept} {html.escape(t('echo.portal.admin.backup.report_archives_unit', eff_lang))}<br>
+                ☁️ <b>{html.escape(t('echo.portal.admin.backup.report_externalization', eff_lang))}</b> : {ext_badge}{ext_detail}
             </div>
             """
             save_maint_report(report_html)
@@ -456,7 +504,7 @@ def perform_backup_task(record_report: bool = False):
         if record_report:
             save_maint_report(f"""
             <div style='line-height: 1.45;'>
-                <b class='text-danger'><i class='bi bi-exclamation-triangle-fill'></i> Sauvegarde Manuelle (ÉCHEC)</b><br>
+                <b class='text-danger'><i class='bi bi-exclamation-triangle-fill'></i> {html.escape(t('echo.portal.admin.backup.report_failed_title', eff_lang))}</b><br>
                 <span class='text-danger x-small'>{html.escape(str(e))}</span>
             </div>
             """)
@@ -468,8 +516,9 @@ def perform_backup_task(record_report: bool = False):
         MAINTENANCE_STATE["percent"] = 0
         MAINTENANCE_STATE["start_time"] = None
 
-def run_nightly_maintenance_cycle():
+def run_nightly_maintenance_cycle(lang: str | None = None):
     """Séquenceur Maître : Sauvegarde -> Redémarrage -> Purge -> Consolidation -> Vacuum."""
+    eff_lang = lang or get_portal_lang()
     bck_cfg = load_settings()
     bck_info = None
     bck_fatal_err = None
@@ -477,7 +526,7 @@ def run_nightly_maintenance_cycle():
     # 1. Sauvegarde (Coupe potentiellement Qdrant)
     if bck_cfg.get("auto_backup"):
         try:
-            res = perform_backup_task(record_report=False)
+            res = perform_backup_task(record_report=False, lang=eff_lang)
             if isinstance(res, dict):
                 bck_info = res
         except Exception as e:
@@ -500,34 +549,38 @@ def run_nightly_maintenance_cycle():
 
     # 3. Purge, Consolidation et Vacuum
     if not bck_cfg.get("auto_backup"):
-        backup_ok_str = "Désactivée"
+        backup_ok_str = t("echo.portal.admin.nightly.status_disabled", eff_lang)
         badge_cls = "secondary"
         backup_details_html = ""
     elif bck_fatal_err:
-        backup_ok_str = "Erreur"
+        backup_ok_str = t("echo.portal.admin.nightly.status_error", eff_lang)
         badge_cls = "danger"
         backup_details_html = (
             f"<div class='text-danger x-small mb-2'>❌ {html.escape(bck_fatal_err)}</div>"
         )
     elif bck_info:
         ext_err = bck_info.get("ext_error")
-        backup_ok_str = "Locale OK / Ext. Échec" if ext_err else "Terminée"
+        backup_ok_str = (
+            t("echo.portal.admin.nightly.status_local_ok_ext_fail", eff_lang)
+            if ext_err
+            else t("echo.portal.admin.nightly.status_done", eff_lang)
+        )
         badge_cls = "warning text-dark" if ext_err else "success"
         backup_details_html = f"""
             <div class='mb-2' style='line-height: 1.45;'>
-                📦 <b>Archive</b> : <code>{html.escape(bck_info.get('archive_name', ''))}</code> <i>({html.escape(bck_info.get('arch_size_fmt', ''))})</i><br>
-                ⏱️ <b>Durée</b> : {html.escape(bck_info.get('duration_str', ''))} &nbsp;|&nbsp; 🗂️ <b>Rétention locale</b> : {bck_info.get('local_kept', 0)} archive(s)<br>
-                ☁️ <b>Externalisation</b> : {bck_info.get('ext_badge_html', '')}{bck_info.get('ext_detail_html', '')}
+                📦 <b>{html.escape(t('echo.portal.admin.backup.report_archive', eff_lang))}</b> : <code>{html.escape(bck_info.get('archive_name', ''))}</code> <i>({html.escape(bck_info.get('arch_size_fmt', ''))})</i><br>
+                ⏱️ <b>{html.escape(t('echo.portal.admin.backup.report_duration', eff_lang))}</b> : {html.escape(bck_info.get('duration_str', ''))} &nbsp;|&nbsp; 🗂️ <b>{html.escape(t('echo.portal.admin.backup.report_local_retention', eff_lang))}</b> : {bck_info.get('local_kept', 0)} {html.escape(t('echo.portal.admin.backup.report_archives_unit', eff_lang))}<br>
+                ☁️ <b>{html.escape(t('echo.portal.admin.backup.report_externalization', eff_lang))}</b> : {bck_info.get('ext_badge_html', '')}{bck_info.get('ext_detail_html', '')}
             </div>
         """
     else:
-        backup_ok_str = "Ignorée"
+        backup_ok_str = t("echo.portal.admin.nightly.status_skipped", eff_lang)
         badge_cls = "secondary"
         backup_details_html = ""
 
     try:
         # On exécute la purge en mode silencieux et on récupère les datas brutes
-        report_html, stats = run_semantic_pruning(silent=True)
+        report_html, stats = run_semantic_pruning(silent=True, lang=eff_lang)
         drop_total_b = (
             stats.get('drop_users', {}).get('b', 0)
             + stats.get('drop_chats', {}).get('b', 0)
@@ -538,29 +591,29 @@ def run_nightly_maintenance_cycle():
         pretty_report = f"""
         <div style='line-height: 1.5; font-size: 0.85rem;' class='text-light'>
             <div class='mb-2 pb-1 border-bottom border-secondary'>
-                <b class='text-success'><i class='bi bi-check-circle-fill'></i> CYCLE MAINTENANCE GLOBAL</b>
+                <b class='text-success'><i class='bi bi-check-circle-fill'></i> {html.escape(t('echo.portal.admin.nightly.report_title', eff_lang))}</b>
             </div>
             <div class='row gx-2 mb-1'>
                 <div class='col-6'>
-                    <span class='text-muted'>Sauvegarde :</span> 
-                    <span class='badge bg-{badge_cls}'>{backup_ok_str}</span>
+                    <span class='text-muted'>{html.escape(t('echo.portal.admin.nightly.backup_label', eff_lang))}</span> 
+                    <span class='badge bg-{badge_cls}'>{html.escape(backup_ok_str)}</span>
                 </div>
                 <div class='col-6'>
-                    <span class='text-muted'>Haute Dispo. :</span> 
-                    <span class='badge bg-info'>Vérifiée</span>
+                    <span class='text-muted'>{html.escape(t('echo.portal.admin.nightly.ha_label', eff_lang))}</span> 
+                    <span class='badge bg-info'>{html.escape(t('echo.portal.admin.nightly.ha_verified', eff_lang))}</span>
                 </div>
             </div>
             {backup_details_html}
             <div class='mt-2 pt-1 border-top border-secondary'>
-                <b class='text-info'><i class='bi bi-trash'></i> Bilan Élagage & SQLite</b><br>
-                <i class='bi bi-people'></i> Utilisateurs : <b>{stats.get('users', {}).get('c', 0)}</b> <i>({_format_bytes(stats.get('users', {}).get('b', 0))})</i><br>
-                <i class='bi bi-chat-left-dots'></i> Chats : <b>{stats.get('chats', {}).get('c', 0)}</b> (<b>{stats.get('sessions_db', {}).get('c', 0)}</b> session.db) <i>({_format_bytes(stats.get('chats', {}).get('b', 0))})</i><br>
-                <i class='bi bi-file-earmark-code'></i> Fichiers FS : <b>{stats.get('files', {}).get('c', 0)}</b> <i>({_format_bytes(stats.get('files', {}).get('b', 0))})</i><br>
-                <i class='bi bi-key'></i> MCP Cache : <b>{stats.get('mcp_cache', {}).get('c', 0)}</b> <i>({_format_bytes(stats.get('mcp_cache', {}).get('b', 0))})</i><br>
-                <i class='bi bi-hdd'></i> Drop Zones : <b>{stats.get('drop_users', {}).get('c', 0)}</b> Users, <b>{stats.get('drop_chats', {}).get('c', 0)}</b> Chats, <b>{stats.get('drop_n8n', {}).get('c', 0)}</b> N8N <i>(Libéré: {_format_bytes(drop_total_b)})</i><br>
-                <i class='bi bi-diagram-2'></i> Branches mortes : <b>{db_st.get('chats', 0)}</b> chats, <b>{db_st.get('rows', 0)}</b> lignes, <b>{db_st.get('rag_points', 0)}</b> vecteurs<br>
-                <i class='bi bi-diagram-3'></i> Consolidation : <b>{stats.get('promoted_clusters', 0)}</b> clusters promus (Lvl1→Lvl2)<br>
-                <i class='bi bi-database-check'></i> SQLite : <b>{stats.get('sqlite_ghosts', 0)}</b> fantômes, <b>{stats.get('sqlite_vacuumed', 0)}</b> bases optimisées<br>
+                <b class='text-info'><i class='bi bi-trash'></i> {html.escape(t('echo.portal.admin.nightly.pruning_summary_title', eff_lang))}</b><br>
+                <i class='bi bi-people'></i> {html.escape(t('echo.portal.admin.report.users', eff_lang))} : <b>{stats.get('users', {}).get('c', 0)}</b> <i>({_format_bytes(stats.get('users', {}).get('b', 0), lang=eff_lang)})</i><br>
+                <i class='bi bi-chat-left-dots'></i> {html.escape(t('echo.portal.admin.report.chats', eff_lang))} : <b>{stats.get('chats', {}).get('c', 0)}</b> (<b>{stats.get('sessions_db', {}).get('c', 0)}</b> session.db) <i>({_format_bytes(stats.get('chats', {}).get('b', 0), lang=eff_lang)})</i><br>
+                <i class='bi bi-file-earmark-code'></i> {html.escape(t('echo.portal.admin.report.files_fs', eff_lang))} : <b>{stats.get('files', {}).get('c', 0)}</b> <i>({_format_bytes(stats.get('files', {}).get('b', 0), lang=eff_lang)})</i><br>
+                <i class='bi bi-key'></i> {html.escape(t('echo.portal.admin.report.mcp_cache', eff_lang))} : <b>{stats.get('mcp_cache', {}).get('c', 0)}</b> <i>({_format_bytes(stats.get('mcp_cache', {}).get('b', 0), lang=eff_lang)})</i><br>
+                <i class='bi bi-hdd'></i> {html.escape(t('echo.portal.admin.report.drop_zones', eff_lang))} : <b>{stats.get('drop_users', {}).get('c', 0)}</b> {html.escape(t('echo.portal.admin.report.users_short', eff_lang))}, <b>{stats.get('drop_chats', {}).get('c', 0)}</b> {html.escape(t('echo.portal.admin.report.chats_short', eff_lang))}, <b>{stats.get('drop_n8n', {}).get('c', 0)}</b> N8N <i>({html.escape(t('echo.portal.admin.report.freed', eff_lang))}: {_format_bytes(drop_total_b, lang=eff_lang)})</i><br>
+                <i class='bi bi-diagram-2'></i> {html.escape(t('echo.portal.admin.report.dead_branches', eff_lang))} : <b>{db_st.get('chats', 0)}</b> {html.escape(t('echo.portal.admin.report.chats_lower', eff_lang))}, <b>{db_st.get('rows', 0)}</b> {html.escape(t('echo.portal.admin.report.rows_lower', eff_lang))}, <b>{db_st.get('rag_points', 0)}</b> {html.escape(t('echo.portal.admin.report.vectors_lower', eff_lang))}<br>
+                <i class='bi bi-diagram-3'></i> {html.escape(t('echo.portal.admin.report.consolidation', eff_lang))} : <b>{stats.get('promoted_clusters', 0)}</b> {html.escape(t('echo.portal.admin.report.clusters_promoted', eff_lang))}<br>
+                <i class='bi bi-database-check'></i> SQLite : <b>{stats.get('sqlite_ghosts', 0)}</b> {html.escape(t('echo.portal.admin.report.ghosts', eff_lang))}, <b>{stats.get('sqlite_vacuumed', 0)}</b> {html.escape(t('echo.portal.admin.report.dbs_optimized', eff_lang))}<br>
             </div>
         </div>
         """
@@ -568,9 +621,9 @@ def run_nightly_maintenance_cycle():
         pretty_report = f"""
         <div style='line-height: 1.5; font-size: 0.85rem;' class='text-light'>
             <div class='mb-2 pb-1 border-bottom border-secondary'>
-                <b class='text-danger'><i class='bi bi-exclamation-triangle-fill'></i> CYCLE MAINTENANCE GLOBAL (ÉCHEC)</b>
+                <b class='text-danger'><i class='bi bi-exclamation-triangle-fill'></i> {html.escape(t('echo.portal.admin.nightly.report_failed_title', eff_lang))}</b>
             </div>
-            <div class='text-danger'>{str(e)}</div>
+            <div class='text-danger'>{html.escape(str(e))}</div>
         </div>
         """
 

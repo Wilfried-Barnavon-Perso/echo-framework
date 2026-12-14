@@ -3,11 +3,12 @@
 """
 title: ECHO Download Broker
 author: Wilfried BARNAVON
-version: 5.231.37.1
+version: 6.45.1.1
 description: Composant du système ECHO : Download Broker.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.45.1.1: Enregistrement du nom d'origine sans préfixe {fid}_ dans echo_resources.name pour les flux n8n, Browser et MCP.  # noqa: E501
 # 5.231.37.1: Prise en charge de la Drop-Zone /mcp/ et validation hexadécimale stricte du préfixe fid.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
 import asyncio
@@ -116,7 +117,7 @@ async def process_downloads():
                         state = EchoStateManager(user_id=uid, chat_id=cid)
                         state.save_resource(
                             id=fid,
-                            name=safe_name,
+                            name=file_path.name,
                             resource_type="binary",
                             status=FILE_INGESTION_STATUS.get("PENDING_INGESTION", "pending_ingestion"),
                             mime=mime,
@@ -138,7 +139,7 @@ async def process_downloads():
                     filename = file_path.name
                     if "_" not in filename:
                         continue
-                    fid = filename.split("_", 1)[0]
+                    fid, orig_name = filename.split("_", 1)
 
                     # Déplacement atomique vers le Vault Global
                     dest_path = global_files_dir / filename
@@ -157,7 +158,7 @@ async def process_downloads():
                     state = EchoStateManager(user_id=uid, chat_id=cid)
                     state.save_resource(
                         id=fid,
-                        name=filename,
+                        name=orig_name,
                         resource_type="binary",
                         status=FILE_INGESTION_STATUS.get("PENDING_INGESTION", "pending_ingestion"),
                         mime=mime,
@@ -203,7 +204,7 @@ async def process_downloads():
                     state = EchoStateManager(user_id=uid, chat_id=cid)
                     state.save_resource(
                         id=fid,
-                        name=safe_name,
+                        name=base_rest,
                         resource_type="binary",
                         status=FILE_INGESTION_STATUS.get("PENDING_INGESTION", "pending_ingestion"),
                         mime=mime,

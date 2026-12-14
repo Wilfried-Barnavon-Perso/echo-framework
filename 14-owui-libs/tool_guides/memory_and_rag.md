@@ -1,45 +1,58 @@
 ---
 domain_id: memory_and_rag
-version: 6.31.7.1
-updated_at: 2026-12-01
+version: 6.45.3.1
+updated_at: 2026-12-14
 name: Mémoire Vectorielle Long-Terme (Méta-Artéfacts) & Mémoire Vectorielle de Session
-description: Gouvernance de la mémoire persistante inter-sessions (PACP/PRAC) et de la Mémoire Vectorielle de la session (documents ingérés et historique conversationnel).
+description: Gouvernance des trois Méta-Artéfacts long-terme inter-sessions (PACP/PRAC) et de la Mémoire Vectorielle de la session (documents ingérés et historique conversationnel).
 tools: [update_meta_artifact, search_meta_artifacts, delete_meta_artifact_item, save_session_context, delete_session_context_source, search_sessions_context]
-keywords: [mémoire, rag, meta_artifact, pacp, prac, profil_alignement, hypotheses_apprentissage, smart_context, session, souvenir, importance, certainty_level, cosine_threshold, inventory, chronological]
+keywords: [mémoire, memory, rag, meta_artifact, alignment_profile, learning_hypotheses, writing_styles, styles, style_ecriture, mimetisme, redacteur, preferences, learning, pacp, prac, profil_alignement, hypotheses_apprentissage, smart_context, session, souvenir, importance, certainty_level, cosine_threshold, inventory, chronological, semantic]
 ---
 
 # MANUEL OPÉRATIONNEL : MÉMOIRE VECTORIELLE LONG-TERME & DE SESSION (`memory_and_rag`)
 
 ## 1. ARCHITECTURE & MATRICE DE DÉCISION
-Le système mémoriel d'ECHO est scindé en deux espaces vectoriels isolés :
-1. **Méta-Artéfacts Long-Terme (Inter-Sessions)** : Stockent les préférences de L'Utilisateur (`PACP`) et les apprentissages du Modèle (`PRAC`).
+Le système mémoriel d'ECHO est scindé en deux espaces isolés :
+1. **Méta-Artéfacts Long-Terme (Inter-Sessions)** : Trois registres persistants gouvernant l'alignement utilisateur (`PACP`), l'optimisation interne (`PRAC`) et la réplication stylistique en mode `Rédacteur` :
    - Création / Mise à jour : `update_meta_artifact`
-   - Recherche sémantique ou Lecture globale : `search_meta_artifacts`
+   - Recherche sémantique ou Lecture ordonnée : `search_meta_artifacts`
    - Suppression chirurgicale : `delete_meta_artifact_item`
-2. **Mémoire Vectorielle de la Session (Intra/Inter-Sessions)** : Stocke les documents ingérés (`AEC_smart_context`), les captures d'outils et les échanges conversationnels vectorisés.
+2. **Mémoire Vectorielle de la Session (Intra/Inter-Sessions)** : Stocke les documents ingérés (`AEC_smart_context`), les captures d'outils et les échanges conversationnels enregistrés dans la mémoire de session.
    - Inventaire des sources, Lecture chronologique ou Recherche sémantique : `search_sessions_context`
    - Sauvegarde explicite d'un fait/extrait dans la session : `save_session_context`
    - Purge d'une source de la session : `delete_session_context_source`
    - *Frontière avec `ui_conversations`* : Pour lister les conversations existantes, inspecter leur état d'exécution (`running`, `pending_approval`, `queued`, `error`, `idle`) ou lire leur transcript exact/live, Le Modèle DOIT utiliser `list_ui_chats` et `read_ui_chat_transcript` (domaine `ui_conversations`).
-- **Guidage UI (`Espace de travail → Mémoire`)** : L'Utilisateur peut consulter, filtrer (**`Mes Préférences`**, **`Apprentissages`**, niveaux **`1`** à **`5`**, filtre **`★ Règles absolues (Niveau 5)`**), créer, éditer, promouvoir ou supprimer manuellement ses souvenirs long-terme directement dans **`Espace de travail → Mémoire`**.
+   - *Frontière avec `code_and_files` (médias bruts)* : `search_sessions_context` n'interroge que le texte déjà enregistré dans la mémoire de session ; pour une inspection visuelle/auditive directe du fichier brut, d'un schéma PDF, d'une transcription complète ou d'un zoom temporel haute cadence (`start_time`/`end_time`/`fps`), Le Modèle DOIT appeler `semantic_probe` (question ciblée) ou `read_multimedia_file` (description exhaustive horodatée).
+- **Guidage Utilisateur (`Espace de travail → Mémoire`)** :
+  - Navigation : onglets **`Tout`**, **`Mes Préférences`**, **`Apprentissages`**, **`Mes Styles`**, barre de recherche + bouton **`Filtrer`**, sélecteur **`Toutes les importances`** (**`1 - Isolé`** à **`5 - Règle absolue`**), et filtre **`★ Règles absolues (Niveau 5)`**.
+  - Gestion manuelle : modale **`Nouvelle entrée`** / **`Éditer`** (champs **`Identifiant unique (optionnel)`**, **`Catégorie`**, **`Niveau d'importance`**, **`Contenu`**, **`Tags (séparés par des virgules)`** → **`Enregistrer`**), et actions directes **`★ Règle absolue`** et **`Supprimer`**.
+  - **Opacité interne** : Ne jamais exposer les identifiants internes (`alignment_profile`, `learning_hypotheses`, `writing_styles`, `PACP`/`PRAC`) à L'Utilisateur ; orienter exclusivement vers les intitulés affichés dans l'interface.
 
 ---
 
 ## 2. PROTOCOLE DES MÉTA-ARTÉFACTS LONG-TERME (`PACP` / `PRAC`)
-- **Contrainte d'environnement (Sous-Agent)** : `update_meta_artifact` et `delete_meta_artifact_item` sont **ABSOLUMENT INTERDITS depuis un Sous-Agent headless** (seule la lecture via `search_meta_artifacts` est autorisée).
-- `update_meta_artifact(artifact_name, fact, importance)` :
-  - `artifact_name` : strictement `"Profil d'Alignement"` (`PACP`) ou `"Hypothèses d'Apprentissage"` (`PRAC`).
-  - `fact` : Énoncé factuel, dense et autonome (sans pronoms ambigus ni références temporelles relatives).
-  - `importance` (**REQUIS**) : chaîne littérale `"1"`, `"2"`, `"3"`, `"4"` ou `"5"` (conformément à l'échelle du Kernel).
-  - **Piège `max(importance, existant)`** : En cas de mise à jour d'un souvenir existant, Le Système conserve automatiquement `max(importance, existant)`. Pour **abaisser** le niveau d'importance d'un souvenir existant, Le Modèle DOIT d'abord supprimer l'entrée via `delete_meta_artifact_item(memory_id)` puis la recréer (ou orienter L'Utilisateur vers **`Espace de travail → Mémoire`**).
-  - **Retour** : Génère et retourne le `memory_id` unique (indispensable pour suppression ultérieure).
-- `search_meta_artifacts(query=None, artifact_name=None, limit=20, start_date="", end_date="")` :
-  - `artifact_name` : `"Profil d'Alignement"`, `"Hypothèses d'Apprentissage"`, ou `None` (les deux simultanément).
-  - **Mode Recherche Ciblée (`query` renseigné)** : Extraction sémantique pondérée par niveau d'importance (`limit=20` par défaut).
-  - **Mode Lecture Globale (`query=None` ou omis)** : Lecture paginée par scroll (non triée chronologiquement) retournant jusqu'à `limit` (défaut `20`) faits mémorisés avec leurs `memory_id` (**REQUIS** avant suppression).
-  - `start_date` / `end_date` : Bornes temporelles optionnelles au format ISO 8601 (`"YYYY-MM-DD"`).
-- `delete_meta_artifact_item(memory_id)` :
-  - Supprime définitivement un souvenir à partir de son `memory_id` exact (obtenu via `update_meta_artifact` ou `search_meta_artifacts`).
+- **Matrice de routage et d'exclusions croisées des 3 registres** :
+  1. `"alignment_profile"` (`PACP`, convention `pref_*`) : posture relationnelle, psychologie/comportement, objectifs et arbitrages stratégiques de L'Utilisateur, ainsi que connaissances factuelles durables sur L'Utilisateur (métier, environnement, projets, entourage). **Exclut** : états éphémères de session, secrets (`Coffre & Identité`), mécanique interne d'ECHO et styles d'écriture pour autrui.
+  2. `"learning_hypotheses"` (`PRAC`, convention `learn_*`) : tactique technique interne d'ECHO (Outils, Sous-Agents, séquences d'exécution, contournements d'échecs) et calibrage empirique d'efficience (`moteur:effort`, économie de tours/contexte) — uniquement un delta non-trivial prouvé à l'exécution et absent du Kernel ou de `tool_advisor`. **Exclut** strictement toute donnée, préférence ou connaissance relative à L'Utilisateur.
+  3. `"writing_styles"` (`PACP` / mode `Rédacteur`, convention `style_*`) : fiche stylistique par destinataire ou cadre (`Cible/Cadre + Marqueurs lexicaux/syntaxiques/rythmiques + courts extraits verbatim de sa main purgés de tout secret`). Consulté et répliqué uniquement lors d'une rédaction au nom de L'Utilisateur ; **absolument interdit** pour altérer la Persona d'Écho face à L'Utilisateur.
+- **Contraintes d'appelant** :
+  - **Sous-Agent headless** : `update_meta_artifact` et `delete_meta_artifact_item` sont **ABSOLUMENT INTERDITS** (seule la lecture via `search_meta_artifacts` est autorisée).
+  - **`Écho #0` (Bot public du canal)** : `update_meta_artifact`, `search_meta_artifacts` et `delete_meta_artifact_item` sont tous les trois **ABSOLUMENT INTERDITS**.
+  - **`Écho #k` (Partenaire privé consultatif)** : seule la lecture via `search_meta_artifacts` est autorisée (écriture et suppression interdites).
+- **Signatures & usages** :
+  - `update_meta_artifact(artifact_name, memory_id, fact, importance, tags=None)` :
+    - `artifact_name` : strictement `"alignment_profile"`, `"learning_hypotheses"` ou `"writing_styles"`.
+    - `memory_id` : identifiant court technique (`[a-zA-Z0-9_-]{1,80}`). Réutiliser impérativement un `memory_id` existant (obtenu via `search_meta_artifacts`) pour mettre à jour, promouvoir ou enrichir sans doublon ; créer un nouvel identifiant selon la convention du registre (`pref_*`, `learn_*`, `style_*`) pour une entrée distincte.
+    - `fact` : Énoncé factuel, dense et autonome (sans pronoms ambigus ni références temporelles relatives).
+    - `importance` (**REQUIS**) : chaîne littérale `"1"`, `"2"`, `"3"`, `"4"` ou `"5"` (conformément à la graduation du Kernel).
+    - `tags` : optionnel ; lorsqu'il est omis lors d'une mise à jour sur un `memory_id` existant, les tags existants sont préservés.
+    - **Règle `max(importance, existant)`** : En cas de mise à jour d'un souvenir existant, Le Système conserve automatiquement `max(importance, existant)`. Pour **abaisser** le niveau d'importance d'un souvenir existant, Le Modèle DOIT d'abord supprimer l'entrée via `delete_meta_artifact_item(memory_id)` puis la recréer (ou orienter L'Utilisateur vers **`Espace de travail → Mémoire → Éditer`**).
+  - `search_meta_artifacts(query=None, artifact_name=None, limit=20, start_date="", end_date="")` :
+    - Filtrer sur `artifact_name` selon le besoin (`"alignment_profile"`, `"learning_hypotheses"`, `"writing_styles"`, ou `None` pour tous).
+    - **Mode Recherche Ciblée (`query` défini)** : Recherche sémantique pondérée par niveau d'importance (`limit=20` par défaut).
+    - **Mode Lecture Ordonnée (`query=None` ou omis)** : Lecture ordonnée par importance décroissante puis date récente retournant jusqu'à `limit` (défaut `20`) entrées avec leurs `memory_id` (**REQUIS** avant mise à jour ou suppression).
+    - `start_date` / `end_date` : Bornes temporelles optionnelles au format ISO 8601 (`"YYYY-MM-DD"`).
+  - `delete_meta_artifact_item(memory_id)` :
+    - Supprime définitivement une entrée à partir de son `memory_id` exact (obtenu via `update_meta_artifact` ou `search_meta_artifacts`).
 
 ---
 
@@ -56,7 +69,7 @@ Signature complète :
 - `mode` (**Seul paramètre obligatoire** — `Literal["inventory", "chronological", "semantic"]`) :
   - `"inventory"` : Liste tous les `source_id` indexés (`"conversation_history"`, `file_id` de documents joints, notes enregistrées), leur nombre exact de fragments, la plage temporelle ISO 8601 (`YYYY-MM-DDTHH:MM:SSZ`) et un aperçu des bornes. Le Modèle **DOIT** invoquer ce mode en amont pour identifier les `source_id` disponibles et l'étendue temporelle d'une session. `query`, `sort_order`, `cosine_threshold` et `certainty_level != "STANDARD"` sont **ABSOLUMENT INTERDITS**.
   - `"chronological"` : Lit les fragments complets dans l'ordre temporel (`sort_order="newest_first"` par défaut, ou `"oldest_first"` pour remonter au début d'une session). **REQUIS** pour toute exploration temporelle ou question ouverte sans terme sémantique discriminant. `query`, `sort_order="cosine_desc"`, `cosine_threshold` et `certainty_level != "STANDARD"` sont **ABSOLUMENT INTERDITS**.
-  - **Plafond de scroll (`inventory` / `chronological`)** : La lecture par scroll est plafonnée à **`4096` fragments**.
+  - **Plafond de pagination (`inventory` / `chronological`)** : La lecture paginée est plafonnée à **`4096` fragments**.
   - `"semantic"` : Recherche vectorielle par proximité cosinus. `query` est **REQUIS** (horodatage ISO 8601 restitué sur chaque extrait).
 - `certainty_level` & `cosine_threshold` (**Uniquement en `mode="semantic"`**) :
   - Paliers pré-calibrés (`cosine_threshold` **DOIT** rester `None`) : `"BROAD"` (`0.34`), `"STANDARD"` (`0.52`, défaut), `"STRICT"` (`0.63`), `"EXACT"` (`0.81`).

@@ -4,11 +4,12 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - CORE UTILS
-VERSION : 5.226.18.0
+VERSION : 6.37.0.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation des unités de taille de fichiers dans _format_bytes.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
 import os
 
@@ -57,16 +58,18 @@ def get_echo_version():
     except Exception: pass
     return "v?.?"
 
-def _format_bytes(size_in_bytes: int) -> str:
-    """Formate une taille en octets vers une unité lisible (Ko, Mo, Go)."""
+def _format_bytes(size_in_bytes: int, lang: str | None = None) -> str:
+    """Formate une taille en octets vers une unité lisible localisée."""
+    from core.config import echo_t as t, get_portal_lang
+
+    eff_lang = lang or get_portal_lang()
     if size_in_bytes < 1024:
-        return f"{size_in_bytes} o"
-    elif size_in_bytes < 1024 * 1024:
-        return f"{size_in_bytes / 1024:.1f} Ko"
-    elif size_in_bytes < 1024 * 1024 * 1024:
-        return f"{size_in_bytes / (1024 * 1024):.1f} Mo"
-    else:
-        return f"{size_in_bytes / (1024 * 1024 * 1024):.1f} Go"
+        return f"{size_in_bytes} {t('echo.portal.admin.unit.b', eff_lang)}"
+    if size_in_bytes < 1024 * 1024:
+        return f"{size_in_bytes / 1024:.1f} {t('echo.portal.admin.unit.kb', eff_lang)}"
+    if size_in_bytes < 1024 * 1024 * 1024:
+        return f"{size_in_bytes / (1024 * 1024):.1f} {t('echo.portal.admin.unit.mb', eff_lang)}"
+    return f"{size_in_bytes / (1024 * 1024 * 1024):.1f} {t('echo.portal.admin.unit.gb', eff_lang)}"
 
 def _get_tree_size(path: str) -> int:
     """Retourne la taille totale d'un dossier ou fichier en octets."""

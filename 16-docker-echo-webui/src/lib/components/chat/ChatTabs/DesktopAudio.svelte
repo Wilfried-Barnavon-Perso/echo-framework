@@ -11,6 +11,7 @@
 	export let fullscreenEnabled: boolean;
 	const mime = 'audio/webm; codecs="opus"';
 	let audio: HTMLAudioElement | null = null;
+	let mediaSource: MediaSource | null = null;
 	let socket: WebSocket | null = null;
 	let buffer: SourceBuffer | null = null;
 	let queue: ArrayBuffer[] = [];
@@ -25,6 +26,7 @@
 		}
 		if (buffer) buffer.onupdateend = buffer.onerror = null;
 		buffer = null;
+		mediaSource = null;
 		queue = [];
 		queuedBytes = 0;
 		if (audio) {
@@ -42,7 +44,7 @@
 		toast.error($i18n.t('Desktop audio unavailable.'));
 	};
 	const append = () => {
-		if (!audio || !buffer || buffer.updating) return;
+		if (!audio || !buffer || buffer.updating || mediaSource?.readyState !== 'open') return;
 		try {
 			if (buffer.buffered.length) {
 				const end = buffer.buffered.end(buffer.buffered.length - 1);
@@ -72,22 +74,24 @@
 		audio = current;
 		try {
 			const source = new MediaSource();
+			mediaSource = source;
 			url = URL.createObjectURL(source);
 			current.src = url;
 			current.onerror = failed;
 			source.addEventListener(
 				'sourceopen',
 				() => {
-					if (audio !== current) return;
+					if (audio !== current || mediaSource !== source) return;
 					try {
 						buffer = source.addSourceBuffer(mime);
 						buffer.onupdateend = append;
 						buffer.onerror = failed;
 						socket = openTerminalSocket(connection, chatId, '/desktop/audio');
 						socket.onmessage = (event) => {
+							if (typeof event.data === 'string') return;
 							if (!(event.data instanceof ArrayBuffer) || !event.data.byteLength) return failed();
 							queuedBytes += event.data.byteLength;
-							if (queuedBytes > 65536) return failed();
+							if (queuedBytes > 512 * 1024) return failed();
 							queue.push(event.data);
 							append();
 						};

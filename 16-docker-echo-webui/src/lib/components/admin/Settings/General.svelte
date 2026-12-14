@@ -129,17 +129,16 @@
 					</div>
 
 					<div class="flex items-center justify-between gap-4">
-						<span class="text-gray-600 dark:text-gray-400">Import de fichiers</span>
+						<span class="text-gray-600 dark:text-gray-400">{$i18n.t('echo.admin.file_import_label')}</span>
 						<span class="font-mono text-gray-700 dark:text-gray-200">
-							4 Go max (flux zéro-RAM ECHO)
+							{$i18n.t('echo.admin.file_import_limit')}
 						</span>
 					</div>
 
 					<div class="pt-1 text-gray-600 dark:text-gray-400">
-						<div class="font-medium text-gray-700 dark:text-gray-200">Double Licence</div>
+						<div class="font-medium text-gray-700 dark:text-gray-200">{$i18n.t('echo.admin.dual_license_title')}</div>
 						<div class="mt-0.5 text-gray-500 dark:text-gray-400">
-							ECHO Apache 2.0 (Copyright © 2025-2026 Wilfried BARNAVON) + Open WebUI License
-							(forké depuis Open WebUI v0.13.2 — Clause 4 : ≤ 50 utilisateurs / 30 jours glissants ; suppression du seuil avec ECHO-UI soumise à un accord officiel avec Open WebUI Inc.).
+							{$i18n.t('echo.admin.dual_license_summary')}
 						</div>
 					</div>
 				</div>

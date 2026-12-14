@@ -10,18 +10,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-client 
     rm -rf /var/lib/apt/lists/*
 
 RUN --mount=type=cache,target=/root/.cache/pip \
-    PIP_BREAK_SYSTEM_PACKAGES=1 pip install flask
+    PIP_BREAK_SYSTEM_PACKAGES=1 pip install flask asyncssh
 
 # Copie de l'application
 COPY worker_api.py /app/app.py
 
-ENV TZ=Europe/Paris
+ENV TZ=UTC
 ENV PYTHONUNBUFFERED=1
 ENV HOME=/tmp
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="6.29.0.1"
-LABEL description="ECHO Client Worker (SSH & Outbound Protocols)"
+LABEL version="6.43.14.1"
+LABEL description="ECHO Client Worker (SSH, SFTP & Outbound Protocols)"
 
 EXPOSE 5000
 

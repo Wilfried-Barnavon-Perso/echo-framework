@@ -4,24 +4,27 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.35.5.1
+version: 6.46.0.1
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.35.5.1: Chargement O(1) de la branche active via Chats.get_chat_metadata_by_id et ChatMessages.get_messages_map_by_chat_id dans EchoCompactionEngine.
-# 6.33.1.1: Filtrage composite ECHO_MODEL_THINKING_SET dans convert_owui_tools, normalisation parse_model_thinking_spec dans clamp_model et ECHO_THINKING_LIGHT_TASK dans execute_compaction.
-# 6.31.0.1: Normalisation wrap_tool_output (HTTP int), _finalize_tool_result (dicts/Pydantic) et channel_forbidden.
-# 6.30.2.1: Retrait de la surcharge chan_policy dans resolve_model_policy (héritage direct UserValves / identity.db pour les canaux ECHO).
-# 6.29.1.1: Pose de ECHO_CHANNEL_CONTEXT et garde MPSI get_channel_block_reason dans @echo_tool (async/sync), priorité model_policy dans resolve_model_policy et filtrage filter_tools_for_channel dans convert_owui_tools.
+# 6.46.0.1: Résolution runtime des défauts Pydantic FieldInfo (default, default_factory, garde TypeError sur requis) et factorisation _tool_call_scope async/sync dans @echo_tool.
+# 6.45.2.1: Archivage de previous_context_stats avant save_context_stats dans execute_compaction.
+# 6.45.1.1: Réinitialisation de cachedContentTokenCount et candidatesTokenCount à 0 dans save_context_stats post-compaction.
+# 6.45.0.1: Diffusion temps réel echo_compaction_status dans EchoCompactionEngine.execute_compaction (mutualisée Auto & Manuel).
+# 6.44.6.1: Factorisation de EchoCompactionEngine.prepare_compaction_context (mutualisation seuil auto 60% et manuel > 20%).
+import ast
 import os
 import re
+import json
 import hashlib
 import copy
 import uuid
 import time
 import inspect
 import functools
+import contextlib
 import contextvars
 import threading
 import logging
@@ -32,27 +35,68 @@ from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from typing import Any, Dict, List, Optional, Set, Tuple
+from pydantic.fields import FieldInfo
 from echo_state_manager import EchoStateManager
 from echo_aec import EchoAEC
+import echo_i18n
 import orjson as std_json
-from echo_paths import get_echo_version
+from echo_paths import (
+    get_echo_db_path,
+    get_echo_session_path,
+    get_echo_version,
+    sanitize_echo_id,
+)
+from echo_protocol import normalize_response_schema
+from echo_channels import (
+    ECHO_CHANNEL_CONTEXT,
+    filter_tools_for_channel,
+    get_channel_block_reason,
+    resolve_active_channel_context,
+)
+from echo_prompts import CONTEXT_COMPACTION_ACK_MESSAGE, SYS_COMPACTION_DISTILL
 from echo_constants import (
     CHARS_PER_TOKEN,
     AEC_REMINDERS,
+    COMPACTION_COMPRESSED_SHARE_PCT,
+    COMPACTION_MIN_TURNS_REQUIRED,
+    COMPACTION_TARGET_CONTEXT_PCT,
     ECHO_AUTOMATION_CONTEXT,
     ECHO_SUBAGENT_CONTEXT,
     ECHO_BASE_DATA_DIR,
+    ECHO_CODEX_INLINE_BLOB_MIN_CHARS,
+    ECHO_CODEX_MAX_READ_BYTES,
+    ECHO_CODEX_MAX_READ_LINES,
+    ECHO_COMPACTION_CHECKPOINT_VERSION,
+    ECHO_COMPACTION_MAX_CHECKPOINTS,
+    ECHO_MAX_CONTEXT_SIZE,
+    ECHO_MAX_PARALLEL_TOOLS_PER_TURN,
+    ECHO_MODELS_REGISTRY,
+    ECHO_MODEL_THINKING_ENUM,
+    ECHO_MODEL_THINKING_SET,
     ECHO_PLUGIN_ROOT,
     ECHO_SYSTEM_PROMPT_FILENAME,
     ECHO_SYSTEM_COMMANDS_FILENAME,
+    ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES,
+    ECHO_THINKING_LIGHT_TASK,
+    ECHO_TOOL_OUTPUT_PREVIEW_CHARS,
+    MODEL_ENUM_REFERENCE,
+    _extract_checkpoint_summary_entry,
+    get_allowed_models,
+    get_compaction_shares,
+    get_descending_cascade,
+    get_model_identity,
+    get_tool_truncation_limit,
     is_automation_context,
+    normalize_checkpoint_payload,
+    parse_model_policy,
+    parse_model_thinking_spec,
+    prune_checkpoint_payload,
 )
 
 logger = logging.getLogger("ECHO_CORE")
 
 def build_model_identity(m_id: str) -> str:
     if m_id == "aucun": return "aucun"
-    from echo_constants import get_model_identity
     cat = get_model_identity(m_id)
     return cat
 
@@ -261,6 +305,11 @@ def ensure_gemini_parts(content: Any, model_id: str = "unknown", model_origin: s
             elif "functionResponse" in p: 
                 new_part["functionResponse"] = p["functionResponse"]
             
+            if ("inlineData" in p or "inline_data" in p) and new_part:
+                for meta_key in ("videoMetadata", "mediaResolution"):
+                    if meta_key in p:
+                        new_part[meta_key] = p[meta_key]
+
             if "thoughtSignature" in p and new_part: 
                 new_part["thoughtSignature"] = p["thoughtSignature"]
             
@@ -339,34 +388,103 @@ def estimate_token_size(content: Any) -> int:
 
     return int(len(str(content)) / CHARS_PER_TOKEN)
 
+def prune_inline_media_history(
+    history_list: list,
+    keep_tail: int = ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES,
+    skip_tail_prune: bool = False,
+) -> int:
+    """Élague les inlineData hors fenêtre récente tout en garantissant des parts non vides."""
+    if skip_tail_prune or not isinstance(history_list, list):
+        return 0
+    eff_tail = max(0, int(keep_tail))
+    cutoff = len(history_list) - eff_tail
+    if cutoff <= 0:
+        return 0
+    pruned_count = 0
+    for idx in range(cutoff):
+        msg = history_list[idx]
+        if not isinstance(msg, dict):
+            continue
+        parts = msg.get("parts")
+        if not isinstance(parts, list):
+            continue
+        if not any(isinstance(p, dict) and "inlineData" in p for p in parts):
+            continue
+        kept = [p for p in parts if not (isinstance(p, dict) and "inlineData" in p)]
+        if not kept:
+            kept = [{"text": "[Capture multimodale ancienne élaguée]"}]
+        msg["parts"] = kept
+        pruned_count += 1
+    return pruned_count
+
+
 def smart_truncate_history(history: list, start_index: int = 0) -> int:
     """
     Supprime le bloc le plus ancien de l'historique de manière intelligente.
-    Garantit l'intégrité structurelle des appels d'outils (functionCall + functionResponse).
+    Garantit l'intégrité structurelle des appels d'outils (functionCall + functionResponse)
+    et l'alternance valide user/model sans laisser de message model en tête ni deux user consécutifs.
     Retourne la taille en tokens des éléments supprimés (0 si rien n'a été supprimé).
     """
     if len(history) <= start_index:
         return 0
-        
+
     msg = history[start_index]
-    parts = msg.get("parts", [])
-    
+    role = msg.get("role") if isinstance(msg, dict) else None
+    parts = msg.get("parts", []) if isinstance(msg, dict) else []
     removed_size = estimate_token_size(msg)
-    
-    if not isinstance(parts, list):
-        history.pop(start_index)
-        return removed_size
-        
-    is_call = any(isinstance(p, dict) and "functionCall" in p for p in parts)
-    
+    is_call = isinstance(parts, list) and any(
+        isinstance(p, dict) and "functionCall" in p for p in parts
+    )
+
     history.pop(start_index)
-    
-    if is_call and start_index < len(history):
+
+    if is_call and start_index < len(history) and isinstance(history[start_index], dict):
         next_parts = history[start_index].get("parts", [])
-        if isinstance(next_parts, list) and any(isinstance(p, dict) and "functionResponse" in p for p in next_parts):
+        if isinstance(next_parts, list) and any(
+            isinstance(p, dict) and "functionResponse" in p for p in next_parts
+        ):
             removed_size += estimate_token_size(history[start_index])
             history.pop(start_index)
-            
+    elif not is_call and role == "user":
+        while (
+            start_index < len(history)
+            and isinstance(history[start_index], dict)
+            and history[start_index].get("role") == "model"
+        ):
+            m_msg = history.pop(start_index)
+            removed_size += estimate_token_size(m_msg)
+            m_parts = m_msg.get("parts", [])
+            m_is_call = isinstance(m_parts, list) and any(
+                isinstance(p, dict) and "functionCall" in p for p in m_parts
+            )
+            if m_is_call and start_index < len(history) and isinstance(history[start_index], dict):
+                fr_parts = history[start_index].get("parts", [])
+                if isinstance(fr_parts, list) and any(
+                    isinstance(p, dict) and "functionResponse" in p for p in fr_parts
+                ):
+                    removed_size += estimate_token_size(history[start_index])
+                    history.pop(start_index)
+
+    if (
+        start_index > 0
+        and start_index < len(history)
+        and isinstance(history[start_index - 1], dict)
+        and isinstance(history[start_index], dict)
+        and history[start_index - 1].get("role") == "user"
+        and history[start_index].get("role") == "user"
+    ):
+        if start_index < len(history) - 1:
+            removed_size += estimate_token_size(history[start_index])
+            history.pop(start_index)
+        else:
+            prev_parts = history[start_index - 1].get("parts")
+            cur_parts = history[start_index].get("parts")
+            if isinstance(prev_parts, list) and isinstance(cur_parts, list):
+                prev_parts.extend(cur_parts)
+            else:
+                removed_size += estimate_token_size(history[start_index])
+            history.pop(start_index)
+
     return removed_size
 
 def split_thought_process(text: str) -> Tuple[str, Optional[str]]:
@@ -485,14 +603,6 @@ def truncate_and_spill_tool_output(
     Sauvegarde l'intégralité d'une sortie d'outil dépassant `max_chars` dans `tools_output/{output_id}.txt`
     et retourne un aperçu Head (50%) + Tail (50%) aligné sur les lignes ainsi que les métadonnées JSON de troncature.
     """
-    from echo_constants import (
-        ECHO_CODEX_MAX_READ_LINES,
-        ECHO_MAX_PARALLEL_TOOLS_PER_TURN,
-        ECHO_SUBAGENT_CONTEXT,
-        ECHO_TOOL_OUTPUT_PREVIEW_CHARS,
-    )
-    from echo_paths import get_echo_session_path, sanitize_echo_id
-
     if max_chars is None:
         max_chars = ECHO_TOOL_OUTPUT_PREVIEW_CHARS
     if not isinstance(text, str) or len(text) <= max_chars:
@@ -603,8 +713,6 @@ def paginate_lines_window(
     (`ECHO_CODEX_MAX_READ_BYTES`) à partir d'une liste de lignes.
     Mutualisé entre `read_codex` et `read_tool_output`.
     """
-    from echo_constants import ECHO_CODEX_MAX_READ_BYTES, ECHO_CODEX_MAX_READ_LINES
-
     lim_lines = int(max_lines) if max_lines is not None else ECHO_CODEX_MAX_READ_LINES
     lim_bytes = int(max_bytes) if max_bytes is not None else ECHO_CODEX_MAX_READ_BYTES
     total_lines = len(lines)
@@ -737,7 +845,6 @@ def dehydrate_inline_base64_blobs(
     if not text:
         return text or "", {}
     if min_chars is None:
-        from echo_constants import ECHO_CODEX_INLINE_BLOB_MIN_CHARS
         threshold = max(1, int(ECHO_CODEX_INLINE_BLOB_MIN_CHARS))
     else:
         threshold = max(1, int(min_chars))
@@ -886,7 +993,6 @@ def apply_tool_spillover(
     if not isinstance(raw_text, str):
         return payload
 
-    from echo_constants import get_tool_truncation_limit
     max_chars = get_tool_truncation_limit(
         tool_name, skip_truncation=skip_trunc, is_subagent=is_subagent
     )
@@ -1060,13 +1166,22 @@ def echo_tool(func):
     params = list(sig.parameters.values())
     func_params = sig.parameters
     has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+    pos_param_names = [
+        p.name
+        for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    field_defaults = [
+        (pos_param_names.index(p.name) if p.name in pos_param_names else None, p.name, p.default)
+        for p in params
+        if isinstance(p.default, FieldInfo)
+    ]
 
     # Introspection du type de retour pour responseSchema
     response_schema = None
     return_annotation = sig.return_annotation
     if return_annotation is not inspect.Signature.empty and return_annotation is not None:
         try:
-            from echo_protocol import normalize_response_schema
             response_schema = normalize_response_schema(return_annotation)
         except Exception as e:
             logger.debug(f"[echo_tool] Impossible de normaliser le schéma de retour: {e}")
@@ -1092,7 +1207,7 @@ def echo_tool(func):
     else:
         exposed_sig = sig
 
-    def _prepare_call_kwargs(kwargs: dict) -> Tuple[dict, Optional[str], Optional[str], Optional[dict]]:
+    def _prepare_call_kwargs(args: tuple, kwargs: dict) -> Tuple[dict, Optional[str], Optional[str], Optional[dict]]:
         user_arg = kwargs.get("__user__")
         meta_arg = kwargs.get("__metadata__")
         uid = user_arg.get("id") if isinstance(user_arg, dict) else None
@@ -1108,73 +1223,60 @@ def echo_tool(func):
             if "__metadata__" not in func_params:
                 call_kwargs.pop("__metadata__", None)
 
+        if field_defaults:
+            for pos_idx, name, finfo in field_defaults:
+                if pos_idx is not None and pos_idx < len(args):
+                    continue
+                if name not in call_kwargs or isinstance(call_kwargs[name], FieldInfo):
+                    if finfo.is_required():
+                        raise TypeError(f"{func.__name__}() missing required argument: '{name}'")
+                    call_kwargs[name] = finfo.get_default(call_default_factory=True)
+
         return call_kwargs, uid, cid, meta_dict
+
+    @contextlib.contextmanager
+    def _tool_call_scope(args: tuple, kwargs: dict):
+        call_kwargs, uid, cid, meta_dict = _prepare_call_kwargs(args, kwargs)
+        chan_ctx = resolve_active_channel_context(uid, cid, meta_dict)
+        chan_token = ECHO_CHANNEL_CONTEXT.set(chan_ctx) if chan_ctx else None
+        is_nested = _ECHO_IN_TOOL_CALL.get()
+        token = _ECHO_IN_TOOL_CALL.set(True)
+        auto_token = None
+        if is_automation_context(meta_dict):
+            auto_id = (meta_dict or {}).get("automation_id") or (((meta_dict or {}).get("user_message") or {}).get("meta") or {}).get("automation_id")
+            auto_token = ECHO_AUTOMATION_CONTEXT.set({"is_automation": True, "automation_id": auto_id})
+        try:
+            block_reason = get_channel_block_reason(func.__name__, call_kwargs, chan_ctx) if chan_ctx else None
+            blocked_res = (
+                wrap_tool_output(
+                    text=f"❌ {block_reason}",
+                    status={"status": "error", "error_code": "channel_forbidden", "error": block_reason},
+                    user_id=uid if not is_nested else None,
+                    chat_id=cid if not is_nested else None,
+                    metadata=meta_dict if not is_nested else None,
+                )
+                if block_reason
+                else None
+            )
+            yield call_kwargs, uid, cid, meta_dict, is_nested, blocked_res
+        finally:
+            if auto_token is not None:
+                ECHO_AUTOMATION_CONTEXT.reset(auto_token)
+            if chan_token is not None:
+                ECHO_CHANNEL_CONTEXT.reset(chan_token)
+            _ECHO_IN_TOOL_CALL.reset(token)
 
     if inspect.iscoroutinefunction(func):
         @functools.wraps(func)
         async def wrapper(*args, **kwargs):
-            call_kwargs, uid, cid, meta_dict = _prepare_call_kwargs(kwargs)
-            from echo_channels import ECHO_CHANNEL_CONTEXT, get_channel_block_reason, resolve_active_channel_context
-            chan_ctx = resolve_active_channel_context(uid, cid, meta_dict)
-            chan_token = ECHO_CHANNEL_CONTEXT.set(chan_ctx) if chan_ctx else None
-            is_nested = _ECHO_IN_TOOL_CALL.get()
-            token = _ECHO_IN_TOOL_CALL.set(True)
-            auto_token = None
-            if is_automation_context(meta_dict):
-                auto_id = (meta_dict or {}).get("automation_id") or (((meta_dict or {}).get("user_message") or {}).get("meta") or {}).get("automation_id")
-                auto_token = ECHO_AUTOMATION_CONTEXT.set({"is_automation": True, "automation_id": auto_id})
-            try:
-                block_reason = get_channel_block_reason(func.__name__, call_kwargs, chan_ctx) if chan_ctx else None
-                res = (
-                    wrap_tool_output(
-                        text=f"❌ {block_reason}",
-                        status={"status": "error", "error_code": "channel_forbidden", "error": block_reason},
-                        user_id=uid if not is_nested else None,
-                        chat_id=cid if not is_nested else None,
-                        metadata=meta_dict if not is_nested else None,
-                    )
-                    if block_reason
-                    else await func(*args, **call_kwargs)
-                )
-            finally:
-                if auto_token is not None:
-                    ECHO_AUTOMATION_CONTEXT.reset(auto_token)
-                if chan_token is not None:
-                    ECHO_CHANNEL_CONTEXT.reset(chan_token)
-                _ECHO_IN_TOOL_CALL.reset(token)
+            with _tool_call_scope(args, kwargs) as (call_kwargs, uid, cid, meta_dict, is_nested, blocked_res):
+                res = blocked_res if blocked_res is not None else await func(*args, **call_kwargs)
             return _finalize_tool_result(res, uid=uid, cid=cid, meta_dict=meta_dict, is_nested=is_nested, tool_name=func.__name__)
     else:
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
-            call_kwargs, uid, cid, meta_dict = _prepare_call_kwargs(kwargs)
-            from echo_channels import ECHO_CHANNEL_CONTEXT, get_channel_block_reason, resolve_active_channel_context
-            chan_ctx = resolve_active_channel_context(uid, cid, meta_dict)
-            chan_token = ECHO_CHANNEL_CONTEXT.set(chan_ctx) if chan_ctx else None
-            is_nested = _ECHO_IN_TOOL_CALL.get()
-            token = _ECHO_IN_TOOL_CALL.set(True)
-            auto_token = None
-            if is_automation_context(meta_dict):
-                auto_id = (meta_dict or {}).get("automation_id") or (((meta_dict or {}).get("user_message") or {}).get("meta") or {}).get("automation_id")
-                auto_token = ECHO_AUTOMATION_CONTEXT.set({"is_automation": True, "automation_id": auto_id})
-            try:
-                block_reason = get_channel_block_reason(func.__name__, call_kwargs, chan_ctx) if chan_ctx else None
-                res = (
-                    wrap_tool_output(
-                        text=f"❌ {block_reason}",
-                        status={"status": "error", "error_code": "channel_forbidden", "error": block_reason},
-                        user_id=uid if not is_nested else None,
-                        chat_id=cid if not is_nested else None,
-                        metadata=meta_dict if not is_nested else None,
-                    )
-                    if block_reason
-                    else func(*args, **call_kwargs)
-                )
-            finally:
-                if auto_token is not None:
-                    ECHO_AUTOMATION_CONTEXT.reset(auto_token)
-                if chan_token is not None:
-                    ECHO_CHANNEL_CONTEXT.reset(chan_token)
-                _ECHO_IN_TOOL_CALL.reset(token)
+            with _tool_call_scope(args, kwargs) as (call_kwargs, uid, cid, meta_dict, is_nested, blocked_res):
+                res = blocked_res if blocked_res is not None else func(*args, **call_kwargs)
             return _finalize_tool_result(res, uid=uid, cid=cid, meta_dict=meta_dict, is_nested=is_nested, tool_name=func.__name__)
 
     wrapper.__signature__ = exposed_sig
@@ -1189,7 +1291,6 @@ def resolve_model_policy(metadata: dict, user_id: str = None) -> tuple:
     - mode "fixed" + plafond = modèle forcé
     - mode "auto" + plafond = choix libre jusqu'au plafond
     """
-    from echo_constants import parse_model_policy
     selection = (metadata or {}).get("_echo_model_policy")
 
     # Fallback SQLite (echo_settings) si absent de metadata
@@ -1212,7 +1313,6 @@ def clamp_model(requested: str, metadata: dict, user_id: str = None) -> str:
     Mode auto → min(demandé, plafond).
     Fallback SQLite si la politique est absente de metadata.
     """
-    from echo_constants import ECHO_MODELS_REGISTRY, parse_model_thinking_spec
     # user_id depuis metadata si non fourni
     uid = user_id or (metadata or {}).get("user_id")
     mode, ceiling = resolve_model_policy(metadata, user_id=uid)
@@ -1226,7 +1326,6 @@ def clamp_model(requested: str, metadata: dict, user_id: str = None) -> str:
     return ceiling if req_level > ceil_level else requested_clean
 
 def unbox_tool_output(name: str, content: Any, model_id: str, model_origin: str = "unknown", call_id: str = None) -> List[Dict]:
-    import ast
     if isinstance(content, str):
         try:
             # Priorité JSON standard (null/true/false) issu du stockage Open WebUI
@@ -1261,7 +1360,6 @@ def unbox_tool_output(name: str, content: Any, model_id: str, model_origin: str 
         response_dict["result"] = resolve_placeholders(text_body, model_id, model_origin)
     else:
         # Si aucun 'text' explicite n'existe, on s'assure que le Modèle reçoive le payload brut (ex: "id" de l'automation)
-        import json
         payload = {k: v for k, v in content.items() if k not in ["text", "status", "echo_tool_multiparts", "aec_events", "error"]}
         if payload:
             response_dict["result"] = json.dumps(payload, ensure_ascii=False)
@@ -1278,13 +1376,13 @@ def unbox_tool_output(name: str, content: Any, model_id: str, model_origin: str 
 
     final_parts = [func_resp_part]
     for mp in rich_multiparts:
+        if not isinstance(mp, dict):
+            continue
         m_type = mp.get("type")
-        if m_type == "thought" and mp.get("content"): 
-            response_dict["tool_thought"] = mp["content"]
-        elif m_type == "media" and mp.get("data"): 
+        if m_type == "media" and mp.get("data"):
             final_parts.append({
                 "inlineData": {
-                    "mimeType": mp.get("mime_type", "image/png"), 
+                    "mimeType": mp.get("mime_type", "image/png"),
                     "data": mp["data"]
                 }
             })
@@ -1296,17 +1394,8 @@ def convert_owui_tools(tools: Optional[List[Dict]], model_policy: str = "AUTO:MO
     Filtre dynamiquement les enum des paramètres modèle selon la politique cognitive active.
     """
     if not tools: return None
-    from echo_channels import ECHO_CHANNEL_CONTEXT, filter_tools_for_channel
     tools = filter_tools_for_channel(tools, ECHO_CHANNEL_CONTEXT.get())
     if not tools: return None
-    import copy
-    from echo_constants import (
-        ECHO_MODEL_THINKING_ENUM,
-        ECHO_MODEL_THINKING_SET,
-        MODEL_ENUM_REFERENCE,
-        get_allowed_models,
-        parse_model_policy,
-    )
     mode_norm, _ = parse_model_policy(model_policy)
     allowed_models = get_allowed_models(model_policy)
     allowed_set = set(allowed_models)
@@ -1466,7 +1555,6 @@ class EchoCompactionEngine:
     ) -> Optional[List[Dict[str, Any]]]:
         """Charge de manière asynchrone/hybride la branche active de messages depuis Open WebUI Chats/ChatMessages."""
         try:
-            import inspect
             from open_webui.models.chats import Chats
 
             try:
@@ -1667,6 +1755,7 @@ class EchoCompactionEngine:
         compressed_share_pct: Optional[float] = None,
         kept_share_pct: Optional[float] = None,
         incoming_user_tokens: int = 0,
+        lang: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Calcule le pivot de compaction selon les pourcentages de ECHO_MAX_CONTEXT_SIZE :
@@ -1675,14 +1764,6 @@ class EchoCompactionEngine:
         - Part gardée intacte TAIL = 1 - compressed_share_pct (ex: 68.75% de 20% = 13.75% de CONTEXT_MAX = ~144 179 tokens)
         Au moins 1 tour non-compressé (le plus ancien) est systématiquement intégré dans HEAD.
         """
-        from echo_constants import (
-            ECHO_MAX_CONTEXT_SIZE,
-            COMPACTION_MIN_TURNS_REQUIRED,
-            COMPACTION_TARGET_CONTEXT_PCT,
-            COMPACTION_COMPRESSED_SHARE_PCT,
-            get_compaction_shares,
-        )
-
         t_pct = float(
             target_context_pct if target_context_pct is not None else COMPACTION_TARGET_CONTEXT_PCT
         )
@@ -1707,10 +1788,12 @@ class EchoCompactionEngine:
         if uncompacted_count < COMPACTION_MIN_TURNS_REQUIRED:
             return {
                 "eligible": False,
-                "reason": (
-                    f"Aucun nouveau tour complet à compresser "
-                    f"(tours totaux : {total_turns}, pivot actuel : {old_pivot_idx}, "
-                    f"minimum requis : {COMPACTION_MIN_TURNS_REQUIRED})."
+                "reason": echo_i18n.t(
+                    "echo.lib.core.compaction_no_new_turns",
+                    lang,
+                    total_turns=total_turns,
+                    old_pivot_idx=old_pivot_idx,
+                    min_required=COMPACTION_MIN_TURNS_REQUIRED,
                 ),
                 "total_turns": total_turns,
             }
@@ -1719,7 +1802,12 @@ class EchoCompactionEngine:
         if existing_checkpoint and uncompacted_tokens <= kept_budget_tokens:
             return {
                 "eligible": False,
-                "reason": f"La fenêtre active ({uncompacted_tokens} tokens) respecte déjà le budget cible ({kept_budget_tokens} tokens).",
+                "reason": echo_i18n.t(
+                    "echo.lib.core.compaction_budget_ok",
+                    lang,
+                    uncompacted_tokens=uncompacted_tokens,
+                    kept_budget_tokens=kept_budget_tokens,
+                ),
                 "total_turns": total_turns,
             }
 
@@ -1880,6 +1968,16 @@ class EchoCompactionEngine:
                 lines.append(
                     f"- `{rid}` [{rtype}] : **{rname}**{loc} — Statut: `{rst}`{goal_str}"
                 )
+            try:
+                import echo_tasks
+
+                tasks_snapshot = echo_tasks.build_active_tasks_compaction_snapshot(user_id, chat_id)
+                if tasks_snapshot:
+                    if lines:
+                        lines.append("")
+                    lines.append(tasks_snapshot)
+            except Exception as te:
+                logger.warning(f"ECHO Compaction: Snapshot tâches partiel: {te}")
         except Exception as e:
             logger.warning(f"ECHO Compaction: Snapshot SQLite partiel: {e}")
         return "\n".join(lines)
@@ -2072,15 +2170,11 @@ class EchoCompactionEngine:
     @staticmethod
     def _extract_checkpoint_summary_entry(ckpt_dict: Dict[str, Any]) -> Dict[str, Any]:
         """Extrait une entrée normalisée de point de contrôle à partir d'un dict v1 ou v2."""
-        from echo_constants import _extract_checkpoint_summary_entry
-
         return _extract_checkpoint_summary_entry(ckpt_dict)
 
     @classmethod
     def normalize_checkpoint_payload(cls, raw_or_dict: Any) -> Optional[Dict[str, Any]]:
         """Normalise un payload context_checkpoint v1/v2 en schéma v2."""
-        from echo_constants import normalize_checkpoint_payload
-
         return normalize_checkpoint_payload(raw_or_dict)
 
     @classmethod
@@ -2093,8 +2187,6 @@ class EchoCompactionEngine:
         live_msg_ids: Optional[Set[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Élague les entrées de checkpoints selon cutoff_ts, dead_msg_ids et live_msg_ids."""
-        from echo_constants import prune_checkpoint_payload
-
         return prune_checkpoint_payload(
             raw_or_dict,
             cutoff_ts=cutoff_ts,
@@ -2107,8 +2199,6 @@ class EchoCompactionEngine:
         """Lit les points de contrôle normalisés d'une session sans créer de DB fantôme."""
         if not user_id or not chat_id:
             return []
-        from echo_paths import get_echo_db_path
-
         db_path = get_echo_db_path(user_id=user_id, chat_id=chat_id)
         if not db_path or not os.path.isfile(db_path):
             return []
@@ -2136,8 +2226,6 @@ class EchoCompactionEngine:
         summary_xml = checkpoint.get("summary_xml", "")
         if not summary_xml:
             return [], 0
-
-        from echo_prompts import CONTEXT_COMPACTION_ACK_MESSAGE
 
         pivot_msg_id = checkpoint.get("pivot_msg_id")
         break_ids: Set[str] = set()
@@ -2169,6 +2257,127 @@ class EchoCompactionEngine:
         return prefix_contents, cut_msg_idx
 
     @classmethod
+    async def prepare_compaction_context(
+        cls,
+        user_id: str,
+        chat_id: str,
+        *,
+        trigger_pct: float,
+        strict_above: bool = False,
+        messages: Optional[List[Dict[str, Any]]] = None,
+        state_mgr: Optional[EchoStateManager] = None,
+    ) -> Dict[str, Any]:
+        """Prépare le contexte de compaction (vérification seuil, branche active et recalcul après suppressions)."""
+        sm = state_mgr or EchoStateManager(user_id=user_id, chat_id=chat_id)
+        last_stats = sm.get_last_context_stats()
+        trigger_tokens = int(ECHO_MAX_CONTEXT_SIZE * float(trigger_pct))
+        current_tokens = int((last_stats or {}).get("promptTokenCount", 0) or 0)
+
+        def _exceeds(toks: int) -> bool:
+            return (toks > trigger_tokens) if strict_above else (toks >= trigger_tokens)
+
+        if not last_stats or not _exceeds(current_tokens):
+            return {
+                "eligible": False,
+                "has_stats": bool(last_stats),
+                "current_tokens": current_tokens,
+                "trigger_tokens": trigger_tokens,
+                "past_messages": [],
+                "incoming_msg": None,
+            }
+
+        incoming_msg: Optional[Dict[str, Any]] = messages[-1] if messages else None
+        past_messages: List[Dict[str, Any]] = list(messages[:-1]) if messages else []
+        try:
+            branch = await cls.load_active_branch_messages(chat_id)
+            if branch:
+                branch_ids = {
+                    str(m.get("id"))
+                    for m in branch
+                    if isinstance(m, dict) and m.get("id")
+                }
+                past_messages = list(branch)
+                trailing_users = []
+                while past_messages and cls.is_real_user_turn(past_messages[-1]):
+                    trailing_users.insert(0, past_messages.pop())
+                if messages is not None and len(trailing_users) > 1:
+                    incoming_msg = {
+                        "role": "user",
+                        "content": "\n\n".join(str(u.get("content") or "") for u in trailing_users),
+                    }
+
+                last_turn_id = last_stats.get("last_turn_msg_id")
+                if last_turn_id and str(last_turn_id) not in branch_ids:
+                    raw_ckpt = sm.get_session_setting("context_checkpoint")
+                    ckpt = std_json.loads(raw_ckpt) if raw_ckpt else None
+                    turns = cls.split_into_turns(past_messages, state_mgr=sm)
+                    p_idx = cls.resolve_pivot_turn_index(turns, ckpt) if ckpt else 0
+                    ckpt_toks = int((ckpt or {}).get("checkpoint_tokens", 0)) if p_idx > 0 else 0
+                    tail_toks = sum(int(t.get("tokens_est", 0)) for t in turns[p_idx:])
+                    inc_toks = estimate_token_size(incoming_msg) if incoming_msg else 0
+                    current_tokens = ckpt_toks + tail_toks + inc_toks
+                    if not _exceeds(current_tokens):
+                        updated_stats = dict(last_stats)
+                        updated_stats["promptTokenCount"] = current_tokens
+                        updated_stats["totalTokenCount"] = current_tokens
+                        updated_stats["last_turn_msg_id"] = turns[-1]["user_msg_id"] if turns else None
+                        sm.save_context_stats(updated_stats)
+                        return {
+                            "eligible": False,
+                            "has_stats": True,
+                            "current_tokens": current_tokens,
+                            "trigger_tokens": trigger_tokens,
+                            "past_messages": past_messages,
+                            "incoming_msg": incoming_msg,
+                        }
+        except Exception:
+            pass
+
+        return {
+            "eligible": True,
+            "has_stats": True,
+            "current_tokens": current_tokens,
+            "trigger_tokens": trigger_tokens,
+            "past_messages": past_messages,
+            "incoming_msg": incoming_msg,
+        }
+
+    @staticmethod
+    async def _broadcast_compaction_status(
+        user_id: str,
+        chat_id: str,
+        *,
+        active: bool,
+        stage: str = "",
+        model: Optional[str] = None,
+        delta_turns: int = 0,
+        keep_recent_turns: int = 0,
+    ) -> None:
+        """Diffuse l'état temps réel de compaction sur EchoWindowManager (mutualisé Auto & Manuel)."""
+        if not user_id or not chat_id:
+            return
+        try:
+            from echo_window_manager import get_window_manager
+
+            await get_window_manager().broadcast(
+                user_id,
+                {
+                    "type": "echo_compaction_status",
+                    "chat_id": chat_id,
+                    "payload": {
+                        "chat_id": chat_id,
+                        "active": bool(active),
+                        "stage": stage,
+                        "model": model,
+                        "delta_turns": int(delta_turns or 0),
+                        "keep_recent_turns": int(keep_recent_turns or 0),
+                    },
+                },
+            )
+        except Exception as e:
+            logger.debug(f"ECHO Compaction: Broadcast status ignoré ({e})")
+
+    @classmethod
     async def execute_compaction(
         cls,
         user_id: str,
@@ -2182,6 +2391,7 @@ class EchoCompactionEngine:
         kept_share_pct: Optional[float] = None,
         min_turns_required: Optional[int] = None,
         target_model: Optional[str] = None,
+        lang: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Exécute la Compaction Contextuelle In-Place sur les tours passés complets (past_messages) :
@@ -2191,17 +2401,12 @@ class EchoCompactionEngine:
         4. Appelle EchoGeminiClient.call_distillation en surchargeant le thinking à "low" pour Prometheus et en préservant le thinking nominal en cascade.
         5. Scelle <artifact id="AEC_context_checkpoint"> dans echo_settings['context_checkpoint'].
         """
-        from echo_constants import (
-            COMPACTION_MIN_TURNS_REQUIRED,
-            ECHO_COMPACTION_CHECKPOINT_VERSION,
-            ECHO_COMPACTION_MAX_CHECKPOINTS,
-            ECHO_MODELS_REGISTRY,
-            ECHO_THINKING_LIGHT_TASK,
-            get_descending_cascade,
-        )
-        from echo_prompts import SYS_COMPACTION_DISTILL
         from echo_gemini_client import EchoGeminiClient
 
+        eff_lang = lang or echo_i18n.resolve_backend_lang(
+            user_id=user_id,
+            meta_vars=(metadata or {}).get("variables"),
+        )
         state_mgr = EchoStateManager(user_id=user_id, chat_id=chat_id)
         raw_ckpt = state_mgr.get_session_setting("context_checkpoint")
         existing_ckpt = cls.normalize_checkpoint_payload(raw_ckpt)
@@ -2229,9 +2434,11 @@ class EchoCompactionEngine:
         if len(turns) < min_req:
             return {
                 "ok": False,
-                "reason": (
-                    f"La session ne comporte que {len(turns)} tour(s) complet(s) "
-                    f"(minimum requis : {min_req})."
+                "reason": echo_i18n.t(
+                    "echo.lib.core.compaction_too_few_turns",
+                    eff_lang,
+                    turns_count=len(turns),
+                    min_req=min_req,
                 ),
             }
 
@@ -2245,196 +2452,243 @@ class EchoCompactionEngine:
             compressed_share_pct=compressed_share_pct,
             kept_share_pct=kept_share_pct,
             incoming_user_tokens=incoming_tokens,
+            lang=eff_lang,
         )
         if not plan.get("eligible"):
             return {
                 "ok": False,
-                "reason": plan.get("reason", "Compaction non éligible."),
+                "reason": plan.get(
+                    "reason",
+                    echo_i18n.t(
+                        "echo.lib.core.compaction_not_eligible", eff_lang
+                    ),
+                ),
             }
 
-        serialized_delta = cls.format_turns_for_distillation(plan["delta_turns"], state_mgr=state_mgr)
-        sqlite_snapshot = cls.build_sqlite_resources_snapshot(user_id, chat_id)
-
-        compressed_budget = int(plan["compressed_budget_tokens"])
-        api_max_output_tokens = min(compressed_budget, cls.GEMINI_MAX_OUTPUT_TOKENS)
-
-        prompt_parts: List[str] = [
-            f"<COMPRESSION_BUDGET>\n"
-            f"Budget cible maximal pour ce Checkpoint : {compressed_budget} tokens "
-            f"(capacité de sortie maximale : {api_max_output_tokens} tokens).\n"
-            f"INJONCTION D'EXHAUSTIVITÉ & EXPLOITATION CAPACITAIRE : Le Modèle DOIT exploiter pleinement la capacité disponible pour fournir une archive technique hautement détaillée et approfondie, restituant l'intégralité du code critique, des données extraites, des raisonnements complets et de la chronologie des échanges.\n"
-            f"</COMPRESSION_BUDGET>"
-        ]
-        if existing_ckpt and existing_ckpt.get("summary_md"):
-            prompt_parts.append(
-                f"<PREVIOUS_CHECKPOINT compacted_turns=\"{existing_ckpt.get('pivot_turn_idx', 0)}\">\n"
-                f"{existing_ckpt['summary_md']}\n"
-                f"</PREVIOUS_CHECKPOINT>"
-            )
-        prompt_parts.append(
-            f"<NEW_CONVERSATION_TURNS from_turn=\"{plan['old_pivot_turn_idx'] + 1}\" to_turn=\"{plan['new_pivot_turn_idx']}\">\n"
-            f"{serialized_delta}\n"
-            f"</NEW_CONVERSATION_TURNS>"
-        )
-        if sqlite_snapshot:
-            prompt_parts.append(
-                f"<ACTIVE_SQLITE_RESOURCES>\n{sqlite_snapshot}\n</ACTIVE_SQLITE_RESOURCES>"
-            )
-
-        user_prompt = "\n\n".join(prompt_parts)
-
-        # Résolution du modèle le plus haut disponible par clamping
-        start_model = target_model or clamp_model("MODEL_PROMETHEUS", metadata, user_id=user_id)
-        if start_model not in ECHO_MODELS_REGISTRY:
-            start_model = "MODEL_APOLLO"
-        candidate_models = get_descending_cascade(start_model, include_start=True)
-        if not candidate_models:
-            candidate_models = [start_model]
-
-        summary_md = ""
-        model_used = None
-        for cand_model in candidate_models:
-            try:
-                thinking_override = ECHO_THINKING_LIGHT_TASK if cand_model in ("MODEL_PROMETHEUS", "MODEL_ATHENA") else None
-                res = await EchoGeminiClient.call_distillation(
-                    prompt=user_prompt,
-                    __user__={"id": user_id},
-                    __metadata__={**(metadata or {}), "chat_id": chat_id},
-                    is_json=False,
-                    max_tokens=api_max_output_tokens,
-                    target_model=cand_model,
-                    system_instruction=SYS_COMPACTION_DISTILL,
-                    timeout=240,
-                    override_thinking=thinking_override,
-                )
-                if res and str(res).strip():
-                    summary_md = str(res).strip()
-                    model_used = cand_model
-                    break
-                logger.warning(f"ECHO Compaction: Distillation vide avec {cand_model}, tentative suivante...")
-            except Exception as e:
-                logger.warning(f"ECHO Compaction: Échec {cand_model} ({e}), repli cascade...")
-
-        if not summary_md or not summary_md.strip():
-            return {
-                "ok": False,
-                "reason": "Le moteur de distillation n'a retourné aucune synthèse.",
-            }
-
-        compaction_count = int((existing_ckpt or {}).get("compaction_count", 0)) + 1
         try:
-            now_dt = datetime.now(ZoneInfo("Europe/Paris"))
-        except Exception:
-            now_dt = datetime.now()
-        now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
-        summary_xml = EchoAEC.render_context_checkpoint(
-            summary_md=summary_md,
-            resources_snapshot=sqlite_snapshot,
-            compacted_turns=plan["new_pivot_turn_idx"],
-            compaction_count=compaction_count,
-            timestamp_str=now_str,
-        )
+            await cls._broadcast_compaction_status(
+                user_id,
+                chat_id,
+                active=True,
+                stage="preparing",
+                delta_turns=plan["delta_turns_count"],
+                keep_recent_turns=plan["keep_recent_turns"],
+            )
 
-        created_at = int(time.time())
-        checkpoint_tokens = estimate_token_size(summary_xml)
-        ckpt_entry = cls._extract_checkpoint_summary_entry(
-            {
+            serialized_delta = cls.format_turns_for_distillation(plan["delta_turns"], state_mgr=state_mgr)
+            sqlite_snapshot = cls.build_sqlite_resources_snapshot(user_id, chat_id)
+
+            compressed_budget = int(plan["compressed_budget_tokens"])
+            api_max_output_tokens = min(compressed_budget, cls.GEMINI_MAX_OUTPUT_TOKENS)
+
+            prompt_parts: List[str] = [
+                f"<COMPRESSION_BUDGET>\n"
+                f"Budget cible maximal pour ce Checkpoint : {compressed_budget} tokens "
+                f"(capacité de sortie maximale : {api_max_output_tokens} tokens).\n"
+                f"INJONCTION D'EXHAUSTIVITÉ & EXPLOITATION CAPACITAIRE : Le Modèle DOIT exploiter pleinement la capacité disponible pour fournir une archive technique hautement détaillée et approfondie, restituant l'intégralité du code critique, des données extraites, des raisonnements complets et de la chronologie des échanges.\n"
+                f"</COMPRESSION_BUDGET>"
+            ]
+            if existing_ckpt and existing_ckpt.get("summary_md"):
+                prompt_parts.append(
+                    f"<PREVIOUS_CHECKPOINT compacted_turns=\"{existing_ckpt.get('pivot_turn_idx', 0)}\">\n"
+                    f"{existing_ckpt['summary_md']}\n"
+                    f"</PREVIOUS_CHECKPOINT>"
+                )
+            prompt_parts.append(
+                f"<NEW_CONVERSATION_TURNS from_turn=\"{plan['old_pivot_turn_idx'] + 1}\" to_turn=\"{plan['new_pivot_turn_idx']}\">\n"
+                f"{serialized_delta}\n"
+                f"</NEW_CONVERSATION_TURNS>"
+            )
+            if sqlite_snapshot:
+                prompt_parts.append(
+                    f"<ACTIVE_SQLITE_RESOURCES>\n{sqlite_snapshot}\n</ACTIVE_SQLITE_RESOURCES>"
+                )
+
+            user_prompt = "\n\n".join(prompt_parts)
+
+            # Résolution du modèle le plus haut disponible par clamping
+            start_model = target_model or clamp_model("MODEL_PROMETHEUS", metadata, user_id=user_id)
+            if start_model not in ECHO_MODELS_REGISTRY:
+                start_model = "MODEL_APOLLO"
+            candidate_models = get_descending_cascade(start_model, include_start=True)
+            if not candidate_models:
+                candidate_models = [start_model]
+
+            summary_md = ""
+            model_used = None
+            for cand_model in candidate_models:
+                await cls._broadcast_compaction_status(
+                    user_id,
+                    chat_id,
+                    active=True,
+                    stage="distilling",
+                    model=cand_model,
+                    delta_turns=plan["delta_turns_count"],
+                    keep_recent_turns=plan["keep_recent_turns"],
+                )
+                try:
+                    thinking_override = ECHO_THINKING_LIGHT_TASK if cand_model in ("MODEL_PROMETHEUS", "MODEL_ATHENA") else None
+                    res = await EchoGeminiClient.call_distillation(
+                        prompt=user_prompt,
+                        __user__={"id": user_id},
+                        __metadata__={**(metadata or {}), "chat_id": chat_id},
+                        is_json=False,
+                        max_tokens=api_max_output_tokens,
+                        target_model=cand_model,
+                        system_instruction=SYS_COMPACTION_DISTILL,
+                        timeout=240,
+                        override_thinking=thinking_override,
+                    )
+                    if res and str(res).strip():
+                        summary_md = str(res).strip()
+                        model_used = cand_model
+                        break
+                    logger.warning(f"ECHO Compaction: Distillation vide avec {cand_model}, tentative suivante...")
+                except Exception as e:
+                    logger.warning(f"ECHO Compaction: Échec {cand_model} ({e}), repli cascade...")
+
+            if not summary_md or not summary_md.strip():
+                return {
+                    "ok": False,
+                    "reason": echo_i18n.t(
+                        "echo.lib.core.compaction_empty_distillation", eff_lang
+                    ),
+                }
+
+            await cls._broadcast_compaction_status(
+                user_id,
+                chat_id,
+                active=True,
+                stage="sealing",
+                model=model_used,
+                delta_turns=plan["delta_turns_count"],
+                keep_recent_turns=plan["keep_recent_turns"],
+            )
+
+            compaction_count = int((existing_ckpt or {}).get("compaction_count", 0)) + 1
+            try:
+                now_dt = datetime.now(ZoneInfo("Europe/Paris"))
+            except Exception:
+                now_dt = datetime.now()
+            now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+            summary_xml = EchoAEC.render_context_checkpoint(
+                summary_md=summary_md,
+                resources_snapshot=sqlite_snapshot,
+                compacted_turns=plan["new_pivot_turn_idx"],
+                compaction_count=compaction_count,
+                timestamp_str=now_str,
+            )
+
+            created_at = int(time.time())
+            checkpoint_tokens = estimate_token_size(summary_xml)
+            ckpt_entry = cls._extract_checkpoint_summary_entry(
+                {
+                    "compaction_count": compaction_count,
+                    "pivot_turn_idx": plan["new_pivot_turn_idx"],
+                    "pivot_msg_id": plan["pivot_msg_id"],
+                    "head_last_msg_id": plan.get("head_last_msg_id"),
+                    "tail_anchor_ids": plan.get("tail_anchor_ids", []),
+                    "keep_recent_turns": plan["keep_recent_turns"],
+                    "checkpoint_tokens": checkpoint_tokens,
+                    "created_at": created_at,
+                }
+            )
+
+            prev_checkpoints = list((existing_ckpt or {}).get("checkpoints") or [])
+            new_pivot_id = ckpt_entry.get("pivot_msg_id")
+            dedup_checkpoints = [
+                c
+                for c in prev_checkpoints
+                if not (
+                    (c.get("pivot_msg_id"), c.get("compaction_count"))
+                    == (new_pivot_id, compaction_count)
+                    or (new_pivot_id and c.get("pivot_msg_id") == new_pivot_id)
+                )
+            ]
+            dedup_checkpoints.append(ckpt_entry)
+            checkpoints_list = dedup_checkpoints[-ECHO_COMPACTION_MAX_CHECKPOINTS:]
+
+            new_ckpt = {
+                "version": ECHO_COMPACTION_CHECKPOINT_VERSION,
                 "compaction_count": compaction_count,
                 "pivot_turn_idx": plan["new_pivot_turn_idx"],
                 "pivot_msg_id": plan["pivot_msg_id"],
                 "head_last_msg_id": plan.get("head_last_msg_id"),
-                "tail_anchor_ids": plan.get("tail_anchor_ids", []),
                 "keep_recent_turns": plan["keep_recent_turns"],
+                "tail_anchor_ids": plan.get("tail_anchor_ids", []),
+                "summary_md": summary_md.strip(),
+                "summary_xml": summary_xml,
                 "checkpoint_tokens": checkpoint_tokens,
+                "tail_tokens_est": plan["tail_tokens_est"],
                 "created_at": created_at,
+                "checkpoints": checkpoints_list,
             }
-        )
-
-        prev_checkpoints = list((existing_ckpt or {}).get("checkpoints") or [])
-        new_pivot_id = ckpt_entry.get("pivot_msg_id")
-        dedup_checkpoints = [
-            c
-            for c in prev_checkpoints
-            if not (
-                (c.get("pivot_msg_id"), c.get("compaction_count"))
-                == (new_pivot_id, compaction_count)
-                or (new_pivot_id and c.get("pivot_msg_id") == new_pivot_id)
+            state_mgr.save_session_setting(
+                "context_checkpoint", std_json.dumps(new_ckpt).decode("utf-8")
             )
-        ]
-        dedup_checkpoints.append(ckpt_entry)
-        checkpoints_list = dedup_checkpoints[-ECHO_COMPACTION_MAX_CHECKPOINTS:]
 
-        new_ckpt = {
-            "version": ECHO_COMPACTION_CHECKPOINT_VERSION,
-            "compaction_count": compaction_count,
-            "pivot_turn_idx": plan["new_pivot_turn_idx"],
-            "pivot_msg_id": plan["pivot_msg_id"],
-            "head_last_msg_id": plan.get("head_last_msg_id"),
-            "keep_recent_turns": plan["keep_recent_turns"],
-            "tail_anchor_ids": plan.get("tail_anchor_ids", []),
-            "summary_md": summary_md.strip(),
-            "summary_xml": summary_xml,
-            "checkpoint_tokens": checkpoint_tokens,
-            "tail_tokens_est": plan["tail_tokens_est"],
-            "created_at": created_at,
-            "checkpoints": checkpoints_list,
-        }
-        state_mgr.save_session_setting(
-            "context_checkpoint", std_json.dumps(new_ckpt).decode("utf-8")
-        )
+            try:
+                from echo_window_manager import get_window_manager
 
-        try:
-            from echo_window_manager import get_window_manager
-
-            await get_window_manager().broadcast(
-                user_id,
-                {
-                    "type": "echo_context_checkpoint",
-                    "chat_id": chat_id,
-                    "payload": {
+                await get_window_manager().broadcast(
+                    user_id,
+                    {
+                        "type": "echo_context_checkpoint",
                         "chat_id": chat_id,
-                        "compaction_count": compaction_count,
-                        "checkpoints": checkpoints_list,
+                        "payload": {
+                            "chat_id": chat_id,
+                            "compaction_count": compaction_count,
+                            "checkpoints": checkpoints_list,
+                        },
                     },
-                },
-            )
-        except Exception as e:
-            logger.debug(f"ECHO Compaction: Broadcast window manager ignoré ({e})")
+                )
+            except Exception as e:
+                logger.debug(f"ECHO Compaction: Broadcast window manager ignoré ({e})")
 
-        # Enregistre les métriques de compaction dans context_stats
-        new_est_prompt = (
-            new_ckpt["checkpoint_tokens"] + plan["tail_tokens_est"] + incoming_tokens
-        )
-        state_mgr.save_context_stats(
-            {
-                "promptTokenCount": new_est_prompt,
-                "totalTokenCount": new_est_prompt,
+            # Enregistre les métriques de compaction dans context_stats
+            new_est_prompt = (
+                new_ckpt["checkpoint_tokens"] + plan["tail_tokens_est"] + incoming_tokens
+            )
+            state_mgr.archive_previous_context_stats()
+            state_mgr.save_context_stats(
+                {
+                    "promptTokenCount": new_est_prompt,
+                    "totalTokenCount": new_est_prompt,
+                    "cachedContentTokenCount": 0,
+                    "candidatesTokenCount": 0,
+                    "compaction_count": compaction_count,
+                    "compacted_turns": plan["new_pivot_turn_idx"],
+                }
+            )
+
+            EchoAEC.record_event(
+                state_manager=state_mgr,
+                event_name="context_compaction",
+                status="completed",
+                summary=(
+                    f"Compaction contextuelle #{compaction_count} exécutée via {model_used or 'LLM'} : "
+                    f"tours 1 à {plan['new_pivot_turn_idx']} consolidés dans <artifact id=\"AEC_context_checkpoint\">, "
+                    f"{plan['keep_recent_turns']} tour(s) récent(s) maintenu(s) intact(s)."
+                ),
+                resource_type="aec_event",
+            )
+
+            return {
+                "ok": True,
                 "compaction_count": compaction_count,
                 "compacted_turns": plan["new_pivot_turn_idx"],
+                "model_used": model_used,
+                "delta_turns_count": plan["delta_turns_count"],
+                "keep_recent_turns": plan["keep_recent_turns"],
+                "checkpoint_tokens": checkpoint_tokens,
+                "tail_tokens_est": plan["tail_tokens_est"],
+                "checkpoints": checkpoints_list,
             }
-        )
-
-        EchoAEC.record_event(
-            state_manager=state_mgr,
-            event_name="context_compaction",
-            status="completed",
-            summary=(
-                f"Compaction contextuelle #{compaction_count} exécutée via {model_used or 'LLM'} : "
-                f"tours 1 à {plan['new_pivot_turn_idx']} consolidés dans <artifact id=\"AEC_context_checkpoint\">, "
-                f"{plan['keep_recent_turns']} tour(s) récent(s) maintenu(s) intact(s)."
-            ),
-            resource_type="aec_event",
-        )
-
-        return {
-            "ok": True,
-            "compaction_count": compaction_count,
-            "compacted_turns": plan["new_pivot_turn_idx"],
-            "model_used": model_used,
-            "delta_turns_count": plan["delta_turns_count"],
-            "keep_recent_turns": plan["keep_recent_turns"],
-            "checkpoint_tokens": checkpoint_tokens,
-            "tail_tokens_est": plan["tail_tokens_est"],
-            "checkpoints": checkpoints_list,
-        }
+        finally:
+            await cls._broadcast_compaction_status(
+                user_id,
+                chat_id,
+                active=False,
+                stage="done",
+            )
 

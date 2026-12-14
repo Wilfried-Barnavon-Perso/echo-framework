@@ -9,7 +9,7 @@ Ce dossier gère les **Actions Interactives (Boutons sous les messages)** conser
 ## 2. Cartographie des Fichiers et Algorithmes
 
 ### Export
-- **`print_pdf_action.py` (v6.35.1.1 - Priorité 100)** : Fonctionnalité native d'impression et d'export PDF ciblée exclusivement sur le message courant (`#message-{safe_msg_id}` extrait depuis `__metadata__["message_id"]` ou `body["id"]`), acheminant l'exécution JS via `EchoEvents.call_execute` (avec support UCTP et double transport Socket.IO + SSE/RPC) et masquant les barres de boutons d'actions en `@media print`.
+- **`print_pdf_action.py` (v6.37.0.1 - Priorité 100)** : Fonctionnalité native d'impression et d'export PDF ciblée exclusivement sur le message courant (`#message-{safe_msg_id}` extrait depuis `__metadata__["message_id"]` ou `body["id"]`), acheminant l'exécution JS via `EchoEvents.call_execute` (avec support UCTP et double transport Socket.IO + SSE/RPC), masquant les barres de boutons d'actions en `@media print`, et externalisant ses statuts/toasts/messages sous `echo.action.pdf.*` via `echo_i18n.resolve_backend_lang`.
 
 ### Actions Dépréciées & Supprimées
 - `purge_memory_action.py` : Supprimé. Remplacé par la vue native `Espace de travail > Mémoire` (`EchoMetaArtifacts.svelte` et `routers/meta_artifacts.py`).

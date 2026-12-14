@@ -23,7 +23,7 @@ COPY modules /app/modules
 COPY server.py /app/server.py
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="6.26.12.1"
+LABEL version="6.43.3.1"
 LABEL description="ECHO MCP Broker (Search, Corporate, Academic & Providers)"
 
 # Exposition du port FastMCP

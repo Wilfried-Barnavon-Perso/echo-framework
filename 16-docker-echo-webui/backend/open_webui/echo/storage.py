@@ -3,17 +3,17 @@
 """
 title: ECHO V6 Unified Vault Storage Provider
 author: Wilfried BARNAVON
-version: 6.32.2.1
+version: 6.37.0.1
 description: Écriture directe des uploads dans /users/{uid}/files/{filename} (avec lien symbolique
              dans /users/{uid}/chats/{cid}/files/{filename} si chat_id) et indexation dans echo_resources.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Localisation i18n du message d'erreur répertoire dans unlink_file_from_chat(..., lang=None).  # noqa: E501
 # 6.32.2.1: Factorisation SSOT suppression fichiers mono-utilisateur (_purge_file_entries_in_dir, _cleanup_session_file_state, record_removal_aec), refonte delete_file (compagnons _converted.md, garde codex/, Qdrant sélectif) et orchestrateur finalize_file_deletion.  # noqa: E501
 # 6.26.10.1: _create_vault_symlink strict, link_existing_file_to_chat, unlink_file_from_chat et helper _purge_file_rag_points(..., chat_id=...).  # noqa: E501
 # 6.18.23.1: Inversion du stockage vers /users/{uid}/files/{filename} (maître physique), symlink de session /users/{uid}/chats/{cid}/files/{filename} -> primary_path et suppression de toute écriture/symlink dans UPLOAD_DIR.
 # 6.7.16.1: Nettoyage multi-sessions (chats/*/session.db existants) et suppression des points Qdrant (source_id) dans EchoStorageProvider.delete_file.
-# 6.7.9.1: Ajout de EchoStagedMultiPartParser / parse_staged_multipart (staging nommé tamponné 4 MiB) et adoption os.replace() O(1) avec fallback EXDEV et préservation ENAMETOOLONG dans upload_file_streamed.
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ import mimetypes
 import os
 import shutil
 import uuid
-from typing import TYPE_CHECKING, Any, BinaryIO, Dict, Tuple
+from typing import TYPE_CHECKING, Any, BinaryIO, Dict, Optional, Tuple
 
 import python_multipart as multipart
 from python_multipart.exceptions import FormParserError
@@ -721,7 +721,10 @@ class EchoStorageProvider:
 
     @staticmethod
     def unlink_file_from_chat(
-        user_id: str, chat_id: str, rel_path: str
+        user_id: str,
+        chat_id: str,
+        rel_path: str,
+        lang: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Délie un fichier (et ses compagnons) d'une session et nettoie session.db + Qdrant."""
         ensure_echo_sys_path()
@@ -755,9 +758,21 @@ class EchoStorageProvider:
             }
 
         if not os.path.islink(target_abs) and os.path.isdir(target_abs):
-            raise ValueError(
-                "La suppression de répertoire n'est pas supportée dans 'files'."
-            )
+            try:
+                from echo_i18n import normalize_lang, resolve_user_locale_tz, t  # type: ignore
+            except ImportError:
+                import sys
+                from pathlib import Path
+
+                local_libs = Path(__file__).resolve().parents[4] / "14-owui-libs"
+                if local_libs.is_dir() and str(local_libs) not in sys.path:
+                    sys.path.insert(0, str(local_libs))
+                from echo_i18n import normalize_lang, resolve_user_locale_tz, t  # type: ignore
+            eff_lang = lang
+            if not eff_lang:
+                bcp47, _ = resolve_user_locale_tz(user_id, None)
+                eff_lang = normalize_lang(bcp47)
+            raise ValueError(t("echo.be.storage.dir_delete_unsupported", eff_lang))
 
         _unlink_silent(target_abs)
         deleted = [clean_rel]

@@ -7,6 +7,7 @@
 	const markdown = getContext<
 		| {
 				document?: boolean;
+				readOnlyTasks?: boolean;
 				taskEnabled?: Readable<boolean>;
 				onTaskClick?: (event: {
 					item: Tokens.ListItem;
@@ -373,7 +374,7 @@
 							<input
 								class="task-checkbox translate-y-[1px] -translate-x-1 [&:dir(rtl)]:translate-x-1 flex-shrink-0"
 								type="checkbox"
-								disabled={markdown?.document && !$taskEnabled}
+								disabled={Boolean(markdown?.readOnlyTasks) || (markdown?.document && !$taskEnabled)}
 								checked={item.checked}
 								aria-labelledby={`${taskId}-${tokenIdx}-${itemIdx}`}
 								on:change={(e) => {
@@ -422,7 +423,7 @@
 							<input
 								class="task-checkbox"
 								type="checkbox"
-								disabled={markdown?.document && !$taskEnabled}
+								disabled={Boolean(markdown?.readOnlyTasks) || (markdown?.document && !$taskEnabled)}
 								checked={item.checked}
 								aria-labelledby={`${taskId}-${tokenIdx}-${itemIdx}`}
 								on:change={(e) => {

@@ -3,16 +3,16 @@
 """
 title: ECHO Maps Grounding
 author: Wilfried BARNAVON
-version: 6.33.1.1
+version: 6.37.0.1
 description: Composant système interne : ECHO Maps Grounding.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Internationalisation echo_i18n des statuts et titre/lang EchoUI.map_viewer.
 # 6.33.1.1: Migration de search_maps vers ECHO_THINKING_FAST_UTILITY (get_generation_config et call_cascade).
 # 6.31.0.1: Normalisation error_code/warning dans wrap_tool_output de search_maps.
 # 5.233.0.1: Décoration @echo_tool sur search_places_and_routes et simplification des retours wrap_tool_output.
 # 5.229.0.0: Compression radicale des docstrings (externalisation vers tool_guides).
-# 5.226.18.0: Alignement sur le versioning global ECHO.
 
 import sys
 from typing import Any, Tuple, Union
@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 # Importations ECHO Standard
 sys.path.append("/app/backend/echo_libs")
 from echo_events import EchoEvents
+import echo_i18n
 from echo_core import wrap_tool_output, echo_tool
 from echo_gemini_client import EchoGeminiClient
 from echo_ui import EchoUI
@@ -63,8 +64,14 @@ class Tools:
         """Effectue une recherche géo-spatiale (lieux, itinéraires) via Google Maps Grounding, et affiche une carte."""
         user_id = __user__.get("id", "system")
         chat_id = (__metadata__ or {}).get("chat_id")
+        lang = echo_i18n.resolve_backend_lang(
+            user_id=None if user_id == "system" else user_id,
+            meta_vars=(__metadata__ or {}).get("variables"),
+        )
         events = EchoEvents(__event_emitter__, __event_call__)
-        await events.status(f"🗺️ Exploration Maps : {query}...")
+        await events.status(
+            echo_i18n.t("echo.tool.maps.exploring", lang, query=query)
+        )
 
         payload = {
             "contents": [{"role": "user", "parts": [{"text": query}]}],
@@ -136,12 +143,20 @@ class Tools:
                     status={"status": "error", "error_code": "empty_response"},
                 )
 
-            await events.status("Carte interactive prête.", done=True)
+            await events.status(
+                echo_i18n.t("echo.tool.maps.ready", lang), done=True
+            )
 
             # Rendu UI : embed Google Maps + contexte textuel pour le LLM
             suppress_ui = (__metadata__ or {}).get("_echo_suppress_map_ui", False)
             if print_map and not suppress_ui:
-                response = EchoUI.map_viewer(query=query, title=f"ECHO Maps : {query}")
+                response = EchoUI.map_viewer(
+                    query=query,
+                    title=echo_i18n.t(
+                        "echo.tool.maps.viewer_title", lang, query=query
+                    ),
+                    lang=lang,
+                )
                 return (
                     response,
                     wrap_tool_output(

@@ -92,6 +92,7 @@ export type WorkspaceSection =
 	| 'skills'
 	| 'metaArtifacts'
 	| 'vault'
+	| 'desktop'
 	| 'archived'
 	| 'tools';
 export type WorkspaceAction = {
@@ -109,6 +110,7 @@ export const workspaceCounts: Writable<Record<WorkspaceSection, number | null>> 
 	skills: null,
 	metaArtifacts: null,
 	vault: null,
+	desktop: null,
 	archived: null,
 	tools: null
 });

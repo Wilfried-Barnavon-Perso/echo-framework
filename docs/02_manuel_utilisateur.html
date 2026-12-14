@@ -26,17 +26,17 @@
       <p>
         1. Ouvrez une conversation ou sélectionnez-en une dans la barre latérale gauche.<br>
         2. Saisissez votre demande dans le compositeur central (ou dictez-la au micro).<br>
-        3. Surveillez l'activité en temps réel grâce à l'indicateur en haut à droite et aux 4 onglets du panneau latéral.<br>
-        4. Consultez la jauge de contexte dans la barre de saisie pour suivre la charge de la session et vos quotas.
+        3. Surveillez l'activité en temps réel grâce à l'indicateur en haut à droite et aux onglets du panneau latéral (Sous-Agents, Codex, Navigateur, Applications, Consoles/SFTP, Bureau distant).<br>
+        4. Consultez la jauge de contexte dans la barre de saisie pour suivre la charge de la session et vos quotas, ou déclenchez une compaction manuelle via le bouton dédié ou <code>/compact</code>.
       </p>
     </div>
 
     <h2>1. Repères de l'Écran Principal</h2>
 
     <figure class="doc-figure">
-      <img src="images/v6_accueil_compositeur.png" alt="Écran principal ECHO-UI v6 avec barre latérale gauche incluant Canaux et barre de saisie enrichie" class="doc-screenshot">
+      <img src="images/v6_accueil_compositeur.png" alt="Écran principal ECHO-UI montrant la barre latérale (Espace de travail, Canaux, Dossiers, Conversations) et le compositeur avec bouton Compaction, jauge de contexte, badge WebGPU et pilule Écho" class="doc-screenshot">
       <figcaption class="doc-caption">
-        Organisation générale d'ECHO-UI v6 : barre latérale de navigation à gauche (<em>Espace de travail</em>, <em>Canaux</em>, <em>Dossiers</em>, <em>Conversations</em>), barre d'onglets en haut et compositeur unifié au centre.
+        Organisation générale d'ECHO-UI (<code>v6.45.3.1</code>) : barre latérale gauche (<em>Espace de travail</em>, <em>Canaux</em>, <em>Dossiers</em>, <em>Conversations</em>), barre d'onglets en haut et compositeur unifié au centre avec bouton de compaction, jauge de contexte, badge <code>WebGPU</code> et pilule <strong>Écho</strong>.
       </figcaption>
     </figure>
 
@@ -55,10 +55,11 @@
       </li>
       <li>
         <strong>Barre de saisie (compositeur) :</strong> regroupe de gauche à droite le bouton <code>+</code>
-        (<em>Joindre des fichiers</em> ou ouvrir un <em>Nouveau terminal</em>), les <em>Vannes</em> de réglage cognitif,
-        l'indicateur d'outils disponibles, les filtres actifs, la <strong>jauge de contexte et de quotas</strong>, le
-        badge d'inférence locale <code>WebGPU</code>, la pilule du modèle unifié <strong>Écho</strong>, le micro de
-        dictée et le bouton d'appel vocal.
+        (<em>Joindre des fichiers</em> ou ouvrir une <em>Console locale</em>, <em>SSH</em>, <em>PTY Windows</em> ou un
+        <em>Bureau distant</em>), les <em>Vannes</em> de réglage cognitif, l'indicateur d'outils disponibles, le bouton
+        de <strong>Compaction contextuelle</strong>, le sélecteur de filtres, la <strong>jauge de contexte et de
+        quotas</strong>, le badge d'inférence locale <code>WebGPU</code>, la pilule du modèle unifié <strong>Écho</strong>,
+        le micro de dictée et le bouton d'appel vocal.
       </li>
     </ul>
 
@@ -71,21 +72,24 @@
 
     <div class="grid-container">
       <div class="card">
-        <h3>Espace de travail</h3>
+        <h3>Espace de travail (6 onglets)</h3>
         <p>
-          Regroupe quatre onglets : <strong>Skills</strong> (créer, consulter ou supprimer les compétences métier
-          utilisées par les sous-agents), <strong>Mémoire</strong> (rechercher les préférences et faits mémorisés, avec
-          le filtre rapide <strong>Axiomes (Niveau 5)</strong>), <strong>Prompts</strong> (modèles de requêtes
-          réutilisables) et <strong>Coffre &amp; Identité</strong> (identifiants chiffrés, comptes SSH et connecteurs externes).
+          Regroupe six onglets : <strong>Skills</strong> (compétences métier des sous-agents), <strong>Mémoire</strong>
+          (3 registres : <em>Mes Préférences</em>, <em>Apprentissages</em> et <strong>Mes Styles</strong> lié au mode
+          <code>/rédacteur</code>, avec filtre <strong>Règles absolues (Niveau 5)</strong>), <strong>Prompts</strong>
+          (modèles réutilisables), <strong>Coffre &amp; Identité</strong> (clés API, hôtes SSH/SFTP et connecteurs),
+          <strong>Bureau distant</strong> (téléchargement de l'agent Windows 11, appairage et modes de supervision) et
+          <strong>Archives</strong> (conversations archivées).
         </p>
       </div>
 
       <div class="card">
         <h3>Automatisations</h3>
         <p>
-          Permet de programmer des tâches récurrentes s'exécutant dans une nouvelle conversation, dans une conversation
-          existante ou dans un fil dédié réutilisé. Les messages issus d'une tâche planifiée portent un badge d'origine
-          spécifique.
+          Permet de programmer des tâches récurrentes en choisissant la destination dans le menu déroulant :
+          <strong>Nouvelle conversation</strong>, <strong>Discussion dédiée</strong> (fil réutilisé),
+          <strong>Dossier</strong>, <strong>Discussion existante</strong> ou <strong># Canal</strong> (diffusion dans un
+          canal collaboratif). Les messages issus d'une tâche planifiée portent un badge d'origine spécifique.
         </p>
       </div>
 
@@ -143,9 +147,9 @@
     </figure>
 
     <figure class="doc-figure">
-      <img src="images/v6_commandes_slash.png" alt="Menu d'autocomplétion des 9 commandes slash ECHO dans la zone de saisie" class="doc-screenshot">
+      <img src="images/v6_commandes_slash.png" alt="Menu d'autocomplétion des commandes slash dans la zone de saisie (Commandes et Commandes Écho)" class="doc-screenshot">
       <figcaption class="doc-caption">
-        Menu des commandes slash affiché dès la saisie du caractère <code>/</code> en début de message.
+        Menu des commandes slash affiché dès la saisie de <code>/</code> : <em>Commandes</em> d'interface (<em>Temporaire</em>, <em>Réglages</em>, ainsi que <code>/compact</code> et <code>/dupliquer</code> selon le contexte) et <em>Commandes Écho</em> (<code>/help</code>, <code>/résumé</code>, <code>/rédacteur</code>, <code>/coach</code>, <code>/prof</code>, <code>/persona</code>, <code>/status</code>, <code>/plan</code>, <code>/goal</code>).
       </figcaption>
     </figure>
 
@@ -204,6 +208,11 @@
           <td>Réinitialise Écho vers son comportement natif par défaut.</td>
         </tr>
         <tr>
+          <td><code>/compact</code></td>
+          <td><code>/compacter</code></td>
+          <td>Déclenche la compaction manuelle du contexte (également via le bouton Compaction de la barre de saisie) dès que l'occupation dépasse 20&nbsp;%.</td>
+        </tr>
+        <tr>
           <td><code>/dupliquer</code> / <code>/reglages</code></td>
           <td><code>/settings</code></td>
           <td>Raccourcis d'interface pour dupliquer la conversation courante ou ouvrir directement la fenêtre des Réglages.</td>
@@ -221,11 +230,11 @@
       </p>
     </div>
 
-    <h2>4. Les Cinq Onglets du Panneau Latéral et le Terminal</h2>
+    <h2>4. Onglets du Panneau Latéral : Consoles, SFTP et Bureau Distant</h2>
 
     <p>
-      Le panneau droit de chaque conversation regroupe cinq espaces spécialisés, consultables côte à côte avec votre
-      discussion :
+      Le panneau droit de chaque conversation regroupe les espaces d'action ouverts à la demande, consultables côte à
+      côte avec votre discussion :
     </p>
 
     <ul>
@@ -241,10 +250,11 @@
         d'autres conversations en lecture seule. Inclut la prévisualisation multi-format (Markdown, HTML, SVG, CSV, PDF,
         images, audio, vidéo, hexadécimal), l'édition avec coloration syntaxique (<code>Ctrl+S</code>), l'édition
         assistée par IA avec prévisualisation des différences, la navigation chronologique entre les versions
-        (<code>◀</code> / <code>▶</code>) et leur restauration sur les espaces versionnés, ainsi que
-        les actions <em>Importer</em>, <em>Exporter</em>, <em>Copier</em> et <em>Imprimer</em>. Chaque bloc de code dans
-        le chat dispose aussi d'un bouton <strong>Envoyer au Codex</strong>, et les références aux fichiers produits
-        apparaissent sous forme de liens cliquables ouvrant directement l'onglet sur le document ciblé.
+        (<code>◀</code> / <code>▶</code>, <em>Revenir au présent</em>, <em>Restaurer</em>), l'export en archive via
+        <strong>Exporter (.zip)</strong> sur les espaces versionnés, ainsi que les actions <em>Importer</em>,
+        <em>Exporter</em>, <em>Copier</em> et <em>Imprimer</em>. Chaque bloc de code dans le chat dispose aussi d'un
+        bouton <strong>Envoyer au Codex</strong>, et les références aux fichiers produits apparaissent sous forme de liens
+        cliquables ouvrant directement l'onglet sur le document ciblé.
       </li>
       <li>
         <strong>Navigateur Web :</strong> diffuse en direct l'activité du navigateur autonome (<code>🔴 EN DIRECT</code>),
@@ -253,20 +263,41 @@
         protéger du nettoyage automatique, de recadrer et d'exporter en <code>PNG</code>.
       </li>
       <li>
-        <strong>Coffre &amp; Identité (Espace de travail) :</strong> présente l'état de vos comptes connectés et permet d'ajouter, modifier
-        ou supprimer vos identifiants chiffrés (clés API, SSH, Google Workspace, Microsoft 365, connecteurs externes)
-        avec des guides de configuration dépliables (accessible directement via le raccourci SSH du menu <code>+</code>).
-      </li>
-      <li>
         <strong>Applications :</strong> affiche les visualisations HTML interactives et les applications client-serveur
         temps réel produites durant la session dans un cadre isolé, avec indicateur d'état (<code>Actif</code> /
         <code>Arrêté</code>) et boutons d'arrêt ou de fermeture.
       </li>
       <li>
-        <strong>Terminal :</strong> accessible depuis le bouton <code>+</code> du compositeur (<em>Nouveau terminal</em>)
-        dès que la conversation a été enregistrée par un premier échange.
+        <strong>Consoles &amp; SFTP intégré (Local, SSH, Windows) :</strong> accessibles depuis le bouton <code>+</code>
+        du compositeur (<em>Console locale</em>, <em>Consoles SSH</em>, <em>Consoles PTY</em> Windows sur poste
+        appairé). Pour les hôtes SSH configurés dans <em>Coffre &amp; Identité</em>, l'en-tête propose le sélecteur
+        <strong><code>SSH | Split | SFTP</code></strong> permettant d'afficher le terminal interactif, l'explorateur de
+        fichiers SFTP (navigation, transfert, édition de droits) ou les deux côte à côte, ainsi qu'un verrou lecture
+        seule / interactif contrôlant l'accès d'Écho.
+      </li>
+      <li>
+        <strong>Bureau distant (ECHO Remote Desktop) :</strong> permet de superviser ou piloter un PC Windows 11 depuis
+        l'interface. Dans <em>Espace de travail &rarr; Bureau distant</em>, vous téléchargez le pack pré-configuré
+        (<code>.zip</code>) ou l'installeur seul (<code>.exe</code>), appairez votre poste par code éphémère et choisissez
+        à tout moment l'un des <strong>6 modes</strong> sous contrôle humain exclusif :
+        <code>Local Only</code> (verrou initial par défaut à chaque connexion, flux et IA coupés),
+        <code>Remote Console</code> (consoles terminales distantes autorisées sans vidéo),
+        <code>User View</code> (affichage vidéo/audio en direct sans pilotage ni IA),
+        <code>Agent View</code> (observation audiovisuelle autorisée pour l'IA sans action),
+        <code>User Control</code> (pilotage clavier/souris humain depuis ECHO-UI) et
+        <code>Agent Control</code> (pilotage complet autorisé pour l'IA). L'interrupteur <strong>Presse-papiers</strong>
+        reste désactivé par défaut (<code>OFF</code>). À tout instant sur le PC Windows, le raccourci d'urgence
+        <strong><code>Ctrl+Alt+Shift+P</code></strong> coupe immédiatement les flux, relâche les entrées et repasse
+        l'agent en pause (<code>Local Only</code>).
       </li>
     </ul>
+
+    <figure class="doc-figure">
+      <img src="images/v6_bureau_distant.png" alt="Écran Espace de travail Bureau distant montrant le téléchargement de l'agent Windows 11, l'appairage par code éphémère, les 6 modes de supervision et l'interrupteur Presse-papiers" class="doc-screenshot">
+      <figcaption class="doc-caption">
+        <em>Espace de travail &rarr; Bureau distant</em> : téléchargement de l'agent Windows 11 (<code>.zip</code> pré-appairé ou <code>.exe</code> avec empreinte SHA-256), génération de code d'appairage éphémère et pilotage du poste appairé sur 6 modes (<code>Local Only</code> &agrave; <code>Agent Control</code>) avec interrupteur <em>Presse-papiers</em>.
+      </figcaption>
+    </figure>
 
     <figure class="doc-figure">
       <img src="images/v6_chat_liens_codex.png" alt="Réponse d'ECHO dans le chat affichant les liens Codex cliquables vers synthese_qubits.md et estimateur_vram.py" class="doc-screenshot">
@@ -287,21 +318,31 @@
         échange oral bidirectionnel avec synthèse vocale en français (voix Vivienne).
       </li>
       <li>
-        <strong>Réglages personnels (<code>/reglages</code>) :</strong> 9 onglets (<em>Général</em>, <em>Interface</em>,
-        <em>Notifications</em>, <em>Raccourcis</em>, <em>Audio</em>, <em>Contrôle des données</em>,
+        <strong>Réglages personnels (<code>/reglages</code>) :</strong> 9 onglets (<em>Général</em> avec choix du thème
+        et de la langue parmi <strong>6 langues natives</strong> — Français, English, Español, Deutsch, Italiano,
+        Português — synchronisées sur l'interface, les notifications système et les portails, <em>Interface utilisateur</em>,
+        <em>Notifications</em>, <em>Raccourcis</em>, <em>Audio</em>, <em>Contrôles des données</em>,
         <em>Compte</em> avec choix du genre grammatical et avatar ECHO assorti, <em>Authentification LLM</em> dans
         <em>Profil</em> pour connecter Google OAuth2, saisir des clés API primaire/secondaire ou réinitialiser la
-        connexion, et <em>À propos</em>). Les conversations archivées se consultent désormais dans
-        <em>Espace de travail &rarr; Archives</em>, et vos comptes/connecteurs dans
-        <em>Espace de travail &rarr; Coffre &amp; Identité</em>. Les réglages système globaux restent réservés aux
+        connexion, et <em>À propos</em>). Les conversations archivées se consultent dans
+        <em>Espace de travail &rarr; Archives</em>, vos comptes/connecteurs dans
+        <em>Espace de travail &rarr; Coffre &amp; Identité</em>, et vos postes Windows dans
+        <em>Espace de travail &rarr; Bureau distant</em>. Les réglages système globaux restent réservés aux
         administrateurs dans <em>Administration &rarr; Réglages</em>.
       </li>
     </ul>
 
     <figure class="doc-figure">
-      <img src="images/v6_parametres_llm_auth.png" alt="Onglet Authentification LLM dans les réglages personnels présentant le statut OAuth2, les fenêtres de quotas, les clés API de secours et la réinitialisation" class="doc-screenshot">
+      <img src="images/v6_reglages_langue.png" alt="Paramètres Général montrant le sélecteur de Langue parmi les 6 langues natives prises en charge par ECHO" class="doc-screenshot">
       <figcaption class="doc-caption">
-        L'onglet <em>Authentification LLM</em> dans <em>Paramètres &rarr; Profil</em> : suivi en direct des quotas Google (fenêtres 5h et hebdomadaire), reconnexion OAuth2, clés API de secours et réinitialisation dédiée.
+        <em>Paramètres &rarr; Général &rarr; Langue</em> : sélection de la langue d'interface parmi les 6 langues natives d'ECHO (<code>FR / EN / ES / DE / IT / PT</code>).
+      </figcaption>
+    </figure>
+
+    <figure class="doc-figure">
+      <img src="images/v6_parametres_llm_auth.png" alt="Onglet Authentification LLM dans les réglages personnels présentant Statut et Quotas Google, OAuth2 Actif, Fenêtre 5h et hebdomadaire, clés API et réinitialisation" class="doc-screenshot">
+      <figcaption class="doc-caption">
+        L'onglet <em>Authentification LLM</em> dans <em>Paramètres &rarr; Profil</em> : bloc <em>Statut &amp; Quotas Google</em> (badge <code>OAuth2 Actif</code>, <em>Fenêtre 5h</em> et <em>Fenêtre hebdomadaire</em>), reconnexion Google OAuth2, <em>Clé API Primaire</em> / <em>Secondaire</em> de secours et bouton <em>Réinitialiser l'authentification LLM</em>.
       </figcaption>
     </figure>
 
@@ -331,7 +372,12 @@
       </thead>
       <tbody>
         <tr>
-          <td>La conversation devient très longue (alerte à 80&nbsp;%)</td>
+          <td>La conversation s'allonge et dépasse 20&nbsp;% de charge</td>
+          <td>Cliquer sur le bouton <strong>Compaction</strong> du compositeur ou saisir <code>/compact</code>.</td>
+          <td>Les tours anciens sont synthétisés sur place tout en conservant les échanges récents intacts.</td>
+        </tr>
+        <tr>
+          <td>La conversation atteint la saturation (alerte à 80&nbsp;%)</td>
           <td>Ouvrir le menu contextuel de la conversation (barre latérale) et cliquer sur <strong>Poursuivre dans un nouveau chat</strong>.</td>
           <td>Le résumé, les ressources et la mémoire utile sont transférés proprement vers un nouveau fil.</td>
         </tr>
@@ -372,17 +418,17 @@
       <summary>Dossier d'Ingénierie : Architecture ECHO-UI, Stockage, Audio &amp; Portail Personnel</summary>
       <h4>1. Socle Applicatif ECHO-UI</h4>
       <ul>
-        <li><strong>Version et licence :</strong> Composant <code>16-docker-echo-webui</code> (<code>UI_VERSION</code> <code>6.35.5.1</code>), fork maintenu d'Open WebUI <code>v0.13.2</code> soumis à la Clause 4 (plafond technique strict <code>ECHO_MAX_USERS = 50</code> dans <code>auths.py</code>).</li>
-        <li><strong>Profil utilisateur et identité :</strong> <code>identity_bridge.py</code> (<code>v6.31.10.1</code>) maintient <code>webui.db</code> comme source de vérité unique du genre grammatical (<code>M</code>/<code>F</code>/<code>X</code>) et synchronise les avatars genrés par défaut (<code>user-echo-homme.png</code>, <code>user-echo-femme.png</code>, <code>user-echo-neutre.png</code>) avec <code>identity.db</code>.</li>
-        <li><strong>Canaux ECHO &amp; Terminaux :</strong> <code>channels_service.py</code> (<code>v6.35.5.1</code>) et <code>routers/channels_echo.py</code> (<code>v6.30.2.3</code>, <code>/echo/v1/channels</code>) orchestrent les salons collaboratifs (<code>Écho #0</code> / <code>Écho #k</code>) sur <code>Chat.meta["channel"]</code>, tandis que <code>routers/terminals.py</code> (<code>v6.25.3.1</code>, <code>/echo/v1/terminals</code>) gère les sessions shell Local et SSH (<code>echo-client</code>).</li>
-        <li><strong>Configuration initiale :</strong> <code>01-config/model-config.json</code> et <code>01-config/webui-settings.json</code> épinglent <code>echo_orchestrator</code>, désactivent le compactage natif Open WebUI (<code>ENABLE_CONTEXT_COMPACTION=false</code>) et déclarent le serveur terminal PTY <code>echo-coding-worker</code>.</li>
+        <li><strong>Version et licence :</strong> Composant <code>16-docker-echo-webui</code> (<code>UI_VERSION</code> <code>6.45.3.1</code>), fork maintenu d'Open WebUI <code>v0.13.2</code> (<code>35</code> backports tracés dans <code>UPSTREAM_LOCK.json</code>) soumis à la Clause 4 (plafond technique strict <code>ECHO_MAX_USERS = 50</code> dans <code>auths.py</code>).</li>
+        <li><strong>Profil utilisateur, identité &amp; i18n :</strong> <code>identity_bridge.py</code> (<code>v6.31.10.1</code>) maintient <code>webui.db</code> comme source de vérité unique du genre grammatical (<code>M</code>/<code>F</code>/<code>X</code>) et synchronise les avatars genrés par défaut (<code>user-echo-homme.png</code>, <code>user-echo-femme.png</code>, <code>user-echo-neutre.png</code>) avec <code>identity.db</code> (<code>5</code> tables dont <code>desktop_devices</code>). L'internationalisation repose sur <code>routers/i18n.py</code> (<code>v6.37.0.1</code>) et <code>14-owui-libs/echo_i18n.py</code> (<code>v6.38.1.1</code>) servant 6 catalogues (<code>fr</code>, <code>en</code>, <code>es</code>, <code>de</code>, <code>it</code>, <code>pt</code>) de <code>2 696</code> clés chacun.</li>
+        <li><strong>Canaux ECHO, Consoles/SFTP &amp; Bureau distant :</strong> <code>channels_service.py</code> (<code>v6.39.5.1</code>) et <code>routers/channels_echo.py</code> (<code>v6.37.0.1</code>, <code>/echo/v1/channels</code>) orchestrent les salons collaboratifs (<code>Écho #0</code> / <code>Écho #k</code>) sur <code>Chat.meta["channel"]</code> ; <code>routers/terminals.py</code> (<code>v6.44.2.1</code>, <code>/echo/v1/terminals</code>) gère les terminaux Local (<code>term_*</code>), SSH (<code>ssht_*</code> via <code>28-docker-client</code> <code>v6.44.1.1</code>) et PTY Windows (<code>wint_*</code>) ainsi que les opérations SFTP (<code>14-owui-libs/echo_sftp.py</code> <code>v6.44.3.1</code>) ; <code>routers/desktop.py</code> (<code>v6.42.4.1</code>, <code>/echo/v1/desktop</code>) pilote les postes Windows appairés (<code>29-desktop-agent</code> <code>v6.43.9.2</code>, Go <code>1.26.0</code>).</li>
+        <li><strong>Mémoire, compaction &amp; configuration initiale :</strong> <code>routers/meta_artifacts.py</code> (<code>v6.45.3.1</code>) gère les 3 registres Qdrant (<code>alignment_profile</code>, <code>learning_hypotheses</code>, <code>writing_styles</code>) ; <code>routers/chat_actions.py</code> (<code>v6.45.2.1</code>) expose la compaction manuelle (<code>/echo/v1/chats/{chat_id}/compact</code>). <code>01-config/model-config.json</code> et <code>01-config/webui-settings.json</code> épinglent <code>echo_orchestrator</code>, désactivent le compactage natif Open WebUI (<code>ENABLE_CONTEXT_COMPACTION=false</code>) et déclarent le serveur terminal PTY <code>echo-coding-worker</code>.</li>
       </ul>
 
       <h4>2. Transferts, Audio In-Process &amp; Portail <code>my.</code></h4>
       <ul>
-        <li><strong>Stockage et streaming 4 Go :</strong> <code>storage.py</code> (<code>EchoStorageProvider</code>) utilise <code>EchoStagedMultiPartParser</code> avec tampon 4 MiB dans <code>.tmp_uploads</code>, adoption atomique <code>os.replace()</code>, plafond <code>ECHO_MAX_FILE_UPLOAD_SIZE_MB = 4096</code> et court-circuit <code>skip_owui_processing</code> lorsque <code>bypass_embedding_and_retrieval=True</code>.</li>
+        <li><strong>Stockage et streaming 4 Go :</strong> <code>storage.py</code> (<code>v6.37.0.1</code>, <code>EchoStorageProvider</code>) utilise <code>EchoStagedMultiPartParser</code> avec tampon 4 MiB dans <code>.tmp_uploads</code>, adoption atomique <code>os.replace()</code>, plafond <code>ECHO_MAX_FILE_UPLOAD_SIZE_MB = 4096</code> et court-circuit <code>skip_owui_processing</code> lorsque <code>bypass_embedding_and_retrieval=True</code>.</li>
         <li><strong>Pont vocal :</strong> <code>14-owui-libs/echo_audio.py</code> (<code>v6.21.7.1</code>) sert <code>/echo/v1/audio/transcriptions</code> (STT via <code>MODEL_ZEPHYR</code>, max 14 Mo, sniffing magic bytes) et <code>/echo/v1/audio/speech</code> (TTS <code>edge-tts</code> sur <code>fr-FR-VivienneMultilingualNeural</code>, vitesse <code>1.0</code>, pitch <code>-2Hz</code>).</li>
-        <li><strong>Portail self-service :</strong> Conteneur <code>27-docker-user-manager</code> (exposé sous <code>my.${ECHO_DOMAIN}</code> via BunkerWeb Forward Auth, port <code>3002</code>), générant les exports <code>.tar.xz</code> en basse priorité (<code>nice 19</code>, <code>ionice</code> idle, <code>XZ_OPT="-T2 -1"</code>) avec TTL 15 minutes et protection contre suppression pendant téléchargement actif.</li>
+        <li><strong>Portail self-service :</strong> Conteneur <code>27-docker-user-manager</code> (<code>v6.37.0.1</code>, exposé sous <code>my.${ECHO_DOMAIN}</code> via BunkerWeb Forward Auth, port <code>3002</code>), générant les exports <code>.tar.xz</code> en basse priorité (<code>nice 19</code>, <code>ionice</code> idle, <code>XZ_OPT="-T2 -1"</code>) avec TTL 15 minutes et protection contre suppression pendant téléchargement actif.</li>
       </ul>
     </details>
 
@@ -392,7 +438,7 @@
       <a href="03_exemples_prompts.html">3. Exemples de Prompts &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.36.3 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

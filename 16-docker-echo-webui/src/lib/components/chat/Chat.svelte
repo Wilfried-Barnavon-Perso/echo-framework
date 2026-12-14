@@ -98,15 +98,19 @@
 		updateChatFolderIdById
 	} from '$lib/apis/chats';
 	import {
+		compactChatContext,
 		fetchEchoMessageDetails,
 		getEchoChatWindow,
 		type EchoCompactionCheckpoint
 	} from '$lib/apis/echo/chat_actions';
+	import { getEchoToken, getEchoWmChatSnapshot } from '$lib/apis/echo';
 	import { postEchoChannelMessage } from '$lib/apis/echo/channels';
 	import {
 		echoChatCheckpoints,
 		echoCodexDetachedFile,
-		refreshEchoChannelState
+		echoContextGauge,
+		refreshEchoChannelState,
+		setEchoCompactionStatus
 	} from '$lib/stores/echo';
 	import EchoPartnerWhisperBar from '$lib/components/echo/channels/EchoPartnerWhisperBar.svelte';
 	import { resolveTerminalConnection, setCwd, type FilesystemFile } from '$lib/apis/terminal';
@@ -867,6 +871,9 @@
 	};
 	onDestroy(() => chatLoadController.abort());
 	const navigateHandler = async () => {
+		if (!loading && !$temporaryChatEnabled && $chatId && $chatId !== chatIdProp) {
+			void saveDraft(getChatInputDraft(), $chatId, false);
+		}
 		loading = true;
 		terminalTabs?.prepareChatSwitch();
 		const signal = startChatLoad();
@@ -1428,6 +1435,7 @@
 				const fresh = await getChatById(localStorage.token, id, { signal, windowed: true });
 				if ($chatId !== id || joinedChatId !== id || signal.aborted) return;
 				chat = fresh;
+				chatTasks = fresh?.tasks ?? [];
 				if (fresh?.tree_index) treeIndex = fresh.tree_index;
 				if (fresh?.window_meta) {
 					const prevOldestId = windowMeta?.oldest_loaded_id;
@@ -1603,6 +1611,10 @@
 				await loadChat();
 				return;
 			}
+			if (type === 'chat:message:tasks') {
+				chatTasks = event?.data?.data?.tasks ?? [];
+				return;
+			}
 			if (type === 'chat:list') {
 				return;
 			}
@@ -1677,8 +1689,6 @@
 					message.files = isTemporaryChatId(event.chat_id)
 						? [...(message.files ?? []), ...data.files]
 						: data.files;
-				} else if (type === 'chat:message:tasks') {
-					chatTasks = data.tasks;
 				} else if (type === 'chat:message:embeds' || type === 'embeds') {
 					message.embeds = data.embeds;
 
@@ -2481,6 +2491,7 @@
 		stopAudio();
 	});
 	beforeNavigate(({ from, to }) => {
+		if (!loading && !$temporaryChatEnabled) void saveDraft(getChatInputDraft(), getDraftChatId(), false);
 		if (!embedded && to && from?.url.pathname !== to.url.pathname) loading = true;
 		bridge?.end();
 		pendingUrlActions = null;
@@ -2564,6 +2575,7 @@
 	};
 
 	const initNewChat = async () => {
+		if (!loading && !$temporaryChatEnabled) void saveDraft(getChatInputDraft(), getDraftChatId(), false);
 		terminalTabs?.prepareChatSwitch();
 		loading = true;
 		if (
@@ -2719,6 +2731,8 @@
 		autoScroll = true;
 
 		// resetInput() must stay last: the selected model's defaults override the draft's selection.
+		prompt = '';
+		files = [];
 		const chatInputPrompt = (await restoreChatInput(sessionStorage.getItem('chat-input')))
 			? prompt
 			: null;
@@ -2801,7 +2815,7 @@
 		loading = false;
 		await tick();
 		// Mounting the editor clears prompt, so apply the saved text afterward.
-		if (chatInputPrompt !== null) messageInput?.setText(chatInputPrompt);
+		messageInput?.setText(chatInputPrompt ?? '');
 		if (modelSearch) await openModelSelectorWithSearch(modelSearch);
 
 		// Consume call requests or the acknowledged Tether handoff.
@@ -3051,6 +3065,7 @@
 						const restored = await restoreChatInput(
 							sessionStorage.getItem(`chat-input${chatIdProp ? `-${chatIdProp}` : ''}`)
 						);
+						const chatInputPrompt = restored ? prompt : null;
 						if (signal.aborted) return;
 						await setDefaults(restored);
 						if (signal.aborted) return;
@@ -3063,6 +3078,8 @@
 						loading = false;
 						await tick();
 						if (signal.aborted) return;
+						// Mounting the editor clears prompt, so apply the saved text afterward.
+						if (chatInputPrompt !== null) messageInput?.setText(chatInputPrompt);
 						messageInput?.focus({ preventScroll: true });
 					}
 					return true;
@@ -3870,6 +3887,66 @@
 		}
 	};
 
+	let compacting = false;
+	const handleCompactChat = async () => {
+		if (isChannel || !$chatId || $temporaryChatEnabled || !history?.currentId) {
+			toast.message($i18n.t('echo.compaction.manual_unavailable'));
+			return;
+		}
+		if (compacting) {
+			return;
+		}
+		const currentMsg = history.messages?.[history.currentId];
+		if (generating || taskIds?.length || (currentMsg?.role === 'assistant' && !currentMsg.done)) {
+			toast.warning($i18n.t('echo.compaction.manual_wait_response'));
+			return;
+		}
+
+		const targetCid = $chatId;
+		compacting = true;
+		setEchoCompactionStatus(targetCid, {
+			chat_id: targetCid,
+			active: true,
+			stage: 'preparing'
+		});
+		const toastId = toast.loading($i18n.t('echo.compaction.manual_running'));
+		try {
+			const token = getEchoToken();
+			const res = await compactChatContext(token, $chatId);
+			if (res?.ok) {
+				toast.success(
+					$i18n.t('echo.compaction.manual_done', {
+						count: res.compaction_count ?? 1,
+						compacted_turns: res.compacted_turns ?? 0,
+						keep_recent_turns: res.keep_recent_turns ?? 0
+					}),
+					{ id: toastId }
+				);
+				try {
+					const snap = await getEchoWmChatSnapshot(token, $chatId, false);
+					if (snap?.context_stats) {
+						echoContextGauge.set(snap.context_stats);
+					}
+				} catch {
+					// Best-effort gauge refresh
+				}
+			} else {
+				toast.message(
+					$i18n.t('echo.compaction.manual_skipped', {
+						reason: res?.reason || $i18n.t('echo.filter.compaction.unknown_reason')
+					}),
+					{ id: toastId }
+				);
+			}
+		} catch (error) {
+			toast.error(`${error}`, { id: toastId });
+		} finally {
+			setEchoCompactionStatus(targetCid, null);
+			compacting = false;
+			messageInput?.focus({ preventScroll: true });
+		}
+	};
+
 	const clearCommandInput = () => {
 		messageInput?.setText('');
 		prompt = '';
@@ -3991,6 +4068,11 @@
 			if (!isChannel) {
 				await handleForkChat();
 			}
+			return { status: 'rejected' };
+		}
+		if (['/compact', '/compacter'].includes(String(userPrompt).trim().toLowerCase())) {
+			clearCommandInput();
+			await handleCompactChat();
 			return { status: 'rejected' };
 		}
 
@@ -5532,6 +5614,8 @@
 										chatId={$chatId}
 										{embedded}
 										forkHandler={$temporaryChatEnabled || isChannel ? null : handleForkChat}
+										compactHandler={$temporaryChatEnabled || isChannel ? null : handleCompactChat}
+										compactBusy={compacting}
 										{toolApprovalMode}
 										onToolApprovalModeChange={handleToolApprovalModeChange}
 										{generating}
@@ -5546,7 +5630,7 @@
 										onQueueEdit={editQueuedMessage}
 										onQueueDelete={deleteQueuedMessage}
 										onChange={(data: any) => {
-											if (!$temporaryChatEnabled) {
+											if (!loading && !$temporaryChatEnabled) {
 												saveDraft(data, getDraftChatId());
 											}
 										}}
@@ -5632,6 +5716,8 @@
 										chatId={$chatId}
 										{embedded}
 										forkHandler={$temporaryChatEnabled || isChannel ? null : handleForkChat}
+										compactHandler={$temporaryChatEnabled || isChannel ? null : handleCompactChat}
+										compactBusy={compacting}
 										{toolApprovalMode}
 										onToolApprovalModeChange={handleToolApprovalModeChange}
 										{generating}
@@ -5646,7 +5732,7 @@
 										onQueueEdit={editQueuedMessage}
 										onQueueDelete={deleteQueuedMessage}
 										onChange={(data: any) => {
-											if (!$temporaryChatEnabled) {
+											if (!loading && !$temporaryChatEnabled) {
 												saveDraft(data, getDraftChatId());
 											}
 										}}
@@ -5709,7 +5795,7 @@
 										showChatVariablesModal = true;
 									}}
 									onChange={(data: any) => {
-										if (!$temporaryChatEnabled) {
+										if (!loading && !$temporaryChatEnabled) {
 											saveDraft(data, getDraftChatId());
 										}
 									}}

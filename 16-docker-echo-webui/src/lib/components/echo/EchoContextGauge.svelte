@@ -1,13 +1,19 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, getContext } from "svelte";
+  import type { Writable } from "svelte/store";
+  import type { i18n as i18nType } from "i18next";
   import {
     computeClampedPopoverStyle,
+    echoCompactionStatus,
     echoContextGauge,
+    getEchoModelBadge,
   } from "$lib/stores/echo";
   import { getEchoToken, getEchoWmChatSnapshot } from "$lib/apis/echo";
 
   export let chatId: string = "";
+
+  const i18n: Writable<i18nType> = getContext("i18n");
 
   let showPopover = false;
   let popoverStyle = "";
@@ -144,6 +150,28 @@
   $: compactedTurns = stats?.compacted_turns ?? 0;
   $: isPending = stats?.is_pending ?? false;
 
+  $: compactionStatus =
+    normalizedChatId && normalizedChatId !== "_new"
+      ? ($echoCompactionStatus[normalizedChatId] ?? null)
+      : null;
+  $: isCompacting = Boolean(compactionStatus?.active);
+  $: compactionBadge = compactionStatus?.model
+    ? getEchoModelBadge(compactionStatus.model)
+    : null;
+  $: compactingModelLabel = compactionBadge
+    ? $i18n.t(compactionBadge.labelKey) || compactionBadge.label
+    : (compactionStatus?.model ?? "");
+  $: compactingLabel = !compactionStatus
+    ? ""
+    : compactionStatus.stage === "distilling" && compactingModelLabel
+      ? $i18n.t("echo.gauge.compacting_distilling", {
+          model: compactingModelLabel,
+          count: compactionStatus.delta_turns ?? 0,
+        })
+      : compactionStatus.stage === "sealing"
+        ? $i18n.t("echo.gauge.compacting_sealing")
+        : $i18n.t("echo.gauge.compacting_preparing");
+
   $: deltaObj = stats?.delta ?? null;
   $: deltaTotal =
     deltaObj?.delta_total ?? stats?.delta_tokens ?? stats?.delta_capacity ?? 0;
@@ -198,8 +226,9 @@
   $: rpmRem = stats?.quota_rpm_rem;
   $: rpmLim = stats?.quota_rpm_lim;
 
-  $: badgeBorder =
-    pct > 80
+  $: badgeBorder = isCompacting
+    ? "border-violet-500/60 bg-violet-50/70 dark:bg-violet-950/30"
+    : pct > 80
       ? "border-red-500/40 hover:border-red-500/70"
       : pct > 50
         ? "border-amber-500/40 hover:border-amber-500/70"
@@ -208,7 +237,7 @@
   const formatNumber = (num: number): string => {
     if (num >= 1_000_000) return (num / 1_000_000).toFixed(2) + "M";
     if (num >= 1_000) return (num / 1_000).toFixed(1) + "k";
-    return num.toLocaleString();
+    return num.toLocaleString($i18n.language || undefined);
   };
 
   const formatQuotaColor = (pctVal: number): string => {
@@ -227,96 +256,118 @@
     class="w-full h-[1.875rem] flex items-center gap-1.5 px-2.5 text-xs font-mono font-medium rounded-xl border bg-gray-100/80 dark:bg-gray-800/80 hover:bg-gray-200/70 dark:hover:bg-gray-700/80 transition shadow-xs select-none {badgeBorder}"
     on:click={handleClick}
     on:dblclick|preventDefault|stopPropagation={handleDoubleClick}
-    title="Contexte, session & identité Google (clic : détails · double-clic : rafraîchir)"
-    aria-label="Jauge contextuelle et identité Google"
+    title={isCompacting ? compactingLabel : $i18n.t("echo.gauge.button_title")}
+    aria-label={$i18n.t("echo.gauge.button_aria")}
   >
-    <!-- 1. Identité Google & Quota Ring (gauche) -->
-    <div class="shrink-0 flex items-center">
+    {#if isCompacting}
       <svg
-        width="18"
-        height="18"
-        viewBox="0 0 18 18"
-        class="shrink-0 {isRefreshing
-          ? 'animate-spin'
-          : isPending
-            ? 'animate-pulse'
-            : ''}"
+        class="w-3.5 h-3.5 shrink-0 animate-spin text-violet-600 dark:text-violet-400"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2.2"
+        aria-hidden="true"
       >
-        <circle
-          cx="9"
-          cy="9"
-          r={RING_RADIUS}
-          fill="none"
-          stroke="currentColor"
-          class="text-gray-300 dark:text-gray-600/60"
-          stroke-width="2"
-        />
-        <circle
-          cx="9"
-          cy="9"
-          r={RING_RADIUS}
-          fill="none"
-          stroke={quotaRingColor}
-          stroke-width="2"
-          stroke-dasharray={RING_CIRCUMFERENCE}
-          stroke-dashoffset={ringDashOffset}
-          transform="rotate(-90 9 9)"
-          stroke-linecap="round"
-        />
         <path
-          d="M9 5.5a2 2 0 0 0-2 2V9h4V7.5a2 2 0 0 0-2-2Zm2.75 3.5h-5.5a.75.75 0 0 0-.75.75v3a.75.75 0 0 0 .75.75h5.5a.75.75 0 0 0 .75-.75v-3a.75.75 0 0 0-.75-.75Z"
-          fill="currentColor"
-          class="text-gray-700 dark:text-gray-200"
-          opacity="0.85"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          d="M21 12a9 9 0 1 1-6.219-8.56"
         />
       </svg>
-    </div>
-
-    <!-- 2. Barre de Contexte 3 segments redimensionnable (centre) -->
-    <div
-      class="flex flex-1 min-w-[28px] h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden"
-    >
-      {#if cachePct > 0}
-        <div
-          class="h-full bg-violet-500 transition-all duration-300"
-          style="width: {cachePct}%"
-        ></div>
-      {/if}
-      {#if promptPct > 0}
-        <div
-          class="h-full bg-emerald-500 transition-all duration-300"
-          style="width: {promptPct}%"
-        ></div>
-      {/if}
-      {#if genPct > 0}
-        <div
-          class="h-full bg-amber-500 transition-all duration-300"
-          style="width: {genPct}%"
-        ></div>
-      {/if}
-    </div>
-
-    <!-- 3. Session & Différentiel (droite) -->
-    <div class="shrink-0 flex items-center gap-1">
-      <span class="text-gray-800 dark:text-gray-200 font-semibold"
-        >{pctFormatted}%</span
+      <span
+        class="flex-1 min-w-0 truncate text-left text-violet-700 dark:text-violet-300 font-medium"
       >
-      <span class="echo-gauge-tokens text-gray-400 dark:text-gray-500">
-        ({formatNumber(totalTokens)})
+        {compactingLabel}
       </span>
-      {#if capacityLostPct !== 0}
-        <span
-          class="echo-gauge-delta items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium border {capacityLostPct >
-          0
-            ? 'bg-red-500/10 text-red-500 border-red-500/25'
-            : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/25'}"
+    {:else}
+      <!-- 1. Identité Google & Quota Ring (gauche) -->
+      <div class="shrink-0 flex items-center">
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 18 18"
+          class="shrink-0 {isRefreshing
+            ? 'animate-spin'
+            : isPending
+              ? 'animate-pulse'
+              : ''}"
         >
-          {capacityLostPct > 0 ? "-" : "+"}{Math.abs(capacityLostPct).toFixed(
-            2,
-          )}%
+          <circle
+            cx="9"
+            cy="9"
+            r={RING_RADIUS}
+            fill="none"
+            stroke="currentColor"
+            class="text-gray-300 dark:text-gray-600/60"
+            stroke-width="2"
+          />
+          <circle
+            cx="9"
+            cy="9"
+            r={RING_RADIUS}
+            fill="none"
+            stroke={quotaRingColor}
+            stroke-width="2"
+            stroke-dasharray={RING_CIRCUMFERENCE}
+            stroke-dashoffset={ringDashOffset}
+            transform="rotate(-90 9 9)"
+            stroke-linecap="round"
+          />
+          <path
+            d="M9 5.5a2 2 0 0 0-2 2V9h4V7.5a2 2 0 0 0-2-2Zm2.75 3.5h-5.5a.75.75 0 0 0-.75.75v3a.75.75 0 0 0 .75.75h5.5a.75.75 0 0 0 .75-.75v-3a.75.75 0 0 0-.75-.75Z"
+            fill="currentColor"
+            class="text-gray-700 dark:text-gray-200"
+            opacity="0.85"
+          />
+        </svg>
+      </div>
+
+      <!-- 2. Barre de Contexte 3 segments redimensionnable (centre) -->
+      <div
+        class="flex flex-1 min-w-[28px] h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden"
+      >
+        {#if cachePct > 0}
+          <div
+            class="h-full bg-violet-500 transition-all duration-300"
+            style="width: {cachePct}%"
+          ></div>
+        {/if}
+        {#if promptPct > 0}
+          <div
+            class="h-full bg-emerald-500 transition-all duration-300"
+            style="width: {promptPct}%"
+          ></div>
+        {/if}
+        {#if genPct > 0}
+          <div
+            class="h-full bg-amber-500 transition-all duration-300"
+            style="width: {genPct}%"
+          ></div>
+        {/if}
+      </div>
+
+      <!-- 3. Session & Différentiel (droite) -->
+      <div class="shrink-0 flex items-center gap-1">
+        <span class="text-gray-800 dark:text-gray-200 font-semibold"
+          >{pctFormatted}%</span
+        >
+        <span class="echo-gauge-tokens text-gray-400 dark:text-gray-500">
+          ({formatNumber(totalTokens)})
         </span>
-      {/if}
-    </div>
+        {#if capacityLostPct !== 0}
+          <span
+            class="echo-gauge-delta items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium border {capacityLostPct >
+            0
+              ? 'bg-red-500/10 text-red-500 border-red-500/25'
+              : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/25'}"
+          >
+            {capacityLostPct > 0 ? "-" : "+"}{Math.abs(capacityLostPct).toFixed(
+              2,
+            )}%
+          </span>
+        {/if}
+      </div>
+    {/if}
   </button>
 
   <!-- Popover détaillé vers le haut -->
@@ -331,18 +382,18 @@
       >
         <div class="flex flex-col">
           <span class="font-semibold text-gray-900 dark:text-white">
-            Contexte, Session &amp; Identité
+            {$i18n.t("echo.gauge.popover_title")}
           </span>
           <span class="text-[10px] text-gray-400 dark:text-gray-500">
-            Double-clic sur la barre pour rafraîchir
+            {$i18n.t("echo.gauge.popover_subtitle")}
           </span>
         </div>
         <button
           type="button"
           class="p-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition"
           on:click|stopPropagation={() => refreshStats(normalizedChatId, true)}
-          title="Rafraîchir maintenant"
-          aria-label="Rafraîchir les métriques"
+          title={$i18n.t("echo.gauge.refresh_title")}
+          aria-label={$i18n.t("echo.gauge.refresh_aria")}
           disabled={isRefreshing}
         >
           <svg
@@ -367,9 +418,9 @@
         <div
           class="flex justify-between font-mono text-gray-600 dark:text-gray-400"
         >
-          <span>Total Tokens :</span>
+          <span>{$i18n.t("echo.gauge.total_tokens")}</span>
           <span class="font-bold text-gray-900 dark:text-white">
-            {totalTokens.toLocaleString()} / {formatNumber(maxTokens)} ({pctFormatted}%)
+            {totalTokens.toLocaleString($i18n.language || undefined)} / {formatNumber(maxTokens)} ({pctFormatted}%)
           </span>
         </div>
         <div
@@ -393,35 +444,35 @@
           <div class="flex justify-between text-gray-600 dark:text-gray-400">
             <span class="flex items-center gap-1.5">
               <span class="w-2 h-2 rounded-full bg-violet-500"></span>
-              Cache :
+              {$i18n.t("echo.gauge.cache_label")}
             </span>
             <span class="text-violet-500 font-semibold"
-              >{cachedTokens.toLocaleString()}</span
+              >{cachedTokens.toLocaleString($i18n.language || undefined)}</span
             >
           </div>
           <div class="flex justify-between text-gray-600 dark:text-gray-400">
             <span class="flex items-center gap-1.5">
               <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-              Prompt actif :
+              {$i18n.t("echo.gauge.active_prompt_label")}
             </span>
             <span class="text-emerald-500 font-semibold"
-              >{activePromptTokens.toLocaleString()}</span
+              >{activePromptTokens.toLocaleString($i18n.language || undefined)}</span
             >
           </div>
           <div class="flex justify-between text-gray-600 dark:text-gray-400">
             <span class="flex items-center gap-1.5">
               <span class="w-2 h-2 rounded-full bg-amber-500"></span>
-              Génération :
+              {$i18n.t("echo.gauge.generation_label")}
             </span>
             <span class="text-amber-500 font-semibold"
-              >{genTokens.toLocaleString()}</span
+              >{genTokens.toLocaleString($i18n.language || undefined)}</span
             >
           </div>
           {#if compactions > 0}
             <div class="flex justify-between text-cyan-500">
-              <span>Compactions :</span>
+              <span>{$i18n.t("echo.gauge.compactions_label")}</span>
               <span class="font-semibold"
-                >#{compactions} ({compactedTurns} tours)</span
+                >#{compactions} ({$i18n.t("echo.gauge.compacted_turns", { count: compactedTurns })})</span
               >
             </div>
           {/if}
@@ -429,9 +480,9 @@
             <div
               class="flex justify-between text-gray-500 pt-1 border-t border-gray-100 dark:border-gray-800/70"
             >
-              <span>Différentiel tour :</span>
+              <span>{$i18n.t("echo.gauge.turn_delta_label")}</span>
               <span class="font-semibold text-gray-800 dark:text-gray-200">
-                {deltaTotal > 0 ? "+" : ""}{deltaTotal.toLocaleString()} tok
+                {deltaTotal > 0 ? "+" : ""}{deltaTotal.toLocaleString($i18n.language || undefined)} tok
                 {#if capacityLostPct !== 0}
                   ({capacityLostPct > 0 ? "-" : "+"}{Math.abs(
                     capacityLostPct,
@@ -453,12 +504,12 @@
         <div
           class="font-sans font-semibold text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1"
         >
-          Identité Google &amp; Authentification
+          {$i18n.t("echo.gauge.identity_section")}
         </div>
         <div
           class="flex justify-between gap-2 text-gray-600 dark:text-gray-400"
         >
-          <span>Source :</span>
+          <span>{$i18n.t("echo.gauge.source_label")}</span>
           <span class="font-semibold text-gray-900 dark:text-gray-100 truncate">
             {authSources.length > 0 ? authSources.join(", ") : "N/A"}
           </span>
@@ -467,7 +518,7 @@
           <div
             class="flex justify-between gap-2 text-gray-600 dark:text-gray-400"
           >
-            <span>Compte :</span>
+            <span>{$i18n.t("echo.gauge.account_label")}</span>
             <span
               class="font-semibold text-gray-900 dark:text-gray-100 truncate"
               title={userEmail}
@@ -480,7 +531,7 @@
           <div
             class="flex justify-between gap-2 text-gray-600 dark:text-gray-400"
           >
-            <span>Tier :</span>
+            <span>{$i18n.t("echo.gauge.tier_label")}</span>
             <span class="font-semibold text-sky-500">{userTier}</span>
           </div>
         {/if}
@@ -488,7 +539,7 @@
           <div
             class="flex justify-between gap-2 text-gray-600 dark:text-gray-400"
           >
-            <span>Projet Perso :</span>
+            <span>{$i18n.t("echo.gauge.personal_project_label")}</span>
             <span class="truncate text-gray-800 dark:text-gray-200"
               >{projectId}</span
             >
@@ -498,7 +549,7 @@
           <div
             class="flex justify-between gap-2 text-gray-600 dark:text-gray-400"
           >
-            <span>Tenant :</span>
+            <span>{$i18n.t("echo.gauge.tenant_label")}</span>
             <span class="text-emerald-500 font-semibold truncate">{tenantId}</span
             >
           </div>
@@ -513,20 +564,20 @@
           <div
             class="font-sans font-semibold text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1"
           >
-            Quotas Cloud
+            {$i18n.t("echo.gauge.quotas_section")}
           </div>
           <div class="flex justify-between text-gray-600 dark:text-gray-400">
-            <span>Crédits IA :</span>
+            <span>{$i18n.t("echo.gauge.ai_credits_label")}</span>
             <span class="font-semibold text-emerald-500">{creditsVal}</span>
           </div>
           {#if quota5hDisabled}
             <div class="flex justify-between text-gray-500">
-              <span>Fenêtre 5h :</span>
-              <span>Désactivée</span>
+              <span>{$i18n.t("echo.gauge.window_5h_label")}</span>
+              <span>{$i18n.t("echo.gauge.disabled")}</span>
             </div>
           {:else if quota5hPct !== undefined}
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
-              <span>Fenêtre 5h :</span>
+              <span>{$i18n.t("echo.gauge.window_5h_label")}</span>
               <span>
                 <b class={formatQuotaColor(quota5hPct)}>{quota5hPct}%</b>
                 {#if deltaQuota5h !== null}
@@ -550,7 +601,7 @@
           {/if}
           {#if quotaWeeklyPct !== undefined}
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
-              <span>Hebdomadaire :</span>
+              <span>{$i18n.t("echo.gauge.weekly_label")}</span>
               <span>
                 <b class={formatQuotaColor(quotaWeeklyPct)}>{quotaWeeklyPct}%</b>
                 {#if deltaQuotaWeekly !== null}
@@ -574,18 +625,18 @@
           {/if}
           {#if rpdRem !== undefined && rpdRem !== "N/A"}
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
-              <span>RPD :</span>
+              <span>RPD:</span>
               <span class="font-semibold">{rpdRem} / {rpdLim ?? "∞"}</span>
             </div>
           {/if}
           {#if rpmRem !== undefined && rpmRem !== "N/A"}
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
-              <span>RPM :</span>
+              <span>RPM:</span>
               <span class="font-semibold">{rpmRem} / {rpmLim ?? "∞"}</span>
             </div>
           {/if}
           <div class="flex justify-between text-gray-500">
-            <span>Type :</span>
+            <span>{$i18n.t("echo.gauge.type_label")}</span>
             <span>{quotaType}</span>
           </div>
         </div>

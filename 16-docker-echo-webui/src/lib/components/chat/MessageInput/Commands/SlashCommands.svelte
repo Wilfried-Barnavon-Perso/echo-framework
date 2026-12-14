@@ -22,6 +22,8 @@
 	export let canComments = false;
 	export let canFork = false;
 	export let forkDisabled = false;
+	export let canCompact = false;
+	export let compactDisabled = false;
 	export let canTemporary = false;
 	export let temporaryEnabled = false;
 	export let hasChatContent = false;
@@ -61,6 +63,9 @@
 			: []),
 		...(canFork && $visibleControls['chat.fork'] && matchesCmd(['fork', 'dupliquer'], query)
 			? [{ type: 'command', data: { id: 'fork' } }]
+			: []),
+		...(canCompact && matchesCmd(['compact', 'compacter'], query)
+			? [{ type: 'command', data: { id: 'compact' } }]
 			: []),
 		...(canComments && matchesCmd(['comments'], query)
 			? [{ type: 'command', data: { id: 'comments' } }]
@@ -121,6 +126,9 @@
 	export const select = async () => {
 		const item = filteredItems[selectedIdx];
 		if (item?.type === 'command' && item.data?.id === 'fork' && forkDisabled) {
+			return;
+		}
+		if (item?.type === 'command' && item.data?.id === 'compact' && compactDisabled) {
 			return;
 		}
 		if (item) {
@@ -215,6 +223,57 @@
 					</span>
 				</button>
 			</Tooltip>
+		{:else if item.data.id === 'compact'}
+			<Tooltip content={$i18n.t('echo.slash.compact_tooltip')} placement="top">
+				<button
+					type="button"
+					aria-label={$i18n.t('echo.slash.compact_tooltip')}
+					class="slash-command-row flex items-center gap-2 w-full h-6 px-2 rounded-xl text-[0.8125rem] text-left transition-colors duration-75 hover:bg-gray-50/40 dark:hover:bg-gray-800/40
+						{commandIdx === selectedIdx
+						? 'app-interactive-active selected-command-option-button'
+						: ''} disabled:opacity-50"
+					disabled={compactDisabled}
+					on:mousedown={(e) => e.preventDefault()}
+					on:click={() => {
+						if (!compactDisabled) {
+							onSelect(item);
+						}
+					}}
+					on:mouseenter={() => {
+						selectedIdx = commandIdx;
+					}}
+					on:focus={() => {}}
+					data-selected={commandIdx === selectedIdx}
+				>
+					<span class="app-icon-muted flex items-center justify-center w-4 shrink-0">
+						<svg
+							class="size-3.5"
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="1.8"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							aria-hidden="true"
+						>
+							<path d="M12 22v-6" />
+							<path d="M12 8V2" />
+							<path d="M4 12H2" />
+							<path d="M10 12H8" />
+							<path d="M16 12h-2" />
+							<path d="M22 12h-2" />
+							<path d="m15 19-3-3-3 3" />
+							<path d="m15 5-3 3-3-3" />
+						</svg>
+					</span>
+					<span class="flex-1 min-w-0 flex items-center gap-2 overflow-hidden">
+						<span class="min-w-0 flex-1 truncate">{$i18n.t('echo.slash.compact_label')}</span>
+						<span class="app-muted max-w-24 shrink-0 truncate text-[0.625rem]">
+							{$i18n.t('echo.slash.compact_hint')}
+						</span>
+					</span>
+				</button>
+			</Tooltip>
 		{:else if item.data.id === 'comments'}
 			<button
 				type="button"
@@ -267,7 +326,7 @@
 
 {#if filteredEchoCommands.length > 0}
 	<div class="app-muted mb-0.5 px-2 pt-1 pb-0.5 text-[0.625rem] leading-none">
-		Commandes Écho
+		{$i18n.t('echo.slash.echo_commands')}
 	</div>
 
 	{#each filteredEchoCommands as cmd, echoIdx}

@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Vault & Identity Router
 author: Wilfried BARNAVON
-version: 6.26.6.1
+version: 6.37.0.1
 description: Routeur FastAPI pour coffre chiffré et identités LLM (/echo/v1/vault).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.37.0.1: Localisation i18n via resolve_api_lang(request, user) et ajout de request: Request = None sur les routes.  # noqa: E501
 # 6.26.6.1: Filtrage de user_required_instructions dans GET /schemas.
 # 6.26.5.1: Contrat C3 Vault (retrait /status, list_vault_entries_safe, modes create/update/upsert).
 # 6.21.9.1: Réutilisation du client HTTP mutualisé echo_http._get_global_client() dans get_vault_schemas.
 # 6.6.9.1: Déportation asyncio.to_thread sur les accès SQLite et chiffrement du coffre.
-# 6.5.3.1: Ajout du catalogue GET /echo/v1/vault/schemas (connecteurs MCP/Vault).
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -34,6 +34,14 @@ from open_webui.utils.auth import get_verified_user
 ensure_echo_sys_path()
 try:
     from echo_http import _get_global_client  # type: ignore
+    from echo_i18n import (  # type: ignore
+        ECHO_LOCALE_COOKIE_NAME,
+        get_default_locale,
+        normalize_lang,
+        resolve_request_lang,
+        resolve_user_locale_tz,
+        t,
+    )
     from echo_state_manager import EchoStateManager  # type: ignore
     from echo_paths import sanitize_echo_id  # type: ignore
 except ImportError:
@@ -41,8 +49,39 @@ except ImportError:
     if local_libs.is_dir() and str(local_libs) not in sys.path:
         sys.path.insert(0, str(local_libs))
     from echo_http import _get_global_client  # type: ignore
+    from echo_i18n import (  # type: ignore
+        ECHO_LOCALE_COOKIE_NAME,
+        get_default_locale,
+        normalize_lang,
+        resolve_request_lang,
+        resolve_user_locale_tz,
+        t,
+    )
     from echo_state_manager import EchoStateManager  # type: ignore
     from echo_paths import sanitize_echo_id  # type: ignore
+
+try:
+    from open_webui.echo.http_utils import resolve_api_lang  # type: ignore
+except ImportError:
+    def resolve_api_lang(request: Any = None, user: Any = None) -> str:
+        if request is not None:
+            cookies = getattr(request, "cookies", None) or {}
+            headers = getattr(request, "headers", None) or {}
+            cookie_val = cookies.get(ECHO_LOCALE_COOKIE_NAME) if hasattr(cookies, "get") else None
+            has_cookie = isinstance(cookie_val, str) and bool(cookie_val.strip())
+            has_accept = hasattr(headers, "items") and any(
+                isinstance(k, str) and k.lower() == "accept-language" and isinstance(v, str) and v.strip()
+                for k, v in headers.items()
+            )
+            if has_cookie or has_accept:
+                return resolve_request_lang(headers, cookies)
+        uid = getattr(user, "id", None) if user is not None else None
+        if uid is None and isinstance(user, dict):
+            uid = user.get("id")
+        if uid:
+            bcp47, _ = resolve_user_locale_tz(str(uid), None)
+            return normalize_lang(bcp47)
+        return normalize_lang(get_default_locale())
 
 log = logging.getLogger(__name__)
 
@@ -107,9 +146,11 @@ def _delete_vault_secret_sync(
 
 @router.get("/secrets")
 async def list_vault_secrets(
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Liste les identifiants de compte stockés dans le coffre chiffré sans jamais retourner les secrets."""
+    _ = request
     user_email = getattr(user, "email", "")
     user_name = getattr(user, "name", "")
     content = await asyncio.to_thread(_list_vault_secrets_sync, user.id, user_email, user_name)
@@ -119,15 +160,20 @@ async def list_vault_secrets(
 @router.put("/secrets")
 async def save_vault_secret(
     payload: VaultSecretPayload,
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Chiffre en AES-256-GCM et persiste un secret dans identity_vault."""
+    lang = resolve_api_lang(request, user)
     service = payload.service.strip()
     account_id = payload.account_id.strip()
     secret = payload.secret
 
     if not service or not account_id:
-        raise HTTPException(status_code=400, detail="Les champs 'service' et 'account_id' sont obligatoires.")
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.vault.required_fields", lang),
+        )
 
     user_email = getattr(user, "email", "")
     user_name = getattr(user, "name", "")
@@ -147,19 +193,38 @@ async def save_vault_secret(
     except ValueError as val_err:
         msg = str(val_err)
         if msg.startswith("CONFLICT:"):
-            raise HTTPException(status_code=409, detail=msg[len("CONFLICT:"):])
+            raise HTTPException(
+                status_code=409,
+                detail=t(
+                    "echo.be.vault.entry_conflict",
+                    lang,
+                    account_id=account_id,
+                    service=service,
+                ),
+            )
         raise HTTPException(status_code=400, detail=msg)
     except KeyError:
-        raise HTTPException(status_code=404, detail=f"Entrée '{account_id}' introuvable pour '{service}'.")
+        raise HTTPException(
+            status_code=404,
+            detail=t(
+                "echo.be.vault.entry_not_found",
+                lang,
+                account_id=account_id,
+                service=service,
+            ),
+        )
     except RuntimeError as re_err:
         log.error("Clé de chiffrement coffre manquante ou invalide: %s", re_err)
         raise HTTPException(
             status_code=503,
-            detail="Chiffrement indisponible (clé ECHO_VAULT_ENCRYPTION_KEY non configurée).",
+            detail=t("echo.be.vault.encryption_unavailable", lang),
         )
     except Exception as e:
         log.error("Erreur chiffrement coffre: %s", e)
-        raise HTTPException(status_code=500, detail=f"Erreur lors de la persistance du secret : {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=t("echo.be.vault.save_error", lang, error=str(e)),
+        )
 
     return JSONResponse(content={
         "success": True,
@@ -172,9 +237,11 @@ async def save_vault_secret(
 async def delete_vault_secret(
     service: str,
     account_id: str,
+    request: Request = None,
     user=Depends(get_verified_user),
 ):
     """Supprime une entrée du coffre d'identités chiffré."""
+    lang = resolve_api_lang(request, user)
     clean_service = service.strip()
     clean_account = account_id.strip()
 
@@ -191,7 +258,10 @@ async def delete_vault_secret(
         )
     except Exception as e:
         log.error("Erreur suppression coffre: %s", e)
-        raise HTTPException(status_code=500, detail=f"Erreur lors de la suppression du secret : {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=t("echo.be.vault.delete_error", lang, error=str(e)),
+        )
 
     return JSONResponse(content={
         "success": True,
@@ -201,8 +271,12 @@ async def delete_vault_secret(
 
 
 @router.get("/schemas")
-async def get_vault_schemas(user=Depends(get_verified_user)):
+async def get_vault_schemas(
+    request: Request = None,
+    user=Depends(get_verified_user),
+):
     """Relaye les schémas d'authentification du Broker MCP vers l'UI."""
+    _ = request
     broker_url = os.getenv(
         "ECHO_MCP_BROKER_URL", "http://echo-mcp-broker:8000"
     ).rstrip("/")

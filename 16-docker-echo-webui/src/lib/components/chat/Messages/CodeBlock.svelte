@@ -270,7 +270,7 @@
 		const activeChatId = $chatId;
 		const echoToken = getEchoToken();
 		if (!activeChatId || activeChatId.startsWith('local:') || !echoToken) {
-			toast.error($i18n.t('Please save or start a conversation first'));
+			toast.error($i18n.t('echo.codeblock.save_chat_first'));
 			return;
 		}
 
@@ -293,7 +293,7 @@
 				saved = false;
 			}, 1500);
 		} catch (err: any) {
-			toast.error(err?.message || 'Échec de l’envoi vers le Codex');
+			toast.error(err?.message || $i18n.t('echo.codeblock.send_to_codex_error'));
 		} finally {
 			sendingToCodex = false;
 		}
@@ -739,7 +739,7 @@
 							disabled={sendingToCodex}
 							on:click={sendToCodex}
 						>
-							{saved ? $i18n.t('Sent to Codex') : $i18n.t('Send to Codex')}
+							{saved ? $i18n.t('echo.codeblock.sent_to_codex') : $i18n.t('echo.codeblock.send_to_codex')}
 						</button>
 					{/if}
 

@@ -4,11 +4,12 @@
 """
 title: ECHO Echo Logger
 author: Wilfried BARNAVON
-version: 5.226.18.0
+version: 6.43.14.1
 description: Système de journalisation et télémétrie.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.43.14.1: Suppression des doublons locaux d'imports orjson et datetime.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
 import os
 from datetime import datetime
@@ -23,8 +24,6 @@ class DebugLogger:
         self.log_path = os.path.join(self.log_dir, f"debug_{safe_id}.json")
 
     def log(self, event_type: str, payload: Any, metadata: Dict = None):
-        import orjson as std_json
-        from datetime import datetime
         entry = {"timestamp": datetime.now().isoformat(), "type": event_type, "metadata": metadata or {}, "data": payload}
         try:
             with open(self.log_path, "a", encoding="utf-8") as f:

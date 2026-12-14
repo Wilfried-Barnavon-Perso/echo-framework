@@ -56,3 +56,8 @@ node_modules/
 16-docker-echo-webui/build/
 16-docker-echo-webui/static/pyodide/
 
+# ECHO Desktop Agent (FFmpeg embarqué généré au build)
+29-desktop-agent/internal/ffmpegbin/ffmpeg.exe.gz
+29-desktop-agent/internal/ffmpegbin/ffmpeg.exe.gz.tmp
+29-desktop-agent/internal/ffmpegbin/.ffmpeg.stamp
+

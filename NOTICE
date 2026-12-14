@@ -46,10 +46,12 @@ This distribution incorporates or relies upon the following third-party software
 - Twemoji (CC-BY 4.0 — https://github.com/jdecked/twemoji)
   Emoji graphics licensed under Creative Commons Attribution 4.0 International.
 
+- Model Context Protocol (MCP) (Open Standard — https://modelcontextprotocol.io/)
+
 - Dulwich (Apache License 2.0 / GPL-2.0-or-later)
 - Qdrant (Apache License 2.0)
 - Playwright (Apache License 2.0)
-- Watchtower (Apache License 2.0)
+- asyncssh (EPL-2.0 / GPL-2.0-or-later)
 
 - edge-tts (LGPL-3.0)
 - paramiko (LGPL-2.1-or-later)
@@ -69,5 +71,11 @@ This distribution incorporates or relies upon the following third-party software
 - MarkItDown (MIT License)
 - Pydub (MIT License)
 - Bootstrap 5.3 (MIT License)
+- Xterm.js / @xterm/xterm (MIT License)
+- github.com/go-ole/go-ole (MIT License — `29-desktop-agent`)
+- github.com/moutend/go-wca (MIT License — `29-desktop-agent`)
 
+- Go 1.26.0 (BSD-3-Clause — `29-desktop-agent`)
+- golang.org/x/sys (BSD-3-Clause — `29-desktop-agent`)
 - httpx (BSD-3-Clause)
+- github.com/gorilla/websocket (BSD-2-Clause — `29-desktop-agent`)

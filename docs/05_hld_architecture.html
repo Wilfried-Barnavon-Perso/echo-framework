@@ -54,7 +54,7 @@
         </tr>
         <tr>
           <td><strong>2. Interface unifiée (ECHO-UI)</strong></td>
-          <td>Espace de discussion linéaire complété par des onglets latéraux (Sous-Agents, Codex, Navigateur, Applications), un terminal interactif et l'Espace de travail (Skills, Mémoire, Prompts, Coffre &amp; Identité).</td>
+          <td>Espace de discussion linéaire complété par des onglets latéraux (Sous-Agents, Codex, Navigateur, Applications, Consoles Local/SSH/Windows avec SFTP, Bureau distant) et l'Espace de travail à 6 onglets (Skills, Mémoire en 3 registres dont <em>Mes Styles</em>, Prompts, Coffre &amp; Identité, Bureau distant, Archives), disponible nativement en 6 langues.</td>
           <td>Suivi visuel en temps réel des actions en cours sans quitter la conversation ni perdre le fil du dialogue.</td>
         </tr>
         <tr>
@@ -69,7 +69,7 @@
         </tr>
         <tr>
           <td><strong>5. Arsenal d'outils &amp; Exécuteurs isolés</strong></td>
-          <td>Planification, exécution de code confinée, navigation Web autonome, coffre de secrets chiffrés, connecteurs externes et automatisations.</td>
+          <td>Planification, exécution de code confinée, navigation Web autonome, consoles Local/SSH/Windows et transferts SFTP, supervision du bureau distant sous consentement gradué, coffre de secrets chiffrés, connecteurs externes et automatisations (92 outils répartis en 20 domaines).</td>
           <td>Chaque traitement lourd s'exécute dans un périmètre cloisonné sans exposer le système hôte ni vos secrets.</td>
         </tr>
       </tbody>
@@ -95,7 +95,7 @@ flowchart TD
     UI --> F["3. Chaîne de Préparation Contextuelle (8 Filtres)"]
     F --> C["4. Cortex Cognitif (Routage 4 Paliers)"]
     C --> M["5a. Mémoire Structurée &amp; Vectorielle"]
-    C --> A["5b. Arsenal d'Outils &amp; Exécuteurs Isolés"]
+    C --> A["5b. Arsenal (92 Outils) &amp; Exécuteurs Isolés / Bureau Distant"]
     A --> UI
     M --> F
       </div>
@@ -161,18 +161,20 @@ flowchart LR
 
       <h3>1. Couche Périmétrique, Authentification &amp; Serveur Natif ECHO-UI</h3>
       <ul>
-        <li><strong>Reverse-Proxy WAF (<code>01-config/bunkerweb-stack.yml</code> v6.36.0.1)</strong> : BunkerWeb v1.6.19 adossé à MariaDB 11.4 LTS. Forward Auth via <code>/api/verify</code> (<code>proxy_intercept_errors off</code>) propageant <code>X-Webui-User</code>, <code>X-Webui-Name</code> et <code>X-Webui-Gender</code> (<code>M</code>/<code>F</code>/<code>X</code>) vers <code>echo-webui</code>.</li>
-        <li><strong>Locations &amp; Streaming HTTP/1.1</strong> : <code>proxy_http_version 1.1</code> avec keepalive sur les assets statiques (incluant <code>/audio</code> et <code>/wasm</code>) et <code>/api/v1/(files|audio|images)</code> ; location dédiée <code>CUSTOM_CONF_SERVER_HTTP_wmapp</code> (<code>^~ /echo/v1/wm/app/</code>, <code>auth_request off</code>, HTTP/1.1 + WebSocket Upgrade) pour les applications sandboxées par capability ticket HMAC ; <code>REVERSE_PROXY_REQUEST_BUFFERING=no</code>, <code>LIMIT_REQ_RATE=300r/s</code>, <code>LIMIT_CONN_MAX_HTTP2=200</code>, <code>USE_ANTIBOT=no</code>, <code>USE_MODSECURITY=no</code> sur <code>echo-webui</code>, et <code>BAD_BEHAVIOR_STATUS_CODES=405 444</code>.</li>
-        <li><strong>Identité &amp; Portail Self-Service</strong> : <code>24-docker-echo-auth-manager</code> (IdP TOTP/Argon2id dans <code>auth.db</code>, politique de session Dual-Tier, redirections restreintes aux sous-domaines CSP <code>ui.*</code>, <code>am.*</code>, <code>my.*</code>) et <code>27-docker-user-manager</code> (portail public <code>my.${ECHO_DOMAIN}</code>, IP <code>.27</code>, port <code>3002</code>, export souverain <code>.tar.xz</code> sans accès Docker).</li>
-        <li><strong>Fork Natif ECHO-UI (<code>16-docker-echo-webui</code>)</strong> : Basé sur Open WebUI v0.13.2 avec package souverain <code>backend/open_webui/echo/</code> : <code>runtime.py</code> v6.18.22.1 (chargement direct sur disque indexé sur <code>st_mtime_ns</code>), <code>bootstrap.py</code> v6.21.0.1 (provisioning asynchrone au <code>lifespan</code> et exécution des migrations via <code>echo_migrations.py</code> v6.21.0.1 : <code>001_v6_files_topology.py</code>, <code>002_sqlite_v3.py</code> v6.21.0.1), <code>identity_bridge.py</code> v6.18.9.1 (pont SSO &harr; <code>webui.db</code> &harr; <code>identity.db</code>), <code>storage.py</code> v6.26.10.1 (<code>EchoStorageProvider</code> avec parseur multipart à staging nommé <code>O(1)</code> via <code>os.replace()</code> jusqu'à <code>4 Go</code> / <code>ECHO_MAX_FILE_UPLOAD_SIZE_MB = 4096</code>), et 9 routeurs FastAPI souverains (<code>skills</code>, <code>meta-artifacts</code>, <code>wm</code>, <code>cognition</code>, <code>codex</code>, <code>vault</code>, <code>embeds</code>, <code>llm-auth</code>, <code>chats</code>).</li>
+        <li><strong>Reverse-Proxy WAF (<code>01-config/bunkerweb-stack.yml</code> v6.41.10.1)</strong> : <code>8</code> conteneurs (<code>bunkerweb</code>, <code>bw-autoconf</code>, <code>bw-scheduler</code>, <code>bw-docker</code>, <code>bw-db</code>, <code>redirector</code>, <code>echo-auth-manager</code>, <code>echo-user-manager</code>) adossés à MariaDB 11.4 LTS, avec durcissement TLS 1.3 hybride PQC dans <code>x-bw-config</code>. Forward Auth via <code>/api/verify</code> (<code>proxy_intercept_errors off</code>) et relais dynamique <code>$$sso_secret</code> émis par <code>echo-auth-manager</code> (sans secret stocké dans BunkerWeb), propageant <code>X-Webui-User</code>, <code>X-Webui-Name</code> et <code>X-Webui-Gender</code> (<code>M</code>/<code>F</code>/<code>X</code>) vers <code>echo-webui</code>.</li>
+        <li><strong>Locations &amp; Streaming HTTP/1.1</strong> : <code>proxy_http_version 1.1</code> avec keepalive sur les assets statiques (incluant <code>/audio</code> et <code>/wasm</code>) et <code>/api/v1/(files|audio|images)</code> ; bypass pré-SSO <code>^/(api/(version|config)|echo/v1/i18n/)</code> et location <code>= /service-worker.js</code> ; location dédiée <code>CUSTOM_CONF_SERVER_HTTP_wmapp</code> (<code>^~ /echo/v1/wm/app/</code>, <code>auth_request off</code>, HTTP/1.1 + WebSocket Upgrade) pour les applications sandboxées par capability ticket HMAC ; <code>REVERSE_PROXY_REQUEST_BUFFERING=no</code>, <code>LIMIT_REQ_RATE=300r/s</code>, <code>LIMIT_CONN_MAX_HTTP2=200</code>, <code>USE_ANTIBOT=no</code>, <code>USE_MODSECURITY=no</code> sur <code>echo-webui</code>, et <code>BAD_BEHAVIOR_STATUS_CODES=405 444</code>.</li>
+        <li><strong>Identité &amp; Portail Self-Service</strong> : <code>24-docker-echo-auth-manager</code> (<code>auth_server.py</code> <code>v6.43.14.1</code>, IdP TOTP/Argon2id dans <code>auth.db</code>, politique de session Dual-Tier, redirections restreintes aux sous-domaines CSP <code>ui.*</code>, <code>am.*</code>, <code>my.*</code>) et <code>27-docker-user-manager</code> (<code>v6.37.0.1</code>, portail public <code>my.${ECHO_DOMAIN}</code>, IP <code>.27</code>, port <code>3002</code>, export souverain <code>.tar.xz</code> sans accès Docker).</li>
+        <li><strong>Fork Natif ECHO-UI (<code>16-docker-echo-webui</code>, <code>UI_VERSION</code> <code>6.45.3.1</code>)</strong> : Basé sur Open WebUI <code>v0.13.2</code> (<code>35</code> backports tracés dans <code>UPSTREAM_LOCK.json</code>) avec package souverain <code>backend/open_webui/echo/</code> : <code>runtime.py</code> <code>v6.18.22.1</code> (chargement direct sur disque indexé sur <code>st_mtime_ns</code>), <code>bootstrap.py</code> <code>v6.38.0.1</code> (provisioning asynchrone au <code>lifespan</code>, injection <code>meta.i18n</code> 6 langues et exécution des migrations <code>14-owui-libs/migrations/</code> <code>001</code>..<code>008</code>), <code>identity_bridge.py</code> <code>v6.31.10.1</code> (pont SSO &harr; <code>webui.db</code> &harr; <code>identity.db</code>), <code>storage.py</code> <code>v6.37.0.1</code> (<code>EchoStorageProvider</code> avec parseur multipart à staging nommé <code>O(1)</code> via <code>os.replace()</code> jusqu'à <code>4 Go</code> / <code>ECHO_MAX_FILE_UPLOAD_SIZE_MB = 4096</code>), et <strong>13 routeurs FastAPI souverains</strong> (<code>skills</code>, <code>meta-artifacts</code>, <code>wm</code>, <code>cognition</code>, <code>codex</code>, <code>vault</code>, <code>embeds</code>, <code>llm-auth</code>, <code>chats</code>, <code>terminals</code>, <code>channels</code>, <code>i18n</code>, <code>desktop</code>).</li>
       </ul>
 
       <h3>2. Cortex &amp; Chaîne Ordonnée des 8 Filtres (<code>11-owui-filters/</code>)</h3>
       <p>
-        Le moteur central <code>10-owui-pipes/echo_orchestrator.py</code> (v6.35.5.1) s'appuie sur la suite modulaire
-        <code>14-owui-libs/</code> (<code>echo_core.py</code> v6.35.5.1, <code>echo_constants.py</code> v6.34.0.2,
-        <code>echo_aec.py</code> v6.32.2.1, <code>echo_state_manager.py</code> v6.26.10.1,
-        <code>echo_gemini_client.py</code> v6.34.0.2, <code>echo_terminals.py</code> v6.28.0.1) et sur les 8 filtres Open WebUI exécutés selon l'ordre déterministe suivant :
+        Le moteur central <code>10-owui-pipes/echo_orchestrator.py</code> (<code>v6.43.11.1</code>) s'appuie sur la suite modulaire
+        <code>14-owui-libs/</code> (<code>echo_core.py</code> <code>v6.46.0.1</code>, <code>echo_constants.py</code> <code>v6.45.3.1</code>,
+        <code>echo_aec.py</code> <code>v6.43.14.1</code>, <code>echo_state_manager.py</code> <code>v6.44.1.1</code>,
+        <code>echo_gemini_client.py</code> <code>v6.46.0.1</code>, <code>echo_terminals.py</code> <code>v6.44.1.1</code>,
+        <code>echo_i18n.py</code> <code>v6.38.1.1</code> servant <code>2 696</code> clés sur 6 langues <code>fr/en/es/de/it/pt</code>,
+        <code>echo_desktop_lib.py</code> <code>v6.42.4.1</code>, <code>echo_desktop_hub.py</code> <code>v6.44.1.1</code>, <code>echo_sftp.py</code> <code>v6.44.3.1</code>) et sur les 8 filtres Open WebUI exécutés selon l'ordre déterministe suivant :
       </p>
       <table>
         <thead>
@@ -237,14 +239,14 @@ flowchart LR
 
       <h3>3. Schéma Déclaratif SQLite v3 &amp; Mémoire Vectorielle</h3>
       <ul>
-        <li><strong>Séparation SQLite v3 (<code>echo_db_schema.py</code> v6.35.5.1, <code>ECHO_DB_SCHEMA_VERSION = 3</code>)</strong> : PRAGMAs unifiés (<code>WAL</code>, <code>busy_timeout=15000</code>, <code>foreign_keys=ON</code>), lignée causale via <code>parent_id</code> + index <code>idx_shadows_parent_id</code> sur <code>message_shadows</code>, et transactions d'écriture sous <code>_write_tx()</code> (<code>BEGIN IMMEDIATE</code>) pour éviter les deadlocks WAL.
+        <li><strong>Séparation SQLite v3 (<code>echo_db_schema.py</code> v6.39.6.1, <code>ECHO_DB_SCHEMA_VERSION = 3</code>)</strong> : PRAGMAs unifiés (<code>WAL</code>, <code>busy_timeout=15000</code>, <code>foreign_keys=ON</code>), lignée causale via <code>parent_id</code> + index <code>idx_shadows_parent_id</code> sur <code>message_shadows</code>, et transactions d'écriture sous <code>_write_tx()</code> (<code>BEGIN IMMEDIATE</code>) pour éviter les deadlocks WAL.
           <ul>
-            <li><code>identity.db</code> (<strong>4 tables</strong>) : <code>auth_data</code>, <code>identity_vault</code> (secrets chiffrés AES-256-GCM), <code>echo_settings</code>, <code>echo_resources</code>.</li>
+            <li><code>identity.db</code> (<strong>5 tables</strong>) : <code>auth_data</code>, <code>identity_vault</code> (secrets chiffrés AES-256-GCM), <code>echo_settings</code>, <code>echo_resources</code>, <code>desktop_devices</code> (postes Windows 11 appairés et mode de supervision).</li>
             <li><code>session.db</code> (<strong>6 tables actives</strong>) : <code>message_shadows</code>, <code>rag_index_state</code>, <code>call_bridge</code>, <code>cognitive_threads</code>, <code>echo_resources</code>, <code>echo_settings</code> (avec purge automatique des tables v1 <code>suture_index</code>, <code>cognitive_signatures</code> et <code>tool_journal</code>).</li>
           </ul>
         </li>
-        <li><strong>Clonage, Fork &amp; Garbage Collection</strong> : <code>echo_session_clone.py</code> (v6.24.6.1) et <code>echo_chat_cloned_event.py</code> (v6.35.1.1) assurent le backup SQLite atomique, l'élagage causal au point de fork et la copie Qdrant bornée (<code>RagCloneReport</code>). <code>echo_session_gc.py</code> (v6.35.5.1) resynchronise différentiellement les <code>parent_id</code> et résout <code>compute_dead_set</code> / <code>purge_dead_set</code> sous <code>SAVEPOINT echo_purge_dead</code> tout en conservant les productions disque en provenance <code>hors_branche</code>.</li>
-        <li><strong>Moteur Vectoriel &amp; Topologie Workers (<code>01-config/stack-echo.yml</code> v6.31.2.1)</strong> : Qdrant (<code>qdrant/qdrant:v1.19.1</code>, IP <code>.103</code>) couplé à <code>30-docker-embedding-worker</code> (IP <code>.30</code>, <code>microsoft/Harrier-OSS-v1-0.6B</code> 1024-d) et à l'Arsenal <code>12-owui-tools/</code> (19 modules) s'appuyant sur les microservices dédiés : <code>20-docker-admin-manager</code> (<code>.20</code>), <code>21-docker-coding-worker</code> (<code>.21</code>, local-only), <code>22-docker-browser-worker</code> (<code>.22</code>), <code>23-docker-mcp-broker</code> (<code>.23</code>), <code>25-docker-download-broker</code> (<code>.25</code>), <code>26-docker-n8n-worker</code> (<code>.26</code>) et <code>28-docker-client</code> (<code>.28</code>, SSH dédié sur <code>echo-client</code>).</li>
+        <li><strong>Clonage, Fork &amp; Garbage Collection</strong> : <code>echo_session_clone.py</code> (<code>v6.40.1.1</code>) et <code>15-owui-events/echo_chat_cloned_event.py</code> (<code>v6.37.0.1</code>) assurent le backup SQLite atomique, l'élagage causal au point de fork et la copie Qdrant bornée (<code>RagCloneReport</code>). <code>echo_session_gc.py</code> (<code>v6.40.1.1</code>) resynchronise différentiellement les <code>parent_id</code> et résout <code>compute_dead_set</code> / <code>purge_dead_set</code> sous <code>SAVEPOINT echo_purge_dead</code> tout en conservant les productions disque en provenance <code>hors_branche</code>.</li>
+        <li><strong>Moteur Vectoriel &amp; Topologie Workers (<code>01-config/stack-echo.yml</code> v6.41.10.1 — 19 conteneurs au total : 11 applicatifs + 8 périmétriques)</strong> : Qdrant (<code>qdrant/qdrant:v1.19.1</code>, IP <code>.103</code>) couplé à <code>30-docker-embedding-worker</code> (IP <code>.30</code>, <code>microsoft/Harrier-OSS-v1-0.6B</code> 1024-d) et à l'Arsenal <code>12-owui-tools/</code> (<strong>20 modules / 92 outils</strong> <code>@echo_tool</code>, <code>14</code> manuels dans <code>14-owui-libs/tool_guides/</code>) s'appuyant sur les microservices dédiés et agents externes : <code>20-docker-admin-manager</code> (<code>.20</code>), <code>21-docker-coding-worker</code> (<code>.21</code>, local-only), <code>22-docker-browser-worker</code> (<code>.22</code>), <code>23-docker-mcp-broker</code> (<code>.23</code>), <code>25-docker-download-broker</code> (<code>.25</code>), <code>26-docker-n8n-worker</code> (<code>.26</code>), <code>28-docker-client</code> (<code>.28</code>, <code>worker_api.py</code> <code>v6.44.1.1</code> sur réseau isolé <code>echo-client</code> pour consoles SSH et transferts SFTP) et l'agent natif Windows <code>29-desktop-agent</code> (<code>AGENT_VERSION</code> <code>6.43.9.2</code>, Go <code>1.26.0</code>, flux WSS vidéo/audio/ConPTY <code>wint_*</code>/HID et stockage DPAPI).</li>
       </ul>
     </details>
 
@@ -254,7 +256,7 @@ flowchart LR
       <a href="06_communication_gemini.html">6. Communication Gemini &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.36.3 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

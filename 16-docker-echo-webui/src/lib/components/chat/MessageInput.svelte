@@ -145,6 +145,8 @@
 	export let createMessagePair: Function;
 	export let stopResponse: Function;
 	export let forkHandler: Function | null = () => {};
+	export let compactHandler: Function | null = null;
+	export let compactBusy = false;
 	export let chatId = '';
 	export let inputId = 'chat-input';
 	export let messagesContainerId = 'messages-container';
@@ -1447,7 +1449,7 @@
 					}
 
 					if (
-						['fork', 'comments', 'settings', 'temporary'].includes(props?.id)
+						['fork', 'compact', 'comments', 'settings', 'temporary'].includes(props?.id)
 					) {
 						editor.chain().focus().deleteRange(range).run();
 						return;
@@ -1475,11 +1477,14 @@
 						!!forkHandler &&
 						($_user?.role === 'admin' || ($_user?.permissions?.chat?.import ?? true)),
 					forkDisabled: () => isActive,
+					canCompact: () => !!history?.currentId && !isTemporary && !isChannel && !!compactHandler,
+					compactDisabled: () => isActive || compactBusy,
 					canTemporary: () => canToggleTemporary,
 					hasChatContent: hasChatContent,
 					temporaryEnabled: () => isTemporary === true,
 					onComments: openComments,
 					onFork: () => forkHandler?.(),
+					onCompact: () => compactHandler?.(),
 					onSettings: () => showSettings.set(true),
 					onTemporary: temporaryHandler,
 					onSelect: () => {
@@ -1775,9 +1780,9 @@
 						{/if}
 
 						<!-- Task list display -->
-						{#if isActive && chatTasks.length > 0}
+						{#if !askUser?.show && chatTasks.length > 0}
 							<div class="mx-1">
-								<TaskList tasks={chatTasks} />
+								<TaskList tasks={chatTasks} {chatId} active={isActive} />
 							</div>
 						{/if}
 

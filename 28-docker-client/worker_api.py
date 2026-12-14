@@ -3,33 +3,46 @@
 """
 ================================================================================
 MODULE : ECHO CLIENT WORKER API
-VERSION : 6.29.0.1
+VERSION : 6.44.1.1
 AUTEUR : Wilfried BARNAVON
-DATE MAJ : 2026-11-29
+DATE MAJ : 2026-12-13
 
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.44.1.1: Intégration du codec SSOT echo_terminal_codec (profils auto/posix/cmd/powershell/raw, détection prompt, normalisation PTY \r, /api/ssh/probe shell).
+# 6.44.0.1: Factorisation _build_asyncssh_connect_kwargs et ajout de la route ASGI POST /api/ssh/probe (SFTP + shell PTY).
+# 6.43.14.1: Factorisation _validate_ssh_config, retrait de agent_locked/PATCH lock côté worker et ajout de SftpSessionManager + 9 routes ASGI streaming /api/sftp/* (asyncssh).
+# 6.41.12.1: Extension _TERMINAL_SIGNAL_MAP à 23 touches et support signal_repeat (1..100) sur /api/terminals/<id>/input.
 # 6.29.0.1: Définition de HOME dans le répertoire temporaire de session pour exécution read_only.
-# 6.28.0.1: Création du worker client SSH dédié sur echo-client (mode='ssh', préfixe ssht_, PTY WebSocket /api/terminals et exec OSC 777).
 
 import asyncio
 import errno
+import inspect
 import json
 import logging
 import logging.config
 import os
+import posixpath
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import uuid
+import weakref
 from pathlib import Path
+from typing import Any
+
+try:
+    import asyncssh  # type: ignore[import-not-found]
+except ImportError:
+    asyncssh = None
 
 for _echo_libs_candidate in ("/app/echo_libs", str(Path(__file__).resolve().parent.parent / "14-owui-libs")):
     if os.path.isdir(_echo_libs_candidate) and _echo_libs_candidate not in sys.path:
@@ -49,13 +62,28 @@ from echo_constants import (  # noqa: E402
     TERMINAL_MAX_WAIT_MS,
     TERMINAL_SSH_IDLE_TTL_SEC as _SSOT_TERMINAL_SSH_IDLE_TTL_SEC,
 )
+from echo_terminal_codec import (  # noqa: E402
+    SSH_SHELL_DEFAULT,
+    TERMINAL_SIGNAL_MAP,
+    build_exec_payload,
+    clean_exec_output,
+    detect_shell_profile,
+    looks_like_prompt_tail,
+    normalize_pty_input,
+    normalize_shell_profile,
+    strip_ansi_and_cr,
+)
 
 TERMINAL_SESSION_PREFIX_SSH = getattr(_echo_constants, "TERMINAL_SESSION_PREFIX_SSH", "ssht_")
 
 from flask import Flask, jsonify, request  # noqa: E402
 from starlette.applications import Starlette  # noqa: E402
 from starlette.middleware.wsgi import WSGIMiddleware  # noqa: E402
-from starlette.responses import JSONResponse  # noqa: E402
+from starlette.requests import Request  # noqa: E402
+from starlette.responses import (  # noqa: E402
+    JSONResponse,
+    StreamingResponse,
+)
 from starlette.routing import Mount, Route, WebSocketRoute  # noqa: E402
 from starlette.websockets import WebSocket, WebSocketDisconnect  # noqa: E402
 import uvicorn  # noqa: E402
@@ -97,24 +125,37 @@ TERMINAL_MAX_READ_LINES = _SSOT_TERMINAL_MAX_READ_LINES
 TERMINAL_MAX_SSH_PER_CHAT = int(os.environ.get("TERMINAL_MAX_SSH_PER_CHAT", _SSOT_TERMINAL_MAX_SSH_PER_CHAT))
 TERMINAL_MAX_GLOBAL = int(os.environ.get("TERMINAL_MAX_GLOBAL", _SSOT_TERMINAL_MAX_GLOBAL))
 
-_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])")
+SFTP_SESSION_PREFIX = getattr(
+    _echo_constants, "SFTP_SESSION_PREFIX", "sftp_"
+)
+SFTP_IDLE_TTL_SEC = float(
+    getattr(_echo_constants, "SFTP_IDLE_TTL_SEC", 1800.0)
+)
+SFTP_MAX_PER_CHAT = int(
+    os.environ.get(
+        "SFTP_MAX_PER_CHAT",
+        getattr(_echo_constants, "SFTP_MAX_PER_CHAT", 8),
+    )
+)
+SFTP_MAX_GLOBAL = int(
+    os.environ.get(
+        "SFTP_MAX_GLOBAL",
+        getattr(_echo_constants, "SFTP_MAX_GLOBAL", 64),
+    )
+)
+SFTP_CHUNK_BYTES = int(getattr(_echo_constants, "SFTP_CHUNK_BYTES", 65536))
+SFTP_OP_TIMEOUT_SEC = float(
+    getattr(_echo_constants, "SFTP_OP_TIMEOUT_SEC", 30.0)
+)
+SFTP_LIST_MAX_ENTRIES = int(
+    getattr(_echo_constants, "SFTP_LIST_MAX_ENTRIES", 500)
+)
+SSH_PROBE_TIMEOUT_SEC = float(
+    getattr(_echo_constants, "SSH_PROBE_TIMEOUT_SEC", 15.0)
+)
+
 _SSH_IDENT_RE = re.compile(r"^[A-Za-z0-9._:@-]+$")
-
-
-def _strip_ansi_and_cr(raw_text: str) -> str:
-    """Retire les séquences ANSI (CSI/OSC) et résout les retours chariot \\r sans casser \\r\\n."""
-    if not raw_text:
-        return ""
-    cleaned = _ANSI_ESCAPE_RE.sub("", raw_text).replace("\r\n", "\n")
-    resolved_lines: list[str] = []
-    for line in cleaned.split("\n"):
-        if "\r" in line:
-            parts = line.split("\r")
-            non_empty = [p for p in parts if p != ""]
-            resolved_lines.append(parts[-1] if parts[-1] != "" else (non_empty[-1] if non_empty else ""))
-        else:
-            resolved_lines.append(line)
-    return "\n".join(resolved_lines)
+_strip_ansi_and_cr = strip_ansi_and_cr
 
 
 def _sanitize_id(val, default="system"):
@@ -160,16 +201,15 @@ def _normalize_ssh_private_key(raw_key: str) -> str:
     return f"{header}\n{wrapped}\n{footer}\n"
 
 
-def _prepare_ssh_auth(
-    ssh_tmp_dir: str,
-    host: str,
-    port: int,
-    user: str,
+def _validate_ssh_config(
+    host: Any,
+    port: Any,
+    user: Any,
     password: str = "",
     private_key: str = "",
     certificate: str = "",
-) -> tuple[list[str], dict[str, str]]:
-    """Valide et prépare les fichiers temporaires (0600), known_hosts éphémère, env et commande ssh."""
+) -> dict[str, Any]:
+    """Valide et normalise les paramètres d'authentification SSH/SFTP."""
     host_str = str(host or "").strip()
     user_str = str(user or "").strip()
 
@@ -193,14 +233,63 @@ def _prepare_ssh_auth(
 
     key_str = str(private_key or "")
     pass_str = str(password or "")
-    cert_clean = str(certificate or "").replace("\\n", "\n").replace("\r\n", "\n").replace("\r", "\n").strip()
+    cert_clean = (
+        str(certificate or "")
+        .replace("\\n", "\n")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+        .strip()
+    )
     has_key = bool(key_str.strip())
     has_password = bool(pass_str)
 
     if cert_clean and not has_key:
-        raise ValueError("Un certificat SSH nécessite une clé privée associée (private_key).")
+        raise ValueError(
+            "Un certificat SSH nécessite une clé privée associée (private_key)."
+        )
     if not has_key and not has_password:
-        raise ValueError("Authentification SSH requise : private_key ou password manquant.")
+        raise ValueError(
+            "Authentification SSH requise : private_key ou password manquant."
+        )
+
+    return {
+        "host": host_str,
+        "port": port_int,
+        "user": user_str,
+        "password": pass_str,
+        "private_key": key_str,
+        "certificate": cert_clean,
+        "has_key": has_key,
+        "has_password": has_password,
+    }
+
+
+def _prepare_ssh_auth(
+    ssh_tmp_dir: str,
+    host: str,
+    port: int,
+    user: str,
+    password: str = "",
+    private_key: str = "",
+    certificate: str = "",
+) -> tuple[list[str], dict[str, str]]:
+    """Prépare fichiers temporaires (0600), known_hosts, env et commande ssh."""
+    cfg = _validate_ssh_config(
+        host=host,
+        port=port,
+        user=user,
+        password=password,
+        private_key=private_key,
+        certificate=certificate,
+    )
+    host_str = cfg["host"]
+    port_int = cfg["port"]
+    user_str = cfg["user"]
+    pass_str = cfg["password"]
+    key_str = cfg["private_key"]
+    cert_clean = cfg["certificate"]
+    has_key = cfg["has_key"]
+    has_password = cfg["has_password"]
 
     os.makedirs(ssh_tmp_dir, exist_ok=True)
     try:
@@ -281,6 +370,12 @@ class TerminalSession:
         self.account_id = str(account_id or "").strip()
         self.name = str(name or "").strip() or self.account_id or "SSH"
         self.ssh_config = dict(ssh_config or {})
+        self.configured_shell = normalize_shell_profile(
+            self.ssh_config.get("shell"), allow_auto=True, default=SSH_SHELL_DEFAULT
+        )
+        self.shell_profile: str | None = (
+            None if self.configured_shell == "auto" else self.configured_shell
+        )
 
         ssh_host = str(self.ssh_config.get("host") or "").strip()
         ssh_user = str(self.ssh_config.get("user") or "").strip()
@@ -289,8 +384,6 @@ class TerminalSession:
         except (TypeError, ValueError):
             ssh_port = 22
         self.target = f"{ssh_user}@{ssh_host}:{ssh_port}"
-        # Sécurité SSH : verrou agent imposé à l'ouverture
-        self.agent_locked = True
 
         self.created_at = time.time()
         self.last_activity_at = self.created_at
@@ -525,10 +618,6 @@ class TerminalSession:
     def is_alive(self) -> bool:
         return self.alive and self.proc is not None and self.proc.poll() is None
 
-    def set_agent_locked(self, locked: bool):
-        self.agent_locked = bool(locked)
-        self.last_activity_at = time.time()
-
     def read_clean_text(self, tail_lines: int = TERMINAL_DEFAULT_READ_LINES, since_cursor: int = 0) -> dict:
         """Retourne le texte nettoyé (sans ANSI/CR) depuis since_cursor, borné à tail_lines."""
         tail_limit = max(1, min(int(tail_lines or TERMINAL_DEFAULT_READ_LINES), TERMINAL_MAX_READ_LINES))
@@ -565,6 +654,18 @@ class TerminalSession:
             "total_buffered_bytes": len(buffered),
         }
 
+    def resolve_shell_profile(self, *, fallback: str = "posix") -> str:
+        """Résout et mémorise le profil shell concret de la session."""
+        if self.shell_profile:
+            return self.shell_profile
+        with self.lock:
+            buf_text = bytes(self.buffer).decode("utf-8", errors="replace")
+        if buf_text.strip():
+            detected = detect_shell_profile(buf_text)
+            self.shell_profile = detected
+            return detected
+        return fallback
+
     def to_dict(self) -> dict:
         with self.lock:
             curr_cursor = self.cursor
@@ -576,8 +677,8 @@ class TerminalSession:
             "mode": self.mode,
             "account_id": self.account_id,
             "target": self.target,
+            "shell_profile": self.shell_profile or self.configured_shell,
             "alive": self.is_alive(),
-            "agent_locked": self.agent_locked,
             "cursor": curr_cursor,
             "created_at": self.created_at,
             "last_activity_at": self.last_activity_at,
@@ -751,6 +852,526 @@ class TerminalSessionManager:
 TERMINAL_MANAGER = TerminalSessionManager()
 
 
+class SftpQuotaExceededError(Exception):
+    """Levée lorsque le quota maximal de sessions SFTP actives est atteint."""
+
+
+def _validate_remote_path(
+    raw_path: Any,
+    *,
+    allow_empty_default: str = "",
+) -> str:
+    """Valide un chemin distant POSIX pour les opérations SFTP."""
+    if raw_path is None:
+        cleaned = ""
+    elif isinstance(raw_path, str):
+        cleaned = raw_path.strip()
+    else:
+        cleaned = str(raw_path).strip()
+    if "\x00" in cleaned:
+        raise ValueError("Chemin distant invalide (octet nul interdit).")
+    if not cleaned:
+        if allow_empty_default:
+            return allow_empty_default
+        raise ValueError("Chemin distant SFTP requis.")
+    return cleaned
+
+
+def _serialize_sftp_attrs(
+    name: str,
+    full_path: str,
+    attrs: Any,
+) -> dict[str, Any]:
+    """Sérialise les attributs SFTP (asyncssh ou mock) en dict JSON."""
+    perms = getattr(attrs, "permissions", None) if attrs is not None else None
+    ftype = getattr(attrs, "type", None) if attrs is not None else None
+    is_dir = False
+    is_link = False
+
+    if isinstance(perms, int):
+        is_dir = stat.S_ISDIR(perms)
+        is_link = stat.S_ISLNK(perms)
+
+    dir_type = (
+        getattr(asyncssh, "FILEXFER_TYPE_DIRECTORY", 2)
+        if asyncssh is not None
+        else 2
+    )
+    lnk_type = (
+        getattr(asyncssh, "FILEXFER_TYPE_SYMLINK", 3)
+        if asyncssh is not None
+        else 3
+    )
+    if not is_dir and ftype == dir_type:
+        is_dir = True
+    if not is_link and ftype == lnk_type:
+        is_link = True
+
+    if perms is None and ftype is None and attrs is not None:
+        raw_is_dir = getattr(attrs, "is_dir", None)
+        raw_is_link = getattr(attrs, "is_link", None)
+        if isinstance(raw_is_dir, bool):
+            is_dir = raw_is_dir
+        if isinstance(raw_is_link, bool):
+            is_link = raw_is_link
+
+    raw_size = getattr(attrs, "size", None) if attrs is not None else None
+    size = int(raw_size) if isinstance(raw_size, (int, float)) else None
+    raw_mtime = getattr(attrs, "mtime", None) if attrs is not None else None
+    mtime = float(raw_mtime) if isinstance(raw_mtime, (int, float)) else None
+    return {
+        "name": name,
+        "path": full_path,
+        "is_dir": is_dir,
+        "is_link": is_link,
+        "size": size,
+        "mtime": mtime,
+        "permissions": perms if isinstance(perms, int) else None,
+    }
+
+
+def _map_sftp_exception(exc: Exception) -> tuple[int, str, str]:
+    """Traduit une exception asyncssh ou stdlib en (status, code, message)."""
+    if asyncssh is not None:
+        no_such = getattr(asyncssh, "SFTPNoSuchFile", None)
+        perm_sftp = getattr(asyncssh, "SFTPPermissionDenied", None)
+        perm_ssh = getattr(asyncssh, "PermissionDenied", None)
+        exists_sftp = getattr(asyncssh, "SFTPFileAlreadyExists", None)
+        fail_sftp = getattr(asyncssh, "SFTPFailure", None)
+        base_ssh = getattr(asyncssh, "Error", None)
+
+        if no_such and isinstance(exc, no_such):
+            return 404, "sftp_not_found", str(exc) or "Ressource introuvable."
+        perm_types = tuple(t for t in (perm_sftp, perm_ssh) if t is not None)
+        if perm_types and isinstance(exc, perm_types):
+            return (
+                403,
+                "sftp_permission_denied",
+                str(exc) or "Permission SFTP refusée.",
+            )
+        if exists_sftp and isinstance(exc, exists_sftp):
+            return (
+                409,
+                "sftp_already_exists",
+                str(exc) or "La ressource distante existe déjà.",
+            )
+        if fail_sftp and isinstance(exc, fail_sftp):
+            return 409, "sftp_failure", str(exc) or "Opération SFTP impossible."
+        if base_ssh and isinstance(exc, base_ssh):
+            return (
+                502,
+                "sftp_connection_error",
+                str(exc) or "Erreur de protocole SSH/SFTP.",
+            )
+
+    if isinstance(exc, FileNotFoundError):
+        return 404, "sftp_not_found", str(exc) or "Ressource introuvable."
+    if isinstance(exc, PermissionError):
+        return (
+            403,
+            "sftp_permission_denied",
+            str(exc) or "Permission SFTP refusée.",
+        )
+    if isinstance(exc, FileExistsError):
+        return (
+            409,
+            "sftp_already_exists",
+            str(exc) or "La ressource distante existe déjà.",
+        )
+    if isinstance(exc, IsADirectoryError):
+        return (
+            409,
+            "sftp_is_directory",
+            str(exc) or "La cible distante est un répertoire.",
+        )
+    if isinstance(exc, asyncio.TimeoutError):
+        return 502, "sftp_timeout", str(exc) or "Délai SFTP dépassé."
+    if isinstance(exc, OSError):
+        return 502, "sftp_io_error", str(exc) or "Erreur d'entrée/sortie SFTP."
+    if isinstance(exc, ValueError):
+        return 400, "invalid_arguments", str(exc)
+    return 500, "sftp_internal_error", str(exc) or "Erreur SFTP interne."
+
+
+def _build_asyncssh_connect_kwargs(
+    cfg: dict[str, Any],
+    known_hosts_path: str | None,
+) -> dict[str, Any]:
+    """Construit les arguments asyncssh.connect depuis une config SSH validée."""
+    has_kh = bool(known_hosts_path and os.path.exists(known_hosts_path))
+    connect_kwargs: dict[str, Any] = {
+        "host": cfg["host"],
+        "port": cfg["port"],
+        "username": cfg["user"],
+        "known_hosts": known_hosts_path if has_kh else None,
+        "connect_timeout": 10,
+        "keepalive_interval": 15,
+        "keepalive_count_max": 3,
+    }
+
+    if cfg["has_key"]:
+        norm_key = _normalize_ssh_private_key(cfg["private_key"])
+        passphrase = cfg["password"] if cfg["has_password"] else None
+        pkey = asyncssh.import_private_key(norm_key, passphrase=passphrase)
+        if cfg["certificate"]:
+            cert = asyncssh.import_certificate(cfg["certificate"])
+            connect_kwargs["client_keys"] = [(pkey, cert)]
+        else:
+            connect_kwargs["client_keys"] = [pkey]
+        connect_kwargs["preferred_auth"] = ["publickey"]
+    else:
+        connect_kwargs["password"] = cfg["password"]
+        connect_kwargs["preferred_auth"] = [
+            "password",
+            "keyboard-interactive",
+        ]
+    return connect_kwargs
+
+
+class SftpSession:
+    """Session SFTP asynchrone persistante sur connexion SSH asyncssh."""
+
+    def __init__(
+        self,
+        user_id: str,
+        chat_id: str,
+        account_id: str = "",
+        ssh_config: dict | None = None,
+    ):
+        cfg = dict(ssh_config or {})
+        raw_port = cfg.get("port")
+        port_val = 22 if raw_port is None or raw_port == "" else raw_port
+        self.ssh_config = _validate_ssh_config(
+            host=cfg.get("host"),
+            port=port_val,
+            user=cfg.get("user"),
+            password=cfg.get("password", ""),
+            private_key=cfg.get("private_key", ""),
+            certificate=cfg.get("certificate", ""),
+        )
+        self.id = f"{SFTP_SESSION_PREFIX}{uuid.uuid4().hex[:12]}"
+        self.user_id = user_id
+        self.chat_id = chat_id
+        self.account_id = str(account_id or "").strip()
+        host = self.ssh_config["host"]
+        port = self.ssh_config["port"]
+        user = self.ssh_config["user"]
+        self.target = f"{user}@{host}:{port}"
+        self.created_at = time.time()
+        self.last_activity_at = self.created_at
+        self._ssh_tmp_dir: str | None = None
+        self._conn: Any = None
+        self._sftp: Any = None
+        self._active_ops: int = 0
+        self.alive: bool = False
+
+    async def connect(self) -> None:
+        if asyncssh is None:
+            raise RuntimeError("Le module asyncssh est requis pour SFTP.")
+
+        self._ssh_tmp_dir = tempfile.mkdtemp(prefix="echo_sftp_")
+        try:
+            os.chmod(self._ssh_tmp_dir, 0o700)
+        except Exception:
+            pass
+
+        known_hosts_path = os.path.join(self._ssh_tmp_dir, "known_hosts")
+        has_kh = os.path.exists(known_hosts_path)
+        connect_kwargs = _build_asyncssh_connect_kwargs(
+            self.ssh_config, known_hosts_path
+        )
+
+        try:
+            self._conn = await asyncssh.connect(**connect_kwargs)
+            if not has_kh:
+                try:
+                    host_key = self._conn.get_server_host_key()
+                    if host_key is not None:
+                        pub = host_key.export_public_key()
+                        if isinstance(pub, bytes):
+                            pub = pub.decode("utf-8", errors="replace")
+                        pub_str = str(pub or "").strip()
+                        if pub_str:
+                            h = self.ssh_config["host"]
+                            p = self.ssh_config["port"]
+                            entry = f"[{h}]:{p}" if p != 22 else h
+                            with open(
+                                known_hosts_path, "w", encoding="utf-8"
+                            ) as kh:
+                                kh.write(f"{entry} {pub_str}\n")
+                            os.chmod(known_hosts_path, 0o600)
+                except Exception:
+                    pass
+            self._sftp = await self._conn.start_sftp_client()
+            self.alive = True
+            self.last_activity_at = time.time()
+        except Exception:
+            await self.close()
+            raise
+
+    def is_alive(self) -> bool:
+        if not self.alive or self._conn is None or self._sftp is None:
+            return False
+        is_closed_fn = getattr(self._conn, "is_closed", None)
+        if callable(is_closed_fn):
+            try:
+                closed_val = is_closed_fn()
+                if isinstance(closed_val, bool) and closed_val:
+                    return False
+            except Exception:
+                return False
+        return True
+
+    def begin_op(self) -> None:
+        self._active_ops += 1
+        self.last_activity_at = time.time()
+
+    def end_op(self) -> None:
+        self._active_ops = max(0, self._active_ops - 1)
+        self.last_activity_at = time.time()
+
+    async def close(self) -> None:
+        self.alive = False
+        sftp = self._sftp
+        conn = self._conn
+        self._sftp = None
+        self._conn = None
+
+        if sftp is not None:
+            for attr in ("exit", "close"):
+                fn = getattr(sftp, attr, None)
+                if callable(fn):
+                    try:
+                        res = fn()
+                        if asyncio.iscoroutine(res):
+                            await res
+                    except Exception:
+                        pass
+                    break
+
+        if conn is not None:
+            try:
+                close_fn = getattr(conn, "close", None)
+                if callable(close_fn):
+                    res = close_fn()
+                    if asyncio.iscoroutine(res):
+                        await res
+            except Exception:
+                pass
+            try:
+                wait_fn = getattr(conn, "wait_closed", None)
+                if callable(wait_fn):
+                    res = wait_fn()
+                    if asyncio.iscoroutine(res):
+                        await asyncio.wait_for(res, timeout=2.0)
+            except Exception:
+                pass
+
+        if self._ssh_tmp_dir:
+            shutil.rmtree(self._ssh_tmp_dir, ignore_errors=True)
+            self._ssh_tmp_dir = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "user_id": self.user_id,
+            "chat_id": self.chat_id,
+            "account_id": self.account_id,
+            "target": self.target,
+            "host": self.ssh_config["host"],
+            "port": self.ssh_config["port"],
+            "user": self.ssh_config["user"],
+            "alive": self.is_alive(),
+            "created_at": self.created_at,
+            "last_activity_at": self.last_activity_at,
+        }
+
+
+class SftpSessionManager:
+    """Gestionnaire asynchrone de sessions SFTP avec isolation par boucle."""
+
+    def __init__(self):
+        self._sessions: dict[str, SftpSession] = {}
+        self._loop_locks: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, asyncio.Lock
+        ] = weakref.WeakKeyDictionary()
+
+    def _get_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        lock = self._loop_locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._loop_locks[loop] = lock
+        return lock
+
+    def _prune_expired_locked(self) -> list[SftpSession]:
+        now = time.time()
+        to_del: list[str] = []
+        for sid, sess in self._sessions.items():
+            if sess._active_ops > 0:
+                continue
+            idle = now - sess.last_activity_at
+            if not sess.is_alive() or idle > SFTP_IDLE_TTL_SEC:
+                to_del.append(sid)
+        removed: list[SftpSession] = []
+        for sid in to_del:
+            sess = self._sessions.pop(sid, None)
+            if sess is not None:
+                removed.append(sess)
+        return removed
+
+    async def get_or_connect(
+        self,
+        user_id: str,
+        chat_id: str,
+        account_id: str,
+        ssh_config: dict | None,
+    ) -> SftpSession:
+        safe_uid = _sanitize_id(user_id)
+        safe_cid = _sanitize_id(chat_id, default="")
+        norm_acc = str(account_id or "").strip()
+
+        cfg = dict(ssh_config or {})
+        raw_port = cfg.get("port")
+        port_val = 22 if raw_port is None or raw_port == "" else raw_port
+        validated_cfg = _validate_ssh_config(
+            host=cfg.get("host"),
+            port=port_val,
+            user=cfg.get("user"),
+            password=cfg.get("password", ""),
+            private_key=cfg.get("private_key", ""),
+            certificate=cfg.get("certificate", ""),
+        )
+        wanted_endpoint = (
+            validated_cfg["host"],
+            validated_cfg["port"],
+            validated_cfg["user"],
+        )
+
+        to_close: list[SftpSession] = []
+        reused_session: SftpSession | None = None
+        quota_err_msg: str | None = None
+
+        async with self._get_lock():
+            to_close.extend(self._prune_expired_locked())
+
+            matching_ids = [
+                sid
+                for sid, s in self._sessions.items()
+                if (
+                    s.user_id == safe_uid
+                    and s.chat_id == safe_cid
+                    and s.account_id == norm_acc
+                )
+            ]
+            for sid in matching_ids:
+                existing = self._sessions.get(sid)
+                if existing is None:
+                    continue
+                cur_endpoint = (
+                    existing.ssh_config["host"],
+                    existing.ssh_config["port"],
+                    existing.ssh_config["user"],
+                )
+                if (
+                    reused_session is None
+                    and existing.is_alive()
+                    and cur_endpoint == wanted_endpoint
+                ):
+                    existing.last_activity_at = time.time()
+                    reused_session = existing
+                else:
+                    popped = self._sessions.pop(sid, None)
+                    if popped is not None:
+                        to_close.append(popped)
+
+            if reused_session is None:
+                alive_global = sum(
+                    1 for s in self._sessions.values() if s.is_alive()
+                )
+                if alive_global >= SFTP_MAX_GLOBAL:
+                    quota_err_msg = (
+                        f"Quota global SFTP atteint ({SFTP_MAX_GLOBAL} "
+                        "sessions actives simultanées)."
+                    )
+                else:
+                    chat_count = sum(
+                        1
+                        for s in self._sessions.values()
+                        if (
+                            s.is_alive()
+                            and s.user_id == safe_uid
+                            and s.chat_id == safe_cid
+                        )
+                    )
+                    if chat_count >= SFTP_MAX_PER_CHAT:
+                        quota_err_msg = (
+                            f"Quota SFTP atteint : max {SFTP_MAX_PER_CHAT} "
+                            "sessions par conversation."
+                        )
+
+        for dead in to_close:
+            await dead.close()
+
+        if reused_session is not None:
+            return reused_session
+        if quota_err_msg is not None:
+            raise SftpQuotaExceededError(quota_err_msg)
+
+        session = SftpSession(
+            user_id=safe_uid,
+            chat_id=safe_cid,
+            account_id=norm_acc,
+            ssh_config=validated_cfg,
+        )
+        await session.connect()
+        async with self._get_lock():
+            self._sessions[session.id] = session
+        logger.info(
+            f"📁 SFTP session CONNECTED | ID: {session.id} | "
+            f"Target: {session.target} | User: {safe_uid} | Chat: {safe_cid}"
+        )
+        return session
+
+    def get_owned_session(
+        self,
+        sftp_sid: str,
+        user_id: str,
+        chat_id: str,
+    ) -> tuple[SftpSession | None, int, str]:
+        session = self._sessions.get(sftp_sid)
+        if session is None:
+            return None, 404, "not_found"
+        safe_uid = _sanitize_id(user_id)
+        safe_cid = _sanitize_id(chat_id, default="")
+        if session.user_id != safe_uid or session.chat_id != safe_cid:
+            return None, 403, "forbidden"
+        return session, 200, ""
+
+    async def close_session(
+        self,
+        sftp_sid: str,
+        user_id: str = "",
+        chat_id: str = "",
+    ) -> tuple[bool, int, str]:
+        async with self._get_lock():
+            session = self._sessions.get(sftp_sid)
+            if session is None:
+                return False, 404, "not_found"
+            if user_id or chat_id:
+                safe_uid = _sanitize_id(user_id)
+                safe_cid = _sanitize_id(chat_id, default="")
+                if session.user_id != safe_uid or session.chat_id != safe_cid:
+                    return False, 403, "forbidden"
+            self._sessions.pop(sftp_sid, None)
+        await session.close()
+        logger.info(f"🛑 SFTP session CLOSED | ID: {sftp_sid}")
+        return True, 200, ""
+
+
+SFTP_MANAGER = SftpSessionManager()
+
+
 # ================================================================================
 # ROUTES FLASK REST & TERMINAL SSH
 # ================================================================================
@@ -767,6 +1388,7 @@ def terminal_config():
     return jsonify({
         "features": {
             "terminal": True,
+            "sftp": True,
             "desktop": False,
         }
     })
@@ -779,29 +1401,13 @@ def openapi_spec():
         "openapi": "3.1.0",
         "info": {
             "title": "ECHO Client Worker",
-            "version": "6.28.0.1",
+            "version": "6.43.14.1",
         },
         "paths": {},
     })
 
 
-_TERMINAL_SIGNAL_MAP = {
-    "ctrl_c": "\x03",
-    "ctrl_d": "\x04",
-    "ctrl_z": "\x1a",
-    "enter": "\r",
-}
-
-
-def _build_terminal_locked_response(session: TerminalSession, message: str):
-    return jsonify({
-        "status": "error",
-        "error_code": "terminal_locked",
-        "session_id": session.id,
-        "name": session.name,
-        "agent_locked": True,
-        "error": message,
-    }), 423
+_TERMINAL_SIGNAL_MAP = TERMINAL_SIGNAL_MAP
 
 
 @app.route('/api/terminals', methods=['GET'])
@@ -838,8 +1444,6 @@ def create_terminal():
 
     name = str(req_json.get("name") or "").strip()
     account_id = str(req_json.get("account_id") or "").strip()
-    raw_locked = req_json.get("agent_locked")
-    agent_locked = bool(raw_locked) if raw_locked is not None else None
     ssh_config = req_json.get("ssh_config") if isinstance(req_json.get("ssh_config"), dict) else None
     if not ssh_config:
         return jsonify({"status": "error", "error": "Configuration ssh_config requise pour mode='ssh'."}), 400
@@ -851,7 +1455,6 @@ def create_terminal():
             mode="ssh",
             name=name,
             account_id=account_id,
-            agent_locked=agent_locked,
             ssh_config=ssh_config,
         )
     except TerminalQuotaExceededError as qe:
@@ -899,13 +1502,12 @@ def get_terminal_buffer(session_id):
 
 @app.route('/api/terminals/<session_id>/input', methods=['POST'])
 def post_terminal_input(session_id):
-    """Envoie une entrée ou un signal sur une session terminale (avec verrou agent)."""
+    """Envoie une entrée ou un signal sur une session terminale SSH."""
     session = TERMINAL_MANAGER.get_session(session_id)
     if not session:
         return jsonify({"error": "Terminal session not found"}), 404
 
     req_json = request.get_json(silent=True) or {}
-    actor = str(req_json.get("actor") or "agent").strip().lower()
     if not session.is_alive():
         return jsonify({
             "status": "error",
@@ -913,9 +1515,6 @@ def post_terminal_input(session_id):
             "session_id": session.id,
             "error": "Session terminale terminée.",
         }), 409
-
-    if actor != "user" and session.agent_locked:
-        return _build_terminal_locked_response(session, "Session terminale verrouillée en lecture seule.")
 
     sig_name = req_json.get("signal")
     raw_input = req_json.get("input")
@@ -929,12 +1528,16 @@ def post_terminal_input(session_id):
         sig_key = str(sig_name).strip().lower()
         if sig_key not in _TERMINAL_SIGNAL_MAP:
             return jsonify({"status": "error", "error": f"Signal terminal invalide : {sig_key}"}), 400
-        payload_str = (str(raw_input) if raw_input is not None else "") + _TERMINAL_SIGNAL_MAP[sig_key]
+        try:
+            repeat = max(1, min(int(req_json.get("signal_repeat", 1) or 1), 100))
+        except (TypeError, ValueError):
+            repeat = 1
+        payload_str = (str(raw_input) if raw_input is not None else "") + _TERMINAL_SIGNAL_MAP[sig_key] * repeat
     elif raw_input is not None:
-        text_input = str(raw_input)
-        if append_newline and not text_input.endswith(("\n", "\r")):
-            text_input += "\n"
-        payload_str = text_input
+        eol = "\r" if session.is_pty else ("\r\n" if os.name == "nt" else "\n")
+        payload_str = normalize_pty_input(
+            str(raw_input), append_newline=append_newline, eol=eol
+        )
     else:
         return jsonify({"status": "error", "error": "Paramètre 'input' ou 'signal' requis."}), 400
 
@@ -953,30 +1556,9 @@ def post_terminal_input(session_id):
     })
 
 
-@app.route('/api/terminals/<session_id>/lock', methods=['PATCH'])
-def patch_terminal_lock(session_id):
-    """Bascule le verrouillage agent (agent_locked) d'une session terminale."""
-    session = TERMINAL_MANAGER.get_session(session_id)
-    if not session:
-        return jsonify({"error": "Terminal session not found"}), 404
-    req_json = request.get_json(silent=True) or {}
-    if "agent_locked" not in req_json:
-        return jsonify({"status": "error", "error": "Champ 'agent_locked' requis."}), 400
-    session.set_agent_locked(bool(req_json.get("agent_locked")))
-    return jsonify(session.to_dict())
-
-
 @app.route('/api/terminals/<session_id>', methods=['DELETE'])
 def delete_terminal(session_id):
-    """Termine une session terminal (refus 423 si actor=agent sur session verrouillée)."""
-    session = TERMINAL_MANAGER.get_session(session_id)
-    if session:
-        actor = str(request.args.get("actor") or "").strip().lower()
-        if actor == "agent" and session.agent_locked:
-            return _build_terminal_locked_response(
-                session,
-                "Session terminale verrouillée : fermeture interdite à l'agent.",
-            )
+    """Termine une session terminal SSH."""
     TERMINAL_MANAGER.terminate_session(session_id)
     return jsonify({"status": "terminated", "id": session_id})
 
@@ -1131,50 +1713,17 @@ async def ws_terminal_endpoint(websocket: WebSocket):
                 pass
 
 
-def _clean_terminal_exec_output(raw_slice_text: str, marker_start: int, clean_cmd: str, token: str) -> str:
-    """Nettoie la sortie capturée avant le marqueur de fin (retire ANSI/CR et échos techniques)."""
-    raw_before = raw_slice_text[:marker_start]
-    cleaned = _strip_ansi_and_cr(raw_before)
-    if not cleaned:
-        return ""
-    lines = cleaned.splitlines()
-
-    osc_needle = f"echo_done;{token};"
-    win_needle = f"__ECHO_DONE_{token}_"
-    cmd_lines = [ln.strip() for ln in clean_cmd.splitlines() if ln.strip()]
-
-    idx = 0
-    if idx < len(lines):
-        first_stripped = lines[idx].strip()
-        if first_stripped == "{" or re.match(r"^.*(?:\$|#|>) \{\s*$", lines[idx]):
-            idx += 1
-
-    cmd_idx = 0
-    while idx < len(lines) and cmd_idx < len(cmd_lines):
-        cur_ln = lines[idx].strip()
-        cur_no_ps2 = cur_ln[2:].strip() if cur_ln.startswith("> ") else cur_ln
-        cur_after_gt = cur_ln.split(">", 1)[-1].strip() if ">" in cur_ln else cur_ln
-        target_cmd = cmd_lines[cmd_idx]
-        if cur_ln == target_cmd or cur_no_ps2 == target_cmd or cur_after_gt == target_cmd:
-            idx += 1
-            cmd_idx += 1
-        else:
-            break
-
-    filtered: list[str] = []
-    for ln in lines[idx:]:
-        if osc_needle in ln or win_needle in ln:
-            continue
-        stripped_ln = ln.strip()
-        if stripped_ln.startswith("}; __echo_rc=$?;") or stripped_ln.startswith("> }; __echo_rc=$?;"):
-            continue
-        filtered.append(ln)
-
-    while filtered and filtered[0] == "":
-        filtered.pop(0)
-    while filtered and filtered[-1] == "":
-        filtered.pop()
-    return "\n".join(filtered)
+def _clean_terminal_exec_output(
+    raw_slice_text: str,
+    marker_start: int | None,
+    clean_cmd: str,
+    token: str,
+    shell_profile: str = "posix",
+) -> str:
+    """Nettoie la sortie capturée avant le marqueur de fin selon le profil shell."""
+    return clean_exec_output(
+        raw_slice_text, marker_start, clean_cmd, token, shell_profile=shell_profile
+    )
 
 
 async def api_exec_terminal_endpoint(request):
@@ -1194,7 +1743,6 @@ async def api_exec_terminal_endpoint(request):
     except Exception:
         body = {}
 
-    actor = str(body.get("actor") or "agent").strip().lower()
     clean_cmd = str(body.get("command") or "").strip()
     try:
         raw_timeout = body.get("timeout", TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC)
@@ -1225,19 +1773,6 @@ async def api_exec_terminal_endpoint(request):
             status_code=409,
         )
 
-    if actor != "user" and session.agent_locked:
-        return JSONResponse(
-            {
-                "status": "error",
-                "error_code": "terminal_locked",
-                "session_id": session.id,
-                "name": session.name,
-                "agent_locked": True,
-                "error": "Session terminale verrouillée en lecture seule.",
-            },
-            status_code=423,
-        )
-
     with session.lock:
         if session.exec_in_progress:
             return JSONResponse(
@@ -1253,123 +1788,886 @@ async def api_exec_terminal_endpoint(request):
         prev_cursor = session.cursor
 
     try:
+        if session.shell_profile is None:
+            wait_limit = min(0.30, max(0.0, 1.0 - (time.time() - session.created_at)))
+            wait_end = time.monotonic() + wait_limit
+            while time.monotonic() < wait_end:
+                with session.lock:
+                    if len(session.buffer) > 0:
+                        break
+                if not session.is_alive():
+                    break
+                await asyncio.sleep(0.05)
+
+        active_shell = session.resolve_shell_profile(fallback="posix")
+        eol = "\r" if session.is_pty else ("\r\n" if os.name == "nt" else "\n")
         token = uuid.uuid4().hex[:8]
-        wrapped_input = (
-            f"{{\n{clean_cmd}\n}}; __echo_rc=$?; "
-            f"printf '\\033]777;echo_done;{token};%d\\007' $__echo_rc\n"
+        wrapped_input, marker_re = build_exec_payload(
+            clean_cmd, token, active_shell, eol=eol
         )
-        marker_re = re.compile(rf"(?:\x1b\]777;echo_done;{token};(-?\d+)\x07|__ECHO_DONE_{token}_(-?\d+)__)")
         session.write_input(wrapped_input)
         deadline = time.monotonic() + float(timeout_sec)
 
-        while True:
-            with session.lock:
-                buffered = bytes(session.buffer)
-                curr_cursor = session.cursor
-                session.last_activity_at = time.time()
-
-            delta = curr_cursor - prev_cursor
-            truncated_slice = delta > len(buffered)
-            raw_bytes = buffered[-delta:] if delta > 0 else b""
-            raw_text = raw_bytes.decode("utf-8", errors="replace")
-
-            m = marker_re.search(raw_text)
-            if m is not None:
-                rc_str = m.group(1) if m.group(1) is not None else m.group(2)
-                exit_code = int(rc_str)
-                cleaned_out = _clean_terminal_exec_output(raw_text, m.start(), clean_cmd, token)
-                if len(cleaned_out) > TERMINAL_MAX_BUFFER_BYTES:
-                    cleaned_out = cleaned_out[-TERMINAL_MAX_BUFFER_BYTES:]
-                    truncated_slice = True
-                resp_payload = {
-                    "status": "success" if exit_code == 0 else "error",
-                    "exit_code": exit_code,
-                    "output": cleaned_out,
-                    "session": session.to_dict(),
-                    "cursor": curr_cursor,
-                    "truncated": truncated_slice,
-                }
-                if exit_code != 0:
-                    resp_payload["error_code"] = "execution_failed"
-                    resp_payload["error"] = f"Commande terminée avec le code {exit_code}."
-                return JSONResponse(resp_payload, status_code=200)
-
-            if not session.is_alive():
-                await asyncio.sleep(0.05)
+        if marker_re is not None:
+            while True:
                 with session.lock:
                     buffered = bytes(session.buffer)
                     curr_cursor = session.cursor
+                    session.last_activity_at = time.time()
+
                 delta = curr_cursor - prev_cursor
                 truncated_slice = delta > len(buffered)
                 raw_bytes = buffered[-delta:] if delta > 0 else b""
                 raw_text = raw_bytes.decode("utf-8", errors="replace")
+
                 m = marker_re.search(raw_text)
                 if m is not None:
-                    rc_str = m.group(1) if m.group(1) is not None else m.group(2)
+                    rc_str = next((g for g in m.groups() if g is not None), "0")
                     exit_code = int(rc_str)
-                    cleaned_out = _clean_terminal_exec_output(raw_text, m.start(), clean_cmd, token)
-                else:
-                    exit_code = session.proc.poll() if session.proc and session.proc.poll() is not None else 0
-                    cleaned_out = _clean_terminal_exec_output(raw_text, len(raw_text), clean_cmd, token)
-                if len(cleaned_out) > TERMINAL_MAX_BUFFER_BYTES:
-                    cleaned_out = cleaned_out[-TERMINAL_MAX_BUFFER_BYTES:]
-                    truncated_slice = True
-                resp_payload = {
-                    "status": "success" if exit_code == 0 else "error",
-                    "exit_code": exit_code,
-                    "output": cleaned_out,
-                    "session": session.to_dict(),
-                    "cursor": curr_cursor,
-                    "truncated": truncated_slice,
-                }
-                if exit_code != 0:
-                    resp_payload["error_code"] = "execution_failed"
-                    resp_payload["error"] = f"Commande terminée avec le code {exit_code}."
-                return JSONResponse(resp_payload, status_code=200)
-
-            if time.monotonic() >= deadline:
-                if session.is_alive():
-                    session.write_input("\x03")
-                    await asyncio.sleep(0.15)
-                with session.lock:
-                    buffered = bytes(session.buffer)
-                    curr_cursor = session.cursor
-                delta = curr_cursor - prev_cursor
-                truncated_slice = delta > len(buffered)
-                raw_bytes = buffered[-delta:] if delta > 0 else b""
-                raw_text = raw_bytes.decode("utf-8", errors="replace")
-                partial_out = _clean_terminal_exec_output(raw_text, len(raw_text), clean_cmd, token)
-                if len(partial_out) > TERMINAL_MAX_BUFFER_BYTES:
-                    partial_out = partial_out[-TERMINAL_MAX_BUFFER_BYTES:]
-                    truncated_slice = True
-                return JSONResponse(
-                    {
-                        "status": "error",
-                        "error_code": "execution_timeout",
-                        "exit_code": -1,
-                        "error": (
-                            f"Délai d'exécution dépassé ({timeout_sec}s). "
-                            "Signal SIGINT (Ctrl+C) envoyé au terminal."
-                        ),
-                        "output": partial_out,
+                    cleaned_out = _clean_terminal_exec_output(
+                        raw_text, m.start(), clean_cmd, token, shell_profile=active_shell
+                    )
+                    if len(cleaned_out) > TERMINAL_MAX_BUFFER_BYTES:
+                        cleaned_out = cleaned_out[-TERMINAL_MAX_BUFFER_BYTES:]
+                        truncated_slice = True
+                    resp_payload = {
+                        "status": "success" if exit_code == 0 else "error",
+                        "exit_code": exit_code,
+                        "shell_profile": active_shell,
+                        "output": cleaned_out,
                         "session": session.to_dict(),
                         "cursor": curr_cursor,
                         "truncated": truncated_slice,
-                    },
-                    status_code=200,
-                )
+                    }
+                    if exit_code != 0:
+                        resp_payload["error_code"] = "execution_failed"
+                        resp_payload["error"] = f"Commande terminée avec le code {exit_code}."
+                    return JSONResponse(resp_payload, status_code=200)
 
-            await asyncio.sleep(0.03)
+                if not session.is_alive():
+                    await asyncio.sleep(0.05)
+                    with session.lock:
+                        buffered = bytes(session.buffer)
+                        curr_cursor = session.cursor
+                    delta = curr_cursor - prev_cursor
+                    truncated_slice = delta > len(buffered)
+                    raw_bytes = buffered[-delta:] if delta > 0 else b""
+                    raw_text = raw_bytes.decode("utf-8", errors="replace")
+                    m = marker_re.search(raw_text)
+                    if m is not None:
+                        rc_str = next((g for g in m.groups() if g is not None), "0")
+                        exit_code = int(rc_str)
+                        cleaned_out = _clean_terminal_exec_output(
+                            raw_text, m.start(), clean_cmd, token, shell_profile=active_shell
+                        )
+                    else:
+                        exit_code = session.proc.poll() if session.proc and session.proc.poll() is not None else 0
+                        cleaned_out = _clean_terminal_exec_output(
+                            raw_text, len(raw_text), clean_cmd, token, shell_profile=active_shell
+                        )
+                    if len(cleaned_out) > TERMINAL_MAX_BUFFER_BYTES:
+                        cleaned_out = cleaned_out[-TERMINAL_MAX_BUFFER_BYTES:]
+                        truncated_slice = True
+                    resp_payload = {
+                        "status": "success" if exit_code == 0 else "error",
+                        "exit_code": exit_code,
+                        "shell_profile": active_shell,
+                        "output": cleaned_out,
+                        "session": session.to_dict(),
+                        "cursor": curr_cursor,
+                        "truncated": truncated_slice,
+                    }
+                    if exit_code != 0:
+                        resp_payload["error_code"] = "execution_failed"
+                        resp_payload["error"] = f"Commande terminée avec le code {exit_code}."
+                    return JSONResponse(resp_payload, status_code=200)
+
+                if time.monotonic() >= deadline:
+                    if session.is_alive():
+                        session.write_input("\x03")
+                        await asyncio.sleep(0.15)
+                    with session.lock:
+                        buffered = bytes(session.buffer)
+                        curr_cursor = session.cursor
+                    delta = curr_cursor - prev_cursor
+                    truncated_slice = delta > len(buffered)
+                    raw_bytes = buffered[-delta:] if delta > 0 else b""
+                    raw_text = raw_bytes.decode("utf-8", errors="replace")
+                    partial_out = _clean_terminal_exec_output(
+                        raw_text, len(raw_text), clean_cmd, token, shell_profile=active_shell
+                    )
+                    if len(partial_out) > TERMINAL_MAX_BUFFER_BYTES:
+                        partial_out = partial_out[-TERMINAL_MAX_BUFFER_BYTES:]
+                        truncated_slice = True
+                    return JSONResponse(
+                        {
+                            "status": "error",
+                            "error_code": "execution_timeout",
+                            "exit_code": -1,
+                            "shell_profile": active_shell,
+                            "error": (
+                                f"Délai d'exécution dépassé ({timeout_sec}s). "
+                                "Signal SIGINT (Ctrl+C) envoyé au terminal."
+                            ),
+                            "output": partial_out,
+                            "session": session.to_dict(),
+                            "cursor": curr_cursor,
+                            "truncated": truncated_slice,
+                        },
+                        status_code=200,
+                    )
+
+                await asyncio.sleep(0.03)
+        else:
+            start_mono = time.monotonic()
+            last_change_mono = start_mono
+            last_raw_len = 0
+            prompt_seen = False
+
+            while True:
+                with session.lock:
+                    buffered = bytes(session.buffer)
+                    curr_cursor = session.cursor
+                    session.last_activity_at = time.time()
+
+                delta = curr_cursor - prev_cursor
+                truncated_slice = delta > len(buffered)
+                raw_bytes = buffered[-delta:] if delta > 0 else b""
+                raw_text = raw_bytes.decode("utf-8", errors="replace")
+
+                now_mono = time.monotonic()
+                if len(raw_text) != last_raw_len:
+                    last_raw_len = len(raw_text)
+                    last_change_mono = now_mono
+
+                cleaned_probe = strip_ansi_and_cr(raw_text)
+                prompt_seen = looks_like_prompt_tail(cleaned_probe)
+                alive_now = session.is_alive()
+                quiet_elapsed = now_mono - last_change_mono
+                since_start = now_mono - start_mono
+
+                if (
+                    not alive_now
+                    or (prompt_seen and quiet_elapsed >= 0.35 and since_start >= 0.15)
+                    or (quiet_elapsed >= 1.5 and since_start >= 0.30 and last_raw_len > 0)
+                    or now_mono >= deadline
+                ):
+                    if not alive_now:
+                        await asyncio.sleep(0.05)
+                        with session.lock:
+                            buffered = bytes(session.buffer)
+                            curr_cursor = session.cursor
+                        delta = curr_cursor - prev_cursor
+                        truncated_slice = delta > len(buffered)
+                        raw_bytes = buffered[-delta:] if delta > 0 else b""
+                        raw_text = raw_bytes.decode("utf-8", errors="replace")
+                        cleaned_probe = strip_ansi_and_cr(raw_text)
+                        prompt_seen = looks_like_prompt_tail(cleaned_probe)
+
+                    cleaned_out = _clean_terminal_exec_output(
+                        raw_text, None, clean_cmd, token, shell_profile="raw"
+                    )
+                    if len(cleaned_out) > TERMINAL_MAX_BUFFER_BYTES:
+                        cleaned_out = cleaned_out[-TERMINAL_MAX_BUFFER_BYTES:]
+                        truncated_slice = True
+                    return JSONResponse(
+                        {
+                            "status": "success",
+                            "exit_code": None,
+                            "still_running": bool(alive_now and not prompt_seen),
+                            "shell_profile": "raw",
+                            "output": cleaned_out,
+                            "session": session.to_dict(),
+                            "cursor": curr_cursor,
+                            "truncated": truncated_slice,
+                        },
+                        status_code=200,
+                    )
+
+                await asyncio.sleep(0.05)
     finally:
         with session.lock:
             session.exec_in_progress = False
             session.last_activity_at = time.time()
 
 
+# ================================================================================
+# ENDPOINTS SFTP ASGI STARLETTE
+# ================================================================================
+
+
+def _extract_sftp_owner(
+    request: Request,
+    body: dict | None = None,
+) -> tuple[str, str]:
+    """Extrait (user_id, chat_id) depuis headers, query ou corps JSON."""
+    payload = body or {}
+    user_id = (
+        request.headers.get("X-User-Id")
+        or request.query_params.get("user_id")
+        or payload.get("user_id")
+        or "system"
+    )
+    chat_id = (
+        request.headers.get("X-Session-Id")
+        or request.headers.get("X-Terminal-Context-Id")
+        or request.query_params.get("chat_id")
+        or payload.get("chat_id")
+        or ""
+    )
+    return str(user_id), str(chat_id)
+
+
+def _sftp_error_response(
+    status_code: int,
+    error_code: str,
+    message: str,
+) -> JSONResponse:
+    return JSONResponse(
+        {
+            "status": "error",
+            "error_code": error_code,
+            "error": message,
+        },
+        status_code=status_code,
+    )
+
+
+async def _read_json_body(request: Request) -> dict[str, Any]:
+    try:
+        data = await request.json()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _get_active_sftp_session(
+    request: Request,
+    body: dict | None = None,
+) -> tuple[SftpSession | None, JSONResponse | None]:
+    sftp_sid = request.path_params.get("sftp_sid", "")
+    user_id, chat_id = _extract_sftp_owner(request, body)
+    session, status, err_code = SFTP_MANAGER.get_owned_session(
+        sftp_sid, user_id, chat_id
+    )
+    if session is None:
+        msg = (
+            "Session SFTP introuvable."
+            if status == 404
+            else "Accès à la session SFTP refusé."
+        )
+        return None, _sftp_error_response(status, err_code, msg)
+    if not session.is_alive():
+        return None, _sftp_error_response(
+            409, "sftp_closed", "Session SFTP fermée."
+        )
+    return session, None
+
+
+async def api_sftp_connect(request: Request) -> JSONResponse:
+    """Ouvre ou réutilise une session SFTP persistante."""
+    body = await _read_json_body(request)
+    user_id, chat_id = _extract_sftp_owner(request, body)
+    account_id = str(body.get("account_id") or "").strip()
+    raw_cfg = body.get("ssh_config")
+    ssh_config = raw_cfg if isinstance(raw_cfg, dict) else None
+    if not ssh_config:
+        return _sftp_error_response(
+            400, "invalid_arguments", "Configuration ssh_config requise."
+        )
+    try:
+        session = await asyncio.wait_for(
+            SFTP_MANAGER.get_or_connect(
+                user_id=user_id,
+                chat_id=chat_id,
+                account_id=account_id,
+                ssh_config=ssh_config,
+            ),
+            timeout=SFTP_OP_TIMEOUT_SEC,
+        )
+    except SftpQuotaExceededError as qe:
+        return _sftp_error_response(429, "sftp_quota_exceeded", str(qe))
+    except ValueError as ve:
+        return _sftp_error_response(400, "invalid_arguments", str(ve))
+    except Exception as exc:
+        status, err_code, msg = _map_sftp_exception(exc)
+        return _sftp_error_response(status, err_code, msg)
+
+    return JSONResponse(session.to_dict(), status_code=200)
+
+
+async def api_sftp_close(request: Request) -> JSONResponse:
+    """Ferme explicitement une session SFTP."""
+    sftp_sid = request.path_params.get("sftp_sid", "")
+    user_id, chat_id = _extract_sftp_owner(request)
+    closed, status, err_code = await SFTP_MANAGER.close_session(
+        sftp_sid, user_id=user_id, chat_id=chat_id
+    )
+    if not closed:
+        msg = (
+            "Session SFTP introuvable."
+            if status == 404
+            else "Accès à la session SFTP refusé."
+        )
+        return _sftp_error_response(status, err_code, msg)
+    return JSONResponse(
+        {"status": "terminated", "id": sftp_sid}, status_code=200
+    )
+
+
+async def api_sftp_list(request: Request) -> JSONResponse:
+    """Liste le contenu d'un répertoire distant SFTP."""
+    body = await _read_json_body(request)
+    session, err_resp = _get_active_sftp_session(request, body)
+    if err_resp is not None or session is None:
+        return err_resp  # type: ignore[return-value]
+    try:
+        target_path = _validate_remote_path(
+            body.get("path", ""), allow_empty_default="."
+        )
+    except ValueError as ve:
+        return _sftp_error_response(400, "invalid_arguments", str(ve))
+
+    session.begin_op()
+    try:
+        resolved = await asyncio.wait_for(
+            session._sftp.realpath(target_path), timeout=SFTP_OP_TIMEOUT_SEC
+        )
+        raw_items = await asyncio.wait_for(
+            session._sftp.readdir(resolved), timeout=SFTP_OP_TIMEOUT_SEC
+        )
+        entries: list[dict[str, Any]] = []
+        for item in raw_items:
+            name = getattr(item, "filename", None) or str(item)
+            if name in (".", ".."):
+                continue
+            attrs = getattr(item, "attrs", None)
+            full_path = posixpath.join(resolved, name)
+            entries.append(_serialize_sftp_attrs(name, full_path, attrs))
+        entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
+        total = len(entries)
+        truncated = total > SFTP_LIST_MAX_ENTRIES
+        if truncated:
+            entries = entries[:SFTP_LIST_MAX_ENTRIES]
+        return JSONResponse(
+            {
+                "path": resolved,
+                "entries": entries,
+                "truncated": truncated,
+                "total": total,
+            },
+            status_code=200,
+        )
+    except Exception as exc:
+        status, err_code, msg = _map_sftp_exception(exc)
+        return _sftp_error_response(status, err_code, msg)
+    finally:
+        session.end_op()
+
+
+async def api_sftp_stat(request: Request) -> JSONResponse:
+    """Retourne les métadonnées d'un chemin distant SFTP."""
+    body = await _read_json_body(request)
+    session, err_resp = _get_active_sftp_session(request, body)
+    if err_resp is not None or session is None:
+        return err_resp  # type: ignore[return-value]
+    try:
+        target_path = _validate_remote_path(body.get("path", ""))
+    except ValueError as ve:
+        return _sftp_error_response(400, "invalid_arguments", str(ve))
+
+    follow = body.get("follow_symlinks", True) is not False
+    session.begin_op()
+    try:
+        resolved = await asyncio.wait_for(
+            session._sftp.realpath(target_path), timeout=SFTP_OP_TIMEOUT_SEC
+        )
+        stat_coro = (
+            session._sftp.stat(resolved)
+            if follow
+            else session._sftp.lstat(resolved)
+        )
+        attrs = await asyncio.wait_for(stat_coro, timeout=SFTP_OP_TIMEOUT_SEC)
+        name = posixpath.basename(resolved.rstrip("/")) or resolved
+        return JSONResponse(
+            _serialize_sftp_attrs(name, resolved, attrs), status_code=200
+        )
+    except Exception as exc:
+        status, err_code, msg = _map_sftp_exception(exc)
+        return _sftp_error_response(status, err_code, msg)
+    finally:
+        session.end_op()
+
+
+async def api_sftp_mkdir(request: Request) -> JSONResponse:
+    """Crée un répertoire distant SFTP."""
+    body = await _read_json_body(request)
+    session, err_resp = _get_active_sftp_session(request, body)
+    if err_resp is not None or session is None:
+        return err_resp  # type: ignore[return-value]
+    try:
+        target_path = _validate_remote_path(body.get("path", ""))
+    except ValueError as ve:
+        return _sftp_error_response(400, "invalid_arguments", str(ve))
+
+    parents = bool(body.get("parents", False))
+    session.begin_op()
+    try:
+        if parents:
+            await asyncio.wait_for(
+                session._sftp.makedirs(target_path, exist_ok=True),
+                timeout=SFTP_OP_TIMEOUT_SEC,
+            )
+        else:
+            await asyncio.wait_for(
+                session._sftp.mkdir(target_path),
+                timeout=SFTP_OP_TIMEOUT_SEC,
+            )
+        return JSONResponse(
+            {"status": "success", "path": target_path}, status_code=200
+        )
+    except Exception as exc:
+        status, err_code, msg = _map_sftp_exception(exc)
+        return _sftp_error_response(status, err_code, msg)
+    finally:
+        session.end_op()
+
+
+async def api_sftp_rename(request: Request) -> JSONResponse:
+    """Renomme ou déplace un fichier ou répertoire distant SFTP."""
+    body = await _read_json_body(request)
+    session, err_resp = _get_active_sftp_session(request, body)
+    if err_resp is not None or session is None:
+        return err_resp  # type: ignore[return-value]
+    try:
+        old_path = _validate_remote_path(body.get("old_path", ""))
+        new_path = _validate_remote_path(body.get("new_path", ""))
+    except ValueError as ve:
+        return _sftp_error_response(400, "invalid_arguments", str(ve))
+
+    session.begin_op()
+    try:
+        await asyncio.wait_for(
+            session._sftp.rename(old_path, new_path),
+            timeout=SFTP_OP_TIMEOUT_SEC,
+        )
+        return JSONResponse(
+            {
+                "status": "success",
+                "old_path": old_path,
+                "new_path": new_path,
+            },
+            status_code=200,
+        )
+    except Exception as exc:
+        status, err_code, msg = _map_sftp_exception(exc)
+        return _sftp_error_response(status, err_code, msg)
+    finally:
+        session.end_op()
+
+
+async def api_sftp_delete(request: Request) -> JSONResponse:
+    """Supprime un fichier ou répertoire distant SFTP."""
+    body = await _read_json_body(request)
+    session, err_resp = _get_active_sftp_session(request, body)
+    if err_resp is not None or session is None:
+        return err_resp  # type: ignore[return-value]
+    try:
+        target_path = _validate_remote_path(body.get("path", ""))
+    except ValueError as ve:
+        return _sftp_error_response(400, "invalid_arguments", str(ve))
+
+    recursive = bool(body.get("recursive", False))
+    session.begin_op()
+    try:
+        attrs = await asyncio.wait_for(
+            session._sftp.lstat(target_path), timeout=SFTP_OP_TIMEOUT_SEC
+        )
+        meta = _serialize_sftp_attrs("", target_path, attrs)
+        if meta["is_dir"]:
+            if recursive:
+                await asyncio.wait_for(
+                    session._sftp.rmtree(target_path),
+                    timeout=SFTP_OP_TIMEOUT_SEC,
+                )
+            else:
+                await asyncio.wait_for(
+                    session._sftp.rmdir(target_path),
+                    timeout=SFTP_OP_TIMEOUT_SEC,
+                )
+        else:
+            await asyncio.wait_for(
+                session._sftp.remove(target_path),
+                timeout=SFTP_OP_TIMEOUT_SEC,
+            )
+        return JSONResponse(
+            {"status": "success", "path": target_path}, status_code=200
+        )
+    except Exception as exc:
+        status, err_code, msg = _map_sftp_exception(exc)
+        return _sftp_error_response(status, err_code, msg)
+    finally:
+        session.end_op()
+
+
+async def api_sftp_download(
+    request: Request,
+) -> StreamingResponse | JSONResponse:
+    """Streame le téléchargement d'un fichier distant SFTP."""
+    session, err_resp = _get_active_sftp_session(request)
+    if err_resp is not None or session is None:
+        return err_resp  # type: ignore[return-value]
+    try:
+        remote_path = _validate_remote_path(
+            request.query_params.get("path", "")
+        )
+    except ValueError as ve:
+        return _sftp_error_response(400, "invalid_arguments", str(ve))
+
+    session.begin_op()
+    rf: Any = None
+    try:
+        resolved = await asyncio.wait_for(
+            session._sftp.realpath(remote_path), timeout=SFTP_OP_TIMEOUT_SEC
+        )
+        attrs = await asyncio.wait_for(
+            session._sftp.stat(resolved), timeout=SFTP_OP_TIMEOUT_SEC
+        )
+        meta = _serialize_sftp_attrs(
+            posixpath.basename(resolved), resolved, attrs
+        )
+        if meta["is_dir"]:
+            session.end_op()
+            return _sftp_error_response(
+                409,
+                "sftp_is_directory",
+                "Impossible de télécharger un répertoire.",
+            )
+        rf = await asyncio.wait_for(
+            session._sftp.open(resolved, "rb"), timeout=SFTP_OP_TIMEOUT_SEC
+        )
+    except Exception as exc:
+        if rf is not None:
+            try:
+                close_res = rf.close()
+                if asyncio.iscoroutine(close_res):
+                    await close_res
+            except Exception:
+                pass
+        session.end_op()
+        status, err_code, msg = _map_sftp_exception(exc)
+        return _sftp_error_response(status, err_code, msg)
+
+    headers: dict[str, str] = {"X-Remote-Path": resolved}
+    if meta["size"] is not None:
+        headers["X-File-Size"] = str(meta["size"])
+    if meta["mtime"] is not None:
+        headers["X-Remote-Mtime"] = str(meta["mtime"])
+
+    async def _stream_chunks():
+        try:
+            while True:
+                chunk = await asyncio.wait_for(
+                    rf.read(SFTP_CHUNK_BYTES),
+                    timeout=SFTP_OP_TIMEOUT_SEC,
+                )
+                if not chunk:
+                    break
+                session.last_activity_at = time.time()
+                yield chunk
+        finally:
+            try:
+                close_res = rf.close()
+                if asyncio.iscoroutine(close_res):
+                    await close_res
+            except Exception:
+                pass
+            session.end_op()
+
+    return StreamingResponse(
+        _stream_chunks(),
+        media_type="application/octet-stream",
+        headers=headers,
+    )
+
+
+async def api_sftp_upload(request: Request) -> JSONResponse:
+    """Streame le téléversement d'un fichier vers la cible SFTP."""
+    session, err_resp = _get_active_sftp_session(request)
+    if err_resp is not None or session is None:
+        return err_resp  # type: ignore[return-value]
+    try:
+        remote_path = _validate_remote_path(
+            request.query_params.get("path", "")
+        )
+    except ValueError as ve:
+        return _sftp_error_response(400, "invalid_arguments", str(ve))
+
+    raw_ow = str(
+        request.query_params.get("overwrite", "false")
+    ).strip().lower()
+    overwrite = raw_ow in ("1", "true", "yes", "on")
+
+    session.begin_op()
+    try:
+        if not overwrite:
+            exists = await asyncio.wait_for(
+                session._sftp.exists(remote_path), timeout=SFTP_OP_TIMEOUT_SEC
+            )
+            if exists:
+                return _sftp_error_response(
+                    409,
+                    "sftp_already_exists",
+                    "Le fichier distant existe déjà.",
+                )
+
+        total_bytes = 0
+        wf = await asyncio.wait_for(
+            session._sftp.open(remote_path, "wb"), timeout=SFTP_OP_TIMEOUT_SEC
+        )
+        try:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                await asyncio.wait_for(
+                    wf.write(chunk), timeout=SFTP_OP_TIMEOUT_SEC
+                )
+                total_bytes += len(chunk)
+                session.last_activity_at = time.time()
+        finally:
+            close_res = wf.close()
+            if asyncio.iscoroutine(close_res):
+                await close_res
+
+        return JSONResponse(
+            {
+                "status": "success",
+                "path": remote_path,
+                "size": total_bytes,
+            },
+            status_code=200,
+        )
+    except Exception as exc:
+        status, err_code, msg = _map_sftp_exception(exc)
+        return _sftp_error_response(status, err_code, msg)
+    finally:
+        session.end_op()
+
+
+async def api_ssh_probe(request: Request) -> JSONResponse:
+    """Teste les capacités réelles SSH (PTY) et SFTP sur une même connexion."""
+    body = await _read_json_body(request)
+    if "ssh_config" in body:
+        raw_cfg = body.get("ssh_config")
+        if not isinstance(raw_cfg, dict):
+            return _sftp_error_response(
+                400, "invalid_arguments", "Configuration ssh_config invalide."
+            )
+        cfg_source = raw_cfg
+    else:
+        cfg_source = body
+
+    raw_port = cfg_source.get("port")
+    port_val = 22 if raw_port is None or raw_port == "" else raw_port
+    try:
+        cfg = _validate_ssh_config(
+            host=cfg_source.get("host"),
+            port=port_val,
+            user=cfg_source.get("user"),
+            password=cfg_source.get("password", ""),
+            private_key=cfg_source.get("private_key", ""),
+            certificate=cfg_source.get("certificate", ""),
+        )
+    except ValueError as ve:
+        return _sftp_error_response(400, "invalid_arguments", str(ve))
+
+    if asyncssh is None:
+        return JSONResponse(
+            {
+                "status": "error",
+                "error_code": "asyncssh_unavailable",
+                "error": "asyncssh non installé.",
+            },
+            status_code=503,
+        )
+
+    try:
+        connect_kwargs = _build_asyncssh_connect_kwargs(cfg, None)
+        conn = await asyncio.wait_for(
+            asyncssh.connect(**connect_kwargs),
+            timeout=SSH_PROBE_TIMEOUT_SEC,
+        )
+    except Exception as exc:
+        perm_ssh = getattr(asyncssh, "PermissionDenied", None)
+        if perm_ssh is not None and isinstance(exc, perm_ssh):
+            return _sftp_error_response(
+                403,
+                "sftp_auth_failed",
+                str(exc) or "Authentification SSH refusée.",
+            )
+        base_ssh = getattr(asyncssh, "Error", None)
+        if (base_ssh is not None and isinstance(exc, base_ssh)) or isinstance(
+            exc, (OSError, asyncio.TimeoutError)
+        ):
+            return _sftp_error_response(
+                502,
+                "ssh_connection_failed",
+                (str(exc) or type(exc).__name__)[:200],
+            )
+        if isinstance(exc, ValueError):
+            return _sftp_error_response(
+                400,
+                "invalid_arguments",
+                str(exc) or "Paramètres SSH invalides.",
+            )
+        return _sftp_error_response(
+            502,
+            "ssh_connection_failed",
+            (str(exc) or type(exc).__name__)[:200],
+        )
+
+    sftp_ok = False
+    sftp_error: str | None = None
+    ssh_ok = False
+    ssh_error: str | None = None
+    configured_shell = normalize_shell_profile(
+        cfg_source.get("shell"), allow_auto=True, default=SSH_SHELL_DEFAULT
+    )
+    detected_shell: str | None = None
+
+    try:
+        # 1. Probe SFTP
+        sftp = None
+        try:
+            sftp = await asyncio.wait_for(
+                conn.start_sftp_client(),
+                timeout=min(6.0, SSH_PROBE_TIMEOUT_SEC),
+            )
+            sftp_ok = True
+            sftp_error = None
+        except Exception as exc:
+            sftp_ok = False
+            sftp_error = (str(exc) or type(exc).__name__)[:200]
+        finally:
+            if sftp is not None:
+                try:
+                    exit_fn = getattr(sftp, "exit", None)
+                    if callable(exit_fn):
+                        res = exit_fn()
+                        if asyncio.iscoroutine(res):
+                            await res
+                except Exception:
+                    pass
+
+        # 2. Probe Shell SSH (PTY)
+        proc = None
+        try:
+            proc = await asyncio.wait_for(
+                conn.create_process(term_type="xterm"),
+                timeout=min(6.0, SSH_PROBE_TIMEOUT_SEC),
+            )
+            await asyncio.sleep(0.35)
+            exit_status = getattr(proc, "exit_status", None)
+            if exit_status is None:
+                ssh_ok = True
+                ssh_error = None
+                if configured_shell != "auto":
+                    detected_shell = configured_shell
+                else:
+                    banner_txt = ""
+                    stdout_stream = getattr(proc, "stdout", None)
+                    read_fn = getattr(stdout_stream, "read", None)
+                    if callable(read_fn):
+                        try:
+                            raw_banner = read_fn(4096)
+                            if inspect.isawaitable(raw_banner):
+                                raw_banner = await asyncio.wait_for(
+                                    raw_banner, timeout=0.25
+                                )
+                            if isinstance(raw_banner, bytes):
+                                banner_txt = raw_banner.decode(
+                                    "utf-8", errors="replace"
+                                )
+                            elif isinstance(raw_banner, str):
+                                banner_txt = raw_banner
+                        except Exception:
+                            banner_txt = ""
+                    if banner_txt.strip():
+                        detected_shell = detect_shell_profile(banner_txt)
+            else:
+                ssh_ok = False
+                ssh_error = f"Shell fermé immédiatement (code {exit_status})."
+        except Exception as exc:
+            ssh_ok = False
+            ssh_error = (str(exc) or type(exc).__name__)[:200]
+        finally:
+            if proc is not None:
+                try:
+                    close_fn = getattr(proc, "close", None)
+                    if callable(close_fn):
+                        res = close_fn()
+                        if asyncio.iscoroutine(res):
+                            await res
+                except Exception:
+                    pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        try:
+            wait_fn = getattr(conn, "wait_closed", None)
+            if callable(wait_fn):
+                res = wait_fn()
+                if asyncio.iscoroutine(res):
+                    await asyncio.wait_for(res, timeout=2.0)
+        except Exception:
+            pass
+
+    return JSONResponse(
+        {
+            "status": "success",
+            "ssh": ssh_ok,
+            "sftp": sftp_ok,
+            "ssh_error": ssh_error,
+            "sftp_error": sftp_error,
+            "shell": detected_shell,
+            "checked_at": time.time(),
+        },
+        status_code=200,
+    )
+
+
 asgi_app = Starlette(
     routes=[
         WebSocketRoute("/api/terminals/{session_id}", ws_terminal_endpoint),
         Route("/api/terminals/{session_id}/exec", api_exec_terminal_endpoint, methods=["POST"]),
+        Route("/api/ssh/probe", api_ssh_probe, methods=["POST"]),
+        Route("/api/sftp/connect", api_sftp_connect, methods=["POST"]),
+        Route("/api/sftp/{sftp_sid}", api_sftp_close, methods=["DELETE"]),
+        Route("/api/sftp/{sftp_sid}/list", api_sftp_list, methods=["POST"]),
+        Route("/api/sftp/{sftp_sid}/stat", api_sftp_stat, methods=["POST"]),
+        Route("/api/sftp/{sftp_sid}/mkdir", api_sftp_mkdir, methods=["POST"]),
+        Route(
+            "/api/sftp/{sftp_sid}/rename",
+            api_sftp_rename,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/sftp/{sftp_sid}/delete",
+            api_sftp_delete,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/sftp/{sftp_sid}/download",
+            api_sftp_download,
+            methods=["GET"],
+        ),
+        Route(
+            "/api/sftp/{sftp_sid}/upload",
+            api_sftp_upload,
+            methods=["PUT"],
+        ),
         Mount("/", app=WSGIMiddleware(app)),
     ]
 )
