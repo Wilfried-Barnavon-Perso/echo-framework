@@ -3,16 +3,16 @@
 """
 title: ECHO UI Rendering Engine
 author: Wilfried BARNAVON
-version: 6.47.4.1
+version: 6.48.0.1
 description: Composant système interne : ECHO UI Rendering Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.0.1: Suppression du paramètre &ll= dans EchoUI.map_viewer quand query est non vide (corrige le dézoom planisphère mondial Google Maps Embed).
 # 6.47.4.1: Enrichissement de map_viewer (puces places, external_url, hl/ll, postMessage echo:open-external-url), support external_url/external_label dans build_rich_view_html et icône ExternalLink.
 # 6.47.2.1: Factorisation de window.echoSendToCodex dans get_media_export_js (transfert dataUrl + fallback SVG/HTML + remontée d'erreur) et déduplication dans build_rich_view_html.
 # 6.47.0.1: Ajout du bouton Envoyer au Codex (main) dans build_rich_view_html (export PNG via dataUrlToBlob + postMessage echo:save-to-codex) et icône Codex.
 # 6.46.6.1: Support du paramètre optionnel csp dans _get_boilerplate (injection <meta http-equiv="Content-Security-Policy"> en tête de <head>) et écouteur securitypolicyviolation dans build_rich_view_html.
-# 6.43.14.1: Remontée top-level des imports urllib.parse.quote et VisualEngine.
 
 
 import sys
@@ -1534,13 +1534,11 @@ class EchoUI(EchoRichUI):
         explorer_label = _esc(t("echo.lib.ui.maps_explorer", norm_lang))
         title_open_ext = _esc(t("echo.lib.ui.open_in_new_tab", norm_lang))
         ext_icon = cls.get_icon("ExternalLink", size=14)
-        safe_query = quote((query or "").strip())
-        ll_param = (
-            f"&ll={float(latitude):.6f},{float(longitude):.6f}"
-            if (latitude is not None and longitude is not None)
-            else ""
-        )
-        embed_url = f"https://www.google.com/maps?q={safe_query}&hl={norm_lang}{ll_param}&output=embed"
+        raw_query = (query or "").strip()
+        if not raw_query and latitude is not None and longitude is not None:
+            raw_query = f"{float(latitude):.6f},{float(longitude):.6f}"
+        safe_query = quote(raw_query)
+        embed_url = f"https://www.google.com/maps?q={safe_query}&hl={norm_lang}&output=embed"
         resolved_ext_url = (
             (external_url or "").strip()
             or f"https://www.google.com/maps/search/?api=1&query={safe_query}"
