@@ -3,16 +3,16 @@
 """
 title: ECHO Visuals Engine Configuration
 author: Wilfried BARNAVON
-version: 6.46.6.1
+version: 6.47.2.1
 description: Composant système interne : ECHO Visuals Engine Configuration.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.47.2.1: Suppression du moteur wavedrom (passage du catalogue de 10 à 9 moteurs).
+# 6.47.1.1: Remplacement des tuiles OSM directes par CARTO Basemaps Voyager (subdomains abcd, maxZoom 20, crossOrigin: true) dans le moteur leaflet pour éviter le blocage 403 sans Referer en iframe sandboxée.
 # 6.46.6.1: Ajout du moteur libre html (CSP fermée, exécution JS locale isolée sans sous-iframe) et rationalisation du catalogue de 17 à 10 moteurs (suppression de gantt, sketch, vega, cytoscape, timeline, bpmn, aframe, astro).
 # 5.237.19.1: Activation de crossOrigin: true sur les tuiles OpenStreetMap et recalcul map.invalidateSize() sur resize dans le moteur leaflet.
 # 5.232.3.1: Initialisation défensive de mdl.modelData.symmetries avant viewer.render() et téléchargement PDB explicite ({ format: 'pdb' }) dans le moteur bio (3Dmol.js).
-# 5.232.0.3: Ajout de l'extension WebGL echarts-gl@2 au moteur echarts (support natif grid3D, line3D, scatter3D, surface) et interception try/catch console.error sur chart.setOption.
-# 5.232.0.2: Blindage du moteur bio (extraction tolérante PDB/CID, validation d'atomes pré-render contre le crash .symmetries, style hybride cartoon+stick) et propagation console.error sur toutes les branches d'erreur DOM.
 
 class VisualEngine:
     @staticmethod
@@ -145,8 +145,10 @@ class VisualEngine:
                             const data = JSON.parse(rawData);
                             
                             const map = L.map('visual-target').setView(data.center || [46.603354, 1.888334], data.zoom || 5);
-                            L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
-                                attribution: '&copy; OpenStreetMap contributors',
+                            L.tileLayer('https://{{s}}.basemaps.cartocdn.com/rastertiles/voyager/{{z}}/{{x}}/{{y}}{{r}}.png', {{
+                                attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+                                subdomains: 'abcd',
+                                maxZoom: 20,
                                 crossOrigin: true
                             }}).addTo(map);
                             
@@ -160,27 +162,6 @@ class VisualEngine:
                             }}
                             setTimeout(() => map.invalidateSize(), 500);
                             window.addEventListener('resize', () => map.invalidateSize());
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 5. SIGNAUX (WAVEDROM) ---
-            "wavedrom": {
-                "scripts": ["https://cdnjs.cloudflare.com/ajax/libs/wavedrom/3.5.0/wavedrom.min.js", "https://cdnjs.cloudflare.com/ajax/libs/wavedrom/3.5.0/skins/default.js"],
-                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target-wrapper" style="width:100%; display:flex; justify-content:center; background:#ffffff; overflow:auto;"><div id="visual-target" style="padding:20px;"><script type="WaveDrom"></script></div></div>',
-                "init": f"""
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof WaveDrom !== 'undefined') {{
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            const scriptTag = document.querySelector('#visual-target script');
-                            if(scriptTag) {{ scriptTag.text = rawData; WaveDrom.ProcessAll(); }}
                         }} else if (retries < maxRetries) {{
                             retries++; setTimeout(run, 100);
                         }}

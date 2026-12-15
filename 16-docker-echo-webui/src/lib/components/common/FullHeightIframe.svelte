@@ -9,7 +9,7 @@
 	import { getContext, onDestroy, onMount, tick } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { chatId, config } from '$lib/stores';
-	import { getEchoToken, uploadEchoCodexFile } from '$lib/apis/echo';
+	import { getEchoToken, sendToEchoCodexMain } from '$lib/apis/echo';
 	import { requestEchoTabOpen } from '$lib/stores/echo';
 	import { injectCsp } from '$lib/utils/csp';
 
@@ -249,57 +249,49 @@ window.Chart = parent.Chart; // Chart previously assigned on parent
 		reqId?: unknown;
 		filename?: unknown;
 		mimeType?: unknown;
+		dataUrl?: unknown;
 		blob?: unknown;
+		error?: unknown;
 	}) {
 		const reqId = data?.reqId ?? null;
+		if (typeof data?.error === 'string' && data.error.trim()) {
+			toast.error(data.error.trim());
+			iframe?.contentWindow?.postMessage(
+				{ type: 'echo:codex-error', reqId, reason: 'render_error' },
+				'*'
+			);
+			return;
+		}
 		if (savingToCodex) {
 			iframe?.contentWindow?.postMessage({ type: 'echo:codex-error', reqId, reason: 'busy' }, '*');
 			return;
 		}
 		const cid = activeEmbedChatId || $chatId || '';
-		const token = getEchoToken();
-		if (!cid || cid.startsWith('local:') || !token) {
-			toast.error(
-				$i18n?.t('echo.codeblock.save_chat_first') ??
-					"Veuillez d'abord enregistrer la conversation"
-			);
-			iframe?.contentWindow?.postMessage(
-				{ type: 'echo:codex-error', reqId, reason: 'no_chat' },
-				'*'
-			);
-			return;
-		}
-		const rawBlob = data?.blob;
-		if (!(rawBlob instanceof Blob) || rawBlob.size === 0 || rawBlob.size > 20 * 1024 * 1024) {
-			iframe?.contentWindow?.postMessage(
-				{ type: 'echo:codex-error', reqId, reason: 'invalid_blob' },
-				'*'
-			);
-			return;
-		}
 		const rawName = typeof data?.filename === 'string' ? data.filename.trim() : '';
-		const baseName = rawName
+		const cleanName = rawName
 			.replace(/^.*[\\/]/, '')
 			.replace(/[^A-Za-z0-9._-]/g, '_')
 			.slice(0, 120);
-		const safeFilename = /\.(png|svg|html|json|md|txt)$/i.test(baseName)
-			? baseName
-			: `ECHO_VISUAL_${Date.now()}.png`;
-		const safeMime =
-			typeof data?.mimeType === 'string' && data.mimeType.trim()
-				? data.mimeType.trim()
-				: rawBlob.type || 'image/png';
+		const baseName = /\.(png|svg|html|json|md|txt)$/i.test(cleanName) ? cleanName : 'schema.png';
 
 		savingToCodex = true;
 		try {
-			const file = new File([rawBlob], safeFilename, { type: safeMime });
-			const res = await uploadEchoCodexFile(token, cid, 'main', file, '');
-			const savedPath = res?.path || safeFilename;
+			const { path: savedPath } = await sendToEchoCodexMain({
+				chatId: cid,
+				baseName,
+				dataUrl: typeof data?.dataUrl === 'string' ? data.dataUrl : undefined,
+				blob: data?.blob instanceof Blob ? data.blob : undefined,
+				mimeType: typeof data?.mimeType === 'string' ? data.mimeType : undefined
+			});
 			requestEchoTabOpen(cid, 'echo-codex', {
 				workspace: 'main',
 				file: savedPath
 			});
-			iframe?.contentWindow?.postMessage({ type: 'echo:codex-saved', reqId, path: savedPath }, '*');
+			toast.success($i18n?.t('echo.codeblock.sent_to_codex') ?? 'Envoyé au Codex');
+			iframe?.contentWindow?.postMessage(
+				{ type: 'echo:codex-saved', reqId, path: savedPath },
+				'*'
+			);
 		} catch (err: any) {
 			toast.error(
 				err?.message || $i18n?.t('echo.codeblock.send_to_codex_error') || 'Codex upload failed'

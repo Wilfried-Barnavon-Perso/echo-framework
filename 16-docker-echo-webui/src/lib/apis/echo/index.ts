@@ -79,6 +79,7 @@ export async function echoRequestJson<T>(
 	const fallbackError = defaultError || get(i18n).t('echo.api.default_error');
 	const res = await fetch(`${ECHO_API_BASE_URL}${path}`, {
 		...init,
+		credentials: init.credentials ?? 'include',
 		headers: buildEchoHeaders(token, init.body, init.headers)
 	});
 
@@ -106,6 +107,7 @@ export const echoFetchBlob = async (
 	}
 	const res = await fetch(url, {
 		method: 'GET',
+		credentials: 'include',
 		headers,
 		signal
 	});
@@ -679,6 +681,128 @@ export const uploadEchoCodexFile = async (
 		{ method: 'POST', body: formData },
 		get(i18n).t('echo.api.codex_upload_error')
 	);
+};
+
+export const resolveUniqueCodexMainPath = async (
+	token: string,
+	chatId: string,
+	baseName: string
+): Promise<string> => {
+	const existingNames = new Set<string>();
+	try {
+		const treeRes = await getEchoCodexTree(token, chatId, 'main', '');
+		const entries = Array.isArray(treeRes?.entries)
+			? treeRes.entries
+			: Array.isArray(treeRes)
+				? treeRes
+				: [];
+		for (const entry of entries) {
+			const name =
+				typeof entry === 'string'
+					? entry
+					: String(entry?.path || entry?.name || entry?.filename || '');
+			if (name) {
+				existingNames.add(name.replace(/^\/+/, ''));
+			}
+		}
+	} catch {
+		// Ignorer si le workspace est vide ou inaccessible
+	}
+
+	if (!existingNames.has(baseName)) {
+		return baseName;
+	}
+
+	const dotIdx = baseName.lastIndexOf('.');
+	const stem = dotIdx > 0 ? baseName.slice(0, dotIdx) : baseName;
+	const ext = dotIdx > 0 ? baseName.slice(dotIdx) : '';
+	let suffix = 2;
+	while (existingNames.has(`${stem}_${suffix}${ext}`)) {
+		suffix += 1;
+	}
+	return `${stem}_${suffix}${ext}`;
+};
+
+export const decodeDataUrlToFile = (
+	dataUrl: string,
+	filename: string,
+	fallbackMime = 'image/png'
+): File | null => {
+	if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) {
+		return null;
+	}
+	const commaIdx = dataUrl.indexOf(',');
+	if (commaIdx === -1) {
+		return null;
+	}
+	const meta = dataUrl.slice(5, commaIdx);
+	const body = dataUrl.slice(commaIdx + 1);
+	try {
+		let bytes: Uint8Array;
+		let mime: string;
+		if (meta.endsWith(';base64')) {
+			mime = meta.slice(0, -7) || fallbackMime;
+			const bin = atob(body);
+			bytes = new Uint8Array(bin.length);
+			for (let i = 0; i < bin.length; i += 1) {
+				bytes[i] = bin.charCodeAt(i);
+			}
+		} else {
+			mime = meta.split(';')[0] || fallbackMime;
+			bytes = new TextEncoder().encode(decodeURIComponent(body));
+		}
+		const file = new File([bytes as BlobPart], filename, { type: mime });
+		if (file.size === 0 || file.size > 20 * 1024 * 1024) {
+			return null;
+		}
+		return file;
+	} catch {
+		return null;
+	}
+};
+
+export const sendToEchoCodexMain = async (opts: {
+	chatId: string;
+	baseName: string;
+	targetPath?: string;
+	content?: string;
+	dataUrl?: string;
+	blob?: Blob;
+	mimeType?: string;
+	commitMessage?: string;
+}): Promise<{ path: string }> => {
+	if (!opts.chatId || opts.chatId.startsWith('local:')) {
+		throw new Error(get(i18n).t('echo.codeblock.save_chat_first'));
+	}
+	const token = getEchoToken();
+	const finalPath =
+		opts.targetPath || (await resolveUniqueCodexMainPath(token, opts.chatId, opts.baseName));
+
+	if (typeof opts.content === 'string') {
+		await saveEchoCodexFile(token, opts.chatId, {
+			workspace: 'main',
+			path: finalPath,
+			content: opts.content,
+			message: opts.commitMessage || `Send ${finalPath} from chat to Codex`
+		});
+		return { path: finalPath };
+	}
+
+	let file: File | null = null;
+	if (typeof opts.dataUrl === 'string') {
+		file = decodeDataUrlToFile(opts.dataUrl, finalPath, opts.mimeType || 'image/png');
+	} else if (opts.blob instanceof Blob) {
+		file = new File([opts.blob], finalPath, {
+			type: opts.mimeType || opts.blob.type || 'image/png'
+		});
+	}
+
+	if (!file || file.size === 0 || file.size > 20 * 1024 * 1024) {
+		throw new Error(get(i18n).t('echo.api.codex_upload_error'));
+	}
+
+	const res = await uploadEchoCodexFile(token, opts.chatId, 'main', file, '');
+	return { path: res?.path || finalPath };
 };
 
 export interface EchoCodexAiEditPayload {

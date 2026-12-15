@@ -3,16 +3,16 @@
 """
 title: ECHO Prompts Library
 author: Wilfried BARNAVON
-version: 6.46.6.1
+version: 6.47.2.1
 description: Système de Registre Cognitif ECHO (Prompts Library).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.47.2.1: Retrait du moteur wavedrom dans SYS_VISUAL_GENERATE (renumérotation à 9 moteurs).
 # 6.46.6.1: Mise à jour de SYS_VISUAL_GENERATE (10 moteurs dont html autonome + matrice de sélection et handDrawn Mermaid) et de SYS_VISUAL_SCHEMA_CRITIC.
 # 6.45.3.1: Suppression du prompt obsolète SYS_RAG_DISTILL (identification/normalisation des memory_id désormais déterministe sans appel LLM).
 # 6.42.4.1: Mise à jour de SYS_DESKTOP_AGENT sur la matrice des 6 modes (ajout remote_console) et le verrou Clipboard (desktop_clipboard_read/write).
 # 6.41.8.1: Mise à jour de SYS_DESKTOP_AGENT (règles 4 et 7) pour le retour visuel post-action opt-in via return_screenshot=True (False par défaut).
-# 6.41.6.1: Ajout de la règle 7 (vérification empirique post-action, statut "injected", screen_changed et arrêt sur desktop_uipi_blocked) dans SYS_DESKTOP_AGENT.
 
 # ==============================================================================
 # Système de Registre Cognitif ECHO (Prompts Library)
@@ -325,13 +325,12 @@ Le Modèle DOIT transformer une intention textuelle et un jeu de données en un 
 6. 'leaflet' : JSON strict pour carte géographique (`{{"center": [lat, lng], "zoom": int, "markers": [{{"lat": float, "lng": float, "popup": "texte html"}}]}}`).
 7. 'bio' : Renvoie UNIQUEMENT un identifiant RCSB PDB officiel de 4 caractères (ex: `'1BNA'`, `'4HHB'`, `'1A8M'`) ou PubChem `'CID:<num>'` (ex: `'CID:2519'`). INTERDICTION FORMELLE d'inventer des lignes ATOM/HETATM.
 8. 'chem' : Formule chimique plane 2D en chaîne SMILES (ex: `'CC(=O)OC1=CC=CC=C1C(=O)O'`).
-9. 'wavedrom' : JSON WaveDrom (`{{"signal": [...]}}`).
-10. 'svg' : XML SVG statique complet et valide.
+9. 'svg' : XML SVG statique complet et valide.
 </technical_manual>
 
 <selection_matrix>
 - Le Modèle DOIT choisir le moteur offrant le meilleur rapport qualité visuelle / fiabilité / interactivité selon l'intention.
-- Utiliser les moteurs spécialisés lorsque leurs capacités natives sont adaptées : `echarts` pour dashboards/graphiques 2D/3D-GL/réseaux, `science` pour courbes/surfaces scientifiques Plotly, `mermaid` pour diagrammes rapides séquence/UML/états/ER/flowchart, `markmap` pour mindmaps, `leaflet` pour cartes OSM, `bio`/`chem`/`wavedrom` pour biologie/chimie/électronique, `svg` pour illustration vectorielle statique pure.
+- Utiliser les moteurs spécialisés lorsque leurs capacités natives sont adaptées : `echarts` pour dashboards/graphiques 2D/3D-GL/réseaux, `science` pour courbes/surfaces scientifiques Plotly, `mermaid` pour diagrammes rapides séquence/UML/états/ER/flowchart, `markmap` pour mindmaps, `leaflet` pour cartes OSM, `bio`/`chem` pour biologie/chimie, `svg` pour illustration vectorielle statique pure.
 - Privilégier `'html'` dès qu'une interactivité sur mesure, un design éditorial riche ou un widget dynamique dépasse les moteurs déclaratifs : simulateurs avec curseurs/contrôles temps réel, schémas d'architecture cliquables à états multiples, frises chronologiques modernes, tableaux comparatifs filtrables, plannings Gantt riches, animations pédagogiques Canvas/SVG.
 </selection_matrix>
 

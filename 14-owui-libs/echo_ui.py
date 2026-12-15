@@ -3,16 +3,16 @@
 """
 title: ECHO UI Rendering Engine
 author: Wilfried BARNAVON
-version: 6.47.0.1
+version: 6.47.2.1
 description: Composant système interne : ECHO UI Rendering Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.47.2.1: Factorisation de window.echoSendToCodex dans get_media_export_js (transfert dataUrl + fallback SVG/HTML + remontée d'erreur) et déduplication dans build_rich_view_html.
 # 6.47.0.1: Ajout du bouton Envoyer au Codex (main) dans build_rich_view_html (export PNG via dataUrlToBlob + postMessage echo:save-to-codex) et icône Codex.
 # 6.46.6.1: Support du paramètre optionnel csp dans _get_boilerplate (injection <meta http-equiv="Content-Security-Policy"> en tête de <head>) et écouteur securitypolicyviolation dans build_rich_view_html.
 # 6.43.14.1: Remontée top-level des imports urllib.parse.quote et VisualEngine.
 # 6.37.0.1: Internationalisation echo_i18n des viewers HTML/JS et JS d'impression.
-# 6.29.1.1: Paramétrage dynamique de tenant_id (None par défaut) dans deploy_context_gauge.
 
 
 import sys
@@ -520,7 +520,7 @@ class EchoUI(EchoRichUI):
 
     @staticmethod
     def get_media_export_js(lang: Optional[str] = None) -> str:
-        """Génère les moteurs factorisés window.echoTriggerDownload et window.echoExportImage."""
+        """Génère les moteurs factorisés window.echoTriggerDownload, window.echoExportImage et window.echoSendToCodex."""
         norm_lang = normalize_lang(lang)
         check_svg = EchoRichUI.get_icon("Check", size=16, color="#4ade80")
         hint_save_j = std_json.dumps(
@@ -785,6 +785,56 @@ class EchoUI(EchoRichUI):
                     resolve(false);
                 }}
             }});
+        }};
+
+        window.echoSendToCodex = function(opts) {{
+            if (!opts) return false;
+            const btnEl = opts.btnEl || null;
+            const reqId = 'cdx_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+            if (!(window.parent && window.parent !== window)) {{
+                if (btnEl) btnEl.disabled = false;
+                return false;
+            }}
+            if (opts.error) {{
+                window.parent.postMessage({{ type: 'echo:save-to-codex', reqId: reqId, error: String(opts.error) }}, '*');
+                if (btnEl) btnEl.disabled = false;
+                return false;
+            }}
+            if (btnEl) btnEl.disabled = true;
+            let timer = null;
+            const cleanup = function() {{
+                window.removeEventListener('message', onResp);
+                if (timer) {{
+                    clearTimeout(timer);
+                    timer = null;
+                }}
+                if (btnEl) btnEl.disabled = false;
+            }};
+            function onResp(e) {{
+                if (e.source !== window.parent) return;
+                const d = e.data;
+                if (!d || d.reqId !== reqId) return;
+                if (d.type !== 'echo:codex-saved' && d.type !== 'echo:codex-error') return;
+                cleanup();
+                if (d.type === 'echo:codex-saved' && btnEl) {{
+                    if (opts.onSuccessHtml && opts.origHtml) {{
+                        btnEl.innerHTML = opts.onSuccessHtml;
+                        setTimeout(function() {{
+                            btnEl.innerHTML = opts.origHtml;
+                        }}, 1500);
+                    }}
+                }}
+            }}
+            timer = setTimeout(cleanup, 15000);
+            window.addEventListener('message', onResp);
+            window.parent.postMessage({{
+                type: 'echo:save-to-codex',
+                reqId: reqId,
+                filename: opts.filename || 'schema.png',
+                mimeType: opts.mimeType || 'image/png',
+                dataUrl: opts.dataUrl || ''
+            }}, '*');
+            return true;
         }};
         """
 
@@ -1733,80 +1783,99 @@ class EchoUI(EchoRichUI):
           }};
         }}
 
-        function dataUrlToBlob(dataUrl) {{
-          const parts = String(dataUrl || '').split(',');
-          const mimeMatch = parts[0] && parts[0].match(/:(.*?);/);
-          const mime = mimeMatch ? mimeMatch[1] : 'image/png';
-          const bin = atob(parts[1] || '');
-          const len = bin.length;
-          const u8 = new Uint8Array(len);
-          for (let i = 0; i < len; i++) {{
-            u8[i] = bin.charCodeAt(i);
+        function getFallbackCodexPayload() {{
+          const payloadEl = document.getElementById('visual-payload');
+          const b64 = payloadEl ? (payloadEl.textContent || '').trim() : '';
+          if (MOTEUR === 'svg' && b64) {{
+            return {{
+              dataUrl: 'data:image/svg+xml;base64,' + b64,
+              filename: 'schema_svg.svg',
+              mimeType: 'image/svg+xml'
+            }};
           }}
-          return new Blob([u8], {{ type: mime }});
+          if (MOTEUR === 'html' && b64) {{
+            return {{
+              dataUrl: 'data:text/html;base64,' + b64,
+              filename: 'widget_html.html',
+              mimeType: 'text/html'
+            }};
+          }}
+          return null;
+        }}
+
+        async function captureAreaPngDataUrl() {{
+          let bg = '#171717';
+          try {{
+            const cs = window.getComputedStyle(area);
+            if (cs && cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') {{
+              bg = cs.backgroundColor;
+            }} else if (document.body) {{
+              const bcs = window.getComputedStyle(document.body);
+              if (bcs && bcs.backgroundColor && bcs.backgroundColor !== 'rgba(0, 0, 0, 0)' && bcs.backgroundColor !== 'transparent') {{
+                bg = bcs.backgroundColor;
+              }}
+            }}
+          }} catch(e) {{}}
+
+          return await window.htmlToImage.toPng(area, {{
+            pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+            skipFonts: true,
+            backgroundColor: bg
+          }});
         }}
 
         async function exportCurrentView(mode, btnEl) {{
-          if (!window.htmlToImage || !window.htmlToImage.toPng || !area) return;
-          if (mode === 'codex' && btnEl) btnEl.disabled = true;
-          try {{
-            let bg = '#171717';
+          if (mode === 'codex') {{
+            const codexSuccessHtml = checkIcon + ' <span id="echo-iv-codex-label">' + lblCodexSent + '</span>';
+            const codexOrigHtml = codexIcon + ' <span id="echo-iv-codex-label">' + lblCodex + '</span>';
+            if (btnEl) btnEl.disabled = true;
             try {{
-              const cs = window.getComputedStyle(area);
-              if (cs && cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') {{
-                bg = cs.backgroundColor;
-              }} else if (document.body) {{
-                const bcs = window.getComputedStyle(document.body);
-                if (bcs && bcs.backgroundColor && bcs.backgroundColor !== 'rgba(0, 0, 0, 0)' && bcs.backgroundColor !== 'transparent') {{
-                  bg = bcs.backgroundColor;
-                }}
+              if (!window.htmlToImage || !window.htmlToImage.toPng || !area) {{
+                throw new Error('html-to-image unavailable');
               }}
-            }} catch(e) {{}}
-
-            const dataUrl = await window.htmlToImage.toPng(area, {{
-              pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
-              skipFonts: true,
-              backgroundColor: bg
-            }});
-
-            if (mode === 'codex') {{
-              const pngBlob = dataUrlToBlob(dataUrl);
-              const reqId = 'cdx_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
-              const filename = 'ECHO_' + (MOTEUR || 'VISUAL').toUpperCase() + '_' + Date.now() + '.png';
-              let timer = null;
-              const cleanup = function() {{
-                window.removeEventListener('message', onCodexResp);
-                if (timer) {{
-                  clearTimeout(timer);
-                  timer = null;
-                }}
-                if (btnEl) btnEl.disabled = false;
-              }};
-              function onCodexResp(e) {{
-                if (e.source !== window.parent) return;
-                const d = e.data;
-                if (!d || d.reqId !== reqId) return;
-                if (d.type !== 'echo:codex-saved' && d.type !== 'echo:codex-error') return;
-                cleanup();
-                if (d.type === 'echo:codex-saved' && btnCodex) {{
-                  btnCodex.innerHTML = checkIcon + ' <span id="echo-iv-codex-label">' + lblCodexSent + '</span>';
-                  setTimeout(function() {{
-                    if (btnCodex) {{
-                      btnCodex.innerHTML = codexIcon + ' <span id="echo-iv-codex-label">' + lblCodex + '</span>';
-                    }}
-                  }}, 1500);
-                }}
+              const dataUrl = await captureAreaPngDataUrl();
+              if (!dataUrl) {{
+                throw new Error('Empty PNG dataUrl');
               }}
-              timer = setTimeout(cleanup, 15000);
-              window.addEventListener('message', onCodexResp);
-              if (window.parent && window.parent !== window) {{
-                window.parent.postMessage({{ type: 'echo:save-to-codex', reqId: reqId, filename: filename, mimeType: 'image/png', blob: pngBlob }}, '*');
-              }} else {{
-                cleanup();
+              if (window.echoSendToCodex) {{
+                window.echoSendToCodex({{
+                  dataUrl: dataUrl,
+                  filename: 'schema_' + String(MOTEUR || 'visual').toLowerCase() + '.png',
+                  mimeType: 'image/png',
+                  btnEl: btnEl,
+                  onSuccessHtml: codexSuccessHtml,
+                  origHtml: codexOrigHtml
+                }});
+              }} else if (btnEl) {{
+                btnEl.disabled = false;
               }}
-              return;
+            }} catch(err) {{
+              console.error('Erreur exportCurrentView:', err);
+              const fb = getFallbackCodexPayload();
+              if (fb && window.echoSendToCodex) {{
+                window.echoSendToCodex({{
+                  dataUrl: fb.dataUrl,
+                  filename: fb.filename,
+                  mimeType: fb.mimeType,
+                  btnEl: btnEl,
+                  onSuccessHtml: codexSuccessHtml,
+                  origHtml: codexOrigHtml
+                }});
+              }} else if (window.echoSendToCodex) {{
+                window.echoSendToCodex({{
+                  error: (err && err.message) ? err.message : 'html-to-image unavailable',
+                  btnEl: btnEl
+                }});
+              }} else if (btnEl) {{
+                btnEl.disabled = false;
+              }}
             }}
+            return;
+          }}
 
+          if (!window.htmlToImage || !window.htmlToImage.toPng || !area) return;
+          try {{
+            const dataUrl = await captureAreaPngDataUrl();
             const tmpImg = new Image();
             tmpImg.onload = function() {{
               if (window.echoExportImage) {{
@@ -1820,7 +1889,6 @@ class EchoUI(EchoRichUI):
             }};
             tmpImg.src = dataUrl;
           }} catch(err) {{
-            if (mode === 'codex' && btnEl) btnEl.disabled = false;
             console.error('Erreur exportCurrentView:', err);
           }}
         }}
