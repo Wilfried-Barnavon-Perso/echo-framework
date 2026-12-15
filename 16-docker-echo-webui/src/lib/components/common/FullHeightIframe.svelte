@@ -6,10 +6,14 @@
 </script>
 
 <script lang="ts">
-	import { onDestroy, onMount, tick } from 'svelte';
+	import { getContext, onDestroy, onMount, tick } from 'svelte';
+	import { toast } from 'svelte-sonner';
 	import { chatId, config } from '$lib/stores';
-	import { getEchoToken } from '$lib/apis/echo';
+	import { getEchoToken, uploadEchoCodexFile } from '$lib/apis/echo';
+	import { requestEchoTabOpen } from '$lib/stores/echo';
 	import { injectCsp } from '$lib/utils/csp';
+
+	const i18n = getContext('i18n') as any;
 
 	// Props
 	export let src: string | null = null; // URL or raw HTML (auto-detected)
@@ -39,6 +43,7 @@
 	let registeredWindow: Window | null = null;
 	let activeEmbedChatId: string | null = null;
 	let loadSeq = 0;
+	let savingToCodex = false;
 
 	// Derived: build sandbox attribute from flags
 	$: sandbox =
@@ -240,6 +245,71 @@ window.Chart = parent.Chart; // Chart previously assigned on parent
 		}
 	}
 
+	async function handleSaveToCodex(data: {
+		reqId?: unknown;
+		filename?: unknown;
+		mimeType?: unknown;
+		blob?: unknown;
+	}) {
+		const reqId = data?.reqId ?? null;
+		if (savingToCodex) {
+			iframe?.contentWindow?.postMessage({ type: 'echo:codex-error', reqId, reason: 'busy' }, '*');
+			return;
+		}
+		const cid = activeEmbedChatId || $chatId || '';
+		const token = getEchoToken();
+		if (!cid || cid.startsWith('local:') || !token) {
+			toast.error(
+				$i18n?.t('echo.codeblock.save_chat_first') ??
+					"Veuillez d'abord enregistrer la conversation"
+			);
+			iframe?.contentWindow?.postMessage(
+				{ type: 'echo:codex-error', reqId, reason: 'no_chat' },
+				'*'
+			);
+			return;
+		}
+		const rawBlob = data?.blob;
+		if (!(rawBlob instanceof Blob) || rawBlob.size === 0 || rawBlob.size > 20 * 1024 * 1024) {
+			iframe?.contentWindow?.postMessage(
+				{ type: 'echo:codex-error', reqId, reason: 'invalid_blob' },
+				'*'
+			);
+			return;
+		}
+		const rawName = typeof data?.filename === 'string' ? data.filename.trim() : '';
+		const baseName = rawName
+			.replace(/^.*[\\/]/, '')
+			.replace(/[^A-Za-z0-9._-]/g, '_')
+			.slice(0, 120);
+		const safeFilename = /\.(png|svg|html|json|md|txt)$/i.test(baseName)
+			? baseName
+			: `ECHO_VISUAL_${Date.now()}.png`;
+		const safeMime =
+			typeof data?.mimeType === 'string' && data.mimeType.trim()
+				? data.mimeType.trim()
+				: rawBlob.type || 'image/png';
+
+		savingToCodex = true;
+		try {
+			const file = new File([rawBlob], safeFilename, { type: safeMime });
+			const res = await uploadEchoCodexFile(token, cid, 'main', file, '');
+			const savedPath = res?.path || safeFilename;
+			requestEchoTabOpen(cid, 'echo-codex', {
+				workspace: 'main',
+				file: savedPath
+			});
+			iframe?.contentWindow?.postMessage({ type: 'echo:codex-saved', reqId, path: savedPath }, '*');
+		} catch (err: any) {
+			toast.error(
+				err?.message || $i18n?.t('echo.codeblock.send_to_codex_error') || 'Codex upload failed'
+			);
+			iframe?.contentWindow?.postMessage({ type: 'echo:codex-error', reqId }, '*');
+		} finally {
+			savingToCodex = false;
+		}
+	}
+
 	function onMessage(e: MessageEvent) {
 		if (!iframe || e.source !== iframe.contentWindow) return;
 
@@ -267,6 +337,11 @@ window.Chart = parent.Chart; // Chart previously assigned on parent
 		// Fetch session-scoped binary embed asset and relay as Blob
 		if (data?.type === 'echo:fetch-asset') {
 			void handleFetchAsset(data);
+		}
+
+		// Save visual export (PNG/file Blob) into Codex main workspace
+		if (data?.type === 'echo:save-to-codex') {
+			void handleSaveToCodex(data);
 		}
 	}
 

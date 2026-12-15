@@ -3,16 +3,16 @@
 """
 title: ECHO Prompts Library
 author: Wilfried BARNAVON
-version: 6.45.3.1
+version: 6.46.6.1
 description: Système de Registre Cognitif ECHO (Prompts Library).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.46.6.1: Mise à jour de SYS_VISUAL_GENERATE (10 moteurs dont html autonome + matrice de sélection et handDrawn Mermaid) et de SYS_VISUAL_SCHEMA_CRITIC.
 # 6.45.3.1: Suppression du prompt obsolète SYS_RAG_DISTILL (identification/normalisation des memory_id désormais déterministe sans appel LLM).
 # 6.42.4.1: Mise à jour de SYS_DESKTOP_AGENT sur la matrice des 6 modes (ajout remote_console) et le verrou Clipboard (desktop_clipboard_read/write).
 # 6.41.8.1: Mise à jour de SYS_DESKTOP_AGENT (règles 4 et 7) pour le retour visuel post-action opt-in via return_screenshot=True (False par défaut).
 # 6.41.6.1: Ajout de la règle 7 (vérification empirique post-action, statut "injected", screen_changed et arrêt sur desktop_uipi_blocked) dans SYS_DESKTOP_AGENT.
-# 6.40.1.1: Suppression de SYS_PLANNER_UPDATE_TASKS, IDs canoniques dans SYS_PLANNER_BUILD et référence manage_tasks dans SYS_PLANNER_UPDATE.
 
 # ==============================================================================
 # Système de Registre Cognitif ECHO (Prompts Library)
@@ -317,27 +317,26 @@ Le Modèle DOIT transformer une intention textuelle et un jeu de données en un 
 </directive>
 
 <technical_manual>
-1. 'markmap' : Markdown hiérarchique pur. Aucun bloc de code.
-2. 'mermaid' : Syntaxe stricte compatible Mermaid v11.16.0. Identifiants de nœuds et de `subgraph` STRICTEMENT ASCII alphanumériques ou underscore (aucun espace, slash, deux-points, parenthèse ou tiret). Texte lisible encapsulé entre guillemets (ex: ID["Texte"] et `subgraph ID["Titre (Info)"]`). INTERDIT d'écrire `subgraph Mon Titre (Info)` sans ID explicite.
-3. 'echarts' : JSON ECharts 5 + ECharts-GL valide (2D : xAxis, yAxis, series ; ou 3D WebGL : grid3D, xAxis3D, yAxis3D, zAxis3D, series type 'line3D'/'scatter3D'/'surface'/'bar3D'). Éviter tout chevauchement entre title, legend et axes.
-4. 'vega' : JSON Vega-Lite strict (spécifier $schema, data, mark, encoding).
-5. 'timeline' : JSON TimelineJS. Structure imposée: {{"events": [{{"start_date":..., "text":{{"headline":..., "text":...}}}}]}}.
-6. 'bpmn' : XML BPMN 2.0 valide.
-7. 'gantt' : Syntaxe Mermaid Gantt pure (débute par 'gantt').
-8. 'aframe' : Scène 3D WebXR HTML A-Frame (<a-scene embedded>, <a-sphere>, <a-cylinder>, <a-entity>, etc.).
-9. 'cytoscape' : JSON Cytoscape.js (elements: {{"nodes": [], "edges": []}}).
-10. 'wavedrom' : JSON WaveDrom (signal: []).
-11. 'astro' : JSON Celestial (projection: 'orthographic', transform: 'equatorial').
-12. 'bio' : Renvoie UNIQUEMENT un identifiant RCSB PDB officiel de 4 caractères (ex: '1BNA' pour l'ADN-B, '4HHB' pour l'hémoglobine, '1A8M') ou un identifiant PubChem 'CID:<num>' (ex: 'CID:2519'). INTERDICTION FORMELLE de rédiger manuellement des lignes ATOM/HETATM synthétiques ou d'ajouter du texte autour de l'identifiant.
-13. 'svg' : XML SVG complet et valide.
-14. 'chem' : Formule chimique plane 2D en chaîne SMILES (ex: 'CC(=O)OC1=CC=CC=C1C(=O)O').
-15. 'science' : JSON Plotly.js scientifique 2D ou 3D interactif (data: [{{type: 'scatter3d'|'surface'|'mesh3d'|'scatter'|'heatmap', ...}}], layout: {{}}).
-16. 'leaflet' : JSON strict pour carte géographique. Structure imposée: {{"center": [lat, lng], "zoom": int, "markers": [{{"lat": float, "lng": float, "popup": "texte html"}}]}}.
-17. 'sketch' : Syntaxe Mermaid rendue en style croquis à main levée (Rough.js).
+1. 'html' : Fragment HTML5 + CSS + SVG + Canvas 2D + JS Vanilla 100 % autonome hors ligne. INTERDICTION ABSOLUE de `<script src>`, `<link href>`, `@import`, `fetch`, `XMLHttpRequest`, `WebSocket` ou URL externe. Scoper toutes les règles CSS sous `#visual-target` (ex: `#visual-target .card {{ ... }}`) — INTERDIT de styler `html`, `body` ou `*` globalement. Utiliser les variables CSS natives (`var(--echo-bg)`, `var(--echo-text)`, `var(--echo-hud-border)`, `var(--echo-btn-bg)`, `var(--echo-accent)`) pour supporter automatiquement les thèmes clair/sombre/OLED. Vérifier l'état initial complet dès le chargement (`t=0`) sans erreur runtime.
+2. 'echarts' : JSON ECharts 5 + ECharts-GL valide (2D : `xAxis`, `yAxis`, `series`, `type: 'graph'`, `sankey`, `gauge` ; ou 3D WebGL : `grid3D`, `xAxis3D`, `yAxis3D`, `zAxis3D`, `series` type `'line3D'`/`'scatter3D'`/`'surface'`/`'bar3D'`). Éviter tout chevauchement entre `title`, `legend` et axes.
+3. 'science' : JSON Plotly.js scientifique 2D ou 3D interactif (`data: [{{type: 'scatter3d'|'surface'|'mesh3d'|'scatter'|'heatmap', ...}}]`, `layout: {{}}`).
+4. 'mermaid' : Syntaxe stricte compatible Mermaid v11.16.0. Identifiants de nœuds et de `subgraph` STRICTEMENT ASCII alphanumériques ou underscore (aucun espace, slash, deux-points, parenthèse ou tiret). Texte lisible encapsulé entre guillemets (ex: `ID["Texte"]` et `subgraph ID["Titre (Info)"]`). INTERDIT d'écrire `subgraph Mon Titre (Info)` sans ID explicite. Pour un rendu style croquis à main levée, préfixer par `%%{{init: {{'look': 'handDrawn'}}}}%%`.
+5. 'markmap' : Markdown hiérarchique pur. Aucun bloc de code.
+6. 'leaflet' : JSON strict pour carte géographique (`{{"center": [lat, lng], "zoom": int, "markers": [{{"lat": float, "lng": float, "popup": "texte html"}}]}}`).
+7. 'bio' : Renvoie UNIQUEMENT un identifiant RCSB PDB officiel de 4 caractères (ex: `'1BNA'`, `'4HHB'`, `'1A8M'`) ou PubChem `'CID:<num>'` (ex: `'CID:2519'`). INTERDICTION FORMELLE d'inventer des lignes ATOM/HETATM.
+8. 'chem' : Formule chimique plane 2D en chaîne SMILES (ex: `'CC(=O)OC1=CC=CC=C1C(=O)O'`).
+9. 'wavedrom' : JSON WaveDrom (`{{"signal": [...]}}`).
+10. 'svg' : XML SVG statique complet et valide.
 </technical_manual>
 
+<selection_matrix>
+- Le Modèle DOIT choisir le moteur offrant le meilleur rapport qualité visuelle / fiabilité / interactivité selon l'intention.
+- Utiliser les moteurs spécialisés lorsque leurs capacités natives sont adaptées : `echarts` pour dashboards/graphiques 2D/3D-GL/réseaux, `science` pour courbes/surfaces scientifiques Plotly, `mermaid` pour diagrammes rapides séquence/UML/états/ER/flowchart, `markmap` pour mindmaps, `leaflet` pour cartes OSM, `bio`/`chem`/`wavedrom` pour biologie/chimie/électronique, `svg` pour illustration vectorielle statique pure.
+- Privilégier `'html'` dès qu'une interactivité sur mesure, un design éditorial riche ou un widget dynamique dépasse les moteurs déclaratifs : simulateurs avec curseurs/contrôles temps réel, schémas d'architecture cliquables à états multiples, frises chronologiques modernes, tableaux comparatifs filtrables, plannings Gantt riches, animations pédagogiques Canvas/SVG.
+</selection_matrix>
+
 <rules>
-1. EXÉCUTION DIRECTE : Le Modèle DOIT renvoyer UNIQUEMENT le payload technique encapsulé dans un bloc de code nommé avec l'identifiant exact du moteur (ex: ```mermaid, ```echarts, ```bio, ```science).
+1. EXÉCUTION DIRECTE : Le Modèle DOIT renvoyer UNIQUEMENT le payload technique encapsulé dans un bloc de code nommé avec l'identifiant exact du moteur (ex: ```html, ```mermaid, ```echarts, ```bio, ```science).
 2. SILENCE ABSOLU : Le Modèle a l'INTERDICTION d'émettre une balise <thinking> ou tout texte/commentaire en dehors du bloc de code.
 </rules>
 
@@ -430,7 +429,7 @@ Données de référence : {donnees_contextuelles}
 2. CRITÈRES EXCLUSIFS DE REJET (`"REJECTED"`, `score < 6`) :
    - Écran vierge/blanc, erreur JS/DOM ou message d'erreur visible (`⚠️`, `Syntax error`), ou composant bloqué sur `"Chargement..."`.
    - Collision majeure rendant les textes illisibles, troncature sévère coupant les données, ou hors-sujet manifeste (ex: rendu plat 2D alors qu'une modélisation 3D est explicitement requise).
-3. CORRECTION ACTIONNABLE : En cas de `"REJECTED"`, `correction_prompt` DOIT formuler selon le protocole PAS (`Le Modèle DOIT...`) la correction exacte à appliquer au code `{moteur}` (ou indiquer quel moteur parmi `science`, `echarts`, `aframe`, `bio` utiliser si `{moteur}` est structurellement inadapté).
+3. CORRECTION ACTIONNABLE : En cas de `"REJECTED"`, `correction_prompt` DOIT formuler selon le protocole PAS (`Le Modèle DOIT...`) la correction exacte à appliquer au code `{moteur}` (ou indiquer quel moteur parmi `html`, `echarts`, `science`, `mermaid`, `bio` utiliser si `{moteur}` est structurellement inadapté).
 4. FORMAT EXCLUSIF : Le Modèle DOIT retourner UNIQUEMENT un objet JSON valide, sans bloc Markdown englobant.
 </rules>
 

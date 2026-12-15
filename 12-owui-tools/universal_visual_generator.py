@@ -3,22 +3,27 @@
 """
 title: ECHO Visual Engine
 author: Wilfried BARNAVON
-version: 6.38.1.1
+version: 6.46.6.1
 description: Composant système interne : ECHO Visual Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.46.6.1: Ajout du moteur html et rationalisation à 10 moteurs dans generate_rich_visualization ; sécurisation de _extract_fenced_block face aux triples backticks internes.
 # 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 # 6.37.0.1: Internationalisation i18n (echo_i18n) des statuts, viewers HTML EchoUI et libellés galerie.
 # 6.33.1.1: Migration de _run_visual_critic et generate_rich_visualization (génération, réparation JSON, critique) vers ECHO_THINKING_TOOL_SPECIALIST.
 # 6.31.0.1: Normalisation wrap_tool_output et error_code sur generate_rich_visualization et generate_image.
-# 6.24.1.1: Gardes headless_forbidden, missing_chat_id et invalid_arguments normalisées via wrap_tool_output dans close_image_session.
 # MOTEURS INTÉGRÉS ET DATAFLOWS :
-# - mermaid (v11) : Syntaxe Mermaid pure
-# - echarts (v5) : JSON ECharts strict
+# - html : Widget/schéma/simulateur interactif HTML5/CSS/SVG/Canvas/JS autonome hors ligne
+# - echarts (v5 + echarts-gl v2) : JSON ECharts strict (2D & 3D WebGL)
+# - science (Plotly.js) : JSON Plotly scientifique 2D/3D
+# - mermaid (v11) : Syntaxe Mermaid pure (incluant look handDrawn & gantt)
 # - markmap (v0.17) : Markdown hiérarchique
 # - leaflet (v1.9) : JSON {"center": [lat,lng], "zoom": int, "markers": [{"lat": float, "lng": float, "popup": "html"}]}
-# - vega (v5), cytoscape, wavedrom, timeline, aframe, etc.
+# - bio (3Dmol) : Identifiant RCSB PDB (4 caractères) ou PubChem CID:<num>
+# - chem (SmilesDrawer) : Chaîne SMILES 2D
+# - wavedrom : JSON WaveDrom {"signal": [...]}
+# - svg : XML SVG statique valide
 
 import asyncio
 import sys
@@ -97,6 +102,9 @@ class Tools:
   def _extract_fenced_block(text: str) -> Tuple[str, str]:
     """Extrait (fence_lang, payload) depuis un bloc Markdown ```lang ... ``` avec fallback texte brut."""
     clean = (text or "").strip()
+    full_match = re.match(r"^```([a-zA-Z0-9_-]+)?[ \t]*\r?\n([\s\S]*)\r?\n```[ \t]*$", clean)
+    if full_match:
+      return (full_match.group(1) or "").strip().lower(), full_match.group(2).strip()
     match = re.search(r"```([a-zA-Z0-9_-]+)?[ \t]*\r?\n([\s\S]*?)```", clean)
     if match:
       return (match.group(1) or "").strip().lower(), match.group(2).strip()
@@ -184,13 +192,13 @@ class Tools:
     intention: str,
     donnees_contextuelles: str,
     # [MAINTENANCE_AI] Avertissement: Toujours mettre à jour ce Literal lors de l'ajout/suppression d'un moteur de rendu.
-    moteur: Optional[Literal["markmap", "mermaid", "sketch", "echarts", "vega", "timeline", "bpmn", "gantt", "aframe", "svg", "cytoscape", "wavedrom", "chem", "science", "bio", "astro", "leaflet"]] = None,
+    moteur: Optional[Literal["html", "echarts", "science", "mermaid", "markmap", "leaflet", "bio", "chem", "wavedrom", "svg"]] = None,
     __user__: dict = {},
     __metadata__: dict = {},
     __event_emitter__: Any = None,
     __event_call__: Any = None
   ) -> Union[dict, Tuple[HTMLResponse, dict]]:
-    """Génère une visualisation interactive (mermaid, markmap, echarts 2D/3D-GL, vega, science=Plotly 2D/3D, bio=3Dmol PDB/CID, chem=SMILES 2D, aframe=3D WebXR, cytoscape, leaflet, timeline, gantt, bpmn, wavedrom, astro, sketch, svg ; laisser moteur=None en cas de doute)."""
+    """Génère une visualisation interactive (html=HTML/CSS/SVG/Canvas/JS interactif autonome, echarts 2D/3D-GL, science=Plotly 2D/3D, mermaid, markmap, leaflet, bio=3Dmol PDB/CID, chem=SMILES 2D, wavedrom, svg ; laisser moteur=None en cas de doute)."""
     events = EchoEvents(__event_emitter__, __event_call__)
     user_id = __user__.get("id", "system") if __user__ else "system"
     chat_id = __metadata__.get("chat_id") if __metadata__ else None
@@ -213,12 +221,8 @@ class Tools:
 
     await events.status(echo_i18n.t("echo.tool.visual.orchestrating", lang, engine=moteur or "Auto"))
 
-    moteurs_json = ["echarts", "vega", "timeline", "cytoscape", "wavedrom", "science", "astro", "leaflet"]
-    all_engines = [
-        "bio", "svg", "chem", "science", "astro", "aframe", "cytoscape",
-        "wavedrom", "timeline", "bpmn", "echarts", "vega", "markmap",
-        "gantt", "sketch", "leaflet", "mermaid",
-    ]
+    moteurs_json = ["echarts", "wavedrom", "science", "leaflet"]
+    all_engines = ["html", "bio", "svg", "chem", "science", "wavedrom", "echarts", "markmap", "leaflet", "mermaid"]
 
     contents: List[Dict[str, Any]] = [
         {"role": "user", "parts": [{"text": f"INTENTION : {intention}\nDONNÉES : {donnees_contextuelles}"}]}

@@ -1,11 +1,11 @@
 ---
 domain_id: visual_and_system_metrics
-version: 6.46.2.1
-updated_at: 2026-12-14
+version: 6.46.6.1
+updated_at: 2026-12-15
 name: Moteur de Rendu Visuel Interactif (ECHO Visual), Génération d'Images & Jauge de Contexte
-description: "Génération et retouche d'images (generate_image, close_image_session), visualisations et schémas interactifs (generate_rich_visualization : 17 moteurs 2D/3D) et surveillance de la charge du contexte (get_context_load)."
+description: "Génération et retouche d'images (generate_image, close_image_session), visualisations et schémas interactifs (generate_rich_visualization : 10 moteurs 2D/3D & HTML/JS interactif) et surveillance de la charge du contexte (get_context_load)."
 tools: [generate_rich_visualization, generate_image, close_image_session, get_context_load]
-keywords: [image, photo, illustration, drawing, dessin, generer_image, edit_image, retouche, aspect_ratio, dlg_img, generated, visualization, visualisation, diagram, chart, schema, 3d, graph, graphique, echarts, mermaid, mindmap, markmap, leaflet, timeline, gantt, cytoscape, science, bio, chem, aframe, context, contexte, tokens, context_load, compact, compacter, compaction]
+keywords: [image, photo, illustration, drawing, dessin, generer_image, edit_image, retouche, aspect_ratio, dlg_img, generated, visualization, visualisation, diagram, chart, schema, 3d, graph, graphique, html, widget, interactif, canvas, simulateur, echarts, mermaid, mindmap, markmap, leaflet, science, bio, chem, wavedrom, svg, context, contexte, tokens, context_load, compact, compacter, compaction]
 ---
 
 # MANUEL OPÉRATIONNEL : MOTEUR VISUEL, IMAGERIE & JAUGE DE CONTEXTE (`visual_and_system_metrics`)
@@ -15,22 +15,23 @@ keywords: [image, photo, illustration, drawing, dessin, generer_image, edit_imag
 - **Arbitrage Cartes & Applications** :
   - **`search_maps`** (`web_search_and_browsing`) : Pour localiser des lieux réels, adresses, horaires ou itinéraires vérifiés.
   - **`generate_rich_visualization(moteur="leaflet")`** : Pour tracer une carte géographique à partir de coordonnées GPS déjà connues.
-  - **`code_executor` + `echo_monitor`** (`code_and_files`) : Pour déployer une application web interactive complète (formulaires, état persistant, WebSocket) dans l'onglet **`Applications`**.
+  - **`generate_rich_visualization(moteur="html")`** : Pour afficher des widgets, simulateurs, schémas interactifs, frises, plannings Gantt ou tableaux dynamiques **inline** 100 % client-side sans réseau dans le fil du message.
+  - **`code_executor` + `echo_monitor`** (`code_and_files`) : Pour déployer une application web complète nécessitant backend Python/Node, dépendances externes, WebSocket ou accès fichiers Codex dans l'onglet **`Applications`**.
 - **Interdiction de Redondance Markdown** : Lorsque `generate_rich_visualization` réussit (`"status": "success"`), il est **ABSOLUMENT INTERDIT** de reproduire le diagramme, graphique ou schéma en Markdown dans la réponse (aucun bloc ```` ```mermaid ````, ```` ```svg ````, code source ou schéma ASCII redondant). L'Iframe interactive porte déjà le rendu ; Le Modèle DOIT se limiter à un bref commentaire ou légende.
 - **Spécifications des Paramètres** :
   - `intention` (`str`, requis) : Objectif précis du rendu visuel attendu (ex: `"Comparer l'évolution trimestrielle du CA et de la marge sous forme de graphique mixte barres/lignes"`).
-  - `donnees_contextuelles` (`str`, requis) : **Intégralité des données métier brutes** (chiffres, séries, nœuds, relations, coordonnées, chronologie, code PDB/CID ou SMILES) nécessaires à la construction du visuel. Le générateur interne n'ayant pas accès à l'historique de la conversation, aucune donnée ne doit être sous-entendue. Il est ABSOLUMENT INTERDIT d'y écrire le code technique du moteur (SVG/HTML/JSON) : Le Modèle DOIT fournir uniquement les données et relations structurées.
-  - `moteur` (`Optional[str]`, défaut `None` — **Le Modèle DOIT laisser `None` en cas d'hésitation** pour déléguer le choix optimal, ou cibler l'un des 17 moteurs selon le besoin) :
+  - `donnees_contextuelles` (`str`, requis) : **Intégralité des données métier brutes** (chiffres, séries, nœuds, relations, coordonnées, chronologie, code PDB/CID ou SMILES) nécessaires à la construction du visuel. Pour `moteur="html"`, Le Modèle DOIT fournir les données, paramètres et comportements souhaités sans rédiger le code HTML/JS (le générateur interne le produit). Le générateur interne n'ayant pas accès à l'historique de la conversation, aucune donnée ne doit être sous-entendue. Il est ABSOLUMENT INTERDIT d'y écrire le code technique du moteur (SVG/HTML/JSON) : Le Modèle DOIT fournir uniquement les données et relations structurées.
+  - `moteur` (`Optional[str]`, défaut `None` — **Le Modèle DOIT laisser `None` en cas d'hésitation** pour déléguer le choix optimal, ou cibler l'un des 10 moteurs selon le besoin) :
+    - **Widgets & Visualisations Sur Mesure** :
+      - `"html"` : Widgets, simulateurs temps réel, schémas d'architecture cliquables, frises chronologiques modernes, plannings Gantt riches, tableaux filtrables et animations pédagogiques Canvas/SVG en HTML5/CSS/JS autonome hors ligne.
     - **Biologie & Chimie Moléculaire** :
       - `"bio"` : Structure macromoléculaire 3D officielle — **CONTRAINTE CRITIQUE** : `donnees_contextuelles` **DOIT** fournir un code officiel **RCSB PDB à 4 caractères** (ex. `4HHB`, `1BNA`) ou **PubChem `CID:<num>`** (ex. `CID:2519`) ; il est **ABSOLUMENT INTERDIT** d'inventer des coordonnées atomiques.
       - `"chem"` : Formule chimique topologique 2D plane (fournir la chaîne SMILES dans `donnees_contextuelles`).
-    - **Mathématiques, Sciences & Scènes 3D** :
-      - `"science"` : Graphiques scientifiques, courbes paramétriques 2D/3D, surfaces 3D et distributions.
-      - `"echarts"` : Tableaux de bord statistiques 2D (barres, lignes, radar, sankey, jauge) et graphiques 3D.
-      - `"aframe"` : Scène géométrique 3D spatiale interactive (volumes, maquettes et primitives 3D dans l'espace).
-      - `"astro"` : Carte de la voûte céleste et constellations.
-    - **Diagrammes, Réseaux, Temps & Cartes** :
-      - `"mermaid"` (organigrammes, séquences, états, classes, ER), `"sketch"` (diagramme style croquis à main levée), `"markmap"` (carte mentale hiérarchique), `"bpmn"` (processus BPMN 2.0), `"gantt"` (planning Gantt), `"cytoscape"` (graphe de réseau relationnel), `"timeline"` (frise chronologique), `"vega"` (graphique déclaratif Vega-Lite), `"wavedrom"` (chronogramme de signaux numériques), `"leaflet"` (carte géographique avec marqueurs GPS connus), `"svg"` (schéma ou illustration vectorielle 2D sur mesure).
+    - **Mathématiques & Sciences** :
+      - `"science"` : Graphiques scientifiques, courbes paramétriques 2D/3D, surfaces 3D et distributions (Plotly).
+      - `"echarts"` : Tableaux de bord statistiques 2D (barres, lignes, radar, sankey, jauge, graphes de réseau) et graphiques 3D WebGL (ECharts-GL).
+    - **Diagrammes, Temps & Cartes** :
+      - `"mermaid"` (organigrammes, séquences, états, classes, ER, incluant croquis `handDrawn` et Gantt), `"markmap"` (carte mentale hiérarchique), `"wavedrom"` (chronogramme de signaux numériques), `"leaflet"` (carte géographique avec marqueurs GPS connus), `"svg"` (schéma ou illustration vectorielle 2D statique sur mesure).
 
 ---
 

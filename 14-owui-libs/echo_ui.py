@@ -3,16 +3,16 @@
 """
 title: ECHO UI Rendering Engine
 author: Wilfried BARNAVON
-version: 6.43.14.1
+version: 6.47.0.1
 description: Composant système interne : ECHO UI Rendering Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.47.0.1: Ajout du bouton Envoyer au Codex (main) dans build_rich_view_html (export PNG via dataUrlToBlob + postMessage echo:save-to-codex) et icône Codex.
+# 6.46.6.1: Support du paramètre optionnel csp dans _get_boilerplate (injection <meta http-equiv="Content-Security-Policy"> en tête de <head>) et écouteur securitypolicyviolation dans build_rich_view_html.
 # 6.43.14.1: Remontée top-level des imports urllib.parse.quote et VisualEngine.
 # 6.37.0.1: Internationalisation echo_i18n des viewers HTML/JS et JS d'impression.
 # 6.29.1.1: Paramétrage dynamique de tenant_id (None par défaut) dans deploy_context_gauge.
-# 6.21.8.1: Neutralisation @media print de .w-0, max-width, min-width et content-visibility/contain dans get_print_isolation_js.
-# 6.20.3.1: Suppression des helpers JS morts get_custom_modals_js et get_sanitize_html_js.
 
 
 import sys
@@ -59,7 +59,8 @@ class EchoRichUI:
         "Cpu": "<rect x='4' y='4' width='16' height='16' rx='2' ry='2'/><rect x='9' y='9' width='6' height='6'/><line x1='9' y1='1' x2='9' y2='4'/><line x1='15' y1='1' x2='15' y2='4'/><line x1='9' y1='20' x2='9' y2='23'/><line x1='15' y1='20' x2='15' y2='23'/><line x1='20' y1='9' x2='23' y2='9'/><line x1='20' y1='14' x2='23' y2='14'/><line x1='1' y1='9' x2='4' y2='9'/><line x1='1' y1='14' x2='4' y2='14'/>",
         "Shrink": "<path d='M4 14h6v6m10-10h-6V4m0 6 7-7M3 21l7-7'/>",
         "Lock": "<rect x='3' y='11' width='18' height='11' rx='2' ry='2'/><path d='M7 11V7a5 5 0 0 1 10 0v4'/>",
-        "Unlock": "<rect x='3' y='11' width='18' height='11' rx='2' ry='2'/><path d='M7 11V7a5 5 0 0 1 9.9-1'/>"
+        "Unlock": "<rect x='3' y='11' width='18' height='11' rx='2' ry='2'/><path d='M7 11V7a5 5 0 0 1 9.9-1'/>",
+        "Codex": "<path d='M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z'/><path d='M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z'/>"
     }
 
     @staticmethod
@@ -74,9 +75,20 @@ class EchoRichUI:
         content: str,
         title: str = "ECHO Visual",
         lang: Optional[str] = None,
+        csp: Optional[str] = None,
     ) -> str:
         """Encapsulation HTML standard avec détection de thème hybride (Open WebUI Native)."""
         norm_lang = normalize_lang(lang)
+        csp_meta = ""
+        if csp and str(csp).strip():
+            safe_csp = (
+                str(csp)
+                .replace("&", "&amp;")
+                .replace('"', "&quot;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+            )
+            csp_meta = f'\n      <meta http-equiv="Content-Security-Policy" content="{safe_csp}">'
         max_icon_j = std_json.dumps(EchoRichUI.get_icon("Maximize", size=14)).decode("utf-8")
         shrink_icon_j = std_json.dumps(EchoRichUI.get_icon("Shrink", size=14)).decode("utf-8")
         lbl_exit_j = std_json.dumps(t("echo.lib.ui.exit_fullscreen", norm_lang)).decode("utf-8")
@@ -91,7 +103,7 @@ class EchoRichUI:
     <!DOCTYPE html>
     <html lang="{norm_lang}" class="dark">
     <head>
-      <meta charset="UTF-8">
+      <meta charset="UTF-8">{csp_meta}
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
       <title>{title}</title>
       <style>
@@ -1498,6 +1510,8 @@ class EchoUI(EchoRichUI):
         safe_moteur = (moteur or "mermaid").upper()
         copy_icon = cls.get_icon("Copy", size=15)
         export_icon = cls.get_icon("Export", size=15)
+        codex_icon = cls.get_icon("Codex", size=15)
+        check_icon = cls.get_icon("Check", size=15)
         max_icon = cls.get_icon("Maximize", size=14)
         lock_icon = cls.get_icon("Lock", size=14)
         unlock_icon = cls.get_icon("Unlock", size=14)
@@ -1505,6 +1519,8 @@ class EchoUI(EchoRichUI):
         moteur_j = std_json.dumps(moteur or "visual").decode("utf-8")
         lock_icon_j = std_json.dumps(lock_icon).decode("utf-8")
         unlock_icon_j = std_json.dumps(unlock_icon).decode("utf-8")
+        codex_icon_j = std_json.dumps(codex_icon).decode("utf-8")
+        check_icon_j = std_json.dumps(check_icon).decode("utf-8")
 
         def _esc(val: str) -> str:
             return (
@@ -1523,6 +1539,10 @@ class EchoUI(EchoRichUI):
         lbl_copy = _esc(t("echo.lib.ui.copy", norm_lang))
         title_export_view = _esc(t("echo.lib.ui.export_view_title", norm_lang))
         lbl_export = _esc(t("echo.lib.ui.export", norm_lang))
+        lbl_codex = _esc(t("echo.lib.ui.send_to_codex", norm_lang))
+        title_codex = _esc(t("echo.lib.ui.send_to_codex_title", norm_lang))
+        lbl_codex_j = std_json.dumps(t("echo.lib.ui.send_to_codex", norm_lang)).decode("utf-8")
+        lbl_codex_sent_j = std_json.dumps(t("echo.lib.ui.sent_to_codex", norm_lang)).decode("utf-8")
         title_locked_shield = _esc(t("echo.lib.ui.interaction_locked_title", norm_lang))
         lbl_interactive_j = std_json.dumps(
             t("echo.lib.ui.interactive", norm_lang)
@@ -1601,6 +1621,9 @@ class EchoUI(EchoRichUI):
           <button id="echo-iv-btn-export" class="echo-iv-btn" title="{title_export_view}">
             {export_icon} <span>{lbl_export}</span>
           </button>
+          <button id="echo-iv-btn-codex" class="echo-iv-btn" title="{title_codex}">
+            {codex_icon} <span id="echo-iv-codex-label">{lbl_codex}</span>
+          </button>
         </div>
       </div>
       <div id="canvas-area" style="padding:0; display:block; position:relative;">
@@ -1628,6 +1651,7 @@ class EchoUI(EchoRichUI):
         }};
         window.addEventListener('error', (e) => recordErr(e.message || e.error));
         window.addEventListener('unhandledrejection', (e) => recordErr(e.reason));
+        window.addEventListener('securitypolicyviolation', (e) => recordErr('CSP blocked: ' + (e.violatedDirective || '') + ' ' + (e.blockedURI || '')));
       }})();
 
       {media_export_js}
@@ -1641,9 +1665,14 @@ class EchoUI(EchoRichUI):
         const fitLabel = document.getElementById('echo-iv-fit-label');
         const btnCopy = document.getElementById('echo-iv-btn-copy');
         const btnExport = document.getElementById('echo-iv-btn-export');
+        const btnCodex = document.getElementById('echo-iv-btn-codex');
         const MOTEUR = {moteur_j};
         const lockIcon = {lock_icon_j};
         const unlockIcon = {unlock_icon_j};
+        const codexIcon = {codex_icon_j};
+        const checkIcon = {check_icon_j};
+        const lblCodex = {lbl_codex_j};
+        const lblCodexSent = {lbl_codex_sent_j};
 
         let interactiveMode = false;
         function setInteractiveMode(enabled) {{
@@ -1704,8 +1733,22 @@ class EchoUI(EchoRichUI):
           }};
         }}
 
+        function dataUrlToBlob(dataUrl) {{
+          const parts = String(dataUrl || '').split(',');
+          const mimeMatch = parts[0] && parts[0].match(/:(.*?);/);
+          const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+          const bin = atob(parts[1] || '');
+          const len = bin.length;
+          const u8 = new Uint8Array(len);
+          for (let i = 0; i < len; i++) {{
+            u8[i] = bin.charCodeAt(i);
+          }}
+          return new Blob([u8], {{ type: mime }});
+        }}
+
         async function exportCurrentView(mode, btnEl) {{
           if (!window.htmlToImage || !window.htmlToImage.toPng || !area) return;
+          if (mode === 'codex' && btnEl) btnEl.disabled = true;
           try {{
             let bg = '#171717';
             try {{
@@ -1726,6 +1769,44 @@ class EchoUI(EchoRichUI):
               backgroundColor: bg
             }});
 
+            if (mode === 'codex') {{
+              const pngBlob = dataUrlToBlob(dataUrl);
+              const reqId = 'cdx_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+              const filename = 'ECHO_' + (MOTEUR || 'VISUAL').toUpperCase() + '_' + Date.now() + '.png';
+              let timer = null;
+              const cleanup = function() {{
+                window.removeEventListener('message', onCodexResp);
+                if (timer) {{
+                  clearTimeout(timer);
+                  timer = null;
+                }}
+                if (btnEl) btnEl.disabled = false;
+              }};
+              function onCodexResp(e) {{
+                if (e.source !== window.parent) return;
+                const d = e.data;
+                if (!d || d.reqId !== reqId) return;
+                if (d.type !== 'echo:codex-saved' && d.type !== 'echo:codex-error') return;
+                cleanup();
+                if (d.type === 'echo:codex-saved' && btnCodex) {{
+                  btnCodex.innerHTML = checkIcon + ' <span id="echo-iv-codex-label">' + lblCodexSent + '</span>';
+                  setTimeout(function() {{
+                    if (btnCodex) {{
+                      btnCodex.innerHTML = codexIcon + ' <span id="echo-iv-codex-label">' + lblCodex + '</span>';
+                    }}
+                  }}, 1500);
+                }}
+              }}
+              timer = setTimeout(cleanup, 15000);
+              window.addEventListener('message', onCodexResp);
+              if (window.parent && window.parent !== window) {{
+                window.parent.postMessage({{ type: 'echo:save-to-codex', reqId: reqId, filename: filename, mimeType: 'image/png', blob: pngBlob }}, '*');
+              }} else {{
+                cleanup();
+              }}
+              return;
+            }}
+
             const tmpImg = new Image();
             tmpImg.onload = function() {{
               if (window.echoExportImage) {{
@@ -1739,6 +1820,7 @@ class EchoUI(EchoRichUI):
             }};
             tmpImg.src = dataUrl;
           }} catch(err) {{
+            if (mode === 'codex' && btnEl) btnEl.disabled = false;
             console.error('Erreur exportCurrentView:', err);
           }}
         }}
@@ -1755,12 +1837,18 @@ class EchoUI(EchoRichUI):
             exportCurrentView('save', btnExport);
           }};
         }}
+        if (btnCodex) {{
+          btnCodex.onclick = function(e) {{
+            e.stopPropagation();
+            exportCurrentView('codex', btnCodex);
+          }};
+        }}
       }})();
 
       {cfg.get('init', '')}
     </script>
     """
-        return cls._get_boilerplate(content, resolved_title, lang=norm_lang)
+        return cls._get_boilerplate(content, resolved_title, lang=norm_lang, csp=cfg.get("csp"))
 
     @staticmethod
     def get_print_isolation_js(

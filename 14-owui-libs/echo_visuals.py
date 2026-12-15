@@ -3,16 +3,16 @@
 """
 title: ECHO Visuals Engine Configuration
 author: Wilfried BARNAVON
-version: 5.237.19.1
+version: 6.46.6.1
 description: Composant système interne : ECHO Visuals Engine Configuration.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.46.6.1: Ajout du moteur libre html (CSP fermée, exécution JS locale isolée sans sous-iframe) et rationalisation du catalogue de 17 à 10 moteurs (suppression de gantt, sketch, vega, cytoscape, timeline, bpmn, aframe, astro).
 # 5.237.19.1: Activation de crossOrigin: true sur les tuiles OpenStreetMap et recalcul map.invalidateSize() sur resize dans le moteur leaflet.
 # 5.232.3.1: Initialisation défensive de mdl.modelData.symmetries avant viewer.render() et téléchargement PDB explicite ({ format: 'pdb' }) dans le moteur bio (3Dmol.js).
 # 5.232.0.3: Ajout de l'extension WebGL echarts-gl@2 au moteur echarts (support natif grid3D, line3D, scatter3D, surface) et interception try/catch console.error sur chart.setOption.
 # 5.232.0.2: Blindage du moteur bio (extraction tolérante PDB/CID, validation d'atomes pré-render contre le crash .symmetries, style hybride cartoon+stick) et propagation console.error sur toutes les branches d'erreur DOM.
-# 5.226.18.0: Alignement sur le versioning global ECHO.
 
 class VisualEngine:
     @staticmethod
@@ -91,85 +91,7 @@ class VisualEngine:
                 """
             },
 
-            # --- 3. GANTT (SYNTAXE MERMAID) ---
-            "gantt": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"],
-                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" class="mermaid" style="width:100%; height:auto; min-height:400px; background:#ffffff; display:flex; justify-content:center; overflow-x:auto;"></div>',
-                "init": f"""
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof mermaid !== 'undefined') {{
-                            const target = document.getElementById('visual-target');
-                            target.innerHTML = ''; 
-                            mermaid.initialize({{ startOnLoad: false, theme: 'neutral', securityLevel: 'loose' }});
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            let rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            if (!rawData.includes('gantt')) rawData = 'gantt\\n' + rawData;
-                            mermaid.render('gantt-svg-' + Date.now(), rawData).then(({{svg}}) => {{ target.innerHTML = svg; }}).catch(err => {{ console.error("Mermaid Gantt Error:", err); }});
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 4. RENDU CRAYONNÉ (SKETCH) ---
-            "sketch": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js", "https://cdn.jsdelivr.net/npm/roughjs@4.5.2/bundled/rough.js"],
-                "container": f'''
-                    <style>
-                        @import url('https://fonts.googleapis.com/css2?family=Caveat:wght@600&display=swap');
-                        #visual-target-container {{ width: 100%; height: auto; min-height: 400px; display: flex; justify-content: center; align-items: center; background: #ffffff; padding: 20px; }}
-                        #mermaid-hidden {{ display: none; position: absolute; }}
-                        #rough-target {{ width: 100%; height: 100%; overflow: visible; font-family: 'Caveat', cursive; font-size: 18px; fill: #1e293b; }}
-                    </style>
-                    <div id="visual-payload" style="display:none;">{payload}</div>
-                    <div id="mermaid-hidden"></div>
-                    <div id="visual-target-container"><svg id="rough-target"></svg></div>
-                ''',
-                "init": f"""
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof mermaid !== 'undefined' && typeof rough !== 'undefined') {{
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            const hiddenTarget = document.getElementById('mermaid-hidden');
-                            const roughTarget = document.getElementById('rough-target');
-                            roughTarget.innerHTML = '';
-                            mermaid.initialize({{ startOnLoad: false, theme: 'neutral', securityLevel: 'loose', fontFamily: 'Caveat' }});
-                            mermaid.render('mermaid-sketch-' + Date.now(), rawData).then(({{svg}}) => {{ 
-                                hiddenTarget.innerHTML = svg; 
-                                const originalSvg = hiddenTarget.querySelector('svg');
-                                if (!originalSvg) return;
-                                roughTarget.setAttribute('viewBox', originalSvg.getAttribute('viewBox') || '0 0 800 600');
-                                const rc = rough.svg(roughTarget);
-                                originalSvg.querySelectorAll('rect').forEach(rect => {{
-                                    const x = parseFloat(rect.getAttribute('x') || 0), y = parseFloat(rect.getAttribute('y') || 0);
-                                    const w = parseFloat(rect.getAttribute('width') || 0), h = parseFloat(rect.getAttribute('height') || 0);
-                                    if (w > 0 && h > 0) roughTarget.appendChild(rc.rectangle(x, y, w, h, {{ stroke: '#475569', strokeWidth: 2, roughness: 1.5 }}));
-                                }});
-                                originalSvg.querySelectorAll('path').forEach(path => {{
-                                    const d = path.getAttribute('d');
-                                    if (d) roughTarget.appendChild(rc.path(d, {{ stroke: '#64748b', strokeWidth: 1.5, roughness: 1.2 }}));
-                                }});
-                                originalSvg.querySelectorAll('text').forEach(text => {{
-                                    const clone = text.cloneNode(true);
-                                    clone.setAttribute('fill', '#1e293b');
-                                    roughTarget.appendChild(clone);
-                                }});
-                            }}).catch(err => {{ console.error("Mermaid Sketch Error:", err); }});
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 5. GRAPHIQUES (ECHARTS) ---
+            # --- 3. GRAPHIQUES (ECHARTS) ---
             "echarts": {
                 "scripts": [
                     "https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js",
@@ -202,29 +124,7 @@ class VisualEngine:
                 """
             },
 
-            # --- 6. STATISTIQUES (VEGA) ---
-            "vega": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/vega@5", "https://cdn.jsdelivr.net/npm/vega-lite@5", "https://cdn.jsdelivr.net/npm/vega-embed@6"],
-                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; min-height:400px; background:#ffffff;"></div>',
-                "init": f"""
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof vegaEmbed !== 'undefined') {{
-                            const target = document.getElementById('visual-target');
-                            target.innerHTML = '';
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            vegaEmbed('#visual-target', JSON.parse(rawData), {{ theme: 'light', actions: false }}).catch(err => {{ console.error("Vega Error:", err); }});
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- X. CARTOGRAPHIE (LEAFLET) ---
+            # --- 4. CARTOGRAPHIE (LEAFLET) ---
             "leaflet": {
                 "scripts": ["https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"],
                 "container": f'''
@@ -268,133 +168,7 @@ class VisualEngine:
                 """
             },
 
-            # --- 7. RÉSEAUX (CYTOSCAPE) ---
-            "cytoscape": {
-                "scripts": ["https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js"],
-                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:500px; background:#ffffff;"></div>',
-                "init": f"""
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof cytoscape !== 'undefined') {{
-                            const target = document.getElementById('visual-target');
-                            if (!target) return;
-                            target.innerHTML = '';
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            try {{
-                                cytoscape({{ container: target, elements: JSON.parse(rawData), 
-                                    style: [{{ selector: 'node', style: {{ 'width': '40px', 'height': '40px', 'background-color': '#0ea5e9', 'label': 'data(id)', 'color': '#1e293b', 'font-size': '12px' }}}}, 
-                                            {{ selector: 'edge', style: {{ 'width': 2, 'line-color': '#cbd5e1', 'target-arrow-color': '#cbd5e1', 'target-arrow-shape': 'triangle', 'curve-style': 'bezier' }}}}],
-                                    layout: {{ name: 'cose', padding: 50, fit: true }} 
-                                }});
-                            }} catch(e) {{ console.error("Cytoscape Error:", e); }}
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 8. CHRONOLOGIE (TIMELINE) ---
-            "timeline": {
-                "scripts": ["https://cdn.knightlab.com/libs/timeline3/latest/css/timeline.css", "https://cdn.knightlab.com/libs/timeline3/latest/js/timeline-min.js"],
-                "container": f'''
-                    <style>
-                        #visual-target {{ width: 100%; height: 600px; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; }}
-                    </style>
-                    <div id="visual-payload" style="display:none;">{payload}</div>
-                    <div id="visual-target"></div>
-                ''',
-                "init": f"""
-                    disableAutoResize = true; 
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof TL !== 'undefined') {{
-                            const target = document.getElementById('visual-target');
-                            target.innerHTML = '';
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            try {{
-                                new TL.Timeline('visual-target', JSON.parse(rawData), {{ theme: 'light', height: 600 }});
-                                setTimeout(() => {{ 
-                                    disableAutoResize = false; 
-                                    if (typeof reportHeight === 'function') reportHeight(); 
-                                }}, 2000);
-                            }} catch(e) {{ console.error("Timeline Error:", e); }}
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 9. PROCESSUS (BPMN) ---
-            "bpmn": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/bpmn-js@17/dist/bpmn-viewer.production.min.js"],
-                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:500px; background:#ffffff;"></div>',
-                "init": f"""
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof BpmnJS !== 'undefined') {{
-                            const target = document.getElementById('visual-target');
-                            target.innerHTML = '';
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            const viewer = new BpmnJS({{ container: '#visual-target' }});
-                            viewer.importXML(rawData).then(() => {{ viewer.get('canvas').zoom('fit-viewport'); }}).catch(e => console.error(e));
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 10. 3D/VR (AFRAME) ---
-            "aframe": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/aframe@1.6.0/dist/aframe-master.min.js"],
-                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:600px; overflow:hidden; background:#000; display:flex; align-items:center; justify-content:center; color:#64748b; font-size:12px;">Chargement de la scène 3D...</div>',
-                "init": f"""
-                    disableAutoResize = true; 
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        const target = document.getElementById('visual-target');
-                        if (typeof AFRAME !== 'undefined') {{
-                            try {{
-                                const b64 = document.getElementById('visual-payload').textContent.trim();
-                                let rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                                
-                                if (rawData.includes('<a-scene') && !rawData.includes('embedded')) {{
-                                    rawData = rawData.replace('<a-scene', '<a-scene embedded');
-                                }}
-                                
-                                target.innerHTML = rawData;
-                                setTimeout(() => {{ 
-                                    disableAutoResize = false;
-                                    if (typeof reportHeight === 'function') reportHeight(); 
-                                }}, 1500);
-                            }} catch(e) {{
-                                console.error("A-Frame Render Error:", e);
-                                target.innerHTML = "⚠️ Erreur A-Frame : " + e.message;
-                            }}
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }} else {{
-                            console.error("A-Frame Error: CDN Timeout");
-                            target.innerHTML = "⚠️ Échec du chargement de A-Frame (CDN Timeout).";
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 11. SIGNAUX (WAVEDROM) ---
+            # --- 5. SIGNAUX (WAVEDROM) ---
             "wavedrom": {
                 "scripts": ["https://cdnjs.cloudflare.com/ajax/libs/wavedrom/3.5.0/wavedrom.min.js", "https://cdnjs.cloudflare.com/ajax/libs/wavedrom/3.5.0/skins/default.js"],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target-wrapper" style="width:100%; display:flex; justify-content:center; background:#ffffff; overflow:auto;"><div id="visual-target" style="padding:20px;"><script type="WaveDrom"></script></div></div>',
@@ -415,7 +189,7 @@ class VisualEngine:
                 """
             },
 
-            # --- 12. CHIMIE (CHEM) ---
+            # --- 6. CHIMIE (CHEM) ---
             "chem": {
                 "scripts": ["https://unpkg.com/smiles-drawer@2.0.1/dist/smiles-drawer.min.js"],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div style="width:100%; min-height:400px; display:flex; justify-content:center; align-items:center; background:#ffffff;"><canvas id="visual-target" width="600" height="400" style="max-width:100%; height:auto;"></canvas></div>',
@@ -439,7 +213,7 @@ class VisualEngine:
                 """
             },
 
-            # --- 13. SCIENCE (PLOTLY) ---
+            # --- 7. SCIENCE (PLOTLY) ---
             "science": {
                 "scripts": ["https://cdn.plot.ly/plotly-2.33.0.min.js"],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:500px; background:#ffffff;"></div>',
@@ -462,7 +236,7 @@ class VisualEngine:
                 """
             },
 
-            # --- 14. BIOLOGIE (3DMOL) ---
+            # --- 8. BIOLOGIE (3DMOL) ---
             "bio": {
                 "scripts": ["https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js", "https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js"],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:600px; position:relative; background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; display:flex; align-items:center; justify-content:center; color:#64748b; font-size:12px;">Chargement du modèle moléculaire...</div>',
@@ -532,41 +306,7 @@ class VisualEngine:
                 """
             },
 
-            # --- 15. ASTRONOMIE (CELESTIAL) ---
-            "astro": {
-                "scripts": [
-                    "https://cdn.jsdelivr.net/npm/d3@3/d3.min.js", 
-                    "https://cdn.jsdelivr.net/npm/d3-geo-projection@0.2/d3.geo.projection.min.js",
-                    "https://cdn.jsdelivr.net/npm/d3-celestial@0.7.35/celestial.min.js"
-                ],
-                "container": f'<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/d3-celestial@0.7.35/celestial.css" /><div id="visual-payload" style="display:none;">{payload}</div><div id="celestial-map" style="width:100%; height:500px; background:#000000;"></div>',
-                "init": f"""
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof Celestial !== 'undefined') {{
-                            const b64 = document.getElementById('visual-payload').textContent.trim();
-                            try {{
-                                const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                                const config = JSON.parse(rawData);
-                                Celestial.display({{
-                                    container: "celestial-map",
-                                    projection: config.projection || "orthographic",
-                                    transform: config.transform || "equatorial",
-                                    datapath: "https://cdn.jsdelivr.net/gh/ofrohn/d3-celestial/data/",
-                                    stars: {{ show: true, limit: 6 }},
-                                    constellations: {{ show: true, names: true }}
-                                }});
-                            }} catch(e) {{ console.error("Celestial JSON Error:", e); }}
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100); 
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 16. DIRECT SVG ---
+            # --- 9. DIRECT SVG ---
             "svg": {
                 "scripts": [],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; min-height:400px; display:flex; align-items:center; justify-content:center; background:#ffffff; color:#64748b; font-size:12px;">Chargement du SVG...</div>',
@@ -614,6 +354,101 @@ class VisualEngine:
                         }} catch(e) {{
                             console.error("SVG Render Error:", e);
                             target.innerHTML = "⚠️ Erreur SVG : " + e.message;
+                        }}
+                    }};
+                    run();
+                """
+            },
+
+            # --- 10. WIDGET HTML INTERACTIF (HTML) ---
+            "html": {
+                "scripts": [],
+                "csp": "default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none';",
+                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; min-height:360px; background:var(--echo-bg); color:var(--echo-text); overflow:auto; box-sizing:border-box;">Chargement du rendu interactif...</div>',
+                "init": f"""
+                    let retries = 0;
+                    const maxRetries = {max_retries};
+                    const run = () => {{
+                        const target = document.getElementById('visual-target');
+                        if (!target) {{
+                            if (retries < maxRetries) {{
+                                retries++;
+                                setTimeout(run, 100);
+                            }}
+                            return;
+                        }}
+                        const payloadEl = document.getElementById('visual-payload');
+                        if (!payloadEl) {{
+                            if (retries < maxRetries) {{
+                                retries++;
+                                setTimeout(run, 100);
+                            }}
+                            return;
+                        }}
+                        try {{
+                            const b64 = payloadEl.textContent.trim();
+                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
+                            const isFullDoc = /<!doctype|<html/i.test(rawData);
+                            let headStyles = [];
+                            let sourceRoot;
+
+                            if (isFullDoc) {{
+                                const doc = new DOMParser().parseFromString(rawData, 'text/html');
+                                headStyles = doc.head ? Array.from(doc.head.querySelectorAll('style')) : [];
+                                sourceRoot = doc.body || document.createElement('div');
+                            }} else {{
+                                const tmp = document.createElement('div');
+                                tmp.innerHTML = rawData;
+                                sourceRoot = tmp;
+                            }}
+
+                            const extractedScripts = [];
+                            Array.from(sourceRoot.querySelectorAll('script')).forEach((sc) => {{
+                                extractedScripts.push({{
+                                    src: sc.getAttribute('src'),
+                                    text: sc.textContent || ''
+                                }});
+                                if (sc.parentNode) sc.parentNode.removeChild(sc);
+                            }});
+
+                            target.innerHTML = '';
+                            const root = document.createElement('div');
+                            root.className = 'echo-html-root';
+                            root.style.cssText = 'width:100%; box-sizing:border-box;';
+
+                            headStyles.forEach((st) => {{
+                                root.appendChild(document.importNode(st, true));
+                            }});
+
+                            while (sourceRoot.firstChild) {{
+                                const child = sourceRoot.firstChild;
+                                sourceRoot.removeChild(child);
+                                root.appendChild(document.adoptNode ? document.adoptNode(child) : child);
+                            }}
+                            target.appendChild(root);
+
+                            extractedScripts.forEach((sc) => {{
+                                if (sc.src !== null) {{
+                                    console.error("External script blocked by ECHO html engine: " + sc.src);
+                                    return;
+                                }}
+                                if (sc.text && sc.text.trim().length > 0) {{
+                                    const s = document.createElement('script');
+                                    s.textContent = "try {{\\n(function() {{\\n" + sc.text + "\\n}})();\\n}} catch (e) {{\\nconsole.error('HTML Widget Error:', e);\\n}}";
+                                    target.appendChild(s);
+                                }}
+                            }});
+
+                            if (typeof reportHeight === 'function') reportHeight();
+                            requestAnimationFrame(() => {{
+                                if (typeof reportHeight === 'function') reportHeight();
+                            }});
+                            setTimeout(() => {{
+                                if (typeof reportHeight === 'function') reportHeight();
+                            }}, 150);
+                        }} catch (e) {{
+                            console.error("HTML Render Error:", e);
+                            target.innerHTML = "⚠️ Erreur HTML : " + (e && e.message ? e.message : String(e));
                         }}
                     }};
                     run();
