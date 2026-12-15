@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.45.3.1
+version: 6.47.4.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.47.4.1: Passage de GEN_SCHEMA_MAX_TRIES à 3 et renommage de search_maps en search_show_maps dans deep_research.
 # 6.45.3.1: Ajout de META_ARTIFACT_WRITING_STYLES ("writing_styles"), META_ARTIFACT_DEFAULT_PREFIXES, META_MEMORY_ID_RE, build_meta_artifact_point_id, normalize_meta_memory_id et recadrage AEC_REMINDERS PACP/PRAC.
 # 6.44.0.1: Ajout de SSH_HOST_CAPABILITIES_SETTING_KEY et SSH_PROBE_TIMEOUT_SEC (15.0) pour le sondage des protocoles SSH/SFTP.
 # 6.43.14.2: Ajout des constantes SSOT de matrice de droits SSH/SFTP (ECHO_REMOTE_PERMISSIONS_*) et SFTP Client Worker (SFTP_*).
 # 6.43.14.1: Remontée top-level de l'import stdlib copy.
-# 6.43.8.1: Constantes SSOT codes d'erreur HTTP/gRPC et escalade serviceTier (ECHO_API_*_CODES, ECHO_GOOGLE_RPC_STATUS_TO_HTTP).
 
 import os
 import re
@@ -610,7 +610,7 @@ IMAGE_GEN_VALID_RATIOS = ("1:1", "3:4", "4:3", "9:16", "16:9")
 IMAGE_GEN_MAX_INPUT_IMAGES = 10
 
 # Paramètres SSOT du Moteur de Rendu Visuel Supervisé (Schémas & Diagrammes DSL : 2 essais suffisent)
-GEN_SCHEMA_MAX_TRIES = 2
+GEN_SCHEMA_MAX_TRIES = 3
 EPHEMERAL_RENDER_ENDPOINT = "/render_ephemeral_view"
 EPHEMERAL_RENDER_VIEWPORT_W = 1200
 EPHEMERAL_RENDER_VIEWPORT_H = 800
@@ -1256,7 +1256,7 @@ ECHO_SUBAGENT_ENGINES_REGISTRY: dict = {
         "default_allowed_tools": [
             "search_web",
             "search_instant_answer",
-            "search_maps",
+            "search_show_maps",
             "wait_timer",
             "delegate_web_browsing",
         ],

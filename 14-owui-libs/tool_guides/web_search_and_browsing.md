@@ -1,10 +1,10 @@
 ---
 domain_id: web_search_and_browsing
-version: 6.46.2.1
-updated_at: 2026-12-14
+version: 6.47.4.1
+updated_at: 2026-12-15
 name: Recherche Web Souveraine, Navigateur Autonome & Géolocalisation Maps
 description: Escalade de recherche Web (Réponses instantanées, Méta-moteur de recherche, Deep Research), navigation interactive via le Navigateur Autonome et ancrage cartographique Maps.
-tools: [search_instant_answer, search_web, delegate_deep_research, delegate_web_browsing, analyze_web_page, archive_web_page, web_browse_reset, get_browser_frames_history, retain_browser_frame, open_browser_ui, search_maps]
+tools: [search_instant_answer, search_web, delegate_deep_research, delegate_web_browsing, analyze_web_page, archive_web_page, web_browse_reset, get_browser_frames_history, retain_browser_frame, open_browser_ui, search_show_maps]
 keywords: [web, search, recherche, searxng, engines, moteurs, browser, navigateur, browserview, browserviews, capture, screenshot, frame, clip, mp4, http_status, url, page, maps, map, carte, geolocation, géolocalisation, deep_research, sub_sid, cohort_id, allowed_tools, news, actualité, science, scholar, arxiv, pubmed, openalex, cve, nvd, huggingface, cinema, cinéma, movies, imdb, senscritique, weather, météo, books, livres, annas]
 ---
 
@@ -27,7 +27,7 @@ keywords: [web, search, recherche, searxng, engines, moteurs, browser, navigateu
    - `query: str` (**REQUIS**). Délègue une investigation complexe à un Sous-Agent autonome multi-tours (`target_model_key` au format `MODEL_*:level`, défaut `"MODEL_PROMETHEUS:medium"` — consulter `tool_advisor` / `agent_orchestration` pour le choix `modèle:thinking_level` ; `engines` optionnel ex: `'google scholar,semantic scholar,wikipedia'` ; passe autonome bornée à **15 tours d'outils / 300s**) qui croise les requêtes, ouvre les pages via le Navigateur Autonome et synthétise un rapport sourcé.
    - `sub_sid` (`Optional[str]`, défaut `None`) : Identifiant explicite optionnel pour la session `thread_deepresearch_<hex8>` ou sa reprise. Une session terminée se clôt via `control_subagents(action="close", target_ids=[sub_sid])`.
    - `cohort_id` (`Optional[str]`, défaut `None`) : Rattache la session à une Cohorte légère (`phx_<id>`) lorsqu'elle est invoquée hors d'un groupe hiérarchique parent.
-   - `allowed_tools` (`Optional[List[str]]`, défaut `None`) : Surcharge ou patch (`["*"]`, `["+outil", "-outil"]`, liste explicite) appliqué à la liste par défaut (`search_web`, `search_instant_answer`, `search_maps`, `wait_timer`, `delegate_web_browsing`).
+   - `allowed_tools` (`Optional[List[str]]`, défaut `None`) : Surcharge ou patch (`["*"]`, `["+outil", "-outil"]`, liste explicite) appliqué à la liste par défaut (`search_web`, `search_instant_answer`, `search_show_maps`, `wait_timer`, `delegate_web_browsing`).
 4. **Niveau 4 — Interaction Web Complexe (`delegate_web_browsing`)** :
    - **Contrainte d'environnement** : Autorisé pour l'Orchestrateur principal, les supérieurs hiérarchiques `can_delegate=True` (`Stratège` / `Capitaine`, `depth < 3`) et les Sous-Agents disposant de l'outil dans leur pool (`allowed_tools`).
    - **INTERDICTION FORMELLE (Recherche généraliste)** : Il est **ABSOLUMENT INTERDIT** d'utiliser `delegate_web_browsing` pour lancer une recherche généraliste sur Google, Bing ou DuckDuckGo. Le Modèle **DOIT** toujours trouver d'abord l'URL cible via `search_web`, utiliser `analyze_web_page` pour lire une page statique, et réserver `delegate_web_browsing` exclusivement aux pages exigeant une interaction DOM/JS, des clics, une pagination dynamique ou des formulaires.
@@ -75,8 +75,11 @@ Lorsque `categories` suffit, omettre `engines` pour interroger tout le pool acti
 
 ---
 
-## 3. GÉOLOCALISATION & AFFICHAGE DE CARTES (`search_maps`)
-- `search_maps(query, latitude=None, longitude=None, print_map=True)` :
-  - Recherche des données géo-spatiales vérifiées (lieux, adresses, horaires, itinéraires, avis) et affiche une carte interactive (si `print_map=True`).
-  - **Contrainte Sous-Agent Headless** : Tout Sous-Agent headless appelant `search_maps` **DOIT IMPÉRATIVEMENT** passer `print_map=False`.
-  - `latitude` / `longitude` : Coordonnées décimales optionnelles (issues de `<artifact id="AEC_localisation">`) pour centrer la recherche. Elles **DOIVENT** être fournies conjointement (les deux ou aucune).
+## 3. GÉOLOCALISATION & AFFICHAGE DE CARTES (`search_show_maps`)
+- `search_show_maps(query=None, latitude=None, longitude=None, origin=None, destination=None, travel_mode="driving", markers=None, polylines=None, title=None, print_map=True)` :
+  - Outil cartographique unifié couvrant 3 modes :
+    1. **Recherche Lieu / POI (`query`)** : Interroge Google Maps Grounding (lieux, adresses, horaires, avis), extrait les liens vérifiés (`groundingChunks`) et affiche la carte interactive Google Maps avec barre de puces lieux cliquables et bouton d'ouverture externe.
+    2. **Itinéraire (`origin`, `destination`, `travel_mode`)** : `travel_mode` parmi `"driving"` (défaut), `"walking"`, `"bicycling"`, `"transit"`. Combine la synthèse Google Maps Grounding, le tracé cartographique interactif MapLibre + OSRM (départ vert, arrivée rouge, tracé routier/piéton/vélo ou liaison pointillée) et le lien d'ouverture directe de l'itinéraire dans Google Maps.
+    3. **Carte personnalisée (`markers` / `polylines`)** : Trace directement sur carte vectorielle MapLibre + OpenFreeMap des marqueurs (`[{lat, lng, label?, popup?, color?}]`) et/ou polylignes (`[{points: [[lat, lng], ...], label?, color?, dashed?}]`) à partir de coordonnées GPS connues, avec bouton d'ouverture Google Maps.
+  - **Contrainte Sous-Agent Headless** : Tout Sous-Agent headless appelant `search_show_maps` **DOIT IMPÉRATIVEMENT** passer `print_map=False`.
+  - `latitude` / `longitude` : Coordonnées décimales optionnelles (issues de `<artifact id="AEC_localisation">`) pour centrer la recherche ou la carte. Elles **DOIVENT** être fournies conjointement (les deux ou aucune).

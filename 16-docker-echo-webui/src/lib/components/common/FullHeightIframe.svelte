@@ -302,6 +302,17 @@ window.Chart = parent.Chart; // Chart previously assigned on parent
 		}
 	}
 
+	function handleOpenExternalUrl(data: { url?: unknown }) {
+		const rawUrl = typeof data?.url === 'string' ? data.url.trim() : '';
+		if (
+			!rawUrl ||
+			!/^https:\/\/(?:(?:www\.|maps\.)?google\.[a-z.]{2,6}\/maps|maps\.app\.goo\.gl\/)/i.test(rawUrl)
+		) {
+			return;
+		}
+		window.open(rawUrl, '_blank', 'noopener,noreferrer');
+	}
+
 	function onMessage(e: MessageEvent) {
 		if (!iframe || e.source !== iframe.contentWindow) return;
 
@@ -334,6 +345,11 @@ window.Chart = parent.Chart; // Chart previously assigned on parent
 		// Save visual export (PNG/file Blob) into Codex main workspace
 		if (data?.type === 'echo:save-to-codex') {
 			void handleSaveToCodex(data);
+		}
+
+		// Open allowlisted external Google Maps URL in a real non-sandboxed tab
+		if (data?.type === 'echo:open-external-url') {
+			handleOpenExternalUrl(data);
 		}
 	}
 

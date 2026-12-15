@@ -3,16 +3,16 @@
 """
 title: ECHO Sovereign Web Search
 author: Wilfried BARNAVON
-version: 6.38.1.1
+version: 6.47.4.1
 description: Composant système interne : ECHO Sovereign Web Search.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.47.4.1: Renommage de search_maps en search_show_maps dans default_allowed de delegate_deep_research.
 # 6.38.1.1: Repli dégradé de resolve_backend_lang passé en anglais ('en').
 # 6.37.0.2: Internationalisation i18n (echo_i18n) des statuts utilisateur web search et deep research.
 # 6.37.0.1: Résolution dynamique de la langue par défaut dans search_web via echo_i18n (fr-FR/en-US/es-ES/de-DE/it-IT/pt-PT/all).
 # 6.33.1.1: Adoption de ECHO_MODEL_THINKING_LITERAL (défaut "MODEL_PROMETHEUS:medium") pour target_model_key dans delegate_deep_research avec renvoi vers tool_advisor.
-# 6.31.0.1: Généralisation wrap_tool_output (-> dict), warning no_result et error_code sur les 3 outils.
 
 import httpx
 import sys
@@ -358,7 +358,7 @@ class Tools:
             if (not parent_ctx.get("is_subagent")) or (not group_id):
                 group_id = norm_gid
 
-        default_allowed = ["search_web", "search_instant_answer", "search_maps", "wait_timer", "delegate_web_browsing"]
+        default_allowed = ["search_web", "search_instant_answer", "search_show_maps", "wait_timer", "delegate_web_browsing"]
         eff_allowed = (
             resolve_updated_allowed_tools(default_allowed, allowed_tools)
             if allowed_tools is not None

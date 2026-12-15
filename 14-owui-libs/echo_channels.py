@@ -4,11 +4,12 @@
 """
 title: ECHO Channels Foundation
 author: Wilfried BARNAVON
-version: 6.30.2.2
+version: 6.47.4.1
 description: Socle SSOT pur des Canaux ECHO Multi-Utilisateurs (constantes, ContextVar, filtrage/garde MPSI, suture silencieuse, digest partenaire et signaux).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.47.4.1: Renommage de search_maps en search_show_maps dans ECHO0_ALLOWED_TOOLS et PARTNER_ALLOWED_TOOLS.
 # 6.30.2.2: Bascule Écho #0 en liste blanche stricte ECHO0_ALLOWED_TOOLS (33 outils) avec blocage filtrage tag sur search_sessions_context, et alignement PARTNER_ALLOWED_TOOLS (11 outils lecture seule).
 # 6.30.2.1: Ré-export SSOT ECHO_CHANNEL_THINKING_LEVEL et ECHO_CHANNEL_MAX_OUTPUT_TOKENS depuis echo_constants et suppression des bornes CHANNEL_MIN/MAX_OUTPUT_TOKENS.
 # 6.29.1.2: Création du socle pur echo_channels.py (Contrats C1/C2/C5 : constantes SSOT, ContextVar, filtrage/garde MPSI, suture silencieuse, digest partenaire readonly, support roles/parts étendus et signaux/mentions).
@@ -48,7 +49,7 @@ ECHO0_ALLOWED_TOOLS = frozenset({
     "search_web",
     "search_instant_answer",
     "analyze_web_page",
-    "search_maps",
+    "search_show_maps",
     # Fichiers & Registre (7)
     "query_registry",
     "read_raw_file_content",
@@ -90,7 +91,7 @@ PARTNER_ALLOWED_TOOLS = frozenset({
     "search_web",
     "search_instant_answer",
     "analyze_web_page",
-    "search_maps",
+    "search_show_maps",
     "tool_advisor",
     "read_tool_output",
 })

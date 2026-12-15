@@ -3,16 +3,16 @@
 """
 title: ECHO Prompts Library
 author: Wilfried BARNAVON
-version: 6.47.2.1
+version: 6.47.4.1
 description: Système de Registre Cognitif ECHO (Prompts Library).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.47.4.1: Renommage search_maps -> search_show_maps, retrait de leaflet dans SYS_VISUAL_GENERATE (8 moteurs) et durcissement du critère 2 dans SYS_VISUAL_SCHEMA_CRITIC.
 # 6.47.2.1: Retrait du moteur wavedrom dans SYS_VISUAL_GENERATE (renumérotation à 9 moteurs).
 # 6.46.6.1: Mise à jour de SYS_VISUAL_GENERATE (10 moteurs dont html autonome + matrice de sélection et handDrawn Mermaid) et de SYS_VISUAL_SCHEMA_CRITIC.
 # 6.45.3.1: Suppression du prompt obsolète SYS_RAG_DISTILL (identification/normalisation des memory_id désormais déterministe sans appel LLM).
 # 6.42.4.1: Mise à jour de SYS_DESKTOP_AGENT sur la matrice des 6 modes (ajout remote_console) et le verrou Clipboard (desktop_clipboard_read/write).
-# 6.41.8.1: Mise à jour de SYS_DESKTOP_AGENT (règles 4 et 7) pour le retour visuel post-action opt-in via return_screenshot=True (False par défaut).
 
 # ==============================================================================
 # Système de Registre Cognitif ECHO (Prompts Library)
@@ -156,7 +156,7 @@ Le Modèle DOIT explorer le sujet de manière exhaustive, croiser de multiples s
 1. ITÉRATION : Le Modèle DOIT poursuivre sa recherche tant que son analyse globale n'est pas complète et factuellement vérifiée.
 2. OUTILS : Le Modèle DOIT privilégier 'search_web' et 'search_instant_answer'.
 3. RÉCENCE : Pour toute requête nécessitant des informations récentes, le Modèle DOIT utiliser le paramètre 'time_range' de 'search_web' (ex: 'year', 'month').
-4. CARTOGRAPHIE : Si l'outil 'search_maps' est mobilisé, le Modèle DOIT obligatoirement définir l'argument 'print_map=False'.
+4. CARTOGRAPHIE : Si l'outil 'search_show_maps' est mobilisé, le Modèle DOIT obligatoirement définir l'argument 'print_map=False'.
 5. ANTI-SPAM : Le Modèle a l'INTERDICTION d'exécuter plus de 2 appels à 'search_web' simultanément lors d'un même tour. Il DOIT agréger ses mots-clés en requêtes denses.
 6. NAVIGATION ('delegate_web_browsing') : Cet outil est STRICTEMENT réservé à l'extraction sur une URL absolue précise obtenue précédemment. INTERDICTION FORMELLE de l'utiliser sur un moteur de recherche.
 </rules>
@@ -322,15 +322,14 @@ Le Modèle DOIT transformer une intention textuelle et un jeu de données en un 
 3. 'science' : JSON Plotly.js scientifique 2D ou 3D interactif (`data: [{{type: 'scatter3d'|'surface'|'mesh3d'|'scatter'|'heatmap', ...}}]`, `layout: {{}}`).
 4. 'mermaid' : Syntaxe stricte compatible Mermaid v11.16.0. Identifiants de nœuds et de `subgraph` STRICTEMENT ASCII alphanumériques ou underscore (aucun espace, slash, deux-points, parenthèse ou tiret). Texte lisible encapsulé entre guillemets (ex: `ID["Texte"]` et `subgraph ID["Titre (Info)"]`). INTERDIT d'écrire `subgraph Mon Titre (Info)` sans ID explicite. Pour un rendu style croquis à main levée, préfixer par `%%{{init: {{'look': 'handDrawn'}}}}%%`.
 5. 'markmap' : Markdown hiérarchique pur. Aucun bloc de code.
-6. 'leaflet' : JSON strict pour carte géographique (`{{"center": [lat, lng], "zoom": int, "markers": [{{"lat": float, "lng": float, "popup": "texte html"}}]}}`).
-7. 'bio' : Renvoie UNIQUEMENT un identifiant RCSB PDB officiel de 4 caractères (ex: `'1BNA'`, `'4HHB'`, `'1A8M'`) ou PubChem `'CID:<num>'` (ex: `'CID:2519'`). INTERDICTION FORMELLE d'inventer des lignes ATOM/HETATM.
-8. 'chem' : Formule chimique plane 2D en chaîne SMILES (ex: `'CC(=O)OC1=CC=CC=C1C(=O)O'`).
-9. 'svg' : XML SVG statique complet et valide.
+6. 'bio' : Renvoie UNIQUEMENT un identifiant RCSB PDB officiel de 4 caractères (ex: `'1BNA'`, `'4HHB'`, `'1A8M'`) ou PubChem `'CID:<num>'` (ex: `'CID:2519'`). INTERDICTION FORMELLE d'inventer des lignes ATOM/HETATM.
+7. 'chem' : Formule chimique plane 2D en chaîne SMILES (ex: `'CC(=O)OC1=CC=CC=C1C(=O)O'`).
+8. 'svg' : XML SVG statique complet et valide.
 </technical_manual>
 
 <selection_matrix>
 - Le Modèle DOIT choisir le moteur offrant le meilleur rapport qualité visuelle / fiabilité / interactivité selon l'intention.
-- Utiliser les moteurs spécialisés lorsque leurs capacités natives sont adaptées : `echarts` pour dashboards/graphiques 2D/3D-GL/réseaux, `science` pour courbes/surfaces scientifiques Plotly, `mermaid` pour diagrammes rapides séquence/UML/états/ER/flowchart, `markmap` pour mindmaps, `leaflet` pour cartes OSM, `bio`/`chem` pour biologie/chimie, `svg` pour illustration vectorielle statique pure.
+- Utiliser les moteurs spécialisés lorsque leurs capacités natives sont adaptées : `echarts` pour dashboards/graphiques 2D/3D-GL/réseaux, `science` pour courbes/surfaces scientifiques Plotly, `mermaid` pour diagrammes rapides séquence/UML/états/ER/flowchart, `markmap` pour mindmaps, `bio`/`chem` pour biologie/chimie, `svg` pour illustration vectorielle statique pure.
 - Privilégier `'html'` dès qu'une interactivité sur mesure, un design éditorial riche ou un widget dynamique dépasse les moteurs déclaratifs : simulateurs avec curseurs/contrôles temps réel, schémas d'architecture cliquables à états multiples, frises chronologiques modernes, tableaux comparatifs filtrables, plannings Gantt riches, animations pédagogiques Canvas/SVG.
 </selection_matrix>
 
@@ -426,8 +425,9 @@ Données de référence : {donnees_contextuelles}
 <rules>
 1. POSTURE PRAGMATIQUE (SANITY CHECK) : L'inspection porte sur une capture PNG fixe d'un composant interactif. Le Modèle a l'INTERDICTION de pénaliser l'absence d'interactivité souris sur l'image fixe ou des détails esthétiques mineurs. Dès lors que le visuel est présent, lisible et pertinent (`score >= 6`), `verdict` DOIT être `"APPROVED"`.
 2. CRITÈRES EXCLUSIFS DE REJET (`"REJECTED"`, `score < 6`) :
-   - Écran vierge/blanc, erreur JS/DOM ou message d'erreur visible (`⚠️`, `Syntax error`), ou composant bloqué sur `"Chargement..."`.
-   - Collision majeure rendant les textes illisibles, troncature sévère coupant les données, ou hors-sujet manifeste (ex: rendu plat 2D alors qu'une modélisation 3D est explicitement requise).
+   - Écran vierge/blanc, fond blanc/gris vide, erreur JS/DOM, erreur de chargement/API/tuiles (`API KEY REQUIRED`, `⚠️`, `Syntax error`), ou composant bloqué sur `"Chargement..."`.
+   - Données ou éléments demandés manquants, collision majeure rendant les textes illisibles, troncature sévère coupant les données, ou hors-sujet manifeste (ex: rendu plat 2D alors qu'une modélisation 3D est explicitement requise).
+   - Si l'analyse relève l'un de ces défauts critiques, `score` DOIT impérativement être `< 6` et `verdict` DOIT être `"REJECTED"`.
 3. CORRECTION ACTIONNABLE : En cas de `"REJECTED"`, `correction_prompt` DOIT formuler selon le protocole PAS (`Le Modèle DOIT...`) la correction exacte à appliquer au code `{moteur}` (ou indiquer quel moteur parmi `html`, `echarts`, `science`, `mermaid`, `bio` utiliser si `{moteur}` est structurellement inadapté).
 4. FORMAT EXCLUSIF : Le Modèle DOIT retourner UNIQUEMENT un objet JSON valide, sans bloc Markdown englobant.
 </rules>

@@ -3,7 +3,7 @@
 """
 ================================================================================
 MODULE : ECHO BROWSER WORKER API (FASTAPI ASYNC EDITION)
-VERSION : 6.43.14.1
+VERSION : 6.47.4.1
 AUTEUR : Wilfried BARNAVON & ECHO Team
 DATE MAJ : 2026-12-07
 
@@ -11,11 +11,11 @@ DATE MAJ : 2026-12-07
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.47.4.1: Polling de render_ephemeral_view enrichi pour attendre data-echo-visual-loading jusqu'à 6000ms (2000ms par défaut) et support .maplibregl-canvas.
 # 6.43.14.1: Remontée top-level des imports math et urllib.parse.urljoin.
 # 6.37.0.1: Paramétrage dynamique de la locale et du fuseau horaire (BCP-47, Accept-Language, navigator.languages, TZ) dans build_stealth_context_args, build_stealth_init_script et /start_session.
 # 6.16.0.1: Migration screencast live vers WebSocket binaire (/ws/screencast, header 16B !BBHHHHIH + JPEG brut, ACK et CDP continu).
 # 6.15.0.1: Capture et exposition du statut HTTP (page_http_status, listener main-frame, _goto_resilient, navigate/refresh/tab_new/inspect_page) et normalisation _norm_echo_id dans GET /sessions.
-# 6.13.1.1: Découplage live CDP SSE (/screencast/stream), curseur JSON léger, encodage clip MP4 H.264 (curseur incrusté, filtre pair) sur /screencast/stop et correction fuites CDPSession.
 
 import asyncio
 from collections import deque
@@ -2089,27 +2089,40 @@ async def render_ephemeral_view(request: Request) -> dict[str, Any]:
             lambda msg: js_errors.append(msg.text) if msg.type == "error" else None,
         )
         await page.set_content(html_content, wait_until="load", timeout=timeout_ms)
-        max_wait_ms = max(settle_ms, 2000)
+        default_wait_ms = max(settle_ms, 2000)
+        max_wait_ms = max(settle_ms, 6000)
         elapsed_ms = 0
         while elapsed_ms < max_wait_ms:
             await asyncio.sleep(0.1)
             elapsed_ms += 100
             if elapsed_ms < settle_ms:
                 continue
-            is_ready = await page.evaluate(
+            state_info = await page.evaluate(
                 """() => {
-                    if (document.body && document.body.getAttribute('data-echo-visual-error')) return true;
+                    if (document.body && document.body.getAttribute('data-echo-visual-error')) {
+                        return { ready: true, loading: false };
+                    }
                     const el = document.querySelector('#visual-target, #visual-target-container, #celestial-map');
-                    if (!el) return true;
+                    if (!el) return { ready: true, loading: false };
                     const txt = (el.innerText || el.textContent || '').trim();
-                    if (txt.includes('⚠️')) return true;
-                    if (txt.startsWith('Chargement')) return false;
-                    if (el.tagName === 'SVG' && el.children.length > 0) return true;
-                    if (el.querySelector('svg, canvas, .tl-timeline, a-scene, .leaflet-pane')) return true;
-                    return el.children.length > 0;
+                    if (txt.includes('⚠️')) return { ready: true, loading: false };
+                    if (el.getAttribute('data-echo-visual-loading') === '1') {
+                        return { ready: false, loading: true };
+                    }
+                    if (txt.startsWith('Chargement')) {
+                        return { ready: false, loading: true };
+                    }
+                    const ready = (
+                        (el.tagName === 'SVG' && el.children.length > 0) ||
+                        !!el.querySelector('svg, canvas, .maplibregl-canvas') ||
+                        el.children.length > 0
+                    );
+                    return { ready, loading: false };
                 }"""
             )
-            if is_ready:
+            if state_info["ready"] or (
+                elapsed_ms >= default_wait_ms and not state_info["loading"]
+            ):
                 break
 
         dom_error = await page.evaluate(

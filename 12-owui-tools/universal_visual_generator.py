@@ -3,23 +3,22 @@
 """
 title: ECHO Visual Engine
 author: Wilfried BARNAVON
-version: 6.47.2.1
+version: 6.47.4.1
 description: Composant système interne : ECHO Visual Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.47.4.1: Suppression de leaflet (8 moteurs), retry 3 paliers (verrouillage essai 2 + protection PRAF bio/chem) et statut outil honnête sur REJECTED (visual_quality_rejected / warning).
 # 6.47.2.1: Suppression du moteur wavedrom dans generate_rich_visualization (passage de 10 à 9 moteurs).
 # 6.46.6.1: Ajout du moteur html et rationalisation à 10 moteurs dans generate_rich_visualization ; sécurisation de _extract_fenced_block face aux triples backticks internes.
 # 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 # 6.37.0.1: Internationalisation i18n (echo_i18n) des statuts, viewers HTML EchoUI et libellés galerie.
-# 6.33.1.1: Migration de _run_visual_critic et generate_rich_visualization (génération, réparation JSON, critique) vers ECHO_THINKING_TOOL_SPECIALIST.
 # MOTEURS INTÉGRÉS ET DATAFLOWS :
 # - html : Widget/schéma/simulateur interactif HTML5/CSS/SVG/Canvas/JS autonome hors ligne
 # - echarts (v5 + echarts-gl v2) : JSON ECharts strict (2D & 3D WebGL)
 # - science (Plotly.js) : JSON Plotly scientifique 2D/3D
 # - mermaid (v11) : Syntaxe Mermaid pure (incluant look handDrawn & gantt)
 # - markmap (v0.17) : Markdown hiérarchique
-# - leaflet (v1.9) : JSON {"center": [lat,lng], "zoom": int, "markers": [{"lat": float, "lng": float, "popup": "html"}]}
 # - bio (3Dmol) : Identifiant RCSB PDB (4 caractères) ou PubChem CID:<num>
 # - chem (SmilesDrawer) : Chaîne SMILES 2D
 # - svg : XML SVG statique valide
@@ -34,16 +33,6 @@ import pybase64
 import orjson as json
 from typing import Optional, Any, Tuple, Union, Literal, List, Dict
 from pydantic import BaseModel, Field
-
-class LeafletMarker(BaseModel):
-    lat: float
-    lng: float
-    popup: Optional[str] = None
-
-class LeafletSchema(BaseModel):
-    center: Tuple[float, float]
-    zoom: int
-    markers: List[LeafletMarker] = []
 from fastapi.responses import HTMLResponse
 
 # Importations ECHO Standard
@@ -191,13 +180,13 @@ class Tools:
     intention: str,
     donnees_contextuelles: str,
     # [MAINTENANCE_AI] Avertissement: Toujours mettre à jour ce Literal lors de l'ajout/suppression d'un moteur de rendu.
-    moteur: Optional[Literal["html", "echarts", "science", "mermaid", "markmap", "leaflet", "bio", "chem", "svg"]] = None,
+    moteur: Optional[Literal["html", "echarts", "science", "mermaid", "markmap", "bio", "chem", "svg"]] = None,
     __user__: dict = {},
     __metadata__: dict = {},
     __event_emitter__: Any = None,
     __event_call__: Any = None
   ) -> Union[dict, Tuple[HTMLResponse, dict]]:
-    """Génère une visualisation interactive (html=HTML/CSS/SVG/Canvas/JS interactif autonome, echarts 2D/3D-GL, science=Plotly 2D/3D, mermaid, markmap, leaflet, bio=3Dmol PDB/CID, chem=SMILES 2D, svg ; laisser moteur=None en cas de doute)."""
+    """Génère une visualisation interactive (html=HTML/CSS/SVG/Canvas/JS interactif autonome, echarts 2D/3D-GL, science=Plotly 2D/3D, mermaid, markmap, bio=3Dmol PDB/CID, chem=SMILES 2D, svg ; laisser moteur=None en cas de doute)."""
     events = EchoEvents(__event_emitter__, __event_call__)
     user_id = __user__.get("id", "system") if __user__ else "system"
     chat_id = __metadata__.get("chat_id") if __metadata__ else None
@@ -220,26 +209,45 @@ class Tools:
 
     await events.status(echo_i18n.t("echo.tool.visual.orchestrating", lang, engine=moteur or "Auto"))
 
-    moteurs_json = ["echarts", "science", "leaflet"]
-    all_engines = ["html", "bio", "svg", "chem", "science", "echarts", "markmap", "leaflet", "mermaid"]
+    moteurs_json = ["echarts", "science"]
+    all_engines = ["html", "bio", "svg", "chem", "science", "echarts", "markmap", "mermaid"]
 
     contents: List[Dict[str, Any]] = [
         {"role": "user", "parts": [{"text": f"INTENTION : {intention}\nDONNÉES : {donnees_contextuelles}"}]}
     ]
     candidates_history: List[Dict[str, Any]] = []
+    locked_first_engine: Optional[str] = None
+    no_fallback_engines = {"bio", "chem"}
 
     try:
       for try_idx in range(1, GEN_SCHEMA_MAX_TRIES + 1):
-        if moteur and try_idx == 1:
-          directive_moteur = f"Le Modèle DOIT impérativement utiliser le moteur : '{moteur}'."
-        elif moteur and try_idx > 1:
+        if try_idx == 1:
+          if moteur:
+            directive_moteur = f"Le Modèle DOIT impérativement utiliser le moteur : '{moteur}'."
+          else:
+            directive_moteur = "Le Modèle DOIT choisir le moteur le plus adapté."
+        elif try_idx == 2:
+          target_eng = moteur or locked_first_engine
           directive_moteur = (
-              f"Le moteur initialement demandé était '{moteur}', mais l'essai précédent ayant échoué, "
-              f"Le Modèle PEUT conserver '{moteur}' en corrigeant le code OU basculer vers un moteur plus adapté "
-              "de la taxonomie en l'indiquant explicitement sur la balise d'ouverture (```<moteur>)."
+              f"L'essai précédent sur le moteur '{target_eng}' a échoué. "
+              f"Le Modèle DOIT IMPÉRATIVEMENT conserver le moteur '{target_eng}' "
+              "et corriger le code/payload sans changer de moteur."
           )
         else:
-          directive_moteur = "Le Modèle DOIT choisir le moteur le plus adapté."
+          target_eng = moteur or locked_first_engine
+          if target_eng in no_fallback_engines:
+            directive_moteur = (
+                f"Les essais précédents sur le moteur '{target_eng}' ont échoué. "
+                f"Le Modèle DOIT IMPÉRATIVEMENT conserver le moteur '{target_eng}' "
+                "(véracité scientifique PRAF) et corriger le payload sans changer de moteur."
+            )
+          else:
+            directive_moteur = (
+                f"Les essais précédents sur le moteur '{target_eng}' ont échoué. "
+                f"Le Modèle PEUT conserver '{target_eng}' en corrigeant le code OU basculer "
+                "vers un moteur alternatif plus robuste (ex: 'html' ou 'svg') en l'indiquant "
+                "explicitement sur la balise d'ouverture (```<moteur>)."
+            )
         system_prompt = SYS_VISUAL_GENERATE.format(directive_moteur=directive_moteur)
 
         await events.status(
@@ -292,23 +300,30 @@ class Tools:
               status={"status": "error", "error_code": "empty_response"},
           )
 
-        final_moteur = fence_lang if (try_idx > 1 and fence_lang in all_engines) else moteur
-        if not final_moteur:
-          if fence_lang in all_engines:
+        if try_idx == 1:
+          final_moteur = moteur
+          if not final_moteur and fence_lang in all_engines:
             final_moteur = fence_lang
-        if not final_moteur:
-          for m in all_engines:
-            if m in clean_response.lower()[:300]:
-              final_moteur = m
-              break
-        final_moteur = final_moteur or "mermaid"
+          if not final_moteur:
+            for m in all_engines:
+              if m in clean_response.lower()[:300]:
+                final_moteur = m
+                break
+          final_moteur = final_moteur or "mermaid"
+          locked_first_engine = final_moteur
+        elif try_idx == 2:
+          final_moteur = moteur or locked_first_engine or (fence_lang if fence_lang in all_engines else "mermaid")
+        else:
+          target_eng = moteur or locked_first_engine
+          if target_eng in no_fallback_engines:
+            final_moteur = target_eng
+          else:
+            final_moteur = fence_lang if fence_lang in all_engines else (target_eng or "mermaid")
 
         # Validation JSON rapide (moteurs de données)
         if final_moteur in moteurs_json:
           try:
-            parsed_json = json.loads(payload)
-            if final_moteur == "leaflet":
-              LeafletSchema(**parsed_json)
+            json.loads(payload)
           except Exception as e:
             await events.status(echo_i18n.t("echo.tool.visual.syntax_feedback", lang, engine=final_moteur))
             repair_prompt = (
@@ -335,7 +350,7 @@ class Tools:
                 timeout=30,
                 chat_id=chat_id,
                 include_thoughts=False,
-                response_schema=LeafletSchema if final_moteur == "leaflet" else None,
+                response_schema=None,
                 lang=lang,
             )
             if payload_fixed_data:
@@ -347,9 +362,7 @@ class Tools:
                 fixed_text, _ = split_thought_process(fixed_text)
                 _, payload = self._extract_fenced_block(fixed_text)
             try:
-              parsed_json = json.loads(payload)
-              if final_moteur == "leaflet":
-                LeafletSchema(**parsed_json)
+              json.loads(payload)
             except Exception as repair_err:
               if try_idx < GEN_SCHEMA_MAX_TRIES:
                 contents.append({"role": "model", "parts": [{"text": f"```{final_moteur}\n{payload}\n```"}]})
@@ -472,10 +485,48 @@ class Tools:
       )
       await events.status(echo_i18n.t("echo.tool.visual.deploying_ui", lang), done=True)
 
+      if best_cand["verdict"] != "APPROVED" and best_cand["score"] <= 3:
+        return wrap_tool_output(
+            text=(
+                f"❌ Échec du rendu visuel `{best_cand['moteur']}` après {GEN_SCHEMA_MAX_TRIES} essais "
+                f"(score {best_cand['score']}/10 : {best_cand['analysis']})."
+            ),
+            status={
+                "status": "error",
+                "error_code": "visual_quality_rejected",
+                "moteur": best_cand["moteur"],
+                "intention": intention,
+                "try_idx": best_cand["try_idx"],
+                "score": best_cand["score"],
+                "verdict": best_cand["verdict"],
+                "defects": best_cand.get("defects", []),
+            },
+        )
+
       response = HTMLResponse(
           content=best_cand["html"],
           headers={"Content-Disposition": "inline"},
       )
+      if best_cand["verdict"] != "APPROVED" and 4 <= best_cand["score"] < 6:
+        context = {
+            "status": "warning",
+            "message": (
+                f"⚠️ Visualisation {best_cand['moteur']} rendue avec réserves "
+                f"(essai {best_cand['try_idx']}/{GEN_SCHEMA_MAX_TRIES}, score {best_cand['score']}/10 : {best_cand['analysis']}). "
+                "Le rendu interactif est affiché dans l'Iframe ; NE PAS reproduire ce schéma, diagramme ou code en Markdown dans ta réponse."
+            ),
+            "moteur": best_cand["moteur"],
+            "intention": intention,
+            "try_idx": best_cand["try_idx"],
+            "score": best_cand["score"],
+            "verdict": best_cand["verdict"],
+            "defects": best_cand.get("defects", []),
+        }
+        return response, wrap_tool_output(
+            text=context["message"],
+            status=context,
+        )
+
       context = {
           "status": "success",
           "message": (

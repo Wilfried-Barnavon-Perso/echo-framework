@@ -3,16 +3,16 @@
 """
 title: ECHO UI Rendering Engine
 author: Wilfried BARNAVON
-version: 6.47.2.1
+version: 6.47.4.1
 description: Composant système interne : ECHO UI Rendering Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.47.4.1: Enrichissement de map_viewer (puces places, external_url, hl/ll, postMessage echo:open-external-url), support external_url/external_label dans build_rich_view_html et icône ExternalLink.
 # 6.47.2.1: Factorisation de window.echoSendToCodex dans get_media_export_js (transfert dataUrl + fallback SVG/HTML + remontée d'erreur) et déduplication dans build_rich_view_html.
 # 6.47.0.1: Ajout du bouton Envoyer au Codex (main) dans build_rich_view_html (export PNG via dataUrlToBlob + postMessage echo:save-to-codex) et icône Codex.
 # 6.46.6.1: Support du paramètre optionnel csp dans _get_boilerplate (injection <meta http-equiv="Content-Security-Policy"> en tête de <head>) et écouteur securitypolicyviolation dans build_rich_view_html.
 # 6.43.14.1: Remontée top-level des imports urllib.parse.quote et VisualEngine.
-# 6.37.0.1: Internationalisation echo_i18n des viewers HTML/JS et JS d'impression.
 
 
 import sys
@@ -60,7 +60,8 @@ class EchoRichUI:
         "Shrink": "<path d='M4 14h6v6m10-10h-6V4m0 6 7-7M3 21l7-7'/>",
         "Lock": "<rect x='3' y='11' width='18' height='11' rx='2' ry='2'/><path d='M7 11V7a5 5 0 0 1 10 0v4'/>",
         "Unlock": "<rect x='3' y='11' width='18' height='11' rx='2' ry='2'/><path d='M7 11V7a5 5 0 0 1 9.9-1'/>",
-        "Codex": "<path d='M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z'/><path d='M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z'/>"
+        "Codex": "<path d='M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z'/><path d='M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z'/>",
+        "ExternalLink": "<path d='M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'/><polyline points='15 3 21 3 21 9'/><line x1='10' y1='14' x2='21' y2='3'/>"
     }
 
     @staticmethod
@@ -1511,25 +1512,110 @@ class EchoUI(EchoRichUI):
             cls,
             query: str,
             title: Optional[str] = None,
-            lang: Optional[str] = None) -> HTMLResponse:
+            lang: Optional[str] = None,
+            external_url: Optional[str] = None,
+            places: Optional[List[Dict[str, str]]] = None,
+            latitude: Optional[float] = None,
+            longitude: Optional[float] = None) -> HTMLResponse:
         """Affiche une carte Google Maps interactive via l'embed natif.
         Utilise conjointement avec le grounding googleMaps de Gemini (gemini_maps_grounding.py)."""
         norm_lang = normalize_lang(lang)
         resolved_title = title or t("echo.lib.ui.map_title", norm_lang)
-        explorer_label = (
-            t("echo.lib.ui.maps_explorer", norm_lang)
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
+
+        def _esc(val: str) -> str:
+            return (
+                val.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace('"', "&quot;")
+            )
+
+        safe_title = _esc(resolved_title)
+        explorer_label = _esc(t("echo.lib.ui.maps_explorer", norm_lang))
+        title_open_ext = _esc(t("echo.lib.ui.open_in_new_tab", norm_lang))
+        ext_icon = cls.get_icon("ExternalLink", size=14)
+        safe_query = quote((query or "").strip())
+        ll_param = (
+            f"&ll={float(latitude):.6f},{float(longitude):.6f}"
+            if (latitude is not None and longitude is not None)
+            else ""
         )
-        safe_query = quote(query.strip())
+        embed_url = f"https://www.google.com/maps?q={safe_query}&hl={norm_lang}{ll_param}&output=embed"
+        resolved_ext_url = (
+            (external_url or "").strip()
+            or f"https://www.google.com/maps/search/?api=1&query={safe_query}"
+        )
+        resolved_ext_url_j = std_json.dumps(resolved_ext_url).decode("utf-8")
+
+        places_html = ""
+        if places and isinstance(places, list):
+            chips = []
+            for p in places[:8]:
+                if not isinstance(p, dict):
+                    continue
+                p_title = _esc(str(p.get("title") or "").strip())
+                p_uri = _esc(str(p.get("uri") or "").strip())
+                if p_title and p_uri:
+                    chips.append(
+                        f'<button type="button" class="echo-iv-btn echo-map-place-chip" '
+                        f'data-ext-url="{p_uri}" title="{title_open_ext}">'
+                        f'<span>📍 {p_title} ↗</span></button>'
+                    )
+            if chips:
+                places_html = (
+                    '<div class="echo-map-places" style="display:flex; flex-wrap:wrap; gap:6px; '
+                    'padding:8px 12px; background:#f8fafc; border-bottom:1px solid #e2e8f0;">'
+                    + "".join(chips)
+                    + "</div>"
+                )
+
         content = f"""
-    <div id="hud-bar"><span style="font-weight:bold;">🗺️ {explorer_label}</span></div>
-    <div style='width: 100%; height: 600px; background: white;'>
-      <iframe width='100%' height='100%' frameborder='0' style='border:0;'
-        src='https://www.google.com/maps?q={safe_query}&output=embed' allowfullscreen>
-      </iframe>
+    <div id="echo-iv-root">
+      <div id="hud-bar">
+        <div class="echo-iv-title-group">
+          <span style="font-size:15px;">🗺️</span>
+          <span style="font-weight:bold;">{explorer_label}</span>
+          <span class="echo-iv-title" title="{safe_title}">{safe_title}</span>
+        </div>
+        <div class="echo-iv-actions">
+          <button type="button" id="echo-map-btn-ext" class="echo-iv-btn" data-ext-url="{_esc(resolved_ext_url)}" title="{title_open_ext}">
+            {ext_icon} <span>Google Maps</span>
+          </button>
+        </div>
+      </div>
+      {places_html}
+      <div style="width: 100%; height: 540px; background: white;">
+        <iframe width="100%" height="100%" frameborder="0" style="border:0;"
+          src="{embed_url}" allowfullscreen>
+        </iframe>
+      </div>
     </div>
+    <script>
+      (function() {{
+        const openExternal = (url) => {{
+          if (!url) return;
+          if (window.parent && window.parent !== window) {{
+            window.parent.postMessage({{ type: 'echo:open-external-url', url: url }}, '*');
+          }} else {{
+            window.open(url, '_blank', 'noopener,noreferrer');
+          }}
+        }};
+        const btnExt = document.getElementById('echo-map-btn-ext');
+        if (btnExt) {{
+          btnExt.onclick = function(e) {{
+            e.stopPropagation();
+            openExternal(btnExt.getAttribute('data-ext-url') || {resolved_ext_url_j});
+          }};
+        }}
+        document.querySelectorAll('[data-ext-url]').forEach((el) => {{
+          if (el === btnExt) return;
+          el.addEventListener('click', function(e) {{
+            e.stopPropagation();
+            openExternal(el.getAttribute('data-ext-url'));
+          }});
+        }});
+      }})();
+    </script>
     """
         html = cls._get_boilerplate(content, resolved_title, lang=norm_lang)
         return HTMLResponse(
@@ -1543,7 +1629,9 @@ class EchoUI(EchoRichUI):
             payload: str,
             title: Optional[str] = None,
             cdn_timeout_ms: int = 30000,
-            lang: Optional[str] = None) -> str:
+            lang: Optional[str] = None,
+            external_url: Optional[str] = None,
+            external_label: Optional[str] = None) -> str:
         """Construit le document HTML autonome pour un moteur de visualisation riche."""
         norm_lang = normalize_lang(lang)
         cfg = VisualEngine.get_config(
@@ -1610,6 +1698,20 @@ class EchoUI(EchoRichUI):
             t("echo.lib.ui.fit_label", norm_lang)
         ).decode("utf-8")
 
+        clean_ext_url = (external_url or "").strip()
+        if clean_ext_url:
+            ext_icon = cls.get_icon("ExternalLink", size=14)
+            title_open_ext = _esc(t("echo.lib.ui.open_in_new_tab", norm_lang))
+            lbl_ext = _esc((external_label or "").strip() or "Google Maps")
+            ext_btn_html = (
+                f'<button id="echo-iv-btn-ext" class="echo-iv-btn" title="{title_open_ext}">'
+                f'{ext_icon} <span>{lbl_ext}</span></button>'
+            )
+            ext_url_j = std_json.dumps(clean_ext_url).decode("utf-8")
+        else:
+            ext_btn_html = ""
+            ext_url_j = '""'
+
         styles_list = [s for s in cfg.get("scripts", []) if s.endswith('.css')]
         scripts_list = [
             s for s in cfg.get(
@@ -1674,6 +1776,7 @@ class EchoUI(EchoRichUI):
           <button id="echo-iv-btn-codex" class="echo-iv-btn" title="{title_codex}">
             {codex_icon} <span id="echo-iv-codex-label">{lbl_codex}</span>
           </button>
+          {ext_btn_html}
         </div>
       </div>
       <div id="canvas-area" style="padding:0; display:block; position:relative;">
@@ -1716,6 +1819,8 @@ class EchoUI(EchoRichUI):
         const btnCopy = document.getElementById('echo-iv-btn-copy');
         const btnExport = document.getElementById('echo-iv-btn-export');
         const btnCodex = document.getElementById('echo-iv-btn-codex');
+        const btnExt = document.getElementById('echo-iv-btn-ext');
+        const EXT_URL = {ext_url_j};
         const MOTEUR = {moteur_j};
         const lockIcon = {lock_icon_j};
         const unlockIcon = {unlock_icon_j};
@@ -1909,6 +2014,16 @@ class EchoUI(EchoRichUI):
           btnCodex.onclick = function(e) {{
             e.stopPropagation();
             exportCurrentView('codex', btnCodex);
+          }};
+        }}
+        if (btnExt && EXT_URL) {{
+          btnExt.onclick = function(e) {{
+            e.stopPropagation();
+            if (window.parent && window.parent !== window) {{
+              window.parent.postMessage({{ type: 'echo:open-external-url', url: EXT_URL }}, '*');
+            }} else {{
+              window.open(EXT_URL, '_blank', 'noopener,noreferrer');
+            }}
           }};
         }}
       }})();
