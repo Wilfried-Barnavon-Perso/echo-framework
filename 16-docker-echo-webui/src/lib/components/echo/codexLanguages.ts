@@ -500,6 +500,29 @@ export function getCanonicalExtForLanguage(langId: string): string | null {
 	return getCodexLanguageSpec(langId).canonicalExt ?? null;
 }
 
+const DOCX_OFFICE_MIMES = new Set([
+	'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+	'application/vnd.ms-word.document.macroenabled.12'
+]);
+const XLSX_OFFICE_MIMES = new Set([
+	'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+	'application/vnd.ms-excel.sheet.macroenabled.12'
+]);
+const PPTX_OFFICE_MIMES = new Set([
+	'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+]);
+
+export const isConvertibleOfficeFile = (ext: string, mime: string): boolean => {
+	const e = (ext || '').toLowerCase().trim();
+	const m = (mime || '').toLowerCase().trim();
+	return (
+		['docx', 'docm', 'xlsx', 'xlsm', 'pptx'].includes(e) ||
+		DOCX_OFFICE_MIMES.has(m) ||
+		XLSX_OFFICE_MIMES.has(m) ||
+		PPTX_OFFICE_MIMES.has(m)
+	);
+};
+
 export function detectCodexLanguage(input: {
 	path?: string;
 	backendLang?: string | null;
@@ -515,23 +538,13 @@ export function detectCodexLanguage(input: {
 
 	// 1. MIME / extension média, PDF et binaire
 	if (ext === 'pdf' || mime === 'application/pdf') return 'pdf';
-	if (
-		ext === 'docx' ||
-		ext === 'docm' ||
-		mime.includes('wordprocessingml') ||
-		mime.includes('ms-word')
-	) {
+	if (ext === 'docx' || ext === 'docm' || DOCX_OFFICE_MIMES.has(mime)) {
 		return 'docx';
 	}
-	if (
-		ext === 'xlsx' ||
-		ext === 'xlsm' ||
-		mime.includes('spreadsheetml') ||
-		mime.includes('ms-excel')
-	) {
+	if (ext === 'xlsx' || ext === 'xlsm' || XLSX_OFFICE_MIMES.has(mime)) {
 		return 'xlsx';
 	}
-	if (ext === 'pptx' || mime.includes('presentationml')) {
+	if (ext === 'pptx' || PPTX_OFFICE_MIMES.has(mime)) {
 		return 'pptx';
 	}
 	if (!input.isBinary && (ext === 'svg' || mime === 'image/svg+xml')) return 'svg';

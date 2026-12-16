@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.47.4.1
+version: 6.48.1.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.1: Exclusion explicite des conteneurs ZIP OOXML (openxmlformats / CONVERTIBLE_OFFICE_EXTENSIONS) dans is_text_mime().
 # 6.47.4.1: Passage de GEN_SCHEMA_MAX_TRIES à 3 et renommage de search_maps en search_show_maps dans deep_research.
 # 6.45.3.1: Ajout de META_ARTIFACT_WRITING_STYLES ("writing_styles"), META_ARTIFACT_DEFAULT_PREFIXES, META_MEMORY_ID_RE, build_meta_artifact_point_id, normalize_meta_memory_id et recadrage AEC_REMINDERS PACP/PRAC.
 # 6.44.0.1: Ajout de SSH_HOST_CAPABILITIES_SETTING_KEY et SSH_PROBE_TIMEOUT_SEC (15.0) pour le sondage des protocoles SSH/SFTP.
 # 6.43.14.2: Ajout des constantes SSOT de matrice de droits SSH/SFTP (ECHO_REMOTE_PERMISSIONS_*) et SFTP Client Worker (SFTP_*).
-# 6.43.14.1: Remontée top-level de l'import stdlib copy.
 
 import os
 import re
@@ -1951,6 +1951,9 @@ def is_text_mime(mime: str, ext: str = "") -> bool:
         return False
     m = mime.lower()
     e = ext.lower() if ext else ""
+    # Les conteneurs OOXML (.docx/.xlsx/.pptx/...) sont des archives ZIP binaires malgré "xml" dans leur MIME.
+    if "openxmlformats" in m or e in CONVERTIBLE_OFFICE_EXTENSIONS:
+        return False
     return (
         m.startswith("text/")
         or m in ("application/json", "application/xml", "application/javascript", "image/svg+xml")

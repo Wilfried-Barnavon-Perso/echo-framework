@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Codex Router
 author: Wilfried BARNAVON
-version: 6.48.1.1
+version: 6.48.1.2
 description: Routeur FastAPI pour dépôts Codex et conteneurs de session (/echo/v1/codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.2: Marquage binaire forcé des fichiers OOXML (même vides) dans _read_files_entry_sync et résolution d'extension Office prioritaire dans preview_codex_office_file.  # noqa: E501
 # 6.48.1.1: Support MIME OOXML (SSOT CONVERTIBLE_OFFICE_EXTENSIONS) et endpoint GET /{chat_id}/office-preview via MarkItDown.  # noqa: E501
 # 6.45.1.1: Résolution du nom propre Files depuis session.db::echo_resources, filtrage des artefacts internes, tri chronologique décroissant, et nom propre dans /file et /download.  # noqa: E501
 # 6.40.1.1: Purge défensive clear_ui_tasks_if_plan lors de la suppression d'un plan dans DELETE /file.
 # 6.37.0.1: Localisation i18n via resolve_api_lang(request, user) et ajout de request: Request = None sur les routes.  # noqa: E501
-# 6.32.2.1: Déduplication de _safe_record_removal_aec vers EchoStorageProvider.record_removal_aec (SSOT).
 
 from __future__ import annotations
 
@@ -502,14 +502,23 @@ def _read_files_entry_sync(
     is_binary = False
     content = ""
     hex_preview = None
-    try:
-        with open(target_file, "r", encoding="utf-8") as f:
-            content = f.read()
-    except UnicodeDecodeError:
+    if (
+        display_ext in CONVERTIBLE_OFFICE_EXTENSIONS
+        or target_ext in CONVERTIBLE_OFFICE_EXTENSIONS
+    ):
         is_binary = True
         with open(target_file, "rb") as f:
             raw_bytes = f.read(4096)
         hex_preview = _format_hex_preview(raw_bytes, lang=lang)
+    else:
+        try:
+            with open(target_file, "r", encoding="utf-8") as f:
+                content = f.read()
+        except UnicodeDecodeError:
+            is_binary = True
+            with open(target_file, "rb") as f:
+                raw_bytes = f.read(4096)
+            hex_preview = _format_hex_preview(raw_bytes, lang=lang)
 
     content_or_none = None if is_binary else content
     detected_lang = CodexRepo.detect_language(display_name, content_or_none)
@@ -1555,9 +1564,16 @@ async def preview_codex_office_file(
             return dname
 
         display_name = await asyncio.to_thread(_resolve_files_preview_name)
+        display_ext = os.path.splitext(display_name)[1].lower()
+        target_ext = os.path.splitext(target_path)[1].lower()
         ext = (
-            os.path.splitext(display_name)[1].lower()
-            or os.path.splitext(target_path)[1].lower()
+            display_ext
+            if display_ext in CONVERTIBLE_OFFICE_EXTENSIONS
+            else (
+                target_ext
+                if target_ext in CONVERTIBLE_OFFICE_EXTENSIONS
+                else (display_ext or target_ext)
+            )
         )
     elif ws in ECHO_CODEX_WORKSPACES:
         def _resolve_repo_preview_path() -> str:

@@ -4,16 +4,16 @@
 ECHO Ingestion Pipeline
 Gestion unifiée, asynchrone et Zéro-RAM de l'ingestion des fichiers (CAS 1, 2, 3, 4).
 Factorisé à partir de new_context_filter.py pour permettre le traitement en arrière-plan.
-version: 6.43.14.1
+version: 6.49.0.1
 description: Composant du système ECHO : Echo Ingestion.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.0.1: Court-circuit CAS 3 vers INDEXED au-delà de ECHO_MULTIMODAL_MAX_BYTES (30 MiB) avec statut i18n dédié et propagation source_id.
 # 6.43.14.1: Remontée top-level des imports zipfile, copy, ECHO_MODELS_REGISTRY et EchoAEC.
 # 6.43.8.1: Migration du flux multimodal vers EchoGeminiClient.stream() avec résilience serviceTier/OAuth2 unifiée.
 # 6.39.3.1: Clarification sys_msg post-vectorisation entre search_sessions_context, semantic_probe et read_multimedia_file.
 # 6.37.0.1: Internationalisation echo_i18n des statuts d'ingestion utilisateur.
-# 6.26.10.1: Création de symlink pur sans shutil.copy2 dans _sync_file_to_global_vault vers le Vault global.
 
 import os
 import asyncio
@@ -42,7 +42,7 @@ from echo_constants import (
     CODEX_WORKSPACE_MAIN, MODEL_DISTILLATION, ECHO_MODELS_REGISTRY,
     get_gemini_mime, is_text_mime,
     FILE_INGESTION_STATUS,
-    MAX_DIRECT_TEXT_INJECT_SIZE, MAX_DIRECT_MMEDIA_INJECT_SIZE,
+    MAX_DIRECT_TEXT_INJECT_SIZE, MAX_DIRECT_MMEDIA_INJECT_SIZE, ECHO_MULTIMODAL_MAX_BYTES,
     CONVERTIBLE_OFFICE_EXTENSIONS, OOXML_IMAGE_EXTENSIONS, DEFAULT_MAX_OFFICE_CONVERT_SIZE_MB,
     ECHO_QDRANT_URL, COLLECTION_SESSION_RAG, ECHO_SESSION_RAG_CHUNK_SIZE
 )
@@ -680,10 +680,27 @@ class EchoIngestionPipeline:
                 return {"status": "error", "fid": file_id, "name": filename, "mime": mime, "error": f"Erreur binaire : {str(e)}"}
 
         if is_supported and getattr(self.valves, 'ENABLE_SMART_CONTEXT', True):
-            try:
-                return await self._index_and_summarize_streamed(
-                    file_id, filename, mime, user_id, chat_id, events, path, is_txt, lang=eff_lang
+            if (not is_txt) and size > ECHO_MULTIMODAL_MAX_BYTES:
+                size_mb = size / (1024 * 1024)
+                max_mb = ECHO_MULTIMODAL_MAX_BYTES / (1024 * 1024)
+                logger.info(
+                    f"📦 Média volumineux ({filename}, {size_mb:.1f} Mo > {max_mb:.0f} Mo) : "
+                    "court-circuit Smart Context → statut INDEXED (exploration segmentée à la demande)."
                 )
-            except Exception as e:
-                logger.error(f"!! Exception CAS 3 pour {filename}: {e}")
-        return {"status": "success", "type": FILE_INGESTION_STATUS["INDEXED"], "fid": file_id, "name": filename, "mime": mime, "storage_path": path}
+                if events:
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.lib.ingestion.indexed_large_media",
+                            eff_lang,
+                            filename=filename,
+                        ),
+                        False,
+                    )
+            else:
+                try:
+                    return await self._index_and_summarize_streamed(
+                        file_id, filename, mime, user_id, chat_id, events, path, is_txt, lang=eff_lang
+                    )
+                except Exception as e:
+                    logger.error(f"!! Exception CAS 3 pour {filename}: {e}")
+        return {"status": "success", "type": FILE_INGESTION_STATUS["INDEXED"], "source_id": file_id, "fid": file_id, "name": filename, "mime": mime, "storage_path": path}

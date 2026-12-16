@@ -3,7 +3,7 @@
 """
 ================================================================================
 MODULE : ECHO BROWSER WORKER API (FASTAPI ASYNC EDITION)
-VERSION : 6.47.4.1
+VERSION : 6.48.1.1
 AUTEUR : Wilfried BARNAVON & ECHO Team
 DATE MAJ : 2026-12-07
 
@@ -11,11 +11,11 @@ DATE MAJ : 2026-12-07
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.1: Réécriture du jeton __ECHO_ASSETS_ORIGIN__/echo/v1/assets/ vers ECHO_WEBUI_INTERNAL_URL dans render_ephemeral_view().
 # 6.47.4.1: Polling de render_ephemeral_view enrichi pour attendre data-echo-visual-loading jusqu'à 6000ms (2000ms par défaut) et support .maplibregl-canvas.
 # 6.43.14.1: Remontée top-level des imports math et urllib.parse.urljoin.
 # 6.37.0.1: Paramétrage dynamique de la locale et du fuseau horaire (BCP-47, Accept-Language, navigator.languages, TZ) dans build_stealth_context_args, build_stealth_init_script et /start_session.
 # 6.16.0.1: Migration screencast live vers WebSocket binaire (/ws/screencast, header 16B !BBHHHHIH + JPEG brut, ACK et CDP continu).
-# 6.15.0.1: Capture et exposition du statut HTTP (page_http_status, listener main-frame, _goto_resilient, navigate/refresh/tab_new/inspect_page) et normalisation _norm_echo_id dans GET /sessions.
 
 import asyncio
 from collections import deque
@@ -2075,6 +2075,15 @@ async def render_ephemeral_view(request: Request) -> dict[str, Any]:
 
     if not html_content.strip():
         return {"status": "error", "ok": False, "error": "Payload HTML vide."}
+
+    if "__ECHO_ASSETS_ORIGIN__/echo/v1/assets/" in html_content:
+        internal_webui = os.getenv(
+            "ECHO_WEBUI_INTERNAL_URL", "http://echo-webui:8080"
+        ).rstrip("/")
+        html_content = html_content.replace(
+            "__ECHO_ASSETS_ORIGIN__/echo/v1/assets/",
+            f"{internal_webui}/echo/v1/assets/",
+        )
 
     context = await state.browser.new_context(
         viewport={"width": viewport_w, "height": viewport_h},

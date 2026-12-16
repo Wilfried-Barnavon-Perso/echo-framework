@@ -3,21 +3,22 @@
 """
 ================================================================================
 MODULE : ECHO AUTH MANAGER
-VERSION : 6.43.14.1
+VERSION : 6.48.1.2
 AUTEUR : Wilfried BARNAVON & ECHO Team
 DATE MAJ : 2026-12-07
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.2: Support GET/HEAD sur /vendor-assets/{asset_path:path} et blocage strict HTTP 404 sans redirection CDN en mode local_only.
+# 6.48.1.1: Route same-origin GET /vendor-assets/{asset_path:path} et injection vendor_inter_font_css (Inter WOFF2 local avec repli Google Fonts).
 # 6.43.14.1: Remontée top-level des imports asyncio et urllib.parse.quote.
 # 6.37.0.1: Internationalisation complète (echo_i18n, migration idempotente sec_q_*, _get_lang/_render et js_i18n).
 # 6.21.11.1: Chiffrement AEAD AES-256-GCM de totp_secret via echo_crypto (ECHO_AUTH_ENCRYPTION_KEY) et endpoint interne POST /internal/verify-totp.
-# 6.18.23.1: Factorisation des connexions auth.db via _open_auth_db (PRAGMA journal_mode=WAL, synchronous=NORMAL, busy_timeout=10000 et fermeture garantie).
-# 6.18.5.1: Plafond strict MAX_ECHO_USERS = 50 (_is_within_user_cap ORDER BY rowid ASC LIMIT 50 sur /api/verify, /login et /enroll).
 import asyncio
 from contextlib import contextmanager
 import hmac
+import logging
 import os
 import sqlite3
 import sys
@@ -31,7 +32,7 @@ import json
 import time
 from urllib.parse import quote, urlparse
 from fastapi import FastAPI, Request, Form, HTTPException, status, Response, Cookie
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from passlib.hash import argon2
@@ -51,6 +52,14 @@ from echo_i18n import (  # type: ignore
     SUPPORTED_LANGS,
     resolve_request_lang,
     t as echo_t,
+)
+from echo_assets import (  # type: ignore
+    ECHO_ASSETS_PORTAL_PREFIX,
+    get_assets_mode,
+    get_local_file_path,
+    guess_media_type,
+    render_inter_font_css,
+    resolve_allowed_relpath,
 )
 
 t = echo_t
@@ -112,6 +121,45 @@ def get_auth_settings():
 app = FastAPI(title="ECHO Auth Server", description="SSO & MFA IdP for ECHO Framework")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
+
+_vendor_assets_log = logging.getLogger(__name__)
+
+
+@app.api_route("/vendor-assets/{asset_path:path}", methods=["GET", "HEAD"])
+async def serve_vendor_asset(asset_path: str):
+    spec = resolve_allowed_relpath(asset_path)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    local_file = get_local_file_path(spec.relpath)
+    if local_file is None:
+        if get_assets_mode() == "local_only":
+            _vendor_assets_log.warning(
+                "[ECHO-ASSETS] Asset local absent sur auth-manager en mode local_only: '%s'",
+                spec.relpath,
+            )
+            raise HTTPException(
+                status_code=404,
+                detail="Asset not available locally",
+                headers={"Cache-Control": "no-store"},
+            )
+        _vendor_assets_log.warning(
+            "[ECHO-ASSETS] Fallback 302 CDN sur auth-manager pour '%s' -> %s",
+            spec.relpath,
+            spec.cdn_url,
+        )
+        return RedirectResponse(
+            url=spec.cdn_url,
+            status_code=302,
+            headers={"Cache-Control": "no-store"},
+        )
+    return FileResponse(
+        path=str(local_file),
+        media_type=guess_media_type(spec.relpath),
+        headers={
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 # Les sessions sont gérées dans SQLite (table sessions) pour permettre à l'admin-manager
 # de lister, révoquer ou tracer les connexions actives (cookies).
@@ -396,6 +444,7 @@ def _render(request: Request, name: str, context: dict):
             "echo_cookie_domain": _get_cookie_domain(),
             "echo_locale_cookie": ECHO_LOCALE_COOKIE_NAME,
             "js_i18n": _build_auth_js_i18n(lang),
+            "vendor_inter_font_css": render_inter_font_css(local_prefix=ECHO_ASSETS_PORTAL_PREFIX),
         }
     )
     return templates.TemplateResponse(request=request, name=name, context=full_ctx)

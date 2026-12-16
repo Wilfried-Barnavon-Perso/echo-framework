@@ -1121,6 +1121,7 @@
   "echo.lib.ingestion.binary_error": "❌ Errore binario per {{filename}}",
   "echo.lib.ingestion.encapsulating": "Incapsulamento di {{filename}}...",
   "echo.lib.ingestion.extract_error": "❌ Errore di estrazione per {{filename}}",
+  "echo.lib.ingestion.indexed_large_media": "📦 Indicizzazione diretta di {{filename}} (file multimediale grande)...",
   "echo.lib.ingestion.io_error": "❌ Errore I/O per {{filename}}",
   "echo.lib.ingestion.multimodal_analyzing": "👁️ Analisi multimodale di {{filename}}...",
   "echo.lib.ingestion.office_converting": "📄 Conversione Office di {{filename}}...",

@@ -45,6 +45,14 @@
 	let loadSeq = 0;
 	let savingToCodex = false;
 
+	const resolveEchoAssetsOrigin = (doc: string): string => {
+		if (!doc || !doc.includes('__ECHO_ASSETS_ORIGIN__/echo/v1/assets/')) return doc;
+		const origin = typeof window !== 'undefined' ? window.location.origin : '';
+		return origin
+			? doc.replaceAll('__ECHO_ASSETS_ORIGIN__/echo/v1/assets/', `${origin}/echo/v1/assets/`)
+			: doc;
+	};
+
 	// Derived: build sandbox attribute from flags
 	$: sandbox =
 		[
@@ -391,7 +399,7 @@ window.Chart = parent.Chart; // Chart previously assigned on parent
 {#if iframeDoc}
 	<iframe
 		bind:this={iframe}
-		srcdoc={injectCsp(iframeDoc, $config?.ui?.iframe_csp ?? '')}
+		srcdoc={injectCsp(resolveEchoAssetsOrigin(iframeDoc), $config?.ui?.iframe_csp ?? '')}
 		{title}
 		class={iframeClassName}
 		style={`${initialHeight ? `height:${initialHeight}px;` : ''}`}

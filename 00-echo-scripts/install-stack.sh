@@ -3,18 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : install-stack.sh (VERSION COMPOSE STANDARDISÉE)
-# VERSION : 6.41.10.1
+# VERSION : 6.48.1.1
 # AUTEUR  : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : PROVISIONING ET LANCEMENT VIA DOCKER COMPOSE (ARCHITECTURE STANDALONE)
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.1: Création préventive du répertoire hôte $ECHO_ROOT/vendor-assets avant démarrage Compose.
 # 6.41.10.1: Suppression des hooks stop_watchtower_for_upgrade et restore_watchtower_on_exit.
 # 6.37.0.1: Switched all CLI output and error messages to English.
 # 6.28.0.1: Prise en charge du réseau echo-client (10.20.60.0/24, bridge déterministe br-echo-client) dans ensure_network.
 # 6.27.0.1: Attribution de noms de bridges déterministes (br-echo-net, br-echo-sandbox) et activation automatique de echo-firewall.sh start.
-# 6.25.0.1: Suppression du bloc Hot Reload post-déploiement (réservé exclusivement à echo-update.sh).
 
 set -e # Arrêt en cas d'erreur critique
 
@@ -288,6 +288,7 @@ echo "   ✅ IP origins   : $ECHO_DETECTED_ORIGINS"
 
 # --- 2.4 Point de montage modèle Gemma (provisionné automatiquement par le conteneur) ---
 mkdir -p "$ECHO_ROOT/models"
+mkdir -p "$ECHO_ROOT/vendor-assets"
 
 # --- 2.5 Pré-construction de l'Image de Base ---
 echo "🏗️ Building shared base image (echo-python-base)..."

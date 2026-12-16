@@ -2,18 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # ECHO SECURE EDGE (BunkerWeb v1.6+ Autoconf)
-# VERSION : 6.41.10.1
+# VERSION : 6.48.1.1
 # ==============================================================================
 # ==============================================================================
 # Architecture Robuste (MariaDB Backend, Shared Config via Anchors)
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.1: Montage :ro /opt/ECHO/vendor-assets et variables ECHO_ASSETS_MODE/ECHO_VENDOR_ASSETS_DIR sur echo-auth-manager et echo-user-manager.
 # 6.41.10.1: Suppression des labels com.centurylinklabs.watchtower.enable et de la référence IPAM watchtower.
 # 6.37.0.2: Passage en anglais neutre des messages d'erreur HTTP BunkerWeb (403/429) sur echo-user-manager.
 # 6.37.0.1: Paramétrage dynamique de la variable d'environnement TZ=${TZ:-UTC} sur echo-auth-manager et echo-user-manager.
 # 6.36.0.1: Montée BunkerWeb v1.6.19 (OpenSSL 3.5.10, Nginx 1.30.7) et durcissement TLS 1.3 hybride PQC (SSL_PROTOCOLS="TLSv1.3", SSL_ECDH_CURVE="X25519MLKEM768:SecP384r1MLKEM1024:secp384r1").
-# 6.22.1.1: Relais dynamique X-Echo-Sso-Secret depuis echo-auth-manager sur echo-user-manager sans secret stocké dans BunkerWeb.
 
 # ==============================================================================
 # 🗺️ DOMAIN-DRIVEN IPAM (PLAN D'ADRESSAGE IP STATIQUE)
@@ -228,12 +228,15 @@ services:
       - ECHO_SSO_SECRET=${ECHO_SSO_SECRET}
       - ECHO_AUTH_ENCRYPTION_KEY=${ECHO_AUTH_ENCRYPTION_KEY:-}
       - AUTH_DB_PATH=/app/auth-data/auth.db
+      - ECHO_ASSETS_MODE=${ECHO_ASSETS_MODE:-local_first}
+      - ECHO_VENDOR_ASSETS_DIR=/opt/ECHO/vendor-assets
     volumes:
       - echo-auth-data:/app/auth-data
       - /opt/ECHO/docker-echo-auth-manager/auth_server.py:/app/auth_server.py:ro
       - /opt/ECHO/docker-echo-auth-manager/static:/app/static:ro
       - /opt/ECHO/docker-echo-auth-manager/templates:/app/templates:ro
       - /opt/ECHO/owui-libs:/app/echo_libs:ro
+      - /opt/ECHO/vendor-assets:/opt/ECHO/vendor-assets:ro
       - ${ECHO_CONFIG}/logging.json:/app/logging.json:ro
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8000/login\")' 2>/dev/null || exit 1"]
@@ -270,6 +273,8 @@ services:
       - TZ=${TZ:-UTC}
       - ECHO_DOMAIN=${ECHO_DOMAIN:-localhost}
       - ECHO_SSO_SECRET=${ECHO_SSO_SECRET}
+      - ECHO_ASSETS_MODE=${ECHO_ASSETS_MODE:-local_first}
+      - ECHO_VENDOR_ASSETS_DIR=/opt/ECHO/vendor-assets
     volumes:
       - /opt/ECHO/docker-user-manager/server.py:/app/server.py:ro
       - /opt/ECHO/docker-user-manager/core:/app/core:ro
@@ -279,6 +284,7 @@ services:
       - /opt/ECHO/owui-libs:/app/echo_libs:ro
       - ${ECHO_CONFIG}/logging.json:/app/logging.json:ro
       - /opt/ECHO/echo-images:/app/static:ro
+      - /opt/ECHO/vendor-assets:/opt/ECHO/vendor-assets:ro
       - echo-webui-data:/app/backend/data
       - echo-auth-data:/app/auth-data
       - /opt/ECHO/ECHO_VERSION:/app/ECHO_VERSION:ro

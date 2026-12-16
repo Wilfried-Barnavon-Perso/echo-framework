@@ -4,16 +4,16 @@
 """
 ================================================================================
 MODULE : ECHO USER MANAGER - CORE CONFIG
-VERSION : 6.37.0.1
+VERSION : 6.48.1.2
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.2: Import et exposition avec repli de get_assets_mode depuis echo_assets.
+# 6.48.1.1: Import echo_assets et exposition du helper vendor_asset_tags() (préfixe same-origin /vendor-assets) dans inject_i18n_context().
 # 6.37.0.1: Internationalisation du portail Utilisateur (echo_i18n, fallback local 14-owui-libs, get_portal_lang et context_processor).
 # 6.21.11.1: Ajout de AUTH_MANAGER_INTERNAL_URL pour la délégation interne de vérification TOTP vers echo-auth-manager.
 # 6.5.3.1: Alignement de OWUI_INTERNAL_URL sur http://echo-webui:8080.
-# 5.239.2.1: Alignement de DEFAULT_AUTH_SETTINGS (login_retry_delay_sec, unenrolled_max_attempts, unenrolled_lockout_min).
-# 5.236.5.1: Création initiale de la configuration centrale du User Manager.
 
 import os
 import secrets
@@ -51,6 +51,14 @@ try:
         t as echo_t,
     )
     from echo_paths import sanitize_echo_id
+    from echo_assets import (
+        ECHO_ASSETS_PORTAL_PREFIX,
+        get_assets_mode,
+        get_local_file_path,
+        guess_media_type,
+        render_asset_tags,
+        resolve_allowed_relpath,
+    )
     HAS_ECHO_LIBS = True
 except ImportError:
     COLLECTION_META_ARTIFACTS = "echo_meta_artifacts"
@@ -88,6 +96,21 @@ except ImportError:
 
     HAS_ECHO_LIBS = False
 
+    ECHO_ASSETS_PORTAL_PREFIX = "/vendor-assets"
+    render_asset_tags = None
+
+    def get_assets_mode(_mode=None):
+        return "local_first"
+
+    def resolve_allowed_relpath(_p):
+        return None
+
+    def get_local_file_path(_p):
+        return None
+
+    def guess_media_type(_p):
+        return "application/octet-stream"
+
     def sanitize_echo_id(raw_id: str, fallback: str = "default", default=None) -> str:
         eff = default if default is not None else fallback
         cleaned = "".join(x for x in str(raw_id or "") if x.isalnum() or x in "-_")
@@ -123,6 +146,14 @@ def get_cookie_domain() -> str:
     return f".{d}" if (d and d != "localhost" and "." in d) else ""
 
 
+def vendor_asset_tags(*keys: str) -> str:
+    """Retourne les balises HTML same-origin (CSS/JS) pour les assets demandés."""
+    if render_asset_tags is None:
+        return ""
+    css_html, js_html = render_asset_tags(keys, local_prefix=ECHO_ASSETS_PORTAL_PREFIX)
+    return "\n".join(filter(None, (css_html, js_html)))
+
+
 @app.context_processor
 def inject_i18n_context():
     lang = get_portal_lang()
@@ -134,6 +165,7 @@ def inject_i18n_context():
         "lang_labels": LANG_LABELS,
         "echo_cookie_domain": get_cookie_domain(),
         "echo_locale_cookie": ECHO_LOCALE_COOKIE_NAME,
+        "vendor_asset_tags": vendor_asset_tags,
     }
 
 ECHO_DOMAIN = os.environ.get("ECHO_DOMAIN", "localhost")

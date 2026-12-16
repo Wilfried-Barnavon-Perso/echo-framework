@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # ECHO FRAMEWORK
-# VERSION : 6.41.10.1
+# VERSION : 6.48.1.1
 # ==============================================================================
 # Ce fichier ne gere QUE la couche applicative "ECHO".
 # ==============================================================================
@@ -28,11 +28,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.1: Montage /opt/ECHO/vendor-assets, variables ECHO_ASSETS_MODE/ECHO_VENDOR_ASSETS_DIR et bypass pré-SSO echo/v1/(i18n|assets)/ sur echo-webui et echo-admin-manager.
 # 6.41.10.1: Suppression du service echo-watchtower et des labels com.centurylinklabs.watchtower.enable.
 # 6.38.2.2: Ajout de additional_contexts.desktop_agent sur echo-webui pour le stage BuildKit golang.
 # 6.38.2.1: Ajout du bypass ciblé CUSTOM_CONF_SERVER_HTTP_desktopagent (/echo/v1/desktop/agent/) sur echo-webui pour l'échange de code jetable et le tunnel WSS agent B2.
 # 6.37.0.3: Passage en anglais neutre des messages d'erreur HTTP BunkerWeb (403/429/500) sur echo-webui et echo-admin-manager.
-# 6.37.0.2: Exposition publique de /echo/v1/i18n/ dans CUSTOM_CONF_SERVER_HTTP_bypass pour le chargement du catalogue i18n avant authentification.
 
 name: echo
 
@@ -101,6 +101,8 @@ services:
       - ECHO_VERSION_PATH=/app/backend/data/ECHO_VERSION
       - ENABLE_FORWARD_USER_INFO_HEADERS=true
       - ECHO_VAULT_ENCRYPTION_KEY=${ECHO_VAULT_ENCRYPTION_KEY:-}
+      - ECHO_ASSETS_MODE=${ECHO_ASSETS_MODE:-local_first}
+      - ECHO_VENDOR_ASSETS_DIR=/opt/ECHO/vendor-assets
     volumes:
       - /opt/ECHO/ECHO_VERSION:/app/backend/data/ECHO_VERSION:ro
       - /opt/ECHO/owui-libs:/app/backend/echo_libs:ro
@@ -112,6 +114,7 @@ services:
       - /opt/ECHO/owui-events:/opt/ECHO/owui-events:ro
       - /opt/ECHO/config:/opt/ECHO/config:ro
       - /opt/ECHO/echo-images:/opt/ECHO/echo-images:ro
+      - /opt/ECHO/vendor-assets:/opt/ECHO/vendor-assets:rw
       - /opt/ECHO/config/system-prompt.xml:/app/backend/data/system-prompt.xml:ro
       - echo-webui-data:/app/backend/data
     labels:
@@ -230,7 +233,7 @@ services:
 
 
       # 🔓 EXCLUSION API PUBLIQUES : Permet au frontend de s'initialiser avant de rediriger proprement
-      - "bunkerweb.CUSTOM_CONF_SERVER_HTTP_bypass=location ~ ^/(api/(version|config)|echo/v1/i18n/) { auth_request off; set $$upstream_owui http://echo-webui:8080; proxy_pass $$upstream_owui; proxy_http_version 1.1; proxy_set_header Connection \"\"; proxy_set_header Host $$host; proxy_set_header X-Real-IP $$remote_addr; proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for; }"
+      - "bunkerweb.CUSTOM_CONF_SERVER_HTTP_bypass=location ~ ^/(api/(version|config)|echo/v1/(i18n|assets)/) { auth_request off; set $$upstream_owui http://echo-webui:8080; proxy_pass $$upstream_owui; proxy_http_version 1.1; proxy_set_header Connection \"\"; proxy_set_header Host $$host; proxy_set_header X-Real-IP $$remote_addr; proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for; }"
 
       # 🔓 EXCLUSION FICHIERS STATIQUES : Requis pour la PWA, les assets et la mise à jour du Service Worker
       - "bunkerweb.CUSTOM_CONF_SERVER_HTTP_statics=location ~ ^/(assets|static|audio|_app|wasm|manifest\\.json|favicon.*\\.png|robots\\.txt) { auth_request off; set $$upstream_owui http://echo-webui:8080; proxy_pass $$upstream_owui; proxy_http_version 1.1; proxy_set_header Connection \"\"; proxy_set_header Host $$host; proxy_set_header X-Real-IP $$remote_addr; proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for; proxy_set_header X-Forwarded-Proto $$scheme; }"
@@ -300,6 +303,8 @@ services:
       - TZ=${TZ:-UTC}
       - ECHO_SSO_SECRET=${ECHO_SSO_SECRET:-}
       - ECHO_DOMAIN=${ECHO_DOMAIN:-}
+      - ECHO_ASSETS_MODE=${ECHO_ASSETS_MODE:-local_first}
+      - ECHO_VENDOR_ASSETS_DIR=/opt/ECHO/vendor-assets
     extra_hosts:
       - "host.docker.internal:host-gateway"
     
@@ -359,6 +364,7 @@ services:
       - /opt/ECHO/owui-libs:/app/echo_libs:ro
       - ${ECHO_CONFIG}/logging.json:/app/logging.json:ro
       - /opt/ECHO/echo-images:/app/static:ro
+      - /opt/ECHO/vendor-assets:/opt/ECHO/vendor-assets:ro
       - echo-backups:/backups
       - echo-webui-data:/app/backend/data
       - echo-qdrant-data:/qdrant/storage

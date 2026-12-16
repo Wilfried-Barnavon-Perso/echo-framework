@@ -4,16 +4,16 @@
 title: ECHO New Context Filter
 author: Wilfried BARNAVON
 author_url: https://github.com/Wilfried-Barnavon-Perso
-version: 6.43.14.1
+version: 6.49.0.1
 description: Composant système interne : ECHO New Context Filter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.0.1: Propagation systématique de source_id sur AEC_evenement_systeme et réhydratation des fichiers INDEXED dans files_already_processed.
 # 6.43.14.1: Remontée top-level des imports echo_* et timezone (alias dt_timezone).
 # 6.39.5.2: Résolution inconditionnelle de user_tz avant if raw_dt_valid (fix UnboundLocalError bloquant l'injection d'images/fichiers, repli UTC sans écrasement sous raw_dt_valid) et complétion name/mime/created_at en réhydratation files_already_processed.
 # 6.37.0.2: Internationalisation echo_i18n des statuts d'ingestion et du masquage clé API dans outlet.
 # 6.37.0.1: Résolution BCP-47 user_locale/timezone via echo_i18n, persistance différentielle user_locale/user_timezone et injection <langue> dans AEC_identite.
-# 6.36.5.1: Résolution ZoneInfo temporelle de repli (__user__["timezone"] -> TZ -> UTC) et calcul datetime.now(user_tz) quand {{CURRENT_DATETIME}} est absent ou "Inconnu".
 
 
 from pydantic import BaseModel, Field
@@ -293,10 +293,25 @@ class Filter:
                                 "status": "success",
                                 "type": res.get("status", FILE_INGESTION_STATUS["PUT_IN_CONTEXT"]),
                                 "sub_type": "text" if "text" in str(res.get("mime", "")) or "json" in str(res.get("mime", "")) else "image",
+                                "source_id": fid,
+                                "fid": fid,
                                 "name": filename,
                                 "mime": mime,
                                 "created_at": res.get("created_at") or time.time(),
                                 "content": res["summary"]
+                            })
+                        elif res.get("status") == FILE_INGESTION_STATUS["INDEXED"]:
+                            # CAS 4 (Indexé seul : média volumineux ou binaire brut)
+                            filename = res.get("name", "fichier")
+                            mime = res.get("mime", "application/octet-stream")
+                            results.append({
+                                "status": "success",
+                                "type": FILE_INGESTION_STATUS["INDEXED"],
+                                "source_id": fid,
+                                "fid": fid,
+                                "name": filename,
+                                "mime": mime,
+                                "created_at": res.get("created_at") or time.time(),
                             })
 
             # Détermine si des images du message courant ont été prises en charge par le pipeline ECHO via un fid disque.
@@ -598,8 +613,9 @@ class Filter:
                     if r.get("status") == "success":
                         evt = {"type": r.get("type"), "name": r.get("name"), "mime": r.get("mime")}
                         evt["date"] = datetime.fromtimestamp(r.get("created_at") or time.time(), tz=user_tz).strftime("%Y-%m-%d %H:%M:%S")
-                        if r.get("source_id"):
-                            evt["source_id"] = r["source_id"]
+                        src_id = r.get("source_id") or r.get("fid")
+                        if src_id:
+                            evt["source_id"] = src_id
                         if evt not in sys_events:
                             sys_events.append(evt)
                     elif r.get("status") == "error":

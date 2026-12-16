@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Declarative Lifespan Bootstrap
 author: Wilfried BARNAVON
-version: 6.38.0.1
+version: 6.48.1.2
 description: Provisioning déclaratif au démarrage FastAPI remplaçant intégralement config-owui.sh.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.2: Court-circuit de _sync_vendor_assets_background() lorsque ECHO_ASSETS_MODE vaut local_only ou cdn_only.
+# 6.48.1.1: Lancement asynchrone non bloquant de echo_assets.sync_vendor_assets() en tâche de fond dans bootstrap_echo_runtime().
 # 6.38.0.1: Injection automatique de meta.i18n (6 langues) sur Tools et Functions depuis echo.owui.* de 14-owui-libs/locales/.
 # 6.35.5.1: Ajout de _ensure_chat_message_schema() garantissant la colonne JSON chat_message.data en SQLite avant echo_migrations.
 # 6.35.1.1: Ajout de _has_visible_valves() pour alimenter FunctionMeta.has_valves dans _sync_functions (hors champs hidden=True).
-# 6.31.10.1: Consommation du SSOT GENDER_AVATAR_FILES depuis identity_bridge dans _sync_branding_assets.
-# 6.21.0.1: Exécution asynchrone au démarrage des migrations ponctuelles 14-owui-libs/migrations/ persistées dans echo.applied_migrations.
 
 from __future__ import annotations
 
@@ -651,6 +651,23 @@ def _sync_branding_assets(
     }
 
 
+async def _sync_vendor_assets_background() -> None:
+    """Synchronise en arrière-plan les assets CDN locaux sans bloquer le démarrage."""
+    try:
+        ensure_echo_sys_path()
+        import echo_assets  # type: ignore
+
+        mode = echo_assets.get_assets_mode()
+        if mode in ("local_only", "cdn_only"):
+            log.info("[ECHO-BOOTSTRAP] Sync vendor assets ignorée (ECHO_ASSETS_MODE=%s).", mode)
+            return
+
+        stats = await asyncio.to_thread(echo_assets.sync_vendor_assets, None, True)
+        log.info("[ECHO-BOOTSTRAP] Sync vendor assets terminée : %s", stats)
+    except Exception as exc:
+        log.warning("[ECHO-BOOTSTRAP] Sync vendor assets ignorée : %s", exc)
+
+
 async def bootstrap_echo_runtime(app: FastAPI) -> dict[str, Any]:
     """Point d'entrée unique exécuté dans le lifespan de FastAPI."""
     ensure_echo_sys_path()
@@ -681,6 +698,7 @@ async def bootstrap_echo_runtime(app: FastAPI) -> dict[str, Any]:
     await _ensure_chat_message_schema()
     migrations_stats = await _run_echo_migrations()
 
+    app.state.vendor_assets_sync_task = asyncio.create_task(_sync_vendor_assets_background())
     summary = {
         "skipped": False,
         "owner_id": owner_id,
@@ -691,6 +709,7 @@ async def bootstrap_echo_runtime(app: FastAPI) -> dict[str, Any]:
         "file_db": file_db_stats,
         "migrations": migrations_stats,
         "branding": branding_stats,
+        "vendor_assets_sync_scheduled": True,
     }
     app.state.echo_bootstrap_summary = summary
     log.info("[ECHO-BOOTSTRAP] Provisioning déclaratif terminé : %s", summary)

@@ -4,16 +4,16 @@
 r"""
 # ================================================================================
 # MODULE : ECHO ADMIN MANAGER SERVER
-# VERSION : 6.45.3.1
+# VERSION : 6.48.1.2
 # ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.2: Import et exposition avec repli de get_assets_mode depuis echo_assets.
+# 6.48.1.1: Import echo_assets et exposition du helper vendor_asset_tags() (préfixe same-origin /vendor-assets) dans inject_i18n_context().
 # 6.45.3.1: Import SSOT de META_ARTIFACT_* et build_meta_artifact_point_id depuis echo_constants (avec repli local) et ajout de DEFAULT_MAINT_CONFIG["exempt_styles_ttl"] = True.
 # 6.37.0.1: Internationalisation du portail Admin (echo_i18n, fallback local 14-owui-libs, get_portal_lang et context_processor).
 # 6.22.1.1: Unification /app/secrets/.env, RESTORE_EXTRA_CONTAINERS (echo-auth-manager), SESSION_COOKIE_NAME et secret_key HKDF/SHA-256 stable.
-# 6.21.10.1: Isolation de RCLONE_CONF_DIR sous /backups/rclone (echo-backups) hors du volume partagé echo-webui-data.
-# 6.20.4.1: Ajout de TMP_UPLOADS_DIR (/app/backend/data/.tmp_uploads) et exposition dans DIRS["tmp_uploads"].
 
 import hashlib
 import os
@@ -82,6 +82,14 @@ try:
         resolve_request_lang,
         t as echo_t,
     )
+    from echo_assets import (
+        ECHO_ASSETS_PORTAL_PREFIX,
+        get_assets_mode,
+        get_local_file_path,
+        guess_media_type,
+        render_asset_tags,
+        resolve_allowed_relpath,
+    )
     HAS_ECHO_LIBS = True
 except ImportError:
     ECHO_GC_GRACE_PERIOD_SEC = None
@@ -120,6 +128,21 @@ except ImportError:
 
     def echo_t(key: str, _lang=None, **_kwargs) -> str:
         return str(key)
+
+    ECHO_ASSETS_PORTAL_PREFIX = "/vendor-assets"
+    render_asset_tags = None
+
+    def get_assets_mode(_mode=None):
+        return "local_first"
+
+    def resolve_allowed_relpath(_p):
+        return None
+
+    def get_local_file_path(_p):
+        return None
+
+    def guess_media_type(_p):
+        return "application/octet-stream"
 
     HAS_ECHO_LIBS = False
 
@@ -204,6 +227,14 @@ def get_cookie_domain() -> str:
     return f".{d}" if (d and d != "localhost" and "." in d) else ""
 
 
+def vendor_asset_tags(*keys: str) -> str:
+    """Retourne les balises HTML same-origin (CSS/JS) pour les assets demandés."""
+    if render_asset_tags is None:
+        return ""
+    css_html, js_html = render_asset_tags(keys, local_prefix=ECHO_ASSETS_PORTAL_PREFIX)
+    return "\n".join(filter(None, (css_html, js_html)))
+
+
 @app.context_processor
 def inject_i18n_context():
     lang = get_portal_lang()
@@ -215,6 +246,7 @@ def inject_i18n_context():
         "lang_labels": LANG_LABELS,
         "echo_cookie_domain": get_cookie_domain(),
         "echo_locale_cookie": ECHO_LOCALE_COOKIE_NAME,
+        "vendor_asset_tags": vendor_asset_tags,
     }
 
 backup_scheduler = BackgroundScheduler() if HAS_SCHEDULER else None

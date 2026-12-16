@@ -4,16 +4,16 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - UI TEMPLATES
-VERSION : 6.45.3.1
+VERSION : 6.48.1.2
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.2: Ajout du helper onBootstrapReady() et encapsulation des initialisations bootstrap.Tab/Tooltip contre les chargements asynchrones cdn_fallback.
+# 6.48.1.1: Remplacement des liens Bootstrap et Bootstrap Icons CDN par {{ vendor_asset_tags(...) | safe }} dans HTML_LOGIN et HTML_DASHBOARD.
 # 6.45.3.1: Mise à jour de l'onglet Maintenance (libellé TTL 0 = permanent, tooltip consolidation hors Styles et case à cocher exempt_styles_ttl).
 # 6.37.0.1: Internationalisation complète de HTML_LOGIN et HTML_DASHBOARD (sélecteur de langue, 5 onglets, modales, JS et window.ECHO_I18N).
 # 6.22.1.1: UI Clé de sauvegarde copiable, modales #uploadBackupModal et #restoreBackupModal Fail-Closed, badges de chiffrement et masquage sftp_pass.
-# 6.18.5.1: Badge quota #auth-user-quota-badge (X / 50 max), note Clause 4 Open WebUI et désactivation du bouton Créer au plafond.
-# 6.18.0.1: Correction du badge d'état conteneur Docker (Running/Up) et alignement des libellés ECHO-UI.
 
 __all__ = [
     'HTML_LOGIN',
@@ -21,11 +21,11 @@ __all__ = [
 ]
 
 HTML_LOGIN = """
-<!doctype html><html lang="{{ lang }}" data-bs-theme="dark"><head><meta charset="utf-8"><title>{{ t('echo.portal.admin.login.title') }}</title><link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet"></head>
+<!doctype html><html lang="{{ lang }}" data-bs-theme="dark"><head><meta charset="utf-8"><title>{{ t('echo.portal.admin.login.title') }}</title>{{ vendor_asset_tags('bootstrap_css') | safe }}</head>
 <body class="bg-black d-flex align-items-center justify-content-center vh-100"><div class="card p-5 border-secondary shadow-lg" style="width:400px;"><div class="d-flex justify-content-end mb-2"><select id="echo-lang-select" class="form-select form-select-sm bg-dark text-light border-secondary w-auto" aria-label="{{ t('echo.portal.admin.lang_selector') }}" onchange="setEchoLocale(this.value)">{% for code in supported_langs %}<option value="{{ code }}" {% if code == lang %}selected{% endif %}>{{ lang_labels.get(code, code) }}</option>{% endfor %}</select></div><h2 class="text-center text-primary mb-4">{{ t('echo.portal.admin.login.heading') }}</h2><form method="POST"><input type="text" name="username" class="form-control mb-3" placeholder="{{ t('echo.portal.admin.login.username_placeholder') }}" required autofocus><input type="password" name="password" class="form-control mb-4" placeholder="{{ t('echo.portal.admin.login.password_placeholder') }}" required><button class="btn btn-primary w-100">{{ t('echo.portal.admin.login.submit') }}</button></form></div><script>window.ECHO_I18N = {{ js_i18n | tojson }};window.ECHO_BCP47 = {{ bcp47 | tojson }};window.ECHO_COOKIE_DOMAIN = {{ echo_cookie_domain | tojson }};function setEchoLocale(l){const d=window.ECHO_COOKIE_DOMAIN?'; domain='+window.ECHO_COOKIE_DOMAIN:'';const s=(window.location&&window.location.protocol==='https:')?'; Secure':'';document.cookie={{ echo_locale_cookie | tojson }}+'='+encodeURIComponent(l)+'; path=/; max-age=31536000; SameSite=Lax'+d+s;window.location.reload();}</script></body></html>"""
 
 HTML_DASHBOARD = """
-<!doctype html><html lang="{{ lang }}" data-bs-theme="dark"><head><meta charset="utf-8"><title>{{ t('echo.portal.admin.dashboard.title') }}</title><link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css"><style>.card{background-color:#161b22;border-color:#30363d;overflow:hidden;display:flex;flex-direction:column}.card>.card-body{overflow-y:auto;flex:1 1 auto}.navbar{background-color:#161b22;border-bottom:1px solid #30363d}.table{--bs-table-bg:transparent;--bs-table-border-color:#30363d;color:#c9d1d9}.x-small{font-size:0.7rem;color:#888}#v-pills-tab .nav-link{color:#c9d1d9; border-radius: 0.375rem; transition: background-color 0.2s, color 0.2s;}#v-pills-tab .nav-link:hover{background-color:rgba(255,255,255,0.05);}#v-pills-tab .nav-link.active{background-color:#30363d;color:#fff;font-weight:bold;}</style></head>
+<!doctype html><html lang="{{ lang }}" data-bs-theme="dark"><head><meta charset="utf-8"><title>{{ t('echo.portal.admin.dashboard.title') }}</title>{{ vendor_asset_tags('bootstrap_css', 'bootstrap_icons_css') | safe }}<style>.card{background-color:#161b22;border-color:#30363d;overflow:hidden;display:flex;flex-direction:column}.card>.card-body{overflow-y:auto;flex:1 1 auto}.navbar{background-color:#161b22;border-bottom:1px solid #30363d}.table{--bs-table-bg:transparent;--bs-table-border-color:#30363d;color:#c9d1d9}.x-small{font-size:0.7rem;color:#888}#v-pills-tab .nav-link{color:#c9d1d9; border-radius: 0.375rem; transition: background-color 0.2s, color 0.2s;}#v-pills-tab .nav-link:hover{background-color:rgba(255,255,255,0.05);}#v-pills-tab .nav-link.active{background-color:#30363d;color:#fff;font-weight:bold;}</style></head>
 <body style="background-color:#0d1117;">
     <div id="loader" style="position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.8);z-index:9999;display:none;flex-direction:column;justify-content:center;align-items:center;"><div class="spinner-border text-primary mb-3"></div><h4 id="loader-msg">{{ t('echo.portal.admin.js.action_in_progress') }}</h4></div>
     <nav class="navbar px-4 py-2 mb-4"><span class="navbar-brand text-primary fw-bold" data-bs-toggle="tooltip" title="{{ t('echo.portal.admin.nav.brand_tooltip') }}"><i class="bi bi-tree-fill"></i> {{ t('echo.portal.admin.nav.brand') }} {{ version }}</span><div class="d-flex align-items-center gap-3"><select id="echo-lang-select" class="form-select form-select-sm bg-dark text-light border-secondary w-auto" aria-label="{{ t('echo.portal.admin.lang_selector') }}" onchange="setEchoLocale(this.value)">{% for code in supported_langs %}<option value="{{ code }}" {% if code == lang %}selected{% endif %}>{{ lang_labels.get(code, code) }}</option>{% endfor %}</select><span class="badge bg-dark border border-secondary" id="clock">--:--:--</span><span class="text-muted small">{{ user }}</span><a href="/logout" class="btn btn-sm btn-outline-danger">{{ t('echo.portal.admin.nav.logout') }}</a></div></nav>
@@ -264,8 +264,9 @@ HTML_DASHBOARD = """
         </div></div></div></div>
 
     </div>
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    {{ vendor_asset_tags('bootstrap_js') | safe }}
     <script>
+        function onBootstrapReady(fn){if(typeof bootstrap!=='undefined'){fn();}else if(typeof window.__echoOnVendorReady==='function'){window.__echoOnVendorReady(fn);}}
         window.ECHO_I18N = {{ js_i18n | tojson }};
         window.ECHO_BCP47 = {{ bcp47 | tojson }};
         window.ECHO_COOKIE_DOMAIN = {{ echo_cookie_domain | tojson }};
@@ -522,7 +523,7 @@ HTML_DASHBOARD = """
 
         function confirmUserRole(formEl){ return confirm(i18nFmt('confirm_toggle_admin', { name: formEl.dataset.name || '' })); }
         function confirmUserPurge(formEl){ return confirm(i18nFmt('confirm_purge_tokens', { name: formEl.dataset.name || '' })); }
-        async function refreshUsers(){const r=await fetch('/api/user_stats');const d=await r.json();document.getElementById('user-list').innerHTML=d.map(u=>{const isSys=u.email.endsWith('@echo.local');const roleBtn=isSys?(u.role==='admin'?`<span class="badge bg-danger me-2">${escHtml(I18N.role_sys_admin)}</span>`:`<span class="badge bg-secondary me-2">${escHtml(I18N.role_sys)}</span>`):`<form action="/action/user_role/${u.id}" method="post" class="d-inline me-2" data-name="${escHtml(u.name)}" onsubmit="return confirmUserRole(this)"><input type="hidden" name="new_role" value="${u.role==='admin'?'user':'admin'}"><button type="submit" class="btn btn-sm py-0 ${u.role==='admin'?'btn-danger':'btn-outline-secondary'}" style="font-size:0.7rem;" data-bs-toggle="tooltip" title="${escHtml(I18N.tooltip_toggle_role)}">${u.role==='admin'?escHtml(I18N.role_admin):escHtml(I18N.role_user)}</button></form>`;const purgeBtn=isSys?'':`<form action="/action/auth_reset/${u.id}" method="post" class="d-inline" data-name="${escHtml(u.name)}" onsubmit="return confirmUserPurge(this)"><button type="submit" class="btn btn-sm btn-link text-danger p-0" data-bs-toggle="tooltip" title="${escHtml(I18N.tooltip_purge_tokens)}"><i class="bi bi-shield-lock"></i></button></form>`;return `<tr><td class="ps-3">${escHtml(u.name)}</td><td>${escHtml(u.email)}</td><td class="text-center"><span class="badge bg-primary">${u.chat_count}</span></td><td class="text-center"><span class="badge bg-secondary" title="${u.profile_size_bytes || 0} ${escHtml(I18N.bytes_unit)}">${escHtml(u.profile_size_fmt || '0')}</span></td><td class="text-end pe-3">${roleBtn}${purgeBtn}</td></tr>`}).join('');var t=[].slice.call(document.querySelectorAll('[data-bs-toggle="tooltip"]'));t.map(function(e){return new bootstrap.Tooltip(e)})}
+        async function refreshUsers(){const r=await fetch('/api/user_stats');const d=await r.json();document.getElementById('user-list').innerHTML=d.map(u=>{const isSys=u.email.endsWith('@echo.local');const roleBtn=isSys?(u.role==='admin'?`<span class="badge bg-danger me-2">${escHtml(I18N.role_sys_admin)}</span>`:`<span class="badge bg-secondary me-2">${escHtml(I18N.role_sys)}</span>`):`<form action="/action/user_role/${u.id}" method="post" class="d-inline me-2" data-name="${escHtml(u.name)}" onsubmit="return confirmUserRole(this)"><input type="hidden" name="new_role" value="${u.role==='admin'?'user':'admin'}"><button type="submit" class="btn btn-sm py-0 ${u.role==='admin'?'btn-danger':'btn-outline-secondary'}" style="font-size:0.7rem;" data-bs-toggle="tooltip" title="${escHtml(I18N.tooltip_toggle_role)}">${u.role==='admin'?escHtml(I18N.role_admin):escHtml(I18N.role_user)}</button></form>`;const purgeBtn=isSys?'':`<form action="/action/auth_reset/${u.id}" method="post" class="d-inline" data-name="${escHtml(u.name)}" onsubmit="return confirmUserPurge(this)"><button type="submit" class="btn btn-sm btn-link text-danger p-0" data-bs-toggle="tooltip" title="${escHtml(I18N.tooltip_purge_tokens)}"><i class="bi bi-shield-lock"></i></button></form>`;return `<tr><td class="ps-3">${escHtml(u.name)}</td><td>${escHtml(u.email)}</td><td class="text-center"><span class="badge bg-primary">${u.chat_count}</span></td><td class="text-center"><span class="badge bg-secondary" title="${u.profile_size_bytes || 0} ${escHtml(I18N.bytes_unit)}">${escHtml(u.profile_size_fmt || '0')}</span></td><td class="text-end pe-3">${roleBtn}${purgeBtn}</td></tr>`}).join('');onBootstrapReady(function(){var t=[].slice.call(document.querySelectorAll('[data-bs-toggle="tooltip"]'));t.map(function(e){return new bootstrap.Tooltip(e)});});}
         async function refreshBackups(){const r=await fetch('/api/backups');const d=await r.json();document.getElementById('backup-rows').innerHTML=d.map(b=>{const encBadge=b.encrypted?`<span class="badge bg-success-subtle text-success border border-success ms-1" title="${escHtml(I18N.backup_encrypted_title)}">${escHtml(I18N.backup_encrypted)}</span>`:`<span class="badge bg-warning-subtle text-warning border border-warning ms-1" title="${escHtml(I18N.backup_plain_title)}">${escHtml(I18N.backup_plain)}</span>`;const encName=encodeURIComponent(b.name);return `<tr><td class="ps-3 text-truncate" style="max-width:220px;" title="${escHtml(b.name)}">${escHtml(b.name)}<br>${encBadge}</td><td>${escHtml(b.date)}</td><td><span class="badge bg-secondary">${escHtml(b.size)}</span></td><td class="text-end pe-3"><div class="btn-group"><a href="/download/${encName}" class="btn btn-sm text-primary" title="${escHtml(I18N.tooltip_download)}"><i class="bi bi-download"></i></a><button type="button" class="btn btn-sm text-warning" onclick="openRestoreModal(decodeURIComponent('${encName}'), ${b.encrypted?'true':'false'})" title="${escHtml(I18N.tooltip_restore)}">↺</button><form action="/action/delete_backup" method="post" onsubmit="return confirm(I18N.confirm_delete_backup)" class="d-inline"><input type="hidden" name="filename" value="${escHtml(b.name)}"><button class="btn btn-sm btn-danger" title="${escHtml(I18N.tooltip_delete)}">×</button></form></div></td></tr>`}).join('')}
         function openRestoreModal(filename, isEncrypted) {
             document.getElementById('restore-filename').value = filename;
@@ -614,12 +615,14 @@ const d=await r.json();document.getElementById('cpu').innerText=d.cpu_percent;do
                 localStorage.setItem('echoAdminTabs', JSON.stringify(tabs));
             }
         });
-        const activeTabs = JSON.parse(localStorage.getItem('echoAdminTabs') || '{}');
-        for (const [listId, target] of Object.entries(activeTabs)) {
-            const btn = document.querySelector(`[data-bs-target="${target}"]`);
-            if (btn) { try { new bootstrap.Tab(btn).show(); } catch(e) {} }
-        }
+        onBootstrapReady(function() {
+            const activeTabs = JSON.parse(localStorage.getItem('echoAdminTabs') || '{}');
+            for (const [listId, target] of Object.entries(activeTabs)) {
+                const btn = document.querySelector(`[data-bs-target="${target}"]`);
+                if (btn) { try { new bootstrap.Tab(btn).show(); } catch(e) {} }
+            }
 
-        var tList=[].slice.call(document.querySelectorAll('[data-bs-toggle="tooltip"]')).map(function(el){return new bootstrap.Tooltip(el)})
+            var tList=[].slice.call(document.querySelectorAll('[data-bs-toggle="tooltip"]')).map(function(el){return new bootstrap.Tooltip(el)});
+        });
     </script>
 </body></html>"""

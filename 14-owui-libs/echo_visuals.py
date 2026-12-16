@@ -3,16 +3,19 @@
 """
 title: ECHO Visuals Engine Configuration
 author: Wilfried BARNAVON
-version: 6.47.4.1
+version: 6.48.1.2
 description: Composant système interne : ECHO Visuals Engine Configuration.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.2: Attente de window.__ECHO_VENDOR_READY__ !== false avant echarts.init() en mode cdn_fallback (protection echarts-gl).
+# 6.48.1.1: Résolution des assets visuels et CSP du moteur html via echo_assets (asset_keys, resolve_asset_url, build_html_engine_csp).
 # 6.47.4.1: Remplacement de leaflet par map (MapLibre GL JS 4.7.1 + OpenFreeMap, alias rétrocompatible leaflet), verrou data-echo-visual-loading sur echarts/map/bio et extraction PDB tolérante + watchdog 8s sur bio.
 # 6.47.2.1: Suppression du moteur wavedrom (passage du catalogue de 10 à 9 moteurs).
 # 6.47.1.1: Remplacement des tuiles OSM directes par CARTO Basemaps Voyager (subdomains abcd, maxZoom 20, crossOrigin: true) dans le moteur leaflet pour éviter le blocage 403 sans Referer en iframe sandboxée.
-# 6.46.6.1: Ajout du moteur libre html (CSP fermée, exécution JS locale isolée sans sous-iframe) et rationalisation du catalogue de 17 à 10 moteurs (suppression de gantt, sketch, vega, cytoscape, timeline, bpmn, aframe, astro).
-# 5.237.19.1: Activation de crossOrigin: true sur les tuiles OpenStreetMap et recalcul map.invalidateSize() sur resize dans le moteur leaflet.
+
+from echo_assets import build_html_engine_csp, resolve_asset_url
+
 
 class VisualEngine:
     @staticmethod
@@ -27,7 +30,8 @@ class VisualEngine:
         configs = {
             # --- 1. MINDMAPS (MARKMAP) ---
             "markmap": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/d3@7", "https://cdn.jsdelivr.net/npm/markmap-view", "https://cdn.jsdelivr.net/npm/markmap-lib"],
+                "asset_keys": ["d3", "markmap_view", "markmap_lib"],
+                "scripts": [resolve_asset_url(k) for k in ("d3", "markmap_view", "markmap_lib")],
                 "container": f'''
                     <style>
                         .markmap-node {{ font-size: 14px; fill: #1e293b !important; font-weight: 500; }}
@@ -63,7 +67,8 @@ class VisualEngine:
 
             # --- 2. DIAGRAMMES (MERMAID) ---
             "mermaid": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"],
+                "asset_keys": ["mermaid"],
+                "scripts": [resolve_asset_url("mermaid")],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" class="mermaid" style="width:100%; height:auto; min-height:400px; background:#ffffff; display:flex; justify-content:center;"></div>',
                 "init": f"""
                     const uid = 'mermaid-' + Date.now();
@@ -93,10 +98,8 @@ class VisualEngine:
 
             # --- 3. GRAPHIQUES (ECHARTS) ---
             "echarts": {
-                "scripts": [
-                    "https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js",
-                    "https://cdn.jsdelivr.net/npm/echarts-gl@2/dist/echarts-gl.min.js",
-                ],
+                "asset_keys": ["echarts", "echarts_gl"],
+                "scripts": [resolve_asset_url(k) for k in ("echarts", "echarts_gl")],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:500px; background:#ffffff;"></div>',
                 "init": f"""
                     let retries = 0;
@@ -105,7 +108,7 @@ class VisualEngine:
                         const target = document.getElementById('visual-target');
                         if (!target) return;
                         
-                        if (typeof echarts !== 'undefined') {{
+                        if (typeof echarts !== 'undefined' && window.__ECHO_VENDOR_READY__ !== false) {{
                             let done = false;
                             const markDone = () => {{
                                 if (!done) {{
@@ -137,10 +140,8 @@ class VisualEngine:
 
             # --- 4. CARTOGRAPHIE (MAPLIBRE GL JS + OPENFREEMAP) ---
             "map": {
-                "scripts": [
-                    "https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css",
-                    "https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"
-                ],
+                "asset_keys": ["maplibre_css", "maplibre_js"],
+                "scripts": [resolve_asset_url(k) for k in ("maplibre_css", "maplibre_js")],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:520px; background:#f8fafc; position:relative;"></div>',
                 "init": f"""
                     let retries = 0;
@@ -267,7 +268,8 @@ class VisualEngine:
 
             # --- 6. CHIMIE (CHEM) ---
             "chem": {
-                "scripts": ["https://unpkg.com/smiles-drawer@2.0.1/dist/smiles-drawer.min.js"],
+                "asset_keys": ["smiles_drawer"],
+                "scripts": [resolve_asset_url("smiles_drawer")],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div style="width:100%; min-height:400px; display:flex; justify-content:center; align-items:center; background:#ffffff;"><canvas id="visual-target" width="600" height="400" style="max-width:100%; height:auto;"></canvas></div>',
                 "init": f"""
                     let retries = 0;
@@ -291,7 +293,8 @@ class VisualEngine:
 
             # --- 7. SCIENCE (PLOTLY) ---
             "science": {
-                "scripts": ["https://cdn.plot.ly/plotly-2.33.0.min.js"],
+                "asset_keys": ["plotly"],
+                "scripts": [resolve_asset_url("plotly")],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:500px; background:#ffffff;"></div>',
                 "init": f"""
                     let retries = 0;
@@ -314,7 +317,8 @@ class VisualEngine:
 
             # --- 8. BIOLOGIE (3DMOL) ---
             "bio": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js", "https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js"],
+                "asset_keys": ["jquery", "3dmol"],
+                "scripts": [resolve_asset_url(k) for k in ("jquery", "3dmol")],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:600px; position:relative; background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; display:flex; align-items:center; justify-content:center; color:#64748b; font-size:12px;">Chargement du modèle moléculaire...</div>',
                 "init": f"""
                     disableAutoResize = true; 
@@ -403,6 +407,7 @@ class VisualEngine:
 
             # --- 9. DIRECT SVG ---
             "svg": {
+                "asset_keys": [],
                 "scripts": [],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; min-height:400px; display:flex; align-items:center; justify-content:center; background:#ffffff; color:#64748b; font-size:12px;">Chargement du SVG...</div>',
                 "init": f"""
@@ -457,8 +462,9 @@ class VisualEngine:
 
             # --- 10. WIDGET HTML INTERACTIF (HTML) ---
             "html": {
+                "asset_keys": [],
                 "scripts": [],
-                "csp": "default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none';",
+                "csp": build_html_engine_csp(),
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; min-height:360px; background:var(--echo-bg); color:var(--echo-text); overflow:auto; box-sizing:border-box;">Chargement du rendu interactif...</div>',
                 "init": f"""
                     let retries = 0;

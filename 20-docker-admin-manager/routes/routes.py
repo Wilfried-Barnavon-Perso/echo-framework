@@ -4,16 +4,16 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - FLASK ROUTES
-VERSION : 6.45.3.1
+VERSION : 6.48.1.2
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.2: Blocage HTTP 404 sans redirection CDN en mode local_only et ajout Cache-Control: no-store sur le repli 302 dans serve_vendor_asset().
+# 6.48.1.1: Route same-origin GET /vendor-assets/<path:asset_path> avec whitelist SSOT, send_file et repli 302 CDN.
 # 6.45.3.1: Validation TTL >= 0 (0 = permanent) et persistance de exempt_styles_ttl dans update_maint().
 # 6.43.14.1: Remontée top-level des imports concurrent.futures, urllib.request et passlib.hash.argon2.
 # 6.37.0.1: Internationalisation complète des routes, messages flash, statuts de consolidation et injection js_i18n.
-# 6.35.5.1: Purge des orphelins chat_message, chat_file et chat_view_state lors de la suppression utilisateur auth_delete_user.
-# 6.22.1.1: Whitelist /api/admin/secrets/<id>, import PRA /action/backup/upload, restauration Fail-Closed 4 barrières EBKP1 + fusion sélective .secrets/.env et arrêt/relance echo-auth-manager.
 import base64
 import concurrent.futures
 import configparser
@@ -23,6 +23,7 @@ import glob
 import hashlib
 import html
 import json
+import logging
 import os
 import re
 import shutil
@@ -33,6 +34,7 @@ import time
 import urllib.request
 from passlib.hash import argon2  # pyright: ignore[reportMissingImports]
 from flask import (  # pyright: ignore[reportMissingImports]
+    abort,
     flash,
     jsonify,
     redirect,
@@ -69,11 +71,15 @@ from core.config import (
     app,
     docker,
     echo_t as t,
+    get_assets_mode,
+    get_local_file_path,
     get_portal_lang,
+    guess_media_type,
     paramiko,
     psutil,
     parse_env_content,
     read_host_env_dict,
+    resolve_allowed_relpath,
 )
 
 if HAS_ECHO_LIBS:
@@ -233,6 +239,37 @@ def _build_admin_js_i18n(lang: str) -> dict[str, str]:
 @app.route('/api/task_status')
 def get_task_status():
     return jsonify(MAINTENANCE_STATE)
+
+
+_vendor_assets_log = logging.getLogger(__name__)
+
+
+@app.route("/vendor-assets/<path:asset_path>")
+def serve_vendor_asset(asset_path: str):
+    spec = resolve_allowed_relpath(asset_path)
+    if spec is None:
+        abort(404)
+    local_file = get_local_file_path(spec.relpath)
+    if local_file is None:
+        if get_assets_mode() == "local_only":
+            _vendor_assets_log.warning(
+                "[ECHO-ASSETS] Asset local absent sur admin-manager en mode local_only: '%s'",
+                spec.relpath,
+            )
+            abort(404)
+        _vendor_assets_log.warning(
+            "[ECHO-ASSETS] Fallback 302 CDN sur admin-manager pour '%s' -> %s",
+            spec.relpath,
+            spec.cdn_url,
+        )
+        resp_302 = redirect(spec.cdn_url, code=302)
+        resp_302.headers["Cache-Control"] = "no-store"
+        return resp_302
+    resp = send_file(str(local_file), mimetype=guess_media_type(spec.relpath))
+    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
 
 @app.route('/')
 def index():

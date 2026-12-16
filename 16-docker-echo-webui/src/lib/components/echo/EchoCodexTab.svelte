@@ -33,7 +33,8 @@
 		SELECTABLE_CODEX_LANGUAGES,
 		detectCodexLanguage,
 		getCanonicalExtForLanguage,
-		getCodexLanguageSpec
+		getCodexLanguageSpec,
+		isConvertibleOfficeFile
 	} from './codexLanguages';
 
 	export let chatId: string = '';
@@ -476,13 +477,7 @@
 			((mime.startsWith('image/') && mime !== 'image/svg+xml') ||
 				['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif'].includes(ext));
 		const isPdf = mime === 'application/pdf' || ext === 'pdf';
-		const isOffice =
-			['docx', 'docm', 'xlsx', 'xlsm', 'pptx'].includes(ext) ||
-			mime.includes('wordprocessingml') ||
-			mime.includes('spreadsheetml') ||
-			mime.includes('presentationml') ||
-			mime.includes('ms-word') ||
-			mime.includes('ms-excel');
+		const isOffice = isConvertibleOfficeFile(ext, mime);
 		const isAudio =
 			mime.startsWith('audio/') ||
 			['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus', 'weba'].includes(ext);
@@ -1105,14 +1100,26 @@
 		try {
 			await renameEchoCodex(token, targetCid, selectedWorkspace, oldPath, cleanNew);
 			toast.success($i18n.t('echo.codex.rename_success', { path: cleanNew }));
+			let renamedSelectedPath = '';
 			if (selectedPath === oldPath) {
 				selectedPath = cleanNew;
+				renamedSelectedPath = cleanNew;
 				resetEditorLanguageState();
+				resetOfficePreview();
 			} else if (isDir && selectedPath.startsWith(oldPath + '/')) {
 				selectedPath = cleanNew + selectedPath.slice(oldPath.length);
+				renamedSelectedPath = selectedPath;
 				resetEditorLanguageState();
+				resetOfficePreview();
 			}
 			await loadTree(currentDirPath);
+			if (
+				renamedSelectedPath &&
+				viewMode === 'preview' &&
+				computePreviewCapabilities(renamedSelectedPath, fileMeta).kind === 'office'
+			) {
+				void loadOfficePreview(targetCid, selectedWorkspace, renamedSelectedPath);
+			}
 		} catch (e: any) {
 			toast.error($i18n.t('echo.codex.rename_error', { message: e.message || '' }));
 		} finally {

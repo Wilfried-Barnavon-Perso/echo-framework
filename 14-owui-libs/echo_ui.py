@@ -3,16 +3,16 @@
 """
 title: ECHO UI Rendering Engine
 author: Wilfried BARNAVON
-version: 6.48.0.1
+version: 6.48.1.1
 description: Composant système interne : ECHO UI Rendering Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.1: Résolution CSS/JS des vues riches via echo_assets.render_asset_tags(asset_keys) avec injection automatique de html_to_image.
 # 6.48.0.1: Suppression du paramètre &ll= dans EchoUI.map_viewer quand query est non vide (corrige le dézoom planisphère mondial Google Maps Embed).
 # 6.47.4.1: Enrichissement de map_viewer (puces places, external_url, hl/ll, postMessage echo:open-external-url), support external_url/external_label dans build_rich_view_html et icône ExternalLink.
 # 6.47.2.1: Factorisation de window.echoSendToCodex dans get_media_export_js (transfert dataUrl + fallback SVG/HTML + remontée d'erreur) et déduplication dans build_rich_view_html.
 # 6.47.0.1: Ajout du bouton Envoyer au Codex (main) dans build_rich_view_html (export PNG via dataUrlToBlob + postMessage echo:save-to-codex) et icône Codex.
-# 6.46.6.1: Support du paramètre optionnel csp dans _get_boilerplate (injection <meta http-equiv="Content-Security-Policy"> en tête de <head>) et écouteur securitypolicyviolation dans build_rich_view_html.
 
 
 import sys
@@ -24,6 +24,7 @@ from fastapi.responses import HTMLResponse
 # Importations ECHO Standard
 sys.path.append("/app/backend/echo_libs")
 
+from echo_assets import render_asset_tags  # noqa: E402
 from echo_constants import (  # noqa: E402
     ECHO_MAX_CONTEXT_SIZE,
 )
@@ -1710,22 +1711,22 @@ class EchoUI(EchoRichUI):
             ext_btn_html = ""
             ext_url_j = '""'
 
-        styles_list = [s for s in cfg.get("scripts", []) if s.endswith('.css')]
-        scripts_list = [
-            s for s in cfg.get(
-                "scripts",
-                []) if not s.endswith('.css')]
-
-        html_to_image_cdn = (
-            "https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js"
-        )
-        if html_to_image_cdn not in scripts_list:
-            scripts_list.append(html_to_image_cdn)
-
-        styles_html = "\n".join(
-            [f'<link rel="stylesheet" href="{s}">' for s in styles_list])
-        scripts_html = "\n".join(
-            [f'<script src="{s}"></script>' for s in scripts_list])
+        if "asset_keys" in cfg and cfg.get("asset_keys") is not None:
+            asset_keys = list(cfg.get("asset_keys") or [])
+            if "html_to_image" not in asset_keys:
+                asset_keys.append("html_to_image")
+            styles_html, scripts_html = render_asset_tags(asset_keys)
+        else:
+            styles_list = [s for s in cfg.get("scripts", []) if s.endswith('.css')]
+            scripts_list = [s for s in cfg.get("scripts", []) if not s.endswith('.css')]
+            _, html_to_image_tag = render_asset_tags(["html_to_image"])
+            styles_html = "\n".join(
+                [f'<link rel="stylesheet" href="{s}">' for s in styles_list]
+            )
+            scripts_html = "\n".join(
+                [f'<script src="{s}"></script>' for s in scripts_list]
+                + ([html_to_image_tag] if html_to_image_tag else [])
+            )
 
         content = f"""
     <style>
