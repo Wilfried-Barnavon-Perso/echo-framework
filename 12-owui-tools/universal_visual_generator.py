@@ -3,16 +3,16 @@
 """
 title: ECHO Visual Engine
 author: Wilfried BARNAVON
-version: 6.47.4.1
+version: 6.48.0.1
 description: Composant système interne : ECHO Visual Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.0.1: Adoption du Protocole de Communication Interne (PCI) dans le rapport de génération d'image (pci_report).
 # 6.47.4.1: Suppression de leaflet (8 moteurs), retry 3 paliers (verrouillage essai 2 + protection PRAF bio/chem) et statut outil honnête sur REJECTED (visual_quality_rejected / warning).
 # 6.47.2.1: Suppression du moteur wavedrom dans generate_rich_visualization (passage de 10 à 9 moteurs).
 # 6.46.6.1: Ajout du moteur html et rationalisation à 10 moteurs dans generate_rich_visualization ; sécurisation de _extract_fenced_block face aux triples backticks internes.
 # 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
-# 6.37.0.1: Internationalisation i18n (echo_i18n) des statuts, viewers HTML EchoUI et libellés galerie.
 # MOTEURS INTÉGRÉS ET DATAFLOWS :
 # - html : Widget/schéma/simulateur interactif HTML5/CSS/SVG/Canvas/JS autonome hors ligne
 # - echarts (v5 + echarts-gl v2) : JSON ECharts strict (2D & 3D WebGL)
@@ -1003,7 +1003,7 @@ class Tools:
             f"(score {primary['score']}/10 : {primary['analysis']})."
         )
 
-      pas_report = (
+      pci_report = (
           f"### 🎨 RAPPORT DU SOUS-AGENT D'IMAGERIE [`{sid}`]\n"
           f"- **Statut :** {status_line}\n"
           f"- **Ratio :** `{aspect_ratio}`\n"
@@ -1011,7 +1011,7 @@ class Tools:
           + f"- **Archivage Codex (versionné Git) :** {urns_list}\n"
           + (f"- **Note du générateur :** {primary['gen_text']}\n" if primary.get("gen_text") else "")
           + "\n"
-          "DIRECTIVE SYSTÈME (PAS) : L'affichage visuel interactif est intégralement pris en charge par "
+          "DIRECTIVE SYSTÈME (PCI) : L'affichage visuel interactif est intégralement pris en charge par "
           "Le Système via l'Iframe. Il est ABSOLUMENT INTERDIT pour Le Modèle d'émettre une balise "
           "Markdown `![...](...)` redondante dans sa réponse. Le Modèle DOIT présenter la référence Codex "
           f"({urns_list}) à L'Utilisateur et DOIT impérativement s'assurer auprès de L'Utilisateur que "
@@ -1026,7 +1026,7 @@ class Tools:
       return (
           html_viewer,
           wrap_tool_output(
-              text=pas_report,
+              text=pci_report,
               status={
                   "status": "success",
                   "sub_sid": sid,

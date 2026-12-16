@@ -1,7 +1,7 @@
 ---
 domain_id: visual_and_system_metrics
-version: 6.47.4.1
-updated_at: 2026-12-15
+version: 6.48.0.1
+updated_at: 2026-12-16
 name: Moteur de Rendu Visuel Interactif (ECHO Visual), Génération d'Images & Jauge de Contexte
 description: "Génération et retouche d'images (generate_image, close_image_session), visualisations et schémas interactifs (generate_rich_visualization : 8 moteurs 2D/3D & HTML/JS interactif) et surveillance de la charge du contexte (get_context_load)."
 tools: [generate_rich_visualization, generate_image, close_image_session, get_context_load]
@@ -38,7 +38,7 @@ keywords: [image, photo, illustration, drawing, dessin, generer_image, edit_imag
 - **Contrainte d'environnement** : Outils strictement réservés au Modèle principal (**ABSOLUMENT INTERDITS depuis un Sous-Agent headless**). Les images produites sont nommées automatiquement avec un radical de `3..10` caractères ASCII `snake_case` suivi de l'extension (`.png`, `.jpg`, `.webp` ou `.gif`, soit `<= 14` caractères au total), soumises à contrôle qualité multimodal automatique, versionnées à chaque essai/retouche dans le workspace `generated` du Codex (`generated/<short_name>.<ext>`, `resource_type="generated"`), et affichées à L'Utilisateur dans l'Iframe.
 - **Guidage UI** : L'Utilisateur peut retrouver, parcourir les versions et exporter ses images générées dans **`Codex & Fichiers → Generated [LECTURE SEULE]`** (bouton **`Exporter (.zip)`**).
 - **Spécifications des Paramètres de `generate_image`** :
-  - `prompt` (`str`, requis) : Description exhaustive de l'image à produire (sujet, cadrage, style artistique, éclairage, palette, texte éventuel) ou instructions chirurgicales de correction/retouche lors de la reprise d'un `sub_sid`. Rédiger selon le protocole **PAS** (haut SNR, factuel, impératif).
+  - `prompt` (`str`, requis) : Description exhaustive de l'image à produire (sujet, cadrage, style artistique, éclairage, palette, texte éventuel) ou instructions chirurgicales de correction/retouche lors de la reprise d'un `sub_sid`. Rédiger selon le protocole **PCI** (formalisme univoque à haut ratio signal/bruit, factuel, impératif).
   - `aspect_ratio` (`Literal["1:1", "3:4", "4:3", "9:16", "16:9"]`, défaut `"1:1"`) : Ratio géométrique cible (`"1:1"` carré, `"4:3"` / `"16:9"` paysage, `"3:4"` / `"9:16"` portrait).
   - `input_images` (`Optional[List[str]]`, défaut `None`, maximum `10` images) : Cible(s) optionnelle(s) d'une ou plusieurs images de référence (fusion de visuels, composition de sujets/décors, transfert de style, retouche multi-sources) : IDs Registre (`DOC_...`, `U_...`, `dlg_img_...`), chemins/noms dans le Codex ou l'Espace Personnel (`main/...`, `generated/...`, `sandbox/...`, `plans/...`, `files/...`, `browserviews/...`), URNs Codex (`codex:current:...`), ou URLs publiques (`http(s)://`). **Refus strict des fichiers SVG** (formats matriciels uniquement). Accepte une image unique (ex: `["main/perso.png"]`) ou plusieurs images (ex: `["main/perso.png", "files/decor.jpg", "generated/style.png"]`).
     - **Règle d'Isolation Base64** : Il est ABSOLUMENT INTERDIT pour Le Modèle de lire ou d'encoder lui-même l'image en Base64 ; `generate_image` charge directement la cible en interne.

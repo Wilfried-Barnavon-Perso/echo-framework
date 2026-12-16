@@ -3,16 +3,16 @@
 """
 title: ECHO Agent Orchestration
 author: ECHO Framework
-version: 6.37.0.1
+version: 6.48.0.1
 description: Composant système interne : ECHO Agent Orchestration.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.0.1: Alignement de la spécification forge_skill sur le Protocole de Communication Interne (PCI).
 # 6.37.0.1: Internationalisation echo_i18n des statuts et confirmations utilisateur.
 # 6.33.1.1: Passage à ECHO_MODEL_THINKING_LITERAL (défauts MODEL_PROMETHEUS:medium / MODEL_APOLLO:medium) dans consult_council/consult_phalanx et migration vers ECHO_THINKING_TOOL_SPECIALIST / ECHO_THINKING_DEEP_SYNTHESIS.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 7 outils @echo_tool.
 # 6.23.1.1: Préfixage anti-collision m{idx}_{sid} sur multiplier > 1, bornage SSOT cid/clean_pid, consommation USR_ORCHESTRATOR_COUNCIL_* (echo_prompts) et garde [POSITION_STABILISEE] sans angle mort.
-# 6.23.0.1: Concile de Delphes V2 (allowed_tools, cache KV chaud, historique 100%, unanimité [POSITION_STABILISEE], continuité multi-séances via council_state:<cid>).
 
 import sys
 import orjson as json
@@ -117,7 +117,7 @@ class Tools:
         :param skill_id: Identifiant unique en snake_case (ex: "expert_sec_cloud"). Un ID existant est écrasé.
         :param name: Titre court sur une seule ligne (ex: "Expert Sécurité Cloud").
         :param description: Résumé sur une seule ligne du domaine et des cas d'usage (utilisé par search_skill).
-        :param instructions: Prompt système complet du sous-agent (protocole PAS, sans en-tête YAML '---').
+        :param instructions: Prompt système complet du sous-agent (protocole PCI, sans en-tête YAML '---').
         :param require_web_grounding: Si True, impose au sous-agent de vérifier l'état de l'art sur le Web avant toute réponse ou action.
         """
         if require_web_grounding:

@@ -4,16 +4,16 @@
 """
 title: ECHO Terminals
 author: Wilfried BARNAVON
-version: 6.44.1.1
+version: 6.48.0.1
 description: Bibliothèque partagée d'initialisation de session, validation Vault SSH, client Worker terminal/SSH et synchronisation du registre echo_resources.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.0.1: Renommage TERMINAL_LOCKED_PCI_TEMPLATE et alignement des docstrings sur le Protocole de Communication Interne (PCI).
 # 6.44.1.1: Support du profil shell SSH ('shell' auto/posix/cmd/powershell/raw) dans Vault, capacités, probe et ouverture terminal.
 # 6.44.0.1: Ajout du cache et registre des capacités SSH/SFTP (worker_probe_ssh_host, echo_resources) et garde ssh_shell_unsupported.
 # 6.43.14.2: Matrice de droits SSH/SFTP à 2 niveaux (identity.db défaut -> session.db effectif chat), gardes ssh_read/ssh_exec et bascule worker_set_terminal_lock SSH vers session.db.
 # 6.43.14.1: Bascule des appels internes coding-worker/echo-client sur get_internal_http_client().
-# 6.42.4.1: Support mode='windows' (préfixe wint_*, délégation EchoDesktopHub ConPTY, agrégation windows_hub_reachable, verrou agent_locked=True forcé).
 
 import asyncio
 import json
@@ -130,7 +130,7 @@ def _t_term(key: str, lang: Optional[str] = None, **kwargs: Any) -> str:
     return key
 
 
-TERMINAL_LOCKED_PAS_TEMPLATE = (
+TERMINAL_LOCKED_PCI_TEMPLATE = (
     "🔒 Session terminale '{name}' ({session_id}) verrouillée en lecture seule. "
     "Pour que le Modèle interagisse, L'Utilisateur DOIT déverrouiller la session '{name}' dans l'interface."
 )
@@ -145,10 +145,10 @@ def is_windows_terminal_session(session_id: Optional[str]) -> bool:
 
 
 def format_terminal_locked_message(name: str, session_id: str) -> str:
-    """Formate le message PAS imposé lorsqu'une session terminale est verrouillée en lecture seule."""
+    """Formate le message PCI imposé lorsqu'une session terminale est verrouillée en lecture seule."""
     safe_name = (name or "").strip() or session_id or "terminal"
     safe_sid = (session_id or "").strip() or "unknown"
-    return TERMINAL_LOCKED_PAS_TEMPLATE.format(name=safe_name, session_id=safe_sid)
+    return TERMINAL_LOCKED_PCI_TEMPLATE.format(name=safe_name, session_id=safe_sid)
 
 
 def normalize_remote_permissions(
@@ -641,7 +641,7 @@ def format_remote_permission_denied_message(
     name: str = "",
     session_id: str = "",
 ) -> str:
-    """Formate le message PAS lorsqu'un droit SSH/SFTP est désactivé."""
+    """Formate le message PCI lorsqu'un droit SSH/SFTP est désactivé."""
     safe_perm = (permission_key or "").strip() or "remote"
     target_label = (
         (name or "").strip() or (session_id or "").strip() or "SSH/SFTP"
@@ -1890,7 +1890,7 @@ async def worker_write_terminal(
     user_id: Optional[str] = None,
     chat_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Envoie une entrée ou un signal à un terminal (traduit HTTP 423 en terminal_locked PAS)."""
+    """Envoie une entrée ou un signal à un terminal (traduit HTTP 423 en terminal_locked PCI)."""
     clean_sid = (session_id or "").strip()
     if not clean_sid:
         return {"status": "error", "error_code": "invalid_arguments", "error": "❌ Le paramètre 'session_id' est obligatoire."}

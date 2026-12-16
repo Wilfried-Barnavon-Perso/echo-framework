@@ -1,7 +1,7 @@
 ---
 domain_id: agent_orchestration
-version: 6.46.2.1
-updated_at: 2026-12-14
+version: 6.48.0.1
+updated_at: 2026-12-16
 name: Orchestration Multi-Agents, Sous-Agents Autonomes, Data Broker & Skills
 description: Délégation par tranches supervisées (delegate_to_agent), pilotage unifié (control_subagents), Table Ronde Delphi (consult_council), Phalange Multi-Niveaux (consult_phalanx), Data Broker, gestion des Skills et routage cognitif.
 tools: [delegate_to_agent, control_subagents, consult_council, consult_phalanx, forge_skill, list_skills, read_skill, search_skill, delete_user_skill, ask_data_broker]
@@ -58,7 +58,7 @@ Les **Skills** définissent l'expertise métier et la méthodologie d'un Sous-Ag
   3. **Création ou mise à jour (`forge_skill`)** : Si aucune expertise existante ne couvre le besoin (ou si un Skill doit être enrichi), Le Modèle DOIT appeler `forge_skill(skill_id, name, description, instructions, require_web_grounding=False)` :
      - `skill_id` : Identifiant en `snake_case` (ex: `"expert_sec_cloud"`). Un `skill_id` déjà existant est intégralement remplacé.
      - `name` & `description` : Chacun sur **une seule ligne** ; `description` doit cibler clairement le domaine et les cas d'usage pour rester détectable par `search_skill`.
-     - `instructions` : Prompt système complet rédigé selon le protocole **PAS** (impersonnel, haut SNR, opérateurs `DOIT`/`ABSOLUMENT INTERDIT`), **sans en-tête YAML (`---`)**.
+     - `instructions` : Prompt système complet rédigé selon le protocole **PCI** (impersonnel, formalisme libre univoque à haut ratio signal/bruit, déterminisme modal), **sans en-tête YAML (`---`)**.
      - `require_web_grounding=True` : Oblige Le Sous-Agent à vérifier l'état de l'art récent sur le Web avant toute réponse ou action.
 - `delete_user_skill(skill_id, timeout_seconds=300)` : Supprime un Skill de L'Utilisateur après confirmation via modale interactive (`timeout_seconds` borné dans `[10, 600]`, défaut `300s` ; **ABSOLUMENT INTERDIT depuis un Sous-Agent headless ET en automatisation planifiée**).
 
@@ -68,7 +68,7 @@ Les **Skills** définissent l'expertise métier et la méthodologie d'un Sous-Ag
 
 ### 3.1 Agent Autonome par Tranches Supervisées (`delegate_to_agent`) & Parallélisme
 - Signature : `delegate_to_agent(task, system_prompt=None, skill_id=None, sub_sid=None, with_context_distillate=False, target_model_key=None, allowed_tools=None, can_delegate=False, cohort_id=None)`.
-- `task` : Mission détaillée (protocole PAS) ou directive de reprise/clarification.
+- `task` : Mission détaillée (protocole PCI) ou directive de reprise/clarification.
 - `skill_id` & `system_prompt` : Si les deux sont fournis, ils se combinent (`skill_content + system_prompt`). Si les deux sont omis, Le Sous-Agent hérite du noyau cognitif de base.
 - `sub_sid` : Identifiant (`^[a-zA-Z0-9_-]{3,96}$`) choisi par Le Modèle principal (ex: `"audit_api"`, `"test_db"`) ou auto-généré si omis. **Pour lancer plusieurs Sous-Agents en parallèle dans le même tour**, Le Modèle DOIT émettre plusieurs appels `delegate_to_agent` simultanés avec des `sub_sid` explicites distincts.
 - `with_context_distillate: bool = False` : Lorsque `True` (actif **uniquement sans `sub_sid`**, lors d'une création initiale), injecte un résumé distillé de la conversation principale dans le prompt initial du Sous-Agent.

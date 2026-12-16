@@ -171,12 +171,11 @@ flowchart TD
       </div>
     </div>
 
-    <h2>5. Les Trois Protocoles d'Action (PAS, PCD, POE)</h2>
+    <h2>5. Les Trois Protocoles d'Action (PCI, PCD, POE)</h2>
 
     <ul>
       <li>
-        <strong>PAS (Adressage aux Sous-Agents)</strong> : lorsque Écho confie une mission à un sous-agent, ses
-        instructions sont rédigées de façon impersonnelle, dense et univoque afin d'éviter toute interprétation floue.
+        <strong>PCI (Communication Interne)</strong> : lorsque Écho confie une mission à un sous-agent, ses instructions adoptent une énonciation impersonnelle, un formalisme libre tourné vers l'efficience maximale et des opérateurs univoques.
       </li>
       <li>
         <strong>PCD (Cognition Dynamique)</strong> : Écho ajuste automatiquement le niveau du modèle utilisé (Zéphyr,
@@ -210,7 +209,7 @@ flowchart TD
 
       <h4>2. Propagation aux Sous-Agents et Garde-Fous</h4>
       <ul>
-        <li><strong>Noyau partagé :</strong> Les axiomes du protocole <code>PAS</code>, la hiérarchie <code>PARE</code> et le disjoncteur à <code>3</code> échecs (<code>ECHO_SUBAGENT_MAX_CONSECUTIVE_ERRORS = 3</code>) sont encapsulés dans <code>ECHO_FOUNDATION_KERNEL</code> (<code>14-owui-libs/echo_prompts.py</code> <code>v6.45.3.1</code>) et injectés en tête de tout sous-agent via <code>EchoSubagentController</code> (<code>14-owui-libs/echo_subagent_hub.py</code> <code>v6.41.0.2</code>).</li>
+        <li><strong>Noyau partagé :</strong> Les axiomes du protocole <code>PCI</code>, le cloisonnement anti-injection de <code>&lt;MPSI&gt;</code>, la hiérarchie <code>PARE</code> et le disjoncteur à <code>3</code> échecs (<code>ECHO_SUBAGENT_MAX_CONSECUTIVE_ERRORS = 3</code>) sont encapsulés dans <code>ECHO_FOUNDATION_KERNEL</code> (<code>14-owui-libs/echo_prompts.py</code> <code>v6.48.0.1</code>) et injectés en tête de tout sous-agent via <code>EchoSubagentController</code> (<code>14-owui-libs/echo_subagent_hub.py</code> <code>v6.41.0.2</code>).</li>
         <li><strong>Graduation mémorielle (PACP / PRAC / Mes Styles) :</strong> Les 3 registres de méta-artéfacts (<code>alignment_profile</code>, <code>learning_hypotheses</code>, <code>writing_styles</code>) s'appuient sur les niveaux d'importance <code>1</code> à <code>5</code> définis par <code>MEMORY_IMPORTANCE_LABELS</code> et les poids de reranking <code>MEMORY_IMPORTANCE_WEIGHTS</code> (<code>0.55</code>, <code>0.75</code>, <code>1.00</code>, <code>1.30</code>, <code>1.70</code>) dans <code>14-owui-libs/echo_constants.py</code> (<code>v6.45.3.1</code>).</li>
       </ul>
     </details>
