@@ -514,6 +514,23 @@ export const getEchoCodexFile = async (
 	);
 };
 
+export const getEchoCodexOfficePreview = async (
+	token: string,
+	chatId: string,
+	workspace: string,
+	path: string,
+	commit?: string
+): Promise<{ markdown: string; truncated: boolean; empty: boolean }> => {
+	const searchParams = new URLSearchParams({ workspace, path });
+	if (commit) searchParams.append('commit', commit);
+	return echoRequestJson<{ markdown: string; truncated: boolean; empty: boolean }>(
+		`/codex/${encodeURIComponent(chatId)}/office-preview?${searchParams.toString()}`,
+		token,
+		{ method: 'GET' },
+		get(i18n).t('echo.api.codex_file_read_error')
+	);
+};
+
 export const saveEchoCodexFile = async (
 	token: string,
 	chatId: string,

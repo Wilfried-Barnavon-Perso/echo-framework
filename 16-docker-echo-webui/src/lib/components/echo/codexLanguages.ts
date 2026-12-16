@@ -367,6 +367,27 @@ export const CODEX_LANGUAGE_SPECS: CodexLanguageSpec[] = [
 		extensions: ['pdf']
 	},
 	{
+		id: 'docx',
+		label: 'Document Word',
+		labelKey: 'echo.codex.lang_docx',
+		category: 'document',
+		extensions: ['docx', 'docm']
+	},
+	{
+		id: 'xlsx',
+		label: 'Tableau Excel',
+		labelKey: 'echo.codex.lang_xlsx',
+		category: 'document',
+		extensions: ['xlsx', 'xlsm']
+	},
+	{
+		id: 'pptx',
+		label: 'Présentation PowerPoint',
+		labelKey: 'echo.codex.lang_pptx',
+		category: 'document',
+		extensions: ['pptx']
+	},
+	{
 		id: 'image',
 		label: 'Image',
 		labelKey: 'echo.codex.lang_image',
@@ -395,8 +416,10 @@ export const CODEX_LANGUAGE_SPECS: CodexLanguageSpec[] = [
 	}
 ];
 
+const NON_EDITABLE_DOCUMENT_LANGS = new Set(['pdf', 'docx', 'xlsx', 'pptx']);
+
 export const SELECTABLE_CODEX_LANGUAGES = CODEX_LANGUAGE_SPECS.filter(
-	(s) => s.category === 'code' || (s.category === 'document' && s.id !== 'pdf')
+	(s) => s.category === 'code' || (s.category === 'document' && !NON_EDITABLE_DOCUMENT_LANGS.has(s.id))
 );
 
 const SPEC_BY_ID = new Map<string, CodexLanguageSpec>(
@@ -450,6 +473,9 @@ const NO_HIGHLIGHT_LANGS = new Set([
 	'tsv',
 	'bat',
 	'pdf',
+	'docx',
+	'xlsx',
+	'pptx',
 	'image',
 	'audio',
 	'video',
@@ -489,6 +515,25 @@ export function detectCodexLanguage(input: {
 
 	// 1. MIME / extension média, PDF et binaire
 	if (ext === 'pdf' || mime === 'application/pdf') return 'pdf';
+	if (
+		ext === 'docx' ||
+		ext === 'docm' ||
+		mime.includes('wordprocessingml') ||
+		mime.includes('ms-word')
+	) {
+		return 'docx';
+	}
+	if (
+		ext === 'xlsx' ||
+		ext === 'xlsm' ||
+		mime.includes('spreadsheetml') ||
+		mime.includes('ms-excel')
+	) {
+		return 'xlsx';
+	}
+	if (ext === 'pptx' || mime.includes('presentationml')) {
+		return 'pptx';
+	}
 	if (!input.isBinary && (ext === 'svg' || mime === 'image/svg+xml')) return 'svg';
 	if (mime.startsWith('image/') || IMAGE_EXTS.has(ext)) return 'image';
 	if (mime.startsWith('audio/') || AUDIO_EXTS.has(ext)) return 'audio';

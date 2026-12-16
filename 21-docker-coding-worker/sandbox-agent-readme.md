@@ -30,7 +30,7 @@ Le Système exécute chaque script dans un conteneur isolé Bubblewrap (`bwrap`,
 - **Python 3.14** :
   - Web & Asynchrone : `fastapi`, `uvicorn`, `starlette`, `websockets`, `flask`, `httpx`, `requests`.
   - Calcul, Data & ML : `pandas`, `numpy`, `scipy`, `scikit-learn`, `statsmodels`, `sympy`.
-  - Visualisation & Documents : `matplotlib`, `seaborn`, `plotly`, `bokeh`, `Pillow`, `openpyxl`, `python-docx`, `PyPDF2`, `pdfplumber`, `reportlab`.
+  - Visualisation & Documents : `matplotlib`, `seaborn`, `plotly`, `bokeh`, `Pillow`, `openpyxl`, `python-docx`, `python-pptx`, `PyPDF2`, `pdfplumber`, `reportlab`.
   - Parsing, Données & Utilitaires : `beautifulsoup4`, `lxml`, `sqlalchemy`, `cryptography`, `pydantic`, `orjson`, `pyyaml`, `tqdm`, `tabulate`.
 - **Node.js 22** :
   - Serveurs & Temps réel : `express`, `ws`.

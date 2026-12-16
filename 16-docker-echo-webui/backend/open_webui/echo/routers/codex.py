@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Codex Router
 author: Wilfried BARNAVON
-version: 6.45.1.1
+version: 6.48.1.1
 description: Routeur FastAPI pour dépôts Codex et conteneurs de session (/echo/v1/codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.1: Support MIME OOXML (SSOT CONVERTIBLE_OFFICE_EXTENSIONS) et endpoint GET /{chat_id}/office-preview via MarkItDown.  # noqa: E501
 # 6.45.1.1: Résolution du nom propre Files depuis session.db::echo_resources, filtrage des artefacts internes, tri chronologique décroissant, et nom propre dans /file et /download.  # noqa: E501
 # 6.40.1.1: Purge défensive clear_ui_tasks_if_plan lors de la suppression d'un plan dans DELETE /file.
 # 6.37.0.1: Localisation i18n via resolve_api_lang(request, user) et ajout de request: Request = None sur les routes.  # noqa: E501
 # 6.32.2.1: Déduplication de _safe_record_removal_aec vers EchoStorageProvider.record_removal_aec (SSOT).
-# 6.29.1.1: Contrôle d'accès multi-membres des Canaux ECHO via resolve_authorized_chat_owner (read, write, require_owner sur /{chat_id}/chats et /ai-edit).  # noqa: E501
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ import posixpath
 import re
 import secrets
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -68,6 +69,7 @@ try:
         CODEX_WORKSPACE_MAIN,
         CODEX_WORKSPACE_PLANS,
         CODEX_WORKSPACE_SANDBOX,
+        CONVERTIBLE_OFFICE_EXTENSIONS,
         ECHO_CODEX_EDIT_TIMEOUT,
         ECHO_CODEX_WORKSPACES,
         ECHO_MODELS_REGISTRY,
@@ -121,6 +123,7 @@ except ImportError:
         CODEX_WORKSPACE_MAIN,
         CODEX_WORKSPACE_PLANS,
         CODEX_WORKSPACE_SANDBOX,
+        CONVERTIBLE_OFFICE_EXTENSIONS,
         ECHO_CODEX_EDIT_TIMEOUT,
         ECHO_CODEX_WORKSPACES,
         ECHO_MODELS_REGISTRY,
@@ -258,6 +261,7 @@ class AiEditPayload(BaseModel):
 _ALLOWED_AI_EDIT_MODELS = ("MODEL_APOLLO", "MODEL_PROMETHEUS", "MODEL_ATHENA", "MODEL_ZEPHYR")
 
 _CODEX_FALLBACK_MIME_BY_EXT: dict[str, str] = {
+    **CONVERTIBLE_OFFICE_EXTENSIONS,
     ".pdf": "application/pdf",
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -486,8 +490,12 @@ def _read_files_entry_sync(
     else:
         display_name, file_id = path, ""
 
+    display_ext = os.path.splitext(display_name)[1].lower()
+    target_ext = os.path.splitext(target_file)[1].lower()
     mime_type = (
-        mimetypes.guess_type(display_name)[0]
+        _CODEX_FALLBACK_MIME_BY_EXT.get(display_ext)
+        or _CODEX_FALLBACK_MIME_BY_EXT.get(target_ext)
+        or mimetypes.guess_type(display_name)[0]
         or mimetypes.guess_type(target_file)[0]
         or "application/octet-stream"
     )
@@ -843,7 +851,10 @@ async def get_codex_file(
     if res is None:
         raise HTTPException(status_code=404, detail=t("echo.be.codex.file_not_found_repo", lang))
 
-    mime_guessed, _ = mimetypes.guess_type(path)
+    mime_guessed = (
+        _CODEX_FALLBACK_MIME_BY_EXT.get(os.path.splitext(path)[1].lower())
+        or mimetypes.guess_type(path)[0]
+    )
     if res.get("is_binary"):
         raw_content = res.get("content") or ""
         if isinstance(raw_content, bytes):
@@ -1413,6 +1424,194 @@ async def download_codex_file(
         filename=download_filename,
         media_type=media_type,
         headers={"X-Content-Type-Options": "nosniff"},
+    )
+
+
+_CODEX_OFFICE_PREVIEW_MAX_BYTES = 25 * 1024 * 1024
+_CODEX_OFFICE_PREVIEW_MAX_CHARS = 250_000
+
+
+def _convert_office_to_markdown_sync(
+    file_path: str,
+    max_chars: int = _CODEX_OFFICE_PREVIEW_MAX_CHARS,
+) -> tuple[str, bool]:
+    """Convertit un document Office sur disque en Markdown via MarkItDown."""
+    from markitdown import MarkItDown
+
+    result = MarkItDown().convert(file_path)
+    text = (getattr(result, "text_content", None) or "").strip()
+    if len(text) > max_chars:
+        return text[:max_chars], True
+    return text, False
+
+
+def _convert_office_bytes_to_markdown_sync(
+    raw_bytes: bytes,
+    ext: str,
+    max_chars: int = _CODEX_OFFICE_PREVIEW_MAX_CHARS,
+) -> tuple[str, bool]:
+    """Convertit des octets Office en Markdown via un fichier temporaire supprimé en finally."""
+    tmp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp_fp:
+            tmp_fp.write(raw_bytes)
+            tmp_path = tmp_fp.name
+        return _convert_office_to_markdown_sync(tmp_path, max_chars=max_chars)
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+@router.get("/{chat_id}/office-preview")
+async def preview_codex_office_file(
+    chat_id: str,
+    workspace: str = Query(default="main"),
+    path: str = Query(default=""),
+    commit: Optional[str] = Query(default=None),
+    request: Request = None,
+    user=Depends(get_verified_user),
+):
+    """Convertit un document Office (.docx/.docm/.xlsx/.xlsm/.pptx) en aperçu Markdown."""
+    lang = resolve_api_lang(request, user)
+    _owner_uid, safe_uid, _chat = await _resolve_owner(
+        chat_id, user, permission="read", allow_unsaved_owner=True, request=request
+    )
+    safe_cid = sanitize_echo_id(chat_id)
+    ws = (workspace or "main").strip()
+    commit_ref = (commit or "").strip()
+
+    if not path:
+        raise HTTPException(status_code=400, detail=t("echo.be.codex.path_required", lang))
+
+    if commit_ref:
+        if ws not in ECHO_CODEX_WORKSPACES or not is_codex_workspace_versioned(ws):
+            raise HTTPException(
+                status_code=400,
+                detail=t("echo.be.codex.workspace_not_versioned", lang, workspace=ws),
+            )
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in CONVERTIBLE_OFFICE_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=t("echo.be.codex.office_unsupported_ext", lang),
+            )
+        try:
+            hist = await asyncio.to_thread(
+                _read_repo_file_sync, safe_uid, safe_cid, ws, path, commit_ref
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if hist is None:
+            raise HTTPException(
+                status_code=404,
+                detail=t("echo.be.codex.file_or_commit_not_found", lang),
+            )
+        raw_text = hist.get("content") or ""
+        raw_bytes = (
+            raw_text
+            if isinstance(raw_text, bytes)
+            else (
+                raw_text.encode("latin-1")
+                if hist.get("is_binary")
+                else raw_text.encode("utf-8")
+            )
+        )
+        if len(raw_bytes) > _CODEX_OFFICE_PREVIEW_MAX_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=t("echo.be.codex.office_too_large", lang, max_mb=25),
+            )
+        try:
+            text, truncated = await asyncio.to_thread(
+                _convert_office_bytes_to_markdown_sync, raw_bytes, ext
+            )
+        except Exception as e:
+            log.warning("Office preview failed (%s:%s@%s): %s", ws, path, commit_ref, e)
+            raise HTTPException(
+                status_code=422,
+                detail=t("echo.be.codex.office_preview_failed", lang),
+            )
+        return JSONResponse(
+            content={"markdown": text, "truncated": truncated, "empty": not bool(text)}
+        )
+
+    if ws == "files":
+        files_dir = get_echo_session_path(safe_uid, safe_cid, "files")
+        target_path = _resolve_safe_files_path(safe_uid, files_dir, path, allow_empty=False)
+        if not os.path.isfile(target_path):
+            raise HTTPException(
+                status_code=404,
+                detail=t("echo.be.codex.file_not_found_on_disk", lang),
+            )
+
+        def _resolve_files_preview_name() -> str:
+            by_id, by_basename = _load_session_files_resource_index(safe_uid, safe_cid)
+            dname, _ = _resolve_files_display_meta(
+                os.path.basename(target_path), by_id, by_basename
+            )
+            return dname
+
+        display_name = await asyncio.to_thread(_resolve_files_preview_name)
+        ext = (
+            os.path.splitext(display_name)[1].lower()
+            or os.path.splitext(target_path)[1].lower()
+        )
+    elif ws in ECHO_CODEX_WORKSPACES:
+        def _resolve_repo_preview_path() -> str:
+            repo = CodexRepo(user_id=safe_uid, chat_id=safe_cid, workspace=ws)
+            _, abs_target = resolve_confined_codex_path(
+                repo.repo_path, path, workspace=ws, allow_empty=False
+            )
+            return abs_target
+
+        try:
+            target_path = await asyncio.to_thread(_resolve_repo_preview_path)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if os.path.islink(target_path) or not os.path.isfile(target_path):
+            raise HTTPException(
+                status_code=404,
+                detail=t("echo.be.codex.file_not_found_on_disk", lang),
+            )
+        ext = os.path.splitext(target_path)[1].lower()
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.codex.invalid_workspace", lang, workspace=ws),
+        )
+
+    if ext not in CONVERTIBLE_OFFICE_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=t("echo.be.codex.office_unsupported_ext", lang),
+        )
+    if os.path.getsize(target_path) > _CODEX_OFFICE_PREVIEW_MAX_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=t("echo.be.codex.office_too_large", lang, max_mb=25),
+        )
+
+    def _convert_target_sync() -> tuple[str, bool]:
+        if os.path.splitext(target_path)[1].lower() == ext:
+            return _convert_office_to_markdown_sync(target_path)
+        with open(target_path, "rb") as fp:
+            raw_bytes = fp.read()
+        return _convert_office_bytes_to_markdown_sync(raw_bytes, ext)
+
+    try:
+        text, truncated = await asyncio.to_thread(_convert_target_sync)
+    except Exception as e:
+        log.warning("Office preview failed (%s:%s): %s", ws, path, e)
+        raise HTTPException(
+            status_code=422,
+            detail=t("echo.be.codex.office_preview_failed", lang),
+        )
+
+    return JSONResponse(
+        content={"markdown": text, "truncated": truncated, "empty": not bool(text)}
     )
 
 

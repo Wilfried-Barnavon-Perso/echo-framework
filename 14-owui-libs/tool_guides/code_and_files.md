@@ -1,11 +1,11 @@
 ---
 domain_id: code_and_files
-version: 6.46.2.1
-updated_at: 2026-12-14
+version: 6.48.1.1
+updated_at: 2026-12-16
 name: Registre Unifié, Explorateur de l'Espace Personnel & Sandbox d'Exécution de Code
 description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Sonde Sémantique, Multimédia, Image, Hash), exécution isolée de scripts Codex sandbox (.py / .js / .sh), pilotage des terminaux interactifs Local/SSH/Windows (manage_terminal) et opérations SFTP distantes (manage_sftp).
 tools: [query_registry, read_raw_file_content, semantic_probe, read_multimedia_file, show_image_to_user, get_file_metadata, calculate_file_hashes, code_executor, control_sandbox_execution, manage_terminal, manage_sftp]
-keywords: [registry, registre, file, fichier, code, execute, python, node, javascript, bash, shell_script, shell, sandbox, ssh, sftp, windows, powershell, wint_, remote_console, terminal, certificate, certificat, echo_monitor, fastapi, websocket, expose_app, server, uds, image, pdf, audio, video, multimedia, hash, sha256, metadata, probe, plans, generated, browserviews]
+keywords: [registry, registre, file, fichier, code, execute, python, node, javascript, bash, shell_script, shell, sandbox, ssh, sftp, windows, powershell, wint_, remote_console, terminal, certificate, certificat, echo_monitor, fastapi, websocket, expose_app, server, uds, image, pdf, audio, video, multimedia, hash, sha256, metadata, probe, plans, generated, browserviews, docx, xlsx, pptx, office]
 ---
 
 # MANUEL OPÉRATIONNEL : REGISTRE UNIFIÉ, FICHIERS & SANDBOX DE CODE (`code_and_files`)
@@ -66,6 +66,8 @@ Il est ABSOLUMENT INTERDIT de passer du code brut à `code_executor`. Toute mani
    - Le Modèle DOIT appeler `code_executor(file_path="script.py", dependencies=None, timeout_sec=900, background=False)` (extensions supportées dans `workspace="sandbox"` : `.py`, `.js` et `.sh` ; `timeout_sec` max `3600s` ; `dependencies` installe les paquets `pip`/`npm` manquants dans `/.deps`). Sous un Sous-Agent (`sub_sid`), l'exécution démarre dans `/sandbox/<sub_sid>` tandis que `/sandbox` complet demeure monté : Le Sous-Agent PEUT invoquer `code_executor(file_path="<peer_sid>/script.py")` ou lire `/sandbox/<peer_sid>/...` sans transiter par `codex/main`.
 3. **Étape 3 — Promotion des livrables vers `main`** :
    - Le Modèle DOIT appeler `transfer_codex(source_path="...", source_workspace="sandbox", destination_workspace="main", mode="copy"|"move")` pour versionner sous Git et indexer dans le Registre Unifié les sorties finales destinées à L'Utilisateur (usage de `codex/main` comme SAS temporaire entre sous-agents **ABSOLUMENT INTERDIT**).
+4. **Documents Office (`.docx`, `.xlsx`, `.pptx`)** :
+   - La fabrication de documents Office s'effectue par script Python dans `workspace="sandbox"` via `python-docx`, `openpyxl` et `python-pptx` (tous pré-installés dans `/sandbox`), suivie d'une vérification structurelle par relecture (nombre de paragraphes, feuilles ou slides non vide, chemins et données cohérents) avant promotion vers `main` via `transfer_codex`.
 
 ### 3.2 Environnement Système, Quotas & Pilotage des Processus (`run_id`)
 - **Points de montage du système de fichiers Sandbox** :

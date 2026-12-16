@@ -19,6 +19,7 @@ lxml
 html5lib
 openpyxl
 python-docx
+python-pptx
 PyPDF2
 pdfplumber
 Pillow

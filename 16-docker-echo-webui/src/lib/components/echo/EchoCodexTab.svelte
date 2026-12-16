@@ -11,6 +11,7 @@
 		getEchoCodexChats,
 		getEchoCodexTree,
 		getEchoCodexFile,
+		getEchoCodexOfficePreview,
 		saveEchoCodexFile,
 		deleteEchoCodexFile,
 		getEchoCodexLog,
@@ -68,6 +69,11 @@
 	} | null = null;
 	let viewMode: 'code' | 'preview' = 'code';
 	let previewBlobUrl = '';
+	let officePreviewMarkdown = '';
+	let officePreviewLoading = false;
+	let officePreviewError = '';
+	let officePreviewTruncated = false;
+	let officePreviewLoadedKey = '';
 
 	let codexEditorRef: EchoCodexEditor | null = null;
 	let editorSelection = '';
@@ -178,7 +184,8 @@
 		selectedPath &&
 			!fileMeta?.is_binary &&
 			(activeLangSpec.category === 'code' ||
-				(activeLangSpec.category === 'document' && activeLangSpec.id !== 'pdf'))
+				(activeLangSpec.category === 'document' &&
+					!['pdf', 'docx', 'xlsx', 'pptx'].includes(activeLangSpec.id)))
 	);
 
 	const resetEditorLanguageState = () => {
@@ -215,6 +222,15 @@
 		}
 	};
 
+	const resetOfficePreview = () => {
+		++previewLoadSeq;
+		officePreviewMarkdown = '';
+		officePreviewLoading = false;
+		officePreviewError = '';
+		officePreviewTruncated = false;
+		officePreviewLoadedKey = '';
+	};
+
 	onDestroy(() => {
 		revokePreviewBlob();
 		if (typeof document !== 'undefined') {
@@ -246,6 +262,7 @@
 		resetEditorLanguageState();
 		resetAiState();
 		revokePreviewBlob();
+		resetOfficePreview();
 		void loadChats();
 		if ($echoCodexTarget?.chatId !== chatId) {
 			void loadTree('');
@@ -408,7 +425,17 @@
 		return rows;
 	};
 
-	type PreviewKind = 'image' | 'pdf' | 'audio' | 'video' | 'markdown' | 'svg' | 'html' | 'csv' | 'none';
+	type PreviewKind =
+		| 'image'
+		| 'pdf'
+		| 'office'
+		| 'audio'
+		| 'video'
+		| 'markdown'
+		| 'svg'
+		| 'html'
+		| 'csv'
+		| 'none';
 
 	const PREVIEW_BLOB_MIME_BY_EXT: Record<string, string> = {
 		pdf: 'application/pdf',
@@ -449,6 +476,13 @@
 			((mime.startsWith('image/') && mime !== 'image/svg+xml') ||
 				['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif'].includes(ext));
 		const isPdf = mime === 'application/pdf' || ext === 'pdf';
+		const isOffice =
+			['docx', 'docm', 'xlsx', 'xlsm', 'pptx'].includes(ext) ||
+			mime.includes('wordprocessingml') ||
+			mime.includes('spreadsheetml') ||
+			mime.includes('presentationml') ||
+			mime.includes('ms-word') ||
+			mime.includes('ms-excel');
 		const isAudio =
 			mime.startsWith('audio/') ||
 			['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus', 'weba'].includes(ext);
@@ -462,6 +496,7 @@
 		if (isSvg) kind = 'svg';
 		else if (isImage) kind = 'image';
 		else if (isPdf) kind = 'pdf';
+		else if (isOffice) kind = 'office';
 		else if (isAudio) kind = 'audio';
 		else if (isVideo) kind = 'video';
 		else if (isMarkdown) kind = 'markdown';
@@ -477,6 +512,7 @@
 			canPreview,
 			isImage,
 			isPdf,
+			isOffice,
 			isAudio,
 			isVideo,
 			isMarkdown,
@@ -513,6 +549,28 @@
 			previewBlobUrl = URL.createObjectURL(typedBlob);
 		} catch {
 			// ignore
+		}
+	};
+
+	const loadOfficePreview = async (cid: string, ws: string, path: string, commit?: string) => {
+		const seq = ++previewLoadSeq;
+		const token = getEchoToken();
+		if (!token || !cid || !path) return;
+		officePreviewLoading = true;
+		officePreviewError = '';
+		try {
+			const res = await getEchoCodexOfficePreview(token, cid, ws, path, commit);
+			if (seq !== previewLoadSeq) return;
+			officePreviewMarkdown = res.markdown || '';
+			officePreviewTruncated = Boolean(res.truncated);
+			officePreviewLoadedKey = `${cid}:${ws}:${path}:${commit || ''}`;
+		} catch (e: any) {
+			if (seq !== previewLoadSeq) return;
+			officePreviewError = e?.message || 'Error';
+		} finally {
+			if (seq === previewLoadSeq) {
+				officePreviewLoading = false;
+			}
 		}
 	};
 
@@ -584,6 +642,7 @@
 		commit?: string
 	) => {
 		const targetCid = getEffectiveChatId();
+		resetOfficePreview();
 		if (typeof res === 'string') {
 			fileMeta = null;
 			fileContent = res;
@@ -617,6 +676,9 @@
 			if (viewMode === 'preview' && caps.needsBlob && targetCid) {
 				void loadPreviewBlob(targetCid, selectedWorkspace, path, commit);
 			}
+			if (viewMode === 'preview' && caps.kind === 'office' && targetCid) {
+				void loadOfficePreview(targetCid, selectedWorkspace, path, commit);
+			}
 		}
 	};
 
@@ -631,6 +693,7 @@
 		resetEditorLanguageState();
 		resetAiState();
 		revokePreviewBlob();
+		resetOfficePreview();
 		if (splitWidth > 0 && splitWidth < 480) {
 			showTreePanel = false;
 		}
@@ -682,6 +745,7 @@
 		const path = selectedPath;
 		resetAiState();
 		revokePreviewBlob();
+		resetOfficePreview();
 		loadingFile = true;
 		try {
 			const res = await getEchoCodexFile(token, targetCid, selectedWorkspace, path, commitHash);
@@ -728,6 +792,17 @@
 		const targetCid = getEffectiveChatId();
 		if (mode === 'preview' && previewCaps.needsBlob && !previewBlobUrl && selectedPath && targetCid) {
 			void loadPreviewBlob(targetCid, selectedWorkspace, selectedPath, activeCommitSha);
+		}
+		if (
+			mode === 'preview' &&
+			previewCaps.kind === 'office' &&
+			selectedPath &&
+			targetCid &&
+			officePreviewLoadedKey !==
+				`${targetCid}:${selectedWorkspace}:${selectedPath}:${activeCommitSha || ''}` &&
+			!officePreviewLoading
+		) {
+			void loadOfficePreview(targetCid, selectedWorkspace, selectedPath, activeCommitSha);
 		}
 	};
 
@@ -855,6 +930,7 @@
 				resetEditorLanguageState();
 				resetAiState();
 				revokePreviewBlob();
+				resetOfficePreview();
 			}
 			if (selectedWorkspace === 'files') {
 				echoCodexDetachedFile.set({
@@ -1170,22 +1246,26 @@
 	$: canCopy = Boolean(
 		selectedPath &&
 			!loadingFile &&
-			!(viewMode === 'preview' && ['pdf', 'audio', 'video'].includes(previewCaps.kind)) &&
-			!(
-				fileMeta?.is_binary &&
-				!(viewMode === 'preview' && previewCaps.kind === 'image') &&
-				!fileMeta?.hex_preview
-			)
+			(viewMode === 'preview' && previewCaps.kind === 'office'
+				? Boolean(officePreviewMarkdown)
+				: !(viewMode === 'preview' && ['pdf', 'audio', 'video'].includes(previewCaps.kind)) &&
+					!(
+						fileMeta?.is_binary &&
+						!(viewMode === 'preview' && previewCaps.kind === 'image') &&
+						!fileMeta?.hex_preview
+					))
 	);
 	$: canPrint = Boolean(
 		selectedPath &&
 			!loadingFile &&
-			!(viewMode === 'preview' && ['audio', 'video'].includes(previewCaps.kind)) &&
-			!(
-				fileMeta?.is_binary &&
-				!(viewMode === 'preview' && ['image', 'pdf'].includes(previewCaps.kind)) &&
-				!fileMeta?.hex_preview
-			)
+			(viewMode === 'preview' && previewCaps.kind === 'office'
+				? Boolean(officePreviewMarkdown)
+				: !(viewMode === 'preview' && ['audio', 'video'].includes(previewCaps.kind)) &&
+					!(
+						fileMeta?.is_binary &&
+						!(viewMode === 'preview' && ['image', 'pdf'].includes(previewCaps.kind)) &&
+						!fileMeta?.hex_preview
+					))
 	);
 	$: copyButtonTitle = !selectedPath
 		? $i18n.t('echo.codex.copy_no_file')
@@ -1193,7 +1273,8 @@
 			? $i18n.t('echo.codex.copy_selection', { count: activeSelectionLength })
 			: viewMode === 'preview' && previewCaps.kind === 'image'
 				? $i18n.t('echo.codex.copy_image_png')
-				: viewMode === 'preview' && previewCaps.kind === 'markdown'
+				: viewMode === 'preview' &&
+					  (previewCaps.kind === 'markdown' || previewCaps.kind === 'office')
 					? $i18n.t('echo.codex.copy_rendered')
 					: $i18n.t('echo.codex.copy_full_file');
 
@@ -1338,7 +1419,7 @@
 			return;
 		}
 
-		if (viewMode === 'preview' && previewCaps.kind === 'markdown') {
+		if (viewMode === 'preview' && (previewCaps.kind === 'markdown' || previewCaps.kind === 'office')) {
 			const sel = window.getSelection();
 			if (
 				sel &&
@@ -1364,7 +1445,10 @@
 			if (previewContainerRef) {
 				const clone = previewContainerRef.cloneNode(true) as HTMLDivElement;
 				clone.querySelectorAll('button').forEach((b) => b.remove());
-				const ok = await writeRichHtmlClipboard(clone.innerHTML, clone.innerText || fileContent);
+				const ok = await writeRichHtmlClipboard(
+					clone.innerHTML,
+					clone.innerText || (previewCaps.kind === 'office' ? officePreviewMarkdown : fileContent)
+				);
 				if (ok) {
 					triggerCopyFeedback();
 					toast.success($i18n.t('echo.codex.rendered_copied'));
@@ -1547,7 +1631,11 @@ img, svg { max-width: 100%; height: auto; }
 
 		const printLabel = selectedDisplayName || selectedPath;
 
-		if (viewMode === 'preview' && previewCaps.kind === 'markdown' && previewContainerRef) {
+		if (
+			viewMode === 'preview' &&
+			(previewCaps.kind === 'markdown' || previewCaps.kind === 'office') &&
+			previewContainerRef
+		) {
 			const clone = previewContainerRef.cloneNode(true) as HTMLDivElement;
 			clone.querySelectorAll('button').forEach((b) => b.remove());
 			printViaHiddenIframe(printLabel, `<div class="prose">${clone.innerHTML}</div>`);
@@ -1606,6 +1694,7 @@ img, svg { max-width: 100%; height: auto; }
 		resetEditorLanguageState();
 		resetAiState();
 		revokePreviewBlob();
+		resetOfficePreview();
 		void loadTree('', Boolean(nextCross));
 	};
 
@@ -1907,6 +1996,7 @@ img, svg { max-width: 100%; height: auto; }
 					resetEditorLanguageState();
 					resetAiState();
 					revokePreviewBlob();
+					resetOfficePreview();
 					void loadTree('');
 				}}
 			>
@@ -2476,6 +2566,56 @@ img, svg { max-width: 100%; height: auto; }
 							{:else if previewCaps.kind === 'markdown'}
 								<div bind:this={previewContainerRef} class="flex-1 overflow-y-auto p-4 prose prose-sm dark:prose-invert max-w-none bg-white dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800">
 									<Markdown id={`codex-${selectedPath}`} content={fileContent} readOnlyTasks={!canEdit} />
+								</div>
+							{:else if previewCaps.kind === 'office'}
+								<div class="flex-1 flex flex-col gap-2 min-h-0">
+									<div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 text-xs shrink-0">
+										<div class="flex flex-wrap items-center gap-2 min-w-0">
+											<span class="px-2 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20 font-medium">
+												{activeLangSpec.labelKey ? $i18n.t(activeLangSpec.labelKey) : activeLangSpec.label}
+											</span>
+											{#if fileMeta?.size_bytes !== undefined}
+												<span class="font-mono text-[11px] text-gray-500 dark:text-gray-400">
+													{$i18n.t('echo.codex.bytes_count', { count: fileMeta.size_bytes })}
+												</span>
+											{/if}
+											<span class="text-[11px] text-gray-500 dark:text-gray-400">
+												{$i18n.t('echo.codex.office_preview_notice')}
+											</span>
+										</div>
+										<button
+											type="button"
+											on:click={handleDownload}
+											class="px-2.5 py-1 rounded-md bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-700 font-medium transition shrink-0"
+										>
+											{$i18n.t('echo.codex.office_download_btn')}
+										</button>
+									</div>
+
+									{#if officePreviewTruncated}
+										<div class="px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-800 dark:text-amber-300 shrink-0">
+											{$i18n.t('echo.codex.office_preview_truncated')}
+										</div>
+									{/if}
+
+									{#if officePreviewLoading}
+										<div class="flex-1 flex flex-col items-center justify-center gap-2 bg-white dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800 text-xs text-gray-500 dark:text-gray-400">
+											<Spinner className="w-5 h-5 text-sky-500" />
+											<span>{$i18n.t('echo.codex.office_preview_loading')}</span>
+										</div>
+									{:else if officePreviewError}
+										<div class="flex-1 flex items-center justify-center p-4 bg-white dark:bg-gray-950 rounded-lg border border-red-200 dark:border-red-900/50 text-xs text-red-600 dark:text-red-400">
+											{$i18n.t('echo.codex.office_preview_error', { message: officePreviewError })}
+										</div>
+									{:else if officePreviewMarkdown}
+										<div bind:this={previewContainerRef} class="flex-1 overflow-y-auto p-4 prose prose-sm dark:prose-invert max-w-none bg-white dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800">
+											<Markdown id={`codex-office-${selectedPath}`} content={officePreviewMarkdown} readOnlyTasks={true} />
+										</div>
+									{:else}
+										<div class="flex-1 flex items-center justify-center p-4 bg-white dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800 text-xs text-gray-400">
+											{$i18n.t('echo.codex.office_preview_empty')}
+										</div>
+									{/if}
 								</div>
 							{:else if previewCaps.kind === 'svg'}
 								<iframe
