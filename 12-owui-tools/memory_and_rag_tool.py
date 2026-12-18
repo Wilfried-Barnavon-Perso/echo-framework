@@ -3,11 +3,12 @@
 """
 title: ECHO Memory & RAG Tool
 author: Wilfried BARNAVON
-version: 6.49.2.1
+version: 6.49.2.2
 description: ECHO Toolbox pour gestion RAG (Sessions & Codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.2.2: Retour de status.results (memory_id, artifact_name, importance, score) dans search_meta_artifacts (modes semantic et chronological).
 # 6.49.2.1: Rend memory_id optionnel en création (auto-préfixage et génération via resolve_meta_memory_id, retour status.memory_id/created), obligatoire en modification/suppression (validate_meta_memory_id_prefixed) et rejet invalid_memory_id pré-embedding.
 # 6.46.0.1: Factorisation _StatusScope (clôture garantie done=True) et _resolve_lang, validation runtime META_ARTIFACT_NAMES et normalisation strip.
 # 6.45.3.1: Support des 3 registres META_ARTIFACT_LITERAL (dont writing_styles), memory_id déterministe via normalize_meta_memory_id/build_meta_artifact_point_id, ensure_meta_artifacts_collection, conservation des tags si tags=None et tri global par importance/date.
@@ -484,10 +485,17 @@ class Tools:
                         print(f"[ECHO-MEMORY] search_memory : {len(reranked)} résultats retournés pour '{clean_query}' après reranking.", flush=True)
 
                     md = "🧠 **Souvenirs retrouvés (Recherche)**\n\n"
+                    results: list[dict[str, Any]] = []
                     for r in reranked:
                         p = r["payload"]
                         imp = int(p.get("memory_importance", p.get("importance", 3)))
                         label = MEMORY_IMPORTANCE_LABELS.get(imp, "?")
+                        results.append({
+                            "memory_id": p.get("memory_id"),
+                            "artifact_name": p.get("artifact_name"),
+                            "importance": imp,
+                            "score": round(r["_weighted"], 2),
+                        })
 
                         ts = p.get("timestamp")
                         date_str = f" | {self._format_rag_ts(ts)}" if ts else ""
@@ -501,7 +509,7 @@ class Tools:
                     await st.done(echo_i18n.t("echo.tool.memory.search_done", lang))
                     return wrap_tool_output(
                         text=md,
-                        status={"status": "success", "mode": "semantic", "count": len(reranked)},
+                        status={"status": "success", "mode": "semantic", "count": len(reranked), "results": results},
                     )
 
                 else:
@@ -545,6 +553,7 @@ class Tools:
                         print(f"[ECHO-MEMORY] read_memory_global : {len(points)} souvenirs trouvés pour {user_id}.", flush=True)
 
                     md = "### 🧠 Contenu de la Base Vectorielle (Lecture Globale)\n\n"
+                    results = []
                     for p in points:
                         pay = p.get("payload", {})
                         ts = pay.get("timestamp")
@@ -552,6 +561,11 @@ class Tools:
                         pay_tags = pay.get('tags') or []
                         imp = int(pay.get("memory_importance", pay.get("importance", 1)))
                         label = MEMORY_IMPORTANCE_LABELS.get(imp, "?")
+                        results.append({
+                            "memory_id": pay.get("memory_id"),
+                            "artifact_name": pay.get("artifact_name"),
+                            "importance": imp,
+                        })
 
                         md += (
                             f"- **{pay.get('memory_id', pay.get('slug', 'Note'))}** "
@@ -562,7 +576,7 @@ class Tools:
                     await st.done(echo_i18n.t("echo.tool.memory.global_read_done", lang))
                     return wrap_tool_output(
                         text=md,
-                        status={"status": "success", "mode": "chronological", "count": len(points)},
+                        status={"status": "success", "mode": "chronological", "count": len(points), "results": results},
                     )
 
             except Exception as e:

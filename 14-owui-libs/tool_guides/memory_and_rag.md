@@ -1,6 +1,6 @@
 ---
 domain_id: memory_and_rag
-version: 6.49.2.1
+version: 6.49.2.2
 updated_at: 2026-12-18
 name: Mémoire Vectorielle Long-Terme (Méta-Artéfacts) & Mémoire Vectorielle de Session
 description: Gouvernance des trois Méta-Artéfacts long-terme inter-sessions (PACP/PRAC) et de la Mémoire Vectorielle de la session (documents ingérés et historique conversationnel).
@@ -52,6 +52,7 @@ Le système mémoriel d'ECHO est scindé en deux espaces isolés :
     - Filtrer sur `artifact_name` selon le besoin (`"alignment_profile"`, `"learning_hypotheses"`, `"writing_styles"`, ou `None` pour tous).
     - **Mode Recherche Ciblée (`query` défini)** : Recherche sémantique pondérée par niveau d'importance (`limit=20` par défaut).
     - **Mode Lecture Ordonnée (`query=None` ou omis)** : Lecture ordonnée par importance décroissante puis date récente retournant jusqu'à `limit` (défaut `20`) entrées avec leurs `memory_id` (**REQUIS** avant mise à jour ou suppression).
+    - **Retour structuré** : `status.results` liste pour chaque entrée `memory_id`, `artifact_name`, `importance` (et `score` en recherche ciblée), en plus du texte markdown.
     - `start_date` / `end_date` : Bornes temporelles optionnelles au format ISO 8601 (`"YYYY-MM-DD"`).
   - `delete_meta_artifact_item(memory_id)` :
     - Supprime définitivement une entrée à partir de son `memory_id` (**REQUIS**), qui doit être un identifiant exact préfixé (`pref_*`, `learn_*` ou `style_*`, obtenu via `update_meta_artifact` ou `search_meta_artifacts`).
