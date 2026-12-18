@@ -1,7 +1,7 @@
 ---
 domain_id: memory_and_rag
-version: 6.45.3.1
-updated_at: 2026-12-14
+version: 6.49.2.1
+updated_at: 2026-12-18
 name: Mémoire Vectorielle Long-Terme (Méta-Artéfacts) & Mémoire Vectorielle de Session
 description: Gouvernance des trois Méta-Artéfacts long-terme inter-sessions (PACP/PRAC) et de la Mémoire Vectorielle de la session (documents ingérés et historique conversationnel).
 tools: [update_meta_artifact, search_meta_artifacts, delete_meta_artifact_item, save_session_context, delete_session_context_source, search_sessions_context]
@@ -39,9 +39,11 @@ Le système mémoriel d'ECHO est scindé en deux espaces isolés :
   - **`Écho #0` (Bot public du canal)** : `update_meta_artifact`, `search_meta_artifacts` et `delete_meta_artifact_item` sont tous les trois **ABSOLUMENT INTERDITS**.
   - **`Écho #k` (Partenaire privé consultatif)** : seule la lecture via `search_meta_artifacts` est autorisée (écriture et suppression interdites).
 - **Signatures & usages** :
-  - `update_meta_artifact(artifact_name, memory_id, fact, importance, tags=None)` :
+  - `update_meta_artifact(artifact_name, memory_id=None, fact=..., importance=..., tags=None)` :
     - `artifact_name` : strictement `"alignment_profile"`, `"learning_hypotheses"` ou `"writing_styles"`.
-    - `memory_id` : identifiant court technique (`[a-zA-Z0-9_-]{1,80}`). Réutiliser impérativement un `memory_id` existant (obtenu via `search_meta_artifacts`) pour mettre à jour, promouvoir ou enrichir sans doublon ; créer un nouvel identifiant selon la convention du registre (`pref_*`, `learn_*`, `style_*`) pour une entrée distincte.
+    - `memory_id` : identifiant court technique (`[a-zA-Z0-9_-]{1,80}`, préfixé selon le registre : `pref_*` pour `alignment_profile`, `learn_*` pour `learning_hypotheses`, `style_*` pour `writing_styles`).
+      - **Création** : **optionnel** (si omis ou vide, généré automatiquement avec le préfixe du registre ; si un slug nu sans préfixe est fourni, il est préfixé automatiquement). L'identifiant final préfixé est retourné dans `status.memory_id`.
+      - **Modification / promotion** : **OBLIGATOIRE** — réutiliser impérativement le `memory_id` exact préfixé obtenu via `search_meta_artifacts` ou un appel `update_meta_artifact` antérieur pour éviter tout doublon (un préfixe appartenant à un autre registre est rejeté avec `invalid_memory_id`).
     - `fact` : Énoncé factuel, dense et autonome (sans pronoms ambigus ni références temporelles relatives).
     - `importance` (**REQUIS**) : chaîne littérale `"1"`, `"2"`, `"3"`, `"4"` ou `"5"` (conformément à la graduation du Kernel).
     - `tags` : optionnel ; lorsqu'il est omis lors d'une mise à jour sur un `memory_id` existant, les tags existants sont préservés.
@@ -52,7 +54,7 @@ Le système mémoriel d'ECHO est scindé en deux espaces isolés :
     - **Mode Lecture Ordonnée (`query=None` ou omis)** : Lecture ordonnée par importance décroissante puis date récente retournant jusqu'à `limit` (défaut `20`) entrées avec leurs `memory_id` (**REQUIS** avant mise à jour ou suppression).
     - `start_date` / `end_date` : Bornes temporelles optionnelles au format ISO 8601 (`"YYYY-MM-DD"`).
   - `delete_meta_artifact_item(memory_id)` :
-    - Supprime définitivement une entrée à partir de son `memory_id` exact (obtenu via `update_meta_artifact` ou `search_meta_artifacts`).
+    - Supprime définitivement une entrée à partir de son `memory_id` (**REQUIS**), qui doit être un identifiant exact préfixé (`pref_*`, `learn_*` ou `style_*`, obtenu via `update_meta_artifact` ou `search_meta_artifacts`).
 
 ---
 

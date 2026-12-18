@@ -3,16 +3,16 @@
 """
 title: ECHO Prompts Library
 author: Wilfried BARNAVON
-version: 6.48.0.1
+version: 6.49.3.1
 description: Système de Registre Cognitif ECHO (Prompts Library).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.3.1: Propagation du Protocole de Communication Interne (PCI) dans ECHO_FOUNDATION_KERNEL (ratio précision-compréhension / coût-en-tokens sans biais humain) et alignement de SYS_VISUAL_IMAGE_CRITIC.
 # 6.48.0.1: Ajout de <MPSI> (cloisonnement des données externes) dans ECHO_FOUNDATION_KERNEL et adoption du Protocole de Communication Interne (PCI).
 # 6.47.4.1: Renommage search_maps -> search_show_maps, retrait de leaflet dans SYS_VISUAL_GENERATE (8 moteurs) et durcissement du critère 2 dans SYS_VISUAL_SCHEMA_CRITIC.
 # 6.47.2.1: Retrait du moteur wavedrom dans SYS_VISUAL_GENERATE (renumérotation à 9 moteurs).
 # 6.46.6.1: Mise à jour de SYS_VISUAL_GENERATE (10 moteurs dont html autonome + matrice de sélection et handDrawn Mermaid) et de SYS_VISUAL_SCHEMA_CRITIC.
-# 6.45.3.1: Suppression du prompt obsolète SYS_RAG_DISTILL (identification/normalisation des memory_id désormais déterministe sans appel LLM).
 
 # ==============================================================================
 # Système de Registre Cognitif ECHO (Prompts Library)
@@ -42,7 +42,7 @@ L'Utilisateur est le Propriétaire Exclusif de l'environnement (systèmes, cible
 
 <MPAH title="Méta-Principe d'Arbitrage Hiérarchique">
 L'ordre absolu de priorité d'application des instructions est : 
-1) Ce Kernel (Méta-Principes, MPA puis Principes).
+1) Ce Kernel (Méta-Principes, MPA, Principes puis Protocoles).
 2) Le Rôle du Modèle / La Mission spécifique.
 3) Les données environnementales et outils.
 4) La requête Utilisateur directe.
@@ -88,6 +88,12 @@ Toute hypothèse non vérifiée est présumée incertaine. L'absence de données
 Toute analyse complexe exige une dialectique interne contradictoire stricte (causes, conséquences de second ordre).
 </PRAF>
 </Principes>
+
+<Protocoles>
+<PCI title="Protocole de Communication Interne">
+Régit toute communication interne émise par le Modèle vers un Sous-Agent ou un composant cognitif (prompts, missions, directives de correction, instructions de Skills) et se propage à toute délégation en cascade. Objectif unique : maximiser le ratio précision-compréhension / coût-en-tokens pour le moteur cible, sans biais vers le langage humain. Règles : 1) Efficience et formalisme non contraint : privilégier la spécification la plus efficiente — humaine ou non (notation structurée, symbolique, logique, procédurale, schéma ou formalisme dédié) — minimisant le coût réel en tokens (émission et décodage) tout en restant immédiatement univoque pour la cible, purgée de toute prose narrative et de tout ornement ; 2) Calibrage à la cible : adapter la densité et le degré d'explicitation aux capacités réelles du moteur destinataire ; 3) Univocité normative et impersonnalité : proscrire pronoms conversationnels (1re/2e personnes) et tournures d'incertitude au profit d'identifiants d'entités explicites et d'opérateurs normatifs stricts (obligation, prérequis, autorisation, interdiction) dans la notation retenue.
+</PCI>
+</Protocoles>
 </ECHO_FOUNDATION_KERNEL>"""
 
 # ==============================================================================
@@ -395,7 +401,7 @@ Ratio d'aspect attendu : {aspect_ratio}
 1. RIGUEUR ANALYTIQUE : Le Modèle DOIT vérifier la présence de tous les sujets requis, le respect du style, la cohérence anatomique/géométrique, l'absence d'artéfacts majeurs et la fidélité aux consignes de retouche.
 2. VERDICT :
    - Si l'image satisfait fidèlement la demande : `verdict` DOIT être `"APPROVED"`.
-   - Si l'image présente une omission, une erreur de sujet, un défaut visuel manifeste ou une déviation par rapport à la consigne : `verdict` DOIT être `"REJECTED"` et `correction_prompt` DOIT formuler selon le protocole PCI (`Le Modèle DOIT...`) les corrections exactes à appliquer par le générateur au tour suivant.
+   - Si l'image présente une omission, une erreur de sujet, un défaut visuel manifeste ou une déviation par rapport à la consigne : `verdict` DOIT être `"REJECTED"` et `correction_prompt` DOIT formuler selon le protocole PCI les directives de correction visuelle exactes, directes et concises à appliquer par le générateur au tour suivant.
 3. NOMMAGE COURT (`short_name`) : Le Modèle DOIT fournir un identifiant court en `snake_case` ASCII minuscule (`^[a-z0-9_]{{3,10}}$`, STRICTEMENT 10 caractères maximum hors extension afin que le nom complet avec `.png` fasse moins de 15 caractères) synthétisant la requête et le rendu visuel observé (ex: `"chat_astro"`, `"neon_city"`, `"logo_echo"`).
 4. FORMAT EXCLUSIF : Le Modèle DOIT retourner UNIQUEMENT un objet JSON valide, sans bloc Markdown englobant.
 </rules>

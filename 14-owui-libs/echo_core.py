@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.46.0.1
+version: 6.49.2.1
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.2.1: Enrichissement du TypeError sur Field(...) requis manquant dans @echo_tool avec finfo.description.
 # 6.46.0.1: Résolution runtime des défauts Pydantic FieldInfo (default, default_factory, garde TypeError sur requis) et factorisation _tool_call_scope async/sync dans @echo_tool.
 # 6.45.2.1: Archivage de previous_context_stats avant save_context_stats dans execute_compaction.
 # 6.45.1.1: Réinitialisation de cachedContentTokenCount et candidatesTokenCount à 0 dans save_context_stats post-compaction.
 # 6.45.0.1: Diffusion temps réel echo_compaction_status dans EchoCompactionEngine.execute_compaction (mutualisée Auto & Manuel).
-# 6.44.6.1: Factorisation de EchoCompactionEngine.prepare_compaction_context (mutualisation seuil auto 60% et manuel > 20%).
 import ast
 import os
 import re
@@ -1229,7 +1229,8 @@ def echo_tool(func):
                     continue
                 if name not in call_kwargs or isinstance(call_kwargs[name], FieldInfo):
                     if finfo.is_required():
-                        raise TypeError(f"{func.__name__}() missing required argument: '{name}'")
+                        hint = f" ({finfo.description})" if finfo.description else ""
+                        raise TypeError(f"{func.__name__}() missing required argument: '{name}'{hint}")
                     call_kwargs[name] = finfo.get_default(call_default_factory=True)
 
         return call_kwargs, uid, cid, meta_dict

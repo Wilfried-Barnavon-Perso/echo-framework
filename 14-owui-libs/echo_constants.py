@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.49.2.1
+version: 6.49.2.2
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.2.2: Ajout de validate_meta_memory_id_syntax, validate_meta_memory_id_prefixed et resolve_meta_memory_id (suppression du repli non préfixé) et translittération NFKD ASCII dans normalize_meta_memory_id.
 # 6.48.1.1: Exclusion explicite des conteneurs ZIP OOXML (openxmlformats / CONVERTIBLE_OFFICE_EXTENSIONS) dans is_text_mime().
 # 6.47.4.1: Passage de GEN_SCHEMA_MAX_TRIES à 3 et renommage de search_maps en search_show_maps dans deep_research.
 # 6.45.3.1: Ajout de META_ARTIFACT_WRITING_STYLES ("writing_styles"), META_ARTIFACT_DEFAULT_PREFIXES, META_MEMORY_ID_RE, build_meta_artifact_point_id, normalize_meta_memory_id et recadrage AEC_REMINDERS PACP/PRAC.
 # 6.44.0.1: Ajout de SSH_HOST_CAPABILITIES_SETTING_KEY et SSH_PROBE_TIMEOUT_SEC (15.0) pour le sondage des protocoles SSH/SFTP.
-# 6.43.14.2: Ajout des constantes SSOT de matrice de droits SSH/SFTP (ECHO_REMOTE_PERMISSIONS_*) et SFTP Client Worker (SFTP_*).
 
 import os
 import re
@@ -733,12 +733,33 @@ def validate_meta_memory_id_syntax(
     return candidate, None
 
 
+def validate_meta_memory_id_prefixed(
+    raw_id: Any,
+) -> tuple[Optional[str], Optional[str]]:
+    """Valide qu'un memory_id possède une syntaxe valide et un préfixe de registre explicite."""
+    candidate, syn_err = validate_meta_memory_id_syntax(raw_id)
+    if syn_err:
+        return None, syn_err
+    assert candidate is not None
+    for p in META_ARTIFACT_DEFAULT_PREFIXES.values():
+        if candidate.startswith(f"{p}_") and re.search(
+            r"[a-zA-Z0-9]", candidate[len(p) + 1:]
+        ):
+            return candidate, None
+    return (
+        None,
+        f"Paramètre `memory_id` non conforme ('{candidate}') : un préfixe de "
+        "registre explicite est requis (`alignment_profile` -> `pref_*`, "
+        "`learning_hypotheses` -> `learn_*`, `writing_styles` -> `style_*`). "
+        "Exemple : `pref_statut_contractuel`.",
+    )
+
+
 def resolve_meta_memory_id(
     raw_id: Optional[str],
     artifact_name: str,
     *,
     fallback_text: str = "",
-    exists_as_is: bool = False,
 ) -> tuple[Optional[str], Optional[str]]:
     """Résout un memory_id pour un registre donné avec validation stricte du préfixe."""
     expected_prefix = META_ARTIFACT_DEFAULT_PREFIXES.get(artifact_name)
@@ -764,8 +785,6 @@ def resolve_meta_memory_id(
                 f"descriptif alphanumérique après `{expected_prefix}_` est requis "
                 f"(ex: `{expected_prefix}_exemple_cle`).",
             )
-        return candidate, None
-    if exists_as_is:
         return candidate, None
     for other in META_ARTIFACT_DEFAULT_PREFIXES.values():
         if other != expected_prefix and candidate.startswith(f"{other}_"):

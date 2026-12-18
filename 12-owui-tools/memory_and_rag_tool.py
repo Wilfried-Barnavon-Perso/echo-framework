@@ -3,16 +3,16 @@
 """
 title: ECHO Memory & RAG Tool
 author: Wilfried BARNAVON
-version: 6.46.0.1
+version: 6.49.2.1
 description: ECHO Toolbox pour gestion RAG (Sessions & Codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.2.1: Rend memory_id optionnel en création (auto-préfixage et génération via resolve_meta_memory_id, retour status.memory_id/created), obligatoire en modification/suppression (validate_meta_memory_id_prefixed) et rejet invalid_memory_id pré-embedding.
 # 6.46.0.1: Factorisation _StatusScope (clôture garantie done=True) et _resolve_lang, validation runtime META_ARTIFACT_NAMES et normalisation strip.
 # 6.45.3.1: Support des 3 registres META_ARTIFACT_LITERAL (dont writing_styles), memory_id déterministe via normalize_meta_memory_id/build_meta_artifact_point_id, ensure_meta_artifacts_collection, conservation des tags si tags=None et tri global par importance/date.
 # 6.43.14.1: Bascule des appels Qdrant sur get_internal_http_client() et remontée top-level des constantes echo_constants.
 # 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
-# 6.37.0.2: Internationalisation i18n (echo_i18n) des statuts RAG et mémoire.
 
 from typing import Optional, Any, Literal
 from datetime import datetime, timezone
@@ -35,7 +35,8 @@ from echo_constants import (
     COLLECTION_META_ARTIFACTS, COLLECTION_SESSION_RAG,
     MEMORY_IMPORTANCE_WEIGHTS, MEMORY_IMPORTANCE_LABELS,
     ECHO_QDRANT_URL, ECHO_SUBAGENT_CONTEXT, META_ARTIFACT_LITERAL,
-    META_ARTIFACT_NAMES, build_meta_artifact_point_id, normalize_meta_memory_id
+    META_ARTIFACT_NAMES, build_meta_artifact_point_id,
+    resolve_meta_memory_id, validate_meta_memory_id_prefixed,
 )
 from echo_http import get_internal_http_client
 from echo_channels import resolve_active_channel_context
@@ -201,11 +202,14 @@ class Tools:
                 "avec marqueurs et courts extraits verbatim sans secrets, uniquement pour écrire en son nom)."
             ),
         ),
-        memory_id: str = Field(
-            ...,
+        memory_id: Optional[str] = Field(
+            default=None,
             description=(
-                "Identifiant snake_case stable (convention : pref_*, learn_*, style_*). "
-                "Réutiliser le memory_id existant pour mettre à jour, promouvoir ou enrichir une entrée sans doublon."
+                "Optionnel en création (généré automatiquement avec le préfixe du registre : "
+                "'pref_*' pour alignment_profile, 'learn_*' pour learning_hypotheses, "
+                "'style_*' pour writing_styles ; un slug nu est préfixé automatiquement). "
+                "OBLIGATOIRE en modification/promotion : réutiliser le memory_id exact préfixé "
+                "(obtenu via search_meta_artifacts ou update_meta_artifact) sans doublon."
             ),
         ),
         fact: str = Field(
@@ -224,7 +228,7 @@ class Tools:
         __metadata__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None,
     ) -> dict:
-        """Consigne ou met à jour de manière persistante un fait dans un Méta-Artéfact (`alignment_profile`, `learning_hypotheses` ou `writing_styles`) et retourne son `memory_id`."""
+        """Consigne (création avec `memory_id` auto-généré si omis) ou met à jour (via son `memory_id` préfixé existant) un fait dans un Méta-Artéfact (`alignment_profile`, `learning_hypotheses` ou `writing_styles`) et retourne son `memory_id`."""
         events = EchoEvents(__event_emitter__)
         if not __user__ or not __user__.get("id") or not __metadata__:
             return wrap_tool_output(
@@ -257,23 +261,18 @@ class Tools:
                 status={"status": "error", "error_code": "invalid_parameter"},
             )
 
+        clean_memory_id, id_err = resolve_meta_memory_id(
+            memory_id, artifact_name, fallback_text=fact
+        )
+        if id_err or not clean_memory_id:
+            return wrap_tool_output(
+                text=f"❌ {id_err}",
+                status={"status": "error", "error_code": "invalid_memory_id"},
+            )
+
         async with contextlib.aclosing(_StatusScope(events)) as st:
             await st.step(echo_i18n.t("echo.tool.memory.saving_meta_artifact", lang, artifact=artifact_name))
             try:
-                clean_memory_id = normalize_meta_memory_id(
-                    memory_id, artifact_name=artifact_name, fallback_text=fact
-                )
-
-                # Vectorisation
-                vector = await EchoGeminiClient.generate_embedding(
-                    fact, "document", __user__, __metadata__, title=clean_memory_id
-                )
-                if not vector:
-                    return wrap_tool_output(
-                        text="❌ Échec vectorisation.",
-                        status={"status": "error", "error_code": "embedding_failed"},
-                    )
-
                 # UUIDv5 déterministe (anti-doublons)
                 point_id = build_meta_artifact_point_id(str(user_id), clean_memory_id)
 
@@ -286,17 +285,29 @@ class Tools:
                     )
                 # Préservation du score memory_importance maximal et des tags existants si tags=None
                 existing_payload: dict[str, Any] = {}
+                existed = False
                 try:
                     existing_resp = await client.get(
                         f"{ECHO_QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}/points/{point_id}",
                         timeout=self.valves.RECALL_TIMEOUT,
                     )
                     if existing_resp.status_code == 200:
+                        existed = True
                         existing_payload = existing_resp.json().get("result", {}).get("payload", {}) or {}
                         existing_imp = int(existing_payload.get("memory_importance", 1))
                         imp_val = max(imp_val, existing_imp)
                 except Exception:
                     pass
+
+                # Vectorisation
+                vector = await EchoGeminiClient.generate_embedding(
+                    fact, "document", __user__, __metadata__, title=clean_memory_id
+                )
+                if not vector:
+                    return wrap_tool_output(
+                        text="❌ Échec vectorisation.",
+                        status={"status": "error", "error_code": "embedding_failed"},
+                    )
 
                 if tags is None:
                     raw_existing_tags = existing_payload.get("tags") or []
@@ -337,7 +348,13 @@ class Tools:
                         f"✅ Souvenir `{clean_memory_id}` enregistré dans la base vectorielle "
                         f"(Niveau {imp_val} - {imp_label})."
                     ),
-                    status={"status": "success", "memory_id": clean_memory_id, "importance": imp_val},
+                    status={
+                        "status": "success",
+                        "memory_id": clean_memory_id,
+                        "artifact_name": artifact_name,
+                        "importance": imp_val,
+                        "created": not existed,
+                    },
                 )
 
             except Exception as e:
@@ -561,7 +578,14 @@ class Tools:
     @echo_tool
     async def delete_meta_artifact_item(
         self,
-        memory_id: str,
+        memory_id: str = Field(
+            ...,
+            description=(
+                "OBLIGATOIRE. Identifiant exact préfixé du souvenir à supprimer "
+                "(pref_*, learn_* ou style_*, obtenu via search_meta_artifacts "
+                "ou update_meta_artifact)."
+            ),
+        ),
         __user__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None,
         __metadata__: Optional[dict] = None,
@@ -576,11 +600,11 @@ class Tools:
 
         user_id = __user__.get("id")
         lang = self._resolve_lang(user_id, __metadata__)
-        clean_memory_id = memory_id.strip() if isinstance(memory_id, str) else ""
-        if not clean_memory_id:
+        clean_memory_id, mem_err = validate_meta_memory_id_prefixed(memory_id)
+        if mem_err or not clean_memory_id:
             return wrap_tool_output(
-                text="❌ Paramètre `memory_id` vide ou invalide.",
-                status={"status": "error", "error_code": "invalid_parameter"},
+                text=f"❌ {mem_err}",
+                status={"status": "error", "error_code": "invalid_memory_id"},
             )
 
         async with contextlib.aclosing(_StatusScope(events)) as st:
