@@ -1,10 +1,10 @@
 ---
 domain_id: ui_conversations
-version: 6.37.0.1
-updated_at: 2026-12-07
+version: 6.49.4.1
+updated_at: 2026-12-18
 name: Conversations de l'Interface Utilisateur, État d'Exécution, Transcripts, Dossiers & Étiquettes
-description: Découverte et filtrage SQL des conversations existantes, inspection de leur état d'exécution temps réel (running, pending_approval, queued, error, idle), lecture paginée et assainie des transcripts (list_ui_chats, read_ui_chat_transcript), exploration des dossiers et étiquettes (list_ui_folders, list_ui_tags), et délégation interactive vers une nouvelle conversation (delegate_to_new_chat).
-tools: [list_ui_chats, read_ui_chat_transcript, list_ui_folders, list_ui_tags, delegate_to_new_chat]
+description: Découverte et filtrage SQL des conversations existantes, inspection de leur état d'exécution temps réel (running, pending_approval, queued, error, idle), lecture paginée et assainie des transcripts (list_ui_chats, read_ui_chat_transcript), inventaire des chats dotés d'un Codex (list_other_chats_ids), exploration des dossiers et étiquettes (list_ui_folders, list_ui_tags), et délégation interactive vers une nouvelle conversation (delegate_to_new_chat).
+tools: [list_ui_chats, read_ui_chat_transcript, list_other_chats_ids, list_ui_folders, list_ui_tags, delegate_to_new_chat]
 keywords: [conversation, conversations, chat, chats, chat_id, transcript, transcripts, history, historique, running, en_cours, idle, queued, pending_approval, folder, folders, dossier, dossiers, folder_id, tag, tags, label, etiquette, etiquettes, new_chat, nouvelle_conversation, delegate_chat, deleguer_chat]
 ---
 
@@ -13,7 +13,7 @@ keywords: [conversation, conversations, chat, chats, chat_id, transcript, transc
 ## 1. MATRICE D'ARBITRAGE (CONVERSATIONS SQL vs RAG VECTORIEL vs CODEX)
 - **`list_ui_chats` + `read_ui_chat_transcript` (`ui_conversations`)** : **REQUIS** pour lister ou rechercher par mots-clés exacts les conversations existantes, vérifier leur état d'exécution temps réel (`running`, `pending_approval`, `queued`, `error`, `idle`), identifier un `chat_id` cible (notamment pour `manage_ui_automations(action="create", ..., target_mode="existing_chat")` ou `list_codex(target_chat_id=...)`), ou lire de façon paginée le transcript exact de la branche active (y compris les messages récents non encore vectorisés et le flux en cours de génération).
 - **`search_sessions_context` (`memory_and_rag`)** : **REQUIS** pour la recherche sémantique inter-sessions par proximité vectorielle (`global_search=True`) et l'exploitation des documents ingérés (`AEC_smart_context`).
-- **`list_other_chats_ids` (`codex_management`)** : Réservé à l'inventaire des conversations disposant spécifiquement de fichiers dans un espace Codex (`main`, `plans`, `generated`, `sandbox`).
+- **`list_other_chats_ids()` (`ui_conversations` / `generalist`)** : Inventorie exclusivement les autres conversations de L'Utilisateur disposant déjà de fichiers dans un espace Codex (`main`, `plans`, `generated`, `sandbox`), en retournant `chat_id`, titre et compteurs de fichiers (prérequis d'exploration inter-chats Codex via `list_codex` / `read_codex` / `transfer_codex`).
 - **Accessibilité** : Les 4 outils de lecture seule (`list_ui_chats`, `read_ui_chat_transcript`, `list_ui_folders`, `list_ui_tags`) sont accessibles au Modèle principal comme aux Sous-Agents headless. À l'inverse, `delegate_to_new_chat` est **strictement réservé à l'Orchestrateur interactif** (bloqué en sous-agent, canal et automatisation).
 - **Guidage UI** : L'Utilisateur peut consulter ou restaurer ses conversations archivées dans **`Espace de travail → Archives`** (ou **`Réglages → Contrôles des données → Conversations archivées → Ouvrir`**), et alléger une longue session saturée via **`...` → `Poursuivre dans un nouveau chat`**.
 

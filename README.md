@@ -3,11 +3,11 @@
 <div align="center">
   <img src="docs/logo-echo-full.png" alt="ECHO Framework Logo" width="350">
   
-  # 🧠 ECHO Framework v6.49.4
+  # 🧠 ECHO Framework v6.50.0
   
   **The Sovereign Intelligence Orchestrator**
   
-  [![Version](https://img.shields.io/badge/version-6.49.4-8b5cf6.svg)](#)
+  [![Version](https://img.shields.io/badge/version-6.50.0-8b5cf6.svg)](#)
   [![Open WebUI](https://img.shields.io/badge/Powered%20by-Open%20WebUI-4CAF50.svg)](#)
   [![Gemini](https://img.shields.io/badge/AI-Google%20Gemini-F9AB00.svg)](#)
   [![License](https://img.shields.io/badge/license-Apache%202.0-purple.svg)](#)
@@ -71,11 +71,11 @@ ECHO acts as a **Kernel**: it enforces methodological discipline and execution d
   - **ECHO N8N Orchestrator**: AI-driven design, isolated sandbox testing, and deployment of autonomous automation workflows with on-the-fly secret injection and automatic credential masking.
   - **MCP Broker**: Universal multi-account Model Context Protocol gateway unifying local, resident (Microsoft 365, Google Workspace, France Travail, Sirene), and remote tools with strict per-user isolation.
   - **Integrated Audio Bridge (STT & TTS)**: High-accuracy multimodal speech-to-text transcription and low-latency streaming neural speech synthesis.
-  - **Coding Worker Sandbox, Applications, PTY Terminal, SSH & SFTP**: Hermetic multi-language execution (Python 3.14, Node.js 22, and Bash) inside Bubblewrap in synchronous or detached background mode (`control_sandbox_execution`), real-time interactive web app hosting (`Applications` via HMAC-ticketed proxy), **interactive Xterm.js PTY Terminals** (`Local` `term_*`, `SSH` `ssht_*`, and Windows ConPTY `wint_*`), **sovereign SSH & recursive SFTP file transfers** (`manage_sftp`, unified `SSH | Split | SFTP` explorer) backed by the Identity Vault and `28-docker-client`, plus anti-zombie lifecycle supervision.
+  - **Coding Worker Sandbox, Applications, PTY Terminal, SSH & SFTP**: Hermetic multi-language execution (Python 3.14, Node.js 22, and Bash) inside Bubblewrap in synchronous or detached background mode (`manage_sandbox`), real-time interactive web app hosting (`Applications` via HMAC-ticketed proxy), **interactive Xterm.js PTY Terminals** (`Local` `term_*`, `SSH` `ssht_*`, and Windows ConPTY `wint_*`), **sovereign SSH & recursive SFTP file transfers** (`manage_sftp`, unified `SSH | Split | SFTP` explorer) backed by the Identity Vault and `28-docker-client`, plus anti-zombie lifecycle supervision.
   - **Browser Worker**: Asynchronous autonomous web browsing powered by Playwright with Zero-DOM-Trace architecture, off-DOM visual cursor overlay, anti-bot evasion, and precision visual targeting.
   - **ECHO Remote Desktop (Windows 11)**: Sovereign Go desktop agent (`29-desktop-agent`) with embedded `ffmpeg`, real-time H.264/Opus streaming, **6 granular human-controlled modes** (`Local Only`, `Remote Console`, `User View`, `Agent View`, `User Control`, `Agent Control`), **clipboard access lock** (disabled by default), interactive **ConPTY PowerShell (`wint_*`)** console, and 100% RAM stateless fMP4 audiovisual observation (`observe_desktop` / `delegate_desktop_agent`).
   - **Visual Studio, Supervised Imaging, ECHO Codex & Delphi V2**: In-memory self-verified 2D/3D interactive visualizations, creation studio, multi-image blending and iterative supervised image editing (`generate_image`), integrated CodeMirror 6 editor spanning **5 spaces** (`main`, `plans`, `generated`, `sandbox`, `files`) with **AI-assisted editing, Diff pre-validation, and streaming `.zip` export**, virtualized hex viewer, live multimedia preview (Markdown, HTML, SVG, PDF, images with mobile pinch-zoom, instant copy and export), read-only cross-conversation lookup, **clickable Codex links** directly inside AI replies, parallelized **Delphi V2** multi-agent roundtables (`consult_council` with tool access, unanimous early consensus, and multi-round continuity), and multi-tier **Phalanxes** (`consult_phalanx` with hierarchical delegation, `handoff` relays, and sandbox isolation) backed by the `Skills` manager.
-  - **Window Manager (`EchoWM`), HUD, Subagents & Tool Advisor**: Multi-chat and multi-browser window manager with strict owner isolation, real-time sliced subagent tracking (`Subagents`), **Calendar**, recurring **Automations** (with **4 destination modes** including **`channel` mode**), and **Inbox**, **Context Gauge & Cloud Quotas (5h / Weekly)** with turn-1 differential tracking and compaction counter, plus an **Operational Tool Advisor (`tool_advisor`)** backed by **14 specialized manuals** (including unified cross-conversation access `ui_conversations.md` and `remote_desktop.md`) covering a streamlined arsenal of **92 tools** across **20 modules**.
+  - **Window Manager (`EchoWM`), HUD, Subagents & Tool Advisor**: Multi-chat and multi-browser window manager with strict owner isolation, real-time sliced subagent tracking (`Subagents`), **Calendar**, recurring **Automations** (with **4 destination modes** including **`channel` mode**), and **Inbox**, **Context Gauge & Cloud Quotas (5h / Weekly)** with turn-1 differential tracking and compaction counter, plus an **Operational Tool Advisor (`tool_advisor`)** backed by **14 specialized manuals** (including unified cross-conversation access `ui_conversations.md` and `remote_desktop.md`) covering a streamlined arsenal of **82 tools** across **19 modules** (with on-demand Tool Packs loading via `activate_tool_packs`).
 
 ---
 

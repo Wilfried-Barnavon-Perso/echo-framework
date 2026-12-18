@@ -1,11 +1,15 @@
 ---
 domain_id: visual_and_system_metrics
-version: 6.48.0.1
-updated_at: 2026-12-16
+version: 6.49.4.1
+updated_at: 2026-12-18
 name: Moteur de Rendu Visuel Interactif (ECHO Visual), Génération d'Images & Jauge de Contexte
 description: "Génération et retouche d'images (generate_image, close_image_session), visualisations et schémas interactifs (generate_rich_visualization : 8 moteurs 2D/3D & HTML/JS interactif) et surveillance de la charge du contexte (get_context_load)."
 tools: [generate_rich_visualization, generate_image, close_image_session, get_context_load]
 keywords: [image, photo, illustration, drawing, dessin, generer_image, edit_image, retouche, aspect_ratio, dlg_img, generated, visualization, visualisation, diagram, chart, schema, 3d, graph, graphique, html, widget, interactif, canvas, simulateur, echarts, mermaid, mindmap, markmap, science, bio, chem, svg, context, contexte, tokens, context_load, compact, compacter, compaction]
+quickstarts:
+  generate_rich_visualization: generate_rich_visualization(content, engine=None, title=...) — visualisation HTML/ECharts/Plotly/Mermaid/3D.
+  generate_image: generate_image(prompt, ...) — génération ou retouche d'image supervisée.
+  close_image_session: close_image_session(sub_sid) — clôture la session d'imagerie validée.
 ---
 
 # MANUEL OPÉRATIONNEL : MOTEUR VISUEL, IMAGERIE & JAUGE DE CONTEXTE (`visual_and_system_metrics`)
@@ -15,7 +19,7 @@ keywords: [image, photo, illustration, drawing, dessin, generer_image, edit_imag
 - **Arbitrage Cartes & Applications** :
   - **`search_show_maps`** (`web_search_and_browsing`) : Outil **unique** pour toute cartographie (lieux réels, adresses, horaires, itinéraires `origin`/`destination`/`travel_mode` tracés, ou cartes personnalisées à partir de `markers`/`polylines` GPS).
   - **`generate_rich_visualization(moteur="html")`** : Pour afficher des widgets, simulateurs, schémas interactifs, frises, plannings Gantt ou tableaux dynamiques **inline** 100 % client-side sans réseau dans le fil du message.
-  - **`code_executor` + `echo_monitor`** (`code_and_files`) : Pour déployer une application web complète nécessitant backend Python/Node, dépendances externes, WebSocket ou accès fichiers Codex dans l'onglet **`Applications`**.
+  - **`manage_sandbox` + `echo_monitor`** (`code_and_files`) : Pour déployer une application web complète nécessitant backend Python/Node, dépendances externes, WebSocket ou accès fichiers Codex dans l'onglet **`Applications`**.
 - **Interdiction de Redondance Markdown** : Lorsque `generate_rich_visualization` réussit (`"status": "success"`), il est **ABSOLUMENT INTERDIT** de reproduire le diagramme, graphique ou schéma en Markdown dans la réponse (aucun bloc ```` ```mermaid ````, ```` ```svg ````, code source ou schéma ASCII redondant). L'Iframe interactive porte déjà le rendu ; Le Modèle DOIT se limiter à un bref commentaire ou légende.
 - **Spécifications des Paramètres** :
   - `intention` (`str`, requis) : Objectif précis du rendu visuel attendu (ex: `"Comparer l'évolution trimestrielle du CA et de la marge sous forme de graphique mixte barres/lignes"`).

@@ -4,16 +4,16 @@
 ECHO Ingestion Pipeline
 Gestion unifiée, asynchrone et Zéro-RAM de l'ingestion des fichiers (CAS 1, 2, 3, 4).
 Factorisé à partir de new_context_filter.py pour permettre le traitement en arrière-plan.
-version: 6.49.0.1
+version: 6.49.4.1
 description: Composant du système ECHO : Echo Ingestion.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Alignement du message système post-vectorisation sur consult_multimedia_file.
 # 6.49.0.1: Court-circuit CAS 3 vers INDEXED au-delà de ECHO_MULTIMODAL_MAX_BYTES (30 MiB) avec statut i18n dédié et propagation source_id.
 # 6.43.14.1: Remontée top-level des imports zipfile, copy, ECHO_MODELS_REGISTRY et EchoAEC.
 # 6.43.8.1: Migration du flux multimodal vers EchoGeminiClient.stream() avec résilience serviceTier/OAuth2 unifiée.
 # 6.39.3.1: Clarification sys_msg post-vectorisation entre search_sessions_context, semantic_probe et read_multimedia_file.
-# 6.37.0.1: Internationalisation echo_i18n des statuts d'ingestion utilisateur.
 
 import os
 import asyncio
@@ -546,8 +546,8 @@ class EchoIngestionPipeline:
             sys_msg = (
                 "> ⚙️ INFORMATION SYSTÈME : La transcription/extraction initiale est vectorisée "
                 "(`search_sessions_context` pour localiser un passage ou horodatage) ; pour interroger "
-                "le fichier brut, Le Modèle DOIT appeler `semantic_probe` (question ciblée) ou "
-                "`read_multimedia_file` (description exhaustive horodatée, avec `start_time`/`end_time`/`fps` "
+                "le fichier brut, Le Modèle DOIT appeler `consult_multimedia_file` (`query` ciblée, "
+                "ou sans `query` pour une description exhaustive horodatée avec `start_time`/`end_time`/`fps` "
                 "optionnels sur audio/vidéo)."
             )
         

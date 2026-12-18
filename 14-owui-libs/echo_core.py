@@ -4,19 +4,20 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.49.2.1
+version: 6.49.4.1
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Support @echo_tool(on_demand=..., pack_id=...), registre/filtrage KV-cache des Tool Packs et purge post-compaction.
 # 6.49.2.1: Enrichissement du TypeError sur Field(...) requis manquant dans @echo_tool avec finfo.description.
 # 6.46.0.1: Résolution runtime des défauts Pydantic FieldInfo (default, default_factory, garde TypeError sur requis) et factorisation _tool_call_scope async/sync dans @echo_tool.
 # 6.45.2.1: Archivage de previous_context_stats avant save_context_stats dans execute_compaction.
 # 6.45.1.1: Réinitialisation de cachedContentTokenCount et candidatesTokenCount à 0 dans save_context_stats post-compaction.
-# 6.45.0.1: Diffusion temps réel echo_compaction_status dans EchoCompactionEngine.execute_compaction (mutualisée Auto & Manuel).
 import ast
 import os
 import re
+import sys
 import json
 import hashlib
 import copy
@@ -63,6 +64,9 @@ from echo_constants import (
     ECHO_AUTOMATION_CONTEXT,
     ECHO_SUBAGENT_CONTEXT,
     ECHO_BASE_DATA_DIR,
+    ECHO_ACTIVATE_TOOL_PACKS_NAME,
+    ECHO_ACTIVE_TOOL_PACKS_SETTING_KEY,
+    ECHO_TOOL_PACKS,
     ECHO_CODEX_INLINE_BLOB_MIN_CHARS,
     ECHO_CODEX_MAX_READ_BYTES,
     ECHO_CODEX_MAX_READ_LINES,
@@ -766,7 +770,7 @@ def paginate_lines_window(
                 omitted_chars = max(0, len(entry) - len(head_str) - len(tail_str))
                 marker = (
                     f" ... [LIGNE {ln_no} TRONQUÉE : {len(raw_utf8)} octets > plafond {lim_bytes} octets "
-                    f"({omitted_chars} caractères omis — utiliser code_executor pour inspecter cette ligne intégralement)] ... "
+                    f"({omitted_chars} caractères omis — utiliser manage_sandbox pour inspecter cette ligne intégralement)] ... "
                 )
                 truncated_entry = f"{head_str}{marker}{tail_str}"
                 selected.append(truncated_entry)
@@ -1151,7 +1155,12 @@ def _finalize_tool_result(
     return _apply_final_spillover(out, uid, cid, is_nested, tool_name)
 
 
-def echo_tool(func):
+def echo_tool(
+    func=None,
+    *,
+    on_demand: Optional[bool] = None,
+    pack_id: Optional[str] = None,
+):
     """
     Décorateur universel pour les outils ECHO (asynchrones ou synchrones).
 
@@ -1162,127 +1171,288 @@ def echo_tool(func):
     3. Drainage automatique et dédupliqué des événements AEC via le contexte d'appel (_ECHO_IN_TOOL_CALL).
     4. Normalisation automatique du retour (dict wrap_tool_output, Pydantic model_dump, str).
     """
-    sig = inspect.signature(func)
-    params = list(sig.parameters.values())
-    func_params = sig.parameters
-    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
-    pos_param_names = [
-        p.name
-        for p in params
-        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-    ]
-    field_defaults = [
-        (pos_param_names.index(p.name) if p.name in pos_param_names else None, p.name, p.default)
-        for p in params
-        if isinstance(p.default, FieldInfo)
-    ]
-
-    # Introspection du type de retour pour responseSchema
-    response_schema = None
-    return_annotation = sig.return_annotation
-    if return_annotation is not inspect.Signature.empty and return_annotation is not None:
-        try:
-            response_schema = normalize_response_schema(return_annotation)
-        except Exception as e:
-            logger.debug(f"[echo_tool] Impossible de normaliser le schéma de retour: {e}")
-
-    # Construction de la signature exposée à Open WebUI (avec __user__ et __metadata__)
-    extra_params = []
-    if "__user__" not in func_params:
-        extra_params.append(
-            inspect.Parameter("__user__", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=dict)
+    def _decorate(target_fn):
+        mod = sys.modules.get(target_fn.__module__)
+        resolved_pack = (
+            pack_id
+            if pack_id is not None
+            else getattr(mod, "ECHO_TOOL_PACK", None)
         )
-    if "__metadata__" not in func_params:
-        extra_params.append(
-            inspect.Parameter("__metadata__", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=dict)
+        mod_file = str(getattr(mod, "__file__", "") or "").replace("\\", "/")
+        is_owui_tool = (
+            str(getattr(target_fn, "__module__", "")).startswith(
+                "echo_runtime_tool_"
+            )
+            or "/12-owui-tools/" in mod_file
+            or "/owui-tools/" in mod_file
         )
-
-    if extra_params:
-        var_kw_idx = next((i for i, p in enumerate(params) if p.kind == inspect.Parameter.VAR_KEYWORD), None)
-        if var_kw_idx is not None:
-            exposed_params = params[:var_kw_idx] + extra_params + params[var_kw_idx:]
-        else:
-            exposed_params = params + extra_params
-        exposed_sig = sig.replace(parameters=exposed_params)
-    else:
-        exposed_sig = sig
-
-    def _prepare_call_kwargs(args: tuple, kwargs: dict) -> Tuple[dict, Optional[str], Optional[str], Optional[dict]]:
-        user_arg = kwargs.get("__user__")
-        meta_arg = kwargs.get("__metadata__")
-        uid = user_arg.get("id") if isinstance(user_arg, dict) else None
-        cid = meta_arg.get("chat_id") if isinstance(meta_arg, dict) else None
-        meta_dict = meta_arg if isinstance(meta_arg, dict) else None
-
-        if not has_var_kw:
-            call_kwargs = {k: v for k, v in kwargs.items() if k in func_params}
-        else:
-            call_kwargs = dict(kwargs)
-            if "__user__" not in func_params:
-                call_kwargs.pop("__user__", None)
-            if "__metadata__" not in func_params:
-                call_kwargs.pop("__metadata__", None)
-
-        if field_defaults:
-            for pos_idx, name, finfo in field_defaults:
-                if pos_idx is not None and pos_idx < len(args):
-                    continue
-                if name not in call_kwargs or isinstance(call_kwargs[name], FieldInfo):
-                    if finfo.is_required():
-                        hint = f" ({finfo.description})" if finfo.description else ""
-                        raise TypeError(f"{func.__name__}() missing required argument: '{name}'{hint}")
-                    call_kwargs[name] = finfo.get_default(call_default_factory=True)
-
-        return call_kwargs, uid, cid, meta_dict
-
-    @contextlib.contextmanager
-    def _tool_call_scope(args: tuple, kwargs: dict):
-        call_kwargs, uid, cid, meta_dict = _prepare_call_kwargs(args, kwargs)
-        chan_ctx = resolve_active_channel_context(uid, cid, meta_dict)
-        chan_token = ECHO_CHANNEL_CONTEXT.set(chan_ctx) if chan_ctx else None
-        is_nested = _ECHO_IN_TOOL_CALL.get()
-        token = _ECHO_IN_TOOL_CALL.set(True)
-        auto_token = None
-        if is_automation_context(meta_dict):
-            auto_id = (meta_dict or {}).get("automation_id") or (((meta_dict or {}).get("user_message") or {}).get("meta") or {}).get("automation_id")
-            auto_token = ECHO_AUTOMATION_CONTEXT.set({"is_automation": True, "automation_id": auto_id})
-        try:
-            block_reason = get_channel_block_reason(func.__name__, call_kwargs, chan_ctx) if chan_ctx else None
-            blocked_res = (
-                wrap_tool_output(
-                    text=f"❌ {block_reason}",
-                    status={"status": "error", "error_code": "channel_forbidden", "error": block_reason},
-                    user_id=uid if not is_nested else None,
-                    chat_id=cid if not is_nested else None,
-                    metadata=meta_dict if not is_nested else None,
+        if resolved_pack is not None:
+            if resolved_pack not in ECHO_TOOL_PACKS:
+                raise ValueError(
+                    f"[echo_tool] pack_id inconnu '{resolved_pack}' "
+                    f"sur {target_fn.__name__}"
                 )
-                if block_reason
+        elif is_owui_tool:
+            raise ValueError(
+                f"[echo_tool] ECHO_TOOL_PACK manquant sur le module "
+                f"de {target_fn.__name__}"
+            )
+        effective_on_demand = (
+            False
+            if (resolved_pack is None and on_demand is None)
+            else (True if on_demand is None else bool(on_demand))
+        )
+
+        sig = inspect.signature(target_fn)
+        params = list(sig.parameters.values())
+        func_params = sig.parameters
+        has_var_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params
+        )
+        pos_param_names = [
+            p.name
+            for p in params
+            if p.kind in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
+        ]
+        field_defaults = [
+            (
+                pos_param_names.index(p.name)
+                if p.name in pos_param_names
+                else None,
+                p.name,
+                p.default,
+            )
+            for p in params
+            if isinstance(p.default, FieldInfo)
+        ]
+
+        # Introspection du type de retour pour responseSchema
+        response_schema = None
+        return_annotation = sig.return_annotation
+        if (
+            return_annotation is not inspect.Signature.empty
+            and return_annotation is not None
+        ):
+            try:
+                response_schema = normalize_response_schema(return_annotation)
+            except Exception as e:
+                logger.debug(
+                    f"[echo_tool] Impossible de normaliser "
+                    f"le schéma de retour: {e}"
+                )
+
+        # Construction de la signature exposée à Open WebUI
+        # (avec __user__ et __metadata__)
+        extra_params = []
+        if "__user__" not in func_params:
+            extra_params.append(
+                inspect.Parameter(
+                    "__user__",
+                    inspect.Parameter.KEYWORD_ONLY,
+                    default=None,
+                    annotation=dict,
+                )
+            )
+        if "__metadata__" not in func_params:
+            extra_params.append(
+                inspect.Parameter(
+                    "__metadata__",
+                    inspect.Parameter.KEYWORD_ONLY,
+                    default=None,
+                    annotation=dict,
+                )
+            )
+
+        if extra_params:
+            var_kw_idx = next(
+                (
+                    i
+                    for i, p in enumerate(params)
+                    if p.kind == inspect.Parameter.VAR_KEYWORD
+                ),
+                None,
+            )
+            if var_kw_idx is not None:
+                exposed_params = (
+                    params[:var_kw_idx] + extra_params + params[var_kw_idx:]
+                )
+            else:
+                exposed_params = params + extra_params
+            exposed_sig = sig.replace(parameters=exposed_params)
+        else:
+            exposed_sig = sig
+
+        def _prepare_call_kwargs(
+            args: tuple, kwargs: dict
+        ) -> Tuple[dict, Optional[str], Optional[str], Optional[dict]]:
+            user_arg = kwargs.get("__user__")
+            meta_arg = kwargs.get("__metadata__")
+            uid = user_arg.get("id") if isinstance(user_arg, dict) else None
+            cid = (
+                meta_arg.get("chat_id")
+                if isinstance(meta_arg, dict)
                 else None
             )
-            yield call_kwargs, uid, cid, meta_dict, is_nested, blocked_res
-        finally:
-            if auto_token is not None:
-                ECHO_AUTOMATION_CONTEXT.reset(auto_token)
-            if chan_token is not None:
-                ECHO_CHANNEL_CONTEXT.reset(chan_token)
-            _ECHO_IN_TOOL_CALL.reset(token)
+            meta_dict = meta_arg if isinstance(meta_arg, dict) else None
 
-    if inspect.iscoroutinefunction(func):
-        @functools.wraps(func)
-        async def wrapper(*args, **kwargs):
-            with _tool_call_scope(args, kwargs) as (call_kwargs, uid, cid, meta_dict, is_nested, blocked_res):
-                res = blocked_res if blocked_res is not None else await func(*args, **call_kwargs)
-            return _finalize_tool_result(res, uid=uid, cid=cid, meta_dict=meta_dict, is_nested=is_nested, tool_name=func.__name__)
-    else:
-        @functools.wraps(func)
-        def wrapper(*args, **kwargs):
-            with _tool_call_scope(args, kwargs) as (call_kwargs, uid, cid, meta_dict, is_nested, blocked_res):
-                res = blocked_res if blocked_res is not None else func(*args, **call_kwargs)
-            return _finalize_tool_result(res, uid=uid, cid=cid, meta_dict=meta_dict, is_nested=is_nested, tool_name=func.__name__)
+            if not has_var_kw:
+                call_kwargs = {
+                    k: v for k, v in kwargs.items() if k in func_params
+                }
+            else:
+                call_kwargs = dict(kwargs)
+                if "__user__" not in func_params:
+                    call_kwargs.pop("__user__", None)
+                if "__metadata__" not in func_params:
+                    call_kwargs.pop("__metadata__", None)
 
-    wrapper.__signature__ = exposed_sig
-    wrapper.__echo_response_schema__ = response_schema
-    return wrapper
+            if field_defaults:
+                for pos_idx, name, finfo in field_defaults:
+                    if pos_idx is not None and pos_idx < len(args):
+                        continue
+                    if name not in call_kwargs or isinstance(
+                        call_kwargs[name], FieldInfo
+                    ):
+                        if finfo.is_required():
+                            hint = (
+                                f" ({finfo.description})"
+                                if finfo.description
+                                else ""
+                            )
+                            raise TypeError(
+                                f"{target_fn.__name__}() missing required "
+                                f"argument: '{name}'{hint}"
+                            )
+                        call_kwargs[name] = finfo.get_default(
+                            call_default_factory=True
+                        )
+
+            return call_kwargs, uid, cid, meta_dict
+
+        @contextlib.contextmanager
+        def _tool_call_scope(args: tuple, kwargs: dict):
+            call_kwargs, uid, cid, meta_dict = _prepare_call_kwargs(
+                args, kwargs
+            )
+            chan_ctx = resolve_active_channel_context(uid, cid, meta_dict)
+            chan_token = (
+                ECHO_CHANNEL_CONTEXT.set(chan_ctx) if chan_ctx else None
+            )
+            is_nested = _ECHO_IN_TOOL_CALL.get()
+            token = _ECHO_IN_TOOL_CALL.set(True)
+            auto_token = None
+            if is_automation_context(meta_dict):
+                auto_id = (
+                    (meta_dict or {}).get("automation_id")
+                    or (
+                        ((meta_dict or {}).get("user_message") or {}).get(
+                            "meta"
+                        )
+                        or {}
+                    ).get("automation_id")
+                )
+                auto_token = ECHO_AUTOMATION_CONTEXT.set(
+                    {"is_automation": True, "automation_id": auto_id}
+                )
+            try:
+                block_reason = (
+                    get_channel_block_reason(
+                        target_fn.__name__, call_kwargs, chan_ctx
+                    )
+                    if chan_ctx
+                    else None
+                )
+                blocked_res = (
+                    wrap_tool_output(
+                        text=f"❌ {block_reason}",
+                        status={
+                            "status": "error",
+                            "error_code": "channel_forbidden",
+                            "error": block_reason,
+                        },
+                        user_id=uid if not is_nested else None,
+                        chat_id=cid if not is_nested else None,
+                        metadata=meta_dict if not is_nested else None,
+                    )
+                    if block_reason
+                    else None
+                )
+                yield (
+                    call_kwargs,
+                    uid,
+                    cid,
+                    meta_dict,
+                    is_nested,
+                    blocked_res,
+                )
+            finally:
+                if auto_token is not None:
+                    ECHO_AUTOMATION_CONTEXT.reset(auto_token)
+                if chan_token is not None:
+                    ECHO_CHANNEL_CONTEXT.reset(chan_token)
+                _ECHO_IN_TOOL_CALL.reset(token)
+
+        if inspect.iscoroutinefunction(target_fn):
+            @functools.wraps(target_fn)
+            async def wrapper(*args, **kwargs):
+                with _tool_call_scope(args, kwargs) as (
+                    call_kwargs,
+                    uid,
+                    cid,
+                    meta_dict,
+                    is_nested,
+                    blocked_res,
+                ):
+                    res = (
+                        blocked_res
+                        if blocked_res is not None
+                        else await target_fn(*args, **call_kwargs)
+                    )
+                return _finalize_tool_result(
+                    res,
+                    uid=uid,
+                    cid=cid,
+                    meta_dict=meta_dict,
+                    is_nested=is_nested,
+                    tool_name=target_fn.__name__,
+                )
+        else:
+            @functools.wraps(target_fn)
+            def wrapper(*args, **kwargs):
+                with _tool_call_scope(args, kwargs) as (
+                    call_kwargs,
+                    uid,
+                    cid,
+                    meta_dict,
+                    is_nested,
+                    blocked_res,
+                ):
+                    res = (
+                        blocked_res
+                        if blocked_res is not None
+                        else target_fn(*args, **call_kwargs)
+                    )
+                return _finalize_tool_result(
+                    res,
+                    uid=uid,
+                    cid=cid,
+                    meta_dict=meta_dict,
+                    is_nested=is_nested,
+                    tool_name=target_fn.__name__,
+                )
+
+        wrapper.__signature__ = exposed_sig
+        wrapper.__echo_response_schema__ = response_schema
+        wrapper.__echo_pack_id__ = resolved_pack
+        wrapper.__echo_on_demand__ = effective_on_demand
+        return wrapper
+
+    if func is not None and callable(func):
+        return _decorate(func)
+    return _decorate
 
 def resolve_model_policy(metadata: dict, user_id: str = None) -> tuple:
     """
@@ -1389,7 +1559,104 @@ def unbox_tool_output(name: str, content: Any, model_id: str, model_origin: str 
             })
     return final_parts
 
-def convert_owui_tools(tools: Optional[List[Dict]], model_policy: str = "AUTO:MODEL_APOLLO") -> Optional[List[Dict]]:
+
+def inspect_tools_pack_registry(
+    tools_dict: Optional[Dict],
+) -> Dict[str, Any]:
+    """Inspecte les métadonnées de pack et d'activation sur tools_dict."""
+    tool_meta: Dict[str, Dict[str, Any]] = {}
+    activatable_packs: Dict[str, List[str]] = {}
+    tool_to_pack: Dict[str, str] = {}
+    if not isinstance(tools_dict, dict):
+        return {
+            "tool_meta": tool_meta,
+            "activatable_packs": activatable_packs,
+            "tool_to_pack": tool_to_pack,
+        }
+    for fn_name, entry in tools_dict.items():
+        fn_obj = entry.get("callable") if isinstance(entry, dict) else None
+        pack_id = getattr(fn_obj, "__echo_pack_id__", None)
+        on_demand = bool(getattr(fn_obj, "__echo_on_demand__", False))
+        tool_meta[fn_name] = {
+            "pack_id": pack_id,
+            "on_demand": on_demand,
+        }
+        if isinstance(pack_id, str) and pack_id in ECHO_TOOL_PACKS:
+            tool_to_pack[fn_name] = pack_id
+            if on_demand is True:
+                activatable_packs.setdefault(pack_id, []).append(fn_name)
+    return {
+        "tool_meta": tool_meta,
+        "activatable_packs": activatable_packs,
+        "tool_to_pack": tool_to_pack,
+    }
+
+
+def parse_active_tool_packs(raw_value: Optional[Any]) -> List[str]:
+    """Normalise et déduplique la liste ordonnée des packs actifs valides."""
+    if raw_value is None:
+        return []
+    data = raw_value
+    if isinstance(raw_value, str):
+        text = raw_value.strip()
+        if not text:
+            return []
+        try:
+            data = std_json.loads(text)
+        except Exception:
+            return []
+    if not isinstance(data, (list, tuple)):
+        return []
+    result: List[str] = []
+    seen: Set[str] = set()
+    for item in data:
+        if (
+            isinstance(item, str)
+            and item in ECHO_TOOL_PACKS
+            and item not in seen
+        ):
+            seen.add(item)
+            result.append(item)
+    return result
+
+
+def filter_tools_by_active_packs(
+    raw_tools: Optional[List[Dict]],
+    tools_dict: Optional[Dict],
+    active_packs: Optional[List[str]],
+) -> Optional[List[Dict]]:
+    """Filtre les outils on-demand tout en préservant l'ordre KV-Cache."""
+    if not raw_tools or not tools_dict:
+        return raw_tools
+    tool_meta = inspect_tools_pack_registry(tools_dict)["tool_meta"]
+    ordered_active: List[str] = []
+    seen_packs: Set[str] = set()
+    for pid in active_packs or []:
+        if isinstance(pid, str) and pid not in seen_packs:
+            seen_packs.add(pid)
+            ordered_active.append(pid)
+    initial_items: List[Dict] = []
+    by_pack: Dict[str, List[Dict]] = {}
+    for item in raw_tools:
+        fn_name = (item.get("function") or {}).get("name") or item.get("name")
+        meta = tool_meta.get(fn_name)
+        if meta is None or not meta.get("on_demand"):
+            initial_items.append(item)
+        else:
+            pid = meta.get("pack_id")
+            if pid in seen_packs:
+                by_pack.setdefault(pid, []).append(item)
+    return initial_items + [
+        t for pid in ordered_active for t in by_pack.get(pid, [])
+    ]
+
+
+def convert_owui_tools(
+    tools: Optional[List[Dict]],
+    model_policy: str = "AUTO:MODEL_APOLLO",
+    tools_dict: Optional[Dict] = None,
+    active_packs: Optional[List[str]] = None,
+) -> Optional[List[Dict]]:
     """
     Convertit les specs OWUI → format Gemini.
     Filtre dynamiquement les enum des paramètres modèle selon la politique cognitive active.
@@ -1444,6 +1711,46 @@ def convert_owui_tools(tools: Optional[List[Dict]], model_policy: str = "AUTO:MO
                 "description": f.get("description", ""),
                 "parameters": params
             })
+    if tools_dict is not None and any(
+        fn.get("name") == ECHO_ACTIVATE_TOOL_PACKS_NAME for fn in funcs
+    ):
+        eff_tools = filter_tools_for_channel(
+            tools_dict, ECHO_CHANNEL_CONTEXT.get()
+        )
+        activatable = inspect_tools_pack_registry(eff_tools)[
+            "activatable_packs"
+        ]
+        if not activatable:
+            funcs = [
+                fn
+                for fn in funcs
+                if fn.get("name") != ECHO_ACTIVATE_TOOL_PACKS_NAME
+            ]
+        else:
+            sorted_pids = sorted(activatable.keys())
+            active_set = set(active_packs or [])
+            catalog_lines = "\n".join(
+                f"- {pid}: {ECHO_TOOL_PACKS[pid]['description']}"
+                + (" [actif]" if pid in active_set else "")
+                for pid in sorted_pids
+            )
+            pack_desc = (
+                "Identifiants des packs à activer (append-only) :\n"
+                + catalog_lines
+            )
+            for func_decl in funcs:
+                if func_decl.get("name") == ECHO_ACTIVATE_TOOL_PACKS_NAME:
+                    params_obj = func_decl.setdefault("parameters", {})
+                    props_obj = params_obj.setdefault("properties", {})
+                    pack_prop = props_obj.setdefault(
+                        "pack_ids",
+                        {"type": "array", "items": {"type": "string"}},
+                    )
+                    items_obj = pack_prop.setdefault(
+                        "items", {"type": "string"}
+                    )
+                    items_obj["enum"] = sorted_pids
+                    pack_prop["description"] = pack_desc
     return [{"functionDeclarations": funcs}] if funcs else None
 
 
@@ -2627,6 +2934,14 @@ class EchoCompactionEngine:
             state_mgr.save_session_setting(
                 "context_checkpoint", std_json.dumps(new_ckpt).decode("utf-8")
             )
+            try:
+                cls._prune_inactive_tool_packs_after_compaction(
+                    turns[plan["new_pivot_turn_idx"]:], state_mgr, chat_id
+                )
+            except Exception as e:
+                logger.debug(
+                    f"ECHO Compaction: Purge tool packs ignorée ({e})"
+                )
 
             try:
                 from echo_window_manager import get_window_manager
@@ -2693,3 +3008,166 @@ class EchoCompactionEngine:
                 stage="done",
             )
 
+    @staticmethod
+    def _parse_tool_args_dict(raw_args: Any) -> Dict[str, Any]:
+        """Parse les arguments d'appel d'outil en dictionnaire."""
+        if isinstance(raw_args, dict):
+            return raw_args
+        if isinstance(raw_args, str):
+            text = raw_args.strip()
+            if not text:
+                return {}
+            try:
+                parsed = std_json.loads(text)
+                return parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                return {}
+        return {}
+
+    @classmethod
+    def _extract_tail_tool_packs(
+        cls,
+        turns_tail: List[Dict],
+        state_mgr: Any,
+        tool_to_pack: Dict[str, str],
+    ) -> Set[str]:
+        """Collecte les packs référencés dans la queue conservée."""
+        kept: Set[str] = set()
+        for t in turns_tail:
+            for m in t.get("messages", []):
+                if m.get("role") == "user":
+                    continue
+                calls: List[Tuple[str, Dict[str, Any]]] = []
+                mid = str(m.get("_echo_turn_asst_id") or m.get("id") or "")
+                shadow = (
+                    state_mgr.get_shadow(mid)
+                    if mid and state_mgr
+                    else None
+                )
+                if shadow:
+                    entries = (
+                        shadow
+                        if isinstance(shadow, list)
+                        else ([shadow] if isinstance(shadow, dict) else [])
+                    )
+                    for entry in entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        direct_fc = entry.get("functionCall")
+                        if isinstance(direct_fc, dict) and direct_fc.get(
+                            "name"
+                        ):
+                            calls.append(
+                                (
+                                    str(direct_fc["name"]),
+                                    cls._parse_tool_args_dict(
+                                        direct_fc.get("args")
+                                    ),
+                                )
+                            )
+                        parts = entry.get("parts")
+                        if isinstance(parts, list):
+                            for p in parts:
+                                if not isinstance(p, dict):
+                                    continue
+                                fc = p.get("functionCall")
+                                if isinstance(fc, dict) and fc.get("name"):
+                                    calls.append(
+                                        (
+                                            str(fc["name"]),
+                                            cls._parse_tool_args_dict(
+                                                fc.get("args")
+                                            ),
+                                        )
+                                    )
+                if not calls:
+                    tool_calls = m.get("tool_calls")
+                    if isinstance(tool_calls, list):
+                        for tc in tool_calls:
+                            if not isinstance(tc, dict):
+                                continue
+                            fn_obj = (
+                                tc.get("function")
+                                if isinstance(tc.get("function"), dict)
+                                else {}
+                            )
+                            fn_name = fn_obj.get("name") or tc.get("name")
+                            if fn_name:
+                                raw_args = (
+                                    fn_obj.get("arguments")
+                                    if "arguments" in fn_obj
+                                    else tc.get("arguments")
+                                )
+                                calls.append(
+                                    (
+                                        str(fn_name),
+                                        cls._parse_tool_args_dict(raw_args),
+                                    )
+                                )
+                    output_items = m.get("output")
+                    if isinstance(output_items, list):
+                        for out_item in output_items:
+                            if (
+                                isinstance(out_item, dict)
+                                and out_item.get("type") == "function_call"
+                                and out_item.get("name")
+                            ):
+                                calls.append(
+                                    (
+                                        str(out_item["name"]),
+                                        cls._parse_tool_args_dict(
+                                            out_item.get("arguments")
+                                        ),
+                                    )
+                                )
+                for fn_name, args_dict in calls:
+                    if fn_name in tool_to_pack:
+                        kept.add(tool_to_pack[fn_name])
+                    if (
+                        fn_name == ECHO_ACTIVATE_TOOL_PACKS_NAME
+                        and isinstance(args_dict, dict)
+                    ):
+                        for pid in args_dict.get("pack_ids") or []:
+                            if isinstance(pid, str) and pid in ECHO_TOOL_PACKS:
+                                kept.add(pid)
+        return kept
+
+    @classmethod
+    def _prune_inactive_tool_packs_after_compaction(
+        cls,
+        turns_tail: List[Dict],
+        state_mgr: Any,
+        chat_id: str,
+        tool_to_pack: Optional[Dict[str, str]] = None,
+    ) -> List[str]:
+        """Élague les packs actifs absents de la queue post-compaction."""
+        active_packs = parse_active_tool_packs(
+            state_mgr.get_session_setting(ECHO_ACTIVE_TOOL_PACKS_SETTING_KEY)
+        )
+        if not active_packs:
+            return []
+        resolved_map = tool_to_pack
+        if resolved_map is None:
+            try:
+                from echo_subagent_hub import get_chat_tools
+
+                resolved_map = inspect_tools_pack_registry(
+                    get_chat_tools(chat_id)
+                )["tool_to_pack"]
+            except Exception as e:
+                logger.debug(
+                    f"ECHO Compaction: Résolution tool_to_pack ignorée ({e})"
+                )
+                resolved_map = {}
+        if not resolved_map:
+            return active_packs
+        kept = cls._extract_tail_tool_packs(
+            turns_tail, state_mgr, resolved_map
+        )
+        new_active = [p for p in active_packs if p in kept]
+        if new_active != active_packs:
+            state_mgr.save_session_setting(
+                ECHO_ACTIVE_TOOL_PACKS_SETTING_KEY,
+                std_json.dumps(new_active).decode("utf-8"),
+            )
+        return new_active

@@ -3,16 +3,16 @@
 """
 title: ECHO Explorateur de l'Espace Personnel
 author: Wilfried BARNAVON
-version: 6.40.0.1
+version: 6.49.4.1
 description: Composant système interne : ECHO Explorateur de l'Espace Personnel.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Consolidation multimédia dans consult_multimedia_file, pack 'files' à la demande et allègement docstrings.
 # 6.40.0.1: Retrait des pensées transmises (include_thoughts=False), détection stricte réponse vide/bloquée, prompts MIME dédiés et marqueurs PDF.
 # 6.39.6.1: Alignement MAX_MULTIMODAL_SIZE_KB sur ECHO_MULTIMODAL_MAX_BYTES (30 MiB) et fps arrondi à 2 décimales [0.01, max_allowed_fps].
 # 6.39.2.1: Plages temporelles (start_time/end_time), fps adaptatif (FFmpeg + videoMetadata.fps), _probe_media_info et get_file_metadata enrichi.
 # 6.37.0.1: Internationalisation echo_i18n des statuts et appels EchoUI.image_viewer(..., lang=lang).
-# 6.33.1.1: Migration de semantic_probe (segments et consolidation Map-Reduce) vers la constante SSOT ECHO_THINKING_TOOL_SPECIALIST.
 
 import io
 import os
@@ -70,6 +70,9 @@ from echo_prompts import (  # noqa: E402
 from echo_subagent_hub import extract_response_parts_and_text  # noqa: E402
 
 
+ECHO_TOOL_PACK = "files"
+
+
 class Tools:
     class Valves(BaseModel):
         PROBE_TIMEOUT: int = Field(default=120, description="Délai d'attente maximum (secondes) pour le sondage sémantique.")
@@ -104,7 +107,7 @@ class Tools:
             uploads_dir=self.uploads_dir,
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def read_raw_file_content(
         self,
         file_id: str,
@@ -158,7 +161,7 @@ class Tools:
                     f"Ce fichier est un binaire ({mime}). Si le texte extrait ci-dessus est illisible, incomplet ou ne correspond pas aux attentes, "
                     f"le Modèle a la STRICTE INTERDICTION de boucler en rappelant l'outil avec d'autres lignes/offsets.\n"
                     f"=> Le Modèle DOIT utiliser output_mode='base64' pour une injection multimodale native (PDF/Images/Media), "
-                    f"ou déléguer l'analyse via `semantic_probe` (extraction ciblée) ou `read_multimedia_file` (distillation descriptive complète)."
+                    f"ou déléguer l'analyse via `consult_multimedia_file` (`query` pour extraction ciblée, ou sans `query` pour distillation descriptive complète)."
                 )
 
             if output_mode == "text":
@@ -1041,7 +1044,7 @@ class Tools:
         __event_call__: Any = None,
     ) -> Any:
         """
-        Pipeline maître factorisé pour semantic_probe ("probe") et read_multimedia_file ("sensory").
+        Pipeline maître factorisé pour `consult_multimedia_file` (modes "probe" et "sensory").
         Gère la validation temporelle/FPS, la résolution multi-espaces, le streaming Zéro-RAM ou la segmentation
         Map-Reduce en mémoire vive, le recalage chronologique des timestamps et la synthèse de consolidation.
         """
@@ -1459,7 +1462,7 @@ class Tools:
                         + "\n\n---\n\n".join(blocks)
                     )
                 else:
-                    # Consolidation Map-Reduce pour semantic_probe : synthèse chirurgicale unifiée répondant à query
+                    # Consolidation Map-Reduce pour consult_multimedia_file(mode="probe") : synthèse chirurgicale unifiée répondant à query
                     compiled_notes = "\n\n".join(
                         [f"=== {lbl or f'Segment {i + 1}'} ===\n{txt}" for i, (lbl, txt) in enumerate(segment_outputs)]
                     )
@@ -1546,37 +1549,11 @@ class Tools:
                 status={"status": "error", "error_code": "multimodal_exception"},
             )
 
-    @echo_tool
-    async def semantic_probe(
+    @echo_tool(on_demand=False)
+    async def consult_multimedia_file(
         self,
         file_id: str,
-        query: str,
-        start_time: Optional[str] = None,
-        end_time: Optional[str] = None,
-        fps: Optional[float] = None,
-        __user__: dict = {},
-        __metadata__: dict = {},
-        __event_emitter__: Any = None,
-        __event_call__: Any = None,
-    ) -> dict:
-        """Extrait de manière ciblée les réponses ou données (query) d'un fichier ou média brut (PDF, image, audio, vidéo), avec plage temporelle et cadence vidéo (fps) optionnelles."""  # noqa: E501
-        return await self._execute_multimodal_analysis(
-            file_id=file_id,
-            user_prompt=query,
-            mode="probe",
-            start_time=start_time,
-            end_time=end_time,
-            fps=fps,
-            __user__=__user__,
-            __metadata__=__metadata__,
-            __event_emitter__=__event_emitter__,
-            __event_call__=__event_call__,
-        )
-
-    @echo_tool
-    async def read_multimedia_file(
-        self,
-        file_id: str,
+        query: Optional[str] = None,
         instruction: Optional[str] = None,
         start_time: Optional[str] = None,
         end_time: Optional[str] = None,
@@ -1586,8 +1563,28 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Génère une transcription/description exhaustive d'un fichier multimédia (image, document PDF, ou flux audio/vidéo horodaté), avec plage temporelle et cadence vidéo (fps) optionnelles."""  # noqa: E501
-        user_prompt = instruction.strip() if instruction and instruction.strip() else USR_EXPLORE_SENSORY
+        """Extrait de manière ciblée (`query`) ou transcrit/décrit exhaustivement (`instruction` ou défaut) un fichier multimédia (PDF, image, audio, vidéo)."""
+        has_query = bool(query and query.strip())
+        has_instruction = bool(instruction and instruction.strip())
+        if has_query and has_instruction:
+            return wrap_tool_output(
+                text="❌ Paramètres `query` et `instruction` mutuellement exclusifs. Usage : `consult_multimedia_file(file_id, query=...)` ou `consult_multimedia_file(file_id, instruction=...)`.",
+                status={"status": "error", "error_code": "invalid_arguments"},
+            )
+        if has_query:
+            return await self._execute_multimodal_analysis(
+                file_id=file_id,
+                user_prompt=query.strip(),
+                mode="probe",
+                start_time=start_time,
+                end_time=end_time,
+                fps=fps,
+                __user__=__user__,
+                __metadata__=__metadata__,
+                __event_emitter__=__event_emitter__,
+                __event_call__=__event_call__,
+            )
+        user_prompt = instruction.strip() if has_instruction else USR_EXPLORE_SENSORY
         return await self._execute_multimodal_analysis(
             file_id=file_id,
             user_prompt=user_prompt,
@@ -1601,7 +1598,7 @@ class Tools:
             __event_call__=__event_call__,
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def show_image_to_user(
         self,
         target: str,
@@ -1611,10 +1608,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> Union[dict, Tuple[HTMLResponse, dict]]:
-        """
-        Affiche une image locale (ID Registre, Nom de fichier ou Workspace) ou distante (URL http/https)
-        dans une Iframe interactive intégrée à la réponse.
-        """
+        """Affiche une image locale (ID Registre, fichier ou workspace) ou distante (URL http/https) dans une Iframe interactive."""
         events = EchoEvents(__event_emitter__, __event_call__)
         uid = __user__.get("id", "anonymous")
         cid = __metadata__.get("chat_id") if __metadata__ else None
@@ -1822,7 +1816,7 @@ class Tools:
                 status={"status": "error", "error_code": "image_display_error"},
             )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def get_file_metadata(
         self,
         file_id: str,
@@ -1872,7 +1866,7 @@ class Tools:
             status=status_payload,
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def calculate_file_hashes(
         self,
         file_ids: List[str],

@@ -1338,8 +1338,6 @@
   "echo.owui.agent_orchestration_tool.valves.KEY_SWITCH_THRESHOLD.title": "Key Switch Threshold",
   "echo.owui.agent_orchestration_tool.valves.MAX_RETRIES.description": "Maximum number of retry attempts.",
   "echo.owui.agent_orchestration_tool.valves.MAX_RETRIES.title": "Max Retries",
-  "echo.owui.api_client.description": "Internal system component executing secure, structured HTTP/REST requests against external APIs.",
-  "echo.owui.api_client.name": "ECHO - Universal API Client",
   "echo.owui.build_environment_domain.description": "Creates the full directory tree (files, RAG, Codex, etc.) and applies the idempotent declarative SQLite v3 schema (identity.db, session.db) at priority 0.",
   "echo.owui.build_environment_domain.name": "ECHO - Environment Bootstrap",
   "echo.owui.code_executor_tool.description": "Internal system component for sandboxed code execution (Python, Node.js, Bash) and local or SSH terminals.",

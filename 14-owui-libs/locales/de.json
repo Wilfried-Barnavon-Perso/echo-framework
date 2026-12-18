@@ -1338,8 +1338,6 @@
   "echo.owui.agent_orchestration_tool.valves.KEY_SWITCH_THRESHOLD.title": "Schwellenwert für Schlüsselwechsel",
   "echo.owui.agent_orchestration_tool.valves.MAX_RETRIES.description": "Maximale Anzahl von Wiederholungsversuchen.",
   "echo.owui.agent_orchestration_tool.valves.MAX_RETRIES.title": "Maximale Wiederholungen",
-  "echo.owui.api_client.description": "Interne Systemkomponente für sichere, strukturierte HTTP/REST-Anfragen an externe APIs.",
-  "echo.owui.api_client.name": "ECHO - Universeller API-Client",
   "echo.owui.build_environment_domain.description": "Erstellt die vollständige Verzeichnisstruktur (Dateien, RAG, Codex usw.) und wendet das idempotente deklarative SQLite-v3-Schema (identity.db, session.db) mit Priorität 0 an.",
   "echo.owui.build_environment_domain.name": "ECHO - Umgebungsinitialisierung",
   "echo.owui.code_executor_tool.description": "Interne Systemkomponente für die isolierte Codeausführung (Python, Node.js, Bash) sowie lokale oder SSH-Terminals.",

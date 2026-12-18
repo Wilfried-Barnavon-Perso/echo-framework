@@ -3,16 +3,16 @@
 """
 title: ECHO Navigation Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.45.1.1
+version: 6.49.4.1
 description: Composant système interne : ECHO Navigation Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='browser' et activation à la demande des outils navigateur.
 # 6.45.1.1: Remplacement de tmp_stream_*.txt dans files/ par EchoGeminiClient.register_memory_stream + release_memory_stream en bloc finally dans analyze_web_page.  # noqa: E501
 # 6.43.14.1: Remontée top-level des imports orjson et constantes echo_constants.
 # 6.38.1.1: Repli dégradé en anglais ('en') lorsque echo_i18n est indisponible.
 # 6.37.0.2: Internationalisation echo_i18n des statuts et propagation lang vers BrowserToolDispatcher.
-# 6.37.0.1: Injection locale/timezone utilisateur dans _verify_engine_status (/start_session) via echo_i18n.
 
 import os
 import time
@@ -115,6 +115,9 @@ async def _verify_engine_status(
         return start_res.get("status") == "success"
     return True
 
+ECHO_TOOL_PACK = "browser"
+
+
 class Tools:
     class Valves(BaseModel):
         HTTP_TIMEOUT: int = Field(default=120, description="Timeout global (sec).")
@@ -129,7 +132,7 @@ class Tools:
     def __init__(self):
         self.valves = self.Valves()
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def delegate_web_browsing(
         self,
         task_objective: str,
@@ -206,7 +209,7 @@ class Tools:
             __event_call__=__event_call__,
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def analyze_web_page(self, url: str, query: str, __user__: Optional[dict] = None, __metadata__: Optional[dict] = None, __event_call__: Any = None, __event_emitter__: Any = None) -> dict:
         """Extrait et analyse sémantiquement le contenu d'une URL connue pour répondre à une directive précise."""
         chat_id = (__metadata__ or {}).get("chat_id", "default_session")
@@ -311,7 +314,7 @@ class Tools:
             model_used=model_used,
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def archive_web_page(self, url: str, __user__: Optional[dict] = None, __metadata__: Optional[dict] = None, __event_call__: Any = None, __event_emitter__: Any = None) -> dict:
         """Archive le texte intégral d'une page Web en tâche de fond dans la Mémoire Vectorielle de la session."""
         chat_id = (__metadata__ or {}).get("chat_id", "default_session")
@@ -405,7 +408,7 @@ class Tools:
             status={"status": "success", "file_id": file_id, "filename": filename, "url": url},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def web_browse_reset(self, __user__: Optional[dict] = None, __metadata__: Optional[dict] = None, __event_call__: Any = None, __event_emitter__: Any = None) -> dict:
         """Réinitialise la session courante du Navigateur Autonome."""
         chat_id = (__metadata__ or {}).get("chat_id", "default_session")
@@ -427,7 +430,7 @@ class Tools:
             status={**(res if isinstance(res, dict) else {}), "status": "success"},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def get_browser_frames_history(self, depth: Optional[int] = 10, __user__: Optional[dict] = None, __metadata__: Optional[dict] = None) -> dict:
         """Consulte l'historique des captures d'écran de navigation de la session."""
         chat_id = (__metadata__ or {}).get("chat_id") or "default_session"
@@ -502,7 +505,7 @@ class Tools:
                 status={"status": "error", "error_code": "history_error"},
             )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def retain_browser_frame(
         self,
         file_id: str,
@@ -581,7 +584,7 @@ class Tools:
             status={"status": "success", "file_id": file_id, "retained": bool(retain), "resource_status": new_status},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def open_browser_ui(
         self,
         frame_index: Optional[int] = None,

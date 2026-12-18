@@ -3,16 +3,16 @@
 """
 title: ECHO Generalist Tools
 author: Antigravity
-version: 6.46.0.1
+version: 6.49.4.1
 description: Composant système interne : ECHO Generalist Tools.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Intégration call_api/list_other_chats_ids/activate_tool_packs, enrichissement tool_advisor (0-LLM) et allègement docstrings/Field.
 # 6.46.0.1: Typage Optional[str] de target_tools/error_context dans tool_advisor et retrait du contournement manuel FieldInfo.
 # 6.43.14.1: Remontée top-level de echo_channels et suppression du doublon ECHO_SUBAGENT_CONTEXT.
 # 6.40.1.3: Suppression de parent_id dans TaskInputItem (déduction hiérarchique automatique depuis id).
 # 6.40.1.2: Remplacement de l'ancien outil de checklist UI par l'outil unifié @echo_tool manage_tasks (modes standalone et plan, arbre n-aire, rollup, batch, i18n echo.tool.tasks.*, autorisé en CRON).
-# 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 
 # ECHO CONFIG NAME : ECHO Generalist Tools
 
@@ -22,17 +22,30 @@ import re
 import sys
 import json
 import inspect
+import httpx
+import orjson
 from datetime import datetime, timezone, tzinfo
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
-from typing import Any, Literal, Optional
+from typing import Any, List, Literal, Optional
 
 # Importation ECHO Standard
 sys.path.append("/app/backend/echo_libs")
+import echo_constants
 import echo_i18n
 import echo_tasks
-from echo_core import echo_tool, paginate_lines_window, wrap_tool_output
+from echo_aec import EchoAEC
+from echo_codex_git import CodexRepo
+from echo_core import (
+    echo_tool,
+    inspect_tools_pack_registry,
+    paginate_lines_window,
+    parse_active_tool_packs,
+    wrap_tool_output,
+)
 from echo_events import EchoEvents
+from echo_http import is_safe_public_url
+from echo_state_manager import EchoStateManager
 from echo_channels import (
     ECHO0_ALLOWED_TOOLS,
     PARTNER_ALLOWED_TOOLS,
@@ -40,11 +53,20 @@ from echo_channels import (
     resolve_active_channel_context,
 )
 from echo_constants import (
+    CODEX_DIR_NAME,
+    CODEX_WORKSPACE_GENERATED,
+    CODEX_WORKSPACE_MAIN,
+    CODEX_WORKSPACE_PLANS,
+    ECHO_ACTIVE_TOOL_PACKS_SETTING_KEY,
     ECHO_CODEX_MAX_READ_BYTES,
+    ECHO_CODEX_WORKSPACES,
     ECHO_MAX_WAIT_TIMER,
     ECHO_SUBAGENT_CONTEXT,
+    ECHO_SYNC_EXCLUDE_LIST,
     ECHO_THINKING_TOOL_SPECIALIST,
+    ECHO_TOOL_PACKS,
     ECHO_TURN_CONTEXT,
+    ECHO_USERS_ROOT,
     get_generation_config,
     get_headless_block_reason,
     MODEL_ENUM_REFERENCE,
@@ -148,6 +170,9 @@ class TaskUpdateItem(BaseModel):
     content: Optional[str] = Field(None, description="Nouveau libellé optionnel.")
 
 
+ECHO_TOOL_PACK = "generalist"
+
+
 class Tools:
     class Valves(BaseModel):
         MAX_TIMER: int = Field(
@@ -158,7 +183,7 @@ class Tools:
     def __init__(self):
         self.valves = self.Valves()
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def wait_timer(
         self,
         seconds: int,
@@ -210,7 +235,7 @@ class Tools:
             status={"status": "success", "seconds": seconds},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def ask_user_input(
         self,
         question: str = "",
@@ -224,7 +249,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Affiche une carte interactive Svelte native à l'Utilisateur pour saisir une réponse (`text`, choix unique ou `multi_select`), confirmer (`confirm`) ou répondre à un questionnaire multi-questions (`questions`)."""
+        """Affiche une carte interactive Svelte native pour saisir une réponse, confirmer ou soumettre un questionnaire multi-questions."""
         if not __user__:
             return wrap_tool_output(
                 text=json.dumps({"status": "error", "message": "Contexte utilisateur manquant."}, ensure_ascii=False),
@@ -522,7 +547,7 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def manage_ui_calendar(
         self,
         action: Literal["list", "read", "create", "update", "delete"] = "list",
@@ -794,7 +819,7 @@ class Tools:
             call_metadata["model"] = {"id": OWUI_ORCHESTRATOR_MODEL}
         return call_metadata
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def manage_ui_automations(
         self,
         action: Literal["list", "read", "create", "update", "toggle", "delete"] = "list",
@@ -1097,7 +1122,7 @@ class Tools:
         ))
         return self._aggregate_batch_results(clean_ids, results, id_field="automation_id")
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def list_ui_folders(self, __user__: dict = {}, __metadata__: dict = {}) -> dict:
         """Liste l'arborescence des dossiers de conversations de l'Interface Utilisateur (`id`, `name`)."""
         user_id = __user__.get("id")
@@ -1108,7 +1133,7 @@ class Tools:
             status={"status": "success", "total": len(folders)},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def list_ui_tags(
         self,
         global_scope: bool = False,
@@ -1148,7 +1173,7 @@ class Tools:
         except Exception as e:
             return self._ui_tool_error(str(e), error_code="internal_error")
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def list_ui_chats(
         self,
         query: Optional[str] = None,
@@ -1192,7 +1217,7 @@ class Tools:
             status={"status": "success", "total": res.get("total", len(res.get("chats", [])))},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def read_ui_chat_transcript(
         self,
         chat_id: str,
@@ -1230,7 +1255,7 @@ class Tools:
             status={"status": "success", "chat_id": chat_id},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def delegate_to_new_chat(
         self,
         title: str,
@@ -1334,7 +1359,7 @@ class Tools:
             status={"status": "success", "chat_id": res["chat_id"], "title": res["title"]},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def manage_tasks(
         self,
         action: Literal["set", "update", "add", "remove", "read", "clear"],
@@ -1540,7 +1565,7 @@ class Tools:
                 return wrap_tool_output(
                     text=(
                         f"Action refusée : Les tâches du plan `{eff_plan_id}` sont protégées. "
-                        "Utiliser `close_plan` pour clôturer le plan."
+                        "Utiliser `manage_plan(action='close')` pour clôturer le plan."
                     ),
                     status={
                         "status": "error",
@@ -1770,20 +1795,20 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def tool_advisor(
         self,
         objective: str = Field(
             ...,
-            description="Objectif technique précis, question sur l'usage d'un outil, aide sur l'interface ECHO-UI à fournir à L'Utilisateur, ou contexte d'erreur à diagnostiquer."
+            description="Objectif technique, question sur un outil/ECHO-UI ou erreur à diagnostiquer."
         ),
         target_tools: Optional[str] = Field(
             default=None,
-            description="Liste optionnelle de noms de fonctions ou de domaines séparés par des virgules (ex: 'edit_codex,open_codex_ui', 'echo_ui_guide')."
+            description="Noms d'outils ou de domaines séparés par des virgules (ex: edit_codex)."
         ),
         error_context: Optional[str] = Field(
             default=None,
-            description="Message d'erreur ou comportement inattendu observé lors d'un appel d'outil précédent."
+            description="Message d'erreur ou anomalie observée lors d'un appel précédent."
         ),
         __user__: dict = {},
         __chat_id__: str = "",
@@ -1791,7 +1816,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None
     ) -> dict:
-        """Consulte l'Expert-Conseil Opérationnel ECHO (manuels complets des outils, paramètres exacts, séquences d'appels, diagnostic d'erreurs et guide d'utilisation de l'interface ECHO-UI pour assister L'Utilisateur). Transmis par défaut à tous les sous-agents."""
+        """Consulte le Conseiller Opérationnel ECHO (usage/paramètres des outils, recommandation de pack_id à activer, diagnostic d'erreurs et guide ECHO-UI)."""
         if not __user__:
             return wrap_tool_output(
                 text="Erreur : contexte OWUI manquant.",
@@ -1876,6 +1901,55 @@ class Tools:
             excluded_for_index = None
             caller_context = TPL_ORCHESTRATOR_CONSULTANT_CALLER_MAIN
 
+        active_pack_set = set()
+        tool_meta = {}
+        pack_recs = []
+        if not is_subagent:
+            active_packs = (
+                parse_active_tool_packs(
+                    EchoStateManager(
+                        user_id=str(user_id), chat_id=chat_id
+                    ).get_session_setting(ECHO_ACTIVE_TOOL_PACKS_SETTING_KEY)
+                )
+                if chat_id
+                else []
+            )
+            active_pack_set = set(active_packs)
+            pack_reg = inspect_tools_pack_registry(_tools_dict)
+            tool_meta = pack_reg.get("tool_meta") or {}
+            activatable_packs = pack_reg.get("activatable_packs") or {}
+            pack_recs = EchoToolGuidesManager.resolve_pack_recommendations(
+                objective=objective,
+                target_tools=target_tools,
+                error_context=error_context,
+                tools_dict=_tools_dict,
+                active_packs=active_packs,
+            )
+            if activatable_packs:
+                packs_status_parts = []
+                for pid in sorted(activatable_packs.keys()):
+                    if pid in active_pack_set:
+                        packs_status_parts.append(f"`{pid}` [actif]")
+                    else:
+                        packs_status_parts.append(
+                            f"`{pid}` [INACTIF — activer via activate_tool_packs]"
+                        )
+                caller_context += (
+                    "\nÉtat des packs d'outils activables : "
+                    + ", ".join(packs_status_parts)
+                    + "."
+                )
+            if pack_recs:
+                recs_summary = ", ".join(
+                    f"`{r['pack_id']}` (score={r['score']}, outils={r['tools']})"
+                    for r in pack_recs
+                )
+                caller_context += (
+                    "\nPacks recommandés détectés (0-LLM) : "
+                    + recs_summary
+                    + "."
+                )
+
         # Construction textuelle des signatures techniques disponibles
         tools_docs = []
         for t_name, t_spec in _tools_dict.items():
@@ -1885,8 +1959,20 @@ class Tools:
             desc = spec.get("description", "Pas de description")
             params = spec.get("parameters", {}).get("properties", {})
             required = spec.get("parameters", {}).get("required", [])
+            pack_tag = ""
+            if not is_subagent:
+                meta = tool_meta.get(t_name) or {}
+                pid = meta.get("pack_id")
+                if pid:
+                    if not meta.get("on_demand"):
+                        p_state = "initial"
+                    elif pid in active_pack_set:
+                        p_state = "actif"
+                    else:
+                        p_state = "INACTIF"
+                    pack_tag = f" (pack: {pid}, {p_state})"
             tools_docs.append(
-                f"- `{t_name}` (requis: {required}, params: {list(params.keys())}) : {desc}"
+                f"- `{t_name}`{pack_tag} (requis: {required}, params: {list(params.keys())}) : {desc}"
             )
 
         tools_catalog = "\n".join(tools_docs) if tools_docs else "Catalogue dynamique non chargé (se référer aux manuels)."
@@ -2039,9 +2125,21 @@ class Tools:
                 )
 
             await events.status(echo_i18n.t("echo.tool.generalist.advisor_ready", lang), done=True)
+            final_text = f"Recommandation du Conseiller Outils :\n\n{text_result}"
+            advisor_status = {"status": "success"}
+            if not is_subagent and pack_recs:
+                rec_ids = [r["pack_id"] for r in pack_recs]
+                advisor_status["recommended_packs"] = rec_ids
+                if any(pid not in text_result for pid in rec_ids):
+                    packs_hint = ", ".join(f"`{pid}`" for pid in rec_ids)
+                    final_text = (
+                        f"💡 Packs recommandés à activer : {packs_hint} "
+                        f"(via `activate_tool_packs(pack_ids={rec_ids})`).\n\n"
+                        + final_text
+                    )
             return wrap_tool_output(
-                text=f"Recommandation du Conseiller Outils :\n\n{text_result}",
-                status={"status": "success"},
+                text=final_text,
+                status=advisor_status,
                 model_requested="MODEL_APOLLO",
                 model_used=last_model_used,
             )
@@ -2058,7 +2156,7 @@ class Tools:
     # 5. EXPLOITATION DES SORTIES D'OUTILS DÉLESTÉES (DOMAINE tools_output)
     # ==========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def read_tool_output(
         self,
         output_id: str,
@@ -2191,7 +2289,7 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def delete_tool_output(
         self,
         output_id: str,
@@ -2237,4 +2335,344 @@ class Tools:
         return wrap_tool_output(
             text=f"🗑️ Sortie temporaire `{clean_id}` supprimée de `tools_output`.",
             status={"status": "success", "output_id": clean_id, "deleted": True},
+        )
+
+    @echo_tool(on_demand=False)
+    async def activate_tool_packs(
+        self,
+        pack_ids: List[str],
+        __user__: dict = {},
+        __metadata__: dict = {},
+    ) -> dict:
+        """Active un ou plusieurs packs d'outils spécialisés (append-only)."""
+        uid = (__user__ or {}).get("id")
+        cid = (__metadata__ or {}).get("chat_id")
+        if not uid or not cid:
+            return wrap_tool_output(
+                text="❌ Contexte manquant (user_id ou chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
+
+        raw_list = (
+            [pack_ids]
+            if isinstance(pack_ids, str)
+            else list(pack_ids or [])
+        )
+        requested: List[str] = []
+        seen = set()
+        for item in raw_list:
+            pid = str(item or "").strip()
+            if pid and pid not in seen:
+                seen.add(pid)
+                requested.append(pid)
+
+        if not requested:
+            return wrap_tool_output(
+                text=(
+                    "❌ Paramètre `pack_ids` vide : fournir au moins "
+                    "un identifiant de pack."
+                ),
+                status={"status": "error", "error_code": "invalid_arguments"},
+            )
+
+        from echo_subagent_hub import get_chat_tools
+
+        tools_dict = get_chat_tools(cid, __metadata__) or {}
+        chan_ctx = resolve_active_channel_context(uid, cid, __metadata__)
+        eff_tools = (
+            filter_tools_for_channel(tools_dict, chan_ctx)
+            if chan_ctx
+            else tools_dict
+        )
+        reg = inspect_tools_pack_registry(eff_tools)
+        activatable = reg["activatable_packs"]
+
+        valid_req: List[str] = []
+        unavailable_packs: List[str] = []
+        invalid_packs: List[str] = []
+        for pid in requested:
+            if pid in activatable:
+                valid_req.append(pid)
+            elif pid in ECHO_TOOL_PACKS:
+                unavailable_packs.append(pid)
+            else:
+                invalid_packs.append(pid)
+
+        state = EchoStateManager(user_id=uid, chat_id=cid)
+        current_active = parse_active_tool_packs(
+            state.get_session_setting(ECHO_ACTIVE_TOOL_PACKS_SETTING_KEY)
+        )
+        already_active = [p for p in valid_req if p in current_active]
+        newly_activated = [p for p in valid_req if p not in current_active]
+        updated_active = current_active + newly_activated
+
+        if newly_activated:
+            state.save_session_setting(
+                ECHO_ACTIVE_TOOL_PACKS_SETTING_KEY,
+                json.dumps(updated_active),
+            )
+
+        if not valid_req:
+            return wrap_tool_output(
+                text=(
+                    "❌ Aucun pack activable valide fourni. "
+                    f"Invalides={invalid_packs}, "
+                    f"déjà initiaux/indisponibles={unavailable_packs}."
+                ),
+                status={
+                    "status": "error",
+                    "error_code": "invalid_pack_id",
+                    "invalid_packs": invalid_packs,
+                    "unavailable_packs": unavailable_packs,
+                    "active_packs": updated_active,
+                },
+            )
+
+        lines: List[str] = []
+        unlocked_tools: List[str] = []
+        if newly_activated:
+            lines.append(
+                f"✅ Packs activés pour la session : "
+                f"{', '.join(newly_activated)}."
+            )
+        if already_active:
+            lines.append(f"ℹ️ Déjà actifs : {', '.join(already_active)}.")
+        if invalid_packs or unavailable_packs:
+            lines.append(
+                f"⚠️ Ignorés (invalides={invalid_packs}, "
+                f"initiaux/indisponibles={unavailable_packs})."
+            )
+
+        for pid in (newly_activated or already_active):
+            tool_names = activatable.get(pid, [])
+            lines.append(
+                f"\n### Pack `{pid}` "
+                f"({len(tool_names)} outil(s) disponibles au prochain tour)"
+            )
+            for t_name in tool_names:
+                unlocked_tools.append(t_name)
+                qs = EchoToolGuidesManager.get_tool_quickstart(t_name)
+                if qs:
+                    desc = qs
+                else:
+                    entry = (
+                        eff_tools.get(t_name)
+                        if isinstance(eff_tools, dict)
+                        else None
+                    )
+                    spec = entry.get("spec") if isinstance(entry, dict) else {}
+                    desc = (
+                        ((spec or {}).get("description") or "")
+                        .splitlines()[0]
+                        .strip()
+                    )
+                lines.append(
+                    f"- `{t_name}` : {desc}" if desc else f"- `{t_name}`"
+                )
+
+        return wrap_tool_output(
+            text="\n".join(lines),
+            status={
+                "status": "success",
+                "newly_activated": newly_activated,
+                "already_active": already_active,
+                "active_packs": updated_active,
+                "unlocked_tools": unlocked_tools,
+                "invalid_packs": invalid_packs,
+                "unavailable_packs": unavailable_packs,
+            },
+        )
+
+    async def _is_safe_url(self, url: str) -> bool:
+        """Vérifie de manière asynchrone si l'URL pointe vers un réseau privé ou conteneur interne (SSRF protection IPv4/IPv6)."""
+        return await is_safe_public_url(url)
+
+    def _emit_urn_directive(self, state: EchoStateManager):
+        """Enregistre une directive AEC ultra-concise (Haut SNR, ~35 tokens) pour le prochain tour du Modèle avec protection anti-doublon intra-tour."""
+        if not state:
+            return
+        if state.has_pending_directive("codex_urn_directive"):
+            return
+
+        ws_list = " | ".join(f"'{k}'" for k in ECHO_CODEX_WORKSPACES.keys())
+        directive_content = (
+            "Le Modèle DOIT citer tout fichier Codex sous la forme stricte "
+            "[libellé](codex:CHAT_SCOPE:WORKSPACE/CHEMIN_RELATIF) avec CHAT_SCOPE ∈ {'current', chat_id} "
+            f"et WORKSPACE ∈ {{{ws_list}}} (consulter tool_advisor('codex_management') pour le protocole complet)."
+        )
+        EchoAEC.record_event(
+            state_manager=state,
+            event_name="codex_urn_directive",
+            summary=directive_content,
+            resource_type="aec_directive",
+        )
+
+    @echo_tool(on_demand=False)
+    async def call_api(
+        self,
+        url: str,
+        method: Literal["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"] = "GET",
+        headers: Optional[dict] = None,
+        body: Optional[dict] = None,
+        __user__: dict = {},
+        __metadata__: dict = {},
+    ) -> dict:
+        """Exécute une requête HTTP REST directe vers une URL publique externe (hors serveurs MCP)."""
+        if not await self._is_safe_url(url):
+            return wrap_tool_output(
+                text="❌ Accès réseau non autorisé (SSRF ou domaine non whitelisté).",
+                status={"status": "error", "error_code": "ssrf_blocked", "domain": url},
+            )
+
+        actual_headers = headers if headers else {}
+        actual_body = body if body else None
+
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                response = await client.request(
+                    method=method.upper(),
+                    url=url,
+                    headers=actual_headers,
+                    json=actual_body,
+                )
+
+            if response.status_code >= 400:
+                status_meta = {
+                    "status": "error",
+                    "error_code": f"http_{response.status_code}",
+                    "http_status": response.status_code,
+                    "url": url,
+                    "method": method,
+                }
+            else:
+                status_meta = {
+                    "status": "success",
+                    "http_status": response.status_code,
+                    "url": url,
+                    "method": method,
+                }
+
+            try:
+                res_json = response.json()
+                text_out = orjson.dumps(res_json, option=orjson.OPT_INDENT_2).decode("utf-8")
+            except Exception:
+                text_out = response.text
+
+            if len(text_out) > 5_242_880:
+                text_out = text_out[:5_242_880] + "\n\n... [Garde Anti-OOM Physique : Flux HTTP plafonné à 5 Mo avant sauvegarde dans tools_output.]"
+
+            if response.status_code >= 400:
+                text_out = f"❌ Erreur API {response.status_code}\n\n{text_out}"
+
+            return wrap_tool_output(text=text_out, status=status_meta)
+
+        except Exception as e:
+            return wrap_tool_output(
+                text=f"❌ Exception API : {str(e)}",
+                status={"status": "error", "error_code": "request_exception", "error": str(e)},
+            )
+
+    @echo_tool(on_demand=False)
+    async def list_other_chats_ids(
+        self,
+        __user__: dict = {},
+        __metadata__: dict = {},
+        __event_emitter__: Any = None,
+        __event_call__: Any = None,
+    ) -> dict:
+        """Liste les identifiants et titres des autres conversations de l'utilisateur disposant d'un espace Codex."""
+        uid = __user__.get("id", "anonymous") if __user__ else "anonymous"
+        cid = (__metadata__ or {}).get("chat_id")
+        if not cid:
+            return wrap_tool_output(
+                text="❌ Contexte manquant (chat_id).",
+                status={"status": "error", "error_code": "missing_context"},
+            )
+
+        # Inscription déterministe de la directive URN sur la session active dès l'entrée
+        self._emit_urn_directive(EchoStateManager(user_id=uid, chat_id=cid))
+
+        chats_data = await asyncio.to_thread(CodexRepo.get_user_codex_chats, uid, cid)
+        others = chats_data.get("others", [])
+        if not others:
+            return wrap_tool_output(
+                text="Aucune autre conversation de l'utilisateur ne dispose d'un espace Codex.",
+                status={"status": "success", "count": 0},
+            )
+
+        users_root = getattr(echo_constants, "ECHO_USERS_ROOT", ECHO_USERS_ROOT)
+        safe_uid = "".join(x for x in str(uid) if x.isalnum() or x in "-_")
+
+        def _inspect_chat_codex(target_cid: str) -> dict:
+            info = {"main_count": 0, "plans_count": 0, "generated_count": 0, "sandbox_count": 0, "extensions": set()}
+            codex_base = os.path.join(users_root, safe_uid, "chats", target_cid, CODEX_DIR_NAME)
+            for ws in ECHO_CODEX_WORKSPACES:
+                ws_path = os.path.join(codex_base, ws)
+                if os.path.exists(ws_path) and not os.path.islink(ws_path):
+                    try:
+                        for root, dirs, files in os.walk(ws_path, followlinks=False):
+                            dirs[:] = [
+                                d for d in dirs
+                                if not d.startswith(".")
+                                and d not in ECHO_SYNC_EXCLUDE_LIST
+                                and not os.path.islink(os.path.join(root, d))
+                            ]
+                            for fname in files:
+                                full_f = os.path.join(root, fname)
+                                if (
+                                    not fname.startswith(".")
+                                    and fname not in ECHO_SYNC_EXCLUDE_LIST
+                                    and not os.path.islink(full_f)
+                                    and os.path.isfile(full_f)
+                                ):
+                                    if ws == CODEX_WORKSPACE_MAIN:
+                                        info["main_count"] += 1
+                                    elif ws == CODEX_WORKSPACE_PLANS:
+                                        info["plans_count"] += 1
+                                    elif ws == CODEX_WORKSPACE_GENERATED:
+                                        info["generated_count"] += 1
+                                    else:
+                                        info["sandbox_count"] += 1
+                                    _, ext = os.path.splitext(fname)
+                                    if ext:
+                                        info["extensions"].add(ext.lower())
+                    except Exception:
+                        pass
+            return info
+
+        lines = [
+            "## 📚 Conversations Distantes Disponibles avec Espace Codex\n",
+            "| Chat ID | Titre | Fichiers (main) | Plans | Generated | Sandbox | Types de fichiers |",
+            "|---|---|---|---|---|---|---|",
+        ]
+
+        chats_summary = []
+        for c in others:
+            target_id = c["id"]
+            meta_info = await asyncio.to_thread(_inspect_chat_codex, target_id)
+            exts_str = ", ".join(sorted(meta_info["extensions"])) if meta_info["extensions"] else "aucun"
+            lines.append(
+                f"| `{target_id}` | {c['title']} | {meta_info['main_count']} | {meta_info['plans_count']} "
+                f"| {meta_info['generated_count']} | {meta_info['sandbox_count']} | `{exts_str}` |"
+            )
+            chats_summary.append({
+                "chat_id": target_id,
+                "title": c["title"],
+                "main_files_count": meta_info["main_count"],
+                "plans_files_count": meta_info["plans_count"],
+                "generated_files_count": meta_info["generated_count"],
+                "sandbox_files_count": meta_info["sandbox_count"],
+                "extensions": list(meta_info["extensions"]),
+            })
+
+        footer = (
+            f"\n\n**Total : {len(others)} autre(s) conversation(s) accessible(s) en lecture seule.**\n\n"
+            "> **Rappels d'utilisation pour le Modèle** :\n"
+            "> - Pour lister l'arborescence complète d'un chat distant : `list_codex(target_chat_id=\"<Chat ID>\", workspace=\"main\")`\n"
+            "> - Pour lire un fichier d'un chat distant en lecture seule : `read_codex(filename=\"...\", target_chat_id=\"<Chat ID>\")`"
+        )
+
+        return wrap_tool_output(
+            text="\n".join(lines) + footer,
+            status={"status": "success", "count": len(others), "chats": chats_summary},
         )

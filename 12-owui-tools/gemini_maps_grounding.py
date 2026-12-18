@@ -3,16 +3,16 @@
 """
 title: ECHO Maps Grounding
 author: Wilfried BARNAVON
-version: 6.47.4.1
+version: 6.49.4.1
 description: Composant système interne : ECHO Maps Grounding.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='maps', @echo_tool(on_demand=True) et allègement docstring search_show_maps.
 # 6.47.4.1: Renommage en search_show_maps unifié 3 modes (lieux + groundingChunks, itinéraires OSRM + MapLibre + lien Google Maps, carte custom markers/polylines).
 # 6.37.0.1: Internationalisation echo_i18n des statuts et titre/lang EchoUI.map_viewer.
 # 6.33.1.1: Migration de search_maps vers ECHO_THINKING_FAST_UTILITY (get_generation_config et call_cascade).
 # 6.31.0.1: Normalisation error_code/warning dans wrap_tool_output de search_maps.
-# 5.233.0.1: Décoration @echo_tool sur search_places_and_routes et simplification des retours wrap_tool_output.
 
 import base64
 import re
@@ -50,6 +50,9 @@ class MapPolyline(BaseModel):
     label: Optional[str] = None
     color: Optional[str] = None
     dashed: bool = False
+
+
+ECHO_TOOL_PACK = "maps"
 
 
 class Tools:
@@ -188,7 +191,7 @@ class Tools:
         except Exception:
             return None
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def search_show_maps(
         self,
         query: Optional[str] = None,
@@ -206,7 +209,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None
     ) -> Union[dict, Tuple[Any, dict]]:
-        """Recherche géospatiale Google Maps Grounding (lieux, itinéraires origin->destination avec travel_mode) et affichage de cartes interactives (lieux, itinéraires OSRM, ou marqueurs/polylignes custom)."""
+        """Effectue une recherche géospatiale Google Maps (lieux, itinéraires) et affiche une carte interactive (OSRM, marqueurs ou polylignes)."""
         user_id = __user__.get("id", "system")
         chat_id = (__metadata__ or {}).get("chat_id")
         lang = echo_i18n.resolve_backend_lang(

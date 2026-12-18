@@ -1338,8 +1338,6 @@
   "echo.owui.agent_orchestration_tool.valves.KEY_SWITCH_THRESHOLD.title": "Umbral de cambio de clave",
   "echo.owui.agent_orchestration_tool.valves.MAX_RETRIES.description": "Número máximo de reintentos.",
   "echo.owui.agent_orchestration_tool.valves.MAX_RETRIES.title": "Reintentos máximos",
-  "echo.owui.api_client.description": "Componente interno del sistema que ejecuta peticiones HTTP/REST seguras y estructuradas hacia API externas.",
-  "echo.owui.api_client.name": "ECHO - Cliente API universal",
   "echo.owui.build_environment_domain.description": "Crea la estructura completa de directorios (archivos, RAG, Codex, etc.) y aplica el esquema declarativo SQLite v3 idempotente (identity.db, session.db) con prioridad 0.",
   "echo.owui.build_environment_domain.name": "ECHO - Inicialización de entorno",
   "echo.owui.code_executor_tool.description": "Componente interno del sistema para la ejecución aislada de código (Python, Node.js, Bash) y terminales locales o SSH.",

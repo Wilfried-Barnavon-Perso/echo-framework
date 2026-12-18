@@ -3,17 +3,16 @@
 """
 title: ECHO Memory & RAG Tool
 author: Wilfried BARNAVON
-version: 6.49.2.2
+version: 6.49.4.1
 description: ECHO Toolbox pour gestion RAG (Sessions & Codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='memory' et allègement docstrings/Field (<= 180 / <= 80 car.).
 # 6.49.2.2: Retour de status.results (memory_id, artifact_name, importance, score) dans search_meta_artifacts (modes semantic et chronological).
 # 6.49.2.1: Rend memory_id optionnel en création (auto-préfixage et génération via resolve_meta_memory_id, retour status.memory_id/created), obligatoire en modification/suppression (validate_meta_memory_id_prefixed) et rejet invalid_memory_id pré-embedding.
 # 6.46.0.1: Factorisation _StatusScope (clôture garantie done=True) et _resolve_lang, validation runtime META_ARTIFACT_NAMES et normalisation strip.
 # 6.45.3.1: Support des 3 registres META_ARTIFACT_LITERAL (dont writing_styles), memory_id déterministe via normalize_meta_memory_id/build_meta_artifact_point_id, ensure_meta_artifacts_collection, conservation des tags si tags=None et tri global par importance/date.
-# 6.43.14.1: Bascule des appels Qdrant sur get_internal_http_client() et remontée top-level des constantes echo_constants.
-# 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 
 from typing import Optional, Any, Literal
 from datetime import datetime, timezone
@@ -72,6 +71,9 @@ class _StatusScope:
             text = self._active_text
             self._active_text = None
             await self._events.status(text, done=True)
+
+
+ECHO_TOOL_PACK = "memory"
 
 
 class Tools:
@@ -190,32 +192,20 @@ class Tools:
     # ÉCRITURE : Mémoriser un fait explicitement
     # ==========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def update_meta_artifact(
         self,
         artifact_name: META_ARTIFACT_LITERAL = Field(
             ...,
-            description=(
-                "Registre cible exclusif : 'alignment_profile' (PACP : posture vers L'Utilisateur, psychologie, "
-                "objectifs stratégiques et connaissances durables sur L'Utilisateur), 'learning_hypotheses' "
-                "(PRAC : tactique technique Outils/Sous-Agents et calibrage d'efficience interne d'ECHO uniquement), "
-                "ou 'writing_styles' (PACP/Rédacteur : style d'écriture propre de L'Utilisateur par destinataire/cadre "
-                "avec marqueurs et courts extraits verbatim sans secrets, uniquement pour écrire en son nom)."
-            ),
+            description="Registre cible : alignment_profile, learning_hypotheses ou writing_styles.",
         ),
         memory_id: Optional[str] = Field(
             default=None,
-            description=(
-                "Optionnel en création (généré automatiquement avec le préfixe du registre : "
-                "'pref_*' pour alignment_profile, 'learn_*' pour learning_hypotheses, "
-                "'style_*' pour writing_styles ; un slug nu est préfixé automatiquement). "
-                "OBLIGATOIRE en modification/promotion : réutiliser le memory_id exact préfixé "
-                "(obtenu via search_meta_artifacts ou update_meta_artifact) sans doublon."
-            ),
+            description="Optionnel en création ; memory_id préfixé exact obligatoire en mise à jour.",
         ),
         fact: str = Field(
             ...,
-            description="Énoncé autonome et dense à mémoriser (pour writing_styles : Cible/Cadre + Marqueurs + courts extraits verbatim).",
+            description="Énoncé autonome et dense à mémoriser dans le Méta-Artéfact.",
         ),
         importance: Literal["1", "2", "3", "4", "5"] = Field(
             ...,
@@ -223,13 +213,13 @@ class Tools:
         ),
         tags: Optional[list[str]] = Field(
             default=None,
-            description="Liste optionnelle de 1 à 5 mots-clés courts (préservée si omise lors d'une mise à jour).",
+            description="Liste optionnelle de 1 à 5 mots-clés (préservée si omise).",
         ),
         __user__: Optional[dict] = None,
         __metadata__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None,
     ) -> dict:
-        """Consigne (création avec `memory_id` auto-généré si omis) ou met à jour (via son `memory_id` préfixé existant) un fait dans un Méta-Artéfact (`alignment_profile`, `learning_hypotheses` ou `writing_styles`) et retourne son `memory_id`."""
+        """Crée ou met à jour un fait dans un Méta-Artéfact (`alignment_profile`, `learning_hypotheses` ou `writing_styles`) et retourne son `memory_id`."""
         events = EchoEvents(__event_emitter__)
         if not __user__ or not __user__.get("id") or not __metadata__:
             return wrap_tool_output(
@@ -368,16 +358,16 @@ class Tools:
     # LECTURE : Recherche sémantique
     # ==========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def search_meta_artifacts(
         self,
         query: Optional[str] = Field(
             default=None,
-            description="Requête sémantique ciblée ; omettre pour une lecture globale ordonnée par importance et date.",
+            description="Requête sémantique (omettre pour une lecture globale par importance).",
         ),
         artifact_name: Optional[META_ARTIFACT_LITERAL] = Field(
             default=None,
-            description="Filtre de registre ('alignment_profile', 'learning_hypotheses', 'writing_styles') ; None pour consulter les 3.",
+            description="Filtre de registre cible (None pour consulter les 3 registres).",
         ),
         limit: int = 20,
         start_date: str = "",
@@ -589,16 +579,12 @@ class Tools:
     # SUPPRESSION : Oublier un souvenir
     # ==========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def delete_meta_artifact_item(
         self,
         memory_id: str = Field(
             ...,
-            description=(
-                "OBLIGATOIRE. Identifiant exact préfixé du souvenir à supprimer "
-                "(pref_*, learn_* ou style_*, obtenu via search_meta_artifacts "
-                "ou update_meta_artifact)."
-            ),
+            description="OBLIGATOIRE : identifiant exact préfixé (pref_*, learn_* ou style_*).",
         ),
         __user__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None,
@@ -664,7 +650,7 @@ class Tools:
     # MÉMOIRE VECTORISÉE DE SESSION : Écriture + Lecture documentaire sur la session
     # ==========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def save_session_context(
         self,
         text: str,
@@ -717,7 +703,7 @@ class Tools:
                     status={"status": "error", "error_code": "internal_error"},
                 )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def delete_session_context_source(
         self,
         source_id: str,
@@ -803,7 +789,7 @@ class Tools:
                     status={"status": "error", "error_code": "internal_error"},
                 )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def search_sessions_context(
         self,
         mode: Literal["inventory", "chronological", "semantic"],
@@ -822,7 +808,7 @@ class Tools:
         __event_emitter__: Optional[Any] = None,
         __event_call__: Optional[Any] = None
     ) -> dict:
-        """Interroge la mémoire vectorielle de session (`global_search=False`) ou inter-sessions (`True`) selon `mode` : `inventory` (liste les `source_id`, leur nombre de fragments et leurs dates début/fin), `chronological` (lit les extraits par date `newest_first`/`oldest_first`), ou `semantic` (recherche par sens avec `query`, selon un palier `certainty_level` ou un seuil `cosine_threshold` si `certainty_level="COSINE"`)."""
+        """Interroge la mémoire vectorielle de session ou inter-sessions en mode inventaire, chronologique ou sémantique."""
         events = EchoEvents(__event_emitter__, __event_call__)
         if not __user__ or not __user__.get("id") or not __metadata__:
             return wrap_tool_output(

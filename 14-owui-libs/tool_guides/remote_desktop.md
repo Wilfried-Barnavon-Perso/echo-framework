@@ -1,11 +1,16 @@
 ---
 domain_id: remote_desktop
-version: 6.46.2.1
-updated_at: 2026-12-14
+version: 6.49.4.1
+updated_at: 2026-12-18
 name: Bureau Distant Souverain Windows (Observation & Pilotage)
 description: Supervision visuelle/audio et pilotage d'un poste Windows appairé via list_desktop_devices, open_desktop_ui, observe_desktop et delegate_desktop_agent.
 tools: [list_desktop_devices, open_desktop_ui, observe_desktop, delegate_desktop_agent]
 keywords: [desktop, bureau, distant, remote, pc, windows, ecran, screen, souris, clavier, cliquer, observer, controler, audio, video, wasapi, fmp4]
+quickstarts:
+  list_desktop_devices: list_desktop_devices() — PC Windows distants appairés et modes actifs.
+  observe_desktop: observe_desktop(device_id, query=None, ...) — observation ponctuelle audio/vidéo.
+  open_desktop_ui: open_desktop_ui(device_id=None) — ouvre l'onglet Bureau distant.
+  delegate_desktop_agent: delegate_desktop_agent(device_id, objective, ...) — sous-agent pilotage/observation bureau.
 ---
 
 # MANUEL OPÉRATIONNEL : BUREAU DISTANT SOUVERAIN (`remote_desktop`)

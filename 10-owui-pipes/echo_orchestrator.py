@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.43.11.1
+version: 6.49.4.1
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Filtrage dynamique des outils par Tool Packs actifs (parse_active_tool_packs, filter_tools_by_active_packs).
 # 6.43.11.1: Purge d'état StreamProcessor.reset(), anti-outils fantômes sur retour anticipé et transmission is_committed.
 # 6.43.8.1: Factorisation StreamProcessor.consume()/reset() avec callback on_retry sur EchoGeminiClient.stream().
 # 6.43.5.1: Mise à jour du descriptif Pipe.UserValves.API_PRIORITY pour exposer le mode par défaut AUTO.
 # 6.39.5.1: Garde multipart dans prepare_context lors de l'injection de sys_events_to_inject (préservation des parts image_url en liste).
-# 6.38.1.1: Exposition de thinking="boost" sur cible boostable depuis MODEL_ZEPHYR (target_model requis) et retour canonique boost_at_max.
 
 
 # ==============================================================================
@@ -50,6 +50,8 @@ from echo_core import (
     attach_thought_signature,
     load_assembled_system_prompt,
     EchoCompactionEngine,
+    parse_active_tool_packs,
+    filter_tools_by_active_packs,
 )
 from echo_gemini_client import EchoGeminiClient, describe_empty_llm_response
 from echo_http import FatalAPIError
@@ -69,6 +71,7 @@ from echo_constants import (
     ECHO_CHANNEL_THINKING_LEVEL, ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
     API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_LITERAL, API_SERVICE_TIER_SETTING_KEY,
     ECHO_COGNITIVE_TOOL_NAME,
+    ECHO_ACTIVE_TOOL_PACKS_SETTING_KEY,
 )
 from echo_auth import EchoAuth
 from echo_paths import resolve_upload_file_path
@@ -1528,8 +1531,33 @@ class Pipe:
                     "generationConfig": gen_config
                 }
 
-                raw_tools = filter_tools_for_channel(body.get("tools"), chan_ctx) if chan_ctx else body.get("tools")
-                tools = convert_owui_tools(raw_tools, model_policy)
+                _tools_dict_for_packs = (
+                    __tools__
+                    if isinstance(__tools__, dict) and __tools__
+                    else (_TOOLS_CACHE.get(chat_id) if chat_id else None)
+                )
+                _raw_active_packs = (
+                    orch.user_data_manager.get_session_setting(
+                        ECHO_ACTIVE_TOOL_PACKS_SETTING_KEY
+                    )
+                    if getattr(orch, "user_data_manager", None)
+                    else None
+                )
+                _active_packs = parse_active_tool_packs(_raw_active_packs)
+                raw_tools = (
+                    filter_tools_for_channel(body.get("tools"), chan_ctx)
+                    if chan_ctx
+                    else body.get("tools")
+                )
+                raw_tools = filter_tools_by_active_packs(
+                    raw_tools, _tools_dict_for_packs, _active_packs
+                )
+                tools = convert_owui_tools(
+                    raw_tools,
+                    model_policy,
+                    tools_dict=_tools_dict_for_packs,
+                    active_packs=_active_packs,
+                )
 
                 # --- [NOUVEAU] INJECTION OUTIL CHANGEMENT COGNITIF (BIDIRECTIONNEL + BOOST THINKING) ---
                 target_identity = get_model_identity(target_model)

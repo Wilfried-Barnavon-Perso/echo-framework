@@ -3,16 +3,16 @@
 """
 title: ECHO Identity Vault Tool
 author: ECHO
-version: 6.43.14.1
+version: 6.49.4.1
 description: Outil permettant à l'Agent de gérer le Identity Vault (ajout/suppression de serveurs distants ou N8N).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='vault' et activation à la demande @echo_tool(on_demand=True).
 # 6.43.14.1: Bascule de /schemas sur get_internal_http_client() et suppression de l'import local httpx.
 # 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 # 6.37.0.1: Internationalisation echo_i18n des confirmations events.confirm.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 3 outils du Coffre.
-# 6.26.7.1: Annonce academic Open Data dans catalogue, message list_identities(academic) et masquage KV_SECRET_FIELD_IDS.  # noqa: E501
 import sys
 import json
 from typing import Any, Dict, List, Literal
@@ -38,6 +38,9 @@ class IdentityServicesCatalogOutput(BaseModel):
     services_avec_identites_configurees: List[str]
 
 
+ECHO_TOOL_PACK = "vault"
+
+
 class Tools:
     class Valves(BaseModel):
         pass
@@ -48,7 +51,7 @@ class Tools:
     def _init_vault(self, user_id: str) -> EchoStateManager:
         return EchoStateManager(user_id=user_id)
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def list_identities_services(
         self,
         category_filter: Literal["all", "mcp_native", "mcp_resident", "mcp_ephemeral", "mcp_remote", "orchestration", "uncategorized"] = "all",
@@ -125,7 +128,7 @@ class Tools:
             status={"status": "success", "category_filter": category_filter, **catalog_dict},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def list_identities(self, service: str, __user__: dict = None) -> dict:
         """Liste les comptes et identifiants configurés pour un service spécifique de l'Identity Vault."""
         if not __user__:
@@ -173,7 +176,7 @@ class Tools:
             status={"status": "success", "service": service},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def manage_identity(
         self,
         action: str,

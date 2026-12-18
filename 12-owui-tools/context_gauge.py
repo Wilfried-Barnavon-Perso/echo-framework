@@ -3,17 +3,16 @@
 """
 title: ECHO Context Gauge
 author: Wilfried BARNAVON
-version: 6.31.0.1
+version: 6.49.4.1
 description: Composant système interne : ECHO Context Gauge.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='gauge' et alignement @echo_tool(on_demand=False).
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict), statut warning/missing_db et error_code dans get_context_load.
 # 5.235.5.1: Suppression du repli identity.db et lecture exclusive des stats de contexte dans session.db.
 # 5.233.0.1: Décoration @echo_tool sur get_context_load et simplification des retours wrap_tool_output.
 # 5.229.0.0: Compression radicale des docstrings (externalisation vers tool_guides).
-# 5.226.18.0: Alignement sur le versioning global ECHO.
-# 3.6: Alignement sur la nomenclature cognitive (MODEL_PROMETHEUS).
 
 from pydantic import BaseModel, Field
 import os
@@ -28,6 +27,9 @@ from echo_constants import CONTEXT_LOAD_WARNING_THRESHOLD, CONTEXT_LOAD_CRITICAL
 from echo_state_manager import EchoStateManager
 from echo_paths import get_echo_session_path
 
+ECHO_TOOL_PACK = "gauge"
+
+
 class Tools:
     class Valves(BaseModel):
         context_limit: int = Field(
@@ -38,7 +40,7 @@ class Tools:
     def __init__(self):
         self.valves = self.Valves()
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     def get_context_load(
         self, 
         __messages__: list, 

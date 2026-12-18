@@ -3,16 +3,16 @@
 """
 title: ECHO Codex Editor
 author: Wilfried BARNAVON
-version: 6.40.1.1
+version: 6.49.4.1
 description: Permet au modèle de manipuler un espace virtuel (Codex) avec versioning Git invisible et accès natif à Python/Bash sécurisés.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='codex', transfert de list_other_chats_ids vers generalist_tools.py et allègement docstrings.
 # 6.40.1.1: Mise à jour du message d'espace plans lecture seule vers manage_tasks.
 # 6.37.0.1: Internationalisation echo_i18n des statuts Codex.
 # 6.33.1.1: Migration de summarize_codex vers ECHO_THINKING_TOOL_SPECIALIST (get_generation_config et call_cascade).
 # 6.33.0.1: Extension multi-chat de transfer_codex (source_chat_id, contrôle IDOR, verrou ordonné) et matrice hors plans/browserviews.
-# 6.31.0.1: Généralisation wrap_tool_output et error_code normalisés sur les 14 outils Codex.
 
 # ECHO CONFIG NAME : ECHO Codex
 
@@ -78,6 +78,9 @@ from echo_codex_git import (
     transfer_codex_entries,
 )
 from echo_paths import get_codex_lock, get_echo_session_path, scope_subagent_sandbox_path
+
+
+ECHO_TOOL_PACK = "codex"
 
 
 class Tools:
@@ -273,7 +276,7 @@ class Tools:
         """Vérifie si l'espace de travail accepte les écritures via les outils génériques Codex."""
         if not is_codex_workspace_generic_writable(workspace):
             hint = (
-                "Le Modèle DOIT utiliser les outils dédiés `build_plan`, `update_plan`, `manage_tasks`, `process_plan`, `close_plan` ou `delete_plan`."
+                "Le Modèle DOIT utiliser les outils dédiés `manage_plan` et `manage_tasks`."
                 if workspace == CODEX_WORKSPACE_PLANS
                 else "Le Modèle DOIT utiliser l'outil dédié `generate_image`."
             )
@@ -287,7 +290,7 @@ class Tools:
     # ÉCRITURE
     # =========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def create_codex(
         self,
         filename: str,
@@ -397,7 +400,7 @@ class Tools:
             }
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def edit_codex(
         self,
         filename: str,
@@ -526,7 +529,7 @@ class Tools:
                     text=(
                         f"❌ Action refusée : Le contenu textuel net de `{safe_file}` ({len(masked_content)} caractères) "
                         f"dépasse le plafond d'édition assistée ({ECHO_CODEX_ASSISTED_EDIT_MAX_CHARS} caractères). "
-                        "Le Modèle DOIT effectuer la modification par script Python via `code_executor` dans `workspace='sandbox'` "
+                        "Le Modèle DOIT effectuer la modification par script Python via `manage_sandbox` dans `workspace='sandbox'` "
                         "(après `transfer_codex` si nécessaire) puis promouvoir le résultat."
                     ),
                     status={
@@ -712,7 +715,7 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def delete_codex(
         self,
         filename: str,
@@ -813,7 +816,7 @@ class Tools:
     # LECTURE
     # =========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def read_codex(
         self,
         filename: str,
@@ -827,7 +830,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Lit le contenu d'un fichier du Codex (optionnel: plage de lignes, commit_hash, ou target_chat_id en lecture seule). Les flux binaires sont interceptés sans transmission de données brutes."""
+        """Lit le contenu d'un fichier du Codex (plage de lignes, commit_hash ou target_chat_id en lecture seule ; flux binaires interceptés)."""
         ctx, err = await self._resolve_and_verify_file(
             filename, workspace, target_chat_id, commit_hash, __user__, __metadata__, start_line, end_line
         )
@@ -932,7 +935,7 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def restore_codex(
         self,
         filename: str,
@@ -1031,7 +1034,7 @@ class Tools:
             }
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def search_codex(
         self,
         query: str,
@@ -1111,7 +1114,7 @@ class Tools:
                 status={"status": "success", "mode": "spatial_grep", "query": query, "files_matched_count": len(all_results), "total_matches": total_matches_count, "commit": commit_hash or "HEAD"}
             )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def summarize_codex(
         self,
         filename: str,
@@ -1141,7 +1144,7 @@ class Tools:
             mime = result.get("mime", "application/octet-stream")
             size_bytes = result.get("size_bytes", 0)
             return wrap_tool_output(
-                text=f"⚠️ **{filename}** : Fichier binaire ({mime}, {size_bytes} octets). La synthèse textuelle via `summarize_codex` est non applicable. Le Modèle DOIT utiliser `read_multimedia_file` (si image/audio/vidéo) ou un script dédié via `code_executor`.",
+                text=f"⚠️ **{filename}** : Fichier binaire ({mime}, {size_bytes} octets). La synthèse textuelle via `summarize_codex` est non applicable. Le Modèle DOIT utiliser `consult_multimedia_file` (si image/audio/vidéo) ou un script dédié via `manage_sandbox`.",
                 status={
                     "status": "warning",
                     "error_code": "binary_summary_not_supported",
@@ -1230,112 +1233,7 @@ class Tools:
             },
         )
 
-    @echo_tool
-    async def list_other_chats_ids(
-        self,
-        __user__: dict = {},
-        __metadata__: dict = {},
-        __event_emitter__: Any = None,
-        __event_call__: Any = None,
-    ) -> dict:
-        """Liste les identifiants et titres des autres conversations de l'utilisateur disposant d'un espace Codex."""
-        uid = __user__.get("id", "anonymous") if __user__ else "anonymous"
-        cid = (__metadata__ or {}).get("chat_id")
-        if not cid:
-            return wrap_tool_output(
-                text="❌ Contexte manquant (chat_id).",
-                status={"status": "error", "error_code": "missing_context"},
-            )
-
-        # Inscription déterministe de la directive URN sur la session active dès l'entrée
-        self._emit_urn_directive(EchoStateManager(user_id=uid, chat_id=cid))
-
-        chats_data = await asyncio.to_thread(CodexRepo.get_user_codex_chats, uid, cid)
-        others = chats_data.get("others", [])
-        if not others:
-            return wrap_tool_output(
-                text="Aucune autre conversation de l'utilisateur ne dispose d'un espace Codex.",
-                status={"status": "success", "count": 0}
-            )
-
-        users_root = getattr(echo_constants, "ECHO_USERS_ROOT", ECHO_USERS_ROOT)
-        safe_uid = "".join(x for x in str(uid) if x.isalnum() or x in "-_")
-
-        def _inspect_chat_codex(target_cid: str) -> dict:
-            info = {"main_count": 0, "plans_count": 0, "generated_count": 0, "sandbox_count": 0, "extensions": set()}
-            codex_base = os.path.join(users_root, safe_uid, "chats", target_cid, CODEX_DIR_NAME)
-            for ws in ECHO_CODEX_WORKSPACES:
-                ws_path = os.path.join(codex_base, ws)
-                if os.path.exists(ws_path) and not os.path.islink(ws_path):
-                    try:
-                        for root, dirs, files in os.walk(ws_path, followlinks=False):
-                            dirs[:] = [
-                                d for d in dirs
-                                if not d.startswith(".")
-                                and d not in ECHO_SYNC_EXCLUDE_LIST
-                                and not os.path.islink(os.path.join(root, d))
-                            ]
-                            for fname in files:
-                                full_f = os.path.join(root, fname)
-                                if (
-                                    not fname.startswith(".")
-                                    and fname not in ECHO_SYNC_EXCLUDE_LIST
-                                    and not os.path.islink(full_f)
-                                    and os.path.isfile(full_f)
-                                ):
-                                    if ws == CODEX_WORKSPACE_MAIN:
-                                        info["main_count"] += 1
-                                    elif ws == CODEX_WORKSPACE_PLANS:
-                                        info["plans_count"] += 1
-                                    elif ws == CODEX_WORKSPACE_GENERATED:
-                                        info["generated_count"] += 1
-                                    else:
-                                        info["sandbox_count"] += 1
-                                    _, ext = os.path.splitext(fname)
-                                    if ext:
-                                        info["extensions"].add(ext.lower())
-                    except Exception:
-                        pass
-            return info
-
-        lines = [
-            "## 📚 Conversations Distantes Disponibles avec Espace Codex\n",
-            "| Chat ID | Titre | Fichiers (main) | Plans | Generated | Sandbox | Types de fichiers |",
-            "|---|---|---|---|---|---|---|"
-        ]
-
-        chats_summary = []
-        for c in others:
-            target_id = c["id"]
-            meta_info = await asyncio.to_thread(_inspect_chat_codex, target_id)
-            exts_str = ", ".join(sorted(meta_info["extensions"])) if meta_info["extensions"] else "aucun"
-            lines.append(
-                f"| `{target_id}` | {c['title']} | {meta_info['main_count']} | {meta_info['plans_count']} "
-                f"| {meta_info['generated_count']} | {meta_info['sandbox_count']} | `{exts_str}` |"
-            )
-            chats_summary.append({
-                "chat_id": target_id,
-                "title": c["title"],
-                "main_files_count": meta_info["main_count"],
-                "plans_files_count": meta_info["plans_count"],
-                "generated_files_count": meta_info["generated_count"],
-                "sandbox_files_count": meta_info["sandbox_count"],
-                "extensions": list(meta_info["extensions"])
-            })
-
-        footer = (
-            f"\n\n**Total : {len(others)} autre(s) conversation(s) accessible(s) en lecture seule.**\n\n"
-            "> **Rappels d'utilisation pour le Modèle** :\n"
-            "> - Pour lister l'arborescence complète d'un chat distant : `list_codex(target_chat_id=\"<Chat ID>\", workspace=\"main\")`\n"
-            "> - Pour lire un fichier d'un chat distant en lecture seule : `read_codex(filename=\"...\", target_chat_id=\"<Chat ID>\")`"
-        )
-
-        return wrap_tool_output(
-            text="\n".join(lines) + footer,
-            status={"status": "success", "count": len(others), "chats": chats_summary}
-        )
-
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def list_codex(
         self,
         workspace: CODEX_WORKSPACE_LITERAL = CODEX_DEFAULT_WORKSPACE,
@@ -1452,7 +1350,7 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def history_codex(
         self,
         filename: Optional[str] = None,
@@ -1491,7 +1389,7 @@ class Tools:
             status={"status": "success", "filename": filename, "workspace": workspace, "commits_count": len(log), "limit": limit}
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def open_codex_ui(
         self,
         filename: str,
@@ -1505,7 +1403,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Ouvre le HUD Codex dans l'interface de l'Utilisateur pour inspecter, éditer ou prévisualiser statiquement un fichier (Monaco Editor / aperçu passif) du chat courant ou d'un chat distant (`target_chat_id`)."""
+        """Ouvre le HUD Codex dans l'interface Utilisateur pour inspecter ou éditer un fichier du chat courant ou d'un chat distant."""
         events = EchoEvents(__event_emitter__, __event_call__)
 
         # Support défensif : inversion workspace / commit_hash si appelé positionnellement ("file.py", "sandbox")
@@ -1571,7 +1469,7 @@ class Tools:
             }
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def create_codex_directory(
         self,
         path: str,
@@ -1624,7 +1522,7 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def move_codex(
         self,
         source_path: str,
@@ -1750,7 +1648,7 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def transfer_codex(
         self,
         source_path: str,
@@ -1766,8 +1664,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Copie ou déplace un fichier ou dossier vers `main` ou `sandbox` depuis `main`/`generated`/`sandbox`/`files`
-        (local ou autre conversation via `source_chat_id` en lecture seule)."""
+        """Copie ou déplace un fichier ou dossier vers `main` ou `sandbox` depuis un workspace local ou d'un autre chat."""
         events = EchoEvents(__event_emitter__, __event_call__)
         uid = __user__.get("id", "anonymous") if __user__ else "anonymous"
         cid = (__metadata__ or {}).get("chat_id")

@@ -3,16 +3,16 @@
 """
 title: ECHO Visual Engine
 author: Wilfried BARNAVON
-version: 6.48.0.1
+version: 6.49.4.1
 description: Composant système interne : ECHO Visual Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='visual', @echo_tool(on_demand=True) et allègement docstring generate_rich_visualization.
 # 6.48.0.1: Adoption du Protocole de Communication Interne (PCI) dans le rapport de génération d'image (pci_report).
 # 6.47.4.1: Suppression de leaflet (8 moteurs), retry 3 paliers (verrouillage essai 2 + protection PRAF bio/chem) et statut outil honnête sur REJECTED (visual_quality_rejected / warning).
 # 6.47.2.1: Suppression du moteur wavedrom dans generate_rich_visualization (passage de 10 à 9 moteurs).
 # 6.46.6.1: Ajout du moteur html et rationalisation à 10 moteurs dans generate_rich_visualization ; sécurisation de _extract_fenced_block face aux triples backticks internes.
-# 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 # MOTEURS INTÉGRÉS ET DATAFLOWS :
 # - html : Widget/schéma/simulateur interactif HTML5/CSS/SVG/Canvas/JS autonome hors ligne
 # - echarts (v5 + echarts-gl v2) : JSON ECharts strict (2D & 3D WebGL)
@@ -76,6 +76,8 @@ from echo_prompts import (
     SYS_VISUAL_IMAGE_CRITIC,
 )
 
+
+ECHO_TOOL_PACK = "visual"
 
 
 class Tools:
@@ -174,7 +176,7 @@ class Tools:
         "short_name": short_name,
     }
 
-  @echo_tool
+  @echo_tool(on_demand=True)
   async def generate_rich_visualization(
     self,
     intention: str,
@@ -186,7 +188,7 @@ class Tools:
     __event_emitter__: Any = None,
     __event_call__: Any = None
   ) -> Union[dict, Tuple[HTMLResponse, dict]]:
-    """Génère une visualisation interactive (html=HTML/CSS/SVG/Canvas/JS interactif autonome, echarts 2D/3D-GL, science=Plotly 2D/3D, mermaid, markmap, bio=3Dmol PDB/CID, chem=SMILES 2D, svg ; laisser moteur=None en cas de doute)."""
+    """Génère une visualisation interactive (HTML/CSS/JS, ECharts, Plotly, Mermaid, Markmap, 3Dmol, SMILES ou SVG ; `moteur=None` par défaut)."""
     events = EchoEvents(__event_emitter__, __event_call__)
     user_id = __user__.get("id", "system") if __user__ else "system"
     chat_id = __metadata__.get("chat_id") if __metadata__ else None
@@ -609,7 +611,7 @@ class Tools:
       })
     return user_parts, targets, None
 
-  @echo_tool
+  @echo_tool(on_demand=True)
   async def generate_image(
     self,
     prompt: str,
@@ -1051,7 +1053,7 @@ class Tools:
       img_meta["status"] = final_img_status
       save_subagent_meta(state_mgr, sid, img_meta)
 
-  @echo_tool
+  @echo_tool(on_demand=True)
   async def close_image_session(
     self,
     sub_sid: str,

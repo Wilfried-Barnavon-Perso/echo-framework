@@ -1,11 +1,15 @@
 ---
 domain_id: agent_orchestration
-version: 6.48.0.1
-updated_at: 2026-12-16
+version: 6.49.4.1
+updated_at: 2026-12-18
 name: Orchestration Multi-Agents, Sous-Agents Autonomes, Data Broker & Skills
 description: Délégation par tranches supervisées (delegate_to_agent), pilotage unifié (control_subagents), Table Ronde Delphi (consult_council), Phalange Multi-Niveaux (consult_phalanx), Data Broker, gestion des Skills et routage cognitif.
-tools: [delegate_to_agent, control_subagents, consult_council, consult_phalanx, forge_skill, list_skills, read_skill, search_skill, delete_user_skill, ask_data_broker]
+tools: [delegate_to_agent, control_subagents, consult_council, consult_phalanx, manage_skills, ask_data_broker]
 keywords: [agent, sous-agent, subagent, delegation, slice, tranche, checkpoint, council, roundtable, table_ronde, delphi, phalanx, phalange, cohort_id, cohorte, allowed_tools, stratege, strategist, capitaine, captain, hoplite, handoff, skill, data_broker, sub_sid, parallele, parallel, steer, resume, suspend, kill, summarize, cascade, repli, fallback, clamping, block_reason, filter, filtre, model_zephyr, model_apollo, model_prometheus, model_athena, target_model_key, adapt_cognition, thinking_level, xhigh, thinking_policy, cognitive_routing]
+quickstarts:
+  consult_council: consult_council(participants=['skill_1','skill_2'], question='...') — conseil Delphi multi-tours.
+  consult_phalanx: consult_phalanx(objective='...', strategist_model='MODEL_PROMETHEUS:medium') — mission hiérarchique multi-fronts.
+  ask_data_broker: ask_data_broker(query='...', source_hints='...') — collecte multi-sources MCP/Web.
 ---
 
 # MANUEL OPÉRATIONNEL : ORCHESTRATION MULTI-AGENTS & SKILLS (`agent_orchestration`)
@@ -50,17 +54,17 @@ keywords: [agent, sous-agent, subagent, delegation, slice, tranche, checkpoint, 
 
 ---
 
-## 2. GOUVERNANCE DES COMPÉTENCES (`SKILLS`)
+## 2. GOUVERNANCE DES COMPÉTENCES (`SKILLS` — `manage_skills`)
 Les **Skills** définissent l'expertise métier et la méthodologie d'un Sous-Agent (REQUIS pour chaque participant de `consult_council` ; optionnel pour `delegate_to_agent` et les membres d'une Phalange `consult_phalanx`).
 - **Séquence Impérative avant Délégation** :
-  1. Le Modèle DOIT appeler `search_skill(need_description="...")` (top 3 des `skill_id` par pertinence sémantique) ou `list_skills()` (catalogue complet).
-  2. Pour inspecter les directives d'un Skill existant (ou avant toute mise à jour afin de ne rien écraser involontairement) : `read_skill(skill_id)`.
-  3. **Création ou mise à jour (`forge_skill`)** : Si aucune expertise existante ne couvre le besoin (ou si un Skill doit être enrichi), Le Modèle DOIT appeler `forge_skill(skill_id, name, description, instructions, require_web_grounding=False)` :
+  1. Le Modèle DOIT appeler `manage_skills(action="search", need_description="...")` (top 3 des `skill_id` par pertinence sémantique) ou `manage_skills(action="list")` (catalogue complet).
+  2. Pour inspecter les directives d'un Skill existant (ou avant toute mise à jour afin de ne rien écraser involontairement) : `manage_skills(action="read", skill_id="...")`.
+  3. **Création ou mise à jour (`action="forge"`)** : Si aucune expertise existante ne couvre le besoin (ou si un Skill doit être enrichi), Le Modèle DOIT appeler `manage_skills(action="forge", skill_id=..., name=..., description=..., instructions=..., require_web_grounding=False)` :
      - `skill_id` : Identifiant en `snake_case` (ex: `"expert_sec_cloud"`). Un `skill_id` déjà existant est intégralement remplacé.
-     - `name` & `description` : Chacun sur **une seule ligne** ; `description` doit cibler clairement le domaine et les cas d'usage pour rester détectable par `search_skill`.
+     - `name` & `description` : Chacun sur **une seule ligne** ; `description` doit cibler clairement le domaine et les cas d'usage pour rester détectable par `manage_skills(action="search")`.
      - `instructions` : Prompt système complet rédigé selon le protocole **PCI** (impersonnel, formalisme libre univoque à haut ratio signal/bruit, déterminisme modal), **sans en-tête YAML (`---`)**.
      - `require_web_grounding=True` : Oblige Le Sous-Agent à vérifier l'état de l'art récent sur le Web avant toute réponse ou action.
-- `delete_user_skill(skill_id, timeout_seconds=300)` : Supprime un Skill de L'Utilisateur après confirmation via modale interactive (`timeout_seconds` borné dans `[10, 600]`, défaut `300s` ; **ABSOLUMENT INTERDIT depuis un Sous-Agent headless ET en automatisation planifiée**).
+- `manage_skills(action="delete", skill_id="...", timeout_seconds=300)` : Supprime un Skill de L'Utilisateur après confirmation via modale interactive (`timeout_seconds` borné dans `[10, 600]`, défaut `300s` ; **ABSOLUMENT INTERDIT depuis un Sous-Agent headless ET en automatisation planifiée**).
 
 ---
 
@@ -108,7 +112,7 @@ Outil unique gouvernant le cycle de vie de tous les Sous-Agents unitaires (`sub_
 ### 3.3 Table Ronde Delphi (`consult_council`)
 - **Contrainte d'environnement** : Réservé exclusivement à l'Orchestrateur principal.
 - `question` : Problématique exacte soumise à la délibération du conseil.
-- `participants` : Liste de `skill_id` existants (`List[str]`, maximum `7`, avec `len(participants) * multiplier >= 2`). Tous les `skill_id` DOIVENT exister (sinon Le Modèle DOIT appeler `forge_skill` au préalable).
+- `participants` : Liste de `skill_id` existants (`List[str]`, maximum `7`, avec `len(participants) * multiplier >= 2`). Tous les `skill_id` DOIVENT exister (sinon Le Modèle DOIT appeler `manage_skills(action="forge", ...)` au préalable).
 - `council_id: str` (**REQUIS**) : Identifiant choisi pour le conseil (ex: `"arch_review"`).
 - `target_model` & `synthesis_model` : Modèles respectifs des participants (`MODEL_*:level`, défaut `"MODEL_PROMETHEUS:medium"`) et du synthétiseur (modèle pur, défaut `"MODEL_PROMETHEUS"`, synthèse exécutée en `high`). Le Modèle DOIT sélectionner au minimum `synthesis_model="MODEL_APOLLO"` lorsque les participants utilisent `MODEL_ZEPHYR`.
 - `multiplier` : Facteur multiplicateur par `skill_id` (entier `1` à `5`, défaut `1`), permettant d'instancier plusieurs experts de même spécialité pour se contredire entre eux.
@@ -132,7 +136,7 @@ Outil unique gouvernant le cycle de vie de tous les Sous-Agents unitaires (`sub_
   - `close_on_finish` : `False` par défaut.
 - **Coopération latérale, Relais `handoff` & Isolation Sandbox** :
   - Les membres d'une Phalange peuvent consulter leurs pairs (`status`, `collect`), injecter des directives (`steer`) et passer le relais horizontal entre pairs via `control_subagents(action="handoff", target_ids=[peer_sid], handoff=HandoffSpec(acquis=..., ressources=[...], mission=...))` (plafond de **4 relais** par Phalange).
-  - Chaque sous-agent dispose d'une **isolation paresseuse** en écriture dans `sandbox/<sub_sid>/` (résolu automatiquement par les outils Codex et Sandbox) et **PEUT** lire ou exécuter directement les fichiers d'un pair dans `workspace="sandbox"` via `<peer_sid>/<fichier>` (et `/sandbox/<peer_sid>/<fichier>` dans `code_executor`). L'usage de `codex/main` comme SAS de transit temporaire entre unités est **ABSOLUMENT INTERDIT**.
+  - Chaque sous-agent dispose d'une **isolation paresseuse** en écriture dans `sandbox/<sub_sid>/` (résolu automatiquement par les outils Codex et Sandbox) et **PEUT** lire ou exécuter directement les fichiers d'un pair dans `workspace="sandbox"` via `<peer_sid>/<fichier>` (et `/sandbox/<peer_sid>/<fichier>` dans `manage_sandbox`). L'usage de `codex/main` comme SAS de transit temporaire entre unités est **ABSOLUMENT INTERDIT**.
 - **Gestion des sessions** :
   - Inspecter ou clore une Phalange (`phx_<id>`) via **`control_subagents(action="status", filter_type="phalanx")`** et **`control_subagents(action="close", target_ids=[phalanx_id])`**.
 - **Gouvernance Coût Tokens & Accord Utilisateur** :

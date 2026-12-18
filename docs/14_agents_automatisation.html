@@ -42,11 +42,11 @@
 
     <figure class="doc-figure">
       <img src="images/v6_sous_agents_outils_log.png"
-        alt="Onglet Appels d'outils exposant le journal horodaté des appels consolidés consult_council, list_ui_chats, manage_ui_calendar et list_skills"
+        alt="Onglet Appels d'outils exposant le journal horodaté des appels consolidés consult_council, list_ui_chats, manage_ui_calendar et manage_skills"
         class="doc-screenshot">
       <p class="doc-caption">Vue <strong>Appels d'outils</strong> : journal horodaté et détaillé des invocations
         d'outils consolidés (<code>consult_council</code>, <code>list_ui_chats</code>, <code>manage_ui_calendar</code>,
-        <code>list_skills</code>) exécutées durant la session.</p>
+        <code>manage_skills</code>) exécutées durant la session.</p>
     </figure>
 
     <table>
@@ -246,9 +246,9 @@
           <code>300s</code>) avec délégation <code>can_delegate</code>, coopération latérale (<code>status</code>,
           <code>collect</code>, <code>steer</code>), relais <code>handoff</code> (<code>HandoffSpec</code> à 3 champs,
           plafond 4 relais) et isolation paresseuse <code>sandbox/&lt;sub_sid&gt;/</code>.</li>
-        <li><strong>Gestion des Compétences</strong> : <code>forge_skill</code>, <code>list_skills</code>,
-          <code>read_skill</code>, <code>search_skill</code> (<code>MODEL_APOLLO</code>), <code>delete_user_skill</code>
-          (bloqué en headless). Stockage protégé par <code>get_user_skill_lock</code> et
+        <li><strong>Gestion des Compétences</strong> : outil unifié <code>manage_skills</code> (actions <code>list</code>,
+          <code>read</code>, <code>search</code> sur <code>MODEL_APOLLO</code>, <code>forge</code> et <code>delete</code>
+          bloqué en headless et encadré sur <code>echo_partner</code>). Stockage protégé par <code>get_user_skill_lock</code> et
           <code>_resolve_safe_skill_dir</code>, servi par <code>routers/skills.py</code> (v6.37.0.1) et
           <code>EchoSkills.svelte</code>.</li>
       </ul>
@@ -329,7 +329,7 @@
       <a href="15_deploiement.html">15. Déploiement &amp; Infra &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.49.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.50.0 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

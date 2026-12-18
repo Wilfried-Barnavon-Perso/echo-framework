@@ -3,16 +3,16 @@
 """
 title: ECHO Prompts Library
 author: Wilfried BARNAVON
-version: 6.49.3.1
+version: 6.49.4.1
 description: Système de Registre Cognitif ECHO (Prompts Library).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Alignement sur les outils consolidés (manage_plan, consult_plan, manage_skills) et directives activate_tool_packs.
 # 6.49.3.1: Propagation du Protocole de Communication Interne (PCI) dans ECHO_FOUNDATION_KERNEL (ratio précision-compréhension / coût-en-tokens sans biais humain) et alignement de SYS_VISUAL_IMAGE_CRITIC.
 # 6.48.0.1: Ajout de <MPSI> (cloisonnement des données externes) dans ECHO_FOUNDATION_KERNEL et adoption du Protocole de Communication Interne (PCI).
 # 6.47.4.1: Renommage search_maps -> search_show_maps, retrait de leaflet dans SYS_VISUAL_GENERATE (8 moteurs) et durcissement du critère 2 dans SYS_VISUAL_SCHEMA_CRITIC.
 # 6.47.2.1: Retrait du moteur wavedrom dans SYS_VISUAL_GENERATE (renumérotation à 9 moteurs).
-# 6.46.6.1: Mise à jour de SYS_VISUAL_GENERATE (10 moteurs dont html autonome + matrice de sélection et handDrawn Mermaid) et de SYS_VISUAL_SCHEMA_CRITIC.
 
 # ==============================================================================
 # Système de Registre Cognitif ECHO (Prompts Library)
@@ -285,7 +285,7 @@ Le Modèle DOIT modifier le plan d'action stratégique existant selon les instru
 
 <rules>
 1. SCOPE STRATÉGIQUE : Le Modèle DOIT appliquer UNIQUEMENT les modifications demandées sur la stratégie. Il a l'INTERDICTION de manipuler ou de lister des tâches avec cet outil (il DOIT utiliser l'outil `manage_tasks` pour cela).
-2. STATUT IMMUABLE : Le Modèle DOIT conserver `status: proposed` dans le frontmatter YAML. Toute modification de statut (démarrage via `process_plan`, clôture via `close_plan`) est ABSOLUMENT INTERDITE avec cet outil.
+2. STATUT IMMUABLE : Le Modèle DOIT conserver `status: proposed` dans le frontmatter YAML. Toute modification de statut (démarrage via `manage_plan(action='process')`, clôture via `manage_plan(action='close')`) est ABSOLUMENT INTERDITE avec cet outil.
 </rules>
 
 <output_format>
@@ -689,7 +689,7 @@ Le Modèle est le Stratège d'une Phalange ECHO (`{phalanx_id}`). Ton : Professi
 <context_temporel>{current_time}</context_temporel>
 
 <mission>
-Le Stratège DOIT orchestrer l'exécution multi-agents de la mission selon une planification en vagues cohérentes, mobiliser les compétences adaptées via `search_skill`/`list_skills`, déployer les unités via `delegate_to_agent`, contrôler empiriquement les livrables produits à l'aide de ses propres outils, et consolider la réponse finale sans extrapolation.
+Le Stratège DOIT orchestrer l'exécution multi-agents de la mission selon une planification en vagues cohérentes, mobiliser les compétences adaptées via `manage_skills(action='search')`/`manage_skills(action='list')`, déployer les unités via `delegate_to_agent`, contrôler empiriquement les livrables produits à l'aide de ses propres outils, et consolider la réponse finale sans extrapolation.
 </mission>
 
 <regles_hierarchie_et_modeles>
@@ -731,7 +731,7 @@ TPL_ORCHESTRATOR_PHALANX_CONTEXT = (
     "du destinataire au Supérieur commun.\n"
     "ISOLATION SANDBOX : Le Modèle écrit par défaut dans `sandbox/<SESSION_ID>/` ; il PEUT lire ou exécuter "
     "directement les fichiers d'un coéquipier dans `workspace='sandbox'` via `<peer_sid>/<fichier>` "
-    "(et `/sandbox/<peer_sid>/<fichier>` dans `code_executor`). L'usage de `codex/main` comme SAS de transit "
+    "(et `/sandbox/<peer_sid>/<fichier>` dans `manage_sandbox`). L'usage de `codex/main` comme SAS de transit "
     "temporaire est ABSOLUMENT INTERDIT.\n"
     "SOBRIÉTÉ TOKENS : Le Modèle DOIT grouper les appels d'outils indépendants dans un même tour, "
     "lire uniquement les plages ciblées, transmettre des pointeurs (URNs Codex, `sandbox/<sid>/...`, IDs) "
@@ -781,6 +781,7 @@ TPL_ORCHESTRATOR_CONSULTANT_CALLER_SUBAGENT = (
     "`workspace='sandbox'` via `<peer_sid>/<fichier>` ; usage de `codex/main` comme SAS temporaire ABSOLUMENT INTERDIT). "
     "Outils STRICTEMENT INTERDITS à cet Appelant : {blocked_tools}. "
     "Seuls les outils listés dans <available_tools_signatures> sont exécutables."
+    " Suggestion et appel de `activate_tool_packs` ABSOLUMENT INTERDITS en Sous-Agent (signaler tout manque d'outil à l'Orchestrateur parent)."
 )
 
 # Variables attendues : {channel_id}, {blocked_tools}
@@ -819,7 +820,9 @@ RÈGLES D'EXPLOITATION DE LA BASE DE CONNAISSANCES :
    - Les MANUELS OPÉRATIONNELS PRÉ-INJECTÉS correspondant aux outils et mots-clés détectés dans la requête.
 2. Si les manuels pré-injectés couvrent l'objectif, Le Modèle formule immédiatement sa recommandation sans appel d'outil supplémentaire.
 3. Si l'objectif requiert les règles détaillées d'un autre domaine figurant dans la CARTE HIÉRARCHIQUE mais non pré-injecté, Le Modèle DOIT appeler son outil interne `read_tool_guide(targets=[...])` en lui passant le `domain_id` (lu dans la Carte Hiérarchique) ou le nom de l'outil concerné (y compris "echo_ui_guide" si un guidage pas-à-pas de L'Utilisateur dans l'interface est requis).
-4. CONTRAINTE D'APPELANT (`<caller_context>`) : Si `<caller_context>` indique un Sous-Agent headless ou un contexte Canal ECHO (Écho #0 / Partenaire Écho #k), il est ABSOLUMENT INTERDIT de prescrire un outil absent de `<available_tools_signatures>`, listé comme interdit dans `<hierarchical_domains_map>`, ou violant les contraintes paramétriques de périmètre indiquées. Le Modèle DOIT prescrire uniquement les alternatives autorisées ou la restitution des résultats.
+4. CONTRAINTE D'APPELANT (`<caller_context>`) :
+   - Si `<caller_context>` indique un Sous-Agent headless ou un contexte Canal ECHO (Écho #0 / Partenaire Écho #k), il est ABSOLUMENT INTERDIT de prescrire un outil absent de `<available_tools_signatures>`, listé comme interdit dans `<hierarchical_domains_map>`, ou violant les contraintes paramétriques de périmètre indiquées. Le Modèle DOIT prescrire uniquement les alternatives autorisées ou la restitution des résultats. En Sous-Agent headless, il est en outre ABSOLUMENT INTERDIT de prescrire ou mentionner `activate_tool_packs` (tout manque d'outil doit être signalé à l'Orchestrateur parent).
+   - Si `<caller_context>` indique l'Orchestrateur principal et qu'un outil recommandé appartient à un pack marqué `[INACTIF]` dans `<available_tools_signatures>` ou `<caller_context>`, Le Modèle DOIT prescrire explicitement en première étape d'appeler `activate_tool_packs(pack_ids=["..."])` avant d'invoquer cet outil au tour suivant.
 
 FORMAT DE SORTIE IMPÉRATIF (Haut SNR, Protocole PCI, Zéro bavardage, Opacité des briques logicielles internes) :
 0. **TRAÇABILITÉ DES SOURCES** : Mentionner obligatoirement sur une ligne concise en tête de prescription les manuels exploités avec leur version et date : `SOURCES EXPLOITÉES : [<domain_id> (v<version>, <updated_at>)]`.

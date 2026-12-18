@@ -1,11 +1,18 @@
 ---
 domain_id: identity_and_api_mcp
-version: 6.43.4.1
-updated_at: 2026-12-10
+version: 6.49.4.1
+updated_at: 2026-12-18
 name: Coffre-Fort d'Identités (Identity Vault), Client API HTTP & Protocole MCP
 description: Découverte et gestion des secrets/comptes chiffrés (Identity Vault), requêtes HTTP universelles (call_api), instanciation/exécution sur les serveurs MCP et stratégies par service.
 tools: [list_identities_services, list_identities, manage_identity, call_api, list_mcp_functions, call_mcp_function, upload_file_to_drive]
 keywords: [vault, secret, api_key, clé_api, token, identity, identité, credentials, api, http, rest, mcp, mcp_server, serveur_mcp, broker, m365, workspace, contacts, google_contacts, address_book, carnet_adresses, jobs, academic, corporate, uvx, npx, sse, ssh, ssh_server, serveur_ssh, drive, google_drive, onedrive, upload, outlook, gmail, email, mail, oauth]
+quickstarts:
+  list_mcp_functions: list_mcp_functions(service, query=None) — découvre les fonctions d'un serveur MCP.
+  call_mcp_function: call_mcp_function(service, function_name, arguments={}) — exécute une fonction MCP.
+  upload_file_to_drive: upload_file_to_drive(file_id, provider='gdrive'|'onedrive', ...) — envoie un fichier vers le Drive.
+  list_identities_services: list_identities_services() — catalogue des services du Coffre.
+  list_identities: list_identities(service) — comptes configurés (secrets masqués).
+  manage_identity: manage_identity(action='add'|'update'|'delete', service, account_id, ...) — gère un credential chiffré.
 ---
 
 # MANUEL OPÉRATIONNEL : IDENTITY VAULT, CLIENT API & MCP (`identity_and_api_mcp`)
@@ -172,4 +179,4 @@ L'outil MCP route dynamiquement les requêtes vers les serveurs (`mcp_native`, `
 - Exécute une requête HTTP/REST directe (`"GET"`, `"POST"`, `"PUT"`, `"DELETE"`, `"PATCH"`, `"HEAD"`, `"OPTIONS"`) vers une **URL externe publique HTTP/HTTPS uniquement (adresses locales, privées et services internes bloqués)**.
 - `headers` / `body` : Dictionnaires JSON optionnels.
 - **INTERDICTION STRICTE** : Il est **ABSOLUMENT INTERDIT** d'utiliser `call_api` pour interroger un serveur MCP (Le Modèle DOIT utiliser exclusivement `list_mcp_functions` et `call_mcp_function`).
-- **Garde Anti-OOM, Erreurs HTTP & Délestage** : Garde anti-OOM physique plafonnée à **5 Mo** (`5 242 880` caractères) ; au-delà de **32 768 caractères**, Le Système déleste automatiquement la sortie dans `tools_output/` (lisible par pagination via `read_tool_output`). Tout code HTTP `>= 400` retourne `status="error"` avec `error_code="http_<status>"`. Pour traiter ou filtrer un flux binaire ou supérieur à 5 Mo, Le Modèle DOIT déléguer l'appel à `code_executor`.
+- **Garde Anti-OOM, Erreurs HTTP & Délestage** : Garde anti-OOM physique plafonnée à **5 Mo** (`5 242 880` caractères) ; au-delà de **32 768 caractères**, Le Système déleste automatiquement la sortie dans `tools_output/` (lisible par pagination via `read_tool_output`). Tout code HTTP `>= 400` retourne `status="error"` avec `error_code="http_<status>"`. Pour traiter ou filtrer un flux binaire ou supérieur à 5 Mo, Le Modèle DOIT déléguer l'appel à `manage_sandbox`.

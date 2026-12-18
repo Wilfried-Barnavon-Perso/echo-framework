@@ -3,16 +3,16 @@
 """
 title: ECHO Strategic Planner
 author: ECHO Framework
-version: 6.40.1.1
+version: 6.49.4.1
 description: Composant système interne : ECHO Strategic Planner.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Consolidation en 2 outils (consult_plan, manage_plan) et déclaration ECHO_TOOL_PACK='plans'.
 # 6.40.1.1: Suppression du suivi tactique LLM dédié et raccordement de build_plan/process_plan/close_plan/delete_plan au moteur unifié echo_tasks (projection/purge UI et garde executing).
 # 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 # 6.37.0.1: Internationalisation i18n (echo_i18n) des statuts et confirmations utilisateur.
 # 6.33.1.1: Migration de build_plan et analyze_plan vers ECHO_THINKING_DEEP_SYNTHESIS (get_generation_config et call_cascade).
-# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 8 outils de planification.
 
 import sys
 import uuid
@@ -54,6 +54,8 @@ from echo_constants import (
 
 # Les prompts ont été migrés vers echo_prompts.py
 
+
+ECHO_TOOL_PACK = "plans"
 
 
 class Tools:
@@ -165,8 +167,152 @@ class Tools:
     # FUNCTION CALLS PUBLIQUES
     # ==========================================================================
 
-    @echo_tool
-    async def build_plan(
+    @echo_tool(on_demand=False)
+    async def consult_plan(
+        self,
+        action: Literal["read", "analyze"],
+        plan_id: str,
+        focus: str = "Applicabilité, logique, dépendances et bonnes pratiques",
+        context_info: str = "",
+        __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
+        __event_emitter__: Optional[Any] = None,
+        __event_call__: Optional[Any] = None,
+    ) -> dict:
+        """Lit ou audite un plan stratégique (`plan_id`) sans le modifier."""
+        if not plan_id or not str(plan_id).strip():
+            return wrap_tool_output(
+                text="❌ Argument manquant : `plan_id` requis. Usage : `consult_plan(action='read'|'analyze', plan_id='...')`.",
+                status={"status": "error", "error_code": "invalid_arguments"},
+            )
+        if action == "read":
+            res = await self._plan_read(
+                plan_id=plan_id,
+                __user__=__user__,
+                __metadata__=__metadata__,
+                __event_emitter__=__event_emitter__,
+                __event_call__=__event_call__,
+            )
+            return res
+        if action == "analyze":
+            res = await self._plan_analyze(
+                plan_id=plan_id,
+                focus=focus,
+                context_info=context_info,
+                __user__=__user__,
+                __metadata__=__metadata__,
+                __event_emitter__=__event_emitter__,
+                __event_call__=__event_call__,
+            )
+            return res
+        return wrap_tool_output(
+            text=f"❌ Action invalide : `{action}`. Actions supportées : `read`, `analyze`.",
+            status={"status": "error", "error_code": "invalid_arguments"},
+        )
+
+    @echo_tool(on_demand=False)
+    async def manage_plan(
+        self,
+        action: Literal["build", "update", "process", "close", "delete"],
+        plan_id: Optional[str] = None,
+        goal: Optional[str] = None,
+        context: Optional[str] = None,
+        instructions: Optional[str] = None,
+        user_already_validated: bool = False,
+        final_status: Optional[Literal["success", "partial", "failed", "abandoned"]] = None,
+        execution_summary: Optional[str] = None,
+        __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
+        __tools__: Optional[dict] = None,
+        __event_emitter__: Optional[Any] = None,
+        __event_call__: Optional[Any] = None,
+    ) -> dict:
+        """Crée, révise, active, clôture ou supprime un plan stratégique."""
+        if action == "build":
+            if not goal or not str(goal).strip() or not context or not str(context).strip():
+                return wrap_tool_output(
+                    text="❌ Arguments manquants : `goal` et `context` requis. Usage : `manage_plan(action='build', goal=..., context=...)`.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            res = await self._plan_build(
+                goal=goal,
+                context=context,
+                __user__=__user__,
+                __metadata__=__metadata__,
+                __tools__=__tools__,
+                __event_emitter__=__event_emitter__,
+                __event_call__=__event_call__,
+            )
+            return res
+        if action == "update":
+            if not plan_id or not str(plan_id).strip() or not instructions or not str(instructions).strip():
+                return wrap_tool_output(
+                    text="❌ Arguments manquants : `plan_id` et `instructions` requis. Usage : `manage_plan(action='update', plan_id=..., instructions=...)`.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            res = await self._plan_update(
+                plan_id=plan_id,
+                instructions=instructions,
+                __user__=__user__,
+                __metadata__=__metadata__,
+                __event_emitter__=__event_emitter__,
+                __event_call__=__event_call__,
+            )
+            return res
+        if action == "process":
+            if not plan_id or not str(plan_id).strip():
+                return wrap_tool_output(
+                    text="❌ Argument manquant : `plan_id` requis. Usage : `manage_plan(action='process', plan_id=...)`.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            res = await self._plan_process(
+                plan_id=plan_id,
+                user_already_validated=user_already_validated,
+                __user__=__user__,
+                __metadata__=__metadata__,
+                __event_emitter__=__event_emitter__,
+                __event_call__=__event_call__,
+            )
+            return res
+        if action == "close":
+            if not plan_id or not str(plan_id).strip() or final_status is None or execution_summary is None:
+                return wrap_tool_output(
+                    text=(
+                        "❌ Arguments manquants : `plan_id`, `final_status` et `execution_summary` requis. "
+                        "Usage : `manage_plan(action='close', plan_id=..., final_status=..., execution_summary=...)`."
+                    ),
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            res = await self._plan_close(
+                plan_id=plan_id,
+                final_status=final_status,
+                execution_summary=execution_summary,
+                __user__=__user__,
+                __metadata__=__metadata__,
+                __event_emitter__=__event_emitter__,
+                __event_call__=__event_call__,
+            )
+            return res
+        if action == "delete":
+            if not plan_id or not str(plan_id).strip():
+                return wrap_tool_output(
+                    text="❌ Argument manquant : `plan_id` requis. Usage : `manage_plan(action='delete', plan_id=...)`.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            res = await self._plan_delete(
+                plan_id=plan_id,
+                __user__=__user__,
+                __metadata__=__metadata__,
+                __event_emitter__=__event_emitter__,
+                __event_call__=__event_call__,
+            )
+            return res
+        return wrap_tool_output(
+            text=f"❌ Action invalide : `{action}`. Actions supportées : `build`, `update`, `process`, `close`, `delete`.",
+            status={"status": "error", "error_code": "invalid_arguments"},
+        )
+
+    async def _plan_build(
         self,
         goal: str,
         context: str,
@@ -204,7 +350,7 @@ class Tools:
         if "Aucun" in tools_summary:
             import logging
             logging.getLogger("echo.planner").warning(
-                f"build_plan: __tools__ injecté avec type={type(__tools__)}, "
+                f"manage_plan(action='build'): __tools__ injecté avec type={type(__tools__)}, "
                 f"contenu={list(__tools__.keys()) if isinstance(__tools__, dict) else __tools__}"
             )
         max_depth = self.user_valves.MAX_PLAN_DEPTH
@@ -301,8 +447,8 @@ class Tools:
         
         user_decision = (
             "Le plan a été créé au statut 'proposed'. L'Utilisateur a été informé implicitement. "
-            "Le Modèle DOIT lui indiquer qu'il peut proposer des ajustements via le chat (`update_plan`) "
-            "ou demander formellement son exécution via `process_plan`."
+            "Le Modèle DOIT lui indiquer qu'il peut proposer des ajustements via le chat (`manage_plan(action='update')`) "
+            "ou demander formellement son exécution via `manage_plan(action='process')`."
         )
         final_status = "proposed"
 
@@ -320,8 +466,7 @@ class Tools:
             reason=reason,
         )
 
-    @echo_tool
-    async def read_plan(
+    async def _plan_read(
         self,
         plan_id: str,
         __user__: Optional[dict] = None,
@@ -373,8 +518,7 @@ class Tools:
             status={"status": "success", "plan_id": plan_id},
         )
 
-    @echo_tool
-    async def update_plan(
+    async def _plan_update(
         self,
         plan_id: str,
         instructions: str,
@@ -383,7 +527,7 @@ class Tools:
         __event_emitter__: Optional[Any] = None,
         __event_call__: Optional[Any] = None,
     ) -> dict:
-        """Révise exclusivement la stratégie d'un plan d'action au statut `proposed` (utiliser `process_plan` pour démarrer et `close_plan` pour clôturer)."""
+        """Révise exclusivement la stratégie d'un plan d'action au statut `proposed` (utiliser `manage_plan(action='process')` pour démarrer et `manage_plan(action='close')` pour clôturer)."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = (__metadata__ or {}).get("chat_id")
@@ -418,7 +562,7 @@ class Tools:
                     text=(
                         f"Action refusée : Le plan `{plan_id}` est verrouillé stratégiquement en cours d'exécution "
                         f"(statut `'executing'`). Le Modèle DOIT utiliser `manage_tasks` pour pointer l'avancement "
-                        f"et `close_plan` pour clôturer le plan."
+                        f"et `manage_plan(action='close')` pour clôturer le plan."
                     ),
                     status={
                         "status": "error",
@@ -493,14 +637,14 @@ class Tools:
 
         new_status = self._extract_frontmatter_status(new_content)
 
-        # Gatekeeper 2 : Interdiction absolue de bypass process_plan ou close_plan
+        # Gatekeeper 2 : Interdiction absolue de bypass manage_plan(action='process'|'close')
         if new_status == "executing":
             await events.status(echo_i18n.t("echo.tool.planner.forbidden_start_blocked", lang), done=True)
             return wrap_tool_output(
                 text=(
                     "ACTION INTERDITE : Le passage au statut 'executing' est verrouillé pour des raisons de sécurité. "
-                    "Le Modèle n'a pas l'autorisation d'utiliser `update_plan` pour cela. Le Modèle DOIT "
-                    "obligatoirement invoquer l'outil `process_plan` pour démarrer l'exécution d'un plan."
+                    "Le Modèle n'a pas l'autorisation d'utiliser `manage_plan(action='update')` pour cela. Le Modèle DOIT "
+                    "obligatoirement invoquer l'outil `manage_plan(action='process')` pour démarrer l'exécution d'un plan."
                 ),
                 status={
                     "status": "error",
@@ -514,9 +658,9 @@ class Tools:
             await events.status(echo_i18n.t("echo.tool.planner.unauthorized_status_blocked", lang), done=True)
             return wrap_tool_output(
                 text=(
-                    f"ACTION INTERDITE : La modification du statut vers '{new_status}' via `update_plan` est "
+                    f"ACTION INTERDITE : La modification du statut vers '{new_status}' via `manage_plan(action='update')` est "
                     f"ABSOLUMENT INTERDITE. Le Modèle DOIT conserver le statut 'proposed' lors d'une révision "
-                    f"et utiliser `close_plan` pour clôturer ou abandonner un plan."
+                    f"et utiliser `manage_plan(action='close')` pour clôturer ou abandonner un plan."
                 ),
                 status={
                     "status": "error",
@@ -548,8 +692,8 @@ class Tools:
         
         user_decision = (
             "Mise à jour effectuée silencieusement au statut 'proposed'. L'Utilisateur a été informé implicitement. "
-            "Le Modèle DOIT lui indiquer qu'il peut proposer des ajustements via le chat (`update_plan`) "
-            "ou demander formellement son exécution via `process_plan`."
+            "Le Modèle DOIT lui indiquer qu'il peut proposer des ajustements via le chat (`manage_plan(action='update')`) "
+            "ou demander formellement son exécution via `manage_plan(action='process')`."
         )
         if __event_emitter__:
             await events.status(echo_i18n.t("echo.tool.planner.plan_updated", lang, plan_id=plan_id), done=True)
@@ -566,8 +710,7 @@ class Tools:
             reason=reason,
         )
 
-    @echo_tool
-    async def process_plan(
+    async def _plan_process(
         self, plan_id: str, user_already_validated: bool = False,
         __user__: Optional[dict] = None, __metadata__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None, __event_call__: Optional[Any] = None,
@@ -704,15 +847,14 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
 1. SÉQUENTIALITÉ : Le Modèle DOIT exécuter les tâches strictement dans l'ordre de la liste ci-dessus.
 2. POINTAGE OBLIGATOIRE : Après CHAQUE tâche accomplie (ou échouée), le Modèle a l'OBLIGATION ABSOLUE d'utiliser l'outil `manage_tasks(action="update", updates=[...])` pour mettre à jour la liste (batch natif, rollup parent automatique, 0 appel LLM).
 3. ENDURANCE : Le Modèle DOIT POURSUIVRE l'exécution ininterrompue des tâches jusqu'à la finalisation intégrale du plan.
-4. CLÔTURE : Une fois la dernière tâche terminée, Le Modèle DOIT invoquer `close_plan(plan_id, final_status, execution_summary)` pour basculer le statut du plan en `success`, `partial`, `failed` ou `abandoned` ET consigner la section `## Synthèse d'exécution`.
+4. CLÔTURE : Une fois la dernière tâche terminée, Le Modèle DOIT invoquer `manage_plan(action='close', plan_id=..., final_status=..., execution_summary=...)` pour basculer le statut du plan en `success`, `partial`, `failed` ou `abandoned` ET consigner la section `## Synthèse d'exécution`.
 """
         return wrap_tool_output(
             text=directive,
             status={"status": "success", "plan_id": plan_id, "plan_status": "executing"},
         )
 
-    @echo_tool
-    async def close_plan(
+    async def _plan_close(
         self,
         plan_id: str,
         final_status: Literal["success", "partial", "failed", "abandoned"],
@@ -790,8 +932,8 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
             return wrap_tool_output(
                 text=(
                     f"ACTION INTERDITE : Un plan au statut 'proposed' NE PEUT PAS être clôturé au statut "
-                    f"'{final_status_norm}' sans exécution préalable. Le Modèle DOIT invoquer `process_plan` "
-                    f"pour démarrer l'exécution, ou `close_plan` avec `final_status='abandoned'` pour l'abandonner."
+                    f"'{final_status_norm}' sans exécution préalable. Le Modèle DOIT invoquer `manage_plan(action='process')` "
+                    f"pour démarrer l'exécution, ou `manage_plan(action='close')` avec `final_status='abandoned'` pour l'abandonner."
                 ),
                 status={
                     "status": "error",
@@ -861,8 +1003,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
             },
         )
 
-    @echo_tool
-    async def delete_plan(
+    async def _plan_delete(
         self,
         plan_id: str,
         __user__: Optional[dict] = None,
@@ -899,7 +1040,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
             return wrap_tool_output(
                 text=(
                     f"ACTION REFUSÉE : Le plan `{plan_id}` est en cours d'exécution (`executing`). "
-                    "Le Modèle DOIT d'abord clôturer le plan via `close_plan` avant toute suppression."
+                    "Le Modèle DOIT d'abord clôturer le plan via `manage_plan(action='close')` avant toute suppression."
                 ),
                 status={
                     "status": "error",
@@ -932,8 +1073,7 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
             status={"status": "success", "plan_id": plan_id},
         )
 
-    @echo_tool
-    async def analyze_plan(
+    async def _plan_analyze(
         self,
         plan_id: str,
         focus: str = "Applicabilité, logique, dépendances et bonnes pratiques",

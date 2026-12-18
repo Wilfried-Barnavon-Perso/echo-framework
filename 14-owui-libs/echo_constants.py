@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.49.2.2
+version: 6.49.4.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Ajout de ECHO_TOOL_PACKS (11 packs activables avec keywords), ECHO_TOOLS_INITIAL_SCHEMA_BUDGET_CHARS et listes consolidées.
 # 6.49.2.2: Ajout de validate_meta_memory_id_syntax, validate_meta_memory_id_prefixed et resolve_meta_memory_id (suppression du repli non préfixé) et translittération NFKD ASCII dans normalize_meta_memory_id.
 # 6.48.1.1: Exclusion explicite des conteneurs ZIP OOXML (openxmlformats / CONVERTIBLE_OFFICE_EXTENSIONS) dans is_text_mime().
 # 6.47.4.1: Passage de GEN_SCHEMA_MAX_TRIES à 3 et renommage de search_maps en search_show_maps dans deep_research.
 # 6.45.3.1: Ajout de META_ARTIFACT_WRITING_STYLES ("writing_styles"), META_ARTIFACT_DEFAULT_PREFIXES, META_MEMORY_ID_RE, build_meta_artifact_point_id, normalize_meta_memory_id et recadrage AEC_REMINDERS PACP/PRAC.
-# 6.44.0.1: Ajout de SSH_HOST_CAPABILITIES_SETTING_KEY et SSH_PROBE_TIMEOUT_SEC (15.0) pour le sondage des protocoles SSH/SFTP.
 
 import os
 import re
@@ -366,8 +366,7 @@ ECHO_PAGINATED_READER_TOOLS: frozenset = frozenset({
 })
 
 ECHO_COGNITIVE_DISTILLATION_TOOLS: frozenset = frozenset({
-    "read_multimedia_file",
-    "semantic_probe",
+    "consult_multimedia_file",
     "analyze_web_page",
     "summarize_codex",
     "delegate_to_agent",
@@ -379,13 +378,233 @@ ECHO_COGNITIVE_DISTILLATION_TOOLS: frozenset = frozenset({
     "delegate_desktop_agent",
     "delegate_to_n8n_grapher",
     "ask_data_broker",
-    "build_plan",
-    "read_plan",
-    "analyze_plan",
+    "consult_plan",
+    "manage_plan",
     "tool_advisor",
     "query_n8n_documentation",
-    "read_skill",
+    "manage_skills",
 })
+
+ECHO_ACTIVE_TOOL_PACKS_SETTING_KEY = "active_tool_packs"
+ECHO_ACTIVATE_TOOL_PACKS_NAME = "activate_tool_packs"
+
+ECHO_TOOL_PACKS: dict[str, dict] = {
+    "generalist": {
+        "description": (
+            "Pilotage ECHO, tâches, UI, agenda, CRON, chats et API REST."
+        ),
+        "guides": [
+            "ui_calendar_and_automations",
+            "ui_conversations",
+            "echo_ui_guide",
+        ],
+    },
+    "codex": {
+        "description": (
+            "Fichiers et code versionnés Git (Codex main/sandbox/plans)."
+        ),
+        "guides": ["codex_management"],
+    },
+    "memory": {
+        "description": (
+            "Mémoire vectorielle Qdrant de session et Méta-Artéfacts."
+        ),
+        "guides": ["memory_and_rag"],
+    },
+    "web_search": {
+        "description": (
+            "Recherche web souveraine, réponse instantanée "
+            "et recherche profonde."
+        ),
+        "guides": ["web_search_and_browsing"],
+    },
+    "agent_engine": {
+        "description": "Délégation générique et supervision de sous-agents.",
+        "guides": ["agent_orchestration"],
+    },
+    "plans": {
+        "description": "Cycle de vie complet des plans stratégiques (/plan).",
+        "guides": ["strategic_planner"],
+    },
+    "registry": {
+        "description": "Registre unifié des ressources de session.",
+        "guides": ["code_and_files"],
+    },
+    "gauge": {
+        "description": "Mesure de charge de la fenêtre de contexte.",
+        "guides": ["visual_and_system_metrics"],
+    },
+    "files": {
+        "description": (
+            "Métadonnées techniques et empreintes cryptographiques "
+            "de fichiers."
+        ),
+        "guides": ["code_and_files"],
+        "keywords": [
+            "metadata",
+            "metadonnees",
+            "ffprobe",
+            "hash",
+            "sha256",
+            "md5",
+            "empreinte",
+        ],
+    },
+    "orchestration": {
+        "description": (
+            "Conseil d'experts Delphi (consult_council) "
+            "et Phalange (consult_phalanx)."
+        ),
+        "guides": ["agent_orchestration"],
+        "keywords": [
+            "council",
+            "delphi",
+            "conseil",
+            "phalanx",
+            "phalange",
+            "experts",
+        ],
+    },
+    "code_exec": {
+        "description": (
+            "Terminaux interactifs (local/SSH/Windows PTY) "
+            "et transferts SFTP."
+        ),
+        "guides": ["code_and_files"],
+        "keywords": [
+            "terminal",
+            "ssh",
+            "pty",
+            "console",
+            "sftp",
+            "shell",
+            "windows_pty",
+        ],
+    },
+    "browser": {
+        "description": (
+            "Navigateur autonome Playwright "
+            "(navigation interactive, archivage, captures, HUD)."
+        ),
+        "guides": ["web_search_and_browsing"],
+        "keywords": [
+            "playwright",
+            "naviguer",
+            "navigateur",
+            "clic",
+            "formulaire",
+            "spa",
+            "capture",
+            "archive_web",
+        ],
+    },
+    "n8n": {
+        "description": (
+            "Workflows N8N (conception, Hub, templates, "
+            "exécution oneshot/démon)."
+        ),
+        "guides": ["n8n_workflows"],
+        "keywords": [
+            "n8n",
+            "workflow",
+            "daemon",
+            "oneshot",
+            "template",
+            "noeud",
+        ],
+    },
+    "desktop": {
+        "description": (
+            "Observation et pilotage de PC Windows distants appairés."
+        ),
+        "guides": ["remote_desktop"],
+        "keywords": [
+            "desktop",
+            "bureau",
+            "windows",
+            "distant",
+            "ecran",
+            "appaire",
+        ],
+    },
+    "mcp": {
+        "description": (
+            "Serveurs MCP externes (découverte, appels) "
+            "et upload Drive/OneDrive."
+        ),
+        "guides": ["identity_and_api_mcp", "mcp_connectors_setup"],
+        "keywords": [
+            "mcp",
+            "drive",
+            "onedrive",
+            "gdrive",
+            "connecteur",
+            "streamable",
+        ],
+    },
+    "vault": {
+        "description": (
+            "Coffre-fort d'identités chiffrées (credentials MCP, SSH, N8N)."
+        ),
+        "guides": ["identity_and_api_mcp"],
+        "keywords": [
+            "vault",
+            "coffre",
+            "identite",
+            "credential",
+            "mot_de_passe",
+            "secret",
+        ],
+    },
+    "visual": {
+        "description": (
+            "Visualisations interactives (HTML/ECharts/Plotly/3D) "
+            "et génération d'images."
+        ),
+        "guides": ["visual_and_system_metrics"],
+        "keywords": [
+            "echarts",
+            "plotly",
+            "mermaid",
+            "markmap",
+            "3dmol",
+            "diagramme",
+            "image",
+            "visuel",
+        ],
+    },
+    "data_broker": {
+        "description": (
+            "Sous-agent Data Broker pour collecte multi-sources MCP/Web."
+        ),
+        "guides": ["agent_orchestration"],
+        "keywords": [
+            "data_broker",
+            "collecte",
+            "multi-sources",
+            "broker",
+            "agregation",
+            "moissonnage",
+        ],
+    },
+    "maps": {
+        "description": (
+            "Recherche géospatiale Google Maps et cartes interactives."
+        ),
+        "guides": ["web_search_and_browsing"],
+        "keywords": [
+            "maps",
+            "itineraire",
+            "geospatial",
+            "carte",
+            "trajet",
+            "osrm",
+            "adresse",
+        ],
+    },
+}
+
+ECHO_TOOLS_INITIAL_SCHEMA_BUDGET_CHARS = 26500
 
 
 def get_tool_truncation_limit(
@@ -1411,7 +1630,7 @@ ECHO_SUBAGENT_ENGINES_REGISTRY: dict = {
             "list_identities_services",
             "wait_timer",
             "query_registry",
-            "code_executor",
+            "manage_sandbox",
             "create_codex",
             "read_codex",
             "edit_codex",
@@ -1524,20 +1743,17 @@ DELEGATE_AGENT_BLACKLIST: frozenset = frozenset({
     "close_image_session",          # Fermeture de session d'imagerie réservée au flux principal
     "ask_user_input",               # Modale interactive bloquée en mode Headless
     "manage_tasks",                 # Checklist UI / tâches du chat principal réservées à l'Orchestrateur
-    "delete_user_skill",            # Modale de confirmation bloquée en mode Headless
+    # action="delete" de manage_skills protégée en interne par get_headless_block_reason
     "manage_identity",              # Gestion d'identités bloquée en mode Headless
     "open_codex_ui",                # Déclenchement UI HUD réservé au flux principal
     "open_browser_ui",              # Déclenchement UI onglet Navigateur Web réservé au flux principal
     "open_desktop_ui",              # Déclenchement UI onglet Bureau distant réservé au flux principal
     "delegate_to_new_chat",         # Création de conversation interactive (modale) réservée à l'Orchestrateur
-    # 3b. Planification stratégique (read_plan et analyze_plan restent autorisés)
-    "build_plan",
-    "update_plan",
-    "process_plan",
-    "close_plan",
-    "delete_plan",
+    # 3b. Planification stratégique (consult_plan reste autorisé)
+    "manage_plan",
     # 4. Méta-session (gestion des sessions du tool delegate)
     "control_subagents",
+    "activate_tool_packs",
     "get_context_load",       # Dépend de l'état interne du Pipe principal
 })
 

@@ -4,11 +4,12 @@
 """
 title: ECHO Channels Foundation
 author: Wilfried BARNAVON
-version: 6.47.4.1
+version: 6.49.4.1
 description: Socle SSOT pur des Canaux ECHO Multi-Utilisateurs (constantes, ContextVar, filtrage/garde MPSI, suture silencieuse, digest partenaire et signaux).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Mise à jour des listes blanches canaux (consult_multimedia_file, manage_skills) et garde MPSI lecture sur echo_partner.
 # 6.47.4.1: Renommage de search_maps en search_show_maps dans ECHO0_ALLOWED_TOOLS et PARTNER_ALLOWED_TOOLS.
 # 6.30.2.2: Bascule Écho #0 en liste blanche stricte ECHO0_ALLOWED_TOOLS (33 outils) avec blocage filtrage tag sur search_sessions_context, et alignement PARTNER_ALLOWED_TOOLS (11 outils lecture seule).
 # 6.30.2.1: Ré-export SSOT ECHO_CHANNEL_THINKING_LEVEL et ECHO_CHANNEL_MAX_OUTPUT_TOKENS depuis echo_constants et suppression des bornes CHANNEL_MIN/MAX_OUTPUT_TOKENS.
@@ -53,8 +54,7 @@ ECHO0_ALLOWED_TOOLS = frozenset({
     # Fichiers & Registre (7)
     "query_registry",
     "read_raw_file_content",
-    "semantic_probe",
-    "read_multimedia_file",
+    "consult_multimedia_file",
     "show_image_to_user",
     "get_file_metadata",
     "calculate_file_hashes",
@@ -77,6 +77,7 @@ ECHO0_ALLOWED_TOOLS = frozenset({
     "close_image_session",
     # Utilitaires neutres (4)
     "tool_advisor",
+    "activate_tool_packs",
     "read_tool_output",
     "delete_tool_output",
     "get_context_load",
@@ -85,14 +86,13 @@ ECHO0_ALLOWED_TOOLS = frozenset({
 PARTNER_ALLOWED_TOOLS = frozenset({
     "search_meta_artifacts",
     "search_sessions_context",
-    "list_skills",
-    "read_skill",
-    "search_skill",
+    "manage_skills",
     "search_web",
     "search_instant_answer",
     "analyze_web_page",
     "search_show_maps",
     "tool_advisor",
+    "activate_tool_packs",
     "read_tool_output",
 })
 
@@ -376,6 +376,14 @@ def get_channel_block_reason(
                 f"[Partenaire Écho #{echo_num}] Outil '{tool_name}' non autorisé "
                 f"en mode Partenaire (liste blanche stricte)."
             )
+        if tool_name == "manage_skills":
+            skill_action = str(kwargs.get("action") or "").strip().lower()
+            if skill_action not in ("list", "read", "search"):
+                echo_num = channel_ctx.get("echo_number", "?")
+                return (
+                    f"[Partenaire Écho #{echo_num}] Action '{skill_action}' de 'manage_skills' "
+                    f"non autorisée en mode Partenaire (lecture/recherche uniquement)."
+                )
 
     return None
 

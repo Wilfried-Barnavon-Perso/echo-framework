@@ -4,16 +4,16 @@
 """
 title: ECHO Window Manager
 author: Wilfried BARNAVON
-version: 6.43.15.1
+version: 6.49.4.1
 description: Gestionnaire de fenêtres et d'exécutions JS agnostique, multi-chats et multi-navigateurs.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Alignement de la docstring set_sandbox_stream_offsets sur manage_sandbox(action='listen').
 # 6.43.15.1: Ajout de broadcast_remote_permissions (echo_remote_permissions) pour synchroniser en temps réel la matrice de droits SSH/SFTP.
 # 6.43.14.1: Bascule des appels coding-worker sur get_internal_http_client() et remontée top-level de get_model_identity.
 # 6.38.2.1: Ajout de broadcast_desktop_state (echo_desktop_state) pur RAM via send_to_user.
 # 6.29.1.1: Ajout de self._channel_members (RAM), set_channel_members/get_channel_members, send_to_user strict et broadcast_to_chat multi-membres sans SQLite webui.db.
-# 6.24.6.1: Ajout de broadcast_terminal_state (echo_terminal_state) pour la diffusion temps réel des sessions terminales.
 
 import asyncio
 import base64
@@ -646,7 +646,7 @@ class EchoWindowManager:
         return self._sandbox_stream_offsets.get(f"{uid}:{cid}:{run_id}", (0, 0))
 
     def set_sandbox_stream_offsets(self, uid: str, cid: str, run_id: str, out_off: int, err_off: int) -> None:
-        """Mémorise les offsets (stdout_offset, stderr_offset) pour control_sandbox_execution(action='listen')."""
+        """Mémorise les offsets (stdout_offset, stderr_offset) pour manage_sandbox(action='listen')."""
         key = f"{uid}:{cid}:{run_id}"
         while len(self._sandbox_stream_offsets) >= 1000:
             self._sandbox_stream_offsets.pop(next(iter(self._sandbox_stream_offsets)))

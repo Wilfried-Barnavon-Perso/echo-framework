@@ -1,11 +1,19 @@
 ---
 domain_id: web_search_and_browsing
-version: 6.47.4.1
-updated_at: 2026-12-15
+version: 6.49.4.1
+updated_at: 2026-12-18
 name: Recherche Web Souveraine, Navigateur Autonome & Géolocalisation Maps
 description: Escalade de recherche Web (Réponses instantanées, Méta-moteur de recherche, Deep Research), navigation interactive via le Navigateur Autonome et ancrage cartographique Maps.
 tools: [search_instant_answer, search_web, delegate_deep_research, delegate_web_browsing, analyze_web_page, archive_web_page, web_browse_reset, get_browser_frames_history, retain_browser_frame, open_browser_ui, search_show_maps]
 keywords: [web, search, recherche, searxng, engines, moteurs, browser, navigateur, browserview, browserviews, capture, screenshot, frame, clip, mp4, http_status, url, page, maps, map, carte, geolocation, géolocalisation, deep_research, sub_sid, cohort_id, allowed_tools, news, actualité, science, scholar, arxiv, pubmed, openalex, cve, nvd, huggingface, cinema, cinéma, movies, imdb, senscritique, weather, météo, books, livres, annas]
+quickstarts:
+  delegate_web_browsing: delegate_web_browsing(url, goal, max_turns=8) — navigation Playwright interactive.
+  archive_web_page: archive_web_page(url) — indexe la page en RAG de session.
+  web_browse_reset: web_browse_reset() — réinitialise la session Playwright.
+  get_browser_frames_history: get_browser_frames_history(limit=20) — liste les captures de navigation.
+  retain_browser_frame: retain_browser_frame(file_id, retain=True) — épingle ou libère une capture.
+  open_browser_ui: open_browser_ui(file_id=None) — ouvre l'onglet Navigateur Web.
+  search_show_maps: search_show_maps(query, mode='places'|'route'|'custom_map', ...) — Google Maps & cartes interactives.
 ---
 
 # MANUEL OPÉRATIONNEL : RECHERCHE WEB, NAVIGATEUR AUTONOME & MAPS (`web_search_and_browsing`)

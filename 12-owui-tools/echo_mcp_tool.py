@@ -3,16 +3,16 @@
 """
 title: ECHO Universal MCP Tool
 author: ECHO
-version: 6.43.14.1
+version: 6.49.4.1
 description: Outil universel d'interrogation et d'exécution sur l'infrastructure MCP via routage dynamique.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='mcp' et activation à la demande @echo_tool(on_demand=True).
 # 6.43.14.1: Bascule des appels internes echo-mcp-broker sur get_internal_http_client() avec timeouts explicites.
 # 6.43.4.1: Support universel echo-file://, echo-file-b64:// et echo-file-text:// dans call_mcp_function via POST /stage_file.  # noqa: E501
 # 6.43.3.1: Propagation de setup_guide dans _build_error_dict vers tool_advisor.
 # 6.37.0.1: Internationalisation echo_i18n des statuts list_mcp_functions, call_mcp_function et upload_file_to_drive.
-# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et _wrap_mcp_error avec error_code sur les 3 outils MCP.
 import os
 import sys
 import json
@@ -44,6 +44,9 @@ FALLBACK_NATIVE_TOOLS: dict[str, list[str]] = {
     "jobs_omnisearch": ["search_jobs", "get_job_details"],
     "academic": ["search_academic_papers", "get_macro_indicators"],
 }
+
+
+ECHO_TOOL_PACK = "mcp"
 
 
 class Tools:
@@ -552,7 +555,7 @@ class Tools:
             status_val = "error" if is_err else "success"
         return data, status_val
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def list_mcp_functions(
         self,
         service: str,
@@ -648,7 +651,7 @@ class Tools:
             )
             return self._wrap_mcp_error(err, default_code="transport_error")
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def call_mcp_function(
         self,
         service: str,
@@ -802,7 +805,7 @@ class Tools:
         finally:
             await asyncio.to_thread(fh.close)
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def upload_file_to_drive(
         self,
         service: Literal["google_workspace", "microsoft_365"],

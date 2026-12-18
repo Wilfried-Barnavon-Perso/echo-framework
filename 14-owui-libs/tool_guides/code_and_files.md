@@ -1,11 +1,16 @@
 ---
 domain_id: code_and_files
-version: 6.48.1.1
-updated_at: 2026-12-16
+version: 6.49.4.1
+updated_at: 2026-12-18
 name: Registre Unifié, Explorateur de l'Espace Personnel & Sandbox d'Exécution de Code
-description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Sonde Sémantique, Multimédia, Image, Hash), exécution isolée de scripts Codex sandbox (.py / .js / .sh), pilotage des terminaux interactifs Local/SSH/Windows (manage_terminal) et opérations SFTP distantes (manage_sftp).
-tools: [query_registry, read_raw_file_content, semantic_probe, read_multimedia_file, show_image_to_user, get_file_metadata, calculate_file_hashes, code_executor, control_sandbox_execution, manage_terminal, manage_sftp]
+description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Consultation Multimédia, Image, Hash), exécution et supervision isolées de scripts Codex sandbox (.py / .js / .sh via manage_sandbox), pilotage des terminaux interactifs Local/SSH/Windows (manage_terminal) et opérations SFTP distantes (manage_sftp).
+tools: [query_registry, read_raw_file_content, consult_multimedia_file, show_image_to_user, get_file_metadata, calculate_file_hashes, manage_sandbox, manage_terminal, manage_sftp]
 keywords: [registry, registre, file, fichier, code, execute, python, node, javascript, bash, shell_script, shell, sandbox, ssh, sftp, windows, powershell, wint_, remote_console, terminal, certificate, certificat, echo_monitor, fastapi, websocket, expose_app, server, uds, image, pdf, audio, video, multimedia, hash, sha256, metadata, probe, plans, generated, browserviews, docx, xlsx, pptx, office]
+quickstarts:
+  get_file_metadata: get_file_metadata(file_id) — taille, MIME, durée et FPS média.
+  calculate_file_hashes: calculate_file_hashes(file_ids, algorithms) — empreintes SHA256/MD5.
+  manage_terminal: manage_terminal(action='open'|'exec'|'read'|'write'|'close', mode='local'|'ssh'|'windows', ...) — session PTY.
+  manage_sftp: manage_sftp(action='list'|'stat'|'download'|'upload'|'mkdir'|'rename'|'delete', account_id, remote_path, ...) — transfert SFTP.
 ---
 
 # MANUEL OPÉRATIONNEL : REGISTRE UNIFIÉ, FICHIERS & SANDBOX DE CODE (`code_and_files`)
@@ -30,14 +35,13 @@ Avant toute manipulation d'un fichier, d'un document Codex, d'un plan, d'un méd
 ---
 
 ## 2. EXPLORATEUR DE L'ESPACE PERSONNEL
-Seul `show_image_to_user(target, workspace=None)` accepte un paramètre `workspace` explicite. Les 5 autres outils (`semantic_probe`, `read_multimedia_file`, `read_raw_file_content`, `get_file_metadata`, `calculate_file_hashes`) prennent `file_id` (ou `file_ids`) résolu dans l'ordre : 1) par préfixe explicite (`"main/..."`, `"plans/..."`, `"generated/..."`, `"sandbox/..."`, `"browserviews/..."`, `"files/..."`) ou URN `codex:current:...`, 2) par ID Registre (`U_...`, `plan-...`, `dlg_img_...` ou ID hexadécimal 8 caractères), 3) par Nom de fichier dans le Registre, et 4) par Nom sur disque (`codex/main/`, `codex/plans/`, `codex/generated/`, `codex/sandbox/`, `browserviews/`, `files/`). Un Sous-Agent headless ciblant ses propres fichiers sandbox **DOIT** passer le préfixe `"sandbox/<sub_sid>/..."`.
+Seul `show_image_to_user(target, workspace=None)` accepte un paramètre `workspace` explicite. Les 4 autres outils (`consult_multimedia_file`, `read_raw_file_content`, `get_file_metadata`, `calculate_file_hashes`) prennent `file_id` (ou `file_ids`) résolu dans l'ordre : 1) par préfixe explicite (`"main/..."`, `"plans/..."`, `"generated/..."`, `"sandbox/..."`, `"browserviews/..."`, `"files/..."`) ou URN `codex:current:...`, 2) par ID Registre (`U_...`, `plan-...`, `dlg_img_...` ou ID hexadécimal 8 caractères), 3) par Nom de fichier dans le Registre, et 4) par Nom sur disque (`codex/main/`, `codex/plans/`, `codex/generated/`, `codex/sandbox/`, `browserviews/`, `files/`). Un Sous-Agent headless ciblant ses propres fichiers sandbox **DOIT** passer le préfixe `"sandbox/<sub_sid>/..."`.
 
 ### 2.1 Matrice de Sélection de l'Outil d'Exploration
 | Besoin Opérationnel | Outil à Invoquer | Spécifications & Contraintes Critiques |
 | :--- | :--- | :--- |
-| **Extraction chirurgicale ciblée dans un fichier ou média brut (Texte, PDF, Image, Audio, Vidéo)** | `semantic_probe(file_id, query, start_time=None, end_time=None, fps=None)` | Délègue à `MODEL_APOLLO` une extraction ciblée répondant à `query` (avec consolidation Map-Reduce si multi-segments). Les gros PDF, audio et vidéo > 30 Mo ou hors plafond temporel sont découpés automatiquement. `start_time`/`end_time` bornent l'extrait audio/vidéo ; `fps` règle la cadence d'échantillonnage vidéo. Appels parallélisables intra-tour sur fichiers ou plages distincts. |
-| **Rapport descriptif complet et horodaté d'un Média (Image, Audio, Vidéo, PDF)** | `read_multimedia_file(file_id, instruction=None, start_time=None, end_time=None, fps=None)` | Sonde multimodale (`MODEL_APOLLO`) restituant une transcription/description exhaustive et horodatée du média (mono-extrait sans Map-Reduce, ou concaténation multi-segments). `instruction` est une consigne d'orientation optionnelle (ne remplace pas `query` de `semantic_probe` pour une question fermée). `start_time`/`end_time` et `fps` optionnels sur audio/vidéo. Appels parallélisables intra-tour sur fichiers ou plages distincts. |
-| **Lecture brute de lignes ou d'octets** | `read_raw_file_content(file_id, start_line=1, end_line=100, output_mode="text", byte_offset=0)` | `output_mode` : `"text"`, `"base64"` (max `12 288` octets/appel) ou `"hex"` (max `8 192` octets/appel). **CONTRAINTE CRITIQUE** : `start_line`/`end_line` sont appliqués uniquement en `output_mode="text"` avec `byte_offset=0` et sont ignorés dès `byte_offset > 0` (lecture brute par offset). Limiter à ~100 lignes par appel en texte (max 16 Ko). Si un binaire lu en `"text"` est illisible, il est ABSOLUMENT INTERDIT de boucler : Le Modèle DOIT utiliser `semantic_probe` ou `read_multimedia_file`. |
+| **Extraction chirurgicale ciblée ou rapport descriptif horodaté d'un fichier / média brut (Texte, PDF, Image, Audio, Vidéo)** | `consult_multimedia_file(file_id, query=None, instruction=None, start_time=None, end_time=None, fps=None)` | Sonde multimodale (`MODEL_APOLLO`). Passer `query` pour une question ciblée (consolidation Map-Reduce si multi-segments), **OU** `instruction` (ou défaut) pour une transcription/description exhaustive horodatée (`query` et `instruction` sont **mutuellement exclusifs**). Les gros PDF, audio et vidéo > 30 Mo ou hors plafond temporel sont découpés automatiquement. `start_time`/`end_time` bornent l'extrait audio/vidéo ; `fps` règle la cadence d'échantillonnage vidéo. Appels parallélisables intra-tour sur fichiers ou plages distincts. |
+| **Lecture brute de lignes ou d'octets** | `read_raw_file_content(file_id, start_line=1, end_line=100, output_mode="text", byte_offset=0)` | `output_mode` : `"text"`, `"base64"` (max `12 288` octets/appel) ou `"hex"` (max `8 192` octets/appel). **CONTRAINTE CRITIQUE** : `start_line`/`end_line` sont appliqués uniquement en `output_mode="text"` avec `byte_offset=0` et sont ignorés dès `byte_offset > 0` (lecture brute par offset). Limiter à ~100 lignes par appel en texte (max 16 Ko). Si un binaire lu en `"text"` est illisible, il est ABSOLUMENT INTERDIT de boucler : Le Modèle DOIT utiliser `consult_multimedia_file`. |
 | **Afficher une image à L'Utilisateur** | `show_image_to_user(target, workspace=None)` | Rend toute image locale (par ID Registre, par Nom de fichier ou par `workspace="main"\|"plans"\|"generated"\|"sandbox"\|"browserviews"`) ou distante (`http(s)://`) dans une Iframe interactive intégrée au message destiné à L'Utilisateur. **Outil strictement réservé au Modèle principal** : son appel depuis un Sous-Agent headless est ABSOLUMENT INTERDIT (Le Sous-Agent DOIT restituer l'identifiant, le nom ou l'URL au Modèle principal qui exécute l'affichage). L'affichage visuel étant assuré nativement par l'Iframe du Système, il est ABSOLUMENT INTERDIT pour Le Modèle d'émettre une balise Markdown `![...](...)` ou un lien d'image redondant dans sa réponse. |
 | **Métadonnées & Intégrité cryptographique** | `get_file_metadata(file_id)` / `calculate_file_hashes(file_ids, algorithm="sha256")` | `get_file_metadata` retourne taille, MIME, ainsi que la durée (`HH:MM:SS(.mmm)`) et le FPS natif / plafond `max_sampling_fps` pour les flux audio et vidéo. `calculate_file_hashes` accepte une liste `file_ids` et `algorithm` parmi `"sha256"`, `"md5"`, `"sha1"`, `"sha512"`, `"blake2b"`, `"crc32"`. |
 
@@ -49,12 +53,12 @@ Seul `show_image_to_user(target, workspace=None)` accepte un paramètre `workspa
 ---
 
 ## 3. SANDBOX D'EXÉCUTION DE CODE & TERMINAUX INTERACTIFS
-- **Arbitrage `code_executor` vs `manage_terminal`** :
-  - **`code_executor`** : À privilégier pour tout script `.py`, `.js` ou `.sh` reproductible, traitement de données ou application web interactive déployée dans l'onglet **`Applications`**.
+- **Arbitrage `manage_sandbox` vs `manage_terminal`** :
+  - **`manage_sandbox`** : À privilégier pour tout script `.py`, `.js` ou `.sh` reproductible (`action="run"`), la supervision de processus (`action="status"|"listen"|"kill"`), le traitement de données ou une application web interactive déployée dans l'onglet **`Applications`**.
   - **`manage_terminal`** : Réservé aux sessions shell interactives visibles et partagées avec L'Utilisateur dans un onglet **`Terminal`**, pour les exécutions **Locales**, **SSH** distantes et **Windows PTY (PowerShell)**.
 
 ### 3.1 Séparation CRUD Fichiers (`Codex`) et Exécution (`Sandbox`)
-Il est ABSOLUMENT INTERDIT de passer du code brut à `code_executor`. Toute manipulation de fichier dans `/sandbox` DOIT passer par les outils du Codex avec `workspace="sandbox"` :
+Il est ABSOLUMENT INTERDIT de passer du code brut à `manage_sandbox`. Toute manipulation de fichier dans `/sandbox` DOIT passer par les outils du Codex avec `workspace="sandbox"` :
 1. **Étape 1 — CRUD Fichiers (`workspace="sandbox"`)** :
    - Créer / Écrire : `create_codex(filename="script.py", content="...", commit_message="...", workspace="sandbox")`.
    - Importer depuis `files` / `main` / `generated` (local ou depuis un autre chat via `source_chat_id`) vers la Sandbox : `transfer_codex(source_path="...", source_workspace="...", destination_workspace="sandbox", mode="copy", source_chat_id=None)`.
@@ -63,7 +67,7 @@ Il est ABSOLUMENT INTERDIT de passer du code brut à `code_executor`. Toute mani
    - Modifier : `edit_codex(filename="script.py", ..., workspace="sandbox")`.
    - Supprimer un fichier ou dossier : `delete_codex(filename="...", workspace="sandbox", recursive=True)` (`recursive=True` REQUIS si dossier non vide).
 2. **Étape 2 — Exécuter le script** :
-   - Le Modèle DOIT appeler `code_executor(file_path="script.py", dependencies=None, timeout_sec=900, background=False)` (extensions supportées dans `workspace="sandbox"` : `.py`, `.js` et `.sh` ; `timeout_sec` max `3600s` ; `dependencies` installe les paquets `pip`/`npm` manquants dans `/.deps`). Sous un Sous-Agent (`sub_sid`), l'exécution démarre dans `/sandbox/<sub_sid>` tandis que `/sandbox` complet demeure monté : Le Sous-Agent PEUT invoquer `code_executor(file_path="<peer_sid>/script.py")` ou lire `/sandbox/<peer_sid>/...` sans transiter par `codex/main`.
+   - Le Modèle DOIT appeler `manage_sandbox(action="run", file_path="script.py", dependencies=None, timeout_sec=900, background=False)` (extensions supportées dans `workspace="sandbox"` : `.py`, `.js` et `.sh` ; `timeout_sec` max `3600s` ; `dependencies` installe les paquets `pip`/`npm` manquants dans `/.deps`). Sous un Sous-Agent (`sub_sid`), l'exécution démarre dans `/sandbox/<sub_sid>` tandis que `/sandbox` complet demeure monté : Le Sous-Agent PEUT invoquer `manage_sandbox(action="run", file_path="<peer_sid>/script.py")` ou lire `/sandbox/<peer_sid>/...` sans transiter par `codex/main`.
 3. **Étape 3 — Promotion des livrables vers `main`** :
    - Le Modèle DOIT appeler `transfer_codex(source_path="...", source_workspace="sandbox", destination_workspace="main", mode="copy"|"move")` pour versionner sous Git et indexer dans le Registre Unifié les sorties finales destinées à L'Utilisateur (usage de `codex/main` comme SAS temporaire entre sous-agents **ABSOLUMENT INTERDIT**).
 4. **Documents Office (`.docx`, `.xlsx`, `.pptx`)** :
@@ -75,12 +79,12 @@ Il est ABSOLUMENT INTERDIT de passer du code brut à `code_executor`. Toute mani
   - `/main`, `/plans`, `/generated`, `/files`, `/browserviews` (**Lecture seule**) : Espaces Codex, fichiers téléversés par L'Utilisateur et captures de navigation web.
   - `/run/echo_app/http.sock` (**Socket Unix AF_UNIX** RW) : Canal serveur applicatif web (exposé via `ECHO_APP_UDS`, avec `ECHO_APP_PORT` comme port TCP local de repli et `ECHO_RUN_ID` pour l'identifiant d'exécution). Les librairies natives `echo_monitor` (Python et Node.js) sont pré-injectées dans l'environnement.
 - **Quotas & Isolation** : Chaque exécution est strictement isolée par `(user_id, chat_id, run_id)` (isolation stricte par session et par Sous-Agent), à raison d'un maximum de **4 processus simultanés par session** (`8` globalement).
-- **Modes d'exécution de `code_executor`** :
+- **Modes d'exécution de `manage_sandbox(action="run", ...)`** :
   - `background=False` (**défaut REQUIS pour les scripts standards sans serveur**) : Exécution synchrone bloquante restituant `output`, `error` et `run_id` à la terminaison. **INTERDIT** pour tout script invoquant `echo_monitor.expose_app()` (refus immédiat par garde pré-vol).
   - `background=True` (**OBLIGATOIRE pour tout serveur `echo_monitor.expose_app()` ou calcul long**) : Démarre le processus en tâche de fond, exécute une **Readiness Probe** (jusqu'à `8s` pour réception du signal `ready` ou détection de crash précoce avec remontée `stderr`/`exit_code`), maintient le pont applicatif UI ↔ Sandbox actif, et retourne immédiatement `run_id`, `pid`, `ui_ready`, `window_ids` et `idle_ttl_sec`.
   - **Durée de vie & TTL** : Un processus détaché avec `echo_monitor.expose_app()` est soumis à un **TTL d'inactivité de `1800s` (30 min)** renouvelé sur activité proxy et un **plafond absolu de `4h` (`14400s`)**.
-- **Pilotage via `control_sandbox_execution(action="status", run_id=None, wait_sec=0)`** :
-  - **Périmètre exclusif Sandbox** : `control_sandbox_execution` pilote exclusivement les processus `code_executor` (`run_*`) ; l'arrêt d'une exécution asynchrone ou d'un démon N8N **DOIT** utiliser `manage_n8n_workflow(action="stop", ...)`.
+- **Pilotage via `manage_sandbox(action="status"|"listen"|"kill", run_id=None, wait_sec=0)`** :
+  - **Périmètre exclusif Sandbox** : `manage_sandbox` (`status`, `listen`, `kill`) pilote exclusivement les processus Sandbox (`run_*`) ; l'arrêt d'une exécution asynchrone ou d'un démon N8N **DOIT** utiliser `manage_n8n_workflow(action="stop", ...)`.
   - **Cloisonnement `sub_sid`** : Sous un Sous-Agent (`sub_sid`), l'accès aux processus est strictement cloisonné aux `run_id` possédés par ce Sous-Agent.
   - `action="status"` (défaut) : Liste tous les `run_id` actifs et récemment terminés de la session (ou détaille un `run_id` précis).
   - `action="listen"` : Récupère les nouvelles sorties incrémentales `stdout_chunk` / `stderr_chunk` du `run_id` (en attendant jusqu'à `wait_sec` secondes, max `60s`, si le processus est en cours). Si `run_id` est omis et qu'un unique processus actif existe, Le Système résout automatiquement ce `run_id`.
@@ -112,7 +116,7 @@ Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l
   echo_monitor.wait_until_closed("app_main")
   ```
 - Les pages HTML servies PEUVENT utiliser des chemins relatifs ou `/...` (réécrits automatiquement côté serveur/DOM par `<base>`, réécriture des attributs `src`/`href`/`action`/`poster`, redirections `Location`, `fetch`, `XMLHttpRequest`, `EventSource` et `WebSocket` ; helpers explicites `window.echoAppUrl(path)` et `window.echoWsUrl(path)` disponibles).
-- Lorsque L'Utilisateur ferme la vue **Applications**, `echo_monitor.is_window_closed("app_main")` retourne `True`, `wait_until_closed()` se débloque et le script dispose de `3 s` pour libérer ses ressources avant interruption forcée. Le Modèle PEUT appeler `control_sandbox_execution(action="listen", run_id=...)` pour suivre les journaux.
+- Lorsque L'Utilisateur ferme la vue **Applications**, `echo_monitor.is_window_closed("app_main")` retourne `True`, `wait_until_closed()` se débloque et le script dispose de `3 s` pour libérer ses ressources avant interruption forcée. Le Modèle PEUT appeler `manage_sandbox(action="listen", run_id=...)` pour suivre les journaux.
 
 ### 3.4 Pilotage Terminal Interactif & Exécution en Session PTY (`manage_terminal`)
 - **Signature** : `manage_terminal(action, mode=None, account_id=None, device_id=None, session_id=None, name=None, command=None, signal_key=None, signal_repeat=1, append_newline=True, tail_lines=100, wait_ms=400, timeout_sec=900)` avec `action` $\in$ `{"exec", "open", "list", "read", "write", "close"}`.

@@ -3,16 +3,16 @@
 """
 title: ECHO Resource Registry
 author: Wilfried BARNAVON
-version: 6.43.14.1
+version: 6.49.4.1
 description: Composant système interne : ECHO Resource Registry.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='registry' et alignement @echo_tool(on_demand=False).
 # 6.43.14.1: Remontée top-level des imports json (_std_json) et RESOURCE_STATUS_MAP.
 # 6.31.3.1: Réconciliation des terminaux SSH (TERMINAL_SESSION_PREFIX_SSH) en plus des locaux lors d'un appel query_registry par resource_id.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code dans query_registry.
 # 6.24.6.1: Prise en charge de resource_type="terminal" avec réconciliation via reconcile_chat_terminals_registry et formatage des métadonnées dans _format_resource_detail.
-# 6.13.1.1: Affichage des métadonnées clip vidéo MP4 dans _format_resource_detail pour resource_type="browserview".
 
 # ECHO CONFIG NAME : ECHO Registry
 
@@ -38,13 +38,14 @@ PROVENANCE_LABELS = {
 }
 
 
+ECHO_TOOL_PACK = "registry"
 
 
 class Tools:
     def __init__(self):
         pass
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def query_registry(
         self,
         # [MAINTENANCE_AI] Avertissement: Toujours mettre à jour ces Literal en cas d'évolution du Registre V2.

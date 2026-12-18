@@ -3,21 +3,23 @@
 """
 title: ECHO Tool Guides Manager
 author: Wilfried BARNAVON
-version: 6.24.0.1
+version: 6.49.4.1
 description: Gestionnaire de la base de connaissances opérationnelle des outils ECHO (tool_guides/*.md).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Parsing YAML quickstarts (get_tool_quickstart) et recommandation déterministe 0-LLM resolve_pack_recommendations.
 # 6.24.0.1: Normalisation Unicode sans accents (_fold_accents) dans _match_term/resolve_guides et support de exclude_auto_domains.
 # 6.17.2.1: Matching lexical par frontière de mot anti-faux-positifs, invalidation cache st_mtime_ns et filtrage excluded_tools dans l'index hiérarchique.
 # 6.13.2.1: Normalisation sans double préfixe 'v' dans l'index hiérarchique et les XML, libellé dédié pour les guides sans outil et factorisation du rendu XML.
 # 6.7.1.1: Mise en conformité PAS des prompts et directives.
-# 5.229.0.1: Intégration de version et updated_at dans le parsing frontmatter, la Carte Hiérarchique et les balises XML.
 
 import os
 import re
 import unicodedata
 from typing import Dict, List, Optional, Set
+
+from echo_constants import ECHO_TOOL_PACKS
 
 
 class EchoToolGuidesManager:
@@ -29,6 +31,7 @@ class EchoToolGuidesManager:
 
     _GUIDES_CACHE: Optional[Dict[str, Dict]] = None
     _TOOL_TO_DOMAIN: Optional[Dict[str, str]] = None
+    _TOOL_QUICKSTARTS: Optional[Dict[str, str]] = None
     _GUIDES_MTIME_SIG: Optional[tuple] = None
 
     @classmethod
@@ -98,6 +101,7 @@ class EchoToolGuidesManager:
             "description": "",
             "tools": [],
             "keywords": [],
+            "quickstarts": {},
             "body": raw_content.strip(),
         }
         match = re.match(r"^---\s*\n(.*?)\n---\s*\n(.*)$", raw_content, re.DOTALL)
@@ -107,15 +111,30 @@ class EchoToolGuidesManager:
         yaml_block, body = match.group(1), match.group(2).strip()
         meta["body"] = body
 
-        for line in yaml_block.splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or ":" not in line:
+        in_quickstarts = False
+        for raw_line in yaml_block.splitlines():
+            if not raw_line.strip() or raw_line.lstrip().startswith("#"):
+                continue
+            if in_quickstarts and raw_line.startswith("  "):
+                if ":" in raw_line:
+                    t_key, t_val = raw_line.strip().split(":", 1)
+                    t_key = t_key.strip().strip("'\"")
+                    t_val = t_val.strip().strip("'\"")
+                    if t_key:
+                        meta["quickstarts"][t_key] = t_val
+                continue
+            in_quickstarts = False
+
+            line = raw_line.strip()
+            if ":" not in line:
                 continue
             key, val = line.split(":", 1)
             key = key.strip()
             val = val.strip()
 
-            if key in ("tools", "keywords"):
+            if key == "quickstarts" and not val:
+                in_quickstarts = True
+            elif key in ("tools", "keywords"):
                 # Parse [item1, item2, ...]
                 inner = val.strip("[]")
                 items = [
@@ -140,6 +159,7 @@ class EchoToolGuidesManager:
         current_sig = cls._get_guides_signature(guides_dir)
         if (
             cls._GUIDES_CACHE is not None
+            and cls._TOOL_QUICKSTARTS is not None
             and not force_reload
             and cls._GUIDES_MTIME_SIG == current_sig
         ):
@@ -147,6 +167,7 @@ class EchoToolGuidesManager:
 
         guides: Dict[str, Dict] = {}
         tool_to_domain: Dict[str, str] = {}
+        tool_quickstarts: Dict[str, str] = {}
 
         if os.path.isdir(guides_dir):
             for fname in sorted(os.listdir(guides_dir)):
@@ -164,11 +185,15 @@ class EchoToolGuidesManager:
                     guides[domain_id] = parsed
                     for t_name in parsed.get("tools", []):
                         tool_to_domain[t_name] = domain_id
+                    for t_name, qs in (parsed.get("quickstarts") or {}).items():
+                        if t_name and qs:
+                            tool_quickstarts[str(t_name)] = str(qs)
                 except Exception:
                     continue
 
         cls._GUIDES_CACHE = guides
         cls._TOOL_TO_DOMAIN = tool_to_domain
+        cls._TOOL_QUICKSTARTS = tool_quickstarts
         cls._GUIDES_MTIME_SIG = current_sig
         return guides
 
@@ -177,6 +202,14 @@ class EchoToolGuidesManager:
         """Retourne l'index inversé `tool_name -> domain_id`."""
         cls.load_all_guides()
         return cls._TOOL_TO_DOMAIN or {}
+
+    @classmethod
+    def get_tool_quickstart(cls, tool_name: str) -> str:
+        """Retourne le résumé d'usage (`quickstart`) d'un outil depuis le frontmatter des guides."""
+        if not tool_name:
+            return ""
+        cls.load_all_guides()
+        return (cls._TOOL_QUICKSTARTS or {}).get(str(tool_name).strip(), "")
 
     @staticmethod
     def _format_manual_xml(domain_id: str, info: Dict) -> str:
@@ -375,3 +408,122 @@ class EchoToolGuidesManager:
                 f"Domaines valides : {valid_domains}"
             )
         return "\n\n".join(matched)
+
+    @classmethod
+    def resolve_pack_recommendations(
+        cls,
+        objective: str = "",
+        target_tools: Optional[str] = None,
+        error_context: Optional[str] = None,
+        tools_dict: Optional[Dict] = None,
+        active_packs: Optional[List[str]] = None,
+        max_packs: int = 3,
+    ) -> List[Dict]:
+        """
+        Résout déterministement (0 LLM) les packs activables recommandés pour un besoin
+        à partir de `target_tools`, `objective`, `error_context` et `ECHO_TOOL_PACKS`.
+        """
+        if max_packs <= 0:
+            return []
+
+        cls.load_all_guides()
+
+        if tools_dict is not None:
+            from echo_core import inspect_tools_pack_registry
+
+            reg = inspect_tools_pack_registry(tools_dict)
+            activatable: Dict[str, List[str]] = reg.get("activatable_packs", {})
+        else:
+            activatable = {
+                pid: []
+                for pid, pinfo in ECHO_TOOL_PACKS.items()
+                if pinfo.get("keywords")
+            }
+
+        if not activatable:
+            return []
+
+        if not isinstance(objective, str):
+            objective = ""
+        if not isinstance(target_tools, str):
+            target_tools = None
+        if not isinstance(error_context, str):
+            error_context = None
+
+        active_set: Set[str] = set(active_packs or [])
+        combined_folded = cls._fold_accents(
+            f"{objective or ''}\n{error_context or ''}"
+        ).lower()
+
+        target_tokens: Set[str] = set()
+        target_tokens_folded: Set[str] = set()
+        if target_tools:
+            for tok in re.split(r"[,;\s]+", target_tools):
+                clean_tok = tok.strip().strip("`'\"")
+                if clean_tok:
+                    target_tokens.add(clean_tok)
+                    target_tokens_folded.add(cls._fold_accents(clean_tok).lower())
+
+        initial_guides: Set[str] = {
+            g
+            for pinfo in ECHO_TOOL_PACKS.values()
+            if not pinfo.get("keywords")
+            for g in pinfo.get("guides", [])
+        }
+
+        scored: List[tuple] = []
+        for pid, pack_tools in activatable.items():
+            if pid in active_set:
+                continue
+            pack_info = ECHO_TOOL_PACKS.get(pid, {})
+            score = 0
+
+            for t_name in pack_tools:
+                t_folded = cls._fold_accents(t_name).lower()
+                if (
+                    t_name in target_tokens
+                    or t_folded in target_tokens_folded
+                    or cls._match_term(combined_folded, t_name)
+                ):
+                    score += 100
+
+            pid_folded = cls._fold_accents(pid).lower()
+            if (
+                pid in target_tokens
+                or pid_folded in target_tokens_folded
+                or cls._match_term(combined_folded, pid)
+            ):
+                score += 50
+
+            matched_kws: Set[str] = set()
+            for kw in pack_info.get("keywords", []):
+                kw_low = cls._fold_accents(str(kw).strip()).lower()
+                if (
+                    kw_low
+                    and kw_low not in matched_kws
+                    and cls._match_term(combined_folded, kw_low)
+                ):
+                    matched_kws.add(kw_low)
+                    score += 10
+
+            for g_id in pack_info.get("guides", []):
+                if g_id in initial_guides:
+                    continue
+                g_folded = cls._fold_accents(g_id).lower()
+                if g_id in target_tokens or g_folded in target_tokens_folded:
+                    score += 3
+
+            if score > 0:
+                scored.append((score, pid))
+
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        return [
+            {
+                "pack_id": pid,
+                "description": ECHO_TOOL_PACKS.get(pid, {}).get("description", ""),
+                "tools": list(activatable.get(pid, [])),
+                "guides": list(ECHO_TOOL_PACKS.get(pid, {}).get("guides", [])),
+                "score": score,
+            }
+            for score, pid in scored[:max_packs]
+        ]

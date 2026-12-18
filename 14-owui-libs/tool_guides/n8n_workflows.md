@@ -1,11 +1,17 @@
 ---
 domain_id: n8n_workflows
-version: 6.37.0.1
-updated_at: 2026-12-07
+version: 6.49.4.1
+updated_at: 2026-12-18
 name: Orchestration & Automatisation N8N
 description: Conception déléguée (N8N Grapher Prometheus), recherche Hub N8N, gestion de templates globaux, exécution éphémère Oneshot et déploiement de Daemons persistants.
 tools: [manage_n8n_template, manage_n8n_workflow, n8n_hub, query_n8n_documentation, delegate_to_n8n_grapher]
 keywords: [n8n, workflow, automation, automatisation, daemon, oneshot, template, grapher, hub, sub_sid, cohort_id, allowed_tools, deploy, webhook, __ECHO_SECRET_, __ECHO_DOWNLOAD_DIR__]
+quickstarts:
+  delegate_to_n8n_grapher: delegate_to_n8n_grapher(objective, ...) — conception/test de workflow > 2 nœuds.
+  manage_n8n_workflow: manage_n8n_workflow(action='prepare'|'update'|'run_oneshot'|'deploy_daemon'|'stop'|'delete', ...) — cycle N8N.
+  manage_n8n_template: manage_n8n_template(action='create'|'update'|'delete', template_id, ...) — templates globaux.
+  n8n_hub: n8n_hub(action='search'|'download', ...) — catalogue communautaire N8N.
+  query_n8n_documentation: query_n8n_documentation() — version et règles locales N8N.
 ---
 
 # MANUEL OPÉRATIONNEL : ORCHESTRATION N8N (`n8n_workflows`)
@@ -18,7 +24,7 @@ keywords: [n8n, workflow, automation, automatisation, daemon, oneshot, template,
   - `sub_sid` (`Optional[str]`) : Identifiant explicite optionnel pour nommer ou reprendre la session N8N Grapher.
   - `cohort_id` (`Optional[str]`) : Rattache la session à une Cohorte légère (`phx_<id>`) lorsqu'elle est invoquée hors d'un groupe hiérarchique parent.
   - `allowed_tools` (`Optional[List[str]]`) : Surcharge ou patch (`["*"]`, `["+outil", "-outil"]`, liste explicite) appliqué au pool d'outils par défaut du N8N Grapher.
-- **Pool d'outils par défaut (14 outils)** : `manage_n8n_workflow`, `manage_n8n_template`, `n8n_hub`, `query_n8n_documentation`, `list_identities`, `list_identities_services`, `wait_timer`, `query_registry`, `code_executor`, `create_codex`, `read_codex`, `edit_codex`, `list_codex`, `search_codex`. *(Attention : `ask_user_input` et `manage_identity` étant **ABSOLUMENT INTERDITS** en mode headless, la collecte et l'enregistrement d'un secret manquant DOIVENT être effectués par Le Modèle principal avant ou après la délégation).*
+- **Pool d'outils par défaut (14 outils)** : `manage_n8n_workflow`, `manage_n8n_template`, `n8n_hub`, `query_n8n_documentation`, `list_identities`, `list_identities_services`, `wait_timer`, `query_registry`, `manage_sandbox`, `create_codex`, `read_codex`, `edit_codex`, `list_codex`, `search_codex`. *(Attention : `ask_user_input` et `manage_identity` étant **ABSOLUMENT INTERDITS** en mode headless, la collecte et l'enregistrement d'un secret manquant DOIVENT être effectués par Le Modèle principal avant ou après la délégation).*
 - Si Le Modèle principal intervient directement sur un workflow simple, il **DOIT** préalablement appeler `query_n8n_documentation()` pour récupérer la version exacte de l'instance N8N et ses contraintes architecturales.
 
 ### 1.2 Barrière de Sécurité des Secrets (`__ECHO_SECRET_<KEY>__`)
@@ -65,6 +71,6 @@ keywords: [n8n, workflow, automation, automatisation, daemon, oneshot, template,
 3. **Arrêt Non-Destructif (`action="stop"`)** :
   - `manage_n8n_workflow(action="stop", n8n_workflow_id=..., execution_id=...)` : Accepte `n8n_workflow_id` et/ou `execution_id` (`execution_id` ciblé pour interrompre un run Oneshot asynchrone précis, ou `n8n_workflow_id` seul pour tuer tous les runs Oneshot actifs et/ou dépublier le démon actif).
   - Conserve le fichier JSON du workflow et les fichiers générés, et réinitialise le statut dans le Registre à `'ready'`.
-  - **Règle de séparation des moteurs** : `control_sandbox_execution` est exclusif aux processus `code_executor` (`run_*`) ; il est **ABSOLUMENT INTERDIT** de l'invoquer pour inspecter ou tuer un workflow ou une exécution N8N.
+  - **Règle de séparation des moteurs** : `manage_sandbox` (`status`/`listen`/`kill`) est exclusif aux processus Sandbox (`run_*`) ; il est **ABSOLUMENT INTERDIT** de l'invoquer pour inspecter ou tuer un workflow ou une exécution N8N.
 4. **Arrêt et Nettoyage Complet (`action="delete"`)** :
   - `manage_n8n_workflow(action="delete", n8n_workflow_id=...)` : Supprime le workflow de la session, arrête les démons actifs et purge les fichiers générés.

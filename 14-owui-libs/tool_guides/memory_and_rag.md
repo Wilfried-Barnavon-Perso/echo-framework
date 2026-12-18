@@ -1,6 +1,6 @@
 ---
 domain_id: memory_and_rag
-version: 6.49.2.2
+version: 6.49.4.1
 updated_at: 2026-12-18
 name: Mémoire Vectorielle Long-Terme (Méta-Artéfacts) & Mémoire Vectorielle de Session
 description: Gouvernance des trois Méta-Artéfacts long-terme inter-sessions (PACP/PRAC) et de la Mémoire Vectorielle de la session (documents ingérés et historique conversationnel).
@@ -21,7 +21,7 @@ Le système mémoriel d'ECHO est scindé en deux espaces isolés :
    - Sauvegarde explicite d'un fait/extrait dans la session : `save_session_context`
    - Purge d'une source de la session : `delete_session_context_source`
    - *Frontière avec `ui_conversations`* : Pour lister les conversations existantes, inspecter leur état d'exécution (`running`, `pending_approval`, `queued`, `error`, `idle`) ou lire leur transcript exact/live, Le Modèle DOIT utiliser `list_ui_chats` et `read_ui_chat_transcript` (domaine `ui_conversations`).
-   - *Frontière avec `code_and_files` (médias bruts)* : `search_sessions_context` n'interroge que le texte déjà enregistré dans la mémoire de session ; pour une inspection visuelle/auditive directe du fichier brut, d'un schéma PDF, d'une transcription complète ou d'un zoom temporel haute cadence (`start_time`/`end_time`/`fps`), Le Modèle DOIT appeler `semantic_probe` (question ciblée) ou `read_multimedia_file` (description exhaustive horodatée).
+   - *Frontière avec `code_and_files` (médias bruts)* : `search_sessions_context` n'interroge que le texte déjà enregistré dans la mémoire de session ; pour une inspection visuelle/auditive directe du fichier brut, d'un schéma PDF, d'une transcription complète ou d'un zoom temporel haute cadence (`start_time`/`end_time`/`fps`), Le Modèle DOIT appeler `consult_multimedia_file` (`query` ciblée, ou sans `query` pour une description exhaustive horodatée).
 - **Guidage Utilisateur (`Espace de travail → Mémoire`)** :
   - Navigation : onglets **`Tout`**, **`Mes Préférences`**, **`Apprentissages`**, **`Mes Styles`**, barre de recherche + bouton **`Filtrer`**, sélecteur **`Toutes les importances`** (**`1 - Isolé`** à **`5 - Règle absolue`**), et filtre **`★ Règles absolues (Niveau 5)`**.
   - Gestion manuelle : modale **`Nouvelle entrée`** / **`Éditer`** (champs **`Identifiant unique (optionnel)`**, **`Catégorie`**, **`Niveau d'importance`**, **`Contenu`**, **`Tags (séparés par des virgules)`** → **`Enregistrer`**), et actions directes **`★ Règle absolue`** et **`Supprimer`**.

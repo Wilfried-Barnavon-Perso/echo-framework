@@ -3,16 +3,16 @@
 """
 title: ECHO N8N Orchestrator
 author: ECHO
-version: 6.43.14.1
+version: 6.49.4.1
 description: Outil agentique de cycle de vie et d'exécution N8N (Phase 2 & 3). Refactorisation institutionnelle et N8N Grapher.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='n8n' et activation à la demande @echo_tool(on_demand=True).
 # 6.43.14.1: Bascule des appels internes echo-n8n-worker sur get_internal_http_client() (appels externes api.n8n.io inchangés).
 # 6.37.0.1: Internationalisation echo_i18n des statuts delegate_to_n8n_grapher.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) sur les 5 outils N8N.
 # 6.26.12.1: Orientation MPSI mise à jour vers 'Espace de travail → Coffre & Identité' dans _check_secrets.
-# 6.26.5.1: Guidance MPSI vers Coffre & Identité dans _check_secrets et prise en charge api_key dans _extract_raw_n8n_secret.
 
 import sys
 import asyncio
@@ -45,6 +45,9 @@ from echo_subagent_hub import (
 )
 
 
+ECHO_TOOL_PACK = "n8n"
+
+
 class Tools:
     def __init__(self):
         self.valves = None
@@ -72,7 +75,7 @@ class Tools:
     # A. GESTION DES TEMPLATES (GLOBALE)
     # =========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def manage_n8n_template(
         self,
         action: Literal["create", "update", "delete"],
@@ -254,7 +257,7 @@ class Tools:
             return None, f"[Action Requise] Impossible de résoudre ou déchiffrer les secrets Vault suivants : {', '.join(leftover)}."
         return injected, None
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def manage_n8n_workflow(
         self,
         action: Literal["prepare", "update", "stop", "delete", "run_oneshot", "deploy_daemon"],
@@ -737,7 +740,7 @@ class Tools:
     # D. AUTO-APPRENTISSAGE N8N (PHASE 3)
     # =========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def n8n_hub(
         self,
         action: Literal["search", "download"] = "search",
@@ -851,7 +854,7 @@ class Tools:
         except Exception as e:
             return self._n8n_error(f"Erreur lors du téléchargement Hub N8N : {str(e)}", error_code="hub_error")
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def query_n8n_documentation(self, __user__: dict = None, __metadata__: dict = None) -> dict:
         """Consulte la version et les règles architecturales N8N de l'infrastructure (obligatoire avant toute création manuelle de graphe)."""
         if not __user__ or "id" not in __user__:
@@ -881,7 +884,7 @@ class Tools:
     # E. AGENT N8N GRAPHER (Délégation Cognitive)
     # =========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def delegate_to_n8n_grapher(
         self,
         instructions: str,

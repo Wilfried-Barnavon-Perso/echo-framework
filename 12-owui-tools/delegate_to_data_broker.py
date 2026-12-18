@@ -3,16 +3,16 @@
 """
 title: ECHO Delegate to Data Broker
 author: ECHO
-version: 6.37.0.1
+version: 6.49.4.1
 description: Délégation de collecte de données externes structurées au Data Broker autonome.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='data_broker', @echo_tool(on_demand=True) et allègement Field(description).
 # 6.37.0.1: Internationalisation echo_i18n des statuts ask_data_broker.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code PAS dans ask_data_broker.
 # 6.23.0.1: Ajout de sub_sid, cohort_id, allowed_tools et propagation hiérarchique (parent_sid, group_id, depth+1) dans ask_data_broker.
 # 6.11.0.1: Exposition de upload_file_to_drive dans la liste allowed du Data Broker.
-# 6.7.7.1: Passage de ask_data_broker sur ECHO_SUBAGENT_CHECKPOINT_TURNS (8) et ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC (120).
 from pydantic import BaseModel, Field
 from typing import Any, List, Optional
 import sys
@@ -37,6 +37,9 @@ from echo_subagent_hub import (  # noqa: E402
 )
 
 
+ECHO_TOOL_PACK = "data_broker"
+
+
 class Tools:
     class Valves(BaseModel):
         pass
@@ -44,12 +47,12 @@ class Tools:
     def __init__(self):
         self.valves = self.Valves()
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def ask_data_broker(
         self,
         query: str = Field(
             ...,
-            description="La requête en langage naturel détaillant les informations externes à collecter."
+            description="Requête détaillant les informations externes à collecter."
         ),
         sub_sid: Optional[str] = None,
         cohort_id: Optional[str] = None,
