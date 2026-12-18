@@ -3,7 +3,7 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.48.1.1
+version: 6.49.2.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
@@ -19,6 +19,7 @@ import re
 import json
 import copy
 import uuid
+import unicodedata
 import contextvars
 from typing import Any, Dict, List, Literal, Optional, Set
 
@@ -671,14 +672,121 @@ def normalize_meta_memory_id(
         if slug and META_MEMORY_ID_RE.match(slug):
             return slug
     prefix = META_ARTIFACT_DEFAULT_PREFIXES.get(artifact_name, "note")
-    base = re.sub(
-        r"[^a-zA-Z0-9_-]+", "_", (fallback_text or "").strip().lower()
-    ).strip("_-")[:32]
+    ascii_fallback = (
+        unicodedata.normalize("NFKD", fallback_text or "")
+        .encode("ascii", "ignore")
+        .decode("ascii")
+        .strip()
+        .lower()
+    )
+    raw_base = re.sub(r"[^a-z0-9_-]+", "_", ascii_fallback).strip("_-")
+    if len(raw_base) > 36:
+        if "_" in raw_base[:37]:
+            base = raw_base[:37].rsplit("_", 1)[0].strip("_-")
+            if not base:
+                base = raw_base[:36].strip("_-")
+        else:
+            base = raw_base[:36].strip("_-")
+    else:
+        base = raw_base
     if base:
         slug = f"{prefix}_{base}"[:80]
         if META_MEMORY_ID_RE.match(slug):
             return slug
     return f"{prefix}_{uuid.uuid4().hex[:8]}"
+
+
+def validate_meta_memory_id_syntax(
+    raw_id: Any,
+) -> tuple[Optional[str], Optional[str]]:
+    """Valide la syntaxe stricte d'un memory_id sans muter ni préfixer silencieusement."""
+    if not isinstance(raw_id, str) or not raw_id.strip():
+        return (
+            None,
+            "Paramètre `memory_id` vide ou invalide. Format attendu : identifiant "
+            "snake_case ASCII (1 à 80 caractères `[a-zA-Z0-9_-]`), préfixé selon le "
+            "registre (`alignment_profile` -> `pref_*`, `learning_hypotheses` -> "
+            "`learn_*`, `writing_styles` -> `style_*`). Exemple : "
+            "`pref_statut_contractuel`.",
+        )
+    candidate = raw_id.strip()
+    if not META_MEMORY_ID_RE.match(candidate):
+        return (
+            None,
+            f"Paramètre `memory_id` invalide ('{candidate}'). Contraintes : 1 à 80 "
+            "caractères ASCII `[a-zA-Z0-9_-]` uniquement (sans espaces ni accents), "
+            "préfixé selon le registre (`alignment_profile` -> `pref_*`, "
+            "`learning_hypotheses` -> `learn_*`, `writing_styles` -> `style_*`). "
+            "Exemple : `pref_statut_contractuel`.",
+        )
+    for p in META_ARTIFACT_DEFAULT_PREFIXES.values():
+        if candidate == p or (
+            candidate.startswith(f"{p}_")
+            and not re.search(r"[a-zA-Z0-9]", candidate[len(p) + 1:])
+        ):
+            return (
+                None,
+                f"Paramètre `memory_id` incomplet ('{candidate}') : un suffixe "
+                f"descriptif alphanumérique après `{p}_` est requis (ex: "
+                f"`{p}_exemple_cle`).",
+            )
+    return candidate, None
+
+
+def resolve_meta_memory_id(
+    raw_id: Optional[str],
+    artifact_name: str,
+    *,
+    fallback_text: str = "",
+    exists_as_is: bool = False,
+) -> tuple[Optional[str], Optional[str]]:
+    """Résout un memory_id pour un registre donné avec validation stricte du préfixe."""
+    expected_prefix = META_ARTIFACT_DEFAULT_PREFIXES.get(artifact_name)
+    if expected_prefix is None:
+        return None, f"Paramètre `artifact_name` invalide : {artifact_name}."
+    if raw_id is None or (isinstance(raw_id, str) and not raw_id.strip()):
+        return (
+            normalize_meta_memory_id(
+                None, artifact_name=artifact_name, fallback_text=fallback_text
+            ),
+            None,
+        )
+    candidate, syn_err = validate_meta_memory_id_syntax(raw_id)
+    if syn_err:
+        return None, syn_err
+    assert candidate is not None
+    if candidate.startswith(f"{expected_prefix}_"):
+        suffix = candidate[len(expected_prefix) + 1:]
+        if not re.search(r"[a-zA-Z0-9]", suffix):
+            return (
+                None,
+                f"Paramètre `memory_id` incomplet ('{candidate}') : un suffixe "
+                f"descriptif alphanumérique après `{expected_prefix}_` est requis "
+                f"(ex: `{expected_prefix}_exemple_cle`).",
+            )
+        return candidate, None
+    if exists_as_is:
+        return candidate, None
+    for other in META_ARTIFACT_DEFAULT_PREFIXES.values():
+        if other != expected_prefix and candidate.startswith(f"{other}_"):
+            return (
+                None,
+                f"Préfixe `memory_id` incompatible ('{candidate}') avec le registre "
+                f"`{artifact_name}` qui exige `{expected_prefix}_*` (table des "
+                "préfixes : `alignment_profile` -> `pref_*`, `learning_hypotheses` "
+                "-> `learn_*`, `writing_styles` -> `style_*`). Renommer "
+                f"l'identifiant en `{expected_prefix}_...` ou corriger "
+                "`artifact_name`.",
+            )
+    prefixed = f"{expected_prefix}_{candidate}"
+    if len(prefixed) > 80 or not META_MEMORY_ID_RE.match(prefixed):
+        return (
+            None,
+            f"Paramètre `memory_id` trop long après préfixage automatique "
+            f"(`{prefixed}` > 80 caractères). Raccourcir le slug pour que "
+            f"`{expected_prefix}_<slug>` respecte `[a-zA-Z0-9_-]{{1,80}}`.",
+        )
+    return prefixed, None
 COLLECTION_SESSION_RAG    = "echo_session_rag"
 SESSION_RAG_CONVERSATION_SOURCE_ID = "conversation_history"
 
