@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.49.4.1
+version: 6.50.0.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.0.1: Migration de MODEL_APOLLO vers gemini-helium / gemini-helium-high et documentation du défaut PDF page_image (sans contentLayers).
 # 6.49.4.1: Ajout de ECHO_TOOL_PACKS (11 packs activables avec keywords), ECHO_TOOLS_INITIAL_SCHEMA_BUDGET_CHARS et listes consolidées.
 # 6.49.2.2: Ajout de validate_meta_memory_id_syntax, validate_meta_memory_id_prefixed et resolve_meta_memory_id (suppression du repli non préfixé) et translittération NFKD ASCII dans normalize_meta_memory_id.
 # 6.48.1.1: Exclusion explicite des conteneurs ZIP OOXML (openxmlformats / CONVERTIBLE_OFFICE_EXTENSIONS) dans is_text_mime().
 # 6.47.4.1: Passage de GEN_SCHEMA_MAX_TRIES à 3 et renommage de search_maps en search_show_maps dans deep_research.
-# 6.45.3.1: Ajout de META_ARTIFACT_WRITING_STYLES ("writing_styles"), META_ARTIFACT_DEFAULT_PREFIXES, META_MEMORY_ID_RE, build_meta_artifact_point_id, normalize_meta_memory_id et recadrage AEC_REMINDERS PACP/PRAC.
 
 import os
 import re
@@ -766,9 +766,11 @@ ECHO_MODELS_REGISTRY = {
             "thinkingConfig": {"thinkingLevel": "medium"}
         }
     },
+    # "minimal" exclu (API AI Studio uniquement, absent d'Antigravity/Code Assist).
+    # temperature/topP/topK omis : ignorés ou rejetés (400) sur gemini-helium.
     "MODEL_APOLLO": {
-        "ai_studio_id": "gemini-4-hydrogen",
-        "ca_model_id":  "gemini-4-hydrogen-high",
+        "ai_studio_id": "gemini-helium",
+        "ca_model_id":  "gemini-helium-high",
         "hierarchy": 1,
         "supported_thinking_levels": ("low", "medium", "high", "xhigh"),
         "generationConfig": {
@@ -2266,6 +2268,8 @@ def get_gemini_mime(file_path: str) -> tuple[str, bool]:
         raw_mime = "unknown/unknown"
 
     # 4. Liste Blanche Native Gemini (Médias complexes & JSON)
+    # PDF transmis sans contentLayers explicite : défaut page_image (288 DPI) sur gemini-helium.
+    # Évite les surcoûts tokens page_text et tout 400 potentiel sur Code Assist v1internal (non documenté).
     if raw_mime.startswith("image/") or \
        raw_mime.startswith("video/") or \
        raw_mime.startswith("audio/") or \
