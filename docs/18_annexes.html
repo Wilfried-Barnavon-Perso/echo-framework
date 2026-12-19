@@ -376,9 +376,9 @@
             <td>Limites de lecture paginée Codex (800 lignes / 45 Ko) et listage d'arborescence.</td>
           </tr>
           <tr>
-            <td><code>GEN_SCHEMA_MAX_TRIES</code> / <code>GEN_IMG_MAX_TRIES</code> / <code>IMAGE_GEN_MAX_INPUT_IMAGES</code></td>
-            <td><code>2</code> / <code>3</code> / <code>10</code></td>
-            <td>Tentatives maximales schéma/image et plafond d'images sources en génération visuelle.</td>
+            <td><code>GEN_SCHEMA_MAX_TRIES</code> / <code>GEN_IMG_MAX_TRIES</code> / <code>IMAGE_GEN_MAX_INPUT_IMAGES</code> / <code>IMAGE_GEN_MAX_STEM_LEN</code> / <code>IMAGE_GEN_CALL_TIMEOUT_SEC</code></td>
+            <td><code>2</code> / <code>3</code> / <code>10</code> / <code>32</code> / <code>300</code> s</td>
+            <td>Tentatives schéma/image, plafond d'images sources, longueur du radical <code>filename_no_ext</code> et timeout image.</td>
           </tr>
           <tr>
             <td><code>ECHO_QUOTA_REFRESH_THROTTLE_SEC</code></td>
@@ -425,7 +425,7 @@
       <a href="19_credits.html">19. Crédits &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.50.1 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.51.0 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

@@ -3,16 +3,16 @@
 """
 title: ECHO Protocol Adapter
 author: Wilfried BARNAVON
-version: 6.45.3.1
+version: 6.50.4.1
 description: Couche de traduction parametres ECHO -> format API Gemini. Deux backends : AI Studio (cle API) et Code Assist v1internal (OAuth2). Fonctions pures -- aucun appel reseau, aucun etat. Point de modification unique pour adapter les requetes CA.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.4.1: Suppression du champ short_name de VisualCriticOutput (radical désormais imposé par filename_no_ext).
 # 6.45.3.1: Suppression du schéma obsolète RagDistillOutput.
 # 6.43.14.1: Remontée top-level de ECHO_MODELS_REGISTRY.
 # 6.29.1.1: Ajout des modèles Pydantic contraints ChannelSentinelOutput et ChannelPartnerWhisperOutput pour les Canaux ECHO.
 # 6.19.0.1: Remplacement de SupervisorCriticOutput/WorkerFeedbackItem par le modèle Pydantic HandoffSpec (acquis, ressources, mission).
-# 6.7.4.1: Alignement du modèle de repli de get_ca_model_id sur gemini-3.5-flash-lite.
 
 import copy
 from typing import Any, Dict, List, Literal, Optional, Type, Union
@@ -77,7 +77,6 @@ class HandoffSpec(BaseModel):
 class VisualCriticOutput(BaseModel):
     verdict: Literal["APPROVED", "REJECTED"] = Field(description="Verdict de conformité visuelle.")
     score: int = Field(description="Score esthétique et technique de 0 à 100.")
-    short_name: str = Field(default="", description="Nom synthétique du sujet visuel.")
     analysis: str = Field(description="Analyse critique détaillée.")
     defects: List[str] = Field(default_factory=list, description="Défauts visuels ou anomalies identifiés.")
     correction_prompt: str = Field(default="", description="Prompt de correction à appliquer.")

@@ -2597,7 +2597,7 @@
   "echo.tool.vault.system_auth_title": "Demande d'autorisation système",
   "echo.tool.visual.deploying_ui": "Génération terminée. Déploiement de l'interface...",
   "echo.tool.visual.gallery_try_label": "Essai {{try_idx}} ({{score}}/10)",
-  "echo.tool.visual.generating_image": "🎨 [{{sid}}] Génération de l'image (Essai {{try_idx}}/{{max_tries}}, ratio {{ratio}})...",
+  "echo.tool.visual.generating_image": "🎨 [{{sid}}] Génération de l'image (Essai {{try_idx}}/{{max_tries}}, ratio {{ratio}}, {{size}})...",
   "echo.tool.visual.generating_try": "🧠 Rendu Visuel : Génération ({{engine}}, essai {{try_idx}}/{{max_tries}})...",
   "echo.tool.visual.image_failed": "❌ [{{sid}}] Échec de la génération d'image.",
   "echo.tool.visual.image_generated": "✅ [{{sid}}] Image `{{path}}` générée et affichée.",

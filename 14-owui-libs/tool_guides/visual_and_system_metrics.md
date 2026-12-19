@@ -1,14 +1,14 @@
 ---
 domain_id: visual_and_system_metrics
-version: 6.49.4.1
-updated_at: 2026-12-18
+version: 6.50.4.1
+updated_at: 2026-12-19
 name: Moteur de Rendu Visuel Interactif (ECHO Visual), Génération d'Images & Jauge de Contexte
 description: "Génération et retouche d'images (generate_image, close_image_session), visualisations et schémas interactifs (generate_rich_visualization : 8 moteurs 2D/3D & HTML/JS interactif) et surveillance de la charge du contexte (get_context_load)."
 tools: [generate_rich_visualization, generate_image, close_image_session, get_context_load]
-keywords: [image, photo, illustration, drawing, dessin, generer_image, edit_image, retouche, aspect_ratio, dlg_img, generated, visualization, visualisation, diagram, chart, schema, 3d, graph, graphique, html, widget, interactif, canvas, simulateur, echarts, mermaid, mindmap, markmap, science, bio, chem, svg, context, contexte, tokens, context_load, compact, compacter, compaction]
+keywords: [image, photo, illustration, drawing, dessin, generer_image, edit_image, retouche, aspect_ratio, image_size, background, transparent, review, filename_no_ext, dlg_img, generated, visualization, visualisation, diagram, chart, schema, 3d, graph, graphique, html, widget, interactif, canvas, simulateur, echarts, mermaid, mindmap, markmap, science, bio, chem, svg, context, contexte, tokens, context_load, compact, compacter, compaction]
 quickstarts:
   generate_rich_visualization: generate_rich_visualization(content, engine=None, title=...) — visualisation HTML/ECharts/Plotly/Mermaid/3D.
-  generate_image: generate_image(prompt, ...) — génération ou retouche d'image supervisée.
+  generate_image: generate_image(prompt, filename_no_ext, ...) — génération ou retouche d'image PNG (contrôle qualité optionnel).
   close_image_session: close_image_session(sub_sid) — clôture la session d'imagerie validée.
 ---
 
@@ -39,22 +39,26 @@ quickstarts:
 ---
 
 ## 2. GÉNÉRATION ET RETOUCHE D'IMAGES (`generate_image`, `close_image_session`)
-- **Contrainte d'environnement** : Outils strictement réservés au Modèle principal (**ABSOLUMENT INTERDITS depuis un Sous-Agent headless**). Les images produites sont nommées automatiquement avec un radical de `3..10` caractères ASCII `snake_case` suivi de l'extension (`.png`, `.jpg`, `.webp` ou `.gif`, soit `<= 14` caractères au total), soumises à contrôle qualité multimodal automatique, versionnées à chaque essai/retouche dans le workspace `generated` du Codex (`generated/<short_name>.<ext>`, `resource_type="generated"`), et affichées à L'Utilisateur dans l'Iframe.
+- **Contrainte d'environnement** : Outils strictement réservés au Modèle principal (**ABSOLUMENT INTERDITS depuis un Sous-Agent headless**). Les images produites sont nommées à partir du radical `3..32` caractères ASCII `snake_case` imposé par `filename_no_ext` suivi de l'extension `.png` (la sortie est toujours au format **PNG**, avec conversion automatique en mémoire si l'API renvoie un autre format). Le contrôle qualité multimodal automatique est activable via `review=True` (`False` par défaut). Les rendus sont versionnés à chaque essai/retouche dans le workspace `generated` du Codex (`generated/<filename_no_ext>.png`, `resource_type="generated"`), et affichés à L'Utilisateur dans l'Iframe.
 - **Guidage UI** : L'Utilisateur peut retrouver, parcourir les versions et exporter ses images générées dans **`Codex & Fichiers → Generated [LECTURE SEULE]`** (bouton **`Exporter (.zip)`**).
 - **Spécifications des Paramètres de `generate_image`** :
   - `prompt` (`str`, requis) : Description exhaustive de l'image à produire (sujet, cadrage, style artistique, éclairage, palette, texte éventuel) ou instructions chirurgicales de correction/retouche lors de la reprise d'un `sub_sid`. Rédiger selon le protocole **PCI** (formalisme univoque à haut ratio signal/bruit, factuel, impératif).
-  - `aspect_ratio` (`Literal["1:1", "3:4", "4:3", "9:16", "16:9"]`, défaut `"1:1"`) : Ratio géométrique cible (`"1:1"` carré, `"4:3"` / `"16:9"` paysage, `"3:4"` / `"9:16"` portrait).
+  - `filename_no_ext` (`str`, requis) : Le Modèle DOIT fournir un radical descriptif sans extension (`3..32` caractères ASCII `snake_case` après normalisation ; extension `.png` ajoutée automatiquement). Figé à la création ; ignoré en retouche (`sub_sid`).
+  - `aspect_ratio` (`Literal["1:1", "3:4", "4:3", "9:16", "16:9", "3:2", "2:3", "5:4", "4:5", "21:9", "4:1", "1:4", "8:1", "1:8"]`, défaut `"1:1"`) : Ratio géométrique cible parmi les 14 ratios supportés (`"1:1"` carré, `"4:3"` / `"16:9"` / `"3:2"` / `"5:4"` / `"21:9"` / `"4:1"` / `"8:1"` paysage, `"3:4"` / `"9:16"` / `"2:3"` / `"4:5"` / `"1:4"` / `"1:8"` portrait).
+  - `image_size` (`Literal["1K", "2K", "4K", "8K"]`, défaut `"1K"`) : Le Modèle DOIT rester en `"1K"` sauf besoin explicite (impression, grand format, détails fins).
+  - `background` (`Literal["auto", "opaque", "transparent"]`, défaut `"auto"`) : `"transparent"` pour logos, icônes, stickers ou détourages (PNG RGBA natif).
+  - `review` (`bool`, défaut `False`) : Le Modèle DOIT activer `review=True` dès que la demande comporte des contraintes vérifiables objectivement (exactitude binaire : conforme / non conforme) dont l'écart pourrait échapper à un examen rapide par L'Utilisateur ; pour toute demande d'appréciation esthétique ou stylistique, `review=False`.
   - `input_images` (`Optional[List[str]]`, défaut `None`, maximum `10` images) : Cible(s) optionnelle(s) d'une ou plusieurs images de référence (fusion de visuels, composition de sujets/décors, transfert de style, retouche multi-sources) : IDs Registre (`DOC_...`, `U_...`, `dlg_img_...`), chemins/noms dans le Codex ou l'Espace Personnel (`main/...`, `generated/...`, `sandbox/...`, `plans/...`, `files/...`, `browserviews/...`), URNs Codex (`codex:current:...`), ou URLs publiques (`http(s)://`). **Refus strict des fichiers SVG** (formats matriciels uniquement). Accepte une image unique (ex: `["main/perso.png"]`) ou plusieurs images (ex: `["main/perso.png", "files/decor.jpg", "generated/style.png"]`).
     - **Règle d'Isolation Base64** : Il est ABSOLUMENT INTERDIT pour Le Modèle de lire ou d'encoder lui-même l'image en Base64 ; `generate_image` charge directement la cible en interne.
   - `sub_sid` (`Optional[str]`, défaut `None`) :
     - **Création initiale** : Omettre (`None`) pour ouvrir une nouvelle session `dlg_img_xxxxxxxx`.
     - **Retouche itérative** : Fournir obligatoirement le `sub_sid` retourné au tour précédent pour poursuivre dans le même fil multimodal (chaque retouche est commitée comme une nouvelle révision Git du même fichier dans `generated/`).
 - **Protocole Impératif de Restitution et Cycle de Vie Session (`close_image_session`)** :
-  1. **Interdiction de Redondance Markdown** : L'affichage étant assuré par l'Iframe, il est **ABSOLUMENT INTERDIT** pour Le Modèle d'émettre une balise Markdown `![...](...)` dans sa réponse. Le Modèle DOIT uniquement mentionner l'URN Codex navigable (`[nom_court.png](codex:current:generated/nom_court.png)`).
+  1. **Interdiction de Redondance Markdown** : L'affichage étant assuré par l'Iframe, il est **ABSOLUMENT INTERDIT** pour Le Modèle d'émettre une balise Markdown `![...](...)` dans sa réponse. Le Modèle DOIT uniquement mentionner l'URN Codex navigable (`[nom_fichier.png](codex:current:generated/nom_fichier.png)`).
   2. **Vérification auprès de L'Utilisateur** : Le Modèle principal ne voyant pas l'image binaire, il **DOIT IMPÉRATIVEMENT** s'assurer auprès de L'Utilisateur que l'image générée lui convient ou s'il souhaite la retoucher.
   3. **Fermeture et Relance de la Session (`close_image_session(sub_sid)`)** :
-     - Si L'Utilisateur demande une modification ou retouche : Le Modèle DOIT rappeler `generate_image(prompt="...", sub_sid="dlg_img_...")` (avec `aspect_ratio` ou `input_images` si pertinent).
-     - Si L'Utilisateur demande de recommencer depuis le début (*from scratch*) : Le Modèle DOIT appeler `close_image_session(sub_sid="dlg_img_...")` puis `generate_image(prompt="...", sub_sid=None)`.
+     - Si L'Utilisateur demande une modification ou retouche : Le Modèle DOIT rappeler `generate_image(prompt="...", filename_no_ext="nom_fichier", sub_sid="dlg_img_...")` (avec `aspect_ratio`, `image_size`, `background`, `review` ou `input_images` si pertinent ; `filename_no_ext` est ignoré en retouche).
+     - Si L'Utilisateur demande de recommencer depuis le début (*from scratch*) : Le Modèle DOIT appeler `close_image_session(sub_sid="dlg_img_...")` puis `generate_image(prompt="...", filename_no_ext="nom_fichier", sub_sid=None)`.
      - Dès que L'Utilisateur confirme que l'image lui convient : Le Modèle DOIT appeler **`close_image_session(sub_sid="dlg_img_...")`** pour basculer la session en archive lecture seule (`status="purged"`, rétention `1440` min / 24h avant purge automatique, non réutilisable pour retouche) tout en conservant définitivement l'image dans `codex/generated/`.
 
 ---

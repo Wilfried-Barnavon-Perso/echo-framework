@@ -3,16 +3,16 @@
 """
 title: ECHO Visual Engine
 author: Wilfried BARNAVON
-version: 6.49.4.1
+version: 6.50.4.1
 description: Composant système interne : ECHO Visual Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.4.1: Refonte de generate_image pour Nano Banana 3 (filename_no_ext 3..32 car., 14 ratios, image_size, background, PNG canonique, review=False par défaut, filtrage thought=True).
 # 6.49.4.1: Déclaration ECHO_TOOL_PACK='visual', @echo_tool(on_demand=True) et allègement docstring generate_rich_visualization.
 # 6.48.0.1: Adoption du Protocole de Communication Interne (PCI) dans le rapport de génération d'image (pci_report).
 # 6.47.4.1: Suppression de leaflet (8 moteurs), retry 3 paliers (verrouillage essai 2 + protection PRAF bio/chem) et statut outil honnête sur REJECTED (visual_quality_rejected / warning).
 # 6.47.2.1: Suppression du moteur wavedrom dans generate_rich_visualization (passage de 10 à 9 moteurs).
-# 6.46.6.1: Ajout du moteur html et rationalisation à 10 moteurs dans generate_rich_visualization ; sécurisation de _extract_fenced_block face aux triples backticks internes.
 # MOTEURS INTÉGRÉS ET DATAFLOWS :
 # - html : Widget/schéma/simulateur interactif HTML5/CSS/SVG/Canvas/JS autonome hors ligne
 # - echarts (v5 + echarts-gl v2) : JSON ECharts strict (2D & 3D WebGL)
@@ -24,6 +24,8 @@ description: Composant système interne : ECHO Visual Engine.
 # - svg : XML SVG statique valide
 
 import asyncio
+import io
+import os
 import sys
 import re
 import uuid
@@ -62,8 +64,13 @@ from echo_constants import (
     FILE_INGESTION_STATUS,
     GEN_IMG_MAX_TRIES,
     GEN_SCHEMA_MAX_TRIES,
-    IMAGE_GEN_VALID_RATIOS,
+    IMAGE_GEN_BACKGROUNDS,
+    IMAGE_GEN_CALL_TIMEOUT_SEC,
+    IMAGE_GEN_DEFAULT_SIZE,
     IMAGE_GEN_MAX_INPUT_IMAGES,
+    IMAGE_GEN_MAX_STEM_LEN,
+    IMAGE_GEN_SIZES,
+    IMAGE_GEN_VALID_RATIOS,
     MODEL_APOLLO,
     MODEL_IMAGE_GEN,
     get_generation_config,
@@ -101,13 +108,27 @@ class Tools:
     return "", clean
 
   @staticmethod
-  def _sanitize_image_short_name(short_name: str, fallback_prompt: str, max_stem: int = 10) -> str:
-    """Normalise un nom d'image en snake_case ASCII strict (<= max_stem caractères hors extension)."""
-    raw = (short_name or "").strip() or (fallback_prompt or "").strip()
-    ascii_str = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii").lower()
+  def _sanitize_image_stem(raw: str, max_stem: int = IMAGE_GEN_MAX_STEM_LEN) -> str:
+    """Normalise un radical de fichier en snake_case ASCII (extension éventuelle retirée) ; '' si < 3 car."""
+    base = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", (raw or "").strip())
+    ascii_str = unicodedata.normalize("NFKD", base).encode("ascii", "ignore").decode("ascii").lower()
     slug = re.sub(r"[^a-z0-9]+", "_", ascii_str).strip("_")
     slug = re.sub(r"_+", "_", slug)[:max_stem].strip("_")
-    return slug if len(slug) >= 3 else "image_gen"
+    return slug if len(slug) >= 3 else ""
+
+  @staticmethod
+  def _ensure_png(raw_bytes: bytes, mime: str) -> Tuple[bytes, str]:
+    """Convertit en mémoire toute image non-PNG en PNG (Pillow) ; repli sur l'original en cas d'échec."""
+    if (mime or "").lower() == "image/png":
+      return raw_bytes, "image/png"
+    try:
+      from PIL import Image
+      with Image.open(io.BytesIO(raw_bytes)) as im:
+        out = io.BytesIO()
+        im.save(out, format="PNG")
+        return out.getvalue(), "image/png"
+    except Exception:
+      return raw_bytes, mime or "image/png"
 
   async def _run_visual_critic(
     self,
@@ -142,7 +163,6 @@ class Tools:
     analysis = "Rendu conforme."
     defects: List[str] = []
     correction_prompt = ""
-    short_name = ""
     try:
       critic_data, _, _ = await EchoGeminiClient.call_cascade(
           target_model_key=MODEL_APOLLO,
@@ -164,7 +184,6 @@ class Tools:
         analysis = c_parsed.analysis.strip() or "Évaluation effectuée."
         defects = [str(d) for d in c_parsed.defects if d]
         correction_prompt = c_parsed.correction_prompt.strip()
-        short_name = c_parsed.short_name.strip()
     except Exception:
       verdict = "APPROVED"
     return {
@@ -173,7 +192,6 @@ class Tools:
         "analysis": analysis,
         "defects": defects,
         "correction_prompt": correction_prompt,
-        "short_name": short_name,
     }
 
   @echo_tool(on_demand=True)
@@ -615,7 +633,11 @@ class Tools:
   async def generate_image(
     self,
     prompt: str,
-    aspect_ratio: Literal["1:1", "3:4", "4:3", "9:16", "16:9"] = "1:1",
+    filename_no_ext: str,
+    aspect_ratio: Literal["1:1", "3:4", "4:3", "9:16", "16:9", "3:2", "2:3", "5:4", "4:5", "21:9", "4:1", "1:4", "8:1", "1:8"] = "1:1",
+    image_size: Literal["1K", "2K", "4K", "8K"] = "1K",
+    background: Literal["auto", "opaque", "transparent"] = "auto",
+    review: bool = False,
     input_images: Optional[List[str]] = None,
     sub_sid: Optional[str] = None,
     __user__: dict = {},
@@ -623,7 +645,7 @@ class Tools:
     __event_emitter__: Any = None,
     __event_call__: Any = None,
   ) -> Union[dict, Tuple[HTMLResponse, dict]]:
-    """Génère ou retouche une image via un sous-agent supervisé (générateur + évaluateur visuel), l'archive dans le Codex et l'affiche en Iframe."""
+    """Génère ou retouche une image (contrôle qualité optionnel via `review`), l'archive en PNG dans le Codex et l'affiche en Iframe."""
     events = EchoEvents(__event_emitter__, __event_call__)
     user_id = (__user__ or {}).get("id", "system")
     chat_id = (__metadata__ or {}).get("chat_id")
@@ -660,6 +682,25 @@ class Tools:
     if aspect_ratio not in IMAGE_GEN_VALID_RATIOS:
       return wrap_tool_output(
           text=f"❌ Ratio `{aspect_ratio}` invalide. Valeurs autorisées : {', '.join(IMAGE_GEN_VALID_RATIOS)}.",
+          status={"status": "error", "error_code": "invalid_arguments"},
+      )
+
+    if image_size not in IMAGE_GEN_SIZES:
+      return wrap_tool_output(
+          text=f"❌ Résolution `{image_size}` invalide. Valeurs autorisées : {', '.join(IMAGE_GEN_SIZES)}.",
+          status={"status": "error", "error_code": "invalid_arguments"},
+      )
+
+    if background not in IMAGE_GEN_BACKGROUNDS:
+      return wrap_tool_output(
+          text=f"❌ Fond `{background}` invalide. Valeurs autorisées : {', '.join(IMAGE_GEN_BACKGROUNDS)}.",
+          status={"status": "error", "error_code": "invalid_arguments"},
+      )
+
+    requested_stem = self._sanitize_image_stem(filename_no_ext)
+    if not requested_stem:
+      return wrap_tool_output(
+          text="❌ Le paramètre `filename_no_ext` doit contenir au moins 3 caractères alphanumériques ASCII.",
           status={"status": "error", "error_code": "invalid_arguments"},
       )
 
@@ -702,7 +743,7 @@ class Tools:
         "sub_sid": sid,
         "chat_id": chat_id,
         "engine": "image_gen",
-        "role_name": f"Studio Visuel IA ({aspect_ratio})",
+        "role_name": f"Studio Visuel IA ({aspect_ratio}, {image_size})",
         "model_key": MODEL_IMAGE_GEN,
         "status": "running",
     }
@@ -719,9 +760,14 @@ class Tools:
     }
 
     existing_res = state_mgr.get_resource(sid)
-    rel_path: Optional[str] = existing_res.get("name") if existing_res else None
+    existing_rel_path: Optional[str] = existing_res.get("name") if existing_res else None
+    rel_path: Optional[str] = existing_rel_path
     last_commit_sha = ""
     last_commit_msg = ""
+
+    image_cfg = {"aspectRatio": aspect_ratio, "imageSize": image_size}
+    if background != "auto":
+      image_cfg["background"] = background.upper()
 
     try:
       for try_idx in range(1, GEN_IMG_MAX_TRIES + 1):
@@ -733,14 +779,21 @@ class Tools:
                 try_idx=try_idx,
                 max_tries=GEN_IMG_MAX_TRIES,
                 ratio=aspect_ratio,
+                size=image_size,
             )
         )
         gen_conf = get_generation_config(MODEL_IMAGE_GEN)
-        gen_conf["imageConfig"] = {"aspectRatio": aspect_ratio}
+        gen_conf["imageConfig"] = dict(image_cfg)
         gen_payload = {
             "contents": history,
             "systemInstruction": {
-                "parts": [{"text": SYS_VISUAL_IMAGE_GEN.format(aspect_ratio=aspect_ratio)}]
+                "parts": [{
+                    "text": SYS_VISUAL_IMAGE_GEN.format(
+                        aspect_ratio=aspect_ratio,
+                        image_size=image_size,
+                        background=background,
+                    )
+                }]
             },
             "generationConfig": gen_conf,
         }
@@ -751,9 +804,8 @@ class Tools:
               gen_payload,
               user_id=user_id,
               events=events,
-              timeout=max(120, int(self.valves.GENERATOR_TIMEOUT)),
+              timeout=max(IMAGE_GEN_CALL_TIMEOUT_SEC, int(self.valves.GENERATOR_TIMEOUT)),
               chat_id=chat_id,
-              gen_config_override={"imageConfig": {"aspectRatio": aspect_ratio}},
               lang=lang,
           )
         except Exception as call_err:
@@ -774,20 +826,24 @@ class Tools:
         thought_sig = None
 
         for p in raw_parts:
+          if p.get("thought"):
+            continue
           if not thought_sig and p.get("thoughtSignature"):
             thought_sig = p["thoughtSignature"]
           inline = p.get("inlineData") or p.get("inline_data")
           if inline and inline.get("data") and not img_b64:
             img_b64 = inline["data"]
             img_mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
-          elif "text" in p and not p.get("thought"):
+          elif "text" in p:
             gen_texts.append(p["text"])
+
+        persist_parts = [p for p in raw_parts if not p.get("thought")] or raw_parts
 
         if not img_b64:
           if try_idx < GEN_IMG_MAX_TRIES:
-            history.append({"role": "model", "parts": raw_parts or [{"text": ""}]})
+            history.append({"role": "model", "parts": persist_parts or [{"text": ""}]})
             state_mgr.save_thread_step(
-                sid, chat_id, "image_gen", len(history) - 1, "model", raw_parts or [{"text": ""}], thought_sig
+                sid, chat_id, "image_gen", len(history) - 1, "model", persist_parts or [{"text": ""}], thought_sig
             )
             retry_parts = [{
                 "text": "ERREUR SYSTÈME : Aucune donnée image (inlineData) n'a été produite à l'essai précédent. Le Modèle DOIT impérativement générer et retourner une image binaire."
@@ -803,67 +859,73 @@ class Tools:
               f"Le modèle {MODEL_IMAGE_GEN} n'a retourné aucune donnée image (inlineData) à l'essai {try_idx}."
           )
 
-        history.append({"role": "model", "parts": raw_parts})
+        raw_bytes, img_mime = self._ensure_png(pybase64.b64decode(img_b64), img_mime)
+        img_b64 = pybase64.b64encode(raw_bytes).decode("ascii")
+
+        history.append({"role": "model", "parts": persist_parts})
         state_mgr.save_thread_step(
-            sid, chat_id, "image_gen", len(history) - 1, "model", raw_parts, thought_sig
+            sid, chat_id, "image_gen", len(history) - 1, "model", persist_parts, thought_sig
         )
 
-        # Contrôle qualité visuel (F'')
-        await events.status(
-            echo_i18n.t(
-                "echo.tool.visual.image_quality_control",
-                lang,
-                sid=sid,
-                try_idx=try_idx,
-                max_tries=GEN_IMG_MAX_TRIES,
-            )
-        )
-        critic_sys = SYS_VISUAL_IMAGE_CRITIC.format(
-            original_prompt=clean_prompt,
-            aspect_ratio=aspect_ratio,
-        )
-        critic_user_msg = (
-            f"Le Système DOIT évaluer la conformité de cette image (Essai {try_idx}/{GEN_IMG_MAX_TRIES}) "
-            f"par rapport à la requête : {clean_prompt}"
-        )
-        critic_eval = await self._run_visual_critic(
-            img_b64=img_b64,
-            img_mime=img_mime,
-            critic_sys=critic_sys,
-            user_prompt=critic_user_msg,
-            user_id=user_id,
-            metadata=__metadata__,
-            events=events,
-            chat_id=chat_id,
-        )
-        verdict = critic_eval["verdict"]
-        score = critic_eval["score"]
-        analysis = critic_eval["analysis"]
-        defects = critic_eval["defects"]
-        correction_prompt = critic_eval["correction_prompt"]
-        short_name = critic_eval.get("short_name", "")
+        # Contrôle qualité visuel (F'') optionnel
+        if review:
+          await events.status(
+              echo_i18n.t(
+                  "echo.tool.visual.image_quality_control",
+                  lang,
+                  sid=sid,
+                  try_idx=try_idx,
+                  max_tries=GEN_IMG_MAX_TRIES,
+              )
+          )
+          critic_sys = SYS_VISUAL_IMAGE_CRITIC.format(
+              original_prompt=clean_prompt,
+              aspect_ratio=aspect_ratio,
+              background=background,
+          )
+          critic_user_msg = (
+              f"Le Système DOIT évaluer la conformité de cette image (Essai {try_idx}/{GEN_IMG_MAX_TRIES}) "
+              f"par rapport à la requête : {clean_prompt}"
+          )
+          critic_eval = await self._run_visual_critic(
+              img_b64=img_b64,
+              img_mime=img_mime,
+              critic_sys=critic_sys,
+              user_prompt=critic_user_msg,
+              user_id=user_id,
+              metadata=__metadata__,
+              events=events,
+              chat_id=chat_id,
+          )
+          verdict = critic_eval["verdict"]
+          score = critic_eval["score"]
+          analysis = critic_eval["analysis"]
+          defects = critic_eval["defects"]
+          correction_prompt = critic_eval["correction_prompt"]
+        else:
+          verdict, score, analysis, defects, correction_prompt = "UNREVIEWED", None, "", [], ""
 
-        raw_bytes = pybase64.b64decode(img_b64)
         ext = ext_map.get(img_mime.lower(), ".png")
 
         async with get_codex_lock(user_id, chat_id):
           repo = CodexRepo(user_id, chat_id, CODEX_WORKSPACE_GENERATED)
           if not rel_path:
-            stem = self._sanitize_image_short_name(short_name, clean_prompt, max_stem=10)
+            stem = requested_stem
             candidate_name = f"{stem}{ext}"
             existing_names = {f["filename"] for f in repo.list_files()}
             if candidate_name in existing_names:
               idx_col = 2
               while True:
                 suffix = f"_{idx_col}"
-                trimmed = stem[: max(3, 10 - len(suffix))].rstrip("_")
+                trimmed = stem[: max(3, IMAGE_GEN_MAX_STEM_LEN - len(suffix))].rstrip("_")
                 candidate_name = f"{trimmed}{suffix}{ext}"
                 if candidate_name not in existing_names:
                   break
                 idx_col += 1
             rel_path = candidate_name
 
-          commit_msg = f"step {initial_step} try {try_idx}/{GEN_IMG_MAX_TRIES} ({verdict}, {score}/10)"
+          quality = f"{verdict}, {score}/10" if review else "unreviewed"
+          commit_msg = f"step {initial_step} try {try_idx}/{GEN_IMG_MAX_TRIES} ({quality})"
           commit_sha = await asyncio.to_thread(
               repo.commit_file,
               rel_path,
@@ -893,7 +955,7 @@ class Tools:
             "commit_sha": commit_sha,
         })
 
-        if verdict == "APPROVED":
+        if not review or verdict == "APPROVED":
           break
 
         if try_idx < GEN_IMG_MAX_TRIES:
@@ -908,7 +970,7 @@ class Tools:
           )
 
       # Sélection des images à transférer
-      if generated_candidates[-1]["verdict"] == "APPROVED":
+      if not review or generated_candidates[-1]["verdict"] == "APPROVED":
         retained = [generated_candidates[-1]]
         retained[0]["best"] = True
         exhausted = False
@@ -943,7 +1005,7 @@ class Tools:
           resource_type="generated",
           status=FILE_INGESTION_STATUS["PUT_IN_CONTEXT"],
           mime=primary["mime"],
-          summary=f"Image générée ({aspect_ratio}) — {clean_prompt[:100]}",
+          summary=f"Image générée ({aspect_ratio}, {image_size}) — {clean_prompt[:100]}",
           storage_path=format_codex_storage_path(rel_path, CODEX_WORKSPACE_GENERATED),
           git_tracked=True,
           author_model=MODEL_IMAGE_GEN,
@@ -966,7 +1028,11 @@ class Tools:
         gallery_items.append({
             "img_url": asset_uri,
             "filename": c["filename"],
-            "label": echo_i18n.t("echo.tool.visual.gallery_try_label", lang, try_idx=c["try_idx"], score=c["score"]),
+            "label": (
+                echo_i18n.t("echo.tool.visual.gallery_try_label", lang, try_idx=c["try_idx"], score=c["score"])
+                if review
+                else c["filename"]
+            ),
             "best": bool(c.get("best")),
             "analysis": c.get("analysis", ""),
         })
@@ -993,7 +1059,13 @@ class Tools:
         sources_list = ", ".join(f"`{t}`" for t in loaded_targets)
         sources_line = f"- **Images sources (références / fusion) :** {sources_list}\n"
 
-      if exhausted:
+      name_notice = ""
+      if existing_rel_path and requested_stem != os.path.splitext(existing_rel_path)[0]:
+        name_notice = f"- **Nom imposé ignoré :** session existante figée sur `{existing_rel_path}`.\n"
+
+      if not review:
+        status_line = f"GÉNÉRÉE SANS CONTRÔLE QUALITÉ AUTOMATIQUE (review=False, essai {primary['try_idx']})."
+      elif exhausted:
         status_line = (
             f"PLAFOND D'ESSAIS ATTEINT ({GEN_IMG_MAX_TRIES}/{GEN_IMG_MAX_TRIES}) — "
             f"Les {len(retained)} essais ont été versionnés dans `{rel_path}` (meilleure évaluation : "
@@ -1009,6 +1081,10 @@ class Tools:
           f"### 🎨 RAPPORT DU SOUS-AGENT D'IMAGERIE [`{sid}`]\n"
           f"- **Statut :** {status_line}\n"
           f"- **Ratio :** `{aspect_ratio}`\n"
+          f"- **Résolution :** `{image_size}`\n"
+          f"- **Fond :** `{background}`\n"
+          f"- **Format :** `{primary['mime']}`\n"
+          + name_notice
           + sources_line
           + f"- **Archivage Codex (versionné Git) :** {urns_list}\n"
           + (f"- **Note du générateur :** {primary['gen_text']}\n" if primary.get("gen_text") else "")
@@ -1034,6 +1110,10 @@ class Tools:
                   "sub_sid": sid,
                   "input_images": loaded_targets,
                   "aspect_ratio": aspect_ratio,
+                  "image_size": image_size,
+                  "background": background,
+                  "reviewed": review,
+                  "mime": primary["mime"],
                   "exhausted_tries": exhausted,
                   "tries_count": len(generated_candidates),
                   "retained_files": [rel_path],

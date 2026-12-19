@@ -172,7 +172,7 @@ flowchart TD
           <code>MODEL_APOLLO</code> (<code>gemini-4-hydrogen</code> / <code>gemini-4-hydrogen-high</code>, <code>hierarchy: 1</code>, <code>thinkingLevel: "high"</code>) ;
           <code>MODEL_ZEPHYR</code> (<code>gemini-3.5-flash-lite</code>, <code>hierarchy: 0</code>, <code>thinkingLevel: "high"</code>) ;
           <code>MODEL_DISTILLATION</code> (<code>gemini-3.5-flash-lite</code>, <code>thinkingLevel: "low"</code>) ;
-          <code>MODEL_IMAGE_GEN</code> (<code>gemini-3.1-flash-image</code>, <code>request_type: "image_gen"</code>).
+          <code>MODEL_IMAGE_GEN</code> (<code>gemini-nano-banana-3</code>, <code>request_type: "image_gen"</code>, <code>thinkingLevel: "medium"</code>).
         </li>
         <li><strong>Élasticité <code>adapt_cognition</code>, Instant Boost Thinking &amp; <code>StreamProcessor</code> :</strong> Appel d'outil exclusif <code>adapt_cognition(target_model, thinking, transition_plan)</code> sans appels parallèles dans le même tour (tamponnage de <code>pending_tool_deltas</code> et de <code>buffered_none_text</code> pour éviter toute fuite d'appel orphelin en cas d'escalade). La politique <code>THINKING_POLICY</code> (<code>AUTO</code> par défaut, ou <code>DEFAULT</code>, <code>CUT</code>, <code>BOOST</code>, <code>MAX</code>) est résolue via <code>resolve_thinking_level()</code> et <code>can_auto_boost_thinking()</code> : sous <code>AUTO</code>, le paramètre <code>thinking="boost"</code> active l'<em>Instant Boost Thinking</em> (<code>+1</code> cran sur le tour courant, incluant <code>high</code> &rarr; <code>xhigh</code> sur <code>MODEL_APOLLO</code>, cumulable avec un changement de moteur). Verrous <code>turn_origin_model</code> et <code>turn_thinking_boost</code> persistés en base <code>session.db::echo_settings</code> et mutation chirurgicale de la seule dernière balise <code>AEC_modele</code> (<code>_mutate_context_identity</code>) pour préserver le cache de préfixes Gemini.</li>
         <li><strong>Priorité API (<code>API_PRIORITY</code>) :</strong> Pilotée par <code>API_SERVICE_TIER_DEFAULT = "AUTO"</code> (valeurs <code>AUTO</code>, <code>FLEX</code>, <code>STANDARD</code>, <code>PRIORITY</code> mappées vers <code>serviceTier</code> Google) ; en mode <code>AUTO</code>, applique la cascade résiliente <code>FLEX &rarr; STANDARD &rarr; PRIORITY</code> sur erreur <code>503</code>.</li>
@@ -200,7 +200,7 @@ flowchart TD
       <a href="09_arsenal_outils.html">9. L'Arsenal des Outils &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.50.1 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.51.0 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

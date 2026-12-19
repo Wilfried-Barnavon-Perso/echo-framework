@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Gemini Client
 author: Wilfried BARNAVON
-version: 6.46.0.1
+version: 6.50.4.1
 description: Client API LLM principal.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.4.1: Fusion profonde de imageConfig lors de l'application de gen_config_override dans _prepare_request_context.
 # 6.46.0.1: Factorisation de _ensure_qdrant_collection sous verrou asyncio par boucle (tolérance HTTP 409) et garde d'entrée non vide dans generate_embedding.
 # 6.45.3.1: Ajout de EchoGeminiClient.ensure_meta_artifacts_collection(client, qdrant_base) avec cache _META_ARTIFACTS_ENSURED_BASES et création des index payload Qdrant.
 # 6.43.14.1: Remontée top-level des imports (json sous alias _stdlib_json sans collision orjson) et déduplication.
 # 6.43.11.1: Garde is_committed sur stream(), retrait functionCall de _has_irreversible_gemini_output() et logs [ECHO-SSE] sur trames error.
-# 6.43.8.1: Unification du parseur SSE/erreur JSON (_iter_sse_json_events, extract_api_error), garde has_committed_output/on_retry, escalade timeout/504 et retrait call_raw/embed.
 import copy
 import codecs
 import os
@@ -890,7 +890,16 @@ class EchoGeminiClient:
             or (model_config or {}).get("generationConfig", {})
         )
         if gen_config_override:
-            effective_gen_conf.update(copy.deepcopy(gen_config_override))
+            # Fusion profonde de imageConfig (évite l'écrasement aspectRatio/imageSize/background)
+            override = copy.deepcopy(gen_config_override)
+            img_override = override.pop("imageConfig", None)
+            effective_gen_conf.update(override)
+            if isinstance(img_override, dict):
+                base_img = effective_gen_conf.get("imageConfig")
+                effective_gen_conf["imageConfig"] = {
+                    **(base_img if isinstance(base_img, dict) else {}),
+                    **img_override,
+                }
 
         if service_tier_override is not None:
             raw_tier = service_tier_override

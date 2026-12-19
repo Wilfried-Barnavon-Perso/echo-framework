@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.50.3.1
+version: 6.50.4.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.4.1: Migration de MODEL_IMAGE_GEN vers gemini-nano-banana-3 (sans temperature, thinking medium, 14 ratios, IMAGE_GEN_SIZES/BACKGROUNDS/MAX_STEM_LEN/CALL_TIMEOUT_SEC).
 # 6.50.3.1: Mention explicite de l'exécution sandbox isolée dans la description de ECHO_TOOL_PACKS['code_exec'].
 # 6.50.2.1: Ajout des keywords 0-LLM sur le pack codex et affinage des keywords des 11 autres packs activables (browser, code_exec, desktop, etc.).
 # 6.50.1.1: Suppression de la constante obsolète DEFAULT_VISION_GRID_STEP (remplacée par la norme native 0..1000 sans grille).
 # 6.50.0.1: Migration de MODEL_APOLLO vers gemini-helium / gemini-helium-high et documentation du défaut PDF page_image (sans contentLayers).
-# 6.49.4.1: Ajout de ECHO_TOOL_PACKS (11 packs activables avec keywords), ECHO_TOOLS_INITIAL_SCHEMA_BUDGET_CHARS et listes consolidées.
 
 import os
 import re
@@ -866,16 +866,18 @@ ECHO_MODELS_REGISTRY = {
         }
     },
     "MODEL_IMAGE_GEN": {
-        "ai_studio_id": "gemini-3.1-flash-image",
-        "ca_model_id":  "gemini-3.1-flash-image",
+        "ai_studio_id": "gemini-nano-banana-3",
+        "ca_model_id":  "gemini-nano-banana-3",
         "hierarchy": None,
         "request_type": "image_gen",
+        "supported_thinking_levels": ("minimal", "medium", "high"),
         "generationConfig": {
-            "temperature": 1.0,
             "maxOutputTokens": 32768,
             "responseModalities": ["TEXT", "IMAGE"],
+            "thinkingConfig": {"thinkingLevel": "medium"},
             "imageConfig": {
-                "aspectRatio": "1:1"
+                "aspectRatio": "1:1",
+                "imageSize": "1K"
             }
         }
     }
@@ -891,7 +893,15 @@ MODEL_IMAGE_GEN    = "MODEL_IMAGE_GEN"
 
 # Paramètres SSOT du Sous-Agent de Génération et Retouche d'Images (Stochastique : 3 essais requis pour la galerie)
 GEN_IMG_MAX_TRIES = 3
-IMAGE_GEN_VALID_RATIOS = ("1:1", "3:4", "4:3", "9:16", "16:9")
+IMAGE_GEN_VALID_RATIOS = (
+    "1:1", "3:4", "4:3", "9:16", "16:9", "3:2", "2:3",
+    "5:4", "4:5", "21:9", "4:1", "1:4", "8:1", "1:8",
+)
+IMAGE_GEN_SIZES = ("1K", "2K", "4K", "8K")
+IMAGE_GEN_DEFAULT_SIZE = "1K"
+IMAGE_GEN_BACKGROUNDS = ("auto", "opaque", "transparent")
+IMAGE_GEN_MAX_STEM_LEN = 32          # Radical de fichier image (hors extension)
+IMAGE_GEN_CALL_TIMEOUT_SEC = 300     # Rendus 4K/8K plus lents
 IMAGE_GEN_MAX_INPUT_IMAGES = 10
 
 # Paramètres SSOT du Moteur de Rendu Visuel Supervisé (Schémas & Diagrammes DSL : 2 essais suffisent)

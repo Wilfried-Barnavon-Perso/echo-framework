@@ -4,16 +4,16 @@
 """
 title: ECHO Echo State Manager
 author: Wilfried BARNAVON
-version: 6.44.1.1
+version: 6.50.4.1
 description: Gestionnaire d'état SQLite et RAG.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.4.1: Conservation des thoughtSignature secondaires distinctes dans content_json lors de save_thread_step (ex: parts image multiples Nano Banana 3).
 # 6.44.1.1: Ajout de 'shell' dans SAFE_PUBLIC_VAULT_FIELD_IDS pour exposition non-secrète du profil shell SSH.
 # 6.43.14.1: Remontée top-level des imports echo_crypto, datetime et AGY_BASE_URLS.
 # 6.40.1.1: Ajout de delete_session_setting (@_session_scope()) WAL-safe dans EchoStateManager.
 # 6.39.6.1: Normalisation default_mode via normalize_desktop_mode (private -> local_only).
-# 6.38.2.2: Expiration par inactivité des jetons ecd_v1 (DESKTOP_TOKEN_IDLE_TTL_SEC) et projection token_expired.
 import contextlib
 import functools
 import hashlib
@@ -945,9 +945,15 @@ class EchoStateManager:
             extracted_sig = signature
             for part in (content or []):
                 if isinstance(part, dict) and "thoughtSignature" in part:
-                    if not extracted_sig and part.get("thoughtSignature"):
-                        extracted_sig = part["thoughtSignature"]
-                    clean_content.append({k: v for k, v in part.items() if k != "thoughtSignature"})
+                    part_sig = part.get("thoughtSignature")
+                    if not extracted_sig and part_sig:
+                        extracted_sig = part_sig
+                    if not part_sig or part_sig == extracted_sig:
+                        # Signature principale : dédupliquée hors content_json (colonne thought_signature)
+                        clean_content.append({k: v for k, v in part.items() if k != "thoughtSignature"})
+                    else:
+                        # Signatures secondaires distinctes (ex: parts image multiples Nano Banana 3) conservées
+                        clean_content.append(part)
                 else:
                     clean_content.append(part)
             with self._write_tx() as conn:
