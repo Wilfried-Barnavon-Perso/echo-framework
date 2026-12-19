@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.50.2.1
+version: 6.50.3.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.3.1: Mention explicite de l'exécution sandbox isolée dans la description de ECHO_TOOL_PACKS['code_exec'].
 # 6.50.2.1: Ajout des keywords 0-LLM sur le pack codex et affinage des keywords des 11 autres packs activables (browser, code_exec, desktop, etc.).
 # 6.50.1.1: Suppression de la constante obsolète DEFAULT_VISION_GRID_STEP (remplacée par la norme native 0..1000 sans grille).
 # 6.50.0.1: Migration de MODEL_APOLLO vers gemini-helium / gemini-helium-high et documentation du défaut PDF page_image (sans contentLayers).
 # 6.49.4.1: Ajout de ECHO_TOOL_PACKS (11 packs activables avec keywords), ECHO_TOOLS_INITIAL_SCHEMA_BUDGET_CHARS et listes consolidées.
-# 6.49.2.2: Ajout de validate_meta_memory_id_syntax, validate_meta_memory_id_prefixed et resolve_meta_memory_id (suppression du repli non préfixé) et translittération NFKD ASCII dans normalize_meta_memory_id.
 
 import os
 import re
@@ -484,8 +484,8 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
     },
     "code_exec": {
         "description": (
-            "Terminaux interactifs (local/SSH/Windows PTY) "
-            "et transferts SFTP."
+            "Exécution sandbox isolée, terminaux interactifs "
+            "(local/SSH/Windows PTY) et transferts SFTP."
         ),
         "guides": ["code_and_files"],
         "keywords": [

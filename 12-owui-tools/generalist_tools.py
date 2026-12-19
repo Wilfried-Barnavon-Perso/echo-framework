@@ -3,16 +3,16 @@
 """
 title: ECHO Generalist Tools
 author: Antigravity
-version: 6.49.4.1
+version: 6.50.3.1
 description: Composant système interne : ECHO Generalist Tools.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.3.1: Clarification de la docstring de tool_advisor pour expliciter la découverte des packs via activate_tool_packs.
 # 6.49.4.1: Intégration call_api/list_other_chats_ids/activate_tool_packs, enrichissement tool_advisor (0-LLM) et allègement docstrings/Field.
 # 6.46.0.1: Typage Optional[str] de target_tools/error_context dans tool_advisor et retrait du contournement manuel FieldInfo.
 # 6.43.14.1: Remontée top-level de echo_channels et suppression du doublon ECHO_SUBAGENT_CONTEXT.
 # 6.40.1.3: Suppression de parent_id dans TaskInputItem (déduction hiérarchique automatique depuis id).
-# 6.40.1.2: Remplacement de l'ancien outil de checklist UI par l'outil unifié @echo_tool manage_tasks (modes standalone et plan, arbre n-aire, rollup, batch, i18n echo.tool.tasks.*, autorisé en CRON).
 
 # ECHO CONFIG NAME : ECHO Generalist Tools
 
@@ -1816,7 +1816,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None
     ) -> dict:
-        """Consulte le Conseiller Opérationnel ECHO (usage/paramètres des outils, recommandation de pack_id à activer, diagnostic d'erreurs et guide ECHO-UI)."""
+        """Conseiller Opérationnel ECHO (usage d'outils, erreurs, ECHO-UI) ; à appeler pour savoir quels packs d'outils spécialisés charger via activate_tool_packs selon le besoin."""
         if not __user__:
             return wrap_tool_output(
                 text="Erreur : contexte OWUI manquant.",
