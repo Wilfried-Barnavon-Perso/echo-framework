@@ -1440,8 +1440,6 @@
   "echo.owui.navigation_engine_tool.user_valves.SHOW_BROWSER_HUD.title": "Show Browser HUD",
   "echo.owui.navigation_engine_tool.user_valves.USE_MULTIMODAL_VISION.description": "Provide browser screenshots to the agent.",
   "echo.owui.navigation_engine_tool.user_valves.USE_MULTIMODAL_VISION.title": "Use Multimodal Vision",
-  "echo.owui.navigation_engine_tool.user_valves.VISION_GRID_STEP.description": "Vision grid step in pixels. The grid is dual-color (Magenta/Cyan) with quarter-step tick marks.",
-  "echo.owui.navigation_engine_tool.user_valves.VISION_GRID_STEP.title": "Vision Grid Step",
   "echo.owui.navigation_engine_tool.valves.HTTP_TIMEOUT.description": "Global HTTP timeout (seconds).",
   "echo.owui.navigation_engine_tool.valves.HTTP_TIMEOUT.title": "HTTP Timeout",
   "echo.owui.new_context_filter.description": "Internal system component orchestrating assembly, enrichment, and document conversion for incoming context.",

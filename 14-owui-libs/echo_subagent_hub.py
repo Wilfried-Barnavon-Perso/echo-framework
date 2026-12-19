@@ -4,16 +4,16 @@
 """
 title: ECHO Subagent Hub
 author: Wilfried BARNAVON
-version: 6.41.0.2
+version: 6.50.1.1
 description: Contrôleur exécutif unifié des sous-agents, tranches supervisées, ToolDispatcher et file FIFO hybride.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.1.1: Suppression de l'import DEFAULT_VISION_GRID_STEP et de la persistance vision_grid_step (is_zooming conservé pour l'élagage contextuel).
 # 6.41.0.2: Déduplication des tours user consécutifs (_append_or_merge_user_turn) et élagage multimodal pré-LLM dès le 1er tour (prune_inline_media_history) dans EchoAgentRunner.run_slice.
 # 6.41.0.1: Suspension immédiate du moteur desktop_agent sur abort_reason desktop_bound_to_other_chat.
 # 6.39.6.1: Extension de l'arrêt immédiat du moteur desktop_agent sur desktop_local_only et desktop_user_view.
 # 6.38.2.1: Intégration du moteur spécialiste desktop_agent (DesktopToolDispatcher, arrêt immédiat desktop_private/offline, reconstruction à froid sur resume).  # noqa: E501
-# 6.38.1.1: Propagation de lang vers EchoGeminiClient.call_cascade, _run_dispatch_batch et run_human_subagent_turn.
 
 from __future__ import annotations
 
@@ -34,7 +34,6 @@ from typing import Any, Dict, List, Literal, Optional, Protocol, Tuple
 from echo_constants import (
     CONTEXT_TRUNCATE_THRESHOLD,
     COUNCIL_STATE_PREFIX,
-    DEFAULT_VISION_GRID_STEP,
     DELEGATE_AGENT_BLACKLIST,
     DELEGATE_AGENT_SYSTEM_TOOLS,
     DELEGATE_HIERARCHICAL_SPECIALIST_TOOLS,
@@ -3636,9 +3635,6 @@ class EchoSubagentController:
                                 use_multimodal_vision=existing_meta.get(
                                     "use_multimodal_vision", True
                                 ),
-                                vision_grid_step=existing_meta.get(
-                                    "vision_grid_step", DEFAULT_VISION_GRID_STEP
-                                ),
                                 prune_threshold=existing_meta.get(
                                     "prune_threshold", PRUNE_CONTENT_THRESHOLD
                                 ),
@@ -3912,7 +3908,6 @@ class EchoSubagentController:
                             "browser_mode": dispatcher.browser_mode,
                             "show_browser_hud": dispatcher.show_browser_hud,
                             "use_multimodal_vision": dispatcher.use_vision,
-                            "vision_grid_step": dispatcher.vision_grid_step,
                             "prune_threshold": dispatcher.prune_threshold,
                         }
                         if eff_engine == "navigator"

@@ -3,16 +3,16 @@
 """
 title: ECHO Navigation Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.49.4.1
+version: 6.50.1.1
 description: Composant système interne : ECHO Navigation Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.1.1: Suppression de DEFAULT_VISION_GRID_STEP et de la UserValve VISION_GRID_STEP (protocole navigateur 0..1000 sans grille).
 # 6.49.4.1: Déclaration ECHO_TOOL_PACK='browser' et activation à la demande des outils navigateur.
 # 6.45.1.1: Remplacement de tmp_stream_*.txt dans files/ par EchoGeminiClient.register_memory_stream + release_memory_stream en bloc finally dans analyze_web_page.  # noqa: E501
 # 6.43.14.1: Remontée top-level des imports orjson et constantes echo_constants.
 # 6.38.1.1: Repli dégradé en anglais ('en') lorsque echo_i18n est indisponible.
-# 6.37.0.2: Internationalisation echo_i18n des statuts et propagation lang vers BrowserToolDispatcher.
 
 import os
 import time
@@ -46,7 +46,6 @@ from echo_constants import (
     BROWSER_VIEW_STATUS,
     FILE_INGESTION_STATUS,
     PRUNE_CONTENT_THRESHOLD,
-    DEFAULT_VISION_GRID_STEP,
     ECHO_SUBAGENT_CHECKPOINT_TURNS,
     ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC,
     ECHO_SUBAGENT_CONTEXT,
@@ -126,7 +125,6 @@ class Tools:
         BROWSER_MODE: Literal["mobile", "desktop"] = Field(default="desktop", description="Mode de navigation")
         SHOW_BROWSER_HUD: bool = Field(default=True, description="Afficher le moniteur de navigation (HUD)")
         USE_MULTIMODAL_VISION: bool = Field(default=True, description="Fournir les captures d'écran à l'agent")
-        VISION_GRID_STEP: int = Field(default=48, description="Pas de la grille de vision en pixels. La grille sera bicolore (Magenta/Cyan) avec des crénelures au quart du pas.")
         PRUNE_CONTENT_THRESHOLD: int = Field(default=1000, description="Seuil d'élagage (en caractères) des contenus lourds (A11y, HTML) obsolètes.")
 
     def __init__(self):
@@ -180,7 +178,6 @@ class Tools:
             browser_mode=getattr(u_valves, "BROWSER_MODE", "desktop"),
             show_browser_hud=getattr(u_valves, "SHOW_BROWSER_HUD", True),
             use_multimodal_vision=getattr(u_valves, "USE_MULTIMODAL_VISION", True),
-            vision_grid_step=getattr(u_valves, "VISION_GRID_STEP", DEFAULT_VISION_GRID_STEP),
             prune_threshold=getattr(u_valves, "PRUNE_CONTENT_THRESHOLD", PRUNE_CONTENT_THRESHOLD),
             analyze_page_cb=_analyze_cb,
             archive_page_cb=_archive_cb,

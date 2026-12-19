@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.50.0.1
+version: 6.50.1.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.1.1: Suppression de la constante obsolète DEFAULT_VISION_GRID_STEP (remplacée par la norme native 0..1000 sans grille).
 # 6.50.0.1: Migration de MODEL_APOLLO vers gemini-helium / gemini-helium-high et documentation du défaut PDF page_image (sans contentLayers).
 # 6.49.4.1: Ajout de ECHO_TOOL_PACKS (11 packs activables avec keywords), ECHO_TOOLS_INITIAL_SCHEMA_BUDGET_CHARS et listes consolidées.
 # 6.49.2.2: Ajout de validate_meta_memory_id_syntax, validate_meta_memory_id_prefixed et resolve_meta_memory_id (suppression du repli non préfixé) et translittération NFKD ASCII dans normalize_meta_memory_id.
 # 6.48.1.1: Exclusion explicite des conteneurs ZIP OOXML (openxmlformats / CONVERTIBLE_OFFICE_EXTENSIONS) dans is_text_mime().
-# 6.47.4.1: Passage de GEN_SCHEMA_MAX_TRIES à 3 et renommage de search_maps en search_show_maps dans deep_research.
 
 import os
 import re
@@ -2163,7 +2163,6 @@ CONTEXT_WARNING_THRESHOLD = 0.80  # Alerte jaune
 CONTEXT_TRUNCATE_THRESHOLD = 0.90 # Alerte rouge et Troncature
 PRUNE_CONTENT_THRESHOLD = 60000   # Seuil de tolérance (caractères) pour la troncature des UI brutes (env. 15k tokens)
 ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES = 4  # Nombre de messages récents conservant leurs inlineData dans les sous-agents
-DEFAULT_VISION_GRID_STEP = 48     # Pas du maillage (pixels) pour la grille de vision spatiale (Anti-bot/Captcha)
 CHARS_PER_TOKEN = 3.2             # Heuristique calibrée Gemini (FR / JSON / Code)
 
 # Limite maximale (en secondes) pour le Wait Timer Généraliste

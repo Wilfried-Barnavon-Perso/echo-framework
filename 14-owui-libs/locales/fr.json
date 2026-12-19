@@ -1440,8 +1440,6 @@
   "echo.owui.navigation_engine_tool.user_valves.SHOW_BROWSER_HUD.title": "Afficher le moniteur HUD",
   "echo.owui.navigation_engine_tool.user_valves.USE_MULTIMODAL_VISION.description": "Fournir les captures d'écran à l'agent.",
   "echo.owui.navigation_engine_tool.user_valves.USE_MULTIMODAL_VISION.title": "Activer la vision multimodale",
-  "echo.owui.navigation_engine_tool.user_valves.VISION_GRID_STEP.description": "Pas de la grille de vision en pixels. La grille est bicolore (Magenta/Cyan) avec des crénelures au quart du pas.",
-  "echo.owui.navigation_engine_tool.user_valves.VISION_GRID_STEP.title": "Pas de la grille de vision",
   "echo.owui.navigation_engine_tool.valves.HTTP_TIMEOUT.description": "Délai d'attente HTTP global (secondes).",
   "echo.owui.navigation_engine_tool.valves.HTTP_TIMEOUT.title": "Délai HTTP maximal",
   "echo.owui.new_context_filter.description": "Composant système interne orchestrant l'assemblage, l'enrichissement et la conversion documentaire du contexte entrant.",

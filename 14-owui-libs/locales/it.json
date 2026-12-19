@@ -1440,8 +1440,6 @@
   "echo.owui.navigation_engine_tool.user_valves.SHOW_BROWSER_HUD.title": "Mostra HUD del browser",
   "echo.owui.navigation_engine_tool.user_valves.USE_MULTIMODAL_VISION.description": "Fornisci gli screenshot all'agente.",
   "echo.owui.navigation_engine_tool.user_valves.USE_MULTIMODAL_VISION.title": "Usa visione multimodale",
-  "echo.owui.navigation_engine_tool.user_valves.VISION_GRID_STEP.description": "Passo della griglia di visione in pixel. La griglia è bicolore (Magenta/Ciano) con tacche a un quarto del passo.",
-  "echo.owui.navigation_engine_tool.user_valves.VISION_GRID_STEP.title": "Passo della griglia di visione",
   "echo.owui.navigation_engine_tool.valves.HTTP_TIMEOUT.description": "Timeout HTTP globale (secondi).",
   "echo.owui.navigation_engine_tool.valves.HTTP_TIMEOUT.title": "Timeout HTTP",
   "echo.owui.new_context_filter.description": "Componente interno di sistema che orchestra assemblaggio, arricchimento e conversione documentale del contesto in ingresso.",

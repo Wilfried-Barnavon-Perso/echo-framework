@@ -8,7 +8,7 @@ Ce dossier contient le code source de l'**API Playwright**. Il s'agit d'un conte
 
 ## 2. Cartographie des Fichiers et Algorithmes
 
-### `browser_api.py` (v6.48.1.1)
+### `browser_api.py` (v6.50.1.1)
 Fichier monolithique exposant l'API de contrôle du navigateur asynchrone (FastAPI).
 
 #### A. Pilotage Asynchrone (Playwright) & Architecture Zéro-Trace DOM
@@ -33,7 +33,7 @@ Fichier monolithique exposant l'API de contrôle du navigateur asynchrone (FastA
   - Surcharge réaliste des dimensions de fenêtre sur `Window.prototype` (`outerHeight = innerHeight + 85`).
 - **DOM & Session (LRU)** : Les sessions sont maintenues en RAM via un système d'éviction LRU (capacité max : 20 sessions) pour prévenir les fuites mémoire serveur.
 - **Lidar Check & Settle Asynchrone** : Intègre une attente de stabilisation post-scroll (`wait_for_settle`) et un recalibrage instantané de la bounding box juste avant le clic (Lidar Check) pour ajuster le pointeur et annuler les clics ratés dus aux Layout Shifts.
-- **Ciblage Géométrique (Zoom Box)** : Implémente le rognage d'image en temps réel via le CDP de Chrome (`Page.captureScreenshot(clip=...)`) lors d'une action `action_zoom_in` sans altérer le viewport. Injecte dynamiquement un **viseur sniper (croix rouge)** au centre de l'image. Le calque de grille (absolue) s'ajuste dynamiquement pour préserver le mapping des coordonnées sans distorsion, facilitant le ciblage géométrique du LLM sans erreur balistique.
+- **Ciblage Géométrique (Zoom Box `0..1000` cumulatif)** : Implémente le rognage d'image en temps réel via le CDP de Chrome (`Page.captureScreenshot(clip=...)`) lors d'une action `action_zoom_in` sans altérer le viewport. Les coordonnées entrantes (`x`, `y`, `zoom_box`) sont normalisées dans `[0, 1000]` et projetées sur `session.active_zoom_box` (ou le viewport complet) via `_normalize_point_to_css` / `_project_zoom_box_to_css`. Captures sans grille ni viseur rouge : seul un **anneau cyan** (`#00ffff`) marque la position du curseur via `CURSOR_OVERLAY_JS` (zoom) ou `HIGHLIGHT_OVERLAY_JS` (vue globale). `capture_zoom` retourne directement la chaîne base64 CDP (sans double encodage). `active_zoom_box` est conservé sur `hover` (contrôle avant `click_current`) et réinitialisé sur `zoom_out`, `click_current`, clic/saisie/sélection, `download`/`save_target`, `interact_a11y` et `browser_control` (hors `pause`).
 - **`Dockerfile` :** Bloc `LABEL` (`version="6.18.6.1"`) positionné tout en bas avant `EXPOSE 5002` et en-têtes `SPDX-License-Identifier: Apache-2.0`.
 
 ## 3. Dépendances Logiques

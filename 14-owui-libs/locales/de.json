@@ -1440,8 +1440,6 @@
   "echo.owui.navigation_engine_tool.user_valves.SHOW_BROWSER_HUD.title": "Browser-HUD anzeigen",
   "echo.owui.navigation_engine_tool.user_valves.USE_MULTIMODAL_VISION.description": "Screenshots dem Agenten zur Verfügung stellen.",
   "echo.owui.navigation_engine_tool.user_valves.USE_MULTIMODAL_VISION.title": "Multimodale Vision verwenden",
-  "echo.owui.navigation_engine_tool.user_valves.VISION_GRID_STEP.description": "Rasterabstand in Pixeln. Das Raster ist zweifarbig (Magenta/Cyan) mit Viertelschritt-Markierungen.",
-  "echo.owui.navigation_engine_tool.user_valves.VISION_GRID_STEP.title": "Rasterabstand der Vision-Ansicht",
   "echo.owui.navigation_engine_tool.valves.HTTP_TIMEOUT.description": "Globales HTTP-Timeout (Sekunden).",
   "echo.owui.navigation_engine_tool.valves.HTTP_TIMEOUT.title": "HTTP-Timeout",
   "echo.owui.new_context_filter.description": "Interne Systemkomponente für Zusammenstellung, Anreicherung und Dokumentkonvertierung des eingehenden Kontexts.",
