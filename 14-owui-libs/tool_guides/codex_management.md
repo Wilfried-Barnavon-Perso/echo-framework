@@ -1,11 +1,25 @@
 ---
 domain_id: codex_management
-version: 6.49.4.1
-updated_at: 2026-12-18
+version: 6.50.2.1
+updated_at: 2026-12-19
 name: Gestionnaire Documentaire & Versionnement Git (ECHO Codex)
 description: Création, édition directe ou assistée, gestion d'arborescence (dossiers, déplacement/renommage), transferts inter-workspaces sécurisés, suppression contrôlée, lecture paginée/historique, recherche récursive/temporelle et versionnement Git sur main, plans, generated et sandbox.
 tools: [create_codex, edit_codex, create_codex_directory, move_codex, transfer_codex, delete_codex, read_codex, restore_codex, search_codex, summarize_codex, list_codex, history_codex, open_codex_ui]
 keywords: [codex, codex_main, document, file, fichier, git, commit, version, diff, workspace, plans, generated, sandbox, multi_chat, target_chat_id, source_chat_id, read_only, urn, binary, is_binary, binary_content_omitted, pagination, has_more, next_start_line, folder, directory, dossier, repertoire, mkdir, sous_dossier, rename, move, copy, promote, restore, history, search, list, transfer, delete, renommer, deplacer, copier, promouvoir, recursive, overwrite, files, browserviews, skipped_entries, concurrent_modification_conflict, file_too_large_for_assisted_edit, output_truncated_max_tokens, truncated_lines]
+quickstarts:
+  create_codex: create_codex(filename, content, workspace='main'|'sandbox', ...) — crée un fichier Codex.
+  edit_codex: edit_codex(filename, new_content=None, instructions=None, workspace='main'|'sandbox', ...) — édite un fichier (direct ou assisté).
+  create_codex_directory: create_codex_directory(path, workspace='main'|'sandbox') — crée une arborescence de dossiers.
+  move_codex: move_codex(source_path, destination_path, workspace='main'|'sandbox', overwrite=False, ...) — déplace ou renomme intra-workspace.
+  transfer_codex: transfer_codex(source_path, source_workspace, destination_workspace, mode='copy'|'move', ...) — copie ou déplace inter-workspaces/chats.
+  delete_codex: delete_codex(filename, workspace='main'|'sandbox', recursive=False) — supprime un fichier ou dossier.
+  read_codex: read_codex(filename, start_line=None, end_line=None, commit_hash=None, workspace='main', target_chat_id=None) — lit un fichier paginé.
+  restore_codex: restore_codex(filename, commit_hash, workspace='main') — restaure une révision Git antérieure.
+  search_codex: search_codex(query, target_paths=None, is_regex=False, trace_history=False, workspace='main') — recherche texte/regex ou historique Git.
+  summarize_codex: summarize_codex(filename, workspace='main') — synthétise un fichier volumineux via MODEL_APOLLO.
+  list_codex: list_codex(workspace='main', path='', recursive=False, target_chat_id=None) — liste fichiers et dossiers.
+  history_codex: history_codex(filename=None, limit=20, workspace='main') — affiche l'historique des commits Git.
+  open_codex_ui: open_codex_ui(filename, commit_hash=None, workspace='main', target_chat_id=None) — ouvre l'onglet HUD Codex.
 ---
 
 # MANUEL OPÉRATIONNEL : ECHO CODEX (`codex_management`)

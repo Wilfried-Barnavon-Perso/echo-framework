@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.50.1.1
+version: 6.50.2.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.2.1: Ajout des keywords 0-LLM sur le pack codex et affinage des keywords des 11 autres packs activables (browser, code_exec, desktop, etc.).
 # 6.50.1.1: Suppression de la constante obsolète DEFAULT_VISION_GRID_STEP (remplacée par la norme native 0..1000 sans grille).
 # 6.50.0.1: Migration de MODEL_APOLLO vers gemini-helium / gemini-helium-high et documentation du défaut PDF page_image (sans contentLayers).
 # 6.49.4.1: Ajout de ECHO_TOOL_PACKS (11 packs activables avec keywords), ECHO_TOOLS_INITIAL_SCHEMA_BUDGET_CHARS et listes consolidées.
 # 6.49.2.2: Ajout de validate_meta_memory_id_syntax, validate_meta_memory_id_prefixed et resolve_meta_memory_id (suppression du repli non préfixé) et translittération NFKD ASCII dans normalize_meta_memory_id.
-# 6.48.1.1: Exclusion explicite des conteneurs ZIP OOXML (openxmlformats / CONVERTIBLE_OFFICE_EXTENSIONS) dans is_text_mime().
 
 import os
 import re
@@ -404,6 +404,17 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
             "Fichiers et code versionnés Git (Codex main/sandbox/plans)."
         ),
         "guides": ["codex_management"],
+        "keywords": [
+            "codex",
+            "git",
+            "commit",
+            "versionnement",
+            "workspace",
+            "codex_main",
+            "arborescence",
+            "diff",
+            "sandbox",
+        ],
     },
     "memory": {
         "description": (
@@ -445,9 +456,14 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
             "metadonnees",
             "ffprobe",
             "hash",
+            "hashes",
             "sha256",
+            "sha512",
             "md5",
+            "checksum",
+            "exif",
             "empreinte",
+            "empreintes",
         ],
     },
     "orchestration": {
@@ -463,6 +479,7 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
             "phalanx",
             "phalange",
             "experts",
+            "table_ronde",
         ],
     },
     "code_exec": {
@@ -473,12 +490,17 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
         "guides": ["code_and_files"],
         "keywords": [
             "terminal",
+            "terminaux",
             "ssh",
             "pty",
             "console",
             "sftp",
             "shell",
+            "bash",
+            "powershell",
+            "scp",
             "windows_pty",
+            "sandbox",
         ],
     },
     "browser": {
@@ -491,11 +513,21 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
             "playwright",
             "naviguer",
             "navigateur",
+            "navigation",
+            "browsing",
             "clic",
+            "cliquer",
             "formulaire",
+            "formulaires",
             "spa",
             "capture",
+            "captures",
+            "screenshot",
+            "browserview",
+            "browserviews",
             "archive_web",
+            "archiver",
+            "onglet",
         ],
     },
     "n8n": {
@@ -507,10 +539,14 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
         "keywords": [
             "n8n",
             "workflow",
+            "workflows",
             "daemon",
             "oneshot",
             "template",
+            "templates",
             "noeud",
+            "noeuds",
+            "webhook",
         ],
     },
     "desktop": {
@@ -521,10 +557,13 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
         "keywords": [
             "desktop",
             "bureau",
-            "windows",
-            "distant",
+            "bureau_distant",
             "ecran",
             "appaire",
+            "appairage",
+            "souris",
+            "clavier",
+            "rpa",
         ],
     },
     "mcp": {
@@ -536,10 +575,14 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
         "keywords": [
             "mcp",
             "drive",
+            "google_drive",
             "onedrive",
             "gdrive",
+            "sharepoint",
             "connecteur",
+            "connecteurs",
             "streamable",
+            "oauth",
         ],
     },
     "vault": {
@@ -550,10 +593,15 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
         "keywords": [
             "vault",
             "coffre",
+            "coffre_fort",
             "identite",
+            "identites",
             "credential",
+            "credentials",
             "mot_de_passe",
+            "mots_de_passe",
             "secret",
+            "secrets",
         ],
     },
     "visual": {
@@ -569,8 +617,16 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
             "markmap",
             "3dmol",
             "diagramme",
+            "diagrammes",
             "image",
+            "images",
             "visuel",
+            "graphique",
+            "graphiques",
+            "svg",
+            "visualisation",
+            "illustration",
+            "infographie",
         ],
     },
     "data_broker": {
@@ -582,6 +638,7 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
             "data_broker",
             "collecte",
             "multi-sources",
+            "multi_sources",
             "broker",
             "agregation",
             "moissonnage",
@@ -595,11 +652,17 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
         "keywords": [
             "maps",
             "itineraire",
+            "itineraires",
             "geospatial",
+            "geolocalisation",
             "carte",
+            "cartes",
             "trajet",
+            "trajets",
             "osrm",
             "adresse",
+            "adresses",
+            "gps",
         ],
     },
 }

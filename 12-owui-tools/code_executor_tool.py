@@ -3,16 +3,16 @@
 """
 title: ECHO Code Executor
 author: Wilfried BARNAVON
-version: 6.49.4.1
+version: 6.50.2.1
 description: Composant système interne : ECHO Code Executor (Python, Node.js, Bash & Terminaux Local/SSH/Windows).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.2.1: Passage de manage_sandbox à la demande (@echo_tool(on_demand=True)) pour alignement sur le pack codex.
 # 6.49.4.1: Consolidation Sandbox dans manage_sandbox, pack 'code_exec' à la demande (manage_terminal, manage_sftp) et allègement docstrings.
 # 6.44.4.1: Correction du message de retour manage_terminal(action='open') selon l'état réel agent_locked (verrouillée vs déverrouillée).
 # 6.44.2.1: Support récursif (recursive=True) sur manage_sftp(action='download'|'upload') avec résumé répertoires/fichiers/liens ignorés.
 # 6.44.1.1: Propagation shell_profile/still_running dans manage_terminal(action='exec') et affichage du profil shell SSH dans action='list'.
-# 6.44.0.1: Exposition des cibles SSH et de leurs capacités (ssh/sftp) dans manage_terminal(action='list') et gestion sftp_unsupported.
 
 # ECHO CONFIG NAME : ECHO Code Sandbox
 
@@ -227,7 +227,7 @@ class Tools:
     def __init__(self):
         pass
 
-    @echo_tool(on_demand=False)
+    @echo_tool(on_demand=True)
     async def manage_sandbox(
         self,
         action: Literal["run", "status", "listen", "kill"] = "run",

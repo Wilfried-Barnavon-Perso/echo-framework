@@ -1,12 +1,13 @@
 ---
 domain_id: code_and_files
-version: 6.49.4.1
-updated_at: 2026-12-18
+version: 6.50.2.1
+updated_at: 2026-12-19
 name: Registre Unifié, Explorateur de l'Espace Personnel & Sandbox d'Exécution de Code
 description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Consultation Multimédia, Image, Hash), exécution et supervision isolées de scripts Codex sandbox (.py / .js / .sh via manage_sandbox), pilotage des terminaux interactifs Local/SSH/Windows (manage_terminal) et opérations SFTP distantes (manage_sftp).
 tools: [query_registry, read_raw_file_content, consult_multimedia_file, show_image_to_user, get_file_metadata, calculate_file_hashes, manage_sandbox, manage_terminal, manage_sftp]
 keywords: [registry, registre, file, fichier, code, execute, python, node, javascript, bash, shell_script, shell, sandbox, ssh, sftp, windows, powershell, wint_, remote_console, terminal, certificate, certificat, echo_monitor, fastapi, websocket, expose_app, server, uds, image, pdf, audio, video, multimedia, hash, sha256, metadata, probe, plans, generated, browserviews, docx, xlsx, pptx, office]
 quickstarts:
+  manage_sandbox: manage_sandbox(action='run'|'status'|'listen'|'kill', file_path=None, ...) — exécute ou contrôle un script isolé.
   get_file_metadata: get_file_metadata(file_id) — taille, MIME, durée et FPS média.
   calculate_file_hashes: calculate_file_hashes(file_ids, algorithms) — empreintes SHA256/MD5.
   manage_terminal: manage_terminal(action='open'|'exec'|'read'|'write'|'close', mode='local'|'ssh'|'windows', ...) — session PTY.

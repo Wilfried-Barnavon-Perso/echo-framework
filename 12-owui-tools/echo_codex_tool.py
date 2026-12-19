@@ -3,16 +3,16 @@
 """
 title: ECHO Codex Editor
 author: Wilfried BARNAVON
-version: 6.49.4.1
+version: 6.50.2.1
 description: Permet au modèle de manipuler un espace virtuel (Codex) avec versioning Git invisible et accès natif à Python/Bash sécurisés.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.2.1: Passage des 13 outils Codex à la demande (@echo_tool(on_demand=True)).
 # 6.49.4.1: Déclaration ECHO_TOOL_PACK='codex', transfert de list_other_chats_ids vers generalist_tools.py et allègement docstrings.
 # 6.40.1.1: Mise à jour du message d'espace plans lecture seule vers manage_tasks.
 # 6.37.0.1: Internationalisation echo_i18n des statuts Codex.
 # 6.33.1.1: Migration de summarize_codex vers ECHO_THINKING_TOOL_SPECIALIST (get_generation_config et call_cascade).
-# 6.33.0.1: Extension multi-chat de transfer_codex (source_chat_id, contrôle IDOR, verrou ordonné) et matrice hors plans/browserviews.
 
 # ECHO CONFIG NAME : ECHO Codex
 
@@ -290,7 +290,7 @@ class Tools:
     # ÉCRITURE
     # =========================================================================
 
-    @echo_tool(on_demand=False)
+    @echo_tool(on_demand=True)
     async def create_codex(
         self,
         filename: str,
@@ -400,7 +400,7 @@ class Tools:
             }
         )
 
-    @echo_tool(on_demand=False)
+    @echo_tool(on_demand=True)
     async def edit_codex(
         self,
         filename: str,
@@ -715,7 +715,7 @@ class Tools:
             },
         )
 
-    @echo_tool(on_demand=False)
+    @echo_tool(on_demand=True)
     async def delete_codex(
         self,
         filename: str,
@@ -816,7 +816,7 @@ class Tools:
     # LECTURE
     # =========================================================================
 
-    @echo_tool(on_demand=False)
+    @echo_tool(on_demand=True)
     async def read_codex(
         self,
         filename: str,
@@ -935,7 +935,7 @@ class Tools:
             },
         )
 
-    @echo_tool(on_demand=False)
+    @echo_tool(on_demand=True)
     async def restore_codex(
         self,
         filename: str,
@@ -1034,7 +1034,7 @@ class Tools:
             }
         )
 
-    @echo_tool(on_demand=False)
+    @echo_tool(on_demand=True)
     async def search_codex(
         self,
         query: str,
@@ -1114,7 +1114,7 @@ class Tools:
                 status={"status": "success", "mode": "spatial_grep", "query": query, "files_matched_count": len(all_results), "total_matches": total_matches_count, "commit": commit_hash or "HEAD"}
             )
 
-    @echo_tool(on_demand=False)
+    @echo_tool(on_demand=True)
     async def summarize_codex(
         self,
         filename: str,
@@ -1233,7 +1233,7 @@ class Tools:
             },
         )
 
-    @echo_tool(on_demand=False)
+    @echo_tool(on_demand=True)
     async def list_codex(
         self,
         workspace: CODEX_WORKSPACE_LITERAL = CODEX_DEFAULT_WORKSPACE,
@@ -1350,7 +1350,7 @@ class Tools:
             },
         )
 
-    @echo_tool(on_demand=False)
+    @echo_tool(on_demand=True)
     async def history_codex(
         self,
         filename: Optional[str] = None,
@@ -1389,7 +1389,7 @@ class Tools:
             status={"status": "success", "filename": filename, "workspace": workspace, "commits_count": len(log), "limit": limit}
         )
 
-    @echo_tool(on_demand=False)
+    @echo_tool(on_demand=True)
     async def open_codex_ui(
         self,
         filename: str,
@@ -1469,7 +1469,7 @@ class Tools:
             }
         )
 
-    @echo_tool(on_demand=False)
+    @echo_tool(on_demand=True)
     async def create_codex_directory(
         self,
         path: str,
@@ -1522,7 +1522,7 @@ class Tools:
             },
         )
 
-    @echo_tool(on_demand=False)
+    @echo_tool(on_demand=True)
     async def move_codex(
         self,
         source_path: str,
@@ -1648,7 +1648,7 @@ class Tools:
             },
         )
 
-    @echo_tool(on_demand=False)
+    @echo_tool(on_demand=True)
     async def transfer_codex(
         self,
         source_path: str,
