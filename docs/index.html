@@ -18,11 +18,13 @@
     <p>
       <strong>ECHO</strong> (<em>Espace Cognitif Heuristique Opérationnel</em>) est une plateforme d'assistance
       cognitive auto-hébergée conçue pour exécuter des tâches complexes dans un environnement privé et vérifiable.
-      Contrairement à un simple agent conversationnel, ECHO associe le raisonnement des modèles Gemini à des espaces
+      Contrairement à un simple agent conversationnel, ECHO associe le raisonnement de 6 moteurs IA multi-fournisseurs
+      (Gemini Code Assist, AI Studio, Vertex AI, Ollama, OpenAI-compat et Edge TTS) à des espaces
       d'action persistants : un éditeur de documents et de code avec historique et export, un navigateur web autonome
-      observable en direct, des consoles locales, SSH ou Windows avec transfert de fichiers SFTP, un accès au bureau
-      distant sous contrôle gradué, un coffre de connecteurs chiffré, une mémoire à long terme et un bac à sable
-      d'exécution isolé. L'interface et les messages système sont disponibles nativement en 6 langues.
+      observable en direct, des apartés Side-Chat fusionnables à la demande, des consoles locales, SSH ou Windows avec
+      transfert de fichiers SFTP, un accès au bureau distant sous contrôle gradué, un coffre de connecteurs chiffré,
+      une mémoire à long terme et un bac à sable d'exécution isolé. L'interface et les messages système sont
+      disponibles nativement en 6 langues.
     </p>
 
     <div class="didactic-box">
@@ -37,9 +39,9 @@
     </div>
 
     <figure class="doc-figure">
-      <img src="images/v6_accueil_compositeur.png" alt="Interface d'accueil ECHO-UI v6 montrant la barre latérale avec Espace de travail et Canaux, ainsi que le compositeur avec bouton Compaction, jauge de contexte, badge WebGPU et pilule Écho" class="doc-screenshot">
+      <img src="images/v6_accueil_compositeur.png" alt="Interface d'accueil ECHO-UI v6.68.2.1 montrant la barre latérale avec Espace de travail et Canaux, ainsi que le compositeur avec bouton Compaction, jauge de contexte, badge WebGPU et pilule Écho" class="doc-screenshot">
       <figcaption class="doc-caption">
-        L'interface ECHO-UI : navigation latérale (<em>Espace de travail</em>, <em>Canaux</em>, <em>Dossiers</em>, <em>Conversations</em>) et barre de saisie regroupant les Vannes, l'indicateur d'outils, le bouton de compaction contextuelle, la jauge de contexte, le badge <code>WebGPU</code> et la pilule unifiée <strong>Écho</strong>.
+        L'interface ECHO-UI (<code>v6.68.2.1</code>) : navigation latérale (<em>Espace de travail</em>, <em>Canaux</em>, <em>Dossiers</em>, <em>Conversations</em>) et barre de saisie regroupant les Vannes, l'indicateur d'outils, le bouton de compaction contextuelle, la jauge de contexte, le badge <code>WebGPU</code> et la pilule unifiée <strong>Écho</strong>.
       </figcaption>
     </figure>
 
@@ -67,11 +69,12 @@
       <div class="card">
         <h3>Espaces d'Action Intégrés</h3>
         <p>
-          Des onglets latéraux modulaires accompagnent chaque discussion selon vos besoins : suivi des sous-agents,
-          éditeur Codex avec historique et export, navigateur web en direct avec ralenti vidéo, applications
-          interactives, consoles (Local, SSH et Windows avec explorateur SFTP intégré) et <strong>Bureau distant</strong>
-          sous contrôle utilisateur gradué. L'<em>Espace de travail</em> centralise en parallèle vos compétences, votre
-          mémoire en 3 registres, vos modèles de requêtes, votre coffre chiffré, vos postes appairés et vos archives.
+          Sept onglets latéraux Echo natifs plus le terminal accompagnent chaque discussion via un menu <code>+</code> à
+          9 entrées : suivi des sous-agents, éditeur Codex avec historique et export, navigateur web en direct avec
+          ralenti vidéo, applications interactives, aparté <strong>Side-Chat</strong> avec fusion contrôlée, consoles
+          (Local, SSH et Windows avec explorateur SFTP intégré) et <strong>Bureau distant</strong> sous contrôle
+          utilisateur gradué. L'<em>Espace de travail</em> centralise en parallèle vos compétences, votre mémoire en 3
+          registres, vos modèles de requêtes, votre coffre chiffré, vos postes appairés et vos archives.
         </p>
       </div>
 
@@ -113,13 +116,13 @@
         </tr>
         <tr>
           <td><strong>Comprendre la mécanique interne</strong></td>
-          <td><a href="05_hld_architecture.html">5. Architecture HLD</a>, <a href="06_communication_gemini.html">6. Communication Gemini</a>, <a href="07_hud_ui.html">7. HUD &amp; UI</a>, <a href="08_cerveau_cognitif.html">8. La Cognition</a></td>
-          <td>Maîtriser la gestion des quotas, l'interface réactive, la compaction et les paliers cognitifs.</td>
+          <td><a href="05_hld_architecture.html">5. Architecture HLD</a>, <a href="06_communication_gemini.html">6. Moteurs IA, Routage &amp; Quotas</a>, <a href="07_hud_ui.html">7. HUD &amp; UI</a>, <a href="08_cerveau_cognitif.html">8. La Cognition</a></td>
+          <td>Maîtriser les 6 moteurs multi-instances, le Panthéon, les quotas et coûts multi-devises, la compaction, le Side-Chat (8b) et les paliers cognitifs.</td>
         </tr>
         <tr>
           <td><strong>Explorer les outils et l'infrastructure</strong></td>
           <td><a href="09_arsenal_outils.html">9. L'Arsenal des Outils</a> à <a href="17_edge_inference.html">17. Inférence Distante</a></td>
-          <td>Approfondir la planification, le navigateur, le Codex, la mémoire et le déploiement.</td>
+          <td>Approfondir la planification, les terminaux SFTP et bureau distant (10b), le navigateur, le Codex, la mémoire et le déploiement.</td>
         </tr>
         <tr>
           <td><strong>Gouvernance, conformité et extensibilité</strong></td>
@@ -142,7 +145,7 @@
       <a href="01_fondations.html">1. Fondations &amp; Philosophie &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.68.7 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

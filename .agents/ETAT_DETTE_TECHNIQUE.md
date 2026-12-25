@@ -1,6 +1,6 @@
-# État de la Dette Technique ECHO v6 (Audit v6.65.3 — 2026-12-25 — Post-Assainissement 6.6.9)
+# État de la Dette Technique ECHO v6 (Audit v6.68.7 — 2026-12-25 — Post-Assainissement 6.6.9)
 
-Ce document recense les 6 chantiers architecturaux suivis depuis l'audit d'assainissement `6.6.9`, mis à jour à partir du code source réel en version `6.65.3` (`UI_VERSION` `6.64.1.1`, ancrages exacts, éléments clôturés, reliquats et architectures cibles).
+Ce document recense les 6 chantiers architecturaux suivis depuis l'audit d'assainissement `6.6.9`, mis à jour à partir du code source réel en version `6.68.7` (`UI_VERSION` `6.68.2.1`, ancrages exacts, éléments clôturés, reliquats et architectures cibles).
 
 | # | Chantier | Statut |
 |---|---|---|
@@ -91,13 +91,13 @@ Ce document recense les 6 chantiers architecturaux suivis depuis l'audit d'assai
   - `16-docker-echo-webui/backend/open_webui/utils/middleware.py` (9 hooks `# [ECHO-V6-HOOK]`) ;
   - `16-docker-echo-webui/backend/open_webui/utils/payload.py` (0 hook ECHO, intact) ;
   - `16-docker-echo-webui/UPSTREAM_LOCK.json` (`base_tag: "v0.13.2"`, `extracted_at: "2026-11-08"`, 35 `backported_commits`).
+- **Side-Chat natif implémenté (`v6.68.2.1`)** : l'ancien composant hérité `ChatTabs/SideChat.svelte` a été remplacé par le Side-Chat natif ECHO (`14-owui-libs/echo_side_chat.py` `v6.68.2.1`, `16-docker-echo-webui/backend/open_webui/echo/routers/side_chat.py` `v6.68.2.1`, `EchoSideChatTab.svelte`, table `side_chat_threads` dans `session.db`).
 - **Reliquats secondaires hors passe `v6.54.1` (KISS / anti-régression)** :
-  - Contrats `side` / `side_chat` résiduels dans `src/lib/components/chat/ChatTabs/tabs.ts`, `src/lib/components/chat/ChatTabs/tabs.test.ts`, `src/lib/stores/chatViewStates.ts`, `backend/open_webui/models/chat_views.py`, `config.py`, `routers/users.py`, `src/lib/constants/permissions.ts`, `Permissions.svelte` (et `TAB_ICONS.side` dans `ChatTabs.svelte`) ;
   - Raccourcis `Shortcut.VOICE_NOTE` et `Shortcut.NEW_CHAT_TAB` dans `src/lib/shortcuts.ts`.
 
 ### Architecture cible (reliquat)
 - Isoler les branches mortes restantes de `utils/middleware.py` et `utils/payload.py` via des guards minimaux documentés compatibles `UPSTREAM_LOCK.json` (`# [ECHO-V6-HOOK]`).
-- Si souhaité lors d'une passe post-rebase : retirer le schéma `side`/`side_chat` résiduel et les raccourcis orphelins `VOICE_NOTE`/`NEW_CHAT_TAB`.
+- Si souhaité lors d'une passe post-rebase : retirer les raccourcis orphelins `VOICE_NOTE`/`NEW_CHAT_TAB`.
 
 ---
 
@@ -117,4 +117,4 @@ Ce document recense les 6 chantiers architecturaux suivis depuis l'audit d'assai
 - **Suppression des shims orphelins `save_call_bridge`/`get_call_bridge` (`v6.54.0.1`)** dans `14-owui-libs/echo_state_manager.py` et migration de `ci/no_regress_tests/test_migration_011_four_dbs.py` vers `save_tool_call(..., continuity_state=...)` / `get_tool_call` + assertion SQL `call_continuity`.
 - **Suppression de l'auth legacy (`v6.54.0`)** : `14-owui-libs/echo_auth.py` et table `auth_data` supprimés via migration `013_drop_legacy_auth_data.py` (`v6.54.0.1`, Schéma SQLite v5) au profit de `14-owui-libs/engines/` + `engine_credentials` AEAD.
 - **Suppression de `12-owui-tools/gemini_maps_grounding.py`** (remplacé par `echo_maps_tool.py` `v6.52.6.1`).
-- **CI anti-régression** : ajout de `.github/workflows/ci.yml`, renforcement de `ci/audit_kiss_ssot.py` (`v6.61.3.1`), et **106 fichiers** (98 `test_*.py` + 8 auxiliaires/Vitest/SH) dans `ci/no_regress_tests/`.
+- **CI anti-régression** : ajout de `.github/workflows/ci.yml`, renforcement de `ci/audit_kiss_ssot.py` (`v6.61.3.1`), et **97 fichiers** (`87` `test_*.py` + `4` `*.test.ts` + `6` auxiliaires/SH : `test_echo_firewall.sh`, `vitest.config.mjs`, `_codex_test_helpers.py`, `_svelte_sonner_stub.mjs`, `_test_isolation.py`, `_test_stubs.py`) dans `ci/no_regress_tests/`.

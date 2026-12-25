@@ -196,11 +196,11 @@
       <summary>Dossier d'Ingénierie : EchoSubagentController (10 Moteurs), Orchestration Delphi/Critique, N8N, MCP
         Broker (Staging &amp; 8 Services), SFTP &amp; AEAD</summary>
 
-      <h3>1. Contrôleur Unifié des Sous-Agents (<code>echo_subagent_hub.py</code> v6.51.3.3 &amp;
+      <h3>1. Contrôleur Unifié des Sous-Agents (<code>echo_subagent_hub.py</code> v6.61.2.1 &amp;
         <code>agent_engine_tool.py</code> v6.51.3.1)</h3>
       <ul>
         <li><strong>Registre SSOT (10 moteurs)</strong> : <code>ECHO_SUBAGENT_ENGINES_REGISTRY</code> dans
-          <code>echo_constants.py</code> (v6.51.3.2) répertorie <code>delegate</code>, <code>council</code>,
+          <code>echo_constants.py</code> (v6.67.6.1) répertorie <code>delegate</code>, <code>council</code>,
           <code>council_synthesis</code>, <code>phalanx</code>, <code>navigator</code>, <code>deep_research</code>,
           <code>n8n_grapher</code>, <code>data_broker</code>, <code>image_gen</code> et <code>desktop_agent</code>
           (avec <code>role_order</code>, <code>has_tool_loop</code>, <code>is_addressable</code>,
@@ -222,12 +222,12 @@
           <code>control_subagents</code> (<code>status</code>, <code>collect</code>, <code>steer</code>,
           <code>resume</code> parallèle, <code>suspend</code>, <code>kill</code>, <code>summarize</code>,
           <code>close</code>, <code>purge_now</code>, <code>handoff</code>), et <code>ask_data_broker</code>
-          (<code>delegate_to_data_broker.py</code> v6.37.0.1). Côté UI : <code>EchoCognitionTab.svelte</code> et routeur
-          lecture/pilotage <code>routers/cognition.py</code> (v6.39.4.1, temps réel poussé par
+          (<code>delegate_to_data_broker.py</code> v6.49.4.1). Côté UI : <code>EchoCognitionTab.svelte</code> et routeur
+          lecture/pilotage <code>routers/cognition.py</code> (v6.57.1.1, temps réel poussé par
           <code>echo_cognition_update</code> sur <code>/echo/v1/wm/ws</code>).</li>
       </ul>
 
-      <h3>2. Conseil Delphi V2, Phalanges Multi-Niveaux &amp; Skills (<code>agent_orchestration_tool.py</code> v6.37.0.1
+      <h3>2. Conseil Delphi V2, Phalanges Multi-Niveaux &amp; Skills (<code>agent_orchestration_tool.py</code> v6.57.1.1
         &amp; <code>echo_skills.py</code> v5.231.20.1)</h3>
       <ul>
         <li><strong><code>consult_council</code> (Delphi V2)</strong> : Jusqu'à <code>COUNCIL_MAX_SKILLS = 7</code>
@@ -253,7 +253,7 @@
           <code>EchoSkills.svelte</code>.</li>
       </ul>
 
-      <h3>3. Orchestration N8N (<code>n8n_orchestrator_tool.py</code> v6.43.14.1 &amp; <code>26-docker-n8n-worker</code>)
+      <h3>3. Orchestration N8N (<code>n8n_orchestrator_tool.py</code> v6.57.1.1 &amp; <code>26-docker-n8n-worker</code>)
       </h3>
       <ul>
         <li><strong>5 outils</strong> : <code>manage_n8n_template</code> (<code>create</code>, <code>update</code>,
@@ -272,10 +272,10 @@
       </ul>
 
       <h3>4. MCP Broker, Staging <code>echo-file://</code>, Droits SSH/SFTP &amp; Identity Vault
-        (<code>echo_mcp_tool.py</code> v6.43.14.1, <code>23-docker-mcp-broker</code> &amp; <code>echo_crypto.py</code>
-        v6.22.1.1)</h3>
+        (<code>echo_mcp_tool.py</code> v6.49.4.1, <code>23-docker-mcp-broker</code> &amp; <code>echo_crypto.py</code>
+        v6.54.1.1)</h3>
       <ul>
-        <li><strong>Proxy, Providers &amp; Staging Fichiers (<code>server.py</code> v6.44.1.1,
+        <li><strong>Proxy, Providers &amp; Staging Fichiers (<code>server.py</code> v6.54.1.1,
             <code>modules/m5_providers.py</code> v6.43.4.1, <code>modules/m5_proxy_mcp.py</code> v6.43.4.1,
             <code>core/stage_files.py</code> v6.43.4.1)</strong> : Exposition StreamableHTTP/REST sans accès BDD ;
           propagation par en-têtes ASGI <code>x-openwebui-user-id</code>, <code>x-openwebui-chat-id</code>,
@@ -302,7 +302,7 @@
           <code>upload_file_to_drive</code> en streaming résumable par tranches PPCM de <strong>5 MiB</strong> (jusqu'à
           4 Go). Routage automatique des fichiers téléchargés vers <code>25-docker-download-broker</code>.</li>
         <li><strong>Droits Agent SSH/SFTP &amp; Outil <code>manage_sftp</code> (<code>code_executor_tool.py</code>
-            v6.44.4.1, <code>routers/terminals.py</code> v6.44.2.1)</strong> : Matrice
+            v6.61.1.1, <code>routers/terminals.py</code> v6.55.9.1)</strong> : Matrice
           <code>ssh_sftp_permissions</code> (<code>ECHO_REMOTE_PERMISSIONS_SETTING_KEY</code> :
           <code>ssh_read=True</code>, <code>ssh_exec=False</code>, <code>sftp_ro=True</code>,
           <code>sftp_rw=False</code>) configurée par défaut dans <code>EchoVaultTab.svelte</code> (section
@@ -311,8 +311,8 @@
           <code>manage_sftp</code> (<code>list</code>, <code>stat</code>, <code>download</code>,
           <code>upload</code>, <code>mkdir</code>, <code>rename</code>, <code>delete</code>) délègue le transfert
           streaming chiffré à <code>echo-client</code> (<code>28-docker-client</code>).</li>
-        <li><strong>Chiffrement AEAD du Coffre (<code>identity_vault_tool.py</code> v6.43.14.1 &amp;
-            <code>routers/vault.py</code> v6.37.0.1)</strong> : Chiffrement applicatif au niveau champ
+        <li><strong>Chiffrement AEAD du Coffre (<code>identity_vault_tool.py</code> v6.49.4.1 &amp;
+            <code>routers/vault.py</code> v6.55.9.1)</strong> : Chiffrement applicatif au niveau champ
           <strong>AES-256-GCM</strong> (<code>enc:v1:&lt;nonce_b64&gt;:&lt;ciphertext_b64&gt;:&lt;tag_b64&gt;</code>)
           dans <code>identity.db::identity_vault</code>, clé par utilisateur dérivée via <strong>HKDF-SHA256</strong>
           (<code>salt=user_id</code>, <code>info=b"echo-identity-vault"</code>) depuis
@@ -329,7 +329,7 @@
       <a href="15_deploiement.html">15. Déploiement &amp; Infra &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.68.7 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

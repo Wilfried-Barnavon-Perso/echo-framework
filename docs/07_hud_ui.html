@@ -18,10 +18,13 @@
 
     <p>
       ECHO-UI repose sur une interface unifiée à écran partagé : plutôt que d'encombrer le fil de discussion avec des
-      blocs interminables ou des fenêtres flottantes dispersées, chaque catégorie d'information de session (sous-agents,
-      fichiers, navigateur web, applications, terminaux et bureau distant) dispose de son propre onglet natif dans le
-      panneau latéral droit, tandis que vos paramètres transverses (compétences, mémoire, prompts, identifiants,
-      postes Windows et archives) résident dans l'Espace de travail.
+      blocs interminables ou des fenêtres flottantes dispersées, chaque catégorie d'information de session dispose de
+      son propre onglet natif dans le panneau latéral droit (<strong>7 onglets Echo natifs</strong> :
+      <code>echo-cognition</code>, <code>echo-codex</code>, <code>echo-browser</code>, <code>echo-canvas</code>,
+      <code>echo-side-chat</code>, <code>echo-desktop</code>, <code>echo-sftp</code>, complétés par
+      <code>terminal</code> Local/SSH/PTY via un menu <code>+</code> à <strong>9 entrées</strong>), tandis que vos
+      paramètres transverses (compétences, mémoire, prompts, identifiants, postes Windows et archives) résident dans
+      l'Espace de travail.
     </p>
 
     <div class="didactic-box">
@@ -62,7 +65,7 @@
         clic.</li>
     </ul>
 
-    <h2>2. Les Six Onglets Latéraux Natifs et l'Espace de travail</h2>
+    <h2>2. Les Onglets Latéraux Natifs et l'Espace de travail</h2>
 
     <table>
       <thead>
@@ -97,10 +100,9 @@
             <code>PNG</code>.</td>
         </tr>
         <tr>
-          <td><strong>Applications</strong></td>
-          <td>Affichage de graphiques dynamiques et d'applications web interactives générées pour vous.</td>
-          <td>Pastille d'état (<code>Actif</code> / <code>Arrêté</code>), bouton explicite <em>Arrêter</em> et fermeture
-            <code>×</code>, dans un cadre isolé sans accès à vos cookies.</td>
+          <td><strong>Applications &amp; Side-Chat</strong></td>
+          <td>Affichage d'applications web interactives et ouverture d'apartés parallèles sans polluer le fil principal.</td>
+          <td><em>Applications</em> : pastille <code>Actif</code> / <code>Arrêté</code>, bouton <em>Arrêter</em> et fermeture <code>×</code> en iframe isolée. <em>Side-Chat</em> : aparté lecture seule avec fusion contrôlée (<em>Mode verbatim</em> ou <em>Résumer avant fusion</em>, bouton <strong>Confirmer la fusion</strong>).</td>
         </tr>
         <tr>
           <td><strong>Terminal (Local, SSH &amp; Windows PTY)</strong></td>
@@ -126,12 +128,13 @@
 
     <figure class="doc-figure">
       <img src="images/v6_menu_terminal_sftp.png"
-        alt="Menu de création du panneau latéral ECHO-UI affichant Console locale, Consoles SSH, Consoles PTY et Bureaux distants"
+        alt="Menu de création du panneau latéral ECHO-UI à 9 entrées affichant Console locale, Consoles SSH, Consoles PTY, Bureaux distants, Sous-Agents et Outils, Codex et Fichiers, Navigateur Web, Applications et Side-Chat"
         class="doc-screenshot">
       <figcaption class="doc-caption">
-        Menu <code>+</code> du panneau latéral : création de <em>Console locale</em>, <em>Consoles SSH</em>,
-        <em>Consoles PTY</em> (Windows) et <em>Bureaux distants</em>, au-dessus de l'onglet <em>Codex &amp;
-          Fichiers</em> et de son bouton <code>Exporter (.zip)</code>.
+        Menu <code>+</code> du panneau latéral à <strong>9 entrées</strong> : <em>Console locale</em>,
+        <em>Consoles SSH</em>, <em>Consoles PTY</em> (Windows), <em>Bureaux distants</em>, <em>Sous-Agents &amp;
+          Outils</em>, <em>Codex &amp; Fichiers</em>, <em>Navigateur Web</em>, <em>Applications</em> et
+        <em>Side-Chat</em> (<code>ECHO-UI · v6.68.2.1</code>).
       </figcaption>
     </figure>
 
@@ -188,15 +191,17 @@
       </li>
       <li>
         <strong>Réglages personnels unifiés (9 onglets) et 6 langues natives :</strong> accessibles via le menu profil ou
-        la commande <code>/reglages</code> (<em>Général</em> avec choix du thème et de la langue de l'interface parmi
-        <strong>6 langues natives</strong> : français, anglais, espagnol, allemand, italien et portugais,
-        <em>Interface utilisateur</em>, <em>Notifications</em>, <em>Raccourcis</em>, <em>Audio</em>, <em>Contrôles des
-          données</em>, <em>Compte</em> avec sélecteur de genre grammatical et avatar assorti, <em>Authentification LLM</em>
-        dans <em>Profil</em> pour la connexion Google OAuth2 et les clés API, et <em>À propos</em>). Les conversations
-        archivées vivent désormais dans <em>Espace de travail &rarr; Archives</em>. Les paramètres système globaux sont
-        regroupés dans <em>Administration &rarr; Réglages</em>. Par ailleurs, lorsqu'ECHO patiente sur un délai
-        programmé, un badge minuteur s'affiche directement dans la barre supérieure pour suivre le compte à rebours en
-        temps réel.
+        la commande <code>/reglages</code> (<em>Général</em> avec choix du thème, de la langue parmi
+        <strong>6 langues natives</strong> : français, anglais, espagnol, allemand, italien et portugais, et de la
+        <strong>Devise d'affichage</strong> parmi <code>USD</code>, <code>EUR</code>, <code>GBP</code>, <code>JPY</code>,
+        <code>CNY</code> ; <em>Interface utilisateur</em> ; <em>Notifications</em> ; <em>Raccourcis</em> ;
+        <em>Modèles IA</em> dans <em>Préférences</em> — remplaçant <em>Authentification LLM</em> pour les connexions aux
+        6 moteurs et le Panthéon selon la gouvernance <em>Par utilisateur</em> ou <em>Forcé</em> ; <em>Audio</em> ;
+        <em>Contrôles des données</em> ; <em>Compte</em> avec sélecteur de genre grammatical et avatar assorti ; et
+        <em>À propos</em>). Les conversations archivées vivent dans <em>Espace de travail &rarr; Archives</em>. Les
+        paramètres système globaux sont regroupés dans <em>Administration &rarr; Réglages</em>. Par ailleurs, lorsqu'ECHO
+        patiente sur un délai programmé, un badge minuteur s'affiche directement dans la barre supérieure pour suivre le
+        compte à rebours en temps réel.
       </li>
       <li>
         <strong>Pilule Écho en direct et fenêtrage fluide :</strong> le sélecteur unique affiche désormais simplement
@@ -219,11 +224,12 @@
 
     <figure class="doc-figure">
       <img src="images/v6_parametres_llm_auth.png"
-        alt="Fenêtre des réglages personnels unifiés (9 onglets) ouverte sur Authentification LLM"
+        alt="Fenêtre des réglages personnels unifiés ouverte sur Modèles IA affichant la Pyramide conversationnelle et les Rôles spécialisés du Panthéon"
         class="doc-screenshot">
       <figcaption class="doc-caption">
-        Les réglages personnels unifiés (9 onglets), ouverts sur <em>Authentification LLM</em> : statut et quotas Google
-        (fenêtres 5 h et hebdomadaire), connexion Google OAuth2 et gestion des clés API de secours.
+        Les réglages personnels unifiés, ouverts sur <em>Modèles IA</em> (remplaçant <em>Authentification LLM</em>) :
+        état de gouvernance (<em>Mode forcé</em> ou <em>Par utilisateur</em>), affectations du Panthéon et options
+        des 6 moteurs.
       </figcaption>
     </figure>
 
@@ -262,13 +268,13 @@
 
       <h4>2. Routeurs Spécialisés &amp; Intégration SvelteKit (<code>16-docker-echo-webui</code>)</h4>
       <ul>
-        <li><strong><code>routers/cognition.py</code> (<code>v6.51.3.2</code>) :</strong> Snapshot lecture seule
+        <li><strong><code>routers/cognition.py</code> (<code>v6.57.1.1</code>) :</strong> Snapshot lecture seule
           <code>/{chat_id}/snapshot</code> (sur <code>tool_calls</code>, temps réel poussé par <code>echo_cognition_update</code> sur
           <code>/echo/v1/wm/ws</code>), flux WebSocket binaire <code>/{chat_id}/browser-ws</code> (header 16 octets
           Big-Endian <code>!BBHHHHIH</code> + JPEG), clips <code>/clip</code>, rétention <code>/retain</code> et
           pilotage <code>/message</code> / <code>/control</code> (incluant <code>purge_now</code>).</li>
-        <li><strong><code>routers/llm_auth.py</code> (<code>v6.51.3.3</code>), <code>routers/models_admin.py</code> (<code>v6.51.3.2</code>) &amp; <code>routers/chat_actions.py</code>
-            (<code>v6.45.2.1</code>) :</strong> Routeurs souverains dédiés respectivement à l'authentification Schema-Driven et aux liaisons modèles (<code>LlmAuth.svelte</code>), à la configuration administrateur multi-moteurs sur <code>/echo/v1/admin/models</code> (<code>EchoAdminModels.svelte</code>), à la reprise distillée en nouveau chat
+        <li><strong><code>routers/llm_auth.py</code> (<code>v6.64.1.1</code>), <code>routers/models_admin.py</code> (<code>v6.64.1.1</code>), <code>routers/pricing.py</code> (<code>v6.56.1.1</code>), <code>routers/side_chat.py</code> (<code>v6.68.2.1</code>) &amp; <code>routers/chat_actions.py</code>
+            (<code>v6.61.3.1</code>) :</strong> Routeurs souverains dédiés respectivement à l'authentification Schema-Driven et aux liaisons modèles (<code>LlmAuth.svelte</code> dans <em>Réglages &rarr; Modèles IA</em>), à la configuration administrateur multi-moteurs sur <code>/echo/v1/admin/models</code> (<code>EchoAdminModels.svelte</code>), aux taux de change multi-devises, aux apartés <code>EchoSideChatTab.svelte</code> (<code>/echo/v1/side-chat</code>), à la reprise distillée en nouveau chat
           (<code>ChatMenu.svelte</code>) et au fenêtrage serveur (<code>chat_windowing.py</code> :
           <code>GET /{chat_id}/window</code>, <code>POST /{chat_id}/messages/details</code>).</li>
         <li><strong><code>routers/codex.py</code> (<code>v6.51.3.3</code>) :</strong> Opérations Git Dulwich déportées
@@ -279,24 +285,24 @@
           <code>main</code>, <code>sandbox</code> et <code>generated</code> (<code>POST /{chat_id}/export-ticket</code>
           + <code>GET /export/{ticket}</code>).</li>
         <li><strong><code>routers/channels_echo.py</code> (<code>v6.37.0.1</code>) &amp; <code>routers/terminals.py</code>
-            (<code>v6.44.2.1</code>) :</strong> Routeurs souverains dédiés respectivement aux Canaux ECHO
+            (<code>v6.55.9.1</code>) :</strong> Routeurs souverains dédiés respectivement aux Canaux ECHO
           multi-utilisateurs (<code>EchoChannelHeaderControls.svelte</code>, <code>EchoChannelMenu.svelte</code>,
           <code>EchoCreateChannelModal.svelte</code>, <code>EchoPartnerWhisperBar.svelte</code>) et aux terminaux
-          interactifs Local/SSH/Windows PTY + SFTP (<code>EchoTerminalCreateMenu.svelte</code>,
+          interactifs Local/SSH/Windows PTY + SFTP (<code>EchoTerminalCreateMenu.svelte</code> à 9 entrées,
           <code>EchoTerminalHeader.svelte</code> avec bascule <code>SSH | Split | SFTP</code>,
           <code>EchoSftpBrowser.svelte</code>, routes <code>/{chat_id}/sftp/*</code> avec transferts récursifs,
           <code>POST /ssh-targets/{account_id}/probe</code> et matrice de droits <code>/{chat_id}/permissions</code>).
         </li>
         <li><strong><code>routers/desktop.py</code> (<code>v6.42.4.1</code>) &amp; <code>routers/i18n.py</code>
-            (<code>v6.37.0.1</code>) :</strong> <code>routers/desktop.py</code> (<code>/echo/v1/desktop</code>) pilote
+            (<code>v6.64.1.1</code>) :</strong> <code>routers/desktop.py</code> (<code>/echo/v1/desktop</code>) pilote
           le Bureau distant souverain Windows (tunnel agent WSS, appairage DPAPI, distribution du binaire
-          <code>/agent/download</code>, bascule des 6 modes incluant <code>remote_console</code>,
+          <code>/agent/download</code> <code>v6.49.1.1</code>, bascule des 6 modes incluant <code>remote_console</code>,
           <code>PATCH /devices/{id}/clipboard</code>, flux vidéo/audio/clips et composants
           <code>EchoDesktopTab.svelte</code>, <code>EchoDesktopHeader.svelte</code>,
           <code>EchoDesktopModeSelector.svelte</code>, <code>EchoDesktopClipboardToggle.svelte</code>,
           <code>EchoDesktopWorkspace.svelte</code>). <code>routers/i18n.py</code> expose le catalogue public
-          <code>GET /echo/v1/i18n/{lang}</code> adossé à <code>echo_i18n.py</code> (<code>v6.38.1.1</code>, 6 langues
-          et <code>2 786</code> clés). Les routeurs <code>routers/wm.py</code> (<code>v6.51.3.1</code>) et les pages
+          <code>GET /echo/v1/i18n/{lang}</code> adossé à <code>echo_i18n.py</code> (<code>v6.64.1.1</code>, 6 langues
+          et <code>3 109</code> clés). Les routeurs <code>routers/wm.py</code> (<code>v6.65.3.1</code>) et les pages
           Workspace (<code>/workspace/vault</code>, <code>/workspace/desktop</code>, <code>/workspace/archived</code>)
           complètent l'intégration SvelteKit.</li>
         <li><strong><code>routers/embeds.py</code> &amp; <code>FullHeightIframe.svelte</code> :</strong> Externalisation
@@ -305,7 +311,7 @@
         <li><strong>Découplage DB en vol, Compaction UI, Edge &amp; Service Worker :</strong> Les écritures
           intermédiaires passent par <code>ChatMessage</code> (<code>sync_chat_blob=False</code>) jusqu'au scellement
           final du tour ; les bornes de compaction multi-checkpoints s'appuient sur
-          <code>EchoCompactionBoundary.svelte</code> (remplaçant <code>ContextCompactionLabel.svelte</code>),
+          séparateur interactif <code>EchoCompactionBoundary.svelte</code> avec chargement progressif <code>onLoadOlder</code>),
           l'indicateur d'embedding WebGPU sur <code>EchoEdgeEmbedding.svelte</code>, la mise en cache statique PWA sur
           <code>src/service-worker.ts</code> (<code>Cache-Control: no-store</code>), les interactions utilisateur sur
           <code>AskUserCard.svelte</code> (<code>request:user_input</code>), les délais programmés sur
@@ -315,12 +321,12 @@
     </details>
 
     <div class="transition-text">
-      <a href="06_communication_gemini.html">&larr; 6. Communication Gemini</a>
+      <a href="06_communication_gemini.html">&larr; 6. Moteurs IA, Routage &amp; Quotas</a>
       &nbsp;&nbsp;
       <a href="08_cerveau_cognitif.html">8. La Cognition &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
+    <footer>ECHO Framework - Version 6.68.7 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
     </footer>
   </main>
 

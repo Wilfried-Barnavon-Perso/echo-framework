@@ -25,11 +25,11 @@
     <div class="didactic-box">
       <h4>Prérequis et fil rouge du tutoriel</h4>
       <p>
-        Vous devez disposer d'une session ECHO-UI connectée avec une authentification Google active. Aucune ligne de
-        code n'est à écrire : vous pilotez Écho en langage naturel et observez ses productions dans les onglets du
-        panneau latéral (<em>Sous-Agents &amp; Outils</em>, <em>Codex &amp; Fichiers</em>, <em>Navigateur Web</em>,
-        <em>Applications</em>, complétés selon vos besoins par <em>Consoles</em> Local/SSH/Windows + <em>SFTP</em> et
-        <em>Bureau distant</em>).
+        Vous devez disposer d'une session ECHO-UI connectée avec au moins un moteur IA actif dans <em>Réglages &rarr;
+        Modèles IA</em>. Aucune ligne de code n'est à écrire : vous pilotez Écho en langage naturel et observez ses
+        productions dans les onglets du panneau latéral (<em>Sous-Agents &amp; Outils</em>, <em>Codex &amp; Fichiers</em>,
+        <em>Navigateur Web</em>, <em>Applications</em>, complétés selon vos besoins par <em>Side-Chat</em>,
+        <em>Consoles</em> Local/SSH/Windows + <em>SFTP</em> et <em>Bureau distant</em>).
       </p>
     </div>
 
@@ -102,9 +102,9 @@ Ne lance aucune exécution avant ma validation.</code></pre>
     </figure>
 
     <figure class="doc-figure">
-      <img src="images/v6_visuel_interactif.png" alt="Visualisation interactive ECharts inline comparant quatre architectures de qubits dans la conversation" class="doc-screenshot">
+      <img src="images/v6_visuel_interactif.png" alt="Visualisation interactive ECharts inline (profil radar superposé et histogramme comparatif) comparant gVisor (runsc), Kata Containers (VM + VFIO) et Bubblewrap (bwrap + seccomp)" class="doc-screenshot">
       <figcaption class="doc-caption">
-        Visualisation interactive ECharts générée dans la conversation pour comparer quatre architectures de qubits.
+        Visualisation interactive ECharts (radar + barres) générée dans la conversation (<code>ECHO v6.68.4</code>) pour comparer <strong>gVisor (runsc)</strong>, <strong>Kata Containers</strong> et <strong>Bubblewrap</strong>.
       </figcaption>
     </figure>
 
@@ -164,12 +164,12 @@ Ne lance aucune exécution avant ma validation.</code></pre>
       <summary>Dossier d'Ingénierie : Chaîne Technique du Fil Rouge</summary>
       <h4>1. Planification &amp; Suivi</h4>
       <ul>
-        <li><code>manage_plan</code> (actions <code>build</code>, <code>process</code>) (<code>12-owui-tools/strategic_planner.py</code> <code>v6.50.0</code>) écrit les fichiers <code>{plan_id}_{slug}.md</code> et <code>tasks_{plan_id}_{slug}.md</code> dans <code>CODEX_WORKSPACE_PLANS</code> (<code>codex/plans/</code>) sous verrou <code>get_codex_lock</code> avec synchronisation dans <code>session.db::echo_resources</code>.</li>
+        <li><code>manage_plan</code> (actions <code>build</code>, <code>process</code>) (<code>12-owui-tools/strategic_planner.py</code> <code>v6.51.3.1</code>) écrit les fichiers <code>{plan_id}_{slug}.md</code> et <code>tasks_{plan_id}_{slug}.md</code> dans <code>CODEX_WORKSPACE_PLANS</code> (<code>codex/plans/</code>) sous verrou <code>get_codex_lock</code> avec synchronisation dans <code>session.db::echo_resources</code>.</li>
       </ul>
 
       <h4>2. Navigateur Live, Clips MP4 &amp; Rétention</h4>
       <ul>
-        <li><code>delegate_web_browsing</code> (<code>12-owui-tools/navigation_engine_tool.py</code> <code>v6.45.1.1</code>) s'exécute via <code>BrowserToolDispatcher</code> et <code>EchoSubagentController</code> (<code>14-owui-libs/echo_subagent_hub.py</code> <code>v6.41.0.2</code>), sous sémaphore <code>ECHO_MAX_CONCURRENT_BROWSERS = 2</code>.</li>
+        <li><code>delegate_web_browsing</code> (<code>12-owui-tools/navigation_engine_tool.py</code> <code>v6.57.1.1</code>) s'exécute via <code>BrowserToolDispatcher</code> et <code>EchoSubagentController</code> (<code>14-owui-libs/echo_subagent_hub.py</code> <code>v6.61.2.1</code>), sous sémaphore <code>ECHO_MAX_CONCURRENT_BROWSERS = 2</code>.</li>
         <li><code>EchoBrowserTab.svelte</code> consomme le flux WebSocket binaire <code>/echo/v1/cognition/{chat_id}/browser-ws</code> (header Big-Endian 16 octets + JPEG brut rendu par <code>createImageBitmap</code> sur <code>&lt;canvas&gt;</code>) et les clips H.264 MP4 via <code>/clip</code>.</li>
         <li>Les captures non épinglées (<code>status="transient"</code> dans <code>browserviews/</code>) sont soumises au délai de grâce <code>BROWSER_TRANSIENT_GRACE_SEC = 1800.0</code> et au plafond FIFO <code>50</code> clips / <code>60 Mo</code> ; <code>POST /retain</code> passe leur statut à <code>"retained"</code>.</li>
       </ul>
@@ -177,8 +177,8 @@ Ne lance aucune exécution avant ma validation.</code></pre>
       <h4>3. Sous-Agents, Codex, Consoles &amp; Applications</h4>
       <ul>
         <li>Les tranches supervisées (<code>ECHO_SUBAGENT_CHECKPOINT_TURNS = 8</code>, <code>ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC = 120</code>) sont observées via <code>/echo/v1/cognition/{chat_id}/stream</code> (SSE) et pilotées par <code>POST /{chat_id}/threads/{sub_sid}/message</code> et <code>/control</code>.</li>
-        <li><code>codex_links_filter.py</code> (<code>v6.35.1.1</code>, Priorité 80) valide l'existence physique des fichiers via <code>check_codex_file_exists</code> et transforme les URN <code>codex:...</code> en ancres <code>#codex:</code> ouvertes nativement dans <code>EchoCodexTab.svelte</code> (éditeur CodeMirror 6 <code>EchoCodexEditor.svelte</code> et export ZIP streaming <code>routers/codex.py</code> <code>v6.45.1.1</code>).</li>
-        <li>Les vues riches et applications s'affichent dans <code>EchoCanvasTab.svelte</code> (attribut <code>sandbox</code> strict sans <code>allow-same-origin</code>), tandis que <code>EchoTerminalCreateMenu.svelte</code>, <code>EchoSftpBrowser.svelte</code> et <code>EchoDesktopTab.svelte</code> ouvrent respectivement les consoles Local/SSH/Windows (<code>/echo/v1/terminals</code>) et le bureau distant (<code>/echo/v1/desktop</code>).</li>
+        <li><code>codex_links_filter.py</code> (<code>v6.35.1.1</code>, Priorité 80) valide l'existence physique des fichiers via <code>check_codex_file_exists</code> et transforme les URN <code>codex:...</code> en ancres <code>#codex:</code> ouvertes nativement dans <code>EchoCodexTab.svelte</code> (éditeur CodeMirror 6 <code>EchoCodexEditor.svelte</code> et export ZIP streaming <code>routers/codex.py</code> <code>v6.51.3.3</code>).</li>
+        <li>Les vues riches et applications s'affichent dans <code>EchoCanvasTab.svelte</code> (attribut <code>sandbox</code> strict sans <code>allow-same-origin</code>), tandis que <code>EchoTerminalCreateMenu.svelte</code> (menu <code>+</code> à 9 entrées), <code>EchoSftpBrowser.svelte</code>, <code>EchoSideChatTab.svelte</code> et <code>EchoDesktopTab.svelte</code> ouvrent respectivement les consoles Local/SSH/Windows (<code>/echo/v1/terminals</code>), les apartés Side-Chat (<code>/echo/v1/side-chat</code>) et le bureau distant (<code>/echo/v1/desktop</code>).</li>
       </ul>
     </details>
 
@@ -188,7 +188,7 @@ Ne lance aucune exécution avant ma validation.</code></pre>
       <a href="05_hld_architecture.html">5. High-Level Design (HLD) &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.68.7 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

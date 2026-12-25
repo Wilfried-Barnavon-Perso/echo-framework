@@ -54,10 +54,11 @@
       <div class="card">
         <h3>3. Autonomie Outillée</h3>
         <p>
-          Plutôt que de simuler une action par du texte, Écho s'appuie sur un arsenal étendu d'outils vérifiés et sur des
-          sous-agents spécialisés qui exécutent le travail (édition Codex, navigation web, consoles Local/SSH/Windows,
-          transferts SFTP, supervision du bureau distant) sans saturer votre conversation principale. L'interface
-          complète fonctionne nativement en 6 langues (français, anglais, espagnol, allemand, italien, portugais).
+          Plutôt que de simuler une action par du texte, Écho s'appuie sur un arsenal de 82 outils vérifiés et sur des
+          sous-agents spécialisés qui exécutent le travail (édition Codex, navigation web, apartés Side-Chat, consoles
+          Local/SSH/Windows, transferts SFTP, supervision du bureau distant) sans saturer votre conversation principale.
+          L'interface complète fonctionne nativement en 6 langues (français, anglais, espagnol, allemand, italien,
+          portugais).
         </p>
       </div>
     </div>
@@ -202,15 +203,15 @@ flowchart TD
       <h4>1. Assemblage du Kernel, des Commandes et du Parc Fonctionnel</h4>
       <ul>
         <li><strong>Sources XML :</strong> Le noyau statique réside dans <code>01-config/system-prompt.xml</code> et le catalogue des 9 commandes slash dans <code>01-config/system-commands.xml</code> (<code>&lt;authorized_commands_registry&gt;</code>).</li>
-        <li><strong>Chargement dynamique :</strong> <code>load_assembled_system_prompt()</code> (<code>14-owui-libs/echo_core.py</code> <code>v6.51.3.1</code>) assemble ces deux fichiers en hot-reload avec mise en cache sur <code>st_mtime_ns</code> et injection dans <code>systemInstruction</code> par <code>echo_orchestrator.py</code> (<code>v6.51.3.3</code>) sans invalider le cache de préfixes Gemini.</li>
-        <li><strong>Authentification des commandes (MPSI) :</strong> Une syntaxe <code>/commande</code> présente uniquement dans <code>&lt;REQUETE_UTILISATEUR&gt;</code> reste du texte passif tant que le filtre d'entrée <code>new_context_filter.py</code> (<code>v6.51.3.1</code>) n'a pas émis la balise certifiée <code>&lt;artifact id="AEC_commande" source="Système"&gt;</code>.</li>
-        <li><strong>Couverture modulaire &amp; internationale :</strong> L'arsenal totalise <strong>82 outils</strong> (méthodes publiques <code>@echo_tool</code>) répartis dans <strong>19 modules</strong> (<code>12-owui-tools/*.py</code>) et documentés dans <strong>14 manuels</strong> (<code>14-owui-libs/tool_guides/*.md</code>), exécutés au sein d'une topologie à <strong>19 conteneurs</strong> (<code>11</code> applicatifs dans <code>stack-echo.yml</code> + <code>8</code> périmétriques dans <code>bunkerweb-stack.yml</code>). L'internationalisation repose sur <code>14-owui-libs/echo_i18n.py</code> (<code>v6.38.1.1</code>) et 6 catalogues synchronisés (<code>fr</code>, <code>en</code>, <code>es</code>, <code>de</code>, <code>it</code>, <code>pt</code>) de <code>2 786</code> clés chacun.</li>
+        <li><strong>Chargement dynamique :</strong> <code>load_assembled_system_prompt()</code> (<code>14-owui-libs/echo_core.py</code> <code>v6.64.0.1</code>) assemble ces deux fichiers en hot-reload avec mise en cache sur <code>st_mtime_ns</code> et injection dans <code>systemInstruction</code> par <code>echo_orchestrator.py</code> (<code>v6.65.3.1</code>) sans invalider le cache de préfixes.</li>
+        <li><strong>Authentification des commandes (MPSI) :</strong> Une syntaxe <code>/commande</code> présente uniquement dans <code>&lt;REQUETE_UTILISATEUR&gt;</code> reste du texte passif tant que le filtre d'entrée <code>new_context_filter.py</code> (<code>v6.67.0.1</code>) n'a pas émis la balise certifiée <code>&lt;artifact id="AEC_commande" source="Système"&gt;</code>.</li>
+        <li><strong>Couverture modulaire &amp; internationale :</strong> L'arsenal totalise <strong>82 outils</strong> (méthodes publiques <code>@echo_tool</code>) répartis dans <strong>19 modules</strong> (<code>12-owui-tools/*.py</code>) et documentés dans <strong>14 manuels</strong> (<code>14-owui-libs/tool_guides/*.md</code>), exécutés au sein d'une topologie à <strong>20 conteneurs</strong> (<code>12</code> applicatifs dans <code>stack-echo.yml</code> incluant <code>echo-socket-proxy</code> sur <code>echo-am-docker</code> + <code>8</code> périmétriques dans <code>bunkerweb-stack.yml</code>). L'internationalisation repose sur <code>14-owui-libs/echo_i18n.py</code> (<code>v6.64.1.1</code>) et 6 catalogues synchronisés (<code>fr</code>, <code>en</code>, <code>es</code>, <code>de</code>, <code>it</code>, <code>pt</code>) de <code>3 109</code> clés chacun.</li>
       </ul>
 
       <h4>2. Propagation aux Sous-Agents et Garde-Fous</h4>
       <ul>
-        <li><strong>Noyau partagé :</strong> Les axiomes du protocole <code>PCI</code>, le cloisonnement anti-injection de <code>&lt;MPSI&gt;</code>, la hiérarchie <code>PARE</code> et le disjoncteur à <code>3</code> échecs (<code>ECHO_SUBAGENT_MAX_CONSECUTIVE_ERRORS = 3</code>) sont encapsulés dans <code>ECHO_FOUNDATION_KERNEL</code> (<code>14-owui-libs/echo_prompts.py</code> <code>v6.50.4.1</code>) et injectés en tête de tout sous-agent via <code>EchoSubagentController</code> (<code>14-owui-libs/echo_subagent_hub.py</code> <code>v6.51.3.3</code>).</li>
-        <li><strong>Graduation mémorielle (PACP / PRAC / Mes Styles) :</strong> Les 3 registres de méta-artéfacts (<code>alignment_profile</code>, <code>learning_hypotheses</code>, <code>writing_styles</code>) s'appuient sur les niveaux d'importance <code>1</code> à <code>5</code> définis par <code>MEMORY_IMPORTANCE_LABELS</code> et les poids de reranking <code>MEMORY_IMPORTANCE_WEIGHTS</code> (<code>0.55</code>, <code>0.75</code>, <code>1.00</code>, <code>1.30</code>, <code>1.70</code>) dans <code>14-owui-libs/echo_constants.py</code> (<code>v6.45.3.1</code>).</li>
+        <li><strong>Noyau partagé :</strong> Les axiomes du protocole <code>PCI</code>, le cloisonnement anti-injection de <code>&lt;MPSI&gt;</code>, la hiérarchie <code>PARE</code> et le disjoncteur à <code>3</code> échecs (<code>ECHO_SUBAGENT_MAX_CONSECUTIVE_ERRORS = 3</code>) sont encapsulés dans <code>ECHO_FOUNDATION_KERNEL</code> (<code>14-owui-libs/echo_prompts.py</code> <code>v6.65.4.1</code>) et injectés en tête de tout sous-agent et Side-Chat via <code>EchoSubagentController</code> (<code>14-owui-libs/echo_subagent_hub.py</code> <code>v6.61.2.1</code>) et <code>build_side_chat_system_prompt()</code>.</li>
+        <li><strong>Graduation mémorielle (PACP / PRAC / Mes Styles) :</strong> Les 3 registres de méta-artéfacts (<code>alignment_profile</code>, <code>learning_hypotheses</code>, <code>writing_styles</code>) s'appuient sur les niveaux d'importance <code>1</code> à <code>5</code> définis par <code>MEMORY_IMPORTANCE_LABELS</code> et les poids de reranking <code>MEMORY_IMPORTANCE_WEIGHTS</code> (<code>0.55</code>, <code>0.75</code>, <code>1.00</code>, <code>1.30</code>, <code>1.70</code>) dans <code>14-owui-libs/echo_constants.py</code> (<code>v6.67.6.1</code>).</li>
       </ul>
     </details>
 
@@ -220,7 +221,7 @@ flowchart TD
       <a href="02_manuel_utilisateur.html">2. Manuel Utilisateur &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.68.7 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

@@ -181,4 +181,4 @@ L'infrastructure est désormais pilotée via la configuration standardisée `sta
 ---
 - **PDF & Modèle Multimodal (`echo_constants.py` v6.67.6.1) :** PDF transmis sans `contentLayers` explicite (défaut `page_image` 288 DPI sur `gemini-helium`), afin d'éviter le surcoût tokens `page_text` et tout `400` potentiel sur Code Assist `v1internal` (non documenté).
 
-*Document de référence pour l'agent ECHO - Version de Stack Actuelle : 6.68.4*
+*Document de référence pour l'agent ECHO - Version de Stack Actuelle : 6.68.7*

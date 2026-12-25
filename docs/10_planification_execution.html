@@ -206,10 +206,10 @@
     </figure>
 
     <details class="tech-spec" id="dossier-ingenierie">
-      <summary>Dossier d'Ingénierie : Planificateur Git, Sandbox Bubblewrap, Terminaux &amp; SFTP, Bureau Distant &amp;
+      <summary>Dossier d'Ingénierie : Planificateur Git, Sandbox gVisor/Bubblewrap, Terminaux &amp; SFTP, Bureau Distant &amp;
         Automatisations RRULE</summary>
 
-      <h3>1. Planification Stratégique (<code>strategic_planner.py</code> v6.50.0 &amp; <code>echo_tasks.py</code>
+      <h3>1. Planification Stratégique (<code>strategic_planner.py</code> v6.51.3.1 &amp; <code>echo_tasks.py</code>
         v6.40.1.2)</h3>
       <ul>
         <li><strong>Surface d'outils (2 méthodes)</strong> : <code>consult_plan</code> (actions <code>read</code> et
@@ -218,7 +218,7 @@
           <code>override_thinking="high"</code>, <code>update</code>, <code>process</code>, <code>close</code>
           déterministe zéro-LLM, <code>delete</code>). Le pointage
           tactique des tâches (plans et checklists UI) est unifié en mode déterministe zéro-LLM dans
-          <code>manage_tasks</code> (<code>generalist_tools.py</code> v6.50.0) via <code>echo_tasks.py</code>.</li>
+          <code>manage_tasks</code> (<code>generalist_tools.py</code> v6.54.1.1) via <code>echo_tasks.py</code>.</li>
         <li><strong>Stockage, Projection UI &amp; Concurrence</strong> : Génère deux fichiers couplés dans le workspace Git dédié
           <code>CODEX_WORKSPACE_PLANS</code> (<code>"plans"</code>) : <code>{plan_id}_{slug}.md</code> (avec suffixe
           UUID anti-collision) et <code>tasks_{plan_id}_{slug}.md</code>, indexés dans <code>echo_resources</code>
@@ -236,17 +236,23 @@
           <code>[/]</code>, <code>[x]</code>, <code>[!]</code>, <code>[-]</code>.</li>
       </ul>
 
-      <h3>2. Sandbox d'Exécution, Terminaux PTY, SFTP &amp; Bureau Distant (<code>code_executor_tool.py</code> v6.44.4.1 &amp;
-        <code>desktop_engine_tool.py</code> v6.42.4.1)</h3>
+      <h3>2. Sandbox d'Exécution gVisor/Bubblewrap, Terminaux PTY, SFTP &amp; Bureau Distant (<code>code_executor_tool.py</code> v6.61.1.1 &amp;
+        <code>desktop_engine_tool.py</code> v6.49.4.1)</h3>
       <ul>
-        <li><strong>Confinement Bubblewrap (<code>21-docker-coding-worker/worker_api.py</code> v6.43.13.1)</strong> :
-          Exécution ASGI/WSGI hybride (Starlette + Flask + <code>uvicorn</code> sur port <code>5000</code>, Python
-          3.14, Node.js 22.x LTS, Bash avec pré-validation <code>bash -n</code>). Isolation par namespaces
+        <li><strong>Confinement gVisor <code>runsc</code> strict &amp; Bubblewrap (<code>21-docker-coding-worker/worker_api.py</code> v6.61.0.1)</strong> :
+          Conteneur exécuté sous <code>runtime: runsc</code> strict (fail-closed sans fallback <code>runc</code> dans
+          <code>stack-echo.yml</code> v6.65.1.1, avec <code>sandbox-resolv.conf</code> et <code>extra_hosts</code> pour
+          contourner l'inaccessibilité de <code>127.0.0.11</code> sous gVisor), complété en interne par
+          <strong>Bubblewrap</strong> (<code>bwrap</code> avec <code>--unshare-cgroup-try</code> et filtre cBPF
+          <code>--seccomp &lt;fd&gt;</code> compatibles gVisor <code>runsc</code>). Exécution ASGI/WSGI hybride
+          (Starlette + Flask + <code>uvicorn</code> sur port <code>5000</code>, Python 3.14, Node.js 22.x LTS, Bash
+          avec pré-validation <code>bash -n</code>). Isolation par namespaces
           (<code>(mnt_ns, pid_ns)</code> dédiés par <code>(user_id, chat_id)</code> avec reaper <code>PID 1</code> et
           <code>--cap-drop ALL</code>, <code>--unshare-user --uid 65534 --gid 65534</code>, <code>--unshare-ipc</code>,
-          <code>--unshare-uts</code>, <code>--unshare-cgroup</code>, <code>--die-with-parent</code>), <code>/sandbox</code>
+          <code>--unshare-uts</code>, <code>--die-with-parent</code>), <code>/sandbox</code>
           en RW, montages RO stricts de <code>/main</code>, <code>/plans</code>, <code>/generated</code>,
-          <code>/files</code>, <code>/browserviews</code> et <code>/echo_libs_sandbox</code>, et dépendances dynamiques
+          <code>/files</code>, <code>/browserviews</code>, <code>/etc/fonts</code> et <code>/echo_libs_sandbox</code>,
+          et dépendances dynamiques fail-closed
           <code>pip</code>/<code>npm</code> dans <code>/.deps</code> sous verrou <code>_get_session_deps_lock</code>.
         </li>
         <li><strong>Quotas, Isolation &amp; Contrôle</strong> : Isolation des jobs par <code>(uid, cid, sub_sid)</code>
@@ -266,27 +272,27 @@
           vérifié par <code>_verify_job_owns_tcp_port</code>, proxy interne <code>/app_proxy/{run_id}</code> +
           <code>/ws/app/{run_id}</code>). Relais vers <code>EchoCanvasTab.svelte</code> via webhook HMAC
           <code>POST /echo/v1/wm/internal/sandbox_event</code> et proxy HTTP/WS sans cookie SSO par capability ticket
-          HMAC <code>/echo/v1/wm/app/{ticket}</code> (<code>routers/wm.py</code> v6.37.0.1, avec shim HTML et polyfill
+          HMAC <code>/echo/v1/wm/app/{ticket}</code> (<code>routers/wm.py</code> v6.65.3.1, avec shim HTML et polyfill
           RAM <code>localStorage</code>/<code>sessionStorage</code> face à l'origine nulle).</li>
         <li><strong>Terminaux PTY (Local <code>term_*</code>, SSH <code>ssht_*</code>, Windows <code>wint_*</code>)</strong> :
           <code>manage_terminal</code> (actions <code>exec</code>, <code>open</code>, <code>list</code>,
           <code>read</code>, <code>write</code>, <code>close</code>) opère exclusivement dans des sessions PTY
           persistantes et visibles dans <code>EchoTerminalHeader.svelte</code> / <code>XTerminal.svelte</code>
-          (<code>routers/terminals.py</code> v6.44.2.1). Les terminaux locaux (<code>term_*</code>, TTL
-          <code>7200s</code>) tournent dans <code>21-docker-coding-worker</code> sous <code>bwrap</code> ; les
+          (<code>routers/terminals.py</code> v6.55.9.1). Les terminaux locaux (<code>term_*</code>, TTL
+          <code>7200s</code>) tournent dans <code>21-docker-coding-worker</code> sous <code>gVisor runsc</code> + <code>bwrap</code> ; les
           terminaux SSH (<code>ssht_*</code>, TTL <code>1800s</code>) résident dans le conteneur isolé sans volumes
           <code>28-docker-client/worker_api.py</code> (v6.44.1.1, rootfs RO, clé privée <code>0600</code>,
           certificat OpenSSH, <code>sshpass</code> depuis Identity Vault et sonde <code>POST /api/ssh/probe</code>) ;
           les consoles PTY PowerShell Windows (<code>wint_*</code>, TTL <code>3600s</code>) transitent par le canal
-          binaire <code>0x04</code> (ConPTY + Job Object) de <code>29-desktop-agent</code> (v6.43.9.2). Codec PTY
+          binaire <code>0x04</code> (ConPTY + Job Object) de <code>29-desktop-agent</code> (v6.49.1.1). Codec PTY
           SSOT <code>echo_terminal_codec.py</code> (v6.44.5.1 : 23 signaux, normalisation <code>\r</code>, profils
           <code>auto</code>/<code>posix</code>/<code>cmd</code>/<code>powershell</code>/<code>raw</code>, sentinelle
           OSC 777), tampon circulaire de <strong><code>262 144</code> octets</strong> (<code>TERMINAL_MAX_BUFFER_BYTES</code>,
-          <code>echo_constants.py</code> v6.45.3.1), quotas de <code>2</code> locaux / <code>8</code> SSH /
+          <code>echo_constants.py</code> v6.67.6.1), quotas de <code>2</code> locaux / <code>8</code> SSH /
           <code>4</code> Windows PTY par chat (<code>64</code> global) et verrou <code>agent_locked</code> (rejet HTTP
           <code>423 Locked</code> en lecture seule).</li>
         <li><strong>Explorateur &amp; Transferts SFTP (<code>manage_sftp</code> &amp; <code>echo_sftp.py</code>
-            v6.44.3.1)</strong> : Client streaming <code>asyncssh</code> sur <code>28-docker-client</code> (9 routes
+            v6.52.9.2)</strong> : Client streaming <code>asyncssh</code> sur <code>28-docker-client</code> (9 routes
           ASGI <code>/api/sftp/*</code>) et interface <code>EchoSftpBrowser.svelte</code> (mode
           <code>SSH | Split | SFTP</code>), supportant <code>list</code> (plafonné à <code>500</code> entrées),
           <code>stat</code>, <code>mkdir</code>, <code>rename</code>, <code>delete</code> et transferts directs
@@ -295,8 +301,8 @@
           <code>sandbox</code> : <code>512 Mo</code>/fichier, <code>500</code> fichiers, <code>1 Go</code> total) sous
           droits granulaires par chat (<code>ssh_read</code>, <code>ssh_exec</code>, <code>sftp_ro</code>,
           <code>sftp_rw</code>) sans transiter par le contexte LLM.</li>
-        <li><strong>ECHO Remote Desktop (<code>desktop_engine_tool.py</code> v6.42.4.1, <code>routers/desktop.py</code>
-            v6.42.4.1 &amp; <code>29-desktop-agent</code> v6.43.9.2)</strong> : Agent Windows 11 Go <code>1.26.0</code>
+        <li><strong>ECHO Remote Desktop (<code>desktop_engine_tool.py</code> v6.49.4.1, <code>routers/desktop.py</code>
+            v6.42.4.1 &amp; <code>29-desktop-agent</code> v6.49.1.1)</strong> : Agent Windows 11 Go <code>1.26.0</code>
           (<code>CGO_ENABLED=0</code>, <code>ffmpeg</code> embarqué, installation dual-scope User/System, identité
           scellée par DPAPI), tunnel sortant <code>WSS /echo/v1/desktop/agent/connect</code> à 4 canaux binaires
           (<code>0x01</code> vidéo H.264 <code>ddagrab</code>/GDI/JPEG, <code>0x02</code> audio WASAPI Opus,
@@ -307,7 +313,7 @@
           global <code>Ctrl+Alt+Shift+P</code>.</li>
       </ul>
 
-      <h3>3. Agenda &amp; Automatisations CRON (<code>generalist_tools.py</code> v6.46.0.1)</h3>
+      <h3>3. Agenda &amp; Automatisations CRON (<code>generalist_tools.py</code> v6.54.1.1)</h3>
       <ul>
         <li><strong>Calendrier UI</strong> : Outil unifié <code>manage_ui_calendar</code> (actions <code>list</code>,
           <code>read</code>, <code>create</code>, <code>update</code>, <code>delete</code>) opérant directement sur la
@@ -331,10 +337,10 @@
     <div class="transition-text">
       <a href="09_arsenal_outils.html">&larr; 9. L'Arsenal des Outils</a>
       &nbsp;&nbsp;
-      <a href="11_recherche_navigation.html">11. Recherche &amp; Navigation &rarr;</a>
+      <a href="25_terminaux_sftp_bureau.html">10b. Terminaux, SFTP &amp; Bureau Distant &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
+    <footer>ECHO Framework - Version 6.68.7 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
     </footer>
   </main>
 

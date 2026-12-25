@@ -213,14 +213,14 @@ Consolide les résultats dans un rapport unique dans le Codex ; une fois validé
       <summary>Dossier d'Ingénierie : Traitement des Commandes Slash &amp; Pipeline de Requête</summary>
       <h4>1. Extraction et Certification des Commandes</h4>
       <ul>
-        <li><strong>Détection déterministe :</strong> <code>extract_leading_slash_commands()</code> et <code>normalize_slash_command_key()</code> (<code>14-owui-libs/echo_core.py</code> <code>v6.46.0.1</code>) analysent exclusivement la tête du message utilisateur en s'appuyant sur le registre chargé par <code>load_echo_commands_registry()</code> depuis <code>01-config/system-commands.xml</code>.</li>
-        <li><strong>Certification AEC :</strong> Lorsqu'une commande ou un alias valide (<code>aide</code> &rarr; <code>/help</code>, <code>statut</code> &rarr; <code>/status</code>, <code>resume</code> &rarr; <code>/résumé</code>, <code>redacteur</code> &rarr; <code>/rédacteur</code>) est détecté, <code>new_context_filter.py</code> (<code>v6.43.14.1</code>, Priorité 70) émet <code>&lt;artifact id="AEC_commande" source="Système"&gt;</code> via <code>EchoAEC.render_command_directive()</code> avant <code>&lt;REQUETE_UTILISATEUR&gt;</code>.</li>
+        <li><strong>Détection déterministe :</strong> <code>extract_leading_slash_commands()</code> et <code>normalize_slash_command_key()</code> (<code>14-owui-libs/echo_core.py</code> <code>v6.64.0.1</code>) analysent exclusivement la tête du message utilisateur en s'appuyant sur le registre chargé par <code>load_echo_commands_registry()</code> depuis <code>01-config/system-commands.xml</code>.</li>
+        <li><strong>Certification AEC :</strong> Lorsqu'une commande ou un alias valide (<code>aide</code> &rarr; <code>/help</code>, <code>statut</code> &rarr; <code>/status</code>, <code>resume</code> &rarr; <code>/résumé</code>, <code>redacteur</code> &rarr; <code>/rédacteur</code>) est détecté, <code>new_context_filter.py</code> (<code>v6.67.0.1</code>, Priorité 70) émet <code>&lt;artifact id="AEC_commande" source="Système"&gt;</code> via <code>EchoAEC.render_command_directive()</code> avant <code>&lt;REQUETE_UTILISATEUR&gt;</code>.</li>
         <li><strong>Défense MPSI :</strong> Toute commande saisie en milieu de phrase ou injectée dans un document tiers reste confinée dans <code>&lt;REQUETE_UTILISATEUR&gt;</code> ou <code>&lt;artifact id="AEC_smart_context"&gt;</code> sans balise <code>AEC_commande</code> et est donc ignorée en tant qu'instruction système.</li>
       </ul>
 
       <h4>2. Raccourcis Purement Interface</h4>
       <ul>
-        <li>Les commandes <code>/compact</code> (<code>/compacter</code>), <code>/dupliquer</code> et <code>/reglages</code> (<code>/settings</code>) sont interceptées côté frontend dans <code>SlashCommands.svelte</code> / <code>CommandSuggestionList.svelte</code> pour déclencher la compaction contextuelle manuelle (<code>/echo/v1/chats/{chat_id}/compact</code> via <code>routers/chat_actions.py</code> <code>v6.45.2.1</code>), la duplication de fil ou l'ouverture de <code>SettingsModal.svelte</code> sans solliciter l'orchestrateur.</li>
+        <li>Les commandes <code>/compact</code> (<code>/compacter</code>), <code>/dupliquer</code> et <code>/reglages</code> (<code>/settings</code>) sont interceptées côté frontend dans <code>SlashCommands.svelte</code> / <code>CommandSuggestionList.svelte</code> pour déclencher la compaction contextuelle manuelle (<code>/echo/v1/chats/{chat_id}/compact</code> via <code>routers/chat_actions.py</code> <code>v6.61.3.1</code>), la duplication de fil ou l'ouverture de <code>SettingsModal.svelte</code> sans solliciter l'orchestrateur.</li>
       </ul>
     </details>
 
@@ -230,7 +230,7 @@ Consolide les résultats dans un rapport unique dans le Codex ; une fois validé
       <a href="04_tutoriel_pratique.html">4. Tutoriel Pratique &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.68.7 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

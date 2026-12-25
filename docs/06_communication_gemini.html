@@ -4,8 +4,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Abstraction multi-moteurs dans ECHO v6 : séparation gemini-codeassist, gemini-aistudio et microsoft-edgetts, quotas, vannes et résilience.">
-  <title>ECHO v6 - 6. Communication Gemini</title>
+  <meta name="description" content="Abstraction multi-moteurs dans ECHO v6 : 6 moteurs multi-instances, Panthéon à 10 constantes, gouvernance globale, quotas 5h/hebdo, suivi PAYG multi-devises et résilience intra-moteur.">
+  <title>ECHO v6 - 6. Moteurs IA, Routage &amp; Quotas</title>
   <link rel="stylesheet" href="style.css">
 </head>
 
@@ -13,43 +13,67 @@
   <aside class="sidebar"><!-- Menu généré dynamiquement par nav.js --></aside>
 
   <main>
-    <h1>6. Communication Gemini</h1>
+    <h1>6. Moteurs IA, Routage &amp; Quotas</h1>
 
     <p>
-      ECHO repose sur une couche d'abstraction multi-moteurs (<code>14-owui-libs/engines/</code>) séparant strictement les fournisseurs : <strong>gemini-codeassist</strong> (OAuth2 PKCE via tunnel SSH), <strong>gemini-aistudio</strong> (clés API avec file sérialisée prioritaire) et <strong>microsoft-edgetts</strong> (synthèse vocale sans clé ni base SQLite). Aucune bascule implicite inter-moteurs n'est effectuée : le moteur conversationnel est choisi manuellement sur une conversation vierge puis scellé dans <code>session.db</code>.
+      ECHO repose sur une couche d'abstraction multi-moteurs (<code>14-owui-libs/engines/</code>) séparant strictement
+      <strong>6 moteurs IA</strong> : <strong>gemini-codeassist</strong> (<code>max_instances=1</code>, OAuth2 PKCE, quotas
+      5h/hebdo), <strong>gemini-aistudio</strong> (<code>max_instances=1</code>, clés API, <code>usage_ledger</code>),
+      <strong>gemini-vertex</strong> (<code>max_instances=10</code>, OAuth2 PKCE + 4 champs AEAD,
+      <code>usage_ledger</code>), <strong>ollama-client</strong> (<code>max_instances=10</code>,
+      <code>endpoint_bearer</code>, <code>unmetered</code>, anti-SSRF), <strong>openai-compat</strong>
+      (<code>max_instances=10</code>, <code>endpoint_bearer</code>, <code>usage_ledger</code>) et
+      <strong>microsoft-edgetts</strong> (<code>max_instances=1</code>, TTS seul, <code>unmetered</code>). Aucune bascule
+      silencieuse inter-moteurs n'est effectuée : le moteur conversationnel est scellé dans <code>session.db</code>.
     </p>
 
     <div class="didactic-box">
-      <h4>Séparation stricte et configuration centralisée</h4>
+      <h4>Panthéon, gouvernance globale et configuration centralisée</h4>
       <p>
-        Vos identifiants et options moteur (dont <strong>Priorité API</strong> et <strong>Autoriser les crédits payants</strong>) se configurent par moteur dans <strong>Réglages &rarr; Authentification LLM</strong> et sont chiffrés dans <code>identity.db::engine_credentials</code>. Les vannes de la zone de saisie pilotent le mode cognitif, le modèle cible, la politique de réflexion et les seuils de repli intra-moteur.
+        Les rôles du <strong>Panthéon</strong> (10 constantes logiques : <code>MODEL_ZEPHYR</code>,
+        <code>MODEL_APOLLO</code>, <code>MODEL_PROMETHEUS</code>, <code>MODEL_ATHENA</code>,
+        <code>MODEL_DIONYSOS</code>, <code>MODEL_HEPHAESTUS</code>, <code>MODEL_HERMES</code>,
+        <code>MODEL_PEITHO</code>, plus les alias <code>MODEL_DISTILLATION</code> et <code>MODEL_IMAGE_GEN</code>)
+        obéissent à une gouvernance globale <strong>Par utilisateur</strong> ou <strong>Forcé</strong>. Vos connexions,
+        options moteur et affectations se pilotent dans <strong>Réglages &rarr; Modèles IA</strong> (remplaçant l'ancien
+        onglet <em>Authentification LLM</em>) et sont chiffrés dans <code>identity.db::engine_credentials</code>. Les
+        vannes du compositeur ajustent uniquement les paramètres cognitifs de la conversation.
       </p>
     </div>
 
-    <h2>1. Les Deux Voies d'Authentification</h2>
+    <h2>1. Les Six Moteurs IA et Leurs Voies d'Accès</h2>
 
     <div class="grid-container">
       <div class="card">
-        <h3>Google Gemini (Code Assist — OAuth2)</h3>
+        <h3>Moteurs Google OAuth2 (Code Assist &amp; Vertex AI)</h3>
         <p>
-          Connexion OAuth2 PKCE guidée via tunnel SSH. Donne accès aux quotas glissants (<strong>5h</strong> et <strong>Hebdomadaire</strong>) et à l'option <code>enable_paid_credits</code> (crédits Google One AI), sans bascule implicite vers AI Studio.
+          <strong>gemini-codeassist</strong> (<code>max_instances=1</code>) utilise OAuth2 PKCE via tunnel SSH et suit
+          les quotas glissants <strong>5h</strong> et <strong>Hebdomadaire</strong> (avec option crédits payants).
+          <strong>gemini-vertex</strong> (<code>max_instances=10</code>) associe OAuth2 PKCE et 4 champs chiffrés AEAD
+          (<code>client_id</code>, <code>client_secret</code>, <code>project_id</code>, <code>location</code>) avec
+          suivi PAYG dans <code>usage_ledger</code>.
         </p>
       </div>
 
       <div class="card">
-        <h3>Google Gemini (AI Studio — Clés API) &amp; Edge TTS</h3>
+        <h3>Clés API, Endpoints Multi-Instances &amp; Edge TTS</h3>
         <p>
-          Enregistrement d'une clé API primaire et d'une clé secondaire avec rotation automatique sur code <code>429</code>, file sérialisée prioritaire à 3 voies (<code>_PrioritySerialPipe</code>) et suivi de coût USD dans <code>usage_ledger</code>. Le moteur <strong>microsoft-edgetts</strong> opère sans clé ni base <code>.db</code>.
+          <strong>gemini-aistudio</strong> (<code>max_instances=1</code>, clés primaire/secondaire, rotation sur
+          <code>429</code>) et <strong>openai-compat</strong> (<code>max_instances=10</code>,
+          <code>endpoint_bearer</code>) comptabilisent leurs coûts dans <code>usage_ledger</code>.
+          <strong>ollama-client</strong> (<code>max_instances=10</code>, <code>endpoint_bearer</code> avec garde
+          anti-SSRF) et <strong>microsoft-edgetts</strong> (<code>max_instances=1</code>, TTS seul) opèrent en régime
+          <code>unmetered</code> sans comptabilisation payante.
         </p>
       </div>
     </div>
 
-    <h2>2. Lire la Jauge de Contexte, les Quotas et les Vannes</h2>
+    <h2>2. Lire la Jauge, les Coûts Multi-Devises et les Vannes</h2>
 
     <figure class="doc-figure">
-      <img src="images/v6_jauge_quotas_popover.png" alt="Infobulle de la jauge de contexte en session active (69 078 / 1.05M tokens, Cache, Différentiel tour et quotas Fenêtre 5h / Hebdomadaire)" class="doc-screenshot">
+      <img src="images/v6_jauge_quotas_popover.png" alt="Popover Contexte, Session et Identité affichant Gemini Code Assist (OAuth2), 41 568 / 1.05M tokens (4.0%), Cache, Prompt actif, Génération et quotas Fenêtre 5h / Hebdomadaire" class="doc-screenshot">
       <figcaption class="doc-caption">
-        Détail affiché en session active : occupation contextuelle (<code>69 078 / 1.05M</code> tokens, part en <em>Cache</em>, <em>Différentiel tour</em>), identité Google OAuth2 et quotas glissants (<strong>Fenêtre 5h</strong> et <strong>Hebdomadaire</strong>).
+        Popover <strong>Contexte, Session &amp; Identité</strong> en session active : occupation contextuelle (<code>41 568 / 1.05M</code> tokens soit <code>4.0%</code>, <em>Cache</em>, <em>Prompt actif</em>, <em>Génération</em>, <em>Différentiel tour</em>), moteur actif et quotas Cloud (<strong>Fenêtre 5h</strong> et <strong>Hebdomadaire</strong>).
       </figcaption>
     </figure>
 
@@ -59,30 +83,31 @@
 
     <ul>
       <li><strong>Occupation du contexte :</strong> volume mis en <em>Cache</em>, volume du <em>Prompt actif</em> et volume de la dernière <em>Génération</em>.</li>
-      <li><strong>Moteur actif &amp; Authentification :</strong> moteur scellé sur la conversation (<code>gemini-codeassist</code>, <code>gemini-aistudio</code>) et état d'authentification.</li>
-      <li><strong>Quotas ou Consommation :</strong> selon le moteur actif, fenêtres glissantes <strong>5h</strong> et <strong>Hebdomadaire</strong> (Code Assist), consommation jetons et coût USD estimé depuis <code>usage_ledger</code> (AI Studio), ou mode illimité.</li>
+      <li><strong>Moteur actif &amp; Authentification :</strong> moteur (ou instance nommée) scellé sur la conversation et état d'authentification.</li>
+      <li><strong>Quotas ou Coûts multi-devises :</strong> fenêtres glissantes <strong>5h</strong> et <strong>Hebdomadaire</strong> (Code Assist), suivi PAYG dans <code>usage_ledger</code> affiché dans la <strong>Devise d'affichage</strong> choisie (<code>USD</code>, <code>EUR</code>, <code>GBP</code>, <code>JPY</code> ou <code>CNY</code> sur stockage interne USD), ou mode <code>unmetered</code> (Ollama / Edge TTS).</li>
     </ul>
 
     <div class="note-box">
-      <h4>Actualiser les quotas à la demande</h4>
+      <h4>Actualiser les quotas et choisir la devise d'affichage</h4>
       <p>
         Pour préserver vos appels, l'interrogation des compteurs Cloud est lissée automatiquement. Un
-        <strong>double-clic sur la jauge</strong> force néanmoins un rafraîchissement immédiat de l'état de session et
-        des quotas.
+        <strong>double-clic sur la jauge</strong> force néanmoins un rafraîchissement immédiat. Les coûts PAYG sont
+        calculés en USD via <code>echo_pricing.py</code> et convertis à l'affichage selon la devise sélectionnée dans
+        <em>Réglages &rarr; Général</em>.
       </p>
     </div>
 
     <figure class="doc-figure">
-      <img src="images/v6_vannes_modele.png" alt="Modale Vannes affichant Mode cognitif, Modèle cognitif cible, Politique de réflexion, Autoriser les crédits payants, Priorité API, Cascades maximales par tour et Relances automatiques max avec état Par défaut ou Sur mesure" class="doc-screenshot">
+      <img src="images/v6_vannes_modele.png" alt="Modale Vannes affichant les 5 réglages cognitifs : Mode cognitif, Modèle cognitif cible, Politique de réflexion, Cascades maximales par tour et Relances automatiques max" class="doc-screenshot">
       <figcaption class="doc-caption">
-        La modale des Vannes permet de borner le mode et le palier cognitif, d'ajuster la <strong>Politique de réflexion</strong> et de régler les seuils de repli ; les options moteur (<strong>Priorité API</strong> et crédits payants) se règlent dans <strong>Réglages &rarr; Authentification LLM</strong>.
+        La modale des <strong>Vannes</strong> (<code>v6.68.2.1</code>) pilote les 5 paramètres cognitifs de la conversation (indicateurs <em>Par défaut</em> / <em>Sur mesure</em>) ; les options moteur (<strong>Priorité API</strong>, crédits payants, contextes) se règlent par moteur dans <strong>Réglages &rarr; Modèles IA</strong>.
       </figcaption>
     </figure>
 
     <table>
       <thead>
         <tr>
-          <th>Réglage (Vanne / Authentification LLM)</th>
+          <th>Réglage (Vanne / Modèles IA)</th>
           <th>Effet utilisateur</th>
         </tr>
       </thead>
@@ -100,12 +125,12 @@
           <td><code>AUTO</code> (défaut, effort nominal avec boost ponctuel sur le tour), <code>DEFAULT</code> (nominal fixe), <code>CUT</code> (-1 cran fixe), <code>BOOST</code> (+1 cran fixe) ou <code>MAX</code> (effort maximal supporté).</td>
         </tr>
         <tr>
-          <td><strong>Autoriser les crédits payants</strong> <em>(Authentification LLM)</em></td>
-          <td>Option propre à <code>gemini-codeassist</code> autorisant l'utilisation des crédits Google One AI lors d'un appel OAuth2.</td>
+          <td><strong>Gouvernance &amp; Panthéon</strong> <em>(Modèles IA)</em></td>
+          <td>L'administrateur bascule entre <code>Par utilisateur</code> et <code>Forcé</code> sur les rôles du Panthéon ; en mode <code>Forcé</code>, les réglages moteur restent gérés centralement.</td>
         </tr>
         <tr>
-          <td><strong>Priorité API</strong> <em>(Authentification LLM)</em></td>
-          <td><code>AUTO</code> (défaut, escalade <code>FLEX &rarr; STANDARD &rarr; PRIORITY</code> sur <code>503</code>), <code>FLEX</code>, <code>STANDARD</code> ou <code>PRIORITY</code>, configurée par moteur.</td>
+          <td><strong>Priorité API &amp; Options moteur</strong> <em>(Modèles IA)</em></td>
+          <td><code>AUTO</code> (défaut, escalade <code>FLEX &rarr; STANDARD &rarr; PRIORITY</code> sur <code>503</code>), fenêtres de contexte, crédits payants et instances nommées configurées par moteur.</td>
         </tr>
         <tr>
           <td><strong>Cascades maximales par tour</strong></td>
@@ -127,7 +152,7 @@
       </div>
       <div class="mermaid">
 flowchart TD
-  R["Envoi de la requête"] --> P["Moteur actif (gemini-codeassist ou gemini-aistudio)"]
+  R["Envoi de la requête"] --> P["Moteur actif (scellé dans session.db — zéro fallback inter-moteurs)"]
   P -- "Succès" --> OK["Réponse diffusée en temps réel"]
   P -- "Saturation / Délai dépassé" --> B["Bascule miroir ou rotation de clé sur le même moteur"]
   B -- "Toujours saturé" --> C["Cascade descendante intra-moteur (réflexion élevée maintenue)"]
@@ -140,11 +165,12 @@ flowchart TD
       <li>
         <strong>Bascule rapide et priorité API :</strong> en mode <code>Priorité API = AUTO</code>, ECHO enchaîne
         progressivement les niveaux de service (hors pic, standard, puis haute priorité) en cas de surcharge, et
-        bascule vers un point d'accès secondaire avant même de changer de modèle.
+        bascule vers un point d'accès secondaire du même moteur avant même de changer de modèle.
       </li>
       <li>
         <strong>Cascade descendante avec réflexion maximale :</strong> si le palier supérieur est saturé, ECHO descend
-        d'un palier tout en forçant un effort de raisonnement maximal afin de préserver la qualité de la réponse.
+        d'un palier au sein du même moteur tout en forçant un effort de raisonnement maximal afin de préserver la
+        qualité de la réponse (aucun fallback silencieux inter-moteurs).
       </li>
       <li>
         <strong>Reprise automatique sur réponse tronquée :</strong> lorsqu'une génération très longue atteint le plafond
@@ -168,13 +194,13 @@ flowchart TD
       </thead>
       <tbody>
         <tr>
-          <td>Invitation à configurer l'authentification Google</td>
-          <td>Session jamais liée ou jeton révoqué / expiré.</td>
-          <td>Suivre la procédure guidée affichée ou enregistrer une clé API dans le profil / Coffre.</td>
+          <td>Invitation à configurer un moteur ou authentification</td>
+          <td>Moteur jamais lié, jeton OAuth2 expiré/révoqué ou mode <code>Forcé</code> non provisionné.</td>
+          <td>Ouvrir <em>Réglages &rarr; Modèles IA</em> (ou contacter l'administrateur en mode <code>Forcé</code>) pour connecter OAuth2, saisir une clé API ou un endpoint.</td>
         </tr>
         <tr>
           <td>Réponse prise en charge par un palier inférieur</td>
-          <td>Quota temporaire atteint sur le palier supérieur (fenêtre 5h ou hebdomadaire).</td>
+          <td>Quota temporaire atteint sur le palier supérieur du moteur actif (fenêtre 5h ou hebdomadaire).</td>
           <td>Vérifier la jauge de quotas ; le comportement revient au nominal dès la réinitialisation indiquée.</td>
         </tr>
         <tr>
@@ -186,22 +212,22 @@ flowchart TD
     </table>
 
     <details class="tech-spec" id="dossier-ingenierie">
-      <summary>Dossier d'Ingénierie : Protocole HTTP/2, Auth PKCE, Circuit Breaker &amp; Streaming</summary>
+      <summary>Dossier d'Ingénierie : Architecture Multi-Moteurs (6 Moteurs), Auth AEAD, Résilience &amp; Tarification</summary>
       <h4>1. Authentification Multi-Moteurs, Chiffrement &amp; Continuité (<code>14-owui-libs/engines/</code>)</h4>
       <ul>
-        <li><strong>Flux PKCE &amp; Stockage AEAD :</strong> Implémenté par <code>engines/gemini_codeassist/auth.py</code> (<code>v6.51.3.2</code>), <code>echo_pkce_server.py</code> (<code>v6.37.0.1</code>) et <code>echo_ssh_tunnel.py</code> (<code>v6.37.0.1</code>) sur les ports <code>8020-8024</code> / <code>8025-8034</code>. Les identifiants moteur sont chiffrés dans <code>identity.db::engine_credentials</code> (AEAD AES-256-GCM, <code>AAD = f"{safe_uid}:{engine_id}"</code>).</li>
-        <li><strong>Quotas &amp; Comptabilisation :</strong> <code>gemini-codeassist</code> interroge <code>:retrieveUserQuotaSummary</code> (fenêtres <code>5h</code> / <code>Hebdomadaire</code>, lissage <code>ECHO_QUOTA_REFRESH_THROTTLE_SEC = 60s</code>) ; <code>gemini-aistudio</code> gère la rotation de clés primaire/secondaire sur <code>429</code>, la file sérialisée <code>_PrioritySerialPipe</code> (3 voies) et <code>usage_ledger</code> (USD).</li>
-        <li><strong>Continuité isolée :</strong> La continuité propriétaire est isolée dans <code>users/{uid}/chats/{cid}/engine-&lt;moteur&gt;.db</code> (<code>turn_continuity</code>, <code>call_continuity</code>, <code>thread_continuity</code>), tandis que <code>session.db</code> demeure agnostique moteur.</li>
+        <li><strong>Flux PKCE &amp; Stockage AEAD (Schéma SQLite v5) :</strong> Implémenté par <code>gemini_codeassist/auth.py</code> (<code>v6.67.2.1</code>) + <code>oauth_flow.py</code> (<code>v6.67.1.1</code>), <code>gemini_vertex/auth.py</code> (<code>v6.66.0.1</code>) + <code>oauth_flow.py</code> (<code>v6.66.0.1</code>, 4 champs AEAD <code>client_id</code>/<code>client_secret</code>/<code>project_id</code>/<code>location</code>), <code>echo_pkce_server.py</code> (<code>v6.37.0.1</code>) et <code>echo_ssh_tunnel.py</code> (<code>v6.61.0.1</code>). Les identifiants des 6 moteurs sont chiffrés dans <code>identity.db::engine_credentials</code> (AEAD AES-256-GCM, <code>AAD = f"{safe_uid}:{engine_id}"</code> ; table obsolète <code>auth_data</code> supprimée par <code>013_drop_legacy_auth_data.py</code>).</li>
+        <li><strong>Quotas, Comptabilisation &amp; Multi-Devises (<code>echo_pricing.py</code> v6.64.0.1) :</strong> <code>gemini-codeassist</code> interroge <code>:retrieveUserQuotaSummary</code> (fenêtres <code>5h</code> / <code>Hebdomadaire</code>, lissage <code>ECHO_QUOTA_REFRESH_THROTTLE_SEC = 60s</code>, <code>quota.py</code> <code>v6.52.11.2</code>) ; <code>gemini-aistudio</code>, <code>gemini-vertex</code> et <code>openai-compat</code> alimentent <code>usage_ledger</code> (tarifs <code>models.dev</code> stockés en USD, convertis côté UI vers <code>USD</code>/<code>EUR</code>/<code>GBP</code>/<code>JPY</code>/<code>CNY</code> via <code>routers/pricing.py</code> <code>v6.56.1.1</code>) ; <code>ollama-client</code> (garde anti-SSRF) et <code>microsoft-edgetts</code> (<code>uses_user_db=False</code>) sont <code>unmetered</code>.</li>
+        <li><strong>Continuité isolée &amp; Multi-Instances (<code>instances.py</code> v6.64.1.1 &amp; <code>admin_config.py</code> v6.64.1.1) :</strong> <code>EchoEngineRouter</code> (<code>engines/__init__.py</code> <code>v6.67.6.1</code>) arbitre la gouvernance <code>per_user</code> vs <code>forced</code> et résout les instances nommées (<code>max_instances=10</code> sur <code>gemini-vertex</code>, <code>ollama-client</code> et <code>openai-compat</code> ; <code>max_instances=1</code> sur <code>gemini-codeassist</code>, <code>gemini-aistudio</code> et <code>microsoft-edgetts</code>). La continuité propriétaire est isolée dans <code>users/{uid}/chats/{cid}/engine-&lt;moteur&gt;.db</code> (<code>turn_continuity</code>, <code>call_continuity</code>, <code>thread_continuity</code>), tandis que <code>session.db</code> demeure agnostique moteur.</li>
       </ul>
 
       <h4>2. Drivers, Résilience &amp; Transport HTTP/2 (<code>engines/runtime.py</code> &amp; <code>engines/_gemini_shared/</code>)</h4>
       <ul>
-        <li><strong>Transport &amp; Timeouts :</strong> Drivers <code>gemini_codeassist/driver.py</code> (<code>v6.51.3.3</code>) et <code>gemini_aistudio/driver.py</code> (<code>v6.51.3.3</code>) sur <code>httpx</code> HTTP/2 (<code>connect=15.0s</code>, <code>write=30.0s</code>, <code>pool=15.0s</code>, <code>ECHO_LLM_CALL_TIMEOUT = 600s</code> non-stream, <code>ECHO_LLM_STREAM_TIMEOUT = 300s</code> stream) avec respect de <code>Retry-After</code> / <code>google.rpc.RetryInfo</code> plafonné à <code>60.0s</code>.</li>
-        <li><strong>Priorité API (<code>serviceTier</code>) :</strong> Configurée par moteur dans <strong>Authentification LLM</strong> (<code>AUTO</code>, <code>FLEX</code>, <code>STANDARD</code>, <code>PRIORITY</code>) et exécutée par <code>EngineResilienceRunner</code> (<code>runtime.py</code> <code>v6.51.3.1</code>) avec escalade <code>FLEX &rarr; STANDARD &rarr; PRIORITY</code> sur <code>503</code>.</li>
-        <li><strong>Politique de réflexion (<code>THINKING_POLICY</code>) :</strong> La valve <code>THINKING_POLICY</code> (<code>ECHO_THINKING_POLICIES</code> : <code>AUTO</code>, <code>DEFAULT</code>, <code>CUT</code>, <code>BOOST</code>, <code>MAX</code>) est résolue par <code>ThinkingSpec.resolve()</code> (<code>specs.py</code> <code>v6.51.3.2</code>) et <code>resolve_thinking_level()</code> dans <code>echo_constants.py</code> (<code>v6.51.3.2</code>).</li>
-        <li><strong>Fast-Failover Pool &amp; Blocages Prompt :</strong> Bascule entre les endpoints miroirs d'un même moteur sur codes <code>401/420/429/500/503</code> et timeouts réseau, sans jamais basculer implicitement vers un autre moteur. Les erreurs HTTP <code>400</code> lèvent <code>FatalAPIError</code> sans cascade. Sur réponse vide ou bloquée, <code>describe_empty_llm_response()</code> diagnostique <code>promptFeedback.blockReason</code> / <code>finishReason</code> et lève <code>PromptBlockedError</code> si toute la cascade intra-moteur bloque.</li>
-        <li><strong>Streaming Base64 Zéro-RAM :</strong> Lecture par blocs de <code>3 Mo</code> depuis fichier (<code>___ECHO_STREAM_FILE___</code>) ou buffer <code>memoryview</code> (<code>___ECHO_STREAM_MEM___</code>) dans <code>engines/_gemini_shared/codec.py</code> (<code>v6.51.3.1</code>), sans duplication RAM.</li>
-        <li><strong>Adaptation protocolaire (<code>engines/_gemini_shared/schema.py</code> &amp; <code>continuity.py</code>) :</strong> Normalisation camelCase (<code>inlineData</code>, <code>functionDeclarations</code>, <code>responseMimeType</code>, <code>responseSchema</code> OpenAPI 3.0), injection dynamique de <code>requestType</code> et gestion exclusive du jeton de continuité Gemini dans <code>continuity.py</code> (<code>v6.51.3.3</code>).</li>
+        <li><strong>Drivers &amp; Timeouts :</strong> <code>gemini_codeassist/driver.py</code> (<code>v6.65.3.1</code>), <code>gemini_aistudio/driver.py</code> (<code>v6.65.3.2</code>), <code>gemini_vertex/driver.py</code> (<code>v6.66.0.2</code>), <code>ollama_client/driver.py</code> (<code>v6.64.0.1</code>), <code>openai_compat/driver.py</code> (<code>v6.65.3.2</code>) et <code>microsoft_edgetts/driver.py</code> (<code>v6.68.0.1</code>) reposent sur <code>httpx</code> (<code>connect=15.0s</code>, <code>write=30.0s</code>, <code>pool=15.0s</code>, <code>ECHO_LLM_CALL_TIMEOUT = 600s</code>, <code>ECHO_LLM_STREAM_TIMEOUT = 300s</code>) avec respect de <code>Retry-After</code> / <code>google.rpc.RetryInfo</code> plafonné à <code>60.0s</code>.</li>
+        <li><strong>Priorité API (<code>serviceTier</code>) :</strong> Configurée par moteur dans <strong>Modèles IA</strong> (<code>AUTO</code>, <code>FLEX</code>, <code>STANDARD</code>, <code>PRIORITY</code>) et exécutée par <code>EngineResilienceRunner</code> (<code>runtime.py</code> <code>v6.61.3.1</code>) avec escalade <code>FLEX &rarr; STANDARD &rarr; PRIORITY</code> sur <code>503</code> (transmise via l'en-tête <code>X-Vertex-AI-LLM-Shared-Request-Type</code> sur <code>gemini-vertex</code>).</li>
+        <li><strong>Politique de réflexion (<code>THINKING_POLICY</code>) :</strong> La valve <code>THINKING_POLICY</code> (<code>ECHO_THINKING_POLICIES</code> : <code>AUTO</code>, <code>DEFAULT</code>, <code>CUT</code>, <code>BOOST</code>, <code>MAX</code>) est résolue par <code>ThinkingSpec.resolve()</code> (<code>specs.py</code> <code>v6.67.6.1</code>) et <code>resolve_thinking_level()</code> dans <code>echo_constants.py</code> (<code>v6.67.6.1</code>), avec auto-dégradation HTTP 400 persistée en <code>engine_kv</code> sur <code>gemini-aistudio</code> et <code>gemini-vertex</code>.</li>
+        <li><strong>Fast-Failover Pool &amp; Blocages Prompt :</strong> Bascule entre les endpoints miroirs d'un même moteur sur codes <code>401/420/429/500/503</code> et timeouts réseau, sans jamais basculer implicitement vers un autre moteur. Les erreurs HTTP <code>400</code> lèvent <code>FatalAPIError</code> sans cascade (hors auto-dégradation thinking). Sur réponse vide ou bloquée, <code>describe_empty_llm_response()</code> (<code>helpers.py</code> <code>v6.67.0.1</code>) diagnostique <code>promptFeedback.blockReason</code> / <code>finishReason</code> et lève <code>PromptBlockedError</code> si toute la cascade intra-moteur bloque.</li>
+        <li><strong>Streaming Base64 Zéro-RAM :</strong> Lecture par blocs de <code>3 Mo</code> depuis fichier (<code>___ECHO_STREAM_FILE___</code>) ou buffer <code>memoryview</code> (<code>___ECHO_STREAM_MEM___</code>) dans <code>engines/_gemini_shared/codec.py</code> (<code>v6.64.1.3</code>), sans duplication RAM.</li>
+        <li><strong>Adaptation protocolaire (<code>engines/_gemini_shared/schema.py</code> &amp; <code>continuity.py</code>) :</strong> Normalisation camelCase (<code>inlineData</code>, <code>functionDeclarations</code>, <code>responseMimeType</code>, <code>responseSchema</code> OpenAPI 3.0), injection dynamique de <code>requestType</code> et gestion exclusive du jeton de continuité Gemini dans <code>continuity.py</code> (<code>v6.59.1.1</code>).</li>
       </ul>
     </details>
 
@@ -211,7 +237,7 @@ flowchart TD
       <a href="07_hud_ui.html">7. Écosystème HUD &amp; UI &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.68.7 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

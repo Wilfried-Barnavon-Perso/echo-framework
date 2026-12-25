@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="fr">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Guide UX ECHO v6 : apartés Side-Chat, arbitrage Mode verbatim vs Résumer avant fusion, popover Contexte Session & Identité, compaction v2 et clonage causal.">
+  <title>ECHO v6 - 8b. Side-Chat &amp; Contexte Long</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <aside class="sidebar"><!-- Menu généré dynamiquement par nav.js --></aside>
+
+  <main>
+    <h1>8b. Side-Chat &amp; Contexte Long</h1>
+
+    <div class="didactic-box">
+      <h4>Explorer sans polluer et garder une discussion lisible sur la durée</h4>
+      <p>
+        Lorsque vous menez une session dense, deux besoins apparaissent rapidement : vérifier une piste annexe sans
+        disperser la conversation principale, et maîtriser la consommation du contexte au fil des dizaines d'échanges.
+        Le <strong>Side-Chat</strong> isole vos apartés exploratoires avec fusion sélective, tandis que le
+        <strong>popover de jauge</strong> et la <strong>compaction v2</strong> rendent lisibles l'occupation mémoire, les
+        quotas ou coûts multi-devises et les segments déjà synthétisés.
+      </p>
+    </div>
+
+    <h2>1. Pourquoi ouvrir un aparté Side-Chat</h2>
+
+    <p>
+      Dans une conversation ordinaire, poser une question incidente (vérifier une définition, tester une objection,
+      inspecter un extrait du Codex ou comparer une page Web) ajoute des allers-retours qui alourdissent l'historique
+      principal. L'onglet <strong>Side-Chat</strong> (accessible depuis le menu <code>+</code> à 9 entrées du panneau
+      latéral) ouvre un fil parallèle éphémère rattaché à votre session en <strong>lecture seule</strong>.
+    </p>
+
+    <ul>
+      <li><strong>Aucune altération de la session parente :</strong> pendant vos échanges en aparté, Écho peut lire les fichiers Codex, plans, mémoires et pages Web de la session, mais ne modifie aucun fichier ni aucune mémoire durable.</li>
+      <li><strong>Cognition héritée :</strong> le Side-Chat reprend automatiquement le moteur scellé et la politique cognitive de la conversation parente (avec adaptation automatique entre paliers si le mode <code>AUTO</code> est actif).</li>
+      <li><strong>Expiration propre :</strong> un aparté non fusionné reste consultable pendant 7 jours avant nettoyage automatique, ou peut être fermé à tout moment via le bouton <strong>Fermer</strong>.</li>
+    </ul>
+
+    <h2>2. Arbitrer la fusion : Mode verbatim vs Résumer avant fusion</h2>
+
+    <figure class="doc-figure">
+      <img src="images/v6_side_chat_fusion.png" alt="Onglet Side-Chat ECHO-UI montrant la modale Fusionner dans la conversation principale avec cases à cocher des messages, Mode verbatim, bouton Résumer avant fusion et Confirmer la fusion" class="doc-screenshot">
+      <figcaption class="doc-caption">
+        L'onglet <strong>Side-Chat</strong> (<code>EchoSideChatTab.svelte</code>) et sa modale de fusion : sélection des messages à inclure, bascule entre <strong>Mode verbatim</strong> et <strong>Résumer avant fusion</strong>, édition libre avant validation et bouton <strong>Confirmer la fusion</strong>.
+      </figcaption>
+    </figure>
+
+    <p>
+      Une fois votre vérification terminée, cliquez sur <strong>Fusionner</strong> dans l'en-tête du Side-Chat pour
+      choisir ce qui revient dans la conversation principale :
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Mode de fusion</th>
+          <th>Comportement</th>
+          <th>Quand le privilégier</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Mode verbatim</strong></td>
+          <td>Cochez les échanges à conserver, relisez ou ajustez le texte proposé, puis validez par <strong>Confirmer la fusion</strong>.</td>
+          <td>Chiffres exacts, extrait de code, citation vérifiée ou tableau comparatif à préserver mot pour mot.</td>
+        </tr>
+        <tr>
+          <td><strong>Résumer avant fusion</strong></td>
+          <td>Condense les messages cochés en une synthèse structurée et factuelle avant injection dans le fil principal.</td>
+          <td>Longue exploration ou rebonds multiples dont seule la conclusion finale importe pour la suite du projet.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="note-box">
+      <h4>Injection contrôlée et fermeture automatique</h4>
+      <p>
+        La validation via <strong>Confirmer la fusion</strong> transmet votre sélection au fil principal comme apport
+        exploratoire validé par l'utilisateur (sans valeur d'instruction système cachée), puis supprime l'aparté devenu
+        inutile.
+      </p>
+    </div>
+
+    <h2>3. Lire le popover Contexte, Session &amp; Identité</h2>
+
+    <figure class="doc-figure">
+      <img src="images/v6_jauge_quotas_popover.png" alt="Popover Contexte, Session et Identité montrant Total Tokens 41 568 / 1.05M (4.0%), Cache, Prompt actif, Génération, Différentiel tour, Moteur et Authentification, et Quotas Cloud" class="doc-screenshot">
+      <figcaption class="doc-caption">
+        Le popover <strong>Contexte, Session &amp; Identité</strong> : ventilation en temps réel des tokens sur <code>1.05M</code>, différentiel du dernier tour, moteur scellé et quotas ou coûts estimés.
+      </figcaption>
+    </figure>
+
+    <p>
+      Un clic sur la jauge de la barre de saisie ouvre le tableau de bord instantané de la session ; un
+      <strong>double-clic</strong> force l'actualisation des compteurs Cloud :
+    </p>
+
+    <ul>
+      <li><strong>Ventilation du contexte :</strong> distingue la part mise en <em>Cache</em> (rapide et économe), le <em>Prompt actif</em>, la dernière <em>Génération</em> et le <em>Différentiel tour</em>.</li>
+      <li><strong>Moteur &amp; Authentification :</strong> affiche le moteur scellé sur le fil et le niveau d'accès actif.</li>
+      <li><strong>Quotas ou Coûts multi-devises :</strong> pour les comptes OAuth2 Code Assist, affiche les fenêtres glissantes <strong>5h</strong> et <strong>Hebdomadaire</strong> ; pour les moteurs comptabilisés à l'usage (<code>usage_ledger</code>), affiche les jetons cumulés et le coût estimé converti automatiquement dans la <strong>Devise d'affichage</strong> choisie dans <em>Réglages &rarr; Général</em> (<code>USD</code>, <code>EUR</code>, <code>GBP</code>, <code>JPY</code> ou <code>CNY</code>).</li>
+    </ul>
+
+    <h2>4. Bornes de compaction v2 et clonage d'une branche causale</h2>
+
+    <p>
+      La fenêtre de contexte atteint <strong>1 048 576 tokens</strong>. Lorsqu'une discussion dépasse <strong>60 %</strong>
+      d'occupation, ECHO synthétise automatiquement les tours anciens pour ramener la charge sous <strong>20 %</strong>
+      tout en laissant les échanges récents intacts. Dès <strong>20 %</strong> d'occupation, vous pouvez aussi déclencher
+      cette opération à la demande avec le bouton <strong>Compaction</strong> ou la commande <code>/compact</code>.
+    </p>
+
+    <div class="mermaid-wrapper">
+      <div class="mermaid-header">
+        <span>CYCLE APARTÉ SIDE-CHAT, COMPACTION V2 ET CLONAGE CAUSAL</span>
+        <span>CLIQUER POUR ZOOMER</span>
+      </div>
+      <div class="mermaid">
+flowchart LR
+  M["Conversation principale (jusqu'à 1,05M tokens)"] --> SC["Ouverture Side-Chat (lecture seule)"]
+  SC --> ARB{"Arbitrage humain"}
+  ARB -- "Verbatim ou Résumé" --> FUS["Confirmer la fusion (apport validé)"]
+  FUS --> M
+  M --> COMP["Charge &ge; 60 % ou /compact &rarr; Borne Compaction v2 (&lt; 20 %)"]
+  COMP --> HIST["Chargement amont progressif sur clic"]
+  M --> CLONE["Clonage / Fork au message exact &rarr; Nouvelle session autonome"]
+      </div>
+    </div>
+
+    <ul>
+      <li><strong>Repères visuels interactifs :</strong> chaque compaction insère un séparateur horodaté indiquant le numéro du checkpoint et le nombre de tours consolidés.</li>
+      <li><strong>Chargement progressif de l'historique :</strong> dans les longues discussions fenêtrées, un bouton sur la borne permet de recharger à la demande les échanges antérieurs plus anciens sans ralentir l'affichage initial.</li>
+      <li><strong>Clonage et bifurcation propres :</strong> depuis le menu d'un message ou de la conversation, la duplication ou l'option <em>Poursuivre dans un nouveau chat</em> (recommandée au-delà de 80 % de charge) recrée une branche causale propre, avec ses fichiers Codex ramenés à l'instant exact du fork.</li>
+    </ul>
+
+    <details class="tech-spec" id="dossier-ingenierie">
+      <summary>Dossier d'Ingénierie : Moteur Side-Chat, Schéma v5, Compaction v2 &amp; Tarification Multi-Devises</summary>
+
+      <h4>1. Moteur &amp; API Side-Chat (<code>echo_side_chat.py</code> v6.68.2.1 &amp; <code>routers/side_chat.py</code> v6.68.2.1)</h4>
+      <ul>
+        <li><strong>Stockage &amp; Durée de vie :</strong> Table dédiée <code>side_chat_threads</code> dans <code>session.db</code> (Schéma SQLite v5, <code>echo_db_schema.py</code> <code>v6.65.4.1</code>), métadonnées indexées par <code>SIDE_CHAT_META_PREFIX = "side_meta:"</code>, identifiants <code>side_&lt;hex&gt;</code> validés par regex, rétention <code>ECHO_SIDE_CHAT_TTL_SEC = 7 * 86400</code> secondes et verrou asynchrone par <code>(chat_id, side_id)</code>.</li>
+        <li><strong>Surface FastAPI (<code>/echo/v1/side-chat</code>) :</strong> 7 endpoints sécurisés par <code>resolve_authorized_chat_owner</code> (<code>GET /{chat_id}</code>, <code>POST /{chat_id}</code>, <code>GET /{chat_id}/{side_id}</code>, <code>POST /{chat_id}/{side_id}/stream</code> en SSE, <code>POST /{chat_id}/{side_id}/summarize</code>, <code>POST /{chat_id}/{side_id}/merge</code>, <code>DELETE /{chat_id}/{side_id}</code>) pilotés côté UI par <code>EchoSideChatTab.svelte</code>.</li>
+        <li><strong>Liste blanche RO &amp; Garde MPSI :</strong> Prompt système déterministe <code>build_side_chat_system_prompt()</code> (<code>echo_prompts.py</code> <code>v6.65.4.1</code>, socle <code>ECHO_FOUNDATION_KERNEL</code>), plafond <code>ECHO_SIDE_CHAT_MAX_TOOL_ROUNDS = 8</code> tours et filtrage strict sur les 15 outils lecture seule de <code>ECHO_SIDE_CHAT_ALLOWED_TOOLS</code> (<code>echo_constants.py</code> <code>v6.67.6.1</code>) : <code>read_ui_chat_transcript</code>, <code>list_ui_chats</code>, <code>query_registry</code>, <code>consult_plan</code>, <code>search_sessions_context</code>, <code>search_meta_artifacts</code>, <code>search_web</code>, <code>search_instant_answer</code>, <code>analyze_web_page</code>, <code>read_codex</code>, <code>list_codex</code>, <code>search_codex</code>, <code>read_raw_file_content</code>, <code>consult_multimedia_file</code>, <code>read_tool_output</code> (+ <code>adapt_cognition</code> en mode <code>AUTO</code>). La fusion appelle <code>EchoAEC.record_side_chat_merge()</code> (<code>echo_aec.py</code> <code>v6.65.4.1</code>) en marquant l'apport comme exploratoire non-normatif avant suppression du Side-Chat.</li>
+      </ul>
+
+      <h4>2. Compaction v2, Fenêtrage, Clonage &amp; Coûts Multi-Devises</h4>
+      <ul>
+        <li><strong>Checkpoints &amp; Fenêtrage UI :</strong> <code>ECHO_COMPACTION_CHECKPOINT_VERSION = 2</code> (plafond <code>ECHO_COMPACTION_MAX_CHECKPOINTS = 64</code>), diffusion WebSocket <code>echo_context_checkpoint</code>, fenêtrage serveur <code>ECHO_CHAT_WINDOW_MAX_MESSAGES = 80</code> / <code>ECHO_CHAT_EAGER_DETAILS_TAIL = 8</code> et composant séparateur <code>EchoCompactionBoundary.svelte</code> exposant le rappel <code>onLoadOlder</code>.</li>
+        <li><strong>Clonage causal &amp; Coûts PAYG :</strong> <code>echo_session_clone.py</code> (<code>v6.65.4.1</code>) assure l'élagage causal et la restauration Git au timestamp exact ; <code>echo_pricing.py</code> (<code>v6.64.0.1</code>) synchronise les tarifs <code>models.dev</code> et taux de change ECB/Frankfurter pour convertir les coûts stockés en USD vers <code>SUPPORTED_CURRENCIES</code> (<code>USD</code>, <code>EUR</code>, <code>GBP</code>, <code>JPY</code>, <code>CNY</code>) dans <code>EchoContextGauge.svelte</code>.</li>
+      </ul>
+    </details>
+
+    <div class="transition-text">
+      <a href="08_cerveau_cognitif.html">&larr; 8. La Cognition</a>
+      &nbsp;&nbsp;
+      <a href="09_arsenal_outils.html">9. L'Arsenal des Outils &rarr;</a>
+    </div>
+
+    <footer>ECHO Framework - Version 6.68.7 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';
+    mermaid.initialize({ startOnLoad: true, theme: 'dark' });
+  </script>
+</body>
+
+</html>

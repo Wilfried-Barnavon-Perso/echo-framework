@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="fr">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Guide UX ECHO v6 : choisir et maîtriser Console locale sandboxée, Consoles SSH/PTY, explorateur SFTP zéro-RAM 4 Go et Bureau distant Windows 11 avec coupe-circuit.">
+  <title>ECHO v6 - 10b. Terminaux, SFTP &amp; Bureau Distant</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <aside class="sidebar"><!-- Menu généré dynamiquement par nav.js --></aside>
+
+  <main>
+    <h1>10b. Terminaux, SFTP &amp; Bureau Distant</h1>
+
+    <div class="didactic-box">
+      <h4>Trois environnements machines complémentaires sous contrôle humain</h4>
+      <p>
+        Selon que vous souhaitiez tester un script isolé, administrer un serveur Linux distant avec transfert de gros
+        fichiers ou superviser un PC Windows 11, le menu <code>+</code> du panneau latéral vous oriente vers
+        l'environnement adapté sans jamais exposer vos mots de passe ni laisser l'assistant agir hors du périmètre
+        autorisé.
+      </p>
+    </div>
+
+    <h2>1. Choisir le bon environnement depuis le menu <code>+</code></h2>
+
+    <figure class="doc-figure">
+      <img src="images/v6_menu_terminal_sftp.png" alt="Menu plus du panneau latéral ECHO-UI à 9 entrées montrant Console locale, Consoles SSH, Consoles PTY, Bureaux distants, Sous-Agents et Outils, Codex et Fichiers, Navigateur Web, Applications et Side-Chat" class="doc-screenshot">
+      <figcaption class="doc-caption">
+        Le menu <code>+</code> d'onglets à <strong>9 entrées</strong> (<code>ECHO-UI · v6.68.2.1</code>) : accès unifié à la <em>Console locale</em>, aux <em>Consoles SSH</em>, aux <em>Consoles PTY</em> et aux <em>Bureaux distants</em>.
+      </figcaption>
+    </figure>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Environnement</th>
+          <th>Quand l'utiliser</th>
+          <th>Garanties principales</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Console locale</strong></td>
+          <td>Exécuter des scripts Python/Node/Bash, lancer des tests ou inspecter des fichiers produits.</td>
+          <td>Exécution strictement confinée dans le bac à sable de la conversation, sans accès à vos autres chats ni au système hôte.</td>
+        </tr>
+        <tr>
+          <td><strong>Consoles SSH &amp; SFTP</strong></td>
+          <td>Piloter un serveur Linux distant et transférer des fichiers volumineux vers ou depuis le Codex.</td>
+          <td>Identifiants lus depuis <em>Coffre &amp; Identité</em>, transferts directs jusqu'à 4 Go sans passer par la conversation, droits par chat.</td>
+        </tr>
+        <tr>
+          <td><strong>Consoles PTY &amp; Bureau distant Windows 11</strong></td>
+          <td>Ouvrir une console PowerShell distante ou observer/piloter visuellement un PC Windows 11 appairé.</td>
+          <td>Verrou initial <code>Local Only</code> à chaque connexion, 6 modes gradués, presse-papiers coupé par défaut et coupe-circuit <code>Ctrl+Alt+Shift+P</code>.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>2. Consoles SSH, vue Split et explorateur SFTP</h2>
+
+    <figure class="doc-figure">
+      <img src="images/v6_onglet_terminal.png" alt="Onglet Terminal ECHO-UI en mode Split affichant la console SSH à gauche, l'explorateur SFTP à droite avec boutons Importer et Envoyer depuis ECHO, et l'indicateur de droits SSH R/X SFTP RW" class="doc-screenshot">
+      <figcaption class="doc-caption">
+        Onglet <strong>Terminal</strong> en vue <code>Split</code> (<code>SSH | Split | SFTP</code>) : console interactive à gauche, explorateur SFTP avec import/export récursif à droite et pastille de droits <code>SSH R/X · SFTP RW</code>.
+      </figcaption>
+    </figure>
+
+    <p>
+      Dès qu'un serveur est enregistré dans <strong>Espace de travail &rarr; Coffre &amp; Identité</strong>, vous pouvez
+      ouvrir une session SSH depuis le menu <code>+</code> et basculer librement entre trois affichages :
+      <strong>SSH</strong> (terminal seul), <strong>Split</strong> (console + fichiers côte à côte) ou
+      <strong>SFTP</strong> (explorateur de fichiers seul).
+    </p>
+
+    <ul>
+      <li><strong>Transferts SFTP directs sans saturation mémoire :</strong> les téléchargements et envois (unitaires ou récursifs par dossier) s'effectuent directement entre l'hôte distant et votre espace Codex jusqu'à la limite de prise en charge 4 Go du stockage ECHO, sans jamais injecter les fichiers bruts dans le fil de discussion.</li>
+      <li><strong>Permissions granulaires par conversation :</strong> l'en-tête affiche et permet d'ajuster à tout moment ce qu'Écho a le droit de faire sur cette session (lecture/exécution SSH, lecture/écriture SFTP) et de basculer le verrou lecture seule pour garder la main exclusivement.</li>
+    </ul>
+
+    <h2>3. Bureau distant Windows 11 et barrières de contrôle</h2>
+
+    <figure class="doc-figure">
+      <img src="images/v6_bureau_distant.png" alt="Écran Espace de travail Bureau distant montrant le téléchargement du pack ZIP ou de l'installeur EXE EchoDesktopAgent v6.49.1.1 avec empreinte SHA-256, génération de code d'appairage et gestion des PC appairés" class="doc-screenshot">
+      <figcaption class="doc-caption">
+        <em>Espace de travail &rarr; Bureau distant</em> : téléchargement de <code>EchoDesktopAgent</code> (<code>v6.49.1.1</code>, pack <code>.zip</code> pré-appairé ou <code>.exe</code> avec empreinte SHA-256), code d'appairage éphémère et supervision des postes Windows 11.
+      </figcaption>
+    </figure>
+
+    <p>
+      Pour superviser un poste Windows 11, téléchargez l'agent <code>EchoDesktopAgent</code> (<code>v6.49.1.1</code>)
+      depuis <em>Espace de travail &rarr; Bureau distant</em> et appairez le poste via un code éphémère. À chaque
+      connexion, le poste démarre verrouillé en mode <strong>Local Only</strong> : aucun flux vidéo, audio ou contrôle
+      distant n'est actif tant que vous ne sélectionnez pas explicitement l'un des <strong>6 modes gradués</strong> :
+    </p>
+
+    <ol>
+      <li><strong>Local Only</strong> <em>(défaut à la connexion)</em> : tout accès distant et toute action de l'assistant sont coupés.</li>
+      <li><strong>Remote Console</strong> : autorise uniquement l'ouverture de consoles PowerShell distantes sans flux vidéo.</li>
+      <li><strong>User View</strong> : affiche l'écran et l'audio pour vous seul, sans interaction ni visibilité pour l'assistant.</li>
+      <li><strong>Agent View</strong> : autorise Écho à observer l'écran pour vous assister, sans pouvoir cliquer ni taper.</li>
+      <li><strong>User Control</strong> : vous permet de piloter le clavier et la souris depuis ECHO-UI (l'assistant reste bloqué).</li>
+      <li><strong>Agent Control</strong> : autorise le pilotage complet par Écho dans le cadre de la session liée.</li>
+    </ol>
+
+    <div class="mermaid-wrapper">
+      <div class="mermaid-header">
+        <span>BARRIÈRES DE CONTRÔLE HUMAIN SUR LES ENVIRONNEMENTS MACHINES</span>
+        <span>CLIQUER POUR ZOOMER</span>
+      </div>
+      <div class="mermaid">
+flowchart TD
+  H["Utilisateur dans ECHO-UI"] --> M{"Choix environnement (+)"}
+  M -- "Console locale" --> SB["Bac à sable isolé par conversation"]
+  M -- "SSH / SFTP" --> V["Secrets chiffrés (Coffre) + Droits par chat (R/X, RO/RW)"]
+  M -- "Bureau distant" --> LO["Verrou initial Local Only (0 flux)"]
+  LO --> MOD["6 modes gradués + Presse-papiers OFF par défaut"]
+  MOD --> KS["Coupe-circuit Windows Ctrl+Alt+Shift+P &rarr; Retour Local Only"]
+      </div>
+    </div>
+
+    <div class="warning-box">
+      <h4>Coupe-circuit immédiat et confidentialité du presse-papiers</h4>
+      <p>
+        Le partage du presse-papiers demeure désactivé par défaut (<code>OFF</code>). À tout instant sur le PC Windows 11,
+        le raccourci clavier <strong><code>Ctrl+Alt+Shift+P</code></strong> coupe instantanément tous les flux vidéo et
+        audio, relâche les touches actives et replace l'agent en <strong>Local Only</strong>.
+      </p>
+    </div>
+
+    <details class="tech-spec" id="dossier-ingenierie">
+      <summary>Dossier d'Ingénierie : Sandbox gVisor runsc + Bubblewrap, Terminaux PTY, SFTP &amp; EchoDesktopAgent</summary>
+
+      <h4>1. Console Locale &amp; Sandbox (<code>21-docker-coding-worker/worker_api.py</code> v6.61.0.1)</h4>
+      <ul>
+        <li><strong>Double confinement gVisor + Bubblewrap :</strong> Dans <code>01-config/stack-echo.yml</code> (<code>v6.65.1.1</code>), <code>echo-coding-worker</code> s'exécute sous <code>runtime: runsc</code> strict fail-closed sans fallback <code>runc</code> (avec montage <code>sandbox-resolv.conf</code> et <code>extra_hosts</code> pour contourner l'inaccessibilité de <code>127.0.0.11</code> sous gVisor). En interne, chaque job et chaque terminal local <code>term_*</code> (TTL <code>7200s</code>) lance <code>bwrap</code> avec <code>--unshare-cgroup-try</code>, filtre cBPF <code>--seccomp &lt;fd&gt;</code>, <code>--cap-drop ALL</code>, <code>/sandbox</code> en RW et montages RO des espaces du Codex.</li>
+      </ul>
+
+      <h4>2. Consoles SSH, PTY Windows &amp; SFTP (<code>echo_sftp.py</code> v6.52.9.2 &amp; <code>routers/terminals.py</code> v6.55.9.1)</h4>
+      <ul>
+        <li><strong>Isolation réseau SSH/SFTP :</strong> <code>28-docker-client/worker_api.py</code> (<code>v6.44.1.1</code>) exécute les sessions SSH (<code>ssht_*</code>, TTL <code>1800s</code>) et les routes <code>asyncssh</code> <code>/api/sftp/*</code> hors des volumes hôtes sur le réseau isolé <code>echo-client</code>, sous codec unifié <code>echo_terminal_codec.py</code> (<code>v6.44.5.1</code>, tampon <code>TERMINAL_MAX_BUFFER_BYTES = 262 144</code> octets dans <code>echo_constants.py</code> <code>v6.67.6.1</code>).</li>
+        <li><strong>Droits &amp; Outils :</strong> <code>code_executor_tool.py</code> (<code>v6.61.1.1</code>) expose <code>manage_sandbox</code>, <code>manage_terminal</code> et <code>manage_sftp</code> (plafonds <code>main</code> : <code>25 Mo</code>/fichier, <code>200</code> fichiers, <code>100 Mo</code> total ; <code>sandbox</code> : <code>512 Mo</code>/fichier, <code>500</code> fichiers, <code>1 Go</code> total) sous la matrice <code>ssh_sftp_permissions</code> (<code>ssh_read</code>, <code>ssh_exec</code>, <code>sftp_ro</code>, <code>sftp_rw</code>) et le verrou <code>agent_locked</code> (<code>HTTP 423</code>).</li>
+      </ul>
+
+      <h4>3. Bureau Distant Windows 11 (<code>29-desktop-agent</code> v6.49.1.1 &amp; <code>routers/desktop.py</code> v6.42.4.1)</h4>
+      <ul>
+        <li><strong>Tunnel &amp; Canaux binaires :</strong> L'agent Go <code>1.26.0</code> (<code>AGENT_VERSION = 6.49.1.1</code>, secrets protégés par DPAPI Windows) ouvre un tunnel sortant <code>WSS /echo/v1/desktop/agent/connect</code> relayé par <code>echo_desktop_hub.py</code> (<code>v6.44.1.1</code>) et <code>echo_desktop_lib.py</code> (<code>v6.54.0.1</code>) avec 4 canaux (<code>0x01</code> vidéo H.264/JPEG, <code>0x02</code> audio WASAPI Opus, <code>0x03</code> clips fMP4 RAM max <code>30 MiB</code>, <code>0x04</code> ConPTY <code>wint_*</code> TTL <code>3600s</code>).</li>
+        <li><strong>Gouvernance &amp; Outils :</strong> <code>desktop_engine_tool.py</code> (<code>v6.49.4.1</code>) expose <code>list_desktop_devices</code>, <code>observe_desktop</code>, <code>open_desktop_ui</code> et <code>delegate_desktop_agent</code> sous bail exclusif <code>bound_chat_id</code> et contrôle UI via <code>EchoDesktopTab.svelte</code>, <code>EchoDesktopModeSelector.svelte</code> et <code>EchoDesktopClipboardToggle.svelte</code>.</li>
+      </ul>
+    </details>
+
+    <div class="transition-text">
+      <a href="10_planification_execution.html">&larr; 10. Planification &amp; Exécution</a>
+      &nbsp;&nbsp;
+      <a href="11_recherche_navigation.html">11. Recherche &amp; Navigation &rarr;</a>
+    </div>
+
+    <footer>ECHO Framework - Version 6.68.7 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';
+    mermaid.initialize({ startOnLoad: true, theme: 'dark' });
+  </script>
+</body>
+
+</html>

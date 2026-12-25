@@ -21,7 +21,7 @@
       <p>
         Un modèle de langage seul ne peut ni vérifier une page Web publiée ce matin, ni exécuter un calcul Python exact,
         ni consulter votre agenda ou vos fichiers locaux. L'Arsenal d'ECHO met à disposition <strong>82 actions
-          spécialisées</strong> réparties en <strong>19 boîtes d'outils</strong> (50 initiales et 32 activables à la demande par Tool Packs), afin que l'assistant agisse sur des
+          spécialisées</strong> réparties en <strong>19 boîtes d'outils</strong> (36 initiales et 46 activables à la demande sur 12 packs par Tool Packs), afin que l'assistant agisse sur des
         faits
         vérifiés plutôt que de supposer une réponse.
       </p>
@@ -165,7 +165,7 @@
         externalisée dans les <strong>14 manuels Markdown</strong> de <code>14-owui-libs/tool_guides/*.md</code> (12
         manuels documentant 81 outils et 2 guides conceptuels transverses : <code>echo_ui_guide.md</code> et
         <code>mcp_connectors_setup.md</code> ; <code>tool_advisor</code> constituant le 82<sup>e</sup> outil), indexés
-        par <code>EchoToolGuidesManager</code> (<code>echo_tool_guides.py</code> v6.24.0.1, invalidation par
+        par <code>EchoToolGuidesManager</code> (<code>echo_tool_guides.py</code> v6.68.2.1, invalidation par
         <code>st_mtime_ns</code>) et consultés par <code>tool_advisor</code> (<code>MODEL_APOLLO</code>,
         <code>override_thinking="medium"</code>).
       </p>
@@ -327,7 +327,7 @@
 
       <h3>2. Décorateur <code>@echo_tool</code>, Contextes &amp; Parallélisme</h3>
       <ul>
-        <li><strong>Standardisation <code>@echo_tool</code> (<code>echo_core.py</code> v6.46.0.1)</strong> : Compatible
+        <li><strong>Standardisation <code>@echo_tool</code> (<code>echo_core.py</code> v6.64.0.1)</strong> : Compatible
           <code>async def</code> et <code>def</code>, injecte <code>__user__</code> et <code>__metadata__</code> dans
           <code>__signature__</code>, pose le garde-fou anti-réentrance <code>_ECHO_IN_TOOL_CALL</code> et centralise le
           drainage AEC (<code>_drain_tool_aec_events</code> protégé par <code>_get_aec_drain_lock(chat_id)</code>),
@@ -339,8 +339,9 @@
           <code>finally</code>). La fonction <code>get_headless_block_reason</code> bloque en contexte sous-agent ou
           automatisation les appels interactifs et destructeurs (<code>ask_user_input</code>,
           <code>manage_plan(action="process", user_already_validated=False)</code>, <code>manage_identity</code>,
-          <code>manage_skills(action="delete")</code>).</li>
-        <li><strong>Listes Système Sous-Agents (<code>echo_constants.py</code> v6.50.0)</strong> :
+          <code>manage_skills(action="delete")</code>). En aparté Side-Chat, <code>ECHO_SIDE_CHAT_ALLOWED_TOOLS</code>
+          impose une liste blanche autonome en lecture seule.</li>
+        <li><strong>Listes Système Sous-Agents (<code>echo_constants.py</code> v6.67.6.1)</strong> :
           <code>DELEGATE_AGENT_BLACKLIST</code> interdit aux sous-agents les outils récursifs/UI/long-terme
           (<code>delegate_deep_research</code>, <code>delegate_desktop_agent</code>, <code>delegate_to_n8n_grapher</code>,
           <code>ask_data_broker</code>, <code>control_subagents</code>, <code>ask_user_input</code>, <code>manage_tasks</code>,
@@ -378,12 +379,12 @@
     </details>
 
     <div class="transition-text">
-      <a href="08_cerveau_cognitif.html">&larr; 8. La Cognition</a>
+      <a href="24_side_chat_contexte.html">&larr; 8b. Side-Chat &amp; Contexte Long</a>
       &nbsp;&nbsp;
       <a href="10_planification_execution.html">10. Planification &amp; Exécution &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.68.7 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>
