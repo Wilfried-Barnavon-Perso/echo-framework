@@ -3,16 +3,19 @@
 """
 title: ECHO Visuals Engine Configuration
 author: Wilfried BARNAVON
-version: 5.237.19.1
+version: 6.48.1.2
 description: Composant système interne : ECHO Visuals Engine Configuration.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 5.237.19.1: Activation de crossOrigin: true sur les tuiles OpenStreetMap et recalcul map.invalidateSize() sur resize dans le moteur leaflet.
-# 5.232.3.1: Initialisation défensive de mdl.modelData.symmetries avant viewer.render() et téléchargement PDB explicite ({ format: 'pdb' }) dans le moteur bio (3Dmol.js).
-# 5.232.0.3: Ajout de l'extension WebGL echarts-gl@2 au moteur echarts (support natif grid3D, line3D, scatter3D, surface) et interception try/catch console.error sur chart.setOption.
-# 5.232.0.2: Blindage du moteur bio (extraction tolérante PDB/CID, validation d'atomes pré-render contre le crash .symmetries, style hybride cartoon+stick) et propagation console.error sur toutes les branches d'erreur DOM.
-# 5.226.18.0: Alignement sur le versioning global ECHO.
+# 6.48.1.2: Attente de window.__ECHO_VENDOR_READY__ !== false avant echarts.init() en mode cdn_fallback (protection echarts-gl).
+# 6.48.1.1: Résolution des assets visuels et CSP du moteur html via echo_assets (asset_keys, resolve_asset_url, build_html_engine_csp).
+# 6.47.4.1: Remplacement de leaflet par map (MapLibre GL JS 4.7.1 + OpenFreeMap, alias rétrocompatible leaflet), verrou data-echo-visual-loading sur echarts/map/bio et extraction PDB tolérante + watchdog 8s sur bio.
+# 6.47.2.1: Suppression du moteur wavedrom (passage du catalogue de 10 à 9 moteurs).
+# 6.47.1.1: Remplacement des tuiles OSM directes par CARTO Basemaps Voyager (subdomains abcd, maxZoom 20, crossOrigin: true) dans le moteur leaflet pour éviter le blocage 403 sans Referer en iframe sandboxée.
+
+from echo_assets import build_html_engine_csp, resolve_asset_url
+
 
 class VisualEngine:
     @staticmethod
@@ -27,7 +30,8 @@ class VisualEngine:
         configs = {
             # --- 1. MINDMAPS (MARKMAP) ---
             "markmap": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/d3@7", "https://cdn.jsdelivr.net/npm/markmap-view", "https://cdn.jsdelivr.net/npm/markmap-lib"],
+                "asset_keys": ["d3", "markmap_view", "markmap_lib"],
+                "scripts": [resolve_asset_url(k) for k in ("d3", "markmap_view", "markmap_lib")],
                 "container": f'''
                     <style>
                         .markmap-node {{ font-size: 14px; fill: #1e293b !important; font-weight: 500; }}
@@ -63,7 +67,8 @@ class VisualEngine:
 
             # --- 2. DIAGRAMMES (MERMAID) ---
             "mermaid": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"],
+                "asset_keys": ["mermaid"],
+                "scripts": [resolve_asset_url("mermaid")],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" class="mermaid" style="width:100%; height:auto; min-height:400px; background:#ffffff; display:flex; justify-content:center;"></div>',
                 "init": f"""
                     const uid = 'mermaid-' + Date.now();
@@ -91,90 +96,10 @@ class VisualEngine:
                 """
             },
 
-            # --- 3. GANTT (SYNTAXE MERMAID) ---
-            "gantt": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"],
-                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" class="mermaid" style="width:100%; height:auto; min-height:400px; background:#ffffff; display:flex; justify-content:center; overflow-x:auto;"></div>',
-                "init": f"""
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof mermaid !== 'undefined') {{
-                            const target = document.getElementById('visual-target');
-                            target.innerHTML = ''; 
-                            mermaid.initialize({{ startOnLoad: false, theme: 'neutral', securityLevel: 'loose' }});
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            let rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            if (!rawData.includes('gantt')) rawData = 'gantt\\n' + rawData;
-                            mermaid.render('gantt-svg-' + Date.now(), rawData).then(({{svg}}) => {{ target.innerHTML = svg; }}).catch(err => {{ console.error("Mermaid Gantt Error:", err); }});
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 4. RENDU CRAYONNÉ (SKETCH) ---
-            "sketch": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js", "https://cdn.jsdelivr.net/npm/roughjs@4.5.2/bundled/rough.js"],
-                "container": f'''
-                    <style>
-                        @import url('https://fonts.googleapis.com/css2?family=Caveat:wght@600&display=swap');
-                        #visual-target-container {{ width: 100%; height: auto; min-height: 400px; display: flex; justify-content: center; align-items: center; background: #ffffff; padding: 20px; }}
-                        #mermaid-hidden {{ display: none; position: absolute; }}
-                        #rough-target {{ width: 100%; height: 100%; overflow: visible; font-family: 'Caveat', cursive; font-size: 18px; fill: #1e293b; }}
-                    </style>
-                    <div id="visual-payload" style="display:none;">{payload}</div>
-                    <div id="mermaid-hidden"></div>
-                    <div id="visual-target-container"><svg id="rough-target"></svg></div>
-                ''',
-                "init": f"""
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof mermaid !== 'undefined' && typeof rough !== 'undefined') {{
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            const hiddenTarget = document.getElementById('mermaid-hidden');
-                            const roughTarget = document.getElementById('rough-target');
-                            roughTarget.innerHTML = '';
-                            mermaid.initialize({{ startOnLoad: false, theme: 'neutral', securityLevel: 'loose', fontFamily: 'Caveat' }});
-                            mermaid.render('mermaid-sketch-' + Date.now(), rawData).then(({{svg}}) => {{ 
-                                hiddenTarget.innerHTML = svg; 
-                                const originalSvg = hiddenTarget.querySelector('svg');
-                                if (!originalSvg) return;
-                                roughTarget.setAttribute('viewBox', originalSvg.getAttribute('viewBox') || '0 0 800 600');
-                                const rc = rough.svg(roughTarget);
-                                originalSvg.querySelectorAll('rect').forEach(rect => {{
-                                    const x = parseFloat(rect.getAttribute('x') || 0), y = parseFloat(rect.getAttribute('y') || 0);
-                                    const w = parseFloat(rect.getAttribute('width') || 0), h = parseFloat(rect.getAttribute('height') || 0);
-                                    if (w > 0 && h > 0) roughTarget.appendChild(rc.rectangle(x, y, w, h, {{ stroke: '#475569', strokeWidth: 2, roughness: 1.5 }}));
-                                }});
-                                originalSvg.querySelectorAll('path').forEach(path => {{
-                                    const d = path.getAttribute('d');
-                                    if (d) roughTarget.appendChild(rc.path(d, {{ stroke: '#64748b', strokeWidth: 1.5, roughness: 1.2 }}));
-                                }});
-                                originalSvg.querySelectorAll('text').forEach(text => {{
-                                    const clone = text.cloneNode(true);
-                                    clone.setAttribute('fill', '#1e293b');
-                                    roughTarget.appendChild(clone);
-                                }});
-                            }}).catch(err => {{ console.error("Mermaid Sketch Error:", err); }});
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 5. GRAPHIQUES (ECHARTS) ---
+            # --- 3. GRAPHIQUES (ECHARTS) ---
             "echarts": {
-                "scripts": [
-                    "https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js",
-                    "https://cdn.jsdelivr.net/npm/echarts-gl@2/dist/echarts-gl.min.js",
-                ],
+                "asset_keys": ["echarts", "echarts_gl"],
+                "scripts": [resolve_asset_url(k) for k in ("echarts", "echarts_gl")],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:500px; background:#ffffff;"></div>',
                 "init": f"""
                     let retries = 0;
@@ -183,14 +108,25 @@ class VisualEngine:
                         const target = document.getElementById('visual-target');
                         if (!target) return;
                         
-                        if (typeof echarts !== 'undefined') {{
+                        if (typeof echarts !== 'undefined' && window.__ECHO_VENDOR_READY__ !== false) {{
+                            let done = false;
+                            const markDone = () => {{
+                                if (!done) {{
+                                    done = true;
+                                    target.removeAttribute('data-echo-visual-loading');
+                                }}
+                            }};
                             try {{
+                                target.setAttribute('data-echo-visual-loading', '1');
                                 const b64 = document.getElementById('visual-payload').textContent;
                                 const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
                                 const chart = echarts.init(target);
+                                chart.on('finished', markDone);
+                                setTimeout(markDone, 2000);
                                 chart.setOption(JSON.parse(rawData));
                                 window.addEventListener('resize', () => chart.resize());
                             }} catch (err) {{
+                                markDone();
                                 console.error("ECharts Error:", err);
                                 target.innerHTML = "⚠️ Erreur ECharts : " + err.message;
                             }}
@@ -202,222 +138,138 @@ class VisualEngine:
                 """
             },
 
-            # --- 6. STATISTIQUES (VEGA) ---
-            "vega": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/vega@5", "https://cdn.jsdelivr.net/npm/vega-lite@5", "https://cdn.jsdelivr.net/npm/vega-embed@6"],
-                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; min-height:400px; background:#ffffff;"></div>',
-                "init": f"""
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof vegaEmbed !== 'undefined') {{
-                            const target = document.getElementById('visual-target');
-                            target.innerHTML = '';
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            vegaEmbed('#visual-target', JSON.parse(rawData), {{ theme: 'light', actions: false }}).catch(err => {{ console.error("Vega Error:", err); }});
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- X. CARTOGRAPHIE (LEAFLET) ---
-            "leaflet": {
-                "scripts": ["https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"],
-                "container": f'''
-                    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-                    <div id="visual-payload" style="display:none;">{payload}</div>
-                    <div id="visual-target" style="width:100%; height:500px; background:#ffffff; z-index: 1;"></div>
-                ''',
+            # --- 4. CARTOGRAPHIE (MAPLIBRE GL JS + OPENFREEMAP) ---
+            "map": {
+                "asset_keys": ["maplibre_css", "maplibre_js"],
+                "scripts": [resolve_asset_url(k) for k in ("maplibre_css", "maplibre_js")],
+                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:520px; background:#f8fafc; position:relative;"></div>',
                 "init": f"""
                     let retries = 0;
                     const maxRetries = {max_retries};
                     const run = () => {{
                         const target = document.getElementById('visual-target');
                         if (!target) return;
-                        
-                        if (typeof L !== 'undefined') {{
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            const data = JSON.parse(rawData);
-                            
-                            const map = L.map('visual-target').setView(data.center || [46.603354, 1.888334], data.zoom || 5);
-                            L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
-                                attribution: '&copy; OpenStreetMap contributors',
-                                crossOrigin: true
-                            }}).addTo(map);
-                            
-                            if (data.markers && Array.isArray(data.markers)) {{
-                                data.markers.forEach(m => {{
-                                    if (m.lat && m.lng) {{
-                                        const marker = L.marker([m.lat, m.lng]).addTo(map);
-                                        if (m.popup) marker.bindPopup(m.popup);
+
+                        if (typeof maplibregl !== 'undefined') {{
+                            target.setAttribute('data-echo-visual-loading', '1');
+                            let loadDone = false;
+                            const markDone = () => {{
+                                if (!loadDone) {{
+                                    loadDone = true;
+                                    target.removeAttribute('data-echo-visual-loading');
+                                }}
+                            }};
+                            const loadTimer = setTimeout(markDone, 6000);
+                            try {{
+                                const b64 = document.getElementById('visual-payload').textContent;
+                                const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
+                                const data = JSON.parse(rawData);
+
+                                const styleUrl = 'https://tiles.openfreemap.org/styles/' + (['liberty', 'positron', 'bright', 'dark'].includes(data.style) ? data.style : 'liberty');
+                                const initCenter = (Array.isArray(data.center) && data.center.length >= 2 && !isNaN(Number(data.center[0])) && !isNaN(Number(data.center[1])))
+                                    ? [Number(data.center[1]), Number(data.center[0])]
+                                    : [2.3522, 46.6033];
+
+                                const map = new maplibregl.Map({{
+                                    container: target,
+                                    style: styleUrl,
+                                    center: initCenter,
+                                    zoom: typeof data.zoom === 'number' ? data.zoom : 5,
+                                    preserveDrawingBuffer: true
+                                }});
+                                map.addControl(new maplibregl.NavigationControl(), 'top-right');
+
+                                map.on('load', () => {{
+                                    const bounds = new maplibregl.LngLatBounds();
+                                    let pointsCount = 0;
+
+                                    if (Array.isArray(data.polylines)) {{
+                                        data.polylines.forEach((p, idx) => {{
+                                            if (p && Array.isArray(p.points) && p.points.length >= 2) {{
+                                                const coords = p.points
+                                                    .map(pt => (Array.isArray(pt) && pt.length >= 2) ? [Number(pt[1]), Number(pt[0])] : null)
+                                                    .filter(pt => pt && !isNaN(pt[0]) && !isNaN(pt[1]));
+                                                if (coords.length >= 2) {{
+                                                    coords.forEach(c => {{
+                                                        bounds.extend(c);
+                                                        pointsCount++;
+                                                    }});
+                                                    const srcId = 'echo-polyline-src-' + idx;
+                                                    const lyrId = 'echo-polyline-lyr-' + idx;
+                                                    map.addSource(srcId, {{
+                                                        type: 'geojson',
+                                                        data: {{
+                                                            type: 'Feature',
+                                                            properties: {{ label: p.label || '' }},
+                                                            geometry: {{ type: 'LineString', coordinates: coords }}
+                                                        }}
+                                                    }});
+                                                    const paint = {{
+                                                        'line-color': p.color || '#2563eb',
+                                                        'line-width': 4,
+                                                        'line-opacity': 0.9
+                                                    }};
+                                                    if (p.dashed) {{
+                                                        paint['line-dasharray'] = [2, 2];
+                                                    }}
+                                                    map.addLayer({{
+                                                        id: lyrId,
+                                                        type: 'line',
+                                                        source: srcId,
+                                                        layout: {{ 'line-join': 'round', 'line-cap': 'round' }},
+                                                        paint: paint
+                                                    }});
+                                                }}
+                                            }}
+                                        }});
+                                    }}
+
+                                    if (Array.isArray(data.markers)) {{
+                                        data.markers.forEach(m => {{
+                                            if (m && typeof m.lat === 'number' && typeof m.lng === 'number') {{
+                                                const lngLat = [m.lng, m.lat];
+                                                bounds.extend(lngLat);
+                                                pointsCount++;
+                                                const mk = new maplibregl.Marker({{ color: m.color || '#2563eb' }}).setLngLat(lngLat);
+                                                const popupText = m.popup || m.label;
+                                                if (popupText) {{
+                                                    mk.setPopup(new maplibregl.Popup({{ offset: 25 }}).setText(String(popupText)));
+                                                }}
+                                                mk.addTo(map);
+                                            }}
+                                        }});
+                                    }}
+
+                                    if (pointsCount >= 2) {{
+                                        map.fitBounds(bounds, {{ padding: 55, maxZoom: 15, duration: 0 }});
+                                    }} else if (pointsCount === 1 && !data.center) {{
+                                        map.jumpTo({{ center: bounds.getCenter(), zoom: typeof data.zoom === 'number' ? data.zoom : 13 }});
                                     }}
                                 }});
-                            }}
-                            setTimeout(() => map.invalidateSize(), 500);
-                            window.addEventListener('resize', () => map.invalidateSize());
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
 
-            # --- 7. RÉSEAUX (CYTOSCAPE) ---
-            "cytoscape": {
-                "scripts": ["https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js"],
-                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:500px; background:#ffffff;"></div>',
-                "init": f"""
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof cytoscape !== 'undefined') {{
-                            const target = document.getElementById('visual-target');
-                            if (!target) return;
-                            target.innerHTML = '';
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            try {{
-                                cytoscape({{ container: target, elements: JSON.parse(rawData), 
-                                    style: [{{ selector: 'node', style: {{ 'width': '40px', 'height': '40px', 'background-color': '#0ea5e9', 'label': 'data(id)', 'color': '#1e293b', 'font-size': '12px' }}}}, 
-                                            {{ selector: 'edge', style: {{ 'width': 2, 'line-color': '#cbd5e1', 'target-arrow-color': '#cbd5e1', 'target-arrow-shape': 'triangle', 'curve-style': 'bezier' }}}}],
-                                    layout: {{ name: 'cose', padding: 50, fit: true }} 
+                                map.once('idle', () => {{
+                                    clearTimeout(loadTimer);
+                                    markDone();
                                 }});
-                            }} catch(e) {{ console.error("Cytoscape Error:", e); }}
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 8. CHRONOLOGIE (TIMELINE) ---
-            "timeline": {
-                "scripts": ["https://cdn.knightlab.com/libs/timeline3/latest/css/timeline.css", "https://cdn.knightlab.com/libs/timeline3/latest/js/timeline-min.js"],
-                "container": f'''
-                    <style>
-                        #visual-target {{ width: 100%; height: 600px; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; }}
-                    </style>
-                    <div id="visual-payload" style="display:none;">{payload}</div>
-                    <div id="visual-target"></div>
-                ''',
-                "init": f"""
-                    disableAutoResize = true; 
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof TL !== 'undefined') {{
-                            const target = document.getElementById('visual-target');
-                            target.innerHTML = '';
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            try {{
-                                new TL.Timeline('visual-target', JSON.parse(rawData), {{ theme: 'light', height: 600 }});
-                                setTimeout(() => {{ 
-                                    disableAutoResize = false; 
-                                    if (typeof reportHeight === 'function') reportHeight(); 
-                                }}, 2000);
-                            }} catch(e) {{ console.error("Timeline Error:", e); }}
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 9. PROCESSUS (BPMN) ---
-            "bpmn": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/bpmn-js@17/dist/bpmn-viewer.production.min.js"],
-                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:500px; background:#ffffff;"></div>',
-                "init": f"""
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof BpmnJS !== 'undefined') {{
-                            const target = document.getElementById('visual-target');
-                            target.innerHTML = '';
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            const viewer = new BpmnJS({{ container: '#visual-target' }});
-                            viewer.importXML(rawData).then(() => {{ viewer.get('canvas').zoom('fit-viewport'); }}).catch(e => console.error(e));
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 10. 3D/VR (AFRAME) ---
-            "aframe": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/aframe@1.6.0/dist/aframe-master.min.js"],
-                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:600px; overflow:hidden; background:#000; display:flex; align-items:center; justify-content:center; color:#64748b; font-size:12px;">Chargement de la scène 3D...</div>',
-                "init": f"""
-                    disableAutoResize = true; 
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        const target = document.getElementById('visual-target');
-                        if (typeof AFRAME !== 'undefined') {{
-                            try {{
-                                const b64 = document.getElementById('visual-payload').textContent.trim();
-                                let rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                                
-                                if (rawData.includes('<a-scene') && !rawData.includes('embedded')) {{
-                                    rawData = rawData.replace('<a-scene', '<a-scene embedded');
-                                }}
-                                
-                                target.innerHTML = rawData;
-                                setTimeout(() => {{ 
-                                    disableAutoResize = false;
-                                    if (typeof reportHeight === 'function') reportHeight(); 
-                                }}, 1500);
-                            }} catch(e) {{
-                                console.error("A-Frame Render Error:", e);
-                                target.innerHTML = "⚠️ Erreur A-Frame : " + e.message;
+                                window.addEventListener('resize', () => map.resize());
+                            }} catch (err) {{
+                                clearTimeout(loadTimer);
+                                markDone();
+                                console.error("MapLibre Error:", err);
+                                target.innerHTML = "⚠️ Erreur Carte : " + err.message;
                             }}
                         }} else if (retries < maxRetries) {{
                             retries++; setTimeout(run, 100);
-                        }} else {{
-                            console.error("A-Frame Error: CDN Timeout");
-                            target.innerHTML = "⚠️ Échec du chargement de A-Frame (CDN Timeout).";
                         }}
                     }};
                     run();
                 """
             },
 
-            # --- 11. SIGNAUX (WAVEDROM) ---
-            "wavedrom": {
-                "scripts": ["https://cdnjs.cloudflare.com/ajax/libs/wavedrom/3.5.0/wavedrom.min.js", "https://cdnjs.cloudflare.com/ajax/libs/wavedrom/3.5.0/skins/default.js"],
-                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target-wrapper" style="width:100%; display:flex; justify-content:center; background:#ffffff; overflow:auto;"><div id="visual-target" style="padding:20px;"><script type="WaveDrom"></script></div></div>',
-                "init": f"""
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof WaveDrom !== 'undefined') {{
-                            const b64 = document.getElementById('visual-payload').textContent;
-                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                            const scriptTag = document.querySelector('#visual-target script');
-                            if(scriptTag) {{ scriptTag.text = rawData; WaveDrom.ProcessAll(); }}
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100);
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 12. CHIMIE (CHEM) ---
+            # --- 6. CHIMIE (CHEM) ---
             "chem": {
-                "scripts": ["https://unpkg.com/smiles-drawer@2.0.1/dist/smiles-drawer.min.js"],
+                "asset_keys": ["smiles_drawer"],
+                "scripts": [resolve_asset_url("smiles_drawer")],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div style="width:100%; min-height:400px; display:flex; justify-content:center; align-items:center; background:#ffffff;"><canvas id="visual-target" width="600" height="400" style="max-width:100%; height:auto;"></canvas></div>',
                 "init": f"""
                     let retries = 0;
@@ -439,9 +291,10 @@ class VisualEngine:
                 """
             },
 
-            # --- 13. SCIENCE (PLOTLY) ---
+            # --- 7. SCIENCE (PLOTLY) ---
             "science": {
-                "scripts": ["https://cdn.plot.ly/plotly-2.33.0.min.js"],
+                "asset_keys": ["plotly"],
+                "scripts": [resolve_asset_url("plotly")],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:500px; background:#ffffff;"></div>',
                 "init": f"""
                     let retries = 0;
@@ -462,9 +315,10 @@ class VisualEngine:
                 """
             },
 
-            # --- 14. BIOLOGIE (3DMOL) ---
+            # --- 8. BIOLOGIE (3DMOL) ---
             "bio": {
-                "scripts": ["https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js", "https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js"],
+                "asset_keys": ["jquery", "3dmol"],
+                "scripts": [resolve_asset_url(k) for k in ("jquery", "3dmol")],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; height:600px; position:relative; background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; display:flex; align-items:center; justify-content:center; color:#64748b; font-size:12px;">Chargement du modèle moléculaire...</div>',
                 "init": f"""
                     disableAutoResize = true; 
@@ -474,8 +328,17 @@ class VisualEngine:
                         const target = document.getElementById('visual-target');
                         if (typeof $3Dmol !== 'undefined' && typeof jQuery !== 'undefined') {{
                             const b64 = document.getElementById('visual-payload').textContent.trim();
+                            const clearBioLoading = () => target.removeAttribute('data-echo-visual-loading');
+                            const bioTimeout = setTimeout(() => {{
+                                if (target.getAttribute('data-echo-visual-loading') === '1') {{
+                                    clearBioLoading();
+                                    console.error("3Dmol Error: Download timeout");
+                                    target.innerHTML = "⚠️ Délai dépassé lors du chargement moléculaire (RCSB/PubChem).";
+                                }}
+                            }}, 8000);
                             try {{
                                 const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0))).trim();
+                                target.setAttribute('data-echo-visual-loading', '1');
                                 target.innerHTML = '';
                                 const viewer = $3Dmol.createViewer(target, {{ backgroundColor: 'white' }});
                                 const applyBioStyleAndRender = (mdl) => {{
@@ -489,17 +352,23 @@ class VisualEngine:
                                     viewer.setStyle({{}}, {{ cartoon: {{ color: 'spectrum' }}, stick: {{ radius: 0.15 }} }});
                                     viewer.zoomTo();
                                     viewer.render();
+                                    clearTimeout(bioTimeout);
+                                    clearBioLoading();
                                     disableAutoResize = false;
                                     if (typeof reportHeight === 'function') reportHeight();
                                 }};
 
                                 const cidMatch = rawData.match(/^(?:cid\\s*:\\s*)(\\d+)$/i);
                                 const hasAtomLines = /^(ATOM\\s+|HETATM)/m.test(rawData);
-                                const pdbMatch = !hasAtomLines ? rawData.replace(/^PDB\\s*:\\s*/i, '').trim().match(/^([1-9][a-z0-9]{{3}})\\b/i) : null;
+                                const pdbMatch = (!hasAtomLines && rawData.length <= 160)
+                                    ? (rawData.replace(/^PDB\\s*:\\s*/i, '').trim().match(/^([1-9][a-z0-9]{{3}})\\b/i) || rawData.match(/\\b([1-9][a-z0-9]{{3}})\\b/i))
+                                    : null;
 
                                 if (cidMatch) {{
                                     $3Dmol.download("cid:" + cidMatch[1], viewer, {{}}, (mdl) => {{
                                         try {{ applyBioStyleAndRender(mdl); }} catch (err) {{
+                                            clearTimeout(bioTimeout);
+                                            clearBioLoading();
                                             console.error("3Dmol CID Error:", err);
                                             target.innerHTML = "⚠️ Erreur de rendu 3Dmol : " + err.message;
                                         }}
@@ -508,6 +377,8 @@ class VisualEngine:
                                     const pdbId = pdbMatch[1].toUpperCase();
                                     $3Dmol.download("pdb:" + pdbId, viewer, {{ format: 'pdb' }}, (mdl) => {{
                                         try {{ applyBioStyleAndRender(mdl); }} catch (err) {{
+                                            clearTimeout(bioTimeout);
+                                            clearBioLoading();
                                             console.error("3Dmol PDB Error:", err);
                                             target.innerHTML = "⚠️ Erreur de rendu 3Dmol : " + err.message;
                                         }}
@@ -517,7 +388,9 @@ class VisualEngine:
                                     const mdl = viewer.addModel(rawData, fmt);
                                     applyBioStyleAndRender(mdl);
                                 }}
-                            }} catch(e) {{ 
+                            }} catch(e) {{
+                                clearTimeout(bioTimeout);
+                                clearBioLoading();
                                 console.error("3Dmol Error:", e);
                                 target.innerHTML = "⚠️ Erreur de rendu 3Dmol : " + e.message;
                             }}
@@ -532,42 +405,9 @@ class VisualEngine:
                 """
             },
 
-            # --- 15. ASTRONOMIE (CELESTIAL) ---
-            "astro": {
-                "scripts": [
-                    "https://cdn.jsdelivr.net/npm/d3@3/d3.min.js", 
-                    "https://cdn.jsdelivr.net/npm/d3-geo-projection@0.2/d3.geo.projection.min.js",
-                    "https://cdn.jsdelivr.net/npm/d3-celestial@0.7.35/celestial.min.js"
-                ],
-                "container": f'<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/d3-celestial@0.7.35/celestial.css" /><div id="visual-payload" style="display:none;">{payload}</div><div id="celestial-map" style="width:100%; height:500px; background:#000000;"></div>',
-                "init": f"""
-                    let retries = 0;
-                    const maxRetries = {max_retries};
-                    const run = () => {{
-                        if (typeof Celestial !== 'undefined') {{
-                            const b64 = document.getElementById('visual-payload').textContent.trim();
-                            try {{
-                                const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
-                                const config = JSON.parse(rawData);
-                                Celestial.display({{
-                                    container: "celestial-map",
-                                    projection: config.projection || "orthographic",
-                                    transform: config.transform || "equatorial",
-                                    datapath: "https://cdn.jsdelivr.net/gh/ofrohn/d3-celestial/data/",
-                                    stars: {{ show: true, limit: 6 }},
-                                    constellations: {{ show: true, names: true }}
-                                }});
-                            }} catch(e) {{ console.error("Celestial JSON Error:", e); }}
-                        }} else if (retries < maxRetries) {{
-                            retries++; setTimeout(run, 100); 
-                        }}
-                    }};
-                    run();
-                """
-            },
-
-            # --- 16. DIRECT SVG ---
+            # --- 9. DIRECT SVG ---
             "svg": {
+                "asset_keys": [],
                 "scripts": [],
                 "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; min-height:400px; display:flex; align-items:center; justify-content:center; background:#ffffff; color:#64748b; font-size:12px;">Chargement du SVG...</div>',
                 "init": f"""
@@ -618,7 +458,105 @@ class VisualEngine:
                     }};
                     run();
                 """
+            },
+
+            # --- 10. WIDGET HTML INTERACTIF (HTML) ---
+            "html": {
+                "asset_keys": [],
+                "scripts": [],
+                "csp": build_html_engine_csp(),
+                "container": f'<div id="visual-payload" style="display:none;">{payload}</div><div id="visual-target" style="width:100%; min-height:360px; background:var(--echo-bg); color:var(--echo-text); overflow:auto; box-sizing:border-box;">Chargement du rendu interactif...</div>',
+                "init": f"""
+                    let retries = 0;
+                    const maxRetries = {max_retries};
+                    const run = () => {{
+                        const target = document.getElementById('visual-target');
+                        if (!target) {{
+                            if (retries < maxRetries) {{
+                                retries++;
+                                setTimeout(run, 100);
+                            }}
+                            return;
+                        }}
+                        const payloadEl = document.getElementById('visual-payload');
+                        if (!payloadEl) {{
+                            if (retries < maxRetries) {{
+                                retries++;
+                                setTimeout(run, 100);
+                            }}
+                            return;
+                        }}
+                        try {{
+                            const b64 = payloadEl.textContent.trim();
+                            const rawData = new TextDecoder('utf-8').decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
+                            const isFullDoc = /<!doctype|<html/i.test(rawData);
+                            let headStyles = [];
+                            let sourceRoot;
+
+                            if (isFullDoc) {{
+                                const doc = new DOMParser().parseFromString(rawData, 'text/html');
+                                headStyles = doc.head ? Array.from(doc.head.querySelectorAll('style')) : [];
+                                sourceRoot = doc.body || document.createElement('div');
+                            }} else {{
+                                const tmp = document.createElement('div');
+                                tmp.innerHTML = rawData;
+                                sourceRoot = tmp;
+                            }}
+
+                            const extractedScripts = [];
+                            Array.from(sourceRoot.querySelectorAll('script')).forEach((sc) => {{
+                                extractedScripts.push({{
+                                    src: sc.getAttribute('src'),
+                                    text: sc.textContent || ''
+                                }});
+                                if (sc.parentNode) sc.parentNode.removeChild(sc);
+                            }});
+
+                            target.innerHTML = '';
+                            const root = document.createElement('div');
+                            root.className = 'echo-html-root';
+                            root.style.cssText = 'width:100%; box-sizing:border-box;';
+
+                            headStyles.forEach((st) => {{
+                                root.appendChild(document.importNode(st, true));
+                            }});
+
+                            while (sourceRoot.firstChild) {{
+                                const child = sourceRoot.firstChild;
+                                sourceRoot.removeChild(child);
+                                root.appendChild(document.adoptNode ? document.adoptNode(child) : child);
+                            }}
+                            target.appendChild(root);
+
+                            extractedScripts.forEach((sc) => {{
+                                if (sc.src !== null) {{
+                                    console.error("External script blocked by ECHO html engine: " + sc.src);
+                                    return;
+                                }}
+                                if (sc.text && sc.text.trim().length > 0) {{
+                                    const s = document.createElement('script');
+                                    s.textContent = "try {{\\n(function() {{\\n" + sc.text + "\\n}})();\\n}} catch (e) {{\\nconsole.error('HTML Widget Error:', e);\\n}}";
+                                    target.appendChild(s);
+                                }}
+                            }});
+
+                            if (typeof reportHeight === 'function') reportHeight();
+                            requestAnimationFrame(() => {{
+                                if (typeof reportHeight === 'function') reportHeight();
+                            }});
+                            setTimeout(() => {{
+                                if (typeof reportHeight === 'function') reportHeight();
+                            }}, 150);
+                        }} catch (e) {{
+                            console.error("HTML Render Error:", e);
+                            target.innerHTML = "⚠️ Erreur HTML : " + (e && e.message ? e.message : String(e));
+                        }}
+                    }};
+                    run();
+                """
             }
         }
         
+        if moteur == "leaflet":
+            moteur = "map"
         return configs.get(moteur, configs["mermaid"])

@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Window Manager Router
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.65.3.1
 description: Routeur souverain FastAPI pour le gestionnaire de fenêtres et événements temps réel (/echo/v1/wm).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.65.3.1: Restriction du refresh quota au propriétaire et délégation du masquage multi-moteurs à EchoUI.redact_snapshot_for_viewer().
+# 6.52.4.1: Restauration garde if refresh sur wm_get_chat_snapshot avec refresh quota arriere-plan.
+# 6.52.2.1: Appel systematique de EchoUI.resolve_engine_gauge_snapshot dans wm_get_chat_snapshot.
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.37.0.1: Localisation i18n des réponses d'erreur JSON via resolve_api_lang(request) dans wm.py.
-# 6.29.1.1: Contrôle d'accès multi-membres sur GET /chat/{chat_id} via resolve_authorized_chat_owner, hydratation à chaud wm.set_channel_members et masquage de google_email pour non-owner.
-# 6.17.4.1: Suppression /ws/canvas, ajout POST /internal/sandbox_event HMAC, CORS preflight/réponses et shim HTML autonome sans location.host.
-# 6.16.0.3: Migration /ws bidirectionnel, relais WS /ws/canvas/{chat_id}/{run_id}, proxy HTTP/WS HMAC /app/{ticket} et shim HTML.
-# 6.15.2.1: Réconciliation des frames Canvas (reconcile_canvas_frames) sur GET /chat/{chat_id} et action RPC canvas_stop_run sur POST /rpc.
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ from open_webui.models.chats import is_channel_chat
 
 ensure_echo_sys_path()
 try:
-    from echo_auth import AuthService  # type: ignore
+    from echo_ui import EchoUI  # type: ignore
     from echo_constants import ECHO_CODING_WORKER_BASE_URL, ECHO_CODING_WORKER_WS_BASE_URL  # type: ignore
     from echo_i18n import t  # type: ignore
     from echo_paths import sanitize_echo_id  # type: ignore
@@ -51,7 +51,7 @@ except ImportError:
     local_libs = Path(__file__).resolve().parents[5] / "14-owui-libs"
     if local_libs.is_dir() and str(local_libs) not in sys.path:
         sys.path.insert(0, str(local_libs))
-    from echo_auth import AuthService  # type: ignore
+    from echo_ui import EchoUI  # type: ignore
     from echo_constants import ECHO_CODING_WORKER_BASE_URL, ECHO_CODING_WORKER_WS_BASE_URL  # type: ignore
     from echo_i18n import t  # type: ignore
     from echo_paths import sanitize_echo_id  # type: ignore
@@ -167,12 +167,21 @@ async def wm_get_chat_snapshot(
         joined_uids.add(owner_uid)
         wm.set_channel_members(chat_id, joined_uids)
 
-    if refresh:
+    fresh_gauge: dict | None = None
+    uid = owner_uid or wm._resolve_owner_uid(user.id, chat_id)
+    is_owner = (user.id == owner_uid)
+    if refresh and is_owner:
         try:
-            uid = owner_uid or wm._resolve_owner_uid(user.id, chat_id)
-            await AuthService(user_id=uid).refresh_quota_if_needed(force=True)
+            fresh_gauge = await EchoUI.resolve_engine_gauge_snapshot(
+                uid, chat_id, force_refresh=True
+            )
         except Exception as e:
-            log.debug("Erreur refresh_quota_if_needed pour snapshot WM: %s", e)
+            log.debug("Erreur resolve_engine_gauge_snapshot pour snapshot WM: %s", e)
+    elif is_owner:
+        try:
+            EchoUI.schedule_engine_quota_refresh_background(uid, chat_id)
+        except Exception:
+            pass
 
     try:
         await wm.reconcile_canvas_frames(owner_uid, chat_id)
@@ -180,11 +189,11 @@ async def wm_get_chat_snapshot(
         log.debug("Erreur reconcile_canvas_frames pour snapshot WM: %s", e)
 
     snapshot = await asyncio.to_thread(wm.get_chat_snapshot, owner_uid, chat_id)
-    if user.id != owner_uid and isinstance(snapshot, dict):
-        snapshot.pop("google_email", None)
-        ctx_stats = snapshot.get("context_stats")
+    if isinstance(fresh_gauge, dict) and isinstance(snapshot, dict):
+        ctx_stats = snapshot.setdefault("context_stats", {})
         if isinstance(ctx_stats, dict):
-            ctx_stats.pop("google_email", None)
+            ctx_stats.update(fresh_gauge)
+    snapshot = EchoUI.redact_snapshot_for_viewer(snapshot, is_owner=is_owner)
     return JSONResponse(content=snapshot)
 
 

@@ -1,11 +1,16 @@
 ---
 domain_id: remote_desktop
-version: 6.46.2.1
-updated_at: 2026-12-14
+version: 6.55.7.1
+updated_at: 2026-12-21
 name: Bureau Distant Souverain Windows (Observation & Pilotage)
 description: Supervision visuelle/audio et pilotage d'un poste Windows appairé via list_desktop_devices, open_desktop_ui, observe_desktop et delegate_desktop_agent.
 tools: [list_desktop_devices, open_desktop_ui, observe_desktop, delegate_desktop_agent]
 keywords: [desktop, bureau, distant, remote, pc, windows, ecran, screen, souris, clavier, cliquer, observer, controler, audio, video, wasapi, fmp4]
+quickstarts:
+  list_desktop_devices: list_desktop_devices() — PC Windows distants appairés et modes actifs.
+  observe_desktop: observe_desktop(query, device_id=None, ...) — observation ponctuelle audio/vidéo.
+  open_desktop_ui: open_desktop_ui(device_id=None) — ouvre l'onglet Bureau distant.
+  delegate_desktop_agent: delegate_desktop_agent(task_objective, device_id=None, ...) — sous-agent pilotage/observation bureau.
 ---
 
 # MANUEL OPÉRATIONNEL : BUREAU DISTANT SOUVERAIN (`remote_desktop`)
@@ -34,7 +39,8 @@ keywords: [desktop, bureau, distant, remote, pc, windows, ecran, screen, souris,
 4. **`delegate_desktop_agent(task_objective, device_id=None, sub_sid=None, cohort_id=None, target_model_key="MODEL_APOLLO")`** :
    - Lance un Sous-Agent supervisé (`thread_desktop_*`) pour les missions multi-tours (clics, saisies, vérifications séquentielles) par tranches coopératives de **8 tours d'outils / 120s**.
    - Si le poste est en `local_only`, `remote_console`, `user_view` ou hors ligne, Le Modèle DOIT demander explicitement à L'Utilisateur d'activer **`Agent View`**, **`User Control`** ou **`Agent Control`** avant d'observer ou de déléguer.
-   - `target_model_key` attend un modèle nu (`MODEL_ZEPHYR`, `MODEL_APOLLO`, `MODEL_PROMETHEUS`, `MODEL_ATHENA`) ; l'effort de réflexion est piloté dynamiquement (`low` en action, `high` en inspection/synthèse).
+   - `cohort_id` (`Optional[str]`, défaut `None`) : Identifiant passé **sans préfixe `phx_`** (caractères non alphanumériques hors `-_` retirés (ASCII `[a-zA-Z0-9_-]` recommandé), **`_` convertis en `-`**, repli `"cohort"` → `phx_<id>` ; un préfixe `phx_` fourni à tort deviendrait `phx_phx-...`) rattachant la session à une Cohorte légère lorsqu'elle est invoquée hors d'un groupe hiérarchique parent.
+   - `target_model_key` attend un modèle nu (`MODEL_ZEPHYR`, `MODEL_APOLLO`, `MODEL_PROMETHEUS`, `MODEL_ATHENA`) ; l'effort de réflexion est piloté dynamiquement (`medium` en action, `high` en inspection/synthèse).
 5. **Supervision de session (`control_subagents`)** :
    - Reprendre après suspension (`status="suspended"`, `checkpoint_reason` tel que `suspended_checkpoint`, `local_only`, `user_view`, `remote_console`, `desktop_bound_to_other_chat` ou `desktop_offline`) ou changement de mode corrigé : `control_subagents(action="resume", target_ids=[sub_sid], directive="...")`.
    - Clôturer une session terminée : `control_subagents(action="close", target_ids=[sub_sid])`.

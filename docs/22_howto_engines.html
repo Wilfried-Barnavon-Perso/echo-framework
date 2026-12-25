@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="fr">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Guide opérationnel pour créer et intégrer un nouveau moteur IA (LLM, distillation, STT, TTS) dans ECHO Framework v6.">
+  <title>ECHO v6 - 22. HOWTO : Créer un moteur IA</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <aside class="sidebar"><!-- Menu généré dynamiquement par nav.js --></aside>
+
+  <main>
+    <h1>22. HOWTO : Créer un moteur IA</h1>
+
+    <div class="didactic-box">
+      <h4>Ajouter un fournisseur sans modifier le cœur d'ECHO</h4>
+      <p>
+        ECHO découple le raisonnement de ses modèles IA grâce à un registre auto-découvert de moteurs indépendants.
+        Ajouter un nouveau fournisseur (synthèse vocale locale, API REST propriétaire ou passerelle compatible OpenAI)
+        consiste à déposer un sous-dossier autonome dans <code>14-owui-libs/engines/</code> et ses libellés de
+        traduction : le moteur apparaît ensuite dans les écrans d'administration et de sélection sans toucher au Cortex
+        ni à l'interface web.
+      </p>
+    </div>
+
+    <h2>1. Principe de fonctionnement</h2>
+
+    <p>
+      Chaque moteur embarqué déclare sa fiche d'identité (rôles couverts, modèles exposés, mode d'authentification,
+      règles de concurrence et suivi de consommation). Au démarrage, ECHO parcourt automatiquement les sous-dossiers
+      déclarés et isole l'état de chaque moteur dans son propre périmètre afin qu'aucune dépendance ou erreur d'un
+      fournisseur ne contamine un autre moteur.
+    </p>
+
+    <div class="grid-container">
+      <div class="card">
+        <h3>Auto-découverte</h3>
+        <p>
+          Un simple sous-dossier exposant une spécification et une classe pilote suffit pour que le moteur soit détecté,
+          validé et présenté dans les réglages d'ECHO-UI.
+        </p>
+      </div>
+      <div class="card">
+        <h3>Isolation stricte</h3>
+        <p>
+          Les moteurs ne s'importent pas entre eux et n'effectuent aucune bascule implicite d'un fournisseur vers un
+          autre. Chaque base de données locale reste cloisonnée par utilisateur et par moteur.
+        </p>
+      </div>
+      <div class="card">
+        <h3>Trois gabarits prêts à l'emploi</h3>
+        <p>
+          Le dossier d'ingénierie en bas de page fournit trois exemples complets : un moteur vocal minimal sans compte,
+          un squelette générique d'API REST avec suivi de coûts, et un adaptateur compatible OpenAI.
+        </p>
+      </div>
+    </div>
+
+    <h2>2. Cycle d'intégration d'un nouveau moteur</h2>
+
+    <p>
+      L'ajout d'un moteur suit une séquence courte et reproductible, depuis la déclaration de ses capacités jusqu'à la
+      validation automatisée de son isolation et de ses traductions.
+    </p>
+
+    <div class="mermaid-wrapper">
+      <div class="mermaid-header">
+        <span>Parcours d'intégration et de découverte d'un moteur dans ECHO</span>
+        <span>CLIQUER POUR ZOOMER</span>
+      </div>
+      <div class="mermaid">
+flowchart LR
+    A["1. Déclarer constants.py (fiche & modèles)"] --> B["2. Implémenter auth.py (si requis)"]
+    B --> C["3. Écrire driver.py (appels & résilience)"]
+    C --> D["4. Exposer ENGINE_SPEC & ENGINE_CLASS"]
+    D --> E["5. Ajouter les clés i18n (6 langues)"]
+    E --> F["6. Valider audits & tests en .venv"]
+      </div>
+    </div>
+
+    <h2>3. Les trois familles de moteurs</h2>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Profil</th>
+          <th>Rôles typiques</th>
+          <th>Authentification &amp; stockage</th>
+          <th>Modèle de référence</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Moteur vocal sans compte</strong></td>
+          <td>Synthèse vocale (<code>tts</code>)</td>
+          <td>Aucune clé, aucune base locale, quota illimité (<code>unmetered</code>).</td>
+          <td><code>microsoft_edgetts</code> (Exemple A)</td>
+        </tr>
+        <tr>
+          <td><strong>API REST générique</strong></td>
+          <td>Dialogue (<code>chat</code>) et distillation (<code>distill</code>)</td>
+          <td>Jeton Bearer chiffré, file série ou parallèle, journal des coûts (<code>usage_ledger</code>).</td>
+          <td><code>custom_rest_llm</code> (Exemple B)</td>
+        </tr>
+        <tr>
+          <td><strong>Passerelle compatible OpenAI</strong></td>
+          <td>Dialogue (<code>chat</code>) et distillation (<code>distill</code>)</td>
+          <td>Clé API chiffrée, traduction vers <code>/v1/chat/completions</code>, suivi des jetons en cache et de raisonnement.</td>
+          <td><code>openai_compat</code> (Exemple C)</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="note-box">
+      <h4>Source Markdown synchronisée</h4>
+      <p>
+        La version Markdown destinée au travail quotidien dans VS Code est disponible directement dans le dépôt à côté
+        du code source : <code>14-owui-libs/engines/HOWTO.md</code>.
+      </p>
+    </div>
+
+    <details class="tech-spec" id="dossier-ingenierie">
+      <summary>Dossier d'Ingénierie : Référence des champs, statuts de câblage réels, 3 exemples &amp; pièges connus</summary>
+
+      <h3>1. Règles structurelles &amp; auto-découverte (<code>14-owui-libs/engines/__init__.py</code>)</h3>
+      <ul>
+        <li><strong>Condition d'enregistrement</strong> : <code>discover_engines()</code> importe chaque sous-dossier direct trié alphabétiquement (hors dossiers préfixés <code>_</code> et hors dossiers sans <code>__init__.py</code>). Le moteur est enregistré uniquement si le module expose <code>ENGINE_SPEC</code> (instance de <code>EngineSpec</code>) et <code>ENGINE_CLASS</code> (sous-classe de <code>BaseEngine</code>).</li>
+        <li><strong>Singleton</strong> : <code>get_engine(engine_id)</code> instancie <code>ENGINE_CLASS(_ENGINE_SPECS[engine_id])</code> une seule fois ; pour les moteurs multi-instances (max_instances &gt; 1), resolve_engine_spec() et get_engine("&lt;base_id&gt;-&lt;k&gt;") (2 &le; k &le; max_instances) résolvent paresseusement les instances dérivées persistées dans engine_instances (Admin webui.db en mode forced, User identity.db en mode per_user). Le constructeur doit appeler <code>super().__init__(spec)</code>.</li>
+        <li><strong>Contraintes</strong> : <code>engine_id</code> conforme à <code>^[a-z0-9][a-z0-9_-]{1,48}$</code> ; budget <code>MAX_LOC_ENGINE_FILE = 550</code> lignes par fichier Python ; aucun import inter-moteurs (ni <code>_gemini_shared</code> pour un moteur non-Gemini) ; sérialisation JSON sans perte de <code>spec.to_public_dict()</code> ; <code>COMMIT</code> sur <code>engine-&lt;id&gt;.db</code> toujours avant <code>session.db</code> ; découpage auth normatif : auth.py (AEAD exclusif dans engine_credentials, validation distante et provisioning), oauth_flow.py (orchestration éphémère en mémoire via echo_ssh_tunnel.py et echo_pkce_server.py), quota.py (engines.helpers.format_quota_reset_time), driver.py ≤ 550 LOC.</li>
+        <li><strong>Gouvernance Panthéon v2 (Option 2 — depuis <code>v6.62.0</code>, mode global <code>governance_mode</code> depuis <code>v6.62.4</code>)</strong> : chacun des 8 slots logiques (<code>MODEL_ZEPHYR</code>..<code>MODEL_HEPHAESTUS</code>) résout indépendamment <code>(engine_id, model_id, params)</code> sans verrou <code>CHAT_ENGINE</code> sous un mode global exclusif <code>governance_mode</code> (<code>forced</code> ou <code>per_user</code>). En mode <code>forced</code>, les identifiants proviennent exclusivement du stockage central administrateur (<code>_admin</code> / <code>ECHO_SYSTEM_ENGINES_ROOT</code>) et le Panthéon utilisateur est verrouillé ; en mode <code>per_user</code>, l'utilisateur hérite des défauts admin mais utilise strictement ses propres identifiants (aucun repli vers <code>_admin</code>).</li>
+      </ul>
+
+      <h3>2. Référence complète des champs &amp; statut réel de câblage</h3>
+      <p>Légende : <strong>Câblé</strong> (consommé de bout en bout), <strong>Partiel / Piège</strong> (restriction ou écart connu), <strong>Non câblé</strong> (exposé en JSON mais ignoré au runtime).</p>
+
+      <h4><code>EngineSpec</code> (<code>specs.py</code>)</h4>
+      <table>
+        <thead>
+          <tr><th>Champ</th><th>Type / Défaut</th><th>Rôle</th><th>Statut réel</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>engine_id</code></td><td><code>str</code> (obligatoire)</td><td>Identifiant unique, nom de base SQLite <code>engine-&lt;id&gt;.db</code> et clé de config.</td><td><span class="badge badge-green">Câblé</span></td></tr>
+          <tr><td><code>label</code></td><td><code>str</code> (obligatoire)</td><td>Libellé affiché dans l'UI et l'administration.</td><td><span class="badge badge-green">Câblé</span></td></tr>
+          <tr><td><code>roles</code></td><td><code>frozenset[str]</code> (obligatoire)</td><td><code>ROLE_CHAT</code>, <code>ROLE_DISTILL</code>, <code>ROLE_STT</code>, <code>ROLE_TTS</code>, <code>ROLE_IMAGE_GEN</code>.</td><td><span class="badge badge-green">Câblé</span> (<code>image_gen</code> optionnelle via <code>.media</code> sur <code>ollama-client</code>/<code>openai-compat</code>)</td></tr>
+          <tr><td><code>models</code></td><td><code>dict[str, ModelSpec]</code> (obligatoire)</td><td>Catalogue des modèles techniques exposés.</td><td><span class="badge badge-green">Câblé</span></td></tr>
+          <tr><td><code>default_role_models</code></td><td><code>dict[str, str]</code> (obligatoire)</td><td>Mapping clés logiques (<code>MODEL_ATHENA</code>..<code>MODEL_HEPHAESTUS</code>) → clé de <code>models</code>.</td><td><span class="badge badge-green">Câblé</span></td></tr>
+          <tr><td><code>auth_schema</code></td><td><code>Optional[AuthSchemaSpec]</code> = <code>None</code></td><td>Schéma d'authentification (<code>provider_name</code> optionnel ; <code>None</code> ⇒ credentials toujours actifs).</td><td><span class="badge badge-green">Câblé</span></td></tr>
+          <tr><td><code>concurrency</code></td><td><code>ConcurrencySpec</code> = <code>parallel(4)</code></td><td>Mode d'exécution concurrente par <code>(user_id, engine_id)</code>.</td><td><span class="badge badge-orange">Câblé</span></td></tr>
+          <tr><td><code>resilience</code></td><td><code>ResilienceSpec</code></td><td>Retries, backoff, rotation credentials et miroirs.</td><td><span class="badge badge-green">Câblé</span> (via <code>EngineResilienceRunner</code>)</td></tr>
+          <tr><td><code>service_tiers</code></td><td><code>Optional[ServiceTierSpec]</code> = <code>None</code></td><td>Paliers de service et escalade automatique.</td><td><span class="badge badge-green">Câblé</span> (<code>PantheonBindingsTable.svelte</code>)</td></tr>
+          <tr><td><code>custom_options</code></td><td><code>tuple[OptionSpec, ...]</code> = <code>()</code></td><td>Options déclaratives scopées via <code>OptionSpec.scope</code> (<code>"engine"</code> sous <code>ENGINE_OPTIONS:&lt;engine_id&gt;</code>, <code>"model"</code> dans <code>pantheon[key].params</code>, dont <code>context_window</code> et max_output_tokens).</td><td><span class="badge badge-green">Câblé</span> (<code>SchemaOptionsForm.svelte</code>)</td></tr>
+          <tr><td><code>model_selection_mode</code></td><td><code>"static" | "dynamic_freeform"</code> = <code>"static"</code></td><td>Pilote le sélecteur UI (<code>&lt;select&gt;</code> ou combobox + <code>discover_models(role)</code>). En <code>dynamic_freeform</code> avec <code>default_role_models</code> (ex. <code>gemini-aistudio</code>), l'héritage suit <code>moteur &lt; admin &lt; user</code> (<code>per_user</code>) et <code>moteur &lt; admin</code> (<code>forced</code>) via placeholders UI sans copie forcée en DB, en préservant les modèles réels non-gabarit de <code>spec.models</code>.</td><td><span class="badge badge-green">Câblé</span> (<code>PantheonBindingsTable.svelte</code>)</td></tr>
+          <tr><td><code>uses_user_db</code></td><td><code>bool</code> = <code>False</code></td><td>Active <code>users/{uid}/engine-&lt;id&gt;.db</code> (<code>engine_kv</code>, <code>usage_ledger</code>).</td><td><span class="badge badge-green">Câblé</span></td></tr>
+          <tr><td><code>uses_session_db</code></td><td><code>bool</code> = <code>False</code></td><td>Active <code>users/{uid}/chats/{cid}/engine-&lt;id&gt;.db</code> (<code>*_continuity</code>).</td><td><span class="badge badge-green">Câblé</span></td></tr>
+          <tr><td><code>quota_mode</code></td><td><code>"windows_5h_weekly" | "usage_ledger" | "unmetered"</code> = <code>"unmetered"</code></td><td>Mode de suivi et de rendu du quota.</td><td><span class="badge badge-green">Câblé</span> (via <code>get_cached_quota_snapshot()</code> sur <code>BaseEngine</code> (<code>windows_5h_weekly</code> et <code>usage_ledger</code>) et <code>EngineQuotaPanel.svelte</code>)</td></tr>
+          <tr><td><code>continuity_part_keys</code></td><td><code>frozenset[str]</code> = <code>frozenset()</code></td><td>Clés propriétaires de continuité agrégées par <code>get_all_continuity_part_keys()</code>.</td><td><span class="badge badge-green">Câblé</span></td></tr>
+        </tbody>
+      </table>
+
+      <h4><code>ModelSpec</code>, <code>ThinkingSpec</code> &amp; <code>PricingSpec</code></h4>
+      <table>
+        <thead>
+          <tr><th>Champ</th><th>Type / Défaut</th><th>Rôle</th><th>Statut réel</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>id</code>, <code>label</code>, <code>roles</code></td><td>obligatoires</td><td>Identifiant API, libellé UI, rôles couverts.</td><td><span class="badge badge-green">Câblé</span></td></tr>
+          <tr><td><code>max_input_tokens</code></td><td><code>Optional[int]</code> = <code>None</code></td><td>Plafond d'entrée (jauge et compaction).</td><td><span class="badge badge-green">Câblé</span></td></tr>
+          <tr><td><code>max_output_tokens</code></td><td><code>Optional[int]</code> = <code>None</code></td><td>Plafond de sortie selon la hiérarchie UI &gt; ModelSpec moteur &gt; auto-détection models.dev (<code>None</code> en static = paramètre proscrit).</td><td><span class="badge badge-green">Câblé</span></td></tr>
+          <tr><td><code>default_utility_output_tokens</code></td><td><code>Optional[int]</code> = <code>8192</code></td><td>Plafond indicatif pour appels utilitaires.</td><td><span class="badge badge-purple">Non câblé</span></td></tr>
+          <tr><td><code>thinking</code></td><td><code>Optional[ThinkingSpec]</code> = <code>None</code></td><td><code>mode</code> (<code>levels|budget|effort</code>), <code>mapping</code> (clés <code>THINKING_LEVELS_ORDER</code> incluant <code>"none"</code> : séparation stricte hors clamp actif, plancher <code>CUT</code> actif, court-circuit <code>"none"</code> ; isolation <code>unsupported_efforts</code> sur <code>openai-compat</code> et omission propre sur <code>ollama-client</code> ; migration ascendante <code>"minimal" -&gt; "none"</code> côté routeur), <code>default_level = ""</code> (omet <code>thinkingConfig</code> si vide sans niveau explicite sur modèle libre ; validation stricte conservée sur modèles non-template ; détection <code>raw.get("thinking")</code> AI Studio et auto-dégradation HTTP 400 persistée en JSON <code>orjson</code> dans <code>engine_kv</code> sur <code>gemini-aistudio</code> / <code>gemini-vertex</code>), <code>streams_thoughts</code>.</td><td><span class="badge badge-orange">Câblé</span> (<code>default_thinking_level</code> admin appliqué dans <code>helpers.py</code>)</td></tr>
+          <tr><td><code>sampling_params</code></td><td><code>frozenset[str]</code> = <code>frozenset()</code></td><td>Paramètres d'échantillonnage déclarés.</td><td><span class="badge badge-purple">Non câblé</span></td></tr>
+          <tr><td><code>modalities</code></td><td><code>frozenset[str]</code> = <code>{"text"}</code></td><td>Modalités déclarées (<code>text</code>, <code>audio_out</code>, etc.).</td><td><span class="badge badge-green">Câblé</span> (exposé)</td></tr>
+          <tr><td><code>role_params</code></td><td><code>dict[str, Any]</code> = <code>{}</code></td><td>Paramètres libres par rôle (ex. voix TTS, <code>imageConfig</code>).</td><td><span class="badge badge-blue">Spécifique moteur</span></td></tr>
+          <tr><td><code>pricing</code></td><td><code>Optional[PricingSpec]</code> = <code>None</code></td><td>USD / 1M tokens (<code>input</code>, <code>cached</code>, <code>output</code> incluant raisonnement). <code>is_template: bool = False</code> (exposé dans <code>to_public_dict()</code>) identifie les gabarits de rôle exclus de la découverte, de la validation admin et des évaluations.</td><td><span class="badge badge-orange">Partiel / Piège</span> (override admin non appliqué dans <code>resolve_binding</code>)</td></tr>
+        </tbody>
+      </table>
+
+      <h4><code>AuthSchemaSpec</code>, <code>AuthFieldSpec</code>, <code>OptionSpec</code>, <code>ConcurrencySpec</code> &amp; <code>ResilienceSpec</code></h4>
+      <table>
+        <thead>
+          <tr><th>Champ</th><th>Défaut / Valeurs</th><th>Statut réel &amp; remarque</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>AuthSchemaSpec.mode</code></td><td><code>"secret_slots" | "pkce_ssh" | "endpoint_bearer"</code></td><td><span class="badge badge-green">Câblé</span> Façade pure <code>llm_auth.py</code> → <code>BaseEngine</code> ; rendu UI modulaire via <code>Settings/llm_auth/registry.ts</code> (<code>ENGINE_AUTH_OVERRIDES</code> + modes génériques, <code>provider_name</code> pour <code>pkce_ssh</code>). Lorsque <code>auth_schema.fields</code> est non vide, <code>PkceSshAuth.svelte</code> rend génériquement <code>SecretFieldsAuth.svelte</code> (<code>isGroupedMode</code> couvrant aussi <code>pkce_ssh</code>/<code>oauth2_pkce</code>) et désactive Connect tant que les champs <code>required</code> ne sont pas configurés (<code>oauth_fields_required</code>).</td></tr>
+          <tr><td><code>AuthFieldSpec.key</code></td><td>obligatoire</td><td><span class="badge badge-green">Câblé</span> <code>get_auth_status()</code> renvoie <code>fields[key] = {configured, masked}</code> ; <code>SecretFieldsAuth.svelte</code> gère le multi-champs et cible <code>?field_key=</code>.</td></tr>
+          <tr><td><code>AuthFieldSpec.label_i18n</code></td><td>obligatoire</td><td><span class="badge badge-green">Câblé</span> Clé plate <code>echo.engines.*</code> vérifiée sur les 6 langues par <code>test_ui_multi_engine.py</code>.</td></tr>
+          <tr><td><code>AuthFieldSpec.secret</code></td><td><code>True</code></td><td><span class="badge badge-green">Câblé</span> Masquage CSS côté UI.</td></tr>
+          <tr><td><code>AuthFieldSpec.required</code></td><td><code>True</code></td><td><span class="badge badge-purple">Câblé (UI)</span> Affiché (* / optionnel) et propagé (HTML <code>required</code>) dans <code>SecretFieldsAuth.svelte</code> ; revalider côté backend dans <code>validate_credentials()</code>.</td></tr>
+          <tr><td><code>AuthFieldSpec.pattern</code></td><td><code>None</code></td><td><span class="badge badge-orange">Partiel / Piège</span> Validé JS côté client ; revalider côté backend dans <code>validate_credentials()</code>.</td></tr>
+          <tr><td><code>OptionSpec</code> (<code>key</code>, <code>label_i18n</code>, <code>kind</code>, <code>default</code>, <code>choices</code>, <code>scope</code>, <code>roles</code>, <code>min_value</code>/<code>max_value</code>/<code>step</code>, <code>description_i18n</code>, <code>choice_labels</code>, <code>low_value_warning_*</code>)</td><td><code>kind</code> : <code>bool|enum|int|str</code></td><td><span class="badge badge-orange">Câblé</span> Rendu agnostique par <code>SchemaOptionsForm.svelte</code> selon <code>scope</code> et <code>roles</code> (sans hardcode d'option).</td></tr>
+          <tr><td><code>ConcurrencySpec.mode</code> / <code>max_inflight</code> / <code>min_spacing_ms</code></td><td><code>"parallel"</code> / <code>4</code> / <code>0</code></td><td><span class="badge badge-green">Câblé</span> <code>serial_pipe</code> = file FIFO triée par <code>(lane, seq)</code> avec espacement minimal.</td></tr>
+          <tr><td><code>ECHO_SERIAL_PIPE_STARVATION_SEC</code></td><td><code>30.0</code> (<code>echo_constants.py</code>)</td><td><span class="badge badge-green">Câblé</span> Promotion FIFO anti-famine en mode <code>serial_pipe</code> (<code>ConcurrencySpec.priority_lanes</code> supprimé).</td></tr>
+          <tr><td><code>ResilienceSpec</code></td><td><code>max_retries=3</code>, <code>base_delay_sec=3.0</code>, <code>multiplier=1.5</code>, <code>max_wait_sec=60.0</code>, <code>jitter=0.7..1.3</code>, <code>retryable={408,429,500,502,503,504}</code>, <code>switch_cred={401,403}</code>, <code>rotate_cred_on_429=False</code>, <code>mirror_urls=()</code>, <code>endpoint_lock_min=5</code></td><td><span class="badge badge-green">Câblé</span> Piloter via <code>EngineResilienceRunner</code> avec <code>is_committed</code> en streaming.</td></tr>
+        </tbody>
+      </table>
+
+      <h3>3. Contrats de méthodes du pilote (<code>BaseEngine</code>)</h3>
+      <ul>
+        <li><code>ROLE_CHAT</code> : <code>call(...)</code> et <code>stream(...)</code> retournant <code>dict</code> / <code>AsyncIterator[dict]</code> au format <code>candidates[0].content.parts</code>.</li>
+        <li><code>ROLE_DISTILL</code> : <code>call(...)</code> doit renvoyer <code>candidates[0].content.parts</code> (hors <code>thought=True</code>) pour <code>dispatch_distillation</code> (<code>helpers.py:219-225</code>).</li>
+        <li><code>ROLE_STT</code> : <code>transcribe_stt(audio_bytes, mime_type, prompt, user_id, ...)</code> → <code>str</code> (utiliser <code>register_memory_stream</code> / <code>release_memory_stream</code> en <code>try/finally</code>).</li>
+        <li><code>ROLE_TTS</code> : <code>list_tts_voices()</code> (normalisée et triée via <code>sort_tts_voices()</code>, féminines en premier) et <code>synthesize_tts(...)</code> → <code>AsyncIterator[bytes]</code> ou <code>TtsAudioStream</code> (<code>synthesize_tts_stream()</code> propageant <code>media_type</code>). Les capacités (<code>output_mime</code>, <code>voice_mode</code>, <code>speed</code>, <code>pitch</code>) sont déclarées dans <code>ModelSpec.tts: TtsCapabilitiesSpec</code> (hors <code>custom_options</code>) et exposées via <code>GET /echo/v1/audio/tts/capabilities</code> dans <em>Paramètres → Audio</em>.</li>
+        <li><code>ROLE_IMAGE_GEN</code> : <code>generate_image(...)</code> est absente de <code>BaseEngine</code> ; implémentée optionnellement via <code>.media</code> sur <code>ollama-client</code> et <code>openai-compat</code> (appelée par <code>getattr</code>).</li>
+        <li><strong>Validation, Auth &amp; erreurs</strong> : lever <code>FatalAPIError</code> sur HTTP 400 (stoppe <code>call_cascade</code>). Implémenter le contrat auth universel <code>BaseEngine</code> (<code>has_active_credentials</code>, <code>get_auth_status</code>, <code>validate_credentials -&gt; tuple[bool, str]</code>, <code>save_credentials</code>, <code>delete_credentials</code>, <code>start_auth_flow</code>, <code>cancel_auth_flow</code>, <code>get_cached_quota_snapshot</code>). Utiliser <code>EngineDbStore.unlock_endpoint_url()</code> pour l'Auto-Heal des verrous miroirs sur HTTP 200. Surcharger format_response_schema(schema) sur BaseEngine uniquement si le fournisseur impose son propre dialecte de schéma structuré (défaut : unwrap_response_schema(schema) en JSON Schema standard sans $ref/$defs ; ex. OpenAPI 3.0 majuscules Gemini, additionalProperties: false OpenAI-compat).</li>
+      </ul>
+
+      <h3>4. Exemples complets</h3>
+
+      <div class="code-header"><span>Exemple A — Moteur minimal TTS sans auth ni DB (my_tts/constants.py &amp; driver.py)</span></div>
+      <pre><code># 14-owui-libs/engines/my_tts/constants.py
+from ..specs import ROLE_TTS, ConcurrencySpec, EngineSpec, ModelSpec, ResilienceSpec
+from ..tts_specs import TtsCapabilitiesSpec, TtsRangeSpec, TtsVoiceSpec
+
+ENGINE_ID = "my-tts"
+MY_TTS_VOICES = (
+    TtsVoiceSpec("fr-default", "Claire", "fr-FR", "female", False),
+    TtsVoiceSpec("en-default", "Ava", "en-US", "female", True),
+)
+
+ENGINE_SPEC = EngineSpec(
+    engine_id=ENGINE_ID,
+    label="My TTS",
+    roles=frozenset({ROLE_TTS}),
+    models={
+        "my-tts-v1": ModelSpec(
+            id="my-tts-v1",
+            label="My TTS v1",
+            roles=frozenset({ROLE_TTS}),
+            modalities=frozenset({"text", "audio_out"}),
+            default_utility_output_tokens=None,
+            role_params={"default_voice": "en-default", "output_mime": "audio/mpeg"},
+            tts=TtsCapabilitiesSpec(
+                output_mime="audio/mpeg",
+                supports_voice=True,
+                voice_mode="enum",
+                default_voice="en-default",
+                speed=TtsRangeSpec(0.5, 2.0, 0.05, 1.0, "x"),
+                pitch=TtsRangeSpec(-50, 50, 1, -2, "Hz"),
+                supports_voice_refresh=True,
+                voice_cache_ttl_default_sec=21600,
+                voice_cache_ttl_choices_sec=(3600, 21600, 43200, 86400, 604800, 0),
+            ),
+        ),
+    },
+    default_role_models={"MODEL_PEITHO": "my-tts-v1"},
+    auth_schema=None,
+    concurrency=ConcurrencySpec(mode="parallel", max_inflight=4),
+    resilience=ResilienceSpec(max_retries=2, base_delay_sec=1.0, multiplier=1.5, max_wait_sec=10.0),
+    uses_user_db=False,
+    uses_session_db=False,
+    quota_mode="unmetered",
+)
+
+# 14-owui-libs/engines/my_tts/driver.py
+from typing import Any, AsyncIterator, Optional
+from ..base import BaseEngine
+from ..specs import EngineSpec
+from ..tts_specs import sort_tts_voices
+from .constants import ENGINE_SPEC, MY_TTS_VOICES
+
+class MyTtsEngine(BaseEngine):
+    def __init__(self, spec: EngineSpec = ENGINE_SPEC) -&gt; None:
+        super().__init__(spec)
+
+    async def list_tts_voices(self, *args: Any, **kwargs: Any) -&gt; list[dict[str, Any]]:
+        return sort_tts_voices(MY_TTS_VOICES)
+
+    async def synthesize_tts(
+        self, text: str, voice: Optional[str] = None, speed: float = 1.0, pitch: str = "0Hz"
+    ) -&gt; AsyncIterator[bytes]:
+        if not str(text or "").strip():
+            return
+        yield b""
+
+    async def get_quota_snapshot(self, *args: Any, **kwargs: Any) -&gt; dict[str, str]:
+        return {"quota_type": "UNMETERED"}
+
+# 14-owui-libs/engines/my_tts/__init__.py
+from .constants import ENGINE_ID, ENGINE_SPEC
+from .driver import MyTtsEngine
+ENGINE_CLASS = MyTtsEngine</code></pre>
+
+      <div class="code-header"><span>Exemple B — Squelette générique REST LLM (endpoint_bearer, usage_ledger, résilience)</span></div>
+      <pre><code># constants.py (extrait)
+ENGINE_SPEC = EngineSpec(
+    engine_id="custom-rest-llm",
+    label="Custom REST LLM",
+    roles=frozenset({ROLE_CHAT, ROLE_DISTILL}),
+    models={
+        "custom-large": ModelSpec(
+            id="custom-large", label="Custom Large", roles=frozenset({ROLE_CHAT, ROLE_DISTILL}),
+            max_input_tokens=128_000, max_output_tokens=16_384,
+            pricing=PricingSpec(input_per_1m_usd=2.0, cached_per_1m_usd=0.5, output_per_1m_usd=8.0),
+        ),
+    },
+    default_role_models={
+        "MODEL_ATHENA": "custom-large", "MODEL_PROMETHEUS": "custom-large",
+        "MODEL_APOLLO": "custom-large", "MODEL_ZEPHYR": "custom-large", "MODEL_DIONYSOS": "custom-large",
+    },
+    auth_schema=AuthSchemaSpec(
+        mode="endpoint_bearer",
+        fields=(AuthFieldSpec(key="api_key", label_i18n="echo.engines.custom_rest.api_key", secret=True),),
+    ),
+    concurrency=ConcurrencySpec(mode="serial_pipe", max_inflight=1, min_spacing_ms=100),
+    resilience=ResilienceSpec(max_retries=3, base_delay_sec=2.0, multiplier=1.5, max_wait_sec=30.0),
+    uses_user_db=True, uses_session_db=False, quota_mode="usage_ledger",
+)
+
+# auth.py (lecture chiffrée identity.db::engine_credentials)
+from echo_state_manager import EchoStateManager
+rec = EchoStateManager(user_id=user_id, db_root_dir=users_root).get_engine_credentials("custom-rest-llm")
+api_key = str((rec or {}).get("credentials", {}).get("api_key") or "").strip() if (rec and rec.get("enabled", True)) else ""
+
+# driver.py (motif call() / stream() résilient)
+runner = EngineResilienceRunner(resilience=self.spec.resilience, service_tiers=self.spec.service_tiers)
+async with self.scheduler.slot(user_id, self.spec, lane=lane):
+    while True:
+        try:
+            resp = await client.post(url, json=body, headers=headers, timeout=build_httpx_timeout(timeout))
+        except httpx.TimeoutException:
+            action, wait_sec = runner.decide_timeout(is_committed=committed)
+            if action == "abort":
+                raise
+            if wait_sec &gt; 0.0:
+                await asyncio.sleep(wait_sec)
+            continue
+        if resp.status_code == 200:
+            db.record_usage(user_id, model_spec.id, usage, model_spec.pricing)
+            return {"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}}]}
+        if resp.status_code == 400:
+            raise FatalAPIError(f"Erreur 400: {resp.text}")
+        action, wait_sec = runner.decide_http_error(resp.status_code, is_committed=committed)
+        if action == "abort":
+            resp.raise_for_status()
+        if wait_sec &gt; 0.0:
+            await asyncio.sleep(wait_sec)</code></pre>
+
+      <div class="code-header"><span>Exemple C — Codec concret OpenAI-compatible (/v1/chat/completions)</span></div>
+      <pre><code>def echo_payload_to_openai_body(model_spec, payload, *, stream=False, requested_thinking=None, thinking_policy=None, is_json=False):
+    messages = []
+    sys_parts = [str(p.get("text") or "") for p in ((payload.get("systemInstruction") or {}).get("parts") or []) if isinstance(p, dict) and p.get("text")]
+    if sys_parts:
+        messages.append({"role": "system", "content": "\n".join(sys_parts)})
+    for turn in (payload.get("contents") or []):
+        role = "assistant" if turn.get("role") == "model" else "user"
+        text_chunks, tool_calls = [], []
+        for part in (turn.get("parts") or []):
+            if not isinstance(part, dict) or part.get("thought"):
+                continue
+            if "text" in part:
+                text_chunks.append(str(part["text"]))
+            elif "functionCall" in part:
+                fc = part["functionCall"]
+                tool_calls.append({"id": fc.get("id") or fc.get("name", "call"), "type": "function",
+                                   "function": {"name": fc["name"], "arguments": orjson.dumps(fc.get("args") or {}).decode("utf-8")}})
+            elif "functionResponse" in part:
+                fr = part["functionResponse"]
+                messages.append({"role": "tool", "tool_call_id": fr.get("id") or fr.get("name", "call"),
+                                 "content": orjson.dumps(fr.get("response") or {}).decode("utf-8")})
+        if text_chunks or tool_calls:
+            msg = {"role": role, "content": "\n".join(text_chunks) if text_chunks else None}
+            if tool_calls:
+                msg["tool_calls"] = tool_calls
+            messages.append(msg)
+    body = {"model": model_spec.id, "messages": messages, "stream": stream}
+    if model_spec.max_output_tokens is not None:
+        body["max_completion_tokens"] = model_spec.max_output_tokens
+    if stream:
+        body["stream_options"] = {"include_usage": True}
+    if is_json:
+        body["response_format"] = {"type": "json_object"}
+    if model_spec.thinking is not None:
+        body["reasoning_effort"] = model_spec.thinking.resolve(requested_level=requested_thinking, policy=thinking_policy)
+    return body
+
+def openai_response_to_echo(raw):
+    choices = raw.get("choices") or []
+    msg = (choices[0].get("message") or {}) if choices else {}
+    parts = ([{"text": str(msg["content"])}] if msg.get("content") else [])
+    for tc in (msg.get("tool_calls") or []):
+        fn = tc.get("function") or {}
+        raw_args = fn.get("arguments") or "{}"
+        parsed = orjson.loads(raw_args) if isinstance(raw_args, str) else raw_args
+        parts.append({"functionCall": {"id": tc.get("id"), "name": fn.get("name", ""), "args": parsed}})
+    u = raw.get("usage") or {}
+    cached = int((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+    reasoning = int((u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0)
+    usage = UsageReport(
+        uncached_input=max(0, int(u.get("prompt_tokens") or 0) - cached),
+        cached_input=cached,
+        output_text=max(0, int(u.get("completion_tokens") or 0) - reasoning),
+        output_reasoning=reasoning,
+    )
+    return {"candidates": [{"content": {"role": "model", "parts": parts}}], "usageMetadata": usage.to_legacy_gemini_usage()}, usage</code></pre>
+
+      <h3>5. Locales, audits figés &amp; validation</h3>
+      <ul>
+        <li><strong>Clés i18n plates (6 langues)</strong> : ajouter chaque <code>label_i18n</code> dans <code>14-owui-libs/locales/{fr,en,es,de,it,pt}.json</code> (ex. <code>"echo.engines.openai_compat.api_key"</code>).</li>
+        <li><strong>Garde-fous à mettre à jour lors d'un ajout réel</strong> : <code>ci/audit_kiss_ssot.py</code> (liste exacte des 6 IDs : <code>gemini-aistudio</code>, <code>gemini-codeassist</code>, <code>gemini-vertex</code>, <code>microsoft-edgetts</code>, <code>ollama-client</code>, <code>openai-compat</code> + bloc AST d'isolation) et <code>ci/no_regress_tests/test_engines_abstraction.py</code> (<code>expected_ids</code>).</li>
+        <li><strong>Options scopées &amp; moteurs dynamiques (<code>gemini-vertex</code>, <code>ollama-client</code>, <code>openai-compat</code>)</strong> : les options par moteur sont persistées sous <code>ENGINE_OPTIONS:&lt;engine_id&gt;</code> (rétrocompatibilité <code>CHAT_ENGINE.options</code>) avec plafonnement utilisateur <code>context_window</code> (<code>0</code> = auto, plancher <code>8192</code>) et <code>max_output_tokens</code> (<code>0</code> = auto, plancher <code>256</code>, <code>output_detected_is_authoritative</code>) via <code>BaseEngine.resolve_effective_model_spec()</code> et concurrence dynamique <code>concurrency_override</code> sur <code>EngineScheduler.slot()</code>. Les moteurs <code>gemini-vertex</code> (<code>pkce_ssh</code>), <code>ollama-client</code> et <code>openai-compat</code> (<code>endpoint_bearer</code>, mode <code>dynamic_freeform</code>, <code>max_instances = 10</code>) découvrent leurs modèles via <code>discover_models(role)</code> retournant des <code>ModelSpec</code> complets, héritent du gabarit de rôle pour <code>thinking_level</code> dans <code>PantheonBindingsTable.svelte</code>, et <code>ollama-client</code> conserve son cache <code>/api/show</code> dans <code>engine_kv["model_meta:&lt;tag&gt;"]</code> avec dégradation unique <code>think</code> sur HTTP 400 et émission opt-in de <code>options.num_ctx</code>. La création, le renommage et la suppression d'instances dérivées (<code>&lt;base_id&gt;-2..10</code>) s'effectuent via <code>/echo/v1/admin/models/engines/...</code> et <code>/echo/v1/llm-auth/engines/...</code> avec bases isolées <code>engine-&lt;instance_id&gt;.db</code> et contrôles UI agnostiques dans <code>EngineCard.svelte</code> (renommage inline <code>maxlength="48"</code>, confirmation <code>ConfirmDialog</code>).</li>
+        <li><strong>Commandes de validation en <code>.venv</code></strong> : <code>audit_kiss_ssot.py</code>, <code>test_engines_abstraction.py</code>, <code>test_ui_multi_engine.py</code>, <code>test_i18n_parity.py</code>, test_engine_multi_instances.py et test_engine_multi_instances_routers.py.</li>
+      </ul>
+
+      <div class="warning-box">
+        <h4>Points d'attention &amp; migrations</h4>
+        <p>
+          Le budget strict de complexité est <code>MAX_LOC_ENGINE_FILE = 550</code> lignes par fichier dans
+          <code>14-owui-libs/engines/</code>. En Schéma SQLite v5, les migrations idempotentes
+          <code>14-owui-libs/migrations/012_canonicalize_engine_credentials.py</code> et 013_drop_legacy_auth_data.py canonisent les secrets AEAD dans
+          <code>identity.db::engine_credentials</code>, suppriment définitivement la table
+          <code>auth_data</code> et éliminent <code>oauth_refresh_token</code> d'<code>engine_kv</code>. L'existence d'echo_auth.py, tout import echo_auth, toute référence exécutable à auth_data et tout littéral secret synthétique (AIza..., GOCSPX-..., ya29....) sont interdits et bloqués par ci/audit_kiss_ssot.py. Enfin, <code>engines/__init__.py</code> résout
+          <code>default_chat_engine</code> puis privilégie <code>gemini-codeassist</code> lorsqu'aucun moteur chat n'est choisi.
+        </p>
+      </div>
+    </details>
+
+    <div class="transition-text">
+      <a href="21_mentions_legales.html">&larr; 21. Mentions Légales &amp; CGU</a> | <a href="23_registre_risques.html">23. Registre des Risques (AI Act) &rarr;</a>
+    </div>
+
+    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+  <script type="module">import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs'; mermaid.initialize({ startOnLoad: true, theme: 'dark' });</script>
+</body>
+
+</html>

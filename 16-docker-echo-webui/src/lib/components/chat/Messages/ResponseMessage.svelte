@@ -33,7 +33,7 @@
     user,
     visibleControls,
   } from "$lib/stores";
-  import { synthesizeOpenAISpeech } from "$lib/apis/audio";
+  import { buildTtsRequestOptions, synthesizeOpenAISpeech } from "$lib/apis/audio";
   import { imageGenerations } from "$lib/apis/images";
   import {
     copyToClipboard as _copyToClipboard,
@@ -347,8 +347,9 @@
         }
       }, 100);
     } else {
+      const ttsReq = buildTtsRequestOptions($settings, $config, model);
       $audioQueue.setId(`${message.id}`);
-      $audioQueue.setPlaybackRate($settings.audio?.tts?.playbackRate ?? 1);
+      $audioQueue.setPlaybackRate(ttsReq.clientPlaybackRate);
       let synthesizing = true;
       $audioQueue.onStopped = ({ event }) => {
         if (event === "empty-queue" && synthesizing) return;
@@ -375,12 +376,11 @@
         return;
       }
 
-      const voiceId = getVoiceId();
       console.debug(
         "Prepared message content for TTS",
         messageContentParts,
         "voice:",
-        voiceId,
+        ttsReq.voiceId,
       );
 
       for (const [, sentence] of messageContentParts.entries()) {
@@ -389,8 +389,10 @@
 
         const res = await synthesizeOpenAISpeech(
           localStorage.token,
-          voiceId,
+          ttsReq.voiceId,
           sentence,
+          undefined,
+          ttsReq.serverOptions,
         ).catch((error) => {
           console.error(error);
           toast.error(`${error}`);

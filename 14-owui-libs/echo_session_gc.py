@@ -3,18 +3,19 @@
 """
 title: ECHO Session GC
 author: ECHO Framework
-version: 6.40.1.1
+version: 6.65.4.1
 description: Purge des branches mortes, filtrage RAG par branche active et provenance des productions (stdlib-only).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.65.4.1: Ajout de purge_expired_side_chats_in_conn (TTL side_chat_threads/side_meta:*/thread_continuity) appelée dans gc_session_db avant le retour anticipé dead.is_empty.
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.40.1.1: Purge transactionnelle de standalone_tasks dans purge_dead_set et nettoyage best-effort de chat.tasks dans gc_session_db.
 # 6.35.5.1: Priorité SSoT chat_message et tolérance chat.chat NULL/squelette dans load_owui_live_message_ids et load_owui_live_parent_map.
 # 6.21.12.1: Élagage des bornes context_checkpoint via prune_checkpoint_payload(dead_msg_ids) sous SAVEPOINT echo_purge_dead dans purge_dead_set.
-# 6.18.23.1: Ajout de load_owui_live_parent_map et sync_shadow_parent_ids dans gc_session_db pour resynchroniser les parent_id lors des re-parentages Open WebUI.
-# 5.237.20.2: Auto-migration ensure_db en amont de gc_session_db (hors dry_run) pour la maintenance nocturne admin-manager.
 
 import argparse
+from contextlib import closing
 from dataclasses import dataclass
 import json
 import os
@@ -30,12 +31,15 @@ from echo_constants import (
     COLLECTION_SESSION_RAG,
     ECHO_GC_GRACE_PERIOD_SEC,
     ECHO_QDRANT_URL,
+    ECHO_SIDE_CHAT_TTL_SEC,
     ECHO_USERS_ROOT,
     SESSION_RAG_CONVERSATION_SOURCE_ID,
+    SIDE_CHAT_META_PREFIX,
     prune_checkpoint_payload,
 )
 from echo_db_schema import (
     DB_KIND_SESSION,
+    ENGINE_DB_FILENAME_RE,
     EchoDbMissingError,
     EchoDbOutdatedError,
     ensure_db,
@@ -52,6 +56,7 @@ __all__ = [
     "DeadSet",
     "compute_dead_set",
     "purge_dead_set",
+    "purge_expired_side_chats_in_conn",
     "sync_shadow_parent_ids",
     "gc_session_db",
     "gc_all",
@@ -223,6 +228,19 @@ class DeadSet:
         return not (self.message_ids or self.cumuls or self.call_ids or self.rag_seeds)
 
 
+def _resolve_calls_table(session_conn: sqlite3.Connection) -> Optional[str]:
+    """Retourne la table d'appels d'outils active ('tool_calls' en v4, sinon repli 'call_bridge')."""
+    tbls = {
+        r[0]
+        for r in session_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+    if "tool_calls" in tbls:
+        return "tool_calls"
+    if "call_bridge" in tbls:
+        return "call_bridge"
+    return None
+
+
 def compute_dead_set(
     session_conn: sqlite3.Connection,
     live_ids: Set[str],
@@ -234,12 +252,13 @@ def compute_dead_set(
     1. Identification des messages morts : tout message_id absent de live_ids dont l'horodatage
        maximal est strictement inférieur à grace_ts (protégeant les créations récentes en vol).
        Les messages présents dans live_ids ou sous délai de grâce forment protected_msg_ids.
-    2. Résolution directe par message_id : les tables de session (message_shadows, call_bridge,
+    2. Résolution directe par message_id : les tables de session (message_shadows, tool_calls / call_bridge,
        rag_index_state) sont directement rattachées aux identifiants de messages sans index de suture.
     3. Isolement des appels d'outils (call_ids) : un call_id n'est mort que s'il est rattaché
        exclusivement à des messages morts et absent des messages protégés.
     4. Extraction des graines RAG pour invalidation vectorielle dans Qdrant.
     """
+    calls_tbl = _resolve_calls_table(session_conn)
     max_ts: Dict[str, float] = {}
 
     def _collect_ts(query: str) -> None:
@@ -254,7 +273,8 @@ def compute_dead_set(
             pass
 
     _collect_ts("SELECT message_id, updated_at FROM message_shadows WHERE message_id IS NOT NULL")
-    _collect_ts("SELECT message_id, timestamp FROM call_bridge WHERE message_id IS NOT NULL")
+    if calls_tbl is not None:
+        _collect_ts(f"SELECT message_id, timestamp FROM {calls_tbl} WHERE message_id IS NOT NULL")
     _collect_ts("SELECT message_id, embedded_at FROM rag_index_state WHERE message_id IS NOT NULL")
 
     dead_message_ids: Set[str] = set()
@@ -275,18 +295,19 @@ def compute_dead_set(
     dead_calls: Set[str] = set()
     live_calls: Set[str] = set()
 
-    try:
-        cb_rows = session_conn.execute("SELECT call_id, message_id FROM call_bridge").fetchall()
-        for cid, mid in cb_rows:
-            if not cid:
-                continue
-            s_mid = str(mid) if mid else None
-            if s_mid in dead_message_ids:
-                dead_calls.add(str(cid))
-            elif s_mid in protected_msg_ids:
-                live_calls.add(str(cid))
-    except Exception:
-        pass
+    if calls_tbl is not None:
+        try:
+            cb_rows = session_conn.execute(f"SELECT call_id, message_id FROM {calls_tbl}").fetchall()
+            for cid, mid in cb_rows:
+                if not cid:
+                    continue
+                s_mid = str(mid) if mid else None
+                if s_mid in dead_message_ids:
+                    dead_calls.add(str(cid))
+                elif s_mid in protected_msg_ids:
+                    live_calls.add(str(cid))
+        except Exception:
+            pass
 
     try:
         ms_rows = session_conn.execute(
@@ -344,6 +365,212 @@ def _chunked_delete(
     return deleted
 
 
+def _chunked_count(
+    conn: sqlite3.Connection,
+    table: str,
+    column: str,
+    values: Set[str],
+    batch_size: int = 500,
+) -> int:
+    if not values:
+        return 0
+    val_list = list(values)
+    total = 0
+    for i in range(0, len(val_list), batch_size):
+        chunk = val_list[i:i + batch_size]
+        placeholders = ", ".join("?" for _ in chunk)
+        row = conn.execute(f'SELECT COUNT(*) FROM "{table}" WHERE "{column}" IN ({placeholders})', chunk).fetchone()
+        total += int(row[0] or 0) if row else 0
+    return total
+
+
+def purge_dead_engine_continuity(
+    session_dir: str,
+    dead: DeadSet,
+    dry_run: bool = False,
+) -> int:
+    """Purge les entrées orphelines turn_continuity / call_continuity dans les engine-*.db de session."""
+    if (not dead.message_ids and not dead.call_ids) or not os.path.isdir(session_dir):
+        return 0
+
+    total_purged = 0
+    for entry in sorted(os.listdir(session_dir)):
+        if not ENGINE_DB_FILENAME_RE.fullmatch(entry):
+            continue
+        edb_path = os.path.join(session_dir, entry)
+        if not os.path.isfile(edb_path):
+            continue
+        with closing(open_db(edb_path, readonly=dry_run, require_version=False, timeout=2.0)) as econn:
+            etbls = {
+                r[0]
+                for r in econn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if dry_run:
+                if "turn_continuity" in etbls:
+                    total_purged += _chunked_count(econn, "turn_continuity", "message_id", dead.message_ids)
+                if "call_continuity" in etbls:
+                    matched_calls: Set[str] = set()
+                    val_c = list(dead.call_ids)
+                    for i in range(0, len(val_c), 500):
+                        chunk = val_c[i:i + 500]
+                        ph = ", ".join("?" for _ in chunk)
+                        for (cid,) in econn.execute(
+                            f"SELECT call_id FROM call_continuity WHERE call_id IN ({ph})", chunk
+                        ).fetchall():
+                            if cid is not None:
+                                matched_calls.add(str(cid))
+                    val_m = list(dead.message_ids)
+                    for i in range(0, len(val_m), 500):
+                        chunk = val_m[i:i + 500]
+                        ph = ", ".join("?" for _ in chunk)
+                        for (cid,) in econn.execute(
+                            f"SELECT call_id FROM call_continuity WHERE message_id IN ({ph})", chunk
+                        ).fetchall():
+                            if cid is not None:
+                                matched_calls.add(str(cid))
+                    total_purged += len(matched_calls)
+            else:
+                econn.execute("SAVEPOINT echo_purge_engine_cont")
+                try:
+                    if "turn_continuity" in etbls:
+                        total_purged += _chunked_delete(econn, "turn_continuity", "message_id", dead.message_ids)
+                    if "call_continuity" in etbls:
+                        total_purged += _chunked_delete(econn, "call_continuity", "call_id", dead.call_ids)
+                        total_purged += _chunked_delete(econn, "call_continuity", "message_id", dead.message_ids)
+                    econn.execute("RELEASE SAVEPOINT echo_purge_engine_cont")
+                    if not econn.in_transaction:
+                        econn.commit()
+                except Exception:
+                    try:
+                        econn.execute("ROLLBACK TO SAVEPOINT echo_purge_engine_cont")
+                        econn.execute("RELEASE SAVEPOINT echo_purge_engine_cont")
+                    except Exception:
+                        pass
+                    raise
+    return total_purged
+
+
+def purge_expired_side_chats_in_conn(
+    conn: sqlite3.Connection,
+    session_dir: str,
+    *,
+    ttl_sec: int = ECHO_SIDE_CHAT_TTL_SEC,
+    now_ts: Optional[int] = None,
+    dry_run: bool = False,
+) -> Dict[str, int]:
+    """Purge les Side-Chats expirés (TTL) dans session.db et engine-*.db."""
+    has_tbl = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='side_chat_threads'"
+    ).fetchone()
+    if has_tbl is None:
+        return {"side_chat_threads": 0, "side_chat_engine_continuity": 0}
+
+    ref_ts = int(now_ts if now_ts is not None else time.time())
+    cutoff = ref_ts - int(ttl_sec)
+    side_latest: Dict[str, int] = {}
+
+    for sid, max_ts in conn.execute(
+        "SELECT side_id, MAX(updated_at) FROM side_chat_threads GROUP BY side_id"
+    ).fetchall():
+        if sid is not None:
+            sid_s = str(sid)
+            side_latest[sid_s] = max(side_latest.get(sid_s, 0), int(max_ts or 0))
+
+    meta_rows = conn.execute(
+        "SELECT key, value, updated_at FROM echo_settings WHERE key LIKE ?",
+        (f"{SIDE_CHAT_META_PREFIX}%",),
+    ).fetchall()
+    prefix_len = len(SIDE_CHAT_META_PREFIX)
+    for key, val, row_ts in meta_rows:
+        sid_s = str(key)[prefix_len:]
+        if not sid_s:
+            continue
+        meta_ts = int(row_ts or 0)
+        if val:
+            try:
+                parsed = json.loads(val)
+                if isinstance(parsed, dict) and parsed.get("updated_at") is not None:
+                    meta_ts = max(meta_ts, int(parsed.get("updated_at") or 0))
+            except Exception:
+                pass
+        side_latest[sid_s] = max(side_latest.get(sid_s, 0), meta_ts)
+
+    expired_ids = [sid for sid, ts in side_latest.items() if ts < cutoff]
+    if not expired_ids:
+        return {"side_chat_threads": 0, "side_chat_engine_continuity": 0}
+
+    meta_keys = [f"{SIDE_CHAT_META_PREFIX}{sid}" for sid in expired_ids]
+
+    if dry_run:
+        rows_to_delete = _chunked_count(conn, "side_chat_threads", "side_id", expired_ids)
+        rows_to_delete += _chunked_count(conn, "echo_settings", "key", meta_keys)
+        engine_rows = 0
+        if session_dir and os.path.isdir(session_dir):
+            for entry in sorted(os.listdir(session_dir)):
+                if not ENGINE_DB_FILENAME_RE.fullmatch(entry):
+                    continue
+                edb_path = os.path.join(session_dir, entry)
+                if not os.path.isfile(edb_path):
+                    continue
+                with closing(open_db(edb_path, readonly=True, require_version=False, timeout=2.0)) as econn:
+                    has_tc = econn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_continuity'"
+                    ).fetchone()
+                    if has_tc is not None:
+                        engine_rows += _chunked_count(econn, "thread_continuity", "sub_sid", expired_ids)
+        return {
+            "side_chat_threads": rows_to_delete,
+            "side_chat_engine_continuity": engine_rows,
+        }
+
+    deleted_rows = 0
+    conn.execute("SAVEPOINT echo_purge_side_chats")
+    try:
+        deleted_rows += _chunked_delete(conn, "side_chat_threads", "side_id", expired_ids)
+        deleted_rows += _chunked_delete(conn, "echo_settings", "key", meta_keys)
+        conn.execute("RELEASE SAVEPOINT echo_purge_side_chats")
+        if not conn.in_transaction:
+            conn.commit()
+    except Exception:
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT echo_purge_side_chats")
+            conn.execute("RELEASE SAVEPOINT echo_purge_side_chats")
+        except Exception:
+            pass
+        raise
+
+    engine_deleted = 0
+    if session_dir and os.path.isdir(session_dir):
+        for entry in sorted(os.listdir(session_dir)):
+            if not ENGINE_DB_FILENAME_RE.fullmatch(entry):
+                continue
+            edb_path = os.path.join(session_dir, entry)
+            if not os.path.isfile(edb_path):
+                continue
+            with closing(open_db(edb_path, readonly=False, require_version=False, timeout=2.0)) as econn:
+                has_tc = econn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_continuity'"
+                ).fetchone()
+                if has_tc is None:
+                    continue
+                econn.isolation_level = None
+                econn.execute("BEGIN IMMEDIATE")
+                try:
+                    engine_deleted += _chunked_delete(econn, "thread_continuity", "sub_sid", expired_ids)
+                    econn.execute("COMMIT")
+                except Exception:
+                    try:
+                        econn.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                    raise
+
+    return {
+        "side_chat_threads": deleted_rows,
+        "side_chat_engine_continuity": engine_deleted,
+    }
+
+
 def purge_dead_set(
     session_conn: sqlite3.Connection,
     dead: DeadSet,
@@ -354,23 +581,28 @@ def purge_dead_set(
     L'utilisation de SAVEPOINT echo_purge_dead garantit une compatibilité totale qu'une transaction
     externe soit déjà active (ex: lors du clonage de session sync_cloned_session) ou non.
     """
-    counts = {
+    counts: Dict[str, int] = {
         "message_shadows": 0,
         "rag_index_state": 0,
-        "call_bridge": 0,
+        "tool_calls": 0,
         "standalone_tasks": 0,
     }
     if dead.is_empty:
         return counts
 
+    calls_tbl = _resolve_calls_table(session_conn)
     session_conn.execute("SAVEPOINT echo_purge_dead")
     try:
         counts["message_shadows"] = _chunked_delete(session_conn, "message_shadows", "message_id", dead.message_ids)
         counts["rag_index_state"] = _chunked_delete(session_conn, "rag_index_state", "message_id", dead.message_ids)
 
-        cb_del_calls = _chunked_delete(session_conn, "call_bridge", "call_id", dead.call_ids)
-        cb_del_msgs = _chunked_delete(session_conn, "call_bridge", "message_id", dead.message_ids)
-        counts["call_bridge"] = cb_del_calls + cb_del_msgs
+        if calls_tbl is not None:
+            cb_del_calls = _chunked_delete(session_conn, calls_tbl, "call_id", dead.call_ids)
+            cb_del_msgs = _chunked_delete(session_conn, calls_tbl, "message_id", dead.message_ids)
+            calls_total = cb_del_calls + cb_del_msgs
+            counts["tool_calls"] = calls_total
+            if calls_tbl == "call_bridge":
+                counts["call_bridge"] = calls_total
 
         ckpt_cur = session_conn.execute(
             "SELECT value FROM echo_settings WHERE key = 'context_checkpoint'"
@@ -524,13 +756,25 @@ def gc_session_db(
         live_parent_map = load_owui_live_parent_map(webui_conn, chat_id)
         parents_synced = sync_shadow_parent_ids(conn, live_parent_map, dry_run=dry_run)
 
+        session_dir = os.path.dirname(os.path.abspath(session_db_path))
+        side_counts = purge_expired_side_chats_in_conn(conn, session_dir, dry_run=dry_run)
+
         dead = compute_dead_set(conn, live_ids, grace_ts)
         if dead.is_empty:
+            if sum(side_counts.values()) == 0:
+                return {
+                    "chat_id": chat_id,
+                    "status": "nothing",
+                    "counts": {},
+                    "rows_deleted": 0,
+                    "parents_synced": parents_synced,
+                    "rag_seeds": [],
+                }
             return {
                 "chat_id": chat_id,
-                "status": "nothing",
-                "counts": {},
-                "rows_deleted": 0,
+                "status": "purged",
+                "counts": side_counts,
+                "rows_deleted": sum(side_counts.values()),
                 "parents_synced": parents_synced,
                 "rag_seeds": [],
             }
@@ -548,6 +792,11 @@ def gc_session_db(
                 exec_plan_dead = False
 
         counts = purge_dead_set(conn, dead, dry_run=dry_run)
+        engine_purged = purge_dead_engine_continuity(
+            session_dir, dead, dry_run=dry_run
+        )
+        counts["engine_continuity"] = engine_purged
+        counts.update(side_counts)
         if not dry_run and (counts.get("standalone_tasks") or exec_plan_dead):
             _clear_webui_chat_tasks_best_effort(webui_conn, chat_id)
         return {

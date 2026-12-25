@@ -4,20 +4,23 @@
 """
 title: ECHO Build Environment Domain Filter
 author: Wilfried BARNAVON
-version: 6.24.6.1
-description: Crée l'arborescence complète (fichiers, rag, codex, etc.) et applique le schéma déclaratif SQLite v3 idempotent (identity.db, session.db) en priorité 0.
+version: 6.63.3.2
+description: Crée l'arborescence complète (fichiers, rag, codex, etc.) et applique le schéma déclaratif SQLite v4 idempotent (identity.db, session.db) en priorité 0.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.63.3.2: Support des instances dérivées multi-instances dans l'environnement et la résolution de binding.
+# 6.61.3.1: Option 2 — set_session_engine_id conditionné à not is_admin_pantheon_explicit().
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.24.6.1: Factorisation de l'initialisation des domaines et schémas SQLite via echo_terminals.ensure_echo_session_environment.
 # 6.18.23.1: Alignement sur le schéma déclaratif SQLite v3 idempotent en priorité 0 et sécurisation OSError de chmod 0o711 sur les domaines files.
-# 5.235.5.1: Application du schéma déclaratif SQLite v1 (identity.db et session.db) en priorité 0 via ensure_db et attente du clone.
-# 5.232.5.1: Création des sous-dossiers pour l'ensemble des workspaces ECHO_CODEX_WORKSPACES et initialisation Git sur les workspaces versionnés (main, plans, generated).
-# 5.226.18.0: Alignement sur le versioning global ECHO.
 from typing import Optional, Any
 from pydantic import BaseModel, Field
 from echo_paths import wait_for_chat_clone
+from echo_state_manager import EchoStateManager
 from echo_terminals import ensure_echo_session_environment
+from engines import discover_engines, is_known_engine_id
+from engines.helpers import is_admin_pantheon_explicit
 
 
 class Filter:
@@ -54,4 +57,18 @@ class Filter:
                 pass
 
         ensure_echo_session_environment(user_id, chat_id)
+        if chat_id and chat_id not in ("_new", "stateless_bypass"):
+            req_engine_id = (
+                (__metadata__ or {}).get("echo_engine_id")
+                or ((body.get("metadata") or {}).get("echo_engine_id") if isinstance(body.get("metadata"), dict) else None)
+                or body.get("echo_engine_id")
+            )
+            if isinstance(req_engine_id, str) and req_engine_id.strip():
+                eid = req_engine_id.strip()
+                try:
+                    # Mode Panthéon v2 : pas de scellement inter-tours (chaque palier résout son moteur).
+                    if is_known_engine_id(eid, discover_engines()) and not is_admin_pantheon_explicit():
+                        EchoStateManager(user_id, chat_id).set_session_engine_id(eid, only_if_unset=True)
+                except Exception:
+                    pass
         return body

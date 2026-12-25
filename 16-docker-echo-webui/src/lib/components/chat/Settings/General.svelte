@@ -3,7 +3,9 @@
 	import { getLanguages, changeLanguage } from '$lib/i18n';
 	const dispatch = createEventDispatcher();
 
-	import { config, theme } from '$lib/stores';
+	import { config, settings, theme } from '$lib/stores';
+	import { echoPricingRates, loadEchoPricingRates } from '$lib/stores/echo';
+	import { CURRENCY_SYMBOLS, SUPPORTED_CURRENCIES } from '$lib/utils/echo/currency';
 	import { setTheme } from '$lib/utils/theme';
 
 	const i18n: any = getContext('i18n');
@@ -21,10 +23,11 @@
 
 	let languages: Awaited<ReturnType<typeof getLanguages>> = [];
 	let lang = $i18n.language;
+	let selectedCurrency = '';
 
 	const saveHandler = async () => {
 		try {
-			await saveSettings({});
+			await saveSettings({ echoCurrency: selectedCurrency });
 			dispatch('save');
 		} catch {
 			// The settings modal displays the save error; do not report success.
@@ -32,6 +35,8 @@
 	};
 
 	onMount(async () => {
+		selectedCurrency = $settings?.echoCurrency ?? '';
+		void loadEchoPricingRates();
 		languages = await getLanguages();
 
 		if (!$config?.features?.enable_easter_eggs) {
@@ -84,6 +89,28 @@
 				>
 					{#each languages as language}
 						<option value={language['code']}>{language['title']}</option>
+					{/each}
+				</SettingsSelect>
+			</UserSettingRow>
+
+			<UserSettingRow
+				label={$i18n.t('echo.settings.currency_label')}
+				description={$i18n.t('echo.settings.currency_description')}
+			>
+				<SettingsSelect
+					bind:value={selectedCurrency}
+					ariaLabel={$i18n.t('echo.settings.currency_label')}
+					placeholder={$i18n.t('echo.settings.currency_server_default', {
+						currency: $echoPricingRates?.default_currency ?? 'USD'
+					})}
+				>
+					<option value="">
+						{$i18n.t('echo.settings.currency_server_default', {
+							currency: $echoPricingRates?.default_currency ?? 'USD'
+						})}
+					</option>
+					{#each SUPPORTED_CURRENCIES as cur}
+						<option value={cur}>{cur} ({CURRENCY_SYMBOLS[cur]})</option>
 					{/each}
 				</SettingsSelect>
 			</UserSettingRow>

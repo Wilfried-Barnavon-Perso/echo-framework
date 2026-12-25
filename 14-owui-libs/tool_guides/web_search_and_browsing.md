@@ -1,11 +1,19 @@
 ---
 domain_id: web_search_and_browsing
-version: 6.46.2.1
-updated_at: 2026-12-14
+version: 6.55.7.1
+updated_at: 2026-12-21
 name: Recherche Web Souveraine, Navigateur Autonome & Géolocalisation Maps
 description: Escalade de recherche Web (Réponses instantanées, Méta-moteur de recherche, Deep Research), navigation interactive via le Navigateur Autonome et ancrage cartographique Maps.
-tools: [search_instant_answer, search_web, delegate_deep_research, delegate_web_browsing, analyze_web_page, archive_web_page, web_browse_reset, get_browser_frames_history, retain_browser_frame, open_browser_ui, search_maps]
+tools: [search_instant_answer, search_web, delegate_deep_research, delegate_web_browsing, analyze_web_page, archive_web_page, web_browse_reset, get_browser_frames_history, retain_browser_frame, open_browser_ui, search_show_maps]
 keywords: [web, search, recherche, searxng, engines, moteurs, browser, navigateur, browserview, browserviews, capture, screenshot, frame, clip, mp4, http_status, url, page, maps, map, carte, geolocation, géolocalisation, deep_research, sub_sid, cohort_id, allowed_tools, news, actualité, science, scholar, arxiv, pubmed, openalex, cve, nvd, huggingface, cinema, cinéma, movies, imdb, senscritique, weather, météo, books, livres, annas]
+quickstarts:
+  delegate_web_browsing: delegate_web_browsing(task_objective, start_url=None, ...) — navigation Playwright interactive.
+  archive_web_page: archive_web_page(url) — indexe la page en RAG de session.
+  web_browse_reset: web_browse_reset() — réinitialise la session Playwright.
+  get_browser_frames_history: get_browser_frames_history(depth=10) — liste les captures de navigation.
+  retain_browser_frame: retain_browser_frame(file_id, retain=True) — épingle ou libère une capture.
+  open_browser_ui: open_browser_ui(frame_index=None) — ouvre l'onglet Navigateur Web.
+  search_show_maps: search_show_maps(query, origin, destination, travel_mode, avoid, route_preference, waypoints, ...) — lieux, itinéraires (évitements, critère, max 10 étapes), transports et cartes interactives.
 ---
 
 # MANUEL OPÉRATIONNEL : RECHERCHE WEB, NAVIGATEUR AUTONOME & MAPS (`web_search_and_browsing`)
@@ -26,8 +34,8 @@ keywords: [web, search, recherche, searxng, engines, moteurs, browser, navigateu
    - **Contrainte d'environnement** : Autorisé pour l'Orchestrateur principal et les supérieurs hiérarchiques `can_delegate=True` (`Stratège` / `Capitaine`, `depth < 3`). **ABSOLUMENT INTERDIT** depuis un `Hoplite` feuille (`can_delegate=False`).
    - `query: str` (**REQUIS**). Délègue une investigation complexe à un Sous-Agent autonome multi-tours (`target_model_key` au format `MODEL_*:level`, défaut `"MODEL_PROMETHEUS:medium"` — consulter `tool_advisor` / `agent_orchestration` pour le choix `modèle:thinking_level` ; `engines` optionnel ex: `'google scholar,semantic scholar,wikipedia'` ; passe autonome bornée à **15 tours d'outils / 300s**) qui croise les requêtes, ouvre les pages via le Navigateur Autonome et synthétise un rapport sourcé.
    - `sub_sid` (`Optional[str]`, défaut `None`) : Identifiant explicite optionnel pour la session `thread_deepresearch_<hex8>` ou sa reprise. Une session terminée se clôt via `control_subagents(action="close", target_ids=[sub_sid])`.
-   - `cohort_id` (`Optional[str]`, défaut `None`) : Rattache la session à une Cohorte légère (`phx_<id>`) lorsqu'elle est invoquée hors d'un groupe hiérarchique parent.
-   - `allowed_tools` (`Optional[List[str]]`, défaut `None`) : Surcharge ou patch (`["*"]`, `["+outil", "-outil"]`, liste explicite) appliqué à la liste par défaut (`search_web`, `search_instant_answer`, `search_maps`, `wait_timer`, `delegate_web_browsing`).
+   - `cohort_id` (`Optional[str]`, défaut `None`) : Identifiant passé **sans préfixe `phx_`** (caractères non alphanumériques hors `-_` retirés (ASCII `[a-zA-Z0-9_-]` recommandé), **`_` convertis en `-`**, repli `"cohort"` → `phx_<id>` ; un préfixe `phx_` fourni à tort deviendrait `phx_phx-...`) rattachant la session à une Cohorte légère lorsqu'elle est invoquée hors d'un groupe hiérarchique parent.
+   - `allowed_tools` (`Optional[List[str]]`, défaut `None`) : Surcharge ou patch (`["*"]`, `["+outil", "-outil"]`, liste explicite) appliqué à la liste par défaut (`search_web`, `search_instant_answer`, `search_show_maps`, `wait_timer`, `delegate_web_browsing`).
 4. **Niveau 4 — Interaction Web Complexe (`delegate_web_browsing`)** :
    - **Contrainte d'environnement** : Autorisé pour l'Orchestrateur principal, les supérieurs hiérarchiques `can_delegate=True` (`Stratège` / `Capitaine`, `depth < 3`) et les Sous-Agents disposant de l'outil dans leur pool (`allowed_tools`).
    - **INTERDICTION FORMELLE (Recherche généraliste)** : Il est **ABSOLUMENT INTERDIT** d'utiliser `delegate_web_browsing` pour lancer une recherche généraliste sur Google, Bing ou DuckDuckGo. Le Modèle **DOIT** toujours trouver d'abord l'URL cible via `search_web`, utiliser `analyze_web_page` pour lire une page statique, et réserver `delegate_web_browsing` exclusivement aux pages exigeant une interaction DOM/JS, des clics, une pagination dynamique ou des formulaires.
@@ -63,7 +71,7 @@ Lorsque `categories` suffit, omettre `engines` pour interroger tout le pool acti
 - `task_objective` : Mission complète confiée au Navigateur Autonome (DOIT inclure le contexte général et spatio-temporel utile).
 - `start_url` : URL initiale optionnelle.
 - `sub_sid` : Identifiant de session de navigation optionnel (`thread_web_*`). Permet de reprendre une navigation existante après un point de contrôle (`status="suspended_checkpoint"` au bout de **8 tours d'actions / 120s**) soit en rappelant `delegate_web_browsing(task_objective=..., sub_sid=...)`, soit via `control_subagents(action="resume", target_ids=[sub_sid])`. Les métadonnées de retour incluent la télémétrie HTTP (`final_url`, `http_status`, `http_status_text`, `navigation_statuses`), et Le Sous-Agent est informé des codes HTTP `>= 400`.
-- `cohort_id` (`Optional[str]`, défaut `None`) : Rattache la session de navigation à une Cohorte légère (`phx_<id>`) lorsqu'elle est invoquée hors d'un groupe hiérarchique parent.
+- `cohort_id` (`Optional[str]`, défaut `None`) : Identifiant passé **sans préfixe `phx_`** (caractères non alphanumériques hors `-_` retirés (ASCII `[a-zA-Z0-9_-]` recommandé), **`_` convertis en `-`**, repli `"cohort"` → `phx_<id>` ; un préfixe `phx_` fourni à tort deviendrait `phx_phx-...`) rattachant la session de navigation à une Cohorte légère lorsqu'elle est invoquée hors d'un groupe hiérarchique parent.
 - `target_model_key` : `"MODEL_ZEPHYR"`, `"MODEL_APOLLO"` (défaut), `"MODEL_PROMETHEUS"` ou `"MODEL_ATHENA"` — attend un **modèle nu** sans suffixe `:level` (l'effort est piloté automatiquement tour par tour : `low` en navigation, `high` en inspection/synthèse).
 - **Administration du Navigateur Autonome** :
   - `get_browser_frames_history(depth=10)` : Opère en **lecture seule non destructive** et restitue l'historique des dernières captures d'écran présentes sur disque (`file_id`, `date`, `frame`, `session_id`, `url`, `http_status`, `action`, `status`, `retained`, et `has_clip` indiquant la présence d'un clip vidéo MP4 d'action rejouable et téléchargeable dans l'onglet **`Navigateur Web`**).
@@ -75,8 +83,16 @@ Lorsque `categories` suffit, omettre `engines` pour interroger tout le pool acti
 
 ---
 
-## 3. GÉOLOCALISATION & AFFICHAGE DE CARTES (`search_maps`)
-- `search_maps(query, latitude=None, longitude=None, print_map=True)` :
-  - Recherche des données géo-spatiales vérifiées (lieux, adresses, horaires, itinéraires, avis) et affiche une carte interactive (si `print_map=True`).
-  - **Contrainte Sous-Agent Headless** : Tout Sous-Agent headless appelant `search_maps` **DOIT IMPÉRATIVEMENT** passer `print_map=False`.
-  - `latitude` / `longitude` : Coordonnées décimales optionnelles (issues de `<artifact id="AEC_localisation">`) pour centrer la recherche. Elles **DOIVENT** être fournies conjointement (les deux ou aucune).
+## 3. GÉOLOCALISATION & AFFICHAGE DE CARTES (`search_show_maps`)
+- `search_show_maps(query=None, latitude=None, longitude=None, origin=None, destination=None, travel_mode="driving", avoid=None, route_preference="fastest", waypoints=None, markers=None, polylines=None, title=None, print_map=True)` :
+  - Outil cartographique unifié et souverain (sans dépendance LLM ni capacité `native_maps` / Google Maps Grounding), couvrant 3 modes :
+    1. **Recherche Lieu / POI (`query`)** : Interroge SearXNG (`categories="map"` : `openstreetmap`, `photon`, `apple maps`) avec fallback Photon puis Nominatim, trie par distance Haversine lorsque `latitude` et `longitude` sont fournies et enrichit optionnellement les fiches par requête groupée Overpass via ID OSM (`opening_hours`, `phone`, `website`, `cuisine`, `wheelchair`). Affichage par défaut en **Google Maps Embed sans clé** (`output=embed` + puces lieux, ou MapLibre + OpenFreeMap via la UserValve `MAP_RENDERER="maplibre"`). Compléter via `search_web` pour les avis utilisateurs ou horaires exceptionnels.
+    2. **Itinéraire (`origin`, `destination`, `travel_mode`, `avoid`, `route_preference`, `waypoints`)** : `travel_mode` parmi `"driving"` (défaut), `"walking"`, `"bicycling"`, `"transit"`. Géocode départ, étapes éventuelles et arrivée en parallèle (coordonnées directes, SearXNG `map`, Photon, Nominatim), puis utilise Valhalla public (support multi-legs et `alternates=2` hors étapes) avec fallback OSRM (`steps=true`) pour `driving`/`walking`/`bicycling`, ou Transitous/MOTIS (fallback tracé pointillé + lien externe si hors couverture ou indisponible) pour `transit`. Options d'itinéraire :
+       - `avoid` (`Optional[List[Literal["tolls", "highways", "ferries"]]]`) : exclusions actives sur `"driving"` (ex : `avoid=["highways", "tolls"]` pour privilégier le réseau secondaire / sans péage). En `"walking"`/`"bicycling"`, seul `"ferries"` est retenu ; intégralement ignoré en `"transit"` (avec note informative). Le fallback OSRM public peut rejeter certaines exclusions en HTTP 400 : l'outil se replie alors automatiquement (`exclude` partiel puis sans `exclude`) en exposant `avoid_applied=False` et un avertissement explicite.
+       - `route_preference` (`"fastest"` par défaut ou `"shortest"`) : trie les trajets candidats par durée minimale ou distance minimale (et active `shortest: True` côté Valhalla).
+       - `waypoints` (`Optional[List[str]]`, max `10` étapes) : étapes intermédiaires géocodées dans l'ordre strict (erreur `invalid_arguments` au-delà de 10), tracées avec marqueurs ambre (`#f59e0b`) en MapLibre et transmises via `+to:` dans Google Maps Embed ; ignorées en `"transit"` (avec note informative). Le lien externe Google Maps `api=1` est plafonné à `9` étapes (limite desktop officielle) avec note explicative si dépassé.
+       - **Alignement & alternatives** : en l'absence de `waypoints` explicites, des points de passage sont échantillonnés automatiquement par **distance cumulée Haversine** pour aligner Google Maps Embed (`+to:`) sur Valhalla/OSRM. Jusqu'à 2 `alternatives` compactes distinctes (`distance_km`, `duration_min`) sont exposées dans le statut et le résumé texte.
+       - Affichage par défaut en **Google Maps Embed sans clé** (`saddr`/`daddr`/`dirflg`), ou tracé vectoriel MapLibre + OpenFreeMap (départ vert, étapes/correspondances ambre, arrivée rouge, marche en pointillés gris, transport en bleu) via la UserValve `MAP_RENDERER="maplibre"`.
+    3. **Carte personnalisée (`markers` / `polylines`)** : Trace directement sur carte vectorielle MapLibre + OpenFreeMap des marqueurs (`[{lat, lng, label?, popup?, color?}]`) et/ou polylignes (`[{points: [[lat, lng], ...], label?, color?, dashed?}]`) à partir de coordonnées GPS connues, avec bouton d'ouverture externe.
+  - **Contrainte Sous-Agent Headless** : Tout Sous-Agent headless appelant `search_show_maps` **DOIT IMPÉRATIVEMENT** passer `print_map=False`.
+  - `latitude` / `longitude` : Coordonnées décimales optionnelles (issues de `<artifact id="AEC_localisation">`) pour centrer la recherche ou la carte. Elles **DOIVENT** être fournies conjointement (les deux ou aucune).

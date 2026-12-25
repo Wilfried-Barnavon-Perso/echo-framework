@@ -6,7 +6,7 @@
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import { chatId, config, pyodideWorker as pyodideWorkerStore } from '$lib/stores';
-	import { getEchoToken, getEchoCodexTree, saveEchoCodexFile } from '$lib/apis/echo';
+	import { getEchoToken, resolveUniqueCodexMainPath, sendToEchoCodexMain } from '$lib/apis/echo';
 	import { requestEchoTabOpen } from '$lib/stores/echo';
 
 	import { createPyodideWorker } from '$lib/pyodide/createPyodideWorker';
@@ -223,40 +223,7 @@
 			CODEX_LANG_DEFAULT_FILE[normLang] ??
 			(/^[a-z0-9]{1,8}$/.test(normLang) ? `snippet.${normLang}` : 'snippet.txt');
 
-		const existingNames = new Set<string>();
-		try {
-			const treeRes = await getEchoCodexTree(echoToken, activeChatId, 'main', '');
-			const entries = Array.isArray(treeRes?.entries)
-				? treeRes.entries
-				: Array.isArray(treeRes)
-					? treeRes
-					: [];
-			for (const entry of entries) {
-				const name =
-					typeof entry === 'string'
-						? entry
-						: String(entry?.path || entry?.name || entry?.filename || '');
-				if (name) {
-					existingNames.add(name.replace(/^\/+/, ''));
-				}
-			}
-		} catch {
-			// Si le workspace est vide ou inaccessible, on utilise baseName tel quel
-		}
-
-		if (!existingNames.has(baseName)) {
-			codexTargetFile = baseName;
-			return codexTargetFile;
-		}
-
-		const dotIdx = baseName.lastIndexOf('.');
-		const stem = dotIdx > 0 ? baseName.slice(0, dotIdx) : baseName;
-		const ext = dotIdx > 0 ? baseName.slice(dotIdx) : '';
-		let suffix = 2;
-		while (existingNames.has(`${stem}_${suffix}${ext}`)) {
-			suffix += 1;
-		}
-		codexTargetFile = `${stem}_${suffix}${ext}`;
+		codexTargetFile = await resolveUniqueCodexMainPath(echoToken, activeChatId, baseName);
 		return codexTargetFile;
 	};
 
@@ -269,7 +236,7 @@
 
 		const activeChatId = $chatId;
 		const echoToken = getEchoToken();
-		if (!activeChatId || activeChatId.startsWith('local:') || !echoToken) {
+		if (!activeChatId || activeChatId.startsWith('local:')) {
 			toast.error($i18n.t('echo.codeblock.save_chat_first'));
 			return;
 		}
@@ -278,15 +245,16 @@
 		try {
 			code = _code;
 			const targetPath = await resolveCodexFilePath(_code, lang, activeChatId, echoToken);
-			await saveEchoCodexFile(echoToken, activeChatId, {
-				workspace: 'main',
-				path: targetPath,
+			const { path: savedPath } = await sendToEchoCodexMain({
+				chatId: activeChatId,
+				baseName: targetPath,
+				targetPath,
 				content: _code,
-				message: `Send ${targetPath} from chat to Codex`
+				commitMessage: `Send ${targetPath} from chat to Codex`
 			});
 			requestEchoTabOpen(activeChatId, 'echo-codex', {
 				workspace: 'main',
-				file: targetPath
+				file: savedPath
 			});
 			saved = true;
 			setTimeout(() => {

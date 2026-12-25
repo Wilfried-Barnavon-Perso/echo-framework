@@ -3,7 +3,7 @@
 """
 ================================================================================
 MODULE : ECHO EMBEDDING WORKER (Llama.cpp / GGUF)
-VERSION : 5.230.1.1
+VERSION : 6.57.1.1
 AUTEUR : Wilfried BARNAVON
 DATE : 2026-09-02
 
@@ -15,11 +15,11 @@ ROLE : Serveur d'embedding texte compatible OpenAI (Harrier-OSS GGUF)
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.57.1.1: Normalisation import orjson explicite (suppression collision import json, lecture/décodage bytes UTF-8) et alignement FastAPI version=.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
 # 1.5: Support Edge Embedding WebGPU (WebSocket proxy & Fallback).
 # 1.6: Correction critique : passage au CLS Token Pooling (index 0) au lieu du Last-Token.
 # 2.0: Migration majeure vers llama.cpp (GGUF) pour réduire l'empreinte RAM. Suppression de PyTorch.
-# 2.1: Ajout d'un filtre de logs limitant l'affichage des requêtes /health (1/5min).
 
 import os
 import logging
@@ -28,7 +28,7 @@ import math
 from llama_cpp import Llama
 from huggingface_hub import hf_hub_download
 import pybase64 as base64
-import orjson as json
+import orjson
 import uuid
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse
@@ -38,12 +38,11 @@ import time
 
 # Configuration du logging (Format ECHO)
 import logging.config
-import json
 import os
 
 if os.path.exists('/app/logging.json'):
-    with open('/app/logging.json', 'r') as f:
-        logging.config.dictConfig(json.load(f))
+    with open('/app/logging.json', 'rb') as f:
+        logging.config.dictConfig(orjson.loads(f.read()))
 else:
     logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger("echo-embedding")
@@ -79,7 +78,7 @@ logging.getLogger("uvicorn.access").addFilter(RateLimitHealthCheckFilter())
 app = FastAPI(
     title="ECHO Harrier Embedding Worker",
     description="Worker souverain pour embeddings texte multilingues (Harrier-OSS) & Edge WebGPU",
-    version="5.230.1.1"
+    version="6.57.1.1"
 )
 
 # Verrou asynchrone global pour sérialiser l'inférence
@@ -113,7 +112,7 @@ def get_user_id_from_jwt(token: str) -> str:
     try:
         payload_b64 = token.split('.')[1]
         payload_b64 += "=" * ((4 - len(payload_b64) % 4) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(payload_b64).decode('utf-8'))
+        payload = orjson.loads(base64.urlsafe_b64decode(payload_b64))
         return payload.get("id")
     except Exception:
         return None

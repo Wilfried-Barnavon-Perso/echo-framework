@@ -3,22 +3,21 @@
 """
 title: ECHO V6 Unified Vault Storage Provider
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.55.5.1
 description: Écriture directe des uploads dans /users/{uid}/files/{filename} (avec lien symbolique
              dans /users/{uid}/chats/{cid}/files/{filename} si chat_id) et indexation dans echo_resources.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.55.5.1: Remplacement de starlette.formparsers._user_safe_decode par _decode_multipart_utf8 (compatibilite Starlette 1.11.0 / CVE-2026-155725) et fixation self._charset='utf-8' sans codecs.lookup.
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.37.0.1: Localisation i18n du message d'erreur répertoire dans unlink_file_from_chat(..., lang=None).  # noqa: E501
 # 6.32.2.1: Factorisation SSOT suppression fichiers mono-utilisateur (_purge_file_entries_in_dir, _cleanup_session_file_state, record_removal_aec), refonte delete_file (compagnons _converted.md, garde codex/, Qdrant sélectif) et orchestrateur finalize_file_deletion.  # noqa: E501
 # 6.26.10.1: _create_vault_symlink strict, link_existing_file_to_chat, unlink_file_from_chat et helper _purge_file_rag_points(..., chat_id=...).  # noqa: E501
-# 6.18.23.1: Inversion du stockage vers /users/{uid}/files/{filename} (maître physique), symlink de session /users/{uid}/chats/{cid}/files/{filename} -> primary_path et suppression de toute écriture/symlink dans UPLOAD_DIR.
-# 6.7.16.1: Nettoyage multi-sessions (chats/*/session.db existants) et suppression des points Qdrant (source_id) dans EchoStorageProvider.delete_file.
 
 from __future__ import annotations
 
 import asyncio
-import codecs
 import errno
 import hashlib
 import logging
@@ -32,7 +31,7 @@ import python_multipart as multipart
 from python_multipart.exceptions import FormParserError
 from python_multipart.multipart import parse_options_header
 from starlette.datastructures import FormData, Headers
-from starlette.formparsers import MultiPartException, MultiPartParser, _user_safe_decode
+from starlette.formparsers import MultiPartException, MultiPartParser
 
 try:
     from fastapi import UploadFile
@@ -186,16 +185,12 @@ def _purge_file_rag_points(
     """Purge de manière synchrone les vecteurs Qdrant associés à un fichier."""
     try:
         try:
-            from echo_gemini_client import EchoGeminiClient
+            import echo_rag
         except ImportError:
-            EchoGeminiClient = None
+            echo_rag = None
 
-        if EchoGeminiClient is not None and hasattr(
-            EchoGeminiClient, "delete_file_rag_points_sync"
-        ):
-            EchoGeminiClient.delete_file_rag_points_sync(
-                user_id, file_id, chat_id=chat_id
-            )
+        if echo_rag is not None and hasattr(echo_rag, "delete_file_rag_points_sync"):
+            echo_rag.delete_file_rag_points_sync(user_id, file_id, chat_id=chat_id)
         else:
             import httpx
             from echo_constants import COLLECTION_SESSION_RAG, ECHO_QDRANT_URL
@@ -374,6 +369,14 @@ def _flush_and_rewind(fh: BinaryIO) -> None:
     fh.seek(0)
 
 
+def _decode_multipart_utf8(src: bytes | bytearray) -> str:
+    """Décode un champ multipart en UTF-8 avec repli latin-1 (RFC 7578 / CVE-2026-155725)."""
+    try:
+        return src.decode("utf-8")
+    except UnicodeDecodeError:
+        return src.decode("latin-1")
+
+
 class EchoStagedMultiPartParser(MultiPartParser):
     """Parseur multipart streamé directement sur disque sans bufferisation RAM."""
 
@@ -397,14 +400,14 @@ class EchoStagedMultiPartParser(MultiPartParser):
     def on_headers_finished(self) -> None:
         _, options = parse_options_header(self._current_part.content_disposition)
         try:
-            self._current_part.field_name = _user_safe_decode(options[b"name"], self._charset)
+            self._current_part.field_name = _decode_multipart_utf8(options[b"name"])
         except KeyError:
             raise MultiPartException('The Content-Disposition header field "name" must be provided.')
         if b"filename" in options:
             self._current_files += 1
             if self._current_files > self.max_files:
                 raise MultiPartException(f"Too many files. Maximum number of files is {self.max_files}.")
-            filename = _user_safe_decode(options[b"filename"], self._charset)
+            filename = _decode_multipart_utf8(options[b"filename"])
             stage_path = os.path.join(self.staging_dir, f"upload_{uuid.uuid4().hex}.part")
             fh = open(stage_path, "w+b", buffering=self.write_buffer_bytes)
             self._files_to_close_on_error.append(fh)  # type: ignore[arg-type]
@@ -429,13 +432,8 @@ class EchoStagedMultiPartParser(MultiPartParser):
             raise MultiPartException("Missing Content-Type header.")
 
         _, params = parse_options_header(self.headers["Content-Type"])
-        charset = params.get(b"charset", "utf-8")
-        if isinstance(charset, bytes):
-            charset = charset.decode("latin-1")
-        try:
-            self._charset = codecs.lookup(charset).name
-        except LookupError:
-            self._charset = "latin-1"
+        # Ignore le charset client (RFC 7578 / CVE-2026-155725) tout en gardant _charset pour Starlette <= 1.10.
+        self._charset = "utf-8"
         try:
             boundary = params[b"boundary"]
         except KeyError:

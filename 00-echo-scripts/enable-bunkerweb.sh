@@ -3,18 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : enable-bunkerweb.sh
-# VERSION : 6.37.0.2
+# VERSION : 6.56.1.1
 # AUTEUR : Wilfried BARNAVON (ECHO Framework)
 # ==============================================================================
 # ROLE : Activation de la couche de sécurité BunkerWeb (Secure Edge).
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.56.1.1: Création préventive du réseau interne isolé echo-am-docker (10.20.70.0/24, bridge br-echo-docker, --internal).
 # 6.37.0.2: Switched all CLI prompts and output messages to English (preserving TZ=${EXISTING_TZ:-${HOST_TZ:-UTC}}).
 # 6.37.0.1: Préservation du TZ existant ou détection depuis /etc/timezone avec repli UTC.
 # 6.28.0.1: Création préventive du réseau echo-client (10.20.60.0/24, bridge déterministe br-echo-client).
 # 6.27.0.1: Attribution des noms de bridges déterministes (br-echo-net, br-echo-sandbox) et réapplication du pare-feu echo-firewall.sh start.
-# 6.18.15.1: Réparation détection Compose V2, extraction port/CORS via compute_echo_detected_origins, nettoyage valeurs ECHO_DOMAIN quotées.
 
 set -euo pipefail
 
@@ -141,6 +141,7 @@ echo "🐳 Restarting infrastructure..."
 docker network create --subnet="${ECHO_NET_MAIN_PREFIX}.0/24" -o com.docker.network.bridge.name=br-echo-net echo-network 2>/dev/null || true
 docker network create --subnet="${ECHO_NET_SANDBOX_PREFIX}.0/24" -o com.docker.network.bridge.name=br-echo-sandbox echo-sandbox 2>/dev/null || true
 docker network create --subnet="${ECHO_NET_CLIENT_PREFIX}.0/24" -o com.docker.network.bridge.name=br-echo-client echo-client 2>/dev/null || true
+docker network create --internal --subnet="${ECHO_NET_AM_DOCKER_PREFIX}.0/24" -o com.docker.network.bridge.name=br-echo-docker echo-am-docker 2>/dev/null || true
 mkdir -p "$ECHO_ROOT/bunkerweb"
 
 if ! docker image inspect echo-python-base:latest >/dev/null 2>&1; then

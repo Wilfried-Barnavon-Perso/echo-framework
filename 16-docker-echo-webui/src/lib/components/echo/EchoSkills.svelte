@@ -6,6 +6,7 @@
 	import { toast } from 'svelte-sonner';
 	import { workspaceCounts } from '$lib/stores';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import {
 		listEchoSkills,
 		getEchoSkill,
@@ -105,11 +106,17 @@
 		}
 	};
 
-	const handleDelete = async (skill: EchoSkillItem) => {
-		const confirmed = window.confirm(
-			$i18n.t('echo.skills.delete_confirm', { name: skill.name, id: skill.id })
-		);
-		if (!confirmed) return;
+	let showDeleteConfirm = false;
+	let deleteTarget: EchoSkillItem | null = null;
+
+	const handleDelete = (skill: EchoSkillItem) => {
+		deleteTarget = skill;
+		showDeleteConfirm = true;
+	};
+
+	const confirmDelete = async () => {
+		const skill = deleteTarget;
+		if (!skill) return;
 
 		isDeleting = true;
 		try {
@@ -120,6 +127,7 @@
 			toast.error(err.message || $i18n.t('echo.skills.delete_error'));
 		} finally {
 			isDeleting = false;
+			deleteTarget = null;
 		}
 	};
 
@@ -353,3 +361,16 @@
 		</div>
 	</div>
 {/if}
+
+<ConfirmDialog
+	bind:show={showDeleteConfirm}
+	title={$i18n.t('echo.common.delete')}
+	message={$i18n.t('echo.skills.delete_confirm', {
+		name: deleteTarget?.name ?? '',
+		id: deleteTarget?.id ?? ''
+	})}
+	confirmLabel={$i18n.t('echo.common.delete')}
+	cancelLabel={$i18n.t('echo.common.cancel')}
+	on:confirm={confirmDelete}
+	on:cancel={() => (deleteTarget = null)}
+/>

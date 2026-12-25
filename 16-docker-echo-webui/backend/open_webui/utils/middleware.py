@@ -3803,6 +3803,7 @@ async def non_streaming_chat_response_handler(response, ctx):
     chat_id = metadata.get('chat_id') or ''
     save_to_chat = is_saved_chat_id(chat_id)
     continuing = bool(metadata.get('assistant_message_id'))
+    response_started_at = time.time()
 
     if event_emitter:
         try:
@@ -3823,7 +3824,7 @@ async def non_streaming_chat_response_handler(response, ctx):
                         {
                             'error': {'content': error},
                             'done': True,
-                            'meta': {'response_ended_at': time.time()},
+                            'meta': {'response_started_at': response_started_at, 'response_ended_at': time.time()},
                         },
                     )
                 if isinstance(error, str) or isinstance(error, dict):
@@ -3957,7 +3958,7 @@ async def non_streaming_chat_response_handler(response, ctx):
                             metadata['message_id'],
                             {
                                 'done': True,
-                                'meta': {'response_ended_at': time.time()},
+                                'meta': {'response_started_at': response_started_at, 'response_ended_at': time.time()},
                                 'role': 'assistant',
                                 'output': response_output,
                                 **({'usage': usage} if usage else {}),
@@ -5519,6 +5520,7 @@ async def streaming_chat_response_handler(response, ctx):
                     return normalize_usage(current_usage)
 
                 output_start = len(prior_output)
+                response_started_at = time.time()
                 try:
                     current_usage = await stream_body_handler(response, form_data)
                 finally:
@@ -6206,7 +6208,7 @@ async def streaming_chat_response_handler(response, ctx):
                         metadata['message_id'],
                         {
                             'done': True,
-                            'meta': {'response_ended_at': time.time()},
+                            'meta': {'response_started_at': response_started_at, 'response_ended_at': time.time()},
                             'output': current_output,
                             **({'usage': usage} if usage else {}),
                         },

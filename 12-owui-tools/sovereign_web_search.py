@@ -3,16 +3,16 @@
 """
 title: ECHO Sovereign Web Search
 author: Wilfried BARNAVON
-version: 6.38.1.1
+version: 6.49.4.1
 description: Composant système interne : ECHO Sovereign Web Search.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='web_search' et allègement docstring/Field de delegate_deep_research.
+# 6.47.4.1: Renommage de search_maps en search_show_maps dans default_allowed de delegate_deep_research.
 # 6.38.1.1: Repli dégradé de resolve_backend_lang passé en anglais ('en').
 # 6.37.0.2: Internationalisation i18n (echo_i18n) des statuts utilisateur web search et deep research.
 # 6.37.0.1: Résolution dynamique de la langue par défaut dans search_web via echo_i18n (fr-FR/en-US/es-ES/de-DE/it-IT/pt-PT/all).
-# 6.33.1.1: Adoption de ECHO_MODEL_THINKING_LITERAL (défaut "MODEL_PROMETHEUS:medium") pour target_model_key dans delegate_deep_research avec renvoi vers tool_advisor.
-# 6.31.0.1: Généralisation wrap_tool_output (-> dict), warning no_result et error_code sur les 3 outils.
 
 import httpx
 import sys
@@ -167,6 +167,9 @@ def _format_searxng_payload(data: dict, max_results: int, is_sub_agent: bool) ->
     return output
 
 
+ECHO_TOOL_PACK = "web_search"
+
+
 class Tools:
     class Valves(BaseModel):
         pass
@@ -178,7 +181,7 @@ class Tools:
         self.valves = self.Valves()
         self.user_valves = self.UserValves()
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def search_instant_answer(
         self,
         query: str,
@@ -223,7 +226,7 @@ class Tools:
                 status={"status": "error", "error_code": "search_error"},
             )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def search_web(
         self,
         query: str,
@@ -313,13 +316,13 @@ class Tools:
                 status={"status": "error", "error_code": "search_error"},
             )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def delegate_deep_research(
         self,
         query: str,
         engines: Optional[str] = Field(
             default=None,
-            description="Moteurs cibles séparés par des virgules (ex: 'google scholar,semantic scholar,wikipedia')."
+            description="Moteurs cibles séparés par des virgules (ex: wikipedia,arxiv)."
         ),
         target_model_key: ECHO_MODEL_THINKING_LITERAL = "MODEL_PROMETHEUS:medium",
         sub_sid: Optional[str] = None,
@@ -331,7 +334,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None
     ) -> dict:
-        """Délègue une investigation web complexe et multi-sources à un sous-agent de recherche profonde multi-tours. Consulter `tool_advisor` pour adapter le couple `modèle:thinking_level` à la complexité de la recherche."""
+        """Délègue une investigation web complexe et multi-sources à un sous-agent de recherche profonde multi-tours."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system")
         chat_id = __chat_id__ or (__metadata__ or {}).get("chat_id") or ""
@@ -358,7 +361,7 @@ class Tools:
             if (not parent_ctx.get("is_subagent")) or (not group_id):
                 group_id = norm_gid
 
-        default_allowed = ["search_web", "search_instant_answer", "search_maps", "wait_timer", "delegate_web_browsing"]
+        default_allowed = ["search_web", "search_instant_answer", "search_show_maps", "wait_timer", "delegate_web_browsing"]
         eff_allowed = (
             resolve_updated_allowed_tools(default_allowed, allowed_tools)
             if allowed_tools is not None

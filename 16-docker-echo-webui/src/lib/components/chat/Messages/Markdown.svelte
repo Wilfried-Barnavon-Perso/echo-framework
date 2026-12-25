@@ -24,7 +24,8 @@
 	marked.use({
 		extensions: [
 			mentionExtension({ triggerChar: '@' }),
-			mentionExtension({ triggerChar: '#' })
+			mentionExtension({ triggerChar: '#' }),
+			mentionExtension({ triggerChar: '/', idPrefix: 'CMD:' })
 		]
 	});
 </script>

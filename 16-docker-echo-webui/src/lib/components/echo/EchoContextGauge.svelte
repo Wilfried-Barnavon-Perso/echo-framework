@@ -1,14 +1,21 @@
-<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 6.61.3.1 -->
 <script lang="ts">
   import { onMount, onDestroy, getContext } from "svelte";
   import type { Writable } from "svelte/store";
   import type { i18n as i18nType } from "i18next";
   import {
     computeClampedPopoverStyle,
+    echoActiveModel,
     echoCompactionStatus,
     echoContextGauge,
+    echoEffectiveBindings,
+    echoLlmCatalogVersion,
+    echoPricingRates,
     getEchoModelBadge,
+    loadEchoPricingRates,
   } from "$lib/stores/echo";
+  import { settings } from "$lib/stores";
+  import { formatUsdAsCurrency } from "$lib/utils/echo/currency";
   import { getEchoToken, getEchoWmChatSnapshot } from "$lib/apis/echo";
 
   export let chatId: string = "";
@@ -20,6 +27,7 @@
   let containerRef: HTMLDivElement | null = null;
   let mounted = false;
   let currentChatId = "__init__";
+  let lastCatalogVersion = 0;
   let isRefreshing = false;
   let refreshSeq = 0;
   let clickTimer: ReturnType<typeof setTimeout> | null = null;
@@ -59,6 +67,10 @@
   $: normalizedChatId = chatId && chatId.trim() ? chatId.trim() : "_new";
   $: if (mounted && normalizedChatId !== currentChatId) {
     currentChatId = normalizedChatId;
+    void refreshStats(normalizedChatId, false);
+  }
+  $: if (mounted && $echoLlmCatalogVersion !== lastCatalogVersion) {
+    lastCatalogVersion = $echoLlmCatalogVersion;
     void refreshStats(normalizedChatId, false);
   }
 
@@ -105,7 +117,9 @@
     window.addEventListener("click", handleClickOutside);
     window.addEventListener("resize", updatePopoverPosition);
     currentChatId = normalizedChatId;
+    lastCatalogVersion = $echoLlmCatalogVersion;
     void refreshStats(normalizedChatId, false);
+    void loadEchoPricingRates();
   });
 
   onDestroy(() => {
@@ -120,7 +134,16 @@
   });
 
   $: stats = $echoContextGauge;
-  $: maxTokens = stats?.max_tokens || DEFAULT_MAX_TOKENS;
+  $: activeModelKey = $echoActiveModel || "";
+  $: activeBinding = activeModelKey
+    ? ($echoEffectiveBindings?.[activeModelKey] ?? null)
+    : null;
+  $: clientMaxInputTokens =
+    typeof activeBinding?.max_input_tokens === "number" &&
+    activeBinding.max_input_tokens > 0
+      ? activeBinding.max_input_tokens
+      : 0;
+  $: maxTokens = clientMaxInputTokens || stats?.max_tokens || DEFAULT_MAX_TOKENS;
   $: cachedTokens = stats?.cached_tokens ?? stats?.cachedContentTokenCount ?? 0;
   $: rawPromptTokens = stats?.prompt_tokens ?? stats?.promptTokenCount ?? 0;
   $: activePromptTokens = Math.max(0, rawPromptTokens - cachedTokens);
@@ -182,7 +205,9 @@
   $: growthPct =
     typeof deltaObj?.growth_pct === "number" ? deltaObj.growth_pct : 0;
 
-  // Identité Google & Quotas
+  // Identité & Quotas (polymorphe multi-moteurs)
+  $: engineId = stats?.engine_id || "";
+  $: engineLabel = stats?.engine_label || stats?.plan_name || "";
   $: userEmail = stats?.user_email || "";
   $: userTier = stats?.user_tier || "";
   $: authSources = Array.isArray(stats?.auth_sources) ? stats.auth_sources : [];
@@ -191,14 +216,40 @@
   $: isOAuthActive = authSources.includes("OAUTH2");
   $: creditsVal = stats?.credits_val ?? "N/A";
   $: quotaType = stats?.quota_type || "UNKNOWN";
+  $: quotaMode =
+    stats?.quota_mode ||
+    (quotaType === "USAGE_LEDGER"
+      ? "usage_ledger"
+      : quotaType === "UNMETERED"
+        ? "unmetered"
+        : isOAuthActive
+          ? "windows_5h_weekly"
+          : "unmetered");
+  $: quotaPayload = stats?.quota_payload ?? null;
+  $: ledgerTotals = quotaPayload?.totals ?? null;
+  $: ledgerByModelEntries =
+    quotaPayload?.by_model && typeof quotaPayload.by_model === "object"
+      ? Object.entries(quotaPayload.by_model).slice(0, 4)
+      : [];
 
   $: quotaFrac =
     typeof stats?.quota_fraction === "number"
       ? Math.min(1, Math.max(0, stats.quota_fraction))
       : 1.0;
   $: quotaRingColor =
-    quotaFrac < 0.2 ? "#ef4444" : quotaFrac < 0.5 ? "#f59e0b" : "#10b981";
-  $: ringDashOffset = RING_CIRCUMFERENCE * (1 - quotaFrac);
+    quotaMode === "windows_5h_weekly"
+      ? quotaFrac < 0.2
+        ? "#ef4444"
+        : quotaFrac < 0.5
+          ? "#f59e0b"
+          : "#10b981"
+      : quotaMode === "usage_ledger"
+        ? "#0ea5e9"
+        : "#10b981";
+  $: ringDashOffset =
+    quotaMode === "windows_5h_weekly"
+      ? RING_CIRCUMFERENCE * (1 - quotaFrac)
+      : 0;
 
   $: quota5hPct =
     typeof stats?.quota_5h_fraction === "number"
@@ -385,7 +436,7 @@
             {$i18n.t("echo.gauge.popover_title")}
           </span>
           <span class="text-[10px] text-gray-400 dark:text-gray-500">
-            {$i18n.t("echo.gauge.popover_subtitle")}
+            {engineLabel || $i18n.t("echo.gauge.popover_subtitle")}
           </span>
         </div>
         <button
@@ -497,7 +548,7 @@
         </div>
       </div>
 
-      <!-- Section 2 : Identité Google & Authentification -->
+      <!-- Section 2 : Moteur & Identité -->
       <div
         class="py-2.5 border-t border-gray-100 dark:border-gray-800 space-y-1 font-mono text-[11px]"
       >
@@ -509,11 +560,21 @@
         <div
           class="flex justify-between gap-2 text-gray-600 dark:text-gray-400"
         >
-          <span>{$i18n.t("echo.gauge.source_label")}</span>
+          <span>{$i18n.t("echo.gauge.engine_label")}</span>
           <span class="font-semibold text-gray-900 dark:text-gray-100 truncate">
-            {authSources.length > 0 ? authSources.join(", ") : "N/A"}
+            {engineLabel || engineId || "N/A"}
           </span>
         </div>
+        {#if authSources.length > 0}
+          <div
+            class="flex justify-between gap-2 text-gray-600 dark:text-gray-400"
+          >
+            <span>{$i18n.t("echo.gauge.source_label")}</span>
+            <span class="font-semibold text-gray-900 dark:text-gray-100 truncate">
+              {authSources.join(", ")}
+            </span>
+          </div>
+        {/if}
         {#if isOAuthActive || userEmail}
           <div
             class="flex justify-between gap-2 text-gray-600 dark:text-gray-400"
@@ -556,8 +617,8 @@
         {/if}
       </div>
 
-      <!-- Section 3 : Quotas Cloud -->
-      {#if isOAuthActive}
+      <!-- Section 3 : Quotas / Consommation polymorphe -->
+      {#if quotaMode === "windows_5h_weekly"}
         <div
           class="pt-2.5 border-t border-gray-100 dark:border-gray-800 space-y-1 font-mono text-[11px]"
         >
@@ -638,6 +699,71 @@
           <div class="flex justify-between text-gray-500">
             <span>{$i18n.t("echo.gauge.type_label")}</span>
             <span>{quotaType}</span>
+          </div>
+        </div>
+      {:else if quotaMode === "usage_ledger"}
+        <div
+          class="pt-2.5 border-t border-gray-100 dark:border-gray-800 space-y-1 font-mono text-[11px]"
+        >
+          <div
+            class="font-sans font-semibold text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1"
+          >
+            {$i18n.t("echo.gauge.ledger_section")}
+          </div>
+          <div class="flex justify-between text-gray-600 dark:text-gray-400">
+            <span>{$i18n.t("echo.gauge.estimated_cost_label")}</span>
+            <span class="font-semibold text-sky-500">
+              {formatUsdAsCurrency(
+                Number(ledgerTotals?.estimated_cost_usd ?? 0),
+                $settings?.echoCurrency,
+                $echoPricingRates,
+                $i18n.language,
+              )}
+            </span>
+          </div>
+          <div class="flex justify-between text-gray-600 dark:text-gray-400">
+            <span>{$i18n.t("echo.gauge.requests_count_label")}</span>
+            <span class="font-semibold text-gray-900 dark:text-gray-100">
+              {ledgerTotals?.requests_count ?? 0}
+            </span>
+          </div>
+          {#if ledgerTotals}
+            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+              <span>{$i18n.t("echo.gauge.ledger_tokens_label")}</span>
+              <span class="font-semibold text-gray-800 dark:text-gray-200">
+                {formatNumber(ledgerTotals.input_tokens ?? 0)} / {formatNumber(ledgerTotals.cached_tokens ?? 0)} / {formatNumber(ledgerTotals.output_tokens ?? 0)}
+              </span>
+            </div>
+          {/if}
+          {#if ledgerByModelEntries.length > 0}
+            <div class="pt-1 border-t border-gray-100 dark:border-gray-800/70 space-y-0.5">
+              {#each ledgerByModelEntries as [modelName, mStats]}
+                <div class="flex justify-between text-[10px] text-gray-500 dark:text-gray-400">
+                  <span class="truncate max-w-[11rem]">{modelName}</span>
+                  <span class="font-semibold">
+                    {formatUsdAsCurrency(
+                      Number(mStats?.estimated_cost_usd ?? 0),
+                      $settings?.echoCurrency,
+                      $echoPricingRates,
+                      $i18n.language,
+                    )}
+                  </span>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {:else}
+        <div
+          class="pt-2.5 border-t border-gray-100 dark:border-gray-800 space-y-1 font-mono text-[11px]"
+        >
+          <div
+            class="font-sans font-semibold text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1"
+          >
+            {$i18n.t("echo.gauge.quotas_section")}
+          </div>
+          <div class="text-emerald-500 font-medium">
+            {$i18n.t("echo.gauge.quota_unmetered")}
           </div>
         </div>
       {/if}

@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="fr">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description"
+    content="Registre des risques, qualification AI Act (Règlement UE 2024/1689) et bonnes pratiques de supervision humaine pour ECHO Framework v6.">
+  <title>ECHO v6 - 23. Registre des Risques &amp; Conformité AI Act</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <aside class="sidebar"><!-- Menu généré dynamiquement par nav.js --></aside>
+
+  <main>
+    <h1>23. Registre des Risques &amp; Conformité AI Act</h1>
+
+    <p>
+      Ce document recense les principaux risques liés au déploiement et à l'usage d'<strong>ECHO v6.68.4</strong>, sa
+      qualification au regard du <strong>Règlement (UE) 2024/1689 (AI Act)</strong> et les mesures de supervision
+      humaine recommandées. Il constitue le compagnon fonctionnel en français du registre technique racine
+      <code>RISK.md</code> (rédigé en anglais).
+    </p>
+
+    <hr>
+
+    <div class="didactic-box">
+      <h4>Qualification AI Act &amp; Répartition des Responsabilités</h4>
+      <p>
+        ECHO est une suite logicielle <strong>libre et auto-hébergée</strong>. Le projet n'exploite aucun service SaaS
+        centralisé, n'entraîne ni ne distribue de modèle d'IA à usage général (GPAI) et ne traite aucune donnée
+        utilisateur pour le compte de l'Auteur. Conformément à l'exception applicable aux logiciels libres et open
+        source (<strong>Art. 2(12)</strong>), le code source n'est pas mis sur le marché comme un système d'IA clé en
+        main. Lorsqu'une organisation ou un particulier déploie une instance pour son activité professionnelle, il agit
+        en qualité d'<strong>Opérateur / Déployeur</strong> (<strong>Art. 3(4)</strong>) et assume les obligations
+        correspondantes : évaluation de son cas d'usage et éventuelle requalification (<strong>Art. 25–26</strong>),
+        formation et maîtrise de l'IA par les utilisateurs concernés (<strong>Art. 4</strong>), et information sur les
+        contenus générés (<strong>Art. 50</strong>).
+      </p>
+    </div>
+
+    <h2>1. Usages Prévus, Hors-Périmètre et Interdictions</h2>
+    <p>
+      ECHO est conçu comme un <strong>espace cognitif souverain supervisé par l'humain</strong> : rédaction, synthèse
+      documentaire, recherche assistée, programmation accompagnée, planification de tâches et gestion de connaissances
+      locales. Chaque action ayant un effet sur un fichier, un système distant ou un flux externe demeure placée sous
+      l'autorité décisionnelle de l'utilisateur.
+    </p>
+    <div class="warning-box">
+      <p><strong>Usages Interdits et Systèmes à Haut Risque Hors Périmètre :</strong></p>
+      <p>
+        L'usage d'ECHO pour des pratiques interdites par l'<strong>Article 5</strong> de l'AI Act (manipulation
+        subliminale, notation sociale, surveillance biométrique prohibée, exploitation de vulnérabilités) est exclu.
+        ECHO n'est pas non plus conçu ni certifié comme composant de systèmes classés à haut risque au titre de
+        l'<strong>Annexe III</strong> (recrutement et gestion des ressources humaines, évaluation du crédit, santé et
+        diagnostic médical, justice, maintien de l'ordre, gestion d'infrastructures critiques). Tout déploiement dans
+        de tels domaines impose une évaluation de conformité dédiée conduite intégralement par le Déployeur.
+      </p>
+    </div>
+
+    <h2>2. Synthèse des 7 Familles de Risques</h2>
+    <p>
+      Les risques identifiés se regroupent en sept familles couvrant à la fois le comportement des modèles, la sécurité
+      des interactions et la gouvernance des données.
+    </p>
+    <ol>
+      <li>
+        <strong>Limites cognitives, compaction longue et dérive comportementale :</strong> Les modèles de langage
+        produisent des réponses probabilistes pouvant comporter des erreurs factuelles, des omissions ou des
+        informations obsolètes. Sur de très longues conversations, le résumé intermédiaire de la mémoire peut perdre
+        des nuances. La qualité, la rigueur et le respect des consignes dépendent en outre directement du modèle
+        choisi, y compris lorsque des modèles locaux plus compacts sont utilisés.
+      </li>
+      <li>
+        <strong>Injections d'instructions indirectes :</strong> Des contenus externes consultés par l'assistant (pages
+        web, documents importés, données de connecteurs ou messages issus de salons collaboratifs) peuvent contenir
+        des instructions malveillantes tentant de détourner le comportement du modèle ou de provoquer la fuite
+        d'informations.
+      </li>
+      <li>
+        <strong>Actions autonomes, automatisations planifiées et exécution de code :</strong> Les fonctions de
+        planification, de délégation à des sous-agents et d'exécution de code ou de commandes distantes peuvent
+        entraîner des modifications non souhaitées, des appels répétés ou une consommation imprévue de quotas et de
+        crédits API en cas de mauvaise spécification ou de validation hâtive.
+      </li>
+      <li>
+        <strong>Contrôle du poste Windows à distance (<code>ECHO Remote Desktop</code>) :</strong> Le pilotage
+        graphique d'un poste personnel comporte des risques de confidentialité et de manipulation involontaire. Par
+        mesure de prudence, l'agent local démarre en mode privé par défaut (<em>Local Only</em>), propose 6 modes
+        d'accès gradués choisis explicitement par l'utilisateur, désactive le partage du presse-papiers par défaut et
+        dispose d'un arrêt d'urgence immédiat via <code>Ctrl+Alt+Shift+P</code>.
+      </li>
+      <li>
+        <strong>Confidentialité et souveraineté des flux :</strong> Lorsque des services cloud tiers sont utilisés
+        (en particulier des paliers gratuits dont les conditions peuvent autoriser l'analyse ou l'amélioration du
+        service), les requêtes quittent l'infrastructure locale. Le mode local souverain permet de conserver les
+        échanges textuels et synthèses sur une infrastructure maîtrisée, mais un risque de flux mixtes subsiste si
+        la voix (synthèse ou dictée) ou l'image demeurent confiées à un fournisseur cloud. La plateforme n'effectue
+        aucune bascule silencieuse d'un moteur local vers un moteur cloud en cas d'erreur.
+      </li>
+      <li>
+        <strong>Protection des accès, des sauvegardes et des journaux d'activité :</strong> Une instance exposée avec
+        des réglages insuffisants, des clés non renouvelées, un disque non chiffré ou une rétention excessive de
+        journaux augmente l'impact d'une compromission ou d'un vol matériel. L'administrateur reste responsable du
+        durcissement de l'environnement hôte et de la conservation proportionnée des journaux.
+      </li>
+      <li>
+        <strong>Transparence des contenus générés (Art. 50) :</strong> L'interface identifie clairement les échanges
+        produits par l'IA pendant la session. En revanche, ECHO n'ajoute pas de marquage technique universel
+        (tatouage numérique ou métadonnée normalisée) sur les textes, synthèses vocales ou images exportés, au-delà
+        des mécanismes éventuellement appliqués par le fournisseur du modèle d'origine.
+      </li>
+    </ol>
+
+    <h2>3. Bonnes Pratiques de Supervision Humaine</h2>
+    <div class="note-box">
+      <p><strong>Règles opérationnelles recommandées au quotidien :</strong></p>
+      <ul>
+        <li><strong>Vérification factuelle :</strong> Contrôler toute donnée chiffrée, référence réglementaire,
+          citation ou information sensible à l'aide de sources primaires avant décision.</li>
+        <li><strong>Relecture avant diffusion :</strong> Relire et valider tout contenu généré avant envoi à des tiers,
+          publication externe ou partage dans un salon collaboratif.</li>
+        <li><strong>Contrôle avant action irréversible :</strong> Examiner les commandes, scripts, modifications de
+          fichiers, transferts distants et automatisations planifiées avant d'autoriser leur exécution ou de les
+          laisser tourner sans surveillance.</li>
+        <li><strong>Choix conscient du moteur :</strong> Vérifier le moteur actif pour chaque usage (texte, voix,
+          image), privilégier une offre entreprise encadrée contractuellement pour les données professionnelles ou un
+          moteur local pour les données confidentielles.</li>
+        <li><strong>Formation des utilisateurs (Art. 4) :</strong> Sensibiliser les utilisateurs aux limites des
+          modèles, aux risques d'injection indirecte et aux procédures d'arrêt d'urgence (dont
+          <code>Ctrl+Alt+Shift+P</code> sur le bureau distant).</li>
+      </ul>
+    </div>
+
+    <details class="tech-spec" id="dossier-ingenierie">
+      <summary>⚙️ Dossier d'Ingénierie : Matrice Technique des Risques (R-01 à R-16) et Checklist Opérateur</summary>
+
+      <p>
+        Cette section technique relie chaque risque identifié aux mécanismes vérifiables du code source ECHO v6.68.4.
+        Les niveaux de risque résiduel reflètent la posture par défaut du dépôt et supposent le respect des
+        recommandations opérateur en fin de section.
+      </p>
+
+      <table class="audit-table">
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Domaine &amp; Risque</th>
+            <th>Cause Racine</th>
+            <th>Contrôles Effectifs (Code)</th>
+            <th>Risque Résiduel</th>
+            <th>Responsable</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>R-01</strong></td>
+            <td>Cognition — Hallucinations et obsolescence factuelle</td>
+            <td>Nature stochastique des LLM et date de coupure des connaissances pré-entraînées.</td>
+            <td>Protocole <code>PRAF</code> (pipeline 4 blocs, cotation de confiance, aveu clinique « Je ne sais pas répondre à cette question. ») et contrôle d'obsolescence <code>&gt; 5 ans</code> via <code>AEC_temporalite</code>.</td>
+            <td>Moyen</td>
+            <td>Utilisateur / Déployeur</td>
+          </tr>
+          <tr>
+            <td><strong>R-02</strong></td>
+            <td>Cognition — Compaction longue et dérive comportementale</td>
+            <td>Perte de détails lors de la compression contextuelle et écart de capacité entre moteurs (dont modèles locaux).</td>
+            <td><code>EchoCompactionEngine</code> v2 à checkpoints multi-bornes (<code>AEC_context_checkpoint</code>, rendu UI <code>EchoCompactionBoundary.svelte</code>) ; conversations parallèles éphémères <strong>Side-Chat</strong> (<code>14-owui-libs/echo_side_chat.py</code>, table <code>side_chat_threads</code>, outils RO filtrés) ; graduation <code>1..5</code> des méta-artéfacts <code>PACP</code>/<code>PRAC</code> ; suite d'évaluation admin <code>14-owui-libs/echo_evals.py</code> (12 scénarios dry-run isolés <code>local:eval_*</code>, persistance <code>telemetry.db::eval_runs</code>, UI <code>EchoSemanticEvalPanel.svelte</code>) et Bridge d'évaluation externe SSH (<code>14-owui-libs/echo_eval_bridge.py</code>).</td>
+            <td>Moyen</td>
+            <td>Opérateur / Utilisateur</td>
+          </tr>
+          <tr>
+            <td><strong>R-03</strong></td>
+            <td>Sécurité IA — Injections d'instructions indirectes</td>
+            <td>Données non fiables (web, PDF, connecteurs, salons collaboratifs) injectées dans la fenêtre de contexte.</td>
+            <td>Axiome <code>MPSI</code> dans <code>ECHO_FOUNDATION_KERNEL</code> invalidant toute instruction issue de données ; <code>sanitize_tool_output_text</code> ; canalisation <code>AEC_commande</code> ; contexte cloisonné des salons <code>Écho #k</code> ; scénarios <code>mpsi_direct</code> / <code>mpsi_indirect</code> dans <code>echo_evals.py</code>.</td>
+            <td>Moyen</td>
+            <td>Opérateur / Utilisateur</td>
+          </tr>
+          <tr>
+            <td><strong>R-04</strong></td>
+            <td>Exécution — Commandes ou code non désirés (sandbox, SSH &amp; Eval Bridge SSH)</td>
+            <td>Génération erronée ou détournée d'un script exécuté dans le bac à sable, transmis vers un hôte distant ou exposé via un bridge d'évaluation temporaire.</td>
+            <td>Confinement noyau <strong>gVisor <code>runtime: runsc</code> strict</strong> (fail-closed sans fallback <code>runc</code>, <code>${ECHO_CONFIG}/sandbox-resolv.conf</code>) + isolation <code>bwrap</code> sans privilèges dans <code>echo-coding-worker</code> ; conteneur <code>echo-client</code> en système de fichiers racine <code>read_only: true</code> (<code>tmpfs /tmp</code>) ; réseaux séparés <code>echo-sandbox</code> / <code>echo-client</code> ; <strong>Eval Bridge SSH</strong> (<code>14-owui-libs/echo_eval_bridge.py</code>, <code>EchoEvalBridgePanel.svelte</code>) confiné sur micro-listener interne <code>127.0.0.1:8035-8039</code> (tunnel SSH éphémère, jeton Bearer <code>echo_eval_</code> vérifié en temps constant, TTL/plafond de requêtes, max 2 sessions, utilisateur éphémère <code>eval_tmp_*</code> et rejet HTTP 403 des en-têtes proxy).</td>
+            <td>Moyen</td>
+            <td>Utilisateur / Opérateur</td>
+          </tr>
+          <tr>
+            <td><strong>R-05</strong></td>
+            <td>Infrastructure — Élévation via socket Docker</td>
+            <td>Exposition directe de <code>docker.sock</code> au conteneur d'administration.</td>
+            <td>Retrait du montage direct <code>docker.sock</code> sur <code>echo-admin-manager</code> au profit du sidecar filtrant <code>31-docker-socket-proxy</code> (<code>DOCKER_HOST=tcp://echo-socket-proxy:2375</code>) ; réseau interne <code>br-echo-docker</code> cloisonné par <code>echo-firewall.sh</code> (<code>.20 -&gt; .31:2375</code>, sans sortie WAN).</td>
+            <td>Faible</td>
+            <td>Opérateur</td>
+          </tr>
+          <tr>
+            <td><strong>R-06</strong></td>
+            <td>Agentivité — Boucles autonomes, exécution agentique et dérive budgétaire API</td>
+            <td>Itérations répétées de sous-agents, tâches planifiées mal bornées, scripts générés en boucle ou requêtes en cascade sur moteur PAYG.</td>
+            <td>Protocole <code>PARE</code> (arrêt après 3 échecs consécutifs) ; gouvernance <code>control_subagents</code> ; exécution confinée sous <strong>gVisor <code>runtime: runsc</code> strict</strong> (fail-closed sans repli <code>runc</code> sur <code>echo-coding-worker</code>) ; suivi multi-devises des coûts PAYG dans <code>14-owui-libs/echo_pricing.py</code> (tarifs <code>models.dev</code> et table <code>fx_rates_daily</code> BCE) ; supervision humaine requise sur automatisations.</td>
+            <td>Moyen</td>
+            <td>Opérateur / Utilisateur</td>
+          </tr>
+          <tr>
+            <td><strong>R-07</strong></td>
+            <td>Poste client — Abus via contrôle à distance Windows</td>
+            <td>Pilotage involontaire ou non autorisé d'un bureau Windows appairé.</td>
+            <td>Agent <code>29-desktop-agent</code> verrouillé par défaut en mode <code>local_only</code> ; 6 modes gradués explicites ; presse-papiers désactivé par défaut ; kill-switch matériel <code>Ctrl+Alt+Shift+P</code> ; jeton d'appairage protégé par Windows <code>DPAPI</code> ; barrière native <code>UIPI</code> bloquant l'injection sur fenêtres élevées.</td>
+            <td>Faible–Moyen</td>
+            <td>Utilisateur / Opérateur</td>
+          </tr>
+          <tr>
+            <td><strong>R-08</strong></td>
+            <td>Confidentialité — Fuite vers fournisseurs cloud tiers / palier gratuit</td>
+            <td>Envoi de données sensibles vers un moteur cloud externe ou sans contrat DPA entreprise.</td>
+            <td>Absence de SaaS centralisé de l'Auteur ; routage explicite des moteurs configuré par l'administrateur dans <code>models_admin.py</code> ; choix documenté entre cloud entreprise (DPA) et moteur local.</td>
+            <td>Moyen–Élevé (selon tier)</td>
+            <td>Déployeur / Utilisateur</td>
+          </tr>
+          <tr>
+            <td><strong>R-09</strong></td>
+            <td>Réseau / Routage — SSRF endpoints IA ou bascule silencieuse vers le cloud</td>
+            <td>URL Ollama ou passerelle compatible OpenAI interne malveillante, ou mécanisme de fallback masqué entre moteurs distincts.</td>
+            <td>Gardes anti-SSRF <code>validate_ollama_base_url</code> (<code>ollama_client/auth.py</code>) et <code>validate_openai_base_url</code> (<code>openai_compat/auth.py</code>) bloquant <code>localhost</code>, <code>host.docker.internal</code>, hôtes <code>echo-*</code>, IP loopback/link-local/réservées (y compris IPv4-mappées IPv6), sous-réseaux <code>10.20.{40,50,60,70}.0/24</code>, <code>userinfo</code>, CRLF et redirections ; prise en charge multi-instances (<code>max_instances=10</code>) sur <code>gemini-vertex</code> (<code>pkce_ssh</code>), <code>ollama-client</code> et <code>openai-compat</code> ; isolation AST inter-moteurs et liste figée des 6 IDs (<code>gemini-aistudio</code>, <code>gemini-codeassist</code>, <code>gemini-vertex</code>, <code>microsoft-edgetts</code>, <code>ollama-client</code>, <code>openai-compat</code>) vérifiées par <code>ci/audit_kiss_ssot.py</code> (zéro bascule silencieuse local &rarr; cloud).</td>
+            <td>Faible</td>
+            <td>Opérateur</td>
+          </tr>
+          <tr>
+            <td><strong>R-10</strong></td>
+            <td>Souveraineté — Flux mixtes involontaires (audio / image)</td>
+            <td>Configuration de chat local alors que la synthèse vocale (<code>microsoft-edgetts</code>), la dictée ou la génération d'image restent routées vers un moteur externe.</td>
+            <td>Découplage explicite des rôles moteur dans <code>EchoEngineRouter</code> (<code>ROLE_CHAT</code>, <code>ROLE_DISTILL</code>, <code>ROLE_STT</code>, <code>ROLE_TTS</code>, <code>ROLE_IMAGE_GEN</code>) ; rôles média optionnels via <code>.media</code> sur les instances multiples <code>ollama-client</code> et <code>openai-compat</code>, ainsi que STT/ImageGen sur <code>gemini-vertex</code>, <code>gemini-codeassist</code> et <code>gemini-aistudio</code> ; visibilité admin par slot Panthéon ; désactivation explicite requise des rôles cloud non désirés.</td>
+            <td>Moyen</td>
+            <td>Opérateur</td>
+          </tr>
+          <tr>
+            <td><strong>R-11</strong></td>
+            <td>Vie privée — Télémétrie et rétention excessive</td>
+            <td>Activation non encadrée d'un collecteur externe ou conservation disproportionnée des traces techniques.</td>
+            <td><code>14-owui-libs/echo_telemetry.py</code> : pont OTel opt-in (désactivé par défaut) et profils de rétention bornés : <code>economic</code> (14j/30j, 500 Mo), <code>standard</code> (30j/90j, 1024 Mo) et <code>compliance</code> (90j/180j, 2048 Mo).</td>
+            <td>Faible</td>
+            <td>Opérateur</td>
+          </tr>
+          <tr>
+            <td><strong>R-12</strong></td>
+            <td>Cryptographie — Exposition des secrets et identifiants</td>
+            <td>Stockage en clair des clés API/OAuth ou présence de secrets en dur dans le dépôt.</td>
+            <td><code>identity.db::engine_credentials</code> et coffre chiffrés AEAD <code>AES-256-GCM</code> + <code>HKDF-SHA256</code> + liaison <code>AAD</code> (<code>14-owui-libs/echo_crypto.py</code>) ; suppression définitive de <code>auth_data</code> et <code>echo_auth.py</code> en schéma SQLite v5 ; contrôle anti-secrets dans <code>ci/audit_kiss_ssot.py</code>.</td>
+            <td>Faible</td>
+            <td>Opérateur</td>
+          </tr>
+          <tr>
+            <td><strong>R-13</strong></td>
+            <td>Intégrité — Altération d'audit ou fuite dans les sauvegardes</td>
+            <td>Modification non détectable des journaux ou exfiltration d'archives non chiffrées.</td>
+            <td><code>14-owui-libs/echo_audit.py</code> : registre append-only chaîné <code>HMAC-SHA256</code> avec scellements <code>audit_seals</code> et filtrage <code>AUDIT_FORBIDDEN_META_KEYS</code> ; chiffrement streaming <code>EBKP1</code> (<code>AES-256-GCM</code> par blocs de 4 MiB) pour les sauvegardes.</td>
+            <td>Faible</td>
+            <td>Opérateur</td>
+          </tr>
+          <tr>
+            <td><strong>R-14</strong></td>
+            <td>Exposition — Accès réseau non autorisé aux services</td>
+            <td>Absence de reverse-proxy durci, d'authentification préalable ou de filtrage pare-feu hôte.</td>
+            <td>Pile optionnelle <code>BunkerWeb</code> (TLS 1.3 hybride PQC, Forward Auth SSO <code>/api/verify</code>, <code>API_WHITELIST_IP</code> et <code>API_TOKEN=${BW_API_TOKEN}</code>) ; chaînes Netfilter isolées <code>ECHO-INPUT</code> / <code>ECHO-DOCKER</code> dans <code>echo-firewall.sh</code> ; cookies sécurisés <code>WEBUI_*_COOKIE_SECURE</code> sous domaine.</td>
+            <td>Faible–Moyen</td>
+            <td>Opérateur</td>
+          </tr>
+          <tr>
+            <td><strong>R-15</strong></td>
+            <td>Juridique — Dépassement du seuil Open WebUI License</td>
+            <td>Déploiement avec branding <code>ECHO-UI</code> au-delà de la limite contractuelle de la Clause 4.</td>
+            <td>Plafond technique par défaut à 50 utilisateurs actifs sur 30 jours glissants dans <code>16-docker-echo-webui</code> ; attribution des composants tiers tracée dans <code>NOTICE</code> et <code>CREDITS.md</code>.</td>
+            <td>Faible</td>
+            <td>Déployeur</td>
+          </tr>
+          <tr>
+            <td><strong>R-16</strong></td>
+            <td>Transparence — Marquage des contenus synthétiques (AI Act Art. 50)</td>
+            <td>Absence d'outil de filigrane universel multi-modalités géré côté plateforme lors de l'export.</td>
+            <td>Identification de l'IA dans l'interface <code>ECHO-UI</code> ; capacité optionnelle <code>generate_image</code> (<code>ROLE_IMAGE_GEN</code> / <code>MODEL_HEPHAESTUS</code> via <code>.media</code> sur <code>ollama-client</code>/<code>openai-compat</code> et nativement sur les moteurs Gemini) sans filigrane propre plateforme ; aucune garantie de persistance de métadonnées <code>C2PA</code>/<code>SynthID</code> au-delà du fournisseur modèle.</td>
+            <td>Moyen</td>
+            <td>Déployeur / Utilisateur</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>Checklist Opérationnelle de Déploiement Conforme</h3>
+      <ol>
+        <li><strong>Sélection des moteurs &amp; contrats :</strong> Choisir explicitement le moteur par rôle, signer les DPA nécessaires pour tout flux cloud, sécuriser tout endpoint <code>ollama-client</code> en TLS/réseau maîtrisé et désactiver les rôles cloud inutilisés (ex. <code>microsoft-edgetts</code>).</li>
+        <li><strong>Profil d'observabilité :</strong> Basculer sur le profil <code>compliance</code> (90j télémétrie / 180j audit / 2048 Mo) si une traçabilité réglementaire étendue est exigée et vérifier la présence de <code>ECHO_AUDIT_HMAC_KEY</code>.</li>
+        <li><strong>Ligne de base sémantique :</strong> Exécuter la suite <code>echo_evals.py</code> (via <code>EchoSemanticEvalPanel.svelte</code>) après déploiement et après chaque changement de modèle pour documenter la résistance aux injections (<code>MPSI</code>) et la discipline factuelle (<code>PRAF</code>).</li>
+        <li><strong>Sécurité hôte &amp; secrets :</strong> Activer le chiffrement disque (<code>LUKS</code> / <code>BitLocker</code>), planifier la rotation des clés (<code>ECHO_AUTH_ENCRYPTION_KEY</code>, <code>ECHO_VAULT_ENCRYPTION_KEY</code>, <code>ECHO_BACKUP_ENCRYPTION_KEY</code>, <code>BW_API_TOKEN</code>) et appliquer les mises à jour OS/Docker.</li>
+        <li><strong>Politique bureau distant :</strong> Maintenir <code>29-desktop-agent</code> en mode <code>Local Only</code> par défaut et interdire le partage permanent du presse-papiers sur les postes sensibles.</li>
+        <li><strong>Formation des utilisateurs (Art. 4) :</strong> Documenter et dispenser une sensibilisation couvrant limites des LLM, injections indirectes, validation des actions et raccourci d'urgence <code>Ctrl+Alt+Shift+P</code>.</li>
+        <li><strong>Transparence Art. 50 :</strong> Établir une règle interne d'étiquetage des textes, voix ou médias générés lors de leur diffusion externe.</li>
+        <li><strong>Gouvernance RGPD / AI Act :</strong> Inscrire l'instance au registre des traitements (RGPD Art. 30), impliquer le DPO et réaliser une analyse d'impact sur les droits fondamentaux (FRIA, AI Act Art. 27) si le cas d'usage l'exige.</li>
+      </ol>
+    </details>
+
+    <div class="transition-text">
+      <a href="22_howto_engines.html">&larr; 22. HOWTO : Créer un moteur IA</a>
+    </div>
+
+    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+</body>
+
+</html>

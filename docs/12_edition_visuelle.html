@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Visualisations interactives sur 17 moteurs, génération et retouche d'images supervisées, et gestionnaire documentaire versionné Codex & Fichiers dans ECHO v6.">
+  <meta name="description" content="Visualisations interactives sur 9 moteurs, génération et retouche d'images supervisées, et gestionnaire documentaire versionné Codex & Fichiers dans ECHO v6.">
   <title>ECHO v6 - 12. Édition &amp; Visuel</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -24,7 +24,7 @@
       </p>
     </div>
 
-    <h2>1. Visualisations et schémas interactifs (17 moteurs)</h2>
+    <h2>1. Visualisations et schémas interactifs (9 moteurs)</h2>
 
     <p>
       Lorsque vous demandez un graphique, un organigramme, un planning ou une représentation scientifique, l'assistant
@@ -48,24 +48,24 @@
       </thead>
       <tbody>
         <tr>
-          <td><strong>Diagrammes &amp; Processus</strong></td>
-          <td>Organigrammes, séquences, croquis à main levée, cartes mentales, processus métier, graphes relationnels</td>
-          <td><code>mermaid</code>, <code>sketch</code>, <code>markmap</code>, <code>bpmn</code>, <code>cytoscape</code></td>
+          <td><strong>Widgets &amp; Rendu Libre</strong></td>
+          <td>Simulateurs, widgets dynamiques, schémas cliquables, plannings Gantt, frises chronologiques et tableaux filtrables hors ligne</td>
+          <td><code>html</code></td>
         </tr>
         <tr>
-          <td><strong>Temps &amp; Planification</strong></td>
-          <td>Plannings de projet, frises historiques, chronogrammes de signaux numériques</td>
-          <td><code>gantt</code>, <code>timeline</code>, <code>wavedrom</code></td>
+          <td><strong>Diagrammes &amp; Cartes Mentales</strong></td>
+          <td>Organigrammes, séquences, états, classes, ER, croquis à main levée, plannings Gantt Mermaid, cartes mentales hiérarchiques</td>
+          <td><code>mermaid</code>, <code>markmap</code></td>
         </tr>
         <tr>
-          <td><strong>Statistiques &amp; Cartes</strong></td>
-          <td>Tableaux de bord 2D/3D, graphiques déclaratifs, cartes géographiques avec repères, illustrations vectorielles</td>
-          <td><code>echarts</code>, <code>vega</code>, <code>leaflet</code>, <code>svg</code></td>
+          <td><strong>Statistiques, Cartes &amp; Vectoriel</strong></td>
+          <td>Tableaux de bord 2D/3D WebGL, cartes géographiques avec repères GPS, illustrations vectorielles 2D statiques</td>
+          <td><code>echarts</code>, <code>leaflet</code>, <code>svg</code></td>
         </tr>
         <tr>
-          <td><strong>Sciences, 3D &amp; Molécules</strong></td>
-          <td>Courbes et surfaces mathématiques 2D/3D, maquettes spatiales 3D, voûte céleste, molécules 3D et formules chimiques 2D</td>
-          <td><code>science</code>, <code>aframe</code>, <code>astro</code>, <code>bio</code>, <code>chem</code></td>
+          <td><strong>Sciences &amp; Molécules</strong></td>
+          <td>Courbes et surfaces mathématiques 2D/3D, structures macromoléculaires 3D officielles (PDB/CID) et formules chimiques planes 2D (SMILES)</td>
+          <td><code>science</code>, <code>bio</code>, <code>chem</code></td>
         </tr>
       </tbody>
     </table>
@@ -189,11 +189,11 @@
     <details class="tech-spec" id="dossier-ingenierie">
       <summary>Dossier d'Ingénierie : Moteurs Visuels, Boucle Image, Codex Dulwich (14 Outils) &amp; CodeMirror 6</summary>
 
-      <h3>1. Rendu Visuel Interactif &amp; Imagerie (<code>universal_visual_generator.py</code> v6.38.1.1 &amp; <code>echo_visuals.py</code> v5.237.19.1)</h3>
+      <h3>1. Rendu Visuel Interactif &amp; Imagerie (<code>universal_visual_generator.py</code> v6.51.3.1 &amp; <code>echo_visuals.py</code> v6.48.1.2)</h3>
       <ul>
-        <li><strong><code>generate_rich_visualization</code> (17 moteurs)</strong> : Pilote par Data Islands isolés sous <code>MODEL_APOLLO</code> (<code>thinking="medium"</code>) les 17 moteurs (<code>mermaid</code>, <code>sketch</code>, <code>markmap</code>, <code>bpmn</code>, <code>gantt</code>, <code>cytoscape</code>, <code>timeline</code>, <code>vega</code>, <code>wavedrom</code>, <code>leaflet</code>, <code>svg</code>, <code>echarts</code> 2D/3D-GL, <code>science</code> Plotly 2D/3D, <code>aframe</code>, <code>astro</code>, <code>bio</code> 3Dmol.js, <code>chem</code>).</li>
+        <li><strong><code>generate_rich_visualization</code> (9 moteurs)</strong> : Pilote par Data Islands isolés sous <code>MODEL_APOLLO</code> (<code>thinking="medium"</code>) les 9 moteurs (<code>html</code> autonome sous CSP fermée, <code>echarts</code> 2D/3D-GL, <code>science</code> Plotly 2D/3D, <code>mermaid</code> v11, <code>markmap</code>, <code>leaflet</code>, <code>bio</code> 3Dmol.js, <code>chem</code> SmilesDrawer, <code>svg</code>).</li>
         <li><strong>Contrôle Qualité Zéro-Disque</strong> : Boucle jusqu'à <code>GEN_SCHEMA_MAX_TRIES = 2</code> essais : assemblage <code>EchoUI.build_rich_view_html</code>, rasterisation incognito 100 % RAM via <code>render_ephemeral_html</code> &rarr; <code>POST /render_ephemeral_view</code> (<code>browser_api.py</code> v6.43.14.1, viewport <code>1200&times;800</code>, settle <code>250 ms</code>, capture erreurs JS/DOM), et audit multimodal par <code>_run_visual_critic</code> (<code>SYS_VISUAL_SCHEMA_CRITIC</code>, <code>response_schema=VisualCriticOutput</code>, approbation dès <code>score &gt;= 6</code>).</li>
-        <li><strong><code>generate_image</code> &amp; <code>close_image_session</code></strong> : Fil multimodal persistant <code>dlg_img_&lt;hex8&gt;</code> dans <code>cognitive_threads</code>. Accepte jusqu'à <code>IMAGE_GEN_MAX_INPUT_IMAGES = 10</code> images sources encodées via <code>load_image_as_base64</code>. Boucle générateur <code>MODEL_IMAGE_GEN</code> (<code>SYS_VISUAL_IMAGE_GEN</code>, ratios <code>1:1</code>, <code>3:4</code>, <code>4:3</code>, <code>9:16</code>, <code>16:9</code>) &harr; critique <code>MODEL_APOLLO</code> (<code>SYS_VISUAL_IMAGE_CRITIC</code>, <code>VisualCriticOutput</code>, <code>GEN_IMG_MAX_TRIES = 3</code>). Nom court <code>&lt; 15</code> caractères (<code>_sanitize_image_short_name</code>), commits Git séquentiels sur <code>CODEX_WORKSPACE_GENERATED</code> (<code>"generated"</code>), indexation <code>echo_resources</code> (<code>resource_type="generated"</code>), externalisation <code>echo-asset://</code> dans <code>tools_output/embeds/</code> et affichage via <code>EchoUI.image_viewer</code> avec galerie multi-essais.</li>
+        <li><strong><code>generate_image</code> &amp; <code>close_image_session</code></strong> : Fil multimodal persistant <code>dlg_img_&lt;hex8&gt;</code> dans <code>cognitive_threads</code> (continuité isolée dans <code>engine-&lt;moteur&gt;.db::thread_continuity</code>). Accepte jusqu'à <code>IMAGE_GEN_MAX_INPUT_IMAGES = 10</code> images sources encodées via <code>load_image_as_base64</code>. Générateur <code>MODEL_HEPHAESTUS</code> (routé via <code>EchoEngineRouter</code> sur le moteur <code>ROLE_IMAGE_GEN</code>, <code>SYS_VISUAL_IMAGE_GEN</code>, 14 ratios <code>IMAGE_GEN_VALID_RATIOS</code>, résolutions <code>1K</code>/<code>2K</code>/<code>4K</code>/<code>8K</code>, fond <code>auto</code>/<code>opaque</code>/<code>transparent</code>, conversion PNG canonique) ; critique <code>MODEL_APOLLO</code> (<code>SYS_VISUAL_IMAGE_CRITIC</code>, <code>VisualCriticOutput</code>, <code>GEN_IMG_MAX_TRIES = 3</code>) activée uniquement si <code>review=True</code> (<code>False</code> par défaut). Radical imposé par <code>filename_no_ext</code> (<code>3..32</code> caractères, <code>_sanitize_image_stem</code> + <code>.png</code>), commits Git séquentiels sur <code>CODEX_WORKSPACE_GENERATED</code> (<code>"generated"</code>), indexation <code>echo_resources</code> (<code>resource_type="generated"</code>), externalisation <code>echo-asset://</code> dans <code>tools_output/embeds/</code> et affichage via <code>EchoUI.image_viewer</code> avec galerie multi-essais.</li>
       </ul>
 
       <h3>2. Noyau Codex &amp; Arsenal Git (<code>echo_codex_tool.py</code> v6.40.1.1 &amp; <code>echo_codex_git.py</code> v6.33.0.1)</h3>
@@ -218,7 +218,7 @@
       <a href="13_memoire_actions.html">13. Mémoire &amp; Actions &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Channels Service
 author: Wilfried BARNAVON
-version: 6.39.5.1
+version: 6.67.0.1
 description: Service métier souverain des Canaux ECHO Multi-Utilisateurs (persistance Chat.meta['channel'] + AccessGrants, suture silencieuse, debounce dynamique, sentinelle Écho #0 et Partenaires privées Écho #k).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.67.0.1: Propagation de user_message dans le debounce autonome Écho #0 et journalisation des verdicts/erreurs sentinelle post-debounce.
+# 6.65.3.1: Sentinelles agnostiques ROLE_DISTILL avec system_instruction <MPSI> (SYS_CHANNEL_*), qualification turn_status hors-bande et invalidation cache session.
+# 6.65.2.1: Mutualisation de _purge_qdrant_chat_points sur echo_http.get_internal_http_client() (timeout=3.0) et retrait de import httpx.
+# 6.51.3.3: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.39.5.1: Propagation de user_message=persisted["user_message"] vers _trigger_echo0_turn dans post_human_channel_message (accès aux fichiers/images par new_context_filter).
-# 6.37.0.1: Localisation i18n des erreurs HTTP et labels UI via lang / resolve_api_lang (en conservant role_label et modelName invariants).  # noqa: E501
-# 6.35.5.1: Bascule SSoT de _append_message_to_chat_history et get_partner_state sur ChatMessages + Chats._without_history.
-# 6.31.10.2: Extraction _get_user_channel_chats et ajout broadcast_member_profile_update pour propager les avatars/profils aux canaux ECHO actifs.
-# 6.31.10.1: Factorisation _persist_and_seal_channel_user_message et execute_channel_automation_turn (1A+2A) dans _trigger_echo0_turn.
 
 from __future__ import annotations
 
@@ -28,7 +28,6 @@ import uuid
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Set
 
-import httpx
 from fastapi import HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
@@ -50,6 +49,7 @@ from echo_channels import (  # type: ignore
     CHANNEL_MAX_DEBOUNCE_WAIT_SEC,
     CHANNEL_MAX_MEMBERS,
     ECHO_CHANNEL_CONTEXT,
+    invalidate_channel_session_cache,
     load_channel_public_digest_for_partner,
     parse_channel_message_signals,
     seal_silent_channel_message,
@@ -57,11 +57,13 @@ from echo_channels import (  # type: ignore
 from echo_constants import (  # type: ignore
     COLLECTION_SESSION_RAG,
     ECHO_QDRANT_URL,
-    MODEL_ZEPHYR,
 )
-from echo_gemini_client import EchoGeminiClient  # type: ignore
+from engines import dispatch_distillation  # type: ignore
+from engines.specs import LANE_INTERACTIVE  # type: ignore
 from echo_i18n import t  # type: ignore
+from echo_http import get_internal_http_client  # type: ignore
 from echo_paths import get_echo_session_db_path  # type: ignore
+from echo_prompts import SYS_CHANNEL_PARTNER_WHISPER, SYS_CHANNEL_SENTINEL_ECHO0  # type: ignore
 from echo_protocol import ChannelPartnerWhisperOutput, ChannelSentinelOutput  # type: ignore
 from echo_state_manager import EchoStateManager  # type: ignore
 from echo_window_manager import get_window_manager  # type: ignore
@@ -379,15 +381,16 @@ async def _purge_qdrant_chat_points(
         }
     }
     base_url = ECHO_QDRANT_URL.rstrip("/")
-    async with httpx.AsyncClient(timeout=3.0) as client:
-        for collection in collections:
-            try:
-                await client.post(
-                    f"{base_url}/collections/{collection}/points/delete?wait=true",
-                    json=payload,
-                )
-            except Exception:
-                pass
+    client = get_internal_http_client()
+    for collection in collections:
+        try:
+            await client.post(
+                f"{base_url}/collections/{collection}/points/delete?wait=true",
+                json=payload,
+                timeout=3.0,
+            )
+        except Exception:
+            pass
 
 
 async def _destroy_partner_instance(
@@ -411,6 +414,7 @@ async def _destroy_partner_instance(
             await asyncio.to_thread(shutil.rmtree, chat_dir, True)
     except Exception:
         pass
+    invalidate_channel_session_cache(partner_cid)
     await _purge_qdrant_chat_points(target_uid, partner_cid, [COLLECTION_SESSION_RAG])
 
 
@@ -1157,6 +1161,7 @@ async def delete_channel_cascade(
             await asyncio.to_thread(shutil.rmtree, chan_dir, True)
     except Exception:
         pass
+    invalidate_channel_session_cache(channel_id)
 
     await _purge_qdrant_chat_points(
         chat.user_id,
@@ -1245,6 +1250,7 @@ def _arm_channel_debounce(
     content: str,
     signals: Dict[str, Any],
     skip_echo0: bool = False,
+    user_message: Optional[Dict[str, Any]] = None,
 ) -> None:
     now = time.monotonic()
     existing = _CHANNEL_DEBOUNCE_STATES.get(channel_id)
@@ -1257,6 +1263,7 @@ def _arm_channel_debounce(
         existing["last_content"] = content
         existing["last_signals"] = signals
         existing["skip_echo0"] = skip_echo0
+        existing["last_user_message"] = user_message
         existing["app"] = app
         if elapsed >= CHANNEL_MAX_DEBOUNCE_WAIT_SEC:
             return
@@ -1272,6 +1279,7 @@ def _arm_channel_debounce(
             "last_content": content,
             "last_signals": signals,
             "skip_echo0": skip_echo0,
+            "last_user_message": user_message,
             "app": app,
         }
         delay = CHANNEL_DEBOUNCE_SEC
@@ -1382,29 +1390,33 @@ async def _evaluate_echo0_sentinel(
     channel_id: str,
     last_content: str,
 ) -> bool:
-    """Interroge la sentinelle MODEL_ZEPHYR (thinkingLevel='minimal') sous le quota du Maître."""
+    """Interroge la sentinelle ROLE_DISTILL (repli auto MODEL_ZEPHYR) sous le quota du Maître."""
     digest = load_channel_public_digest_for_partner(master_uid, channel_id, max_messages=15)
     prompt = (
-        "RÔLE : Sentinelle silencieuse d'Écho #0 dans un canal multi-utilisateurs.\n"
-        "DIRECTIVE : Le Modèle DOIT déterminer si Écho #0 DOIT intervenir publiquement "
-        "(speak=true) ou rester silencieux (speak=false).\n"
-        "RÈGLE : Biais strict vers le silence (speak=false). Le Modèle DOIT retourner "
-        "speak=true UNIQUEMENT en cas de question adressée au groupe sans réponse humaine, "
-        "demande d'analyse/recherche/action outillée, ou contradiction factuelle critique.\n\n"
         f"Contexte récent du canal :\n{digest or '(vide)'}\n\n"
         f"Dernier message humain :\n{last_content}"
     )
-    res = await EchoGeminiClient.call_distillation(
+    res = await dispatch_distillation(
         prompt=prompt,
         __user__={"id": master_uid},
         __metadata__={"chat_id": channel_id},
         is_json=True,
-        max_tokens=1024,
-        target_model=MODEL_ZEPHYR,
+        max_tokens=2048,
+        system_instruction=SYS_CHANNEL_SENTINEL_ECHO0,
         response_schema=ChannelSentinelOutput,
         override_thinking="minimal",
+        lane=LANE_INTERACTIVE,
     )
-    return bool(isinstance(res, dict) and res.get("speak") is True)
+    if not isinstance(res, dict) or "speak" not in res:
+        log.warning(f"[ECHO-CHANNELS] Sentinelle Écho #0 réponse vide ou invalide ({channel_id}).")
+        return False
+    should_speak = res.get("speak") is True
+    reason = str(res.get("reason") or "").strip()
+    log.info(
+        f"[ECHO-CHANNELS] Sentinelle Écho #0 ({channel_id}): speak={should_speak}"
+        + (f" reason={reason!r}" if reason else "")
+    )
+    return should_speak
 
 
 async def _trigger_echo0_turn(
@@ -1560,7 +1572,7 @@ def _is_pipe_error_output(msg: Optional[dict], text: str) -> bool:
     if isinstance(msg, dict) and bool(msg.get("error")):
         return True
     clean_text = (text or "").lstrip()
-    return clean_text.startswith("❌") or ("Authentification LLM Requise" in (text or ""))
+    return clean_text.startswith(("❌", "🔐")) or ("Authentification LLM Requise" in (text or ""))
 
 
 async def _run_partner_orchestrator_turn(
@@ -1680,7 +1692,13 @@ async def _run_partner_orchestrator_turn(
 
         saved_msg = await Chats.get_message_by_id_and_message_id(partner_cid, asst_msg_id)
         extracted_text = _extract_assistant_message_text(saved_msg)
-        has_error = _is_pipe_error_output(saved_msg, extracted_text)
+        turn_failed = partner_ctx.get("turn_status") == "error"
+        if not turn_failed:
+            try:
+                turn_failed = EchoStateManager(member_user.id, partner_cid).get_session_setting("last_turn_status") == "error"
+            except Exception:
+                turn_failed = False
+        has_error = turn_failed or _is_pipe_error_output(saved_msg, extracted_text)
         if isinstance(saved_msg, dict) and saved_msg.get("error") and action in ("draft", "whisper"):
             text = ""
         else:
@@ -1702,7 +1720,7 @@ async def _evaluate_partner_whisper(
     member_uid: str,
     member_entry: Dict[str, Any],
 ) -> None:
-    """Sentinelle rapide Zéphyr puis rédaction outillée sur le chat compagnon Écho #k."""
+    """Sentinelle rapide ROLE_DISTILL puis rédaction outillée sur le chat compagnon Écho #k."""
     partner_cid = member_entry.get("partner_chat_id")
     if not partner_cid:
         return
@@ -1711,39 +1729,39 @@ async def _evaluate_partner_whisper(
     if not digest:
         return
 
-    # Étape 1 : Sentinelle binaire rapide 0-outil (MODEL_ZEPHYR minimal)
-    sentinel_prompt = (
-        f"RÔLE : Sentinelle de veille d'Écho #{echo_number} dans le canal '{channel_title}'.\n"
-        "DIRECTIVE : Le Modèle DOIT analyser le condensé public ci-dessous. Si une contribution précise "
-        "à forte valeur ajoutée PEUT être proposée à L'Utilisateur pour publication publique, Le Modèle DOIT "
-        "retourner should_whisper=true avec une justification brève et une ébauche de texte proposé. "
-        "Dans tout autre cas, Le Modèle DOIT retourner should_whisper=false.\n\n"
-        f"Condensé public du canal :\n{digest}"
+    member_user = await Users.get_user_by_id(member_uid)
+    owner_name = (
+        (getattr(member_user, "name", None) if member_user is not None else None)
+        or str(member_entry.get("name") or member_uid)
     )
+    sys_prompt = SYS_CHANNEL_PARTNER_WHISPER.format(
+        echo_number=echo_number,
+        owner_name=owner_name,
+    )
+    sentinel_prompt = f"Canal : '{channel_title}'\n\nCondensé public du canal :\n{digest}"
 
-    res = await EchoGeminiClient.call_distillation(
+    res = await dispatch_distillation(
         prompt=sentinel_prompt,
         __user__={"id": member_uid},
         __metadata__={"chat_id": partner_cid},
         is_json=True,
-        max_tokens=1024,
-        target_model=MODEL_ZEPHYR,
+        max_tokens=2048,
+        system_instruction=sys_prompt,
         response_schema=ChannelPartnerWhisperOutput,
         override_thinking="minimal",
+        lane=LANE_INTERACTIVE,
     )
     if not (isinstance(res, dict) and res.get("should_whisper") is True):
         return
 
     rationale = str(res.get("rationale") or "").strip()
-    proposed = str(res.get("proposed_public_message") or "").strip()
+    proposed = ""
 
     # Étape 2 : Rédaction outillée sur partner_cid via CHAT_COMPLETION_HANDLER
     if app is not None and getattr(getattr(app, "state", None), "CHAT_COMPLETION_HANDLER", None) is not None:
         try:
             chat = await Chats.get_chat_by_id(channel_id)
-            member_user = await Users.get_user_by_id(member_uid)
             if chat is not None and member_user is not None:
-                owner_name = getattr(member_user, "name", None) or member_uid
                 draft_prompt = (
                     f"DIRECTIVE : La veille d'Écho #{echo_number} a détecté une opportunité d'intervention "
                     f"pertinente pour {owner_name} dans le canal '{channel_title}'"
@@ -1769,6 +1787,8 @@ async def _evaluate_partner_whisper(
                     proposed = str(turn["text"]).strip()
         except Exception as exc:
             log.warning(f"[ECHO-CHANNELS] Rédaction outillée whisper échouée ({channel_id}/{member_uid}): {exc}")
+    else:
+        proposed = str(res.get("proposed_public_message") or "").strip()
 
     if not proposed or _is_pipe_error_output(None, proposed):
         return
@@ -1813,9 +1833,18 @@ async def _on_debounce_expired(channel_id: str) -> None:
     last_content = str(state.get("last_content") or "")
     signals = state.get("last_signals") or {}
     skip_echo0 = bool(state.get("skip_echo0"))
+    last_user_message = state.get("last_user_message") if isinstance(state.get("last_user_message"), dict) else None
     app = state.get("app")
 
     tasks: List[Any] = []
+
+    if (
+        not skip_echo0
+        and ch.get("echo0_mode") == "autonomous"
+        and not signals.get("direct_trigger_echo0")
+        and signals.get("skip_sentinel_echo0")
+    ):
+        log.debug(f"[ECHO-CHANNELS] Sentinelle Écho #0 court-circuitée 0-token ({channel_id}).")
 
     if (
         not skip_echo0
@@ -1844,6 +1873,7 @@ async def _on_debounce_expired(channel_id: str) -> None:
                 speaker_role_label=role_label,
                 trigger_message_id=last_message_id,
                 trigger_content=last_content,
+                user_message=last_user_message,
             )
 
         tasks.append(_run_echo0_if_needed())
@@ -1867,7 +1897,13 @@ async def _on_debounce_expired(channel_id: str) -> None:
         )
 
     if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for err in results:
+            if isinstance(err, Exception):
+                log.warning(
+                    f"[ECHO-CHANNELS] Erreur tâche post-debounce ({channel_id}): {err}",
+                    exc_info=err,
+                )
 
 
 async def _persist_and_seal_channel_user_message(
@@ -2041,6 +2077,7 @@ async def post_human_channel_message(
                 content=content,
                 signals=signals,
                 skip_echo0=True,
+                user_message=persisted["user_message"],
             )
     else:
         _arm_channel_debounce(
@@ -2051,6 +2088,7 @@ async def post_human_channel_message(
             content=content,
             signals=signals,
             skip_echo0=False,
+            user_message=persisted["user_message"],
         )
 
     return {

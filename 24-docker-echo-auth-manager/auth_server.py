@@ -3,21 +3,23 @@
 """
 ================================================================================
 MODULE : ECHO AUTH MANAGER
-VERSION : 6.43.14.1
+VERSION : 6.61.0.1
 AUTEUR : Wilfried BARNAVON & ECHO Team
-DATE MAJ : 2026-12-07
+DATE MAJ : 2026-12-22
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.61.0.1: Passage de MAX_ECHO_USERS à 49 (réservation 1 slot éphémère eval_tmp_*, Clause 4 <= 50).
+# 6.54.1.1: Middleware W3C traceparent et journalisation d'audit immuable des événements SSO/authentification.
+# 6.48.1.2: Support GET/HEAD sur /vendor-assets/{asset_path:path} et blocage strict HTTP 404 sans redirection CDN en mode local_only.
+# 6.48.1.1: Route same-origin GET /vendor-assets/{asset_path:path} et injection vendor_inter_font_css (Inter WOFF2 local avec repli Google Fonts).
 # 6.43.14.1: Remontée top-level des imports asyncio et urllib.parse.quote.
-# 6.37.0.1: Internationalisation complète (echo_i18n, migration idempotente sec_q_*, _get_lang/_render et js_i18n).
-# 6.21.11.1: Chiffrement AEAD AES-256-GCM de totp_secret via echo_crypto (ECHO_AUTH_ENCRYPTION_KEY) et endpoint interne POST /internal/verify-totp.
-# 6.18.23.1: Factorisation des connexions auth.db via _open_auth_db (PRAGMA journal_mode=WAL, synchronous=NORMAL, busy_timeout=10000 et fermeture garantie).
-# 6.18.5.1: Plafond strict MAX_ECHO_USERS = 50 (_is_within_user_cap ORDER BY rowid ASC LIMIT 50 sur /api/verify, /login et /enroll).
 import asyncio
 from contextlib import contextmanager
+import hashlib
 import hmac
+import logging
 import os
 import sqlite3
 import sys
@@ -31,7 +33,7 @@ import json
 import time
 from urllib.parse import quote, urlparse
 from fastapi import FastAPI, Request, Form, HTTPException, status, Response, Cookie
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from passlib.hash import argon2
@@ -52,6 +54,28 @@ from echo_i18n import (  # type: ignore
     resolve_request_lang,
     t as echo_t,
 )
+from echo_assets import (  # type: ignore
+    ECHO_ASSETS_PORTAL_PREFIX,
+    get_assets_mode,
+    get_local_file_path,
+    guess_media_type,
+    render_inter_font_css,
+    resolve_allowed_relpath,
+)
+
+try:
+    from echo_telemetry import configure_echo_logging, EchoTraceASGIMiddleware  # type: ignore
+except ImportError:
+    configure_echo_logging = None
+    EchoTraceASGIMiddleware = None
+
+try:
+    from echo_audit import record_audit_event  # type: ignore
+except ImportError:
+    record_audit_event = None
+
+if configure_echo_logging is not None:
+    configure_echo_logging("echo-auth-manager")
 
 t = echo_t
 
@@ -69,9 +93,9 @@ LANG_LABELS = {
 # ==============================================================================
 DB_PATH = os.environ.get("AUTH_DB_PATH", "/data/auth.db")
 ECHO_SSO_SECRET = os.environ.get("ECHO_SSO_SECRET", "").strip()
-# Plafond technique par défaut
-# (conformité Open WebUI License Clause 4 : <= 50 utilisateurs)
-MAX_ECHO_USERS = 50
+# Plafond technique par défaut : 49 comptes réguliers + 1 slot réservé pour eval_tmp_*
+# (conformité Open WebUI License Clause 4 : total absolu strictement <= 50 utilisateurs)
+MAX_ECHO_USERS = 49
 SECRET_KEY = os.environ.get("AUTH_SECRET_KEY", secrets.token_hex(32))
 # Récupération du domaine parent pour le cookie SSO (ex: votre-domaine.public)
 ECHO_DOMAIN = os.environ.get("ECHO_DOMAIN", "localhost")
@@ -110,8 +134,68 @@ def get_auth_settings():
         return {}
 
 app = FastAPI(title="ECHO Auth Server", description="SSO & MFA IdP for ECHO Framework")
+if EchoTraceASGIMiddleware is not None:
+    app.add_middleware(EchoTraceASGIMiddleware)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
+
+_vendor_assets_log = logging.getLogger(__name__)
+
+
+def _emit_auth_audit(action: str, *, email: Optional[str] = None, outcome: str = "ok", meta: Optional[dict] = None) -> None:
+    if record_audit_event is None:
+        return
+    actor_id = f"u:{hashlib.sha256(email.strip().lower().encode('utf-8')).hexdigest()[:16]}" if email else "anonymous"
+    try:
+        record_audit_event(
+            event_type=action,
+            service="echo-auth-manager",
+            actor_id=actor_id,
+            resource="sso_session",
+            action=action,
+            outcome=outcome,
+            meta=meta,
+            db_path=os.path.join(os.path.dirname(DB_PATH) or "/app/auth-data", "auth_audit.db"),
+        )
+    except Exception:
+        pass
+
+
+@app.api_route("/vendor-assets/{asset_path:path}", methods=["GET", "HEAD"])
+async def serve_vendor_asset(asset_path: str):
+    spec = resolve_allowed_relpath(asset_path)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    local_file = get_local_file_path(spec.relpath)
+    if local_file is None:
+        if get_assets_mode() == "local_only":
+            _vendor_assets_log.warning(
+                "[ECHO-ASSETS] Asset local absent sur auth-manager en mode local_only: '%s'",
+                spec.relpath,
+            )
+            raise HTTPException(
+                status_code=404,
+                detail="Asset not available locally",
+                headers={"Cache-Control": "no-store"},
+            )
+        _vendor_assets_log.warning(
+            "[ECHO-ASSETS] Fallback 302 CDN sur auth-manager pour '%s' -> %s",
+            spec.relpath,
+            spec.cdn_url,
+        )
+        return RedirectResponse(
+            url=spec.cdn_url,
+            status_code=302,
+            headers={"Cache-Control": "no-store"},
+        )
+    return FileResponse(
+        path=str(local_file),
+        media_type=guess_media_type(spec.relpath),
+        headers={
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 # Les sessions sont gérées dans SQLite (table sessions) pour permettre à l'admin-manager
 # de lister, révoquer ou tracer les connexions actives (cookies).
@@ -396,6 +480,7 @@ def _render(request: Request, name: str, context: dict):
             "echo_cookie_domain": _get_cookie_domain(),
             "echo_locale_cookie": ECHO_LOCALE_COOKIE_NAME,
             "js_i18n": _build_auth_js_i18n(lang),
+            "vendor_inter_font_css": render_inter_font_css(local_prefix=ECHO_ASSETS_PORTAL_PREFIX),
         }
     )
     return templates.TemplateResponse(request=request, name=name, context=full_ctx)
@@ -752,6 +837,14 @@ def resolve_safe_next(url: Optional[str]) -> str:
 async def logout_sso(next: Optional[str] = None, echo_auth_session: Optional[str] = Cookie(None)):
     """Endpoint de déconnexion globale du SSO."""
     if echo_auth_session:
+        _logout_email = None
+        try:
+            _sess_state = resolve_session_state(echo_auth_session)
+            if isinstance(_sess_state, dict):
+                _logout_email = _sess_state.get("email")
+        except Exception:
+            _logout_email = None
+
         # 1. Invalider la session interne d'Open WebUI pour éviter les collisions (Erreur 500)
         # Transmet le cookie session au backend OWUI pour forcer la révocation DB
         try:
@@ -765,6 +858,7 @@ async def logout_sso(next: Optional[str] = None, echo_auth_session: Optional[str
             
         # 2. Supprimer la session SSO
         delete_session(echo_auth_session)
+        _emit_auth_audit("auth.logout", email=_logout_email, outcome="ok")
         
     safe_next = resolve_safe_next(next)
     redirect_url = f"/login?next={quote(safe_next)}"
@@ -902,6 +996,12 @@ async def login_post(
 
     if not user or not verify_password(password, user["pass_hash"]):
         attempt_res = record_login_attempt(user, client_ip, False, now, settings, lang)
+        _emit_auth_audit(
+            "auth.login.failed",
+            email=email,
+            outcome="denied",
+            meta={"reason": "invalid_password", "locked": bool(attempt_res.get("lockout_sec"))},
+        )
         return _render_login(
             request,
             next_url=safe_next,
@@ -958,6 +1058,12 @@ async def login_post(
     # Utilisateur normal, vérification MFA
     if not totp or not verify_stored_user_totp(email, user["totp_secret"], totp):
         attempt_res = record_login_attempt(user, client_ip, False, now, settings, lang)
+        _emit_auth_audit(
+            "auth.login.failed",
+            email=email,
+            outcome="denied",
+            meta={"reason": "invalid_totp", "locked": bool(attempt_res.get("lockout_sec"))},
+        )
         return _render_login(
             request,
             next_url=safe_next,
@@ -998,6 +1104,7 @@ async def login_post(
         expires_at = now + max_age
 
     session_id = create_session(email, request, is_trusted=is_trusted, expires_at=expires_at)
+    _emit_auth_audit("auth.login.succeeded", email=email, outcome="ok", meta={"trusted_device": is_trusted})
     
     # [FIX] User requested a delay to prevent SSO race conditions
     await asyncio.sleep(1.5)

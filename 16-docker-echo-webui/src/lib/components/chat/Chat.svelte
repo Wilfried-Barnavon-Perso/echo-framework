@@ -31,7 +31,6 @@
 		socket,
 		audioQueue,
 		showTabs,
-		sideChatRequest,
 		showCallOverlay,
 		temporaryChatEnabled,
 		mobile,
@@ -113,6 +112,7 @@
 		setEchoCompactionStatus
 	} from '$lib/stores/echo';
 	import EchoPartnerWhisperBar from '$lib/components/echo/channels/EchoPartnerWhisperBar.svelte';
+	import { printIsolatedElement } from '$lib/utils/echoPrint';
 	import { resolveTerminalConnection, setCwd, type FilesystemFile } from '$lib/apis/terminal';
 	import { generateOpenAIChatCompletion, getErrorMessage } from '$lib/apis/openai';
 	import {
@@ -377,8 +377,6 @@
 	$: if ((isShared || isChannel) && $showCallOverlay) showCallOverlay.set(false);
 	$: canClone =
 		isShared && !isChannel && ($user?.role === 'admin' || ($user?.permissions?.chat?.import ?? true));
-	// [ECHO-V6-HOOK] Désactivation de sideChat pour préserver la suture bit-perfect et l'unicité du fil
-	$: sideChatAllowed = false;
 	let cloning = false;
 
 	let lastHydratedChannelId = '';
@@ -1786,17 +1784,25 @@
 					} else {
 						toast.info(toastContent);
 					}
-				} else if (type === 'execute') {
+				// [ECHO-V6-HOOK] Éradication UCTP/eval(JS) : dispatch typé natif echo:print_message
+				} else if (type === 'echo:print_message') {
 					try {
-						// Use Function constructor to evaluate code in a safer way
-						const asyncFunction = new Function(`return (async () => { ${data.code} })()`);
-						const result = await asyncFunction(); // Await the result of the async function
-
+						const selector = typeof data?.selector === 'string' ? data.selector : '';
+						const result = await printIsolatedElement(
+							selector,
+							$i18n.t('echo.lib.ui.print_container_not_found')
+						);
 						if (cb) {
 							cb(result);
 						}
 					} catch (error) {
-						console.error('Error executing code:', error);
+						console.error('[ECHO] Print isolation error:', error);
+						if (cb) {
+							cb({
+								success: false,
+								error: error instanceof Error ? error.message : String(error)
+							});
+						}
 					}
 				} else if (type.startsWith('terminal:')) {
 					terminalEventHandler(type, data, message);
@@ -4070,7 +4076,11 @@
 			}
 			return { status: 'rejected' };
 		}
-		if (['/compact', '/compacter'].includes(String(userPrompt).trim().toLowerCase())) {
+		const trimmedCompactCheck = String(userPrompt).trim();
+		if (
+			['/compact', '/compacter'].includes(trimmedCompactCheck.toLowerCase()) ||
+			/^<\/CMD:(?:compact|compacter)(?:\|[^>]*)?>$/i.test(trimmedCompactCheck)
+		) {
 			clearCommandInput();
 			await handleCompactChat();
 			return { status: 'rejected' };
@@ -5903,11 +5913,8 @@
 					bind:files
 					chatId={$chatId}
 					bind:this={terminalTabs}
-					folderId={chat ? (chat.folder_id ?? null) : ($selectedFolder?.id ?? null)}
 					chatUser={chatOwner}
 					modelId={selectedModelIds?.at(0) ?? null}
-					canSideChat={sideChatAllowed}
-					systemPrompt={params?.system || $settings.system || ''}
 					submitPrompt={submitHandler}
 					onAskFile={askFile}
 					{stopResponse}

@@ -10,7 +10,7 @@
 		resolveRecordedAudioMimeAndExt
 	} from '$lib/utils/audio';
 	import { generateEmoji } from '$lib/apis';
-	import { synthesizeOpenAISpeech, transcribeAudio } from '$lib/apis/audio';
+	import { buildTtsRequestOptions, synthesizeOpenAISpeech, transcribeAudio } from '$lib/apis/audio';
 
 	import { toast } from 'svelte-sonner';
 
@@ -574,7 +574,8 @@
 				audioElement.src = audio.src;
 				// stopAllAudio mutes it; unmuting after play() outside a gesture makes WebKit pause it
 				audioElement.muted = false;
-				audioElement.playbackRate = $settings.audio?.tts?.playbackRate ?? 1;
+				const ttsReq = buildTtsRequestOptions($settings, $config, model);
+				audioElement.playbackRate = ttsReq.clientPlaybackRate;
 				audioElement.onplaying = () => analysePlayback(audioElement);
 				audioElement.onwaiting = resetAvatarPlayback;
 				audioElement.onended = finish;
@@ -666,7 +667,14 @@
 				}
 
 				if ($config.audio.tts.engine !== '') {
-					const res = await synthesizeOpenAISpeech(localStorage.token, getVoiceId(), content).catch(
+					const ttsReq = buildTtsRequestOptions($settings, $config, model);
+					const res = await synthesizeOpenAISpeech(
+						localStorage.token,
+						ttsReq.voiceId,
+						content,
+						undefined,
+						ttsReq.serverOptions
+					).catch(
 						(error) => {
 							console.error(error);
 							if (!failedMessages[id]) {

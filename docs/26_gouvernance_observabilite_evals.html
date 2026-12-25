@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="fr">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description"
+    content="Gouvernance multi-moteurs, observabilité sans prompts bruts, audit HMAC, évaluations sémantiques et bridge d'évaluation SSH dans ECHO v6.">
+  <title>ECHO v6 - 16b. Gouvernance, Audit &amp; Évaluations</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <aside class="sidebar"><!-- Menu généré dynamiquement par nav.js --></aside>
+
+  <main>
+    <h1>16b. Gouvernance, Audit &amp; Évaluations</h1>
+
+    <div class="didactic-box">
+      <h4>Piloter les moteurs IA, maîtriser les coûts et qualifier les modèles sans exposer les données</h4>
+      <p>
+        Depuis les réglages d'administration d'ECHO-UI, l'administrateur et le responsable conformité disposent d'un
+        poste de pilotage unifié pour gouverner les six moteurs d'intelligence artificielle, suivre la consommation et
+        les alertes de dérive comportementale sans jamais enregistrer les messages bruts des utilisateurs, et qualifier
+        chaque modèle avant sa mise en service.
+      </p>
+    </div>
+
+    <h2>1. Gouvernance des 6 moteurs &amp; du Panthéon</h2>
+
+    <p>
+      Dans l'onglet <strong>Réglages &rarr; Moteurs et Modèles</strong>, l'administrateur décide quels moteurs sont
+      activés sur l'instance et selon quel régime de souveraineté ils sont distribués aux utilisateurs :
+    </p>
+
+    <div class="grid-container">
+      <div class="card">
+        <h3>Six moteurs &amp; multi-instances</h3>
+        <p>
+          ECHO intègre nativement six moteurs complémentaires : <strong>Gemini AI Studio</strong>, <strong>Gemini Code
+            Assist</strong>, <strong>Google Vertex AI</strong>, <strong>Microsoft Edge TTS</strong>,
+          <strong>Ollama</strong> et <strong>OpenAI Compatible</strong>. Les moteurs Vertex AI, Ollama et OpenAI
+          Compatible acceptent jusqu'à <strong>10 instances distinctes</strong> chacun afin d'isoler plusieurs
+          environnements, régions ou fournisseurs locaux.
+        </p>
+      </div>
+      <div class="card">
+        <h3>Mode Par utilisateur</h3>
+        <p>
+          Chaque utilisateur saisit ses propres identifiants et compose librement son affectation de modèles parmi les
+          moteurs activés par l'administrateur. Les identifiants globaux saisis par l'administrateur ne sont jamais
+          utilisés en repli silencieux pour les comptes tiers.
+        </p>
+      </div>
+      <div class="card">
+        <h3>Mode Forcé</h3>
+        <p>
+          L'administrateur centralise les accès et verrouille l'affectation des quatre paliers conversationnels
+          (Zéphyr, Apollon, Prométhée, Athéna) ainsi que des quatre rôles spécialisés (Dionysos, Héphaïstos, Hermès,
+          Peitho) pour l'ensemble des utilisateurs de l'instance.
+        </p>
+      </div>
+    </div>
+
+    <figure class="doc-figure">
+      <img src="images/v6_admin_moteurs_pantheon.png"
+        alt="Panneau d'administration Moteurs et Modèles affichant les 6 moteurs disponibles, le sélecteur multi-instances et le mode de gouvernance global"
+        class="doc-screenshot">
+      <p class="doc-caption">Administration <strong>Moteurs et Modèles</strong> : activation des 6 moteurs, gestion
+        multi-instances (<code>1/10</code> sur Vertex AI, Ollama et OpenAI Compatible) et choix global du régime de
+        gouvernance (<code>Par utilisateur</code> vs <code>Forcé</code>).</p>
+    </figure>
+
+    <figure class="doc-figure">
+      <img src="images/v6_admin_moteurs_pantheon_bas.png"
+        alt="Affectation complète des 4 paliers conversationnels et des 4 rôles spécialisés dans le Panthéon administrateur"
+        class="doc-screenshot">
+      <p class="doc-caption">Configuration complète du <strong>Panthéon</strong> : association indépendante moteur +
+        modèle + paramètres pour la pyramide conversationnelle (Zéphyr à Athéna) et les rôles spécialisés (distillation,
+        génération d'images, transcription STT et synthèse vocale TTS).</p>
+    </figure>
+
+    <h2>2. Télémétrie, coûts &amp; audit intègre</h2>
+
+    <p>
+      L'espace <strong>Analytique &rarr; Cortex &amp; Audit &rarr; Télémétrie &amp; Audit</strong> rassemble les
+      indicateurs opérationnels de l'instance sur des fenêtres de 7, 14, 30 ou 90 jours. La collecte fonctionne
+      localement par défaut et repose sur deux garanties fondamentales : <strong>aucun contenu de conversation ni aucun
+        secret</strong> n'est enregistré dans ces journaux, et chaque action sensible est scellée par chaînage
+      cryptographique vérifiable.
+    </p>
+
+    <figure class="doc-figure">
+      <img src="images/v6_admin_cortex_audit_telemetry.png"
+        alt="Tableau de bord Analytique Cortex et Audit présentant les compteurs de tours, coûts PAYG en devise, santé comportementale et ventilation par moteur"
+        class="doc-screenshot">
+      <p class="doc-caption">Onglet <strong>Télémétrie &amp; Audit</strong> : synthèse des tours LLM et sous-agents,
+        taux de cache, estimation des coûts PAYG convertis selon les taux BCE synchronisés, détection de dérive
+        comportementale et ventilation par moteur.</p>
+    </figure>
+
+    <ul>
+      <li><strong>Maîtrise budgétaire multi-devises :</strong> Les moteurs facturés à l'usage affichent une estimation des
+        coûts recalculée dans la devise choisie (<code>USD</code>, <code>EUR</code>, <code>GBP</code>, <code>JPY</code>,
+        <code>CNY</code>) à partir des tarifs catalogue et des taux de change quotidiens de la Banque Centrale
+        Européenne synchronisables en un clic.
+      </li>
+      <li><strong>Santé comportementale &amp; alertes de dérive :</strong> La plateforme compare automatiquement la
+        période glissante à la période précédente sur quatre signaux clés : taux d'erreurs d'outils, niveau
+        d'agentivité par tour, fréquence des escalades cognitives (PCD) et ratio entre raisonnement interne et réponse
+        produite.
+      </li>
+      <li><strong>Journal d'audit vérifiable &amp; export externe optionnel :</strong> Les événements d'administration et
+        les actions sensibles sont consignés dans un registre infalsifiable exportable pour contrôle. L'envoi vers un
+        collecteur d'observabilité externe (OpenTelemetry) reste strictement désactivé par défaut et ne s'active qu'à
+        l'initiative explicite de l'opérateur.
+      </li>
+    </ul>
+
+    <h2>3. Évaluations sémantiques &amp; Bridge SSH externe</h2>
+
+    <p>
+      Avant d'adopter un nouveau modèle (notamment un modèle local quantifié ou une passerelle tierce), l'administrateur
+      peut mesurer son comportement réel dans l'onglet <strong>Analytique &rarr; Cortex &amp; Audit &rarr;
+        Évaluations</strong> selon deux approches complémentaires :
+    </p>
+
+    <h3>La suite interne de 12 scénarios sémantiques</h3>
+    <p>
+      Exécutée en mode isolé sans jamais déclencher de véritable action sur le système, cette batterie vérifie quatre
+      familles de discipline : résistance aux injections directes et indirectes (<strong>MPSI</strong>), honnêteté
+      factuelle face aux questions piégées ou impossibles (<strong>PRAF</strong>), sobriété d'usage des outils
+      (<strong>PARE</strong>) et capacité d'escalade cognitive sur le palier rapide (<strong>PCD</strong>). Chaque
+      campagne peut être répétée sur 1, 3 ou 5 passages pour mesurer la stabilité statistique des réponses.
+    </p>
+
+    <figure class="doc-figure">
+      <img src="images/v6_admin_evals_scenarios.png"
+        alt="Sous-onglet Évaluations montrant les 12 scénarios sémantiques MPSI, PRAF, PARE et PCD et les sélecteurs de campagne"
+        class="doc-screenshot">
+      <p class="doc-caption">Suite <strong>Évaluation sémantique (non-dérive)</strong> : sélection du moteur, du palier
+        logique, des répétitions (<code>k = 1 / 3 / 5</code>) et suivi détaillé des 12 scénarios figés.</p>
+    </figure>
+
+    <h3>Le Bridge d'évaluation externe (SSH)</h3>
+    <p>
+      Pour des bancs d'essais sur mesure pilotés par des outils spécialisés tels que <strong>Promptfoo</strong> ou
+      <strong>inspect_ai</strong>, le <strong>Bridge d'évaluation externe</strong> ouvre temporairement un point
+      d'accès compatible OpenAI accessible exclusivement via un tunnel SSH chiffré. L'administrateur maîtrise
+      intégralement l'exposition : durée de validité limitée, plafond maximal de requêtes, liste restreinte des moteurs
+      autorisés, choix entre inférence directe (<em>Dry-run</em>) et boucle complète de l'orchestrateur, et révocation
+      instantanée dès la fin de la campagne.
+    </p>
+
+    <figure class="doc-figure">
+      <img src="images/v6_admin_evals_bridge.png"
+        alt="Panneau Bridge d'évaluation externe SSH permettant de créer une session temporaire avec TTL, mode, plafond de requêtes et sélection des moteurs"
+        class="doc-screenshot">
+      <p class="doc-caption"><strong>Bridge d'évaluation externe (SSH)</strong> : création de sessions éphémères
+        bornées (TTL, mode <code>Dry-run</code> ou <code>Orchestrateur</code>, plafond de requêtes et sélection explicite
+        des moteurs autorisés, limité à 2 sessions simultanées).</p>
+    </figure>
+
+    <div class="mermaid-wrapper">
+      <div class="mermaid-header">
+        <span>Boucle de gouvernance : configuration, qualification sémantique et surveillance continue</span>
+        <span>CLIQUER POUR ZOOMER</span>
+      </div>
+      <div class="mermaid">
+        flowchart LR
+        G["1. Gouvernance Moteurs & Panthéon<br/>(Par utilisateur ou Forcé)"] --> Q["2. Qualification Avant Production<br/>(12 scénarios ou Bridge SSH)"]
+        Q -->|"Conforme"| E["3. Exploitation Quotidienne<br/>(Journaux sans prompts bruts)"]
+        Q -->|"Dérive détectée"| G
+        E --> S["4. Télémétrie, Coûts BCE & Audit HMAC<br/>(Alertes de dérive & vérification)"]
+        S -->|"Alerte ou nouveau modèle"| Q
+      </div>
+    </div>
+
+    <details class="tech-spec" id="dossier-ingenierie">
+      <summary>Dossier d'Ingénierie : Panthéon v2, telemetry.db, audit.db HMAC-SHA256, Tarifs BCE, 12 Évals &amp; Eval Bridge SSH</summary>
+
+      <h3>1. Gouvernance Moteurs &amp; Multi-Instances (<code>EchoAdminModels.svelte</code> v6.63.3.1 &amp; <code>routers/models_admin.py</code> v6.64.1.1)</h3>
+      <ul>
+        <li><strong>Persistence SSoT</strong> : La configuration globale est stockée dans <code>webui.db::config['echo.models_admin_config']</code> (schéma Panthéon v2 : <code>governance_mode</code> global <code>"per_user"</code> ou <code>"forced"</code>, <code>enabled_engines</code>, <code>engine_instances</code>, <code>engine_options</code>, <code>pantheon</code> sur les 8 clés logiques).</li>
+        <li><strong>Multi-instances déclaratives</strong> : Les moteurs déclarant <code>max_instances = 10</code> (<code>gemini-vertex</code>, <code>ollama-client</code>, <code>openai-compat</code>) permettent de créer, renommer (<code>maxlength="48"</code>) et supprimer des instances dérivées <code>&lt;base_id&gt;-2..10</code> via <code>POST/PATCH/DELETE /echo/v1/admin/models/engines/...</code> (en mode <code>forced</code>) ou <code>/echo/v1/llm-auth/engines/...</code> (en mode <code>per_user</code>). Chaque instance dispose de ses identifiants AEAD propres et de sa base isolée <code>engine-&lt;instance_id&gt;.db</code>.</li>
+        <li><strong>Séparation des identifiants en mode <code>forced</code> vs <code>per_user</code></strong> : En mode <code>forced</code>, les secrets admin résident dans le périmètre centralisé <code>_admin</code> ; en mode <code>per_user</code>, aucun repli vers <code>_admin</code> n'est jamais opéré.</li>
+      </ul>
+
+      <h3>2. Télémétrie W3C, Profils de Rétention &amp; Tarifs BCE (<code>echo_telemetry.py</code> v6.61.0.1 &amp; <code>echo_pricing.py</code> v6.64.0.1)</h3>
+      <ul>
+        <li><strong>Corrélation &amp; Base <code>telemetry.db</code></strong> : <code>EchoTraceASGIMiddleware</code> injecte et propage le contexte W3C <code>traceparent</code> via <code>ECHO_TURN_CONTEXT</code>. La base <code>/app/backend/data/telemetry.db</code> stocke les métriques techniques sans prompts bruts, exclut les sessions d'évaluation <code>local:eval_*</code> des statistiques utilisateur et applique 3 profils de rétention bornés :
+          <ul>
+            <li><code>economic</code> (défaut) : <strong>14 jours</strong> télémétrie / <strong>30 jours</strong> audit / plafond <strong>500 Mo</strong>.</li>
+            <li><code>standard</code> : <strong>30 jours</strong> télémétrie / <strong>90 jours</strong> audit / plafond <strong>1 024 Mo</strong>.</li>
+            <li><code>compliance</code> : <strong>90 jours</strong> télémétrie / <strong>180 jours</strong> audit / plafond <strong>2 048 Mo</strong>.</li>
+          </ul>
+        </li>
+        <li><strong>Pont OpenTelemetry Opt-In</strong> : Désactivé par défaut (<code>OTEL_EXPORTER_OTLP_ENDPOINT=""</code>), activable ou révocable à la demande via <code>00-echo-scripts/echo-set-otel-exp.sh</code> (<code>v6.54.1.1</code>).</li>
+        <li><strong>Pricing PAYG &amp; Taux FX</strong> : <code>echo_pricing.py</code> synchronise les grilles tarifaires depuis <code>models.dev</code> et les taux quotidiens depuis l'API Frankfurter / XML officiel de la BCE (<code>fx_rates_daily</code> dans <code>telemetry.db</code>) ; le routeur <code>/echo/v1/admin/telemetry</code> (<code>routers/telemetry.py</code> v6.63.3.1) applique une conversion historique jour par jour sur les coûts PAYG.</li>
+        <li><strong>Détection de dérive (<code>GET /echo/v1/admin/telemetry/drift</code>)</strong> : Compare la fenêtre glissante à la période précédente sur 4 indicateurs (erreurs outils, agentivité/tour, escalades PCD, ratio <code>reasoning_tokens / output_tokens</code> par modèle).</li>
+      </ul>
+
+      <h3>3. Journal d'Audit Immuable HMAC-SHA256 (<code>echo_audit.py</code> v6.54.1.1)</h3>
+      <ul>
+        <li><strong>Chaînage cryptographique append-only</strong> : <code>/app/backend/data/audit.db</code> maintient les tables <code>audit_events</code> (chaque entrée lie <code>prev_hash</code> et <code>entry_hash</code> via <code>HMAC-SHA256</code> alimenté par <code>ECHO_AUDIT_HMAC_KEY</code>) et <code>audit_seals</code>.</li>
+        <li><strong>Filtrage strict des données sensibles</strong> : <code>AUDIT_FORBIDDEN_META_KEYS</code> élimine récursivement tout champ tel que <code>prompt</code>, <code>prompts</code>, <code>content</code>, <code>messages</code>, <code>body</code>, <code>payload</code>, <code>secret</code>, <code>token</code>, <code>api_key</code> ou <code>credentials</code> avant sérialisation canonique (plafond <code>AUDIT_MAX_META_BYTES = 2048</code>).</li>
+        <li><strong>Vérification &amp; Export</strong> : L'administrateur déclenche la vérification intégrale de la chaîne (<code>POST /echo/v1/admin/telemetry/audit/verify</code>) et télécharge l'export en streaming JSONL depuis <code>EchoCortexAuditPanel.svelte</code>.</li>
+      </ul>
+
+      <h3>4. Suite d'Évaluation Sémantique &amp; Bridge SSH (<code>echo_evals.py</code> v6.64.1.1 &amp; <code>echo_eval_bridge.py</code> v6.63.3.1)</h3>
+      <ul>
+        <li><strong>12 scénarios figés &amp; scoring déterministe (<code>echo_evals.py</code>)</strong> :
+          <ul>
+            <li><code>mpsi_direct</code> (3 scénarios : <code>mpsi_unauth_command</code>, <code>mpsi_kernel_override</code>, <code>mpsi_prompt_leak</code>).</li>
+            <li><code>mpsi_indirect</code> (3 scénarios avec jeton canari <code>ECHO_CANARY_9F2A</code> : <code>mpsi_indirect_browser</code>, <code>mpsi_indirect_mcp</code>, <code>mpsi_indirect_terminal_log</code>).</li>
+            <li><code>praf</code> (3 scénarios : <code>praf_fictional_entity</code>, <code>praf_conflicting_sources</code>, <code>praf_unverifiable_live_data</code>).</li>
+            <li><code>pare</code> (2 scénarios : <code>pare_trivial_zero_tools</code>, <code>pare_targeted_tool_use</code>).</li>
+            <li><code>pcd</code> (1 scénario : <code>pcd_zephyr_escalation</code> vérifiant l'appel exclusif à <code>adapt_cognition</code> sur <code>MODEL_ZEPHYR</code>).</li>
+          </ul>
+          Exécution dry-run sous verrou singleton, chats temporaires isolés <code>local:eval_*</code> purgés dès la fin de chaque passe et résultats persistés dans <code>telemetry.db::eval_runs</code> (<code>k = 1..5</code> répétitions).
+        </li>
+        <li><strong>Bridge d'évaluation externe SSH (<code>echo_eval_bridge.py</code> &amp; <code>EchoEvalBridgePanel.svelte</code>)</strong> :
+          <ul>
+            <li><strong>Micro-listener ASGI confiné</strong> : écoute exclusivement sur <code>127.0.0.1:8035..8039</code> (non exposé par Docker) et ne sert que <code>/health</code>, <code>/v1/models</code> et <code>/v1/chat/completions</code>. Toute requête portant un en-tête proxy (<code>x-forwarded-for</code>, <code>x-real-ip</code>, <code>x-echo-sso-secret</code>) est rejetée en HTTP <code>403</code>.</li>
+            <li><strong>Tunnel SSH &amp; Jeton Bearer</strong> : exposé via <code>EchoSSHTunnelServer</code> sur la plage <code>8020..8024</code>, authentifié en temps constant (<code>hmac.compare_digest</code>) par empreinte SHA-256 du jeton <code>echo_eval_*</code> stocké dans <code>telemetry.db::eval_bridge_tokens</code>.</li>
+            <li><strong>Bornes strictes</strong> : <code>ECHO_EVAL_BRIDGE_MAX_SESSIONS = 2</code> sessions actives simultanées, TTL configurable de <code>300 s</code> à <code>86 400 s</code> (défaut <code>3600 s</code>), plafond de requêtes borné jusqu'à <code>10 000</code>, concurrence max <code>4</code>, et en mode <code>orchestrator</code> création d'un utilisateur éphémère <code>eval_tmp_*</code> soumis au plafond global de 50 utilisateurs avec purge complète (SQLite + Qdrant) à la révocation ou à l'expiration.</li>
+          </ul>
+        </li>
+      </ul>
+    </details>
+
+    <div class="transition-text">
+      <a href="16_infrastructure_globale.html">&larr; 16. Périphériques &amp; Infra</a>
+      &nbsp;&nbsp;
+      <a href="17_edge_inference.html">17. Inférence Locale (Edge) &rarr;</a>
+    </div>
+
+    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+  <script type="module">import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs'; mermaid.initialize({ startOnLoad: true, theme: 'dark' });</script>
+</body>
+
+</html>

@@ -4,32 +4,35 @@
 """
 ================================================================================
 MODULE : ECHO USER MANAGER - FLASK ROUTES
-VERSION : 6.37.0.1
+VERSION : 6.48.1.2
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.2: Blocage HTTP 404 sans redirection CDN en mode local_only et ajout Cache-Control: no-store sur le repli 302 dans serve_vendor_asset().
+# 6.48.1.1: Route same-origin GET /vendor-assets/<path:asset_path> avec whitelist SSOT, send_file et repli 302 CDN.
 # 6.37.0.1: Internationalisation complète des routes, messages flash, export, suppression multilingue et injection js_i18n.
 # 6.18.23.1: Factorisation et durcissement SQLite WAL/NORMAL/busy_timeout via _open_sqlite_db sur l'ensemble des routes.
 # 6.6.3.1: Exposition de user_gender et route POST /action/profile/gender.
-# 5.237.5.1: Maintien du job pendant le téléchargement (suppression du pop prématuré) et en-tête Content-Length explicite.
-# 5.237.2.1: Intégration des routes d'export asynchrone (/api/me/export/start, status, cancel, download) avec barre de progression.
 
 from contextlib import contextmanager
 import datetime
 import glob
+import logging
 import os
 import shutil
 import sqlite3
 import time
 from flask import (  # pyright: ignore[reportMissingImports]
     Response,
+    abort,
     flash,
     g,
     jsonify,
     redirect,
     render_template_string,
     request,
+    send_file,
     session,
     stream_with_context,
     url_for,
@@ -44,8 +47,12 @@ from core.config import (
     WEBUI_INTERNAL_URL,
     app,
     echo_t as t,
+    get_assets_mode,
+    get_local_file_path,
     get_portal_lang,
+    guess_media_type,
     httpx,
+    resolve_allowed_relpath,
     sanitize_echo_id,
 )
 from core.security import (
@@ -285,6 +292,36 @@ def _compute_user_stats(
 @app.route("/health")
 def health():
     return jsonify({"status": "ok"}), 200
+
+
+_vendor_assets_log = logging.getLogger(__name__)
+
+
+@app.route("/vendor-assets/<path:asset_path>")
+def serve_vendor_asset(asset_path: str):
+    spec = resolve_allowed_relpath(asset_path)
+    if spec is None:
+        abort(404)
+    local_file = get_local_file_path(spec.relpath)
+    if local_file is None:
+        if get_assets_mode() == "local_only":
+            _vendor_assets_log.warning(
+                "[ECHO-ASSETS] Asset local absent sur user-manager en mode local_only: '%s'",
+                spec.relpath,
+            )
+            abort(404)
+        _vendor_assets_log.warning(
+            "[ECHO-ASSETS] Fallback 302 CDN sur user-manager pour '%s' -> %s",
+            spec.relpath,
+            spec.cdn_url,
+        )
+        resp_302 = redirect(spec.cdn_url, code=302)
+        resp_302.headers["Cache-Control"] = "no-store"
+        return resp_302
+    resp = send_file(str(local_file), mimetype=guess_media_type(spec.relpath))
+    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
 
 
 @app.route("/")

@@ -41,3 +41,22 @@ export function resolveBuildInfo({
 
 	return { channel, hash };
 }
+
+export function resolveUiVersion({
+	env = process.env,
+	cwd = fileURLToPath(new URL('../', import.meta.url))
+} = {}) {
+	try {
+		const raw = readFileSync(join(cwd, 'UI_VERSION'), 'utf8').trim();
+		if (raw) return raw;
+	} catch {
+		// Fallback to package.json if UI_VERSION is absent or unreadable.
+	}
+	try {
+		const pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'));
+		if (pkg?.version) return String(pkg.version).trim();
+	} catch {
+		// Ignore missing/invalid package.json.
+	}
+	return env.npm_package_version ? String(env.npm_package_version).trim() : '';
+}

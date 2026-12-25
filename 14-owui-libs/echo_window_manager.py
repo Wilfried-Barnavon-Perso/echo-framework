@@ -4,16 +4,16 @@
 """
 title: ECHO Window Manager
 author: Wilfried BARNAVON
-version: 6.43.15.1
+version: 6.62.6.1
 description: Gestionnaire de fenêtres et d'exécutions JS agnostique, multi-chats et multi-navigateurs.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.62.6.1: Suppression du code mort UCTP/JS (register_exec, _broadcast_execute, emit_js, call_js, rpc_result, _pending_calls, _recent_execs).
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
+# 6.49.4.1: Alignement de la docstring set_sandbox_stream_offsets sur manage_sandbox(action='listen').
 # 6.43.15.1: Ajout de broadcast_remote_permissions (echo_remote_permissions) pour synchroniser en temps réel la matrice de droits SSH/SFTP.
 # 6.43.14.1: Bascule des appels coding-worker sur get_internal_http_client() et remontée top-level de get_model_identity.
-# 6.38.2.1: Ajout de broadcast_desktop_state (echo_desktop_state) pur RAM via send_to_user.
-# 6.29.1.1: Ajout de self._channel_members (RAM), set_channel_members/get_channel_members, send_to_user strict et broadcast_to_chat multi-membres sans SQLite webui.db.
-# 6.24.6.1: Ajout de broadcast_terminal_state (echo_terminal_state) pour la diffusion temps réel des sessions terminales.
 
 import asyncio
 import base64
@@ -25,10 +25,9 @@ import os
 import secrets
 import sqlite3
 import time
-import uuid
 from typing import Any, Dict, Optional, Set, Tuple
 
-from echo_constants import ECHO_BASE_DATA_DIR, ECHO_UCTP_CHUNK_SIZE, ECHO_USERS_ROOT, get_model_identity
+from echo_constants import ECHO_BASE_DATA_DIR, ECHO_USERS_ROOT, get_model_identity
 try:
     from echo_constants import ECHO_CODING_WORKER_BASE_URL, ECHO_CODING_WORKER_URL
 except ImportError:
@@ -124,10 +123,6 @@ class EchoWindowManager:
         self._channel_members: Dict[str, Set[str]] = {}
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._chat_owner_cache: Dict[str, str] = {}
-        # exec_id -> { "future": Future, "user_id": str, "chat_id": str, "message_id": str, "code": str, "created_at": float }
-        self._pending_calls: Dict[str, Dict[str, Any]] = {}
-        # exec_id -> { "user_id": str, "chat_id": str, "code": str, "created_at": float }
-        self._recent_execs: Dict[str, Dict[str, Any]] = {}
         # Etat Canvas bidirectionnel par (user_id, chat_id)
         self._canvas_ui_state: Dict[Tuple[str, str], Dict[str, Any]] = {}
         # Sessions navigateur actives par (user_id, chat_id) -> session_id
@@ -646,7 +641,7 @@ class EchoWindowManager:
         return self._sandbox_stream_offsets.get(f"{uid}:{cid}:{run_id}", (0, 0))
 
     def set_sandbox_stream_offsets(self, uid: str, cid: str, run_id: str, out_off: int, err_off: int) -> None:
-        """Mémorise les offsets (stdout_offset, stderr_offset) pour control_sandbox_execution(action='listen')."""
+        """Mémorise les offsets (stdout_offset, stderr_offset) pour manage_sandbox(action='listen')."""
         key = f"{uid}:{cid}:{run_id}"
         while len(self._sandbox_stream_offsets) >= 1000:
             self._sandbox_stream_offsets.pop(next(iter(self._sandbox_stream_offsets)))
@@ -1025,146 +1020,6 @@ class EchoWindowManager:
         owner = _find_existing_chat_owner(chat_id)
         return owner or uid
 
-    def register_exec(self, exec_id: str, user_id: str, chat_id: str, code: str) -> None:
-        now = time.time()
-        if len(self._recent_execs) > 256:
-            cutoff = now - 600
-            for eid in [k for k, v in self._recent_execs.items() if v.get("created_at", 0) < cutoff]:
-                self._recent_execs.pop(eid, None)
-            if len(self._recent_execs) > 256:
-                oldest = sorted(self._recent_execs.keys(), key=lambda k: self._recent_execs[k].get("created_at", 0))
-                for eid in oldest[:64]:
-                    self._recent_execs.pop(eid, None)
-
-        self._recent_execs[exec_id] = {
-            "user_id": user_id or "system",
-            "chat_id": chat_id or "",
-            "code": code,
-            "created_at": now,
-        }
-
-    async def _broadcast_execute(
-        self,
-        user_id: str,
-        mode: str,
-        eid: str,
-        chat_id: str,
-        message_id: str,
-        code: str,
-    ) -> int:
-        """Diffuse une exécution JS sur le flux SSE avec fragmentation automatique UCTP au-delà de 256 Ko."""
-        if len(code) <= ECHO_UCTP_CHUNK_SIZE:
-            return await self.broadcast(
-                user_id,
-                {
-                    "type": "wm_execute",
-                    "mode": mode,
-                    "exec_id": eid,
-                    "chat_id": chat_id or "",
-                    "message_id": message_id or "",
-                    "code": code,
-                },
-            )
-        total_chunks = (len(code) + ECHO_UCTP_CHUNK_SIZE - 1) // ECHO_UCTP_CHUNK_SIZE
-        delivered = 0
-        for i in range(total_chunks):
-            start_idx = i * ECHO_UCTP_CHUNK_SIZE
-            chunk_str = code[start_idx: start_idx + ECHO_UCTP_CHUNK_SIZE]
-            delivered = await self.broadcast(
-                user_id,
-                {
-                    "type": "wm_uctp_chunk",
-                    "exec_id": eid,
-                    "chunk_index": i,
-                    "total_chunks": total_chunks,
-                    "data": chunk_str,
-                },
-            )
-        await self.broadcast(
-            user_id,
-            {
-                "type": "wm_uctp_exec",
-                "mode": mode,
-                "exec_id": eid,
-                "chat_id": chat_id or "",
-                "message_id": message_id or "",
-            },
-        )
-        return delivered
-
-    async def emit_js(
-        self,
-        user_id: str,
-        chat_id: str,
-        message_id: str,
-        code: str,
-        exec_id: Optional[str] = None,
-    ) -> bool:
-        """Envoie un script JS sans attente de retour à tous les navigateurs de l'utilisateur."""
-        eid = exec_id or uuid.uuid4().hex
-        self.register_exec(eid, user_id, chat_id, code)
-        delivered = await self._broadcast_execute(
-            user_id=user_id,
-            mode="emit",
-            eid=eid,
-            chat_id=chat_id,
-            message_id=message_id,
-            code=code,
-        )
-        return delivered > 0
-
-    async def call_js(
-        self,
-        user_id: str,
-        chat_id: str,
-        message_id: str,
-        code: str,
-        timeout: Optional[float] = None,
-        exec_id: Optional[str] = None,
-    ) -> Tuple[bool, Any]:
-        """Envoie un script JS et attend la résolution RPC depuis n'importe quel navigateur de l'utilisateur."""
-        if not self.has_active_clients(user_id):
-            return False, None
-
-        eid = exec_id or uuid.uuid4().hex
-        self.register_exec(eid, user_id, chat_id, code)
-        loop = asyncio.get_running_loop()
-        fut = loop.create_future()
-        self._pending_calls[eid] = {
-            "future": fut,
-            "user_id": user_id or "system",
-            "chat_id": chat_id or "",
-            "message_id": message_id or "",
-            "code": code,
-            "created_at": time.time(),
-        }
-
-        try:
-            delivered = await self._broadcast_execute(
-                user_id=user_id,
-                mode="call",
-                eid=eid,
-                chat_id=chat_id,
-                message_id=message_id,
-                code=code,
-            )
-            if delivered == 0:
-                return False, None
-
-            if timeout is not None and timeout > 0:
-                res = await asyncio.wait_for(fut, timeout=timeout)
-            else:
-                res = await fut
-            return True, res
-        except asyncio.TimeoutError:
-            print(f"[EchoWindowManager] Call Execute Timeout ({timeout}s)")
-            return False, None
-        except Exception as e:
-            print(f"[EchoWindowManager] Call Execute Error: {e}")
-            return False, None
-        finally:
-            self._pending_calls.pop(eid, None)
-
     @staticmethod
     def _normalize_active_model_key(raw_model: Optional[str]) -> Optional[str]:
         """Normalise un identifiant de modèle brut vers sa clé canonique MODEL_*."""
@@ -1191,9 +1046,7 @@ class EchoWindowManager:
     async def handle_rpc(self, user_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Traite les retours RPC, le cycle de vie DOM des fenêtres et la synchronisation KV."""
         action = payload.get("action") or ""
-        client_id = str(payload.get("client_id") or "")
         chat_id = str(payload.get("chat_id") or "")
-        exec_id = str(payload.get("exec_id") or "")
 
         if action == "get_active_model":
             if not chat_id or chat_id == "_new" or chat_id.startswith("local:"):
@@ -1208,19 +1061,6 @@ class EchoWindowManager:
 
             model_key = await asyncio.to_thread(_read_model)
             return {"status": "ok", "chat_id": chat_id, "model_key": model_key}
-
-        if action == "rpc_result":
-            entry = self._pending_calls.get(exec_id)
-            if entry:
-                fut = entry.get("future")
-                if fut and not fut.done():
-                    fut.set_result(payload.get("result"))
-                await self.broadcast(
-                    user_id,
-                    {"type": "wm_rpc_resolved", "exec_id": exec_id, "chat_id": chat_id},
-                    exclude_client_id=client_id,
-                )
-            return {"status": "ok"}
 
         if action == "canvas_ui_event":
             if chat_id:
@@ -1288,22 +1128,9 @@ class EchoWindowManager:
         return {"status": "ignored"}
 
     def get_chat_snapshot(self, user_id: str, chat_id: str) -> Dict[str, Any]:
-        """Retourne l'état complet (appels RPC en attente, stats contexte et frames Canvas) pour un chat."""
-        pending = []
-        for eid, info in self._pending_calls.items():
-            fut = info.get("future")
-            if fut and not fut.done() and info.get("chat_id") == chat_id:
-                pending.append({
-                    "exec_id": eid,
-                    "chat_id": chat_id,
-                    "message_id": info.get("message_id", ""),
-                    "code": info.get("code", ""),
-                })
-
+        """Retourne l'état complet (stats contexte et frames Canvas) pour un chat."""
         context_stats = {}
         try:
-            from echo_auth import EchoAuth
-            from echo_protocol import get_ca_model_id
             from echo_ui import EchoUI
 
             uid = self._resolve_owner_uid(user_id, chat_id)
@@ -1315,11 +1142,19 @@ class EchoWindowManager:
                 prev_stats = sm.get_previous_context_stats()
                 last_model = sm.get_last_active_model()
 
-            if os.path.isfile(sm.identity_db_path):
-                ca_model_id = get_ca_model_id(last_model) if last_model else None
-                quota_snap = EchoAuth(uid).get_ui_quota_snapshot(ca_model_id or "")
-                if quota_snap:
-                    context_stats.update(quota_snap)
+            gauge_snap = EchoUI.resolve_engine_gauge_snapshot_sync(
+                uid, chat_id, logical_model_key=last_model
+            )
+            if isinstance(gauge_snap, dict):
+                prev_engine_id = context_stats.get("engine_id")
+                for k, v in gauge_snap.items():
+                    if k == "max_tokens":
+                        if not context_stats.get("max_tokens") or (
+                            v and prev_engine_id != gauge_snap.get("engine_id")
+                        ):
+                            context_stats[k] = v
+                    elif k not in ("used_tokens", "input_tokens", "output_tokens", "cached_tokens", "thinking_tokens"):
+                        context_stats[k] = v
 
             if prev_stats is not None or context_stats:
                 context_stats["delta"] = EchoUI.calculate_context_delta(context_stats, prev_stats)
@@ -1333,7 +1168,6 @@ class EchoWindowManager:
             "chat_id": chat_id,
             "kv": {},
             "windows": [],
-            "pending_calls": pending,
             "context_stats": context_stats,
             "canvas_frames": sorted(cstate["frames"].values(), key=lambda x: x.get("updated_at", 0)) if cstate and isinstance(cstate.get("frames"), dict) else [],
         }

@@ -4,16 +4,16 @@
 """
 title: ECHO Echo State Manager
 author: Wilfried BARNAVON
-version: 6.44.1.1
+version: 6.68.2.1
 description: Gestionnaire d'état SQLite et RAG.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.44.1.1: Ajout de 'shell' dans SAFE_PUBLIC_VAULT_FIELD_IDS pour exposition non-secrète du profil shell SSH.
-# 6.43.14.1: Remontée top-level des imports echo_crypto, datetime et AGY_BASE_URLS.
-# 6.40.1.1: Ajout de delete_session_setting (@_session_scope()) WAL-safe dans EchoStateManager.
-# 6.39.6.1: Normalisation default_mode via normalize_desktop_mode (private -> local_only).
-# 6.38.2.2: Expiration par inactivité des jetons ecd_v1 (DESKTOP_TOKEN_IDLE_TTL_SEC) et projection token_expired.
+# 6.68.2.1: Cache _VERIFIED_SESSION_DBS dans _get_connection (auto-migration side_chat_threads) et garde TypeError si user_id est un tuple/liste.  # noqa: E501
+# 6.65.4.2: Ajout des 7 méthodes CRUD/TTL Side-Chat (Fail-Safe thread_continuity, sans bump_cognition_seq) et exposition de metadata dans drain_resources_by_types().
+# 6.63.3.1: Persistance et CRUD atomique de engine_instances dans identity.db (delete_user_engine_instance, tolérance instances dérivées).
+# 6.63.1.1: Ajout de _try_get_engine_and_store() tolérant KeyError sans perte de shadows et filtrage des replis identity.db contre discover_engines().
+# 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
 import contextlib
 import functools
 import hashlib
@@ -26,8 +26,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-import orjson as json
-import orjson as std_json
+import orjson
 
 from echo_constants import (
     AGY_BASE_URLS,
@@ -37,10 +36,13 @@ from echo_constants import (
     DESKTOP_PAIRING_TTL_SEC,
     DESKTOP_TOKEN_IDLE_TTL_SEC,
     DESKTOP_TOKEN_PREFIX,
+    ECHO_SIDE_CHAT_TTL_SEC,
     ECHO_TURN_CONTEXT,
     ECHO_UPLOADS_TRANSIT_DIR,
     ECHO_USERS_ROOT,
     FILE_INGESTION_STATUS,
+    SIDE_CHAT_ID_PREFIX,
+    SIDE_CHAT_META_PREFIX,
     get_codex_workspace_resource_type,
     normalize_desktop_mode,
     parse_desktop_prefixed_secret,
@@ -59,7 +61,40 @@ from echo_paths import (
     resolve_upload_file_path,
     sanitize_echo_id,
 )
-from echo_crypto import decrypt_vault_payload, encrypt_vault_payload
+from echo_crypto import (
+    decrypt_engine_credentials,
+    decrypt_vault_payload,
+    encrypt_engine_credentials,
+    encrypt_vault_payload,
+)
+from engines._gemini_shared.continuity import extract_last_primary_signature
+from engines.engine_db import EngineDbStore, get_user_engine_db_path, validate_engine_id
+
+_LEGACY_ROLE_RENAMES = {
+    "MODEL_DISTILLATION": "MODEL_DIONYSOS",
+    "MODEL_IMAGE_GEN": "MODEL_HEPHAESTUS",
+}
+
+
+def _is_shadow_msg_list(data: Any) -> bool:
+    return isinstance(data, list) and bool(data) and isinstance(data[0], dict) and "role" in data[0]
+
+
+def _apply_shadow_continuity(
+    data: Any, t_state: Optional[dict[str, Any]], engine: Any
+) -> Tuple[Any, bool]:
+    if t_state is None or not data:
+        return data, False
+    if _is_shadow_msg_list(data):
+        return engine.hydrate_assistant_shadow_continuity(data, t_state), True
+    if isinstance(data, list):
+        return engine.hydrate_turn_continuity(data, t_state), True
+    return data, False
+
+
+def _norm_role_key(role_key: str) -> str:
+    rk = str(role_key or "").strip()
+    return _LEGACY_ROLE_RENAMES.get(rk, rk)
 
 SAFE_PUBLIC_VAULT_FIELD_IDS = frozenset(
     {
@@ -116,8 +151,14 @@ class BranchShadowsList(list):
 
 class EchoStateManager:
     _VERIFIED_IDENTITY_DBS: Set[str] = set()
+    _VERIFIED_SESSION_DBS: Set[str] = set()
 
     def __init__(self, user_id: str = "system", chat_id: Optional[str] = None, db_root_dir: Optional[str] = None):
+        if isinstance(user_id, (tuple, list)):
+            raise TypeError(
+                "EchoStateManager.user_id doit être une chaîne "
+                f"(reçu {type(user_id).__name__})."
+            )
         if user_id and "/" in str(user_id):
             self.user_id = "system"
         else:
@@ -135,13 +176,25 @@ class EchoStateManager:
             self.identity_db_path = os.path.join(self.user_dir, "identity.db")
             self.session_dir = os.path.join(self.user_dir, "chats", sanitize_echo_id(chat_id)) if chat_id else self.user_dir
             self.db_path = os.path.join(self.session_dir, "session.db") if chat_id else self.identity_db_path
+        self.users_root = os.path.dirname(self.user_dir)
+        self._cached_session_engine_id: Optional[str] = None
 
     @contextlib.contextmanager
     def _get_connection(self, readonly: bool = False):
         """Ouvre une connexion sur la base courante (session.db si chat_id, sinon identity.db)."""
-        if not readonly and not os.path.exists(self.db_path):
+        if not readonly:
             kind = DB_KIND_SESSION if self.chat_id else DB_KIND_IDENTITY
-            ensure_db(self.db_path, kind)
+            verified_set = (
+                self._VERIFIED_SESSION_DBS
+                if self.chat_id
+                else self._VERIFIED_IDENTITY_DBS
+            )
+            if (
+                not os.path.exists(self.db_path)
+                or self.db_path not in verified_set
+            ):
+                ensure_db(self.db_path, kind)
+                verified_set.add(self.db_path)
         conn = open_db(self.db_path, readonly=readonly)
         try:
             yield conn
@@ -178,12 +231,522 @@ class EchoStateManager:
         row = conn.execute("SELECT value FROM echo_settings WHERE key = ?", (key,)).fetchone()
         if row and row[0]:
             try:
-                parsed = std_json.loads(row[0])
+                parsed = orjson.loads(row[0])
                 if isinstance(parsed, dict):
                     return parsed
             except Exception:
                 pass
         return {}
+
+    @staticmethod
+    def _write_setting_dict(conn: sqlite3.Connection, key: str, data: dict[str, Any]) -> None:
+        conn.execute(
+            "INSERT OR REPLACE INTO echo_settings (key, value, updated_at) VALUES (?, ?, ?)",
+            (key, orjson.dumps(data).decode("utf-8"), int(time.time())),
+        )
+
+    # =========================================================================
+    # MOTEUR DE SESSION, ENGINE_CREDENTIALS & USER_MODEL_BINDINGS (v4)
+    # =========================================================================
+
+    def get_session_engine_id(self, default: str = "gemini-codeassist") -> str:
+        """Résout le moteur actif d'une session sans jamais créer de base sur disque."""
+        if self._cached_session_engine_id:
+            return self._cached_session_engine_id
+
+        if self.chat_id and os.path.exists(self.db_path):
+            try:
+                with self._get_connection(readonly=True) as conn:
+                    row = conn.execute(
+                        "SELECT value FROM echo_settings WHERE key = 'engine_id'"
+                    ).fetchone()
+                    if row and isinstance(row[0], str) and row[0].strip():
+                        self._cached_session_engine_id = row[0].strip()
+                        return self._cached_session_engine_id
+            except (EchoDbMissingError, sqlite3.OperationalError):
+                pass
+            except Exception as e:
+                print(f"[EchoStateManager] get_session_engine_id (session) error: {e}")
+
+        if os.path.exists(self.identity_db_path):
+            is_known_fn = None
+            try:
+                from engines import is_known_engine_id
+
+                is_known_fn = is_known_engine_id
+            except Exception:
+                is_known_fn = None
+            try:
+                with self._get_identity_connection(readonly=True) as conn:
+                    try:
+                        b_row = conn.execute(
+                            "SELECT engine_id FROM user_model_bindings WHERE role_key = 'CHAT_ENGINE'"
+                        ).fetchone()
+                        if b_row and isinstance(b_row[0], str) and b_row[0].strip():
+                            cand = b_row[0].strip()
+                            if is_known_fn is None or is_known_fn(cand):
+                                return cand
+                    except sqlite3.OperationalError:
+                        pass
+
+                    try:
+                        rows = conn.execute(
+                            "SELECT engine_id FROM engine_credentials WHERE enabled = 1 ORDER BY engine_id ASC"
+                        ).fetchall()
+                        enabled = [
+                            str(r[0]).strip()
+                            for r in rows
+                            if r and r[0] and str(r[0]).strip()
+                            and (is_known_fn is None or is_known_fn(str(r[0]).strip()))
+                        ]
+                        if "gemini-codeassist" in enabled:
+                            return "gemini-codeassist"
+                        if "gemini-aistudio" in enabled:
+                            return "gemini-aistudio"
+                        if enabled:
+                            return enabled[0]
+                    except sqlite3.OperationalError:
+                        pass
+            except EchoDbMissingError:
+                pass
+            except Exception as e:
+                print(f"[EchoStateManager] get_session_engine_id (identity) error: {e}")
+
+        return default
+
+    def set_session_engine_id(self, engine_id: str, *, only_if_unset: bool = False) -> str:
+        """Scelle ou met à jour echo_settings['engine_id'] pour la session courante."""
+        eid = validate_engine_id(engine_id)
+        if not self.chat_id:
+            raise ValueError("chat_id requis pour set_session_engine_id")
+        if only_if_unset:
+            if self._cached_session_engine_id:
+                return self._cached_session_engine_id
+            if os.path.exists(self.db_path):
+                try:
+                    with self._get_connection(readonly=True) as conn:
+                        row = conn.execute(
+                            "SELECT value FROM echo_settings WHERE key = 'engine_id'"
+                        ).fetchone()
+                        if row and isinstance(row[0], str) and row[0].strip():
+                            self._cached_session_engine_id = row[0].strip()
+                            return self._cached_session_engine_id
+                except (EchoDbMissingError, sqlite3.OperationalError):
+                    pass
+        now_ts = int(time.time())
+        verb = "IGNORE" if only_if_unset else "REPLACE"
+        effective_eid = eid
+        with self._write_tx() as conn:
+            conn.execute(
+                f"INSERT OR {verb} INTO echo_settings (key, value, updated_at) VALUES ('engine_id', ?, ?)",
+                (eid, now_ts),
+            )
+            if only_if_unset:
+                row = conn.execute(
+                    "SELECT value FROM echo_settings WHERE key = 'engine_id'"
+                ).fetchone()
+                if row and isinstance(row[0], str) and row[0].strip():
+                    effective_eid = row[0].strip()
+        self._cached_session_engine_id = effective_eid
+        return effective_eid
+
+    def _get_engine_and_store(self, engine_id: Optional[str] = None) -> Tuple[Any, EngineDbStore]:
+        from engines import get_engine
+
+        eid = validate_engine_id(engine_id) if engine_id else self.get_session_engine_id()
+        engine = get_engine(eid)
+        store = EngineDbStore(engine.spec, users_root=self.users_root)
+        return engine, store
+
+    def _try_get_engine_and_store(self, engine_id: Optional[str] = None) -> Tuple[Optional[Any], Optional[EngineDbStore]]:
+        """Résout (engine, store) ou retourne (None, None) si engine_id est inconnu/supprimé."""
+        try:
+            return self._get_engine_and_store(engine_id)
+        except KeyError:
+            return None, None
+
+    def _hydrate_shadow_data(
+        self,
+        data: Any,
+        message_id: str,
+        engine: Any = None,
+        store: Optional[EngineDbStore] = None,
+    ) -> Tuple[Any, bool]:
+        """Réhydrate les données de continuité d'une ombre assistant. Retourne (data, hydrated)."""
+        if not data or not message_id or not self.chat_id:
+            return data, False
+        if engine is None or store is None:
+            engine, store = self._try_get_engine_and_store()
+            if engine is None or store is None:
+                return data, False
+        t_state = store.get_turn_continuity(self.user_id, self.chat_id, message_id)
+        return _apply_shadow_continuity(data, t_state, engine)
+
+    def save_engine_credentials(
+        self,
+        engine_id: str,
+        auth_mode: str,
+        credentials: Optional[dict[str, Any]] = None,
+        enabled: bool = True,
+    ) -> None:
+        """Persiste les credentials chiffrés d'un moteur dans identity.db."""
+        eid = validate_engine_id(engine_id)
+        creds_enc = ""
+        if credentials:
+            creds_enc = encrypt_engine_credentials(
+                orjson.dumps(credentials).decode("utf-8"), self.safe_uid, eid
+            )
+
+        now_ts = int(time.time())
+        with self._write_tx(identity=True) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO engine_credentials "
+                "(engine_id, auth_mode, credentials_enc, enabled, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (eid, str(auth_mode or ""), creds_enc, 1 if enabled else 0, now_ts),
+            )
+
+    def get_engine_credentials(self, engine_id: str) -> Optional[dict[str, Any]]:
+        """Lit et déchiffre les credentials d'un moteur depuis identity.db sans la créer."""
+        eid = validate_engine_id(engine_id)
+        if not os.path.exists(self.identity_db_path):
+            return None
+        try:
+            with self._get_identity_connection(readonly=True) as conn:
+                row = conn.execute(
+                    "SELECT auth_mode, credentials_enc, enabled, updated_at "
+                    "FROM engine_credentials WHERE engine_id = ?",
+                    (eid,),
+                ).fetchone()
+                if row is None:
+                    return None
+                raw_enc = row[1] or ""
+                creds_dict: dict[str, Any] = {}
+                if raw_enc:
+                    plain = decrypt_engine_credentials(raw_enc, self.safe_uid, eid)
+                    parsed = orjson.loads(plain) if plain else {}
+                    if isinstance(parsed, dict):
+                        creds_dict = parsed
+                return {
+                    "engine_id": eid,
+                    "auth_mode": row[0] or "",
+                    "enabled": bool(row[2]),
+                    "updated_at": int(row[3] or 0),
+                    "credentials": creds_dict,
+                }
+        except EchoDbMissingError:
+            return None
+        except Exception as e:
+            print(f"[EchoStateManager] get_engine_credentials error: {e}")
+            return None
+
+    def list_engine_credentials(
+        self,
+        include_secrets: bool = False,
+        only_enabled: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        """Liste les moteurs configurés dans engine_credentials sans déchiffrer par défaut."""
+        if not os.path.exists(self.identity_db_path):
+            return {}
+        try:
+            sql = "SELECT engine_id, auth_mode, credentials_enc, enabled, updated_at FROM engine_credentials"
+            if only_enabled:
+                sql += " WHERE enabled = 1"
+            out: dict[str, dict[str, Any]] = {}
+            with self._get_identity_connection(readonly=True) as conn:
+                for eid, auth_mode, creds_enc, enabled, updated_at in conn.execute(sql).fetchall():
+                    entry: dict[str, Any] = {
+                        "engine_id": str(eid),
+                        "auth_mode": auth_mode or "",
+                        "enabled": bool(enabled),
+                        "updated_at": int(updated_at or 0),
+                        "has_credentials": bool(creds_enc),
+                    }
+                    if include_secrets:
+                        creds_dict: dict[str, Any] = {}
+                        if creds_enc:
+                            plain = decrypt_engine_credentials(creds_enc, self.safe_uid, str(eid))
+                            parsed = orjson.loads(plain) if plain else {}
+                            if isinstance(parsed, dict):
+                                creds_dict = parsed
+                        entry["credentials"] = creds_dict
+                    out[str(eid)] = entry
+            return out
+        except EchoDbMissingError:
+            return {}
+        except Exception as e:
+            print(f"[EchoStateManager] list_engine_credentials error: {e}")
+            return {}
+
+    def delete_engine_credentials(
+        self,
+        engine_id: str,
+        purge_user_engine_db: bool = False,
+    ) -> bool:
+        """Supprime les credentials d'un moteur et optionnellement sa base engine-*.db utilisateur."""
+        eid = validate_engine_id(engine_id)
+        deleted = False
+        if os.path.exists(self.identity_db_path):
+            with self._write_tx(identity=True) as conn:
+                cur = conn.execute("DELETE FROM engine_credentials WHERE engine_id = ?", (eid,))
+                deleted = cur.rowcount > 0
+        if purge_user_engine_db:
+            eng_path = get_user_engine_db_path(self.user_id, eid, users_root=self.users_root)
+            for suffix in ("", "-wal", "-shm"):
+                p = eng_path + suffix
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+        return deleted
+
+    def save_user_model_binding(
+        self,
+        role_key: str,
+        engine_id: str,
+        tech_model_id: str = "",
+        options: Optional[dict[str, Any]] = None,
+    ) -> None:
+        """Enregistre une liaison modèle utilisateur dans user_model_bindings."""
+        rk = _norm_role_key(role_key)
+        eid = validate_engine_id(engine_id)
+        opts_str = orjson.dumps(options if isinstance(options, dict) else {}).decode("utf-8")
+        now_ts = int(time.time())
+        with self._write_tx(identity=True) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO user_model_bindings "
+                "(role_key, engine_id, tech_model_id, options_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (rk, eid, str(tech_model_id or ""), opts_str, now_ts),
+            )
+
+    def save_user_model_bindings_bulk(self, bindings: dict[str, dict[str, Any]]) -> None:
+        """Enregistre en une transaction plusieurs liaisons utilisateur dans user_model_bindings."""
+        if not bindings:
+            return
+        now_ts = int(time.time())
+        rows: List[Tuple[str, str, str, str, int]] = []
+        for raw_role, entry in bindings.items():
+            if not isinstance(entry, dict):
+                continue
+            rk = _norm_role_key(raw_role)
+            raw_eid = entry.get("engine_id") or entry.get("engine") or ""
+            eid = validate_engine_id(str(raw_eid))
+            tech_id = entry.get("tech_model_id") or entry.get("model_id") or entry.get("model") or ""
+            opts = entry.get("options") if isinstance(entry.get("options"), dict) else {}
+            rows.append((rk, eid, str(tech_id), orjson.dumps(opts).decode("utf-8"), now_ts))
+        if not rows:
+            return
+        with self._write_tx(identity=True) as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO user_model_bindings "
+                "(role_key, engine_id, tech_model_id, options_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                rows,
+            )
+
+    def get_user_model_bindings(self) -> dict[str, dict[str, Any]]:
+        """Retourne toutes les liaisons utilisateur sans créer identity.db si absente."""
+        if not os.path.exists(self.identity_db_path):
+            return {}
+        try:
+            with self._get_identity_connection(readonly=True) as conn:
+                rows = conn.execute(
+                    "SELECT role_key, engine_id, tech_model_id, options_json, updated_at "
+                    "FROM user_model_bindings"
+                ).fetchall()
+                out: dict[str, dict[str, Any]] = {}
+                for role_key, engine_id, tech_model_id, options_json, updated_at in rows:
+                    try:
+                        opts = orjson.loads(options_json) if options_json else {}
+                        if not isinstance(opts, dict):
+                            opts = {}
+                    except Exception:
+                        opts = {}
+                    rk = _norm_role_key(str(role_key))
+                    out[rk] = {
+                        "engine_id": str(engine_id),
+                        "tech_model_id": str(tech_model_id or ""),
+                        "options": opts,
+                        "updated_at": int(updated_at or 0),
+                    }
+                return out
+        except EchoDbMissingError:
+            return {}
+        except Exception as e:
+            print(f"[EchoStateManager] get_user_model_bindings error: {e}")
+            return {}
+
+    def delete_user_model_binding(self, role_key: str) -> bool:
+        """Supprime une liaison modèle utilisateur dans user_model_bindings."""
+        rk = _norm_role_key(role_key)
+        if not os.path.exists(self.identity_db_path):
+            return False
+        with self._write_tx(identity=True) as conn:
+            cur = conn.execute("DELETE FROM user_model_bindings WHERE role_key = ?", (rk,))
+            return cur.rowcount > 0
+
+    def get_user_engine_instances(self) -> dict[str, dict[str, Any]]:
+        """Retourne les instances multiples déclarées de l'utilisateur sans créer identity.db."""
+        if not os.path.exists(self.identity_db_path):
+            return {}
+        try:
+            from engines import ENGINE_INSTANCES_SETTINGS_KEY, discover_engines, normalize_engine_instances_map
+
+            with self._get_identity_connection(readonly=True) as conn:
+                raw = self._read_setting_dict(conn, ENGINE_INSTANCES_SETTINGS_KEY)
+            return normalize_engine_instances_map(raw, discover_engines())
+        except (EchoDbMissingError, sqlite3.OperationalError):
+            return {}
+        except Exception as e:
+            print(f"[EchoStateManager] get_user_engine_instances error: {e}")
+            return {}
+
+    def create_user_engine_instance(self, base_engine_id: str, display_name: str = "") -> dict[str, Any]:
+        """Alloue et persiste atomiquement une nouvelle instance dérivée dans identity.db."""
+        from engines import (
+            ENGINE_INSTANCES_SETTINGS_KEY,
+            allocate_next_instance_id,
+            build_derived_engine_spec,
+            build_scope_specs_map,
+            discover_engines,
+            normalize_engine_instances_map,
+            resolve_instance_display_name,
+            sanitize_instance_display_name,
+        )
+
+        base_specs = discover_engines()
+        if base_engine_id not in base_specs:
+            raise KeyError(base_engine_id)
+        with self._write_tx(identity=True) as conn:
+            instances_map = normalize_engine_instances_map(
+                self._read_setting_dict(conn, ENGINE_INSTANCES_SETTINGS_KEY), base_specs
+            )
+            active_specs = build_scope_specs_map(base_specs, instances_map)
+            existing_labels_lower = {
+                lbl.lower()
+                for eid, sp in active_specs.items()
+                if (lbl := resolve_instance_display_name(eid, instances_map, sp.label))
+            }
+            clean_name = sanitize_instance_display_name(
+                display_name, existing_labels_lower=existing_labels_lower
+            )
+            new_eid, idx = allocate_next_instance_id(base_engine_id, instances_map, base_specs)
+            instances_map[new_eid] = {
+                "base_engine_id": base_engine_id,
+                "instance_index": idx,
+                "display_name": clean_name,
+            }
+            self._write_setting_dict(conn, ENGINE_INSTANCES_SETTINGS_KEY, instances_map)
+        return {
+            "engine_id": new_eid,
+            "base_engine_id": base_engine_id,
+            "instance_index": idx,
+            "display_name": clean_name,
+            "label": clean_name or build_derived_engine_spec(base_specs[base_engine_id], idx).label,
+        }
+
+    def rename_user_engine_instance(self, engine_id: str, display_name: str) -> dict[str, Any]:
+        """Renomme atomiquement une instance (base ou dérivée) dans identity.db."""
+        from engines import (
+            ENGINE_INSTANCES_SETTINGS_KEY,
+            build_derived_engine_spec,
+            build_scope_specs_map,
+            discover_engines,
+            normalize_engine_instances_map,
+            parse_instance_id,
+            resolve_instance_display_name,
+            sanitize_instance_display_name,
+        )
+
+        base_specs = discover_engines()
+        parsed = parse_instance_id(engine_id, base_specs)
+        if parsed is None:
+            raise KeyError(f"Moteur inconnu: {engine_id}")
+        base_id, idx = parsed
+        with self._write_tx(identity=True) as conn:
+            instances_map = normalize_engine_instances_map(
+                self._read_setting_dict(conn, ENGINE_INSTANCES_SETTINGS_KEY), base_specs
+            )
+            if idx >= 2 and engine_id not in instances_map:
+                raise KeyError(f"Instance inactive: {engine_id}")
+            active_specs = build_scope_specs_map(base_specs, instances_map)
+            existing_labels_lower = {
+                lbl.lower()
+                for eid, sp in active_specs.items()
+                if eid != engine_id and (lbl := resolve_instance_display_name(eid, instances_map, sp.label))
+            }
+            clean_name = sanitize_instance_display_name(
+                display_name, existing_labels_lower=existing_labels_lower
+            )
+            if idx == 1:
+                if clean_name:
+                    instances_map[engine_id] = {
+                        "base_engine_id": base_id,
+                        "instance_index": 1,
+                        "display_name": clean_name,
+                    }
+                else:
+                    instances_map.pop(engine_id, None)
+            else:
+                instances_map[engine_id]["display_name"] = clean_name
+            self._write_setting_dict(conn, ENGINE_INSTANCES_SETTINGS_KEY, instances_map)
+        return {
+            "engine_id": engine_id,
+            "base_engine_id": base_id,
+            "instance_index": idx,
+            "display_name": clean_name,
+            "label": clean_name or build_derived_engine_spec(base_specs[base_id], idx).label,
+        }
+
+    def delete_user_engine_instance(self, engine_id: str, *, purge_user_engine_db: bool = True) -> bool:
+        """Supprime atomiquement une instance dérivée, ses secrets, liaisons et base locale."""
+        from engines import (
+            ENGINE_INSTANCES_SETTINGS_KEY,
+            discover_engines,
+            normalize_engine_instances_map,
+            parse_instance_id,
+        )
+        from engines.specs import ENGINE_OPTIONS_KEY_PREFIX
+
+        base_specs = discover_engines()
+        parsed = parse_instance_id(engine_id, base_specs)
+        if parsed is None:
+            raise KeyError(f"Moteur inconnu: {engine_id}")
+        _, idx = parsed
+        if idx == 1:
+            raise ValueError("cannot_delete_base_engine")
+        deleted = False
+        if os.path.exists(self.identity_db_path):
+            with self._write_tx(identity=True) as conn:
+                instances_map = normalize_engine_instances_map(
+                    self._read_setting_dict(conn, ENGINE_INSTANCES_SETTINGS_KEY), base_specs
+                )
+                removed_meta = instances_map.pop(engine_id, None) is not None
+                if removed_meta:
+                    self._write_setting_dict(conn, ENGINE_INSTANCES_SETTINGS_KEY, instances_map)
+                c1 = conn.execute("DELETE FROM engine_credentials WHERE engine_id = ?", (engine_id,))
+                c2_count = 0
+                try:
+                    c2 = conn.execute(
+                        "DELETE FROM user_model_bindings WHERE role_key = ? OR engine_id = ?",
+                        (f"{ENGINE_OPTIONS_KEY_PREFIX}{engine_id}", engine_id),
+                    )
+                    c2_count = c2.rowcount
+                except sqlite3.OperationalError:
+                    c2_count = 0
+                deleted = removed_meta or c1.rowcount > 0 or c2_count > 0
+        if purge_user_engine_db:
+            eng_path = get_user_engine_db_path(self.user_id, engine_id, users_root=self.users_root)
+            for suffix in ("", "-wal", "-shm"):
+                p = eng_path + suffix
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+        return deleted
 
     # =========================================================================
     # SUTURE & SHADOWS (SESSION.DB)
@@ -200,12 +763,27 @@ class EchoStateManager:
         model_id: Optional[str] = None,
         parent_id: Optional[str] = None,
     ):
-        """Persiste une ombre de message dans message_shadows (chat_id conservé pour compatibilité, ignoré en SQL)."""
+        """Persiste une ombre de message dans message_shadows et sa continuité dans engine-*.db."""
         if not message_id:
             return
         ts = updated_at if updated_at is not None else int(time.time())
         norm_parent_id = str(parent_id) if parent_id else None
+        clean_parts = parts
+        cont_state: dict[str, Any] = {}
+        seal_engine_id: Optional[str] = None
         try:
+            if role in ("assistant", "model") and isinstance(parts, list) and parts:
+                engine, store = self._try_get_engine_and_store()
+                if engine is not None and store is not None:
+                    seal_engine_id = engine.spec.engine_id
+                    if _is_shadow_msg_list(parts):
+                        clean_parts, cont_state = engine.strip_assistant_shadow_continuity(parts)
+                    else:
+                        clean_parts, cont_state = engine.strip_turn_continuity(parts)
+                    # Ordre Fail-Safe : persiste la continuité moteur avant le shadow SQLite
+                    if cont_state and self.chat_id:
+                        store.save_turn_continuity(self.user_id, self.chat_id, message_id, cont_state)
+
             with self._write_tx() as conn:
                 conn.execute("""
                     INSERT INTO message_shadows (message_id, parent_id, role, full_parts_json, model_id, updated_at)
@@ -216,32 +794,45 @@ class EchoStateManager:
                         full_parts_json = excluded.full_parts_json,
                         model_id = COALESCE(excluded.model_id, message_shadows.model_id),
                         updated_at = excluded.updated_at
-                """, (message_id, norm_parent_id, role, json.dumps(parts).decode('utf-8'), model_id, ts))
+                """, (message_id, norm_parent_id, role, orjson.dumps(clean_parts).decode('utf-8'), model_id, ts))
                 if model_id:
                     self.save_session_setting('last_model_id', model_id, conn=conn)
+                if seal_engine_id and self.chat_id:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO echo_settings (key, value, updated_at) VALUES ('engine_id', ?, ?)",
+                        (seal_engine_id, ts),
+                    )
         except EchoDbMissingError:
             pass
         except Exception as e:
             print(f"[ECHO_DEBUG_FATAL] Erreur écriture save_message_shadow: {e}")
 
     @_session_scope()
-    def get_message_shadow(self, message_id: str, updated_at: Optional[int] = None) -> Optional[List[dict]]:
+    def get_message_shadow(
+        self,
+        message_id: str,
+        updated_at: Optional[int] = None,
+        hydrate_continuity: bool = True,
+    ) -> Optional[List[dict]]:
         if not message_id:
             return None
         try:
             with self._get_connection(readonly=True) as conn:
                 if updated_at is not None:
                     row = conn.execute(
-                        "SELECT full_parts_json FROM message_shadows WHERE message_id = ? AND updated_at = ?",
+                        "SELECT role, full_parts_json FROM message_shadows WHERE message_id = ? AND updated_at = ?",
                         (message_id, int(updated_at)),
                     ).fetchone()
                 else:
                     row = conn.execute(
-                        "SELECT full_parts_json FROM message_shadows WHERE message_id = ? ORDER BY updated_at DESC LIMIT 1",
+                        "SELECT role, full_parts_json FROM message_shadows WHERE message_id = ? ORDER BY updated_at DESC LIMIT 1",
                         (message_id,),
                     ).fetchone()
-                if row and row[0]:
-                    return std_json.loads(row[0])
+                if row and row[1]:
+                    data = orjson.loads(row[1])
+                    if hydrate_continuity and row[0] in ("assistant", "model"):
+                        data, _ = self._hydrate_shadow_data(data, message_id)
+                    return data
         except EchoDbMissingError:
             return None
         except Exception as e:
@@ -317,7 +908,11 @@ class EchoStateManager:
         return 0
 
     @_session_scope(list)
-    def get_shadow_branch_lineage(self, leaf_message_id: str) -> List[Dict[str, Any]]:
+    def get_shadow_branch_lineage(
+        self,
+        leaf_message_id: str,
+        hydrate_continuity: bool = True,
+    ) -> List[Dict[str, Any]]:
         """Remonte la lignée causale (leaf -> parent_id -> ... -> root) dans message_shadows.
 
         Inclut une garde anti-cycle stricte (visited) et retourne la liste ordonnée chronologiquement
@@ -341,7 +936,7 @@ class EchoStateManager:
                         break
                     mid, pid, role, raw_parts, model_id, updated_at = row
                     try:
-                        parts = std_json.loads(raw_parts) if raw_parts else []
+                        parts = orjson.loads(raw_parts) if raw_parts else []
                     except Exception:
                         parts = []
                     norm_pid = str(pid) if pid else None
@@ -361,16 +956,51 @@ class EchoStateManager:
             print(f"[EchoStateManager] get_shadow_branch_lineage error: {e}")
             return []
 
+        if hydrate_continuity and lineage:
+            asst_mids = [n["message_id"] for n in lineage if n["role"] in ("assistant", "model") and n["parts"]]
+            if asst_mids:
+                engine, store = self._try_get_engine_and_store()
+                if engine is not None and store is not None:
+                    cont_map = store.get_turn_continuity_map(self.user_id, self.chat_id, asst_mids)
+                    if cont_map:
+                        for node in lineage:
+                            if node["role"] in ("assistant", "model") and node["parts"]:
+                                t_state = cont_map.get(node["message_id"])
+                                if t_state is not None:
+                                    node["parts"], _ = _apply_shadow_continuity(node["parts"], t_state, engine)
+
         lineage.reverse()
         return lineage
 
     @_session_scope()
-    def save_call_bridge(self, call_id: str, signature: str, function_name: str, args: dict = None, message_id: Optional[str] = None):
+    def save_tool_call(
+        self,
+        call_id: str,
+        function_name: str,
+        args: Optional[dict] = None,
+        message_id: Optional[str] = None,
+        continuity_state: Optional[dict[str, Any]] = None,
+    ) -> None:
+        """Persiste un appel d'outil dans tool_calls et sa continuité optionnelle dans engine-*.db."""
         try:
+            # Ordre Fail-Safe : persiste la continuité moteur avant tool_calls
+            if continuity_state and self.chat_id:
+                _, store = self._try_get_engine_and_store()
+                if store is not None:
+                    store.save_call_continuity(
+                        self.user_id, self.chat_id, call_id, str(message_id or ""), continuity_state
+                    )
             with self._write_tx() as conn:
                 conn.execute(
-                    "INSERT OR REPLACE INTO call_bridge (call_id, signature, function_name, args_json, message_id, timestamp) VALUES (?, ?, ?, ?, ?, ?)",
-                    (call_id, signature, function_name, json.dumps(args).decode('utf-8') if args is not None else None, message_id, int(time.time())),
+                    "INSERT OR REPLACE INTO tool_calls "
+                    "(call_id, message_id, function_name, args_json, timestamp) VALUES (?, ?, ?, ?, ?)",
+                    (
+                        call_id,
+                        message_id,
+                        function_name,
+                        orjson.dumps(args).decode("utf-8") if args is not None else None,
+                        int(time.time()),
+                    ),
                 )
             if self.chat_id:
                 try:
@@ -381,55 +1011,63 @@ class EchoStateManager:
         except EchoDbMissingError:
             pass
         except Exception as e:
-            print(f"[EchoStateManager] save_call_bridge error: {e}")
+            print(f"[EchoStateManager] save_tool_call error: {e}")
 
     @_session_scope()
-    def get_call_bridge(self, call_id: str) -> Optional[dict]:
+    def get_tool_call(self, call_id: str) -> Optional[dict[str, Any]]:
+        """Lit une entrée d'appel d'outil depuis tool_calls."""
         try:
             with self._get_connection(readonly=True) as conn:
                 row = conn.execute(
-                    "SELECT signature, function_name, args_json FROM call_bridge WHERE call_id = ?",
+                    "SELECT call_id, message_id, function_name, args_json, timestamp "
+                    "FROM tool_calls WHERE call_id = ?",
                     (call_id,),
                 ).fetchone()
                 if row:
-                    return {"signature": row[0], "name": row[1], "args": std_json.loads(row[2]) if row[2] else {}}
+                    return {
+                        "call_id": row[0],
+                        "message_id": row[1],
+                        "name": row[2],
+                        "args": orjson.loads(row[3]) if row[3] else {},
+                        "timestamp": row[4],
+                    }
         except EchoDbMissingError:
             return None
         except Exception as e:
-            print(f"[EchoStateManager] get_call_bridge error: {e}")
+            print(f"[EchoStateManager] get_tool_call error: {e}")
         return None
 
     @_session_scope()
     def get_signature_by_id(self, message_id: str) -> Optional[str]:
-        if not message_id:
+        """Retourne la dernière signature primaire depuis turn_continuity (engine-*.db)."""
+        if not self.chat_id or not message_id:
             return None
         try:
-            with self._get_connection(readonly=True) as conn:
-                row = conn.execute(
-                    "SELECT full_parts_json FROM message_shadows WHERE message_id = ?",
-                    (message_id,),
-                ).fetchone()
-                if not row or not row[0]:
-                    return None
-                data = std_json.loads(row[0])
-                last_sig: Optional[str] = None
-                if isinstance(data, list):
-                    if data and isinstance(data[0], dict) and "role" in data[0]:
-                        for msg in data:
-                            if isinstance(msg, dict):
-                                for p in msg.get("parts", []):
-                                    if isinstance(p, dict) and p.get("thoughtSignature"):
-                                        last_sig = p["thoughtSignature"]
-                    else:
-                        for p in data:
-                            if isinstance(p, dict) and p.get("thoughtSignature"):
-                                last_sig = p["thoughtSignature"]
-                return last_sig
-        except EchoDbMissingError:
-            return None
+            _, store = self._get_engine_and_store()
+            t_state = store.get_turn_continuity(self.user_id, self.chat_id, message_id)
+            return extract_last_primary_signature(t_state)
         except Exception as e:
             print(f"[EchoStateManager] get_signature_by_id error: {e}")
         return None
+
+    @_session_scope(dict)
+    def get_turn_continuity_state(self, message_id: str) -> dict[str, Any]:
+        """Retourne l'état primaire normalisé {'primary_sig': ...} depuis turn_continuity."""
+        if not self.chat_id or not message_id:
+            return {}
+        try:
+            _, store = self._get_engine_and_store()
+            state = store.get_turn_continuity(self.user_id, self.chat_id, message_id)
+            if not isinstance(state, dict) or not state:
+                return {}
+            if isinstance(state.get("primary_sig"), str) and state["primary_sig"].strip():
+                return {"primary_sig": state["primary_sig"]}
+            if "msg_sigs" in state:
+                sig = extract_last_primary_signature(state)
+                return {"primary_sig": sig} if sig else {}
+        except Exception as e:
+            print(f"[EchoStateManager] get_turn_continuity_state error: {e}")
+        return {}
 
     @_session_scope()
     def get_last_active_model(self) -> Optional[str]:
@@ -597,7 +1235,7 @@ class EchoStateManager:
             d = raw_val
         elif isinstance(raw_val, str) and raw_val.strip():
             try:
-                parsed = json.loads(raw_val)
+                parsed = orjson.loads(raw_val)
                 if isinstance(parsed, dict):
                     d = parsed
             except Exception:
@@ -621,7 +1259,7 @@ class EchoStateManager:
                     parsed = None
                     if plain:
                         try:
-                            parsed = json.loads(plain)
+                            parsed = orjson.loads(plain)
                         except Exception:
                             parsed = None
 
@@ -643,7 +1281,7 @@ class EchoStateManager:
                                     configured_secret_fields.append(str(k))
                             elif k in SAFE_PUBLIC_VAULT_FIELD_IDS:
                                 public_fields[str(k)] = (
-                                    json.dumps(v).decode("utf-8") if isinstance(v, (list, dict)) else str(v)
+                                    orjson.dumps(v).decode("utf-8") if isinstance(v, (list, dict)) else str(v)
                                 )
                             else:
                                 configured_secret_fields.append(str(k))
@@ -691,7 +1329,7 @@ class EchoStateManager:
             existing_dict = None
             if existing_plain and existing_plain.strip():
                 try:
-                    parsed_ex = json.loads(existing_plain)
+                    parsed_ex = orjson.loads(existing_plain)
                     if isinstance(parsed_ex, dict):
                         existing_dict = parsed_ex
                 except Exception:
@@ -702,7 +1340,7 @@ class EchoStateManager:
                 incoming_dict = {}
             else:
                 try:
-                    parsed_in = json.loads(incoming_secret)
+                    parsed_in = orjson.loads(incoming_secret)
                     if isinstance(parsed_in, dict):
                         incoming_dict = parsed_in
                 except Exception:
@@ -731,7 +1369,7 @@ class EchoStateManager:
                             continue
                     if v is not None and str(v).strip() != "":
                         merged[k] = v
-                final_plain = json.dumps(merged).decode("utf-8")
+                final_plain = orjson.dumps(merged).decode("utf-8")
             else:
                 if clear_fields and not (incoming_secret or "").strip():
                     final_plain = existing_plain
@@ -867,7 +1505,7 @@ class EchoStateManager:
                         "quota_weekly_fraction": quota_weekly_fraction,
                         "is_first_turn": True,
                     }
-                    self.save_session_setting('previous_context_stats', std_json.dumps(baseline).decode('utf-8'), conn=conn)
+                    self.save_session_setting('previous_context_stats', orjson.dumps(baseline).decode('utf-8'), conn=conn)
         except EchoDbMissingError:
             pass
         except Exception as e:
@@ -880,7 +1518,7 @@ class EchoStateManager:
             with self._write_tx() as conn:
                 old_dict = self._read_setting_dict(conn, 'context_stats')
                 if old_dict and old_dict.get("totalTokenCount", 0) > 0:
-                    self.save_session_setting('previous_context_stats', std_json.dumps(old_dict).decode('utf-8'), conn=conn)
+                    self.save_session_setting('previous_context_stats', orjson.dumps(old_dict).decode('utf-8'), conn=conn)
         except EchoDbMissingError:
             pass
         except Exception as e:
@@ -893,7 +1531,7 @@ class EchoStateManager:
             with self._write_tx() as conn:
                 merged = self._read_setting_dict(conn, 'context_stats')
                 merged.update(stats)
-                self.save_session_setting('context_stats', std_json.dumps(merged).decode('utf-8'), conn=conn)
+                self.save_session_setting('context_stats', orjson.dumps(merged).decode('utf-8'), conn=conn)
         except EchoDbMissingError:
             pass
         except Exception as e:
@@ -904,7 +1542,7 @@ class EchoStateManager:
         data = self.get_session_setting('context_stats')
         if data:
             try:
-                return std_json.loads(data)
+                return orjson.loads(data)
             except Exception:
                 pass
         return {}
@@ -914,7 +1552,7 @@ class EchoStateManager:
         data = self.get_session_setting('previous_context_stats')
         if data:
             try:
-                return std_json.loads(data)
+                return orjson.loads(data)
             except Exception:
                 pass
         return {}
@@ -938,23 +1576,41 @@ class EchoStateManager:
             return False
 
     @_session_scope()
-    def save_thread_step(self, sub_sid: str, chat_id: Optional[str], role_id: str, step_index: int, role: str, content: List[dict], signature: Optional[str] = None):
-        """Persiste une étape de thread cognitif (chat_id conservé pour compatibilité, ignoré en SQL)."""
+    def save_thread_step(
+        self,
+        sub_sid: str,
+        chat_id: Optional[str],
+        role_id: str,
+        step_index: int,
+        role: str,
+        content: List[dict],
+        signature: Optional[str] = None,
+        engine_id: Optional[str] = None,
+    ):
+        """Persiste une étape de thread cognitif et sa continuité moteur dans engine-*.db."""
         try:
-            clean_content = []
-            extracted_sig = signature
-            for part in (content or []):
-                if isinstance(part, dict) and "thoughtSignature" in part:
-                    if not extracted_sig and part.get("thoughtSignature"):
-                        extracted_sig = part["thoughtSignature"]
-                    clean_content.append({k: v for k, v in part.items() if k != "thoughtSignature"})
-                else:
-                    clean_content.append(part)
+            engine, store = self._try_get_engine_and_store(engine_id)
+            clean_content = content or []
+            if engine is not None and store is not None:
+                clean_content, step_state = engine.strip_thread_step_continuity(clean_content)
+                if not step_state and signature:
+                    step_state = {"primary_sig": signature}
+                # Ordre Fail-Safe : persiste la continuité moteur avant cognitive_threads
+                if step_state and self.chat_id:
+                    store.save_thread_continuity(self.user_id, self.chat_id, sub_sid, step_index, step_state)
+            now_ts = int(time.time())
             with self._write_tx() as conn:
                 conn.execute(
-                    "INSERT OR REPLACE INTO cognitive_threads (sub_sid, step_index, role_id, role, content_json, thought_signature, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (sub_sid, step_index, role_id, role, json.dumps(clean_content).decode('utf-8'), extracted_sig, int(time.time())),
+                    "INSERT OR REPLACE INTO cognitive_threads "
+                    "(sub_sid, step_index, role_id, role, content_json, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (sub_sid, step_index, role_id, role, orjson.dumps(clean_content).decode("utf-8"), now_ts),
                 )
+                if engine is not None and self.chat_id and not engine_id:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO echo_settings (key, value, updated_at) VALUES ('engine_id', ?, ?)",
+                        (engine.spec.engine_id, now_ts),
+                    )
             if self.chat_id:
                 try:
                     from echo_subagent_hub import bump_cognition_seq
@@ -967,25 +1623,28 @@ class EchoStateManager:
             print(f"[EchoStateManager] save_thread_step error: {e}")
 
     @_session_scope(list)
-    def get_thread_history(self, sub_sid: str) -> List[dict]:
+    def get_thread_history(
+        self, sub_sid: str, hydrate_continuity: bool = True, engine_id: Optional[str] = None
+    ) -> List[dict]:
         history = []
         try:
+            engine = None
+            cont_map: dict[int, dict[str, Any]] = {}
+            if hydrate_continuity:
+                engine, store = self._try_get_engine_and_store(engine_id)
+                if store is not None:
+                    cont_map = store.get_thread_continuity_map(self.user_id, self.chat_id, sub_sid)
             with self._get_connection(readonly=True) as conn:
                 rows = conn.execute(
-                    "SELECT role, content_json, thought_signature FROM cognitive_threads WHERE sub_sid = ? ORDER BY step_index ASC",
+                    "SELECT step_index, role, content_json FROM cognitive_threads "
+                    "WHERE sub_sid = ? ORDER BY step_index ASC",
                     (sub_sid,),
                 ).fetchall()
                 for row in rows:
-                    parts = json.loads(row[1])
-                    item = {"role": row[0], "parts": parts}
-                    if row[2]:
-                        if parts and isinstance(parts, list):
-                            fc_part = next((p for p in parts if isinstance(p, dict) and "functionCall" in p), None)
-                            if fc_part is not None:
-                                fc_part["thoughtSignature"] = row[2]
-                            elif isinstance(parts[0], dict):
-                                parts[0]["thoughtSignature"] = row[2]
-                    history.append(item)
+                    parts = orjson.loads(row[2])
+                    if hydrate_continuity and engine is not None and isinstance(parts, list):
+                        parts = engine.hydrate_thread_step_continuity(parts, cont_map.get(int(row[0])))
+                    history.append({"role": row[1], "parts": parts})
         except EchoDbMissingError:
             return []
         except Exception as e:
@@ -1004,7 +1663,7 @@ class EchoStateManager:
                     (sub_sid,),
                 ).fetchall()
                 for row in rows:
-                    parts = json.loads(row[3])
+                    parts = orjson.loads(row[3])
                     steps.append({
                         "index": row[0],
                         "role": row[1],
@@ -1044,6 +1703,7 @@ class EchoStateManager:
         try:
             with self._write_tx() as conn:
                 conn.execute("DELETE FROM cognitive_threads WHERE sub_sid = ?", (sub_sid,))
+            self.delete_threads_continuity([sub_sid])
             if self.chat_id:
                 from echo_subagent_hub import bump_cognition_seq
                 bump_cognition_seq(self.chat_id)
@@ -1052,15 +1712,45 @@ class EchoStateManager:
         except Exception as e:
             print(f"[EchoStateManager] delete_thread error: {e}")
 
+    @_session_scope(int)
+    def delete_threads_continuity(self, sub_sids: List[str]) -> int:
+        """Supprime la continuité des sous-agents sur tous les engine-*.db existants de la session."""
+        if not self.chat_id or not sub_sids or not self.db_path:
+            return 0
+        chat_dir = os.path.dirname(self.db_path)
+        if not os.path.isdir(chat_dir):
+            return 0
+        total = 0
+        try:
+            from engines import get_engine_spec
+            for fname in os.listdir(chat_dir):
+                if not (fname.startswith("engine-") and fname.endswith(".db")):
+                    continue
+                eid = fname[len("engine-"):-len(".db")]
+                try:
+                    spec = get_engine_spec(validate_engine_id(eid))
+                except Exception:
+                    continue
+                store = EngineDbStore(spec, users_root=self.users_root)
+                for sid in sub_sids:
+                    if sid:
+                        total += store.delete_thread_continuity(self.user_id, self.chat_id, sid)
+        except Exception as e:
+            print(f"[EchoStateManager] delete_threads_continuity error: {e}")
+        return total
+
     @_session_scope()
     def delete_thread_step(self, sub_sid: str, step_index: int):
-        """Annule (rollback) une étape précise d'un thread cognitif (ex: tour user rejeté sans réponse model)."""
+        """Annule (rollback) une étape précise d'un thread cognitif et de sa continuité moteur."""
         try:
             with self._write_tx() as conn:
                 conn.execute(
                     "DELETE FROM cognitive_threads WHERE sub_sid = ? AND step_index = ?",
                     (sub_sid, step_index),
                 )
+            _, store = self._try_get_engine_and_store()
+            if store is not None:
+                store.delete_thread_continuity(self.user_id, self.chat_id, sub_sid, step_index=step_index)
             if self.chat_id:
                 from echo_subagent_hub import bump_cognition_seq
                 bump_cognition_seq(self.chat_id)
@@ -1068,6 +1758,313 @@ class EchoStateManager:
             pass
         except Exception as e:
             print(f"[EchoStateManager] delete_thread_step error: {e}")
+
+    @_session_scope(bool)
+    def save_side_chat_meta(self, side_id: str, meta: Dict[str, Any]) -> bool:
+        """Persiste les métadonnées d'un Side-Chat dans echo_settings."""
+        if not isinstance(side_id, str) or not side_id.startswith(SIDE_CHAT_ID_PREFIX):
+            return False
+        if not isinstance(meta, dict):
+            return False
+        try:
+            updated_at = int(meta.get("updated_at") or time.time())
+            payload = dict(meta)
+            payload["side_id"] = side_id
+            payload["updated_at"] = updated_at
+            key = f"{SIDE_CHAT_META_PREFIX}{side_id}"
+            with self._write_tx() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO echo_settings (key, value, updated_at) "
+                    "VALUES (?, ?, ?)",
+                    (key, orjson.dumps(payload).decode("utf-8"), updated_at),
+                )
+            return True
+        except EchoDbMissingError:
+            return False
+        except Exception as e:
+            print(f"[EchoStateManager] save_side_chat_meta error: {e}")
+            return False
+
+    @_session_scope()
+    def get_side_chat_meta(self, side_id: str) -> Optional[Dict[str, Any]]:
+        """Lit les métadonnées d'un Side-Chat depuis echo_settings en lecture seule."""
+        if not isinstance(side_id, str) or not side_id.startswith(SIDE_CHAT_ID_PREFIX):
+            return None
+        try:
+            key = f"{SIDE_CHAT_META_PREFIX}{side_id}"
+            with self._get_connection(readonly=True) as conn:
+                row = conn.execute(
+                    "SELECT value FROM echo_settings WHERE key = ?",
+                    (key,),
+                ).fetchone()
+            if not row or not row[0]:
+                return None
+            data = orjson.loads(row[0])
+            return data if isinstance(data, dict) else None
+        except EchoDbMissingError:
+            return None
+        except Exception as e:
+            print(f"[EchoStateManager] get_side_chat_meta error: {e}")
+            return None
+
+    @_session_scope(list)
+    def list_side_chats(self) -> List[Dict[str, Any]]:
+        """Liste les Side-Chats de la session triés par updated_at DESC."""
+        try:
+            meta_map: Dict[str, Dict[str, Any]] = {}
+            thread_map: Dict[str, Tuple[int, int]] = {}
+            with self._get_connection(readonly=True) as conn:
+                meta_rows = conn.execute(
+                    "SELECT key, value, updated_at FROM echo_settings WHERE key LIKE ?",
+                    (f"{SIDE_CHAT_META_PREFIX}%",),
+                ).fetchall()
+                for key, val, row_ts in meta_rows:
+                    sid = str(key)[len(SIDE_CHAT_META_PREFIX):]
+                    if not sid.startswith(SIDE_CHAT_ID_PREFIX):
+                        continue
+                    parsed: Dict[str, Any] = {}
+                    if val:
+                        try:
+                            raw = orjson.loads(val)
+                            if isinstance(raw, dict):
+                                parsed = raw
+                        except Exception:
+                            parsed = {}
+                    if row_ts and not parsed.get("updated_at"):
+                        parsed["updated_at"] = int(row_ts)
+                    meta_map[sid] = parsed
+
+                step_rows = conn.execute(
+                    "SELECT side_id, COUNT(*), MAX(updated_at) "
+                    "FROM side_chat_threads GROUP BY side_id"
+                ).fetchall()
+                for sid, cnt, max_ts in step_rows:
+                    if isinstance(sid, str) and sid.startswith(SIDE_CHAT_ID_PREFIX):
+                        thread_map[sid] = (int(cnt or 0), int(max_ts or 0))
+
+            all_ids = set(meta_map.keys()) | set(thread_map.keys())
+            items: List[Dict[str, Any]] = []
+            for sid in all_ids:
+                meta = meta_map.get(sid, {})
+                step_count, max_step_ts = thread_map.get(sid, (0, 0))
+                meta_ts = int(meta.get("updated_at") or 0)
+                updated_at = max(meta_ts, max_step_ts)
+                created_at = int(meta.get("created_at") or updated_at or 0)
+                items.append({
+                    "side_id": sid,
+                    "title": meta.get("title") or "",
+                    "created_at": created_at,
+                    "updated_at": updated_at,
+                    "active_model": meta.get("active_model"),
+                    "model_policy": meta.get("model_policy"),
+                    "step_count": step_count,
+                })
+            items.sort(key=lambda x: x.get("updated_at", 0), reverse=True)
+            return items
+        except EchoDbMissingError:
+            return []
+        except Exception as e:
+            print(f"[EchoStateManager] list_side_chats error: {e}")
+            return []
+
+    @_session_scope()
+    def save_side_chat_step(
+        self,
+        side_id: str,
+        step_index: int,
+        role: str,
+        content: List[dict],
+        *,
+        model_id: Optional[str] = None,
+        signature: Optional[str] = None,
+        engine_id: Optional[str] = None,
+    ) -> None:
+        """Persiste une étape de Side-Chat et sa continuité moteur éventuelle."""
+        if not isinstance(side_id, str) or not side_id.startswith(SIDE_CHAT_ID_PREFIX):
+            return
+        try:
+            clean_content = content or []
+            if signature:
+                eid = engine_id or self.get_session_engine_id()
+                _, store = self._try_get_engine_and_store(eid)
+                if store is not None and self.chat_id:
+                    store.save_thread_continuity(
+                        self.user_id,
+                        self.chat_id,
+                        side_id,
+                        int(step_index),
+                        {"thought_signature": signature},
+                    )
+            now_ts = int(time.time())
+            meta_key = f"{SIDE_CHAT_META_PREFIX}{side_id}"
+            with self._write_tx() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO side_chat_threads "
+                    "(side_id, step_index, role, content_json, model_id, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        side_id,
+                        int(step_index),
+                        role,
+                        orjson.dumps(clean_content).decode("utf-8"),
+                        model_id,
+                        now_ts,
+                    ),
+                )
+                meta_row = conn.execute(
+                    "SELECT value FROM echo_settings WHERE key = ?",
+                    (meta_key,),
+                ).fetchone()
+                if meta_row is not None:
+                    meta_obj: Dict[str, Any] = {}
+                    if meta_row[0]:
+                        try:
+                            raw_meta = orjson.loads(meta_row[0])
+                            if isinstance(raw_meta, dict):
+                                meta_obj = raw_meta
+                        except Exception:
+                            meta_obj = {}
+                    meta_obj["updated_at"] = now_ts
+                    if model_id:
+                        meta_obj["active_model"] = model_id
+                    conn.execute(
+                        "INSERT OR REPLACE INTO echo_settings (key, value, updated_at) "
+                        "VALUES (?, ?, ?)",
+                        (meta_key, orjson.dumps(meta_obj).decode("utf-8"), now_ts),
+                    )
+        except EchoDbMissingError:
+            pass
+        except Exception as e:
+            print(f"[EchoStateManager] save_side_chat_step error: {e}")
+
+    @_session_scope(list)
+    def get_side_chat_steps(self, side_id: str) -> List[Dict[str, Any]]:
+        """Retourne les étapes d'un Side-Chat avec réhydratation thought_signature."""
+        if not isinstance(side_id, str) or not side_id.startswith(SIDE_CHAT_ID_PREFIX):
+            return []
+        steps: List[Dict[str, Any]] = []
+        try:
+            cont_map: dict[int, dict[str, Any]] = {}
+            _, store = self._try_get_engine_and_store()
+            if store is not None and self.chat_id:
+                cont_map = store.get_thread_continuity_map(
+                    self.user_id, self.chat_id, side_id
+                )
+            with self._get_connection(readonly=True) as conn:
+                rows = conn.execute(
+                    "SELECT step_index, role, content_json, model_id, updated_at "
+                    "FROM side_chat_threads WHERE side_id = ? ORDER BY step_index ASC",
+                    (side_id,),
+                ).fetchall()
+            for idx, role, content_json, model_id, updated_at in rows:
+                parts: Any = []
+                if content_json:
+                    try:
+                        parts = orjson.loads(content_json)
+                    except Exception:
+                        parts = []
+                step_cont = cont_map.get(int(idx))
+                thought_sig = (
+                    step_cont.get("thought_signature")
+                    if isinstance(step_cont, dict)
+                    else None
+                )
+                steps.append({
+                    "step_index": int(idx),
+                    "role": role,
+                    "parts": parts if isinstance(parts, list) else [],
+                    "model_id": model_id,
+                    "updated_at": updated_at,
+                    "thought_signature": thought_sig,
+                })
+        except EchoDbMissingError:
+            return []
+        except Exception as e:
+            print(f"[EchoStateManager] get_side_chat_steps error: {e}")
+        return steps
+
+    @_session_scope(bool)
+    def delete_side_chat(self, side_id: str) -> bool:
+        """Supprime un Side-Chat, ses métadonnées et sa continuité moteur."""
+        if not isinstance(side_id, str) or not side_id.startswith(SIDE_CHAT_ID_PREFIX):
+            return False
+        try:
+            meta_key = f"{SIDE_CHAT_META_PREFIX}{side_id}"
+            with self._write_tx() as conn:
+                cur_steps = conn.execute(
+                    "DELETE FROM side_chat_threads WHERE side_id = ?",
+                    (side_id,),
+                )
+                cur_meta = conn.execute(
+                    "DELETE FROM echo_settings WHERE key = ?",
+                    (meta_key,),
+                )
+                deleted = (cur_steps.rowcount or 0) + (cur_meta.rowcount or 0)
+            self.delete_threads_continuity([side_id])
+            return deleted > 0
+        except EchoDbMissingError:
+            return False
+        except Exception as e:
+            print(f"[EchoStateManager] delete_side_chat error: {e}")
+            return False
+
+    @_session_scope(int)
+    def purge_expired_side_chats(
+        self,
+        ttl_sec: int = ECHO_SIDE_CHAT_TTL_SEC,
+        *,
+        now_ts: Optional[int] = None,
+    ) -> int:
+        """Purge les Side-Chats expirés dont le dernier updated_at < cutoff."""
+        try:
+            ref_ts = int(now_ts if now_ts is not None else time.time())
+            cutoff = ref_ts - int(ttl_sec)
+            last_activity: Dict[str, int] = {}
+            with self._get_connection(readonly=True) as conn:
+                step_rows = conn.execute(
+                    "SELECT side_id, MAX(updated_at) FROM side_chat_threads GROUP BY side_id"
+                ).fetchall()
+                for sid, max_ts in step_rows:
+                    if isinstance(sid, str) and sid.startswith(SIDE_CHAT_ID_PREFIX):
+                        last_activity[sid] = max(last_activity.get(sid, 0), int(max_ts or 0))
+                meta_rows = conn.execute(
+                    "SELECT key, value, updated_at FROM echo_settings WHERE key LIKE ?",
+                    (f"{SIDE_CHAT_META_PREFIX}%",),
+                ).fetchall()
+                for key, val, row_ts in meta_rows:
+                    sid = str(key)[len(SIDE_CHAT_META_PREFIX):]
+                    if not sid.startswith(SIDE_CHAT_ID_PREFIX):
+                        continue
+                    meta_ts = int(row_ts or 0)
+                    if val:
+                        try:
+                            raw = orjson.loads(val)
+                            if isinstance(raw, dict) and raw.get("updated_at") is not None:
+                                meta_ts = max(meta_ts, int(raw.get("updated_at") or 0))
+                        except Exception:
+                            pass
+                    last_activity[sid] = max(last_activity.get(sid, 0), meta_ts)
+
+            expired_ids = [sid for sid, ts in last_activity.items() if ts < cutoff]
+            if not expired_ids:
+                return 0
+            with self._write_tx() as conn:
+                for sid in expired_ids:
+                    conn.execute(
+                        "DELETE FROM side_chat_threads WHERE side_id = ?",
+                        (sid,),
+                    )
+                    conn.execute(
+                        "DELETE FROM echo_settings WHERE key = ?",
+                        (f"{SIDE_CHAT_META_PREFIX}{sid}",),
+                    )
+            self.delete_threads_continuity(expired_ids)
+            return len(expired_ids)
+        except EchoDbMissingError:
+            return 0
+        except Exception as e:
+            print(f"[EchoStateManager] purge_expired_side_chats error: {e}")
+            return 0
 
     # ==========================================================================
     # REGISTRE UNIFIÉ — ECHO_RESOURCES
@@ -1127,7 +2124,7 @@ class EchoStateManager:
         meta_dict = {}
         if metadata:
             try:
-                meta_dict = json.loads(metadata) if isinstance(metadata, str) else dict(metadata)
+                meta_dict = orjson.loads(metadata) if isinstance(metadata, str) else dict(metadata)
             except Exception:
                 meta_dict = {"raw_metadata": str(metadata)}
         if message_id and "message_id" not in meta_dict:
@@ -1142,7 +2139,7 @@ class EchoStateManager:
         ):
             if extra_val is not None and extra_key not in meta_dict:
                 meta_dict[extra_key] = extra_val
-        meta_str = json.dumps(meta_dict).decode("utf-8")
+        meta_str = orjson.dumps(meta_dict).decode("utf-8")
 
         ts = time.time()
         try:
@@ -1500,7 +2497,7 @@ class EchoStateManager:
                         if raw_meta:
                             try:
                                 if isinstance(raw_meta, (str, bytes)):
-                                    meta_dict = json.loads(raw_meta)
+                                    meta_dict = orjson.loads(raw_meta)
                                 elif isinstance(raw_meta, dict):
                                     meta_dict = dict(raw_meta)
                             except Exception:
@@ -1511,7 +2508,7 @@ class EchoStateManager:
                         meta_dict["commit_msg"] = commit_msg
                         if new_lang:
                             meta_dict["language"] = new_lang
-                        meta_str = json.dumps(meta_dict).decode("utf-8")
+                        meta_str = orjson.dumps(meta_dict).decode("utf-8")
                         if row[0] == clean_old:
                             tmp_id = f"__echo_reloc_{idx}_{int(ts * 1000)}__"
                             conn.execute(
@@ -1573,7 +2570,7 @@ class EchoStateManager:
                             "file",
                             FILE_INGESTION_STATUS["PUT_IN_CONTEXT"],
                             inh_mime,
-                            json.dumps(meta_dict).decode("utf-8"),
+                            orjson.dumps(meta_dict).decode("utf-8"),
                             new_sp,
                             1,
                             inh_msg_id,
@@ -1656,7 +2653,7 @@ class EchoStateManager:
         meta = row[8]
         if isinstance(meta, str):
             try:
-                meta = json.loads(meta) if meta else {}
+                meta = orjson.loads(meta) if meta else {}
             except Exception:
                 meta = {}
         elif not isinstance(meta, dict):
@@ -1719,6 +2716,7 @@ class EchoStateManager:
         limit: int = 20,
         active_message_ids: Optional[List[str]] = None,
         leaf_message_id: Optional[str] = None,
+        hydrate_continuity: bool = True,
     ) -> Any:
         """Récupère les ombres des messages appartenant à la branche active ordonnée."""
         if isinstance(chat_id_or_ids, (list, tuple, set)):
@@ -1729,12 +2727,15 @@ class EchoStateManager:
             effective_ids = []
 
         if not effective_ids and leaf_message_id:
-            lineage = self.get_shadow_branch_lineage(leaf_message_id)
+            lineage = self.get_shadow_branch_lineage(
+                leaf_message_id, hydrate_continuity=hydrate_continuity
+            )
             ordered = BranchShadowsList(lineage)
             return BranchShadowsList(ordered[-limit:]) if limit > 0 else ordered
 
         if not effective_ids:
             return BranchShadowsList()
+        ordered = BranchShadowsList()
         try:
             with self._get_connection(readonly=True) as conn:
                 placeholders = ", ".join("?" for _ in effective_ids)
@@ -1745,12 +2746,11 @@ class EchoStateManager:
                 ).fetchall()
                 shadow_by_id = {r[0]: (r[1], r[2], r[3], r[4], r[5]) for r in rows}
 
-                ordered = BranchShadowsList()
                 for mid in effective_ids:
                     if mid in shadow_by_id:
                         r_pid, r_role, r_json, r_model, r_ts = shadow_by_id[mid]
                         try:
-                            parts = json.loads(r_json)
+                            parts = orjson.loads(r_json)
                         except Exception:
                             parts = []
                         ordered.append({
@@ -1761,13 +2761,30 @@ class EchoStateManager:
                             "model_id": r_model,
                             "updated_at": int(r_ts or 0),
                         })
-
-                return BranchShadowsList(ordered[-limit:]) if limit > 0 else ordered
         except EchoDbMissingError:
             return BranchShadowsList()
         except Exception as e:
             print(f"[EchoStateManager] get_active_branch_shadows error: {e}")
             return BranchShadowsList()
+
+        result = BranchShadowsList(ordered[-limit:]) if limit > 0 else ordered
+        if hydrate_continuity and result:
+            asst_mids = [
+                str(item["message_id"])
+                for item in result
+                if item["role"] in ("assistant", "model") and item["parts"]
+            ]
+            if asst_mids:
+                engine, store = self._try_get_engine_and_store()
+                if engine is not None and store is not None:
+                    cont_map = store.get_turn_continuity_map(self.user_id, self.chat_id, asst_mids)
+                    if cont_map:
+                        for item in result:
+                            if item["role"] in ("assistant", "model") and item["parts"]:
+                                t_state = cont_map.get(str(item["message_id"]))
+                                if t_state is not None:
+                                    item["parts"], _ = _apply_shadow_continuity(item["parts"], t_state, engine)
+        return result
 
     @_session_scope(False)
     def is_message_embedded(self, message_id: str) -> bool:
@@ -1825,7 +2842,8 @@ class EchoStateManager:
             with self._write_tx() as conn:
                 placeholders = ", ".join("?" for _ in resource_types)
                 rows = conn.execute(
-                    f"SELECT id, name, resource_type, status, summary, content, created_at FROM echo_resources WHERE resource_type IN ({placeholders}) ORDER BY created_at ASC",
+                    f"SELECT id, name, resource_type, status, summary, content, created_at, metadata "
+                    f"FROM echo_resources WHERE resource_type IN ({placeholders}) ORDER BY created_at ASC",
                     resource_types,
                 ).fetchall()
                 if not rows:
@@ -1842,6 +2860,7 @@ class EchoStateManager:
                         "summary": r[4],
                         "content": r[5],
                         "created_at": r[6],
+                        "metadata": r[7],
                     }
                     for r in rows
                 ]

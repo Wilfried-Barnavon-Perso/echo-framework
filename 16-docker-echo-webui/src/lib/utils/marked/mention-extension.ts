@@ -2,6 +2,7 @@
 
 type MentionOptions = {
 	triggerChar?: string; // default "@"
+	idPrefix?: string; // optional required prefix for id (e.g. "CMD:")
 	className?: string; // default "mention"
 	extraAttrs?: Record<string, string>; // additional HTML attrs
 };
@@ -42,7 +43,9 @@ export function mentionExtension(opts: MentionOptions = {}) {
 	// Compile the regex once when the extension is created, not on every tokenizer call.
 	// mentionStart fires on every '<' in the document, making the tokenizer a hot path.
 	const trigger = opts.triggerChar ?? '@';
-	const re = new RegExp(`^<\\${trigger}([^|>\\s]+)(?:\\|([^>]*))?>`);
+	const prefix = opts.idPrefix ?? '';
+	const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const re = new RegExp(`^<\\${trigger}(${escapedPrefix}[^|>\\s]+)(?:\\|([^>]*))?>`);
 	const snapshot: MentionOptions = {
 		triggerChar: trigger,
 		className: opts.className,
@@ -57,12 +60,13 @@ export function mentionExtension(opts: MentionOptions = {}) {
 			const m = re.exec(src);
 			if (!m) return;
 			const [, id, label] = m;
+			const fallbackLabel = prefix && id.startsWith(prefix) ? id.slice(prefix.length) : id;
 			return {
 				type: 'mention',
 				raw: m[0],
 				triggerChar: trigger,
 				id,
-				label: label && label.length > 0 ? label : id
+				label: label && label.length > 0 ? label : fallbackLabel
 			};
 		},
 		renderer(token: any) {

@@ -3,16 +3,16 @@
 """
 title: ECHO Codex Editor
 author: Wilfried BARNAVON
-version: 6.40.1.1
+version: 6.54.0.2
 description: Permet au modèle de manipuler un espace virtuel (Codex) avec versioning Git invisible et accès natif à Python/Bash sécurisés.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.40.1.1: Mise à jour du message d'espace plans lecture seule vers manage_tasks.
-# 6.37.0.1: Internationalisation echo_i18n des statuts Codex.
-# 6.33.1.1: Migration de summarize_codex vers ECHO_THINKING_TOOL_SPECIALIST (get_generation_config et call_cascade).
-# 6.33.0.1: Extension multi-chat de transfer_codex (source_chat_id, contrôle IDOR, verrou ordonné) et matrice hors plans/browserviews.
-# 6.31.0.1: Généralisation wrap_tool_output et error_code normalisés sur les 14 outils Codex.
+# 6.54.0.2: Propagation paresseuse de known_sub_sids vers scope_subagent_sandbox_path en écriture (create/edit/delete/mkdir/transfer) et capture ValueError dans transfer_codex.
+# 6.54.0.1: Retrait du transport doublon emit_execute echo:open-tab et de l'import local orjson dans open_codex_ui.
+# 6.52.9.1: Propagation de group_id depuis ECHO_SUBAGENT_CONTEXT vers scope_subagent_sandbox_path (_scope_sandbox_path et transfer_codex).
+# 6.51.3.2: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
+# 6.50.2.1: Passage des 13 outils Codex à la demande (@echo_tool(on_demand=True)).
 
 # ECHO CONFIG NAME : ECHO Codex
 
@@ -35,18 +35,15 @@ from echo_core import (
 )
 from echo_events import EchoEvents
 import echo_i18n
-from echo_gemini_client import EchoGeminiClient
+from engines import dispatch_tool_cascade
 from echo_state_manager import EchoStateManager
 from echo_aec import EchoAEC
-import echo_constants
 from echo_constants import (
     CODEX_DEFAULT_WORKSPACE,
     CODEX_DIR_NAME,
     CODEX_LIST_MAX_ENTRIES,
     CODEX_TRANSFER_SOURCE_LITERAL,
-    CODEX_WORKSPACE_GENERATED,
     CODEX_WORKSPACE_LITERAL,
-    CODEX_WORKSPACE_MAIN,
     CODEX_WORKSPACE_PLANS,
     CODEX_WORKSPACE_SANDBOX,
     CODEX_WRITABLE_WORKSPACE_LITERAL,
@@ -57,14 +54,13 @@ from echo_constants import (
     ECHO_CODEX_MAX_READ_LINES,
     ECHO_CODEX_WORKSPACES,
     ECHO_SUBAGENT_CONTEXT,
-    ECHO_SYNC_EXCLUDE_LIST,
     ECHO_THINKING_TOOL_SPECIALIST,
-    ECHO_USERS_ROOT,
     get_generation_config,
     is_codex_workspace_generic_writable,
     is_codex_workspace_indexed,
     is_codex_workspace_versioned,
 )
+from echo_constants import ECHO_USERS_ROOT  # noqa: F401
 from echo_prompts import SYS_CODEX_EDIT, SYS_CODEX_SUMMARIZE
 from echo_window_manager import get_window_manager
 from echo_codex_git import (
@@ -78,6 +74,9 @@ from echo_codex_git import (
     transfer_codex_entries,
 )
 from echo_paths import get_codex_lock, get_echo_session_path, scope_subagent_sandbox_path
+
+
+ECHO_TOOL_PACK = "codex"
 
 
 class Tools:
@@ -118,23 +117,59 @@ class Tools:
         return uid, effective_cid, repo, state, is_remote
 
     @staticmethod
+    def _load_known_sub_sids_for_write(
+        state: Any,
+        chat_id: str,
+        path: str,
+        sub_sid: str,
+        group_id: str,
+    ) -> Optional[list[str]]:
+        """Charge paresseusement les sub_sid connus uniquement si le premier segment cible un dossier potentiellement étranger."""
+        if not state or not chat_id or not sub_sid or not path:
+            return None
+        first_seg = str(path).replace("\\", "/").lstrip("/").split("/", 1)[0]
+        if (
+            not first_seg
+            or first_seg == sub_sid
+            or first_seg == group_id
+            or first_seg.startswith("phx_")
+        ):
+            return None
+        try:
+            from echo_subagent_hub import _list_known_sub_sids
+            return _list_known_sub_sids(state, chat_id)
+        except Exception:
+            return None
+
+    @staticmethod
     def _scope_sandbox_path(
         repo: CodexRepo,
         path: str,
         for_write: bool = False,
         allow_existing: bool = False,
+        state: Any = None,
+        chat_id: str = "",
     ) -> str:
         if getattr(repo, "workspace", "") != CODEX_WORKSPACE_SANDBOX or not path:
             return path
-        sub_sid = (ECHO_SUBAGENT_CONTEXT.get() or {}).get("sub_sid") or ""
+        sub_ctx = ECHO_SUBAGENT_CONTEXT.get() or {}
+        sub_sid = sub_ctx.get("sub_sid") or ""
+        group_id = str(sub_ctx.get("group_id") or "")
         if not sub_sid:
             return path
+        known_sids = (
+            Tools._load_known_sub_sids_for_write(state, chat_id, path, sub_sid, group_id)
+            if for_write
+            else None
+        )
         return scope_subagent_sandbox_path(
             path,
             sub_sid=sub_sid,
             sandbox_root=repo.repo_path,
             for_write=for_write,
             allow_existing=allow_existing,
+            group_id=group_id,
+            known_sub_sids=known_sids,
         )
 
     async def _resolve_and_verify_file(
@@ -273,7 +308,7 @@ class Tools:
         """Vérifie si l'espace de travail accepte les écritures via les outils génériques Codex."""
         if not is_codex_workspace_generic_writable(workspace):
             hint = (
-                "Le Modèle DOIT utiliser les outils dédiés `build_plan`, `update_plan`, `manage_tasks`, `process_plan`, `close_plan` ou `delete_plan`."
+                "Le Modèle DOIT utiliser les outils dédiés `manage_plan` et `manage_tasks`."
                 if workspace == CODEX_WORKSPACE_PLANS
                 else "Le Modèle DOIT utiliser l'outil dédié `generate_image`."
             )
@@ -287,7 +322,7 @@ class Tools:
     # ÉCRITURE
     # =========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def create_codex(
         self,
         filename: str,
@@ -317,7 +352,9 @@ class Tools:
         self._emit_urn_directive(EchoStateManager(user_id=uid, chat_id=cid))
 
         try:
-            safe_file = repo._secure_path(self._scope_sandbox_path(repo, filename, for_write=True))
+            safe_file = repo._secure_path(
+                self._scope_sandbox_path(repo, filename, for_write=True, state=state, chat_id=cid)
+            )
         except ValueError as e:
             return wrap_tool_output(
                 text=f"❌ {e}",
@@ -397,7 +434,7 @@ class Tools:
             }
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def edit_codex(
         self,
         filename: str,
@@ -428,7 +465,9 @@ class Tools:
 
         try:
             safe_file = repo._secure_path(
-                self._scope_sandbox_path(repo, filename, for_write=True, allow_existing=True)
+                self._scope_sandbox_path(
+                    repo, filename, for_write=True, allow_existing=True, state=state, chat_id=cid
+                )
             )
         except ValueError as e:
             return wrap_tool_output(
@@ -526,7 +565,7 @@ class Tools:
                     text=(
                         f"❌ Action refusée : Le contenu textuel net de `{safe_file}` ({len(masked_content)} caractères) "
                         f"dépasse le plafond d'édition assistée ({ECHO_CODEX_ASSISTED_EDIT_MAX_CHARS} caractères). "
-                        "Le Modèle DOIT effectuer la modification par script Python via `code_executor` dans `workspace='sandbox'` "
+                        "Le Modèle DOIT effectuer la modification par script Python via `manage_sandbox` dans `workspace='sandbox'` "
                         "(après `transfer_codex` si nécessaire) puis promouvoir le résultat."
                     ),
                     status={
@@ -557,7 +596,7 @@ class Tools:
                 },
             }
 
-            data, model_key, reason = await EchoGeminiClient.call_cascade(
+            data, model_key, reason = await dispatch_tool_cascade(
                 target_model_key=edit_model,
                 payload=payload,
                 user_id=uid,
@@ -712,7 +751,7 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def delete_codex(
         self,
         filename: str,
@@ -739,7 +778,9 @@ class Tools:
         async with get_codex_lock(uid, cid):
             try:
                 safe_target = repo._secure_path(
-                    self._scope_sandbox_path(repo, filename, for_write=True, allow_existing=True)
+                    self._scope_sandbox_path(
+                        repo, filename, for_write=True, allow_existing=True, state=state, chat_id=cid
+                    )
                 )
             except ValueError as e:
                 return wrap_tool_output(
@@ -813,7 +854,7 @@ class Tools:
     # LECTURE
     # =========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def read_codex(
         self,
         filename: str,
@@ -827,7 +868,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Lit le contenu d'un fichier du Codex (optionnel: plage de lignes, commit_hash, ou target_chat_id en lecture seule). Les flux binaires sont interceptés sans transmission de données brutes."""
+        """Lit le contenu d'un fichier du Codex (plage de lignes, commit_hash ou target_chat_id en lecture seule ; flux binaires interceptés)."""
         ctx, err = await self._resolve_and_verify_file(
             filename, workspace, target_chat_id, commit_hash, __user__, __metadata__, start_line, end_line
         )
@@ -932,7 +973,7 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def restore_codex(
         self,
         filename: str,
@@ -1031,7 +1072,7 @@ class Tools:
             }
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def search_codex(
         self,
         query: str,
@@ -1111,7 +1152,7 @@ class Tools:
                 status={"status": "success", "mode": "spatial_grep", "query": query, "files_matched_count": len(all_results), "total_matches": total_matches_count, "commit": commit_hash or "HEAD"}
             )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def summarize_codex(
         self,
         filename: str,
@@ -1141,7 +1182,7 @@ class Tools:
             mime = result.get("mime", "application/octet-stream")
             size_bytes = result.get("size_bytes", 0)
             return wrap_tool_output(
-                text=f"⚠️ **{filename}** : Fichier binaire ({mime}, {size_bytes} octets). La synthèse textuelle via `summarize_codex` est non applicable. Le Modèle DOIT utiliser `read_multimedia_file` (si image/audio/vidéo) ou un script dédié via `code_executor`.",
+                text=f"⚠️ **{filename}** : Fichier binaire ({mime}, {size_bytes} octets). La synthèse textuelle via `summarize_codex` est non applicable. Le Modèle DOIT utiliser `consult_multimedia_file` (si image/audio/vidéo) ou un script dédié via `manage_sandbox`.",
                 status={
                     "status": "warning",
                     "error_code": "binary_summary_not_supported",
@@ -1178,7 +1219,7 @@ class Tools:
             },
         }
 
-        data, model_used, err = await EchoGeminiClient.call_cascade(
+        data, model_used, err = await dispatch_tool_cascade(
             target_model_key=sum_model,
             payload=payload,
             user_id=uid,
@@ -1230,112 +1271,7 @@ class Tools:
             },
         )
 
-    @echo_tool
-    async def list_other_chats_ids(
-        self,
-        __user__: dict = {},
-        __metadata__: dict = {},
-        __event_emitter__: Any = None,
-        __event_call__: Any = None,
-    ) -> dict:
-        """Liste les identifiants et titres des autres conversations de l'utilisateur disposant d'un espace Codex."""
-        uid = __user__.get("id", "anonymous") if __user__ else "anonymous"
-        cid = (__metadata__ or {}).get("chat_id")
-        if not cid:
-            return wrap_tool_output(
-                text="❌ Contexte manquant (chat_id).",
-                status={"status": "error", "error_code": "missing_context"},
-            )
-
-        # Inscription déterministe de la directive URN sur la session active dès l'entrée
-        self._emit_urn_directive(EchoStateManager(user_id=uid, chat_id=cid))
-
-        chats_data = await asyncio.to_thread(CodexRepo.get_user_codex_chats, uid, cid)
-        others = chats_data.get("others", [])
-        if not others:
-            return wrap_tool_output(
-                text="Aucune autre conversation de l'utilisateur ne dispose d'un espace Codex.",
-                status={"status": "success", "count": 0}
-            )
-
-        users_root = getattr(echo_constants, "ECHO_USERS_ROOT", ECHO_USERS_ROOT)
-        safe_uid = "".join(x for x in str(uid) if x.isalnum() or x in "-_")
-
-        def _inspect_chat_codex(target_cid: str) -> dict:
-            info = {"main_count": 0, "plans_count": 0, "generated_count": 0, "sandbox_count": 0, "extensions": set()}
-            codex_base = os.path.join(users_root, safe_uid, "chats", target_cid, CODEX_DIR_NAME)
-            for ws in ECHO_CODEX_WORKSPACES:
-                ws_path = os.path.join(codex_base, ws)
-                if os.path.exists(ws_path) and not os.path.islink(ws_path):
-                    try:
-                        for root, dirs, files in os.walk(ws_path, followlinks=False):
-                            dirs[:] = [
-                                d for d in dirs
-                                if not d.startswith(".")
-                                and d not in ECHO_SYNC_EXCLUDE_LIST
-                                and not os.path.islink(os.path.join(root, d))
-                            ]
-                            for fname in files:
-                                full_f = os.path.join(root, fname)
-                                if (
-                                    not fname.startswith(".")
-                                    and fname not in ECHO_SYNC_EXCLUDE_LIST
-                                    and not os.path.islink(full_f)
-                                    and os.path.isfile(full_f)
-                                ):
-                                    if ws == CODEX_WORKSPACE_MAIN:
-                                        info["main_count"] += 1
-                                    elif ws == CODEX_WORKSPACE_PLANS:
-                                        info["plans_count"] += 1
-                                    elif ws == CODEX_WORKSPACE_GENERATED:
-                                        info["generated_count"] += 1
-                                    else:
-                                        info["sandbox_count"] += 1
-                                    _, ext = os.path.splitext(fname)
-                                    if ext:
-                                        info["extensions"].add(ext.lower())
-                    except Exception:
-                        pass
-            return info
-
-        lines = [
-            "## 📚 Conversations Distantes Disponibles avec Espace Codex\n",
-            "| Chat ID | Titre | Fichiers (main) | Plans | Generated | Sandbox | Types de fichiers |",
-            "|---|---|---|---|---|---|---|"
-        ]
-
-        chats_summary = []
-        for c in others:
-            target_id = c["id"]
-            meta_info = await asyncio.to_thread(_inspect_chat_codex, target_id)
-            exts_str = ", ".join(sorted(meta_info["extensions"])) if meta_info["extensions"] else "aucun"
-            lines.append(
-                f"| `{target_id}` | {c['title']} | {meta_info['main_count']} | {meta_info['plans_count']} "
-                f"| {meta_info['generated_count']} | {meta_info['sandbox_count']} | `{exts_str}` |"
-            )
-            chats_summary.append({
-                "chat_id": target_id,
-                "title": c["title"],
-                "main_files_count": meta_info["main_count"],
-                "plans_files_count": meta_info["plans_count"],
-                "generated_files_count": meta_info["generated_count"],
-                "sandbox_files_count": meta_info["sandbox_count"],
-                "extensions": list(meta_info["extensions"])
-            })
-
-        footer = (
-            f"\n\n**Total : {len(others)} autre(s) conversation(s) accessible(s) en lecture seule.**\n\n"
-            "> **Rappels d'utilisation pour le Modèle** :\n"
-            "> - Pour lister l'arborescence complète d'un chat distant : `list_codex(target_chat_id=\"<Chat ID>\", workspace=\"main\")`\n"
-            "> - Pour lire un fichier d'un chat distant en lecture seule : `read_codex(filename=\"...\", target_chat_id=\"<Chat ID>\")`"
-        )
-
-        return wrap_tool_output(
-            text="\n".join(lines) + footer,
-            status={"status": "success", "count": len(others), "chats": chats_summary}
-        )
-
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def list_codex(
         self,
         workspace: CODEX_WORKSPACE_LITERAL = CODEX_DEFAULT_WORKSPACE,
@@ -1452,7 +1388,7 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def history_codex(
         self,
         filename: Optional[str] = None,
@@ -1491,7 +1427,7 @@ class Tools:
             status={"status": "success", "filename": filename, "workspace": workspace, "commits_count": len(log), "limit": limit}
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def open_codex_ui(
         self,
         filename: str,
@@ -1505,7 +1441,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Ouvre le HUD Codex dans l'interface de l'Utilisateur pour inspecter, éditer ou prévisualiser statiquement un fichier (Monaco Editor / aperçu passif) du chat courant ou d'un chat distant (`target_chat_id`)."""
+        """Ouvre le HUD Codex dans l'interface Utilisateur pour inspecter ou éditer un fichier du chat courant ou d'un chat distant."""
         events = EchoEvents(__event_emitter__, __event_call__)
 
         # Support défensif : inversion workspace / commit_hash si appelé positionnellement ("file.py", "sandbox")
@@ -1527,7 +1463,6 @@ class Tools:
         safe_file = ctx["safe_file"]
         uid = (__user__ or {}).get("id", "anonymous")
 
-        import orjson as json
         tab_payload = {
             "file": safe_file,
             "workspace": eff_ws,
@@ -1536,13 +1471,6 @@ class Tools:
         }
         wm = get_window_manager()
         await wm.open_tab(uid, session_cid, "echo-codex", tab_payload)
-
-        detail_json = json.dumps(
-            {"chatId": session_cid, "kind": "echo-codex", "payload": tab_payload}
-        ).decode("utf-8")
-        await events.emit_execute(
-            f"window.dispatchEvent(new CustomEvent('echo:open-tab', {{ detail: {detail_json} }}));"
-        )
 
         remote_badge = f" 🔒 [Lecture Seule - Chat `{effective_cid}`]" if is_remote else ""
         urn_scope = effective_cid if is_remote else "current"
@@ -1571,7 +1499,7 @@ class Tools:
             }
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def create_codex_directory(
         self,
         path: str,
@@ -1582,7 +1510,7 @@ class Tools:
         __event_call__: Any = None,
     ) -> dict:
         """Crée un dossier (ou une arborescence de dossiers) dans le Codex (`main` ou `sandbox`)."""
-        uid, cid, repo, _, _ = self._get_context(__user__, __metadata__, workspace)
+        uid, cid, repo, state, _ = self._get_context(__user__, __metadata__, workspace)
         if not repo:
             return wrap_tool_output(
                 text="❌ Contexte manquant (chat_id).",
@@ -1595,7 +1523,9 @@ class Tools:
 
         async with get_codex_lock(uid, cid):
             try:
-                scoped_dir = self._scope_sandbox_path(repo, path, for_write=True)
+                scoped_dir = self._scope_sandbox_path(
+                    repo, path, for_write=True, state=state, chat_id=cid
+                )
                 safe_rel, created = await asyncio.to_thread(repo.create_directory, scoped_dir)
             except CodexPathConflictError as e:
                 return wrap_tool_output(
@@ -1624,7 +1554,7 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def move_codex(
         self,
         source_path: str,
@@ -1750,7 +1680,7 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def transfer_codex(
         self,
         source_path: str,
@@ -1766,8 +1696,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Copie ou déplace un fichier ou dossier vers `main` ou `sandbox` depuis `main`/`generated`/`sandbox`/`files`
-        (local ou autre conversation via `source_chat_id` en lecture seule)."""
+        """Copie ou déplace un fichier ou dossier vers `main` ou `sandbox` depuis un workspace local ou d'un autre chat."""
         events = EchoEvents(__event_emitter__, __event_call__)
         uid = __user__.get("id", "anonymous") if __user__ else "anonymous"
         cid = (__metadata__ or {}).get("chat_id")
@@ -1814,7 +1743,9 @@ class Tools:
 
         self._emit_urn_directive(EchoStateManager(user_id=uid, chat_id=cid))
 
-        sub_sid = (ECHO_SUBAGENT_CONTEXT.get() or {}).get("sub_sid") or ""
+        sub_ctx = ECHO_SUBAGENT_CONTEXT.get() or {}
+        sub_sid = sub_ctx.get("sub_sid") or ""
+        group_id = str(sub_ctx.get("group_id") or "")
         src_scoped = source_path
         dst_scoped = destination_path
         if sub_sid and (
@@ -1826,13 +1757,37 @@ class Tools:
             )
             if src_ws == CODEX_WORKSPACE_SANDBOX and not is_remote:
                 src_scoped = scope_subagent_sandbox_path(
-                    source_path, sub_sid=sub_sid, sandbox_root=sandbox_root, for_write=False
+                    source_path,
+                    sub_sid=sub_sid,
+                    sandbox_root=sandbox_root,
+                    for_write=False,
+                    group_id=group_id,
                 )
             if dst_ws == CODEX_WORKSPACE_SANDBOX:
                 dst_base = destination_path or os.path.basename(source_path.strip("/"))
-                dst_scoped = scope_subagent_sandbox_path(
-                    dst_base, sub_sid=sub_sid, sandbox_root=sandbox_root, for_write=True
+                dst_state = EchoStateManager(user_id=uid, chat_id=cid)
+                known_sids = Tools._load_known_sub_sids_for_write(
+                    dst_state, cid, dst_base, sub_sid, group_id
                 )
+                try:
+                    dst_scoped = scope_subagent_sandbox_path(
+                        dst_base,
+                        sub_sid=sub_sid,
+                        sandbox_root=sandbox_root,
+                        for_write=True,
+                        group_id=group_id,
+                        known_sub_sids=known_sids,
+                    )
+                except ValueError as e:
+                    return wrap_tool_output(
+                        text=f"❌ {e}",
+                        status={
+                            "status": "error",
+                            "error_code": "invalid_path",
+                            "destination_path": destination_path,
+                            "destination_workspace": dst_ws,
+                        },
+                    )
 
         src_prefix = f"{effective_src_cid}:" if is_remote else ""
         lock_cids = sorted({cid, effective_src_cid})

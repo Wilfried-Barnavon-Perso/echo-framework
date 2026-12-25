@@ -4,12 +4,13 @@
 """
 title: ECHO Internationalization
 author: ECHO Framework
-version: 6.38.1.1
+version: 6.64.1.1
 description: Moteur i18n SSOT stdlib (6 langues, placeholders {{var}},
   résolution requête/utilisateur).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.64.1.1: Invalidation automatique du cache RAM _CATALOG_CACHE sur changement disque (st_mtime_ns, st_size).
 # 6.38.1.1: resolve_backend_lang (meta > cookie > header > DB > env).
 # 6.37.0.2: Ajout LANG_LABELS et resolve_backend_lang (cookie/header/meta/DB).
 # 6.37.0.1: Moteur i18n SSOT stdlib (6 langues, {{var}}, locale/tz).
@@ -50,7 +51,7 @@ _PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
 _BCP47_2X2_RE = re.compile(r"^([a-zA-Z]{2})[-_]([a-zA-Z]{2})$")
 _SENTINELS = frozenset({"", "unknown", "inconnu", "none"})
 
-_CATALOG_CACHE: dict[str, dict[str, str]] = {}
+_CATALOG_CACHE: dict[str, tuple[tuple[int, int], dict[str, str]]] = {}
 _CATALOG_LOCK = threading.Lock()
 
 
@@ -136,15 +137,22 @@ def build_accept_language(bcp47: str) -> str:
 
 
 def load_catalog(lang: str) -> dict[str, str]:
-    """Charge et met en cache le catalogue JSON d'une langue supportée."""
+    """Charge et met en cache le catalogue JSON avec invalidation auto (mtime_ns, size)."""
     norm = normalize_lang(lang, default="")
     if not norm:
         return {}
+    path = os.path.join(LOCALES_DIR, f"{norm}.json")
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        with _CATALOG_LOCK:
+            _CATALOG_CACHE.pop(norm, None)
+        return {}
     with _CATALOG_LOCK:
         cached = _CATALOG_CACHE.get(norm)
-        if cached is not None:
-            return dict(cached)
-        path = os.path.join(LOCALES_DIR, f"{norm}.json")
+        if cached is not None and cached[0] == sig:
+            return dict(cached[1])
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
@@ -153,7 +161,7 @@ def load_catalog(lang: str) -> dict[str, str]:
         if not isinstance(data, dict):
             return {}
         normalized = {str(k): str(v) for k, v in data.items()}
-        _CATALOG_CACHE[norm] = normalized
+        _CATALOG_CACHE[norm] = (sig, normalized)
         return dict(normalized)
 
 

@@ -31,6 +31,8 @@
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import ChevronUp from '$lib/components/icons/ChevronUp.svelte';
 	import Download from '$lib/components/icons/Download.svelte';
+	import Hashtag from '$lib/components/icons/Hashtag.svelte';
+	import { copyChatId, isPersistableChatId } from '$lib/utils/echo/chatId';
 	import Search from '$lib/components/icons/Search.svelte';
 	import Trash from '$lib/components/icons/Trash.svelte';
 	import UndoAction from '$lib/components/icons/UndoAction.svelte';
@@ -422,6 +424,20 @@
 								class="flex shrink-0 items-center justify-end text-gray-500 dark:text-gray-500"
 								role="cell"
 							>
+								{#if isPersistableChatId(chat?.id)}
+									<Tooltip content={$i18n.t('echo.chat_menu.copy_id')}>
+										<button
+											class="rounded-lg p-1 text-gray-400 transition-colors hover:text-gray-700 dark:text-gray-600 dark:hover:text-gray-300"
+											type="button"
+											aria-label={$i18n.t('echo.chat_menu.copy_id')}
+											on:click|stopPropagation={() => {
+												void copyChatId(chat.id, (k, o) => $i18n.t(k, o));
+											}}
+										>
+											<Hashtag className="size-3.5" strokeWidth="1.5" />
+										</button>
+									</Tooltip>
+								{/if}
 								{#if $visibleControls['chat.archive']}
 									<Tooltip content={$i18n.t('Unarchive Chat')}>
 										<button

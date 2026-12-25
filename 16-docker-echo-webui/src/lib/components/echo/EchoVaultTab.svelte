@@ -5,6 +5,7 @@
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import {
 		getEchoVaultSchemas,
 		listEchoVaultSecrets,
@@ -539,10 +540,23 @@
 		}
 	};
 
-	const handleDeleteSecret = async (service: string, accountId: string) => {
-		if (!confirm($i18n.t('echo.vault.delete_confirm', { service, account: accountId }))) return;
+	let showDeleteConfirm = false;
+	let deleteTarget: { service: string; accountId: string } | null = null;
+
+	const handleDeleteSecret = (service: string, accountId: string) => {
+		deleteTarget = { service, accountId };
+		showDeleteConfirm = true;
+	};
+
+	const confirmDeleteSecret = async () => {
+		const target = deleteTarget;
+		if (!target) return;
+		const { service, accountId } = target;
 		const token = localStorage?.token;
-		if (!token) return;
+		if (!token) {
+			deleteTarget = null;
+			return;
+		}
 
 		isDeleting = true;
 		try {
@@ -556,6 +570,7 @@
 			toast.error($i18n.t('echo.vault.delete_error', { message: e.message || '' }));
 		} finally {
 			isDeleting = false;
+			deleteTarget = null;
 		}
 	};
 
@@ -1147,4 +1162,17 @@
 			</div>
 		</div>
 	{/if}
+
+	<ConfirmDialog
+		bind:show={showDeleteConfirm}
+		title={$i18n.t('echo.common.delete')}
+		message={$i18n.t('echo.vault.delete_confirm', {
+			service: deleteTarget?.service ?? '',
+			account: deleteTarget?.accountId ?? ''
+		})}
+		confirmLabel={$i18n.t('echo.common.delete')}
+		cancelLabel={$i18n.t('echo.common.cancel')}
+		on:confirm={confirmDeleteSecret}
+		on:cancel={() => (deleteTarget = null)}
+	/>
 </div>

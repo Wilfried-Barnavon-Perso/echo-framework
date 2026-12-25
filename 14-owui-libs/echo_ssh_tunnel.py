@@ -3,16 +3,16 @@
 """
 title: ECHO SSH Tunnel Server
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.61.0.1
 description: Serveur SSH ephemere (asyncssh) pour le flow OAuth2 PKCE ECHO.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.61.0.1: Extensions rétrocompatibles pour le Bridge Eval (password_bytes, allow_interactive_shell, on_timeout, drain_seconds, fixed_callback_port).
 # 6.37.0.1: Internationalisation echo_i18n des messages utilisateur et terminal SSH.
 # 6.36.0.1: Durcissement de la clé hôte SSH éphémère en RSA-3072 (key_size=3072, palier CNSA 1.0 / NSA PP-26-4956).
 # 6.5.0.1: Prise en charge des sessions terminales passives interactives pour l'authentification OAuth2 PKCE sans flag -N, notification temps réel et déconnexion RFC 4253 propre.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
-# 1.0: Allocation dynamique dans une plage unique (bug : callback expose).
 # callback_range (interne uniquement). Le port callback n'est
 # accessible que via le tunnel SSH authentifie.
 
@@ -21,7 +21,7 @@ import logging
 import os
 import secrets
 import socket
-from typing import Optional, Tuple
+from typing import Awaitable, Callable, Optional, Tuple
 
 import echo_i18n
 
@@ -116,6 +116,11 @@ class EchoSSHTunnelServer:
         callback_range_end:   int,
         tunnel_user:          str = "echo-auth",
         timeout:              int = 120,
+        password_bytes:       int = 6,
+        allow_interactive_shell: bool = True,
+        on_timeout:           Optional[Callable[[], Awaitable[None]]] = None,
+        drain_seconds:        float = 0.15,
+        fixed_callback_port:  Optional[int] = None,
     ):
         self._ssh_start      = ssh_range_start
         self._ssh_end        = ssh_range_end
@@ -123,6 +128,11 @@ class EchoSSHTunnelServer:
         self._cb_end         = callback_range_end
         self._tunnel_user    = tunnel_user
         self._timeout        = timeout
+        self._password_bytes = max(6, int(password_bytes))
+        self._allow_interactive_shell = bool(allow_interactive_shell)
+        self._on_timeout     = on_timeout
+        self._drain_seconds  = max(0.0, float(drain_seconds))
+        self._fixed_callback_port = fixed_callback_port
 
         self._temp_password: str              = ""
         self._ssh_port:      int              = 0
@@ -158,14 +168,17 @@ class EchoSSHTunnelServer:
             ) from e
 
         # Mot de passe jetable et cle hote (communs a toutes les tentatives)
-        self._temp_password = secrets.token_urlsafe(6)
+        self._temp_password = secrets.token_urlsafe(self._password_bytes)
         # Cle hote ephemere RSA-3072 (CNSA 1.0 / NSA PP-26-4956)
         host_key = asyncssh.generate_private_key("ssh-rsa", key_size=3072)
 
         # Alloue le port callback separement (plage interne, non exposee)
-        self._callback_port = find_free_port_in_range(
-            self._cb_start, self._cb_end, lang=eff_lang
-        )
+        if self._fixed_callback_port is not None:
+            self._callback_port = int(self._fixed_callback_port)
+        else:
+            self._callback_port = find_free_port_in_range(
+                self._cb_start, self._cb_end, lang=eff_lang
+            )
 
         # Fabrique la classe serveur (depend de callback_port, deja fixe)
         server_class = self._make_server_class()
@@ -214,33 +227,51 @@ class EchoSSHTunnelServer:
         self,
         message: Optional[str] = None,
         lang: Optional[str] = None,
+        *,
+        status_msg: Optional[str] = None,
+        drain_seconds: Optional[float] = None,
     ) -> None:
         """Arrête proprement le serveur SSH et annule l'auto-stop."""
-        if self._stop_task and not self._stop_task.done():
+        current_task = asyncio.current_task()
+        if (
+            self._stop_task
+            and not self._stop_task.done()
+            and self._stop_task is not current_task
+        ):
             self._stop_task.cancel()
 
+        server_ref = self._server
+        if server_ref is not None:
+            # Ferme le listener d'abord pour refuser toute nouvelle connexion
+            server_ref.close()
+
         eff_lang = lang or self._lang
-        status_msg = str(
-            message or echo_i18n.t("echo.lib.ssh.server_stopped", eff_lang)
+        eff_status_msg = str(
+            status_msg or message or echo_i18n.t("echo.lib.ssh.server_stopped", eff_lang)
         )
 
         # 1. Notification et clôture des canaux terminaux actifs
         for session in list(self._active_sessions):
             try:
-                session.close_with_message(status_msg)
+                session.close_with_message(eff_status_msg)
             except Exception as e:
                 logger.debug(f"[ECHO SSH] Erreur notification session : {e}")
 
         # Bref délai pour vider les tampons TCP vers le client (flush réseau)
-        if self._active_sessions or self._active_connections:
-            await asyncio.sleep(0.15)
+        eff_drain = (
+            self._drain_seconds
+            if drain_seconds is None
+            else max(0.0, float(drain_seconds))
+        )
+        if (self._active_sessions or self._active_connections) and eff_drain > 0:
+            await asyncio.sleep(eff_drain)
 
         # 2. Déconnexion propre RFC 4253 des connexions actives
         for conn in list(self._active_connections):
             try:
                 import asyncssh  # type: ignore
                 disc_code = getattr(asyncssh, "DISC_BY_APPLICATION", 11)
-                conn.disconnect(disc_code, status_msg)
+                conn.disconnect(disc_code, eff_status_msg)
             except Exception as e:
                 try:
                     conn.close()
@@ -251,15 +282,14 @@ class EchoSSHTunnelServer:
         self._active_sessions.clear()
         self._active_connections.clear()
 
-        if self._server is not None:
-            self._server.close()
+        if server_ref is not None:
             try:
-                await self._server.wait_closed()
+                await server_ref.wait_closed()
             except Exception:
                 pass
             self._server = None
             logger.info(
-                f"[ECHO SSH] Serveur arrêté ({status_msg}) — ports {self._ssh_port}/{self._callback_port} libérés."
+                f"[ECHO SSH] Serveur arrêté ({eff_status_msg}) — ports {self._ssh_port}/{self._callback_port} libérés."
             )
 
     @property
@@ -283,6 +313,7 @@ class EchoSSHTunnelServer:
         temp_password   = self._temp_password
         tunnel_user     = self._tunnel_user
         callback_port   = self._callback_port
+        allow_shell     = self._allow_interactive_shell
         server_self     = self
 
         try:
@@ -359,7 +390,9 @@ class EchoSSHTunnelServer:
                 return ok
 
             def session_requested(self):
-                """Accepte l'ouverture d'une session terminale passive."""
+                """Accepte l'ouverture d'une session terminale passive si autorisée."""
+                if not allow_shell:
+                    return False
                 return _EchoServerSession()
 
             def connection_requested(
@@ -385,6 +418,16 @@ class EchoSSHTunnelServer:
         await asyncio.sleep(self._timeout)
         if self.is_active:
             logger.info(f"[ECHO SSH] Timeout {self._timeout}s — arrêt automatique.")
-            await self.stop(
-                message=echo_i18n.t("echo.lib.ssh.oauth2_timeout", self._lang)
-            )
+            if self._on_timeout is not None:
+                try:
+                    await self._on_timeout()
+                except Exception as exc:
+                    logger.warning(f"[ECHO SSH] Erreur callback on_timeout : {exc}")
+                    if self.is_active:
+                        await self.stop(
+                            message=echo_i18n.t("echo.lib.ssh.oauth2_timeout", self._lang)
+                        )
+            else:
+                await self.stop(
+                    message=echo_i18n.t("echo.lib.ssh.oauth2_timeout", self._lang)
+                )

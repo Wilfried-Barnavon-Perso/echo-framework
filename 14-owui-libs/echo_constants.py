@@ -3,22 +3,23 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.45.3.1
+version: 6.67.6.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.45.3.1: Ajout de META_ARTIFACT_WRITING_STYLES ("writing_styles"), META_ARTIFACT_DEFAULT_PREFIXES, META_MEMORY_ID_RE, build_meta_artifact_point_id, normalize_meta_memory_id et recadrage AEC_REMINDERS PACP/PRAC.
-# 6.44.0.1: Ajout de SSH_HOST_CAPABILITIES_SETTING_KEY et SSH_PROBE_TIMEOUT_SEC (15.0) pour le sondage des protocoles SSH/SFTP.
-# 6.43.14.2: Ajout des constantes SSOT de matrice de droits SSH/SFTP (ECHO_REMOTE_PERMISSIONS_*) et SFTP Client Worker (SFTP_*).
-# 6.43.14.1: Remontée top-level de l'import stdlib copy.
-# 6.43.8.1: Constantes SSOT codes d'erreur HTTP/gRPC et escalade serviceTier (ECHO_API_*_CODES, ECHO_GOOGLE_RPC_STATUS_TO_HTTP).
+# 6.67.6.1: Mise à jour de ECHO_AUDIO_DEFAULT_TTS_VOICE vers en-US-AvaMultilingualNeural.
+# 6.67.1.1: Réduction ECHO_HTTP_KEEPALIVE_EXPIRY 300s -> 45s (< idle close H2 Google GFE).
+# 6.65.4.1: Ajout constantes autonomes Side-Chat éphémère (SIDE_CHAT_ID_PREFIX, SIDE_CHAT_META_PREFIX, ECHO_SIDE_CHAT_TTL_SEC, ECHO_SIDE_CHAT_MAX_TOOL_ROUNDS, ECHO_SIDE_CHAT_ALLOWED_TOOLS).
+# 6.65.3.1: Ajout de ECHO_CHANNEL_DIGEST_MAX_TOKENS = 4096 pour plafonner le digest public des canaux.
+# 6.64.0.1: Retrait du défaut global maxOutputTokens=65535 dans ECHO_MODELS_REGISTRY (hors MODEL_HERMES=8192) et commentaire 65 536.
 
 import os
 import re
 import json
 import copy
 import uuid
+import unicodedata
 import contextvars
 from typing import Any, Dict, List, Literal, Optional, Set
 
@@ -29,8 +30,9 @@ from typing import Any, Dict, List, Literal, Optional, Set
 # Par défaut, le dictionnaire est vide (contexte Orchestrateur).
 ECHO_SUBAGENT_CONTEXT: contextvars.ContextVar = contextvars.ContextVar("ECHO_SUBAGENT_CONTEXT", default={})
 
-# Contexte du tour courant (posé par l'orchestrateur) : provenance des productions
-# {"chat_id": str, "user_message_id": str | None, "assistant_message_id": str | None}
+# Contexte du tour courant (posé par l'orchestrateur) : provenance des productions et corrélation W3C
+# Clés standards : chat_id, user_id, user_message_id, assistant_message_id, sub_sid,
+#                  trace_id, span_id, parent_span_id, trace_flags
 ECHO_TURN_CONTEXT: contextvars.ContextVar = contextvars.ContextVar("ECHO_TURN_CONTEXT", default={})
 
 # Contexte d'automatisation planifiée (posé par @echo_tool ou le runtime)
@@ -43,6 +45,62 @@ ECHO_AUTOMATION_QUEUE_MAX_WAIT_SEC = 10800
 ECHO_INTERACTION_DEFAULT_TIMEOUT_SEC = 300
 ECHO_INTERACTION_MIN_TIMEOUT_SEC = 10
 ECHO_INTERACTION_MAX_TIMEOUT_SEC = 600
+
+# Outils sensibles déclenchant une trace d'audit immuable (SSOT)
+ECHO_AUDIT_SENSITIVE_TOOLS: frozenset[str] = frozenset({
+    "run_shell_command",
+    "execute_code",
+    "execute_python",
+    "run_terminal_command",
+    "terminal_exec",
+    "sftp_upload",
+    "sftp_download",
+    "sftp_delete",
+    "vault_read",
+    "vault_write",
+    "vault_delete",
+    "manage_vault",
+    "delegate_desktop_agent",
+    "desktop_action",
+    "delete_file",
+    "write_file",
+    # Exécution / Terminal / SFTP
+    "manage_sandbox",
+    "manage_terminal",
+    "manage_sftp",
+    # Coffre / Identités
+    "manage_identity",
+    # Mutations Codex
+    "create_codex",
+    "edit_codex",
+    "delete_codex",
+    "restore_codex",
+    "move_codex",
+    "transfer_codex",
+    # Bureau distant
+    "observe_desktop",
+    "open_desktop_ui",
+    # Automatisations / Workflows / MCP / API / suppressions
+    "manage_n8n_workflow",
+    "manage_ui_automations",
+    "call_mcp_function",
+    "upload_file_to_drive",
+    "call_api",
+    "delete_tool_output",
+    "delete_meta_artifact_item",
+    "delete_session_context_source",
+})
+ECHO_AUDIT_SENSITIVE_PREFIXES: tuple[str, ...] = (
+    "terminal_", "sftp_", "vault_", "desktop_", "shell_", "coding_",
+)
+
+
+def is_audit_sensitive_tool(tool_name: str) -> bool:
+    """Retourne True si l'outil doit émettre une trace d'audit immuable."""
+    name = (tool_name or "").strip().lower()
+    if not name:
+        return False
+    return name in ECHO_AUDIT_SENSITIVE_TOOLS or name.startswith(ECHO_AUDIT_SENSITIVE_PREFIXES)
 
 
 def is_automation_context(metadata: Optional[dict] = None) -> bool:
@@ -217,6 +275,17 @@ ECHO_SSH_PORT_RANGE_END   = 8024    # Dernier port SSH expose (5 sessions max)
 ECHO_CALLBACK_PORT_RANGE_START = 8025  # Premier port callback interne
 ECHO_CALLBACK_PORT_RANGE_END   = 8034  # Dernier port callback interne (10 slots)
 
+# Plage des ports internes du Bridge OpenAI Eval éphémère (JAMAIS exposés par Docker)
+ECHO_EVAL_BRIDGE_INTERNAL_PORT_START = 8035
+ECHO_EVAL_BRIDGE_INTERNAL_PORT_END = 8039
+ECHO_EVAL_BRIDGE_MAX_SESSIONS = 2
+ECHO_EVAL_BRIDGE_DEFAULT_TTL_SEC = 3600
+ECHO_EVAL_BRIDGE_MIN_TTL_SEC = 300
+ECHO_EVAL_BRIDGE_MAX_TTL_SEC = 86400
+ECHO_EVAL_BRIDGE_TOKEN_PREFIX = "echo_eval_"
+ECHO_EVAL_BRIDGE_MAX_CONCURRENCY = 4
+ECHO_EVAL_TEMP_USER_PREFIX = "eval_tmp_"
+
 
 # Endpoints standards Google (inchangés)
 GOOGLE_OAUTH_TOKEN_URL  = "https://oauth2.googleapis.com/token"
@@ -349,6 +418,7 @@ ECHO_LLM_POOL_TIMEOUT    = 15.0  # Timeout d'acquisition de connexion du pool (s
 ECHO_LLM_CALL_TIMEOUT    = 600   # Timeout de lecture Non-Stream (s) dimensionné pour Neon / Carbon
 ECHO_LLM_STREAM_TIMEOUT  = 300   # Timeout d'inactivité inter-chunks Stream SSE (s)
 ECHO_RETRY_SERVER_MAX_WAIT_SEC = 60.0  # Plafond (s) d'attente sur Retry-After / RetryInfo serveur
+ECHO_SERIAL_PIPE_STARVATION_SEC = 30.0  # Seuil (s) de promotion FIFO anti-famine dans _PrioritySerialPipe
 
 # Seuils SSOT de délestage (spillover tools_output) et de lecture paginée (alignés AGY)
 ECHO_TOOL_OUTPUT_PREVIEW_CHARS = 32768  # Seuil d'aperçu inline Head+Tail (~10k tokens) avant délestage dans tools_output/
@@ -365,8 +435,7 @@ ECHO_PAGINATED_READER_TOOLS: frozenset = frozenset({
 })
 
 ECHO_COGNITIVE_DISTILLATION_TOOLS: frozenset = frozenset({
-    "read_multimedia_file",
-    "semantic_probe",
+    "consult_multimedia_file",
     "analyze_web_page",
     "summarize_codex",
     "delegate_to_agent",
@@ -378,13 +447,296 @@ ECHO_COGNITIVE_DISTILLATION_TOOLS: frozenset = frozenset({
     "delegate_desktop_agent",
     "delegate_to_n8n_grapher",
     "ask_data_broker",
-    "build_plan",
-    "read_plan",
-    "analyze_plan",
+    "consult_plan",
+    "manage_plan",
     "tool_advisor",
     "query_n8n_documentation",
-    "read_skill",
+    "manage_skills",
 })
+
+ECHO_ACTIVE_TOOL_PACKS_SETTING_KEY = "active_tool_packs"
+ECHO_ACTIVATE_TOOL_PACKS_NAME = "activate_tool_packs"
+
+ECHO_TOOL_PACKS: dict[str, dict] = {
+    "generalist": {
+        "description": (
+            "Pilotage ECHO, tâches, UI, agenda, CRON, chats et API REST."
+        ),
+        "guides": [
+            "ui_calendar_and_automations",
+            "ui_conversations",
+            "echo_ui_guide",
+        ],
+    },
+    "codex": {
+        "description": (
+            "Fichiers et code versionnés Git (Codex main/sandbox/plans)."
+        ),
+        "guides": ["codex_management"],
+        "keywords": [
+            "codex",
+            "git",
+            "commit",
+            "versionnement",
+            "workspace",
+            "codex_main",
+            "arborescence",
+            "diff",
+            "sandbox",
+        ],
+    },
+    "memory": {
+        "description": (
+            "Mémoire vectorielle Qdrant de session et Méta-Artéfacts."
+        ),
+        "guides": ["memory_and_rag"],
+    },
+    "web_search": {
+        "description": (
+            "Recherche web souveraine, réponse instantanée "
+            "et recherche profonde."
+        ),
+        "guides": ["web_search_and_browsing"],
+    },
+    "agent_engine": {
+        "description": "Délégation générique et supervision de sous-agents.",
+        "guides": ["agent_orchestration"],
+    },
+    "plans": {
+        "description": "Cycle de vie complet des plans stratégiques (/plan).",
+        "guides": ["strategic_planner"],
+    },
+    "registry": {
+        "description": "Registre unifié des ressources de session.",
+        "guides": ["code_and_files"],
+    },
+    "gauge": {
+        "description": "Mesure de charge de la fenêtre de contexte.",
+        "guides": ["visual_and_system_metrics"],
+    },
+    "files": {
+        "description": (
+            "Métadonnées techniques et empreintes cryptographiques "
+            "de fichiers."
+        ),
+        "guides": ["code_and_files"],
+        "keywords": [
+            "metadata",
+            "metadonnees",
+            "ffprobe",
+            "hash",
+            "hashes",
+            "sha256",
+            "sha512",
+            "md5",
+            "checksum",
+            "exif",
+            "empreinte",
+            "empreintes",
+        ],
+    },
+    "orchestration": {
+        "description": (
+            "Conseil d'experts Delphi (consult_council) "
+            "et Phalange (consult_phalanx)."
+        ),
+        "guides": ["agent_orchestration"],
+        "keywords": [
+            "council",
+            "delphi",
+            "conseil",
+            "phalanx",
+            "phalange",
+            "experts",
+            "table_ronde",
+        ],
+    },
+    "code_exec": {
+        "description": (
+            "Exécution sandbox isolée, terminaux interactifs "
+            "(local/SSH/Windows PTY) et transferts SFTP."
+        ),
+        "guides": ["code_and_files"],
+        "keywords": [
+            "terminal",
+            "terminaux",
+            "ssh",
+            "pty",
+            "console",
+            "sftp",
+            "shell",
+            "bash",
+            "powershell",
+            "scp",
+            "windows_pty",
+            "sandbox",
+        ],
+    },
+    "browser": {
+        "description": (
+            "Navigateur autonome Playwright "
+            "(navigation interactive, archivage, captures, HUD)."
+        ),
+        "guides": ["web_search_and_browsing"],
+        "keywords": [
+            "playwright",
+            "naviguer",
+            "navigateur",
+            "navigation",
+            "browsing",
+            "clic",
+            "cliquer",
+            "formulaire",
+            "formulaires",
+            "spa",
+            "capture",
+            "captures",
+            "screenshot",
+            "browserview",
+            "browserviews",
+            "archive_web",
+            "archiver",
+            "onglet",
+        ],
+    },
+    "n8n": {
+        "description": (
+            "Workflows N8N (conception, Hub, templates, "
+            "exécution oneshot/démon)."
+        ),
+        "guides": ["n8n_workflows"],
+        "keywords": [
+            "n8n",
+            "workflow",
+            "workflows",
+            "daemon",
+            "oneshot",
+            "template",
+            "templates",
+            "noeud",
+            "noeuds",
+            "webhook",
+        ],
+    },
+    "desktop": {
+        "description": (
+            "Observation et pilotage de PC Windows distants appairés."
+        ),
+        "guides": ["remote_desktop"],
+        "keywords": [
+            "desktop",
+            "bureau",
+            "bureau_distant",
+            "ecran",
+            "appaire",
+            "appairage",
+            "souris",
+            "clavier",
+            "rpa",
+        ],
+    },
+    "mcp": {
+        "description": (
+            "Serveurs MCP externes (découverte, appels) "
+            "et upload Drive/OneDrive."
+        ),
+        "guides": ["identity_and_api_mcp", "mcp_connectors_setup"],
+        "keywords": [
+            "mcp",
+            "drive",
+            "google_drive",
+            "onedrive",
+            "gdrive",
+            "sharepoint",
+            "connecteur",
+            "connecteurs",
+            "streamable",
+            "oauth",
+        ],
+    },
+    "vault": {
+        "description": (
+            "Coffre-fort d'identités chiffrées (credentials MCP, SSH, N8N)."
+        ),
+        "guides": ["identity_and_api_mcp"],
+        "keywords": [
+            "vault",
+            "coffre",
+            "coffre_fort",
+            "identite",
+            "identites",
+            "credential",
+            "credentials",
+            "mot_de_passe",
+            "mots_de_passe",
+            "secret",
+            "secrets",
+        ],
+    },
+    "visual": {
+        "description": (
+            "Visualisations interactives (HTML/ECharts/Plotly/3D) "
+            "et génération d'images."
+        ),
+        "guides": ["visual_and_system_metrics"],
+        "keywords": [
+            "echarts",
+            "plotly",
+            "mermaid",
+            "markmap",
+            "3dmol",
+            "diagramme",
+            "diagrammes",
+            "image",
+            "images",
+            "visuel",
+            "graphique",
+            "graphiques",
+            "svg",
+            "visualisation",
+            "illustration",
+            "infographie",
+        ],
+    },
+    "data_broker": {
+        "description": (
+            "Sous-agent Data Broker pour collecte multi-sources MCP/Web."
+        ),
+        "guides": ["agent_orchestration"],
+        "keywords": [
+            "data_broker",
+            "collecte",
+            "multi-sources",
+            "multi_sources",
+            "broker",
+            "agregation",
+            "moissonnage",
+        ],
+    },
+    "maps": {
+        "description": (
+            "Recherche géospatiale souveraine (lieux, itinéraires, transports en commun) et cartes interactives."
+        ),
+        "guides": ["web_search_and_browsing"],
+        "keywords": [
+            "maps",
+            "itineraire",
+            "itineraires",
+            "geospatial",
+            "geolocalisation",
+            "carte",
+            "cartes",
+            "trajet",
+            "trajets",
+            "osrm",
+            "adresse",
+            "adresses",
+            "gps",
+        ],
+    },
+}
+
+ECHO_TOOLS_INITIAL_SCHEMA_BUDGET_CHARS = 26500
 
 
 def get_tool_truncation_limit(
@@ -427,7 +779,7 @@ COMPACTION_TRIGGER_THRESHOLD_PCT = 0.60
 COMPACTION_TARGET_CONTEXT_PCT    = 0.20
 
 # Part de l'enveloppe cible allouée au Checkpoint compressé HEAD : 31.25% de 20% = 6.25% de CONTEXT_MAX.
-# Soit un budget de 65 535 tokens, parfaitement aligné sur le plafond matériel Gemini (maxOutputTokens = 65 535).
+# Soit un budget de 65 535 tokens, parfaitement aligné sur le plafond matériel Gemini (maxOutputTokens = 65 536).
 COMPACTION_COMPRESSED_SHARE_PCT  = 0.3125
 
 # Part de l'enveloppe cible allouée aux tours récents gardés bruts TAIL : 68.75% de 20% = 13.75% de CONTEXT_MAX.
@@ -522,6 +874,45 @@ ECHO_DESKTOP_ACT_THINKING_LEVEL: str = "medium"
 ECHO_DESKTOP_INSPECT_THINKING_LEVEL: str = "high"
 ECHO_COGNITIVE_TOOL_NAME: str = "adapt_cognition"
 
+# Whitelist SSOT des outils autorisés au modèle de priorité minimale en mode AUTO
+# (Orchestrateur uniquement ; tout autre outil déclenche le garde-fou PCD).
+ECHO_LOWEST_TIER_ALLOWED_TOOLS: frozenset = frozenset({
+    "search_sessions_context",
+    "search_meta_artifacts",
+    "search_web",
+    "search_instant_answer",
+    "tool_advisor",
+    ECHO_COGNITIVE_TOOL_NAME,
+})
+
+# Whitelist SSOT autonome des outils lecture-seule autorisés en Side-Chat éphémère
+# (indépendante de ECHO_LOWEST_TIER_ALLOWED_TOOLS ; adapt_cognition injecté dynamiquement en mode AUTO).
+SIDE_CHAT_ID_PREFIX: str = "side_"
+SIDE_CHAT_META_PREFIX: str = "side_meta:"
+ECHO_SIDE_CHAT_TTL_SEC: int = 7 * 86400
+ECHO_SIDE_CHAT_MAX_TOOL_ROUNDS: int = 8
+ECHO_SIDE_CHAT_ALLOWED_TOOLS: frozenset = frozenset({
+    # Session parente & conversations UI (lecture seule)
+    "read_ui_chat_transcript",
+    "list_ui_chats",
+    "query_registry",
+    "consult_plan",
+    # Mémoire vectorielle & Web (lecture seule)
+    "search_sessions_context",
+    "search_meta_artifacts",
+    "search_web",
+    "search_instant_answer",
+    "analyze_web_page",
+    # Codex & fichiers de la session parente (lecture seule)
+    "read_codex",
+    "list_codex",
+    "search_codex",
+    "read_raw_file_content",
+    "consult_multimedia_file",
+    # Pagination des sorties d'outils tronquées
+    "read_tool_output",
+})
+
 # ==============================================================================
 # REGISTRE COGNITIF ECHO (SINGLE SOURCE OF TRUTH)
 # ==============================================================================
@@ -532,7 +923,6 @@ ECHO_MODELS_REGISTRY = {
         "hierarchy": 3,
         "supported_thinking_levels": ("low", "medium", "high"),
         "generationConfig": {
-            "maxOutputTokens": 65535,
             "thinkingConfig": {"thinkingLevel": "medium"}
         }
     },
@@ -542,17 +932,17 @@ ECHO_MODELS_REGISTRY = {
         "hierarchy": 2,
         "supported_thinking_levels": ("low", "medium", "high", "xhigh"),
         "generationConfig": {
-            "maxOutputTokens": 65535,
             "thinkingConfig": {"thinkingLevel": "medium"}
         }
     },
+    # "minimal" exclu (API AI Studio uniquement, absent d'Antigravity/Code Assist).
+    # temperature/topP/topK omis : ignorés ou rejetés (400) sur gemini-helium.
     "MODEL_APOLLO": {
-        "ai_studio_id": "gemini-4-hydrogen",
-        "ca_model_id":  "gemini-4-hydrogen-high",
+        "ai_studio_id": "gemini-helium",
+        "ca_model_id":  "gemini-helium-high",
         "hierarchy": 1,
         "supported_thinking_levels": ("low", "medium", "high", "xhigh"),
         "generationConfig": {
-            "maxOutputTokens": 65535,
             "thinkingConfig": {"thinkingLevel": "high"}
         }
     },
@@ -562,9 +952,6 @@ ECHO_MODELS_REGISTRY = {
         "hierarchy": 0,
         "supported_thinking_levels": ("minimal", "low", "medium", "high"),
         "generationConfig": {
-            "temperature": 1.0,
-            "topP": 0.9,
-            "maxOutputTokens": 65535,
             "thinkingConfig": {"thinkingLevel": "high"}
         }
     },
@@ -574,43 +961,99 @@ ECHO_MODELS_REGISTRY = {
         "hierarchy": None,
         "supported_thinking_levels": ("minimal", "low", "medium", "high"),
         "generationConfig": {
-            "temperature": 0.0,
-            "topP": 0.1,
-            "maxOutputTokens": 65535,
             "thinkingConfig": {"thinkingLevel": "low"}
         }
     },
     "MODEL_IMAGE_GEN": {
-        "ai_studio_id": "gemini-3.1-flash-image",
-        "ca_model_id":  "gemini-3.1-flash-image",
+        "ai_studio_id": "gemini-nano-banana-3",
+        "ca_model_id":  "gemini-nano-banana-3",
         "hierarchy": None,
         "request_type": "image_gen",
+        "supported_thinking_levels": ("minimal", "medium", "high"),
         "generationConfig": {
-            "temperature": 1.0,
-            "maxOutputTokens": 32768,
             "responseModalities": ["TEXT", "IMAGE"],
+            "thinkingConfig": {"thinkingLevel": "medium"},
             "imageConfig": {
-                "aspectRatio": "1:1"
+                "aspectRatio": "1:1",
+                "imageSize": "1K"
+            }
+        }
+    },
+    "MODEL_DIONYSOS": {
+        "ai_studio_id": "gemini-3.5-flash-lite",
+        "ca_model_id":  "gemini-3.5-flash-lite",
+        "hierarchy": None,
+        "supported_thinking_levels": ("minimal", "low", "medium", "high"),
+        "generationConfig": {
+            "thinkingConfig": {"thinkingLevel": "low"}
+        }
+    },
+    "MODEL_HERMES": {
+        "ai_studio_id": "gemini-3.5-flash-lite",
+        "ca_model_id":  "gemini-3.5-flash-lite",
+        "hierarchy": None,
+        "supported_thinking_levels": ("minimal", "low", "medium", "high"),
+        "generationConfig": {
+            "maxOutputTokens": 8192,
+            "thinkingConfig": {"thinkingLevel": "minimal"}
+        }
+    },
+    "MODEL_HEPHAESTUS": {
+        "ai_studio_id": "gemini-nano-banana-3",
+        "ca_model_id":  "gemini-nano-banana-3",
+        "hierarchy": None,
+        "request_type": "image_gen",
+        "supported_thinking_levels": ("minimal", "medium", "high"),
+        "generationConfig": {
+            "responseModalities": ["TEXT", "IMAGE"],
+            "thinkingConfig": {"thinkingLevel": "medium"},
+            "imageConfig": {
+                "aspectRatio": "1:1",
+                "imageSize": "1K"
             }
         }
     }
 }
 
-# L'Abstraction pure
+# L'Abstraction pure (Panthéon des 8 modèles logiques + alias de transition)
 MODEL_ATHENA       = "MODEL_ATHENA"
-MODEL_PROMETHEUS          = "MODEL_PROMETHEUS"
-MODEL_APOLLO        = "MODEL_APOLLO"
-MODEL_ZEPHYR         = "MODEL_ZEPHYR"
+MODEL_PROMETHEUS   = "MODEL_PROMETHEUS"
+MODEL_APOLLO       = "MODEL_APOLLO"
+MODEL_ZEPHYR       = "MODEL_ZEPHYR"
+MODEL_DIONYSOS     = "MODEL_DIONYSOS"
+MODEL_HERMES       = "MODEL_HERMES"
+MODEL_PEITHO       = "MODEL_PEITHO"
+MODEL_HEPHAESTUS   = "MODEL_HEPHAESTUS"
 MODEL_DISTILLATION = "MODEL_DISTILLATION"
 MODEL_IMAGE_GEN    = "MODEL_IMAGE_GEN"
 
+ECHO_LOGICAL_MODELS: dict[str, dict[str, Any]] = {
+    MODEL_ZEPHYR:     {"role": "chat",      "hierarchy": 0,    "conversational_group": True,  "label": "Zephyr",     "label_i18n": "echo.cognition.model_zephyr",     "icon": "⚡"},
+    MODEL_APOLLO:     {"role": "chat",      "hierarchy": 1,    "conversational_group": True,  "label": "Apollo",     "label_i18n": "echo.cognition.model_apollo",     "icon": "☀️"},
+    MODEL_PROMETHEUS: {"role": "chat",      "hierarchy": 2,    "conversational_group": True,  "label": "Prometheus", "label_i18n": "echo.cognition.model_prometheus", "icon": "🔥"},
+    MODEL_ATHENA:     {"role": "chat",      "hierarchy": 3,    "conversational_group": True,  "label": "Athena",     "label_i18n": "echo.cognition.model_athena",     "icon": "🦉"},
+    MODEL_DIONYSOS:   {"role": "distill",   "hierarchy": None, "conversational_group": False, "label": "Dionysos",   "label_i18n": "echo.cognition.model_dionysos",   "icon": "⚗️"},
+    MODEL_HERMES:     {"role": "stt",       "hierarchy": None, "conversational_group": False, "label": "Hermes",     "label_i18n": "echo.cognition.model_hermes",     "icon": "🎙️"},
+    MODEL_PEITHO:     {"role": "tts",       "hierarchy": None, "conversational_group": False, "label": "Peitho",     "label_i18n": "echo.cognition.model_peitho",     "icon": "🔊"},
+    MODEL_HEPHAESTUS: {"role": "image_gen", "hierarchy": None, "conversational_group": False, "label": "Hephaestus", "label_i18n": "echo.cognition.model_hephaestus", "icon": "🎨"},
+}
+
 # Paramètres SSOT du Sous-Agent de Génération et Retouche d'Images (Stochastique : 3 essais requis pour la galerie)
 GEN_IMG_MAX_TRIES = 3
-IMAGE_GEN_VALID_RATIOS = ("1:1", "3:4", "4:3", "9:16", "16:9")
+IMAGE_GEN_VALID_RATIOS = (
+    "1:1", "3:4", "4:3", "9:16", "16:9", "3:2", "2:3",
+    "5:4", "4:5", "21:9", "4:1", "1:4", "8:1", "1:8",
+)
+IMAGE_GEN_SIZES = ("1K", "2K", "4K", "8K")
+IMAGE_GEN_DEFAULT_SIZE = "1K"
+IMAGE_GEN_BACKGROUNDS = ("auto", "opaque", "transparent")
+IMAGE_GEN_MAX_STEM_LEN = 32          # Radical de fichier image (hors extension)
+IMAGE_GEN_CALL_TIMEOUT_SEC = 300     # Rendus 4K/8K plus lents
 IMAGE_GEN_MAX_INPUT_IMAGES = 10
+IMAGE_GEN_INPUT_MIMES = ("image/png", "image/jpeg", "image/webp", "image/heic", "image/heif")  # Formats d'entrée acceptés par MODEL_IMAGE_GEN
 
 # Paramètres SSOT du Moteur de Rendu Visuel Supervisé (Schémas & Diagrammes DSL : 2 essais suffisent)
-GEN_SCHEMA_MAX_TRIES = 2
+GEN_SCHEMA_MAX_TRIES = 3
 EPHEMERAL_RENDER_ENDPOINT = "/render_ephemeral_view"
 EPHEMERAL_RENDER_VIEWPORT_W = 1200
 EPHEMERAL_RENDER_VIEWPORT_H = 800
@@ -671,14 +1114,140 @@ def normalize_meta_memory_id(
         if slug and META_MEMORY_ID_RE.match(slug):
             return slug
     prefix = META_ARTIFACT_DEFAULT_PREFIXES.get(artifact_name, "note")
-    base = re.sub(
-        r"[^a-zA-Z0-9_-]+", "_", (fallback_text or "").strip().lower()
-    ).strip("_-")[:32]
+    ascii_fallback = (
+        unicodedata.normalize("NFKD", fallback_text or "")
+        .encode("ascii", "ignore")
+        .decode("ascii")
+        .strip()
+        .lower()
+    )
+    raw_base = re.sub(r"[^a-z0-9_-]+", "_", ascii_fallback).strip("_-")
+    if len(raw_base) > 36:
+        if "_" in raw_base[:37]:
+            base = raw_base[:37].rsplit("_", 1)[0].strip("_-")
+            if not base:
+                base = raw_base[:36].strip("_-")
+        else:
+            base = raw_base[:36].strip("_-")
+    else:
+        base = raw_base
     if base:
         slug = f"{prefix}_{base}"[:80]
         if META_MEMORY_ID_RE.match(slug):
             return slug
     return f"{prefix}_{uuid.uuid4().hex[:8]}"
+
+
+def validate_meta_memory_id_syntax(
+    raw_id: Any,
+) -> tuple[Optional[str], Optional[str]]:
+    """Valide la syntaxe stricte d'un memory_id sans muter ni préfixer silencieusement."""
+    if not isinstance(raw_id, str) or not raw_id.strip():
+        return (
+            None,
+            "Paramètre `memory_id` vide ou invalide. Format attendu : identifiant "
+            "snake_case ASCII (1 à 80 caractères `[a-zA-Z0-9_-]`), préfixé selon le "
+            "registre (`alignment_profile` -> `pref_*`, `learning_hypotheses` -> "
+            "`learn_*`, `writing_styles` -> `style_*`). Exemple : "
+            "`pref_statut_contractuel`.",
+        )
+    candidate = raw_id.strip()
+    if not META_MEMORY_ID_RE.match(candidate):
+        return (
+            None,
+            f"Paramètre `memory_id` invalide ('{candidate}'). Contraintes : 1 à 80 "
+            "caractères ASCII `[a-zA-Z0-9_-]` uniquement (sans espaces ni accents), "
+            "préfixé selon le registre (`alignment_profile` -> `pref_*`, "
+            "`learning_hypotheses` -> `learn_*`, `writing_styles` -> `style_*`). "
+            "Exemple : `pref_statut_contractuel`.",
+        )
+    for p in META_ARTIFACT_DEFAULT_PREFIXES.values():
+        if candidate == p or (
+            candidate.startswith(f"{p}_")
+            and not re.search(r"[a-zA-Z0-9]", candidate[len(p) + 1:])
+        ):
+            return (
+                None,
+                f"Paramètre `memory_id` incomplet ('{candidate}') : un suffixe "
+                f"descriptif alphanumérique après `{p}_` est requis (ex: "
+                f"`{p}_exemple_cle`).",
+            )
+    return candidate, None
+
+
+def validate_meta_memory_id_prefixed(
+    raw_id: Any,
+) -> tuple[Optional[str], Optional[str]]:
+    """Valide qu'un memory_id possède une syntaxe valide et un préfixe de registre explicite."""
+    candidate, syn_err = validate_meta_memory_id_syntax(raw_id)
+    if syn_err:
+        return None, syn_err
+    assert candidate is not None
+    for p in META_ARTIFACT_DEFAULT_PREFIXES.values():
+        if candidate.startswith(f"{p}_") and re.search(
+            r"[a-zA-Z0-9]", candidate[len(p) + 1:]
+        ):
+            return candidate, None
+    return (
+        None,
+        f"Paramètre `memory_id` non conforme ('{candidate}') : un préfixe de "
+        "registre explicite est requis (`alignment_profile` -> `pref_*`, "
+        "`learning_hypotheses` -> `learn_*`, `writing_styles` -> `style_*`). "
+        "Exemple : `pref_statut_contractuel`.",
+    )
+
+
+def resolve_meta_memory_id(
+    raw_id: Optional[str],
+    artifact_name: str,
+    *,
+    fallback_text: str = "",
+) -> tuple[Optional[str], Optional[str]]:
+    """Résout un memory_id pour un registre donné avec validation stricte du préfixe."""
+    expected_prefix = META_ARTIFACT_DEFAULT_PREFIXES.get(artifact_name)
+    if expected_prefix is None:
+        return None, f"Paramètre `artifact_name` invalide : {artifact_name}."
+    if raw_id is None or (isinstance(raw_id, str) and not raw_id.strip()):
+        return (
+            normalize_meta_memory_id(
+                None, artifact_name=artifact_name, fallback_text=fallback_text
+            ),
+            None,
+        )
+    candidate, syn_err = validate_meta_memory_id_syntax(raw_id)
+    if syn_err:
+        return None, syn_err
+    assert candidate is not None
+    if candidate.startswith(f"{expected_prefix}_"):
+        suffix = candidate[len(expected_prefix) + 1:]
+        if not re.search(r"[a-zA-Z0-9]", suffix):
+            return (
+                None,
+                f"Paramètre `memory_id` incomplet ('{candidate}') : un suffixe "
+                f"descriptif alphanumérique après `{expected_prefix}_` est requis "
+                f"(ex: `{expected_prefix}_exemple_cle`).",
+            )
+        return candidate, None
+    for other in META_ARTIFACT_DEFAULT_PREFIXES.values():
+        if other != expected_prefix and candidate.startswith(f"{other}_"):
+            return (
+                None,
+                f"Préfixe `memory_id` incompatible ('{candidate}') avec le registre "
+                f"`{artifact_name}` qui exige `{expected_prefix}_*` (table des "
+                "préfixes : `alignment_profile` -> `pref_*`, `learning_hypotheses` "
+                "-> `learn_*`, `writing_styles` -> `style_*`). Renommer "
+                f"l'identifiant en `{expected_prefix}_...` ou corriger "
+                "`artifact_name`.",
+            )
+    prefixed = f"{expected_prefix}_{candidate}"
+    if len(prefixed) > 80 or not META_MEMORY_ID_RE.match(prefixed):
+        return (
+            None,
+            f"Paramètre `memory_id` trop long après préfixage automatique "
+            f"(`{prefixed}` > 80 caractères). Raccourcir le slug pour que "
+            f"`{expected_prefix}_<slug>` respecte `[a-zA-Z0-9_-]{{1,80}}`.",
+        )
+    return prefixed, None
 COLLECTION_SESSION_RAG    = "echo_session_rag"
 SESSION_RAG_CONVERSATION_SOURCE_ID = "conversation_history"
 
@@ -734,8 +1303,9 @@ def parse_model_thinking_spec(spec: Optional[str]) -> tuple[Optional[str], Optio
 def get_model_identity(model_str: str) -> str:
     """Retourne la clé abstraite (ex: MODEL_PROMETHEUS) à partir de n'importe quel ID."""
     registry = globals().get("ECHO_MODELS_REGISTRY", {})
+    logical = globals().get("ECHO_LOGICAL_MODELS", {})
     candidate = (parse_model_thinking_spec(model_str)[0] or model_str) if isinstance(model_str, str) else model_str
-    if candidate in registry:
+    if candidate in registry or candidate in logical:
         return candidate
     for k, v in registry.items():
         if candidate in (v.get("ai_studio_id"), v.get("ca_model_id")):
@@ -1256,7 +1826,7 @@ ECHO_SUBAGENT_ENGINES_REGISTRY: dict = {
         "default_allowed_tools": [
             "search_web",
             "search_instant_answer",
-            "search_maps",
+            "search_show_maps",
             "wait_timer",
             "delegate_web_browsing",
         ],
@@ -1284,7 +1854,7 @@ ECHO_SUBAGENT_ENGINES_REGISTRY: dict = {
             "list_identities_services",
             "wait_timer",
             "query_registry",
-            "code_executor",
+            "manage_sandbox",
             "create_codex",
             "read_codex",
             "edit_codex",
@@ -1327,7 +1897,7 @@ ECHO_SUBAGENT_ENGINES_REGISTRY: dict = {
         "default_slice_limit": 0,
         "default_slice_timeout_sec": 0,
         "default_label": "Studio Visuel IA",
-        "default_model": "MODEL_IMAGE_GEN",
+        "default_model": "MODEL_HEPHAESTUS",
         "autonomous_slice": False,
         "sid_prefix": "dlg_img",
         "default_allowed_tools": [],
@@ -1397,20 +1967,17 @@ DELEGATE_AGENT_BLACKLIST: frozenset = frozenset({
     "close_image_session",          # Fermeture de session d'imagerie réservée au flux principal
     "ask_user_input",               # Modale interactive bloquée en mode Headless
     "manage_tasks",                 # Checklist UI / tâches du chat principal réservées à l'Orchestrateur
-    "delete_user_skill",            # Modale de confirmation bloquée en mode Headless
+    # action="delete" de manage_skills protégée en interne par get_headless_block_reason
     "manage_identity",              # Gestion d'identités bloquée en mode Headless
     "open_codex_ui",                # Déclenchement UI HUD réservé au flux principal
     "open_browser_ui",              # Déclenchement UI onglet Navigateur Web réservé au flux principal
     "open_desktop_ui",              # Déclenchement UI onglet Bureau distant réservé au flux principal
     "delegate_to_new_chat",         # Création de conversation interactive (modale) réservée à l'Orchestrateur
-    # 3b. Planification stratégique (read_plan et analyze_plan restent autorisés)
-    "build_plan",
-    "update_plan",
-    "process_plan",
-    "close_plan",
-    "delete_plan",
+    # 3b. Planification stratégique (consult_plan reste autorisé)
+    "manage_plan",
     # 4. Méta-session (gestion des sessions du tool delegate)
     "control_subagents",
+    "activate_tool_packs",
     "get_context_load",       # Dépend de l'état interne du Pipe principal
 })
 
@@ -1807,8 +2374,7 @@ ECHO_ALLOWED_DOMAINS = "*"
 ECHO_HTTP_CLIENT_TIMEOUT = 600       # Délai d'abandon (600s) si Google API ne répond pas.
 ECHO_HTTP_MAX_CONNECTIONS = 100      # Nombre max de connexions simultanées.
 ECHO_HTTP_MAX_KEEPALIVE = 20         # Nombre max de connexions Keep-Alive maintenues.
-ECHO_HTTP_KEEPALIVE_EXPIRY = 300     # Expiration des connexions Keep-Alive (en secondes).
-ECHO_UCTP_CHUNK_SIZE = 256000        # Taille des fragments UCTP Python <-> JS (256 Ko)
+ECHO_HTTP_KEEPALIVE_EXPIRY = 45      # Expiration Keep-Alive (< idle close H2 Google GFE).
 
 # Timeout d'attente pour le chargement du modèle d'embedding WebGPU (Edge Embedding)
 DEFAULT_EDGE_EMBEDDING_TIMEOUT = 180
@@ -1816,9 +2382,10 @@ DEFAULT_EDGE_EMBEDDING_TIMEOUT = 180
 # Limite Physique de Contexte (ECHO_MAX_CONTEXT_SIZE définie en section 1.25)
 CONTEXT_WARNING_THRESHOLD = 0.80  # Alerte jaune
 CONTEXT_TRUNCATE_THRESHOLD = 0.90 # Alerte rouge et Troncature
+CONTEXT_REFUSAL_THRESHOLD = 0.99  # Refus pré-vol strict avant toute troncature
+ECHO_BASELINE_OVERHEAD_ESTIMATE = 22000  # Estimation repli (Kernel + outils) si non mesurée
 PRUNE_CONTENT_THRESHOLD = 60000   # Seuil de tolérance (caractères) pour la troncature des UI brutes (env. 15k tokens)
 ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES = 4  # Nombre de messages récents conservant leurs inlineData dans les sous-agents
-DEFAULT_VISION_GRID_STEP = 48     # Pas du maillage (pixels) pour la grille de vision spatiale (Anti-bot/Captcha)
 CHARS_PER_TOKEN = 3.2             # Heuristique calibrée Gemini (FR / JSON / Code)
 
 # Limite maximale (en secondes) pour le Wait Timer Généraliste
@@ -1867,7 +2434,11 @@ MIME_MAPPING_BIN = {
     "image/png": [".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".bmp", ".gif", ".tiff", ".ico"],
     "audio/mpeg": [".mp3"],
     "audio/wav": [".wav"],
-    "audio/mp3": [".aac", ".flac", ".ogg", ".m4a", ".opus"],
+    "audio/aac": [".aac"],
+    "audio/flac": [".flac"],
+    "audio/ogg": [".ogg"],
+    "audio/m4a": [".m4a"],
+    "audio/opus": [".opus"],
     "video/mp4": [".bit-perfect", ".mov", ".mpeg", ".mpg", ".webm", ".wmv", ".flv", ".3gpp"]
 }
 
@@ -1923,6 +2494,8 @@ def get_gemini_mime(file_path: str) -> tuple[str, bool]:
         raw_mime = "unknown/unknown"
 
     # 4. Liste Blanche Native Gemini (Médias complexes & JSON)
+    # PDF transmis sans contentLayers explicite : défaut page_image (288 DPI) sur gemini-helium.
+    # Évite les surcoûts tokens page_text et tout 400 potentiel sur Code Assist v1internal (non documenté).
     if raw_mime.startswith("image/") or \
        raw_mime.startswith("video/") or \
        raw_mime.startswith("audio/") or \
@@ -1951,6 +2524,9 @@ def is_text_mime(mime: str, ext: str = "") -> bool:
         return False
     m = mime.lower()
     e = ext.lower() if ext else ""
+    # Les conteneurs OOXML (.docx/.xlsx/.pptx/...) sont des archives ZIP binaires malgré "xml" dans leur MIME.
+    if "openxmlformats" in m or e in CONVERTIBLE_OFFICE_EXTENSIONS:
+        return False
     return (
         m.startswith("text/")
         or m in ("application/json", "application/xml", "application/javascript", "image/svg+xml")
@@ -2031,7 +2607,7 @@ GEMINI_ALLOWED_SCHEMA_KEYS = {
 # 12. ECHO AUDIO IN-PROCESS BRIDGE (STT & TTS)
 # ==============================================================================
 ECHO_AUDIO_PREFIX: str = "/echo/v1"
-ECHO_AUDIO_DEFAULT_TTS_VOICE: str = "fr-FR-VivienneMultilingualNeural"
+ECHO_AUDIO_DEFAULT_TTS_VOICE: str = "en-US-AvaMultilingualNeural"
 ECHO_AUDIO_DEFAULT_TTS_SPEED: float = 1.0
 ECHO_AUDIO_DEFAULT_TTS_PITCH: str = "-2Hz"
 ECHO_AUDIO_DEFAULT_STT_MODEL: str = "MODEL_ZEPHYR"
@@ -2102,6 +2678,7 @@ ECHO_CHAT_EAGER_DETAILS_TAIL: int = 8
 # Canaux ECHO Multi-Utilisateurs (paramètres LLM figés SSOT)
 ECHO_CHANNEL_THINKING_LEVEL: str = "medium"
 ECHO_CHANNEL_MAX_OUTPUT_TOKENS: int = 16384
+ECHO_CHANNEL_DIGEST_MAX_TOKENS: int = 4096
 
 
 def _extract_checkpoint_summary_entry(ckpt_dict: Dict[str, Any]) -> Dict[str, Any]:

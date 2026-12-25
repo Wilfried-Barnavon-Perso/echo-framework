@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Cognition Router
 author: Wilfried BARNAVON
-version: 6.39.4.1
+version: 6.57.1.1
 description: Routeur FastAPI pour la visualisation cognitive et des sous-agents (/echo/v1/cognition).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
+# 6.51.3.2: Snapshot lecture seule sur tool_calls v4 sans colonne signature.
 # 6.39.4.1: Fusion call_bridge (orchestrateur) et functionCall de cognitive_threads (sous-agents) dans snapshot.tool_calls avec origine, groupe et plafond 500.
 # 6.38.2.1: Prise en charge de desktop_agent dans l'observabilité cognition (directive, inférence et classification).
 # 6.38.0.1: Extraction des transitions cognitives via ECHO_COGNITIVE_TOOL_NAME ("adapt_cognition") et target_model.
-# 6.37.0.1: Localisation i18n via resolve_api_lang(request, user), ajout request: Request = None et passage conditionnel lang à dispatch_message.  # noqa: E501
-# 6.29.1.1: Contrôle d'accès multi-membres des Canaux ECHO via resolve_authorized_chat_owner (observation read sur snapshot/browser-frames/browser-ws et require_owner sur contrôle/retain).
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
 import aiohttp
-import orjson as json
+import orjson
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
@@ -241,7 +241,7 @@ def _sanitize_cognition_content(
                 count = 0
                 if json_tail:
                     try:
-                        parsed_dom = json.loads(json_tail)
+                        parsed_dom = orjson.loads(json_tail)
                         if isinstance(parsed_dom, list):
                             count = len(parsed_dom)
                         else:
@@ -479,19 +479,29 @@ def _read_cognition_snapshot(
     max_ts = 0
 
     try:
-        with closing(open_db(db_path, readonly=True, timeout=5.0)) as conn:
+        with closing(open_db(db_path, readonly=True, require_version=False, timeout=5.0)) as conn:
+            existing_tables = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
             # Lecture des étapes de sous-agents groupées par sous-session
-            t_rows = conn.execute(
-                "SELECT sub_sid, step_index, role_id, role, content_json, "
-                "thought_signature, updated_at FROM cognitive_threads "
-                "ORDER BY updated_at ASC, step_index ASC"
-            ).fetchall()
+            t_rows = (
+                conn.execute(
+                    "SELECT sub_sid, step_index, role_id, role, content_json, "
+                    "updated_at FROM cognitive_threads "
+                    "ORDER BY updated_at ASC, step_index ASC"
+                ).fetchall()
+                if "cognitive_threads" in existing_tables
+                else []
+            )
             for r in t_rows:
                 sub_sid = r[0]
                 content = None
                 if r[4]:
                     try:
-                        content = json.loads(r[4])
+                        content = orjson.loads(r[4])
                     except Exception:
                         content = r[4]
                 content = _sanitize_cognition_content(
@@ -503,8 +513,8 @@ def _read_cognition_snapshot(
                     "role_id": r[2],
                     "role": r[3],
                     "content": content,
-                    "thought_signature": r[5],
-                    "updated_at": r[6],
+                    "thought_signature": None,
+                    "updated_at": r[5],
                 }
                 if r[3] == "user":
                     text_parts = (
@@ -526,21 +536,25 @@ def _read_cognition_snapshot(
                         item["origin"] = "tool"
                         item["clean_text"] = ""
                 threads.setdefault(sub_sid, []).append(item)
-                if r[6] and r[6] > max_ts:
-                    max_ts = r[6]
+                if r[5] and r[5] > max_ts:
+                    max_ts = r[5]
 
             # Lecture des métadonnées et files FIFO des sous-agents
-            s_rows = conn.execute(
-                "SELECT key, value, updated_at FROM echo_settings "
-                "WHERE key LIKE 'subagent_%'"
-            ).fetchall()
+            s_rows = (
+                conn.execute(
+                    "SELECT key, value, updated_at FROM echo_settings "
+                    "WHERE key LIKE 'subagent_%'"
+                ).fetchall()
+                if "echo_settings" in existing_tables
+                else []
+            )
             for key, val, upd_ts in s_rows:
                 if upd_ts and upd_ts > max_ts:
                     max_ts = upd_ts
                 if not val:
                     continue
                 try:
-                    parsed = json.loads(val)
+                    parsed = orjson.loads(val)
                 except Exception:
                     continue
                 if key.startswith(SUBAGENT_META_PREFIX) and isinstance(
@@ -554,32 +568,42 @@ def _read_cognition_snapshot(
                     sid = key[len(SUBAGENT_QUEUE_PREFIX):]
                     queued_messages[sid] = parsed
 
-            # Lecture du journal des appels d'outils
+            # Lecture du journal des appels d'outils (v4 tool_calls ou fallback pré-v4 call_bridge)
             orch_label = t("echo.cognition.sender_orchestrator", lang)
-            c_rows = conn.execute(
-                "SELECT call_id, signature, function_name, args_json, "
-                "message_id, timestamp "
-                "FROM call_bridge ORDER BY timestamp DESC LIMIT ?",
-                (_MAX_SNAPSHOT_TOOL_CALLS,),
-            ).fetchall()
+            if "tool_calls" in existing_tables:
+                c_rows = conn.execute(
+                    "SELECT call_id, function_name, args_json, "
+                    "message_id, timestamp "
+                    "FROM tool_calls ORDER BY timestamp DESC LIMIT ?",
+                    (_MAX_SNAPSHOT_TOOL_CALLS,),
+                ).fetchall()
+            elif "call_bridge" in existing_tables:
+                c_rows = conn.execute(
+                    "SELECT call_id, function_name, args_json, "
+                    "message_id, timestamp "
+                    "FROM call_bridge ORDER BY timestamp DESC LIMIT ?",
+                    (_MAX_SNAPSHOT_TOOL_CALLS,),
+                ).fetchall()
+            else:
+                c_rows = []
             for row_idx, r in enumerate(c_rows):
                 args = None
-                if r[3]:
+                if r[2]:
                     try:
-                        args = json.loads(r[3])
+                        args = orjson.loads(r[2])
                     except Exception:
-                        args = r[3]
+                        args = r[2]
                 tool_calls.append({
                     "entry_id": (
-                        f"orch:{r[0]}" if r[0] else f"orch:{row_idx}:{r[5]}"
+                        f"orch:{r[0]}" if r[0] else f"orch:{row_idx}:{r[4]}"
                     ),
                     "source": "orchestrator",
                     "call_id": r[0],
-                    "signature": r[1],
-                    "function_name": r[2],
+                    "signature": None,
+                    "function_name": r[1],
                     "args": args,
-                    "message_id": r[4],
-                    "timestamp": r[5],
+                    "message_id": r[3],
+                    "timestamp": r[4],
                     "sub_sid": None,
                     "group_id": None,
                     "group_label": None,
@@ -589,8 +613,8 @@ def _read_cognition_snapshot(
                     "step_index": None,
                     "part_index": 0,
                 })
-                if r[5] and r[5] > max_ts:
-                    max_ts = r[5]
+                if r[4] and r[4] > max_ts:
+                    max_ts = r[4]
     except Exception as e:
         log.warning("Erreur lecture cognition snapshot pour chat %s: %s", chat_id, e)
 
@@ -1085,7 +1109,7 @@ def _read_browser_frames_sync(
                 meta: Dict[str, Any] = {}
                 if meta_raw:
                     try:
-                        parsed = json.loads(meta_raw)
+                        parsed = orjson.loads(meta_raw)
                         if isinstance(parsed, dict):
                             meta = parsed
                     except Exception:
@@ -1230,7 +1254,7 @@ def _resolve_browser_frame_clip_sync(
                     (file_id,),
                 ).fetchone()
                 if row and row[0]:
-                    parsed = json.loads(row[0])
+                    parsed = orjson.loads(row[0])
                     if isinstance(parsed, dict):
                         clip_name = os.path.basename(
                             str(parsed.get("clip_filename") or "")
@@ -1388,7 +1412,7 @@ async def retain_browser_frame(
         meta = dict(raw_meta)
     elif isinstance(raw_meta, str) and raw_meta:
         try:
-            parsed = json.loads(raw_meta)
+            parsed = orjson.loads(raw_meta)
             if isinstance(parsed, dict):
                 meta = parsed
         except Exception:
@@ -1405,7 +1429,7 @@ async def retain_browser_frame(
         state_manager.update_resource_fields,
         file_id,
         status=new_status,
-        metadata=json.dumps(meta).decode("utf-8"),
+        metadata=orjson.dumps(meta).decode("utf-8"),
     )
 
     if not retained:
@@ -1501,7 +1525,7 @@ async def stream_browser_live_ws(websocket: WebSocket, chat_id: str):
             while not sid:
                 async with send_lock:
                     await websocket.send_text(
-                        json.dumps({"type": "live_state", "active": False}).decode("utf-8")
+                        orjson.dumps({"type": "live_state", "active": False}).decode("utf-8")
                     )
                 wait_task = asyncio.create_task(
                     wm.wait_for_browser_session(owner_uid, chat_id, timeout=15.0)
@@ -1523,7 +1547,7 @@ async def stream_browser_live_ws(websocket: WebSocket, chat_id: str):
                     txt = cmsg.get("text")
                     if txt and "ping" in txt:
                         try:
-                            ev = json.loads(txt)
+                            ev = orjson.loads(txt)
                             if isinstance(ev, dict) and ev.get("type") == "ping":
                                 async with send_lock:
                                     await websocket.send_text('{"type":"pong"}')
@@ -1555,12 +1579,12 @@ async def stream_browser_live_ws(websocket: WebSocket, chat_id: str):
                                 elif msg.type == aiohttp.WSMsgType.TEXT:
                                     if "eof" in msg.data:
                                         try:
-                                            ev = json.loads(msg.data)
+                                            ev = orjson.loads(msg.data)
                                             if isinstance(ev, dict) and ev.get("type") == "eof":
                                                 wm.unregister_browser_session(owner_uid, chat_id, sid)
                                                 async with send_lock:
                                                     await websocket.send_text(
-                                                        json.dumps({"type": "live_state", "active": False}).decode("utf-8")
+                                                        orjson.dumps({"type": "live_state", "active": False}).decode("utf-8")
                                                     )
                                                 break
                                         except Exception:
@@ -1605,7 +1629,7 @@ async def stream_browser_live_ws(websocket: WebSocket, chat_id: str):
                 wm.unregister_browser_session(owner_uid, chat_id, sid)
                 async with send_lock:
                     await websocket.send_text(
-                        json.dumps({"type": "live_state", "active": False}).decode("utf-8")
+                        orjson.dumps({"type": "live_state", "active": False}).decode("utf-8")
                     )
                 await asyncio.sleep(1.0)
     except WebSocketDisconnect:

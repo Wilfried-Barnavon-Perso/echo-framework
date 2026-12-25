@@ -1,24 +1,13 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
-import { resolveBuildInfo } from './scripts/build-info.js';
+import { resolveBuildInfo, resolveUiVersion } from './scripts/build-info.js';
 
 import { viteStaticCopy } from 'vite-plugin-static-copy';
 
 const backendTarget = process.env.WEBUI_BACKEND_URL || 'http://localhost:8080';
 const buildInfo = resolveBuildInfo();
 
-let uiVersion = process.env.npm_package_version;
-try {
-	const uiVersionPath = join(process.cwd(), 'UI_VERSION');
-	if (existsSync(uiVersionPath)) {
-		const raw = readFileSync(uiVersionPath, 'utf8').trim();
-		if (raw) uiVersion = raw;
-	}
-} catch {
-	// fallback to npm_package_version
-}
+const uiVersion = resolveUiVersion() || process.env.npm_package_version;
 
 export default defineConfig({
 	resolve: {

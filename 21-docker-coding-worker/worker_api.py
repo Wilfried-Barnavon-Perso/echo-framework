@@ -3,19 +3,19 @@
 """
 ================================================================================
 MODULE : ECHO CODE WORKER API
-VERSION : 6.43.13.1
+VERSION : 6.61.0.1
 AUTEUR : Wilfried BARNAVON
-DATE MAJ : 2026-12-13
+DATE MAJ : 2026-12-23
 
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.61.0.1: Installation des dépendances fail-closed (returncode/timeout/stderr -> dependency_install_failed), refus deps .sh, log des échecs callback, retrait montage sandbox-agent-readme.md.
+# 6.55.10.1: Remplacement --unshare-cgroup par --unshare-cgroup-try et ajout filtre cBPF --seccomp <fd> (batch et PTY) pour compatibilité gVisor runsc.
+# 6.55.8.1: Montage lecture seule de /etc/fonts et /var/cache/fontconfig dans _build_base_bwrap_cmd.
+# 6.54.1.1: Middleware EchoTraceASGIMiddleware (traceparent W3C) et logs JSON structurés.
 # 6.43.13.1: Factorisation de --setenv HOME /sandbox dans _build_base_bwrap_cmd pour les jobs batch et les shells PTY.
-# 6.41.12.1: Extension _TERMINAL_SIGNAL_MAP à 23 touches et support signal_repeat (1..100) sur /api/terminals/<id>/input.
-# 6.28.0.1: Retrait du client SSH et restriction stricte des terminaux interactifs à mode='local' (préfixe term_).
-# 6.26.4.1: Namespace mnt+pid (unshare --mount-proc + SCM_CREDENTIALS), --cap-drop ALL, survie 50ms et replay WS.
-# 6.26.3.1: PID namespace par (user_id, chat_id) (ChatPidNamespaceManager), setsid -c PTY et proc.wait() reaping.
 
 import asyncio
 import errno
@@ -24,6 +24,7 @@ import logging
 import logging.config
 import orjson
 import os
+import platform
 import queue
 import re
 import shutil
@@ -64,6 +65,12 @@ from echo_constants import (  # noqa: E402
     TERMINAL_MAX_WAIT_MS,
 )
 
+try:
+    from echo_telemetry import configure_echo_logging, EchoTraceASGIMiddleware  # noqa: E402
+except ImportError:
+    configure_echo_logging = None
+    EchoTraceASGIMiddleware = None
+
 from flask import Flask, jsonify, request  # pyright: ignore[reportMissingImports]
 import httpx
 from starlette.applications import Starlette
@@ -87,6 +94,8 @@ if os.path.exists('/app/logging.json'):
         logging.config.dictConfig(orjson.loads(f.read()))
 else:
     logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+if configure_echo_logging is not None:
+    configure_echo_logging("echo-coding-worker")
 logger = logging.getLogger(__name__)
 
 
@@ -105,8 +114,8 @@ class RateLimitHealthCheckFilter(logging.Filter):
                     self.last_logged = now
                     return True
                 return False
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("sandbox_event callback failed (%s): %s", type(exc).__name__, exc)
         return True
 
 
@@ -125,6 +134,7 @@ TERMINAL_MAX_READ_LINES = _SSOT_TERMINAL_MAX_READ_LINES
 TERMINAL_MAX_LOCAL_PER_CHAT = int(os.environ.get("TERMINAL_MAX_LOCAL_PER_CHAT", _SSOT_TERMINAL_MAX_LOCAL_PER_CHAT))
 TERMINAL_MAX_GLOBAL = int(os.environ.get("TERMINAL_MAX_GLOBAL", _SSOT_TERMINAL_MAX_GLOBAL))
 ECHO_WEBUI_INTERNAL_URL = os.environ.get("ECHO_WEBUI_INTERNAL_URL", "http://echo-webui:8080").rstrip("/")
+DEPS_INSTALL_TIMEOUT_SEC = 300
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])")
 
@@ -224,8 +234,8 @@ def _notify_webui_sandbox_event(callback_token: str, payload: dict) -> None:
                         "X-Echo-Callback-Token": token,
                     },
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("sandbox_event callback failed (%s): %s", type(exc).__name__, exc)
 
     threading.Thread(target=_send, daemon=True, name="echo-sandbox-cb").start()
 
@@ -625,8 +635,8 @@ def _stream_reader(pipe, buf_list, size_ref, lock, max_len, is_stdout=True):
     finally:
         try:
             pipe.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("sandbox_event callback failed (%s): %s", type(exc).__name__, exc)
 
 
 def _job_lifecycle_watcher(job):
@@ -1022,6 +1032,111 @@ def _ensure_bwrap_identity_files() -> None:
             f.write("nogroup:x:65534:\n")
 
 
+_BPF_LD_W_ABS = 0x20
+_BPF_JMP_JEQ_K = 0x15
+_BPF_JMP_JSET_K = 0x45
+_BPF_RET_K = 0x06
+_SECCOMP_RET_KILL_PROCESS = 0x80000000
+_SECCOMP_RET_ERRNO_EPERM = 0x00050001
+_SECCOMP_RET_ERRNO_ENOSYS = 0x00050026
+_SECCOMP_RET_ALLOW = 0x7FFF0000
+_CLONE_NEW_MASK = 0x7E020000
+
+_SECCOMP_ARCH_PROFILES: dict[str, tuple[int, int, int, tuple[int, ...]]] = {
+    # (audit_arch, clone_nr, clone3_nr, blocked_eperm_nrs)
+    "x86_64": (
+        0xC000003E,
+        56,
+        435,
+        (
+            272, 308, 165, 166, 155, 161, 432, 430, 431, 433, 429, 428, 442,
+            101, 310, 311, 321, 323, 298, 425, 426, 427, 250, 248, 249, 246,
+            320, 175, 313, 176, 304, 303, 169, 167, 168, 103, 163, 179, 212, 312,
+        ),
+    ),
+    "aarch64": (
+        0xC00000B7,
+        220,
+        435,
+        (
+            97, 268, 40, 39, 41, 51, 432, 430, 431, 433, 429, 428, 442,
+            117, 270, 271, 280, 282, 241, 425, 426, 427, 219, 217, 218, 104,
+            294, 105, 273, 106, 265, 264, 142, 224, 225, 116, 89, 60, 18, 272,
+        ),
+    ),
+}
+_SECCOMP_ARCH_ALIASES = {"amd64": "x86_64", "arm64": "aarch64"}
+
+
+def _build_bwrap_seccomp_bpf(arch: str | None = None) -> bytes | None:
+    """Compile le filtre cBPF seccomp SSOT pour restreindre les syscalls dans bubblewrap."""
+    if os.environ.get("ECHO_BWRAP_SECCOMP", "1").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    raw_arch = (arch or platform.machine() or "").strip().lower()
+    norm_arch = _SECCOMP_ARCH_ALIASES.get(raw_arch, raw_arch)
+    if norm_arch not in _SECCOMP_ARCH_PROFILES:
+        return None
+
+    audit_arch, clone_nr, clone3_nr, blocked_eperm = _SECCOMP_ARCH_PROFILES[norm_arch]
+    n_blocked = len(blocked_eperm)
+    idx_clone = 4 + n_blocked + 1
+    idx_allow = idx_clone + 3
+    idx_eperm = idx_allow + 1
+    idx_enosys = idx_allow + 2
+
+    if idx_eperm - 4 - 1 > 255 or idx_enosys - (4 + n_blocked) - 1 > 255:
+        raise ValueError("Déplacement de saut cBPF supérieur à 255")
+
+    insns: list[tuple[int, int, int, int]] = [
+        (_BPF_LD_W_ABS, 0, 0, 4),
+        (_BPF_JMP_JEQ_K, 1, 0, audit_arch),
+        (_BPF_RET_K, 0, 0, _SECCOMP_RET_KILL_PROCESS),
+        (_BPF_LD_W_ABS, 0, 0, 0),
+    ]
+    for i, nr in enumerate(blocked_eperm):
+        cur = 4 + i
+        insns.append((_BPF_JMP_JEQ_K, idx_eperm - cur - 1, 0, nr))
+    cur_clone3 = 4 + n_blocked
+    insns.append((_BPF_JMP_JEQ_K, idx_enosys - cur_clone3 - 1, 0, clone3_nr))
+    insns.extend([
+        (_BPF_JMP_JEQ_K, 0, 2, clone_nr),
+        (_BPF_LD_W_ABS, 0, 0, 16),
+        (_BPF_JMP_JSET_K, 1, 0, _CLONE_NEW_MASK),
+        (_BPF_RET_K, 0, 0, _SECCOMP_RET_ALLOW),
+        (_BPF_RET_K, 0, 0, _SECCOMP_RET_ERRNO_EPERM),
+        (_BPF_RET_K, 0, 0, _SECCOMP_RET_ERRNO_ENOSYS),
+    ])
+    return b"".join(struct.pack("HBBI", *ins) for ins in insns)
+
+
+def _open_bwrap_seccomp_fd() -> int | None:
+    """Charge le bytecode cBPF seccomp dans un pipe anonyme et retourne son fd de lecture."""
+    if os.name == "nt":
+        return None
+    bpf = _build_bwrap_seccomp_bpf()
+    if not bpf:
+        return None
+    r_fd, w_fd = os.pipe()
+    try:
+        view = memoryview(bpf)
+        written = 0
+        while written < len(view):
+            written += os.write(w_fd, view[written:])
+    except Exception as exc:
+        try:
+            os.close(r_fd)
+        except OSError:
+            pass
+        logger.warning("Échec de préparation du filtre seccomp bwrap : %s", exc)
+        return None
+    finally:
+        try:
+            os.close(w_fd)
+        except OSError:
+            pass
+    return r_fd
+
+
 def _build_base_bwrap_cmd(
     safe_uid: str,
     safe_cid: str,
@@ -1032,6 +1147,7 @@ def _build_base_bwrap_cmd(
     deps_dir: str | None = None,
     browserviews_dir: str | None = None,
     workdir_subpath: str = "",
+    seccomp_fd: int | None = None,
 ) -> list[str]:
     """Construit la base immuable des arguments bubblewrap partagée entre batch et PTY."""
     _ensure_bwrap_identity_files()
@@ -1048,19 +1164,22 @@ def _build_base_bwrap_cmd(
         "--ro-bind-try", _BWRAP_GROUP_PATH, "/etc/group",
         "--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf",
         "--ro-bind-try", "/etc/ssl/certs", "/etc/ssl/certs",
+        "--ro-bind-try", "/etc/fonts", "/etc/fonts",
+        "--ro-bind-try", "/var/cache/fontconfig", "/var/cache/fontconfig",
         "--bind", sandbox_tmp, "/tmp",
         "--unshare-ipc",
         "--unshare-uts",
-        "--unshare-cgroup",
+        "--unshare-cgroup-try",
         "--die-with-parent",
         "--unshare-user", "--uid", "65534", "--gid", "65534",
         "--cap-drop", "ALL",
         "--bind", sandbox_dir, "/sandbox",
         "--ro-bind-try", "/app/echo_libs_sandbox", "/echo_libs_sandbox",
-        "--ro-bind-try", "/app/sandbox-agent-readme.md", "/sandbox-agent-readme.md",
         "--chdir", chdir_target,
         "--setenv", "HOME", "/sandbox",
     ]
+    if seccomp_fd is not None:
+        cmd.extend(["--seccomp", str(seccomp_fd)])
     if files_dir:
         cmd.extend(["--ro-bind-try", files_dir, "/files"])
     if browserviews_dir:
@@ -1082,6 +1201,7 @@ def _build_interactive_bwrap_cmd(
     sandbox_dir: str,
     deps_dir: str | None = None,
     use_chat_ns: bool = False,
+    seccomp_fd: int | None = None,
 ) -> list[str]:
     """Construit la commande bwrap pour le shell interactif PTY XTerminal."""
     sandbox_tmp = os.path.join(sandbox_dir, ".tmp")
@@ -1102,6 +1222,7 @@ def _build_interactive_bwrap_cmd(
         global_files_dir=global_files_dir,
         deps_dir=deps_dir,
         browserviews_dir=browserviews_dir,
+        seccomp_fd=seccomp_fd,
     )
 
     python_paths = ["/echo_libs_sandbox"] + (["/.deps/python"] if deps_dir else [])
@@ -1178,25 +1299,54 @@ def _start_sandbox_job(
         return None, {"status": "error", "error": "Timeout lors de la vérification syntaxique."}
 
     if dependencies and deps_dir:
+        if is_shell:
+            return None, {
+                "status": "error",
+                "error_code": "dependency_unsupported_for_shell",
+                "error": "L'installation automatique de `dependencies` n'est pas supportée pour les scripts `.sh`.",
+            }
         with _get_session_deps_lock(safe_uid, safe_cid):
             if is_python:
                 python_deps_dir = os.path.join(deps_dir, "python")
                 os.makedirs(python_deps_dir, exist_ok=True)
                 os.chmod(python_deps_dir, 0o777)
-                subprocess.run(
-                    ["python", "-m", "pip", "install", "--target", python_deps_dir] + dependencies,
-                    capture_output=True,
-                    text=True,
-                )
-            elif is_node:
+                install_cmd = [
+                    "python", "-m", "pip", "install",
+                    "--no-input", "--disable-pip-version-check", "--upgrade",
+                    "--target", python_deps_dir,
+                ] + dependencies
+            else:
                 node_deps_dir = os.path.join(deps_dir, "node")
                 os.makedirs(node_deps_dir, exist_ok=True)
                 os.chmod(node_deps_dir, 0o777)
-                subprocess.run(
-                    ["npm", "install", "--prefix", node_deps_dir] + dependencies,
+                install_cmd = [
+                    "npm", "install", "--no-audit", "--no-fund",
+                    "--prefix", node_deps_dir,
+                ] + dependencies
+
+            try:
+                dep_proc = subprocess.run(
+                    install_cmd,
                     capture_output=True,
                     text=True,
+                    timeout=DEPS_INSTALL_TIMEOUT_SEC,
                 )
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                tail = str(exc)[-1500:]
+                return None, {
+                    "status": "error",
+                    "error_code": "dependency_install_failed",
+                    "error": f"Échec d'installation des dépendances {dependencies} :\n{tail}",
+                }
+
+            if dep_proc.returncode != 0:
+                raw_out = dep_proc.stderr if dep_proc.stderr else (dep_proc.stdout or f"Code retour {dep_proc.returncode}")
+                tail = raw_out[-1500:]
+                return None, {
+                    "status": "error",
+                    "error_code": "dependency_install_failed",
+                    "error": f"Échec d'installation des dépendances {dependencies} :\n{tail}",
+                }
 
     hub = CanvasRunHub(
         run_id,
@@ -1209,7 +1359,9 @@ def _start_sandbox_job(
 
     chat_ns = CHAT_PID_NS_MANAGER.acquire(safe_uid, safe_cid)
     quota_error_resp = None
+    seccomp_fd: int | None = None
     try:
+        seccomp_fd = _open_bwrap_seccomp_fd()
         bwrap_cmd = _build_base_bwrap_cmd(
             safe_uid=safe_uid,
             safe_cid=safe_cid,
@@ -1220,6 +1372,7 @@ def _start_sandbox_job(
             deps_dir=deps_dir,
             browserviews_dir=browserviews_dir,
             workdir_subpath=safe_sub_sid,
+            seccomp_fd=seccomp_fd,
         )
         if hub.is_unix_sock and hub.sock_path:
             bwrap_cmd.extend([
@@ -1277,6 +1430,7 @@ def _start_sandbox_job(
                         text=True,
                         bufsize=1,
                         start_new_session=True,
+                        **({"pass_fds": (seccomp_fd,)} if seccomp_fd is not None else {}),
                     )
                 )
                 hub.job_pgid = proc.pid
@@ -1326,6 +1480,11 @@ def _start_sandbox_job(
                 hub.attach_job(job)
                 _JOBS_REGISTRY[f"{safe_uid}:{safe_cid}:{run_id}"] = job
     finally:
+        if seccomp_fd is not None:
+            try:
+                os.close(seccomp_fd)
+            except OSError:
+                pass
         CHAT_PID_NS_MANAGER.release_in_flight(chat_ns)
 
     if quota_error_resp is not None:
@@ -1396,6 +1555,7 @@ class TerminalSession:
         use_pty: bool,
         slave_fd: int | None = None,
         env: dict | None = None,
+        pass_fds: tuple[int, ...] = (),
     ):
         """Lance le sous-processus PTY ou pipe (point d'extension testable)."""
         if use_pty and slave_fd is not None:
@@ -1415,6 +1575,7 @@ class TerminalSession:
                     stderr=slave_fd,
                     preexec_fn=_attach_ctty,
                     close_fds=True,
+                    **({"pass_fds": pass_fds} if pass_fds else {}),
                 )
             )
 
@@ -1457,18 +1618,31 @@ class TerminalSession:
             fcntl.fcntl(master_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
 
             chat_ns = CHAT_PID_NS_MANAGER.acquire(self.user_id, self.chat_id)
+            seccomp_fd: int | None = None
             try:
                 self._use_chat_ns = chat_ns is not None
+                seccomp_fd = _open_bwrap_seccomp_fd()
                 cmd = _build_interactive_bwrap_cmd(
                     self.user_id,
                     self.chat_id,
                     self.sandbox_dir,
                     use_chat_ns=self._use_chat_ns,
+                    seccomp_fd=seccomp_fd,
                 )
 
                 cmd = CHAT_PID_NS_MANAGER.wrap_bwrap_cmd(chat_ns, cmd)
-                self.proc = self._spawn_session_process(cmd, use_pty=True, slave_fd=slave_fd)
+                if seccomp_fd is not None:
+                    self.proc = self._spawn_session_process(
+                        cmd, use_pty=True, slave_fd=slave_fd, pass_fds=(seccomp_fd,)
+                    )
+                else:
+                    self.proc = self._spawn_session_process(cmd, use_pty=True, slave_fd=slave_fd)
             finally:
+                if seccomp_fd is not None:
+                    try:
+                        os.close(seccomp_fd)
+                    except OSError:
+                        pass
                 CHAT_PID_NS_MANAGER.release_in_flight(chat_ns)
                 os.close(slave_fd)
         else:
@@ -2432,8 +2606,8 @@ async def ws_terminal_endpoint(websocket: WebSocket):
                             pass
                     except Exception as e:
                         logger.debug(f"Terminal WS JSON error: {e}")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("sandbox_event callback failed (%s): %s", type(exc).__name__, exc)
         finally:
             stop_event.set()
             with session.cond:
@@ -2734,8 +2908,8 @@ async def ws_app_proxy_endpoint(websocket: WebSocket):
     if job is None or job.get("canvas_hub") is None:
         try:
             await websocket.close(code=4404)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("sandbox_event callback failed (%s): %s", type(exc).__name__, exc)
         return
 
     hub = job["canvas_hub"]
@@ -2743,8 +2917,8 @@ async def ws_app_proxy_endpoint(websocket: WebSocket):
     if err is not None:
         try:
             await websocket.close(code=4403 if err[1] == 403 else 4404)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("sandbox_event callback failed (%s): %s", type(exc).__name__, exc)
         return
 
     kind, val = target
@@ -2760,13 +2934,13 @@ async def ws_app_proxy_endpoint(websocket: WebSocket):
     except Exception:
         try:
             await websocket.close(code=1011)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("sandbox_event callback failed (%s): %s", type(exc).__name__, exc)
     finally:
         try:
             await websocket.close(code=1000)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("sandbox_event callback failed (%s): %s", type(exc).__name__, exc)
 
 
 def _clean_terminal_exec_output(raw_slice_text: str, marker_start: int, clean_cmd: str, token: str) -> str:
@@ -3024,6 +3198,8 @@ asgi_app = Starlette(
         Mount("/", app=WSGIMiddleware(app)),
     ]
 )
+if EchoTraceASGIMiddleware is not None:
+    asgi_app.add_middleware(EchoTraceASGIMiddleware)
 
 
 if __name__ == '__main__':

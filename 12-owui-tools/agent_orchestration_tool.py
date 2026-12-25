@@ -3,19 +3,19 @@
 """
 title: ECHO Agent Orchestration
 author: ECHO Framework
-version: 6.37.0.1
+version: 6.57.1.1
 description: Composant système interne : ECHO Agent Orchestration.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
+# 6.49.4.1: Consolidation Skill Management dans manage_skills, activation à la demande pack 'orchestration' et allègement docstrings/Field.
+# 6.48.0.1: Alignement de la spécification forge_skill sur le Protocole de Communication Interne (PCI).
 # 6.37.0.1: Internationalisation echo_i18n des statuts et confirmations utilisateur.
-# 6.33.1.1: Passage à ECHO_MODEL_THINKING_LITERAL (défauts MODEL_PROMETHEUS:medium / MODEL_APOLLO:medium) dans consult_council/consult_phalanx et migration vers ECHO_THINKING_TOOL_SPECIALIST / ECHO_THINKING_DEEP_SYNTHESIS.
-# 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code sur les 7 outils @echo_tool.
-# 6.23.1.1: Préfixage anti-collision m{idx}_{sid} sur multiplier > 1, bornage SSOT cid/clean_pid, consommation USR_ORCHESTRATOR_COUNCIL_* (echo_prompts) et garde [POSITION_STABILISEE] sans angle mort.
-# 6.23.0.1: Concile de Delphes V2 (allowed_tools, cache KV chaud, historique 100%, unanimité [POSITION_STABILISEE], continuité multi-séances via council_state:<cid>).
 
 import sys
-import orjson as json
+import orjson
 import asyncio
 import uuid
 import datetime
@@ -28,7 +28,7 @@ from echo_core import echo_tool, wrap_tool_output
 from echo_protocol import SkillRouterOutput
 from echo_events import EchoEvents
 import echo_i18n
-from echo_gemini_client import EchoGeminiClient
+from engines import dispatch_tool_cascade
 from echo_state_manager import EchoStateManager
 from echo_subagent_hub import EchoSubagentController, get_subagent_system_prompt, save_subagent_meta
 from echo_constants import (
@@ -73,6 +73,10 @@ def _get_council_lock(user_id: str, chat_id: str, council_id: str) -> asyncio.Lo
         _COUNCIL_LOCKS[key] = asyncio.Lock()
     return _COUNCIL_LOCKS[key]
 
+
+ECHO_TOOL_PACK = "orchestration"
+
+
 class Tools:
     class Valves(BaseModel):
         KEY_SWITCH_THRESHOLD: int = Field(default=ECHO_API_KEY_RETRIES, description="Nombre d'erreurs 429/503 avant de basculer sur la clé de secours.")
@@ -100,8 +104,93 @@ class Tools:
     # 1. GESTION DES SKILLS
     # ==========================================================================
 
-    @echo_tool
-    async def forge_skill(
+    @echo_tool(on_demand=False)
+    async def manage_skills(
+        self,
+        action: Literal["list", "read", "search", "forge", "delete"],
+        skill_id: Optional[str] = None,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
+        instructions: Optional[str] = None,
+        require_web_grounding: bool = False,
+        need_description: Optional[str] = None,
+        timeout_seconds: int = 300,
+        __user__: Optional[dict] = None,
+        __metadata__: dict = {},
+        __event_emitter__: Any = None,
+        __event_call__: Any = None,
+    ) -> dict:
+        """Gère les expertises (Skills) selon `action` : lister, lire, rechercher, forger ou supprimer."""
+        if action == "list":
+            res = await self._skill_list(__user__=__user__, __metadata__=__metadata__)
+            return res
+        if action == "read":
+            if not skill_id or not str(skill_id).strip():
+                return wrap_tool_output(
+                    text="❌ Argument manquant : `skill_id` requis. Usage : `manage_skills(action='read', skill_id='...')`.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            res = await self._skill_read(skill_id=skill_id, __user__=__user__, __metadata__=__metadata__)
+            return res
+        if action == "search":
+            if not need_description or not str(need_description).strip():
+                return wrap_tool_output(
+                    text="❌ Argument manquant : `need_description` requis. Usage : `manage_skills(action='search', need_description='...')`.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            res = await self._skill_search(
+                need_description=need_description,
+                __user__=__user__,
+                __metadata__=__metadata__,
+                __event_emitter__=__event_emitter__,
+                __event_call__=__event_call__,
+            )
+            return res
+        if action == "forge":
+            if (
+                not skill_id or not str(skill_id).strip()
+                or not name or not str(name).strip()
+                or not description or not str(description).strip()
+                or not instructions or not str(instructions).strip()
+            ):
+                return wrap_tool_output(
+                    text=(
+                        "❌ Arguments manquants : `skill_id`, `name`, `description` et `instructions` requis. "
+                        "Usage : `manage_skills(action='forge', skill_id=..., name=..., description=..., instructions=...)`."
+                    ),
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            res = await self._skill_forge(
+                skill_id=skill_id,
+                name=name,
+                description=description,
+                instructions=instructions,
+                require_web_grounding=require_web_grounding,
+                __user__=__user__,
+                __metadata__=__metadata__,
+            )
+            return res
+        if action == "delete":
+            if not skill_id or not str(skill_id).strip():
+                return wrap_tool_output(
+                    text="❌ Argument manquant : `skill_id` requis. Usage : `manage_skills(action='delete', skill_id='...')`.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            res = await self._skill_delete(
+                skill_id=skill_id,
+                timeout_seconds=timeout_seconds,
+                __user__=__user__,
+                __event_emitter__=__event_emitter__,
+                __event_call__=__event_call__,
+                __metadata__=__metadata__,
+            )
+            return res
+        return wrap_tool_output(
+            text=f"❌ Action invalide : `{action}`. Actions supportées : `list`, `read`, `search`, `forge`, `delete`.",
+            status={"status": "error", "error_code": "invalid_arguments"},
+        )
+
+    async def _skill_forge(
         self,
         skill_id: str,
         name: str,
@@ -112,12 +201,12 @@ class Tools:
         __metadata__: dict = {}
     ) -> dict:
         """Crée un nouveau Skill réutilisable pour les sous-agents ou remplace intégralement un Skill existant.
-        Avant toute mise à jour, lire le Skill existant avec read_skill pour éviter de perdre des directives.
+        Avant toute mise à jour, lire le Skill existant avec manage_skills(action='read') pour éviter de perdre des directives.
 
         :param skill_id: Identifiant unique en snake_case (ex: "expert_sec_cloud"). Un ID existant est écrasé.
         :param name: Titre court sur une seule ligne (ex: "Expert Sécurité Cloud").
-        :param description: Résumé sur une seule ligne du domaine et des cas d'usage (utilisé par search_skill).
-        :param instructions: Prompt système complet du sous-agent (protocole PAS, sans en-tête YAML '---').
+        :param description: Résumé sur une seule ligne du domaine et des cas d'usage (utilisé par manage_skills(action='search')).
+        :param instructions: Prompt système complet du sous-agent (protocole PCI, sans en-tête YAML '---').
         :param require_web_grounding: Si True, impose au sous-agent de vérifier l'état de l'art sur le Web avant toute réponse ou action.
         """
         if require_web_grounding:
@@ -150,8 +239,7 @@ class Tools:
             status={"status": "error", "error_code": "skill_save_failed", "skill_id": skill_id},
         )
 
-    @echo_tool
-    async def list_skills(
+    async def _skill_list(
         self,
         __user__: Optional[dict] = None,
         __metadata__: dict = {}
@@ -176,8 +264,7 @@ class Tools:
             status={"status": "success", "empty": False, "count": len(skills)},
         )
 
-    @echo_tool
-    async def read_skill(
+    async def _skill_read(
         self,
         skill_id: str,
         __user__: Optional[dict] = None,
@@ -185,7 +272,7 @@ class Tools:
     ) -> dict:
         """Lit le contenu brut et les directives d'une expertise (Skill) existante.
 
-        :param skill_id: Identifiant du Skill à inspecter (obtenu via list_skills ou search_skill).
+        :param skill_id: Identifiant du Skill à inspecter (obtenu via manage_skills(action='list') ou manage_skills(action='search')).
         """
         user_id = __user__.get("id", "system") if __user__ else "system"
 
@@ -202,8 +289,7 @@ class Tools:
             status={"status": "success", "skill_id": skill_id},
         )
 
-    @echo_tool
-    async def search_skill(
+    async def _skill_search(
         self,
         need_description: str,
         __user__: Optional[dict] = None,
@@ -230,7 +316,7 @@ class Tools:
             )
 
         catalog = [{"id": s["id"], "name": s.get("name", ""), "description": s.get("description", "")} for s in skills]
-        catalog_json = json.dumps(catalog).decode('utf-8') if isinstance(json.dumps(catalog), bytes) else json.dumps(catalog)
+        catalog_json = orjson.dumps(catalog).decode('utf-8') if isinstance(orjson.dumps(catalog), bytes) else orjson.dumps(catalog)
 
         system_prompt = SYS_ORCHESTRATOR_SKILL_ROUTER.format(catalog_json=catalog_json)
 
@@ -238,7 +324,7 @@ class Tools:
             echo_i18n.t("echo.tool.orchestration.searching_skill", lang)
         )
 
-        res, model_used, _ = await EchoGeminiClient.call_cascade(
+        res, model_used, _ = await dispatch_tool_cascade(
             target_model_key="MODEL_APOLLO",
             payload={
                 "contents": [{"role": "user", "parts": [{"text": f"Besoin : {need_description}"}]}],
@@ -294,12 +380,11 @@ class Tools:
             model_used=model_used,
         )
 
-    @echo_tool
-    async def delete_user_skill(
+    async def _skill_delete(
         self,
         skill_id: str,
         timeout_seconds: int = 300,
-        __user__: dict = {},
+        __user__: Optional[dict] = None,
         __event_emitter__: callable = None,
         __event_call__: callable = None,
         __metadata__: dict = {}
@@ -406,13 +491,13 @@ class Tools:
     # 2. CONSEIL D'EXPERTS (Protocole Delphi via delegate_to_agent)
     # ==========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def consult_council(
         self,
         question: str = Field(..., description="Question ou problématique soumise au conseil."),
         participants: List[str] = Field(
             ...,
-            description="Liste d'au moins 2 identifiants de skills existants (ou 1 skill avec multiplier >= 2). Appeler list_skills / forge_skill au préalable si nécessaire.",
+            description="Au moins 2 skill_id existants (ou 1 skill avec multiplier >= 2).",
         ),
         council_id: str = Field(..., description="Identifiant unique du conseil."),
         target_model: ECHO_MODEL_THINKING_LITERAL = "MODEL_PROMETHEUS:medium",
@@ -427,7 +512,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None
     ) -> dict:
-        """Convoque un conseil d'experts en parallèle (méthode Delphi, avec facteur multiplicateur 1 à 5 par skill_id) et synthétise leurs délibérations. Consulter `tool_advisor` pour adapter le couple `modèle:thinking_level` des participants."""
+        """Convoque un conseil d'experts en parallèle (méthode Delphi) et synthétise leurs délibérations."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = __user__.get("id", "system") if __user__ else "system"
         chat_id = __chat_id__ or (__metadata__ or {}).get("chat_id")
@@ -474,7 +559,7 @@ class Tools:
                     f"est inférieur au minimum requis (2).\n\n"
                     f"**Skills disponibles :** {skill_list}\n\n"
                     f"Le Modèle DOIT soumettre au moins 2 `skill_id` ou définir `multiplier` >= 2 "
-                    f"(et appeler `forge_skill` au préalable si une expertise est manquante)."
+                    f"(et appeler `manage_skills(action='forge')` au préalable si une expertise est manquante)."
                 ),
                 status={"status": "error", "error_code": "too_few_participants"},
             )
@@ -540,7 +625,7 @@ class Tools:
         for sid in skill_ids:
             content = await asyncio.to_thread(get_skill_content, user_id, sid)
             if not content:
-                err_msg = f"❌ Skill '{sid}' introuvable. Le Modèle DOIT utiliser l'outil forge_skill au préalable."
+                err_msg = f"❌ Skill '{sid}' introuvable. Le Modèle DOIT utiliser l'outil manage_skills(action='forge') au préalable."
                 err_sid = f"thread_council_{cid}_{sid}"
                 err_state = EchoStateManager(user_id=user_id, chat_id=chat_id)
                 save_subagent_meta(
@@ -613,7 +698,7 @@ class Tools:
             raw_council_state = council_state_mgr.get_session_setting(state_key)
             if raw_council_state:
                 try:
-                    parsed_state = json.loads(raw_council_state)
+                    parsed_state = orjson.loads(raw_council_state)
                     if (
                         isinstance(parsed_state, dict)
                         and int(parsed_state.get("session_num") or 0) >= 1
@@ -753,7 +838,7 @@ class Tools:
                     # Extraire le texte de la réponse
                     if isinstance(result, str):
                         try:
-                            parsed = json.loads(result)
+                            parsed = orjson.loads(result)
                             text = parsed.get("text", result)
                         except Exception:
                             text = result
@@ -855,7 +940,7 @@ class Tools:
                 )
                 council_state_mgr.save_session_setting(state_key, "")
             else:
-                state_payload = json.dumps({
+                state_payload = orjson.dumps({
                     "session_num": session_num,
                     "session_started_at": session_started_at,
                     "last_round_responses": all_rounds[-1] if all_rounds else {},
@@ -889,7 +974,7 @@ class Tools:
     # 3. PHALANGE MULTI-NIVEAUX (Stratège -> Capitaines / Hoplites)
     # ==========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def consult_phalanx(
         self,
         objective: str = Field(..., description="Objectif global confié à la Phalange."),
@@ -903,7 +988,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Déploie une Phalange multi-niveaux (coût tokens élevé) pour un objectif complexe multi-fronts ; obtenir l'accord préalable de l'Utilisateur sauf demande explicite, /goal ou automatisation headless. Consulter `tool_advisor` pour adapter `strategist_model` et `worker_model` (`modèle:thinking_level`)."""
+        """Déploie une Phalange multi-niveaux pour un objectif complexe multi-fronts (coût tokens élevé, accord Utilisateur requis hors /goal)."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = (__user__ or {}).get("id", "system")
         chat_id = __chat_id__ or (__metadata__ or {}).get("chat_id") or ""

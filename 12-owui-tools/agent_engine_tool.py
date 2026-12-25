@@ -3,16 +3,16 @@
 """
 title: ECHO Agent Engine
 author: ECHO Framework
-version: 6.37.0.1
+version: 6.51.3.1
 description: Composant système interne : ECHO Agent Engine (Délégation par tranches supervisées & Contrôleur unifié).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='agent_engine' et allègement des docstrings @echo_tool (<= 180 car.).
 # 6.37.0.1: Internationalisation echo_i18n des statuts delegate_to_agent.
 # 6.33.1.1: Adoption de ECHO_MODEL_THINKING_LITERAL (couples MODEL_*:level) pour target_model_key dans delegate_to_agent et control_subagents avec renvoi vers tool_advisor.
 # 6.31.0.1: Ajout error_code="missing_context" dans wrap_tool_output de delegate_to_agent.
-# 6.23.0.1: Ajout de cohort_id dans delegate_to_agent (Cohorte légère phx_*) et de allowed_tools dynamique dans control_subagents.
-# 6.19.0.1: Ajout de can_delegate dans delegate_to_agent, filter_type="phalanx" et action handoff (HandoffSpec) dans control_subagents.
 
 import sys
 from typing import Any, List, Literal, Optional
@@ -37,7 +37,8 @@ from echo_core import (  # noqa: E402
 )
 from echo_events import EchoEvents  # noqa: E402
 import echo_i18n  # noqa: E402
-from echo_gemini_client import EchoGeminiClient  # noqa: E402
+from engines import dispatch_distillation  # noqa: E402
+from engines.specs import LANE_SUBAGENT  # noqa: E402
 from echo_paths import sanitize_echo_id  # noqa: E402
 from echo_protocol import HandoffSpec  # noqa: E402
 from echo_state_manager import EchoStateManager  # noqa: E402
@@ -47,6 +48,9 @@ from echo_subagent_hub import (  # noqa: E402
 )
 
 __all__ = ["Tools", "run_human_subagent_turn"]
+
+
+ECHO_TOOL_PACK = "agent_engine"
 
 
 class Tools:
@@ -67,7 +71,7 @@ class Tools:
         self.valves = self.Valves()
         self.user_valves = self.UserValves()
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def delegate_to_agent(
         self,
         task: str,
@@ -85,7 +89,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Délègue une tâche à un sous-agent autonome outillé exécuté par tranches supervisées (avec skill_id et sub_sid optionnels). Consulter `tool_advisor` pour adapter le couple `modèle:thinking_level` à la tâche."""
+        """Délègue une tâche à un sous-agent autonome outillé (skill_id, sub_sid et modèle:thinking_level configurables via tool_advisor)."""
         events = EchoEvents(__event_emitter__, __event_call__)
         user_id = (__user__ or {}).get("id", "system")
         chat_id = __chat_id__ or (__metadata__ or {}).get("chat_id") or ""
@@ -174,7 +178,7 @@ class Tools:
             __event_call__=__event_call__,
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def control_subagents(
         self,
         action: Literal[
@@ -201,7 +205,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Inspecte, collecte, réoriente (steer), relaie (handoff), relance (resume), met en pause (suspend), stoppe (kill), résume, archive (close) ou purge un ou plusieurs sous-agents. Consulter `tool_advisor` pour adapter `modèle:thinking_level` lors d'un `resume`, `steer` ou `handoff`."""
+        """Pilote le cycle de vie d'un ou plusieurs sous-agents (inspection, collecte, réorientation, relance, suspension, arrêt, relais ou purge)."""
         user_id = (__user__ or {}).get("id", "system")
         chat_id = __chat_id__ or (__metadata__ or {}).get("chat_id") or ""
         return await EchoSubagentController.execute_control_action(
@@ -241,11 +245,12 @@ async def _distill_main_context(
                 raw += f"{r['role'].upper()}: {text[:500]}\n---\n"
         if not raw:
             return ""
-        result = await EchoGeminiClient.call_distillation(
+        result = await dispatch_distillation(
             f"Le Système DOIT résumer factuellement cet historique en 5 points clés pour un Sous-Agent :\n\n{raw}",
             {"id": user_id},
             {},
             is_json=False,
+            lane=LANE_SUBAGENT,
         )
         return result or ""
     except Exception:

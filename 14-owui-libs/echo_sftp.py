@@ -4,15 +4,16 @@
 """
 title: ECHO SFTP Manager
 author: Wilfried BARNAVON
-version: 6.44.3.1
+version: 6.52.9.2
 description: Client SFTP serveur pour opérations distantes et transferts Codex.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.52.9.2: Propagation paresseuse de known_sub_sids vers scope_subagent_sandbox_path en écriture SFTP et capture ValueError dans le try existant.
+# 6.52.9.1: Propagation de group_id dans _sftp_download_directory_to_codex, sftp_download_to_codex et sftp_upload_from_codex vers scope_subagent_sandbox_path.
 # 6.44.3.1: Résolution unifiée du dossier cible en download/upload récursif (création sous-dossier si cible existante de nom différent, conflit 409 si fichier).
 # 6.44.2.1: Support récursif (fichiers et répertoires) download/upload SFTP avec factorisation streaming, limites par workspace et commit Dulwich groupé.
 # 6.44.0.1: Vérification des capacités hôte (sftp_unsupported) et synchronisation des capacités vers echo_resources à l'ouverture SFTP.
-# 6.43.14.1: Création du moteur SFTP streaming Zero-Trust (list/stat/download/upload/mkdir/rename/delete), confinement RW main/sandbox, Git/echo_resources et EchoAEC.
 
 import asyncio
 import os
@@ -60,6 +61,32 @@ from echo_terminals import (
     get_ssh_host_capabilities_sync,
     sync_ssh_host_capabilities_to_registry_sync,
 )
+
+
+def _load_known_sub_sids_for_sftp_write(
+    user_id: str,
+    chat_id: str,
+    path: str,
+    sub_sid: str,
+    group_id: str,
+) -> Optional[list[str]]:
+    """Charge paresseusement les sub_sid connus uniquement si le premier segment cible un dossier potentiellement étranger."""
+    if not user_id or not chat_id or not sub_sid or not path:
+        return None
+    first_seg = str(path).replace("\\", "/").lstrip("/").split("/", 1)[0]
+    if (
+        not first_seg
+        or first_seg == sub_sid
+        or first_seg == group_id
+        or first_seg.startswith("phx_")
+    ):
+        return None
+    try:
+        from echo_subagent_hub import _list_known_sub_sids
+        state = EchoStateManager(user_id=user_id, chat_id=chat_id)
+        return _list_known_sub_sids(state, chat_id)
+    except Exception:
+        return None
 
 
 def _get_sftp_workspace_limits(ws: str) -> tuple[int, int, int]:
@@ -1071,6 +1098,7 @@ async def _sftp_download_directory_to_codex(
     actor: str,
     sub_sid: str,
     lang: Optional[str],
+    group_id: str = "",
 ) -> Dict[str, Any]:
     """Télécharge récursivement un répertoire distant SFTP vers Codex."""
     max_files, max_file_bytes, max_total_bytes = _get_sftp_workspace_limits(ws)
@@ -1173,14 +1201,19 @@ async def _sftp_download_directory_to_codex(
     async with get_codex_lock(safe_uid, safe_cid):
         repo = CodexRepo(safe_uid, safe_cid, workspace=ws)
         scoped_root = rel_root
-        if ws == "sandbox" and sub_sid:
-            scoped_root = scope_subagent_sandbox_path(
-                rel_root,
-                sub_sid=sub_sid,
-                sandbox_root=repo.repo_path,
-                for_write=True,
-            )
         try:
+            if ws == "sandbox" and sub_sid:
+                known_sids = _load_known_sub_sids_for_sftp_write(
+                    safe_uid, safe_cid, rel_root, sub_sid, group_id
+                )
+                scoped_root = scope_subagent_sandbox_path(
+                    rel_root,
+                    sub_sid=sub_sid,
+                    sandbox_root=repo.repo_path,
+                    for_write=True,
+                    group_id=group_id,
+                    known_sub_sids=known_sids,
+                )
             safe_root = repo._secure_path(scoped_root, allow_empty=False)
             root_abs = os.path.join(repo.repo_path, *safe_root.split("/"))
             if (
@@ -1391,6 +1424,7 @@ async def sftp_download_to_codex(
     actor: str = "agent",
     sub_sid: str = "",
     lang: Optional[str] = None,
+    group_id: str = "",
 ) -> Dict[str, Any]:
     """Télécharge un fichier ou répertoire distant SFTP vers Codex."""
     safe_uid, safe_cid, clean_acc, ctx_err = _validate_ctx_and_account(
@@ -1455,6 +1489,7 @@ async def sftp_download_to_codex(
                 actor=actor,
                 sub_sid=sub_sid,
                 lang=lang,
+                group_id=group_id,
             )
 
     rel_path = (local_path or "").strip() or posixpath.basename(
@@ -1472,14 +1507,19 @@ async def sftp_download_to_codex(
 
     async with get_codex_lock(safe_uid, safe_cid):
         repo = CodexRepo(safe_uid, safe_cid, workspace=ws)
-        if ws == "sandbox" and sub_sid:
-            rel_path = scope_subagent_sandbox_path(
-                rel_path,
-                sub_sid=sub_sid,
-                sandbox_root=repo.repo_path,
-                for_write=True,
-            )
         try:
+            if ws == "sandbox" and sub_sid:
+                known_sids = _load_known_sub_sids_for_sftp_write(
+                    safe_uid, safe_cid, rel_path, sub_sid, group_id
+                )
+                rel_path = scope_subagent_sandbox_path(
+                    rel_path,
+                    sub_sid=sub_sid,
+                    sandbox_root=repo.repo_path,
+                    for_write=True,
+                    group_id=group_id,
+                    known_sub_sids=known_sids,
+                )
             safe_rel = repo._secure_path(rel_path, allow_empty=False)
             target_abs = os.path.join(repo.repo_path, *safe_rel.split("/"))
             repo._ensure_parent_dirs_safe(target_abs)
@@ -1793,6 +1833,7 @@ async def sftp_upload_from_codex(
     actor: str = "agent",
     sub_sid: str = "",
     lang: Optional[str] = None,
+    group_id: str = "",
 ) -> Dict[str, Any]:
     """Téléverse un fichier ou répertoire Codex vers une cible SFTP."""
     safe_uid, safe_cid, clean_acc, ctx_err = _validate_ctx_and_account(
@@ -1843,6 +1884,7 @@ async def sftp_upload_from_codex(
             sandbox_root=repo.repo_path,
             for_write=False,
             allow_existing=True,
+            group_id=group_id,
         )
     try:
         safe_rel = repo._secure_path(rel_path, allow_empty=False)

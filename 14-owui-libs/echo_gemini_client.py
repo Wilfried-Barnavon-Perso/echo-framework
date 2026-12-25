@@ -4,67 +4,42 @@
 """
 title: ECHO Echo Gemini Client
 author: Wilfried BARNAVON
-version: 6.46.0.1
+version: 6.64.0.1
 description: Client API LLM principal.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.46.0.1: Factorisation de _ensure_qdrant_collection sous verrou asyncio par boucle (tolérance HTTP 409) et garde d'entrée non vide dans generate_embedding.
-# 6.45.3.1: Ajout de EchoGeminiClient.ensure_meta_artifacts_collection(client, qdrant_base) avec cache _META_ARTIFACTS_ENSURED_BASES et création des index payload Qdrant.
-# 6.43.14.1: Remontée top-level des imports (json sous alias _stdlib_json sans collision orjson) et déduplication.
-# 6.43.11.1: Garde is_committed sur stream(), retrait functionCall de _has_irreversible_gemini_output() et logs [ECHO-SSE] sur trames error.
-# 6.43.8.1: Unification du parseur SSE/erreur JSON (_iter_sse_json_events, extract_api_error), garde has_committed_output/on_retry, escalade timeout/504 et retrait call_raw/embed.
+# 6.64.0.1: Alignement plafond 65536 dans call_distillation et setdefault('maxOutputTokens', 65536) en génération hors image_gen.
+# 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
+# 6.51.3.3: Retrait integral d'EchoAuth (extinction echo_auth.py).
+# 6.51.3.2: Shim de transition deleguant RAG et streams memoire vers echo_rag et engines.
+# 6.50.4.1: Fusion profonde de imageConfig lors de l'application de gen_config_override dans _prepare_request_context.
 import copy
 import codecs
 import os
 import re
-import time
 import random
 import hashlib
 import uuid
-import json as _stdlib_json
-import orjson as json
-import orjson as std_json
+import json
+import orjson
 import asyncio
-import weakref
 from datetime import datetime, timedelta, timezone
 import httpx
 import pybase64 as base64
 from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, List, Literal, Optional, Type, Union
 from pydantic import BaseModel
-from echo_auth import EchoAuth
 import echo_i18n
 from echo_events import EchoEvents
 from echo_state_manager import EchoStateManager
 from echo_http import _get_global_client, FatalAPIError
 from echo_core import clamp_model, split_thought_process
-from echo_session_gc import build_session_rag_point_id
 from echo_protocol import get_ca_model_id, build_ca_generation_config, normalize_generation_config, normalize_response_schema
-from echo_constants import API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_SETTING_KEY, AUTH_METHOD_OAUTH2, COLLECTION_META_ARTIFACTS, COLLECTION_SESSION_RAG, ECHO_AGY_USER_AGENT, ECHO_AISTUDIO_API_CLIENT, ECHO_API_FATAL_STATUS_CODES, ECHO_API_KEY_RETRIES, ECHO_API_MAX_RETRIES, ECHO_API_PROVIDER_SWITCH_CODES, ECHO_API_RETRYABLE_STATUS_CODES, ECHO_API_TIER_ESCALATION_CODES, ECHO_EMBEDDING_URL, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN, ECHO_GLOBAL_TENANT_PROJECT_ID, ECHO_GOOGLE_RPC_STATUS_TO_HTTP, ECHO_LLM_CALL_TIMEOUT, ECHO_LLM_STREAM_TIMEOUT, ECHO_MODELS_REGISTRY, ECHO_QDRANT_URL, ECHO_RETRY_BASE_DELAY, ECHO_RETRY_JITTER_MAX, ECHO_RETRY_JITTER_MIN, ECHO_RETRY_MULTIPLIER, ECHO_RETRY_SERVER_MAX_WAIT_SEC, ECHO_SAFETY_SETTINGS, ECHO_SESSION_RAG_CHUNK_SIZE, ECHO_SUBAGENT_CONTEXT, ECHO_USER_AGENT, EMBEDDING_DIM, GEMINI_ALLOWED_SCHEMA_KEYS, GOOGLE_API_BASE_URL, GOOGLE_OAUTH_TOKEN_LIFETIME, MODEL_DISTILLATION, MODEL_EMBEDDING, SESSION_RAG_CONVERSATION_SOURCE_ID, build_httpx_timeout, format_google_diag_headers, get_api_service_tier_cascade, get_descending_cascade, get_generation_config, parse_model_thinking_spec, resolve_api_service_tier
+import echo_rag
+from echo_constants import API_SERVICE_TIER_DEFAULT, API_SERVICE_TIER_SETTING_KEY, AUTH_METHOD_OAUTH2, ECHO_AGY_USER_AGENT, ECHO_AISTUDIO_API_CLIENT, ECHO_API_FATAL_STATUS_CODES, ECHO_API_KEY_RETRIES, ECHO_API_MAX_RETRIES, ECHO_API_PROVIDER_SWITCH_CODES, ECHO_API_RETRYABLE_STATUS_CODES, ECHO_API_TIER_ESCALATION_CODES, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN, ECHO_GLOBAL_TENANT_PROJECT_ID, ECHO_GOOGLE_RPC_STATUS_TO_HTTP, ECHO_LLM_CALL_TIMEOUT, ECHO_LLM_STREAM_TIMEOUT, ECHO_MODELS_REGISTRY, ECHO_RETRY_BASE_DELAY, ECHO_RETRY_JITTER_MAX, ECHO_RETRY_JITTER_MIN, ECHO_RETRY_MULTIPLIER, ECHO_RETRY_SERVER_MAX_WAIT_SEC, ECHO_SAFETY_SETTINGS, ECHO_USER_AGENT, GEMINI_ALLOWED_SCHEMA_KEYS, GOOGLE_API_BASE_URL, MODEL_DISTILLATION, build_httpx_timeout, format_google_diag_headers, get_api_service_tier_cascade, get_descending_cascade, get_generation_config, parse_model_thinking_spec, resolve_api_service_tier
 
-_SESSION_RAG_ENSURED_BASES: set[str] = set()
-_SESSION_RAG_INDEX_FIELDS: tuple[str, ...] = ("user_id", "chat_id", "source_id", "message_id")
-_META_ARTIFACTS_ENSURED_BASES: set[str] = set()
-_META_ARTIFACTS_INDEX_SPECS: tuple[tuple[str, str], ...] = (
-    ("user_id", "keyword"),
-    ("artifact_name", "keyword"),
-    ("memory_importance", "integer"),
-    ("timestamp", "integer"),
-)
-
-_QDRANT_INIT_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]]" = (
-    weakref.WeakKeyDictionary()
-)
-
-
-def _get_qdrant_init_lock(lock_key: str) -> asyncio.Lock:
-    loop = asyncio.get_running_loop()
-    per_loop = _QDRANT_INIT_LOCKS.setdefault(loop, {})
-    lock = per_loop.get(lock_key)
-    if lock is None:
-        lock = asyncio.Lock()
-        per_loop[lock_key] = lock
-    return lock
+_SESSION_RAG_ENSURED_BASES = echo_rag._SESSION_RAG_ENSURED_BASES
+_META_ARTIFACTS_ENSURED_BASES = echo_rag._META_ARTIFACTS_ENSURED_BASES
 
 
 class PromptBlockedError(FatalAPIError):
@@ -159,7 +134,7 @@ def extract_api_error(data: Any) -> Optional[tuple[int, str, str]]:
         code = ECHO_GOOGLE_RPC_STATUS_TO_HTTP.get(str(err_obj.get("status") or "").upper(), 0)
 
     msg = str(err_obj.get("message") or err_obj.get("status") or "")
-    raw_json = json.dumps(err_obj).decode("utf-8")
+    raw_json = orjson.dumps(err_obj).decode("utf-8")
     return (code, msg, raw_json)
 
 
@@ -209,10 +184,10 @@ async def _iter_sse_json_events(response: httpx.Response) -> AsyncGenerator[dict
                 full_json_str = "\n".join(buffered_lines)
                 buffered_lines = []
                 try:
-                    data = json.loads(full_json_str)
+                    data = orjson.loads(full_json_str)
                     if isinstance(data, dict):
                         yield data
-                except json.JSONDecodeError:
+                except orjson.JSONDecodeError:
                     buffered_lines = [full_json_str]
 
     buffer += decoder.decode(b"", final=True)
@@ -225,10 +200,10 @@ async def _iter_sse_json_events(response: httpx.Response) -> AsyncGenerator[dict
     if buffered_lines:
         full_json_str = "\n".join(buffered_lines)
         try:
-            data = json.loads(full_json_str)
+            data = orjson.loads(full_json_str)
             if isinstance(data, dict):
                 yield data
-        except json.JSONDecodeError:
+        except orjson.JSONDecodeError:
             pass
 
 
@@ -450,10 +425,17 @@ class _RetryController:
         return False
 
 
+from engines._gemini_shared.codec import (
+    _MEM_STREAM_BUFFERS as _SHARED_MEM_STREAM_BUFFERS,
+    register_memory_stream as _shared_register_mem_stream,
+    release_memory_stream as _shared_release_mem_stream,
+)
+
+
 class EchoGeminiClient:
     """Moteur factorisé pour les appels API Gemini avec Architecture Symétrique (AI Studio & Code Assist)."""
 
-    _MEM_STREAM_BUFFERS: Dict[str, bytes] = {}
+    _MEM_STREAM_BUFFERS: Dict[str, bytes] = _SHARED_MEM_STREAM_BUFFERS
 
     @staticmethod
     async def _ensure_qdrant_collection(
@@ -464,38 +446,9 @@ class EchoGeminiClient:
         qdrant_base: Optional[str] = None,
     ) -> tuple[bool, str]:
         """Garantit de manière thread/task-safe l'existence d'une collection Qdrant et de ses index payload."""
-        base = (qdrant_base or ECHO_QDRANT_URL).rstrip("/")
-        if base in ensured_bases:
-            return True, ""
-
-        async with _get_qdrant_init_lock(f"{collection_name}:{base}"):
-            if base in ensured_bases:
-                return True, ""
-
-            try:
-                coll_check = await client.get(f"{base}/collections/{collection_name}")
-                if coll_check.status_code == 404:
-                    cr = await client.put(
-                        f"{base}/collections/{collection_name}",
-                        json={"vectors": {"size": EMBEDDING_DIM, "distance": "Cosine"}},
-                    )
-                    if cr.status_code not in (200, 201, 409):
-                        return False, f"Échec création collection Qdrant : HTTP {cr.status_code}"
-                elif coll_check.status_code != 200:
-                    return False, f"Échec vérification collection Qdrant : HTTP {coll_check.status_code}"
-
-                for field_name, field_schema in index_specs:
-                    idx_resp = await client.put(
-                        f"{base}/collections/{collection_name}/index?wait=true",
-                        json={"field_name": field_name, "field_schema": field_schema},
-                    )
-                    if idx_resp.status_code not in (200, 201):
-                        return False, f"Échec création index Qdrant ({field_name}) : HTTP {idx_resp.status_code}"
-
-                ensured_bases.add(base)
-                return True, ""
-            except Exception as exc:
-                return False, str(exc)
+        return await echo_rag._ensure_qdrant_collection(
+            client, collection_name, index_specs, ensured_bases, qdrant_base=qdrant_base
+        )
 
     @staticmethod
     async def ensure_session_rag_collection(
@@ -503,13 +456,7 @@ class EchoGeminiClient:
         qdrant_base: Optional[str] = None,
     ) -> tuple[bool, str]:
         """Garantit l'existence de la collection Session RAG et de ses index payload keyword."""
-        return await EchoGeminiClient._ensure_qdrant_collection(
-            client,
-            COLLECTION_SESSION_RAG,
-            tuple((f, "keyword") for f in _SESSION_RAG_INDEX_FIELDS),
-            _SESSION_RAG_ENSURED_BASES,
-            qdrant_base=qdrant_base,
-        )
+        return await echo_rag.ensure_session_rag_collection(client, qdrant_base=qdrant_base)
 
     @staticmethod
     async def ensure_meta_artifacts_collection(
@@ -517,13 +464,7 @@ class EchoGeminiClient:
         qdrant_base: Optional[str] = None,
     ) -> tuple[bool, str]:
         """Garantit l'existence de la collection Meta-Artifacts et de ses index payload."""
-        return await EchoGeminiClient._ensure_qdrant_collection(
-            client,
-            COLLECTION_META_ARTIFACTS,
-            _META_ARTIFACTS_INDEX_SPECS,
-            _META_ARTIFACTS_ENSURED_BASES,
-            qdrant_base=qdrant_base,
-        )
+        return await echo_rag.ensure_meta_artifacts_collection(client, qdrant_base=qdrant_base)
 
     @staticmethod
     async def clone_file_rag_points_to_chat(
@@ -533,100 +474,9 @@ class EchoGeminiClient:
         qdrant_base: Optional[str] = None,
     ) -> int:
         """Clone les points Qdrant d'un fichier déjà vectorisé vers un nouveau chat_id sans ré-embedding."""
-        if not user_id or not file_id or not target_chat_id:
-            return 0
-        base = (qdrant_base or ECHO_QDRANT_URL).rstrip("/")
-        seen_chunks: set = set()
-        cloned_points: List[dict] = []
-        next_offset = None
-        now_ts = int(time.time())
-        scroll_filter = {
-            "must": [
-                {"key": "user_id", "match": {"value": user_id}},
-                {"key": "source_id", "match": {"value": file_id}},
-            ]
-        }
-
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                while True:
-                    scroll_payload: Dict[str, Any] = {
-                        "filter": scroll_filter,
-                        "limit": 64,
-                        "with_payload": True,
-                        "with_vector": True,
-                    }
-                    if next_offset is not None:
-                        scroll_payload["offset"] = next_offset
-
-                    resp = await client.post(
-                        f"{base}/collections/{COLLECTION_SESSION_RAG}/points/scroll",
-                        json=scroll_payload,
-                    )
-                    if resp.status_code == 404 or resp.status_code != 200:
-                        return 0
-
-                    result = resp.json().get("result") or {}
-                    records = result.get("points") or []
-                    for rec in records:
-                        vector = rec.get("vector")
-                        if not vector:
-                            continue
-                        pl = rec.get("payload") or {}
-                        if pl.get("chunk_index") is not None:
-                            idx_or_key = str(pl.get("chunk_index"))
-                            chunk_key: Any = ("idx", idx_or_key)
-                        else:
-                            lines_range = pl.get("lines_range")
-                            lr_key = tuple(lines_range) if isinstance(lines_range, list) else lines_range
-                            chunk_key = ("txt", lr_key, pl.get("text"))
-                            idx_or_key = f"seq_{len(seen_chunks)}"
-                        if chunk_key in seen_chunks:
-                            continue
-                        seen_chunks.add(chunk_key)
-
-                        point_id = str(
-                            uuid.uuid5(uuid.NAMESPACE_DNS, f"{user_id}_{target_chat_id}_{file_id}_{idx_or_key}")
-                        )
-                        payload = {
-                            **pl,
-                            "user_id": user_id,
-                            "chat_id": target_chat_id,
-                            "source_id": file_id,
-                            "timestamp": now_ts,
-                        }
-                        cloned_points.append({
-                            "id": point_id,
-                            "vector": vector,
-                            "payload": payload,
-                        })
-
-                    next_offset = result.get("next_page_offset")
-                    if next_offset is None or not records:
-                        break
-
-                if not cloned_points:
-                    return 0
-
-                ok, _ = await EchoGeminiClient.ensure_session_rag_collection(client, base)
-                if not ok:
-                    return 0
-
-                total_cloned = 0
-                for i in range(0, len(cloned_points), 64):
-                    batch = cloned_points[i:i + 64]
-                    up_resp = await client.put(
-                        f"{base}/collections/{COLLECTION_SESSION_RAG}/points?wait=true",
-                        json={"points": batch},
-                    )
-                    if up_resp.status_code not in (200, 206):
-                        if up_resp.status_code == 404:
-                            _SESSION_RAG_ENSURED_BASES.discard(base)
-                        return total_cloned
-                    total_cloned += len(batch)
-                return total_cloned
-        except Exception:
-            return 0
+        return await echo_rag.clone_file_rag_points_to_chat(
+            user_id, file_id, target_chat_id, qdrant_base=qdrant_base
+        )
 
     @staticmethod
     def delete_file_rag_points_sync(
@@ -636,28 +486,9 @@ class EchoGeminiClient:
         chat_id: Optional[str] = None,
     ) -> bool:
         """Supprime de manière synchrone tous les points Qdrant associés à un fichier utilisateur."""
-        if not user_id or not file_id:
-            return False
-        base = (qdrant_base or ECHO_QDRANT_URL).rstrip("/")
-        must_conditions = [
-            {"key": "user_id", "match": {"value": user_id}},
-            {"key": "source_id", "match": {"value": file_id}},
-        ]
-        if chat_id:
-            must_conditions.append({"key": "chat_id", "match": {"value": chat_id}})
-        try:
-            resp = httpx.post(
-                f"{base}/collections/{COLLECTION_SESSION_RAG}/points/delete?wait=true",
-                json={
-                    "filter": {
-                        "must": must_conditions
-                    }
-                },
-                timeout=5.0,
-            )
-            return resp.status_code in (200, 404)
-        except Exception:
-            return False
+        return echo_rag.delete_file_rag_points_sync(
+            user_id, file_id, qdrant_base=qdrant_base, chat_id=chat_id
+        )
 
     @staticmethod
     def _extract_server_retry_delay(headers: Any = None, error_text: str = "") -> Optional[float]:
@@ -687,17 +518,12 @@ class EchoGeminiClient:
     @classmethod
     def register_memory_stream(cls, raw_bytes: bytes) -> str:
         """Enregistre un segment binaire en mémoire vive et retourne son marqueur léger (zéro copie lors de copy.deepcopy)."""
-        mem_id = uuid.uuid4().hex
-        cls._MEM_STREAM_BUFFERS[mem_id] = raw_bytes
-        return f"___ECHO_STREAM_MEM___{mem_id}___"
+        return _shared_register_mem_stream(raw_bytes)
 
     @classmethod
     def release_memory_stream(cls, marker_or_id: str) -> None:
         """Libère immédiatement le buffer mémoire associé au marqueur."""
-        if not marker_or_id:
-            return
-        clean_id = marker_or_id.replace("___ECHO_STREAM_MEM___", "").replace("___", "")
-        cls._MEM_STREAM_BUFFERS.pop(clean_id, None)
+        _shared_release_mem_stream(marker_or_id)
 
     @staticmethod
     async def _zero_ram_memory_generator(raw_bytes: bytes, json_prefix: bytes, json_suffix: bytes):
@@ -744,11 +570,11 @@ class EchoGeminiClient:
     @staticmethod
     def _prepare_zero_ram_content(payload: dict):
         """Détecte le Hook Porteur (Fichier ou Mémoire) dans le JSON et prépare le Stream HTTPX. Retourne (generator, content_length)."""
-        payload_str = _stdlib_json.dumps(payload)
+        payload_str = json.dumps(payload)
         match = re.search(r'("data":\s*)"___ECHO_STREAM_(FILE|MEM)___(.*?)___"', payload_str)
         if match:
             mode = match.group(2)
-            target = _stdlib_json.loads('"' + match.group(3) + '"')
+            target = json.loads('"' + match.group(3) + '"')
             parts = payload_str.split(match.group(0), 1)
             if len(parts) != 2:
                 raise ValueError("Erreur inattendue de découpage du Hook Zéro-RAM.")
@@ -781,17 +607,9 @@ class EchoGeminiClient:
 
         if p_type == AUTH_METHOD_OAUTH2:
             headers["User-Agent"] = ECHO_AGY_USER_AGENT if is_agy else ECHO_USER_AGENT
-            token = provider.get("token") # Priorité au token direct fourni
+            token = provider.get("token")  # Priorité au token direct fourni
             if not token:
-                uid = provider.get("user_id")
-                auth = EchoAuth(user_id=uid)
-                token = auth.get_auth_data("google_oauth2_access_token", uid)
-                last_refresh = float(auth.get_auth_data("google_oauth2_last_refresh", uid) or 0)
-
-                # Rafraîchissement proactif si le jeton est expiré et qu'un refresh_token est présent
-                refresh_token = provider.get("refresh_token")
-                if refresh_token and (not token or (time.time() - last_refresh) > GOOGLE_OAUTH_TOKEN_LIFETIME):
-                    token = await auth.refresh_google_oauth_token(refresh_token, uid)
+                token = ""
 
             if token:
                 headers["Authorization"] = f"Bearer {token}"
@@ -890,7 +708,18 @@ class EchoGeminiClient:
             or (model_config or {}).get("generationConfig", {})
         )
         if gen_config_override:
-            effective_gen_conf.update(copy.deepcopy(gen_config_override))
+            # Fusion profonde de imageConfig (évite l'écrasement aspectRatio/imageSize/background)
+            override = copy.deepcopy(gen_config_override)
+            img_override = override.pop("imageConfig", None)
+            effective_gen_conf.update(override)
+            if isinstance(img_override, dict):
+                base_img = effective_gen_conf.get("imageConfig")
+                effective_gen_conf["imageConfig"] = {
+                    **(base_img if isinstance(base_img, dict) else {}),
+                    **img_override,
+                }
+        if is_generation and (model_config or {}).get("request_type") != "image_gen":
+            effective_gen_conf.setdefault("maxOutputTokens", 65536)
 
         if service_tier_override is not None:
             raw_tier = service_tier_override
@@ -931,7 +760,7 @@ class EchoGeminiClient:
 
             # Adaptation generationConfig → protocole Code Assist (echo_protocol.py).
             # Depuis echo_protocol v1.1 : thinkingConfig passe à travers (CA l'accepte).
-            # Cap maxOutputTokens à MAX_TOKENS_DEFAULT (65535 — corrige le 400 prod Gemini 3.1).
+            # Cap maxOutputTokens à MAX_TOKENS_DEFAULT (65536 — plafond API Gemini).
             gen_conf = build_ca_generation_config(effective_gen_conf)
 
             request_body = {
@@ -1009,50 +838,10 @@ class EchoGeminiClient:
         title: str = None,
         max_retries: int = 1
     ) -> List[float]:
-        """
-        Génère un vecteur d'embedding via Harrier-OSS (Local).
-        Zéro donnée sortante (infrastructure auto-hébergée).
-        Retry intégré (1 retry, 2s backoff) pour absorber les indisponibilités transitoires.
-        """
-        
-        if not isinstance(text, str) or not text.strip():
-            return []
-
-        payload = {
-            "model": MODEL_EMBEDDING,
-            "input": text
-        }
-        
-        headers = {}
-        if __user__ and "id" in __user__:
-            headers["X-OpenWebUI-User-Id"] = str(__user__["id"])
-        
-        last_error = None
-        for attempt in range(max_retries + 1):
-            try:
-                client = await _get_global_client()
-                resp = await client.post(f"{ECHO_EMBEDDING_URL}/embeddings", headers=headers, json=payload, timeout=300.0)
-                
-                if resp.status_code == 200:
-                    data = resp.json()
-                    embeddings = data.get("data", [])
-                    if embeddings:
-                        return embeddings[0].get("embedding", [])
-                    # Réponse 200 mais pas d'embeddings → pas de retry (réponse valide)
-                    return []
-                else:
-                    last_error = f"HTTP {resp.status_code} - {resp.text[:100]}"
-                    print(f"[EchoGemini] ⚠️ Échec Embedding Local : {last_error}")
-            except Exception as e:
-                last_error = str(e)
-                print(f"[EchoGemini] ⚠️ Embedding Local tentative {attempt + 1}/{max_retries + 1} : {last_error}")
-            
-            # Retry avec backoff (sauf dernière tentative)
-            if attempt < max_retries:
-                await asyncio.sleep(2 * (attempt + 1))
-        
-        print(f"[EchoGemini] ❌ Embedding Local échoué après {max_retries + 1} tentatives : {last_error}")
-        return []
+        """Génère un vecteur d'embedding via Harrier-OSS (délégation vers echo_rag)."""
+        return await echo_rag.generate_embedding(
+            text, task_type, __user__, __metadata__, title=title, max_retries=max_retries
+        )
 
     @staticmethod
     async def call_distillation(
@@ -1061,7 +850,7 @@ class EchoGeminiClient:
         __metadata__: dict, 
         is_json: bool = True,
         parts: Optional[List[Dict]] = None,
-        max_tokens: int = 65535,  # 65535. Surchargeable : ex. 8192 (RAG), 2048 (brief).
+        max_tokens: int = 65536,  # 65536. Surchargeable : ex. 8192 (RAG), 2048 (brief).
         target_model: Optional[str] = None,
         system_instruction: Optional[str] = None,
         timeout: int = 120,
@@ -1122,7 +911,7 @@ class EchoGeminiClient:
             if is_json:
                 if isinstance(response_schema, type) and issubclass(response_schema, BaseModel):
                     return response_schema.model_validate_json(clean_text).model_dump()
-                return std_json.loads(clean_text)
+                return orjson.loads(clean_text)
             return clean_text
         except Exception as e:
             print(f"[EchoGeminiClient.call_distillation] Error ({actual_model}): {e}", flush=True)
@@ -1140,126 +929,18 @@ class EchoGeminiClient:
         timeout: int = 180,
         unique_seed: Optional[str] = None
     ) -> tuple:
-        """
-        Factorise le pipeline chunk → embed → upsert Qdrant pour la Mémoire Vectorisée de Session.
-
-        Découpe `distillate` (markdown structuré) en chunks sémantiques (~400 tokens Harrier-OSS)
-        basés sur les séparateurs de paragraphes \\n\\n, avec recouvrement entre chunks contigus
-        pour éviter la perte de contexte aux jointures.
-
-        Retourne (nb_points_indexés: int, message_erreur: str).
-        0 points indique un échec total (embedding worker indisponible ou Qdrant KO).
-        """
-        qdrant_base = ECHO_QDRANT_URL
-        
-        if max_chunk is None:
-            max_chunk = ECHO_SESSION_RAG_CHUNK_SIZE
-
-        # --- 1. CHUNKING PAR PARAGRAPHES SÉMANTIQUES ---
-        raw_paragraphs = [p.strip() for p in distillate.split("\n\n") if p.strip()]
-
-        merged = []
-        current = ""
-        for para in raw_paragraphs:
-            if len(current) + len(para) + 2 <= max_chunk:
-                current = (current + "\n\n" + para).strip() if current else para
-            else:
-                if current:
-                    merged.append(current)
-                # Paragraphe supra-limite : découpe sur frontière de phrase
-                if len(para) > max_chunk:
-                    for sentence in para.replace(". ", ".\n").replace("! ", "!\n").replace("? ", "?\n").split("\n"):
-                        sentence = sentence.strip()
-                        if not sentence:
-                            continue
-                        if len(current) + len(sentence) + 1 <= max_chunk:
-                            current = (current + " " + sentence).strip() if current else sentence
-                        else:
-                            if current:
-                                merged.append(current)
-                            if len(sentence) > max_chunk:
-                                merged.append(sentence[:max_chunk])
-                                current = sentence[max_chunk:]
-                            else:
-                                current = sentence
-                else:
-                    current = para
-        if current:
-            merged.append(current)
-
-        # --- 2. RECOUVREMENT (évite la perte de contexte aux jointures) ---
-        if len(merged) > 1:
-            overlapped = [merged[0]]
-            for i in range(1, len(merged)):
-                prev_last = merged[i - 1][-150:]
-                overlap_text = prev_last + "\n\n" + merged[i]
-                if len(overlap_text) > max_chunk * 1.5:
-                    overlap_text = overlap_text[:int(max_chunk * 1.5)]
-                overlapped.append(overlap_text)
-            chunks = overlapped
-        else:
-            chunks = merged if merged else [distillate[:max_chunk]]
-
-        # --- 3. CRÉATION CONDITIONNELLE DE LA COLLECTION ---
-        points = []
-        try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                ok, err = await EchoGeminiClient.ensure_session_rag_collection(client, qdrant_base)
-                if not ok:
-                    return 0, err
-
-                # --- 4. GÉNÉRATION DES EMBEDDINGS ET CONSTRUCTION DES POINTS ---
-                sub_ctx = ECHO_SUBAGENT_CONTEXT.get()
-                active_sub_sid = sub_ctx.get("sub_sid") if (sub_ctx and sub_ctx.get("is_subagent")) else None
-                for i, chunk in enumerate(chunks):
-                    vector = await EchoGeminiClient.generate_embedding(
-                        chunk, "document", __user__, __metadata__, title=source_id
-                    )
-                    if vector:
-                        point_id = build_session_rag_point_id(
-                            uid,
-                            chat_id,
-                            source_id,
-                            i,
-                            unique_seed=unique_seed,
-                            sub_sid=active_sub_sid,
-                        )
-                        
-                        payload_data = {
-                            "user_id": uid,
-                            "chat_id": chat_id,
-                            "source_id": source_id,
-                            "text": chunk,
-                            "timestamp": int(time.time())
-                        }
-                        if active_sub_sid:
-                            payload_data["sub_sid"] = active_sub_sid
-                        if unique_seed and source_id == SESSION_RAG_CONVERSATION_SOURCE_ID:
-                            payload_data["message_id"] = str(unique_seed)
-
-                        points.append({
-                            "id": point_id,
-                            "vector": vector,
-                            "payload": payload_data
-                        })
-
-                if not points:
-                    return 0, "Aucun embedding généré (worker d'embedding indisponible ?)"
-
-                # --- 5. UPSERT ADDITIF (non destructif) ---
-                upsert_resp = await client.put(
-                    f"{qdrant_base}/collections/{COLLECTION_SESSION_RAG}/points",
-                    json={"points": points}
-                )
-                if upsert_resp.status_code not in (200, 206):
-                    if upsert_resp.status_code == 404:
-                        _SESSION_RAG_ENSURED_BASES.discard(qdrant_base.rstrip("/"))
-                    return 0, f"Erreur Qdrant upsert : HTTP {upsert_resp.status_code} — {upsert_resp.text[:100]}"
-
-        except Exception as e:
-            return 0, str(e)
-
-        return len(points), ""
+        """Factorise le pipeline chunk → embed → upsert Qdrant (délégation vers echo_rag)."""
+        return await echo_rag.index_text_in_ephemeral_rag(
+            distillate,
+            source_id,
+            uid,
+            chat_id,
+            __user__,
+            __metadata__,
+            max_chunk=max_chunk,
+            timeout=timeout,
+            unique_seed=unique_seed,
+        )
 
     @staticmethod
     async def call(
@@ -1277,10 +958,8 @@ class EchoGeminiClient:
         lang: Optional[str] = None,
     ) -> dict:
         eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
-        # Résolution des identités d'accès aux modèles pour cet utilisateur
         if not auth_providers:
-            auth = EchoAuth(user_id=user_id)
-            auth_providers = await auth.get_ordered_auth_providers(user_id=user_id)
+            auth_providers = []
 
         if not auth_providers: raise ValueError(f"Aucune identité d'accès aux modèles configurée pour l'utilisateur {user_id}.")
 
@@ -1611,10 +1290,8 @@ class EchoGeminiClient:
         is_committed: Optional[Callable[[], bool]] = None,
     ) -> AsyncGenerator[Union[str, Dict], None]:
         eff_lang = lang or echo_i18n.resolve_backend_lang(user_id=user_id)
-        # Résolution des identités d'accès aux modèles (si non fourni par le pipe)
         if not auth_providers:
-            auth = EchoAuth(user_id=user_id)
-            auth_providers = await auth.get_ordered_auth_providers(user_id=user_id)
+            auth_providers = []
 
         if not auth_providers:
             raise ValueError(f"🚫 Aucune identité d'accès aux modèles disponible pour l'utilisateur {user_id}.")
@@ -1682,7 +1359,7 @@ class EchoGeminiClient:
                     stream_ctx = client.stream(
                         "POST",
                         req_ctx["url"],
-                        content=json.dumps(req_ctx["payload"]),
+                        content=orjson.dumps(req_ctx["payload"]),
                         headers=req_ctx["headers"],
                         timeout=build_httpx_timeout(timeout),
                     )

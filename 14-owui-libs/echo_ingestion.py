@@ -4,22 +4,21 @@
 ECHO Ingestion Pipeline
 Gestion unifiée, asynchrone et Zéro-RAM de l'ingestion des fichiers (CAS 1, 2, 3, 4).
 Factorisé à partir de new_context_filter.py pour permettre le traitement en arrière-plan.
-version: 6.43.14.1
+version: 6.65.2.1
 description: Composant du système ECHO : Echo Ingestion.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.65.2.1: Mutualisation des 3 clients HTTP Qdrant sur echo_http.get_internal_http_client() (timeout=60.0 par requête).
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
+# 6.49.4.1: Alignement du message système post-vectorisation sur consult_multimedia_file.
+# 6.49.0.1: Court-circuit CAS 3 vers INDEXED au-delà de ECHO_MULTIMODAL_MAX_BYTES (30 MiB) avec statut i18n dédié et propagation source_id.
 # 6.43.14.1: Remontée top-level des imports zipfile, copy, ECHO_MODELS_REGISTRY et EchoAEC.
-# 6.43.8.1: Migration du flux multimodal vers EchoGeminiClient.stream() avec résilience serviceTier/OAuth2 unifiée.
-# 6.39.3.1: Clarification sys_msg post-vectorisation entre search_sessions_context, semantic_probe et read_multimedia_file.
-# 6.37.0.1: Internationalisation echo_i18n des statuts d'ingestion utilisateur.
-# 6.26.10.1: Création de symlink pur sans shutil.copy2 dans _sync_file_to_global_vault vers le Vault global.
 
 import os
 import asyncio
 import logging
 import base64
-import copy
 import zipfile
 import httpx
 import uuid as _uuid_module
@@ -33,19 +32,22 @@ except ImportError:
 
 from typing import Optional
 import echo_i18n
+import echo_rag
+from echo_http import get_internal_http_client
 from echo_paths import resolve_upload_file_path, get_echo_session_path, get_echo_global_path, format_codex_storage_path
-from echo_gemini_client import EchoGeminiClient
 from echo_state_manager import EchoStateManager
 from echo_aec import EchoAEC
 from echo_prompts import SYS_INGEST_EXTRACT, USR_INGEST_SYNTHESIS
 from echo_constants import (
-    CODEX_WORKSPACE_MAIN, MODEL_DISTILLATION, ECHO_MODELS_REGISTRY,
+    CODEX_WORKSPACE_MAIN, MODEL_DIONYSOS,
     get_gemini_mime, is_text_mime,
     FILE_INGESTION_STATUS,
-    MAX_DIRECT_TEXT_INJECT_SIZE, MAX_DIRECT_MMEDIA_INJECT_SIZE,
+    MAX_DIRECT_TEXT_INJECT_SIZE, MAX_DIRECT_MMEDIA_INJECT_SIZE, ECHO_MULTIMODAL_MAX_BYTES,
     CONVERTIBLE_OFFICE_EXTENSIONS, OOXML_IMAGE_EXTENSIONS, DEFAULT_MAX_OFFICE_CONVERT_SIZE_MB,
     ECHO_QDRANT_URL, COLLECTION_SESSION_RAG, ECHO_SESSION_RAG_CHUNK_SIZE
 )
+from engines import EchoEngineRouter, dispatch_distillation
+from engines.specs import LANE_BACKGROUND
 
 logger = logging.getLogger("ECHO-INGESTION")
 
@@ -89,7 +91,7 @@ class AgnosticStreamingSplitter:
             
             enriched_chunk = f"[Document: {self.filename} | ID: {self.file_id} | Lignes: {start_line}-{self.line_count}]\n{chunk_to_send}"
             
-            vector = await EchoGeminiClient.generate_embedding(
+            vector = await echo_rag.generate_embedding(
                 enriched_chunk, "document", self.u_ctx, self.m_ctx, title=self.file_id
             )
             
@@ -111,23 +113,24 @@ class AgnosticStreamingSplitter:
                 
                 # BATCH FLUSH : Évite la saturation RAM et le rejet 400 de Qdrant
                 if len(self.points) >= 50:
-                    async with httpx.AsyncClient(timeout=60) as client:
-                        if not self._collection_ensured:
-                            ok, err = await EchoGeminiClient.ensure_session_rag_collection(client, ECHO_QDRANT_URL)
-                            self._collection_ensured = ok
-                            if not ok:
-                                logger.error(f"Erreur collection Qdrant ({self.filename}): {err}")
-                        if self._collection_ensured:
-                            resp = await client.put(
-                                f"{ECHO_QDRANT_URL}/collections/{COLLECTION_SESSION_RAG}/points?wait=true",
-                                json={"points": self.points}
-                            )
-                            if resp.status_code in (200, 206):
-                                self.total_upserted += len(self.points)
-                            else:
-                                if resp.status_code == 404:
-                                    self._collection_ensured = False
-                                logger.error(f"Erreur Qdrant batch upsert ({self.filename}): HTTP {resp.status_code} — {resp.text[:100]}")
+                    client = get_internal_http_client()
+                    if not self._collection_ensured:
+                        ok, err = await echo_rag.ensure_session_rag_collection(client, ECHO_QDRANT_URL)
+                        self._collection_ensured = ok
+                        if not ok:
+                            logger.error(f"Erreur collection Qdrant ({self.filename}): {err}")
+                    if self._collection_ensured:
+                        resp = await client.put(
+                            f"{ECHO_QDRANT_URL}/collections/{COLLECTION_SESSION_RAG}/points?wait=true",
+                            json={"points": self.points},
+                            timeout=60.0,
+                        )
+                        if resp.status_code in (200, 206):
+                            self.total_upserted += len(self.points)
+                        else:
+                            if resp.status_code == 404:
+                                self._collection_ensured = False
+                            logger.error(f"Erreur Qdrant batch upsert ({self.filename}): HTTP {resp.status_code} — {resp.text[:100]}")
                     self.points.clear()
             
             self.chunk_index += 1
@@ -141,7 +144,7 @@ class AgnosticStreamingSplitter:
             
             enriched_chunk = f"[Document: {self.filename} | ID: {self.file_id} | Lignes: {start_line}-{self.line_count}]\n{chunk_to_send}"
             
-            vector = await EchoGeminiClient.generate_embedding(
+            vector = await echo_rag.generate_embedding(
                 enriched_chunk, "document", self.u_ctx, self.m_ctx, title=self.file_id
             )
             if vector:
@@ -163,7 +166,7 @@ class AgnosticStreamingSplitter:
                 
         if self.points:
             if not self._collection_ensured:
-                ok, err = await EchoGeminiClient.ensure_session_rag_collection(qdrant_client, ECHO_QDRANT_URL)
+                ok, err = await echo_rag.ensure_session_rag_collection(qdrant_client, ECHO_QDRANT_URL)
                 self._collection_ensured = ok
                 if not ok:
                     self.points.clear()
@@ -171,7 +174,8 @@ class AgnosticStreamingSplitter:
             flushed = len(self.points)
             upsert_resp = await qdrant_client.put(
                 f"{ECHO_QDRANT_URL}/collections/{COLLECTION_SESSION_RAG}/points?wait=true",
-                json={"points": self.points}
+                json={"points": self.points},
+                timeout=60.0,
             )
             self.points.clear()
             if upsert_resp.status_code not in (200, 206):
@@ -269,11 +273,11 @@ class EchoIngestionPipeline:
                         mime_map = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp'}
                         img_mime = mime_map.get(img_ext, 'image/png')
 
-                        description = await EchoGeminiClient.call_distillation(
+                        description = await dispatch_distillation(
                             f"Le Système DOIT décrire cette image extraite du document '{filename}' de manière concise et précise (2-3 phrases max).",
                             u_ctx, m_ctx, is_json=False,
                             parts=[{"role": "user", "parts": [{"text": f"Le Système DOIT décrire cette image '{os.path.basename(img_name)}' extraite du document '{filename}'."}, {"inline_data": {"mime_type": img_mime, "data": b64}}]}],
-                            target_model=MODEL_DISTILLATION
+                            target_model=MODEL_DIONYSOS, lane=LANE_BACKGROUND,
                         )
                         if description and description != "Analyse indisponible.":
                             descriptions.append(f"**Image {i+1}** (`{os.path.basename(img_name)}`) : {description}")
@@ -445,22 +449,12 @@ class EchoIngestionPipeline:
                     False,
                 )
             extraction_prompt = SYS_INGEST_EXTRACT
-            
-            base_gen = copy.deepcopy(ECHO_MODELS_REGISTRY.get(MODEL_DISTILLATION, ECHO_MODELS_REGISTRY.get("MODEL_ZEPHYR", {})).get("generationConfig", {}))
-            
             payload = {
-                "contents": [{"role": "user", "parts": [{"text": extraction_prompt}, {"inline_data": {"mime_type": mime, "data": f"___ECHO_STREAM_FILE___{filepath}___"}}]}],
-                "generationConfig": base_gen
+                "contents": [{"role": "user", "parts": [{"text": extraction_prompt}, {"inline_data": {"mime_type": mime, "data": f"___ECHO_STREAM_FILE___{filepath}___"}}]}]
             }
 
-            async for data_json in EchoGeminiClient.stream(
-                target_model=MODEL_DISTILLATION,
-                payload=payload,
-                user_id=user_id,
-                events=events,
-                timeout=300,
-                chat_id=chat_id,
-                lang=eff_lang,
+            async for data_json in EchoEngineRouter().stream(
+                user_id, MODEL_DIONYSOS, payload, chat_id=chat_id, timeout=300, lang=eff_lang, lane=LANE_BACKGROUND
             ):
                 if not isinstance(data_json, dict):
                     continue
@@ -474,13 +468,10 @@ class EchoIngestionPipeline:
                             if text_chunk:
                                 await splitter.feed(text_chunk)
         # Flush final
-        qdrant_client = httpx.AsyncClient(timeout=60)
-        try:
-            points_count, err = await splitter.flush(qdrant_client)
-            if err:
-                logger.error(f"Erreur de flush Qdrant pour {filename}: {err}")
-        finally:
-            await qdrant_client.aclose()
+        qdrant_client = get_internal_http_client()
+        points_count, err = await splitter.flush(qdrant_client)
+        if err:
+            logger.error(f"Erreur de flush Qdrant pour {filename}: {err}")
             
         # -------------------------------------------------------------
         # SYNTHÈSE COGNITIVE MAP-REDUCE V2
@@ -498,29 +489,33 @@ class EchoIngestionPipeline:
                     False,
                 )
             search_query = "Introduction, résumé exécutif, objectif principal, description technique complète."
-            query_vector = await EchoGeminiClient.generate_embedding(search_query, "query", u_ctx, m_ctx)
+            query_vector = await echo_rag.generate_embedding(search_query, "query", u_ctx, m_ctx)
             
             context_chunks = []
             if query_vector:
-                async with httpx.AsyncClient(timeout=60) as client:
-                    qdrant_payload = {
-                        "vector": query_vector,
-                        "limit": getattr(self.valves, 'SMART_CONTEXT_CHUNK_LIMIT', 5),
-                        "with_payload": True,
-                        "filter": {
-                            "must": [
-                                {"key": "user_id", "match": {"value": user_id}},
-                                {"key": "chat_id", "match": {"value": chat_id}},
-                                {"key": "source_id", "match": {"value": file_id}},
-                            ]
-                        }
+                client = get_internal_http_client()
+                qdrant_payload = {
+                    "vector": query_vector,
+                    "limit": getattr(self.valves, 'SMART_CONTEXT_CHUNK_LIMIT', 5),
+                    "with_payload": True,
+                    "filter": {
+                        "must": [
+                            {"key": "user_id", "match": {"value": user_id}},
+                            {"key": "chat_id", "match": {"value": chat_id}},
+                            {"key": "source_id", "match": {"value": file_id}},
+                        ]
                     }
-                    resp = await client.post(f"{ECHO_QDRANT_URL}/collections/{COLLECTION_SESSION_RAG}/points/search", json=qdrant_payload)
-                    if resp.status_code == 200:
-                        hits = resp.json().get("result", [])
-                        for hit in hits:
-                            pl = hit.get("payload", {})
-                            context_chunks.append(pl.get("text", ""))
+                }
+                resp = await client.post(
+                    f"{ECHO_QDRANT_URL}/collections/{COLLECTION_SESSION_RAG}/points/search",
+                    json=qdrant_payload,
+                    timeout=60.0,
+                )
+                if resp.status_code == 200:
+                    hits = resp.json().get("result", [])
+                    for hit in hits:
+                        pl = hit.get("payload", {})
+                        context_chunks.append(pl.get("text", ""))
                             
             if context_chunks:
                 synthesis_prompt = USR_INGEST_SYNTHESIS.format(
@@ -528,8 +523,8 @@ class EchoIngestionPipeline:
                     chunks="\n\n---\n\n".join(context_chunks)
                 )
                 try:
-                    brief_summary = await EchoGeminiClient.call_distillation(
-                        synthesis_prompt, u_ctx, m_ctx, is_json=False, target_model=MODEL_DISTILLATION
+                    brief_summary = await dispatch_distillation(
+                        synthesis_prompt, u_ctx, m_ctx, is_json=False, target_model=MODEL_DIONYSOS, lane=LANE_BACKGROUND
                     )
                 except Exception as e:
                     logger.error(f"Erreur distillation MR: {e}")
@@ -546,8 +541,8 @@ class EchoIngestionPipeline:
             sys_msg = (
                 "> ⚙️ INFORMATION SYSTÈME : La transcription/extraction initiale est vectorisée "
                 "(`search_sessions_context` pour localiser un passage ou horodatage) ; pour interroger "
-                "le fichier brut, Le Modèle DOIT appeler `semantic_probe` (question ciblée) ou "
-                "`read_multimedia_file` (description exhaustive horodatée, avec `start_time`/`end_time`/`fps` "
+                "le fichier brut, Le Modèle DOIT appeler `consult_multimedia_file` (`query` ciblée, "
+                "ou sans `query` pour une description exhaustive horodatée avec `start_time`/`end_time`/`fps` "
                 "optionnels sur audio/vidéo)."
             )
         
@@ -680,10 +675,27 @@ class EchoIngestionPipeline:
                 return {"status": "error", "fid": file_id, "name": filename, "mime": mime, "error": f"Erreur binaire : {str(e)}"}
 
         if is_supported and getattr(self.valves, 'ENABLE_SMART_CONTEXT', True):
-            try:
-                return await self._index_and_summarize_streamed(
-                    file_id, filename, mime, user_id, chat_id, events, path, is_txt, lang=eff_lang
+            if (not is_txt) and size > ECHO_MULTIMODAL_MAX_BYTES:
+                size_mb = size / (1024 * 1024)
+                max_mb = ECHO_MULTIMODAL_MAX_BYTES / (1024 * 1024)
+                logger.info(
+                    f"📦 Média volumineux ({filename}, {size_mb:.1f} Mo > {max_mb:.0f} Mo) : "
+                    "court-circuit Smart Context → statut INDEXED (exploration segmentée à la demande)."
                 )
-            except Exception as e:
-                logger.error(f"!! Exception CAS 3 pour {filename}: {e}")
-        return {"status": "success", "type": FILE_INGESTION_STATUS["INDEXED"], "fid": file_id, "name": filename, "mime": mime, "storage_path": path}
+                if events:
+                    await events.status(
+                        echo_i18n.t(
+                            "echo.lib.ingestion.indexed_large_media",
+                            eff_lang,
+                            filename=filename,
+                        ),
+                        False,
+                    )
+            else:
+                try:
+                    return await self._index_and_summarize_streamed(
+                        file_id, filename, mime, user_id, chat_id, events, path, is_txt, lang=eff_lang
+                    )
+                except Exception as e:
+                    logger.error(f"!! Exception CAS 3 pour {filename}: {e}")
+        return {"status": "success", "type": FILE_INGESTION_STATUS["INDEXED"], "source_id": file_id, "fid": file_id, "name": filename, "mime": mime, "storage_path": path}

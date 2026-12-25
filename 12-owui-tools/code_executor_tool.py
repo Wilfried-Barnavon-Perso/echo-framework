@@ -3,16 +3,16 @@
 """
 title: ECHO Code Executor
 author: Wilfried BARNAVON
-version: 6.44.4.1
+version: 6.61.1.1
 description: Composant système interne : ECHO Code Executor (Python, Node.js, Bash & Terminaux Local/SSH/Windows).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.61.1.1: Propagation de error_code du worker (dependency_install_failed, dependency_unsupported_for_shell) dans le status.
+# 6.52.9.1: Propagation de group_id depuis ECHO_SUBAGENT_CONTEXT vers _resolve_sandbox_file_path et les transferts SFTP Codex.
+# 6.50.2.1: Passage de manage_sandbox à la demande (@echo_tool(on_demand=True)) pour alignement sur le pack codex.
+# 6.49.4.1: Consolidation Sandbox dans manage_sandbox, pack 'code_exec' à la demande (manage_terminal, manage_sftp) et allègement docstrings.
 # 6.44.4.1: Correction du message de retour manage_terminal(action='open') selon l'état réel agent_locked (verrouillée vs déverrouillée).
-# 6.44.2.1: Support récursif (recursive=True) sur manage_sftp(action='download'|'upload') avec résumé répertoires/fichiers/liens ignorés.
-# 6.44.1.1: Propagation shell_profile/still_running dans manage_terminal(action='exec') et affichage du profil shell SSH dans action='list'.
-# 6.44.0.1: Exposition des cibles SSH et de leurs capacités (ssh/sftp) dans manage_terminal(action='list') et gestion sftp_unsupported.
-# 6.43.15.1: Ajout de l'outil manage_sftp (zéro transit contenu LLM) et transmission user_id/chat_id dans manage_terminal pour ssh_read/ssh_exec.
 
 # ECHO CONFIG NAME : ECHO Code Sandbox
 
@@ -193,10 +193,16 @@ def _get_sandbox_dir(uid: str, cid: str) -> str:
     return os.path.abspath(os.path.join(codex_dir, CODEX_WORKSPACE_SANDBOX))
 
 
-def _resolve_sandbox_file_path(uid: str, cid: str, sub_sid: str, file_path: str) -> str:
+def _resolve_sandbox_file_path(
+    uid: str, cid: str, sub_sid: str, file_path: str, group_id: str = ""
+) -> str:
     sandbox_dir = _get_sandbox_dir(uid, cid)
     return scope_subagent_sandbox_path(
-        file_path, sub_sid=sub_sid, sandbox_root=sandbox_dir, for_write=False
+        file_path,
+        sub_sid=sub_sid,
+        sandbox_root=sandbox_dir,
+        for_write=False,
+        group_id=group_id,
     )
 
 
@@ -220,12 +226,61 @@ def _inspect_sandbox_script(uid: str, cid: str, file_path: str) -> tuple[bool, b
         return (False, False)
 
 
+ECHO_TOOL_PACK = "code_exec"
+
+
 class Tools:
     def __init__(self):
         pass
 
-    @echo_tool
-    async def control_sandbox_execution(
+    @echo_tool(on_demand=True)
+    async def manage_sandbox(
+        self,
+        action: Literal["run", "status", "listen", "kill"] = "run",
+        file_path: Optional[str] = None,
+        dependencies: Optional[List[str]] = None,
+        timeout_sec: int = ECHO_DEFAULT_CODE_EXECUTION_TIMEOUT,
+        background: bool = False,
+        run_id: Optional[str] = None,
+        wait_sec: int = 0,
+        __user__: Optional[dict] = None,
+        __event_emitter__: Any = None,
+        __event_call__: Any = None,
+        __metadata__: Optional[dict] = None,
+    ) -> dict:
+        """Exécute un script isolé (`run`) ou contrôle/écoute/interrompt (`status`, `listen`, `kill`) un processus Sandbox."""
+        if action == "run":
+            if not file_path or not str(file_path).strip():
+                return wrap_tool_output(
+                    text="❌ Paramètre `file_path` requis pour `manage_sandbox(action='run', file_path=...)`.",
+                    status={"status": "error", "error_code": "invalid_arguments"},
+                )
+            res = await self._sandbox_run(
+                file_path=file_path,
+                dependencies=dependencies,
+                timeout_sec=timeout_sec,
+                background=background,
+                __user__=__user__,
+                __event_emitter__=__event_emitter__,
+                __event_call__=__event_call__,
+                __metadata__=__metadata__,
+            )
+            return res
+        if action in ("status", "listen", "kill"):
+            res = await self._sandbox_control(
+                action=action,
+                run_id=run_id,
+                wait_sec=wait_sec,
+                __user__=__user__,
+                __metadata__=__metadata__,
+            )
+            return res
+        return wrap_tool_output(
+            text=f"❌ Action invalide : `{action}`. Actions supportées : `run`, `status`, `listen`, `kill`.",
+            status={"status": "error", "error_code": "invalid_arguments"},
+        )
+
+    async def _sandbox_control(
         self,
         action: Literal["status", "listen", "kill"] = "status",
         run_id: Optional[str] = None,
@@ -412,8 +467,7 @@ class Tools:
                 status={"status": "error", "error_code": "control_error"},
             )
 
-    @echo_tool
-    async def code_executor(
+    async def _sandbox_run(
         self,
         file_path: str,
         dependencies: Optional[List[str]] = None,
@@ -427,6 +481,7 @@ class Tools:
         """Exécute un script Python (.py), Node.js (.js) ou Bash (.sh) isolé dans le workspace `sandbox` du Codex en mode synchrone (`background=False`) ou serveur détaché (`background=True`)."""
         dependencies = dependencies or []
         uid, cid, sub_sid = _resolve_sandbox_identity(__user__, __metadata__)
+        group_id = str((ECHO_SUBAGENT_CONTEXT.get() or {}).get("group_id") or "")
         if not cid:
             return wrap_tool_output(
                 text="❌ Contexte de session manquant (chat_id).",
@@ -455,7 +510,9 @@ class Tools:
                 status={"status": "error", "error_code": "timeout_exceeded"},
             )
 
-        effective_file_path = _resolve_sandbox_file_path(uid, cid, sub_sid, file_path)
+        effective_file_path = _resolve_sandbox_file_path(
+            uid, cid, sub_sid, file_path, group_id=group_id
+        )
         _, calls_daemon = await asyncio.to_thread(
             _inspect_sandbox_script, uid, cid, effective_file_path
         )
@@ -465,7 +522,7 @@ class Tools:
                     f"❌ Blocage prévenu : le script '{file_path}' invoque echo_monitor.expose_app() "
                     "(serveur persistant). L'exécution synchrone (background=False) est interdite "
                     "pour un serveur afin de ne pas bloquer la session. "
-                    f"Rappeler code_executor(file_path='{file_path}', background=True)."
+                    f"Rappeler manage_sandbox(action='run', file_path='{file_path}', background=True)."
                 ),
                 status={"status": "error", "error_code": "daemon_requires_background"},
             )
@@ -689,7 +746,7 @@ class Tools:
                 )
                 msg = (
                     f"Processus Sandbox démarré en arrière-plan (`run_id`: `{run_id}`, `pid`: `{worker_res.get('pid')}`).\n"
-                    f"Utiliser `control_sandbox_execution(action='listen'|'status'|'kill', run_id='{run_id}')` pour superviser."
+                    f"Utiliser `manage_sandbox(action='listen'|'status'|'kill', run_id='{run_id}')` pour superviser."
                 )
                 if init_out:
                     msg += f"\n\nSortie initiale :\n{init_out}"
@@ -756,6 +813,8 @@ class Tools:
             }
             if worker_res.get("error"):
                 echo_status["error"] = worker_res["error"]
+            if worker_res.get("error_code"):
+                echo_status["error_code"] = worker_res["error_code"]
 
             await events.status(
                 echo_i18n.t("echo.tool.code_executor.execution_done", ui_lang),
@@ -770,7 +829,7 @@ class Tools:
                 status={"status": "error", "error_code": "execution_error"},
             )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def manage_terminal(
         self,
         action: Literal["exec", "open", "list", "read", "write", "close"],
@@ -1446,7 +1505,7 @@ class Tools:
             status={"status": "error", "error_code": "invalid_arguments"},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def manage_sftp(
         self,
         action: Literal["list", "stat", "download", "upload", "mkdir", "rename", "delete"],
@@ -1465,6 +1524,7 @@ class Tools:
     ) -> dict | str:
         """Exécute des opérations SFTP distantes et des transferts streaming directs avec Codex (main/sandbox)."""
         uid, cid, sub_sid = _resolve_sandbox_identity(__user__, __metadata__)
+        group_id = str((ECHO_SUBAGENT_CONTEXT.get() or {}).get("group_id") or "")
         if not cid:
             return wrap_tool_output(
                 text="❌ Contexte de session manquant (chat_id).",
@@ -1569,6 +1629,7 @@ class Tools:
                 actor="agent",
                 sub_sid=sub_sid,
                 lang=ui_lang,
+                group_id=group_id,
             )
             if res.get("status") == "error":
                 await events.status(res.get("error") or "❌ Échec téléchargement SFTP.", done=True)
@@ -1643,6 +1704,7 @@ class Tools:
                 actor="agent",
                 sub_sid=sub_sid,
                 lang=ui_lang,
+                group_id=group_id,
             )
             if res.get("status") == "error":
                 await events.status(res.get("error") or "❌ Échec téléversement SFTP.", done=True)

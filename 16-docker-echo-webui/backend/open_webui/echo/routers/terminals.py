@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Terminals Router
 author: Wilfried BARNAVON
-version: 6.44.2.1
+version: 6.55.9.1
 description: Routeur FastAPI souverain pour la gestion des sessions terminales PTY et cibles SSH (/echo/v1/terminals).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.55.9.1: Émission d'audit immuable fail-safe sur ouverture terminal et mutations permissions.
 # 6.44.2.1: Ajout de recursive: bool = False sur SftpDownloadRequest / SftpUploadRequest et propagation vers sftp_download_to_codex / sftp_upload_from_codex.
 # 6.44.0.1: Ajout de POST /ssh-targets/{account_id}/probe et mapping HTTP 409/502/503 des capacités SSH/SFTP.
 # 6.43.15.1: Ajout des routes REST /permissions/defaults, /{chat_id}/permissions (WS echo_remote_permissions) et /{chat_id}/sftp/* (actor=user).
 # 6.42.4.1: Support mode='windows' (device_id), mapping 409/423 et routes souveraines GET + WS /api/terminals/{session_id} pour les consoles PTY wint_* (XTerminal.svelte).
-# 6.38.1.1: HTTP 502 explicite sur worker_unreachable et garde _supports_lang_kwarg sur worker_open/list_terminals.
 
 from __future__ import annotations
 
@@ -549,7 +549,41 @@ async def put_default_remote_permissions(
             detail="Au moins un champ de permission (ssh_read, ssh_exec, sftp_ro, sftp_rw) est requis.",
         )
     updated = await asyncio.to_thread(set_default_remote_permissions_sync, user.id, patch)
+    await asyncio.to_thread(
+        _emit_terminal_audit,
+        "terminal.permissions.defaults",
+        str(user.id),
+        "remote_permissions.defaults",
+        "update",
+    )
     return {"permissions": updated}
+
+
+def _emit_terminal_audit(
+    event_type: str,
+    actor_id: str,
+    resource: str,
+    action: str,
+    chat_id: str = "",
+    meta: dict | None = None,
+) -> None:
+    """Émet une trace d'audit fail-safe pour les opérations de terminal et permissions."""
+    try:
+        ensure_echo_sys_path()
+        import echo_audit  # type: ignore
+
+        echo_audit.record_audit_event(
+            event_type=event_type,
+            service="echo-webui",
+            actor_id=actor_id,
+            chat_id=chat_id,
+            resource=resource,
+            action=action,
+            outcome="ok",
+            meta=meta,
+        )
+    except Exception:
+        pass
 
 
 @router.get("/{chat_id}")
@@ -610,6 +644,15 @@ async def post_open_terminal(
         session,
         "opened",
     )
+    await asyncio.to_thread(
+        _emit_terminal_audit,
+        "terminal.session.open",
+        str(user.id),
+        str(session.get("session_id") or clean_chat_id),
+        "open",
+        clean_chat_id,
+        {"target": str(session.get("target") or getattr(payload, "target", "") or "local")},
+    )
     return session
 
 
@@ -658,6 +701,14 @@ async def patch_chat_remote_permissions(
         await worker_list_terminals(user.id, clean_chat_id, **list_kwargs)
     except Exception:
         pass
+    await asyncio.to_thread(
+        _emit_terminal_audit,
+        "terminal.permissions.update",
+        str(user.id),
+        clean_chat_id,
+        "update",
+        clean_chat_id,
+    )
     return {"chat_id": clean_chat_id, **state}
 
 
@@ -680,6 +731,14 @@ async def delete_chat_remote_permissions(
         await worker_list_terminals(user.id, clean_chat_id, **list_kwargs)
     except Exception:
         pass
+    await asyncio.to_thread(
+        _emit_terminal_audit,
+        "terminal.permissions.reset",
+        str(user.id),
+        clean_chat_id,
+        "delete",
+        clean_chat_id,
+    )
     return {"chat_id": clean_chat_id, **state}
 
 

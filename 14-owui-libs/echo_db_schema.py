@@ -3,18 +3,19 @@
 """
 title: ECHO DB Schema
 author: ECHO Framework
-version: 6.39.6.1
-description: Schéma déclaratif SQLite v3 et moteur de migration transactionnel (identity.db & session.db).
+version: 6.65.4.1
+description: Schéma déclaratif SQLite v5 et moteur de migration transactionnel (identity.db, session.db, engine-*.db).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.65.4.1: Ajout de la 7e table déclarative side_chat_threads (et idx_side_chat_updated_at) dans SESSION_TABLES (auto-créée par ensure_db en schéma v5).
+# 6.54.0.1: Schema SQLite v5 — auth_data deplacée en OBSOLETE_TABLES, canonisation v3/v4->v5 (pkce_ssh/secret_slots) avant DROP.
+# 6.52.4.1: Parametre isolation_level sur open_db et PRAGMA foreign_keys/WAL restreints au mode ecriture.
+# 6.51.3.2: Schema declaratif SQLite v4 sur 4 bases avec separation continuite moteur.
 # 6.39.6.1: Migration valeur par défaut desktop_devices.default_mode vers 'local_only'.
-# 6.38.2.1: Ajout de la table desktop_devices (5e table de identity.db) avec conservation de ECHO_DB_SCHEMA_VERSION = 3.
-# 6.38.0.1: Migration du filtre de suture cognitive vers ECHO_COGNITIVE_TOOL_NAME ("adapt_cognition").
-# 6.35.5.1: Backfill des message_shadows prioritaire depuis webui.db::chat_message (row.data + strip prefixe) avec repli legacy chat.chat.
-# 6.18.23.1: Schéma déclaratif SQLite v3 idempotent (parent_id et idx_shadows_parent_id sur message_shadows, PRAGMA foreign_keys=ON, rétro-conversion intégrale user/assistant depuis webui.db et CLI migrate_all).
 
 import argparse
+from contextlib import closing
 from dataclasses import dataclass
 import json
 import os
@@ -25,10 +26,26 @@ import time
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from echo_constants import ECHO_BASE_DATA_DIR, ECHO_COGNITIVE_TOOL_NAME, ECHO_USERS_ROOT
+from echo_crypto import decrypt_auth_data_payload, encrypt_engine_credentials, is_encrypted_payload
+from echo_paths import sanitize_echo_id
+from engines._gemini_shared.continuity import (
+    attach_gemini_thought_signature,
+    extract_and_strip_assistant_shadow_signatures,
+    merge_legacy_thread_step_signature,
+    rehydrate_assistant_shadow_signatures,
+    rehydrate_parts_signatures,
+)
 
-ECHO_DB_SCHEMA_VERSION = 3
+ECHO_DB_SCHEMA_VERSION = 5
 DB_KIND_SESSION = "session"
 DB_KIND_IDENTITY = "identity"
+DB_KIND_ENGINE_USER = "engine_user"
+DB_KIND_ENGINE_SESSION = "engine_session"
+ENGINE_DB_FILENAME_RE = re.compile(r"^engine-([a-z0-9][a-z0-9_-]{1,48})\.db$")
+LEGACY_MODEL_KEY_RENAMES: Dict[str, str] = {
+    "MODEL_DISTILLATION": "MODEL_DIONYSOS",
+    "MODEL_IMAGE_GEN": "MODEL_HEPHAESTUS",
+}
 
 
 @dataclass(frozen=True)
@@ -129,7 +146,7 @@ TABLE_ECHO_RESOURCES = TableSpec(
 
 
 # ==============================================================================
-# TABLES DE SESSION (session.db) — 6 tables autorisées
+# TABLES DE SESSION (session.db) — 7 tables autorisées
 # ==============================================================================
 
 SESSION_TABLES: Dict[str, TableSpec] = {
@@ -157,19 +174,18 @@ SESSION_TABLES: Dict[str, TableSpec] = {
         ),
         primary_key=("message_id",),
     ),
-    "call_bridge": TableSpec(
-        name="call_bridge",
+    "tool_calls": TableSpec(
+        name="tool_calls",
         columns=(
             ColumnSpec("call_id", "TEXT", notnull=True),
-            ColumnSpec("signature", "TEXT"),
+            ColumnSpec("message_id", "TEXT"),
             ColumnSpec("function_name", "TEXT"),
             ColumnSpec("args_json", "TEXT"),
-            ColumnSpec("message_id", "TEXT"),
             ColumnSpec("timestamp", "INTEGER", notnull=True, default_sql="0"),
         ),
         primary_key=("call_id",),
         indexes=(
-            ("idx_call_bridge_message_id", ("message_id",)),
+            ("idx_tool_calls_message_id", ("message_id",)),
         ),
     ),
     "cognitive_threads": TableSpec(
@@ -180,12 +196,26 @@ SESSION_TABLES: Dict[str, TableSpec] = {
             ColumnSpec("role_id", "TEXT"),
             ColumnSpec("role", "TEXT"),
             ColumnSpec("content_json", "TEXT"),
-            ColumnSpec("thought_signature", "TEXT"),
             ColumnSpec("updated_at", "INTEGER", notnull=True, default_sql="0"),
         ),
         primary_key=("sub_sid", "step_index"),
         indexes=(
             ("idx_cog_threads_updated_at", ("updated_at",)),
+        ),
+    ),
+    "side_chat_threads": TableSpec(
+        name="side_chat_threads",
+        columns=(
+            ColumnSpec("side_id", "TEXT", notnull=True),
+            ColumnSpec("step_index", "INTEGER", notnull=True),
+            ColumnSpec("role", "TEXT", notnull=True),
+            ColumnSpec("content_json", "TEXT"),
+            ColumnSpec("model_id", "TEXT"),
+            ColumnSpec("updated_at", "INTEGER", notnull=True, default_sql="0"),
+        ),
+        primary_key=("side_id", "step_index"),
+        indexes=(
+            ("idx_side_chat_updated_at", ("updated_at",)),
         ),
     ),
     "echo_resources": TABLE_ECHO_RESOURCES,
@@ -194,19 +224,10 @@ SESSION_TABLES: Dict[str, TableSpec] = {
 
 
 # ==============================================================================
-# TABLES UTILISATEUR (identity.db) — 5 tables autorisées
+# TABLES UTILISATEUR (identity.db) — 6 tables autorisées
 # ==============================================================================
 
 IDENTITY_TABLES: Dict[str, TableSpec] = {
-    "auth_data": TableSpec(
-        name="auth_data",
-        columns=(
-            ColumnSpec("key", "TEXT", notnull=True),
-            ColumnSpec("value", "TEXT"),
-            ColumnSpec("updated_at", "INTEGER", notnull=True, default_sql="0"),
-        ),
-        primary_key=("key",),
-    ),
     "identity_vault": TableSpec(
         name="identity_vault",
         columns=(
@@ -240,7 +261,107 @@ IDENTITY_TABLES: Dict[str, TableSpec] = {
             ("idx_desktop_devices_revoked", ("revoked_at",)),
         ),
     ),
+    "engine_credentials": TableSpec(
+        name="engine_credentials",
+        columns=(
+            ColumnSpec("engine_id", "TEXT", notnull=True),
+            ColumnSpec("auth_mode", "TEXT", notnull=True, default_sql="''"),
+            ColumnSpec("credentials_enc", "TEXT", notnull=True, default_sql="''"),
+            ColumnSpec("enabled", "INTEGER", notnull=True, default_sql="1"),
+            ColumnSpec("updated_at", "INTEGER", notnull=True, default_sql="0"),
+        ),
+        primary_key=("engine_id",),
+    ),
+    "user_model_bindings": TableSpec(
+        name="user_model_bindings",
+        columns=(
+            ColumnSpec("role_key", "TEXT", notnull=True),
+            ColumnSpec("engine_id", "TEXT", notnull=True),
+            ColumnSpec("tech_model_id", "TEXT", notnull=True, default_sql="''"),
+            ColumnSpec("options_json", "TEXT", notnull=True, default_sql="'{}'"),
+            ColumnSpec("updated_at", "INTEGER", notnull=True, default_sql="0"),
+        ),
+        primary_key=("role_key",),
+    ),
 }
+
+# ==============================================================================
+# TABLES MOTEUR (engine-*.db) — parité stricte avec engines/engine_db.py
+# ==============================================================================
+
+ENGINE_USER_TABLES: Dict[str, TableSpec] = {
+    "engine_kv": TableSpec(
+        name="engine_kv",
+        columns=(
+            ColumnSpec("key", "TEXT", notnull=True),
+            ColumnSpec("value", "TEXT", notnull=True),
+            ColumnSpec("updated_at", "REAL", notnull=True),
+        ),
+        primary_key=("key",),
+    ),
+    "usage_ledger": TableSpec(
+        name="usage_ledger",
+        columns=(
+            ColumnSpec("tech_model_id", "TEXT", notnull=True),
+            ColumnSpec("input_tokens", "INTEGER", notnull=True, default_sql="0"),
+            ColumnSpec("cached_tokens", "INTEGER", notnull=True, default_sql="0"),
+            ColumnSpec("output_tokens", "INTEGER", notnull=True, default_sql="0"),
+            ColumnSpec("estimated_cost_usd", "REAL", notnull=True, default_sql="0.0"),
+            ColumnSpec("requests_count", "INTEGER", notnull=True, default_sql="0"),
+            ColumnSpec("updated_at", "REAL", notnull=True),
+        ),
+        primary_key=("tech_model_id",),
+    ),
+}
+
+ENGINE_SESSION_TABLES: Dict[str, TableSpec] = {
+    "turn_continuity": TableSpec(
+        name="turn_continuity",
+        columns=(
+            ColumnSpec("message_id", "TEXT", notnull=True),
+            ColumnSpec("state_json", "TEXT", notnull=True),
+            ColumnSpec("updated_at", "REAL", notnull=True),
+        ),
+        primary_key=("message_id",),
+    ),
+    "call_continuity": TableSpec(
+        name="call_continuity",
+        columns=(
+            ColumnSpec("call_id", "TEXT", notnull=True),
+            ColumnSpec("message_id", "TEXT", notnull=True),
+            ColumnSpec("state_json", "TEXT", notnull=True),
+            ColumnSpec("updated_at", "REAL", notnull=True),
+        ),
+        primary_key=("call_id",),
+        indexes=(
+            ("idx_call_cont_msg", ("message_id",)),
+        ),
+    ),
+    "thread_continuity": TableSpec(
+        name="thread_continuity",
+        columns=(
+            ColumnSpec("sub_sid", "TEXT", notnull=True),
+            ColumnSpec("step_index", "INTEGER", notnull=True),
+            ColumnSpec("state_json", "TEXT", notnull=True),
+            ColumnSpec("updated_at", "REAL", notnull=True),
+        ),
+        primary_key=("sub_sid", "step_index"),
+    ),
+}
+
+
+def _get_target_tables(kind: str) -> Dict[str, TableSpec]:
+    """Retourne le dictionnaire de spécifications de tables correspondant à kind."""
+    if kind == DB_KIND_SESSION:
+        return SESSION_TABLES
+    if kind == DB_KIND_IDENTITY:
+        return IDENTITY_TABLES
+    if kind == DB_KIND_ENGINE_USER:
+        return ENGINE_USER_TABLES
+    if kind == DB_KIND_ENGINE_SESSION:
+        return ENGINE_SESSION_TABLES
+    raise ValueError(f"Type de base de données invalide : {kind}")
+
 
 OBSOLETE_TABLES: Dict[str, Tuple[str, ...]] = {
     DB_KIND_SESSION: (
@@ -252,8 +373,10 @@ OBSOLETE_TABLES: Dict[str, Tuple[str, ...]] = {
         "suture_index",
         "cognitive_signatures",
         "tool_journal",
+        "call_bridge",
     ),
     DB_KIND_IDENTITY: (
+        "auth_data",
         "message_shadows",
         "suture_index",
         "cognitive_signatures",
@@ -261,10 +384,13 @@ OBSOLETE_TABLES: Dict[str, Tuple[str, ...]] = {
         "rich_payloads",
         "processed_files",
         "call_bridge",
+        "tool_calls",
         "cognitive_threads",
         "thought_archive",
         "rag_index_state",
     ),
+    DB_KIND_ENGINE_USER: (),
+    DB_KIND_ENGINE_SESSION: (),
 }
 
 
@@ -472,21 +598,35 @@ def backfill_session_shadows_from_webui(
     chat_id: str,
     webui_conn: sqlite3.Connection,
 ) -> int:
-    """Rétro-remplit les message_shadows d'une session depuis webui.db et call_bridge."""
+    """Rétro-remplit les message_shadows d'une session depuis webui.db et tool_calls (repli call_bridge)."""
     messages_map = _load_webui_messages_map(webui_conn, chat_id)
     if not messages_map:
         return 0
 
     cb_map: Dict[str, Dict[str, Any]] = {}
     try:
-        cur_cb = conn.execute("SELECT call_id, signature, function_name, args_json FROM call_bridge")
-        for cb_row in cur_cb.fetchall():
-            if cb_row[0]:
-                cb_map[str(cb_row[0])] = {
-                    "signature": cb_row[1],
-                    "name": cb_row[2],
-                    "args_json": cb_row[3],
-                }
+        tables_present = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "call_bridge" in tables_present:
+            for cb_row in conn.execute(
+                "SELECT call_id, function_name, args_json FROM call_bridge"
+            ).fetchall():
+                if cb_row[0]:
+                    cb_map[str(cb_row[0])] = {
+                        "name": cb_row[1],
+                        "args_json": cb_row[2],
+                    }
+        if "tool_calls" in tables_present:
+            for tc_row in conn.execute(
+                "SELECT call_id, function_name, args_json FROM tool_calls"
+            ).fetchall():
+                if tc_row[0]:
+                    cb_map[str(tc_row[0])] = {
+                        "name": tc_row[1],
+                        "args_json": tc_row[2],
+                    }
     except Exception:
         pass
 
@@ -589,16 +729,12 @@ def backfill_session_shadows_from_webui(
                         if is_cog:
                             seq.append(m)
 
-            last_sig: Optional[str] = None
             pending_fc_parts: List[Dict[str, Any]] = []
             pending_fr_parts: List[Dict[str, Any]] = []
 
             def _flush_fc():
                 nonlocal pending_fc_parts
                 if pending_fc_parts:
-                    for idx_p, fc_p in enumerate(pending_fc_parts):
-                        if idx_p > 0:
-                            fc_p.pop("thoughtSignature", None)
                     seq.append({"role": "model", "parts": pending_fc_parts})
                     pending_fc_parts = []
 
@@ -630,17 +766,11 @@ def backfill_session_shadows_from_webui(
                     else:
                         args = {}
 
-                    sig = cb_map.get(str(cid), {}).get("signature") if cid else None
-                    if not sig:
-                        sig = "context_engineering_is_the_way_to_go"
-                    last_sig = sig
-
                     fc_payload: Dict[str, Any] = {"name": name, "args": args}
                     if cid:
                         fc_payload["id"] = cid
 
-                    part: Dict[str, Any] = {"functionCall": fc_payload, "thoughtSignature": sig}
-                    pending_fc_parts.append(part)
+                    pending_fc_parts.append({"functionCall": fc_payload})
 
                 elif itype == "function_call_output":
                     _flush_fc()
@@ -689,10 +819,7 @@ def backfill_session_shadows_from_webui(
                 for p in (s_item.get("parts") or [])
             )
             if clean_text and not (clean_text == "None" and has_fc_in_seq):
-                text_part: Dict[str, Any] = {"text": clean_text}
-                if last_sig:
-                    text_part["thoughtSignature"] = last_sig
-                seq.append({"role": "model", "parts": [text_part]})
+                seq.append({"role": "model", "parts": [{"text": clean_text}]})
 
             target_model_id = existing_model_id or msg.get("model")
             target_updated_at = (
@@ -789,6 +916,7 @@ def open_db(
     create: bool = False,
     require_version: bool = True,
     timeout: float = 10.0,
+    isolation_level: Optional[str] = "",
 ) -> sqlite3.Connection:
     """Ouvre une connexion SQLite standardisée avec vérification de version et PRAGMA sécurisés."""
     if not create and not os.path.exists(path):
@@ -803,15 +931,20 @@ def open_db(
     mode = "ro" if readonly else ("rwc" if create else "rw")
 
     try:
-        conn = sqlite3.connect(f"file:{uri_path}?mode={mode}", uri=True, timeout=timeout)
+        conn = sqlite3.connect(
+            f"file:{uri_path}?mode={mode}",
+            uri=True,
+            timeout=timeout,
+            isolation_level=isolation_level,
+        )
     except sqlite3.OperationalError as e:
         if not create and not os.path.exists(path):
             raise EchoDbMissingError(f"Base SQLite absente: {path}") from e
         raise
 
     conn.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
-    conn.execute("PRAGMA foreign_keys = ON")
     if not readonly:
+        conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA synchronous = NORMAL")
 
@@ -849,6 +982,152 @@ def _table_needs_rebuild(conn: sqlite3.Connection, spec: TableSpec) -> bool:
 
 
 # ==============================================================================
+# HELPERS DE MIGRATION v4 (BASES MOTEUR & RÉSOLUTION HISTORIQUE)
+# ==============================================================================
+
+def _extract_safe_uid_from_db_path(path: str) -> str:
+    """Extrait safe_uid si le dossier parent de path est users/<uid>, sinon 'system'."""
+    if not path:
+        return "system"
+    user_dir = os.path.dirname(os.path.abspath(path))
+    parent_dir = os.path.dirname(user_dir)
+    if os.path.basename(parent_dir) == "users":
+        uid = os.path.basename(user_dir)
+        if uid:
+            return sanitize_echo_id(uid)
+    return "system"
+
+
+def _write_engine_db_rows(
+    base_dir: str,
+    engine_id: str,
+    kind: str,
+    *,
+    kv_rows: Optional[Dict[str, str]] = None,
+    turn_rows: Optional[Dict[str, Dict[str, Any]]] = None,
+    call_rows: Optional[Dict[str, Tuple[str, Dict[str, Any]]]] = None,
+    thread_rows: Optional[Dict[Tuple[str, int], Dict[str, Any]]] = None,
+) -> str:
+    """Écrit transactionnellement les données migrées dans <base_dir>/engine-{engine_id}.db (v4)."""
+    os.makedirs(base_dir, exist_ok=True)
+    eng_path = os.path.join(base_dir, f"engine-{engine_id}.db")
+    specs = _get_target_tables(kind)
+    conn = sqlite3.connect(eng_path, timeout=10.0, isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("BEGIN IMMEDIATE")
+        for spec in specs.values():
+            conn.execute(spec.create_sql())
+        for spec in specs.values():
+            for idx_sql in spec.index_sql():
+                conn.execute(idx_sql)
+        now = time.time()
+        if kv_rows:
+            for k, v in kv_rows.items():
+                conn.execute(
+                    "INSERT OR IGNORE INTO engine_kv (key, value, updated_at) VALUES (?, ?, ?)",
+                    (str(k), str(v), now),
+                )
+        if turn_rows:
+            for mid, state in turn_rows.items():
+                conn.execute(
+                    "INSERT OR REPLACE INTO turn_continuity (message_id, state_json, updated_at) "
+                    "VALUES (?, ?, ?)",
+                    (str(mid), json.dumps(state, ensure_ascii=False), now),
+                )
+        if call_rows:
+            for cid, (mid, state) in call_rows.items():
+                conn.execute(
+                    "INSERT OR REPLACE INTO call_continuity (call_id, message_id, state_json, updated_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (str(cid), str(mid or ""), json.dumps(state, ensure_ascii=False), now),
+                )
+        if thread_rows:
+            for (sub_sid, step_idx), state in thread_rows.items():
+                conn.execute(
+                    "INSERT OR REPLACE INTO thread_continuity (sub_sid, step_index, state_json, updated_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (str(sub_sid), int(step_idx), json.dumps(state, ensure_ascii=False), now),
+                )
+        conn.execute(f"PRAGMA user_version = {ECHO_DB_SCHEMA_VERSION}")
+        conn.execute("COMMIT")
+        return eng_path
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+
+def _resolve_historical_engine_id(conn: sqlite3.Connection, session_db_path: str) -> str:
+    """Résout le moteur historique d'une session (echo_settings -> identity.db -> défaut)."""
+    try:
+        row = conn.execute(
+            "SELECT value FROM echo_settings WHERE key = 'engine_id'"
+        ).fetchone()
+        if row and isinstance(row[0], str) and row[0].strip():
+            return row[0].strip()
+    except Exception:
+        pass
+
+    if session_db_path:
+        norm_p = os.path.normpath(os.path.abspath(session_db_path))
+        p_parts = norm_p.split(os.sep)
+        if "chats" in p_parts:
+            c_idx = len(p_parts) - 1 - p_parts[::-1].index("chats")
+            user_dir = os.sep.join(p_parts[:c_idx])
+            id_db_path = os.path.join(user_dir, "identity.db") if user_dir else ""
+            if id_db_path and os.path.isfile(id_db_path):
+                try:
+                    uri = os.path.abspath(id_db_path).replace("\\", "/")
+                    with closing(sqlite3.connect(f"file:{uri}?mode=ro", uri=True, timeout=5.0)) as id_conn:
+                        tbls = {
+                            r[0]
+                            for r in id_conn.execute(
+                                "SELECT name FROM sqlite_master WHERE type='table'"
+                            ).fetchall()
+                        }
+                        if "user_model_bindings" in tbls:
+                            b_row = id_conn.execute(
+                                "SELECT engine_id FROM user_model_bindings WHERE role_key = 'CHAT_ENGINE'"
+                            ).fetchone()
+                            if b_row and isinstance(b_row[0], str) and b_row[0].strip():
+                                return b_row[0].strip()
+                        if "engine_credentials" in tbls:
+                            enabled_rows = {
+                                str(r[0])
+                                for r in id_conn.execute(
+                                    "SELECT engine_id FROM engine_credentials WHERE enabled = 1"
+                                ).fetchall()
+                                if r[0]
+                            }
+                            if "gemini-codeassist" in enabled_rows:
+                                return "gemini-codeassist"
+                            if "gemini-aistudio" in enabled_rows:
+                                return "gemini-aistudio"
+                except Exception:
+                    pass
+
+    return "gemini-codeassist"
+
+
+def _maybe_parse_json_str(raw: Optional[str]) -> Any:
+    """Parse une chaîne JSON si valide, sinon retourne la chaîne brute."""
+    if not isinstance(raw, str):
+        return raw
+    try:
+        return json.loads(raw)
+    except Exception:
+        return raw
+
+
+# ==============================================================================
 # MOTEUR DE MIGRATION TRANSACTIONNELLE & ENSURE_DB
 # ==============================================================================
 
@@ -860,7 +1139,7 @@ def _migrate(
     is_new: bool = False,
     path: str = "",
 ) -> Dict[str, Any]:
-    """Applique de manière transactionnelle les migrations et le scellement v1 sur une base SQLite.
+    """Applique de manière transactionnelle les migrations et le scellement v5 sur une base SQLite.
 
     Garantit l'atomicité complète par BEGIN IMMEDIATE. En cas de dry_run ou d'erreur,
     un ROLLBACK intégral est appliqué sans modifier les données sur disque.
@@ -869,10 +1148,16 @@ def _migrate(
     conn.execute("BEGIN IMMEDIATE")
     actions: List[str] = []
     rows_dropped: Dict[str, int] = {}
-    target_tables = SESSION_TABLES if kind == DB_KIND_SESSION else IDENTITY_TABLES
+    target_tables = _get_target_tables(kind)
+
+    legacy_tool_calls: List[Tuple[Any, ...]] = []
+    extracted_turn_cont: Dict[str, Dict[str, Any]] = {}
+    extracted_call_cont: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    extracted_thread_cont: Dict[Tuple[str, int], Dict[str, Any]] = {}
+    roundtrip_verified = 0
 
     try:
-        # 1. Étape préliminaire session legacy : rag_index_state, nettoyage Shadows vides et rapatriement templates
+        # 1. Étape préliminaire session legacy : rag_index_state, shadows, templates, v1/v3 continuity
         if kind == DB_KIND_SESSION:
             has_shadows = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_shadows'"
@@ -924,7 +1209,7 @@ def _migrate(
                             try:
                                 ensure_db(id_db_path, DB_KIND_IDENTITY)
                                 res_cols_list = [c[1] for c in conn.execute("PRAGMA table_info(echo_resources)").fetchall()]
-                                with sqlite3.connect(id_db_path, timeout=10.0) as id_conn:
+                                with closing(sqlite3.connect(id_db_path, timeout=10.0)) as id_conn:
                                     for r_tuple in tpl_rows:
                                         r_map = dict(zip(res_cols_list, r_tuple))
                                         r_id = r_map.get("id")
@@ -943,6 +1228,163 @@ def _migrate(
                                 actions.append(f"migrated_n8n_template:{len(tpl_rows)}")
                             except Exception as e:
                                 print(f"[ECHO-DB-SCHEMA] Erreur rapatriement n8n_template: {e}")
+
+            # 1a. Rapatriement v1 cognitive_signatures avant rebuild/extraction
+            has_cs = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cognitive_signatures'"
+            ).fetchone() is not None
+            if has_cs and has_shadows:
+                sh_cols = {c[1] for c in conn.execute("PRAGMA table_info(message_shadows)").fetchall()}
+                if "model_id" in sh_cols:
+                    conn.execute("""
+                        UPDATE message_shadows
+                        SET model_id = (
+                            SELECT cs.model_id FROM cognitive_signatures cs
+                            WHERE cs.message_id = message_shadows.message_id
+                              AND cs.model_id IS NOT NULL AND cs.model_id != ''
+                            ORDER BY cs.updated_at DESC LIMIT 1
+                        )
+                        WHERE model_id IS NULL
+                    """)
+                cur_cs_sig = conn.execute(
+                    "SELECT message_id, thought_signature FROM cognitive_signatures "
+                    "WHERE message_id IS NOT NULL AND thought_signature IS NOT NULL AND thought_signature != '' "
+                    "ORDER BY updated_at ASC"
+                )
+                cs_sigs: Dict[str, str] = {str(mid): str(tsig) for mid, tsig in cur_cs_sig.fetchall()}
+                if cs_sigs and "full_parts_json" in sh_cols:
+                    cur_sh = conn.execute(
+                        "SELECT message_id, full_parts_json FROM message_shadows "
+                        "WHERE role IN ('assistant', 'model') AND message_id IS NOT NULL AND full_parts_json IS NOT NULL"
+                    )
+                    for mid, raw_parts in cur_sh.fetchall():
+                        mid_str = str(mid)
+                        if mid_str in cs_sigs and raw_parts:
+                            try:
+                                p_data = json.loads(raw_parts)
+                                sig_val = cs_sigs[mid_str]
+                                modified = False
+                                if isinstance(p_data, list):
+                                    if p_data and isinstance(p_data[0], dict) and "role" in p_data[0]:
+                                        _, existing_st = extract_and_strip_assistant_shadow_signatures(p_data)
+                                        if not existing_st:
+                                            for m in p_data:
+                                                if (
+                                                    isinstance(m, dict)
+                                                    and m.get("role") == "model"
+                                                    and isinstance(m.get("parts"), list)
+                                                ):
+                                                    before = [dict(p) if isinstance(p, dict) else p for p in m["parts"]]
+                                                    attach_gemini_thought_signature(m["parts"], sig_val)
+                                                    if m["parts"] != before:
+                                                        modified = True
+                                                        break
+                                    else:
+                                        _, existing_st = extract_and_strip_assistant_shadow_signatures(
+                                            [{"role": "model", "parts": p_data}]
+                                        )
+                                        if not existing_st:
+                                            before = [dict(p) if isinstance(p, dict) else p for p in p_data]
+                                            attach_gemini_thought_signature(p_data, sig_val)
+                                            if p_data != before:
+                                                modified = True
+                                if modified:
+                                    conn.execute(
+                                        "UPDATE message_shadows SET full_parts_json = ? WHERE message_id = ?",
+                                        (json.dumps(p_data, ensure_ascii=False), mid),
+                                    )
+                            except Exception:
+                                pass
+
+            # 1b. Extraction legacy call_bridge -> tool_calls & call_continuity avant drop/rebuild
+            has_cb = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='call_bridge'"
+            ).fetchone() is not None
+            if has_cb:
+                cb_cols = {c[1] for c in conn.execute("PRAGMA table_info(call_bridge)").fetchall()}
+                if "message_id" in cb_cols and has_shadows:
+                    sh_cols = {c[1] for c in conn.execute("PRAGMA table_info(message_shadows)").fetchall()}
+                    sh_parts_col = "full_parts_json" if "full_parts_json" in sh_cols else None
+                    if sh_parts_col:
+                        cur_shadows = conn.execute(
+                            f"SELECT message_id, {sh_parts_col} FROM message_shadows "
+                            f"WHERE role IN ('assistant', 'model') AND message_id IS NOT NULL AND {sh_parts_col} IS NOT NULL"
+                        )
+                        for msg_id, raw_json in cur_shadows.fetchall():
+                            for cid in extract_call_ids_from_json(raw_json):
+                                conn.execute(
+                                    "UPDATE call_bridge SET message_id = ? WHERE call_id = ? AND message_id IS NULL",
+                                    (msg_id, cid),
+                                )
+                has_tj = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_journal'"
+                ).fetchone() is not None
+                if "message_id" in cb_cols and has_cs and has_tj:
+                    cur_tj = conn.execute(
+                        "SELECT cs.message_id, tj.io_json FROM tool_journal tj "
+                        "JOIN cognitive_signatures cs ON cs.cumulative_hash = tj.cumulative_hash "
+                        "WHERE cs.message_id IS NOT NULL AND tj.io_json IS NOT NULL"
+                    )
+                    for msg_id, raw_json in cur_tj.fetchall():
+                        for cid in extract_call_ids_from_json(raw_json):
+                            conn.execute(
+                                "UPDATE call_bridge SET message_id = ? WHERE call_id = ? AND message_id IS NULL",
+                                (msg_id, cid),
+                            )
+
+                mid_sel = "message_id" if "message_id" in cb_cols else "NULL"
+                sig_sel = "signature" if "signature" in cb_cols else "NULL"
+                fn_sel = "function_name" if "function_name" in cb_cols else "NULL"
+                args_sel = "args_json" if "args_json" in cb_cols else "NULL"
+                ts_sel = "timestamp" if "timestamp" in cb_cols else "0"
+                cb_rows = conn.execute(
+                    f"SELECT call_id, {sig_sel}, {fn_sel}, {args_sel}, {mid_sel}, {ts_sel} FROM call_bridge"
+                ).fetchall()
+                for call_id, signature, fn_name, args_json, msg_id, ts_val in cb_rows:
+                    if not call_id:
+                        continue
+                    legacy_tool_calls.append(
+                        (call_id, msg_id, fn_name, args_json, int(ts_val or 0))
+                    )
+                    if isinstance(signature, str) and signature.strip():
+                        extracted_call_cont[str(call_id)] = (
+                            str(msg_id or ""),
+                            {"primary_sig": signature},
+                        )
+
+            # 1c. Extraction legacy cognitive_threads.thought_signature et parts avant rebuild
+            has_ct = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cognitive_threads'"
+            ).fetchone() is not None
+            if has_ct:
+                ct_cols = {c[1] for c in conn.execute("PRAGMA table_info(cognitive_threads)").fetchall()}
+                has_ts_col = "thought_signature" in ct_cols
+                ts_col_sel = "thought_signature" if has_ts_col else "NULL"
+                ct_rows = conn.execute(
+                    f"SELECT sub_sid, step_index, role, content_json, {ts_col_sel} FROM cognitive_threads"
+                ).fetchall()
+                for sub_sid, step_index, _role, content_json, col_sig in ct_rows:
+                    if not content_json:
+                        continue
+                    try:
+                        parts = json.loads(content_json) if isinstance(content_json, str) else content_json
+                    except Exception:
+                        continue
+                    if not isinstance(parts, list):
+                        continue
+                    clean_parts, step_state, ref_parts = merge_legacy_thread_step_signature(parts, col_sig)
+                    if step_state:
+                        if rehydrate_parts_signatures(clean_parts, step_state) != ref_parts:
+                            raise RuntimeError(
+                                f"Round-trip thread_continuity échoué pour {sub_sid}#{step_index}"
+                            )
+                        roundtrip_verified += 1
+                        extracted_thread_cont[(str(sub_sid), int(step_index))] = step_state
+                    if clean_parts != parts:
+                        conn.execute(
+                            "UPDATE cognitive_threads SET content_json = ? WHERE sub_sid = ? AND step_index = ?",
+                            (json.dumps(clean_parts, ensure_ascii=False), sub_sid, step_index),
+                        )
 
         # 2. Synchronisation et reconstruction déclarative des tables cibles
         for spec in target_tables.values():
@@ -1027,73 +1469,154 @@ def _migrate(
             for idx_sql in spec.index_sql():
                 conn.execute(idx_sql)
 
-        # 4. Traitements relationnels spécifiques session.db
-        if kind == DB_KIND_SESSION:
-            has_cs = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cognitive_signatures'"
+        # 4. Traitements relationnels spécifiques identity.db (migration v3/v4 -> v5 avant DROP auth_data)
+        if kind == DB_KIND_IDENTITY and not is_new:
+            safe_uid = _extract_safe_uid_from_db_path(path)
+            now_int = int(time.time())
+            ca_creds: Dict[str, Any] = {}
+            as_creds: Dict[str, Any] = {}
+            has_auth_data = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_data'"
             ).fetchone() is not None
 
-            if has_cs:
-                conn.execute("""
-                    UPDATE message_shadows
-                    SET model_id = (
-                        SELECT cs.model_id FROM cognitive_signatures cs
-                        WHERE cs.message_id = message_shadows.message_id
-                          AND cs.model_id IS NOT NULL AND cs.model_id != ''
-                        ORDER BY cs.updated_at DESC LIMIT 1
-                    )
-                    WHERE model_id IS NULL
-                """)
-
-                cur_cs_sig = conn.execute(
-                    "SELECT message_id, thought_signature FROM cognitive_signatures "
-                    "WHERE message_id IS NOT NULL AND thought_signature IS NOT NULL AND thought_signature != '' "
-                    "ORDER BY updated_at ASC"
+            if has_auth_data:
+                auth_rows = conn.execute("SELECT key, value FROM auth_data").fetchall()
+                auth_raw: Dict[str, str] = {str(k): str(v) for k, v in auth_rows if k is not None and v is not None}
+                secret_keys = (
+                    "google_oauth2_refresh_token",
+                    "google_oauth2_access_token",
+                    "google_api_key",
+                    "google_api_key_primary",
+                    "google_api_key_secondary",
                 )
-                cs_sigs: Dict[str, str] = {}
-                for mid, tsig in cur_cs_sig.fetchall():
-                    cs_sigs[str(mid)] = str(tsig)
+                auth_plain: Dict[str, str] = dict(auth_raw)
+                for s_key in secret_keys:
+                    s_val = auth_raw.get(s_key, "")
+                    if s_val and is_encrypted_payload(s_val):
+                        auth_plain[s_key] = decrypt_auth_data_payload(s_val, safe_uid, s_key)
 
-                if cs_sigs:
-                    def _attach_sig_gemini3(parts_list: List[Any], sig: str) -> bool:
-                        for p in parts_list:
-                            if isinstance(p, dict) and "functionCall" in p:
-                                p["thoughtSignature"] = sig
-                                return True
-                        for p in parts_list:
-                            if isinstance(p, dict) and "text" in p:
-                                p["thoughtSignature"] = sig
-                                return True
-                        return False
+                if auth_plain.get("google_oauth2_refresh_token", "").strip() or auth_plain.get("google_oauth2_access_token", "").strip():
+                    ca_field_candidates = {
+                        "refresh_token": ("google_oauth2_refresh_token",),
+                        "project_id": ("google_project_id", "google_cloudaicompanion_project", "project_id"),
+                        "user_email": ("google_user_email", "user_email"),
+                        "user_tier": ("google_user_tier", "user_tier"),
+                        "auth_mode": ("google_auth_mode", "auth_mode"),
+                    }
+                    for dst_key, src_keys in ca_field_candidates.items():
+                        for src_key in src_keys:
+                            val = auth_plain.get(src_key, "")
+                            if val != "":
+                                ca_creds[dst_key] = val
+                                break
 
-                    cur_sh = conn.execute(
-                        "SELECT message_id, full_parts_json FROM message_shadows "
-                        "WHERE role IN ('assistant', 'model') AND message_id IS NOT NULL AND full_parts_json IS NOT NULL"
+                    ca_kv: Dict[str, str] = {}
+                    ca_kv_candidates = {
+                        "oauth_access_token": ("google_oauth2_access_token",),
+                        "oauth_last_refresh": ("google_oauth2_last_refresh", "oauth_last_refresh", "last_refresh"),
+                        "project_id": ("google_project_id", "google_cloudaicompanion_project", "project_id"),
+                        "user_email": ("google_user_email", "user_email"),
+                        "user_tier": ("google_user_tier", "user_tier"),
+                        "auth_mode": ("google_auth_mode", "auth_mode"),
+                        "g1_credits": ("google_g1_credits", "g1_credits"),
+                    }
+                    for dst_k, src_keys in ca_kv_candidates.items():
+                        for src_k in src_keys:
+                            val = auth_plain.get(src_k, "")
+                            if val != "":
+                                ca_kv[dst_k] = str(val)
+                                break
+                    q_summary = auth_raw.get("google_quota_summary")
+                    q_by_model = auth_raw.get("google_quota_by_model")
+                    if q_summary or q_by_model:
+                        ca_kv["quota_cache_json"] = json.dumps(
+                            {
+                                "summary": _maybe_parse_json_str(q_summary) if q_summary else None,
+                                "by_model": _maybe_parse_json_str(q_by_model) if q_by_model else None,
+                            },
+                            ensure_ascii=False,
+                        )
+                    # Ordre Fail-Safe : commit engine-gemini-codeassist.db (sans refresh_token KV) AVANT identity.db
+                    if not dry_run and path and ca_kv:
+                        _write_engine_db_rows(
+                            os.path.dirname(os.path.abspath(path)),
+                            "gemini-codeassist",
+                            DB_KIND_ENGINE_USER,
+                            kv_rows=ca_kv,
+                        )
+                    if ca_creds:
+                        ca_enc = encrypt_engine_credentials(
+                            json.dumps(ca_creds, ensure_ascii=False), safe_uid, "gemini-codeassist"
+                        )
+                        cur_ic = conn.execute(
+                            "INSERT OR IGNORE INTO engine_credentials "
+                            "(engine_id, auth_mode, credentials_enc, enabled, updated_at) "
+                            "VALUES ('gemini-codeassist', 'pkce_ssh', ?, 1, ?)",
+                            (ca_enc, now_int),
+                        )
+                        if cur_ic.rowcount > 0:
+                            actions.append("migrate_cred:gemini-codeassist")
+
+                ai_primary = (auth_plain.get("google_api_key") or auth_plain.get("google_api_key_primary") or "").strip()
+                ai_secondary = (auth_plain.get("google_api_key_secondary") or "").strip()
+                if ai_primary:
+                    as_creds["primary_api_key"] = ai_primary
+                if ai_secondary:
+                    as_creds["secondary_api_key"] = ai_secondary
+                if as_creds:
+                    as_enc = encrypt_engine_credentials(
+                        json.dumps(as_creds, ensure_ascii=False), safe_uid, "gemini-aistudio"
                     )
-                    for mid, raw_parts in cur_sh.fetchall():
-                        mid_str = str(mid)
-                        if mid_str in cs_sigs and raw_parts and "thoughtSignature" not in raw_parts:
-                            try:
-                                p_data = json.loads(raw_parts)
-                                sig_val = cs_sigs[mid_str]
-                                modified = False
-                                if isinstance(p_data, list):
-                                    if p_data and isinstance(p_data[0], dict) and "role" in p_data[0]:
-                                        for m in p_data:
-                                            if m.get("role") == "model":
-                                                if _attach_sig_gemini3(m.get("parts", []), sig_val):
-                                                    modified = True
-                                                    break
-                                    else:
-                                        if _attach_sig_gemini3(p_data, sig_val):
-                                            modified = True
-                                if modified:
-                                    conn.execute(
-                                        "UPDATE message_shadows SET full_parts_json = ? WHERE message_id = ?",
-                                        (json.dumps(p_data, ensure_ascii=False), mid),
-                                    )
-                            except Exception:
-                                pass
+                    cur_ia = conn.execute(
+                        "INSERT OR IGNORE INTO engine_credentials "
+                        "(engine_id, auth_mode, credentials_enc, enabled, updated_at) "
+                        "VALUES ('gemini-aistudio', 'secret_slots', ?, 1, ?)",
+                        (as_enc, now_int),
+                    )
+                    if cur_ia.rowcount > 0:
+                        actions.append("migrate_cred:gemini-aistudio")
+
+            cur_lk = conn.execute(
+                "DELETE FROM echo_settings WHERE key LIKE 'agy_endpoint_lock%' OR key = 'agy_active_endpoint'"
+            )
+            if cur_lk.rowcount > 0:
+                actions.append(f"purge_endpoint_locks:{cur_lk.rowcount}")
+
+            tier_row = conn.execute(
+                "SELECT value FROM echo_settings WHERE key = 'api_service_tier'"
+            ).fetchone()
+            api_service_tier = str(tier_row[0]).strip() if tier_row and tier_row[0] is not None else ""
+
+            b_cnt_row = conn.execute("SELECT COUNT(*) FROM user_model_bindings").fetchone()
+            b_cnt = int(b_cnt_row[0]) if b_cnt_row else 0
+            if b_cnt == 0 and (ca_creds or as_creds or api_service_tier):
+                default_chat_engine = (
+                    "gemini-codeassist"
+                    if ca_creds
+                    else ("gemini-aistudio" if as_creds else "gemini-codeassist")
+                )
+                opts = {"service_tier": api_service_tier} if api_service_tier else {}
+                conn.execute(
+                    "INSERT OR IGNORE INTO user_model_bindings "
+                    "(role_key, engine_id, tech_model_id, options_json, updated_at) "
+                    "VALUES ('CHAT_ENGINE', ?, '', ?, ?)",
+                    (default_chat_engine, json.dumps(opts, ensure_ascii=False), now_int),
+                )
+                actions.append("init_chat_engine_binding")
+
+            if actions:
+                actions.append("migrate_identity_v5")
+
+        # 4b. Traitements relationnels spécifiques session.db (migration v3 -> v4)
+        if kind == DB_KIND_SESSION:
+            if legacy_tool_calls:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO tool_calls "
+                    "(call_id, message_id, function_name, args_json, timestamp) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    legacy_tool_calls,
+                )
+                actions.append(f"migrate_tool_calls:{len(legacy_tool_calls)}")
 
             # Normalise toute ligne role IN ('assistant', 'model') de message_shadows
             cur_norm = conn.execute(
@@ -1114,37 +1637,6 @@ def _migrate(
 
             conn.execute("UPDATE message_shadows SET role = 'assistant' WHERE role = 'model'")
 
-            # Rétro-remplissage de call_bridge.message_id depuis message_shadows (assistant/model)
-            cur_shadows = conn.execute(
-                "SELECT message_id, full_parts_json FROM message_shadows "
-                "WHERE role IN ('assistant', 'model') AND message_id IS NOT NULL AND full_parts_json IS NOT NULL"
-            )
-            for msg_id, raw_json in cur_shadows.fetchall():
-                call_ids = extract_call_ids_from_json(raw_json)
-                for cid in call_ids:
-                    conn.execute(
-                        "UPDATE call_bridge SET message_id = ? WHERE call_id = ? AND message_id IS NULL",
-                        (msg_id, cid),
-                    )
-
-            # Rétro-remplissage de call_bridge.message_id depuis tool_journal JOIN cognitive_signatures si existants
-            has_tj = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_journal'"
-            ).fetchone() is not None
-            if has_cs and has_tj:
-                cur_tj = conn.execute(
-                    "SELECT cs.message_id, tj.io_json FROM tool_journal tj "
-                    "JOIN cognitive_signatures cs ON cs.cumulative_hash = tj.cumulative_hash "
-                    "WHERE cs.message_id IS NOT NULL AND tj.io_json IS NOT NULL"
-                )
-                for msg_id, raw_json in cur_tj.fetchall():
-                    call_ids = extract_call_ids_from_json(raw_json)
-                    for cid in call_ids:
-                        conn.execute(
-                            "UPDATE call_bridge SET message_id = ? WHERE call_id = ? AND message_id IS NULL",
-                            (msg_id, cid),
-                        )
-
             # Rétro-remplissage depuis webui.db si disponible
             norm_p = os.path.normpath(path)
             p_parts = norm_p.split(os.sep)
@@ -1156,12 +1648,65 @@ def _migrate(
                     if webui_db_path:
                         try:
                             wuri = os.path.abspath(webui_db_path).replace("\\", "/")
-                            with sqlite3.connect(f"file:{wuri}?mode=ro", uri=True, timeout=5.0) as wconn:
+                            with closing(sqlite3.connect(f"file:{wuri}?mode=ro", uri=True, timeout=5.0)) as wconn:
                                 bf_count = backfill_session_shadows_from_webui(conn, chat_id, wconn)
                                 if bf_count > 0:
                                     actions.append(f"backfill_shadows:{bf_count}")
                         except Exception as e:
                             print(f"[ECHO-DB-SCHEMA] Erreur backfill shadows depuis webui.db: {e}")
+
+            # Extraction stricte lossless des signatures de message_shadows -> turn_continuity
+            cur_extract = conn.execute(
+                "SELECT message_id, full_parts_json FROM message_shadows "
+                "WHERE role IN ('assistant', 'model') AND message_id IS NOT NULL AND full_parts_json IS NOT NULL"
+            )
+            for mid, raw_parts in cur_extract.fetchall():
+                try:
+                    p_data = json.loads(raw_parts)
+                except Exception:
+                    continue
+                if not isinstance(p_data, list):
+                    continue
+                clean_msgs, shadow_state = extract_and_strip_assistant_shadow_signatures(p_data)
+                if shadow_state:
+                    if rehydrate_assistant_shadow_signatures(clean_msgs, shadow_state) != p_data:
+                        raise RuntimeError(f"Round-trip turn_continuity échoué pour {mid}")
+                    roundtrip_verified += 1
+                    extracted_turn_cont[str(mid)] = shadow_state
+                    conn.execute(
+                        "UPDATE message_shadows SET full_parts_json = ? WHERE message_id = ?",
+                        (json.dumps(clean_msgs, ensure_ascii=False), mid),
+                    )
+
+            hist_engine_id = _resolve_historical_engine_id(conn, path)
+            has_conv_data = bool(
+                extracted_turn_cont
+                or extracted_call_cont
+                or extracted_thread_cont
+                or (conn.execute("SELECT 1 FROM message_shadows LIMIT 1").fetchone() is not None)
+                or (conn.execute("SELECT 1 FROM tool_calls LIMIT 1").fetchone() is not None)
+                or (conn.execute("SELECT 1 FROM cognitive_threads LIMIT 1").fetchone() is not None)
+            )
+            if has_conv_data:
+                conn.execute(
+                    "INSERT OR IGNORE INTO echo_settings (key, value, updated_at) "
+                    "VALUES ('engine_id', ?, ?)",
+                    (hist_engine_id, int(time.time())),
+                )
+
+            if roundtrip_verified > 0:
+                actions.append(f"roundtrip_verified:{roundtrip_verified}")
+
+            # Ordre Fail-Safe : commit engine-{hist_engine_id}.db AVANT drop/commit de session.db
+            if not dry_run and path and (extracted_turn_cont or extracted_call_cont or extracted_thread_cont):
+                _write_engine_db_rows(
+                    os.path.dirname(os.path.abspath(path)),
+                    hist_engine_id,
+                    DB_KIND_ENGINE_SESSION,
+                    turn_rows=extracted_turn_cont,
+                    call_rows=extracted_call_cont,
+                    thread_rows=extracted_thread_cont,
+                )
 
         # 5. Purge des tables obsolètes
         for obs in OBSOLETE_TABLES.get(kind, ()):
@@ -1195,9 +1740,8 @@ def _migrate(
 
 
 def ensure_db(path: str, kind: str, *, dry_run: bool = False) -> Dict[str, Any]:
-    """Assure l'intégrité et la mise à niveau d'une base SQLite (session.db ou identity.db)."""
-    if kind not in (DB_KIND_SESSION, DB_KIND_IDENTITY):
-        raise ValueError(f"Type de base de données invalide : {kind}")
+    """Assure l'intégrité et la mise à niveau d'une base SQLite (session, identity, engine_*)."""
+    target_specs = _get_target_tables(kind)
 
     if dry_run and not os.path.exists(path):
         return {
@@ -1209,7 +1753,6 @@ def ensure_db(path: str, kind: str, *, dry_run: bool = False) -> Dict[str, Any]:
         }
 
     existed_before = os.path.exists(path)
-    target_specs = SESSION_TABLES if kind == DB_KIND_SESSION else IDENTITY_TABLES
     obsolete_names = set(OBSOLETE_TABLES.get(kind, ()))
 
     conn: Optional[sqlite3.Connection] = None
@@ -1302,7 +1845,7 @@ def ensure_db(path: str, kind: str, *, dry_run: bool = False) -> Dict[str, Any]:
 # ==============================================================================
 
 def iter_echo_databases(users_root: str = ECHO_USERS_ROOT) -> Iterator[Tuple[str, str]]:
-    """Parcourt l'infrastructure users_root et yield (chemin, kind) pour chaque base identity.db et session.db."""
+    """Parcourt users_root et yield (chemin, kind) pour identity.db, session.db et engine-*.db."""
     if not os.path.isdir(users_root):
         return
 
@@ -1314,6 +1857,10 @@ def iter_echo_databases(users_root: str = ECHO_USERS_ROOT) -> Iterator[Tuple[str
         if os.path.exists(identity_path):
             yield (identity_path, DB_KIND_IDENTITY)
 
+        for u_file in os.scandir(user_entry.path):
+            if u_file.is_file() and ENGINE_DB_FILENAME_RE.fullmatch(u_file.name):
+                yield (u_file.path, DB_KIND_ENGINE_USER)
+
         chats_dir = os.path.join(user_entry.path, "chats")
         if os.path.isdir(chats_dir):
             for chat_entry in os.scandir(chats_dir):
@@ -1322,6 +1869,9 @@ def iter_echo_databases(users_root: str = ECHO_USERS_ROOT) -> Iterator[Tuple[str
                 session_path = os.path.join(chat_entry.path, "session.db")
                 if os.path.exists(session_path):
                     yield (session_path, DB_KIND_SESSION)
+                for c_file in os.scandir(chat_entry.path):
+                    if c_file.is_file() and ENGINE_DB_FILENAME_RE.fullmatch(c_file.name):
+                        yield (c_file.path, DB_KIND_ENGINE_SESSION)
 
 
 def migrate_all(users_root: str = ECHO_USERS_ROOT, dry_run: bool = False) -> Dict[str, Any]:
@@ -1337,10 +1887,13 @@ def migrate_all(users_root: str = ECHO_USERS_ROOT, dry_run: bool = False) -> Dic
     counts_by_kind: Dict[str, Dict[str, int]] = {
         DB_KIND_SESSION: {"created": 0, "migrated": 0, "up_to_date": 0, "locked": 0, "error": 0},
         DB_KIND_IDENTITY: {"created": 0, "migrated": 0, "up_to_date": 0, "locked": 0, "error": 0},
+        DB_KIND_ENGINE_USER: {"created": 0, "migrated": 0, "up_to_date": 0, "locked": 0, "error": 0},
+        DB_KIND_ENGINE_SESSION: {"created": 0, "migrated": 0, "up_to_date": 0, "locked": 0, "error": 0},
     }
     rows_dropped_total = 0
     shadows_backfilled_total = 0
     tables_rebuilt_total = 0
+    roundtrip_verified_total = 0
 
     for path, kind in iter_echo_databases(users_root):
         res = ensure_db(path, kind, dry_run=dry_run)
@@ -1357,6 +1910,11 @@ def migrate_all(users_root: str = ECHO_USERS_ROOT, dry_run: bool = False) -> Dic
                 if act.startswith("backfill_shadows:"):
                     try:
                         shadows_backfilled_total += int(act.split(":", 1)[1])
+                    except Exception:
+                        pass
+                elif act.startswith("roundtrip_verified:"):
+                    try:
+                        roundtrip_verified_total += int(act.split(":", 1)[1])
                     except Exception:
                         pass
                 elif act.startswith("rebuild:"):
@@ -1378,6 +1936,7 @@ def migrate_all(users_root: str = ECHO_USERS_ROOT, dry_run: bool = False) -> Dic
         "locked": counts.get("locked", 0),
         "shadows_backfilled_total": shadows_backfilled_total,
         "tables_rebuilt_total": tables_rebuilt_total,
+        "roundtrip_verified_total": roundtrip_verified_total,
         "rows_dropped_total": rows_dropped_total,
         "details": details,
     }

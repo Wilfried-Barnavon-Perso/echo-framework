@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Grid from '$lib/components/icons/Grid.svelte';
+	import AiChip from '$lib/components/icons/AiChip.svelte';
 	import CodeBracket from '$lib/components/icons/CodeBracket.svelte';
 	import BarsArrowUp from '$lib/components/icons/BarsArrowUp.svelte';
 	import Computer from '$lib/components/icons/Computer.svelte';
@@ -27,31 +28,7 @@
 {:else if id === 'connections'}
 	<Link {className} {strokeWidth} />
 {:else if id === 'models'}
-	<svg
-		aria-hidden="true"
-		xmlns="http://www.w3.org/2000/svg"
-		fill="none"
-		viewBox="0 0 24 24"
-		stroke="currentColor"
-		stroke-width={strokeWidth}
-		class={className}
-	>
-		<path
-			stroke-linecap="round"
-			stroke-linejoin="round"
-			d="M4 7.5C4 5.57 7.58 4 12 4s8 1.57 8 3.5S16.42 11 12 11 4 9.43 4 7.5Z"
-		/>
-		<path
-			stroke-linecap="round"
-			stroke-linejoin="round"
-			d="M4 7.5v4C4 13.43 7.58 15 12 15s8-1.57 8-3.5v-4"
-		/>
-		<path
-			stroke-linecap="round"
-			stroke-linejoin="round"
-			d="M4 11.5v4C4 17.43 7.58 19 12 19s8-1.57 8-3.5v-4"
-		/>
-	</svg>
+	<AiChip {className} strokeWidth="1.8" />
 {:else if id === 'subagents'}
 	<UserCircle {className} {strokeWidth} />
 {:else if id === 'evaluations'}
@@ -68,7 +45,7 @@
 		<path stroke-linecap="round" stroke-linejoin="round" d="M12 20V4" />
 		<path stroke-linecap="round" stroke-linejoin="round" d="M19 20v-7" />
 	</svg>
-{:else if id === 'analytics'}
+{:else if id === 'analytics' || id === 'observability'}
 	<BarsArrowUp {className} {strokeWidth} />
 {:else if id === 'integrations'}
 	<WrenchAlt {className} {strokeWidth} />

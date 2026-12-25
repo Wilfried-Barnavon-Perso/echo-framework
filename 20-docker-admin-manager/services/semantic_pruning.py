@@ -4,31 +4,35 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - SEMANTIC PRUNING & GC
-VERSION : 6.45.3.1
+VERSION : 6.61.0.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.45.3.1: Support du TTL 0 = permanent (saut si seconds <= 0) et exemption de META_ARTIFACT_WRITING_STYLES lorsque exempt_styles_ttl est activé.
-# 6.37.0.1: Internationalisation des statuts de progression, erreurs et rapports HTML d'élagage sémantique.
-# 6.35.5.1: Purge explicite des lignes orphelines chat_message, chat_file et chat_view_state après suppression dans chat.
-# 6.32.1.1: Prise en charge de _frame.png lors de la purge des fichiers orphelins de browserviews/.
-# 6.29.1.1: Purge SQLite des chats compagnons is_channel_partner dont le canal parent channel_id n'existe plus dans chat.
+# 6.61.0.1: Ajout de prune_orphaned_eval_temp_users (GC orphelins eval_tmp_*).
+# 6.57.3.1: Ajout de prune_orphaned_eval_chat_dirs pour nettoyer les répertoires orphelins localeval_*.
+# 6.56.1.1: Unification VACUUM/checkpoint via compact_sqlite_db, intégration d'auth_audit.db en étape D/rapport et déduplication exhaustive étape 3.
+# 6.54.1.1: Step D unifié : rollups/élagage telemetry.db, scellement/purge audit.db, purge debug_logs et VACUUM urgence disque.
+# 6.51.3.1: Elagage semantique compatible SQLite v4 et bases engine-*.db.
 import datetime
 import html
 import json
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import time
 import traceback
 from core.config import (
+    AUTH_AUDIT_DB_PATH,
+    AUTH_DB_PATH,
     BROWSER_WORKER_URL,
     COLLECTION_META_ARTIFACTS,
     COLLECTION_SESSION_RAG,
     DEFAULT_MAINT_CONFIG,
+    DIRS,
     DOWNLOADS_DIR,
     ECHO_GC_GRACE_PERIOD_SEC,
     ECHO_USERS_ROOT,
@@ -39,6 +43,7 @@ from core.config import (
     META_ARTIFACT_WRITING_STYLES,
     N8N_DB_PATH,
     N8N_WORKER_URL,
+    OWUI_DATA_ROOT,
     QDRANT_URL,
     SYSTEM_ADMIN_EMAIL,
     TMP_UPLOADS_DIR,
@@ -48,9 +53,11 @@ from core.config import (
     echo_t as t,
     get_portal_lang,
     httpx,
+    normalize_observability_profile_name,
+    resolve_observability_profile,
 )
 from core.utils import _format_bytes, _get_tree_size
-from core.security import get_instance_secret, open_sqlite_db
+from core.security import compact_sqlite_db, get_instance_secret, open_sqlite_db
 from core.settings_io import (
     load_maint_config,
     save_maint_config,
@@ -58,7 +65,335 @@ from core.settings_io import (
 )
 from services.memory_consolidation import consolidate_memories_for_user
 
+
+def prune_orphaned_eval_chat_dirs(
+    users_root: str = ECHO_USERS_ROOT,
+    *,
+    max_age_sec: float = 86400.0,
+    now_ts: float | None = None,
+) -> dict:
+    """Supprime en mode fail-safe les répertoires orphelins de chats d'évaluation."""
+    try:
+        from echo_telemetry import EVAL_CHAT_DIR_PREFIX
+    except ImportError:
+        EVAL_CHAT_DIR_PREFIX = "localeval_"
+
+    deleted_dirs = 0
+    if not users_root or not os.path.isdir(users_root):
+        return {"deleted_dirs": deleted_dirs}
+
+    now = float(now_ts) if now_ts is not None else time.time()
+    cutoff = now - max(0.0, float(max_age_sec))
+
+    try:
+        for uid_entry in os.listdir(users_root):
+            chats_dir = os.path.join(users_root, uid_entry, "chats")
+            if not os.path.isdir(chats_dir) or os.path.islink(chats_dir):
+                continue
+            try:
+                for chat_name in os.listdir(chats_dir):
+                    if not chat_name.startswith(EVAL_CHAT_DIR_PREFIX):
+                        continue
+                    chat_path = os.path.join(chats_dir, chat_name)
+                    if not os.path.isdir(chat_path) or os.path.islink(chat_path):
+                        continue
+                    try:
+                        if os.path.getmtime(chat_path) < cutoff:
+                            shutil.rmtree(chat_path, ignore_errors=True)
+                            deleted_dirs += 1
+                    except Exception as e:
+                        logging.warning(
+                            f"[ECHO-OBS-GC] Suppression eval_chat_dir échouée ({chat_path}): {e}"
+                        )
+            except Exception as e:
+                logging.warning(f"[ECHO-OBS-GC] Lecture chats échouée ({chats_dir}): {e}")
+    except Exception as e:
+        logging.warning(f"[ECHO-OBS-GC] Parcours users_root échoué ({users_root}): {e}")
+
+    return {"deleted_dirs": deleted_dirs}
+
+
+def prune_orphaned_eval_temp_users(
+    *,
+    users_root: str = ECHO_USERS_ROOT,
+    webui_db_path: str = WEBUI_DB_PATH,
+    telemetry_db_path: str | None = None,
+    grace_sec: float = 3600.0,
+    now_ts: float | None = None,
+) -> dict:
+    """Supprime en fail-safe les comptes éphémères `eval_tmp_*` orphelins après crash."""
+    try:
+        from echo_constants import ECHO_EVAL_TEMP_USER_PREFIX
+    except ImportError:
+        ECHO_EVAL_TEMP_USER_PREFIX = "eval_tmp_"
+
+    now = float(now_ts) if now_ts is not None else time.time()
+    cutoff = now - max(0.0, float(grace_sec))
+
+    # 1. Lire les temp_user_id actifs dans telemetry.db::eval_bridge_tokens
+    active_uids: set[str] = set()
+    eff_tel_path = telemetry_db_path or os.path.join(OWUI_DATA_ROOT, "telemetry.db")
+    if eff_tel_path and os.path.isfile(eff_tel_path):
+        try:
+            with open_sqlite_db(str(eff_tel_path), readonly=True, timeout=5.0) as t_conn:
+                tbl = t_conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='eval_bridge_tokens'"
+                ).fetchone()
+                if tbl is not None:
+                    rows = t_conn.execute(
+                        "SELECT temp_user_id FROM eval_bridge_tokens "
+                        "WHERE expires_at > ? AND temp_user_id != ''",
+                        (now,),
+                    ).fetchall()
+                    for row in rows:
+                        if row and row[0]:
+                            active_uids.add(str(row[0]))
+        except Exception as e:
+            logging.warning(f"[ECHO-OBS-GC] Lecture eval_bridge_tokens échouée ({eff_tel_path}): {e}")
+
+    # 2. Collecter les candidats eval_tmp_* depuis webui.db::user et users_root
+    candidates: dict[str, float] = {}
+    if webui_db_path and os.path.isfile(webui_db_path):
+        try:
+            with open_sqlite_db(str(webui_db_path), readonly=True, timeout=5.0) as w_conn:
+                rows = w_conn.execute(
+                    'SELECT id, created_at FROM "user" WHERE id LIKE ?',
+                    (f"{ECHO_EVAL_TEMP_USER_PREFIX}%",),
+                ).fetchall()
+                for row in rows:
+                    if row and row[0]:
+                        uid = str(row[0])
+                        ts = float(row[1]) if row[1] is not None else 0.0
+                        candidates[uid] = ts
+        except Exception as e:
+            logging.warning(f"[ECHO-OBS-GC] Lecture webui.db::user échouée ({webui_db_path}): {e}")
+
+    real_root = os.path.realpath(users_root) if users_root else ""
+    if real_root and os.path.isdir(real_root):
+        try:
+            for entry in os.listdir(real_root):
+                if not entry.startswith(ECHO_EVAL_TEMP_USER_PREFIX):
+                    continue
+                epath = os.path.join(real_root, entry)
+                if os.path.islink(epath) or not os.path.isdir(epath):
+                    continue
+                try:
+                    mtime = float(os.path.getmtime(epath))
+                except OSError:
+                    mtime = 0.0
+                if entry in candidates:
+                    candidates[entry] = max(candidates[entry], mtime)
+                else:
+                    candidates[entry] = mtime
+        except Exception as e:
+            logging.warning(f"[ECHO-OBS-GC] Parcours users_root échoué ({real_root}): {e}")
+
+    # 3. Purger uniquement les orphelins absents des sessions actives et expirés hors grâce
+    deleted_temp_users = 0
+    for uid, last_ts in candidates.items():
+        if not uid.startswith(ECHO_EVAL_TEMP_USER_PREFIX):
+            continue
+        if uid in active_uids:
+            continue
+        if last_ts >= cutoff:
+            continue
+
+        try:
+            purge_user_artifacts(uid)
+        except Exception as e:
+            logging.warning(f"[ECHO-OBS-GC] purge_user_artifacts échoué ({uid}): {e}")
+
+        if real_root:
+            try:
+                target_dir = os.path.join(real_root, uid)
+                if (
+                    os.path.lexists(target_dir)
+                    and not os.path.islink(target_dir)
+                    and os.path.isdir(target_dir)
+                ):
+                    real_target = os.path.realpath(target_dir)
+                    if os.path.commonpath([real_root, real_target]) == real_root and real_target != real_root:
+                        shutil.rmtree(real_target, ignore_errors=True)
+            except Exception as e:
+                logging.warning(f"[ECHO-OBS-GC] Suppression dossier eval_tmp échouée ({uid}): {e}")
+
+        if webui_db_path and os.path.isfile(webui_db_path):
+            try:
+                with open_sqlite_db(str(webui_db_path), readonly=False, timeout=5.0) as w_conn:
+                    w_conn.execute('DELETE FROM "user" WHERE id = ?', (uid,))
+                    w_conn.commit()
+            except Exception as e:
+                logging.warning(f"[ECHO-OBS-GC] Suppression webui.db::user échouée ({uid}): {e}")
+
+        deleted_temp_users += 1
+
+    return {"deleted_temp_users": deleted_temp_users}
+
+
+def prune_observability_data(
+    config: dict | None = None,
+    *,
+    data_dir: str = OWUI_DATA_ROOT,
+    debug_logs_dir: str | None = None,
+    auth_audit_db_path: str | None = None,
+    users_root: str | None = None,
+    now_ts: float | None = None,
+    emergency_free_bytes_threshold: int = 1024 * 1024 * 1024,
+) -> dict:
+    """Purge et compacte telemetry.db, audit.db et debug_logs/ selon le profil SSOT."""
+    profile_name = normalize_observability_profile_name(
+        ((config or {}).get("observability") or {}).get("profile")
+    )
+    profile = resolve_observability_profile(profile_name)
+
+    emergency = False
+    if data_dir and os.path.exists(data_dir):
+        try:
+            usage = shutil.disk_usage(data_dir)
+            emergency = (
+                usage.free < emergency_free_bytes_threshold
+                or (usage.total > 0 and (usage.free / usage.total) < 0.05)
+            )
+        except Exception as e:
+            logging.warning(f"[ECHO-OBS-GC] disk_usage failed on {data_dir}: {e}")
+            emergency = False
+
+    tel_days = int(profile["telemetry_days"])
+    aud_days = int(profile["audit_days"])
+    half_budget = (int(profile["max_budget_mb"]) * 1024 * 1024) // 2
+    audit_reason = "ttl_prune"
+    debug_hours = int(profile["debug_log_hours"])
+
+    if emergency:
+        tel_days = min(tel_days, 3)
+        aud_days = min(aud_days, 7)
+        half_budget = min(half_budget, 64 * 1024 * 1024)
+        audit_reason = "emergency_disk_prune"
+        debug_hours = min(debug_hours, 6)
+
+    tel_res: dict = {}
+    aud_res: dict = {}
+    auth_aud_res: dict = {}
+    vacuumed_paths: list[str] = []
+    dbs_opt = 0
+
+    try:
+        from echo_telemetry import get_telemetry_db_path, rollup_and_prune_telemetry
+    except ImportError as e:
+        logging.warning(f"[ECHO-OBS-GC] echo_telemetry indisponible: {e}")
+        get_telemetry_db_path = None
+        rollup_and_prune_telemetry = None
+
+    try:
+        from echo_audit import get_audit_db_path, seal_and_prune_audit
+    except ImportError as e:
+        logging.warning(f"[ECHO-OBS-GC] echo_audit indisponible: {e}")
+        get_audit_db_path = None
+        seal_and_prune_audit = None
+
+    if get_telemetry_db_path and rollup_and_prune_telemetry:
+        try:
+            tel_path = get_telemetry_db_path()
+            if tel_path and os.path.exists(tel_path):
+                tel_res = rollup_and_prune_telemetry(
+                    retention_days=tel_days,
+                    max_bytes=half_budget,
+                    db_path=tel_path,
+                    now_ts=now_ts,
+                ) or {}
+                tel_pruned = int(tel_res.get("deleted_ttl", 0) or 0) + int(tel_res.get("deleted_quota", 0) or 0)
+                if emergency and tel_pruned > 0:
+                    if compact_sqlite_db(tel_path, mode="vacuum"):
+                        dbs_opt += 1
+                        vacuumed_paths.append(os.path.abspath(tel_path))
+        except Exception as e:
+            logging.warning(f"[ECHO-OBS-GC] Purge telemetry.db échouée: {e}")
+
+    if seal_and_prune_audit:
+        aud_path = None
+        if get_audit_db_path:
+            try:
+                aud_path = get_audit_db_path()
+            except Exception as e:
+                logging.warning(
+                    f"[ECHO-OBS-GC] Résolution audit.db échouée: {e}"
+                )
+        eff_auth_aud_path = (
+            AUTH_AUDIT_DB_PATH
+            if auth_audit_db_path is None
+            else auth_audit_db_path
+        )
+        for aud_key, db_p in (
+            ("audit", aud_path),
+            ("auth_audit", eff_auth_aud_path),
+        ):
+            if not db_p or not os.path.exists(db_p):
+                continue
+            try:
+                res = seal_and_prune_audit(
+                    retention_days=aud_days,
+                    max_bytes=half_budget,
+                    reason=audit_reason,
+                    db_path=db_p,
+                    now_ts=now_ts,
+                ) or {}
+                if aud_key == "audit":
+                    aud_res = res
+                else:
+                    auth_aud_res = res
+                aud_pruned = int(res.get("pruned_count", 0) or 0)
+                if emergency and aud_pruned > 0:
+                    if compact_sqlite_db(db_p, mode="vacuum"):
+                        dbs_opt += 1
+                        vacuumed_paths.append(os.path.abspath(db_p))
+            except Exception as e:
+                logging.warning(
+                    f"[ECHO-OBS-GC] Purge {aud_key}.db échouée: {e}"
+                )
+
+    dl_count = 0
+    dl_bytes = 0
+    eff_debug_dir = DIRS["debug_logs"] if debug_logs_dir is None else debug_logs_dir
+    if eff_debug_dir and os.path.exists(eff_debug_dir):
+        cutoff = (float(now_ts) if now_ts is not None else time.time()) - (debug_hours * 3600)
+        for root, _, files in os.walk(eff_debug_dir):
+            for fname in files:
+                fp = os.path.join(root, fname)
+                try:
+                    if not os.path.isfile(fp) or os.path.islink(fp):
+                        continue
+                    if os.path.getmtime(fp) < cutoff:
+                        fsize = os.path.getsize(fp)
+                        os.remove(fp)
+                        dl_count += 1
+                        dl_bytes += fsize
+                except Exception as e:
+                    logging.warning(f"[ECHO-OBS-GC] Suppression debug_log échouée ({fp}): {e}")
+
+    eval_dirs_res = prune_orphaned_eval_chat_dirs(
+        users_root=users_root or ECHO_USERS_ROOT,
+        now_ts=now_ts,
+    )
+    eval_temp_res = prune_orphaned_eval_temp_users(
+        users_root=users_root or ECHO_USERS_ROOT,
+        now_ts=now_ts,
+    )
+
+    return {
+        "profile": profile_name,
+        "emergency": emergency,
+        "telemetry": tel_res,
+        "audit": aud_res,
+        "auth_audit": auth_aud_res,
+        "debug_logs": {"c": dl_count, "b": dl_bytes},
+        "eval_chat_dirs": eval_dirs_res,
+        "eval_temp_users": eval_temp_res,
+        "dbs_optimized": dbs_opt,
+        "vacuumed_paths": vacuumed_paths,
+    }
+
 logger = logging.getLogger("ECHO-PRUNING")
+_ENGINE_DB_FILE_RE = re.compile(r"^engine-[a-z0-9][a-z0-9_-]*\.db$")
 OWUI_DB_PATH = WEBUI_DB_PATH
 
 if HAS_ECHO_LIBS:
@@ -187,12 +522,7 @@ def purge_user_artifacts(uid: str):
                 httpx.delete(f"{N8N_WORKER_URL}/workflow/{wf_id}", timeout=15.0)
             except Exception:
                 pass
-        if os.path.exists(N8N_DB_PATH):
-            try:
-                with open_sqlite_db(N8N_DB_PATH, timeout=10.0, auto_commit=False) as n8n_db:
-                    n8n_db.execute("VACUUM;")
-            except Exception:
-                pass
+        compact_sqlite_db(N8N_DB_PATH, mode="vacuum")
 
     # 2. MCP Cache (echo-mcp-cache) : suppression de /app/mcp_cache/<service>/<uid>
     mcp_root = Path(MCP_CACHE_DIR)
@@ -454,7 +784,15 @@ def _run_semantic_pruning(silent=False, lang: str | None = None):
         "drop_n8n": {"c": 0, "b": 0},
         "sqlite_ghosts": 0,
         "sqlite_vacuumed": 0,
-        "promoted_clusters": 0
+        "promoted_clusters": 0,
+        "observability": {
+            "profile": "economic",
+            "emergency": False,
+            "telemetry": {},
+            "audit": {},
+            "debug_logs": {"c": 0, "b": 0},
+            "dbs_optimized": 0,
+        },
     }
     qdrant_synced = False
     pruning_error = ""  # Exception du bloc DB/Espace Personnel (remontée dans le rapport)
@@ -625,13 +963,15 @@ def _run_semantic_pruning(silent=False, lang: str | None = None):
                         u_s_db_count = 0
                         u_s_db_size = 0
                         for root, _, files in os.walk(folder_path):
-                            if "session.db" in files:
-                                f_p = os.path.join(root, "session.db")
-                                try:
-                                    u_s_db_size += os.path.getsize(f_p)
-                                    u_s_db_count += 1
-                                except Exception:
-                                    pass
+                            for fn in files:
+                                if fn == "session.db" or _ENGINE_DB_FILE_RE.match(fn):
+                                    f_p = os.path.join(root, fn)
+                                    try:
+                                        u_s_db_size += os.path.getsize(f_p)
+                                        if fn == "session.db":
+                                            u_s_db_count += 1
+                                    except Exception:
+                                        pass
                         shutil.rmtree(folder_path, ignore_errors=True)
                         if not os.path.exists(folder_path):
                             stats["users"]["c"] += 1
@@ -657,6 +997,14 @@ def _run_semantic_pruning(silent=False, lang: str | None = None):
                                     s_db_path = os.path.join(cdir_path, "session.db")
                                     has_s_db = os.path.exists(s_db_path)
                                     s_db_size = os.path.getsize(s_db_path) if has_s_db else 0
+                                    try:
+                                        for fn in os.listdir(cdir_path):
+                                            if _ENGINE_DB_FILE_RE.match(fn):
+                                                fp_eng = os.path.join(cdir_path, fn)
+                                                if os.path.isfile(fp_eng):
+                                                    s_db_size += os.path.getsize(fp_eng)
+                                    except OSError:
+                                        pass
                                     sz = _get_tree_size(cdir_path)
                                     shutil.rmtree(cdir_path, ignore_errors=True)
                                     if not os.path.exists(cdir_path):
@@ -664,6 +1012,7 @@ def _run_semantic_pruning(silent=False, lang: str | None = None):
                                         stats["chats"]["b"] += sz
                                         if has_s_db:
                                             stats["sessions_db"]["c"] += 1
+                                        if s_db_size > 0:
                                             stats["sessions_db"]["b"] += s_db_size
                     # Nettoyage des dossiers fantômes hors SSoT (ex: system ou email) dépourvus de chats valides
                     if folder not in valid_ids and len(folder) <= 30:
@@ -802,8 +1151,23 @@ def _run_semantic_pruning(silent=False, lang: str | None = None):
                                 if not os.path.exists(chats_root):
                                     continue
                                 for cid in user_valid_chats.get(uid, set()):
-                                    session_db_path = os.path.join(chats_root, cid, "session.db")
+                                    chat_dir = os.path.join(chats_root, cid)
+                                    session_db_path = os.path.join(chat_dir, "session.db")
                                     if not os.path.isfile(session_db_path):
+                                        if os.path.isdir(chat_dir):
+                                            try:
+                                                for fn in os.listdir(chat_dir):
+                                                    if _ENGINE_DB_FILE_RE.match(fn):
+                                                        eng_p = os.path.join(chat_dir, fn)
+                                                        if os.path.isfile(eng_p) and os.path.getmtime(eng_p) < grace_period:
+                                                            for sfx in ("", "-wal", "-shm"):
+                                                                if os.path.exists(eng_p + sfx):
+                                                                    try:
+                                                                        os.remove(eng_p + sfx)
+                                                                    except OSError:
+                                                                        pass
+                                            except OSError:
+                                                pass
                                         continue
                                     res = gc_session_db(session_db_path, w_conn, cid, grace_period, dry_run=False)
                                     if res.get("status") == "purged":
@@ -1107,26 +1471,57 @@ def _run_semantic_pruning(silent=False, lang: str | None = None):
             pruning_error = f"{type(e).__name__}: {e}"
             print(f"[ECHO-LIFECYCLE] ❌ Erreur DB/Espace Personnel : {pruning_error}\n{traceback.format_exc()}")
         
+    # --- D. Observabilité & Logs Unifiés (telemetry.db, audit.db, debug_logs/) ---
+    already_vacuumed: set[str] = set()
+    try:
+        obs_res = prune_observability_data(config)
+        stats["observability"] = obs_res
+        stats["sqlite_vacuumed"] += obs_res.get("dbs_optimized", 0)
+        already_vacuumed.update(
+            os.path.abspath(p) for p in (obs_res.get("vacuumed_paths") or [])
+        )
+    except Exception as obs_e:
+        print(f"⚠️ [ECHO-OBS-GC] Erreur étape D observabilité : {obs_e}")
+
     # 3. Vacuum (Uniquement si le cycle ne s'est pas interrompu sur une erreur critique)
     MAINTENANCE_STATE["percent"] = 96
     if not pruning_error:
-        for root, _, files in os.walk(ECHO_USERS_ROOT):
-            for f in files:
-                if f.endswith('.db'):
-                    try:
-                        with open_sqlite_db(os.path.join(root, f), timeout=10.0, auto_commit=False) as db:
-                            db.execute("VACUUM;")
-                            stats["sqlite_vacuumed"] += 1
-                    except Exception:
-                        pass
-        for global_db in (N8N_DB_PATH, WEBUI_DB_PATH, "/app/auth-data/auth.db"):
-            if os.path.exists(global_db):
-                try:
-                    with open_sqlite_db(global_db, timeout=10.0, auto_commit=False) as db:
-                        db.execute("VACUUM;")
-                        stats["sqlite_vacuumed"] += 1
-                except Exception:
-                    pass
+        tel_db_path = os.path.join(OWUI_DATA_ROOT, "telemetry.db")
+        aud_db_path = os.path.join(OWUI_DATA_ROOT, "audit.db")
+        try:
+            from echo_telemetry import get_telemetry_db_path
+            tel_db_path = get_telemetry_db_path() or tel_db_path
+        except Exception:
+            pass
+        try:
+            from echo_audit import get_audit_db_path
+            aud_db_path = get_audit_db_path() or aud_db_path
+        except Exception:
+            pass
+
+        candidate_dbs: list[str] = []
+        if os.path.isdir(ECHO_USERS_ROOT):
+            for root, _, files in os.walk(ECHO_USERS_ROOT):
+                for f in files:
+                    if f.endswith('.db'):
+                        candidate_dbs.append(os.path.join(root, f))
+        candidate_dbs.extend([
+            N8N_DB_PATH,
+            WEBUI_DB_PATH,
+            AUTH_DB_PATH,
+            AUTH_AUDIT_DB_PATH,
+            tel_db_path,
+            aud_db_path,
+        ])
+        for db_path in candidate_dbs:
+            if not db_path:
+                continue
+            abs_p = os.path.abspath(db_path)
+            if abs_p in already_vacuumed:
+                continue
+            if compact_sqlite_db(db_path, mode="vacuum"):
+                already_vacuumed.add(abs_p)
+                stats["sqlite_vacuumed"] += 1
                 
     sqlite_ghosts = locals().get('orphans_db', 0)
     stats['sqlite_ghosts'] = sqlite_ghosts
@@ -1142,6 +1537,18 @@ def _run_semantic_pruning(silent=False, lang: str | None = None):
         else t("echo.portal.admin.pruning.qdrant_skipped", eff_lang)
     )
 
+    obs_stats = stats.get("observability") or {}
+    obs_tel = obs_stats.get("telemetry") or {}
+    obs_aud = obs_stats.get("audit") or {}
+    obs_logs = obs_stats.get("debug_logs") or {"c": 0, "b": 0}
+    obs_tel_pruned = int(obs_tel.get("deleted_ttl", 0) or 0) + int(obs_tel.get("deleted_quota", 0) or 0)
+    obs_auth_aud = obs_stats.get("auth_audit") or {}
+    obs_aud_pruned = (
+        int(obs_aud.get("pruned_count", 0) or 0)
+        + int(obs_auth_aud.get("pruned_count", 0) or 0)
+    )
+    obs_profile_lbl = html.escape(str(obs_stats.get("profile", "economic")))
+
     final_report = f"""
     <div style='line-height: 1.4;'>
         <b><i class='bi bi-trash text-danger'></i> {html.escape(t('echo.portal.admin.pruning.report_title', eff_lang))}</b><br>
@@ -1153,6 +1560,7 @@ def _run_semantic_pruning(silent=False, lang: str | None = None):
         📥 <b>{html.escape(t('echo.portal.admin.report.drop_zones', eff_lang))}</b> : {stats['drop_users']['c']} {html.escape(t('echo.portal.admin.report.users_short', eff_lang))}, {stats['drop_chats']['c']} {html.escape(t('echo.portal.admin.report.chats_short', eff_lang))}, {stats['drop_n8n']['c']} N8N <i>({html.escape(t('echo.portal.admin.report.freed', eff_lang))}: {_format_bytes(stats['drop_users']['b'] + stats['drop_chats']['b'] + stats['drop_n8n']['b'], lang=eff_lang)})</i><br>
         🧠 <b>Qdrant</b> : {html.escape(qdrant_status_lbl)}<br>
         🧬 <b>{html.escape(t('echo.portal.admin.report.consolidation', eff_lang))}</b> : {stats['promoted_clusters']} {html.escape(t('echo.portal.admin.pruning.clusters_promoted', eff_lang))}<br>
+        📊 <b>{html.escape(t('echo.portal.admin.report.obs_label', eff_lang))}</b> ({obs_profile_lbl}) : {obs_tel_pruned} {html.escape(t('echo.portal.admin.report.obs_tel_pruned', eff_lang))}, {obs_aud_pruned} {html.escape(t('echo.portal.admin.report.obs_aud_pruned', eff_lang))}, {obs_logs.get('c', 0)} {html.escape(t('echo.portal.admin.report.obs_logs_pruned', eff_lang))} <i>({_format_bytes(obs_logs.get('b', 0), lang=eff_lang)})</i><br>
         🗃️ <b>SQLite</b> : {stats['sqlite_ghosts']} {html.escape(t('echo.portal.admin.report.ghosts', eff_lang))}, {stats['sqlite_vacuumed']} {html.escape(t('echo.portal.admin.report.dbs_optimized', eff_lang))}{libs_warning_line}{error_line}
     </div>
     """

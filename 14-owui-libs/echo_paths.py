@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Paths
 author: Wilfried BARNAVON
-version: 6.23.10.1
+version: 6.61.3.2
 description: Résolution des chemins absolus du système.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.61.3.2: Ajout ECHO_ADMIN_CRED_UID, ECHO_SYSTEM_ENGINES_ROOT et resolve_admin_engines_root() isolé sous users_root en tests.
+# 6.52.9.2: Rejet explicite ValueError dans scope_subagent_sandbox_path en écriture sur phx_* étranger ou autre sub_sid connu (paramètre known_sub_sids).
+# 6.52.9.1: Paramètre group_id dans scope_subagent_sandbox_path (partage collaboratif phx_* et garde anti-collision inter-Phalanges).
 # 6.23.10.1: Paramètre allow_existing dans scope_subagent_sandbox_path (cohérence read/edit/delete racine sandbox vs isolation stricte create).
 # 6.21.9.1: Migration de _CHAT_CLONE_LOCKS, _CODEX_LOCKS et _SKILL_LOCKS vers weakref.WeakValueDictionary protégés par _PATHS_LOCK.
-# 6.19.0.1: Ajout de scope_subagent_sandbox_path pour l'isolation paresseuse des chemins sandbox/<sub_sid>/ des sous-agents.
-# 6.14.2.1: Ajout de EMBED_URI_PREFIX, ASSET_URI_PREFIX, get_echo_embeds_dir, save_embed_binary_asset et save_embed_html_document.
-# 6.11.0.1: Ajout de is_safe_user_exportable_path, resolve_user_exportable_file_path et support domaine 'files' sécurisé.
 import os
 import re
 import json
@@ -25,7 +25,7 @@ import asyncio
 import threading
 import weakref
 from urllib.parse import unquote
-from typing import Optional
+from typing import Collection, Optional
 from echo_constants import (
     BROWSER_VIEWS_DIR_NAME,
     CODEX_DEFAULT_WORKSPACE,
@@ -36,6 +36,7 @@ from echo_constants import (
     CODEX_SANDBOX_INTERNAL_PREFIXES,
     CODEX_WORKSPACE_MAIN,
     CODEX_WORKSPACE_SANDBOX,
+    ECHO_BASE_DATA_DIR,
     ECHO_CODEX_WORKSPACES,
     ECHO_GLOBAL_DOMAINS,
     ECHO_SESSION_DOMAINS,
@@ -143,6 +144,17 @@ def get_echo_session_path(user_id: str, chat_id: str, domain: str) -> str:
 def get_echo_identity_db_path(user_id: str) -> str:
     """Retourne le chemin standardisé de la base utilisateur identity.db."""
     return os.path.join(ECHO_USERS_ROOT, sanitize_echo_id(user_id), "identity.db")
+
+
+ECHO_ADMIN_CRED_UID = "_admin"
+ECHO_SYSTEM_ENGINES_ROOT = os.path.join(ECHO_BASE_DATA_DIR, "system")
+
+
+def resolve_admin_engines_root(users_root: Optional[str] = None) -> str:
+    """Retourne la racine disque des credentials moteurs système (_admin), isolée sous users_root en tests."""
+    if users_root is None:
+        return ECHO_SYSTEM_ENGINES_ROOT
+    return os.path.join(os.path.abspath(users_root), "_system_engines")
 
 
 def get_echo_db_path(user_id: str, chat_id: str) -> str:
@@ -578,11 +590,19 @@ def scope_subagent_sandbox_path(
     sandbox_root: str = "",
     for_write: bool = False,
     allow_existing: bool = False,
+    group_id: str = "",
+    known_sub_sids: Optional[Collection[str]] = None,
 ) -> str:
-    """Résout un chemin relatif sandbox scopé paresseusement sous `<sub_sid>/` pour un sous-agent."""
+    """Résout un chemin relatif sandbox scopé sous `<sub_sid>/` avec exception collaborative `<group_id>/` (phx_*) pour un sous-agent."""
     clean_sid = sanitize_echo_id(sub_sid, fallback="") if sub_sid else ""
     if not clean_sid or not relative_path:
         return relative_path
+    raw_gid = str(group_id or "")
+    clean_gid = (
+        raw_gid
+        if raw_gid.startswith("phx_") and sanitize_echo_id(raw_gid, fallback="") == raw_gid
+        else ""
+    )
     clean_rel = normalize_codex_rel_path(
         relative_path,
         workspace=CODEX_WORKSPACE_SANDBOX,
@@ -592,7 +612,35 @@ def scope_subagent_sandbox_path(
         return relative_path
     if clean_rel == clean_sid or clean_rel.startswith(f"{clean_sid}/"):
         return clean_rel
+    if clean_gid and (clean_rel == clean_gid or clean_rel.startswith(f"{clean_gid}/")):
+        return clean_rel
     if for_write:
+        first_segment = clean_rel.split("/", 1)[0]
+        # Garde 1 : rejet explicite d'écriture dans un espace collaboratif phx_* étranger.
+        if first_segment.startswith("phx_"):
+            if clean_gid:
+                raise ValueError(
+                    f"Écriture interdite dans l'espace collaboratif '{first_segment}' : "
+                    f"seul '{clean_gid}' (ou '{clean_sid}') est autorisé en écriture."
+                )
+            raise ValueError(
+                f"Écriture interdite dans l'espace collaboratif '{first_segment}' : "
+                f"le sous-agent '{clean_sid}' n'appartient pas à cette cohorte/Phalange."
+            )
+        # Garde 2 : rejet explicite d'écriture dans l'espace privé d'un autre sous-agent connu.
+        if known_sub_sids:
+            foreign_sids = {
+                sanitize_echo_id(str(s), fallback="")
+                for s in known_sub_sids
+                if s
+            }
+            foreign_sids.discard("")
+            foreign_sids.discard(clean_sid)
+            if first_segment in foreign_sids:
+                raise ValueError(
+                    f"Écriture interdite dans l'espace privé du sous-agent '{first_segment}' : "
+                    f"seul '{clean_sid}' (ou son espace collaboratif) est autorisé en écriture."
+                )
         if sandbox_root and os.path.exists(
             os.path.join(sandbox_root, clean_sid, *clean_rel.split("/"))
         ):

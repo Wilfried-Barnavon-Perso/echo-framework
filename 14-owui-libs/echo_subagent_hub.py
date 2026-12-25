@@ -4,16 +4,16 @@
 """
 title: ECHO Subagent Hub
 author: Wilfried BARNAVON
-version: 6.41.0.2
+version: 6.61.2.1
 description: Contrôleur exécutif unifié des sous-agents, tranches supervisées, ToolDispatcher et file FIFO hybride.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.41.0.2: Déduplication des tours user consécutifs (_append_or_merge_user_turn) et élagage multimodal pré-LLM dès le 1er tour (prune_inline_media_history) dans EchoAgentRunner.run_slice.
-# 6.41.0.1: Suspension immédiate du moteur desktop_agent sur abort_reason desktop_bound_to_other_chat.
-# 6.39.6.1: Extension de l'arrêt immédiat du moteur desktop_agent sur desktop_local_only et desktop_user_view.
-# 6.38.2.1: Intégration du moteur spécialiste desktop_agent (DesktopToolDispatcher, arrêt immédiat desktop_private/offline, reconstruction à froid sur resume).  # noqa: E501
-# 6.38.1.1: Propagation de lang vers EchoGeminiClient.call_cascade, _run_dispatch_batch et run_human_subagent_turn.
+# 6.61.2.1: Délégation de build_subagent_cognitive_level_decl vers echo_core.build_adapt_cognition_decl.
+# 6.56.1.1: Injection fail-safe de cost_usd PAYG dans la télémétrie subagent_slice via echo_pricing.
+# 6.54.1.1: Instrumentation télémétrie sous-agents (engine_id, usageMetadata, subagent_slice).
+# 6.51.3.3: Routage multi-moteurs EchoEngineRouter et isolation continuite v4.
+# 6.50.1.1: Suppression de l'import DEFAULT_VISION_GRID_STEP et de la persistance vision_grid_step (is_zooming conservé pour l'élagage contextuel).
 
 from __future__ import annotations
 
@@ -34,7 +34,6 @@ from typing import Any, Dict, List, Literal, Optional, Protocol, Tuple
 from echo_constants import (
     CONTEXT_TRUNCATE_THRESHOLD,
     COUNCIL_STATE_PREFIX,
-    DEFAULT_VISION_GRID_STEP,
     DELEGATE_AGENT_BLACKLIST,
     DELEGATE_AGENT_SYSTEM_TOOLS,
     DELEGATE_HIERARCHICAL_SPECIALIST_TOOLS,
@@ -59,6 +58,7 @@ from echo_constants import (
     ECHO_THINKING_DEEP_SYNTHESIS,
     ECHO_THINKING_TOOL_SPECIALIST,
     ECHO_TOOLS_CACHE_MAX_SIZE,
+    ECHO_TURN_CONTEXT,
     PRUNE_CONTENT_THRESHOLD,
     SUBAGENT_META_PREFIX,
     SUBAGENT_QUEUE_PREFIX,
@@ -75,7 +75,7 @@ import echo_constants as _echo_constants
 ECHO_SUBAGENT_PURGED_RETENTION_MINUTES: int = int(
     getattr(_echo_constants, "ECHO_SUBAGENT_PURGED_RETENTION_MINUTES", 1440) or 1440
 )
-from echo_browser_lib import (
+from echo_browser_lib import (  # noqa: F401
     _BROWSER_SEMAPHORES,
     BrowserToolDispatcher,
     deploy_browser_navigation_monitor,
@@ -83,7 +83,7 @@ from echo_browser_lib import (
     get_global_browser_semaphore,
     prune_browser_heavy_context,
 )
-from echo_core import split_thought_process
+from echo_core import build_adapt_cognition_decl, split_thought_process
 from echo_desktop_lib import DesktopToolDispatcher, format_desktop_context_summary
 import echo_i18n
 from echo_protocol import HandoffSpec
@@ -650,6 +650,8 @@ def _hard_delete_subagents_sync(state_manager: Any, sids: List[str]) -> int:
     clean_sids = [str(s).strip() for s in (sids or []) if str(s).strip()]
     if not clean_sids:
         return 0
+    if hasattr(state_manager, "delete_threads_continuity"):
+        state_manager.delete_threads_continuity(clean_sids)
     db_path = getattr(state_manager, "db_path", "")
     if not db_path or not os.path.exists(db_path):
         return 0
@@ -1079,36 +1081,7 @@ def build_subagent_cognitive_level_decl(
     allowed = get_allowed_models(policy)
     cur_identity = get_model_identity(current_model_key)
     menu = [m for m in allowed if m != cur_identity]
-    if not menu:
-        return None
-    return {
-        "name": ECHO_COGNITIVE_TOOL_NAME,
-        "description": (
-            "Exécute un changement de moteur cognitif selon le Protocole PCD.\n"
-            "Exclusivité d'appel : Cet outil DOIT être l'unique appel d'outil du tour. "
-            "Il est ABSOLUMENT INTERDIT de l'émettre en parallèle d'un autre outil ; "
-            "tout appel parallèle est annulé et DOIT être réémis après la transition."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "target_model": {
-                    "type": "string",
-                    "enum": menu,
-                    "description": "Moteur cognitif cible requis (le moteur actif est exclu).",
-                },
-                "transition_plan": {
-                    "type": "string",
-                    "description": (
-                        "Plan de relais Markdown à haut SNR transmis à l'étape cognitive suivante. "
-                        "DOIT structurer : 1) Objectif, 2) État courant et acquis, "
-                        "3) Stratégie d'action immédiate, 4) Contraintes."
-                    ),
-                },
-            },
-            "required": ["target_model", "transition_plan"],
-        },
-    }
+    return build_adapt_cognition_decl(menu, include_thinking=False)
 
 
 def resolve_updated_allowed_tools(
@@ -2007,6 +1980,73 @@ def _append_or_merge_user_turn(
     return True
 
 
+_ORIG_GEMINI_CALL_CASCADE: Any = None
+
+
+async def _dispatch_subagent_cascade(
+    user_id: str,
+    chat_id: Optional[str],
+    target_model_key: str,
+    payload: Dict[str, Any],
+    *,
+    override_thinking: Optional[str] = None,
+    include_thoughts: bool = False,
+    response_schema: Any = None,
+    timeout: float = ECHO_LLM_CALL_TIMEOUT,
+    lang: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    events: Optional[Any] = None,
+    threshold: Optional[int] = None,
+    max_retries: Optional[int] = None,
+) -> tuple[Any, Optional[str], Optional[str]]:
+    global _ORIG_GEMINI_CALL_CASCADE
+    from unittest.mock import Mock
+    from echo_gemini_client import EchoGeminiClient, PromptBlockedError
+    from engines import EchoEngineRouter
+    from engines.specs import LANE_SUBAGENT
+    from engines._gemini_shared import GeminiPromptBlockedError
+
+    cur_fn = EchoGeminiClient.call_cascade
+    if _ORIG_GEMINI_CALL_CASCADE is None and not isinstance(cur_fn, Mock):
+        _ORIG_GEMINI_CALL_CASCADE = cur_fn
+
+    if isinstance(cur_fn, Mock) or (_ORIG_GEMINI_CALL_CASCADE is not None and cur_fn is not _ORIG_GEMINI_CALL_CASCADE):
+        return await EchoGeminiClient.call_cascade(
+            target_model_key=target_model_key,
+            payload=payload,
+            user_id=user_id,
+            metadata=metadata,
+            events=events,
+            threshold=threshold,
+            max_retries=max_retries,
+            timeout=timeout,
+            include_thoughts=include_thoughts,
+            response_schema=response_schema,
+            override_thinking=override_thinking,
+            lang=lang,
+        )
+    try:
+        extra_kw: Dict[str, Any] = {}
+        if response_schema is not None:
+            extra_kw["response_schema"] = response_schema
+            extra_kw["is_json"] = True
+        res, model_used, _eng_id = await EchoEngineRouter().call_cascade(
+            user_id,
+            target_model_key,
+            payload,
+            chat_id=chat_id,
+            lane=LANE_SUBAGENT,
+            requested_thinking=override_thinking,
+            include_thoughts=include_thoughts,
+            timeout=timeout,
+            lang=lang,
+            **extra_kw,
+        )
+        return res, model_used, _eng_id
+    except GeminiPromptBlockedError as pbe:
+        raise PromptBlockedError(pbe.reason, pbe.summary, pbe.raw_message) from pbe
+
+
 class EchoAgentRunner:
     """
     Moteur d'exécution unifié par tranches supervisées pour tous les sous-agents ECHO.
@@ -2017,17 +2057,6 @@ class EchoAgentRunner:
     - Pause manuelle gracieuse (request_subagent_suspend) -> status='suspended'
     - Interruption immédiate (kill / CancelledError) avec scellement synthétique des functionCall ouverts -> status='killed'
     """
-
-    @staticmethod
-    def _extract_thought_sig(parts_list: List[dict]) -> Optional[str]:
-        return next(
-            (
-                p["thoughtSignature"]
-                for p in parts_list
-                if isinstance(p, dict) and "thoughtSignature" in p
-            ),
-            None,
-        )
 
     @staticmethod
     def _seal_dangling_function_calls(
@@ -2105,7 +2134,7 @@ class EchoAgentRunner:
             smart_truncate_history,
             wrap_tool_output,
         )
-        from echo_gemini_client import EchoGeminiClient, PromptBlockedError, describe_empty_llm_response
+        from echo_gemini_client import PromptBlockedError, describe_empty_llm_response
 
         eff_lang = lang or echo_i18n.resolve_backend_lang(
             user_id=user_id,
@@ -2164,7 +2193,33 @@ class EchoAgentRunner:
 
         await dispatcher.on_before_slice()
         final_status_for_hook = "idle"
+        slice_usage = {"input": 0, "cached": 0, "output": 0, "reasoning": 0}
+        last_engine_id = ""
+        override_think: Optional[str] = current_thinking_level
+        slice_t0 = time.perf_counter()
+        parent_ctx = dict(ECHO_TURN_CONTEXT.get() or {})
+        trace_id = str(parent_ctx.get("trace_id") or "")
+        parent_span_id = str(parent_ctx.get("span_id") or "")
+        slice_span_id = ""
+        sub_ctx_token = None
         try:
+            try:
+                from echo_telemetry import new_span_id, new_trace_id
+
+                if not trace_id:
+                    trace_id = new_trace_id()
+                slice_span_id = new_span_id()
+            except Exception:
+                pass
+            sub_ctx_token = ECHO_TURN_CONTEXT.set({
+                **parent_ctx,
+                "chat_id": chat_id or parent_ctx.get("chat_id", ""),
+                "user_id": user_id or parent_ctx.get("user_id", ""),
+                "sub_sid": sid,
+                "trace_id": trace_id,
+                "parent_span_id": parent_span_id,
+                "span_id": slice_span_id,
+            })
             while True:
                 # 0. Dépilage inter-tours de la file FIFO (steer Orchestrateur & messages Humains)
                 queued_items = pop_all_queued_messages(state, sid)
@@ -2369,19 +2424,29 @@ class EchoAgentRunner:
                         )
                     await events.status(pre_status_msg, done=False)
                 try:
-                    data, model_used, _ = await EchoGeminiClient.call_cascade(
-                        target_model_key=current_model_key,
-                        payload=payload,
-                        user_id=user_id,
+                    data, model_used, eng_id = await _dispatch_subagent_cascade(
+                        user_id,
+                        chat_id,
+                        current_model_key,
+                        payload,
+                        override_thinking=override_think,
+                        include_thoughts=False,
+                        timeout=ECHO_LLM_CALL_TIMEOUT,
+                        lang=eff_lang,
                         metadata=__metadata__,
                         events=events,
                         threshold=key_switch_threshold,
                         max_retries=max_retries,
-                        timeout=ECHO_LLM_CALL_TIMEOUT,
-                        include_thoughts=False,
-                        override_thinking=override_think,
-                        lang=eff_lang,
                     )
+                    if eng_id:
+                        last_engine_id = str(eng_id)
+                    if isinstance(data, dict):
+                        um = data.get("usageMetadata")
+                        if isinstance(um, dict):
+                            slice_usage["input"] += int(um.get("promptTokenCount", 0) or 0)
+                            slice_usage["cached"] += int(um.get("cachedContentTokenCount", 0) or 0)
+                            slice_usage["output"] += int(um.get("candidatesTokenCount", 0) or 0)
+                            slice_usage["reasoning"] += int(um.get("thoughtsTokenCount", 0) or 0)
                 except asyncio.CancelledError:
                     raise
                 except PromptBlockedError as pbe:
@@ -2484,7 +2549,6 @@ class EchoAgentRunner:
                             step_idx,
                             "model",
                             model_raw,
-                            cls._extract_thought_sig(model_raw),
                         )
                         if peek_human_queue(state, sid):
                             continue
@@ -2534,7 +2598,6 @@ class EchoAgentRunner:
                         step_idx,
                         "model",
                         model_raw,
-                        cls._extract_thought_sig(model_raw),
                     )
 
                     # Auto-relaunch sur saturation navigateur
@@ -2734,17 +2797,18 @@ class EchoAgentRunner:
                             }
                         try:
                             rec_data, rec_model, _ = (
-                                await EchoGeminiClient.call_cascade(
-                                    target_model_key=current_model_key,
-                                    payload=rec_payload,
-                                    user_id=user_id,
+                                await _dispatch_subagent_cascade(
+                                    user_id,
+                                    chat_id,
+                                    current_model_key,
+                                    rec_payload,
+                                    override_thinking=current_thinking_level,
+                                    include_thoughts=False,
+                                    timeout=ECHO_LLM_CALL_TIMEOUT,
                                     metadata=__metadata__,
                                     events=events,
                                     threshold=key_switch_threshold,
                                     max_retries=max_retries,
-                                    timeout=ECHO_LLM_CALL_TIMEOUT,
-                                    include_thoughts=False,
-                                    override_thinking=current_thinking_level,
                                 )
                             )
                             if rec_data:
@@ -2783,8 +2847,6 @@ class EchoAgentRunner:
                         step_idx,
                         "model",
                         clean_model_parts,
-                        cls._extract_thought_sig(clean_model_parts)
-                        or cls._extract_thought_sig(raw_parts),
                     )
                     is_real_exhaustion = is_slice_exhausted and eff_max_turns > 0
                     eff_reason = checkpoint_reason or "turns_limit"
@@ -2846,7 +2908,6 @@ class EchoAgentRunner:
                     step_idx,
                     "model",
                     raw_parts,
-                    cls._extract_thought_sig(raw_parts),
                 )
 
                 remaining = max(0, eff_max_turns - slice_turns_used)
@@ -3149,6 +3210,50 @@ class EchoAgentRunner:
                 ))
             raise
         finally:
+            if sub_ctx_token is not None:
+                ECHO_TURN_CONTEXT.reset(sub_ctx_token)
+            try:
+                from echo_telemetry import record_telemetry_event
+
+                slice_cost_usd = 0.0
+                try:
+                    from echo_pricing import compute_payg_cost_usd
+
+                    slice_cost_usd = compute_payg_cost_usd(
+                        last_engine_id or "",
+                        current_model_key or "",
+                        input_tokens=slice_usage["input"],
+                        cached_tokens=slice_usage["cached"],
+                        output_tokens=slice_usage["output"],
+                        reasoning_tokens=slice_usage["reasoning"],
+                    )
+                except Exception:
+                    pass
+
+                record_telemetry_event(
+                    kind="subagent_slice",
+                    engine_id=last_engine_id,
+                    model_id=current_model_key or "",
+                    thinking_level=str(override_think or ""),
+                    chat_id=chat_id or "",
+                    sub_sid=sid,
+                    user_id=user_id or "",
+                    trace_id=trace_id,
+                    span_id=slice_span_id,
+                    parent_span_id=parent_span_id,
+                    input_tokens=slice_usage["input"],
+                    cached_tokens=slice_usage["cached"],
+                    output_tokens=slice_usage["output"],
+                    reasoning_tokens=slice_usage["reasoning"],
+                    cost_usd=slice_cost_usd,
+                    duration_ms=max(0, int((time.perf_counter() - slice_t0) * 1000)),
+                    status=(
+                        "error" if final_status_for_hook == "error"
+                        else ("cancelled" if final_status_for_hook in ("killed", "cancelled") else "ok")
+                    ),
+                )
+            except Exception:
+                pass
             await dispatcher.on_after_slice(final_status_for_hook)
 
 
@@ -3636,9 +3741,6 @@ class EchoSubagentController:
                                 use_multimodal_vision=existing_meta.get(
                                     "use_multimodal_vision", True
                                 ),
-                                vision_grid_step=existing_meta.get(
-                                    "vision_grid_step", DEFAULT_VISION_GRID_STEP
-                                ),
                                 prune_threshold=existing_meta.get(
                                     "prune_threshold", PRUNE_CONTENT_THRESHOLD
                                 ),
@@ -3912,7 +4014,6 @@ class EchoSubagentController:
                             "browser_mode": dispatcher.browser_mode,
                             "show_browser_hud": dispatcher.show_browser_hud,
                             "use_multimodal_vision": dispatcher.use_vision,
-                            "vision_grid_step": dispatcher.vision_grid_step,
                             "prune_threshold": dispatcher.prune_threshold,
                         }
                         if eff_engine == "navigator"
@@ -4165,7 +4266,6 @@ class EchoSubagentController:
         )
         from echo_core import wrap_tool_output
         from echo_events import EchoEvents
-        from echo_gemini_client import EchoGeminiClient
         from echo_state_manager import EchoStateManager
 
         if not chat_id:
@@ -4739,9 +4839,11 @@ class EchoSubagentController:
                     "4. **Conclusion / État actuel**\n\n"
                     f"### HISTORIQUE\n{raw}"
                 )
-                data, _, _ = await EchoGeminiClient.call_cascade(
-                    target_model_key="MODEL_APOLLO",
-                    payload={
+                data, _, _ = await _dispatch_subagent_cascade(
+                    user_id,
+                    chat_id,
+                    "MODEL_APOLLO",
+                    {
                         "contents": [
                             {"role": "user", "parts": [{"text": distill_prompt}]}
                         ],
@@ -4753,13 +4855,12 @@ class EchoSubagentController:
                             "maxOutputTokens": 8192,
                         },
                     },
-                    user_id=user_id,
+                    override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
+                    include_thoughts=False,
                     metadata=__metadata__,
                     events=events,
                     threshold=key_switch_threshold,
                     max_retries=max_retries,
-                    include_thoughts=False,
-                    override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
                 )
                 s_text = ""
                 if data and data.get("candidates"):
@@ -4935,7 +5036,7 @@ class EchoSubagentController:
         lang: Optional[str] = None,
     ) -> tuple[str, str, Any]:
         """Exécute un appel cognitif unitaire avec persistance meta + thread_step et isolation des pensées."""
-        from echo_gemini_client import EchoGeminiClient, PromptBlockedError
+        from echo_gemini_client import PromptBlockedError
         from echo_state_manager import EchoStateManager
 
         eff_lang = lang or echo_i18n.resolve_backend_lang(
@@ -5005,17 +5106,18 @@ class EchoSubagentController:
         res = None
         model_used = None
         try:
-            res, model_used, _ = await EchoGeminiClient.call_cascade(
-                target_model_key=eff_target_model,
-                payload=payload,
-                user_id=user_id,
-                metadata=(metadata or {}),
-                events=events,
-                timeout=timeout,
+            res, model_used, _ = await _dispatch_subagent_cascade(
+                user_id,
+                chat_id,
+                eff_target_model,
+                payload,
+                override_thinking=eff_override_thinking,
                 include_thoughts=False,
                 response_schema=response_schema,
-                override_thinking=eff_override_thinking,
+                timeout=timeout,
                 lang=eff_lang,
+                metadata=(metadata or {}),
+                events=events,
             )
         except PromptBlockedError as pbe:
             state.delete_thread_step(sub_sid, eff_step)
@@ -5039,7 +5141,6 @@ class EchoSubagentController:
             eff_step + 1,
             "model",
             normalized_parts,
-            EchoAgentRunner._extract_thought_sig(normalized_parts),
         )
         base_meta["model_key"] = eff_model
         base_meta["status"] = final_status

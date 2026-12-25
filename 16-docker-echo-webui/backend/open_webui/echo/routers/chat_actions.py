@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Chat Actions Router
 author: Wilfried BARNAVON
-version: 6.45.2.1
+version: 6.61.3.1
 description: Routeur FastAPI pour les actions souveraines sur les conversations (/echo/v1/chats).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.61.3.1: Calcul current_pct sur EchoCompactionEngine.resolve_max_context_tokens() (fenêtre dynamique Panthéon v2).
 # 6.45.2.1: Attente wait_for_chat_clone et migration ensure_echo_session_environment avant compaction manuelle.
 # 6.44.6.1: Ajout de POST /{chat_id}/compact pour la compaction manuelle sur seuil > 20% avec verrou anti-concurrence.
 # 6.37.0.1: Localisation i18n via resolve_api_lang(request, user) et propagation conditionnelle lang à resume_chat_in_new_session.  # noqa: E501
 # 6.35.5.1: Endpoint post_chat_message_details unifié en O(k) sur ChatMessages.get_messages_map_by_message_ids.
-# 6.29.1.1: Blocage de POST /{chat_id}/resume sur les canaux multi-utilisateurs (is_channel) et chats partenaires (is_channel_partner).
 
 import asyncio
 import inspect
@@ -154,7 +154,11 @@ async def post_compact_chat(
                 messages=None,
             )
             current_tokens = int(prep.get("current_tokens") or 0)
-            current_pct = round((current_tokens / ECHO_MAX_CONTEXT_SIZE) * 100, 1)
+            max_ctx = max(
+                1,
+                int(EchoCompactionEngine.resolve_max_context_tokens(owner_uid, chat_id) or ECHO_MAX_CONTEXT_SIZE),
+            )
+            current_pct = round((current_tokens / max_ctx) * 100, 1)
             if not prep.get("eligible"):
                 return {
                     "ok": False,

@@ -15,6 +15,7 @@ import {
 	stopEchoEdgeEmbedding,
 	type EchoTabKind
 } from '$lib/stores/echo';
+import EchoCloneHud from '$lib/components/echo/EchoCloneHud.svelte';
 
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
@@ -633,6 +634,7 @@ import {
 
 <SettingsModal bind:show={$showSettings} />
 <ChangelogModal bind:show={$showChangelog} />
+<EchoCloneHud />
 
 {#if $user}
 	<div class="app relative">

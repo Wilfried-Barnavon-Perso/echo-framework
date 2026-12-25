@@ -28,7 +28,6 @@
 		temporaryChatEnabled,
 		terminalServers,
 		showTabs,
-		sideChatRequest,
 		showOverview,
 		showSidebar,
 		mobile,
@@ -97,7 +96,6 @@
 	import MobileSwipePanel from '../common/MobileSwipePanel.svelte';
 	import GitBar from './ChatTabs/GitBar.svelte';
 	import Embeds from './ChatTabs/Embeds.svelte';
-	import SideChat from './ChatTabs/SideChat.svelte';
 	import EchoCognitionTab from '$lib/components/echo/EchoCognitionTab.svelte';
 	import EchoCodexTab from '$lib/components/echo/EchoCodexTab.svelte';
 	import EchoBrowserTab from '$lib/components/echo/EchoBrowserTab.svelte';
@@ -106,6 +104,8 @@
 	import EchoTerminalCreateMenu from '$lib/components/echo/EchoTerminalCreateMenu.svelte';
 	import EchoDesktopTab from '$lib/components/echo/EchoDesktopTab.svelte';
 	import EchoSftpBrowser from '$lib/components/echo/EchoSftpBrowser.svelte';
+	import EchoSideChatTab from '$lib/components/echo/EchoSideChatTab.svelte';
+	import { deleteSideChat } from '$lib/apis/echo/side_chat';
 	import {
 		echoBrowserTarget,
 		echoCanvasActiveFrame,
@@ -153,7 +153,6 @@
 
 	export let chatId: string | null = null;
 	export let chatLoading = false;
-	export let folderId: string | null = null;
 	export let terminalContext: TerminalContext | null = null;
 	export let chatUser = null;
 
@@ -168,9 +167,6 @@
 	export let showMessage: Function;
 	export let files: any[];
 	export let modelId;
-	export let systemPrompt = '';
-	export let canSideChat = false;
-	$: canSideChat = false; // [ECHO-V6-HOOK] Forcé à false pour préserver la suture bit-perfect
 
 	export let codeInterpreterEnabled = false;
 	// Retired layout controls: keep their translations.
@@ -205,7 +201,6 @@
 	let terminalViews: Record<string, XTerminal> = {};
 	export const hasTerminals = () => tabs.tabs.some((tab) => tab.kind === 'terminal');
 	let gitViews: Record<string, GitBar> = {};
-	let sideViews: Record<string, SideChat> = {};
 	let viewEntry: ReturnType<typeof chatViewEntry> | null = null;
 	let viewReady = false;
 	let viewError = '';
@@ -238,7 +233,6 @@
 			const draft = fileViews[tab.id]?.captureView?.();
 			if (draft) owner.drafts.set(tab.id, draft);
 			if (gitViews[tab.id]) owner.transient[`git:${tab.id}`] = gitViews[tab.id].captureView();
-			if (sideViews[tab.id]) owner.transient[`side:${tab.id}`] = sideViews[tab.id].captureView();
 		}
 		owner.transient.gitDiffModes = fileGitDiffModes;
 		owner.transient.gitHideWhitespace = fileGitHideWhitespace;
@@ -580,7 +574,8 @@
 		'echo-browser': 'browser',
 		'echo-canvas': 'monitor',
 		'echo-desktop': 'monitor',
-		'echo-sftp': 'folder'
+		'echo-sftp': 'folder',
+		'echo-side-chat': 'chat-bubble'
 	};
 	const tabIcon = (kind: PanelTab['kind']): string => TAB_ICONS[kind] ?? 'page';
 	const domId = (id: string) => `chat-panel-${encodeURIComponent(id)}`;
@@ -726,12 +721,12 @@
 			| 'preview'
 			| 'voice'
 			| 'comments'
-			| 'side'
 			| 'echo-cognition'
 			| 'echo-codex'
 			| 'echo-browser'
 			| 'echo-canvas'
-			| 'echo-desktop',
+			| 'echo-desktop'
+			| 'echo-side-chat',
 		inSidePanel = false,
 		backgroundOnly = false
 	) => {
@@ -740,21 +735,18 @@
 		if (!backgroundOnly) {
 			dismissedAutoTabs.delete(kind);
 		}
-		if (kind === 'side') {
-			let sideChatNumber = 1;
-			while (tabs.tabs.some((tab) => tab.kind === 'side' && tab.sideChatNumber === sideChatNumber))
-				sideChatNumber++;
-			const pending = $sideChatRequest;
-			const initialPrompt = pending?.parentId === chatId ? pending.prompt : '';
-			if (pending?.parentId === chatId) sideChatRequest.set(null);
+		if (kind === 'echo-side-chat') {
+			const targetCid = viewEntry?.chatId ?? chatId ?? '';
+			if (!isSavedChatId(targetCid)) {
+				toast.info($i18n.t('echo.side_chat.needs_chat'));
+				return;
+			}
+			const existingCount = (viewEntry?.state.panels.tabs ?? []).filter(
+				(t) => t.kind === 'echo-side-chat'
+			).length;
+			const label = existingCount > 0 ? `${view.label} #${existingCount + 1}` : view.label;
 			openPanel(
-				{
-					id: uuidv4(),
-					kind,
-					label: `${view.label} ${sideChatNumber}`,
-					sideChatNumber,
-					initialPrompt
-				},
+				{ id: `echo-side-chat:${uuidv4()}`, kind: 'echo-side-chat', label, chatId: targetCid },
 				inSidePanel,
 				backgroundOnly
 			);
@@ -1037,16 +1029,12 @@
 	let draggedTabId = '';
 	let pendingTabDrop: (() => void) | null = null;
 	const clearChatDropPreview = () => (chatDropPreview = null);
-	const canDropChat = (event: Pick<DragEvent, 'dataTransfer'>) =>
-		canSideChat &&
-		($user?.role === 'admin' || !($user?.permissions?.chat?.temporary_enforced ?? false)) &&
-		event.dataTransfer?.types.includes('application/x-open-webui-chat');
 	const chatDropBounds = (
 		event: Pick<DragEvent, 'target' | 'clientX' | 'clientY' | 'dataTransfer'>
 	): SplitDrop | null => {
 		const internal =
 			!!draggedTabId || event.dataTransfer?.types.includes('application/x-chat-panel-tab');
-		if ((!internal && !canDropChat(event)) || !(event.target instanceof Element)) return null;
+		if (!internal || !(event.target instanceof Element)) return null;
 		if (!internal && event.target.closest('[data-composer-id]')) return null;
 		const group = event.target.closest<HTMLElement>('[data-panel-group]');
 		const panel = event.target.closest('#controls-container');
@@ -1137,11 +1125,7 @@
 				internalId ||
 				(savedId === chatId ? mainChatTabId : tabs.tabs.find((tab) => tab.chatId === savedId)?.id);
 			let id = existing;
-			if (!id) {
-				focusGroup(groupId);
-				id = uuidv4();
-				tabs = openTab(tabs, { id, kind: 'side', label: $i18n.t('Chat'), chatId: savedId });
-			}
+			if (!id) return;
 			tabs = bounds.edge
 				? splitTab(tabs, id, groupId, bounds.edge)
 				: moveTabToGroup(tabs, id, groupId);
@@ -1323,7 +1307,7 @@
 				showCallOverlay.set(false);
 			}
 			if (tab.kind === 'preview') showEmbeds.set(false);
-			if (tab.kind?.startsWith('echo-')) {
+			if (tab.kind?.startsWith('echo-') && tab.kind !== 'echo-side-chat') {
 				dismissedAutoTabs.add(tab.kind);
 			}
 			if (tab.kind === 'echo-canvas') {
@@ -1344,6 +1328,17 @@
 				}
 				if (targetCid) {
 					removeEchoCanvasFrames(targetCid);
+				}
+			}
+			if (tab.kind === 'echo-side-chat' && tab.sideChatId) {
+				if (skippedSideChatDeleteIds.has(tab.sideChatId)) {
+					skippedSideChatDeleteIds.delete(tab.sideChatId);
+				} else {
+					const targetCid = owner.chatId ?? chatId ?? '';
+					const token = getEchoToken();
+					if (token && targetCid) {
+						void deleteSideChat(token, targetCid, tab.sideChatId).catch(() => {});
+					}
 				}
 			}
 			owner.drafts.delete(id);
@@ -1586,11 +1581,6 @@
 			: null;
 	$: showPreviewTab = !!$embed && $embed.chatId === chatId;
 	$: availableViews = [
-		{
-			kind: 'side',
-			label: $i18n.t('New Chat'),
-			available: canSideChat
-		},
 		{ kind: 'preview', label: $i18n.t('Preview'), available: showPreviewTab },
 		{ kind: 'voice', label: $i18n.t('Voice'), available: $showCallOverlay },
 		{ kind: 'comments', label: $i18n.t('Comments'), available: showCommentsTab },
@@ -1598,8 +1588,51 @@
 		{ kind: 'echo-codex', label: $i18n.t('echo.tabs.codex'), available: true },
 		{ kind: 'echo-browser', label: $i18n.t('echo.tabs.browser'), available: true },
 		{ kind: 'echo-canvas', label: $i18n.t('echo.tabs.canvas'), available: true },
-		{ kind: 'echo-desktop', label: $i18n.t('echo.tabs.desktop'), available: true }
+		{ kind: 'echo-desktop', label: $i18n.t('echo.tabs.desktop'), available: true },
+		{ kind: 'echo-side-chat', label: $i18n.t('echo.tabs.side_chat'), available: true }
 	];
+
+	const skippedSideChatDeleteIds = new Set<string>();
+
+	const handleSideChatCreated = (
+		e: CustomEvent<{ tabId: string; sideChatId: string; title: string }>
+	) => {
+		const owner = viewEntry;
+		if (!owner) return;
+		const { tabId, sideChatId, title: sideTitle } = e.detail;
+		const nextTabs = owner.state.panels.tabs.map((t) =>
+			t.id === tabId ? { ...t, sideChatId, ...(sideTitle ? { label: sideTitle } : {}) } : t
+		);
+		const nextPanels = { ...owner.state.panels, tabs: nextTabs };
+		changeChatView(owner, { ...owner.state, panels: nextPanels });
+		if (owner === viewEntry) {
+			tabs = owner.state.panels;
+		}
+	};
+
+	const handleSideChatTitleChange = (e: CustomEvent<{ tabId: string; title: string }>) => {
+		const owner = viewEntry;
+		if (!owner) return;
+		const { tabId, title: sideTitle } = e.detail;
+		if (!sideTitle) return;
+		const nextTabs = owner.state.panels.tabs.map((t) =>
+			t.id === tabId ? { ...t, label: sideTitle } : t
+		);
+		const nextPanels = { ...owner.state.panels, tabs: nextTabs };
+		changeChatView(owner, { ...owner.state, panels: nextPanels });
+		if (owner === viewEntry) {
+			tabs = owner.state.panels;
+		}
+	};
+
+	const handleSideChatClosed = (
+		e: CustomEvent<{ tabId: string; sideChatId: string; merged: boolean }>
+	) => {
+		if (e.detail.sideChatId) {
+			skippedSideChatDeleteIds.add(e.detail.sideChatId);
+		}
+		void closeTab(e.detail.tabId);
+	};
 
 	$: newTabViews = availableViews.filter(
 		(view) => view.kind !== 'voice' && view.available
@@ -1645,7 +1678,6 @@
 				if (desktopEnabled && selectedConnection) action = openDesktop;
 				break;
 			case Shortcut.NEW_CHAT_TAB:
-				if (canSideChat) action = () => openFeature('side');
 				break;
 			case Shortcut.OPEN_COMMENTS:
 				if (showCommentsTab) action = () => openFeature('comments');
@@ -1776,27 +1808,18 @@
 	) {
 		const options = [
 			...availableViews
-				.filter((view) => view.available && view.kind !== 'side')
+				.filter((view) => view.available)
 				.map((view) => () => openFeature(view.kind as any)),
 			...(terminalMenuClickable ? [newTerminal] : []),
 			...(desktopEnabled ? [openDesktop] : [])
 		];
 		if (options.length === 1) options[0]();
-		else if (!options.length && !canSideChat) showTabs.set(false);
+		else if (!options.length) showTabs.set(false);
 		hasOpenedTabs = true;
 	}
-	$: if (
-		!(
-			$user?.role === 'admin' ||
-			($user?.role === 'user' && ($user.permissions?.chat?.side_chat ?? false))
-		) &&
-		$sideChatRequest?.parentId === chatId
-	)
-		sideChatRequest.set(null);
 	$: if (viewReady && $showTabs === 'side') {
-		if (canSideChat) openFeature('side', true);
-		else sideChatRequest.set(null);
 		showTabs.set(tabs.tabs.length > 0);
+		openFeature('echo-side-chat', true);
 	}
 	$: if (
 		viewReady &&
@@ -2185,6 +2208,15 @@
 					<EchoBrowserTab chatId={owner.chatId ?? chatId ?? ''} />
 				{:else if tab.kind === 'echo-canvas'}
 					<EchoCanvasTab chatId={owner.chatId ?? chatId ?? ''} />
+				{:else if tab.kind === 'echo-side-chat'}
+					<EchoSideChatTab
+						chatId={owner.chatId ?? chatId ?? ''}
+						sideChatId={tab.sideChatId ?? ''}
+						tabId={tab.id}
+						on:created={handleSideChatCreated}
+						on:titleChange={handleSideChatTitleChange}
+						on:closed={handleSideChatClosed}
+					/>
 				{:else if tab.kind === 'echo-desktop'}
 					<EchoDesktopTab
 						deviceId={tab.desktopDeviceId ?? ''}
@@ -2197,23 +2229,6 @@
 						accountId={tab.terminalAccountId ?? ''}
 						targetLabel={tab.terminalTarget ?? ''}
 						mode="tab"
-					/>
-				{:else if tab.kind === 'side'}
-					<SideChat
-						bind:this={sideViews[tab.id]}
-						initialView={owner.transient[`side:${tab.id}`]}
-						chatId={tab.chatId ?? ''}
-						onChatUpdate={(chat) =>
-							updateViewTab(owner, tab.id, {
-								chatId: chat.id,
-								...(chat.title ? { label: chat.title } : {})
-							})}
-						parentChatId={owner.chatId ?? ''}
-						parentFolderId={folderId}
-						{history}
-						{modelId}
-						{systemPrompt}
-						initialPrompt={tab.initialPrompt ?? ''}
 					/>
 				{:else if tab.kind === 'comments' && currentComments}
 					{#key `${$user?.id}:$chatId={owner.chatId}:${currentComments.comment_id ?? ''}`}
@@ -2903,9 +2918,7 @@
 									{:else}
 										<Icon name={tabIcon(view.kind as PanelTab['kind'])} size={14} />
 									{/if}<span class="flex-1 text-start">{view.label}</span>
-									{#if view.kind === 'side'}
-										<HotkeyHint name="newChatTab" className="ms-auto" />
-									{:else if view.kind === 'comments'}
+									{#if view.kind === 'comments'}
 										<HotkeyHint name="openComments" className="ms-auto" />
 									{/if}
 								</button>

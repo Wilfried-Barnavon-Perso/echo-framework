@@ -4,16 +4,16 @@
 r"""
 # ================================================================================
 # MODULE : ECHO ADMIN MANAGER SERVER
-# VERSION : 6.45.3.1
+# VERSION : 6.61.0.1
 # ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.45.3.1: Import SSOT de META_ARTIFACT_* et build_meta_artifact_point_id depuis echo_constants (avec repli local) et ajout de DEFAULT_MAINT_CONFIG["exempt_styles_ttl"] = True.
-# 6.37.0.1: Internationalisation du portail Admin (echo_i18n, fallback local 14-owui-libs, get_portal_lang et context_processor).
-# 6.22.1.1: Unification /app/secrets/.env, RESTORE_EXTRA_CONTAINERS (echo-auth-manager), SESSION_COOKIE_NAME et secret_key HKDF/SHA-256 stable.
-# 6.21.10.1: Isolation de RCLONE_CONF_DIR sous /backups/rclone (echo-backups) hors du volume partagé echo-webui-data.
-# 6.20.4.1: Ajout de TMP_UPLOADS_DIR (/app/backend/data/.tmp_uploads) et exposition dans DIRS["tmp_uploads"].
+# 6.61.0.1: Passage de MAX_ECHO_USERS à 49 (réservation 1 slot éphémère eval_tmp_*, Clause 4 <= 50).
+# 6.56.1.1: Constantes SSOT AUTH_DATA_DIR, AUTH_DB_PATH, AUTH_AUDIT_DB_PATH et alignement de AUTH_SETTINGS_PATH.
+# 6.54.1.1: Configuration SSOT rétention observabilité/audit et seuils disque.
+# 6.48.1.2: Import et exposition avec repli de get_assets_mode depuis echo_assets.
+# 6.48.1.1: Import echo_assets et exposition du helper vendor_asset_tags() (préfixe same-origin /vendor-assets) dans inject_i18n_context().
 
 import hashlib
 import os
@@ -63,6 +63,22 @@ if not os.path.isdir(ECHO_LIBS_DIR):
 if ECHO_LIBS_DIR not in sys.path and os.path.isdir(ECHO_LIBS_DIR):
     sys.path.append(ECHO_LIBS_DIR)
 try:
+    from echo_telemetry import (
+        OBSERVABILITY_PROFILES,
+        resolve_observability_profile,
+    )
+except ImportError:
+    OBSERVABILITY_PROFILES = {
+        "economic": {"telemetry_days": 14, "audit_days": 30, "max_budget_mb": 500, "debug_log_hours": 24},
+        "standard": {"telemetry_days": 30, "audit_days": 90, "max_budget_mb": 1024, "debug_log_hours": 24},
+        "compliance": {"telemetry_days": 90, "audit_days": 180, "max_budget_mb": 2048, "debug_log_hours": 24},
+    }
+
+    def resolve_observability_profile(name: str | None) -> dict[str, int]:
+        key = (name or "").strip().lower()
+        return dict(OBSERVABILITY_PROFILES.get(key, OBSERVABILITY_PROFILES["economic"]))
+
+try:
     from echo_constants import (
         COLLECTION_META_ARTIFACTS,
         COLLECTION_SESSION_RAG,
@@ -81,6 +97,14 @@ try:
         normalize_lang,
         resolve_request_lang,
         t as echo_t,
+    )
+    from echo_assets import (
+        ECHO_ASSETS_PORTAL_PREFIX,
+        get_assets_mode,
+        get_local_file_path,
+        guess_media_type,
+        render_asset_tags,
+        resolve_allowed_relpath,
     )
     HAS_ECHO_LIBS = True
 except ImportError:
@@ -120,6 +144,21 @@ except ImportError:
 
     def echo_t(key: str, _lang=None, **_kwargs) -> str:
         return str(key)
+
+    ECHO_ASSETS_PORTAL_PREFIX = "/vendor-assets"
+    render_asset_tags = None
+
+    def get_assets_mode(_mode=None):
+        return "local_first"
+
+    def resolve_allowed_relpath(_p):
+        return None
+
+    def get_local_file_path(_p):
+        return None
+
+    def guess_media_type(_p):
+        return "application/octet-stream"
 
     HAS_ECHO_LIBS = False
 
@@ -204,6 +243,14 @@ def get_cookie_domain() -> str:
     return f".{d}" if (d and d != "localhost" and "." in d) else ""
 
 
+def vendor_asset_tags(*keys: str) -> str:
+    """Retourne les balises HTML same-origin (CSS/JS) pour les assets demandés."""
+    if render_asset_tags is None:
+        return ""
+    css_html, js_html = render_asset_tags(keys, local_prefix=ECHO_ASSETS_PORTAL_PREFIX)
+    return "\n".join(filter(None, (css_html, js_html)))
+
+
 @app.context_processor
 def inject_i18n_context():
     lang = get_portal_lang()
@@ -215,6 +262,7 @@ def inject_i18n_context():
         "lang_labels": LANG_LABELS,
         "echo_cookie_domain": get_cookie_domain(),
         "echo_locale_cookie": ECHO_LOCALE_COOKIE_NAME,
+        "vendor_asset_tags": vendor_asset_tags,
     }
 
 backup_scheduler = BackgroundScheduler() if HAS_SCHEDULER else None
@@ -293,10 +341,20 @@ DEFAULT_MAINT_CONFIG = {
     "purge_orphaned_chats": True,
     "purge_dead_branches": True,
     "purge_orphaned_users": True,
-    "exempt_styles_ttl": True
+    "exempt_styles_ttl": True,
+    "observability": {"profile": "economic"},
 }
 
-AUTH_SETTINGS_PATH = "/app/auth-data/auth-settings.json"
+
+def normalize_observability_profile_name(raw: str | None) -> str:
+    """Normalise le nom de profil d'observabilité vers une clé SSOT valide."""
+    key = str(raw or "").strip().lower()
+    return key if key in OBSERVABILITY_PROFILES else "economic"
+
+AUTH_DATA_DIR = "/app/auth-data"
+AUTH_DB_PATH = os.path.join(AUTH_DATA_DIR, "auth.db")
+AUTH_AUDIT_DB_PATH = os.path.join(AUTH_DATA_DIR, "auth_audit.db")
+AUTH_SETTINGS_PATH = os.path.join(AUTH_DATA_DIR, "auth-settings.json")
 DEFAULT_AUTH_SETTINGS = {
     "pwd_min_length": 12,
     "pwd_require_upper": True,
@@ -312,8 +370,8 @@ DEFAULT_AUTH_SETTINGS = {
     "unenrolled_lockout_min": 10
 }
 
-# Plafond technique par défaut
-# (conformité Open WebUI License Clause 4 : <= 50 utilisateurs)
-MAX_ECHO_USERS = 50
+# Plafond technique par défaut : 49 comptes réguliers + 1 slot réservé pour eval_tmp_*
+# (conformité Open WebUI License Clause 4 : total absolu strictement <= 50 utilisateurs)
+MAX_ECHO_USERS = 49
 
 MAINT_HISTORY_FILE = os.path.join(OWUI_DATA_ROOT, "maintenance_history.json")

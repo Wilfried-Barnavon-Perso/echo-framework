@@ -4,17 +4,16 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - FLASK ROUTES
-VERSION : 6.45.3.1
+VERSION : 6.65.1.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.45.3.1: Validation TTL >= 0 (0 = permanent) et persistance de exempt_styles_ttl dans update_maint().
-# 6.43.14.1: Remontée top-level des imports concurrent.futures, urllib.request et passlib.hash.argon2.
-# 6.37.0.1: Internationalisation complète des routes, messages flash, statuts de consolidation et injection js_i18n.
-# 6.35.5.1: Purge des orphelins chat_message, chat_file et chat_view_state lors de la suppression utilisateur auth_delete_user.
-# 6.22.1.1: Whitelist /api/admin/secrets/<id>, import PRA /action/backup/upload, restauration Fail-Closed 4 barrières EBKP1 + fusion sélective .secrets/.env et arrêt/relance echo-auth-manager.
-import base64
+# 6.65.1.1: Verrou MAINTENANCE_STATE, attente HTTP echo-auth-manager, ECHO_AUDIT_HMAC_KEY, update_system_schedules et journalisation sur /action/restore.
+# 6.57.2.1: Formatage lisible de la durée restante (exp/ttl) et affichage "permanent" dans bunkerweb_list_bans.
+# 6.56.1.2: Migration de bunkerweb_action et bunkerweb_list_bans vers l'API HTTP interne BunkerWeb (Bearer BW_API_TOKEN), retrait total d'exec_run.
+# 6.56.1.1: Agrégation d'auth_audit.db dans /api/observability/{status,verify-audit,export-audit} (paramètre ?source=all|audit|auth_audit).
+# 6.55.1.1: Restauration atomique in-process de .secrets/.env (retrait containers.run et env_b64 en argv) et validation ipaddress/exit_code dans bunkerweb_action.
 import concurrent.futures
 import configparser
 from contextlib import closing
@@ -22,7 +21,9 @@ import datetime
 import glob
 import hashlib
 import html
+import ipaddress
 import json
+import logging
 import os
 import re
 import shutil
@@ -31,8 +32,11 @@ import subprocess
 import threading
 import time
 import urllib.request
+import httpx  # pyright: ignore[reportMissingImports]
 from passlib.hash import argon2  # pyright: ignore[reportMissingImports]
 from flask import (  # pyright: ignore[reportMissingImports]
+    Response,
+    abort,
     flash,
     jsonify,
     redirect,
@@ -40,18 +44,21 @@ from flask import (  # pyright: ignore[reportMissingImports]
     request,
     send_file,
     session,
+    stream_with_context,
     url_for,
 )
 from werkzeug.utils import secure_filename  # pyright: ignore[reportMissingImports]
 from core.config import (
+    AUTH_AUDIT_DB_PATH,
     BACKUP_AUX_CONTAINERS,
     BACKUP_DIR,
     DEFAULT_MAINT_CONFIG,
+    DIRS,
     DOCKER_AVAILABLE,
     ECHO_USERS_ROOT,
     HAS_ECHO_LIBS,
     HAS_PSUTIL,
-    HOST_ECHO_ROOT,
+    HOST_ENV_FILE,
     HOST_GATEWAY,
     MAINTENANCE_STATE,
     MAX_ECHO_USERS,
@@ -61,6 +68,7 @@ from core.config import (
     RCLONE_CONF_DIR,
     RCLONE_CONF_PATH,
     RESTORE_EXTRA_CONTAINERS,
+    SECRETS_DIR,
     SYSTEM_ADMIN_EMAIL,
     TARGET_CONTAINER,
     TMP_UPLOADS_DIR,
@@ -69,11 +77,17 @@ from core.config import (
     app,
     docker,
     echo_t as t,
+    get_assets_mode,
+    get_local_file_path,
     get_portal_lang,
+    guess_media_type,
     paramiko,
     psutil,
     parse_env_content,
     read_host_env_dict,
+    resolve_allowed_relpath,
+    normalize_observability_profile_name,
+    resolve_observability_profile,
 )
 
 if HAS_ECHO_LIBS:
@@ -233,6 +247,37 @@ def _build_admin_js_i18n(lang: str) -> dict[str, str]:
 @app.route('/api/task_status')
 def get_task_status():
     return jsonify(MAINTENANCE_STATE)
+
+
+_vendor_assets_log = logging.getLogger(__name__)
+
+
+@app.route("/vendor-assets/<path:asset_path>")
+def serve_vendor_asset(asset_path: str):
+    spec = resolve_allowed_relpath(asset_path)
+    if spec is None:
+        abort(404)
+    local_file = get_local_file_path(spec.relpath)
+    if local_file is None:
+        if get_assets_mode() == "local_only":
+            _vendor_assets_log.warning(
+                "[ECHO-ASSETS] Asset local absent sur admin-manager en mode local_only: '%s'",
+                spec.relpath,
+            )
+            abort(404)
+        _vendor_assets_log.warning(
+            "[ECHO-ASSETS] Fallback 302 CDN sur admin-manager pour '%s' -> %s",
+            spec.relpath,
+            spec.cdn_url,
+        )
+        resp_302 = redirect(spec.cdn_url, code=302)
+        resp_302.headers["Cache-Control"] = "no-store"
+        return resp_302
+    resp = send_file(str(local_file), mimetype=guess_media_type(spec.relpath))
+    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
 
 @app.route('/')
 def index():
@@ -520,8 +565,22 @@ def _format_env_line(key: str, val: str) -> str:
     return f"{key}={val}"
 
 
+def _wait_container_http_ready(url: str, timeout_sec: float = 15.0, interval_sec: float = 0.5) -> bool:
+    """Attend qu'un service HTTP interne réponde (< 500) après redémarrage."""
+    deadline = time.monotonic() + max(0.5, timeout_sec)
+    while time.monotonic() < deadline:
+        try:
+            resp = httpx.get(url, timeout=2.0, follow_redirects=False)
+            if resp.status_code < 500:
+                return True
+        except Exception:
+            pass
+        time.sleep(interval_sec)
+    return False
+
+
 def _restore_host_secrets_and_check_env(client, staging_tar_path: str, files_list: list[str]) -> bool:
-    """Restaure sélectivement .secrets/.env sur l'hôte via conteneur éphémère et détecte les divergences."""
+    """Restaure sélectivement .secrets/.env de façon atomique et détecte les divergences."""
     norm_map = {f.lstrip('./').rstrip('/'): f for f in files_list if f}
     env_member = norm_map.get('app/secrets/.env') or norm_map.get('app/host_env/.env') or ''
     legacy_sec_member = norm_map.get('app/secrets/.owui-admin-secret') or ''
@@ -550,9 +609,11 @@ def _restore_host_secrets_and_check_env(client, staging_tar_path: str, files_lis
         "ECHO_BACKUP_ENCRYPTION_KEY",
         "ECHO_ADMIN_PASSWORD",
         "ECHO_SSO_SECRET",
+        "ECHO_AUDIT_HMAC_KEY",
     )
     host_bound_keys = (
         "BW_DB_PASSWORD",
+        "BW_API_TOKEN",
         "SEARXNG_SECRET",
         "ECHO_DOMAIN",
         "ECHO_DETECTED_ORIGINS",
@@ -574,41 +635,18 @@ def _restore_host_secrets_and_check_env(client, staging_tar_path: str, files_lis
             merged_env[k] = archive_env[k]
 
     env_payload_text = "\n".join(_format_env_line(k, v) for k, v in merged_env.items()) + "\n"
-    env_b64 = base64.b64encode(env_payload_text.encode("utf-8")).decode("ascii")
-
-    restore_py_script = (
-        "import base64, os, shutil, sys\n"
-        "raw_env = base64.b64decode(sys.argv[1].encode('ascii'))\n"
-        "sec_dir = '/host_echo/.secrets'\n"
-        "os.makedirs(sec_dir, mode=0o700, exist_ok=True)\n"
-        "os.chmod(sec_dir, 0o700)\n"
-        "env_tmp = os.path.join(sec_dir, '.env.restore.tmp')\n"
-        "env_dst = os.path.join(sec_dir, '.env')\n"
-        "fd = os.open(env_tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\n"
-        "with os.fdopen(fd, 'wb') as f_out:\n"
-        "    f_out.write(raw_env)\n"
-        "os.replace(env_tmp, env_dst)\n"
-        "os.chmod(env_dst, 0o600)\n"
-        "legacy_sec = os.path.join(sec_dir, '.owui-admin-secret')\n"
-        "if os.path.exists(legacy_sec):\n"
-        "    os.remove(legacy_sec)\n"
-        "sym_path = '/host_echo/.env'\n"
-        "if os.path.islink(sym_path):\n"
-        "    os.unlink(sym_path)\n"
-        "elif os.path.isdir(sym_path):\n"
-        "    shutil.rmtree(sym_path)\n"
-        "elif os.path.exists(sym_path):\n"
-        "    os.remove(sym_path)\n"
-        "os.symlink('.secrets/.env', sym_path)\n"
-    )
-    client.containers.run(
-        image="echo-python-base:latest",
-        command=["python3", "-c", restore_py_script, env_b64],
-        volumes={
-            HOST_ECHO_ROOT: {"bind": "/host_echo", "mode": "rw"},
-        },
-        remove=True,
-    )
+    # Écriture atomique in-process dans /app/secrets (monté :rw) : zéro conteneur éphémère ni secrets en argv.
+    os.makedirs(SECRETS_DIR, mode=0o700, exist_ok=True)
+    os.chmod(SECRETS_DIR, 0o700)
+    env_tmp = os.path.join(SECRETS_DIR, ".env.restore.tmp")
+    fd = os.open(env_tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f_out:
+        f_out.write(env_payload_text.encode("utf-8"))
+    os.replace(env_tmp, HOST_ENV_FILE)
+    os.chmod(HOST_ENV_FILE, 0o600)
+    legacy_sec = os.path.join(SECRETS_DIR, ".owui-admin-secret")
+    if os.path.exists(legacy_sec):
+        os.remove(legacy_sec)
 
     try:
         def _get_container_env_val(cname: str, key: str):
@@ -628,6 +666,8 @@ def _restore_host_secrets_and_check_env(client, staging_tar_path: str, files_lis
             (merged_env.get("N8N_ENCRYPTION_KEY", ""), _get_container_env_val("echo-n8n-worker", "N8N_ENCRYPTION_KEY")),
             (merged_env.get("ECHO_SSO_SECRET", ""), _get_container_env_val("echo-auth-manager", "ECHO_SSO_SECRET")),
             (merged_env.get("ECHO_SSO_SECRET", ""), os.environ.get("ECHO_SSO_SECRET", "") or None),
+            (merged_env.get("ECHO_AUDIT_HMAC_KEY", ""), _get_container_env_val(TARGET_CONTAINER, "ECHO_AUDIT_HMAC_KEY")),
+            (merged_env.get("ECHO_AUDIT_HMAC_KEY", ""), _get_container_env_val("echo-auth-manager", "ECHO_AUDIT_HMAC_KEY")),
         ]
         return any(new_val and cur_val is not None and new_val != cur_val for new_val, cur_val in checks)
     except Exception:
@@ -809,11 +849,15 @@ def handle_action(action):
             os.remove(p)
             flash(t('echo.portal.admin.flash.deleted', lang), 'warning')
     elif action == 'restore':
+        if MAINTENANCE_STATE.get("is_running"):
+            flash(t('echo.portal.admin.flash.task_already_running', lang), 'warning')
+            return redirect(url_for('index'))
         f = request.form.get('filename')
         if not f:
             flash(t('echo.portal.admin.flash.backup_name_missing', lang), 'danger')
             return redirect(url_for('index'))
-        p = os.path.join(BACKUP_DIR, secure_filename(f))
+        safe_fname = secure_filename(f)
+        p = os.path.join(BACKUP_DIR, safe_fname)
         if not os.path.exists(p):
             flash(t('echo.portal.admin.flash.backup_not_found', lang), 'danger')
             return redirect(url_for('index'))
@@ -837,7 +881,15 @@ def handle_action(action):
 
         staging_tar = None
         stopped_containers = []
+        lock_acquired = False
         try:
+            MAINTENANCE_STATE["is_running"] = True
+            MAINTENANCE_STATE["task_type"] = "restore"
+            MAINTENANCE_STATE["start_time"] = time.time()
+            MAINTENANCE_STATE["percent"] = 10
+            MAINTENANCE_STATE["status"] = t("echo.portal.admin.js.restoring_archive", lang)
+            lock_acquired = True
+
             # Barrière 3 : validation intégrale AEAD de tous les blocs + tar -tf avant arrêt/purge
             if is_enc:
                 staging_tar = os.path.join(
@@ -890,15 +942,31 @@ def handle_action(action):
                 os.makedirs(OWUI_DATA_ROOT, exist_ok=True)
                 subprocess.run(['tar', '-xf', tar_source, '-C', OWUI_DATA_ROOT], check=True)
 
-            if env_recreate_required:
-                flash(
-                    t('echo.portal.admin.flash.restore_env_changed', lang),
-                    'warning',
-                )
-            else:
-                flash(t('echo.portal.admin.flash.restore_done', lang), 'success')
+            update_system_schedules()
+            flash_msg = (
+                t('echo.portal.admin.flash.restore_env_changed', lang)
+                if env_recreate_required
+                else t('echo.portal.admin.flash.restore_done', lang)
+            )
+            flash(flash_msg, 'warning' if env_recreate_required else 'success')
+            badge_cls = 'text-warning' if env_recreate_required else 'text-success'
+            save_maint_report(f"""
+            <div style='line-height: 1.45;'>
+                <b class='{badge_cls}'><i class='bi bi-arrow-counterclockwise'></i> {html.escape(t('echo.portal.admin.restore_modal.title', lang))}</b><br>
+                📦 <b>{html.escape(t('echo.portal.admin.backup.report_archive', lang))}</b> : <code>{html.escape(safe_fname)}</code><br>
+                <span class='{badge_cls} x-small'>{html.escape(flash_msg)}</span>
+            </div>
+            """)
         except Exception as e:
-            flash(t('echo.portal.admin.flash.restore_error', lang, err=e), 'danger')
+            err_msg = t('echo.portal.admin.flash.restore_error', lang, err=e)
+            flash(err_msg, 'danger')
+            save_maint_report(f"""
+            <div style='line-height: 1.45;'>
+                <b class='text-danger'><i class='bi bi-exclamation-triangle-fill'></i> {html.escape(t('echo.portal.admin.restore_modal.title', lang))}</b><br>
+                📦 <b>{html.escape(t('echo.portal.admin.backup.report_archive', lang))}</b> : <code>{html.escape(safe_fname)}</code><br>
+                <span class='text-danger x-small'>{html.escape(err_msg)}</span>
+            </div>
+            """)
         finally:
             if staging_tar and os.path.exists(staging_tar):
                 try:
@@ -906,7 +974,12 @@ def handle_action(action):
                 except OSError:
                     pass
             already_restarted = set()
-            for c_obj in stopped_containers:
+            priority_order = {'echo-auth-manager': 0, 'echo-qdrant': 1}
+            ordered_stopped = sorted(
+                stopped_containers,
+                key=lambda c: priority_order.get(getattr(c, 'name', ''), 10),
+            )
+            for c_obj in ordered_stopped:
                 try:
                     c_obj.start()
                     already_restarted.add(getattr(c_obj, 'name', ''))
@@ -924,6 +997,14 @@ def handle_action(action):
                                 pass
                 except Exception:
                     pass
+            if 'echo-auth-manager' in already_restarted:
+                _wait_container_http_ready("http://echo-auth-manager:8000/login", timeout_sec=15.0)
+            if lock_acquired:
+                MAINTENANCE_STATE["is_running"] = False
+                MAINTENANCE_STATE["task_type"] = ""
+                MAINTENANCE_STATE["status"] = ""
+                MAINTENANCE_STATE["percent"] = 0
+                MAINTENANCE_STATE["start_time"] = None
     return redirect(url_for('index'))
 
 @app.route('/action/user_role/<user_id>', methods=['POST'])
@@ -993,6 +1074,8 @@ def auth_reset_user(user_id):
                     db_conn.execute("DELETE FROM auth_data")
                 if "identity_vault" in tbls:
                     db_conn.execute("DELETE FROM identity_vault")
+                if "engine_credentials" in tbls:
+                    db_conn.execute("DELETE FROM engine_credentials")
                 db_conn.commit()
 
             if HAS_ECHO_LIBS:
@@ -1005,6 +1088,20 @@ def auth_reset_user(user_id):
         except Exception as e:
             flash(t('echo.portal.admin.flash.identity_purge_error', lang, err=e), 'danger')
             return redirect(url_for('index'))
+
+    user_dir = os.path.dirname(db_path)
+    if os.path.isdir(user_dir):
+        engine_db_re = re.compile(r"^engine-[a-z0-9][a-z0-9_-]*\.db(?:-wal|-shm)?$")
+        try:
+            for entry in os.scandir(user_dir):
+                if entry.is_file() and engine_db_re.match(entry.name):
+                    try:
+                        os.remove(entry.path)
+                        purged_any = True
+                    except OSError:
+                        pass
+        except OSError:
+            pass
 
     # Purge synchrone du cache MCP persistant (MSAL tokens, etc.) pour cet utilisateur
     if os.path.exists(MCP_CACHE_DIR):
@@ -1217,6 +1314,10 @@ def update_maint():
     c["purge_dead_branches"] = 'purge_dead_branches' in request.form
     c["purge_orphaned_users"] = 'purge_orphaned_users' in request.form
     c["exempt_styles_ttl"] = 'exempt_styles_ttl' in request.form
+
+    obs_profile = normalize_observability_profile_name(request.form.get("observability_profile"))
+    c.setdefault("observability", {})
+    c["observability"]["profile"] = obs_profile
 
     ok = save_maint_config(c)
     update_system_schedules()
@@ -1834,21 +1935,54 @@ def bunkerweb_status():
     except Exception:
         return jsonify({"active": False})
 
+def _bunkerweb_api_request(
+    method: str,
+    path: str,
+    payload: dict | None = None,
+    timeout: float = 5.0,
+) -> tuple[int, dict]:
+    """Appelle l'API HTTP interne de BunkerWeb avec Host: bwapi et Bearer BW_API_TOKEN."""
+    url = f"http://bunkerweb:5000{path}"
+    headers = {"Host": "bwapi"}
+    token = (os.environ.get("BW_API_TOKEN") or get_instance_secret("BW_API_TOKEN") or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    resp = httpx.request(method, url, headers=headers, json=payload, timeout=timeout)
+    return resp.status_code, resp.json()
+
+
 @app.route('/api/bunkerweb/action', methods=['POST'])
 def bunkerweb_action():
     lang = get_portal_lang()
-    if not DOCKER_AVAILABLE or not session.get('logged_in'):
+    if not session.get('logged_in'):
         return jsonify({"error": t("echo.portal.admin.err.unauthorized", lang)}), 403
     action = request.form.get('action')
     ip = request.form.get('ip', '').strip()
-    if not re.match(r"^((25[0-5]|(2[0-4]|1\d|[1-9]|)\d)\.?\b){4}$", ip) and not re.match(r"^[0-9a-fA-F:]+$", ip):
+    try:
+        ipaddress.ip_address(ip)
+    except ValueError:
         return jsonify({"error": t("echo.portal.admin.err.invalid_ip", lang)}), 400
     if action not in ('ban', 'unban'):
         return jsonify({"error": t("echo.portal.admin.err.invalid_action", lang)}), 400
     try:
-        res = docker.from_env().containers.get('bunkerweb').exec_run(['bwcli', action, ip])
-        return jsonify({"success": True, "output": res.output.decode('utf-8', errors='ignore')})
-    except Exception as e: return jsonify({"error": str(e)}), 500
+        if action == 'ban':
+            status_code, data = _bunkerweb_api_request(
+                "POST",
+                "/ban",
+                {"ip": ip, "exp": 86400, "reason": "manual", "ban_scope": "global"},
+            )
+        else:
+            status_code, data = _bunkerweb_api_request(
+                "POST",
+                "/unban",
+                {"ip": ip, "ban_scope": "global"},
+            )
+        ok = (status_code == 200 and isinstance(data, dict) and data.get("status") == "success")
+        output = str(data.get("msg", "")) if isinstance(data, dict) else ""
+        return jsonify({"success": ok, "output": output}), (200 if ok else 500)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
 
 @app.route('/api/bunkerweb/logs')
 def bunkerweb_logs():
@@ -1861,66 +1995,464 @@ def bunkerweb_logs():
     except Exception as e:
         return jsonify([t("echo.portal.admin.err.logs_error", lang, err=str(e))])
 
+
+def _format_ban_duration(raw_value: object) -> str:
+    """Formate une durée restante (secondes) en chaîne lisible, ou 'permanent' si <= 0."""
+    raw_str = str(raw_value).strip()
+    try:
+        total_seconds = int(float(raw_str))
+    except (TypeError, ValueError):
+        return html.escape(raw_str)
+    if total_seconds <= 0:
+        return "permanent"
+    days, rem = divmod(total_seconds, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, seconds = divmod(rem, 60)
+    parts: list[str] = []
+    if days:
+        parts.append(f"{days}d")
+    if hours:
+        parts.append(f"{hours}h")
+    if minutes:
+        parts.append(f"{minutes}m")
+    if seconds or not parts:
+        parts.append(f"{seconds}s")
+    return " ".join(parts)
+
+
 @app.route('/api/bunkerweb/list_bans')
 def bunkerweb_list_bans():
     lang = get_portal_lang()
-    if not DOCKER_AVAILABLE or not session.get('logged_in'):
+    if not session.get('logged_in'):
         return jsonify({"error": t("echo.portal.admin.err.unauthorized", lang)}), 403
     try:
-        res = docker.from_env().containers.get('bunkerweb').exec_run(['bwcli', 'bans'])
-        output = res.output.decode('utf-8', errors='ignore').strip()
-        output = re.sub(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])', '', output)
-        parsed_bans = []
-        current_ban = None
-        current_type = "Global"
-        for line in output.splitlines():
-            line = line.strip()
-            if not line or line.startswith('·') or line.startswith('─') or line.startswith('[202') or 'BunkerWeb Ban List' in line or '▓' in line: continue
-            if line.startswith('🌐'): current_type = line.replace('🌐', '').strip(); continue
-            if line.startswith('🖧'): current_type = line.replace('🖧', '').strip(); continue
-            if line.startswith('🔒'):
-                if current_ban: parsed_bans.append(current_ban)
-                parts = line.replace('🔒', '').strip().split(' - ', 1)
-                ip_country = parts[0].split(' [')
-                ip = ip_country[0].strip()
-                country = ip_country[1].replace(']', '').strip() if len(ip_country) > 1 else ""
-                svc = parts[1].strip() if len(parts) > 1 else current_type
-                current_ban = {"ip": ip, "country": country, "type": svc, "details": ""}
-            elif current_ban and line.startswith('⏱'): current_ban["details"] += line + "<br>"
-            elif current_ban and line.startswith('ℹ️'): current_ban["details"] += line
-        if current_ban: parsed_bans.append(current_ban)
-        
+        status_code, data = _bunkerweb_api_request("GET", "/bans")
+        if status_code != 200 or not isinstance(data, dict) or data.get("status") != "success":
+            err_msg = data.get("msg", "BunkerWeb API error") if isinstance(data, dict) else "BunkerWeb API error"
+            return jsonify({"error": str(err_msg)}), 500
+
+        sortable_bans: list[tuple[float, dict]] = []
+        for entry in (data.get("data") or []):
+            if not isinstance(entry, dict):
+                continue
+            ip = str(entry.get("ip", "")).strip()
+            country = str(entry.get("country") or "").strip()
+            raw_service = entry.get("service")
+            ban_scope = entry.get("ban_scope") or "Global"
+            ban_type = str(
+                raw_service
+                if (raw_service and str(raw_service).lower() != "unknown")
+                else ban_scope
+            )
+
+            sort_ts = 0.0
+            date_display = ""
+            raw_date = entry.get("date")
+            if isinstance(raw_date, (int, float)):
+                sort_ts = float(raw_date)
+                try:
+                    date_display = datetime.datetime.fromtimestamp(sort_ts).strftime("%Y-%m-%d at %H:%M:%S")
+                except Exception:
+                    date_display = str(raw_date)
+            elif isinstance(raw_date, str) and raw_date.strip():
+                date_display = raw_date.strip()
+                try:
+                    sort_ts = float(date_display)
+                    date_display = datetime.datetime.fromtimestamp(sort_ts).strftime("%Y-%m-%d at %H:%M:%S")
+                except ValueError:
+                    try:
+                        sort_ts = datetime.datetime.fromisoformat(date_display.replace("Z", "+00:00")).timestamp()
+                    except Exception:
+                        sort_ts = 0.0
+
+            meta_parts: list[str] = []
+            if date_display:
+                meta_parts.append(f"Banned on {html.escape(date_display)}")
+            raw_exp = entry.get("exp")
+            raw_ttl = entry.get("ttl")
+            if entry.get("permanent") is True:
+                meta_parts.append("permanent")
+            elif raw_exp is not None and str(raw_exp).strip() != "":
+                fmt_exp = _format_ban_duration(raw_exp)
+                meta_parts.append("permanent" if fmt_exp == "permanent" else f"exp: {fmt_exp}")
+            elif raw_ttl is not None and str(raw_ttl).strip() != "":
+                fmt_ttl = _format_ban_duration(raw_ttl)
+                meta_parts.append("permanent" if fmt_ttl == "permanent" else f"ttl: {fmt_ttl}")
+
+            details_lines: list[str] = []
+            if meta_parts:
+                details_lines.append("⏱ " + " | ".join(meta_parts))
+            reason = str(entry.get("reason") or "").strip()
+            if reason:
+                details_lines.append("ℹ️ " + html.escape(reason))
+
+            sortable_bans.append((
+                sort_ts,
+                {
+                    "ip": ip,
+                    "country": country,
+                    "type": ban_type,
+                    "details": "<br>".join(details_lines),
+                },
+            ))
+
+        sortable_bans.sort(key=lambda item: item[0], reverse=True)
+        parsed_bans = [item[1] for item in sortable_bans]
+
         if parsed_bans:
-            def get_date(b):
-                m = re.search(r"Banned on (\d{4}-\d{2}-\d{2} at \d{2}:\d{2}:\d{2})", b["details"])
-                if m:
-                    try: return datetime.datetime.strptime(m.group(1), "%Y-%m-%d at %H:%M:%S")
-                    except Exception: pass
-                return datetime.datetime.min
-            parsed_bans.sort(key=get_date, reverse=True)
-            
             try:
                 ips_to_check = [b["ip"] for b in parsed_bans]
                 as_map = {}
-                
+
                 # On découpe par lots de 100 (limite de ip-api)
                 # On limite à 500 IPs (5 requêtes) pour ne pas bloquer l'UI ni le quota (15 req/min)
                 for i in range(0, min(len(ips_to_check), 500), 100):
                     batch = ips_to_check[i:i+100]
-                    req = urllib.request.Request("http://ip-api.com/batch", data=json.dumps(batch).encode('utf-8'), headers={'Content-Type': 'application/json'})
+                    req = urllib.request.Request(
+                        "http://ip-api.com/batch",
+                        data=json.dumps(batch).encode('utf-8'),
+                        headers={'Content-Type': 'application/json'},
+                    )
                     with urllib.request.urlopen(req, timeout=5) as response:
                         as_data = json.loads(response.read().decode('utf-8'))
                         for d in as_data:
                             if d.get("status") == "success":
                                 as_map[d.get("query")] = d
-                                
+
                 for b in parsed_bans:
                     info = as_map.get(b["ip"])
                     if info:
                         asn = info.get('as', '').split(' ')[0] if info.get('as') else 'N/A'
                         b["as_info"] = f"{asn} - {info.get('isp', 'N/A')}"
-            except Exception: pass
+            except Exception:
+                pass
 
         return jsonify({"success": True, "bans": parsed_bans})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+# ==============================================================================
+# OBSERVABILITÉ & AUDIT (STATUS / VÉRIFICATION CHAÎNE / EXPORT JSONL)
+# ==============================================================================
+
+def _resolve_obs_db_paths() -> tuple[str, str, str]:
+    """Résout les chemins telemetry.db, audit.db et auth_audit.db."""
+    tel_path = os.path.join(OWUI_DATA_ROOT, "telemetry.db")
+    aud_path = os.path.join(OWUI_DATA_ROOT, "audit.db")
+    try:
+        from echo_telemetry import get_telemetry_db_path
+        tel_path = get_telemetry_db_path()
+    except Exception:
+        pass
+    try:
+        from echo_audit import get_audit_db_path
+        aud_path = get_audit_db_path()
+    except Exception:
+        pass
+    return tel_path, aud_path, AUTH_AUDIT_DB_PATH
+
+
+def _sqlite_file_bytes(db_path: str) -> int:
+    """Somme la taille du fichier SQLite principal et de ses fichiers WAL/SHM."""
+    total = 0
+    for suffix in ("", "-wal", "-shm"):
+        cand = f"{db_path}{suffix}"
+        if os.path.isfile(cand):
+            try:
+                total += os.path.getsize(cand)
+            except OSError:
+                pass
+    return total
+
+
+def _debug_logs_usage(logs_dir: str) -> tuple[int, int]:
+    """Retourne (total_bytes, file_count) du dossier debug_logs/ hors liens symboliques."""
+    total_bytes = 0
+    file_count = 0
+    if logs_dir and os.path.isdir(logs_dir):
+        for root, _, files in os.walk(logs_dir):
+            for fname in files:
+                fp = os.path.join(root, fname)
+                try:
+                    if os.path.isfile(fp) and not os.path.islink(fp):
+                        total_bytes += os.path.getsize(fp)
+                        file_count += 1
+                except OSError:
+                    pass
+    return total_bytes, file_count
+
+
+def _read_audit_db_stats(db_path: str) -> tuple[int, int, dict | None]:
+    """Lit les compteurs et le dernier scellement d'une base d'audit en RO."""
+    from pathlib import Path as _Path
+
+    aud_events = 0
+    aud_seals = 0
+    last_seal = None
+    if db_path and os.path.isfile(db_path):
+        try:
+            uri = _Path(db_path).resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+                try:
+                    aud_events = int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM audit_events"
+                        ).fetchone()[0] or 0
+                    )
+                except sqlite3.Error:
+                    pass
+                try:
+                    aud_seals = int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM audit_seals"
+                        ).fetchone()[0] or 0
+                    )
+                    row = conn.execute(
+                        "SELECT seal_id, sealed_at, first_seq, last_seq, "
+                        "event_count, reason FROM audit_seals "
+                        "ORDER BY seal_id DESC LIMIT 1"
+                    ).fetchone()
+                    if row:
+                        last_seal = {
+                            "seal_id": row[0],
+                            "sealed_at": row[1],
+                            "first_seq": row[2],
+                            "last_seq": row[3],
+                            "event_count": row[4],
+                            "reason": row[5],
+                        }
+                except sqlite3.Error:
+                    pass
+        except Exception:
+            pass
+    return aud_events, aud_seals, last_seal
+
+
+def _seal_sort_key(seal: dict) -> tuple[int, float, str]:
+    raw = seal.get("sealed_at")
+    if raw is None:
+        return (0, 0.0, "")
+    try:
+        return (1, float(raw), "")
+    except (TypeError, ValueError):
+        return (1, 0.0, str(raw))
+
+
+def _read_obs_sqlite_counts(
+    tel_path: str,
+    aud_path: str,
+    auth_aud_path: str | None = None,
+) -> tuple[int, int, int, int, int, int, dict | None]:
+    """Lit les compteurs et le dernier scellement d'audit en lecture seule."""
+    from pathlib import Path as _Path
+
+    tel_events = 0
+    tel_rollups = 0
+
+    if tel_path and os.path.isfile(tel_path):
+        try:
+            uri = _Path(tel_path).resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+                try:
+                    tel_events = int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM telemetry_events"
+                        ).fetchone()[0] or 0
+                    )
+                except sqlite3.Error:
+                    pass
+                try:
+                    tel_rollups = int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM telemetry_daily_rollups"
+                        ).fetchone()[0] or 0
+                    )
+                except sqlite3.Error:
+                    pass
+        except Exception:
+            pass
+
+    aud_events, aud_seals, aud_last = _read_audit_db_stats(aud_path)
+    auth_aud_events, auth_aud_seals, auth_aud_last = _read_audit_db_stats(
+        auth_aud_path or ""
+    )
+    seal_candidates = [s for s in (aud_last, auth_aud_last) if s]
+    last_seal = (
+        max(seal_candidates, key=_seal_sort_key) if seal_candidates else None
+    )
+
+    return (
+        tel_events,
+        tel_rollups,
+        aud_events,
+        aud_seals,
+        auth_aud_events,
+        auth_aud_seals,
+        last_seal,
+    )
+
+
+@app.route('/api/observability/status', methods=['GET'])
+def api_observability_status():
+    if not session.get('logged_in'):
+        return jsonify({"error": "Unauthorized"}), 401
+    maint_cfg = load_maint_config()
+    profile_name = normalize_observability_profile_name(
+        (maint_cfg.get("observability") or {}).get("profile")
+    )
+    profile_cfg = resolve_observability_profile(profile_name)
+    tel_path, aud_path, auth_aud_path = _resolve_obs_db_paths()
+    tel_bytes = _sqlite_file_bytes(tel_path)
+    aud_bytes = _sqlite_file_bytes(aud_path)
+    auth_aud_bytes = _sqlite_file_bytes(auth_aud_path)
+    dl_bytes, dl_files = _debug_logs_usage(DIRS.get("debug_logs", ""))
+    (
+        tel_events,
+        tel_rollups,
+        aud_events,
+        aud_seals,
+        auth_aud_events,
+        auth_aud_seals,
+        last_seal,
+    ) = _read_obs_sqlite_counts(tel_path, aud_path, auth_aud_path)
+    try:
+        host_env = read_host_env_dict()
+    except Exception:
+        host_env = {}
+    otel_enabled = bool((host_env.get("OTEL_EXPORTER_OTLP_ENDPOINT") or "").strip())
+    log_format = (host_env.get("ECHO_LOG_FORMAT") or os.environ.get("ECHO_LOG_FORMAT") or "json").strip().lower()
+    return jsonify({
+        "profile": profile_name,
+        "profile_config": profile_cfg,
+        "storage": {
+            "telemetry_bytes": tel_bytes,
+            "audit_bytes": aud_bytes + auth_aud_bytes,
+            "auth_audit_bytes": auth_aud_bytes,
+            "debug_logs_bytes": dl_bytes,
+            "debug_logs_files": dl_files,
+            "total_bytes": tel_bytes + aud_bytes + auth_aud_bytes + dl_bytes,
+            "budget_bytes": int(profile_cfg.get("max_budget_mb", 500)) * 1024 * 1024,
+        },
+        "counts": {
+            "telemetry_events": tel_events,
+            "telemetry_rollups": tel_rollups,
+            "audit_events": aud_events + auth_aud_events,
+            "audit_seals": aud_seals + auth_aud_seals,
+            "auth_audit_events": auth_aud_events,
+            "auth_audit_seals": auth_aud_seals,
+        },
+        "last_seal": last_seal,
+        "otel_enabled": otel_enabled,
+        "log_format": log_format,
+    })
+
+
+@app.route('/api/observability/verify-audit', methods=['POST'])
+def api_observability_verify_audit():
+    if not session.get('logged_in'):
+        return jsonify({"error": "Unauthorized"}), 401
+    _, aud_path, auth_aud_path = _resolve_obs_db_paths()
+    existing = [
+        (name, p)
+        for name, p in (("audit", aud_path), ("auth_audit", auth_aud_path))
+        if p and os.path.exists(p)
+    ]
+    if not existing:
+        return jsonify({"valid": True, "checked": 0, "seals_count": 0, "empty": True}), 200
+    try:
+        from echo_audit import verify_audit_chain
+        sources = {name: verify_audit_chain(db_path=p) for name, p in existing}
+        events_checked = sum(
+            int(r.get("events_checked", 0) or 0) for r in sources.values()
+        )
+        seals_checked = sum(
+            int(r.get("seals_checked", 0) or 0) for r in sources.values()
+        )
+        errors = [
+            f"{name}:{err}"
+            for name, r in sources.items()
+            for err in (r.get("errors") or [])
+        ]
+        hmac_mode = (
+            "hmac-sha256"
+            if all(r.get("hmac_mode") == "hmac-sha256" for r in sources.values())
+            else "unsigned"
+        )
+        payload = {
+            "valid": all(bool(r.get("valid")) for r in sources.values()),
+            "hmac_mode": hmac_mode,
+            "checked": events_checked,
+            "events_checked": events_checked,
+            "seals_count": seals_checked,
+            "seals_checked": seals_checked,
+            "errors": errors,
+            "sources": sources,
+        }
+        if "audit" in sources:
+            payload["first_seq"] = sources["audit"].get("first_seq")
+            payload["last_seq"] = sources["audit"].get("last_seq")
+        return jsonify(payload), 200
+    except Exception as e:
+        return jsonify({"valid": False, "error": str(e)}), 500
+
+
+@app.route('/api/observability/export-audit', methods=['GET'])
+def api_observability_export_audit():
+    if not session.get('logged_in'):
+        return jsonify({"error": "Unauthorized"}), 401
+
+    source = (request.args.get("source") or "all").strip().lower()
+    if source not in ("all", "audit", "auth_audit"):
+        return jsonify({"error": "Invalid source parameter"}), 400
+
+    raw_start = (request.args.get("start_ts") or "").strip()
+    raw_end = (request.args.get("end_ts") or "").strip()
+    event_type = (request.args.get("event_type") or "").strip() or None
+
+    start_ts = None
+    end_ts = None
+    try:
+        if raw_start:
+            start_ts = float(raw_start)
+        if raw_end:
+            end_ts = float(raw_end)
+    except ValueError:
+        return jsonify({"error": "Invalid timestamp parameter"}), 400
+
+    _, aud_path, auth_aud_path = _resolve_obs_db_paths()
+    if source == "audit":
+        target_paths = [aud_path]
+    elif source == "auth_audit":
+        target_paths = [auth_aud_path]
+    else:
+        target_paths = [aud_path, auth_aud_path]
+    existing = [p for p in target_paths if p and os.path.exists(p)]
+
+    def _generate():
+        if not existing:
+            yield json.dumps({
+                "_type": "audit_export_manifest",
+                "count": 0,
+                "first_seq": None,
+                "last_seq": None,
+                "empty": True,
+            }) + "\n"
+            return
+        from echo_audit import iter_audit_jsonl_export
+        for p in existing:
+            yield from iter_audit_jsonl_export(
+                start_ts=start_ts,
+                end_ts=end_ts,
+                event_type=event_type,
+                db_path=p,
+            )
+
+    return Response(
+        stream_with_context(_generate()),
+        mimetype="application/x-ndjson",
+        headers={
+            "Content-Disposition": 'attachment; filename="echo-audit-export.jsonl"',
+            "Cache-Control": "no-store",
+        },
+    )

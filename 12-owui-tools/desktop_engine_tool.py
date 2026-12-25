@@ -4,16 +4,16 @@
 """
 title: ECHO Remote Desktop Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.42.4.1
+version: 6.49.4.1
 description: Composant système interne : ECHO Remote Desktop Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='desktop', @echo_tool(on_demand=True) et allègement des docstrings @echo_tool (<= 180 car.).
 # 6.42.4.1: Exposition clipboard_enabled dans list_desktop_devices et documentation de la matrice à 6 modes (ajout remote_console).
 # 6.41.12.1: Exposition session_locked dans list_desktop_devices et toast warning + avertissement LLM dans observe_desktop si session verrouillée.
 # 6.41.0.1: Retrait encodeur_ui/active_encoder/audio_active de list_desktop_devices, ajout bound_to_this_chat/other et propagation chat_id.
 # 6.39.6.2: Ajout outil direct observe_desktop (i18n echo.tool.desktop.*), correctif user_id/chat_id/lang delegate_desktop_agent et 5 modes.
-# 6.38.2.1: Création de desktop_engine_tool (list_desktop_devices, open_desktop_ui, delegate_desktop_agent).
 
 import sys
 from typing import Any, Literal, Optional
@@ -57,6 +57,9 @@ def _desktop_lang(user_id: Optional[str], metadata: Optional[dict] = None) -> st
     return "en"
 
 
+ECHO_TOOL_PACK = "desktop"
+
+
 class Tools:
     """Outils ECHO de supervision visuelle/audio et pilotage de postes Windows distants."""
 
@@ -69,17 +72,13 @@ class Tools:
     def __init__(self) -> None:
         self.valves = self.Valves()
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def list_desktop_devices(
         self,
         __user__: Optional[dict] = None,
         __metadata__: Optional[dict] = None,
     ) -> dict:
-        """Liste les PC Windows distants appairés de l'utilisateur avec leur mode (6 niveaux) et capacités IA.
-
-        L'observation audiovisuelle IA (`observe_desktop` / `desktop_observe` via fMP4 RAM) est
-        disponible dès que `ai_can_observe` vaut `True` et que le poste n'est pas lié à une autre conversation.
-        """
+        """Liste les PC Windows distants appairés avec leur mode de contrôle et leurs capacités d'observation IA."""
         uid = (__user__ or {}).get("id", "anonymous")
         chat_id = str((__metadata__ or {}).get("chat_id") or "").strip()
         devices = list_user_desktops(uid)
@@ -138,7 +137,7 @@ class Tools:
             status={"status": "success", "count": len(llm_devices), "devices": llm_devices},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def observe_desktop(
         self,
         query: str,
@@ -266,7 +265,7 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def open_desktop_ui(
         self,
         device_id: Optional[str] = None,
@@ -327,7 +326,7 @@ class Tools:
             },
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def delegate_desktop_agent(
         self,
         task_objective: str,
@@ -345,13 +344,7 @@ class Tools:
         __event_call__: Any = None,
         __event_emitter__: Any = None,
     ) -> dict:
-        """Délègue une mission multi-tours d'observation ou de pilotage d'un PC Windows distant au sous-agent.
-
-        Utiliser `observe_desktop` pour une observation ponctuelle directe en 1 tour sans contrôle,
-        et `delegate_desktop_agent` pour une interaction multi-tours (clics, saisies, vérifications).
-        Disponible lorsque `ai_can_observe=True` (`agent_view`, `user_control`, `agent_control`) ;
-        actions motrices autorisées uniquement en `agent_control` (`ai_can_control=True`).
-        """
+        """Délègue au sous-agent une mission multi-tours d'observation ou de pilotage d'un PC Windows distant appairé."""
         sub_context = ECHO_SUBAGENT_CONTEXT.get() or {}
         chat_id = (__metadata__ or {}).get("chat_id", "default_session")
         uid = (__user__ or {}).get("id", "anonymous")

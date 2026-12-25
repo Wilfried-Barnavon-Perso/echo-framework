@@ -3,16 +3,16 @@
 """
 title: ECHO Session Clone & Migration Engine
 author: Wilfried BARNAVON
-version: 6.40.1.1
+version: 6.65.4.1
 description: Moteur partagé de duplication atomique des conteneurs de session ECHO (Clone, Fork et Migration).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.65.4.1: Support de side_chat_threads et side_meta:* lors du clonage (survie thread_continuity), réécriture _C_{cid}_T_, fork partiel cutoff_ts et purge sur reprise.
+# 6.65.2.1: Mutualisation du client HTTP Qdrant de duplicate_session_rag sur echo_http.get_internal_http_client().
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.40.1.1: Élagage/purge de standalone_tasks et resynchronisation chat.tasks lors du clonage, fork partiel et reprise distillée.
 # 6.37.0.1: Internationalisation echo_i18n des messages de progression de sync_cloned_session.
-# 6.36.6.1: Purge de turn_thinking_boost lors du clonage, fork partiel et reprise de session.
-# 6.24.6.1: Purge des ressources volatiles 'terminal' lors du clonage, fork partiel ou reprise de session.
-# 6.21.12.1: Élagage des bornes context_checkpoint via prune_checkpoint_payload(cutoff_ts, live_msg_ids) dans sync_cloned_session.
 
 from contextlib import closing
 import asyncio
@@ -42,7 +42,7 @@ from echo_constants import (
     prune_checkpoint_payload,
 )
 import echo_i18n
-from echo_db_schema import open_db
+from echo_db_schema import ENGINE_DB_FILENAME_RE, open_db
 from echo_paths import format_codex_storage_path, get_echo_session_path, sanitize_echo_id
 from echo_session_gc import (
     compute_dead_set,
@@ -51,8 +51,22 @@ from echo_session_gc import (
     purge_dead_set,
 )
 import httpx
+from echo_http import get_internal_http_client
 
 logger = logging.getLogger("ECHO-SESSION-CLONE")
+
+
+def _calls_table(cur: sqlite3.Cursor) -> Optional[str]:
+    """Retourne la table d'appels d'outils active ('tool_calls' en v4, sinon repli 'call_bridge')."""
+    tbls = {
+        r[0]
+        for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+    if "tool_calls" in tbls:
+        return "tool_calls"
+    if "call_bridge" in tbls:
+        return "call_bridge"
+    return None
 
 
 def _is_session_db_populated(db_path: str) -> bool:
@@ -62,11 +76,13 @@ def _is_session_db_populated(db_path: str) -> bool:
     try:
         with closing(open_db(db_path, readonly=True, require_version=False, timeout=5.0)) as conn:
             cur = conn.cursor()
-            for tbl in (
-                "message_shadows",
-                "call_bridge",
-                "echo_resources",
-            ):
+            tbls = {
+                r[0]
+                for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            for tbl in ("message_shadows", "tool_calls", "call_bridge", "echo_resources"):
+                if tbl not in tbls:
+                    continue
                 try:
                     row = cur.execute(f"SELECT 1 FROM {tbl} LIMIT 1").fetchone()
                     if row is not None:
@@ -76,6 +92,136 @@ def _is_session_db_populated(db_path: str) -> bool:
     except Exception:
         return False
     return False
+
+
+def backup_session_engine_dbs(orig_session_dir: str, new_session_dir: str) -> List[str]:
+    """Copie atomiquement toutes les bases engine-*.db d'un dossier de session vers une destination."""
+    if not os.path.isdir(orig_session_dir):
+        return []
+    copied: List[str] = []
+    for entry in sorted(os.listdir(orig_session_dir)):
+        if not ENGINE_DB_FILENAME_RE.fullmatch(entry):
+            continue
+        src = os.path.join(orig_session_dir, entry)
+        if not os.path.isfile(src):
+            continue
+        dst = os.path.join(new_session_dir, entry)
+        if backup_session_db(src, dst):
+            copied.append(dst)
+    return copied
+
+
+def _remove_session_engine_dbs(session_dir: str) -> int:
+    """Supprime toutes les bases engine-*.db (et WAL/SHM) présentes dans session_dir."""
+    if not os.path.isdir(session_dir):
+        return 0
+    removed = 0
+    for entry in sorted(os.listdir(session_dir)):
+        if not ENGINE_DB_FILENAME_RE.fullmatch(entry):
+            continue
+        base_path = os.path.join(session_dir, entry)
+        if os.path.exists(base_path):
+            removed += 1
+        for suffix in ("", "-wal", "-shm"):
+            p = base_path + suffix
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+    return removed
+
+
+def _prune_cloned_engine_dbs_to_survivors(
+    session_conn: sqlite3.Connection,
+    engine_db_paths: List[str],
+) -> None:
+    """Élague les tables de continuité des engine-*.db clonées selon les survivants de session.db."""
+    if not engine_db_paths:
+        return
+    tbls = {
+        r[0]
+        for r in session_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+    kept_msgs: Set[str] = set()
+    if "message_shadows" in tbls:
+        kept_msgs = {
+            str(r[0])
+            for r in session_conn.execute("SELECT message_id FROM message_shadows").fetchall()
+            if r[0] is not None
+        }
+    calls_tbl = _calls_table(session_conn.cursor())
+    kept_calls: Set[str] = set()
+    if calls_tbl:
+        kept_calls = {
+            str(r[0])
+            for r in session_conn.execute(f"SELECT call_id FROM {calls_tbl}").fetchall()
+            if r[0] is not None
+        }
+    kept_threads: Set[Tuple[str, int]] = set()
+    if "cognitive_threads" in tbls:
+        kept_threads = {
+            (str(r[0]), int(r[1]))
+            for r in session_conn.execute("SELECT sub_sid, step_index FROM cognitive_threads").fetchall()
+        }
+    if "side_chat_threads" in tbls:
+        kept_threads |= {
+            (str(r[0]), int(r[1]))
+            for r in session_conn.execute("SELECT side_id, step_index FROM side_chat_threads").fetchall()
+        }
+
+    for edb_path in engine_db_paths:
+        if not os.path.isfile(edb_path):
+            continue
+        with closing(open_db(edb_path, require_version=False, timeout=10.0)) as econn:
+            econn.isolation_level = None
+            econn.execute("BEGIN IMMEDIATE")
+            try:
+                etbls = {
+                    r[0]
+                    for r in econn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+                if "turn_continuity" in etbls:
+                    dead_m = [
+                        r[0]
+                        for r in econn.execute("SELECT message_id FROM turn_continuity").fetchall()
+                        if r[0] is None or str(r[0]) not in kept_msgs
+                    ]
+                    if dead_m:
+                        econn.executemany(
+                            "DELETE FROM turn_continuity WHERE message_id = ?",
+                            [(m,) for m in dead_m],
+                        )
+                if "call_continuity" in etbls:
+                    dead_c = [
+                        r[0]
+                        for r in econn.execute("SELECT call_id, message_id FROM call_continuity").fetchall()
+                        if (r[0] is None or str(r[0]) not in kept_calls)
+                        and (not r[1] or str(r[1]) not in kept_msgs)
+                    ]
+                    if dead_c:
+                        econn.executemany(
+                            "DELETE FROM call_continuity WHERE call_id = ?",
+                            [(c,) for c in dead_c],
+                        )
+                if "thread_continuity" in etbls:
+                    dead_t = [
+                        (r[0], r[1])
+                        for r in econn.execute("SELECT sub_sid, step_index FROM thread_continuity").fetchall()
+                        if (str(r[0]), int(r[1])) not in kept_threads
+                    ]
+                    if dead_t:
+                        econn.executemany(
+                            "DELETE FROM thread_continuity WHERE sub_sid = ? AND step_index = ?",
+                            dead_t,
+                        )
+                econn.execute("COMMIT")
+            except Exception:
+                try:
+                    econn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
 
 
 def backup_session_db(orig_db: str, new_db: str) -> bool:
@@ -123,11 +269,22 @@ def reassign_session_ids(cur: sqlite3.Cursor, orig_cid: str, new_cid: str) -> No
     except Exception:
         pass
 
-    for tbl, col in (
-        ("message_shadows", "full_parts_json"),
-        ("call_bridge", "args_json"),
-        ("cognitive_threads", "content_json"),
-    ):
+    calls_tbl = _calls_table(cur)
+    rewrite_targets: List[Tuple[str, str]] = [("message_shadows", "full_parts_json")]
+    if calls_tbl:
+        rewrite_targets.append((calls_tbl, "args_json"))
+    rewrite_targets.append(("cognitive_threads", "content_json"))
+    rewrite_targets.append(("side_chat_threads", "content_json"))
+    try:
+        cur.execute(
+            "UPDATE echo_settings SET value = REPLACE(value, ?, ?) "
+            "WHERE key LIKE 'side_meta:%' AND value LIKE ?",
+            (orig_id_marker, new_id_marker, f"%{orig_id_marker}%"),
+        )
+    except Exception:
+        pass
+
+    for tbl, col in rewrite_targets:
         try:
             cur.execute(
                 f"UPDATE {tbl} SET {col} = REPLACE({col}, ?, ?) WHERE {col} LIKE ?",
@@ -146,11 +303,7 @@ def reassign_session_ids(cur: sqlite3.Cursor, orig_cid: str, new_cid: str) -> No
             )
         except Exception:
             pass
-        for tbl, col in (
-            ("message_shadows", "full_parts_json"),
-            ("call_bridge", "args_json"),
-            ("cognitive_threads", "content_json"),
-        ):
+        for tbl, col in rewrite_targets:
             try:
                 cur.execute(
                     f"UPDATE {tbl} SET {col} = REPLACE({col}, ?, ?) WHERE {col} LIKE ?",
@@ -250,12 +403,12 @@ def _prune_transient_browserviews_on_clone(
 
 def purge_conversational_state(cur: sqlite3.Cursor) -> None:
     """Purge l'état conversationnel d'une session migrée en préservant les ressources (Codex, Plans, Fichiers, N8N)."""
-    for tbl in (
-        "message_shadows",
-        "rag_index_state",
-        "call_bridge",
-        "cognitive_threads",
-    ):
+    calls_tbl = _calls_table(cur)
+    tables_to_purge = ["message_shadows", "rag_index_state"]
+    if calls_tbl:
+        tables_to_purge.append(calls_tbl)
+    tables_to_purge.extend(["cognitive_threads", "side_chat_threads"])
+    for tbl in tables_to_purge:
         try:
             cur.execute(f"DELETE FROM {tbl}")
         except Exception:
@@ -274,7 +427,7 @@ def purge_conversational_state(cur: sqlite3.Cursor) -> None:
             "'context_stats', 'previous_context_stats', 'last_model_id', "
             "'last_active_model', 'turn_origin_model', 'turn_thinking_boost', 'compaction_state', "
             "'context_checkpoint', 'wm_state', 'standalone_tasks') "
-            "OR key LIKE 'aec_tier_%' OR key LIKE 'cascade_%'"
+            "OR key LIKE 'aec_tier_%' OR key LIKE 'cascade_%' OR key LIKE 'side_meta:%'"
         )
     except Exception:
         pass
@@ -352,7 +505,8 @@ def prune_forked_history(
     if target_shadow and target_shadow["updated_at"]:
         cutoff_candidates.append(int(target_shadow["updated_at"]))
 
-    if not is_user_only_fork:
+    calls_tbl = _calls_table(cur)
+    if not is_user_only_fork and calls_tbl:
         target_call_ids: Set[str] = (
             _extract_call_ids_from_json(target_shadow["full_parts_json"])
             if (target_shadow and target_shadow["full_parts_json"])
@@ -361,12 +515,12 @@ def prune_forked_history(
         if target_call_ids:
             ph_cb = ",".join("?" for _ in target_call_ids)
             cur.execute(
-                f"SELECT MAX(timestamp) as max_cb FROM call_bridge WHERE message_id = ? OR call_id IN ({ph_cb})",
+                f"SELECT MAX(timestamp) as max_cb FROM {calls_tbl} WHERE message_id = ? OR call_id IN ({ph_cb})",
                 (forked_msg_id, *tuple(target_call_ids)),
             )
         else:
             cur.execute(
-                "SELECT MAX(timestamp) as max_cb FROM call_bridge WHERE message_id = ?",
+                f"SELECT MAX(timestamp) as max_cb FROM {calls_tbl} WHERE message_id = ?",
                 (forked_msg_id,),
             )
         row_cb = cur.fetchone()
@@ -424,6 +578,15 @@ def prune_forked_history(
         kept_call_ids -= dead.call_ids
         if cutoff_ts is not None:
             cur.execute("DELETE FROM cognitive_threads WHERE updated_at > ?", (cutoff_ts,))
+            try:
+                cur.execute("DELETE FROM side_chat_threads WHERE updated_at > ?", (cutoff_ts,))
+                cur.execute(
+                    "DELETE FROM echo_settings WHERE key LIKE 'side_meta:%' AND updated_at > ? "
+                    "AND substr(key, 11) NOT IN (SELECT DISTINCT side_id FROM side_chat_threads)",
+                    (cutoff_ts,),
+                )
+            except Exception:
+                pass
             if effective_live:
                 ph_m = ",".join("?" for _ in effective_live)
                 cur.execute(
@@ -433,14 +596,15 @@ def prune_forked_history(
                 )
             else:
                 cur.execute("DELETE FROM echo_resources WHERE created_at > ?", (cutoff_ts,))
-            if kept_call_ids:
-                ph_k = ",".join("?" for _ in kept_call_ids)
-                cur.execute(
-                    f"DELETE FROM call_bridge WHERE timestamp > ? AND call_id NOT IN ({ph_k})",
-                    (cutoff_ts, *tuple(kept_call_ids)),
-                )
-            else:
-                cur.execute("DELETE FROM call_bridge WHERE timestamp > ?", (cutoff_ts,))
+            if calls_tbl:
+                if kept_call_ids:
+                    ph_k = ",".join("?" for _ in kept_call_ids)
+                    cur.execute(
+                        f"DELETE FROM {calls_tbl} WHERE timestamp > ? AND call_id NOT IN ({ph_k})",
+                        (cutoff_ts, *tuple(kept_call_ids)),
+                    )
+                else:
+                    cur.execute(f"DELETE FROM {calls_tbl} WHERE timestamp > ?", (cutoff_ts,))
         return cutoff_ts, True
 
     if not has_unkept_shadows:
@@ -462,6 +626,15 @@ def prune_forked_history(
 
     if cutoff_ts is not None:
         cur.execute("DELETE FROM cognitive_threads WHERE updated_at > ?", (cutoff_ts,))
+        try:
+            cur.execute("DELETE FROM side_chat_threads WHERE updated_at > ?", (cutoff_ts,))
+            cur.execute(
+                "DELETE FROM echo_settings WHERE key LIKE 'side_meta:%' AND updated_at > ? "
+                "AND substr(key, 11) NOT IN (SELECT DISTINCT side_id FROM side_chat_threads)",
+                (cutoff_ts,),
+            )
+        except Exception:
+            pass
         if ancestor_msg_ids:
             ph_m = ",".join("?" for _ in ancestor_msg_ids)
             cur.execute(
@@ -471,14 +644,15 @@ def prune_forked_history(
             )
         else:
             cur.execute("DELETE FROM echo_resources WHERE created_at > ?", (cutoff_ts,))
-        if kept_call_ids:
-            ph_k = ",".join("?" for _ in kept_call_ids)
-            cur.execute(
-                f"DELETE FROM call_bridge WHERE timestamp > ? AND call_id NOT IN ({ph_k})",
-                (cutoff_ts, *tuple(kept_call_ids)),
-            )
-        else:
-            cur.execute("DELETE FROM call_bridge WHERE timestamp > ?", (cutoff_ts,))
+        if calls_tbl:
+            if kept_call_ids:
+                ph_k = ",".join("?" for _ in kept_call_ids)
+                cur.execute(
+                    f"DELETE FROM {calls_tbl} WHERE timestamp > ? AND call_id NOT IN ({ph_k})",
+                    (cutoff_ts, *tuple(kept_call_ids)),
+                )
+            else:
+                cur.execute(f"DELETE FROM {calls_tbl} WHERE timestamp > ?", (cutoff_ts,))
 
     return cutoff_ts, True
 
@@ -905,6 +1079,10 @@ def sync_cloned_session(
     if not backup_session_db(orig_db, new_db):
         return None, False
 
+    copied_engine_dbs = backup_session_engine_dbs(
+        os.path.dirname(orig_db), os.path.dirname(new_db)
+    )
+
     cutoff_ts = None
     is_partial_fork = False
     kept_markers: Set[str] = set()
@@ -1001,6 +1179,8 @@ def sync_cloned_session(
             kept_markers, kept_wf_ids = _collect_kept_domain_markers(cur)
 
         conn.commit()
+        if copied_engine_dbs and (is_partial_fork or live_msg_ids is not None):
+            _prune_cloned_engine_dbs_to_survivors(conn, copied_engine_dbs)
 
     if progress_cb:
         progress_cb(
@@ -1063,6 +1243,7 @@ def sync_resumed_session(
     new_db = get_echo_session_path(user_id, new_cid, "db")
 
     if backup_session_db(orig_db, new_db):
+        _remove_session_engine_dbs(os.path.dirname(new_db))
         with closing(open_db(new_db, require_version=False, timeout=15.0)) as conn:
             conn.row_factory = sqlite3.Row
             cur = conn.cursor()
@@ -1078,11 +1259,13 @@ def sync_resumed_session(
                             (mid, now_ts),
                         )
             conn.commit()
-    elif initial_embedded_msg_ids:
-        logger.info(
-            f"[ECHO-SESSION-CLONE] Base source absente pour {new_cid}, "
-            "ré-indexation RAG idempotente au prochain tour."
-        )
+    else:
+        _remove_session_engine_dbs(os.path.dirname(new_db))
+        if initial_embedded_msg_ids:
+            logger.info(
+                f"[ECHO-SESSION-CLONE] Base source absente pour {new_cid}, "
+                "ré-indexation RAG idempotente au prochain tour."
+            )
 
     duplicate_session_domains(user_id, orig_cid, new_cid)
     if os.path.exists(new_db):
@@ -1141,7 +1324,7 @@ async def _qdrant_call(
     resp, last_err = None, ""
     for attempt in range(_RAG_CLONE_ATTEMPTS):
         try:
-            resp = await client.request(method, url, json=payload)
+            resp = await client.request(method, url, json=payload, timeout=30.0)
             if _qdrant_ok(resp):
                 return resp, ""
             last_err = f"HTTP {resp.status_code} : {resp.text[:200]}"
@@ -1183,101 +1366,101 @@ async def duplicate_session_rag(
     verified: Optional[int] = None
     next_offset = None
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        while True:
-            scroll_payload = {
-                "filter": {"must": must_conditions},
-                "limit": _RAG_CLONE_SCROLL_LIMIT,
-                "with_payload": True,
-                "with_vector": True,
-            }
-            if next_offset is not None:
-                scroll_payload["offset"] = next_offset
+    client = get_internal_http_client()
+    while True:
+        scroll_payload = {
+            "filter": {"must": must_conditions},
+            "limit": _RAG_CLONE_SCROLL_LIMIT,
+            "with_payload": True,
+            "with_vector": True,
+        }
+        if next_offset is not None:
+            scroll_payload["offset"] = next_offset
 
-            resp, err = await _qdrant_call(client, "POST", f"{base_url}/scroll", scroll_payload)
-            if not _qdrant_ok(resp):
-                if resp is not None and resp.status_code == 404 and scanned == 0:
-                    break  # Collection absente : aucune donnée à cloner
-                scroll_ok, last_err = False, err
-                logger.warning(
-                    f"[ECHO-SESSION-CLONE] Scroll SESSION_RAG interrompu ({orig_cid} -> {new_cid}) : {err}"
-                )
-                break
-
-            result = resp.json().get("result") or {}
-            points = result.get("points") or []
-            if not points:
-                break
-
-            new_points = []
-            for pt in points:
-                scanned += 1
-                vec = pt.get("vector")
-                if not vec:
-                    continue
-                payload = dict(pt.get("payload") or {})
-                if live_set:
-                    if not is_point_in_branch(payload, live_set, cutoff_ts):
-                        continue
-                elif cutoff_ts is not None:
-                    pt_ts = payload.get("timestamp")
-                    if isinstance(pt_ts, (int, float)) and int(pt_ts) > int(cutoff_ts):
-                        continue
-                payload["chat_id"] = new_cid
-                if anchor_msg_id and (
-                    payload.get("source_id") == SESSION_RAG_CONVERSATION_SOURCE_ID
-                    or payload.get("message_id")
-                ):
-                    payload["message_id"] = anchor_msg_id
-                if isinstance(payload.get("source_id"), str) and orig_marker in payload["source_id"]:
-                    payload["source_id"] = payload["source_id"].replace(orig_marker, new_marker)
-                if isinstance(payload.get("text"), str) and orig_marker in payload["text"]:
-                    payload["text"] = payload["text"].replace(orig_marker, new_marker)
-                new_points.append({
-                    "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{new_cid}_{pt.get('id')}")),
-                    "vector": vec,
-                    "payload": payload,
-                })
-
-            eligible += len(new_points)
-            # Upsert par lots réduits : requêtes plus courtes, échec circonscrit au lot
-            for i in range(0, len(new_points), _RAG_CLONE_UPSERT_BATCH):
-                batch = new_points[i:i + _RAG_CLONE_UPSERT_BATCH]
-                up_resp, up_err = await _qdrant_call(
-                    client, "PUT", f"{base_url}?wait=true", {"points": batch}
-                )
-                if _qdrant_ok(up_resp):
-                    cloned += len(batch)
-                else:
-                    failed += len(batch)
-                    last_err = up_err
-                    logger.warning(
-                        f"[ECHO-SESSION-CLONE] Upsert SESSION_RAG en échec ({len(batch)} points, "
-                        f"{orig_cid} -> {new_cid}) : {up_err}"
-                    )
-
-            next_offset = result.get("next_page_offset")
-            if next_offset is None:
-                break
-
-        # Comptage de contrôle : présence effective des points dans la session cible
-        if eligible:
-            c_resp, c_err = await _qdrant_call(
-                client,
-                "POST",
-                f"{base_url}/count",
-                {
-                    "exact": True,
-                    "filter": {"must": [
-                        {"key": "user_id", "match": {"value": user_id}},
-                        {"key": "chat_id", "match": {"value": new_cid}},
-                    ]},
-                },
+        resp, err = await _qdrant_call(client, "POST", f"{base_url}/scroll", scroll_payload)
+        if not _qdrant_ok(resp):
+            if resp is not None and resp.status_code == 404 and scanned == 0:
+                break  # Collection absente : aucune donnée à cloner
+            scroll_ok, last_err = False, err
+            logger.warning(
+                f"[ECHO-SESSION-CLONE] Scroll SESSION_RAG interrompu ({orig_cid} -> {new_cid}) : {err}"
             )
-            if _qdrant_ok(c_resp):
-                verified = int((c_resp.json().get("result") or {}).get("count") or 0)
-            elif not last_err:
-                last_err = f"Comptage de contrôle indisponible : {c_err}"
+            break
+
+        result = resp.json().get("result") or {}
+        points = result.get("points") or []
+        if not points:
+            break
+
+        new_points = []
+        for pt in points:
+            scanned += 1
+            vec = pt.get("vector")
+            if not vec:
+                continue
+            payload = dict(pt.get("payload") or {})
+            if live_set:
+                if not is_point_in_branch(payload, live_set, cutoff_ts):
+                    continue
+            elif cutoff_ts is not None:
+                pt_ts = payload.get("timestamp")
+                if isinstance(pt_ts, (int, float)) and int(pt_ts) > int(cutoff_ts):
+                    continue
+            payload["chat_id"] = new_cid
+            if anchor_msg_id and (
+                payload.get("source_id") == SESSION_RAG_CONVERSATION_SOURCE_ID
+                or payload.get("message_id")
+            ):
+                payload["message_id"] = anchor_msg_id
+            if isinstance(payload.get("source_id"), str) and orig_marker in payload["source_id"]:
+                payload["source_id"] = payload["source_id"].replace(orig_marker, new_marker)
+            if isinstance(payload.get("text"), str) and orig_marker in payload["text"]:
+                payload["text"] = payload["text"].replace(orig_marker, new_marker)
+            new_points.append({
+                "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{new_cid}_{pt.get('id')}")),
+                "vector": vec,
+                "payload": payload,
+            })
+
+        eligible += len(new_points)
+        # Upsert par lots réduits : requêtes plus courtes, échec circonscrit au lot
+        for i in range(0, len(new_points), _RAG_CLONE_UPSERT_BATCH):
+            batch = new_points[i:i + _RAG_CLONE_UPSERT_BATCH]
+            up_resp, up_err = await _qdrant_call(
+                client, "PUT", f"{base_url}?wait=true", {"points": batch}
+            )
+            if _qdrant_ok(up_resp):
+                cloned += len(batch)
+            else:
+                failed += len(batch)
+                last_err = up_err
+                logger.warning(
+                    f"[ECHO-SESSION-CLONE] Upsert SESSION_RAG en échec ({len(batch)} points, "
+                    f"{orig_cid} -> {new_cid}) : {up_err}"
+                )
+
+        next_offset = result.get("next_page_offset")
+        if next_offset is None:
+            break
+
+    # Comptage de contrôle : présence effective des points dans la session cible
+    if eligible:
+        c_resp, c_err = await _qdrant_call(
+            client,
+            "POST",
+            f"{base_url}/count",
+            {
+                "exact": True,
+                "filter": {"must": [
+                    {"key": "user_id", "match": {"value": user_id}},
+                    {"key": "chat_id", "match": {"value": new_cid}},
+                ]},
+            },
+        )
+        if _qdrant_ok(c_resp):
+            verified = int((c_resp.json().get("result") or {}).get("count") or 0)
+        elif not last_err:
+            last_err = f"Comptage de contrôle indisponible : {c_err}"
 
     complete = scroll_ok and failed == 0 and (
         eligible == 0 or (verified is not None and verified >= eligible)

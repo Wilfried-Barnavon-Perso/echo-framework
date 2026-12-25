@@ -3,16 +3,16 @@
 """
 title: ECHO Session RAG Conversation Filter
 author: ECHO Framework
-version: 6.43.14.1
+version: 6.51.3.1
 description: Composant système interne : ECHO Session RAG Conversation Filter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.43.14.1: Remontée top-level des imports re et datetime.
 # 6.35.1.1: Suppression de la Valve ENABLE_CONVERSATION_RAG et passage de priority en json_schema_extra={"hidden": True}.
 # 6.7.5.1: Extraction None-safe de msg["content"] et p["text"] dans outlet.
 # 5.239.13.1: Marquage rag_index_state différé au succès effectif de l'upsert Qdrant (_on_rag_indexed) et garde anti-double indexation _RAG_INFLIGHT.
-# 5.235.5.1: Clôture d'un tour de parole conditionnée à la présence d'au moins un message assistant lors de messages user consécutifs.
 
 from typing import Optional, Any
 from pydantic import BaseModel, Field
@@ -25,7 +25,7 @@ import re
 # Importations ECHO Standard
 import sys
 sys.path.append("/app/backend/echo_libs")
-from echo_gemini_client import EchoGeminiClient
+import echo_rag
 from echo_state_manager import EchoStateManager
 from echo_constants import SESSION_RAG_CONVERSATION_SOURCE_ID
 
@@ -161,7 +161,7 @@ class Filter:
                 continue
             formatted_text = self._format_messages(turn)
             task = asyncio.create_task(
-                EchoGeminiClient.index_text_in_ephemeral_rag(
+                echo_rag.index_text_in_ephemeral_rag(
                     distillate=formatted_text,
                     source_id=SESSION_RAG_CONVERSATION_SOURCE_ID,
                     uid=user_id,

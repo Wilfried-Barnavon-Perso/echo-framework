@@ -3,43 +3,29 @@
 """
 title: ECHO Visual Engine
 author: Wilfried BARNAVON
-version: 6.38.1.1
+version: 6.63.3.1
 description: Composant système interne : ECHO Visual Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
-# 6.37.0.1: Internationalisation i18n (echo_i18n) des statuts, viewers HTML EchoUI et libellés galerie.
-# 6.33.1.1: Migration de _run_visual_critic et generate_rich_visualization (génération, réparation JSON, critique) vers ECHO_THINKING_TOOL_SPECIALIST.
-# 6.31.0.1: Normalisation wrap_tool_output et error_code sur generate_rich_visualization et generate_image.
-# 6.24.1.1: Gardes headless_forbidden, missing_chat_id et invalid_arguments normalisées via wrap_tool_output dans close_image_session.
-# MOTEURS INTÉGRÉS ET DATAFLOWS :
-# - mermaid (v11) : Syntaxe Mermaid pure
-# - echarts (v5) : JSON ECharts strict
-# - markmap (v0.17) : Markdown hiérarchique
-# - leaflet (v1.9) : JSON {"center": [lat,lng], "zoom": int, "markers": [{"lat": float, "lng": float, "popup": "html"}]}
-# - vega (v5), cytoscape, wavedrom, timeline, aframe, etc.
+# 6.63.3.1: Prise en charge des instances dérivées multi-instances lors de la résolution du moteur visuel.
+# 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
+# 6.52.5.1: Preflight unifie resolve_binding(MODEL_HEPHAESTUS) avec arret immediat model_not_configured sur EngineRoleUnavailableError.
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
+# 6.51.0.1: Conversion PNG mémoire via _ensure_png dans _load_reference_images pour les formats raster hors IMAGE_GEN_INPUT_MIMES (refus explicite si non convertible).
 
 import asyncio
+import io
+import os
 import sys
 import re
 import uuid
 import base64
 import unicodedata
 import pybase64
-import orjson as json
+import orjson
 from typing import Optional, Any, Tuple, Union, Literal, List, Dict
 from pydantic import BaseModel, Field
-
-class LeafletMarker(BaseModel):
-    lat: float
-    lng: float
-    popup: Optional[str] = None
-
-class LeafletSchema(BaseModel):
-    center: Tuple[float, float]
-    zoom: int
-    markers: List[LeafletMarker] = []
 from fastapi.responses import HTMLResponse
 
 # Importations ECHO Standard
@@ -48,7 +34,8 @@ import echo_i18n
 from echo_events import EchoEvents
 from echo_core import echo_tool, wrap_tool_output, split_thought_process
 from echo_protocol import VisualCriticOutput
-from echo_gemini_client import EchoGeminiClient
+from engines import EchoEngineRouter, EngineRoleUnavailableError, dispatch_engine_call, dispatch_tool_cascade
+from engines.specs import LANE_INTERACTIVE
 from echo_http import load_image_as_base64
 from echo_browser_lib import render_ephemeral_html
 from echo_ui import EchoUI
@@ -69,10 +56,15 @@ from echo_constants import (
     FILE_INGESTION_STATUS,
     GEN_IMG_MAX_TRIES,
     GEN_SCHEMA_MAX_TRIES,
-    IMAGE_GEN_VALID_RATIOS,
+    IMAGE_GEN_BACKGROUNDS,
+    IMAGE_GEN_CALL_TIMEOUT_SEC,
+    IMAGE_GEN_INPUT_MIMES,
     IMAGE_GEN_MAX_INPUT_IMAGES,
+    IMAGE_GEN_MAX_STEM_LEN,
+    IMAGE_GEN_SIZES,
+    IMAGE_GEN_VALID_RATIOS,
     MODEL_APOLLO,
-    MODEL_IMAGE_GEN,
+    MODEL_HEPHAESTUS,
     get_generation_config,
 )
 from echo_prompts import (
@@ -83,6 +75,8 @@ from echo_prompts import (
     SYS_VISUAL_IMAGE_CRITIC,
 )
 
+
+ECHO_TOOL_PACK = "visual"
 
 
 class Tools:
@@ -97,19 +91,36 @@ class Tools:
   def _extract_fenced_block(text: str) -> Tuple[str, str]:
     """Extrait (fence_lang, payload) depuis un bloc Markdown ```lang ... ``` avec fallback texte brut."""
     clean = (text or "").strip()
+    full_match = re.match(r"^```([a-zA-Z0-9_-]+)?[ \t]*\r?\n([\s\S]*)\r?\n```[ \t]*$", clean)
+    if full_match:
+      return (full_match.group(1) or "").strip().lower(), full_match.group(2).strip()
     match = re.search(r"```([a-zA-Z0-9_-]+)?[ \t]*\r?\n([\s\S]*?)```", clean)
     if match:
       return (match.group(1) or "").strip().lower(), match.group(2).strip()
     return "", clean
 
   @staticmethod
-  def _sanitize_image_short_name(short_name: str, fallback_prompt: str, max_stem: int = 10) -> str:
-    """Normalise un nom d'image en snake_case ASCII strict (<= max_stem caractères hors extension)."""
-    raw = (short_name or "").strip() or (fallback_prompt or "").strip()
-    ascii_str = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii").lower()
+  def _sanitize_image_stem(raw: str, max_stem: int = IMAGE_GEN_MAX_STEM_LEN) -> str:
+    """Normalise un radical de fichier en snake_case ASCII (extension éventuelle retirée) ; '' si < 3 car."""
+    base = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", (raw or "").strip())
+    ascii_str = unicodedata.normalize("NFKD", base).encode("ascii", "ignore").decode("ascii").lower()
     slug = re.sub(r"[^a-z0-9]+", "_", ascii_str).strip("_")
     slug = re.sub(r"_+", "_", slug)[:max_stem].strip("_")
-    return slug if len(slug) >= 3 else "image_gen"
+    return slug if len(slug) >= 3 else ""
+
+  @staticmethod
+  def _ensure_png(raw_bytes: bytes, mime: str) -> Tuple[bytes, str]:
+    """Convertit en mémoire toute image non-PNG en PNG (Pillow) ; repli sur l'original en cas d'échec."""
+    if (mime or "").lower() == "image/png":
+      return raw_bytes, "image/png"
+    try:
+      from PIL import Image
+      with Image.open(io.BytesIO(raw_bytes)) as im:
+        out = io.BytesIO()
+        im.save(out, format="PNG")
+        return out.getvalue(), "image/png"
+    except Exception:
+      return raw_bytes, mime or "image/png"
 
   async def _run_visual_critic(
     self,
@@ -144,9 +155,8 @@ class Tools:
     analysis = "Rendu conforme."
     defects: List[str] = []
     correction_prompt = ""
-    short_name = ""
     try:
-      critic_data, _, _ = await EchoGeminiClient.call_cascade(
+      critic_data, _, _ = await dispatch_tool_cascade(
           target_model_key=MODEL_APOLLO,
           payload=critic_payload,
           user_id=user_id,
@@ -166,7 +176,6 @@ class Tools:
         analysis = c_parsed.analysis.strip() or "Évaluation effectuée."
         defects = [str(d) for d in c_parsed.defects if d]
         correction_prompt = c_parsed.correction_prompt.strip()
-        short_name = c_parsed.short_name.strip()
     except Exception:
       verdict = "APPROVED"
     return {
@@ -175,22 +184,21 @@ class Tools:
         "analysis": analysis,
         "defects": defects,
         "correction_prompt": correction_prompt,
-        "short_name": short_name,
     }
 
-  @echo_tool
+  @echo_tool(on_demand=True)
   async def generate_rich_visualization(
     self,
     intention: str,
     donnees_contextuelles: str,
     # [MAINTENANCE_AI] Avertissement: Toujours mettre à jour ce Literal lors de l'ajout/suppression d'un moteur de rendu.
-    moteur: Optional[Literal["markmap", "mermaid", "sketch", "echarts", "vega", "timeline", "bpmn", "gantt", "aframe", "svg", "cytoscape", "wavedrom", "chem", "science", "bio", "astro", "leaflet"]] = None,
+    moteur: Optional[Literal["html", "echarts", "science", "mermaid", "markmap", "bio", "chem", "svg"]] = None,
     __user__: dict = {},
     __metadata__: dict = {},
     __event_emitter__: Any = None,
     __event_call__: Any = None
   ) -> Union[dict, Tuple[HTMLResponse, dict]]:
-    """Génère une visualisation interactive (mermaid, markmap, echarts 2D/3D-GL, vega, science=Plotly 2D/3D, bio=3Dmol PDB/CID, chem=SMILES 2D, aframe=3D WebXR, cytoscape, leaflet, timeline, gantt, bpmn, wavedrom, astro, sketch, svg ; laisser moteur=None en cas de doute)."""
+    """Génère une visualisation interactive (HTML/CSS/JS, ECharts, Plotly, Mermaid, Markmap, 3Dmol, SMILES ou SVG ; `moteur=None` par défaut)."""
     events = EchoEvents(__event_emitter__, __event_call__)
     user_id = __user__.get("id", "system") if __user__ else "system"
     chat_id = __metadata__.get("chat_id") if __metadata__ else None
@@ -213,30 +221,45 @@ class Tools:
 
     await events.status(echo_i18n.t("echo.tool.visual.orchestrating", lang, engine=moteur or "Auto"))
 
-    moteurs_json = ["echarts", "vega", "timeline", "cytoscape", "wavedrom", "science", "astro", "leaflet"]
-    all_engines = [
-        "bio", "svg", "chem", "science", "astro", "aframe", "cytoscape",
-        "wavedrom", "timeline", "bpmn", "echarts", "vega", "markmap",
-        "gantt", "sketch", "leaflet", "mermaid",
-    ]
+    moteurs_json = ["echarts", "science"]
+    all_engines = ["html", "bio", "svg", "chem", "science", "echarts", "markmap", "mermaid"]
 
     contents: List[Dict[str, Any]] = [
         {"role": "user", "parts": [{"text": f"INTENTION : {intention}\nDONNÉES : {donnees_contextuelles}"}]}
     ]
     candidates_history: List[Dict[str, Any]] = []
+    locked_first_engine: Optional[str] = None
+    no_fallback_engines = {"bio", "chem"}
 
     try:
       for try_idx in range(1, GEN_SCHEMA_MAX_TRIES + 1):
-        if moteur and try_idx == 1:
-          directive_moteur = f"Le Modèle DOIT impérativement utiliser le moteur : '{moteur}'."
-        elif moteur and try_idx > 1:
+        if try_idx == 1:
+          if moteur:
+            directive_moteur = f"Le Modèle DOIT impérativement utiliser le moteur : '{moteur}'."
+          else:
+            directive_moteur = "Le Modèle DOIT choisir le moteur le plus adapté."
+        elif try_idx == 2:
+          target_eng = moteur or locked_first_engine
           directive_moteur = (
-              f"Le moteur initialement demandé était '{moteur}', mais l'essai précédent ayant échoué, "
-              f"Le Modèle PEUT conserver '{moteur}' en corrigeant le code OU basculer vers un moteur plus adapté "
-              "de la taxonomie en l'indiquant explicitement sur la balise d'ouverture (```<moteur>)."
+              f"L'essai précédent sur le moteur '{target_eng}' a échoué. "
+              f"Le Modèle DOIT IMPÉRATIVEMENT conserver le moteur '{target_eng}' "
+              "et corriger le code/payload sans changer de moteur."
           )
         else:
-          directive_moteur = "Le Modèle DOIT choisir le moteur le plus adapté."
+          target_eng = moteur or locked_first_engine
+          if target_eng in no_fallback_engines:
+            directive_moteur = (
+                f"Les essais précédents sur le moteur '{target_eng}' ont échoué. "
+                f"Le Modèle DOIT IMPÉRATIVEMENT conserver le moteur '{target_eng}' "
+                "(véracité scientifique PRAF) et corriger le payload sans changer de moteur."
+            )
+          else:
+            directive_moteur = (
+                f"Les essais précédents sur le moteur '{target_eng}' ont échoué. "
+                f"Le Modèle PEUT conserver '{target_eng}' en corrigeant le code OU basculer "
+                "vers un moteur alternatif plus robuste (ex: 'html' ou 'svg') en l'indiquant "
+                "explicitement sur la balise d'ouverture (```<moteur>)."
+            )
         system_prompt = SYS_VISUAL_GENERATE.format(directive_moteur=directive_moteur)
 
         await events.status(
@@ -248,7 +271,7 @@ class Tools:
                 max_tries=GEN_SCHEMA_MAX_TRIES,
             )
         )
-        data, _, _ = await EchoGeminiClient.call_cascade(
+        data, _, _ = await dispatch_tool_cascade(
             target_model_key=MODEL_APOLLO,
             payload={
                 "contents": contents,
@@ -289,23 +312,30 @@ class Tools:
               status={"status": "error", "error_code": "empty_response"},
           )
 
-        final_moteur = fence_lang if (try_idx > 1 and fence_lang in all_engines) else moteur
-        if not final_moteur:
-          if fence_lang in all_engines:
+        if try_idx == 1:
+          final_moteur = moteur
+          if not final_moteur and fence_lang in all_engines:
             final_moteur = fence_lang
-        if not final_moteur:
-          for m in all_engines:
-            if m in clean_response.lower()[:300]:
-              final_moteur = m
-              break
-        final_moteur = final_moteur or "mermaid"
+          if not final_moteur:
+            for m in all_engines:
+              if m in clean_response.lower()[:300]:
+                final_moteur = m
+                break
+          final_moteur = final_moteur or "mermaid"
+          locked_first_engine = final_moteur
+        elif try_idx == 2:
+          final_moteur = moteur or locked_first_engine or (fence_lang if fence_lang in all_engines else "mermaid")
+        else:
+          target_eng = moteur or locked_first_engine
+          if target_eng in no_fallback_engines:
+            final_moteur = target_eng
+          else:
+            final_moteur = fence_lang if fence_lang in all_engines else (target_eng or "mermaid")
 
         # Validation JSON rapide (moteurs de données)
         if final_moteur in moteurs_json:
           try:
-            parsed_json = json.loads(payload)
-            if final_moteur == "leaflet":
-              LeafletSchema(**parsed_json)
+            orjson.loads(payload)
           except Exception as e:
             await events.status(echo_i18n.t("echo.tool.visual.syntax_feedback", lang, engine=final_moteur))
             repair_prompt = (
@@ -319,7 +349,7 @@ class Tools:
                 f"{payload}\n"
                 "</invalid_payload>"
             )
-            payload_fixed_data, _, _ = await EchoGeminiClient.call_cascade(
+            payload_fixed_data, _, _ = await dispatch_tool_cascade(
                 target_model_key=MODEL_APOLLO,
                 payload={
                     "contents": [{"role": "user", "parts": [{"text": repair_prompt}]}],
@@ -332,7 +362,7 @@ class Tools:
                 timeout=30,
                 chat_id=chat_id,
                 include_thoughts=False,
-                response_schema=LeafletSchema if final_moteur == "leaflet" else None,
+                response_schema=None,
                 lang=lang,
             )
             if payload_fixed_data:
@@ -344,9 +374,7 @@ class Tools:
                 fixed_text, _ = split_thought_process(fixed_text)
                 _, payload = self._extract_fenced_block(fixed_text)
             try:
-              parsed_json = json.loads(payload)
-              if final_moteur == "leaflet":
-                LeafletSchema(**parsed_json)
+              orjson.loads(payload)
             except Exception as repair_err:
               if try_idx < GEN_SCHEMA_MAX_TRIES:
                 contents.append({"role": "model", "parts": [{"text": f"```{final_moteur}\n{payload}\n```"}]})
@@ -469,10 +497,48 @@ class Tools:
       )
       await events.status(echo_i18n.t("echo.tool.visual.deploying_ui", lang), done=True)
 
+      if best_cand["verdict"] != "APPROVED" and best_cand["score"] <= 3:
+        return wrap_tool_output(
+            text=(
+                f"❌ Échec du rendu visuel `{best_cand['moteur']}` après {GEN_SCHEMA_MAX_TRIES} essais "
+                f"(score {best_cand['score']}/10 : {best_cand['analysis']})."
+            ),
+            status={
+                "status": "error",
+                "error_code": "visual_quality_rejected",
+                "moteur": best_cand["moteur"],
+                "intention": intention,
+                "try_idx": best_cand["try_idx"],
+                "score": best_cand["score"],
+                "verdict": best_cand["verdict"],
+                "defects": best_cand.get("defects", []),
+            },
+        )
+
       response = HTMLResponse(
           content=best_cand["html"],
           headers={"Content-Disposition": "inline"},
       )
+      if best_cand["verdict"] != "APPROVED" and 4 <= best_cand["score"] < 6:
+        context = {
+            "status": "warning",
+            "message": (
+                f"⚠️ Visualisation {best_cand['moteur']} rendue avec réserves "
+                f"(essai {best_cand['try_idx']}/{GEN_SCHEMA_MAX_TRIES}, score {best_cand['score']}/10 : {best_cand['analysis']}). "
+                "Le rendu interactif est affiché dans l'Iframe ; NE PAS reproduire ce schéma, diagramme ou code en Markdown dans ta réponse."
+            ),
+            "moteur": best_cand["moteur"],
+            "intention": intention,
+            "try_idx": best_cand["try_idx"],
+            "score": best_cand["score"],
+            "verdict": best_cand["verdict"],
+            "defects": best_cand.get("defects", []),
+        }
+        return response, wrap_tool_output(
+            text=context["message"],
+            status=context,
+        )
+
       context = {
           "status": "success",
           "message": (
@@ -547,19 +613,35 @@ class Tools:
             f"❌ Impossible de charger l'image de référence `{target}` ({idx}/{total}) : "
             f"{loaded_in.get('error')}"
         )
+      ref_mime = (loaded_in.get("mime") or "").lower()
+      ref_b64 = loaded_in["b64"]
+      if ref_mime not in IMAGE_GEN_INPUT_MIMES:
+        # Format non accepté par MODEL_IMAGE_GEN (ex: GIF, BMP, AVIF) : conversion PNG en mémoire
+        conv_bytes, conv_mime = self._ensure_png(loaded_in.get("raw_bytes") or pybase64.b64decode(ref_b64), ref_mime)
+        if conv_mime != "image/png":
+          return [], [], (
+              f"❌ Format d'image de référence `{ref_mime or 'inconnu'}` non supporté et non convertible en PNG "
+              f"pour `{target}` ({idx}/{total})."
+          )
+        ref_mime = conv_mime
+        ref_b64 = pybase64.b64encode(conv_bytes).decode("ascii")
       user_parts.append({
           "inlineData": {
-              "mimeType": loaded_in["mime"],
-              "data": loaded_in["b64"],
+              "mimeType": ref_mime,
+              "data": ref_b64,
           }
       })
     return user_parts, targets, None
 
-  @echo_tool
+  @echo_tool(on_demand=True)
   async def generate_image(
     self,
     prompt: str,
-    aspect_ratio: Literal["1:1", "3:4", "4:3", "9:16", "16:9"] = "1:1",
+    filename_no_ext: str,
+    aspect_ratio: Literal["1:1", "3:4", "4:3", "9:16", "16:9", "3:2", "2:3", "5:4", "4:5", "21:9", "4:1", "1:4", "8:1", "1:8"] = "1:1",
+    image_size: Literal["1K", "2K", "4K", "8K"] = "1K",
+    background: Literal["auto", "opaque", "transparent"] = "auto",
+    review: bool = False,
     input_images: Optional[List[str]] = None,
     sub_sid: Optional[str] = None,
     __user__: dict = {},
@@ -567,7 +649,7 @@ class Tools:
     __event_emitter__: Any = None,
     __event_call__: Any = None,
   ) -> Union[dict, Tuple[HTMLResponse, dict]]:
-    """Génère ou retouche une image via un sous-agent supervisé (générateur + évaluateur visuel), l'archive dans le Codex et l'affiche en Iframe."""
+    """Génère ou retouche une image (contrôle qualité optionnel via `review`), l'archive en PNG dans le Codex et l'affiche en Iframe."""
     events = EchoEvents(__event_emitter__, __event_call__)
     user_id = (__user__ or {}).get("id", "system")
     chat_id = (__metadata__ or {}).get("chat_id")
@@ -607,6 +689,25 @@ class Tools:
           status={"status": "error", "error_code": "invalid_arguments"},
       )
 
+    if image_size not in IMAGE_GEN_SIZES:
+      return wrap_tool_output(
+          text=f"❌ Résolution `{image_size}` invalide. Valeurs autorisées : {', '.join(IMAGE_GEN_SIZES)}.",
+          status={"status": "error", "error_code": "invalid_arguments"},
+      )
+
+    if background not in IMAGE_GEN_BACKGROUNDS:
+      return wrap_tool_output(
+          text=f"❌ Fond `{background}` invalide. Valeurs autorisées : {', '.join(IMAGE_GEN_BACKGROUNDS)}.",
+          status={"status": "error", "error_code": "invalid_arguments"},
+      )
+
+    requested_stem = self._sanitize_image_stem(filename_no_ext)
+    if not requested_stem:
+      return wrap_tool_output(
+          text="❌ Le paramètre `filename_no_ext` doit contenir au moins 3 caractères alphanumériques ASCII.",
+          status={"status": "error", "error_code": "invalid_arguments"},
+      )
+
     sid = sub_sid.strip() if (sub_sid and sub_sid.strip()) else f"dlg_img_{uuid.uuid4().hex[:8]}"
     if not sid.startswith("dlg_img_"):
       sid = f"dlg_img_{sid}"
@@ -621,7 +722,36 @@ class Tools:
           ),
           status={"status": "error", "error_code": "session_purged"},
       )
-    history = state_mgr.get_thread_history(sid)
+    locked_eid = existing_img_meta.get("backend_engine_id")
+    locked_bindings = (
+        {MODEL_HEPHAESTUS: {"engine_id": locked_eid.strip()}}
+        if isinstance(locked_eid, str) and locked_eid.strip()
+        else None
+    )
+    try:
+      img_engine, _, _ = EchoEngineRouter().resolve_binding(
+          user_id, MODEL_HEPHAESTUS, chat_id=chat_id, bindings_override=locked_bindings
+      )
+    except EngineRoleUnavailableError as e:
+      if locked_bindings is not None:
+        try:
+          img_engine, _, _ = EchoEngineRouter().resolve_binding(
+              user_id, MODEL_HEPHAESTUS, chat_id=chat_id
+          )
+        except EngineRoleUnavailableError as e2:
+          msg = echo_i18n.t("echo.be.engines.role_unavailable", lang, model=e2.logical_model_key, role=e2.role)
+          return wrap_tool_output(
+              text=f"❌ {msg}",
+              status={"status": "error", "error_code": "model_not_configured"},
+          )
+      else:
+        msg = echo_i18n.t("echo.be.engines.role_unavailable", lang, model=e.logical_model_key, role=e.role)
+        return wrap_tool_output(
+            text=f"❌ {msg}",
+            status={"status": "error", "error_code": "model_not_configured"},
+        )
+    img_engine_id = img_engine.spec.engine_id
+    history = state_mgr.get_thread_history(sid, engine_id=img_engine_id)
     initial_step = len(history)
 
     user_parts, loaded_targets, load_err = await self._load_reference_images(
@@ -640,14 +770,15 @@ class Tools:
 
     user_parts.append({"text": clean_prompt})
     history.append({"role": "user", "parts": user_parts})
-    state_mgr.save_thread_step(sid, chat_id, "image_gen", len(history) - 1, "user", user_parts)
+    state_mgr.save_thread_step(sid, chat_id, "image_gen", len(history) - 1, "user", user_parts, engine_id=img_engine_id)
 
     img_meta = {
         "sub_sid": sid,
         "chat_id": chat_id,
         "engine": "image_gen",
-        "role_name": f"Studio Visuel IA ({aspect_ratio})",
-        "model_key": MODEL_IMAGE_GEN,
+        "role_name": f"Studio Visuel IA ({aspect_ratio}, {image_size})",
+        "model_key": MODEL_HEPHAESTUS,
+        "backend_engine_id": img_engine_id,
         "status": "running",
     }
     save_subagent_meta(state_mgr, sid, img_meta)
@@ -663,9 +794,14 @@ class Tools:
     }
 
     existing_res = state_mgr.get_resource(sid)
-    rel_path: Optional[str] = existing_res.get("name") if existing_res else None
+    existing_rel_path: Optional[str] = existing_res.get("name") if existing_res else None
+    rel_path: Optional[str] = existing_rel_path
     last_commit_sha = ""
     last_commit_msg = ""
+
+    image_cfg = {"aspectRatio": aspect_ratio, "imageSize": image_size}
+    if background != "auto":
+      image_cfg["background"] = background.upper()
 
     try:
       for try_idx in range(1, GEN_IMG_MAX_TRIES + 1):
@@ -677,28 +813,35 @@ class Tools:
                 try_idx=try_idx,
                 max_tries=GEN_IMG_MAX_TRIES,
                 ratio=aspect_ratio,
+                size=image_size,
             )
         )
-        gen_conf = get_generation_config(MODEL_IMAGE_GEN)
-        gen_conf["imageConfig"] = {"aspectRatio": aspect_ratio}
         gen_payload = {
             "contents": history,
             "systemInstruction": {
-                "parts": [{"text": SYS_VISUAL_IMAGE_GEN.format(aspect_ratio=aspect_ratio)}]
+                "parts": [{
+                    "text": SYS_VISUAL_IMAGE_GEN.format(
+                        aspect_ratio=aspect_ratio,
+                        image_size=image_size,
+                        background=background,
+                    )
+                }]
             },
-            "generationConfig": gen_conf,
+            "generationConfig": {"imageConfig": dict(image_cfg)},
         }
 
         try:
-          gen_resp = await EchoGeminiClient.call(
-              MODEL_IMAGE_GEN,
-              gen_payload,
+          gen_resp = await dispatch_engine_call(
               user_id=user_id,
+              logical_model_key=MODEL_HEPHAESTUS,
+              payload=gen_payload,
+              gen_config_override={"imageConfig": dict(image_cfg)},
               events=events,
-              timeout=max(120, int(self.valves.GENERATOR_TIMEOUT)),
+              timeout=max(IMAGE_GEN_CALL_TIMEOUT_SEC, int(self.valves.GENERATOR_TIMEOUT)),
               chat_id=chat_id,
-              gen_config_override={"imageConfig": {"aspectRatio": aspect_ratio}},
               lang=lang,
+              lane=LANE_INTERACTIVE,
+              bindings_override=locked_bindings,
           )
         except Exception as call_err:
           if generated_candidates:
@@ -709,105 +852,112 @@ class Tools:
         if not candidates:
           if generated_candidates:
             break
-          raise RuntimeError(f"Aucune réponse retournée par {MODEL_IMAGE_GEN} à l'essai {try_idx}.")
+          raise RuntimeError(f"Aucune réponse retournée par {MODEL_HEPHAESTUS} à l'essai {try_idx}.")
 
         raw_parts = candidates[0].get("content", {}).get("parts", [])
         img_b64 = None
         img_mime = "image/png"
         gen_texts: List[str] = []
-        thought_sig = None
 
         for p in raw_parts:
-          if not thought_sig and p.get("thoughtSignature"):
-            thought_sig = p["thoughtSignature"]
+          if p.get("thought"):
+            continue
           inline = p.get("inlineData") or p.get("inline_data")
           if inline and inline.get("data") and not img_b64:
             img_b64 = inline["data"]
             img_mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
-          elif "text" in p and not p.get("thought"):
+          elif "text" in p:
             gen_texts.append(p["text"])
+
+        persist_parts = [p for p in raw_parts if not p.get("thought")] or raw_parts
 
         if not img_b64:
           if try_idx < GEN_IMG_MAX_TRIES:
-            history.append({"role": "model", "parts": raw_parts or [{"text": ""}]})
+            history.append({"role": "model", "parts": persist_parts or [{"text": ""}]})
             state_mgr.save_thread_step(
-                sid, chat_id, "image_gen", len(history) - 1, "model", raw_parts or [{"text": ""}], thought_sig
+                sid, chat_id, "image_gen", len(history) - 1, "model", persist_parts or [{"text": ""}], engine_id=img_engine_id
             )
             retry_parts = [{
                 "text": "ERREUR SYSTÈME : Aucune donnée image (inlineData) n'a été produite à l'essai précédent. Le Modèle DOIT impérativement générer et retourner une image binaire."
             }]
             history.append({"role": "user", "parts": retry_parts})
             state_mgr.save_thread_step(
-                sid, chat_id, "image_gen", len(history) - 1, "user", retry_parts
+                sid, chat_id, "image_gen", len(history) - 1, "user", retry_parts, engine_id=img_engine_id
             )
             continue
           if generated_candidates:
             break
           raise RuntimeError(
-              f"Le modèle {MODEL_IMAGE_GEN} n'a retourné aucune donnée image (inlineData) à l'essai {try_idx}."
+              f"Le modèle {MODEL_HEPHAESTUS} n'a retourné aucune donnée image (inlineData) à l'essai {try_idx}."
           )
 
-        history.append({"role": "model", "parts": raw_parts})
+        raw_bytes, img_mime = self._ensure_png(pybase64.b64decode(img_b64), img_mime)
+        img_b64 = pybase64.b64encode(raw_bytes).decode("ascii")
+
+        history.append({"role": "model", "parts": persist_parts})
         state_mgr.save_thread_step(
-            sid, chat_id, "image_gen", len(history) - 1, "model", raw_parts, thought_sig
+            sid, chat_id, "image_gen", len(history) - 1, "model", persist_parts, engine_id=img_engine_id
         )
 
-        # Contrôle qualité visuel (F'')
-        await events.status(
-            echo_i18n.t(
-                "echo.tool.visual.image_quality_control",
-                lang,
-                sid=sid,
-                try_idx=try_idx,
-                max_tries=GEN_IMG_MAX_TRIES,
-            )
-        )
-        critic_sys = SYS_VISUAL_IMAGE_CRITIC.format(
-            original_prompt=clean_prompt,
-            aspect_ratio=aspect_ratio,
-        )
-        critic_user_msg = (
-            f"Le Système DOIT évaluer la conformité de cette image (Essai {try_idx}/{GEN_IMG_MAX_TRIES}) "
-            f"par rapport à la requête : {clean_prompt}"
-        )
-        critic_eval = await self._run_visual_critic(
-            img_b64=img_b64,
-            img_mime=img_mime,
-            critic_sys=critic_sys,
-            user_prompt=critic_user_msg,
-            user_id=user_id,
-            metadata=__metadata__,
-            events=events,
-            chat_id=chat_id,
-        )
-        verdict = critic_eval["verdict"]
-        score = critic_eval["score"]
-        analysis = critic_eval["analysis"]
-        defects = critic_eval["defects"]
-        correction_prompt = critic_eval["correction_prompt"]
-        short_name = critic_eval.get("short_name", "")
+        # Contrôle qualité visuel (F'') optionnel
+        if review:
+          await events.status(
+              echo_i18n.t(
+                  "echo.tool.visual.image_quality_control",
+                  lang,
+                  sid=sid,
+                  try_idx=try_idx,
+                  max_tries=GEN_IMG_MAX_TRIES,
+              )
+          )
+          critic_sys = SYS_VISUAL_IMAGE_CRITIC.format(
+              original_prompt=clean_prompt,
+              aspect_ratio=aspect_ratio,
+              background=background,
+          )
+          critic_user_msg = (
+              f"Le Système DOIT évaluer la conformité de cette image (Essai {try_idx}/{GEN_IMG_MAX_TRIES}) "
+              f"par rapport à la requête : {clean_prompt}"
+          )
+          critic_eval = await self._run_visual_critic(
+              img_b64=img_b64,
+              img_mime=img_mime,
+              critic_sys=critic_sys,
+              user_prompt=critic_user_msg,
+              user_id=user_id,
+              metadata=__metadata__,
+              events=events,
+              chat_id=chat_id,
+          )
+          verdict = critic_eval["verdict"]
+          score = critic_eval["score"]
+          analysis = critic_eval["analysis"]
+          defects = critic_eval["defects"]
+          correction_prompt = critic_eval["correction_prompt"]
+        else:
+          verdict, score, analysis, defects, correction_prompt = "UNREVIEWED", None, "", [], ""
 
-        raw_bytes = pybase64.b64decode(img_b64)
         ext = ext_map.get(img_mime.lower(), ".png")
 
         async with get_codex_lock(user_id, chat_id):
           repo = CodexRepo(user_id, chat_id, CODEX_WORKSPACE_GENERATED)
           if not rel_path:
-            stem = self._sanitize_image_short_name(short_name, clean_prompt, max_stem=10)
+            stem = requested_stem
             candidate_name = f"{stem}{ext}"
             existing_names = {f["filename"] for f in repo.list_files()}
             if candidate_name in existing_names:
               idx_col = 2
               while True:
                 suffix = f"_{idx_col}"
-                trimmed = stem[: max(3, 10 - len(suffix))].rstrip("_")
+                trimmed = stem[: max(3, IMAGE_GEN_MAX_STEM_LEN - len(suffix))].rstrip("_")
                 candidate_name = f"{trimmed}{suffix}{ext}"
                 if candidate_name not in existing_names:
                   break
                 idx_col += 1
             rel_path = candidate_name
 
-          commit_msg = f"step {initial_step} try {try_idx}/{GEN_IMG_MAX_TRIES} ({verdict}, {score}/10)"
+          quality = f"{verdict}, {score}/10" if review else "unreviewed"
+          commit_msg = f"step {initial_step} try {try_idx}/{GEN_IMG_MAX_TRIES} ({quality})"
           commit_sha = await asyncio.to_thread(
               repo.commit_file,
               rel_path,
@@ -837,7 +987,7 @@ class Tools:
             "commit_sha": commit_sha,
         })
 
-        if verdict == "APPROVED":
+        if not review or verdict == "APPROVED":
           break
 
         if try_idx < GEN_IMG_MAX_TRIES:
@@ -848,11 +998,11 @@ class Tools:
           corr_parts = [{"text": corr_msg}]
           history.append({"role": "user", "parts": corr_parts})
           state_mgr.save_thread_step(
-              sid, chat_id, "image_gen", len(history) - 1, "user", corr_parts
+              sid, chat_id, "image_gen", len(history) - 1, "user", corr_parts, engine_id=img_engine_id
           )
 
       # Sélection des images à transférer
-      if generated_candidates[-1]["verdict"] == "APPROVED":
+      if not review or generated_candidates[-1]["verdict"] == "APPROVED":
         retained = [generated_candidates[-1]]
         retained[0]["best"] = True
         exhausted = False
@@ -887,10 +1037,10 @@ class Tools:
           resource_type="generated",
           status=FILE_INGESTION_STATUS["PUT_IN_CONTEXT"],
           mime=primary["mime"],
-          summary=f"Image générée ({aspect_ratio}) — {clean_prompt[:100]}",
+          summary=f"Image générée ({aspect_ratio}, {image_size}) — {clean_prompt[:100]}",
           storage_path=format_codex_storage_path(rel_path, CODEX_WORKSPACE_GENERATED),
           git_tracked=True,
-          author_model=MODEL_IMAGE_GEN,
+          author_model=MODEL_HEPHAESTUS,
           language="image",
           lines=(len(primary["raw_bytes"]) + 15) // 16,
           last_commit=(last_commit_sha or "")[:12],
@@ -910,7 +1060,11 @@ class Tools:
         gallery_items.append({
             "img_url": asset_uri,
             "filename": c["filename"],
-            "label": echo_i18n.t("echo.tool.visual.gallery_try_label", lang, try_idx=c["try_idx"], score=c["score"]),
+            "label": (
+                echo_i18n.t("echo.tool.visual.gallery_try_label", lang, try_idx=c["try_idx"], score=c["score"])
+                if review
+                else c["filename"]
+            ),
             "best": bool(c.get("best")),
             "analysis": c.get("analysis", ""),
         })
@@ -937,7 +1091,13 @@ class Tools:
         sources_list = ", ".join(f"`{t}`" for t in loaded_targets)
         sources_line = f"- **Images sources (références / fusion) :** {sources_list}\n"
 
-      if exhausted:
+      name_notice = ""
+      if existing_rel_path and requested_stem != os.path.splitext(existing_rel_path)[0]:
+        name_notice = f"- **Nom imposé ignoré :** session existante figée sur `{existing_rel_path}`.\n"
+
+      if not review:
+        status_line = f"GÉNÉRÉE SANS CONTRÔLE QUALITÉ AUTOMATIQUE (review=False, essai {primary['try_idx']})."
+      elif exhausted:
         status_line = (
             f"PLAFOND D'ESSAIS ATTEINT ({GEN_IMG_MAX_TRIES}/{GEN_IMG_MAX_TRIES}) — "
             f"Les {len(retained)} essais ont été versionnés dans `{rel_path}` (meilleure évaluation : "
@@ -949,15 +1109,19 @@ class Tools:
             f"(score {primary['score']}/10 : {primary['analysis']})."
         )
 
-      pas_report = (
+      pci_report = (
           f"### 🎨 RAPPORT DU SOUS-AGENT D'IMAGERIE [`{sid}`]\n"
           f"- **Statut :** {status_line}\n"
           f"- **Ratio :** `{aspect_ratio}`\n"
+          f"- **Résolution :** `{image_size}`\n"
+          f"- **Fond :** `{background}`\n"
+          f"- **Format :** `{primary['mime']}`\n"
+          + name_notice
           + sources_line
           + f"- **Archivage Codex (versionné Git) :** {urns_list}\n"
           + (f"- **Note du générateur :** {primary['gen_text']}\n" if primary.get("gen_text") else "")
           + "\n"
-          "DIRECTIVE SYSTÈME (PAS) : L'affichage visuel interactif est intégralement pris en charge par "
+          "DIRECTIVE SYSTÈME (PCI) : L'affichage visuel interactif est intégralement pris en charge par "
           "Le Système via l'Iframe. Il est ABSOLUMENT INTERDIT pour Le Modèle d'émettre une balise "
           "Markdown `![...](...)` redondante dans sa réponse. Le Modèle DOIT présenter la référence Codex "
           f"({urns_list}) à L'Utilisateur et DOIT impérativement s'assurer auprès de L'Utilisateur que "
@@ -972,12 +1136,16 @@ class Tools:
       return (
           html_viewer,
           wrap_tool_output(
-              text=pas_report,
+              text=pci_report,
               status={
                   "status": "success",
                   "sub_sid": sid,
                   "input_images": loaded_targets,
                   "aspect_ratio": aspect_ratio,
+                  "image_size": image_size,
+                  "background": background,
+                  "reviewed": review,
+                  "mime": primary["mime"],
                   "exhausted_tries": exhausted,
                   "tries_count": len(generated_candidates),
                   "retained_files": [rel_path],
@@ -997,7 +1165,7 @@ class Tools:
       img_meta["status"] = final_img_status
       save_subagent_meta(state_mgr, sid, img_meta)
 
-  @echo_tool
+  @echo_tool(on_demand=True)
   async def close_image_session(
     self,
     sub_sid: str,

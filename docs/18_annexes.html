@@ -114,17 +114,18 @@
     </table>
 
     <details class="tech-spec" id="dossier-ingenierie">
-      <summary>Dossier d'Ingénierie : Matrice des 19 Conteneurs, IPAM, 10 Volumes, Schéma SQLite v3, Qdrant, Constantes SSOT, Routeurs FastAPI, 29-desktop-agent &amp; i18n</summary>
+      <summary>Dossier d'Ingénierie : Matrice des 20 Conteneurs, IPAM, 10 Volumes, Schéma SQLite v5 (4 Bases), Qdrant, Constantes SSOT, Routeurs FastAPI, 29-desktop-agent &amp; i18n</summary>
 
-      <h3>1. Plan d'Adressage IPAM &amp; Matrice des 19 Conteneurs (11 + 8)</h3>
+      <h3>1. Plan d'Adressage IPAM &amp; Matrice des 20 Conteneurs (12 + 8)</h3>
       <p>
-        L'infrastructure s'articule autour de 5 réseaux Docker : <code>bw-universe</code> (<code>10.20.30.0/24</code>),
-        <code>echo-network</code> (<code>10.20.40.0/24</code>), <code>echo-sandbox</code> (<code>10.20.50.0/24</code>),
-        <code>echo-client</code> (<code>10.20.60.0/24</code>, bridge <code>br-echo-client</code>)
-        et <code>bw-docker</code> (réseau bridge isolé pour le proxy socket Docker).
+        L'infrastructure s'articule autour de 6 réseaux Docker : <code>bw-universe</code> (<code>10.20.30.0/24</code>),
+        <code>echo-network</code> (<code>10.20.40.0/24</code>, bridge <code>br-echo-net</code>), <code>echo-sandbox</code> (<code>10.20.50.0/24</code>, bridge <code>br-echo-sandbox</code>),
+        <code>echo-client</code> (<code>10.20.60.0/24</code>, bridge <code>br-echo-client</code>),
+        <code>echo-am-docker</code> (<code>10.20.70.0/24</code>, bridge interne <code>--internal</code> <code>br-echo-docker</code>)
+        et <code>bw-docker</code> (réseau bridge isolé pour le proxy socket Docker BunkerWeb).
       </p>
 
-      <h4>1a. Stack Applicative Principale (<code>01-config/stack-echo.yml</code> v6.41.10.1 — 11 services)</h4>
+      <h4>1a. Stack Applicative Principale (<code>01-config/stack-echo.yml</code> v6.65.1.1 — 12 services)</h4>
       <table>
         <thead>
           <tr>
@@ -142,16 +143,16 @@
             <td>Cœur ECHO-UI (fork Open WebUI v0.13.2 + package <code>open_webui.echo</code>).</td>
           </tr>
           <tr>
-            <td><code>echo-admin-manager</code></td>
-            <td><code>echo-network</code> <code>10.20.40.20</code></td>
-            <td><code>3001:3001</code></td>
-            <td>Console d'administration, sauvegardes <code>tar.xz</code>, élagage sémantique Fail-Closed.</td>
+            <td><code>echo-admin-manager</code> &amp; sidecar <code>echo-socket-proxy</code></td>
+            <td><code>echo-network</code> <code>10.20.40.20</code> ; <code>echo-am-docker</code> <code>10.20.70.20</code> / <code>10.20.70.31:2375</code></td>
+            <td><code>3001:3001</code> (proxy interne uniquement)</td>
+            <td>Console d'administration (<code>DOCKER_HOST=tcp://echo-socket-proxy:2375</code>, sans montage direct de <code>docker.sock</code>), sauvegardes <code>EBKP1</code>, élagage sémantique Fail-Closed ; sidecar <code>31-docker-socket-proxy</code> (allowlist L7, <code>read_only: true</code>, <code>cap_drop: ALL</code>).</td>
           </tr>
           <tr>
             <td><code>echo-coding-worker</code></td>
             <td><code>echo-sandbox</code> <code>10.20.50.21</code></td>
             <td>Interne uniquement</td>
-            <td>Sandbox isolée d'exécution Python / Node.js / Bash, rendu code et terminal PTY local uniquement (<code>term_*</code>).</td>
+            <td>Sandbox isolée sous <strong>gVisor <code>runtime: runsc</code> strict</strong> (fail-closed sans fallback <code>runc</code>, <code>sandbox-resolv.conf</code>, <code>extra_hosts</code> <code>echo-webui:10.20.50.100</code>, <code>bwrap</code>) pour Python / Node.js / Bash et terminal PTY local (<code>term_*</code>).</td>
           </tr>
           <tr>
             <td><code>echo-client</code></td>
@@ -204,7 +205,7 @@
         </tbody>
       </table>
 
-      <h4>1b. Stack Périmétrique Secure Edge (<code>01-config/bunkerweb-stack.yml</code> v6.41.10.1 — 8 services)</h4>
+      <h4>1b. Stack Périmétrique Secure Edge (<code>01-config/bunkerweb-stack.yml</code> v6.56.1.1 — 8 services)</h4>
       <table>
         <thead>
           <tr>
@@ -272,30 +273,30 @@
         <li><strong>Stack BunkerWeb (2 volumes)</strong> : <code>bw-data</code> (bind sur <code>/opt/ECHO/bunkerweb</code>), <code>bw-db-data</code>.</li>
       </ul>
 
-      <h3>3. Schéma Déclaratif SQLite v3 (<code>echo_db_schema.py</code> v6.39.6.1) &amp; Qdrant</h3>
+      <h3>3. Schéma Déclaratif SQLite v5 (4 Bases) (<code>echo_db_schema.py</code> v6.65.4.1) &amp; Qdrant</h3>
       <ul>
-        <li><strong><code>identity.db</code> (<code>/app/backend/data/users/{uid}/identity.db</code> — 5 tables)</strong> :
+        <li><strong><code>identity.db</code> (<code>/app/backend/data/users/{uid}/identity.db</code> — 6 tables actives)</strong> :
           <ul>
-            <li><code>auth_data(key PK, value, updated_at)</code> : jetons OAuth2 et identifiants techniques de connexion.</li>
-            <li><code>identity_vault(user_id, service, account_id PK, credentials)</code> : secrets chiffrés applicativement en AES-256-GCM / HKDF-SHA256.</li>
-            <li><code>echo_settings(key PK, value, updated_at)</code> : préférences globales, modèles actifs, droits par défaut <code>ssh_sftp_permissions</code> et résumé <code>VECTORIZED_SUM_UP</code>.</li>
+            <li><code>engine_credentials(engine_id PK, auth_mode, credentials_enc, enabled, updated_at)</code> : identifiants moteur chiffrés AEAD AES-256-GCM (<code>AAD = f"{safe_uid}:{engine_id}"</code>) ; ancienne table d'authentification supprimée définitivement en migration <code>013</code> (<code>v6.54.0.1</code>).</li>
+            <li><code>user_model_bindings(role_key PK, engine_id, tech_model_id, options_json, updated_at)</code> &amp; <code>identity_vault(user_id, service, account_id PK, credentials)</code> : affectation des 8 modèles logiques du Panthéon et secrets chiffrés AES-256-GCM.</li>
+            <li><code>echo_settings(key PK, value, updated_at)</code> : préférences globales, droits par défaut <code>ssh_sftp_permissions</code> et résumé <code>VECTORIZED_SUM_UP</code>.</li>
             <li><code>echo_resources(id PK, name, resource_type, item_type, status, mime, summary, content, metadata, storage_path, git_tracked, message_id, plan_goal, author_model, language, lines, last_commit, commit_msg, created_at, updated_at)</code> : ressources globales utilisateur.</li>
             <li><code>desktop_devices(device_id PK, user_id, name, os_info, token_hash, pairing_code_hash, pairing_expires_at, default_mode, created_at, last_seen_at, revoked_at)</code> : postes Windows appairés pour ECHO Remote Desktop (mode par défaut <code>'local_only'</code>).</li>
           </ul>
         </li>
-        <li><strong><code>session.db</code> (<code>/app/backend/data/users/{uid}/chats/{cid}/session.db</code> — 6 tables actives)</strong> :
+        <li><strong><code>session.db</code> (<code>/app/backend/data/users/{uid}/chats/{cid}/session.db</code> — 7 tables agnostiques) &amp; <code>engine-&lt;moteur&gt;.db</code></strong> :
           <ul>
-            <li><code>message_shadows(message_id PK, parent_id, role, full_parts_json, model_id, updated_at)</code> : historique bit-perfect Gemini avec lignée causale et <code>thoughtSignature</code>.</li>
+            <li><code>message_shadows(message_id PK, parent_id, role, full_parts_json, model_id, updated_at)</code> (sans signature inline) &amp; <code>turn_continuity</code> dans <code>chats/{cid}/engine-&lt;moteur&gt;.db</code>.</li>
             <li><code>rag_index_state(message_id PK, embedded_at)</code> : marqueurs d'indexation vectorielle idempotente O(1).</li>
-            <li><code>call_bridge(call_id PK, signature, function_name, args_json, message_id, timestamp)</code> : correspondance des appels d'outils et signatures.</li>
-            <li><code>cognitive_threads(sub_sid, step_index PK, role_id, role, content_json, thought_signature, updated_at)</code> : historique des sous-agents et threads de cognition.</li>
-            <li><code>echo_resources</code> (mêmes 20 colonnes) &amp; <code>echo_settings</code> (registre KV session, compteurs de tokens, directives AEC en attente).</li>
+            <li><code>tool_calls(call_id PK, message_id, function_name, args_json, timestamp)</code> (remplace <code>call_bridge</code>) &amp; <code>call_continuity</code> dans <code>chats/{cid}/engine-&lt;moteur&gt;.db</code>.</li>
+            <li><code>cognitive_threads(sub_sid, step_index PK, role_id, role, content_json, updated_at)</code> (sans colonne signature) &amp; <code>thread_continuity</code> dans <code>chats/{cid}/engine-&lt;moteur&gt;.db</code> ; <code>side_chat_threads(side_id, step_index PK, role, content_json, model_id, updated_at)</code> : fils de discussion parallèles éphémères Side-Chat.</li>
+            <li><code>echo_resources</code> (mêmes 20 colonnes) &amp; <code>echo_settings</code> (<code>engine_id</code> scellé) + base utilisateur <code>users/{uid}/engine-&lt;moteur&gt;.db</code> (<code>engine_kv</code>, <code>usage_ledger</code>).</li>
           </ul>
         </li>
-        <li><strong>Collections Qdrant (<code>EMBEDDING_DIM = 1024</code>, métrique Cosine)</strong> : <code>echo_meta_artifacts</code> (3 registres PACP/PRAC/Styles L1/L2, 8 scripts de migration dont <code>008_rekey_meta_artifact_point_ids.py</code>) et <code>echo_session_rag</code> (indexation sémantique des tours conversationnels).</li>
+        <li><strong>Collections Qdrant (<code>EMBEDDING_DIM = 1024</code>, métrique Cosine)</strong> : <code>echo_meta_artifacts</code> (3 registres PACP/PRAC/Styles L1/L2, 13 scripts de migration dont <code>011_multi_engine_and_four_dbs.py</code> <code>v6.51.3.2</code>, <code>012_canonicalize_engine_credentials.py</code> <code>v6.52.11.1</code> et la migration <code>013</code> de schéma v5 <code>v6.54.0.1</code>) et <code>echo_session_rag</code> (indexation sémantique des tours conversationnels).</li>
       </ul>
 
-      <h3>4. Constantes SSOT de Référence (<code>14-owui-libs/echo_constants.py</code> v6.45.3.1)</h3>
+      <h3>4. Constantes SSOT de Référence (<code>14-owui-libs/echo_constants.py</code> v6.67.6.1)</h3>
       <table>
         <thead>
           <tr>
@@ -376,9 +377,9 @@
             <td>Limites de lecture paginée Codex (800 lignes / 45 Ko) et listage d'arborescence.</td>
           </tr>
           <tr>
-            <td><code>GEN_SCHEMA_MAX_TRIES</code> / <code>GEN_IMG_MAX_TRIES</code> / <code>IMAGE_GEN_MAX_INPUT_IMAGES</code></td>
-            <td><code>2</code> / <code>3</code> / <code>10</code></td>
-            <td>Tentatives maximales schéma/image et plafond d'images sources en génération visuelle.</td>
+            <td><code>GEN_SCHEMA_MAX_TRIES</code> / <code>GEN_IMG_MAX_TRIES</code> / <code>IMAGE_GEN_MAX_INPUT_IMAGES</code> / <code>IMAGE_GEN_MAX_STEM_LEN</code> / <code>IMAGE_GEN_CALL_TIMEOUT_SEC</code></td>
+            <td><code>3</code> / <code>3</code> / <code>10</code> / <code>32</code> / <code>300</code> s</td>
+            <td>Tentatives schéma/image, plafond d'images sources, longueur du radical <code>filename_no_ext</code> et timeout image.</td>
           </tr>
           <tr>
             <td><code>ECHO_QUOTA_REFRESH_THROTTLE_SEC</code></td>
@@ -400,22 +401,22 @@
         <li><code>/echo/v1/cognition</code> (<code>routers/cognition.py</code>) : snapshot lecture seule, flux binaire navigateur <code>/{chat_id}/browser-ws</code>, pilotage des sous-agents et file FIFO <code>steer</code>.</li>
         <li><code>/echo/v1/desktop</code> (<code>routers/desktop.py</code> v6.42.4.1) : gestion des postes <code>desktop_devices</code>, bascule des 6 modes / presse-papiers / moniteur, distribution <code>EchoDesktopAgent-Setup.exe</code>, échange jetable <code>/agent/exchange</code> et tunnels WebSocket agent/vidéo/audio.</li>
         <li><code>/echo/v1/embeds</code> (<code>routers/embeds.py</code>) : ingestion et lecture des médias/fichiers intégrés par session.</li>
-        <li><code>/echo/v1/i18n</code> (<code>routers/i18n.py</code> v6.37.0.1) : distribution publique pré-SSO des catalogues multilingues <code>14-owui-libs/locales/{fr,en,es,de,it,pt}.json</code> (<strong>2 696 clés</strong> × <strong>6 langues</strong>).</li>
+        <li><code>/echo/v1/i18n</code> (<code>routers/i18n.py</code> v6.64.1.1) &amp; <code>/echo/v1/assets</code> (<code>routers/assets.py</code> v6.48.1.2) : distribution publique pré-SSO des catalogues multilingues <code>14-owui-libs/locales/{fr,en,es,de,it,pt}.json</code> (<strong>3 109 clés</strong> × <strong>6 langues</strong>) et du miroir local <code>vendor-assets</code>.</li>
         <li><code>/echo/v1/meta-artifacts</code> (<code>routers/meta_artifacts.py</code>) : CRUD et consultation des 3 registres (<code>alignment_profile</code>, <code>learning_hypotheses</code>, <code>writing_styles</code>) dans Qdrant.</li>
         <li><code>/echo/v1/skills</code> (<code>routers/skills.py</code>, doublé sur <code>/api/v1/skills</code>) : catalogue et gestion des compétences utilisateur.</li>
-        <li><code>/echo/v1/terminals</code> (<code>routers/terminals.py</code>) : cibles SSH du Coffre, droits <code>ssh_sftp_permissions</code>, proxy SFTP, ouverture Local/SSH/Windows (<code>term_*</code>, <code>ssht_*</code>, <code>wint_*</code>), verrou d'interaction et clôture des sessions terminales.</li>
-        <li><code>/echo/v1/vault</code> (<code>routers/vault.py</code>) : gestion des identités et comptes chiffrés AEAD du Coffre.</li>
-        <li><code>/echo/v1/wm</code> (<code>routers/wm.py</code>) : bus WebSocket du Window Manager et proxy sandbox applicatif <code>/echo/v1/wm/app/</code> par ticket HMAC.</li>
-        <li><code>/echo/v1/llm-auth</code> (<code>routers/llm_auth.py</code>) : statut, flux OAuth2 PKCE et clés API Google AI Studio (primaire/secondaire).</li>
-        <li><code>/echo/v1/chats</code> (<code>routers/chat_actions.py</code>) : reprise distillée en deux passes vers un nouveau chat (<code>POST /{chat_id}/resume</code>), fenêtrage et détails paresseux.</li>
-        <li><code>/echo/v1/audio</code> (<code>14-owui-libs/echo_audio.py</code>) : pont audio in-process (<code>/transcriptions</code>, <code>/speech</code>, <code>/models</code>, <code>/voices</code>).</li>
+        <li><code>/echo/v1/terminals</code> (<code>routers/terminals.py</code> v6.55.9.1) : cibles SSH du Coffre, droits <code>ssh_sftp_permissions</code>, proxy SFTP, ouverture Local/SSH/Windows (<code>term_*</code>, <code>ssht_*</code>, <code>wint_*</code>), verrou d'interaction et clôture des sessions terminales.</li>
+        <li><code>/echo/v1/vault</code> (<code>routers/vault.py</code> v6.55.9.1) : gestion des identités et comptes chiffrés AEAD du Coffre.</li>
+        <li><code>/echo/v1/wm</code> (<code>routers/wm.py</code> v6.65.3.1) : bus WebSocket du Window Manager et proxy sandbox applicatif <code>/echo/v1/wm/app/</code> par ticket HMAC.</li>
+        <li><code>/echo/v1/llm-auth</code> (<code>routers/llm_auth.py</code> v6.64.1.1), <code>/echo/v1/admin/models</code> (<code>routers/models_admin.py</code> v6.64.1.1), <code>/echo/v1/admin/telemetry</code> (<code>routers/telemetry.py</code> v6.63.3.1) &amp; <code>/echo/v1/pricing</code> (<code>routers/pricing.py</code> v6.56.1.1) : authentification Schema-Driven sur les 6 moteurs multi-instances, Panthéon v2, télémétrie/audit/évaluations/Eval Bridge SSH et tarifs BCE.</li>
+        <li><code>/echo/v1/chats</code> (<code>routers/chat_actions.py</code> v6.61.3.1) &amp; <code>/echo/v1/side-chat</code> (<code>routers/side_chat.py</code> v6.68.2.1) : reprise distillée en deux passes (<code>POST /{chat_id}/resume</code>), compaction in-place, fenêtrage/détails paresseux et fils éphémères Side-Chat.</li>
+        <li><code>/echo/v1/audio</code> (<code>14-owui-libs/echo_audio.py</code> v6.68.0.1) : pont audio in-process (<code>/transcriptions</code>, <code>/speech</code>, <code>/models</code>, <code>/voices</code>, <code>/tts/capabilities</code>).</li>
       </ul>
 
       <h3>6. Arsenal des Outils, Agent Bureau Distant &amp; Internationalisation</h3>
       <ul>
-        <li><strong>Arsenal &amp; Manuels</strong> : <strong>92 outils</strong> (méthodes publiques décorées <code>@echo_tool</code>) répartis dans <strong>20 modules</strong> (<code>12-owui-tools/*.py</code>) et documentés à la demande par <strong>14 manuels</strong> (<code>14-owui-libs/tool_guides/*.md</code>, 91 outils indexés dans 12 manuels + 2 guides conceptuels, <code>tool_advisor</code> assurant l'orientation).</li>
-        <li><strong>Agent Client Bureau Distant (<code>29-desktop-agent/</code> v6.43.9.2)</strong> : binaire natif Windows x64 écrit en Go <code>1.26.0</code> (<code>CGO_ENABLED=0</code>) embarquant FFmpeg, stockage local DPAPI (<code>credentials.dpapi</code>), 6 modes contrôlés (<code>local_only</code> par défaut), kill-switch <code>Ctrl+Alt+Shift+P</code>, flux vidéo H.264/ddagrab (<code>0x01</code>), audio WASAPI (<code>0x02</code>), clips fMP4 RAM (<code>0x03</code>) et consoles ConPTY PowerShell (<code>0x04</code>).</li>
-        <li><strong>Internationalisation (<code>14-owui-libs/locales/</code> &amp; <code>echo_i18n.py</code> v6.38.1.1)</strong> : <strong>6 langues</strong> natives (<code>fr</code>, <code>en</code>, <code>es</code>, <code>de</code>, <code>it</code>, <code>pt</code>) alignées sur <strong>2 696 clés</strong> par catalogue, couvrant ECHO-UI, les messages backend et les 3 portails (<code>auth</code>, <code>my</code>, <code>am</code>).</li>
+        <li><strong>Arsenal &amp; Manuels</strong> : <strong>82 outils</strong> (méthodes publiques décorées <code>@echo_tool</code> : 36 initiaux et 46 à la demande sur 12 packs activables) répartis dans <strong>19 modules</strong> (<code>12-owui-tools/*.py</code>) et documentés à la demande par <strong>14 manuels</strong> (<code>14-owui-libs/tool_guides/*.md</code>, 81 outils indexés dans 12 manuels + 2 guides conceptuels, <code>tool_advisor</code> assurant l'orientation).</li>
+        <li><strong>Agent Client Bureau Distant (<code>29-desktop-agent/</code>, <code>AGENT_VERSION = 6.49.1.1</code>)</strong> : binaire natif Windows x64 écrit en Go <code>1.26.0</code> (<code>CGO_ENABLED=0</code>) embarquant FFmpeg, stockage local DPAPI (<code>credentials.dpapi</code>), 6 modes contrôlés (<code>local_only</code> par défaut), kill-switch <code>Ctrl+Alt+Shift+P</code>, flux vidéo H.264/ddagrab (<code>0x01</code>), audio WASAPI (<code>0x02</code>), clips fMP4 RAM (<code>0x03</code>) et consoles ConPTY PowerShell (<code>0x04</code>).</li>
+        <li><strong>Internationalisation (<code>14-owui-libs/locales/</code> &amp; <code>echo_i18n.py</code> v6.64.1.1)</strong> : <strong>6 langues</strong> natives (<code>fr</code>, <code>en</code>, <code>es</code>, <code>de</code>, <code>it</code>, <code>pt</code>) alignées sur <strong>3 109 clés</strong> par catalogue, couvrant ECHO-UI, les messages backend et les 3 portails (<code>auth</code>, <code>my</code>, <code>am</code>).</li>
       </ul>
     </details>
 
@@ -425,7 +426,7 @@
       <a href="19_credits.html">19. Crédits &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

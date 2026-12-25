@@ -1,57 +1,57 @@
-# 🌟 Crédits et Remerciements Open Source
+# 🌟 Credits and Open Source Acknowledgments
 
-ECHO Framework est une architecture d'orchestration qui se tient sur les épaules de géants. Ce projet ne pourrait exister sans les contributions massives de la communauté Open Source et des équipes de recherche qui publient leurs travaux sous licences permissives.
+ECHO Framework is an orchestration architecture that stands on the shoulders of giants. This project could not exist without the massive contributions of the Open Source community and the research teams that publish their work under permissive licenses.
 
-*« Et à tous les projets, petits ou grands, qui auraient pu être omis par inadvertance : merci. »*
-
----
-
-## 1. Les Fondations (Tier 1)
-Ces projets constituent la colonne vertébrale absolue du framework ECHO.
-
-* **[Open WebUI](https://github.com/open-webui/open-webui)** : L'écosystème hôte et l'interface principale, que le Kernel ECHO utilise comme moteur de rendu et système nerveux central. (Open WebUI License)
-* **[Google Gemini](https://ai.google.dev/)** : L'intelligence brute et les modèles de raisonnement profonds (Gemini 4 Carbon / Neon / Hydrogen et Gemini 3.5 / 3.1 Flash-Lite / Flash-Image) pilotés via l'API Google AI Studio et Code Assist.
-* **[Qdrant](https://qdrant.tech/)** : Le moteur de base de données vectorielle ultra-performant, supportant la "Mémoire Organique à Long Terme" et la fusion sémantique. (Apache License 2.0)
-* **[SQLite](https://www.sqlite.org/)** : Le moteur de base de données relationnelle embarqué assurant la persistance bit-perfect (les "Ombres Riches"). (Public Domain)
-* **[Docker](https://www.docker.com/) & [Docker Compose](https://docs.docker.com/compose/)** : L'infrastructure de conteneurisation qui garantit l'isolation, la souveraineté et la portabilité d'ECHO. (Apache License 2.0)
+*"And to all projects, large or small, that may have been inadvertently omitted: thank you."*
 
 ---
 
-## 2. Les Composants Périphériques (Tier 2)
-*(Par ordre alphabétique)*
+## 1. Foundations (Tier 1)
+These projects form the core backbone of the ECHO Framework.
 
-* **[asyncssh](https://github.com/ronf/asyncssh)** : Bibliothèque Python asynchrone implémentant les protocoles SSH2 et SFTP pour les consoles distantes et les transferts de fichiers dans `28-docker-client` et `ECHO-UI`. (EPL-2.0 / GPL-2.0-or-later)
-* **[Bootstrap 5.3](https://getbootstrap.com/)** : Framework CSS/JS responsive utilisé par les consoles d'administration et portails utilisateur ECHO. (MIT License)
-* **[Bubblewrap](https://github.com/containers/bubblewrap)** : Outil de sandboxing Linux sans privilèges utilisé dans `21-docker-coding-worker` pour isoler l'exécution des scripts utilisateur. (LGPL-2.0-or-later)
-* **[BunkerWeb](https://github.com/bunkerity/bunkerweb) / ModSecurity** : Web Application Firewall (WAF) protégeant le trafic entrant de l'infrastructure Docker. (AGPL-3.0 License)
-* **[CodeMirror 6](https://codemirror.net/)** : Éditeur de code modulaire et extensible intégré au HUD de ECHO Codex pour l'édition de fichiers. (MIT License)
-* **[Dulwich](https://www.dulwich.io/)** : Implémentation de Git en pur Python, utilisée par ECHO Codex pour le versioning transparent des fichiers modifiés. (GPL-2.0 / Apache License 2.0)
-* **[edge-tts](https://github.com/rany2/edge-tts)** : Implémentation asynchrone du protocole Microsoft Edge Read-Aloud pour la synthèse vocale neuronale multilingue haute fidélité sans clé API. (LGPL-3.0 License)
-* **[FFmpeg](https://ffmpeg.org/)** : Le couteau suisse du traitement multimédia, assurant l'encodage et le décodage audio/vidéo (incluant le binaire embarqué de `29-desktop-agent`). (GPL / LGPL)
-* **[Go (1.26.0)](https://go.dev/)** : Langage et chaîne de compilation utilisés pour la cross-compilation autonome de l'agent Windows `29-desktop-agent`. (BSD-3-Clause License)
-* **[httpx](https://www.python-httpx.org/)** : Client HTTP/2 asynchrone hautement performant, utilisé pour les requêtes furtives (Stealth) du Web Engine. (BSD-3-Clause License)
-* **[llama.cpp](https://github.com/ggerganov/llama.cpp)** : Moteur d'inférence C/C++ haute performance exécutant le modèle GGUF (`harrier-oss-v1-0.6b.f16.gguf`) du Worker Embedding sur CPU en cas de fallback. (MIT License)
-* **[MariaDB](https://mariadb.org/)** : Système de gestion de base de données relationnelle utilisé pour la persistance des services d'infrastructure et d'identité. (GPL-2.0 License)
-* **[MarkItDown](https://github.com/microsoft/markitdown)** : Bibliothèque Microsoft de conversion de fichiers Office (Word, Excel, PowerPoint) en Markdown structuré pour l'injection contextuelle. (MIT License)
-* **[Microsoft / Harrier-OSS](https://huggingface.co/microsoft/Harrier-OSS-v1-0.6B)** : Modèle d'embedding multilingue exécuté localement (ou sur Edge WebGPU) pour vectoriser la mémoire sans perte de confidentialité. (MIT License)
-* **[Model Context Protocol (MCP)](https://modelcontextprotocol.io/)** : Standard ouvert adopté pour créer le MCP Broker natif (`23-docker-mcp-broker`), facilitant l'interopérabilité et la communication inter-services. (Open Standard)
-* **[n8n](https://n8n.io/)** : Moteur d'automatisation de workflows exécuté en mode headless au sein de `26-docker-n8n-worker`. (Sustainable Use License)
-* **[ONNX Runtime](https://onnxruntime.ai/)** : Moteur d'inférence multi-plateforme utilisé pour propulser la vectorisation WebGPU/WASM (`harrier-oss-v1-0.6b-ONNX`) au sein du module WebGPU natif d'ECHO-UI (`EchoEdgeEmbedding`). (MIT License)
-* **[Paramiko](https://www.paramiko.org/)** : Implémentation Python du protocole SSH2 utilisée pour les tunnels et l'administration distante sécurisée (`echo_ssh_tunnel`). (LGPL-2.1-or-later)
-* **[Playwright](https://playwright.dev/)** : Framework d'automatisation de navigateur (Headless Chromium) au cœur de l'agent de navigation autonome. (Apache License 2.0)
-* **[Pydub](https://github.com/jiaaro/pydub)** : Bibliothèque Python pour la manipulation et la normalisation des tampons audio en temps réel dans le Pont Audio In-Process. (MIT License)
-* **[SearXNG](https://github.com/searxng/searxng)** : Moteur de méta-recherche souverain préservant la confidentialité des recherches web du modèle. (AGPL-3.0 License)
-* **[SvelteKit](https://svelte.dev/)** : Framework frontend réactif (`@sveltejs/kit` / `svelte`) propulsant l'interface souveraine ECHO-UI et ses onglets natifs. (MIT License)
-* **[Twemoji](https://github.com/jdecked/twemoji)** : Bibliothèque d'icônes emoji open source utilisée pour le rendu graphique standardisé. (CC-BY 4.0)
-* **[Xterm.js (`@xterm/xterm`)](https://xtermjs.org/)** : Émulateur de terminal interactif utilisé dans ECHO-UI pour les consoles locales, SSH et Windows ConPTY. (MIT License)
+* **[Open WebUI](https://github.com/open-webui/open-webui)**: The host ecosystem and primary interface used by the ECHO Kernel as its rendering engine and central nervous system. (Open WebUI License)
+* **[Google Gemini](https://ai.google.dev/)**: Raw intelligence and deep reasoning models (Gemini 4 Carbon / Neon / Hydrogen and Gemini 3.5 / 3.1 Flash-Lite / Flash-Image) driven via the Google AI Studio and Code Assist APIs.
+* **[Qdrant](https://qdrant.tech/)**: High-performance vector database engine backing "Long-Term Organic Memory" and semantic fusion. (Apache License 2.0)
+* **[SQLite](https://www.sqlite.org/)**: Embedded relational database engine providing bit-perfect persistence ("Rich Shadows"). (Public Domain)
+* **[Docker](https://www.docker.com/) & [Docker Compose](https://docs.docker.com/compose/)**: Containerization infrastructure ensuring ECHO's isolation, sovereignty, and portability. (Apache License 2.0)
 
 ---
 
-## 3. Dépendances Go (`29-desktop-agent`) & Protocoles Associés
-* **[`github.com/go-ole/go-ole`](https://github.com/go-ole/go-ole)** : Liaisons Go pour COM/OLE sous Windows. (MIT License)
-* **[`github.com/gorilla/websocket`](https://github.com/gorilla/websocket)** : Implémentation WebSocket pour les flux temps réel de l'agent bureau distant. (BSD-2-Clause License)
-* **[`github.com/moutend/go-wca`](https://github.com/moutend/go-wca)** : Liaisons Go pour Windows Core Audio API (capture audio WASAPI). (MIT License)
-* **[`golang.org/x/sys`](https://pkg.go.dev/golang.org/x/sys)** : Primitives système bas niveau Go (appels Win32, ConPTY). (BSD-3-Clause License)
+## 2. Peripheral Components (Tier 2)
+*(In alphabetical order)*
+
+* **[asyncssh](https://github.com/ronf/asyncssh)**: Asynchronous Python library implementing SSH2 and SFTP protocols for remote consoles and file transfers in `28-docker-client` and `ECHO-UI`. (EPL-2.0 / GPL-2.0-or-later)
+* **[Bootstrap 5.3](https://getbootstrap.com/)**: Responsive CSS/JS framework used by ECHO administration consoles and user portals. (MIT License)
+* **[Bubblewrap](https://github.com/containers/bubblewrap)**: Unprivileged Linux sandboxing tool used in `21-docker-coding-worker` to isolate user script execution. (LGPL-2.0-or-later)
+* **[BunkerWeb](https://github.com/bunkerity/bunkerweb) / ModSecurity**: Web Application Firewall (WAF) protecting incoming traffic to the Docker infrastructure. (AGPL-3.0 License)
+* **[CodeMirror 6](https://codemirror.net/)**: Modular and extensible code editor integrated into the ECHO Codex HUD for file editing. (MIT License)
+* **[Dulwich](https://www.dulwich.io/)**: Pure-Python Git implementation used by ECHO Codex for transparent versioning of modified files. (GPL-2.0 / Apache License 2.0)
+* **[edge-tts](https://github.com/rany2/edge-tts)**: Asynchronous implementation of the Microsoft Edge Read-Aloud protocol for high-fidelity multilingual neural speech synthesis without an API key. (LGPL-3.0 License)
+* **[FFmpeg](https://ffmpeg.org/)**: Multimedia processing toolkit handling audio/video encoding and decoding (including the embedded binary in `29-desktop-agent`). (GPL / LGPL)
+* **[Go (1.26.0)](https://go.dev/)**: Language and compiler toolchain used for standalone cross-compilation of the Windows `29-desktop-agent`. (BSD-3-Clause License)
+* **[httpx](https://www.python-httpx.org/)**: High-performance asynchronous HTTP/2 client used for stealth requests in the Web Engine. (BSD-3-Clause License)
+* **[llama.cpp](https://github.com/ggerganov/llama.cpp)**: High-performance C/C++ inference engine running the GGUF model (`harrier-oss-v1-0.6b.f16.gguf`) of the Embedding Worker on CPU as a fallback. (MIT License)
+* **[MariaDB](https://mariadb.org/)**: Relational database management system used for infrastructure and identity service persistence. (GPL-2.0 License)
+* **[MarkItDown](https://github.com/microsoft/markitdown)**: Microsoft library for converting Office files (Word, Excel, PowerPoint) into structured Markdown for contextual injection. (MIT License)
+* **[Microsoft / Harrier-OSS](https://huggingface.co/microsoft/Harrier-OSS-v1-0.6B)**: Multilingual embedding model executed locally (or on Edge WebGPU) to vectorize memory without sacrificing confidentiality. (MIT License)
+* **[Model Context Protocol (MCP)](https://modelcontextprotocol.io/)**: Open standard adopted to build the native MCP Broker (`23-docker-mcp-broker`), enabling interoperability and inter-service communication. (Open Standard)
+* **[n8n](https://n8n.io/)**: Workflow automation engine running in headless mode inside `26-docker-n8n-worker`. (Sustainable Use License)
+* **[ONNX Runtime](https://onnxruntime.ai/)**: Cross-platform inference engine powering WebGPU/WASM vectorization (`harrier-oss-v1-0.6b-ONNX`) inside the native ECHO-UI WebGPU module (`EchoEdgeEmbedding`). (MIT License)
+* **[Paramiko](https://www.paramiko.org/)**: Python implementation of the SSH2 protocol used for tunnels and secure remote administration (`echo_ssh_tunnel`). (LGPL-2.1-or-later)
+* **[Playwright](https://playwright.dev/)**: Browser automation framework (Headless Chromium) at the heart of the autonomous browsing agent. (Apache License 2.0)
+* **[Pydub](https://github.com/jiaaro/pydub)**: Python library for real-time audio buffer manipulation and normalization in the In-Process Audio Bridge. (MIT License)
+* **[SearXNG](https://github.com/searxng/searxng)**: Sovereign metasearch engine preserving the privacy of the model's web searches. (AGPL-3.0 License)
+* **[SvelteKit](https://svelte.dev/)**: Reactive frontend framework (`@sveltejs/kit` / `svelte`) powering the sovereign ECHO-UI interface and its native tabs. (MIT License)
+* **[Twemoji](https://github.com/jdecked/twemoji)**: Open-source emoji icon library used for standardized graphical rendering. (CC-BY 4.0)
+* **[Xterm.js (`@xterm/xterm`)](https://xtermjs.org/)**: Interactive terminal emulator used in ECHO-UI for local, SSH, and Windows ConPTY consoles. (MIT License)
 
 ---
-*Les attributions complètes et le périmètre dual des licences figurent dans [`NOTICE`](NOTICE). Ce document est tenu à jour conformément aux standards de développement ECHO (Voir AGENTS.md).*
+
+## 3. Go Dependencies (`29-desktop-agent`) & Related Protocols
+* **[`github.com/go-ole/go-ole`](https://github.com/go-ole/go-ole)**: Go bindings for COM/OLE on Windows. (MIT License)
+* **[`github.com/gorilla/websocket`](https://github.com/gorilla/websocket)**: WebSocket implementation for real-time streams of the remote desktop agent. (BSD-2-Clause License)
+* **[`github.com/moutend/go-wca`](https://github.com/moutend/go-wca)**: Go bindings for the Windows Core Audio API (WASAPI audio capture). (MIT License)
+* **[`golang.org/x/sys`](https://pkg.go.dev/golang.org/x/sys)**: Low-level Go system primitives (Win32 calls, ConPTY). (BSD-3-Clause License)
+
+---
+*Full attributions and the dual-licensing scope are provided in [`NOTICE`](NOTICE). This document is maintained in accordance with ECHO development standards (see `AGENTS.md`).*

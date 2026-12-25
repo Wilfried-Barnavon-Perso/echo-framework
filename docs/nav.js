@@ -1,5 +1,5 @@
 /**
- * ECHO Documentation - nav.js v6.37.0.1
+ * ECHO Documentation - nav.js v6.68.4.1
  * Génération sidebar + TOC dynamique imbriqué.
  * Aucun style inline - pilotage exclusif par classes CSS (style.css).
  */
@@ -44,11 +44,13 @@ document.addEventListener('DOMContentLoaded', () => {
       { text: "3. Exemples de Prompts", href: "03_exemples_prompts.html" },
       { text: "4. Tutoriel Pratique", href: "04_tutoriel_pratique.html" },
       { text: "5. High-Level Design (HLD)", href: "05_hld_architecture.html" },
-      { text: "6. Communication Gemini", href: "06_communication_gemini.html" },
+      { text: "6. Moteurs IA, Routage & Quotas", href: "06_communication_gemini.html" },
       { text: "7. Écosystème HUD & UI", href: "07_hud_ui.html" },
       { text: "8. La Cognition", href: "08_cerveau_cognitif.html" },
+      { text: "8b. Side-Chat & Contexte Long", href: "24_side_chat_contexte.html" },
       { text: "9. L'Arsenal des Outils", href: "09_arsenal_outils.html" },
       { text: "10. Planification & Exécution", href: "10_planification_execution.html" },
+      { text: "10b. Terminaux, SFTP & Bureau Distant", href: "25_terminaux_sftp_bureau.html" },
       { text: "11. Recherche & Navigation", href: "11_recherche_navigation.html" },
       { text: "12. Édition & Visuel", href: "12_edition_visuelle.html" },
       { text: "13. Mémoire & Actions", href: "13_memoire_actions.html" },
@@ -60,11 +62,14 @@ document.addEventListener('DOMContentLoaded', () => {
     items: [
       { text: "15. Déploiement & Infra", href: "15_deploiement.html" },
       { text: "16. Périphériques & Infra", href: "16_infrastructure_globale.html" },
+      { text: "16b. Gouvernance, Audit & Évaluations", href: "26_gouvernance_observabilite_evals.html" },
       { text: "17. Inférence Locale (Edge)", href: "17_edge_inference.html" },
       { text: "18. Annexes Techniques", href: "18_annexes.html" },
       { text: "19. Crédits", href: "19_credits.html" },
       { text: "20. Registre d'Audit", href: "20_registre_audit.html" },
-      { text: "21. Mentions Légales & CGU", href: "21_mentions_legales.html" }
+      { text: "21. Mentions Légales & CGU", href: "21_mentions_legales.html" },
+      { text: "22. HOWTO : Créer un moteur IA", href: "22_howto_engines.html" },
+      { text: "23. Registre des Risques (AI Act)", href: "23_registre_risques.html" }
     ]
   }
 ];

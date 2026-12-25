@@ -646,9 +646,10 @@
 					const escaped = line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 					// Now replace the escaped mention patterns back into real spans
 					const withMentions = escaped.replace(
-						/&lt;([@#])([^|&\s]+)(?:\|([^&]*?))?&gt;/g,
+						/&lt;([@#]|\/(?=CMD:))([^|&\s]+)(?:\|([^&]*?))?&gt;/g,
 						(_match, ch, id, label) => {
-							const display = label?.length ? label : id;
+							const fallback = ch === '/' ? id.replace(/^CMD:/, '') : id;
+							const display = label?.length ? label : fallback;
 							const dataId = label?.length ? `${id}|${display}` : id;
 							return `<span class="mention" data-type="mention" data-id="${dataId}" data-label="${display}" data-mention-suggestion-char="${ch}">${ch}${display}</span>`;
 						}

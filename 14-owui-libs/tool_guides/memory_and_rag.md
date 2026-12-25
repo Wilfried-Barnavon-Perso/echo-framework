@@ -1,7 +1,7 @@
 ---
 domain_id: memory_and_rag
-version: 6.45.3.1
-updated_at: 2026-12-14
+version: 6.52.9.1
+updated_at: 2026-12-21
 name: Mémoire Vectorielle Long-Terme (Méta-Artéfacts) & Mémoire Vectorielle de Session
 description: Gouvernance des trois Méta-Artéfacts long-terme inter-sessions (PACP/PRAC) et de la Mémoire Vectorielle de la session (documents ingérés et historique conversationnel).
 tools: [update_meta_artifact, search_meta_artifacts, delete_meta_artifact_item, save_session_context, delete_session_context_source, search_sessions_context]
@@ -21,7 +21,7 @@ Le système mémoriel d'ECHO est scindé en deux espaces isolés :
    - Sauvegarde explicite d'un fait/extrait dans la session : `save_session_context`
    - Purge d'une source de la session : `delete_session_context_source`
    - *Frontière avec `ui_conversations`* : Pour lister les conversations existantes, inspecter leur état d'exécution (`running`, `pending_approval`, `queued`, `error`, `idle`) ou lire leur transcript exact/live, Le Modèle DOIT utiliser `list_ui_chats` et `read_ui_chat_transcript` (domaine `ui_conversations`).
-   - *Frontière avec `code_and_files` (médias bruts)* : `search_sessions_context` n'interroge que le texte déjà enregistré dans la mémoire de session ; pour une inspection visuelle/auditive directe du fichier brut, d'un schéma PDF, d'une transcription complète ou d'un zoom temporel haute cadence (`start_time`/`end_time`/`fps`), Le Modèle DOIT appeler `semantic_probe` (question ciblée) ou `read_multimedia_file` (description exhaustive horodatée).
+   - *Frontière avec `code_and_files` (médias bruts)* : `search_sessions_context` n'interroge que le texte déjà enregistré dans la mémoire de session ; pour une inspection visuelle/auditive directe du fichier brut, d'un schéma PDF, d'une transcription complète ou d'un zoom temporel haute cadence (`start_time`/`end_time`/`fps`), Le Modèle DOIT appeler `consult_multimedia_file` (`query` ciblée, ou sans `query` pour une description exhaustive horodatée).
 - **Guidage Utilisateur (`Espace de travail → Mémoire`)** :
   - Navigation : onglets **`Tout`**, **`Mes Préférences`**, **`Apprentissages`**, **`Mes Styles`**, barre de recherche + bouton **`Filtrer`**, sélecteur **`Toutes les importances`** (**`1 - Isolé`** à **`5 - Règle absolue`**), et filtre **`★ Règles absolues (Niveau 5)`**.
   - Gestion manuelle : modale **`Nouvelle entrée`** / **`Éditer`** (champs **`Identifiant unique (optionnel)`**, **`Catégorie`**, **`Niveau d'importance`**, **`Contenu`**, **`Tags (séparés par des virgules)`** → **`Enregistrer`**), et actions directes **`★ Règle absolue`** et **`Supprimer`**.
@@ -39,9 +39,11 @@ Le système mémoriel d'ECHO est scindé en deux espaces isolés :
   - **`Écho #0` (Bot public du canal)** : `update_meta_artifact`, `search_meta_artifacts` et `delete_meta_artifact_item` sont tous les trois **ABSOLUMENT INTERDITS**.
   - **`Écho #k` (Partenaire privé consultatif)** : seule la lecture via `search_meta_artifacts` est autorisée (écriture et suppression interdites).
 - **Signatures & usages** :
-  - `update_meta_artifact(artifact_name, memory_id, fact, importance, tags=None)` :
+  - `update_meta_artifact(artifact_name, memory_id=None, fact=..., importance=..., tags=None)` :
     - `artifact_name` : strictement `"alignment_profile"`, `"learning_hypotheses"` ou `"writing_styles"`.
-    - `memory_id` : identifiant court technique (`[a-zA-Z0-9_-]{1,80}`). Réutiliser impérativement un `memory_id` existant (obtenu via `search_meta_artifacts`) pour mettre à jour, promouvoir ou enrichir sans doublon ; créer un nouvel identifiant selon la convention du registre (`pref_*`, `learn_*`, `style_*`) pour une entrée distincte.
+    - `memory_id` : identifiant court technique (`[a-zA-Z0-9_-]{1,80}`, préfixé selon le registre : `pref_*` pour `alignment_profile`, `learn_*` pour `learning_hypotheses`, `style_*` pour `writing_styles`).
+      - **Création** : **optionnel** (si omis ou vide, généré automatiquement avec le préfixe du registre ; si un slug nu sans préfixe est fourni, il est préfixé automatiquement). L'identifiant final préfixé est retourné dans `status.memory_id`.
+      - **Modification / promotion** : **OBLIGATOIRE** — réutiliser impérativement le `memory_id` exact préfixé obtenu via `search_meta_artifacts` ou un appel `update_meta_artifact` antérieur pour éviter tout doublon (un préfixe appartenant à un autre registre est rejeté avec `invalid_memory_id`).
     - `fact` : Énoncé factuel, dense et autonome (sans pronoms ambigus ni références temporelles relatives).
     - `importance` (**REQUIS**) : chaîne littérale `"1"`, `"2"`, `"3"`, `"4"` ou `"5"` (conformément à la graduation du Kernel).
     - `tags` : optionnel ; lorsqu'il est omis lors d'une mise à jour sur un `memory_id` existant, les tags existants sont préservés.
@@ -50,9 +52,10 @@ Le système mémoriel d'ECHO est scindé en deux espaces isolés :
     - Filtrer sur `artifact_name` selon le besoin (`"alignment_profile"`, `"learning_hypotheses"`, `"writing_styles"`, ou `None` pour tous).
     - **Mode Recherche Ciblée (`query` défini)** : Recherche sémantique pondérée par niveau d'importance (`limit=20` par défaut).
     - **Mode Lecture Ordonnée (`query=None` ou omis)** : Lecture ordonnée par importance décroissante puis date récente retournant jusqu'à `limit` (défaut `20`) entrées avec leurs `memory_id` (**REQUIS** avant mise à jour ou suppression).
+    - **Retour structuré** : `status.results` liste pour chaque entrée `memory_id`, `artifact_name`, `importance` (et `score` en recherche ciblée), en plus du texte markdown.
     - `start_date` / `end_date` : Bornes temporelles optionnelles au format ISO 8601 (`"YYYY-MM-DD"`).
   - `delete_meta_artifact_item(memory_id)` :
-    - Supprime définitivement une entrée à partir de son `memory_id` exact (obtenu via `update_meta_artifact` ou `search_meta_artifacts`).
+    - Supprime définitivement une entrée à partir de son `memory_id` (**REQUIS**), qui doit être un identifiant exact préfixé (`pref_*`, `learn_*` ou `style_*`, obtenu via `update_meta_artifact` ou `search_meta_artifacts`).
 
 ---
 
@@ -85,11 +88,11 @@ Signature complète :
 - `global_search` :
   - `False` (Défaut) : Restreint la recherche à la session active (sauf si `tag` est fourni) avec filtrage automatique sur les messages de la **branche active**. Les messages de branches mortes ou alternatives sont exclus de la restitution textuelle.
   - `True` : Étend la recherche à **l'intégralité de l'historique inter-sessions** de L'Utilisateur (**DOIT** être activé dès que L'Utilisateur mentionne un échange antérieur).
-- **Accès Sous-Agent Headless** : Lorsqu'il est invoqué depuis un Sous-Agent headless, `search_sessions_context` accède aux sources communes de la session et de l'Orchestrateur (`sub_sid` vide : `AEC_smart_context`, `conversation_history`) ainsi qu'à ses propres sources (`sub_sid`) ; seuls les vecteurs privés des autres Sous-Agents sont masqués (contrairement à `delete_session_context_source` qui reste strictement isolé sur le `sub_sid` appelant).
+- **Accès Sous-Agent Headless** : Lorsqu'il est invoqué depuis un Sous-Agent headless, `search_sessions_context` accède aux sources communes de la session et de l'Orchestrateur (`sub_sid` vide : `AEC_smart_context`, `conversation_history`) ainsi qu'à ses propres sources (`sub_sid`). Pour un membre d'une Phalange ou Cohorte (`group_id` préfixé `phx_*`) en recherche locale (`global_search=False`, sans `tag`), il lit également les sources indexées par les autres membres du même `group_id` (hors conseils Delphi) ; les vecteurs privés hors groupe ainsi que les accès en `global_search=True` ou sur `tag` demeurent strictement isolés sur le `sub_sid` appelant (tout comme `delete_session_context_source`).
 
 ### 3.3 Persistance et Purge de Sources de Session
-- `save_session_context(text, source_id)` : Remplace tout vecteur existant sous `source_id` puis vectorise `text` dans la session active.
-- `delete_session_context_source(source_id)` : Purge tous les vecteurs associés à `source_id` dans la session active (un Sous-Agent PEUT uniquement purger les sources qu'il a lui-même créées sous son `sub_sid`).
+- `save_session_context(text, source_id)` : Remplace tout vecteur existant sous `source_id` puis vectorise `text` dans la session active (avec marquage `group_id` automatique pour les membres `phx_*`).
+- `delete_session_context_source(source_id)` : Purge tous les vecteurs associés à `source_id` dans la session active (isolation stricte : un Sous-Agent PEUT uniquement purger les sources qu'il a lui-même créées sous son `sub_sid`, même au sein d'un groupe `phx_*`).
 
 ---
 

@@ -6,6 +6,7 @@
 	import { toast } from 'svelte-sonner';
 	import { workspaceCounts } from '$lib/stores';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import {
 		listEchoMetaArtifacts,
 		createEchoMetaArtifact,
@@ -219,11 +220,17 @@
 		}
 	};
 
-	const handleDelete = async (item: EchoMetaArtifactItem) => {
-		const confirmed = window.confirm(
-			$i18n.t('echo.meta.delete_confirm', { id: item.memory_id })
-		);
-		if (!confirmed) return;
+	let showDeleteConfirm = false;
+	let deleteTarget: EchoMetaArtifactItem | null = null;
+
+	const handleDelete = (item: EchoMetaArtifactItem) => {
+		deleteTarget = item;
+		showDeleteConfirm = true;
+	};
+
+	const confirmDelete = async () => {
+		const item = deleteTarget;
+		if (!item) return;
 
 		try {
 			await deleteEchoMetaArtifact(localStorage.token || '', item.memory_id);
@@ -231,6 +238,8 @@
 			await loadArtifacts();
 		} catch (err: any) {
 			toast.error(err.message || $i18n.t('echo.meta.delete_error'));
+		} finally {
+			deleteTarget = null;
 		}
 	};
 
@@ -601,3 +610,13 @@
 		</div>
 	</div>
 {/if}
+
+<ConfirmDialog
+	bind:show={showDeleteConfirm}
+	title={$i18n.t('echo.common.delete')}
+	message={$i18n.t('echo.meta.delete_confirm', { id: deleteTarget?.memory_id ?? '' })}
+	confirmLabel={$i18n.t('echo.common.delete')}
+	cancelLabel={$i18n.t('echo.common.cancel')}
+	on:confirm={confirmDelete}
+	on:cancel={() => (deleteTarget = null)}
+/>

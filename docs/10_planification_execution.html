@@ -209,28 +209,29 @@
       <summary>Dossier d'Ingénierie : Planificateur Git, Sandbox Bubblewrap, Terminaux &amp; SFTP, Bureau Distant &amp;
         Automatisations RRULE</summary>
 
-      <h3>1. Planification Stratégique (<code>strategic_planner.py</code> v6.40.1.1 &amp; <code>echo_tasks.py</code>
+      <h3>1. Planification Stratégique (<code>strategic_planner.py</code> v6.50.0 &amp; <code>echo_tasks.py</code>
         v6.40.1.2)</h3>
       <ul>
-        <li><strong>Surface d'outils (7 méthodes)</strong> : <code>build_plan</code> (<code>MODEL_PROMETHEUS</code>,
-          <code>override_thinking="high"</code>), <code>read_plan</code>, <code>update_plan</code>,
-          <code>process_plan</code>, <code>close_plan</code> (déterministe zéro-LLM), <code>delete_plan</code>,
-          <code>analyze_plan</code> (<code>MODEL_PROMETHEUS</code>, <code>override_thinking="high"</code>). Le pointage
+        <li><strong>Surface d'outils (2 méthodes)</strong> : <code>consult_plan</code> (actions <code>read</code> et
+          <code>analyze</code> sur <code>MODEL_PROMETHEUS</code>, <code>override_thinking="high"</code>) et
+          <code>manage_plan</code> (actions <code>build</code> sur <code>MODEL_PROMETHEUS</code> /
+          <code>override_thinking="high"</code>, <code>update</code>, <code>process</code>, <code>close</code>
+          déterministe zéro-LLM, <code>delete</code>). Le pointage
           tactique des tâches (plans et checklists UI) est unifié en mode déterministe zéro-LLM dans
-          <code>manage_tasks</code> (<code>generalist_tools.py</code> v6.46.0.1) via <code>echo_tasks.py</code>.</li>
+          <code>manage_tasks</code> (<code>generalist_tools.py</code> v6.50.0) via <code>echo_tasks.py</code>.</li>
         <li><strong>Stockage, Projection UI &amp; Concurrence</strong> : Génère deux fichiers couplés dans le workspace Git dédié
           <code>CODEX_WORKSPACE_PLANS</code> (<code>"plans"</code>) : <code>{plan_id}_{slug}.md</code> (avec suffixe
           UUID anti-collision) et <code>tasks_{plan_id}_{slug}.md</code>, indexés dans <code>echo_resources</code>
           (<code>storage_path="codex/plans/{filename}"</code>) sous le verrou asynchrone partagé
           <code>get_codex_lock(user_id, chat_id)</code>. <code>echo_tasks.py</code> assure la projection temps réel de
           l'arbre n-aire dans <code>chat.tasks</code> (<code>TaskList.svelte</code> via Socket.IO
-          <code>chat:message:tasks</code>) lors de l'exécution et sa purge automatique à <code>close_plan</code> ou
-          <code>delete_plan</code>.</li>
+          <code>chat:message:tasks</code>) lors de l'exécution et sa purge automatique à <code>manage_plan(action="close")</code> ou
+          <code>manage_plan(action="delete")</code>.</li>
         <li><strong>Machine à états &amp; Gatekeepers</strong> : Transitions autorisées <code>proposed</code> &rarr;
-          <code>executing</code> (uniquement via <code>process_plan</code> ; bloqué en contexte headless/automatisation
+          <code>executing</code> (uniquement via <code>manage_plan(action="process")</code> ; bloqué en contexte headless/automatisation
           si <code>user_already_validated=False</code> via <code>get_headless_block_reason</code>) et
           <code>executing</code> &rarr; <code>success | partial | failed | abandoned</code> (ou <code>proposed</code>
-          &rarr; <code>abandoned</code>) uniquement via <code>close_plan</code> avec écriture idempotente de
+          &rarr; <code>abandoned</code>) uniquement via <code>manage_plan(action="close")</code> avec écriture idempotente de
           <code>## Synthèse d'exécution</code>. Codification tactique stricte des tâches : <code>[ ]</code>,
           <code>[/]</code>, <code>[x]</code>, <code>[!]</code>, <code>[-]</code>.</li>
       </ul>
@@ -255,7 +256,7 @@
           <code>background=True</code> (<code>GET /wait_ready</code> jusqu'à
           <code>ECHO_CANVAS_READY_TIMEOUT_SEC = 8.0s</code>, <code>idle_ttl_sec = 1800s</code>,
           <code>max_lifetime_sec = 14400s</code>). Pilotage incrémental via
-          <code>control_sandbox_execution(action="status"|"listen"|"kill")</code>.</li>
+          <code>manage_sandbox(action="exec"|"status"|"listen"|"kill")</code>.</li>
         <li><strong>Bus IPC <code>CanvasRunHub</code> &amp; <code>echo_monitor</code> (v6.17.4.1)</strong> : Serveur
           Socket Unix <code>AF_UNIX</code> (<code>/tmp/echo_ipc/{safe_rid}/ipc.sock</code> monté sur
           <code>/run/echo_ipc.sock</code>) avec framing binaire
@@ -333,7 +334,7 @@
       <a href="11_recherche_navigation.html">11. Recherche &amp; Navigation &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
+    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
     </footer>
   </main>
 

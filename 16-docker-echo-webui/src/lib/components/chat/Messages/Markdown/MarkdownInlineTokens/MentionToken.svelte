@@ -59,6 +59,10 @@
 
 		label = token?.label ?? id;
 
+		if (triggerChar === '/' && idType === 'CMD') {
+			label = (token?.label && token.label !== _id ? token.label : id).replace(/^\//, '');
+		}
+
 		if (triggerChar === '#') {
 			if (idType === 'C') {
 				// Channel
@@ -149,6 +153,8 @@
 							} else if (idType === 'T') {
 								// Open thread
 							}
+						} else if (triggerChar === '/') {
+							// no-op
 						} else {
 							// Unknown trigger char, just log
 							console.log('Clicked mention', id);

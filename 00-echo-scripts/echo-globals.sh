@@ -3,17 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-globals.sh
-# VERSION : 6.37.0.1
+# VERSION : 6.56.1.1
 # AUTEUR : Wilfried BARNAVON
 # ROLE : Centralisation des constantes de chemins pour le framework ECHO
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.56.1.1: Ajout ECHO_DOCKER_SOCKET_PROXY, ECHO_NET_AM_DOCKER_PREFIX ("10.20.70") et secret BW_API_TOKEN (64 chars).
+# 6.54.1.1: Ajout ECHO_AUDIT_HMAC_KEY et backfill OTEL_EXPORTER_OTLP_ENDPOINT / ECHO_LOG_FORMAT.
 # 6.37.0.1: Switched all CLI log and error messages to English.
 # 6.28.0.1: Ajout de ECHO_DOCKER_CLIENT et ECHO_NET_CLIENT_PREFIX ("10.20.60").
 # 6.23.0.2: Durcissement de ensure_echo_env_layout (garde d'inode -ef) et préservation des secrets quotés dans generate_secret/ensure_echo_secrets.
-# 6.22.1.1: Unification /opt/ECHO/.secrets/.env (+ symlink .env), purge .owui-admin-secret et génération ECHO_BACKUP_ENCRYPTION_KEY (64 chars).
-# 6.21.11.1: Génération de ECHO_AUTH_ENCRYPTION_KEY (64 chars) dans ensure_echo_secrets pour le chiffrement AEAD de totp_secret.
 
 # Racine principale du framework
 export ECHO_ROOT="/opt/ECHO"
@@ -46,6 +46,7 @@ export ECHO_DOCKER_WORKER="$ECHO_ROOT/docker-python-worker"
 export ECHO_DOCKER_BROWSER="$ECHO_ROOT/docker-browser-agent"
 export ECHO_DOCKER_EMBEDDING="$ECHO_ROOT/docker-embedding-worker"
 export ECHO_DOCKER_CLIENT="$ECHO_ROOT/docker-client"
+export ECHO_DOCKER_SOCKET_PROXY="$ECHO_ROOT/docker-socket-proxy"
 
 # Fichiers de contrôle
 export ECHO_BRANCH_FILE="$ECHO_ROOT/ECHO_BRANCH"
@@ -59,6 +60,7 @@ export ECHO_NET_BW_UNIVERSE_PREFIX="10.20.30"
 export ECHO_NET_MAIN_PREFIX="10.20.40"
 export ECHO_NET_SANDBOX_PREFIX="10.20.50"
 export ECHO_NET_CLIENT_PREFIX="10.20.60"
+export ECHO_NET_AM_DOCKER_PREFIX="10.20.70"
 
 # --- GESTION CENTRALISÉE DES SECRETS (.secrets/.env) ---
 ensure_echo_env_layout() {
@@ -110,6 +112,8 @@ ensure_echo_secrets() {
     generate_secret "ECHO_VAULT_ENCRYPTION_KEY" 64
     generate_secret "ECHO_AUTH_ENCRYPTION_KEY" 64
     generate_secret "ECHO_BACKUP_ENCRYPTION_KEY" 64
+    generate_secret "ECHO_AUDIT_HMAC_KEY" 64
+    generate_secret "BW_API_TOKEN" 64
 
     # Migration one-shot éventuelle (.owui-admin-secret -> ECHO_ADMIN_PASSWORD) puis purge du reliquat V5
     local target_env="${ENV_FILE:-$ECHO_ENV_FILE}"
@@ -124,6 +128,13 @@ ensure_echo_secrets() {
         generate_secret "ECHO_ADMIN_PASSWORD" 16
     fi
     rm -f "$admin_secret_file" 2>/dev/null || true
+
+    if ! grep -qE '^OTEL_EXPORTER_OTLP_ENDPOINT=' "$target_env" 2>/dev/null; then
+        echo 'OTEL_EXPORTER_OTLP_ENDPOINT=""' >> "$target_env"
+    fi
+    if ! grep -qE '^ECHO_LOG_FORMAT=' "$target_env" 2>/dev/null; then
+        echo 'ECHO_LOG_FORMAT="json"' >> "$target_env"
+    fi
 }
 
 # --- DÉTECTION ENVIRONNEMENT & MOTEUR DOCKER COMPOSE (SSOT) ---

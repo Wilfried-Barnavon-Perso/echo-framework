@@ -40,8 +40,7 @@
           4)</span>
       </li>
       <li><strong><a href="https://ai.google.dev/" target="_blank" rel="noopener">Google Gemini</a></strong> :
-        L'intelligence brute et les modèles de raisonnement profonds (Gemini 4 Carbon, Neon, Hydrogen et Gemini 3.5 / 3.1 Flash-Lite, Flash-Image) pilotés via l'API
-        Google AI Studio et Code Assist.</li>
+        L'intelligence brute et les modèles de raisonnement profonds (Gemini 4 Carbon, Neon, Hydrogen et Gemini 3.5 / 3.1 Flash-Lite, Flash-Image) pilotés via <strong>Google AI Studio</strong>, <strong>Code Assist</strong> et <strong>Google Vertex AI</strong> (OAuth2), complétés par les moteurs locaux <strong>Ollama</strong> et les passerelles <strong>OpenAI-compatible</strong> multi-instances.</li>
       <li><strong><a href="https://qdrant.tech/" target="_blank" rel="noopener">Qdrant</a></strong> : Le moteur de base
         de données vectorielle, assurant la « Mémoire Organique à Long Terme » et la fusion sémantique.
         <span class="badge badge-blue">Apache 2.0</span>
@@ -51,7 +50,9 @@
           class="badge badge-green">Public Domain</span></li>
       <li><strong><a href="https://www.docker.com/" target="_blank" rel="noopener">Docker</a> & <a
             href="https://docs.docker.com/compose/" target="_blank" rel="noopener">Docker Compose</a></strong> :
-        L'infrastructure de conteneurisation qui garantit l'isolation, la souveraineté et la portabilité d'ECHO. <span
+        L'infrastructure de conteneurisation qui garantit l'isolation, la souveraineté et la portabilité d'ECHO,
+        renforcée par le confinement noyau <strong>gVisor (<code>runsc</code>)</strong> sur le bac à sable d'exécution et
+        le filtrage L7 <code>31-docker-socket-proxy</code>. <span
           class="badge badge-blue">Apache 2.0</span></li>
     </ul>
 
@@ -104,8 +105,8 @@
         sur Edge WebGPU) pour vectoriser la mémoire sans perte de confidentialité. <span class="badge badge-purple">MIT
           License</span></li>
       <li><strong><a href="https://modelcontextprotocol.io/" target="_blank" rel="noopener">Model Context Protocol
-            (MCP)</a></strong> : Standard ouvert adopté pour créer le MCP Broker natif, facilitant la communication
-        inter-services. <span class="badge badge-blue">Open Standard</span></li>
+            (MCP)</a></strong> : Standard ouvert adopté pour créer le MCP Broker natif (propulsé par <strong>FastMCP</strong>
+        et le gestionnaire <strong>uv</strong>), facilitant la communication inter-services. <span class="badge badge-blue">Open Standard</span></li>
       <li><strong><a href="https://n8n.io/" target="_blank" rel="noopener">n8n</a></strong> : Moteur d'automatisation de
         workflows exécuté en mode headless au sein de <code>26-docker-n8n-worker</code>. <span
           class="badge badge-orange">Sustainable Use License</span></li>
@@ -131,49 +132,50 @@
     </ul>
 
     <h2>3. Écosystème &amp; Dépendances Complémentaires</h2>
-    <div style="column-count: 2; column-gap: 2rem;">
+    <div>
       <ul>
         <li><code>@huggingface/transformers</code></li>
         <li><code>@xterm/xterm</code></li>
         <li><code>aiosqlite</code></li>
-        <li><code>apscheduler</code></li>
+        <li><code>apscheduler</code> (APScheduler)</li>
         <li><code>asyncssh</code></li>
-        <li><code>bash</code></li>
+        <li><code>audioop-lts</code></li>
+        <li><code>bash</code> / <code>gvisor (runsc)</code></li>
         <li><code>bcrypt</code></li>
-        <li><code>beautifulsoup4</code></li>
-        <li><code>bokeh</code></li>
+        <li><code>beautifulsoup4</code> / <code>lxml</code> / <code>html2text</code> / <code>html5lib</code></li>
+        <li><code>bokeh</code> / <code>matplotlib</code> / <code>plotly</code> / <code>seaborn</code></li>
         <li><code>bubblewrap</code></li>
+        <li><code>chart.js</code> (Chart.js) / <code>echarts</code> (Apache ECharts) / <code>vega-lite</code> (Vega-Lite)</li>
         <li><code>cryptography</code></li>
         <li><code>docker</code></li>
         <li><code>dulwich</code></li>
         <li><code>edge-tts</code></li>
-        <li><code>fastapi</code></li>
-        <li><code>fastmcp</code></li>
+        <li><code>fastapi</code> (FastAPI)</li>
+        <li><code>fastmcp</code> (FastMCP)</li>
         <li><code>filetype</code></li>
-        <li><code>flask</code></li>
-        <li><code>flask-cors</code></li>
+        <li><code>flask</code> (Flask) / <code>flask-cors</code></li>
         <li><code>github.com/go-ole/go-ole</code> (MIT)</li>
         <li><code>github.com/gorilla/websocket</code> (BSD-2-Clause)</li>
         <li><code>github.com/moutend/go-wca</code> (MIT)</li>
         <li><code>golang.org/x/sys</code> (BSD-3-Clause)</li>
+        <li><code>google-vertex-ai</code> (Google Vertex AI)</li>
         <li><code>h2</code></li>
-        <li><code>html2text</code></li>
-        <li><code>html5lib</code></li>
         <li><code>huggingface-hub</code></li>
         <li><code>imageio-ffmpeg</code></li>
         <li><code>jinja2</code></li>
+        <li><code>katex</code> (KaTeX) / <code>mermaid</code> (Mermaid) / <code>shiki</code> (Shiki)</li>
         <li><code>librdkafka-dev</code></li>
         <li><code>libstdc++</code></li>
         <li><code>llama-cpp-python</code></li>
-        <li><code>lxml</code></li>
+        <li><code>maplibre-gl</code> (MapLibre GL) / <code>openfreemap</code> (OpenFreeMap)</li>
         <li><code>markitdown</code></li>
-        <li><code>matplotlib</code></li>
         <li><code>mcp</code></li>
-        <li><code>mermaid</code></li>
         <li><code>mgzip</code></li>
         <li><code>microsoft-mcp</code></li>
         <li><code>networkx</code></li>
+        <li><code>novnc</code> (noVNC)</li>
         <li><code>numpy</code></li>
+        <li><code>ollama-client</code> (Ollama) / <code>openai-compat</code> (OpenAI-compatible)</li>
         <li><code>openpyxl</code></li>
         <li><code>orjson</code></li>
         <li><code>pandas</code></li>
@@ -183,13 +185,12 @@
         <li><code>pdfplumber</code></li>
         <li><code>pillow</code></li>
         <li><code>playwright</code></li>
-        <li><code>plotly</code></li>
         <li><code>psutil</code></li>
         <li><code>py3-pip</code></li>
         <li><code>pybase64</code></li>
         <li><code>pydantic</code></li>
         <li><code>pydub</code></li>
-        <li><code>pyodide</code></li>
+        <li><code>pyodide</code> (Pyodide)</li>
         <li><code>pyotp</code></li>
         <li><code>pypdf2</code></li>
         <li><code>python-docx</code></li>
@@ -202,17 +203,17 @@
         <li><code>schedule</code></li>
         <li><code>scikit-learn</code></li>
         <li><code>scipy</code></li>
-        <li><code>seaborn</code></li>
         <li><code>sqlalchemy</code></li>
         <li><code>statsmodels</code></li>
         <li><code>svelte</code></li>
         <li><code>sympy</code></li>
         <li><code>tabulate</code></li>
         <li><code>tailwindcss</code></li>
-        <li><code>three</code></li>
+        <li><code>three</code> (Three.js)</li>
+        <li><code>tiptap</code> (Tiptap) / <code>yjs</code> (Yjs)</li>
         <li><code>user-agents</code></li>
         <li><code>uv</code></li>
-        <li><code>uvicorn</code></li>
+        <li><code>uvicorn</code> (Uvicorn)</li>
         <li><code>websockets</code></li>
         <li><code>workspace-mcp</code></li>
         <li><code>yfinance</code></li>
@@ -226,7 +227,7 @@
     </div>
 
     <footer>
-      ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
+      ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
     </footer>
   </main>
 

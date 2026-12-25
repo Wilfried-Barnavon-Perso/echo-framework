@@ -15,6 +15,7 @@
 
 	import { getUserInfoById, getUserSettings } from '$lib/apis/users';
 	import { getModels } from '$lib/apis';
+	import ArrowLeft from '$lib/components/icons/ArrowLeft.svelte'; // [ECHO-V6-HOOK]
 	import { toast } from 'svelte-sonner';
 
 	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
@@ -199,6 +200,24 @@
 			goto(`/c/${res.id}`);
 		}
 	};
+
+	// [ECHO-V6-HOOK] Retour arrière vers la vue appelante (ou repli admin/accueil).
+	const goBack = async () => {
+		let sameOriginReferrer = false;
+		try {
+			sameOriginReferrer =
+				Boolean(document.referrer) &&
+				new URL(document.referrer).origin === window.location.origin;
+		} catch {
+			sameOriginReferrer = false;
+		}
+
+		if (sameOriginReferrer && window.history.length > 1) {
+			window.history.back();
+		} else {
+			await goto($sessionUser?.role === 'admin' ? '/admin/users' : '/');
+		}
+	};
 </script>
 
 <svelte:head>
@@ -229,6 +248,17 @@
 						class="pointer-events-none absolute inset-x-0 top-full h-10 z-[-1] bg-linear-to-b from-white to-transparent dark:from-gray-900"
 					></div>
 					<div class="flex items-center gap-3 px-3 py-2">
+						{#if $sessionUser}
+							<button
+								type="button"
+								class="flex size-7 shrink-0 items-center justify-center rounded-lg text-gray-500 transition hover:bg-gray-100 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100"
+								aria-label={$i18n.t('Back')}
+								title={$i18n.t('Back')}
+								on:click={goBack}
+							>
+								<ArrowLeft className="size-4" />
+							</button>
+						{/if}
 						<h1
 							class="min-w-0 truncate text-[0.9375rem] font-normal text-gray-700 dark:text-gray-300"
 							{title}

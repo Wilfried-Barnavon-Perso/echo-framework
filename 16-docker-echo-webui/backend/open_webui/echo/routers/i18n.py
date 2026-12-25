@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Public I18n Catalog Router
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.64.1.1
 description: Routeur FastAPI public pour les catalogues i18n (/echo/v1/i18n).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.64.1.1: Durcissement Cache-Control (no-store, no-cache, must-revalidate, max-age=0) anti-cache navigateur/proxy.
 # 6.37.0.1: Création du routeur public GET /echo/v1/i18n/{lang} (echo_i18n).
 
 from __future__ import annotations
@@ -29,5 +30,7 @@ def get_i18n_catalog(lang: str) -> JSONResponse:
     catalog = echo_i18n.get_catalog(lang)
     return JSONResponse(
         content=catalog,
-        headers={"Cache-Control": "no-cache"},
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        },
     )

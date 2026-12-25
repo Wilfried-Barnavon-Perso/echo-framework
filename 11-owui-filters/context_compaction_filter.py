@@ -3,17 +3,17 @@
 """
 title: ECHO Context Compaction Filter
 author: Wilfried BARNAVON
-version: 6.44.6.1
+version: 6.51.3.1
 description: Composant système interne : Compaction contextuelle automatique in-place sur seuil.
 icon_url: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNMTIgMjJ2LTYiLz48cGF0aCBkPSJNMTIgOFYyIi8+PHBhdGggZD0iTTQgMTJIMiIvPjxwYXRoIGQ9Ik0xMCAxMkg4Ii8+PHBhdGggZD0iTTE2IDEyaC0yIi8+PHBhdGggZD0iTTIyIDEyaC0yIi8+PHBhdGggZD0ibTE1IDE5LTMtMy0zIDMiLz48cGF0aCBkPSJtMTUgNS0zIDMtMy0zIi8+PC9zdmc+
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
+# 6.51.2.1: Déclenchement manuel via balise </CMD:compact|compact> contournant ENABLE_AUTO_COMPACTION avec seuils SSOT (COMPACTION_TARGET_CONTEXT_PCT, strict_above=True) et statut compact_below_threshold.
 # 6.44.6.1: Délégation du chargement de branche, recalcul post-suppression et contrôle de seuil à EchoCompactionEngine.prepare_compaction_context.
 # 6.37.0.1: Internationalisation echo_i18n des statuts de compaction contextuelle.
 # 6.35.1.1: Masquage UI de Valves.priority via json_schema_extra={"hidden": True}.
-# 6.7.5.1: Sécurisation None-safe de u.get("content") lors de la fusion des messages user finaux.
-# 5.237.20.1: Retrait de tous les messages user finaux consécutifs et recalcul préventif du contexte actif après suppression de messages.
 
 import sys
 import logging
@@ -32,7 +32,7 @@ from echo_constants import (
     COMPACTION_MIN_TURNS_REQUIRED,
     get_compaction_shares,
 )
-from echo_core import EchoCompactionEngine, clamp_model
+from echo_core import EchoCompactionEngine, clamp_model, has_serialized_compact_command
 from echo_events import EchoEvents
 import echo_i18n
 
@@ -77,13 +77,6 @@ class Filter:
         __event_emitter__: Optional[Callable] = None,
         __event_call__: Optional[Callable] = None,
     ) -> dict:
-        uv = self._resolve_user_valves(__user__)
-        enabled = getattr(
-            uv, "ENABLE_AUTO_COMPACTION", self.user_valves.ENABLE_AUTO_COMPACTION
-        )
-        if not enabled:
-            return body
-
         user_id = (__user__ or {}).get("id")
         chat_id = (__metadata__ or {}).get("chat_id") or body.get("chat_id")
         if not user_id or not chat_id or str(chat_id).startswith("local:"):
@@ -98,19 +91,55 @@ class Filter:
         if last_role == "tool":
             return body
 
-        trigger_pct = COMPACTION_TRIGGER_THRESHOLD_PCT
+        uv = self._resolve_user_valves(__user__)
+        enabled = getattr(
+            uv, "ENABLE_AUTO_COMPACTION", self.user_valves.ENABLE_AUTO_COMPACTION
+        )
+        manual_compact = has_serialized_compact_command(messages)
+        if not enabled and not manual_compact:
+            return body
+
+        trigger_pct = (
+            COMPACTION_TARGET_CONTEXT_PCT
+            if manual_compact
+            else COMPACTION_TRIGGER_THRESHOLD_PCT
+        )
+        strict_above = manual_compact
         target_pct = COMPACTION_TARGET_CONTEXT_PCT
         compressed_share, kept_share = get_compaction_shares(
             COMPACTION_COMPRESSED_SHARE_PCT
         )
+        max_ctx = EchoCompactionEngine.resolve_max_context_tokens(user_id, chat_id) or ECHO_MAX_CONTEXT_SIZE
         prep = await EchoCompactionEngine.prepare_compaction_context(
             user_id=user_id,
             chat_id=chat_id,
             trigger_pct=trigger_pct,
-            strict_above=False,
+            strict_above=strict_above,
             messages=messages,
+            max_context_tokens=max_ctx,
         )
         if not prep.get("eligible"):
+            if manual_compact:
+                events = EchoEvents(
+                    __event_emitter__, __event_call__, user_id=user_id, chat_id=chat_id
+                )
+                lang = echo_i18n.resolve_backend_lang(
+                    user_id=user_id,
+                    meta_vars=(__metadata__ or {}).get("variables"),
+                )
+                current_tokens = int(prep.get("current_tokens") or 0)
+                pct_display = round((current_tokens / max_ctx) * 100, 1)
+                threshold_display = round(COMPACTION_TARGET_CONTEXT_PCT * 100, 1)
+                reason = echo_i18n.t(
+                    "echo.be.chat_actions.compact_below_threshold",
+                    lang,
+                    pct=pct_display,
+                    threshold=threshold_display,
+                )
+                await events.status(
+                    echo_i18n.t("echo.filter.compaction.postponed", lang, reason=reason),
+                    done=True,
+                )
             return body
 
         current_tokens = int(prep["current_tokens"])
@@ -124,7 +153,7 @@ class Filter:
             user_id=user_id,
             meta_vars=(__metadata__ or {}).get("variables"),
         )
-        pct_display = round((current_tokens / ECHO_MAX_CONTEXT_SIZE) * 100, 1)
+        pct_display = round((current_tokens / max_ctx) * 100, 1)
         target_model_hint = clamp_model("MODEL_PROMETHEUS", __metadata__, user_id=user_id)
         try:
             await events.status(

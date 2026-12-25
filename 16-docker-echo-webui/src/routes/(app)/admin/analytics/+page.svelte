@@ -7,7 +7,7 @@
 		if (!($config?.features.enable_admin_analytics ?? true)) {
 			goto('/admin', { replaceState: true });
 		} else {
-			goto('/?settings=admin%3Aanalytics', { replaceState: true });
+			goto('/admin/settings/observability', { replaceState: true });
 		}
 	});
 </script>

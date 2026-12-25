@@ -4,14 +4,16 @@
 """
 title: ECHO Channels Foundation
 author: Wilfried BARNAVON
-version: 6.30.2.2
+version: 6.65.3.1
 description: Socle SSOT pur des Canaux ECHO Multi-Utilisateurs (constantes, ContextVar, filtrage/garde MPSI, suture silencieuse, digest partenaire et signaux).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.65.3.1: Plafond ECHO_CHANNEL_DIGEST_MAX_TOKENS (4096) sur load_channel_public_digest_for_partner, ajout invalidate_channel_session_cache et correction cardinalités.
+# 6.49.4.1: Mise à jour des listes blanches canaux (consult_multimedia_file, manage_skills) et garde MPSI lecture sur echo_partner.
+# 6.47.4.1: Renommage de search_maps en search_show_maps dans ECHO0_ALLOWED_TOOLS et PARTNER_ALLOWED_TOOLS.
 # 6.30.2.2: Bascule Écho #0 en liste blanche stricte ECHO0_ALLOWED_TOOLS (33 outils) avec blocage filtrage tag sur search_sessions_context, et alignement PARTNER_ALLOWED_TOOLS (11 outils lecture seule).
 # 6.30.2.1: Ré-export SSOT ECHO_CHANNEL_THINKING_LEVEL et ECHO_CHANNEL_MAX_OUTPUT_TOKENS depuis echo_constants et suppression des bornes CHANNEL_MIN/MAX_OUTPUT_TOKENS.
-# 6.29.1.2: Création du socle pur echo_channels.py (Contrats C1/C2/C5 : constantes SSOT, ContextVar, filtrage/garde MPSI, suture silencieuse, digest partenaire readonly, support roles/parts étendus et signaux/mentions).
 
 import contextvars
 import json
@@ -24,6 +26,8 @@ from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
 from echo_constants import (
+    CHARS_PER_TOKEN,
+    ECHO_CHANNEL_DIGEST_MAX_TOKENS,
     ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
     ECHO_CHANNEL_THINKING_LEVEL,
 )
@@ -48,12 +52,11 @@ ECHO0_ALLOWED_TOOLS = frozenset({
     "search_web",
     "search_instant_answer",
     "analyze_web_page",
-    "search_maps",
-    # Fichiers & Registre (7)
+    "search_show_maps",
+    # Fichiers & Registre (6)
     "query_registry",
     "read_raw_file_content",
-    "semantic_probe",
-    "read_multimedia_file",
+    "consult_multimedia_file",
     "show_image_to_user",
     "get_file_metadata",
     "calculate_file_hashes",
@@ -74,8 +77,9 @@ ECHO0_ALLOWED_TOOLS = frozenset({
     "generate_rich_visualization",
     "generate_image",
     "close_image_session",
-    # Utilitaires neutres (4)
+    # Utilitaires neutres (5)
     "tool_advisor",
+    "activate_tool_packs",
     "read_tool_output",
     "delete_tool_output",
     "get_context_load",
@@ -84,14 +88,13 @@ ECHO0_ALLOWED_TOOLS = frozenset({
 PARTNER_ALLOWED_TOOLS = frozenset({
     "search_meta_artifacts",
     "search_sessions_context",
-    "list_skills",
-    "read_skill",
-    "search_skill",
+    "manage_skills",
     "search_web",
     "search_instant_answer",
     "analyze_web_page",
-    "search_maps",
+    "search_show_maps",
     "tool_advisor",
+    "activate_tool_packs",
     "read_tool_output",
 })
 
@@ -174,6 +177,17 @@ def _cache_set(key: Tuple[str, str], stamp: Any, ctx: Optional[dict]) -> None:
         _CHANNEL_SESSION_CTX_CACHE.move_to_end(key)
         while len(_CHANNEL_SESSION_CTX_CACHE) > _CHANNEL_CTX_CACHE_MAX:
             _CHANNEL_SESSION_CTX_CACHE.popitem(last=False)
+
+
+def invalidate_channel_session_cache(chat_id: str) -> None:
+    """Invalide toutes les entrées du cache LRU associées à un identifiant de canal ou chat partenaire."""
+    target = str(chat_id or "").strip()
+    if not target:
+        return
+    with _CHANNEL_CTX_CACHE_LOCK:
+        stale_keys = [k for k in _CHANNEL_SESSION_CTX_CACHE if k[1] == target]
+        for k in stale_keys:
+            _CHANNEL_SESSION_CTX_CACHE.pop(k, None)
 
 
 def _get_db_stamp(db_path: str) -> Tuple[int, int, int]:
@@ -375,6 +389,14 @@ def get_channel_block_reason(
                 f"[Partenaire Écho #{echo_num}] Outil '{tool_name}' non autorisé "
                 f"en mode Partenaire (liste blanche stricte)."
             )
+        if tool_name == "manage_skills":
+            skill_action = str(kwargs.get("action") or "").strip().lower()
+            if skill_action not in ("list", "read", "search"):
+                echo_num = channel_ctx.get("echo_number", "?")
+                return (
+                    f"[Partenaire Écho #{echo_num}] Action '{skill_action}' de 'manage_skills' "
+                    f"non autorisée en mode Partenaire (lecture/recherche uniquement)."
+                )
 
     return None
 
@@ -514,6 +536,7 @@ def load_channel_public_digest_for_partner(
     master_uid: str,
     channel_id: str,
     max_messages: int = 30,
+    max_tokens: int = ECHO_CHANNEL_DIGEST_MAX_TOKENS,
 ) -> str:
     """
     Lit en lecture seule (`readonly=True`) les derniers échanges publics du canal
@@ -535,6 +558,7 @@ def load_channel_public_digest_for_partner(
         return ""
 
     limit = max(1, int(max_messages or 30))
+    max_total_chars = max(256, int(max(1, int(max_tokens or ECHO_CHANNEL_DIGEST_MAX_TOKENS)) * CHARS_PER_TOKEN))
     conn = None
     try:
         conn = open_db(db_path, readonly=True, create=False)
@@ -560,20 +584,26 @@ def load_channel_public_digest_for_partner(
     if not rows:
         return ""
 
-    lines: List[str] = []
-    for role, full_parts_json in reversed(rows):
+    recent_first: List[str] = []
+    used_chars = 0
+    for role, full_parts_json in rows:
         role_str = str(role or "user")
         public_text = _extract_public_text_from_parts(full_parts_json, role_str)
         if not public_text:
             continue
         if len(public_text) > 4000:
             public_text = public_text[:3997] + "..."
-        if role_str in ("model", "assistant"):
-            lines.append(f"[Écho #0]: {public_text}")
-        else:
-            lines.append(public_text)
+        formatted = f"[Écho #0]: {public_text}" if role_str in ("model", "assistant") else public_text
+        sep_cost = 2 if recent_first else 0
+        if used_chars + sep_cost + len(formatted) > max_total_chars:
+            if not recent_first:
+                # Le tout dernier message seul dépasse le budget : le tronquer pour conserver le contexte immédiat.
+                recent_first.append(formatted[: max_total_chars - 3] + "...")
+            break
+        recent_first.append(formatted)
+        used_chars += sep_cost + len(formatted)
 
-    return "\n\n".join(lines)
+    return "\n\n".join(reversed(recent_first))
 
 
 def _fallback_extract_mentions(text: str) -> List[Dict[str, str]]:

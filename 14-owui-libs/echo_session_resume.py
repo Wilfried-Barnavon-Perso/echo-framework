@@ -3,11 +3,12 @@
 """
 title: ECHO Session Resume Engine
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.51.3.1
 description: Logique pure de migration et distillation d'une conversation vers un nouveau chat (sans HUD JS).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.37.0.1: Internationalisation echo_i18n des erreurs ResumeSessionError dans resume_chat_in_new_session.
 # 6.18.23.1: Extraction de la logique de reprise hors de resume_in_new_chat_action.py pour exposition REST /echo/v1/chats/{chat_id}/resume.
 
@@ -27,9 +28,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.append("/app/backend/echo_libs")
 
-from echo_constants import OWUI_ORCHESTRATOR_MODEL  # noqa: E402
+from echo_constants import MODEL_DIONYSOS, OWUI_ORCHESTRATOR_MODEL  # noqa: E402
 from echo_core import split_thought_process  # noqa: E402
-from echo_gemini_client import EchoGeminiClient  # noqa: E402
+from engines import dispatch_distillation  # noqa: E402
+from engines.specs import LANE_INTERACTIVE  # noqa: E402
 import echo_i18n  # noqa: E402
 from echo_paths import get_chat_clone_lock, get_echo_session_path  # noqa: E402
 from echo_prompts import USR_ACTION_RESUME_GLOBAL, USR_ACTION_RESUME_RECENT  # noqa: E402
@@ -266,11 +268,9 @@ async def resume_chat_in_new_session(
 
     async def _distill(prompt_text: str, label: str) -> str:
         try:
-            res = await EchoGeminiClient.call_distillation(
-                prompt=prompt_text,
-                __user__=user_ctx,
-                __metadata__=distill_meta,
-                is_json=False,
+            res = await dispatch_distillation(
+                prompt_text, user_ctx, distill_meta, is_json=False,
+                target_model=MODEL_DIONYSOS, lane=LANE_INTERACTIVE,
             )
             if isinstance(res, str):
                 return res.strip()

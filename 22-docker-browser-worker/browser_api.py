@@ -3,7 +3,7 @@
 """
 ================================================================================
 MODULE : ECHO BROWSER WORKER API (FASTAPI ASYNC EDITION)
-VERSION : 6.43.14.1
+VERSION : 6.57.1.1
 AUTEUR : Wilfried BARNAVON & ECHO Team
 DATE MAJ : 2026-12-07
 
@@ -11,11 +11,11 @@ DATE MAJ : 2026-12-07
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.43.14.1: Remontée top-level des imports math et urllib.parse.urljoin.
-# 6.37.0.1: Paramétrage dynamique de la locale et du fuseau horaire (BCP-47, Accept-Language, navigator.languages, TZ) dans build_stealth_context_args, build_stealth_init_script et /start_session.
-# 6.16.0.1: Migration screencast live vers WebSocket binaire (/ws/screencast, header 16B !BBHHHHIH + JPEG brut, ACK et CDP continu).
-# 6.15.0.1: Capture et exposition du statut HTTP (page_http_status, listener main-frame, _goto_resilient, navigate/refresh/tab_new/inspect_page) et normalisation _norm_echo_id dans GET /sessions.
-# 6.13.1.1: Découplage live CDP SSE (/screencast/stream), curseur JSON léger, encodage clip MP4 H.264 (curseur incrusté, filtre pair) sur /screencast/stop et correction fuites CDPSession.
+# 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
+# 6.54.1.1: Middleware EchoTraceASGIMiddleware (traceparent W3C) et logs JSON structurés.
+# 6.50.1.1: Refonte vision navigateur en coordonnées normalisées 0..1000 sans grille (CURSOR_OVERLAY_JS, anneau cyan dans HIGHLIGHT_OVERLAY_JS, active_zoom_box cumulatif conservé sur hover et réinitialisé sur action/download/save_target, suppression GRID_OVERLAY_JS/fine_grid_step/vision_grid/clean_b64 et du double encodage base64 dans capture_zoom).
+# 6.48.1.1: Réécriture du jeton __ECHO_ASSETS_ORIGIN__/echo/v1/assets/ vers ECHO_WEBUI_INTERNAL_URL dans render_ephemeral_view().
+# 6.47.4.1: Polling de render_ephemeral_view enrichi pour attendre data-echo-visual-loading jusqu'à 6000ms (2000ms par défaut) et support .maplibregl-canvas.
 
 import asyncio
 from collections import deque
@@ -26,14 +26,16 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import random
 import uuid
 import logging
+from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urljoin
-import orjson as json
+import orjson
 import html2text
 from PIL import Image, ImageDraw
 from contextlib import asynccontextmanager
@@ -42,11 +44,23 @@ from fastapi.middleware.cors import CORSMiddleware
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
 import logging.config
 
+for _echo_libs_candidate in ("/app/echo_libs", str(Path(__file__).resolve().parent.parent / "14-owui-libs")):
+    if os.path.isdir(_echo_libs_candidate) and _echo_libs_candidate not in sys.path:
+        sys.path.insert(0, _echo_libs_candidate)
+
+try:
+    from echo_telemetry import configure_echo_logging, EchoTraceASGIMiddleware  # noqa: E402
+except ImportError:
+    configure_echo_logging = None
+    EchoTraceASGIMiddleware = None
+
 if os.path.exists('/app/logging.json'):
     with open('/app/logging.json', 'rb') as f:
-        logging.config.dictConfig(json.loads(f.read()))
+        logging.config.dictConfig(orjson.loads(f.read()))
 else:
     logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+if configure_echo_logging is not None:
+    configure_echo_logging("echo-browser-worker")
 logger = logging.getLogger("echo-browser")
 
 
@@ -109,6 +123,55 @@ state = GlobalState()
 MAX_ZOOM_SCALE = 4.0
 ZOOM_TARGET_PX = 1024
 ZOOM_MIN_BOX = 40
+COORD_SCALE = 1000
+
+
+def _full_vp_box(vp: dict) -> dict:
+    return {"x1": 0, "y1": 0, "x2": int(vp["width"]), "y2": int(vp["height"])}
+
+
+def _normalize_point_to_css(x: Any, y: Any, base_box: dict) -> tuple[float, float]:
+    if isinstance(x, bool) or isinstance(y, bool):
+        raise ValueError("booléen interdit")
+    xf = float(x)
+    yf = float(y)
+    if math.isnan(xf) or math.isinf(xf) or math.isnan(yf) or math.isinf(yf):
+        raise ValueError("valeur non finie")
+    if not (0.0 <= xf <= COORD_SCALE and 0.0 <= yf <= COORD_SCALE):
+        raise ValueError(f"hors plage [0, {COORD_SCALE}]")
+    bw = base_box["x2"] - base_box["x1"]
+    bh = base_box["y2"] - base_box["y1"]
+    return (
+        base_box["x1"] + (xf / COORD_SCALE) * bw,
+        base_box["y1"] + (yf / COORD_SCALE) * bh,
+    )
+
+
+def _project_zoom_box_to_css(norm_zb: dict, base_box: dict, vp: dict) -> dict:
+    if not isinstance(norm_zb, dict):
+        raise ValueError("dict attendu")
+    vals = {}
+    for key in ("x1", "y1", "x2", "y2"):
+        if key not in norm_zb:
+            raise ValueError(f"clé manquante: {key}")
+        v = norm_zb[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError(f"{key} numérique attendu")
+        vf = float(v)
+        if math.isnan(vf) or math.isinf(vf):
+            raise ValueError(f"{key} non fini")
+        vals[key] = vf
+    if not (0.0 <= vals["x1"] < vals["x2"] <= COORD_SCALE and 0.0 <= vals["y1"] < vals["y2"] <= COORD_SCALE):
+        raise ValueError(f"contraintes 0 <= x1 < x2 <= {COORD_SCALE} et 0 <= y1 < y2 <= {COORD_SCALE} non respectées")
+    bw = base_box["x2"] - base_box["x1"]
+    bh = base_box["y2"] - base_box["y1"]
+    projected = {
+        "x1": int(round(base_box["x1"] + (vals["x1"] / COORD_SCALE) * bw)),
+        "y1": int(round(base_box["y1"] + (vals["y1"] / COORD_SCALE) * bh)),
+        "x2": int(round(base_box["x1"] + (vals["x2"] / COORD_SCALE) * bw)),
+        "y2": int(round(base_box["y1"] + (vals["y2"] / COORD_SCALE) * bh)),
+    }
+    return clamp_zoom_box(projected, vp)
 INTERACTIVE_SELECTORS = ('a, button, input, textarea, select, [role="button"], [role="link"], [onclick], label, '
                          '[role="radio"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"], '
                          '[tabindex], summary')
@@ -236,7 +299,7 @@ HIGHLIGHT_JS = r"""
 }
 """
 
-GRID_OVERLAY_JS = r"""
+CURSOR_OVERLAY_JS = r"""
 async (p) => {
     document.body.style.margin = '0';
     const img = new Image();
@@ -247,79 +310,19 @@ async (p) => {
     document.body.appendChild(canvas);
     const ctx = canvas.getContext('2d');
     ctx.drawImage(img, 0, 0, p.w, p.h);
-    const [ox, oy] = p.origin;
-    const toX = v => (v - ox) * p.scale;
-    const toY = v => (v - oy) * p.scale;
-    const xEnd = ox + p.w / p.scale;
-    const yEnd = oy + p.h / p.scale;
-    const firstX = Math.ceil(ox / p.step) * p.step;
-    const firstY = Math.ceil(oy / p.step) * p.step;
-    const label = (text, x, y, color) => {
-        ctx.font = 'bold 12px monospace';
-        ctx.textBaseline = 'top';
-        ctx.lineWidth = 4;
-        ctx.strokeStyle = 'black';
-        ctx.strokeText(text, x, y);
-        ctx.fillStyle = color || 'white';
-        ctx.fillText(text, x, y);
-    };
-    ctx.lineWidth = 1;
-    const colors = ['rgba(255, 0, 255, 0.55)', 'rgba(0, 255, 255, 0.55)']; // Magenta et Cyan
-    const textColors = ['#ff00ff', '#00ffff']; // Magenta et Cyan
-    const tickStep = p.step / 8;
-
-    for (let x = firstX; x <= xEnd; x += p.step) {
-        let idx = Math.abs(Math.floor(x / p.step));
-        ctx.strokeStyle = colors[idx % 2];
-        ctx.beginPath(); ctx.moveTo(toX(x), 0); ctx.lineTo(toX(x), p.h); ctx.stroke();
-        
-        ctx.beginPath();
-        for (let y = firstY; y <= yEnd; y += tickStep) {
-            if (Math.abs(y % p.step) < 0.1) continue;
-            ctx.moveTo(toX(x), toY(y));
-            ctx.lineTo(toX(x) + 6, toY(y));
-        }
-        ctx.stroke();
-    }
-    for (let y = firstY; y <= yEnd; y += p.step) {
-        let idx = Math.abs(Math.floor(y / p.step));
-        ctx.strokeStyle = colors[idx % 2];
-        ctx.beginPath(); ctx.moveTo(0, toY(y)); ctx.lineTo(p.w, toY(y)); ctx.stroke();
-        
-        ctx.beginPath();
-        for (let x = firstX; x <= xEnd; x += tickStep) {
-            if (Math.abs(x % p.step) < 0.1) continue;
-            ctx.moveTo(toX(x), toY(y));
-            ctx.lineTo(toX(x) + 6, toY(y));
-        }
-        ctx.stroke();
-    }
-    const REPEAT = 300;
-    for (let x = firstX; x <= xEnd; x += p.step) {
-        let idx = Math.abs(Math.floor(x / p.step));
-        for (let ly = 2; ly < p.h; ly += REPEAT) label('x' + x, toX(x) + 3, ly, textColors[idx % 2]);
-    }
-    for (let y = firstY; y <= yEnd; y += p.step) {
-        let idx = Math.abs(Math.floor(y / p.step));
-        for (let lx = 2 + REPEAT / 2; lx < p.w; lx += REPEAT) label('y' + y, lx, toY(y) + 2, textColors[idx % 2]);
-    }
-    if (p.center) {
-        const cx = toX(p.center[0]), cy = toY(p.center[1]);
-        ctx.strokeStyle = 'red';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(cx - 18, cy); ctx.lineTo(cx - 4, cy); ctx.moveTo(cx + 4, cy); ctx.lineTo(cx + 18, cy);
-        ctx.moveTo(cx, cy - 18); ctx.lineTo(cx, cy - 4); ctx.moveTo(cx, cy + 4); ctx.lineTo(cx, cy + 18);
-        ctx.stroke();
-        label('(' + p.center[0] + ',' + p.center[1] + ')', cx + 8, cy + 8, '#ff5c5c');
-    }
-    if (p.mouse) {
+    if (Array.isArray(p.mouse)) {
+        const [ox, oy] = p.origin;
+        const toX = v => (v - ox) * p.scale;
+        const toY = v => (v - oy) * p.scale;
+        const xEnd = ox + p.w / p.scale;
+        const yEnd = oy + p.h / p.scale;
         const [mx, my] = p.mouse;
         if (mx >= ox && mx <= xEnd && my >= oy && my <= yEnd) {
             ctx.strokeStyle = '#00ffff';
             ctx.lineWidth = 2;
-            ctx.beginPath(); ctx.arc(toX(mx), toY(my), 10, 0, 2 * Math.PI); ctx.stroke();
-            label('souris (' + mx + ',' + my + ')', toX(mx) + 12, toY(my) - 18, '#00ffff');
+            ctx.beginPath();
+            ctx.arc(toX(mx), toY(my), 10, 0, 2 * Math.PI);
+            ctx.stroke();
         }
     }
 }
@@ -353,6 +356,13 @@ async (p) => {
         ctx.fillRect(x, adjustedY, tWidth + 6, 16);
         ctx.fillStyle = 'white';
         ctx.fillText(text, x + 3, adjustedY + 2);
+    }
+    if (Array.isArray(p.mouse)) {
+        ctx.strokeStyle = '#00ffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(p.mouse[0], p.mouse[1], 10, 0, 2 * Math.PI);
+        ctx.stroke();
     }
 }
 """
@@ -439,13 +449,6 @@ async def render_overlay(image_b64: str, width: int, height: int, script: str, p
         await ghost.close()
 
 
-def fine_grid_step(scale: float) -> int:
-    for step in (2, 5, 10, 20, 25, 50, 100):
-        if step * scale >= 40:
-            return step
-    return 100
-
-
 def clamp_zoom_box(zb: dict, vp: dict) -> dict:
     x1, x2 = sorted((int(zb["x1"]), int(zb["x2"])))
     y1, y2 = sorted((int(zb["y1"]), int(zb["y2"])))
@@ -474,7 +477,7 @@ async def capture_zoom(page, zoom_box: dict) -> tuple:
         })
     finally:
         await cdp.detach()
-    return base64.b64decode(shot["data"]), zb, scale
+    return shot["data"], zb, scale
 
 
 async def collect_dom_map(page, gen: int, vp: dict, found_sel: str = None) -> tuple:
@@ -855,6 +858,7 @@ class BrowserSession:
         self.mouse_y = None
         self.mouse_clicking = False
         self.viewport = None
+        self.active_zoom_box: Optional[dict] = None
         self.ws_subscribers: dict[str, dict[str, Any]] = {}
         self.recording_clip = False
         self.clip_frames: deque = deque(maxlen=CLIP_MAX_FRAMES)
@@ -985,7 +989,7 @@ class BrowserSession:
     def _publish_ws_json(self, event: dict[str, Any]) -> None:
         if not self.ws_subscribers:
             return
-        payload_txt = json.dumps(event).decode("utf-8")
+        payload_txt = orjson.dumps(event).decode("utf-8")
         for sub in list(self.ws_subscribers.values()):
             self._push_ws_queue(sub["queue"], ("text", payload_txt))
 
@@ -1242,6 +1246,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+if EchoTraceASGIMiddleware is not None:
+    app.add_middleware(EchoTraceASGIMiddleware)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
@@ -1412,7 +1418,7 @@ async def ws_screencast(websocket: WebSocket, session_id: str):
     session = SESSIONS.get(session_id)
     if not session:
         try:
-            await websocket.send_text(json.dumps({"type": "eof", "session_id": session_id}).decode("utf-8"))
+            await websocket.send_text(orjson.dumps({"type": "eof", "session_id": session_id}).decode("utf-8"))
             await websocket.close(code=1000)
         except Exception:
             pass
@@ -1440,7 +1446,7 @@ async def ws_screencast(websocket: WebSocket, session_id: str):
             "active": True,
         }
         async with send_lock:
-            await websocket.send_text(json.dumps(init_state).decode("utf-8"))
+            await websocket.send_text(orjson.dumps(init_state).decode("utf-8"))
             if session.raw_frame_bytes:
                 await websocket.send_bytes(session.pack_binary_frame(session.raw_frame_bytes, frame_type=1))
 
@@ -1451,7 +1457,7 @@ async def ws_screencast(websocket: WebSocket, session_id: str):
                     kind, payload = await asyncio.wait_for(q.get(), timeout=15.0)
                 except asyncio.TimeoutError:
                     async with send_lock:
-                        await websocket.send_text(json.dumps({"type": "ping"}).decode("utf-8"))
+                        await websocket.send_text(orjson.dumps({"type": "ping"}).decode("utf-8"))
                     continue
                 async with send_lock:
                     if kind == "bytes":
@@ -1459,7 +1465,7 @@ async def ws_screencast(websocket: WebSocket, session_id: str):
                     else:
                         await websocket.send_text(payload)
                         try:
-                            if json.loads(payload).get("type") == "eof":
+                            if orjson.loads(payload).get("type") == "eof":
                                 return
                         except Exception:
                             pass
@@ -1468,7 +1474,7 @@ async def ws_screencast(websocket: WebSocket, session_id: str):
             while True:
                 raw_msg = await websocket.receive_text()
                 try:
-                    msg = json.loads(raw_msg)
+                    msg = orjson.loads(raw_msg)
                 except Exception:
                     continue
                 if not isinstance(msg, dict):
@@ -1482,7 +1488,7 @@ async def ws_screencast(websocket: WebSocket, session_id: str):
                     sub["acked_id"] = max(sub["acked_id"], ack_id)
                 elif msg_type == "ping":
                     async with send_lock:
-                        await websocket.send_text(json.dumps({"type": "pong"}).decode("utf-8"))
+                        await websocket.send_text(orjson.dumps({"type": "pong"}).decode("utf-8"))
 
         sender_task = asyncio.create_task(_sender())
         receiver_task = asyncio.create_task(_receiver())
@@ -1643,6 +1649,7 @@ async def browser_action(request: Request) -> dict[str, Any]:
                 
                 await wait_for_settle(page, quiet_ms=400, timeout_ms=3000)
                 result["url"] = page.url
+                session.active_zoom_box = None
 
             elif action == "interact_dom":
                 a_type = params.get("action_type")
@@ -1653,6 +1660,7 @@ async def browser_action(request: Request) -> dict[str, Any]:
                     await asyncio.sleep(random.uniform(0.05, 0.12))
                     await page.mouse.up()
                     session._notify_cursor(session.mouse_x, session.mouse_y, clicking=False)
+                    session.active_zoom_box = None
                     return {"status": "success", "action": a_type, "url": page.url, "message": "Pression sur place effectuée."}
 
                 idx, x, y, text_to_type = params.get("index"), params.get("x"), params.get("y"), params.get("text_to_type", "")
@@ -1660,7 +1668,11 @@ async def browser_action(request: Request) -> dict[str, Any]:
                     return {"status": "error", "message": "ERREUR_PARAMETRE : Cible manquante (index ou x/y requis)."}
                 
                 if x is not None and y is not None:
-                    css_x, css_y = float(x), float(y)
+                    vp = page.viewport_size or session.viewport or {"width": 1280, "height": 800}
+                    try:
+                        css_x, css_y = _normalize_point_to_css(x, y, session.active_zoom_box or _full_vp_box(vp))
+                    except (TypeError, ValueError) as exc:
+                        return {"status": "error", "message": f"ERREUR_PARAMETRE : Coordonnées x/y invalides ({exc}). Entiers 0..1000 attendus."}
                     logger.info(f"[{sid}] 🖱️ Interact DOM ({a_type}) Coordinates: Target CSS({css_x}, {css_y})")
                     await session.bezier_mouse_move(page, css_x, css_y)
                     await asyncio.sleep(random.uniform(0.15, 0.4))
@@ -1745,6 +1757,7 @@ async def browser_action(request: Request) -> dict[str, Any]:
                             except Exception as e:
                                 logger.error(f"[{sid}] ⚠️ Download error: {e}")
                         asyncio.create_task(handle_download())
+                        session.active_zoom_box = None
                         return {"status": "downloading", "action": a_type, "message": "Téléchargement initié en tâche de fond."}
                     elif a_type == "save_target":
                         async def stealth_download():
@@ -1771,6 +1784,7 @@ async def browser_action(request: Request) -> dict[str, Any]:
                             except Exception as e:
                                 logger.error(f"[{sid}] ⚠️ Stealth Download error: {e}")
                         asyncio.create_task(stealth_download())
+                        session.active_zoom_box = None
                         return {"status": "downloading", "action": a_type, "message": "Téléchargement furtif initié en tâche de fond."}
                     elif a_type == "type":
                         await loc.click(timeout=10000)
@@ -1787,6 +1801,8 @@ async def browser_action(request: Request) -> dict[str, Any]:
                         
                 await wait_for_settle(page, quiet_ms=400, timeout_ms=3000)
                 result["url"] = page.url
+                if a_type != "hover":
+                    session.active_zoom_box = None
 
             elif action == "inspect_page":
                 target = params.get("target")
@@ -1885,16 +1901,27 @@ async def browser_action(request: Request) -> dict[str, Any]:
                     result["url"] = page.url
 
                 elif target in ["vision", "dom_map"]:
-                    vision_grid = params.get("vision_grid", False)
-                    vision_grid_step = int(params.get("vision_grid_step", 100))
                     zoom_box = params.get("zoom_box")
+                    zoom_out = bool(params.get("zoom_out", False))
                     await page.bring_to_front()
                     await wait_for_settle(page, quiet_ms=300, timeout_ms=1500)
                     vp = page.viewport_size or {"width": 1280, "height": 800}
                     session.viewport = vp
-                    clean_bytes = await jpeg_capped(lambda q: page.screenshot(type="jpeg", quality=q, scale="css"))
-                    clean_b64 = base64.b64encode(clean_bytes).decode('utf-8')
-                
+
+                    projected_zb = None
+                    if zoom_box:
+                        base_box = _full_vp_box(vp) if zoom_out else (session.active_zoom_box or _full_vp_box(vp))
+                        try:
+                            projected_zb = _project_zoom_box_to_css(zoom_box, base_box, vp)
+                        except (TypeError, ValueError) as exc:
+                            return {
+                                "status": "error",
+                                "message": f"ERREUR_PARAMETRE : zoom_box invalide ({exc}). Attendu 0 <= x1 < x2 <= 1000 et 0 <= y1 < y2 <= 1000.",
+                            }
+
+                    if zoom_out:
+                        session.active_zoom_box = None
+
                     all_elements = []
                     if params.get("reindex", True):
                         session.index_gen += 1
@@ -1907,6 +1934,9 @@ async def browser_action(request: Request) -> dict[str, Any]:
                             for el in all_elements
                             if "id" in el and ":" in el["id"]
                         }
+                        overlay_elements = all_elements
+                    else:
+                        overlay_elements = list(session.dom_elements.values())
 
                     mouse = [int(session.mouse_x), int(session.mouse_y)] if session.mouse_x is not None and session.mouse_y is not None else None
                     result.update({
@@ -1916,23 +1946,30 @@ async def browser_action(request: Request) -> dict[str, Any]:
                     })
 
                     if zoom_box:
-                        zoom_b64, zb, scale = await capture_zoom(page, zoom_box)
-                        step = fine_grid_step(scale)
+                        zoom_b64, zb, scale = await capture_zoom(page, projected_zb)
+                        session.active_zoom_box = zb
                         center = [(zb["x1"] + zb["x2"]) // 2, (zb["y1"] + zb["y2"]) // 2]
-                        annotated = await render_overlay(
-                            base64.b64encode(zoom_b64).decode('utf-8'), round((zb["x2"] - zb["x1"]) * scale), round((zb["y2"] - zb["y1"]) * scale),
-                            GRID_OVERLAY_JS, {"step": step, "origin": [zb["x1"], zb["y1"]], "scale": scale, "mouse": mouse, "center": center})
-                        result["zoom"] = {"box": zb, "scale": round(scale, 2), "center": center, "grid_step": step}
-                    elif vision_grid:
-                        annotated = await render_overlay(clean_b64, vp["width"], vp["height"], GRID_OVERLAY_JS, {
-                            "step": vision_grid_step, "origin": [0, 0], "scale": 1, "mouse": mouse, "center": None})
-                        result["vision_grid_info"] = f"Origine (0,0) en haut à gauche. Lignes espacées de {vision_grid_step} pixels."
+                        mouse_in_zb = mouse is not None and zb["x1"] <= mouse[0] <= zb["x2"] and zb["y1"] <= mouse[1] <= zb["y2"]
+                        if mouse_in_zb:
+                            annotated = await render_overlay(
+                                zoom_b64,
+                                round((zb["x2"] - zb["x1"]) * scale),
+                                round((zb["y2"] - zb["y1"]) * scale),
+                                CURSOR_OVERLAY_JS,
+                                {"origin": [zb["x1"], zb["y1"]], "scale": scale, "mouse": mouse},
+                            )
+                            result["screenshot_b64"] = base64.b64encode(annotated).decode("utf-8")
+                        else:
+                            result["screenshot_b64"] = zoom_b64
+                        result["zoom"] = {"box": zb, "scale": round(scale, 2), "center": center}
                     else:
-                        annotated = await render_overlay(clean_b64, vp["width"], vp["height"], HIGHLIGHT_OVERLAY_JS, {"elements": all_elements})
-                    
-                    result["screenshot_b64"] = base64.b64encode(annotated).decode('utf-8')
-                    if vision_grid or zoom_box:
-                        result["clean_b64"] = clean_b64
+                        clean_bytes = await jpeg_capped(lambda q: page.screenshot(type="jpeg", quality=q, scale="css"))
+                        clean_b64 = base64.b64encode(clean_bytes).decode("utf-8")
+                        annotated = await render_overlay(
+                            clean_b64, vp["width"], vp["height"], HIGHLIGHT_OVERLAY_JS,
+                            {"elements": overlay_elements, "mouse": mouse},
+                        )
+                        result["screenshot_b64"] = base64.b64encode(annotated).decode("utf-8")
 
                 http_info = session.get_page_http_status(page)
                 if http_info:
@@ -2046,6 +2083,8 @@ async def browser_action(request: Request) -> dict[str, Any]:
                         result["message"] = "Onglet fermé."
                     else:
                         return {"status": "error", "message": "Impossible de fermer le dernier onglet."}
+                if cmd in ("navigate", "scroll", "refresh", "reset", "tab_new", "tab_switch", "tab_close", "press_key"):
+                    session.active_zoom_box = None
 
             if session.new_tab_opened:
                 page = await session.get_active_page()
@@ -2076,6 +2115,15 @@ async def render_ephemeral_view(request: Request) -> dict[str, Any]:
     if not html_content.strip():
         return {"status": "error", "ok": False, "error": "Payload HTML vide."}
 
+    if "__ECHO_ASSETS_ORIGIN__/echo/v1/assets/" in html_content:
+        internal_webui = os.getenv(
+            "ECHO_WEBUI_INTERNAL_URL", "http://echo-webui:8080"
+        ).rstrip("/")
+        html_content = html_content.replace(
+            "__ECHO_ASSETS_ORIGIN__/echo/v1/assets/",
+            f"{internal_webui}/echo/v1/assets/",
+        )
+
     context = await state.browser.new_context(
         viewport={"width": viewport_w, "height": viewport_h},
         device_scale_factor=1,
@@ -2089,27 +2137,40 @@ async def render_ephemeral_view(request: Request) -> dict[str, Any]:
             lambda msg: js_errors.append(msg.text) if msg.type == "error" else None,
         )
         await page.set_content(html_content, wait_until="load", timeout=timeout_ms)
-        max_wait_ms = max(settle_ms, 2000)
+        default_wait_ms = max(settle_ms, 2000)
+        max_wait_ms = max(settle_ms, 6000)
         elapsed_ms = 0
         while elapsed_ms < max_wait_ms:
             await asyncio.sleep(0.1)
             elapsed_ms += 100
             if elapsed_ms < settle_ms:
                 continue
-            is_ready = await page.evaluate(
+            state_info = await page.evaluate(
                 """() => {
-                    if (document.body && document.body.getAttribute('data-echo-visual-error')) return true;
+                    if (document.body && document.body.getAttribute('data-echo-visual-error')) {
+                        return { ready: true, loading: false };
+                    }
                     const el = document.querySelector('#visual-target, #visual-target-container, #celestial-map');
-                    if (!el) return true;
+                    if (!el) return { ready: true, loading: false };
                     const txt = (el.innerText || el.textContent || '').trim();
-                    if (txt.includes('⚠️')) return true;
-                    if (txt.startsWith('Chargement')) return false;
-                    if (el.tagName === 'SVG' && el.children.length > 0) return true;
-                    if (el.querySelector('svg, canvas, .tl-timeline, a-scene, .leaflet-pane')) return true;
-                    return el.children.length > 0;
+                    if (txt.includes('⚠️')) return { ready: true, loading: false };
+                    if (el.getAttribute('data-echo-visual-loading') === '1') {
+                        return { ready: false, loading: true };
+                    }
+                    if (txt.startsWith('Chargement')) {
+                        return { ready: false, loading: true };
+                    }
+                    const ready = (
+                        (el.tagName === 'SVG' && el.children.length > 0) ||
+                        !!el.querySelector('svg, canvas, .maplibregl-canvas') ||
+                        el.children.length > 0
+                    );
+                    return { ready, loading: false };
                 }"""
             )
-            if is_ready:
+            if state_info["ready"] or (
+                elapsed_ms >= default_wait_ms and not state_info["loading"]
+            ):
                 break
 
         dom_error = await page.evaluate(

@@ -1,13 +1,13 @@
 # Copyright (c) 2025-2026 Wilfried BARNAVON
 # SPDX-License-Identifier: Apache-2.0
-# VERSION : 6.43.4.1
+# VERSION : 6.55.1.1
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.55.1.1: Allowlist env SSOT (_build_stdio_base_env) pour sous-processus Stdio MCP et blocage des overrides d'injection runtime sur stdio_mcp.
 # 6.43.4.1: Résolution récursive des tickets echo-stage:// (path/b64/text) et purge garantie en finally.  # noqa: E501
 # 6.26.9.1: Auto-purge par inactivité (3600s) sur mcp_ephemeral via echo_constants et factorisation éviction/RPC.
 # 6.26.7.1: Support args CLI shlex.split, isolation cache par account_id et copie défensive headers.
 # 6.26.5.1: Durcissement stdio_mcp (args/env JSON) et remote_mcp (transport/headers JSON, User-Agent Broker).
-# 6.7.18.1: Suppression injection aveugle account_id dans args et propagation account_id/credentials/cache_key aux hooks provider.  # noqa: E501
 
 import asyncio
 import json
@@ -51,6 +51,34 @@ except ImportError:
     MCP_TOOL_CALL_TIMEOUT_SEC = 55
 
 logger = logging.getLogger(__name__)
+
+_STDIO_BASE_ENV_KEYS = frozenset({
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "TERM",
+    "TMPDIR", "TMP", "TEMP",
+    "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+    "NODE_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "no_proxy",
+    "UV_CACHE_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR",
+    "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED",
+})
+_STDIO_BASE_ENV_PREFIXES = ("LC_", "NPM_CONFIG_", "npm_config_", "UV_")
+# HOME volontairement non bloqué : certains serveurs MCP tiers stockent leur config sous $HOME.
+_STDIO_BLOCKED_OVERRIDE_KEYS = frozenset({
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
+    "NODE_OPTIONS", "PYTHONPATH", "PYTHONSTARTUP",
+    "BASH_ENV", "ENV", "PATH", "IFS",
+    "GIT_SSH_COMMAND", "GIT_EXEC_PATH",
+})
+
+
+def _build_stdio_base_env() -> dict[str, str]:
+    """Construit un environnement minimal allowlisté pour les sous-processus Stdio MCP."""
+    return {
+        k: v for k, v in os.environ.items()
+        if k in _STDIO_BASE_ENV_KEYS or k.startswith(_STDIO_BASE_ENV_PREFIXES)
+    }
 
 
 class TolerantClientSession(ClientSession):
@@ -306,7 +334,7 @@ async def _open_transport(
                 raise ValueError(f"Commande manquante dans le schéma pour {service}")
 
             args = schema_def.get("args", [])
-            env = os.environ.copy()
+            env = _build_stdio_base_env()
             env.update({str(k): str(v) for k, v in credentials.items()})
 
             provider = get_service_provider(service)
@@ -367,8 +395,20 @@ async def _open_transport(
                     '(ex: {"API_KEY": "..."}).'
                 )
 
-            env = os.environ.copy()
-            env.update({str(k): str(v) for k, v in parsed_env.items() if v is not None and str(k).strip()})
+            env = _build_stdio_base_env()
+            blocked = sorted(
+                str(k).strip() for k in parsed_env
+                if str(k).strip().upper() in _STDIO_BLOCKED_OVERRIDE_KEYS
+            )
+            if blocked:
+                raise ValueError(
+                    f"Variables d'environnement interdites pour stdio_mcp : {', '.join(blocked)}."
+                )
+            env.update({
+                str(k).strip(): str(v)
+                for k, v in parsed_env.items()
+                if v is not None and str(k).strip()
+            })
 
         server_params = StdioServerParameters(command=command, args=args, env=env)
         stdio_transport = await stack.enter_async_context(stdio_client(server_params))

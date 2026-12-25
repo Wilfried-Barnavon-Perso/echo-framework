@@ -304,6 +304,7 @@ func TestBuildH264FFmpegArgsPerEncoder(t *testing.T) {
 	qsv := buildH264FFmpegArgsWithFormat(1920, 1080, "h264_qsv", "bgra", 15)
 	for _, pair := range [][2]string{
 		{"-c:v", "h264_qsv"},
+		{"-async_depth", "1"},
 		{"-pix_fmt", "nv12"},
 		{"-aud", "1"},
 	} {
@@ -352,10 +353,10 @@ func TestBuildH264FFmpegArgsPerEncoder(t *testing.T) {
 }
 
 func TestSupportsDDAGrabZeroCopyAndBuildArgs(t *testing.T) {
-	if !SupportsDDAGrabZeroCopy("h264_nvenc") || !SupportsDDAGrabZeroCopy("h264_amf") {
-		t.Fatalf("expected h264_nvenc and h264_amf to support ddagrab zero-copy")
+	if !SupportsDDAGrabZeroCopy("h264_nvenc") || !SupportsDDAGrabZeroCopy("h264_amf") || !SupportsDDAGrabZeroCopy("h264_qsv") {
+		t.Fatalf("expected h264_nvenc, h264_amf and h264_qsv to support ddagrab zero-copy")
 	}
-	for _, enc := range []string{"h264_qsv", "h264_mf", "libx264", "jpeg"} {
+	for _, enc := range []string{"h264_mf", "libx264", "jpeg"} {
 		if SupportsDDAGrabZeroCopy(enc) {
 			t.Fatalf("expected %s not to support ddagrab zero-copy", enc)
 		}
@@ -392,6 +393,37 @@ func TestSupportsDDAGrabZeroCopyAndBuildArgs(t *testing.T) {
 	}
 	if !strings.Contains(oddFilter, ":video_size=1920x1080") {
 		t.Fatalf("odd dimensions must include :video_size=1920x1080 in %q", oddFilter)
+	}
+
+	qsvEvenArgs := buildDDAGrabFFmpegArgs(0, 1920, 1080, "h264_qsv", 15)
+	if hasArgFlag(qsvEvenArgs, "-pix_fmt") {
+		t.Fatalf("ddagrab h264_qsv zero-copy args must not include -pix_fmt: %v", qsvEvenArgs)
+	}
+	if !hasArgPair(qsvEvenArgs, "-async_depth", "1") {
+		t.Fatalf("ddagrab h264_qsv zero-copy args missing -async_depth 1: %v", qsvEvenArgs)
+	}
+	qsvEvenFilter := ""
+	for i := 0; i+1 < len(qsvEvenArgs); i++ {
+		if qsvEvenArgs[i] == "-filter_complex" {
+			qsvEvenFilter = qsvEvenArgs[i+1]
+			break
+		}
+	}
+	wantQSVEvenFilter := "ddagrab=output_idx=0:framerate=15:draw_mouse=1:dup_frames=0,hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:async_depth=1"
+	if qsvEvenFilter != wantQSVEvenFilter {
+		t.Fatalf("unexpected ddagrab h264_qsv filter: got %q want %q", qsvEvenFilter, wantQSVEvenFilter)
+	}
+
+	qsvOddArgs := buildDDAGrabFFmpegArgs(1, 1921, 1081, "h264_qsv", 15)
+	qsvOddFilter := ""
+	for i := 0; i+1 < len(qsvOddArgs); i++ {
+		if qsvOddArgs[i] == "-filter_complex" {
+			qsvOddFilter = qsvOddArgs[i+1]
+			break
+		}
+	}
+	if !strings.Contains(qsvOddFilter, ":video_size=1920x1080,hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:async_depth=1") {
+		t.Fatalf("odd dimensions h264_qsv filter must include :video_size=1920x1080 and qsv hwmap chain in %q", qsvOddFilter)
 	}
 }
 

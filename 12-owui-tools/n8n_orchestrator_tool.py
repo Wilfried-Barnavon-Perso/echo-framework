@@ -3,20 +3,20 @@
 """
 title: ECHO N8N Orchestrator
 author: ECHO
-version: 6.43.14.1
+version: 6.57.1.1
 description: Outil agentique de cycle de vie et d'exécution N8N (Phase 2 & 3). Refactorisation institutionnelle et N8N Grapher.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='n8n' et activation à la demande @echo_tool(on_demand=True).
 # 6.43.14.1: Bascule des appels internes echo-n8n-worker sur get_internal_http_client() (appels externes api.n8n.io inchangés).
 # 6.37.0.1: Internationalisation echo_i18n des statuts delegate_to_n8n_grapher.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) sur les 5 outils N8N.
-# 6.26.12.1: Orientation MPSI mise à jour vers 'Espace de travail → Coffre & Identité' dans _check_secrets.
-# 6.26.5.1: Guidance MPSI vers Coffre & Identité dans _check_secrets et prise en charge api_key dans _extract_raw_n8n_secret.
 
 import sys
 import asyncio
-import orjson as json
+import orjson
 import uuid
 import re
 import httpx
@@ -43,6 +43,9 @@ from echo_subagent_hub import (
     resolve_updated_allowed_tools,
     validate_or_create_sub_sid,
 )
+
+
+ECHO_TOOL_PACK = "n8n"
 
 
 class Tools:
@@ -72,7 +75,7 @@ class Tools:
     # A. GESTION DES TEMPLATES (GLOBALE)
     # =========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def manage_n8n_template(
         self,
         action: Literal["create", "update", "delete"],
@@ -113,8 +116,8 @@ class Tools:
             if path.exists():
                 return self._n8n_error(f"Erreur : Le template '{template_id}' existe déjà.", error_code="already_exists")
             try:
-                parsed = json.loads(content)
-                await asyncio.to_thread(path.write_text, json.dumps(parsed).decode("utf-8"), "utf-8")
+                parsed = orjson.loads(content)
+                await asyncio.to_thread(path.write_text, orjson.dumps(parsed).decode("utf-8"), "utf-8")
 
                 state = EchoStateManager(user_id=uid)
                 wf_name = parsed.get("name", template_id)
@@ -137,8 +140,8 @@ class Tools:
         if not path.exists():
             return self._n8n_error(f"Erreur : Le template '{template_id}' n'existe pas.", error_code="not_found")
         try:
-            parsed = json.loads(content)
-            await asyncio.to_thread(path.write_text, json.dumps(parsed).decode("utf-8"), "utf-8")
+            parsed = orjson.loads(content)
+            await asyncio.to_thread(path.write_text, orjson.dumps(parsed).decode("utf-8"), "utf-8")
 
             state = EchoStateManager(user_id=uid)
             state.update_resource_fields(template_id, name=parsed.get("name", template_id))
@@ -171,7 +174,7 @@ class Tools:
 
         # 1. Vérification architecturale (Credentials N8N natifs interdits & chemins WriteBinaryFile/ReadWriteFile)
         try:
-            parsed = json.loads(content_str)
+            parsed = orjson.loads(content_str)
             nodes = parsed.get("nodes", [])
             has_native_credentials = False
             for node in nodes:
@@ -254,7 +257,7 @@ class Tools:
             return None, f"[Action Requise] Impossible de résoudre ou déchiffrer les secrets Vault suivants : {', '.join(leftover)}."
         return injected, None
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def manage_n8n_workflow(
         self,
         action: Literal["prepare", "update", "stop", "delete", "run_oneshot", "deploy_daemon"],
@@ -304,10 +307,10 @@ class Tools:
             if missing:
                 return self._n8n_error(missing, error_code="security_violation")
             try:
-                parsed = json.loads(workflow_content)
+                parsed = orjson.loads(workflow_content)
                 wf_id = str(uuid.uuid4())
                 path = self._get_workflow_path(uid, cid, wf_id)
-                await asyncio.to_thread(path.write_text, json.dumps(parsed).decode("utf-8"), "utf-8")
+                await asyncio.to_thread(path.write_text, orjson.dumps(parsed).decode("utf-8"), "utf-8")
 
                 state = EchoStateManager(user_id=uid, chat_id=cid)
                 wf_name = parsed.get("name", wf_id)
@@ -423,8 +426,8 @@ class Tools:
             if not path.exists():
                 return self._n8n_error(f"Erreur : Workflow {wf_id_clean} introuvable.", error_code="not_found")
             try:
-                parsed = json.loads(content)
-                await asyncio.to_thread(path.write_text, json.dumps(parsed).decode("utf-8"), "utf-8")
+                parsed = orjson.loads(content)
+                await asyncio.to_thread(path.write_text, orjson.dumps(parsed).decode("utf-8"), "utf-8")
 
                 state = EchoStateManager(user_id=uid, chat_id=cid)
                 state.update_resource_fields(wf_id_clean, name=parsed.get("name", wf_id_clean))
@@ -515,9 +518,9 @@ class Tools:
 
             if parameters_override:
                 try:
-                    data = json.loads(workflow_json)
+                    data = orjson.loads(workflow_json)
                     data = self._apply_override(data, parameters_override)
-                    workflow_json = json.dumps(data).decode("utf-8")
+                    workflow_json = orjson.dumps(data).decode("utf-8")
                 except Exception as e:
                     return self._n8n_error(f"Erreur lors de la surcharge: {str(e)}", error_code="execution_error")
 
@@ -681,7 +684,7 @@ class Tools:
         if not val:
             return ""
         try:
-            parsed = json.loads(val)
+            parsed = orjson.loads(val)
             if isinstance(parsed, dict):
                 for k in ("value", "credentials", "secret", "token", "api_key"):
                     if k in parsed and parsed[k] is not None:
@@ -699,7 +702,7 @@ class Tools:
             secret_str = self._extract_raw_n8n_secret(val)
             if not secret_str:
                 return match.group(0)
-            return json.dumps(secret_str).decode("utf-8")[1:-1]
+            return orjson.dumps(secret_str).decode("utf-8")[1:-1]
 
         return re.sub(r'__ECHO_SECRET_([A-Z0-9_]+)__', replace_secret, content_str)
 
@@ -717,7 +720,7 @@ class Tools:
             secret_str = self._extract_raw_n8n_secret(val)
             if secret_str and len(secret_str) >= 4:
                 placeholder = f"[MASQUÉ:__ECHO_SECRET_{key}__]"
-                escaped_str = json.dumps(secret_str).decode("utf-8")[1:-1]
+                escaped_str = orjson.dumps(secret_str).decode("utf-8")[1:-1]
                 redacted = redacted.replace(secret_str, placeholder).replace(escaped_str, placeholder)
         return redacted
 
@@ -737,7 +740,7 @@ class Tools:
     # D. AUTO-APPRENTISSAGE N8N (PHASE 3)
     # =========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def n8n_hub(
         self,
         action: Literal["search", "download"] = "search",
@@ -820,7 +823,7 @@ class Tools:
                 creation_response = await self.manage_n8n_template(
                     action="create",
                     template_id=template_id.strip(),
-                    content=json.dumps(workflow_node).decode("utf-8"),
+                    content=orjson.dumps(workflow_node).decode("utf-8"),
                     __user__=__user__,
                     __metadata__=__metadata__,
                 )
@@ -851,7 +854,7 @@ class Tools:
         except Exception as e:
             return self._n8n_error(f"Erreur lors du téléchargement Hub N8N : {str(e)}", error_code="hub_error")
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def query_n8n_documentation(self, __user__: dict = None, __metadata__: dict = None) -> dict:
         """Consulte la version et les règles architecturales N8N de l'infrastructure (obligatoire avant toute création manuelle de graphe)."""
         if not __user__ or "id" not in __user__:
@@ -881,7 +884,7 @@ class Tools:
     # E. AGENT N8N GRAPHER (Délégation Cognitive)
     # =========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def delegate_to_n8n_grapher(
         self,
         instructions: str,

@@ -846,15 +846,37 @@ async def signin(
 
 
 # [ECHO-V6-HOOK] Plafond technique par défaut
-# (Open WebUI License Clause 4 : <= 50 utilisateurs)
+# (Open WebUI License Clause 4 : <= 50 utilisateurs au total, dont 1 slot réservé pour eval_tmp_*)
+ECHO_MAX_REGULAR_USERS = 49
 ECHO_MAX_USERS = 50
+
+
+async def _count_regular_echo_users(db: AsyncSession) -> int | None:
+    """Compte les utilisateurs réguliers (hors comptes éphémères eval_tmp_*)."""
+    try:
+        from sqlalchemy import text
+
+        res = await db.execute(
+            text('SELECT COUNT(*) FROM "user" WHERE id NOT LIKE :prefix'),
+            {"prefix": "eval_tmp_%"},
+        )
+        val = res.scalar()
+        if isinstance(val, int) and not isinstance(val, bool):
+            return val
+    except Exception:
+        pass
+    return None
 
 
 async def _ensure_echo_user_cap(
     email: str, db: AsyncSession, request: Request | None = None
 ) -> None:
     if not await Users.get_user_by_email(email.lower(), db=db):
-        if await Users.get_num_users(db=db) >= ECHO_MAX_USERS:
+        total_users = await Users.get_num_users(db=db) or 0
+        regular_users = await _count_regular_echo_users(db)
+        if regular_users is None:
+            regular_users = total_users
+        if regular_users >= ECHO_MAX_REGULAR_USERS or total_users >= ECHO_MAX_USERS:
             raise HTTPException(
                 status_code=403,
                 detail=_t_owui(

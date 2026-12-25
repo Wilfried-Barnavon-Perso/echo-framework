@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Vault & Identity Router
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.55.9.1
 description: Routeur FastAPI pour coffre chiffré et identités LLM (/echo/v1/vault).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.55.9.1: Émission d'audit immuable fail-safe sur PUT/DELETE /secrets (sans valeur secrète).
 # 6.37.0.1: Localisation i18n via resolve_api_lang(request, user) et ajout de request: Request = None sur les routes.  # noqa: E501
 # 6.26.6.1: Filtrage de user_required_instructions dans GET /schemas.
 # 6.26.5.1: Contrat C3 Vault (retrait /status, list_vault_entries_safe, modes create/update/upsert).
 # 6.21.9.1: Réutilisation du client HTTP mutualisé echo_http._get_global_client() dans get_vault_schemas.
-# 6.6.9.1: Déportation asyncio.to_thread sur les accès SQLite et chiffrement du coffre.
 
 from __future__ import annotations
 
@@ -226,11 +226,30 @@ async def save_vault_secret(
             detail=t("echo.be.vault.save_error", lang, error=str(e)),
         )
 
+    await asyncio.to_thread(_emit_vault_audit, str(user.id), "write", f"{service}/{account_id}")
     return JSONResponse(content={
         "success": True,
         "service": service,
         "account_id": account_id,
     })
+
+
+def _emit_vault_audit(actor_id: str, action: str, resource: str, outcome: str = "ok") -> None:
+    """Émet une trace d'audit fail-safe pour les mutations du coffre."""
+    try:
+        ensure_echo_sys_path()
+        from echo_audit import record_audit_event  # type: ignore
+
+        record_audit_event(
+            event_type=f"vault.secret.{action}",
+            service="echo-webui",
+            actor_id=actor_id,
+            resource=resource,
+            action=action,
+            outcome=outcome,
+        )
+    except Exception:
+        pass
 
 
 @router.delete("/secrets/{service}/{account_id}")
@@ -263,6 +282,7 @@ async def delete_vault_secret(
             detail=t("echo.be.vault.delete_error", lang, error=str(e)),
         )
 
+    await asyncio.to_thread(_emit_vault_audit, str(user.id), "delete", f"{clean_service}/{clean_account}")
     return JSONResponse(content={
         "success": True,
         "service": clean_service,

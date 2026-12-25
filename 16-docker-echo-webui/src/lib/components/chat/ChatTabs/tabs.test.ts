@@ -93,7 +93,9 @@ describe('serializeChatView terminal persistence', () => {
 		'terminalMode',
 		'terminalAccountId',
 		'terminalTarget',
-		'agentLocked'
+		'agentLocked',
+		'desktopDeviceId',
+		'sideChatId'
 	]);
 
 	it('excludes terminal tabs without sessionId and keeps terminal tabs with sessionId without extra fields', () => {
@@ -129,6 +131,49 @@ describe('serializeChatView terminal persistence', () => {
 		expect(kept.terminalMode).toBe('ssh');
 		expect(kept.agentLocked).toBe(true);
 		for (const key of Object.keys(kept)) {
+			expect(ALLOWED_TAB_KEYS.has(key)).toBe(true);
+		}
+	});
+
+	it('excludes echo-side-chat tabs without sideChatId, keeps those with sideChatId, and allows multiple distinct tabs', () => {
+		let panels = setMainChatTab(emptyTabs(), true);
+		panels = openTab(panels, {
+			id: 'echo-side-chat:orphan',
+			kind: 'echo-side-chat',
+			label: 'Side Chat',
+			chatId: 'chat-1'
+		});
+		panels = openTab(panels, {
+			id: 'echo-side-chat:1',
+			kind: 'echo-side-chat',
+			label: 'Side Chat #1',
+			chatId: 'chat-1',
+			sideChatId: 'side-abc'
+		});
+		panels = openTab(panels, {
+			id: 'echo-side-chat:2',
+			kind: 'echo-side-chat',
+			label: 'Side Chat #2',
+			chatId: 'chat-1',
+			sideChatId: 'side-def'
+		});
+
+		const serialized = serializeChatView({
+			schemaVersion: 1,
+			selectedTerminalId: 'echo-coding-worker',
+			panels
+		});
+
+		expect(serialized.panels.tabs.map((t) => t.id)).toEqual([
+			mainChatTabId,
+			'echo-side-chat:1',
+			'echo-side-chat:2'
+		]);
+		const first = serialized.panels.tabs.find((t) => t.id === 'echo-side-chat:1')!;
+		const second = serialized.panels.tabs.find((t) => t.id === 'echo-side-chat:2')!;
+		expect(first.sideChatId).toBe('side-abc');
+		expect(second.sideChatId).toBe('side-def');
+		for (const key of Object.keys(first)) {
 			expect(ALLOWED_TAB_KEYS.has(key)).toBe(true);
 		}
 	});

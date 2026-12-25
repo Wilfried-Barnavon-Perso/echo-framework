@@ -123,6 +123,12 @@
       probabiliste. Malgré les règles d'ancrage factuel (PRAF) appliquées par le Framework, l'Utilisateur est tenu de
       vérifier l'exactitude des résultats avant tout emploi en environnement critique, professionnel ou de production.
     </p>
+    <p>
+      L'analyse détaillée des risques techniques, de la qualification au regard du Règlement (UE) 2024/1689 (AI Act)
+      et de la répartition des responsabilités est consignée dans la page
+      <a href="23_registre_risques.html">23. Registre des Risques &amp; Conformité AI Act</a> (compagnon du registre
+      racine en anglais <code>RISK.md</code>).
+    </p>
 
     <h2>4. Politique de Confidentialité &amp; Protection des Données (RGPD)</h2>
     <p>
@@ -288,23 +294,23 @@
           </tr>
           <tr>
             <td><strong>ECHO-UI (<code>echo-webui</code>)</strong></td>
-            <td>SQLite (WAL mode) + Système de fichiers</td>
-            <td><code>/app/backend/data</code> (<code>webui.db</code>)</td>
-            <td>Comptes, réglages interface, fichiers versés, historique brut</td>
+            <td>SQLite v5 (WAL mode) + <code>telemetry.db</code> / <code>audit.db</code></td>
+            <td><code>/app/backend/data</code> (<code>webui.db</code>, <code>telemetry.db</code>, <code>audit.db</code>)</td>
+            <td>Comptes, réglages interface, fichiers versés, historique brut ; télémétrie et audit HMAC sans prompts bruts ni secrets</td>
             <td><code>echo-network</code> (<code>10.20.40.0/24</code>), <code>echo-sandbox</code> (<code>10.20.50.0/24</code>), <code>echo-client</code> (<code>10.20.60.0/24</code>)</td>
           </tr>
           <tr>
             <td><strong>Identité &amp; Coffre (<code>identity.db</code>)</strong></td>
-            <td>SQLite (WAL mode) + AEAD AES-256-GCM</td>
+            <td>SQLite v5 (WAL mode, 6 tables) + AEAD AES-256-GCM</td>
             <td><code>/app/backend/data/users/{uid}/identity.db</code></td>
-            <td>Préférences utilisateur, ressources globales, secrets chiffrés <code>identity_vault</code> et postes <code>desktop_devices</code></td>
+            <td>Préférences utilisateur, ressources globales, identifiants moteurs (<code>engine_credentials</code>), liaisons Panthéon, secrets <code>identity_vault</code> et postes <code>desktop_devices</code></td>
             <td><code>echo-network</code> (<code>10.20.40.0/24</code>) — Confiné par utilisateur</td>
           </tr>
           <tr>
-            <td><strong>Session State (<code>session.db</code>)</strong></td>
-            <td>SQLite (WAL mode)</td>
+            <td><strong>Session State (<code>session.db</code> &amp; <code>engine-*.db</code>)</strong></td>
+            <td>SQLite v5 (WAL mode, 7 tables agnostiques)</td>
             <td><code>/app/backend/data/users/{uid}/chats/{cid}/session.db</code></td>
-            <td>Shadows de messages (<code>message_shadows</code>), métriques tokens, threads cognitifs, HUDs WM</td>
+            <td>Shadows de messages (<code>message_shadows</code>), fils éphémères <code>side_chat_threads</code>, métriques tokens, threads cognitifs, HUDs WM et bases moteur isolées <code>engine-&lt;moteur&gt;.db</code></td>
             <td><code>echo-network</code> (<code>10.20.40.0/24</code>) — Confiné par session</td>
           </tr>
           <tr>
@@ -338,9 +344,9 @@
           <tr>
             <td><strong>ECHO Admin Manager (<code>echo-admin-manager</code>)</strong></td>
             <td>Console Flask + Backups chiffrables</td>
-            <td><code>echo-backups</code>, volumes data &amp; socket Docker</td>
-            <td>Supervision système, sauvegardes <code>tar.xz</code>, élagage sémantique et purge RGPD</td>
-            <td><code>echo-network</code> (<code>10.20.40.0/24</code>) — Port 3001 (ou derrière WAF)</td>
+            <td><code>echo-backups</code>, volumes data &amp; proxy <code>31-docker-socket-proxy</code></td>
+            <td>Supervision système, sauvegardes <code>EBKP1</code>, élagage sémantique et purge RGPD (sans montage direct de <code>docker.sock</code>)</td>
+            <td><code>echo-network</code> (<code>10.20.40.0/24</code>), <code>echo-am-docker</code> (<code>10.20.70.0/24</code>) — Port 3001 (ou derrière WAF)</td>
           </tr>
           <tr>
             <td><strong>Browser Worker (<code>echo-browser-worker</code>)</strong></td>
@@ -379,9 +385,9 @@
           </tr>
           <tr>
             <td><strong>Sandbox Exécution (<code>echo-coding-worker</code>)</strong></td>
-            <td>Conteneur éphémère (local-only)</td>
-            <td>Volume temporaire sandbox</td>
-            <td>Scripts Python / Node.js / Bash et terminal PTY local (<code>term_*</code>)</td>
+            <td>Conteneur éphémère (<code>runtime: runsc</code> strict gVisor)</td>
+            <td>Volume temporaire sandbox + <code>bwrap</code></td>
+            <td>Scripts Python / Node.js / Bash et terminal PTY local (<code>term_*</code>) sous confinement noyau gVisor fail-closed</td>
             <td><code>echo-sandbox</code> (<code>10.20.50.0/24</code>) — Isolé sans client SSH ni accès hôte direct</td>
           </tr>
           <tr>
@@ -426,7 +432,7 @@
     </div>
 
     <footer>
-      ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
+      ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
     </footer>
   </main>
 

@@ -4,26 +4,30 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - MAINTENANCE & BACKUP SCHEDULER
-VERSION : 6.37.0.1
+VERSION : 6.65.1.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.65.1.1: Snapshot SQLite en ligne d'auth-data via sqlite3.backup, drain stderr et filtre --max-depth 1 --include sur rclone delete, fallback port SFTP 22.
+# 6.56.1.1: Checkpoint WAL pré-backup unifié sur AUTH_DB_PATH et AUTH_AUDIT_DB_PATH via compact_sqlite_db.
 # 6.37.0.1: Internationalisation des statuts temps réel et rapports HTML de sauvegarde et cycle nocturne.
 # 6.22.1.1: Sauvegarde chiffrée en streaming 1-passe EBKP1 (AES-256-GCM .tar.xz.enc) Fail-Closed et détection encrypted dans get_backup_list.
 # 6.21.10.1: Inclusion de RCLONE_CONF_DIR (/backups/rclone) et SETTINGS_FILE (/backups/settings.json) dans tar_sources.
-# 6.18.23.1: Bascule du checkpoint WAL auth.db sur open_sqlite_db (PRAGMA busy_timeout=5000, fermeture garantie).
-# 6.18.0.1: Alignement de l'arrêt/redémarrage coordonné backup et reprise nocturne sur BACKUP_AUX_CONTAINERS (ECHO v6).
+from contextlib import closing
 import datetime
 import glob
 import html
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
+import tempfile
 import threading
 import time
 from core.config import (
+    AUTH_DATA_DIR,
     BACKUP_AUX_CONTAINERS,
     BACKUP_DIR,
     DOCKER_AVAILABLE,
@@ -48,7 +52,7 @@ from core.config import (
     psutil,
 )
 from core.utils import human_size, _format_bytes, _get_tree_size
-from core.security import get_instance_secret, open_sqlite_db
+from core.security import get_instance_secret
 from core.settings_io import (
     load_settings,
     load_maint_config,
@@ -70,6 +74,26 @@ __all__ = [
     'update_system_schedules',
     'get_backup_list',
 ]
+
+def _snapshot_auth_data_dir(src_dir: str, dst_dir: str) -> None:
+    """Crée un instantané cohérent de AUTH_DATA_DIR via l'API backup SQLite en ligne."""
+    os.makedirs(dst_dir, mode=0o700, exist_ok=True)
+    with os.scandir(src_dir) as entries:
+        for entry in entries:
+            if entry.name.endswith(("-wal", "-shm")):
+                continue
+            if entry.is_symlink() and not os.path.exists(entry.path):
+                continue
+            dst_path = os.path.join(dst_dir, entry.name)
+            if entry.is_file(follow_symlinks=False):
+                if entry.name.endswith(".db"):
+                    with closing(sqlite3.connect(entry.path, timeout=10.0)) as src_conn:
+                        with closing(sqlite3.connect(dst_path)) as dst_conn:
+                            src_conn.backup(dst_conn)
+                else:
+                    shutil.copy2(entry.path, dst_path)
+            elif entry.is_dir(follow_symlinks=False):
+                shutil.copytree(entry.path, dst_path, dirs_exist_ok=True)
 
 def _sftp_mkdir_p(sftp, remote_directory: str):
     """Crée récursivement l'arborescence distante en SFTP (équivalent mkdir -p)."""
@@ -151,6 +175,7 @@ def perform_backup_task(record_report: bool = False, lang: str | None = None):
     fpath = os.path.join(BACKUP_DIR, archive_name)
     part_path = f"{fpath}.part"
     ext_error = None
+    auth_snap_root = None
     try:
         backup_key = get_instance_secret("ECHO_BACKUP_ENCRYPTION_KEY")
         if not backup_key or not HAS_ECHO_LIBS or encrypt_backup_stream is None:
@@ -163,20 +188,10 @@ def perform_backup_task(record_report: bool = False, lang: str | None = None):
         has_ext = ext_mode in ("sftp", "rclone")
         step_total = "3" if has_ext else "2"
 
-        # Checkpoint WAL SQLite sur auth.db pour figer les comptes/sessions SSO sans couper echo-auth-manager
-        auth_db_file = "/app/auth-data/auth.db"
-        if os.path.isfile(auth_db_file):
-            try:
-                with open_sqlite_db(auth_db_file, timeout=5.0, auto_commit=False) as aconn:
-                    aconn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-            except Exception:
-                pass
-
-        tar_sources = [
+        static_tar_sources = [
             d for d in (
                 '/app/backend/data',
                 '/qdrant/storage',
-                '/app/auth-data',
                 N8N_DATA_DIR,
                 MCP_CACHE_DIR,
                 RCLONE_CONF_DIR,
@@ -186,8 +201,15 @@ def perform_backup_task(record_report: bool = False, lang: str | None = None):
             if os.path.exists(d)
         ]
         if not os.path.isfile(HOST_ENV_FILE) and os.path.isfile(LEGACY_HOST_ENV_FILE):
-            tar_sources.append(LEGACY_HOST_ENV_FILE)
-        total_src_bytes = max(1, sum(_get_tree_size(d) for d in tar_sources))
+            static_tar_sources.append(LEGACY_HOST_ENV_FILE)
+        has_auth_data = os.path.isdir(AUTH_DATA_DIR)
+        total_src_bytes = max(
+            1,
+            sum(
+                _get_tree_size(d)
+                for d in (*static_tar_sources, *([AUTH_DATA_DIR] if has_auth_data else ()))
+            ),
+        )
 
         MAINTENANCE_STATE["percent"] = 5
         MAINTENANCE_STATE["status"] = t(
@@ -211,8 +233,19 @@ def perform_backup_task(record_report: bool = False, lang: str | None = None):
             except Exception:
                 pass
 
+        if has_auth_data:
+            os.makedirs(BACKUP_DIR, exist_ok=True)
+            auth_snap_root = tempfile.mkdtemp(prefix=".auth_snap_", dir=BACKUP_DIR)
+            os.chmod(auth_snap_root, 0o700)
+            auth_rel = AUTH_DATA_DIR.lstrip("/")
+            _snapshot_auth_data_dir(AUTH_DATA_DIR, os.path.join(auth_snap_root, auth_rel))
+
         # Phase 2 : Compression tar.xz pipée en direct vers chiffrement streaming AES-256-GCM (Zéro-RAM)
-        tar_cmd = ['tar', '-cJf', '-', *tar_sources]
+        tar_cmd = ['tar', '-cJf', '-']
+        if static_tar_sources:
+            tar_cmd.extend(['-C', '/', *[p.lstrip('/') for p in static_tar_sources]])
+        if auth_snap_root:
+            tar_cmd.extend(['-C', auth_snap_root, AUTH_DATA_DIR.lstrip('/')])
         if shutil.which("ionice"):
             tar_cmd = ["ionice", "-c", "3"] + tar_cmd
         if shutil.which("nice"):
@@ -346,7 +379,7 @@ def perform_backup_task(record_report: bool = False, lang: str | None = None):
                     eff_lang,
                     host=sets.get("sftp_host", ""),
                 )
-                transport = paramiko.Transport((sets.get("sftp_host"), int(sets.get("sftp_port", 22))))
+                transport = paramiko.Transport((sets.get("sftp_host"), int(sets.get("sftp_port") or 22)))
                 transport.connect(username=sets.get("sftp_user"), password=sets.get("sftp_pass"))
                 sftp = paramiko.SFTPClient.from_transport(transport)
                 r_dir = (sets.get("sftp_path") or "/backups/echo").rstrip("/") or "/"
@@ -412,6 +445,18 @@ def perform_backup_task(record_report: bool = False, lang: str | None = None):
                     stderr=subprocess.PIPE,
                     text=True
                 )
+                rc_stderr_chunks = []
+
+                def _drain_rc_stderr():
+                    if proc_rc.stderr is None:
+                        return
+                    try:
+                        rc_stderr_chunks.append(proc_rc.stderr.read())
+                    except Exception:
+                        pass
+
+                t_rc_err = threading.Thread(target=_drain_rc_stderr, daemon=True)
+                t_rc_err.start()
                 while proc_rc.poll() is None:
                     try:
                         pos = _get_proc_file_offset(proc_rc.pid, fpath)
@@ -429,15 +474,30 @@ def perform_backup_task(record_report: bool = False, lang: str | None = None):
                         pass
                     time.sleep(1)
 
+                t_rc_err.join()
+                if proc_rc.stderr:
+                    try:
+                        proc_rc.stderr.close()
+                    except Exception:
+                        pass
+
                 if proc_rc.returncode != 0:
-                    err_rc = (proc_rc.stderr.read() if proc_rc.stderr else "").strip()
+                    err_rc = "".join(rc_stderr_chunks).strip()
                     raise subprocess.CalledProcessError(proc_rc.returncode, 'rclone', stderr=err_rc)
 
                 MAINTENANCE_STATE["percent"] = 97
                 MAINTENANCE_STATE["status"] = t("echo.portal.admin.backup.status_rclone_prune", eff_lang)
                 cmode, cval = sets.get("ext_cleanup_mode", "count"), int(sets.get("ext_cleanup_value", 5))
                 if cmode == 'days' and cval > 0:
-                    subprocess.run(['rclone', '--config', conf_path, 'delete', remote, '--min-age', f"{cval}d"], check=False)
+                    subprocess.run(
+                        [
+                            'rclone', '--config', conf_path, 'delete', remote,
+                            '--min-age', f"{cval}d",
+                            '--max-depth', '1',
+                            '--include', 'echo_backup_*.tar.*',
+                        ],
+                        check=False,
+                    )
                 elif cmode == 'count' and cval > 0:
                     res = subprocess.run(['rclone', '--config', conf_path, 'lsjson', remote], capture_output=True, text=True)
                     if res.returncode == 0:
@@ -510,6 +570,8 @@ def perform_backup_task(record_report: bool = False, lang: str | None = None):
             """)
         raise e
     finally:
+        if auth_snap_root and os.path.exists(auth_snap_root):
+            shutil.rmtree(auth_snap_root, ignore_errors=True)
         MAINTENANCE_STATE["is_running"] = False
         MAINTENANCE_STATE["task_type"] = ""
         MAINTENANCE_STATE["status"] = ""

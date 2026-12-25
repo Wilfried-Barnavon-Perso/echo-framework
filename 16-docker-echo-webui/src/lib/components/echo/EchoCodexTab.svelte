@@ -5,12 +5,14 @@
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import Markdown from '$lib/components/chat/Messages/Markdown.svelte';
 	import {
 		getEchoToken,
 		getEchoCodexChats,
 		getEchoCodexTree,
 		getEchoCodexFile,
+		getEchoCodexOfficePreview,
 		saveEchoCodexFile,
 		deleteEchoCodexFile,
 		getEchoCodexLog,
@@ -32,7 +34,8 @@
 		SELECTABLE_CODEX_LANGUAGES,
 		detectCodexLanguage,
 		getCanonicalExtForLanguage,
-		getCodexLanguageSpec
+		getCodexLanguageSpec,
+		isConvertibleOfficeFile
 	} from './codexLanguages';
 
 	export let chatId: string = '';
@@ -68,6 +71,11 @@
 	} | null = null;
 	let viewMode: 'code' | 'preview' = 'code';
 	let previewBlobUrl = '';
+	let officePreviewMarkdown = '';
+	let officePreviewLoading = false;
+	let officePreviewError = '';
+	let officePreviewTruncated = false;
+	let officePreviewLoadedKey = '';
 
 	let codexEditorRef: EchoCodexEditor | null = null;
 	let editorSelection = '';
@@ -178,7 +186,8 @@
 		selectedPath &&
 			!fileMeta?.is_binary &&
 			(activeLangSpec.category === 'code' ||
-				(activeLangSpec.category === 'document' && activeLangSpec.id !== 'pdf'))
+				(activeLangSpec.category === 'document' &&
+					!['pdf', 'docx', 'xlsx', 'pptx'].includes(activeLangSpec.id)))
 	);
 
 	const resetEditorLanguageState = () => {
@@ -215,6 +224,15 @@
 		}
 	};
 
+	const resetOfficePreview = () => {
+		++previewLoadSeq;
+		officePreviewMarkdown = '';
+		officePreviewLoading = false;
+		officePreviewError = '';
+		officePreviewTruncated = false;
+		officePreviewLoadedKey = '';
+	};
+
 	onDestroy(() => {
 		revokePreviewBlob();
 		if (typeof document !== 'undefined') {
@@ -246,6 +264,7 @@
 		resetEditorLanguageState();
 		resetAiState();
 		revokePreviewBlob();
+		resetOfficePreview();
 		void loadChats();
 		if ($echoCodexTarget?.chatId !== chatId) {
 			void loadTree('');
@@ -408,7 +427,17 @@
 		return rows;
 	};
 
-	type PreviewKind = 'image' | 'pdf' | 'audio' | 'video' | 'markdown' | 'svg' | 'html' | 'csv' | 'none';
+	type PreviewKind =
+		| 'image'
+		| 'pdf'
+		| 'office'
+		| 'audio'
+		| 'video'
+		| 'markdown'
+		| 'svg'
+		| 'html'
+		| 'csv'
+		| 'none';
 
 	const PREVIEW_BLOB_MIME_BY_EXT: Record<string, string> = {
 		pdf: 'application/pdf',
@@ -449,6 +478,7 @@
 			((mime.startsWith('image/') && mime !== 'image/svg+xml') ||
 				['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif'].includes(ext));
 		const isPdf = mime === 'application/pdf' || ext === 'pdf';
+		const isOffice = isConvertibleOfficeFile(ext, mime);
 		const isAudio =
 			mime.startsWith('audio/') ||
 			['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus', 'weba'].includes(ext);
@@ -462,6 +492,7 @@
 		if (isSvg) kind = 'svg';
 		else if (isImage) kind = 'image';
 		else if (isPdf) kind = 'pdf';
+		else if (isOffice) kind = 'office';
 		else if (isAudio) kind = 'audio';
 		else if (isVideo) kind = 'video';
 		else if (isMarkdown) kind = 'markdown';
@@ -477,6 +508,7 @@
 			canPreview,
 			isImage,
 			isPdf,
+			isOffice,
 			isAudio,
 			isVideo,
 			isMarkdown,
@@ -513,6 +545,28 @@
 			previewBlobUrl = URL.createObjectURL(typedBlob);
 		} catch {
 			// ignore
+		}
+	};
+
+	const loadOfficePreview = async (cid: string, ws: string, path: string, commit?: string) => {
+		const seq = ++previewLoadSeq;
+		const token = getEchoToken();
+		if (!token || !cid || !path) return;
+		officePreviewLoading = true;
+		officePreviewError = '';
+		try {
+			const res = await getEchoCodexOfficePreview(token, cid, ws, path, commit);
+			if (seq !== previewLoadSeq) return;
+			officePreviewMarkdown = res.markdown || '';
+			officePreviewTruncated = Boolean(res.truncated);
+			officePreviewLoadedKey = `${cid}:${ws}:${path}:${commit || ''}`;
+		} catch (e: any) {
+			if (seq !== previewLoadSeq) return;
+			officePreviewError = e?.message || 'Error';
+		} finally {
+			if (seq === previewLoadSeq) {
+				officePreviewLoading = false;
+			}
 		}
 	};
 
@@ -584,6 +638,7 @@
 		commit?: string
 	) => {
 		const targetCid = getEffectiveChatId();
+		resetOfficePreview();
 		if (typeof res === 'string') {
 			fileMeta = null;
 			fileContent = res;
@@ -617,6 +672,9 @@
 			if (viewMode === 'preview' && caps.needsBlob && targetCid) {
 				void loadPreviewBlob(targetCid, selectedWorkspace, path, commit);
 			}
+			if (viewMode === 'preview' && caps.kind === 'office' && targetCid) {
+				void loadOfficePreview(targetCid, selectedWorkspace, path, commit);
+			}
 		}
 	};
 
@@ -631,6 +689,7 @@
 		resetEditorLanguageState();
 		resetAiState();
 		revokePreviewBlob();
+		resetOfficePreview();
 		if (splitWidth > 0 && splitWidth < 480) {
 			showTreePanel = false;
 		}
@@ -668,13 +727,65 @@
 		}
 	};
 
-	const loadRevision = async (commitHash: string, targetIdx?: number) => {
+	let promptInputRef: HTMLInputElement | null = null;
+	let confirmDialog = {
+		show: false,
+		title: '',
+		message: '',
+		confirmLabel: '',
+		input: false,
+		inputValue: '',
+		inputPlaceholder: '',
+		onConfirm: null as null | ((inputValue: string) => Promise<void> | void)
+	};
+	const openConfirm = (opts: {
+		title: string;
+		message: string;
+		confirmLabel: string;
+		onConfirm: () => Promise<void> | void;
+	}) => {
+		confirmDialog = {
+			show: true,
+			input: false,
+			inputValue: '',
+			inputPlaceholder: '',
+			...opts
+		};
+	};
+	const openPrompt = (opts: {
+		title: string;
+		message: string;
+		confirmLabel: string;
+		inputValue?: string;
+		inputPlaceholder?: string;
+		onConfirm: (value: string) => Promise<void> | void;
+	}) => {
+		confirmDialog = {
+			show: true,
+			title: opts.title,
+			message: opts.message,
+			confirmLabel: opts.confirmLabel,
+			input: true,
+			inputValue: opts.inputValue ?? '',
+			inputPlaceholder: opts.inputPlaceholder ?? '',
+			onConfirm: opts.onConfirm
+		};
+		void tick().then(() => {
+			if (!promptInputRef) return;
+			promptInputRef.focus();
+			const len = promptInputRef.value.length;
+			promptInputRef.setSelectionRange(len, len);
+		});
+	};
+	const runConfirmedAction = async () => {
+		const action = confirmDialog.onConfirm;
+		const value = confirmDialog.inputValue;
+		confirmDialog.onConfirm = null;
+		if (action) await action(value);
+	};
+
+	const executeLoadRevision = async (commitHash: string, targetIdx?: number) => {
 		if (!selectedPath || !commitHash) return;
-		if (isDirty && !isHistoryMode) {
-			if (!confirm($i18n.t('echo.codex.unsaved_changes_confirm'))) {
-				return;
-			}
-		}
 		const token = getEchoToken();
 		const targetCid = getEffectiveChatId();
 		if (!token || !targetCid) return;
@@ -682,6 +793,7 @@
 		const path = selectedPath;
 		resetAiState();
 		revokePreviewBlob();
+		resetOfficePreview();
 		loadingFile = true;
 		try {
 			const res = await getEchoCodexFile(token, targetCid, selectedWorkspace, path, commitHash);
@@ -704,6 +816,20 @@
 				loadingFile = false;
 			}
 		}
+	};
+
+	const loadRevision = async (commitHash: string, targetIdx?: number) => {
+		if (!selectedPath || !commitHash) return;
+		if (isDirty && !isHistoryMode) {
+			openConfirm({
+				title: $i18n.t('echo.common.confirm'),
+				message: $i18n.t('echo.codex.unsaved_changes_confirm'),
+				confirmLabel: $i18n.t('echo.common.confirm'),
+				onConfirm: () => executeLoadRevision(commitHash, targetIdx)
+			});
+			return;
+		}
+		await executeLoadRevision(commitHash, targetIdx);
 	};
 
 	const returnToPresent = () => {
@@ -729,6 +855,17 @@
 		if (mode === 'preview' && previewCaps.needsBlob && !previewBlobUrl && selectedPath && targetCid) {
 			void loadPreviewBlob(targetCid, selectedWorkspace, selectedPath, activeCommitSha);
 		}
+		if (
+			mode === 'preview' &&
+			previewCaps.kind === 'office' &&
+			selectedPath &&
+			targetCid &&
+			officePreviewLoadedKey !==
+				`${targetCid}:${selectedWorkspace}:${selectedPath}:${activeCommitSha || ''}` &&
+			!officePreviewLoading
+		) {
+			void loadOfficePreview(targetCid, selectedWorkspace, selectedPath, activeCommitSha);
+		}
 	};
 
 	const handleLanguageChange = async (newLang: string) => {
@@ -743,23 +880,30 @@
 		const currentExt = dotIdx > 0 ? base.slice(dotIdx).toLowerCase() : '';
 		if (currentExt === newExt.toLowerCase()) return;
 		const stem = dotIdx > 0 ? base.slice(0, dotIdx) : base;
+		const oldPath = selectedPath;
 		const newPath = `${dir}${stem}${newExt}`;
-		if (!confirm($i18n.t('echo.codex.rename_confirm', { oldPath: selectedPath, newPath }))) return;
-		const token = getEchoToken();
-		const targetCid = getEffectiveChatId();
-		if (!token || !targetCid) return;
-		isMutating = true;
-		try {
-			await renameEchoCodex(token, targetCid, selectedWorkspace, selectedPath, newPath);
-			selectedPath = newPath;
-			manualLanguageOverride = '';
-			toast.success($i18n.t('echo.codex.rename_success', { path: newPath }));
-			await loadTree(currentDirPath);
-		} catch (e: any) {
-			toast.error($i18n.t('echo.codex.rename_error', { message: e.message || '' }));
-		} finally {
-			isMutating = false;
-		}
+		openConfirm({
+			title: $i18n.t('echo.common.confirm'),
+			message: $i18n.t('echo.codex.rename_confirm', { oldPath, newPath }),
+			confirmLabel: $i18n.t('echo.common.confirm'),
+			onConfirm: async () => {
+				const token = getEchoToken();
+				const targetCid = getEffectiveChatId();
+				if (!token || !targetCid) return;
+				isMutating = true;
+				try {
+					await renameEchoCodex(token, targetCid, selectedWorkspace, oldPath, newPath);
+					selectedPath = newPath;
+					manualLanguageOverride = '';
+					toast.success($i18n.t('echo.codex.rename_success', { path: newPath }));
+					await loadTree(currentDirPath);
+				} catch (e: any) {
+					toast.error($i18n.t('echo.codex.rename_error', { message: e.message || '' }));
+				} finally {
+					isMutating = false;
+				}
+			}
+		});
 	};
 
 	const handleSave = async () => {
@@ -818,113 +962,137 @@
 		event?.stopPropagation();
 		if (!canDeleteEntry(isDir) || !targetPath || isDeleting) return;
 		const labelForConfirm = displayLabel || targetPath;
+		const ws = selectedWorkspace;
 		const confirmMsg =
-			selectedWorkspace === 'files'
+			ws === 'files'
 				? $i18n.t('echo.codex.detach_confirm', { path: labelForConfirm })
-				: selectedWorkspace === 'plans'
+				: ws === 'plans'
 					? $i18n.t('echo.codex.delete_plan_confirm', { path: labelForConfirm })
 					: isDir
 						? $i18n.t('echo.codex.delete_dir_confirm', { path: labelForConfirm })
 						: $i18n.t('echo.codex.delete_file_confirm', { path: labelForConfirm });
-		if (!confirm(confirmMsg)) return;
-		const token = getEchoToken();
-		const targetCid = getEffectiveChatId();
-		if (!token || !targetCid) return;
+		const actionLabel =
+			ws === 'files' ? $i18n.t('echo.codex.detach_action') : $i18n.t('echo.common.delete');
+		openConfirm({
+			title: actionLabel,
+			message: confirmMsg,
+			confirmLabel: actionLabel,
+			onConfirm: async () => {
+				const token = getEchoToken();
+				const targetCid = getEffectiveChatId();
+				if (!token || !targetCid) return;
 
-		isDeleting = true;
-		try {
-			const res = await deleteEchoCodexFile(token, targetCid, selectedWorkspace, targetPath);
-			toast.success(
-				selectedWorkspace === 'files'
-					? $i18n.t('echo.codex.detach_success')
-					: isDir
-						? $i18n.t('echo.codex.delete_dir_success')
-						: $i18n.t('echo.codex.delete_file_success')
-			);
-			const deletedList: string[] = Array.isArray(res?.deleted) ? res.deleted : [];
-			if (
-				selectedPath === targetPath ||
-				(isDir && selectedPath.startsWith(targetPath + '/')) ||
-				deletedList.includes(selectedPath)
-			) {
-				selectedPath = '';
-				fileContent = '';
-				savedFileContent = '';
-				fileMeta = null;
-				resetVersionState();
-				resetEditorLanguageState();
-				resetAiState();
-				revokePreviewBlob();
+				isDeleting = true;
+				try {
+					const res = await deleteEchoCodexFile(token, targetCid, ws, targetPath);
+					toast.success(
+						ws === 'files'
+							? $i18n.t('echo.codex.detach_success')
+							: isDir
+								? $i18n.t('echo.codex.delete_dir_success')
+								: $i18n.t('echo.codex.delete_file_success')
+					);
+					const deletedList: string[] = Array.isArray(res?.deleted) ? res.deleted : [];
+					if (
+						selectedPath === targetPath ||
+						(isDir && selectedPath.startsWith(targetPath + '/')) ||
+						deletedList.includes(selectedPath)
+					) {
+						selectedPath = '';
+						fileContent = '';
+						savedFileContent = '';
+						fileMeta = null;
+						resetVersionState();
+						resetEditorLanguageState();
+						resetAiState();
+						revokePreviewBlob();
+						resetOfficePreview();
+					}
+					if (ws === 'files') {
+						echoCodexDetachedFile.set({
+							chatId: targetCid,
+							path: targetPath,
+							detachedFileIds: Array.isArray(res?.detached_file_ids) ? res.detached_file_ids : [],
+							ts: Date.now()
+						});
+					}
+					await loadTree(currentDirPath);
+				} catch (e: any) {
+					toast.error($i18n.t('echo.codex.delete_error', { message: e.message || '' }));
+				} finally {
+					isDeleting = false;
+				}
 			}
-			if (selectedWorkspace === 'files') {
-				echoCodexDetachedFile.set({
-					chatId: targetCid,
-					path: targetPath,
-					detachedFileIds: Array.isArray(res?.detached_file_ids) ? res.detached_file_ids : [],
-					ts: Date.now()
-				});
-			}
-			await loadTree(currentDirPath);
-		} catch (e: any) {
-			toast.error($i18n.t('echo.codex.delete_error', { message: e.message || '' }));
-		} finally {
-			isDeleting = false;
-		}
+		});
 	};
 
-	const handleMkdir = async () => {
+	const handleMkdir = () => {
 		if (!isWritable) return;
 		const defaultPrefix = currentDirPath ? `${currentDirPath}/` : '';
-		const folderPath = prompt($i18n.t('echo.codex.mkdir_prompt'), defaultPrefix);
-		if (!folderPath || !folderPath.trim()) return;
-		const cleanFolder = folderPath.trim().replace(/^\/+|\/+$/g, '');
-		if (!cleanFolder) return;
-		const token = localStorage?.token;
-		const targetCid = getEffectiveChatId();
-		if (!token || !targetCid) return;
+		openPrompt({
+			title: $i18n.t('echo.codex.new_folder_tooltip'),
+			message: $i18n.t('echo.codex.mkdir_prompt'),
+			inputValue: defaultPrefix,
+			confirmLabel: $i18n.t('echo.common.confirm'),
+			onConfirm: async (folderPath) => {
+				if (!folderPath || !folderPath.trim()) return;
+				const cleanFolder = folderPath.trim().replace(/^\/+|\/+$/g, '');
+				if (!cleanFolder) return;
+				const token = localStorage?.token;
+				const targetCid = getEffectiveChatId();
+				if (!token || !targetCid) return;
 
-		isMutating = true;
-		try {
-			await mkdirEchoCodex(token, targetCid, selectedWorkspace, cleanFolder);
-			toast.success($i18n.t('echo.codex.mkdir_success', { path: cleanFolder }));
-			await loadTree(currentDirPath);
-		} catch (e: any) {
-			toast.error($i18n.t('echo.codex.mkdir_error', { message: e.message || '' }));
-		} finally {
-			isMutating = false;
-		}
+				isMutating = true;
+				try {
+					await mkdirEchoCodex(token, targetCid, selectedWorkspace, cleanFolder);
+					toast.success($i18n.t('echo.codex.mkdir_success', { path: cleanFolder }));
+					await loadTree(currentDirPath);
+				} catch (e: any) {
+					toast.error($i18n.t('echo.codex.mkdir_error', { message: e.message || '' }));
+				} finally {
+					isMutating = false;
+				}
+			}
+		});
 	};
 
-	const handleNewFile = async () => {
+	const handleNewFile = () => {
 		if (!isWritable) return;
 		const defaultPrefix = currentDirPath ? `${currentDirPath}/` : '';
-		const filePath = prompt($i18n.t('echo.codex.new_file_prompt'), defaultPrefix);
-		if (!filePath || !filePath.trim()) return;
-		const trimmed = filePath.trim().replace(/^\/+/, '');
-		if (!trimmed || trimmed.endsWith('/')) {
-			toast.error($i18n.t('echo.codex.invalid_file_path'));
-			return;
-		}
-		const token = localStorage?.token;
-		const targetCid = getEffectiveChatId();
-		if (!token || !targetCid) return;
+		openPrompt({
+			title: $i18n.t('echo.codex.new_file_tooltip'),
+			message: $i18n.t('echo.codex.new_file_prompt'),
+			inputValue: defaultPrefix,
+			confirmLabel: $i18n.t('echo.common.confirm'),
+			onConfirm: async (filePath) => {
+				if (!filePath || !filePath.trim()) return;
+				const trimmed = filePath.trim().replace(/^\/+/, '');
+				if (!trimmed || trimmed.endsWith('/')) {
+					toast.error($i18n.t('echo.codex.invalid_file_path'));
+					return;
+				}
+				const token = localStorage?.token;
+				const targetCid = getEffectiveChatId();
+				if (!token || !targetCid) return;
 
-		isMutating = true;
-		try {
-			await saveEchoCodexFile(token, targetCid, {
-				workspace: selectedWorkspace,
-				path: trimmed,
-				content: '',
-				message: `Create ${trimmed} via Codex UI`
-			});
-			toast.success($i18n.t('echo.codex.new_file_success', { path: trimmed }));
-			await loadTree(currentDirPath);
-			await selectFile(trimmed, true);
-		} catch (e: any) {
-			toast.error($i18n.t('echo.codex.new_file_error', { message: e.message || '' }));
-		} finally {
-			isMutating = false;
-		}
+				isMutating = true;
+				try {
+					await saveEchoCodexFile(token, targetCid, {
+						workspace: selectedWorkspace,
+						path: trimmed,
+						content: '',
+						message: `Create ${trimmed} via Codex UI`
+					});
+					toast.success($i18n.t('echo.codex.new_file_success', { path: trimmed }));
+					await loadTree(currentDirPath);
+					await selectFile(trimmed, true);
+				} catch (e: any) {
+					toast.error($i18n.t('echo.codex.new_file_error', { message: e.message || '' }));
+				} finally {
+					isMutating = false;
+				}
+			}
+		});
 	};
 
 	const uploadFilesList = async (files: FileList | File[]) => {
@@ -1029,14 +1197,26 @@
 		try {
 			await renameEchoCodex(token, targetCid, selectedWorkspace, oldPath, cleanNew);
 			toast.success($i18n.t('echo.codex.rename_success', { path: cleanNew }));
+			let renamedSelectedPath = '';
 			if (selectedPath === oldPath) {
 				selectedPath = cleanNew;
+				renamedSelectedPath = cleanNew;
 				resetEditorLanguageState();
+				resetOfficePreview();
 			} else if (isDir && selectedPath.startsWith(oldPath + '/')) {
 				selectedPath = cleanNew + selectedPath.slice(oldPath.length);
+				renamedSelectedPath = selectedPath;
 				resetEditorLanguageState();
+				resetOfficePreview();
 			}
 			await loadTree(currentDirPath);
+			if (
+				renamedSelectedPath &&
+				viewMode === 'preview' &&
+				computePreviewCapabilities(renamedSelectedPath, fileMeta).kind === 'office'
+			) {
+				void loadOfficePreview(targetCid, selectedWorkspace, renamedSelectedPath);
+			}
 		} catch (e: any) {
 			toast.error($i18n.t('echo.codex.rename_error', { message: e.message || '' }));
 		} finally {
@@ -1045,35 +1225,52 @@
 		}
 	};
 
-	const handleRestore = async (commitHash: string) => {
+	const confirmRestoreFile = (cleanTargetFile: string, commitHash: string) => {
+		const shortCommit = commitHash.slice(0, 8);
+		openConfirm({
+			title: $i18n.t('echo.codex.restore_btn'),
+			message: $i18n.t('echo.codex.restore_confirm', {
+				path: cleanTargetFile,
+				commit: shortCommit
+			}),
+			confirmLabel: $i18n.t('echo.codex.restore_btn'),
+			onConfirm: async () => {
+				const token = localStorage?.token;
+				const targetCid = getEffectiveChatId();
+				if (!token || !targetCid) return;
+
+				isMutating = true;
+				try {
+					await restoreEchoCodexFile(token, targetCid, selectedWorkspace, cleanTargetFile, commitHash);
+					toast.success($i18n.t('echo.codex.restore_success', { commit: shortCommit }));
+					await loadTree();
+					await selectFile(cleanTargetFile);
+				} catch (e: any) {
+					toast.error($i18n.t('echo.codex.restore_error', { message: e.message || '' }));
+				} finally {
+					isMutating = false;
+				}
+			}
+		});
+	};
+
+	const handleRestore = (commitHash: string) => {
 		if (!isWritable || !commitHash) return;
-		const targetFile = selectedPath || prompt($i18n.t('echo.codex.restore_prompt'), '');
-		if (!targetFile || !targetFile.trim()) return;
-		if (
-			!confirm(
-				$i18n.t('echo.codex.restore_confirm', {
-					path: targetFile.trim(),
-					commit: commitHash.slice(0, 8)
-				})
-			)
-		) {
+		if (selectedPath && selectedPath.trim()) {
+			confirmRestoreFile(selectedPath.trim(), commitHash);
 			return;
 		}
-		const token = localStorage?.token;
-		const targetCid = getEffectiveChatId();
-		if (!token || !targetCid) return;
-
-		isMutating = true;
-		try {
-			await restoreEchoCodexFile(token, targetCid, selectedWorkspace, targetFile.trim(), commitHash);
-			toast.success($i18n.t('echo.codex.restore_success', { commit: commitHash.slice(0, 8) }));
-			await loadTree();
-			await selectFile(targetFile.trim());
-		} catch (e: any) {
-			toast.error($i18n.t('echo.codex.restore_error', { message: e.message || '' }));
-		} finally {
-			isMutating = false;
-		}
+		openPrompt({
+			title: $i18n.t('echo.codex.restore_btn'),
+			message: $i18n.t('echo.codex.restore_prompt'),
+			inputValue: '',
+			confirmLabel: $i18n.t('echo.common.confirm'),
+			onConfirm: (targetFile) => {
+				const cleanTargetFile = targetFile.trim();
+				if (!cleanTargetFile) return;
+				confirmRestoreFile(cleanTargetFile, commitHash);
+			}
+		});
 	};
 
 	const handleDownload = async () => {
@@ -1170,22 +1367,26 @@
 	$: canCopy = Boolean(
 		selectedPath &&
 			!loadingFile &&
-			!(viewMode === 'preview' && ['pdf', 'audio', 'video'].includes(previewCaps.kind)) &&
-			!(
-				fileMeta?.is_binary &&
-				!(viewMode === 'preview' && previewCaps.kind === 'image') &&
-				!fileMeta?.hex_preview
-			)
+			(viewMode === 'preview' && previewCaps.kind === 'office'
+				? Boolean(officePreviewMarkdown)
+				: !(viewMode === 'preview' && ['pdf', 'audio', 'video'].includes(previewCaps.kind)) &&
+					!(
+						fileMeta?.is_binary &&
+						!(viewMode === 'preview' && previewCaps.kind === 'image') &&
+						!fileMeta?.hex_preview
+					))
 	);
 	$: canPrint = Boolean(
 		selectedPath &&
 			!loadingFile &&
-			!(viewMode === 'preview' && ['audio', 'video'].includes(previewCaps.kind)) &&
-			!(
-				fileMeta?.is_binary &&
-				!(viewMode === 'preview' && ['image', 'pdf'].includes(previewCaps.kind)) &&
-				!fileMeta?.hex_preview
-			)
+			(viewMode === 'preview' && previewCaps.kind === 'office'
+				? Boolean(officePreviewMarkdown)
+				: !(viewMode === 'preview' && ['audio', 'video'].includes(previewCaps.kind)) &&
+					!(
+						fileMeta?.is_binary &&
+						!(viewMode === 'preview' && ['image', 'pdf'].includes(previewCaps.kind)) &&
+						!fileMeta?.hex_preview
+					))
 	);
 	$: copyButtonTitle = !selectedPath
 		? $i18n.t('echo.codex.copy_no_file')
@@ -1193,7 +1394,8 @@
 			? $i18n.t('echo.codex.copy_selection', { count: activeSelectionLength })
 			: viewMode === 'preview' && previewCaps.kind === 'image'
 				? $i18n.t('echo.codex.copy_image_png')
-				: viewMode === 'preview' && previewCaps.kind === 'markdown'
+				: viewMode === 'preview' &&
+					  (previewCaps.kind === 'markdown' || previewCaps.kind === 'office')
 					? $i18n.t('echo.codex.copy_rendered')
 					: $i18n.t('echo.codex.copy_full_file');
 
@@ -1338,7 +1540,7 @@
 			return;
 		}
 
-		if (viewMode === 'preview' && previewCaps.kind === 'markdown') {
+		if (viewMode === 'preview' && (previewCaps.kind === 'markdown' || previewCaps.kind === 'office')) {
 			const sel = window.getSelection();
 			if (
 				sel &&
@@ -1364,7 +1566,10 @@
 			if (previewContainerRef) {
 				const clone = previewContainerRef.cloneNode(true) as HTMLDivElement;
 				clone.querySelectorAll('button').forEach((b) => b.remove());
-				const ok = await writeRichHtmlClipboard(clone.innerHTML, clone.innerText || fileContent);
+				const ok = await writeRichHtmlClipboard(
+					clone.innerHTML,
+					clone.innerText || (previewCaps.kind === 'office' ? officePreviewMarkdown : fileContent)
+				);
 				if (ok) {
 					triggerCopyFeedback();
 					toast.success($i18n.t('echo.codex.rendered_copied'));
@@ -1547,7 +1752,11 @@ img, svg { max-width: 100%; height: auto; }
 
 		const printLabel = selectedDisplayName || selectedPath;
 
-		if (viewMode === 'preview' && previewCaps.kind === 'markdown' && previewContainerRef) {
+		if (
+			viewMode === 'preview' &&
+			(previewCaps.kind === 'markdown' || previewCaps.kind === 'office') &&
+			previewContainerRef
+		) {
 			const clone = previewContainerRef.cloneNode(true) as HTMLDivElement;
 			clone.querySelectorAll('button').forEach((b) => b.remove());
 			printViaHiddenIframe(printLabel, `<div class="prose">${clone.innerHTML}</div>`);
@@ -1606,6 +1815,7 @@ img, svg { max-width: 100%; height: auto; }
 		resetEditorLanguageState();
 		resetAiState();
 		revokePreviewBlob();
+		resetOfficePreview();
 		void loadTree('', Boolean(nextCross));
 	};
 
@@ -1907,6 +2117,7 @@ img, svg { max-width: 100%; height: auto; }
 					resetEditorLanguageState();
 					resetAiState();
 					revokePreviewBlob();
+					resetOfficePreview();
 					void loadTree('');
 				}}
 			>
@@ -2477,6 +2688,56 @@ img, svg { max-width: 100%; height: auto; }
 								<div bind:this={previewContainerRef} class="flex-1 overflow-y-auto p-4 prose prose-sm dark:prose-invert max-w-none bg-white dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800">
 									<Markdown id={`codex-${selectedPath}`} content={fileContent} readOnlyTasks={!canEdit} />
 								</div>
+							{:else if previewCaps.kind === 'office'}
+								<div class="flex-1 flex flex-col gap-2 min-h-0">
+									<div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 text-xs shrink-0">
+										<div class="flex flex-wrap items-center gap-2 min-w-0">
+											<span class="px-2 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20 font-medium">
+												{activeLangSpec.labelKey ? $i18n.t(activeLangSpec.labelKey) : activeLangSpec.label}
+											</span>
+											{#if fileMeta?.size_bytes !== undefined}
+												<span class="font-mono text-[11px] text-gray-500 dark:text-gray-400">
+													{$i18n.t('echo.codex.bytes_count', { count: fileMeta.size_bytes })}
+												</span>
+											{/if}
+											<span class="text-[11px] text-gray-500 dark:text-gray-400">
+												{$i18n.t('echo.codex.office_preview_notice')}
+											</span>
+										</div>
+										<button
+											type="button"
+											on:click={handleDownload}
+											class="px-2.5 py-1 rounded-md bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-700 font-medium transition shrink-0"
+										>
+											{$i18n.t('echo.codex.office_download_btn')}
+										</button>
+									</div>
+
+									{#if officePreviewTruncated}
+										<div class="px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-800 dark:text-amber-300 shrink-0">
+											{$i18n.t('echo.codex.office_preview_truncated')}
+										</div>
+									{/if}
+
+									{#if officePreviewLoading}
+										<div class="flex-1 flex flex-col items-center justify-center gap-2 bg-white dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800 text-xs text-gray-500 dark:text-gray-400">
+											<Spinner className="w-5 h-5 text-sky-500" />
+											<span>{$i18n.t('echo.codex.office_preview_loading')}</span>
+										</div>
+									{:else if officePreviewError}
+										<div class="flex-1 flex items-center justify-center p-4 bg-white dark:bg-gray-950 rounded-lg border border-red-200 dark:border-red-900/50 text-xs text-red-600 dark:text-red-400">
+											{$i18n.t('echo.codex.office_preview_error', { message: officePreviewError })}
+										</div>
+									{:else if officePreviewMarkdown}
+										<div bind:this={previewContainerRef} class="flex-1 overflow-y-auto p-4 prose prose-sm dark:prose-invert max-w-none bg-white dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800">
+											<Markdown id={`codex-office-${selectedPath}`} content={officePreviewMarkdown} readOnlyTasks={true} />
+										</div>
+									{:else}
+										<div class="flex-1 flex items-center justify-center p-4 bg-white dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800 text-xs text-gray-400">
+											{$i18n.t('echo.codex.office_preview_empty')}
+										</div>
+									{/if}
+								</div>
 							{:else if previewCaps.kind === 'svg'}
 								<iframe
 									title={selectedPath}
@@ -2838,4 +3099,28 @@ img, svg { max-width: 100%; height: auto; }
 			{/if}
 		</div>
 	</div>
+
+	<ConfirmDialog
+		bind:show={confirmDialog.show}
+		title={confirmDialog.title}
+		message={confirmDialog.message}
+		confirmLabel={confirmDialog.confirmLabel}
+		cancelLabel={$i18n.t('echo.common.cancel')}
+		on:confirm={runConfirmedAction}
+		on:cancel={() => (confirmDialog.onConfirm = null)}
+	>
+		<div class="text-sm text-gray-500 dark:text-gray-400 flex-1">
+			<p>{confirmDialog.message}</p>
+			{#if confirmDialog.input}
+				<input
+					bind:this={promptInputRef}
+					bind:value={confirmDialog.inputValue}
+					type="text"
+					aria-label={confirmDialog.message}
+					placeholder={confirmDialog.inputPlaceholder}
+					class="w-full mt-2.5 rounded-lg px-3 py-2 text-sm font-mono bg-gray-100 dark:bg-gray-900 text-gray-900 dark:text-gray-100 border border-gray-300 dark:border-gray-700 outline-none focus:border-sky-500"
+				/>
+			{/if}
+		</div>
+	</ConfirmDialog>
 </div>

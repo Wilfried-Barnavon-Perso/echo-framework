@@ -7,12 +7,15 @@
 	import { config, user } from '$lib/stores';
 
 	import AdminTabIcon from './Settings/AdminTabIcon.svelte';
+	import Analytics from './Analytics.svelte';
+	import EchoAdminModels from './Settings/EchoAdminModels.svelte';
+	import EchoCortexAuditPanel from '../echo/EchoCortexAuditPanel.svelte';
 	import General from './Settings/General.svelte';
 	import Interface from './Settings/Interface.svelte';
 
 	const i18n: any = getContext('i18n');
 
-	const VALID_TABS = ['general', 'interface'] as const;
+	const VALID_TABS = ['general', 'interface', 'models', 'observability'] as const;
 	let selectedTab = 'general';
 	let loaded = false;
 
@@ -75,6 +78,32 @@
 				<AdminTabIcon id="interface" className="size-4" strokeWidth="2" />
 				<div class="self-center">{$i18n.t('settings.admin.interface.title')}</div>
 			</a>
+
+			<a
+				id="models"
+				href="/admin/settings/models"
+				draggable="false"
+				class="px-0.5 py-1 min-w-fit rounded-lg lg:flex-none flex items-center gap-2 transition select-none {selectedTab ===
+				'models'
+					? ''
+					: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'}"
+			>
+				<AdminTabIcon id="models" className="size-4" strokeWidth="2" />
+				<div class="self-center">{$i18n.t('echo.admin_models.tab_title')}</div>
+			</a>
+
+			<a
+				id="observability"
+				href="/admin/settings/observability"
+				draggable="false"
+				class="px-0.5 py-1 min-w-fit rounded-lg lg:flex-none flex items-center gap-2 transition select-none {selectedTab ===
+				'observability'
+					? ''
+					: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'}"
+			>
+				<AdminTabIcon id="observability" className="size-4" strokeWidth="2" />
+				<div class="self-center">{$i18n.t('echo.admin.telemetry.tab_title')}</div>
+			</a>
 		</div>
 
 		<div class="flex-1 min-h-0 px-3.5 lg:pr-[1rem] lg:pl-0 overflow-y-auto">
@@ -86,6 +115,18 @@
 						toast.success($i18n.t('Settings saved successfully!'));
 					}}
 				/>
+			{:else if selectedTab === 'models'}
+				<EchoAdminModels
+					saveHandler={() => {
+						toast.success($i18n.t('Settings saved successfully!'));
+					}}
+				/>
+			{:else if selectedTab === 'observability'}
+				{#if $config?.features?.enable_admin_analytics ?? true}
+					<Analytics />
+				{:else}
+					<EchoCortexAuditPanel />
+				{/if}
 			{/if}
 		</div>
 	</div>

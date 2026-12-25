@@ -208,6 +208,15 @@
 	export const openComments = () => {
 		if (canComments) showTabs.set('comments');
 	};
+	$: canSideChat = !!(
+		!embedded &&
+		!isTemporary &&
+		!isChannel &&
+		isSavedChatId(chatId)
+	);
+	export const openSideChat = () => {
+		if (canSideChat) showTabs.set('side');
+	};
 	$: hasChatContent = history?.currentId
 		? createMessagesList(history, history.currentId).some(
 				(message) =>
@@ -1437,20 +1446,12 @@
 			{
 				char: '/',
 				command: ({ editor, range, props }) => {
-					if (props?.type === 'echo_command') {
-						const slashText = `${props.content || `/${props.id}`} `;
-						editor.chain().focus().insertContentAt(range, slashText).run();
-						return;
-					}
-
 					if (props?.type === 'prompt') {
 						void replaceSlashRangeWithPrompt(editor, range, props.content ?? '');
 						return;
 					}
 
-					if (
-						['fork', 'compact', 'comments', 'settings', 'temporary'].includes(props?.id)
-					) {
+					if (['fork', 'comments', 'settings', 'temporary', 'side'].includes(props?.id)) {
 						editor.chain().focus().deleteRange(range).run();
 						return;
 					}
@@ -1470,6 +1471,7 @@
 				render: getSuggestionRenderer(CommandSuggestionList, {
 					i18n,
 					canComments: () => canComments,
+					canSideChat: () => canSideChat,
 					canFork: () =>
 						!!history?.currentId &&
 						!isTemporary &&
@@ -1483,8 +1485,8 @@
 					hasChatContent: hasChatContent,
 					temporaryEnabled: () => isTemporary === true,
 					onComments: openComments,
+					onSideChat: openSideChat,
 					onFork: () => forkHandler?.(),
-					onCompact: () => compactHandler?.(),
 					onSettings: () => showSettings.set(true),
 					onTemporary: temporaryHandler,
 					onSelect: () => {

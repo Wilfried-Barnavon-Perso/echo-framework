@@ -23,7 +23,8 @@ const loadEchoCatalog = async (language: string): Promise<Record<string, string>
 	}
 	try {
 		const res = await fetch(`/echo/v1/i18n/${encodeURIComponent(language)}`, {
-			credentials: 'same-origin'
+			credentials: 'same-origin',
+			cache: 'no-store'
 		});
 		if (!res.ok) return {};
 		const data = await res.json();

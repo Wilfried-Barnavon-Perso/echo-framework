@@ -3,16 +3,16 @@
 """
 title: ECHO Explorateur de l'Espace Personnel
 author: Wilfried BARNAVON
-version: 6.40.0.1
+version: 6.61.1.1
 description: Composant système interne : ECHO Explorateur de l'Espace Personnel.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.61.1.1: Support explicite du MIME natif audio/m4a dans _get_ffmpeg_muxer_and_mime.
+# 6.61.0.1: Priorisation de l'extension réelle dans _get_ffmpeg_muxer_and_mime (fix .m4a/.aac/.flac/.ogg/.opus/.webm), capture stderr FFmpeg, logs warning et remontée multimodal_analysis_error.
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
+# 6.49.4.1: Consolidation multimédia dans consult_multimedia_file, pack 'files' à la demande et allègement docstrings.
 # 6.40.0.1: Retrait des pensées transmises (include_thoughts=False), détection stricte réponse vide/bloquée, prompts MIME dédiés et marqueurs PDF.
-# 6.39.6.1: Alignement MAX_MULTIMODAL_SIZE_KB sur ECHO_MULTIMODAL_MAX_BYTES (30 MiB) et fps arrondi à 2 décimales [0.01, max_allowed_fps].
-# 6.39.2.1: Plages temporelles (start_time/end_time), fps adaptatif (FFmpeg + videoMetadata.fps), _probe_media_info et get_file_metadata enrichi.
-# 6.37.0.1: Internationalisation echo_i18n des statuts et appels EchoUI.image_viewer(..., lang=lang).
-# 6.33.1.1: Migration de semantic_probe (segments et consolidation Map-Reduce) vers la constante SSOT ECHO_THINKING_TOOL_SPECIALIST.
 
 import io
 import os
@@ -25,7 +25,9 @@ import shutil
 import base64
 import hashlib
 import asyncio
+import logging
 import contextlib
+import contextvars
 from typing import AsyncGenerator, Dict, List, Any, Literal, Optional, Tuple, Union
 from pydantic import BaseModel, Field
 from fastapi.responses import HTMLResponse
@@ -40,12 +42,10 @@ from echo_paths import (  # noqa: E402
     resolve_extended_file_path,
     save_embed_binary_asset,
 )
-from echo_gemini_client import EchoGeminiClient, describe_empty_llm_response  # noqa: E402
+from engines import describe_empty_llm_response, dispatch_tool_cascade, register_memory_stream, release_memory_stream  # noqa: E402
 from echo_http import load_image_as_base64  # noqa: E402
 from echo_ui import EchoUI  # noqa: E402
 from echo_constants import (  # noqa: E402
-    ECHO_API_KEY_RETRIES,
-    ECHO_API_MAX_RETRIES,
     ECHO_MAX_CONCURRENT_MULTIMODAL_SEGMENTS,
     ECHO_MAX_CONTEXT_SIZE,
     ECHO_MULTIMODAL_MAX_BYTES,
@@ -68,6 +68,16 @@ from echo_prompts import (  # noqa: E402
     USR_EXPLORE_SENSORY,
 )
 from echo_subagent_hub import extract_response_parts_and_text  # noqa: E402
+
+
+ECHO_TOOL_PACK = "files"
+
+logger = logging.getLogger("ECHO-FILE-EXPLORER")
+# Contexte isolé par tâche asyncio transportant le détail d'échec FFmpeg sans modifier la signature 4-tuple existante.
+_LAST_MEDIA_EXTRACT_ERROR: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "_echo_last_media_extract_error",
+    default=None,
+)
 
 
 class Tools:
@@ -104,7 +114,7 @@ class Tools:
             uploads_dir=self.uploads_dir,
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def read_raw_file_content(
         self,
         file_id: str,
@@ -158,7 +168,7 @@ class Tools:
                     f"Ce fichier est un binaire ({mime}). Si le texte extrait ci-dessus est illisible, incomplet ou ne correspond pas aux attentes, "
                     f"le Modèle a la STRICTE INTERDICTION de boucler en rappelant l'outil avec d'autres lignes/offsets.\n"
                     f"=> Le Modèle DOIT utiliser output_mode='base64' pour une injection multimodale native (PDF/Images/Media), "
-                    f"ou déléguer l'analyse via `semantic_probe` (extraction ciblée) ou `read_multimedia_file` (distillation descriptive complète)."
+                    f"ou déléguer l'analyse via `consult_multimedia_file` (`query` pour extraction ciblée, ou sans `query` pour distillation descriptive complète)."
                 )
 
             if output_mode == "text":
@@ -572,22 +582,39 @@ class Tools:
     @staticmethod
     def _get_ffmpeg_muxer_and_mime(mime: str, ext: str) -> Tuple[List[str], str]:
         """Sélectionne le conteneur streamable sur stdout (pipe:1) adapté au flux audio ou vidéo."""
+        ext = (ext or "").lower()
         if mime.startswith("audio/"):
-            if mime in ("audio/mp3", "audio/mpeg") or ext == ".mp3":
-                return ["-f", "mp3"], "audio/mp3"
-            if mime in ("audio/aac", "audio/mp4", "audio/x-m4a") or ext in (".aac", ".m4a"):
+            # Prioriser l'extension réelle pour choisir le conteneur FFmpeg adapté au flux source.
+            if ext in (".aac", ".m4a"):
                 return ["-f", "adts"], "audio/aac"
-            if mime in ("audio/ogg", "audio/opus") or ext in (".ogg", ".opus"):
+            if ext in (".ogg", ".opus"):
                 return ["-f", "ogg"], "audio/ogg"
-            if mime == "audio/flac" or ext == ".flac":
+            if ext == ".flac":
                 return ["-f", "flac"], "audio/flac"
-            if mime in ("audio/wav", "audio/x-wav") or ext == ".wav":
+            if ext == ".wav":
                 return ["-f", "wav"], "audio/wav"
+            if ext == ".mp3":
+                return ["-f", "mp3"], "audio/mp3"
+            if mime in ("audio/aac", "audio/mp4", "audio/x-m4a", "audio/m4a"):
+                return ["-f", "adts"], "audio/aac"
+            if mime in ("audio/ogg", "audio/opus"):
+                return ["-f", "ogg"], "audio/ogg"
+            if mime == "audio/flac":
+                return ["-f", "flac"], "audio/flac"
+            if mime in ("audio/wav", "audio/x-wav"):
+                return ["-f", "wav"], "audio/wav"
+            if mime in ("audio/mp3", "audio/mpeg"):
+                return ["-f", "mp3"], "audio/mp3"
             return ["-f", "matroska"], "audio/webm"
 
-        if mime == "video/webm" or ext in (".webm", ".mkv"):
+        # Prioriser l'extension réelle : get_gemini_mime() normalise .webm/.mov/.mpeg en video/mp4 pour Gemini.
+        if ext in (".webm", ".mkv"):
             return ["-f", "matroska"], "video/webm"
-        if mime in ("video/mpeg", "video/mp2t") or ext in (".mpeg", ".mpg", ".ts"):
+        if ext in (".mpeg", ".mpg", ".ts"):
+            return ["-f", "mpegts"], "video/mpeg"
+        if mime == "video/webm":
+            return ["-f", "matroska"], "video/webm"
+        if mime in ("video/mpeg", "video/mp2t"):
             return ["-f", "mpegts"], "video/mpeg"
         return [
             "-f", "mp4",
@@ -708,8 +735,10 @@ class Tools:
             else ["-c", "copy"]
         )
         prio_kwargs = self._get_low_priority_subprocess_kwargs()
+        _LAST_MEDIA_EXTRACT_ERROR.set(None)
 
         async def _run_ffmpeg(m_args: List[str], fmt_mime: str) -> Tuple[Optional[bytes], int, float]:
+            muxer_name = m_args[1] if len(m_args) > 1 else " ".join(m_args)
             cmd = [
                 ffmpeg_bin,
                 "-hide_banner",
@@ -728,8 +757,21 @@ class Tools:
                 stderr=asyncio.subprocess.PIPE,
                 **prio_kwargs,
             )
+            # Drainer stderr en parallèle pour éviter tout blocage pipe et préserver le diagnostic d'échec.
+            proc_stderr = getattr(proc, "stderr", None)
+            stderr_task = asyncio.create_task(proc_stderr.read()) if proc_stderr is not None else None
             buf = bytearray()
             overflow = False
+
+            async def _collect_stderr() -> str:
+                if stderr_task is None:
+                    return ""
+                try:
+                    raw_err = await stderr_task
+                    return raw_err.decode("utf-8", errors="replace").strip()[:500]
+                except Exception:
+                    return ""
+
             try:
                 while True:
                     chunk = await proc.stdout.read(65536)
@@ -741,23 +783,46 @@ class Tools:
                         proc.kill()
                         break
                 await proc.wait()
-            except Exception:
+            except Exception as exc:
                 try:
                     proc.kill()
                     await proc.wait()
                 except Exception:
                     pass
+                if stderr_task is not None and not stderr_task.done():
+                    stderr_task.cancel()
+                    await asyncio.gather(stderr_task, return_exceptions=True)
+                err_msg = f"ffmpeg exception ({muxer_name}): {exc}"
+                _LAST_MEDIA_EXTRACT_ERROR.set(err_msg)
+                logger.warning(
+                    "Échec extraction segment FFmpeg (%s) sur %s [%.3fs +%.3fs]",
+                    err_msg, fpath, start_sec, seg_duration,
+                )
                 return None, -1, 0.0
 
             if overflow:
+                if stderr_task is not None and not stderr_task.done():
+                    stderr_task.cancel()
+                    await asyncio.gather(stderr_task, return_exceptions=True)
                 if fmt_mime == "video/mp4":
                     trimmed, trimmed_dur = self._trim_fmp4_to_max_bytes(buf, max_bytes, target_fps=safe_fps)
                     min_trimmed_dur = min(5.0, max(1.0, seg_duration * 0.25))
                     if trimmed is not None and trimmed_dur >= min_trimmed_dur:
                         return trimmed, 0, trimmed_dur
                 return None, 1, 0.0
+
+            stderr_txt = await _collect_stderr()
             if proc.returncode != 0 or len(buf) == 0:
+                err_msg = f"ffmpeg rc={proc.returncode}, muxer={muxer_name}, bytes={len(buf)}"
+                if stderr_txt:
+                    err_msg += f", stderr={stderr_txt}"
+                _LAST_MEDIA_EXTRACT_ERROR.set(err_msg)
+                logger.warning(
+                    "Échec extraction segment FFmpeg (%s) sur %s [%.3fs +%.3fs]",
+                    err_msg, fpath, start_sec, seg_duration,
+                )
                 return None, -1, 0.0
+            _LAST_MEDIA_EXTRACT_ERROR.set(None)
             return bytes(buf), 0, seg_duration
 
         async with self._get_ffmpeg_semaphore():
@@ -812,7 +877,7 @@ class Tools:
             while cur_idx < total_pages:
                 raw_pdf, label, cur_idx = await asyncio.to_thread(_build_next_batch, cur_idx)
                 has_more = cur_idx < total_pages
-                marker = EchoGeminiClient.register_memory_stream(raw_pdf)
+                marker = register_memory_stream(raw_pdf)
                 yielded_any = True
                 yield marker, "application/pdf", 0.0, label, has_more
         except Exception:
@@ -898,6 +963,7 @@ class Tools:
                 unknown_end = True
 
             min_split_span = max(2.0, min(10.0, 10.0 / max(effective_fps, 1.0)))
+            yielded_any = False
             while queue:
                 s_sec, e_sec = queue.pop(0)
                 span = e_sec - s_sec
@@ -931,7 +997,7 @@ class Tools:
                     if unknown_end and not queue and len(raw_bytes) > 4096:
                         queue.append((effective_end, effective_end + step_sec))
                     has_more = bool(queue)
-                    marker = EchoGeminiClient.register_memory_stream(raw_bytes)
+                    marker = register_memory_stream(raw_bytes)
                     if is_full_single:
                         label = None
                     elif has_time_window and len(queue) == 0 and abs(s_sec - win_start) < 1e-3:
@@ -941,7 +1007,24 @@ class Tools:
                         )
                     else:
                         label = f"Segment [{self._format_hms(s_sec)} - {self._format_hms(effective_end)}]"
+                    yielded_any = True
                     yield marker, seg_mime, s_sec, label, has_more
+                else:
+                    err_detail = _LAST_MEDIA_EXTRACT_ERROR.get() or ""
+                    if unknown_end and yielded_any:
+                        break
+                    is_empty_tail_eof = (
+                        yielded_any and
+                        (not err_detail or "rc=0," in err_detail) and
+                        span <= 1.0
+                    )
+                    msg = (
+                        f"Extraction FFmpeg impossible sur [{self._format_hms(s_sec)} - {self._format_hms(e_sec)}] "
+                        f"({seg_mime}) : {err_detail or 'flux vide'}"
+                    )
+                    logger.warning("Segment multimodal en échec : %s (fichier=%s)", msg, fpath)
+                    if not is_empty_tail_eof:
+                        raise RuntimeError(msg)
             return
 
         # 4. Fallback de sécurité si un binaire non-segmentable dépasse MAX_MULTIMODAL_SIZE_KB
@@ -966,15 +1049,13 @@ class Tools:
         """
         cid = metadata.get("chat_id") if isinstance(metadata, dict) else None
         cascade_task = asyncio.create_task(
-            EchoGeminiClient.call_cascade(
+            dispatch_tool_cascade(
                 target_model_key="MODEL_APOLLO",
                 payload=payload,
                 user_id=uid,
                 chat_id=cid,
                 metadata=metadata,
                 events=events,
-                threshold=ECHO_API_KEY_RETRIES,
-                max_retries=ECHO_API_MAX_RETRIES,
                 timeout=self.valves.PROBE_TIMEOUT,
                 include_thoughts=False,
                 override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
@@ -1041,7 +1122,7 @@ class Tools:
         __event_call__: Any = None,
     ) -> Any:
         """
-        Pipeline maître factorisé pour semantic_probe ("probe") et read_multimedia_file ("sensory").
+        Pipeline maître factorisé pour `consult_multimedia_file` (modes "probe" et "sensory").
         Gère la validation temporelle/FPS, la résolution multi-espaces, le streaming Zéro-RAM ou la segmentation
         Map-Reduce en mémoire vive, le recalage chronologique des timestamps et la synthèse de consolidation.
         """
@@ -1204,7 +1285,7 @@ class Tools:
                         return
                     released = True
                     if data_marker.startswith("___ECHO_STREAM_MEM___"):
-                        EchoGeminiClient.release_memory_stream(data_marker)
+                        release_memory_stream(data_marker)
                     seg_sem.release()
 
                 async def _process_segment() -> None:
@@ -1236,6 +1317,10 @@ class Tools:
                             events=events,
                         )
                         if err:
+                            logger.warning(
+                                "Échec analyse segment %d (%s, %s) : %s",
+                                cur_idx, safe_name, seg_label or "complet", err,
+                            )
                             if first_error is None:
                                 first_error = err
                             abort_event.set()
@@ -1268,6 +1353,10 @@ class Tools:
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
+                        logger.warning(
+                            "Exception analyse segment %d (%s, %s) : %s",
+                            cur_idx, safe_name, seg_label or "complet", exc,
+                        )
                         if first_error is None:
                             first_error = str(exc)
                         abort_event.set()
@@ -1300,13 +1389,23 @@ class Tools:
                     except StopAsyncIteration:
                         seg_sem.release()
                         break
+                    except Exception as exc:
+                        seg_sem.release()
+                        logger.warning(
+                            "Échec extraction segment %d (%s) : %s",
+                            launched_count, safe_name, exc,
+                        )
+                        if first_error is None:
+                            first_error = str(exc)
+                        abort_event.set()
+                        break
                     except BaseException:
                         seg_sem.release()
                         raise
 
                     if abort_event.is_set():
                         if data_marker.startswith("___ECHO_STREAM_MEM___"):
-                            EchoGeminiClient.release_memory_stream(data_marker)
+                            release_memory_stream(data_marker)
                         seg_sem.release()
                         break
 
@@ -1426,6 +1525,10 @@ class Tools:
                     last_reason = res["reason"]
 
             if not segment_outputs:
+                logger.warning(
+                    "Aucun segment exploitable pour %s (mime=%s, start=%s, end=%s, launched=%d, completed=%d)",
+                    safe_name, mime, start_sec, end_sec, launched_count, completed_count,
+                )
                 await events.status(
                     echo_i18n.t("echo.tool.explorer.no_usable_segments", lang),
                     True,
@@ -1459,7 +1562,7 @@ class Tools:
                         + "\n\n---\n\n".join(blocks)
                     )
                 else:
-                    # Consolidation Map-Reduce pour semantic_probe : synthèse chirurgicale unifiée répondant à query
+                    # Consolidation Map-Reduce pour consult_multimedia_file(mode="probe") : synthèse chirurgicale unifiée répondant à query
                     compiled_notes = "\n\n".join(
                         [f"=== {lbl or f'Segment {i + 1}'} ===\n{txt}" for i, (lbl, txt) in enumerate(segment_outputs)]
                     )
@@ -1546,37 +1649,11 @@ class Tools:
                 status={"status": "error", "error_code": "multimodal_exception"},
             )
 
-    @echo_tool
-    async def semantic_probe(
+    @echo_tool(on_demand=False)
+    async def consult_multimedia_file(
         self,
         file_id: str,
-        query: str,
-        start_time: Optional[str] = None,
-        end_time: Optional[str] = None,
-        fps: Optional[float] = None,
-        __user__: dict = {},
-        __metadata__: dict = {},
-        __event_emitter__: Any = None,
-        __event_call__: Any = None,
-    ) -> dict:
-        """Extrait de manière ciblée les réponses ou données (query) d'un fichier ou média brut (PDF, image, audio, vidéo), avec plage temporelle et cadence vidéo (fps) optionnelles."""  # noqa: E501
-        return await self._execute_multimodal_analysis(
-            file_id=file_id,
-            user_prompt=query,
-            mode="probe",
-            start_time=start_time,
-            end_time=end_time,
-            fps=fps,
-            __user__=__user__,
-            __metadata__=__metadata__,
-            __event_emitter__=__event_emitter__,
-            __event_call__=__event_call__,
-        )
-
-    @echo_tool
-    async def read_multimedia_file(
-        self,
-        file_id: str,
+        query: Optional[str] = None,
         instruction: Optional[str] = None,
         start_time: Optional[str] = None,
         end_time: Optional[str] = None,
@@ -1586,8 +1663,28 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> dict:
-        """Génère une transcription/description exhaustive d'un fichier multimédia (image, document PDF, ou flux audio/vidéo horodaté), avec plage temporelle et cadence vidéo (fps) optionnelles."""  # noqa: E501
-        user_prompt = instruction.strip() if instruction and instruction.strip() else USR_EXPLORE_SENSORY
+        """Extrait de manière ciblée (`query`) ou transcrit/décrit exhaustivement (`instruction` ou défaut) un fichier multimédia (PDF, image, audio, vidéo)."""
+        has_query = bool(query and query.strip())
+        has_instruction = bool(instruction and instruction.strip())
+        if has_query and has_instruction:
+            return wrap_tool_output(
+                text="❌ Paramètres `query` et `instruction` mutuellement exclusifs. Usage : `consult_multimedia_file(file_id, query=...)` ou `consult_multimedia_file(file_id, instruction=...)`.",
+                status={"status": "error", "error_code": "invalid_arguments"},
+            )
+        if has_query:
+            return await self._execute_multimodal_analysis(
+                file_id=file_id,
+                user_prompt=query.strip(),
+                mode="probe",
+                start_time=start_time,
+                end_time=end_time,
+                fps=fps,
+                __user__=__user__,
+                __metadata__=__metadata__,
+                __event_emitter__=__event_emitter__,
+                __event_call__=__event_call__,
+            )
+        user_prompt = instruction.strip() if has_instruction else USR_EXPLORE_SENSORY
         return await self._execute_multimodal_analysis(
             file_id=file_id,
             user_prompt=user_prompt,
@@ -1601,7 +1698,7 @@ class Tools:
             __event_call__=__event_call__,
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def show_image_to_user(
         self,
         target: str,
@@ -1611,10 +1708,7 @@ class Tools:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
     ) -> Union[dict, Tuple[HTMLResponse, dict]]:
-        """
-        Affiche une image locale (ID Registre, Nom de fichier ou Workspace) ou distante (URL http/https)
-        dans une Iframe interactive intégrée à la réponse.
-        """
+        """Affiche une image locale (ID Registre, fichier ou workspace) ou distante (URL http/https) dans une Iframe interactive."""
         events = EchoEvents(__event_emitter__, __event_call__)
         uid = __user__.get("id", "anonymous")
         cid = __metadata__.get("chat_id") if __metadata__ else None
@@ -1822,7 +1916,7 @@ class Tools:
                 status={"status": "error", "error_code": "image_display_error"},
             )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def get_file_metadata(
         self,
         file_id: str,
@@ -1872,7 +1966,7 @@ class Tools:
             status=status_payload,
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def calculate_file_hashes(
         self,
         file_ids: List[str],

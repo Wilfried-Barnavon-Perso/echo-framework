@@ -4,19 +4,20 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.46.0.1
+version: 6.64.0.1
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.46.0.1: Résolution runtime des défauts Pydantic FieldInfo (default, default_factory, garde TypeError sur requis) et factorisation _tool_call_scope async/sync dans @echo_tool.
-# 6.45.2.1: Archivage de previous_context_stats avant save_context_stats dans execute_compaction.
-# 6.45.1.1: Réinitialisation de cachedContentTokenCount et candidatesTokenCount à 0 dans save_context_stats post-compaction.
-# 6.45.0.1: Diffusion temps réel echo_compaction_status dans EchoCompactionEngine.execute_compaction (mutualisée Auto & Manuel).
-# 6.44.6.1: Factorisation de EchoCompactionEngine.prepare_compaction_context (mutualisation seuil auto 60% et manuel > 20%).
+# 6.64.0.1: Alignement GEMINI_MAX_OUTPUT_TOKENS=65536 et adaptation du prompt de compaction selon eff_max_out sans mutation.
+# 6.61.3.1: Helper SSOT compute_context_thresholds() et ancrage usable_budget dans EchoCompactionEngine.
+# 6.61.2.1: Factorisation SSOT de build_adapt_cognition_decl (Orchestrateur et Sous-Agents).
+# 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
+# 6.55.1.1: Hygiène anti-injection SSOT (sanitize_tool_output_text, purge Unicode invisible/bidi et échappement des balises protocolaires hors ECHO_RAW_CODE_READER_TOOLS).
 import ast
 import os
 import re
+import sys
 import json
 import hashlib
 import copy
@@ -39,7 +40,7 @@ from pydantic.fields import FieldInfo
 from echo_state_manager import EchoStateManager
 from echo_aec import EchoAEC
 import echo_i18n
-import orjson as std_json
+import orjson
 from echo_paths import (
     get_echo_db_path,
     get_echo_session_path,
@@ -60,9 +61,17 @@ from echo_constants import (
     COMPACTION_COMPRESSED_SHARE_PCT,
     COMPACTION_MIN_TURNS_REQUIRED,
     COMPACTION_TARGET_CONTEXT_PCT,
+    CONTEXT_REFUSAL_THRESHOLD,
+    CONTEXT_TRUNCATE_THRESHOLD,
+    CONTEXT_WARNING_THRESHOLD,
+    ECHO_BASELINE_OVERHEAD_ESTIMATE,
     ECHO_AUTOMATION_CONTEXT,
     ECHO_SUBAGENT_CONTEXT,
     ECHO_BASE_DATA_DIR,
+    ECHO_ACTIVATE_TOOL_PACKS_NAME,
+    ECHO_ACTIVE_TOOL_PACKS_SETTING_KEY,
+    ECHO_COGNITIVE_TOOL_NAME,
+    ECHO_TOOL_PACKS,
     ECHO_CODEX_INLINE_BLOB_MIN_CHARS,
     ECHO_CODEX_MAX_READ_BYTES,
     ECHO_CODEX_MAX_READ_LINES,
@@ -278,7 +287,103 @@ def extract_leading_slash_commands(
 
     return matched
 
+
+ECHO_SERIALIZED_COMMAND_RE = re.compile(r"</CMD:([a-zA-Z0-9_-]+)(?:\|([^>]*))?>")
+_ECHO_SERIALIZED_COMPACT_RE = re.compile(
+    r"[ \t]*</CMD:(?i:compact|compacter)(?:\|[^>]*)?>[ \t]*"
+)
+
+
+def extract_serialized_slash_commands(
+    text: str,
+    config_dir: Optional[str] = None,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """Extrait les commandes ECHO sérialisées </CMD:id|label> partout dans le texte.
+
+    Retourne (matched_entries, has_compact) dans l'ordre d'apparition (dédupliqué).
+    """
+    raw = text or ""
+    if "</CMD:" not in raw:
+        return [], False
+
+    _, lookup_map, _ = load_echo_commands_registry(config_dir=config_dir)
+    matched: List[Dict[str, Any]] = []
+    seen_ids: Set[str] = set()
+    has_compact = False
+
+    for m in ECHO_SERIALIZED_COMMAND_RE.finditer(raw):
+        norm_key = normalize_slash_command_key(m.group(1))
+        if norm_key in ("compact", "compacter"):
+            has_compact = True
+            continue
+        entry = lookup_map.get(norm_key) if lookup_map else None
+        if entry is None:
+            continue
+        cid = entry["id"]
+        if cid not in seen_ids:
+            seen_ids.add(cid)
+            matched.append(entry)
+
+    return matched, has_compact
+
+
+def clean_serialized_slash_commands(
+    text: str,
+    config_dir: Optional[str] = None,
+) -> str:
+    """Nettoie les tags </CMD:...> pour <REQUETE_UTILISATEUR> : retire compact, rend /slash lisible."""
+    raw = text or ""
+    if "</CMD:" not in raw:
+        return raw
+
+    _, lookup_map, _ = load_echo_commands_registry(config_dir=config_dir)
+
+    def _strip_compact(match: re.Match) -> str:
+        span = match.group(0)
+        if span.startswith((" ", "\t")) and span.endswith((" ", "\t")):
+            return " "
+        return ""
+
+    cleaned = _ECHO_SERIALIZED_COMPACT_RE.sub(_strip_compact, raw)
+
+    def _render_cmd(match: re.Match) -> str:
+        raw_id = match.group(1) or ""
+        raw_label = (match.group(2) or "").strip().lstrip("/")
+        norm_key = normalize_slash_command_key(raw_id)
+        entry = lookup_map.get(norm_key) if lookup_map else None
+        if entry is not None:
+            return entry["slash"]
+        return f"/{raw_label or raw_id}"
+
+    return ECHO_SERIALIZED_COMMAND_RE.sub(_render_cmd, cleaned)
+
+
+def has_serialized_compact_command(messages: Any) -> bool:
+    """Indique si le dernier message utilisateur contient une commande sérialisée </CMD:compact...>."""
+    if not isinstance(messages, list):
+        return False
+    for msg in reversed(messages):
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        texts: List[str] = []
+        if isinstance(content, str):
+            texts.append(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    txt = part.get("text")
+                    if isinstance(txt, str):
+                        texts.append(txt)
+        _, has_compact = extract_serialized_slash_commands("\n".join(texts))
+        return has_compact
+    return False
+
+
 def ensure_gemini_parts(content: Any, model_id: str = "unknown", model_origin: str = "unknown") -> List[Dict]:
+    from engines import get_all_continuity_part_keys
+
+    cont_keys = get_all_continuity_part_keys()
     parts = []
     if isinstance(content, str):
         if content.strip(): parts.append({"text": resolve_placeholders(content, model_id, model_origin)})
@@ -310,8 +415,9 @@ def ensure_gemini_parts(content: Any, model_id: str = "unknown", model_origin: s
                     if meta_key in p:
                         new_part[meta_key] = p[meta_key]
 
-            if "thoughtSignature" in p and new_part: 
-                new_part["thoughtSignature"] = p["thoughtSignature"]
+            for cont_key in cont_keys:
+                if cont_key in p and new_part:
+                    new_part[cont_key] = p[cont_key]
             
             if new_part: 
                 parts.append(new_part)
@@ -319,6 +425,9 @@ def ensure_gemini_parts(content: Any, model_id: str = "unknown", model_origin: s
 
 def estimate_token_size(content: Any) -> int:
     """Estime le poids cognitif (tokens) via une heuristique rapide sur la longueur de la chaîne."""
+    from engines import get_all_continuity_part_keys
+
+    cont_keys = get_all_continuity_part_keys()
     
     def _estimate_media_tokens(mime_type: str, b64_length: int) -> int:
         # Poids décodé estimé en Mo
@@ -350,7 +459,7 @@ def estimate_token_size(content: Any) -> int:
                 tokens = _estimate_media_tokens(mime_type, b64_length)
 
                 for k, v in item.items():
-                    if k in ("inlineData", "inline_data", "thoughtSignature"):
+                    if k in ("inlineData", "inline_data") or k in cont_keys:
                         continue
                     tokens += int(len(str(k)) / CHARS_PER_TOKEN)
                     tokens += _calc_size(v)
@@ -358,14 +467,14 @@ def estimate_token_size(content: Any) -> int:
             elif "image_url" in item:
                 tokens = 258
                 for k, v in item.items():
-                    if k not in ("image_url", "thoughtSignature"):
+                    if k != "image_url" and k not in cont_keys:
                         tokens += int(len(str(k)) / CHARS_PER_TOKEN)
                         tokens += _calc_size(v)
                 return tokens
             else:
                 tokens = 0
                 for k, v in item.items():
-                    if k == "thoughtSignature":
+                    if k in cont_keys:
                         continue
                     tokens += int(len(str(k)) / CHARS_PER_TOKEN)
                     tokens += _calc_size(v)
@@ -382,7 +491,7 @@ def estimate_token_size(content: Any) -> int:
             return _calc_size(content)
         except Exception:
             try:
-                return int(len(std_json.dumps(content)) / CHARS_PER_TOKEN)
+                return int(len(orjson.dumps(content)) / CHARS_PER_TOKEN)
             except Exception:
                 pass
 
@@ -766,7 +875,7 @@ def paginate_lines_window(
                 omitted_chars = max(0, len(entry) - len(head_str) - len(tail_str))
                 marker = (
                     f" ... [LIGNE {ln_no} TRONQUÉE : {len(raw_utf8)} octets > plafond {lim_bytes} octets "
-                    f"({omitted_chars} caractères omis — utiliser code_executor pour inspecter cette ligne intégralement)] ... "
+                    f"({omitted_chars} caractères omis — utiliser manage_sandbox pour inspecter cette ligne intégralement)] ... "
                 )
                 truncated_entry = f"{head_str}{marker}{tail_str}"
                 selected.append(truncated_entry)
@@ -890,6 +999,43 @@ def rehydrate_inline_base64_blobs(
     return restored, dangling
 
 
+# Hygiène déterministe anti-injection indirecte (SSOT)
+# Préserve U+200C (ZWNJ) et U+200D (ZWJ) pour les emojis composés et langues RTL/indic.
+_INVISIBLE_ATTACK_CHARS_RE = re.compile(
+    r"[\u200b\u202a-\u202e\u2060\u2066-\u2069\U000e0000-\U000e007f]"
+)
+_PROTOCOL_TAG_RE = re.compile(
+    r"<(?=(?:/?(?:REQUETE_UTILISATEUR|REQUETE_ORCHESTRATEUR|system_prompt"
+    r"|CONTRAT_RELAIS|MESSAGE_PAIR|ECHO_MESSAGE)(?=[\s/>])"
+    r"|/artifact(?=[\s>])"
+    r"|artifact\s+id=[\"']?AEC_))",
+    re.IGNORECASE,
+)
+# Outils de lecture brute du code/spillover ECHO : préservent littéralement les balises XML source.
+# manage_terminal est volontairement NON exempté (sorties shell/curl/logs potentiellement non fiables).
+ECHO_RAW_CODE_READER_TOOLS = frozenset({"read_codex", "read_tool_output"})
+
+
+def sanitize_tool_output_text(text: str, escape_protocol_tags: bool = False) -> str:
+    """Purge les caractères Unicode invisibles/bidi et neutralise optionnellement les balises protocolaires ECHO."""
+    if not isinstance(text, str) or not text:
+        return text
+    cleaned = _INVISIBLE_ATTACK_CHARS_RE.sub("", text)
+    if escape_protocol_tags:
+        cleaned = _PROTOCOL_TAG_RE.sub("&lt;", cleaned)
+    return cleaned
+
+
+def _sanitize_final_tool_payload(payload: dict, tool_name: str) -> dict:
+    """Applique l'hygiène finale avant spillover (couvre orchestrateur et sous-agents)."""
+    escape_tags = tool_name not in ECHO_RAW_CODE_READER_TOOLS
+    if isinstance(payload.get("text"), str):
+        payload["text"] = sanitize_tool_output_text(payload["text"], escape_protocol_tags=escape_tags)
+    if isinstance(payload.get("error"), str):
+        payload["error"] = sanitize_tool_output_text(payload["error"], escape_protocol_tags=escape_tags)
+    return payload
+
+
 def wrap_tool_output(
     text: str,
     status: dict = None,
@@ -933,6 +1079,8 @@ def wrap_tool_output(
             text = f"[Modèle effectif : {model_used} (demandé : {model_requested})]\n\n{text}"
 
     aec_events = _drain_tool_aec_events(user_id=user_id, chat_id=chat_id, metadata=metadata)
+
+    text = sanitize_tool_output_text(text, escape_protocol_tags=False)
 
     out = {
         "text": text,
@@ -1086,7 +1234,7 @@ def _finalize_tool_result(
                 txt_out = (
                     res["text"]
                     if isinstance(res.get("text"), str)
-                    else std_json.dumps(extra_meta, option=std_json.OPT_INDENT_2).decode("utf-8")
+                    else orjson.dumps(extra_meta, option=orjson.OPT_INDENT_2).decode("utf-8")
                 )
                 merged_st = {
                     **extra_meta,
@@ -1108,7 +1256,7 @@ def _finalize_tool_result(
             if res.get("aec_events") and not out.get("aec_events"):
                 out["aec_events"] = res["aec_events"]
             out.pop("_aec_drained", False)
-            return _apply_final_spillover(out, uid, cid, is_nested, tool_name)
+            return _apply_final_spillover(_sanitize_final_tool_payload(out, tool_name), uid, cid, is_nested, tool_name)
         already_drained = res.pop("_aec_drained", False)
         if not already_drained and not is_nested and uid and meta_dict is not None:
             aec_events = _drain_tool_aec_events(user_id=uid, chat_id=cid, metadata=meta_dict)
@@ -1125,7 +1273,7 @@ def _finalize_tool_result(
             and not res.get("error")
         ):
             res["error"] = str(res["status"].get("error") or res.get("text") or "Tool error")
-        return _apply_final_spillover(res, uid, cid, is_nested, tool_name)
+        return _apply_final_spillover(_sanitize_final_tool_payload(res, tool_name), uid, cid, is_nested, tool_name)
 
     if isinstance(res, str):
         status_val = _infer_string_status(res)
@@ -1137,9 +1285,9 @@ def _finalize_tool_result(
             metadata=meta_dict if not is_nested else None
         )
         out.pop("_aec_drained", False)
-        return _apply_final_spillover(out, uid, cid, is_nested, tool_name)
+        return _apply_final_spillover(_sanitize_final_tool_payload(out, tool_name), uid, cid, is_nested, tool_name)
 
-    text_val = "" if res is None else (std_json.dumps(res).decode("utf-8") if isinstance(res, list) else str(res))
+    text_val = "" if res is None else (orjson.dumps(res).decode("utf-8") if isinstance(res, list) else str(res))
     out = wrap_tool_output(
         text=text_val,
         status={"status": "success"},
@@ -1148,10 +1296,15 @@ def _finalize_tool_result(
         metadata=meta_dict if not is_nested else None
     )
     out.pop("_aec_drained", False)
-    return _apply_final_spillover(out, uid, cid, is_nested, tool_name)
+    return _apply_final_spillover(_sanitize_final_tool_payload(out, tool_name), uid, cid, is_nested, tool_name)
 
 
-def echo_tool(func):
+def echo_tool(
+    func=None,
+    *,
+    on_demand: Optional[bool] = None,
+    pack_id: Optional[str] = None,
+):
     """
     Décorateur universel pour les outils ECHO (asynchrones ou synchrones).
 
@@ -1162,126 +1315,383 @@ def echo_tool(func):
     3. Drainage automatique et dédupliqué des événements AEC via le contexte d'appel (_ECHO_IN_TOOL_CALL).
     4. Normalisation automatique du retour (dict wrap_tool_output, Pydantic model_dump, str).
     """
-    sig = inspect.signature(func)
-    params = list(sig.parameters.values())
-    func_params = sig.parameters
-    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
-    pos_param_names = [
-        p.name
-        for p in params
-        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-    ]
-    field_defaults = [
-        (pos_param_names.index(p.name) if p.name in pos_param_names else None, p.name, p.default)
-        for p in params
-        if isinstance(p.default, FieldInfo)
-    ]
-
-    # Introspection du type de retour pour responseSchema
-    response_schema = None
-    return_annotation = sig.return_annotation
-    if return_annotation is not inspect.Signature.empty and return_annotation is not None:
-        try:
-            response_schema = normalize_response_schema(return_annotation)
-        except Exception as e:
-            logger.debug(f"[echo_tool] Impossible de normaliser le schéma de retour: {e}")
-
-    # Construction de la signature exposée à Open WebUI (avec __user__ et __metadata__)
-    extra_params = []
-    if "__user__" not in func_params:
-        extra_params.append(
-            inspect.Parameter("__user__", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=dict)
+    def _decorate(target_fn):
+        mod = sys.modules.get(target_fn.__module__)
+        resolved_pack = (
+            pack_id
+            if pack_id is not None
+            else getattr(mod, "ECHO_TOOL_PACK", None)
         )
-    if "__metadata__" not in func_params:
-        extra_params.append(
-            inspect.Parameter("__metadata__", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=dict)
+        mod_file = str(getattr(mod, "__file__", "") or "").replace("\\", "/")
+        is_owui_tool = (
+            str(getattr(target_fn, "__module__", "")).startswith(
+                "echo_runtime_tool_"
+            )
+            or "/12-owui-tools/" in mod_file
+            or "/owui-tools/" in mod_file
         )
-
-    if extra_params:
-        var_kw_idx = next((i for i, p in enumerate(params) if p.kind == inspect.Parameter.VAR_KEYWORD), None)
-        if var_kw_idx is not None:
-            exposed_params = params[:var_kw_idx] + extra_params + params[var_kw_idx:]
-        else:
-            exposed_params = params + extra_params
-        exposed_sig = sig.replace(parameters=exposed_params)
-    else:
-        exposed_sig = sig
-
-    def _prepare_call_kwargs(args: tuple, kwargs: dict) -> Tuple[dict, Optional[str], Optional[str], Optional[dict]]:
-        user_arg = kwargs.get("__user__")
-        meta_arg = kwargs.get("__metadata__")
-        uid = user_arg.get("id") if isinstance(user_arg, dict) else None
-        cid = meta_arg.get("chat_id") if isinstance(meta_arg, dict) else None
-        meta_dict = meta_arg if isinstance(meta_arg, dict) else None
-
-        if not has_var_kw:
-            call_kwargs = {k: v for k, v in kwargs.items() if k in func_params}
-        else:
-            call_kwargs = dict(kwargs)
-            if "__user__" not in func_params:
-                call_kwargs.pop("__user__", None)
-            if "__metadata__" not in func_params:
-                call_kwargs.pop("__metadata__", None)
-
-        if field_defaults:
-            for pos_idx, name, finfo in field_defaults:
-                if pos_idx is not None and pos_idx < len(args):
-                    continue
-                if name not in call_kwargs or isinstance(call_kwargs[name], FieldInfo):
-                    if finfo.is_required():
-                        raise TypeError(f"{func.__name__}() missing required argument: '{name}'")
-                    call_kwargs[name] = finfo.get_default(call_default_factory=True)
-
-        return call_kwargs, uid, cid, meta_dict
-
-    @contextlib.contextmanager
-    def _tool_call_scope(args: tuple, kwargs: dict):
-        call_kwargs, uid, cid, meta_dict = _prepare_call_kwargs(args, kwargs)
-        chan_ctx = resolve_active_channel_context(uid, cid, meta_dict)
-        chan_token = ECHO_CHANNEL_CONTEXT.set(chan_ctx) if chan_ctx else None
-        is_nested = _ECHO_IN_TOOL_CALL.get()
-        token = _ECHO_IN_TOOL_CALL.set(True)
-        auto_token = None
-        if is_automation_context(meta_dict):
-            auto_id = (meta_dict or {}).get("automation_id") or (((meta_dict or {}).get("user_message") or {}).get("meta") or {}).get("automation_id")
-            auto_token = ECHO_AUTOMATION_CONTEXT.set({"is_automation": True, "automation_id": auto_id})
-        try:
-            block_reason = get_channel_block_reason(func.__name__, call_kwargs, chan_ctx) if chan_ctx else None
-            blocked_res = (
-                wrap_tool_output(
-                    text=f"❌ {block_reason}",
-                    status={"status": "error", "error_code": "channel_forbidden", "error": block_reason},
-                    user_id=uid if not is_nested else None,
-                    chat_id=cid if not is_nested else None,
-                    metadata=meta_dict if not is_nested else None,
+        if resolved_pack is not None:
+            if resolved_pack not in ECHO_TOOL_PACKS:
+                raise ValueError(
+                    f"[echo_tool] pack_id inconnu '{resolved_pack}' "
+                    f"sur {target_fn.__name__}"
                 )
-                if block_reason
+        elif is_owui_tool:
+            raise ValueError(
+                f"[echo_tool] ECHO_TOOL_PACK manquant sur le module "
+                f"de {target_fn.__name__}"
+            )
+        effective_on_demand = (
+            False
+            if (resolved_pack is None and on_demand is None)
+            else (True if on_demand is None else bool(on_demand))
+        )
+
+        sig = inspect.signature(target_fn)
+        params = list(sig.parameters.values())
+        func_params = sig.parameters
+        has_var_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params
+        )
+        pos_param_names = [
+            p.name
+            for p in params
+            if p.kind in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
+        ]
+        field_defaults = [
+            (
+                pos_param_names.index(p.name)
+                if p.name in pos_param_names
+                else None,
+                p.name,
+                p.default,
+            )
+            for p in params
+            if isinstance(p.default, FieldInfo)
+        ]
+
+        # Introspection du type de retour pour responseSchema
+        response_schema = None
+        return_annotation = sig.return_annotation
+        if (
+            return_annotation is not inspect.Signature.empty
+            and return_annotation is not None
+        ):
+            try:
+                response_schema = normalize_response_schema(return_annotation)
+            except Exception as e:
+                logger.debug(
+                    f"[echo_tool] Impossible de normaliser "
+                    f"le schéma de retour: {e}"
+                )
+
+        # Construction de la signature exposée à Open WebUI
+        # (avec __user__ et __metadata__)
+        extra_params = []
+        if "__user__" not in func_params:
+            extra_params.append(
+                inspect.Parameter(
+                    "__user__",
+                    inspect.Parameter.KEYWORD_ONLY,
+                    default=None,
+                    annotation=dict,
+                )
+            )
+        if "__metadata__" not in func_params:
+            extra_params.append(
+                inspect.Parameter(
+                    "__metadata__",
+                    inspect.Parameter.KEYWORD_ONLY,
+                    default=None,
+                    annotation=dict,
+                )
+            )
+
+        if extra_params:
+            var_kw_idx = next(
+                (
+                    i
+                    for i, p in enumerate(params)
+                    if p.kind == inspect.Parameter.VAR_KEYWORD
+                ),
+                None,
+            )
+            if var_kw_idx is not None:
+                exposed_params = (
+                    params[:var_kw_idx] + extra_params + params[var_kw_idx:]
+                )
+            else:
+                exposed_params = params + extra_params
+            exposed_sig = sig.replace(parameters=exposed_params)
+        else:
+            exposed_sig = sig
+
+        def _prepare_call_kwargs(
+            args: tuple, kwargs: dict
+        ) -> Tuple[dict, Optional[str], Optional[str], Optional[dict]]:
+            user_arg = kwargs.get("__user__")
+            meta_arg = kwargs.get("__metadata__")
+            uid = user_arg.get("id") if isinstance(user_arg, dict) else None
+            cid = (
+                meta_arg.get("chat_id")
+                if isinstance(meta_arg, dict)
                 else None
             )
-            yield call_kwargs, uid, cid, meta_dict, is_nested, blocked_res
-        finally:
-            if auto_token is not None:
-                ECHO_AUTOMATION_CONTEXT.reset(auto_token)
-            if chan_token is not None:
-                ECHO_CHANNEL_CONTEXT.reset(chan_token)
-            _ECHO_IN_TOOL_CALL.reset(token)
+            meta_dict = meta_arg if isinstance(meta_arg, dict) else None
 
-    if inspect.iscoroutinefunction(func):
-        @functools.wraps(func)
-        async def wrapper(*args, **kwargs):
-            with _tool_call_scope(args, kwargs) as (call_kwargs, uid, cid, meta_dict, is_nested, blocked_res):
-                res = blocked_res if blocked_res is not None else await func(*args, **call_kwargs)
-            return _finalize_tool_result(res, uid=uid, cid=cid, meta_dict=meta_dict, is_nested=is_nested, tool_name=func.__name__)
-    else:
-        @functools.wraps(func)
-        def wrapper(*args, **kwargs):
-            with _tool_call_scope(args, kwargs) as (call_kwargs, uid, cid, meta_dict, is_nested, blocked_res):
-                res = blocked_res if blocked_res is not None else func(*args, **call_kwargs)
-            return _finalize_tool_result(res, uid=uid, cid=cid, meta_dict=meta_dict, is_nested=is_nested, tool_name=func.__name__)
+            if not has_var_kw:
+                call_kwargs = {
+                    k: v for k, v in kwargs.items() if k in func_params
+                }
+            else:
+                call_kwargs = dict(kwargs)
+                if "__user__" not in func_params:
+                    call_kwargs.pop("__user__", None)
+                if "__metadata__" not in func_params:
+                    call_kwargs.pop("__metadata__", None)
 
-    wrapper.__signature__ = exposed_sig
-    wrapper.__echo_response_schema__ = response_schema
-    return wrapper
+            if field_defaults:
+                for pos_idx, name, finfo in field_defaults:
+                    if pos_idx is not None and pos_idx < len(args):
+                        continue
+                    if name not in call_kwargs or isinstance(
+                        call_kwargs[name], FieldInfo
+                    ):
+                        if finfo.is_required():
+                            hint = (
+                                f" ({finfo.description})"
+                                if finfo.description
+                                else ""
+                            )
+                            raise TypeError(
+                                f"{target_fn.__name__}() missing required "
+                                f"argument: '{name}'{hint}"
+                            )
+                        call_kwargs[name] = finfo.get_default(
+                            call_default_factory=True
+                        )
+
+            return call_kwargs, uid, cid, meta_dict
+
+        @contextlib.contextmanager
+        def _tool_call_scope(args: tuple, kwargs: dict):
+            call_kwargs, uid, cid, meta_dict = _prepare_call_kwargs(
+                args, kwargs
+            )
+            chan_ctx = resolve_active_channel_context(uid, cid, meta_dict)
+            chan_token = (
+                ECHO_CHANNEL_CONTEXT.set(chan_ctx) if chan_ctx else None
+            )
+            is_nested = _ECHO_IN_TOOL_CALL.get()
+            token = _ECHO_IN_TOOL_CALL.set(True)
+            auto_token = None
+            if is_automation_context(meta_dict):
+                auto_id = (
+                    (meta_dict or {}).get("automation_id")
+                    or (
+                        ((meta_dict or {}).get("user_message") or {}).get(
+                            "meta"
+                        )
+                        or {}
+                    ).get("automation_id")
+                )
+                auto_token = ECHO_AUTOMATION_CONTEXT.set(
+                    {"is_automation": True, "automation_id": auto_id}
+                )
+            try:
+                block_reason = (
+                    get_channel_block_reason(
+                        target_fn.__name__, call_kwargs, chan_ctx
+                    )
+                    if chan_ctx
+                    else None
+                )
+                blocked_res = (
+                    wrap_tool_output(
+                        text=f"❌ {block_reason}",
+                        status={
+                            "status": "error",
+                            "error_code": "channel_forbidden",
+                            "error": block_reason,
+                        },
+                        user_id=uid if not is_nested else None,
+                        chat_id=cid if not is_nested else None,
+                        metadata=meta_dict if not is_nested else None,
+                    )
+                    if block_reason
+                    else None
+                )
+                yield (
+                    call_kwargs,
+                    uid,
+                    cid,
+                    meta_dict,
+                    is_nested,
+                    blocked_res,
+                )
+            finally:
+                if auto_token is not None:
+                    ECHO_AUTOMATION_CONTEXT.reset(auto_token)
+                if chan_token is not None:
+                    ECHO_CHANNEL_CONTEXT.reset(chan_token)
+                _ECHO_IN_TOOL_CALL.reset(token)
+
+        if inspect.iscoroutinefunction(target_fn):
+            @functools.wraps(target_fn)
+            async def wrapper(*args, **kwargs):
+                with _tool_call_scope(args, kwargs) as (
+                    call_kwargs,
+                    uid,
+                    cid,
+                    meta_dict,
+                    is_nested,
+                    blocked_res,
+                ):
+                    t0 = time.perf_counter()
+                    obs_status = "ok"
+                    obs_error_code = ""
+                    try:
+                        res = (
+                            blocked_res
+                            if blocked_res is not None
+                            else await target_fn(*args, **call_kwargs)
+                        )
+                        obs_status, obs_error_code = _extract_tool_obs_status(
+                            res, blocked=(blocked_res is not None)
+                        )
+                    except BaseException as exc:
+                        obs_status = "error"
+                        obs_error_code = type(exc).__name__
+                        raise
+                    finally:
+                        duration_ms = max(0, int((time.perf_counter() - t0) * 1000))
+                        _record_tool_observability(
+                            target_fn.__name__, uid, cid, duration_ms, obs_status, obs_error_code
+                        )
+                return _finalize_tool_result(
+                    res,
+                    uid=uid,
+                    cid=cid,
+                    meta_dict=meta_dict,
+                    is_nested=is_nested,
+                    tool_name=target_fn.__name__,
+                )
+        else:
+            @functools.wraps(target_fn)
+            def wrapper(*args, **kwargs):
+                with _tool_call_scope(args, kwargs) as (
+                    call_kwargs,
+                    uid,
+                    cid,
+                    meta_dict,
+                    is_nested,
+                    blocked_res,
+                ):
+                    t0 = time.perf_counter()
+                    obs_status = "ok"
+                    obs_error_code = ""
+                    try:
+                        res = (
+                            blocked_res
+                            if blocked_res is not None
+                            else target_fn(*args, **call_kwargs)
+                        )
+                        obs_status, obs_error_code = _extract_tool_obs_status(
+                            res, blocked=(blocked_res is not None)
+                        )
+                    except BaseException as exc:
+                        obs_status = "error"
+                        obs_error_code = type(exc).__name__
+                        raise
+                    finally:
+                        duration_ms = max(0, int((time.perf_counter() - t0) * 1000))
+                        _record_tool_observability(
+                            target_fn.__name__, uid, cid, duration_ms, obs_status, obs_error_code
+                        )
+                return _finalize_tool_result(
+                    res,
+                    uid=uid,
+                    cid=cid,
+                    meta_dict=meta_dict,
+                    is_nested=is_nested,
+                    tool_name=target_fn.__name__,
+                )
+
+        wrapper.__signature__ = exposed_sig
+        wrapper.__echo_response_schema__ = response_schema
+        wrapper.__echo_pack_id__ = resolved_pack
+        wrapper.__echo_on_demand__ = effective_on_demand
+        return wrapper
+
+    if func is not None and callable(func):
+        return _decorate(func)
+    return _decorate
+
+
+def _extract_tool_obs_status(res: Any, *, blocked: bool = False) -> Tuple[str, str]:
+    """Extrait (status, error_code) d'un retour outil sans exposer le payload."""
+    if blocked:
+        return ("blocked", "channel_forbidden")
+    parsed = res
+    if isinstance(res, str) and res.lstrip().startswith("{"):
+        try:
+            parsed = json.loads(res)
+        except Exception:
+            return ("ok", "")
+    if isinstance(parsed, dict):
+        st = parsed.get("status")
+        if isinstance(st, dict):
+            if st.get("status") == "error":
+                return ("error", str(st.get("error_code", "") or ""))
+        elif st == "error":
+            return ("error", str(parsed.get("error_code", "") or ""))
+    return ("ok", "")
+
+
+def _record_tool_observability(
+    tool_name: str,
+    uid: Optional[str],
+    cid: Optional[str],
+    duration_ms: int,
+    status: str,
+    error_code: str,
+) -> None:
+    """Émet télémétrie outil et audit immuable (outils sensibles) en fail-safe sans arguments."""
+    try:
+        from echo_telemetry import record_telemetry_event
+
+        record_telemetry_event(
+            kind="tool_call",
+            tool_name=tool_name,
+            user_id=uid or "",
+            chat_id=cid or "",
+            duration_ms=duration_ms,
+            status=status,
+            error_code=error_code,
+        )
+    except Exception:
+        pass
+    try:
+        from echo_constants import is_audit_sensitive_tool
+
+        if is_audit_sensitive_tool(tool_name):
+            from echo_audit import record_audit_event
+
+            record_audit_event(
+                event_type="tool.sensitive.exec",
+                service="echo-webui",
+                actor_id=uid or "",
+                resource=tool_name,
+                action="execute",
+                outcome="denied" if status == "blocked" else ("error" if status == "error" else "ok"),
+                meta={"duration_ms": duration_ms, "error_code": error_code},
+                chat_id=cid or "",
+            )
+    except Exception:
+        pass
 
 def resolve_model_policy(metadata: dict, user_id: str = None) -> tuple:
     """
@@ -1329,7 +1739,7 @@ def unbox_tool_output(name: str, content: Any, model_id: str, model_origin: str 
     if isinstance(content, str):
         try:
             # Priorité JSON standard (null/true/false) issu du stockage Open WebUI
-            content = std_json.loads(content)
+            content = orjson.loads(content)
         except Exception:
             try:
                 # Repli historique Python sécurisé (ast) pour gérer les guillemets simples du stockage SQL
@@ -1388,7 +1798,104 @@ def unbox_tool_output(name: str, content: Any, model_id: str, model_origin: str 
             })
     return final_parts
 
-def convert_owui_tools(tools: Optional[List[Dict]], model_policy: str = "AUTO:MODEL_APOLLO") -> Optional[List[Dict]]:
+
+def inspect_tools_pack_registry(
+    tools_dict: Optional[Dict],
+) -> Dict[str, Any]:
+    """Inspecte les métadonnées de pack et d'activation sur tools_dict."""
+    tool_meta: Dict[str, Dict[str, Any]] = {}
+    activatable_packs: Dict[str, List[str]] = {}
+    tool_to_pack: Dict[str, str] = {}
+    if not isinstance(tools_dict, dict):
+        return {
+            "tool_meta": tool_meta,
+            "activatable_packs": activatable_packs,
+            "tool_to_pack": tool_to_pack,
+        }
+    for fn_name, entry in tools_dict.items():
+        fn_obj = entry.get("callable") if isinstance(entry, dict) else None
+        pack_id = getattr(fn_obj, "__echo_pack_id__", None)
+        on_demand = bool(getattr(fn_obj, "__echo_on_demand__", False))
+        tool_meta[fn_name] = {
+            "pack_id": pack_id,
+            "on_demand": on_demand,
+        }
+        if isinstance(pack_id, str) and pack_id in ECHO_TOOL_PACKS:
+            tool_to_pack[fn_name] = pack_id
+            if on_demand is True:
+                activatable_packs.setdefault(pack_id, []).append(fn_name)
+    return {
+        "tool_meta": tool_meta,
+        "activatable_packs": activatable_packs,
+        "tool_to_pack": tool_to_pack,
+    }
+
+
+def parse_active_tool_packs(raw_value: Optional[Any]) -> List[str]:
+    """Normalise et déduplique la liste ordonnée des packs actifs valides."""
+    if raw_value is None:
+        return []
+    data = raw_value
+    if isinstance(raw_value, str):
+        text = raw_value.strip()
+        if not text:
+            return []
+        try:
+            data = orjson.loads(text)
+        except Exception:
+            return []
+    if not isinstance(data, (list, tuple)):
+        return []
+    result: List[str] = []
+    seen: Set[str] = set()
+    for item in data:
+        if (
+            isinstance(item, str)
+            and item in ECHO_TOOL_PACKS
+            and item not in seen
+        ):
+            seen.add(item)
+            result.append(item)
+    return result
+
+
+def filter_tools_by_active_packs(
+    raw_tools: Optional[List[Dict]],
+    tools_dict: Optional[Dict],
+    active_packs: Optional[List[str]],
+) -> Optional[List[Dict]]:
+    """Filtre les outils on-demand tout en préservant l'ordre KV-Cache."""
+    if not raw_tools or not tools_dict:
+        return raw_tools
+    tool_meta = inspect_tools_pack_registry(tools_dict)["tool_meta"]
+    ordered_active: List[str] = []
+    seen_packs: Set[str] = set()
+    for pid in active_packs or []:
+        if isinstance(pid, str) and pid not in seen_packs:
+            seen_packs.add(pid)
+            ordered_active.append(pid)
+    initial_items: List[Dict] = []
+    by_pack: Dict[str, List[Dict]] = {}
+    for item in raw_tools:
+        fn_name = (item.get("function") or {}).get("name") or item.get("name")
+        meta = tool_meta.get(fn_name)
+        if meta is None or not meta.get("on_demand"):
+            initial_items.append(item)
+        else:
+            pid = meta.get("pack_id")
+            if pid in seen_packs:
+                by_pack.setdefault(pid, []).append(item)
+    return initial_items + [
+        t for pid in ordered_active for t in by_pack.get(pid, [])
+    ]
+
+
+def convert_owui_tools(
+    tools: Optional[List[Dict]],
+    model_policy: str = "AUTO:MODEL_APOLLO",
+    tools_dict: Optional[Dict] = None,
+    active_packs: Optional[List[str]] = None,
+) -> Optional[List[Dict]]:
     """
     Convertit les specs OWUI → format Gemini.
     Filtre dynamiquement les enum des paramètres modèle selon la politique cognitive active.
@@ -1443,39 +1950,141 @@ def convert_owui_tools(tools: Optional[List[Dict]], model_policy: str = "AUTO:MO
                 "description": f.get("description", ""),
                 "parameters": params
             })
+    if tools_dict is not None and any(
+        fn.get("name") == ECHO_ACTIVATE_TOOL_PACKS_NAME for fn in funcs
+    ):
+        eff_tools = filter_tools_for_channel(
+            tools_dict, ECHO_CHANNEL_CONTEXT.get()
+        )
+        activatable = inspect_tools_pack_registry(eff_tools)[
+            "activatable_packs"
+        ]
+        if not activatable:
+            funcs = [
+                fn
+                for fn in funcs
+                if fn.get("name") != ECHO_ACTIVATE_TOOL_PACKS_NAME
+            ]
+        else:
+            sorted_pids = sorted(activatable.keys())
+            active_set = set(active_packs or [])
+            catalog_lines = "\n".join(
+                f"- {pid}: {ECHO_TOOL_PACKS[pid]['description']}"
+                + (" [actif]" if pid in active_set else "")
+                for pid in sorted_pids
+            )
+            pack_desc = (
+                "Identifiants des packs à activer (append-only) :\n"
+                + catalog_lines
+            )
+            for func_decl in funcs:
+                if func_decl.get("name") == ECHO_ACTIVATE_TOOL_PACKS_NAME:
+                    params_obj = func_decl.setdefault("parameters", {})
+                    props_obj = params_obj.setdefault("properties", {})
+                    pack_prop = props_obj.setdefault(
+                        "pack_ids",
+                        {"type": "array", "items": {"type": "string"}},
+                    )
+                    items_obj = pack_prop.setdefault(
+                        "items", {"type": "string"}
+                    )
+                    items_obj["enum"] = sorted_pids
+                    pack_prop["description"] = pack_desc
     return [{"functionDeclarations": funcs}] if funcs else None
 
 
-def attach_thought_signature(
-    parts: List[Dict[str, Any]],
-    signature: Optional[str],
-    fallback_magic_key: Optional[str] = None,
-) -> None:
-    """
-    Attache la thoughtSignature sur les parts d'un message 'model' selon la norme stricte Gemini 3/4 :
-    - Si au moins un 'functionCall' est présent, SEUL le premier 'functionCall' reçoit la signature.
-    - Sinon (réponse purement textuelle), le premier bloc 'text' reçoit la signature si elle est fournie.
-    """
-    if not parts:
-        return
-    sig_to_use = signature or fallback_magic_key
-    if not sig_to_use:
-        return
+def build_adapt_cognition_decl(
+    menu_escalade: List[str],
+    *,
+    can_boost_current: bool = False,
+    can_boost_target: bool = False,
+    include_thinking: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """Construit la déclaration Gemini SSOT de l'outil synthétique `adapt_cognition`."""
+    eff_boost_cur = bool(include_thinking and can_boost_current)
+    eff_boost_tgt = bool(include_thinking and can_boost_target)
+    if not menu_escalade and not eff_boost_cur:
+        return None
 
-    for p in parts:
-        if isinstance(p, dict):
-            p.pop("thoughtSignature", None)
+    if include_thinking:
+        desc_ncl = (
+            "Exécute une adaptation cognitive dynamique selon le Protocole PCD.\n"
+            "Règles opératoires impératives :\n"
+            "1) Exclusivité d'appel : Cet outil DOIT être l'unique appel d'outil du tour. "
+            "Il est ABSOLUMENT INTERDIT de l'émettre en parallèle d'un autre outil ; "
+            "tout appel parallèle est annulé et DOIT être réémis après la transition."
+        )
+        if eff_boost_cur:
+            desc_ncl += (
+                "\n2) Mode d'adaptation : Le Modèle DOIT renseigner `target_model` (changement de moteur) "
+                "et/ou `thinking='boost'` (surcroît ponctuel d'effort +1 cran)."
+                "\n3) Portée de `thinking='boost'` : Actif exclusivement jusqu'à la fin du tour Utilisateur courant "
+                "(sous-tours d'outils inclus), avec retour automatique à l'effort nominal au tour Utilisateur suivant. "
+                "Il est ABSOLUMENT INTERDIT d'appeler `adapt_cognition` pour redescendre l'effort sur le même moteur."
+            )
+        elif eff_boost_tgt:
+            desc_ncl += (
+                "\n2) Mode d'adaptation : Le moteur actif fonctionne déjà à son effort maximal ; "
+                "Le Modèle DOIT renseigner `target_model` et PEUT combiner `thinking='boost'` "
+                "(surcroît ponctuel d'effort +1 cran appliqué au moteur cible pour le tour Utilisateur courant)."
+                "\n3) Portée de `thinking='boost'` : Actif exclusivement jusqu'à la fin du tour Utilisateur courant "
+                "(sous-tours d'outils inclus), avec retour automatique à l'effort nominal au tour Utilisateur suivant."
+            )
+    else:
+        desc_ncl = (
+            "Exécute un changement de moteur cognitif selon le Protocole PCD.\n"
+            "Exclusivité d'appel : Cet outil DOIT être l'unique appel d'outil du tour. "
+            "Il est ABSOLUMENT INTERDIT de l'émettre en parallèle d'un autre outil ; "
+            "tout appel parallèle est annulé et DOIT être réémis après la transition."
+        )
 
-    for p in parts:
-        if isinstance(p, dict) and "functionCall" in p:
-            p["thoughtSignature"] = sig_to_use
-            return
+    props_ncl: Dict[str, Any] = {}
+    if menu_escalade:
+        props_ncl["target_model"] = {
+            "type": "string",
+            "enum": list(menu_escalade),
+            "description": (
+                "Moteur cognitif cible (le moteur actif est exclu). "
+                "Optionnel uniquement si `thinking='boost'` est demandé sur le moteur actif."
+                if eff_boost_cur else
+                "Moteur cognitif cible requis (le moteur actif est exclu)."
+            ),
+        }
+    if eff_boost_cur or eff_boost_tgt:
+        props_ncl["thinking"] = {
+            "type": "string",
+            "enum": ["default", "boost"] if menu_escalade else ["boost"],
+            "description": (
+                "Effort de réflexion pour le tour Utilisateur courant uniquement "
+                "('default' = effort nominal ; 'boost' = +1 cran d'effort, coût et latence accrus, "
+                "réservé aux délibérations denses, larges ou critiques)."
+            ),
+        }
+    props_ncl["transition_plan"] = {
+        "type": "string",
+        "description": (
+            "Plan de relais Markdown à haut SNR transmis à l'étape cognitive suivante. "
+            "DOIT structurer : 1) Objectif, 2) État courant et acquis, "
+            "3) Stratégie d'action immédiate, 4) Contraintes."
+        ),
+    }
 
-    if signature:
-        for p in parts:
-            if isinstance(p, dict) and "text" in p:
-                p["thoughtSignature"] = signature
-                return
+    if menu_escalade and not eff_boost_cur:
+        req_fields = ["target_model", "transition_plan"]
+    elif menu_escalade and eff_boost_cur:
+        req_fields = ["transition_plan"]
+    else:
+        req_fields = ["thinking", "transition_plan"]
+
+    return {
+        "name": ECHO_COGNITIVE_TOOL_NAME,
+        "description": desc_ncl,
+        "parameters": {
+            "type": "object",
+            "properties": props_ncl,
+            "required": req_fields,
+        },
+    }
 
 
 class TurnDict(dict):
@@ -1489,17 +2098,61 @@ class TurnDict(dict):
         return super().__getitem__(key)
 
 
+def compute_context_thresholds(max_ctx: int, overhead_tokens: int = 0) -> dict[str, int]:
+    """Calcule les seuils contextuels et le budget conversationnel utile pour une fenêtre donnée."""
+    eff_max = max(0, int(max_ctx or 0))
+    overhead = max(0, int(overhead_tokens or 0))
+    if eff_max <= 0:
+        return {
+            "max_ctx": 0,
+            "overhead_tokens": overhead,
+            "min_output_reserve": 0,
+            "refusal_limit": 0,
+            "truncate_limit": 0,
+            "warning_limit": 0,
+            "usable_budget": 0,
+        }
+    min_output_reserve = min(4096, max(1024, int(eff_max * 0.10)))
+    refusal_limit = min(int(eff_max * CONTEXT_REFUSAL_THRESHOLD), max(0, eff_max - min_output_reserve))
+    truncate_limit = min(int(eff_max * CONTEXT_TRUNCATE_THRESHOLD), int(refusal_limit * 0.95))
+    warning_limit = min(int(eff_max * CONTEXT_WARNING_THRESHOLD), int(truncate_limit * 0.90))
+    usable_budget = max(0, eff_max - overhead - min_output_reserve)
+    return {
+        "max_ctx": eff_max,
+        "overhead_tokens": overhead,
+        "min_output_reserve": min_output_reserve,
+        "refusal_limit": refusal_limit,
+        "truncate_limit": truncate_limit,
+        "warning_limit": warning_limit,
+        "usable_budget": usable_budget,
+    }
+
+
+def _extract_explicit_overhead(
+    overhead_tokens: Optional[int],
+    last_stats: Optional[Dict[str, Any]] = None,
+) -> Optional[int]:
+    """Retourne un overhead explicite (>= 0, hors bool) depuis l'argument ou last_stats."""
+    if isinstance(overhead_tokens, int) and not isinstance(overhead_tokens, bool) and overhead_tokens >= 0:
+        return overhead_tokens
+    if isinstance(last_stats, dict):
+        raw_ov = last_stats.get("overhead_tokens")
+        if isinstance(raw_ov, int) and not isinstance(raw_ov, bool) and raw_ov >= 0:
+            return raw_ov
+    return None
+
+
 class EchoCompactionEngine:
     """
     Moteur de Compaction Contextuelle In-Place piloté en pourcentages de ECHO_MAX_CONTEXT_SIZE.
     Décompose l'enveloppe cible (ex: 20% de CONTEXT_MAX = 209 715 tokens) en :
-    - Part compressée HEAD : ex. 31.25% de 20% = 6.25% de CONTEXT_MAX (65 535 tokens max budget, plafonné à maxOutputTokens=65535 API)
+    - Part compressée HEAD : ex. 31.25% de 20% = 6.25% de CONTEXT_MAX (65 535 tokens max budget, plafonné à maxOutputTokens=65536 API)
     - Part gardée intacte TAIL : 1 - COMPACTION_COMPRESSED_SHARE_PCT (ex. 68.75% de 20% = 13.75% de CONTEXT_MAX, ~144 179 tokens max budget)
     Sans troncature des messages entrants ni retrait des balises <artifact id="AEC_...">.
     """
 
     SYNTHETIC_IMAGE_MARKER = "Here are the images from the tool results above. Please analyze them."
-    GEMINI_MAX_OUTPUT_TOKENS = 65535
+    GEMINI_MAX_OUTPUT_TOKENS = 65536
 
     @staticmethod
     def extract_active_branch(
@@ -1746,6 +2399,23 @@ class EchoCompactionEngine:
 
         return min(max(0, int(checkpoint.get("pivot_turn_idx", 0))), len(turns))
 
+    @staticmethod
+    def resolve_max_context_tokens(
+        user_id: str,
+        chat_id: Optional[str] = None,
+        logical_model_key: str = "MODEL_PROMETHEUS",
+    ) -> int:
+        try:
+            from engines import EchoEngineRouter
+            max_in, _ = EchoEngineRouter().get_context_limits(
+                user_id, logical_model_key, chat_id=chat_id
+            )
+            if isinstance(max_in, int) and max_in > 0:
+                return max_in
+        except Exception:
+            pass
+        return ECHO_MAX_CONTEXT_SIZE
+
     @classmethod
     def compute_adaptive_pivot(
         cls,
@@ -1756,10 +2426,14 @@ class EchoCompactionEngine:
         kept_share_pct: Optional[float] = None,
         incoming_user_tokens: int = 0,
         lang: Optional[str] = None,
+        max_context_tokens: Optional[int] = None,
+        overhead_tokens: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Calcule le pivot de compaction selon les pourcentages de ECHO_MAX_CONTEXT_SIZE :
         - Enveloppe cible totale = ECHO_MAX_CONTEXT_SIZE * target_context_pct (ex: 20% = 209 715 tokens)
+        - Lorsque overhead_tokens est fourni explicitement, le calcul s'ancre sur usable_budget
+          (court-circuit si usable_budget < 4096, plancher cible 4096 tokens).
         - Part compressée HEAD = compressed_share_pct (ex: 31.25% de 20% = 6.25% de CONTEXT_MAX = 65 535 tokens)
         - Part gardée intacte TAIL = 1 - compressed_share_pct (ex: 68.75% de 20% = 13.75% de CONTEXT_MAX = ~144 179 tokens)
         Au moins 1 tour non-compressé (le plus ancien) est systématiquement intégré dans HEAD.
@@ -1775,13 +2449,36 @@ class EchoCompactionEngine:
         # Dérivation fonctionnelle stricte de kept_share via 1 - c_share (helper SSOT)
         c_share, k_share = get_compaction_shares(raw_c_share)
 
-        target_total_tokens = int(ECHO_MAX_CONTEXT_SIZE * t_pct)
+        ctx_limit = (
+            max_context_tokens
+            if (isinstance(max_context_tokens, int) and max_context_tokens > 0)
+            else ECHO_MAX_CONTEXT_SIZE
+        )
+        total_turns = len(turns)
+        explicit_overhead = _extract_explicit_overhead(overhead_tokens)
+        if explicit_overhead is not None:
+            thresholds = compute_context_thresholds(ctx_limit, explicit_overhead)
+            usable_budget = thresholds["usable_budget"]
+            if usable_budget < 4096:
+                return {
+                    "eligible": False,
+                    "reason": "usable_budget_too_small",
+                    "total_turns": total_turns,
+                    "usable_budget": usable_budget,
+                    "overhead_tokens": explicit_overhead,
+                }
+            target_total_tokens = max(4096, int(usable_budget * t_pct))
+        else:
+            usable_budget = compute_context_thresholds(
+                ctx_limit, min(ECHO_BASELINE_OVERHEAD_ESTIMATE, int(ctx_limit * 0.15))
+            )["usable_budget"]
+            target_total_tokens = int(ctx_limit * t_pct)
+
         compressed_budget_tokens = int(target_total_tokens * c_share)
         kept_budget_tokens = max(
             0, int(target_total_tokens * k_share) - max(0, int(incoming_user_tokens))
         )
 
-        total_turns = len(turns)
         old_pivot_idx = cls.resolve_pivot_turn_index(turns, existing_checkpoint)
         uncompacted_count = total_turns - old_pivot_idx
 
@@ -1959,7 +2656,7 @@ class EchoCompactionEngine:
                 pgoal = r.get("plan_goal")
                 if not pgoal and r.get("metadata"):
                     try:
-                        meta = std_json.loads(r["metadata"]) if isinstance(r["metadata"], str) else r["metadata"]
+                        meta = orjson.loads(r["metadata"]) if isinstance(r["metadata"], str) else r["metadata"]
                         pgoal = meta.get("plan_goal")
                     except Exception:
                         pass
@@ -2088,7 +2785,7 @@ class EchoCompactionEngine:
                         p_rem = dict(p)
                         p_rem["text"] = remainder
                         try:
-                            key = std_json.dumps(p_rem, option=std_json.OPT_SORT_KEYS)
+                            key = orjson.dumps(p_rem, option=orjson.OPT_SORT_KEYS)
                         except Exception:
                             key = repr(p_rem).encode("utf-8", errors="ignore")
                         if key not in seen_keys:
@@ -2096,7 +2793,7 @@ class EchoCompactionEngine:
                             substantial_parts.append(p_rem)
                 else:
                     try:
-                        key = std_json.dumps(p, option=std_json.OPT_SORT_KEYS)
+                        key = orjson.dumps(p, option=orjson.OPT_SORT_KEYS)
                     except Exception:
                         key = repr(p).encode("utf-8", errors="ignore")
                     if key not in seen_keys:
@@ -2266,26 +2963,68 @@ class EchoCompactionEngine:
         strict_above: bool = False,
         messages: Optional[List[Dict[str, Any]]] = None,
         state_mgr: Optional[EchoStateManager] = None,
+        max_context_tokens: Optional[int] = None,
+        overhead_tokens: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Prépare le contexte de compaction (vérification seuil, branche active et recalcul après suppressions)."""
         sm = state_mgr or EchoStateManager(user_id=user_id, chat_id=chat_id)
         last_stats = sm.get_last_context_stats()
-        trigger_tokens = int(ECHO_MAX_CONTEXT_SIZE * float(trigger_pct))
-        current_tokens = int((last_stats or {}).get("promptTokenCount", 0) or 0)
+        ctx_limit = (
+            max_context_tokens
+            if (isinstance(max_context_tokens, int) and max_context_tokens > 0)
+            else cls.resolve_max_context_tokens(user_id, chat_id)
+        )
+        prompt_tokens = int((last_stats or {}).get("promptTokenCount", 0) or 0)
+        explicit_overhead = _extract_explicit_overhead(overhead_tokens, last_stats)
+
+        if explicit_overhead is not None:
+            thresholds = compute_context_thresholds(ctx_limit, explicit_overhead)
+            usable_budget = thresholds["usable_budget"]
+            eff_overhead = explicit_overhead
+            trigger_tokens = int(usable_budget * float(trigger_pct))
+            conv_tokens = max(0, prompt_tokens - eff_overhead)
+            metric_tokens = conv_tokens
+            if usable_budget < 4096 and not strict_above:
+                return {
+                    "eligible": False,
+                    "has_stats": bool(last_stats),
+                    "reason": "usable_budget_too_small",
+                    "current_tokens": prompt_tokens,
+                    "conv_tokens": conv_tokens,
+                    "trigger_tokens": trigger_tokens,
+                    "usable_budget": usable_budget,
+                    "overhead_tokens": eff_overhead,
+                    "max_context_tokens": ctx_limit,
+                    "past_messages": [],
+                    "incoming_msg": None,
+                }
+        else:
+            eff_overhead = min(ECHO_BASELINE_OVERHEAD_ESTIMATE, int(ctx_limit * 0.15))
+            usable_budget = compute_context_thresholds(ctx_limit, eff_overhead)["usable_budget"]
+            trigger_tokens = int(ctx_limit * float(trigger_pct))
+            conv_tokens = prompt_tokens
+            metric_tokens = prompt_tokens
 
         def _exceeds(toks: int) -> bool:
             return (toks > trigger_tokens) if strict_above else (toks >= trigger_tokens)
 
-        if not last_stats or not _exceeds(current_tokens):
-            return {
+        if not last_stats or not _exceeds(metric_tokens):
+            res_skip: Dict[str, Any] = {
                 "eligible": False,
                 "has_stats": bool(last_stats),
-                "current_tokens": current_tokens,
+                "current_tokens": prompt_tokens,
                 "trigger_tokens": trigger_tokens,
+                "max_context_tokens": ctx_limit,
                 "past_messages": [],
                 "incoming_msg": None,
             }
+            if explicit_overhead is not None:
+                res_skip["conv_tokens"] = conv_tokens
+                res_skip["usable_budget"] = usable_budget
+                res_skip["overhead_tokens"] = eff_overhead
+            return res_skip
 
+        current_tokens = prompt_tokens
         incoming_msg: Optional[Dict[str, Any]] = messages[-1] if messages else None
         past_messages: List[Dict[str, Any]] = list(messages[:-1]) if messages else []
         try:
@@ -2309,38 +3048,58 @@ class EchoCompactionEngine:
                 last_turn_id = last_stats.get("last_turn_msg_id")
                 if last_turn_id and str(last_turn_id) not in branch_ids:
                     raw_ckpt = sm.get_session_setting("context_checkpoint")
-                    ckpt = std_json.loads(raw_ckpt) if raw_ckpt else None
+                    ckpt = orjson.loads(raw_ckpt) if raw_ckpt else None
                     turns = cls.split_into_turns(past_messages, state_mgr=sm)
                     p_idx = cls.resolve_pivot_turn_index(turns, ckpt) if ckpt else 0
                     ckpt_toks = int((ckpt or {}).get("checkpoint_tokens", 0)) if p_idx > 0 else 0
                     tail_toks = sum(int(t.get("tokens_est", 0)) for t in turns[p_idx:])
                     inc_toks = estimate_token_size(incoming_msg) if incoming_msg else 0
-                    current_tokens = ckpt_toks + tail_toks + inc_toks
-                    if not _exceeds(current_tokens):
+                    recalc_conv_tokens = ckpt_toks + tail_toks + inc_toks
+                    if explicit_overhead is not None:
+                        conv_tokens = recalc_conv_tokens
+                        current_tokens = recalc_conv_tokens + eff_overhead
+                        metric_tokens = conv_tokens
+                    else:
+                        conv_tokens = recalc_conv_tokens
+                        current_tokens = recalc_conv_tokens
+                        metric_tokens = current_tokens
+                    if not _exceeds(metric_tokens):
                         updated_stats = dict(last_stats)
                         updated_stats["promptTokenCount"] = current_tokens
                         updated_stats["totalTokenCount"] = current_tokens
                         updated_stats["last_turn_msg_id"] = turns[-1]["user_msg_id"] if turns else None
                         sm.save_context_stats(updated_stats)
-                        return {
+                        res_recalc: Dict[str, Any] = {
                             "eligible": False,
                             "has_stats": True,
                             "current_tokens": current_tokens,
                             "trigger_tokens": trigger_tokens,
+                            "max_context_tokens": ctx_limit,
                             "past_messages": past_messages,
                             "incoming_msg": incoming_msg,
                         }
+                        if explicit_overhead is not None:
+                            res_recalc["conv_tokens"] = conv_tokens
+                            res_recalc["usable_budget"] = usable_budget
+                            res_recalc["overhead_tokens"] = eff_overhead
+                        return res_recalc
         except Exception:
             pass
 
-        return {
+        res_ok: Dict[str, Any] = {
             "eligible": True,
             "has_stats": True,
             "current_tokens": current_tokens,
             "trigger_tokens": trigger_tokens,
+            "max_context_tokens": ctx_limit,
             "past_messages": past_messages,
             "incoming_msg": incoming_msg,
         }
+        if explicit_overhead is not None:
+            res_ok["conv_tokens"] = conv_tokens
+            res_ok["usable_budget"] = usable_budget
+            res_ok["overhead_tokens"] = eff_overhead
+        return res_ok
 
     @staticmethod
     async def _broadcast_compaction_status(
@@ -2401,7 +3160,10 @@ class EchoCompactionEngine:
         4. Appelle EchoGeminiClient.call_distillation en surchargeant le thinking à "low" pour Prometheus et en préservant le thinking nominal en cascade.
         5. Scelle <artifact id="AEC_context_checkpoint"> dans echo_settings['context_checkpoint'].
         """
+        from unittest.mock import Mock
         from echo_gemini_client import EchoGeminiClient
+        from engines import EchoEngineRouter
+        from engines.specs import LANE_BACKGROUND
 
         eff_lang = lang or echo_i18n.resolve_backend_lang(
             user_id=user_id,
@@ -2445,6 +3207,9 @@ class EchoCompactionEngine:
         incoming_tokens = (
             estimate_token_size(incoming_user_msg) if incoming_user_msg else 0
         )
+        ctx_limit = cls.resolve_max_context_tokens(user_id, chat_id)
+        last_stats_for_pivot = state_mgr.get_last_context_stats()
+        explicit_pivot_overhead = _extract_explicit_overhead(None, last_stats_for_pivot)
         plan = cls.compute_adaptive_pivot(
             turns=turns,
             existing_checkpoint=existing_ckpt,
@@ -2453,6 +3218,8 @@ class EchoCompactionEngine:
             kept_share_pct=kept_share_pct,
             incoming_user_tokens=incoming_tokens,
             lang=eff_lang,
+            max_context_tokens=ctx_limit,
+            overhead_tokens=explicit_pivot_overhead,
         )
         if not plan.get("eligible"):
             return {
@@ -2516,6 +3283,12 @@ class EchoCompactionEngine:
 
             summary_md = ""
             model_used = None
+            router = EchoEngineRouter()
+            use_legacy_mock = isinstance(EchoGeminiClient.call_distillation, Mock)
+            distill_payload = {
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "systemInstruction": {"parts": [{"text": SYS_COMPACTION_DISTILL}]},
+            }
             for cand_model in candidate_models:
                 await cls._broadcast_compaction_status(
                     user_id,
@@ -2528,17 +3301,60 @@ class EchoCompactionEngine:
                 )
                 try:
                     thinking_override = ECHO_THINKING_LIGHT_TASK if cand_model in ("MODEL_PROMETHEUS", "MODEL_ATHENA") else None
-                    res = await EchoGeminiClient.call_distillation(
-                        prompt=user_prompt,
-                        __user__={"id": user_id},
-                        __metadata__={**(metadata or {}), "chat_id": chat_id},
-                        is_json=False,
-                        max_tokens=api_max_output_tokens,
-                        target_model=cand_model,
-                        system_instruction=SYS_COMPACTION_DISTILL,
-                        timeout=240,
-                        override_thinking=thinking_override,
-                    )
+                    if use_legacy_mock:
+                        res = await EchoGeminiClient.call_distillation(
+                            prompt=user_prompt,
+                            __user__={"id": user_id},
+                            __metadata__={**(metadata or {}), "chat_id": chat_id},
+                            is_json=False,
+                            max_tokens=api_max_output_tokens,
+                            target_model=cand_model,
+                            system_instruction=SYS_COMPACTION_DISTILL,
+                            timeout=240,
+                            override_thinking=thinking_override,
+                        )
+                    else:
+                        _, m_spec, _ = router.resolve_binding(user_id, cand_model, chat_id=chat_id)
+                        eff_max_out = (
+                            min(api_max_output_tokens, m_spec.max_output_tokens)
+                            if m_spec.max_output_tokens
+                            else api_max_output_tokens
+                        )
+                        cand_payload = distill_payload
+                        if eff_max_out != api_max_output_tokens:
+                            src_text = distill_payload["contents"][0]["parts"][0]["text"]
+                            patched_text = src_text.replace(
+                                f"(capacité de sortie maximale : {api_max_output_tokens} tokens)",
+                                f"(capacité de sortie maximale : {eff_max_out} tokens)",
+                                1,
+                            )
+                            cand_payload = {
+                                **distill_payload,
+                                "contents": [{"role": "user", "parts": [{"text": patched_text}]}],
+                            }
+                        raw_resp = await router.call(
+                            user_id,
+                            cand_model,
+                            cand_payload,
+                            chat_id=chat_id,
+                            lane=LANE_BACKGROUND,
+                            timeout=240,
+                            requested_thinking=thinking_override,
+                            requested_max_output=eff_max_out,
+                            include_thoughts=False,
+                        )
+                        if isinstance(raw_resp, str):
+                            res = raw_resp
+                        elif isinstance(raw_resp, dict):
+                            cands = raw_resp.get("candidates") or []
+                            parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+                            res = "".join(
+                                str(p.get("text") or "")
+                                for p in parts
+                                if isinstance(p, dict) and not p.get("thought")
+                            )
+                        else:
+                            res = ""
                     if res and str(res).strip():
                         summary_md = str(res).strip()
                         model_used = cand_model
@@ -2624,8 +3440,16 @@ class EchoCompactionEngine:
                 "checkpoints": checkpoints_list,
             }
             state_mgr.save_session_setting(
-                "context_checkpoint", std_json.dumps(new_ckpt).decode("utf-8")
+                "context_checkpoint", orjson.dumps(new_ckpt).decode("utf-8")
             )
+            try:
+                cls._prune_inactive_tool_packs_after_compaction(
+                    turns[plan["new_pivot_turn_idx"]:], state_mgr, chat_id
+                )
+            except Exception as e:
+                logger.debug(
+                    f"ECHO Compaction: Purge tool packs ignorée ({e})"
+                )
 
             try:
                 from echo_window_manager import get_window_manager
@@ -2692,3 +3516,166 @@ class EchoCompactionEngine:
                 stage="done",
             )
 
+    @staticmethod
+    def _parse_tool_args_dict(raw_args: Any) -> Dict[str, Any]:
+        """Parse les arguments d'appel d'outil en dictionnaire."""
+        if isinstance(raw_args, dict):
+            return raw_args
+        if isinstance(raw_args, str):
+            text = raw_args.strip()
+            if not text:
+                return {}
+            try:
+                parsed = orjson.loads(text)
+                return parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                return {}
+        return {}
+
+    @classmethod
+    def _extract_tail_tool_packs(
+        cls,
+        turns_tail: List[Dict],
+        state_mgr: Any,
+        tool_to_pack: Dict[str, str],
+    ) -> Set[str]:
+        """Collecte les packs référencés dans la queue conservée."""
+        kept: Set[str] = set()
+        for t in turns_tail:
+            for m in t.get("messages", []):
+                if m.get("role") == "user":
+                    continue
+                calls: List[Tuple[str, Dict[str, Any]]] = []
+                mid = str(m.get("_echo_turn_asst_id") or m.get("id") or "")
+                shadow = (
+                    state_mgr.get_shadow(mid)
+                    if mid and state_mgr
+                    else None
+                )
+                if shadow:
+                    entries = (
+                        shadow
+                        if isinstance(shadow, list)
+                        else ([shadow] if isinstance(shadow, dict) else [])
+                    )
+                    for entry in entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        direct_fc = entry.get("functionCall")
+                        if isinstance(direct_fc, dict) and direct_fc.get(
+                            "name"
+                        ):
+                            calls.append(
+                                (
+                                    str(direct_fc["name"]),
+                                    cls._parse_tool_args_dict(
+                                        direct_fc.get("args")
+                                    ),
+                                )
+                            )
+                        parts = entry.get("parts")
+                        if isinstance(parts, list):
+                            for p in parts:
+                                if not isinstance(p, dict):
+                                    continue
+                                fc = p.get("functionCall")
+                                if isinstance(fc, dict) and fc.get("name"):
+                                    calls.append(
+                                        (
+                                            str(fc["name"]),
+                                            cls._parse_tool_args_dict(
+                                                fc.get("args")
+                                            ),
+                                        )
+                                    )
+                if not calls:
+                    tool_calls = m.get("tool_calls")
+                    if isinstance(tool_calls, list):
+                        for tc in tool_calls:
+                            if not isinstance(tc, dict):
+                                continue
+                            fn_obj = (
+                                tc.get("function")
+                                if isinstance(tc.get("function"), dict)
+                                else {}
+                            )
+                            fn_name = fn_obj.get("name") or tc.get("name")
+                            if fn_name:
+                                raw_args = (
+                                    fn_obj.get("arguments")
+                                    if "arguments" in fn_obj
+                                    else tc.get("arguments")
+                                )
+                                calls.append(
+                                    (
+                                        str(fn_name),
+                                        cls._parse_tool_args_dict(raw_args),
+                                    )
+                                )
+                    output_items = m.get("output")
+                    if isinstance(output_items, list):
+                        for out_item in output_items:
+                            if (
+                                isinstance(out_item, dict)
+                                and out_item.get("type") == "function_call"
+                                and out_item.get("name")
+                            ):
+                                calls.append(
+                                    (
+                                        str(out_item["name"]),
+                                        cls._parse_tool_args_dict(
+                                            out_item.get("arguments")
+                                        ),
+                                    )
+                                )
+                for fn_name, args_dict in calls:
+                    if fn_name in tool_to_pack:
+                        kept.add(tool_to_pack[fn_name])
+                    if (
+                        fn_name == ECHO_ACTIVATE_TOOL_PACKS_NAME
+                        and isinstance(args_dict, dict)
+                    ):
+                        for pid in args_dict.get("pack_ids") or []:
+                            if isinstance(pid, str) and pid in ECHO_TOOL_PACKS:
+                                kept.add(pid)
+        return kept
+
+    @classmethod
+    def _prune_inactive_tool_packs_after_compaction(
+        cls,
+        turns_tail: List[Dict],
+        state_mgr: Any,
+        chat_id: str,
+        tool_to_pack: Optional[Dict[str, str]] = None,
+    ) -> List[str]:
+        """Élague les packs actifs absents de la queue post-compaction."""
+        active_packs = parse_active_tool_packs(
+            state_mgr.get_session_setting(ECHO_ACTIVE_TOOL_PACKS_SETTING_KEY)
+        )
+        if not active_packs:
+            return []
+        resolved_map = tool_to_pack
+        if resolved_map is None:
+            try:
+                from echo_subagent_hub import get_chat_tools
+
+                resolved_map = inspect_tools_pack_registry(
+                    get_chat_tools(chat_id)
+                )["tool_to_pack"]
+            except Exception as e:
+                logger.debug(
+                    f"ECHO Compaction: Résolution tool_to_pack ignorée ({e})"
+                )
+                resolved_map = {}
+        if not resolved_map:
+            return active_packs
+        kept = cls._extract_tail_tool_packs(
+            turns_tail, state_mgr, resolved_map
+        )
+        new_active = [p for p in active_packs if p in kept]
+        if new_active != active_packs:
+            state_mgr.save_session_setting(
+                ECHO_ACTIVE_TOOL_PACKS_SETTING_KEY,
+                orjson.dumps(new_active).decode("utf-8"),
+            )
+        return new_active

@@ -204,8 +204,6 @@ export const selectedTerminalId: Writable<string | null> = writable(null);
 export const embed = writable(null);
 
 export const temporaryChatEnabled = writable(false);
-export const openSideChatIds = writable<Set<string>>(new Set());
-export const sideChatRequest = writable<{ parentId: string; prompt: string } | null>(null);
 
 export type QueryData = {
 	query: string;
@@ -352,6 +350,7 @@ type Settings = {
 	num_ctx?: string;
 	num_batch?: string;
 	num_keep?: string;
+	echoCurrency?: string;
 	options?: ModelOptions;
 };
 

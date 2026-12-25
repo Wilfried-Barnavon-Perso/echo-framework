@@ -1,43 +1,44 @@
-# Stratégie de Versioning ECHO 6
+# ECHO 6 Versioning Strategy
 
-Ce document définit la politique officielle de versioning pour l'infrastructure et les composants du framework ECHO 6.
+This document defines the official versioning policy for the ECHO 6 framework infrastructure and components.
 
-## 1. Version de la Stack (Infrastructure Globale)
+## 1. Stack Version (Global Infrastructure)
 
-La version globale d'ECHO suit le format **SemVer** (`A.B.C`, avec `A = 6`) et est pilotée exclusivement par le fichier `VERSION` à la racine du dépôt. Elle représente l'agrégat cohérent et validé des modifications apportées aux composants de la stack.
+The global ECHO version follows **SemVer** (`A.B.C`, with `A = 6`) and is driven exclusively by the root `VERSION` file. It represents the coherent, validated aggregate of changes made to the stack's components.
 
-* **Format** : `A.B.C` (ex: `5.226.18`)
-* **Incrément Mineur (`B + 1`, `C = 0`)** : Nouvelles fonctionnalités majeures ou évolutions architecturales structurantes de l'infrastructure.
-* **Incrément Patch (`C + 1`)** : Corrections de bugs, optimisations, ajustements de modules ou mises à jour de sécurité.
+* **Format**: `A.B.C` (e.g., `5.226.18`)
+* **Minor Increment (`B + 1`, `C = 0`)**: Major new features or structural architectural evolutions of the infrastructure.
+* **Patch Increment (`C + 1`)**: Bug fixes, optimizations, module adjustments, or security updates.
 
-## 2. Versioning Unifié des Composants (`A.B.C.X`)
+## 2. Unified Component Versioning (`A.B.C.X`)
 
-Tous les composants d'ECHO (Pipes, Filtres, Outils, Actions, Librairies partagées, Services/Workers Docker, Scripts Bash/PowerShell et Manifestes Docker Compose) adoptent un schéma de numérotation à **4 segments** indexé sur la version globale courante :
+All ECHO components (Pipes, Filters, Tools, Actions, shared libraries, Docker services/workers, Bash/PowerShell scripts, and Docker Compose manifests) adopt a **4-segment** numbering scheme indexed to the current global version:
 
-* **Format** : `<VERSION_GLOBALE>.<X>` (`A.B.C.X`, ex: `5.226.18.0`)
-* **Héritage Conditionnel Initial (`.0`)** : Lors d'une nouvelle intervention sur un composant, si les 3 premiers champs de la version globale sont strictement supérieurs à ceux du composant (`Global[0..2] > Composant[0..2]`), le composant hérite d'abord de la version globale avec son 4ème champ initialisé à `.0` (`A.B.C.0`), puis applique ses changements vers `A.B.C.X`.
-* **Granularité de l'Incrément Intra-Composant (`.1`, `.2`, ... `.X`)** : Le 4ème champ s'incrémente (`+1`) à chaque **passe d'édition effective** sur le composant au cours de la tâche :
-  * `+1` lors de la passe initiale de modification (`A.B.C.0` ➔ `A.B.C.1`).
-  * `+1` à chaque reprise consécutive à un test non concluant de l'agent nécessitant une retouche du code.
-  * `+1` à chaque aller-retour de débogage ou d'ajustement entre l'Utilisateur et l'Agent (ex: 7 passes/retouches au total ➔ `A.B.C.7`).
-* **Maintien des Composants & Mise à Jour Globale Différée ("Enfin")** : La version globale (`VERSION`) est l'agrégat de la somme des modifications des composants. À la clôture de la tâche :
-  1. Les composants modifiés **conservent leur version atteinte `A.B.C.X`** (ex: `5.226.18.7`) et inscrivent leur synthèse sous ce numéro dans leur historique.
-  2. La version globale (`VERSION`) est **ensuite** incrémentée en `A.B.(C+1)` (Patch) ou `A.(B+1).0` (Mineur). Ainsi, tous les composants modifiés durant la passe (`A.B.C.X`) redeviennent automatiquement antérieurs à la nouvelle version globale (`Composant[0..2] < Global[0..2]`), prêts à hériter de `<NOUVELLE_VERSION_GLOBALE>.0` lors d'une future intervention.
+* **Format**: `<GLOBAL_VERSION>.<X>` (`A.B.C.X`, e.g., `5.226.18.0`)
+* **Initial Conditional Inheritance (`.0`)**: When starting new work on a component, if the first 3 fields of the global version are strictly greater than those of the component (`Global[0..2] > Component[0..2]`), the component first inherits the global version with its 4th field initialized to `.0` (`A.B.C.0`), then applies its changes toward `A.B.C.X`.
+* **Intra-Component Increment Granularity (`.1`, `.2`, ... `.X`)**: The 4th field increments (`+1`) on every **effective edit pass** on the component during the task:
+  * `+1` on the initial modification pass (`A.B.C.0` ➔ `A.B.C.1`).
+  * `+1` on every rework triggered by a failing agent test requiring code changes.
+  * `+1` on every debugging or adjustment round-trip between the User and the Agent (e.g., 7 passes/reworks total ➔ `A.B.C.7`).
+* **Component Retention & Deferred Global Bump ("Finally")**: The global version (`VERSION`) is the aggregate of component modifications. At task closeout:
+  1. Modified components **retain their reached version `A.B.C.X`** (e.g., `5.226.18.7`) and record their summary under that number in their history.
+  2. The global version (`VERSION`) is **then** incremented to `A.B.(C+1)` (Patch) or `A.(B+1).0` (Minor). Consequently, all components modified during the pass (`A.B.C.X`) automatically become older than the new global version (`Component[0..2] < Global[0..2]`), ready to inherit `<NEW_GLOBAL_VERSION>.0` on a future intervention.
 
-### Périmètre d'Application et Exclusions
-1. **Composants soumis au format `A.B.C.X`** :
-   * Modules Open WebUI (`10-owui-pipes/`, `11-owui-filters/`, `12-owui-tools/`, `13-owui-actions/`, `14-owui-libs/`) via le champ `version:` du frontmatter docstring.
-   * Manuels opérationnels Markdown (`14-owui-libs/tool_guides/*.md`) via les champs `version:` et `updated_at:` (format `YYYY-MM-DD`) du frontmatter YAML, devant être mis à jour à chaque modification documentaire ou d'outils rattachés.
-   * Services et Workers Docker (`20` à `30`) via la directive `VERSION :` d'en-tête.
-   * Fichiers `Dockerfile` (`16-docker-echo-webui/Dockerfile`, `20` à `30`, `docker-python-base`) : doivent obligatoirement porter le bloc `LABEL` (`maintainer`, `version="A.B.C.X"`, `description`) positionné **tout en bas du fichier** (après le dernier `RUN` et `COPY`, juste avant `EXPOSE` / `CMD` / `ENTRYPOINT`) pour aligner le versioning sans invalider le cache BuildKit amont.
-   * Scripts d'infrastructure (`00-echo-scripts/*.sh`, `install-hyperv.ps1`, `install-linux.sh`, `install-wsl2.sh`) et manifestes (`01-config/stack-echo.yml`, `01-config/bunkerweb-stack.yml`).
-   * Variables runtime internes liées à la version du composant (`SCRIPT_VERSION` dans `install-hyperv.ps1`, `FastAPI(..., version=...)` dans `30-docker-embedding-worker/app.py`).
-2. **Exclusions strictes** :
-   * Les constantes protocolaires ou de schémas tiers (`_AGY_IDE_VERSION`, `MODEL_CACHE_VERSION`, `"version"` des fichiers JSON de configuration).
+### Scope of Application and Exclusions
+1. **Components subject to the `A.B.C.X` format**:
+   * Open WebUI modules (`10-owui-pipes/`, `11-owui-filters/`, `12-owui-tools/`, `13-owui-actions/`, `14-owui-libs/`) via the docstring frontmatter `version:` field.
+   * Markdown operational manuals (`14-owui-libs/tool_guides/*.md`) via the YAML frontmatter `version:` and `updated_at:` (`YYYY-MM-DD` format) fields, updated on every documentation change or change to attached tools.
+   * Docker services and workers (`20` to `30`) via the header `VERSION :` directive.
+   * `Dockerfile` files (`16-docker-echo-webui/Dockerfile`, `20` to `30`, `docker-python-base`): must carry the `LABEL` block (`maintainer`, `version="A.B.C.X"`, `description`) positioned **at the very bottom of the file** (after the last `RUN` and `COPY`, right before `EXPOSE` / `CMD` / `ENTRYPOINT`) to align versioning without invalidating the upstream BuildKit cache.
+   * **ECHO-UI Reload Version (`16-docker-echo-webui/UI_VERSION`)**: Any change under `16-docker-echo-webui/` (`src/`, `static/`, `svelte.config.js`, `vite.config.ts`, `scripts/`, or `backend/`) **MUST** increment `16-docker-echo-webui/UI_VERSION` (`A.B.C.X`, UTF-8 LF without trailing newline) and align `LABEL version="A.B.C.X"` in `16-docker-echo-webui/Dockerfile` and `16-docker-echo-webui/AGENTS.md`. `scripts/build-info.js::resolveUiVersion()` is the SSOT reader for both `svelte.config.js` (`/_app/version.json`) and `vite.config.ts` (`APP_VERSION`), ensuring Service Worker cache invalidation and automatic client reload (`/api/version`).
+   * Infrastructure scripts (`00-echo-scripts/*.sh`, `install-hyperv.ps1`, `install-linux.sh`, `install-wsl2.sh`) and manifests (`01-config/stack-echo.yml`, `01-config/bunkerweb-stack.yml`).
+   * Internal runtime variables tied to the component version (`SCRIPT_VERSION` in `install-hyperv.ps1`, `FastAPI(..., version=...)` in `30-docker-embedding-worker/app.py`).
+2. **Strict exclusions**:
+   * Protocol constants or third-party schema versions (`_AGY_IDE_VERSION`, `MODEL_CACHE_VERSION`, `"version"` keys in configuration JSON files).
 
-## 3. Standard d'En-tête et Historique des Versions
+## 3. Header Standard and Version History
 
-Chaque composant doit maintenir immédiatement sous son en-tête un bloc d'historique standardisé soumis à une **règle stricte de rétention des 5 dernières versions** :
+Each component must maintain a standardized history block immediately below its header, subject to a **strict retention rule of the 5 most recent versions**:
 
 ```python
 """
@@ -51,23 +52,23 @@ description: ECHO Toolbox pour gestion RAG (Sessions & Codex).
 # 5.226.18.0: Alignement sur le versioning global ECHO.
 ```
 
-* **Découplage Compteur / Historique** : Pendant les itérations de travail et de débogage, l'incrément du 4ème champ (`.X`) ne génère aucune ligne dans l'historique. C'est **uniquement lors du scellement final de la passe** (juste avant l'incrément Patch `C+1` ou Mineur `B+1.0` du fichier `VERSION`) qu'une unique entrée `# A.B.C.X: <synthèse concise>` est insérée en tête de la liste `# Historique des versions :` de chaque composant modifié, résumant l'ensemble des changements réalisés sur ce composant durant la passe.
-* **Plafond FIFO** : Si le bloc dépasse **5 entrées**, l'entrée la plus ancienne est purgée.
+* **Counter / History Decoupling**: During work and debugging iterations, incrementing the 4th field (`.X`) does not add lines to the history block. It is **only during final pass sealing** (just before the Patch `C+1` or Minor `B+1.0` increment of `VERSION`) that a single entry `# A.B.C.X: <concise summary>` is inserted at the top of the `# Historique des versions :` list in each modified component, summarizing all changes made to that component during the pass.
+* **FIFO Cap**: If the block exceeds **5 entries**, the oldest entry is purged.
 
-## 4. Synchronisation Documentaire & Fractale
+## 4. Documentation & Fractal Synchronization
 
-Lors de toute évolution de version :
-1. **Documentation Globale (`A.B.C`)** : Le fichier `VERSION` fait foi et sa valeur doit être reflétée dans `README.md` (titre et badge), le pied de page de `AGENTS.md` racine, et les pieds de page des fichiers `docs/*.html` (sans altérer la structure DOM HTML ni l'historique figé du registre d'audit `docs/20_registre_audit.html`).
-2. **Mémoire Sémantique Fractale (`AGENTS.md`)** : Toute modification de version d'un composant (`A.B.C.X`) doit être impérativement répercutée dans le fichier `AGENTS.md` de son sous-dossier **ainsi que dans `AGENTS.md` racine** s'il y est mentionné.
+On every version change:
+1. **Global Documentation (`A.B.C`)**: The `VERSION` file is authoritative and its value must be reflected in `README.md` (title and badge), `README.fr.md` (title and badge), the root `AGENTS.md` footer (`Version de Stack Actuelle :` / `ECHO Framework - Version ...`), and the footers of the `docs/*.html` files (without altering the HTML DOM structure or the frozen history of the audit register `docs/20_registre_audit.html`).
+2. **Fractal Semantic Memory (`AGENTS.md`)**: Every component version change (`A.B.C.X`) must be propagated to its subfolder's `AGENTS.md` file **as well as to the root `AGENTS.md`** if referenced there.
 
-## 5. Manifeste de Release (Illustrations du Cycle)
+## 5. Release Manifest (Cycle Illustrations)
 
 > [!IMPORTANT]
-> Les exemples ci-dessous sont fournis à titre **purement illustratif** pour démontrer le cycle d'évolution entre les composants et `VERSION`.
-> **L'agent IA ne doit en aucun cas ajouter de nouvelles entrées dans cette section lors des montées de version.**
-> La version actuelle de la stack est uniquement pilotée par le fichier `VERSION` à la racine.
+> The examples below are provided **solely for illustration** to demonstrate the evolution cycle between components and `VERSION`.
+> **The AI agent must never add new entries to this section during version bumps.**
+> The current stack version is driven exclusively by the root `VERSION` file.
 
-**État 1 — Début de passe (Version globale `5.226.18`, composants alignés ou antérieurs) :**
+**State 1 — Start of pass (Global version `5.226.18`, components aligned or older):**
 ```json
 {
   "stack_version": "5.226.18",
@@ -78,15 +79,15 @@ Lors de toute évolution de version :
 }
 ```
 
-**État 2 — Fin de passe & Scellement (Après itérations/debug sur les composants et incrément final de `VERSION`) :**
-* `echo_orchestrator.py` (déjà en `5.226.18.0`) a subi 2 passes de modifications/debug ➔ reste en **`5.226.18.2`**.
-* `generalist_tools.py` (antérieur en `5.226.17.3`) a hérité de `5.226.18.0` puis a subi 1 passe de modification ➔ reste en **`5.226.18.1`**.
-* Chacun consigne sa synthèse sous sa version `5.226.18.X`, puis la version globale passe à **`5.226.19`** :
+**State 2 — End of pass & Sealing (After component iterations/debugging and final `VERSION` bump):**
+* `echo_orchestrator.py` (already at `5.226.18.0`) underwent 2 edit/debug passes ➔ remains at **`5.226.18.2`**.
+* `generalist_tools.py` (previously at `5.226.17.3`) inherited `5.226.18.0` then underwent 1 edit pass ➔ remains at **`5.226.18.1`**.
+* Each records its summary under `5.226.18.X`, then the global version bumps to **`5.226.19`**:
 ```json
 {
   "stack_version": "5.226.19",
   "release_date": "2026-10-19",
-  "description": "Scellement de la passe : les composants modifiés restent en 5.226.18.X et VERSION passe à 5.226.19.",
+  "description": "Pass sealing: modified components remain at 5.226.18.X and VERSION bumps to 5.226.19.",
   "components": {
     "echo_orchestrator.py": "5.226.18.2",
     "generalist_tools.py": "5.226.18.1"
@@ -94,26 +95,26 @@ Lors de toute évolution de version :
 }
 ```
 
-## 6. Workflow de Mise à Jour (Exécution Séquentielle Stricte)
+## 6. Update Workflow (Strict Sequential Execution)
 
-Lors de toute intervention sur le code, l'agent doit exécuter rigoureusement cette séquence en 3 étapes :
+During any code intervention, the agent must rigorously execute this 3-step sequence:
 
-1. **Étape 1 : Contrôle d'Alignement et Héritage (À la 1ère touche d'un composant)**
-   * Lire la version globale `A.B.C` dans [`VERSION`] et la comparer aux 3 premiers champs du composant (`Global[0..2]` vs `Composant[0..2]`).
-   * Si `Global[0..2] > Composant[0..2]` : le composant hérite immédiatement de la base globale avec son 4ème champ initialisé à zéro (`A.B.C.0`) avant d'appliquer son premier changement.
-   * Si `Global[0..2] == Composant[0..2]` : le composant a déjà hérité de la base globale durant la passe courante ; sa valeur `.X` actuelle est conservée comme point de départ.
+1. **Step 1: Alignment Check and Inheritance (On first touch of a component)**
+   * Read the global version `A.B.C` in [`VERSION`] and compare it with the first 3 fields of the component (`Global[0..2]` vs `Component[0..2]`).
+   * If `Global[0..2] > Component[0..2]`: the component immediately inherits the global base with its 4th field initialized to zero (`A.B.C.0`) before applying its first change.
+   * If `Global[0..2] == Component[0..2]`: the component has already inherited the global base during the current pass; its current `.X` value is kept as the starting point.
 
-2. **Étape 2 : Passes d'Édition et Débogage (Pendant le travail)**
-   * Incrémenter le 4ème champ (`.X` ➔ `.X+1`) à la première modification effective du composant, puis de nouveau (`+1`) à chaque reprise suite à un test non concluant de l'agent ou à chaque aller-retour de débogage/ajustement avec l'Utilisateur.
-   * Mettre à jour l'en-tête (`version:` / `VERSION :`), les éventuelles constantes internes de version du fichier, le fichier `AGENTS.md` local du sous-dossier et `AGENTS.md` racine (si le composant y est cité).
-   * **Ne pas modifier** le bloc `# Historique des versions :` ni le fichier `VERSION` durant cette étape.
+2. **Step 2: Edit and Debug Passes (During work)**
+   * Increment the 4th field (`.X` ➔ `.X+1`) on the first effective modification of the component, and again (`+1`) on each rework following a failing agent test or debugging/adjustment round-trip with the User.
+   * Update the header (`version:` / `VERSION :`), any internal version constants in the file, the local subfolder `AGENTS.md`, and the root `AGENTS.md` (if the component is cited there).
+   * **Do not modify** the `# Historique des versions :` block or the `VERSION` file during this step.
 
-3. **Étape 3 : Scellement et Montée de Version Globale ("Enfin", à la clôture)**
-   * Une fois toutes les modifications validées et stabilisées :
-   * **Maintien et Historique des Composants** : Les composants modifiés **restent à leur version `A.B.C.X`**. Insérer en tête du bloc `# Historique des versions :` de chacun une unique ligne `# A.B.C.X: <synthèse concise>` résumant la passe (purger la 6ème entrée si > 5). Vérifier que tous les fichiers `AGENTS.md` (locaux et racine) reflètent bien `A.B.C.X`.
-   * **Incrément de la Version Globale (`VERSION`)** : Incrémenter le fichier `VERSION` qui synthétise cette nouvelle mouture de la stack :
-     * **Patch (`A.B.C+1`)** : corrections de bugs, débogage, refactorisation, optimisations ou retouches de composants.
-     * **Mineur (`A.B+1.0`)** : nouvelles fonctionnalités majeures ou évolutions architecturales structurantes.
-   * **Synchronisation Documentaire Globale** : Répercuter la nouvelle version globale (`A.B.C+1` ou `A.B+1.0`) dans `README.md` (titre et badge), le pied de page de `AGENTS.md` racine, et les pieds de page des 22 fichiers `docs/*.html`.
+3. **Step 3: Sealing and Global Version Bump ("Finally", at closeout)**
+   * Once all changes are validated and stabilized:
+   * **Component Retention and History**: Modified components **remain at their `A.B.C.X` version**. Insert at the top of each component's `# Historique des versions :` block a single line `# A.B.C.X: <concise summary>` summarizing the pass (purge the 6th entry if > 5). Verify that all `AGENTS.md` files (local and root) accurately reflect `A.B.C.X`.
+   * **Global Version Increment (`VERSION`)**: Increment the `VERSION` file synthesizing this new stack release:
+     * **Patch (`A.B.C+1`)**: bug fixes, debugging, refactoring, optimizations, or component tweaks.
+     * **Minor (`A.B+1.0`)**: major new features or structural architectural evolutions.
+   * **Global Documentation Synchronization**: Propagate the new global version (`A.B.C+1` or `A.B+1.0`) to `README.md` (title and badge), `README.fr.md` (title and badge), the root `AGENTS.md` footer (`Version de Stack Actuelle :` / `ECHO Framework - Version ...`), and the footers of the 24 `docs/*.html` files.
 
-*Document de référence pour l'équipe ECHO Architecture.*
+*Reference document for the ECHO Architecture team.*

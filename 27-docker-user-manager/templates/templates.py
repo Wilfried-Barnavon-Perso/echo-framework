@@ -4,16 +4,16 @@
 """
 ================================================================================
 MODULE : ECHO USER MANAGER - HTML TEMPLATES (DARK MODE)
-VERSION : 6.37.0.1
+VERSION : 6.62.2.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.62.2.1: Correction échappement Jinja2 dans i18nFmt() ('{' + '{' + k + '}' + '}') empêchant l'évaluation en ' + k + '.
+# 6.48.1.2: Ajout du helper onBootstrapReady() et encapsulation de bootstrap.Tab contre le chargement asynchrone cdn_fallback.
+# 6.48.1.1: Remplacement des liens Bootstrap et Bootstrap Icons CDN par {{ vendor_asset_tags(...) | safe }} dans HTML_USER_DASHBOARD.
 # 6.37.0.1: Internationalisation complète de HTML_USER_DASHBOARD (sélecteur de langue, 3 onglets, modale suppression, JS et window.ECHO_I18N).
 # 6.6.3.1: Formulaire de modification du genre grammatical (M/F/X) dans le profil utilisateur.
-# 6.5.3.1: Renommage de echo-open-webui vers echo-webui dans la description d'export.
-# 5.237.5.1: Compte à rebours dynamique 1s avant expiration d'archive, attribut download et bascule automatique à échéance.
-# 5.237.2.1: Composant d'export asynchrone avec barre de progression temps réel (0-100%), bouton d'annulation et badge de téléchargement.
 
 __all__ = ["HTML_USER_DASHBOARD"]
 
@@ -25,8 +25,7 @@ HTML_USER_DASHBOARD = r"""
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ t('echo.portal.user.title') }} {{ version }}</title>
     <link rel="icon" type="image/png" href="/static/favicon.png">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
+    {{ vendor_asset_tags('bootstrap_css', 'bootstrap_icons_css') | safe }}
     <style>
         body { background-color: #0d1117; color: #c9d1d9; font-family: 'Segoe UI', sans-serif; font-size: 0.9rem; overflow-x: hidden; }
         .card { background-color: #161b22; border: 1px solid #30363d; margin-bottom: 20px; border-radius: 8px; }
@@ -479,7 +478,7 @@ HTML_USER_DASHBOARD = r"""
         </div>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    {{ vendor_asset_tags('bootstrap_js') | safe }}
     <script>
         window.ECHO_I18N = {{ js_i18n | tojson }};
         window.ECHO_BCP47 = {{ bcp47 | tojson }};
@@ -496,7 +495,7 @@ HTML_USER_DASHBOARD = r"""
             let txt = String(I18N[key] || key);
             if (vars) {
                 Object.keys(vars).forEach(k => {
-                    txt = txt.split('{{' + k + '}}').join(String(vars[k]));
+                    txt = txt.split('{' + '{' + k + '}' + '}').join(String(vars[k]));
                 });
             }
             return txt;
@@ -513,12 +512,20 @@ HTML_USER_DASHBOARD = r"""
         setInterval(updateClock, 1000);
         updateClock();
 
+        function onBootstrapReady(fn) {
+            if (typeof bootstrap !== 'undefined') {
+                fn();
+            } else if (typeof window.__echoOnVendorReady === 'function') {
+                window.__echoOnVendorReady(fn);
+            }
+        }
+
         // Persistance de l'onglet actif
         document.addEventListener("DOMContentLoaded", function() {
             const savedTab = localStorage.getItem("echo_user_active_tab");
             if (savedTab) {
                 const tabTrigger = document.querySelector(`button[data-bs-target="${savedTab}"]`);
-                if (tabTrigger) new bootstrap.Tab(tabTrigger).show();
+                if (tabTrigger) onBootstrapReady(function() { new bootstrap.Tab(tabTrigger).show(); });
             }
             document.querySelectorAll('#userTabs button[data-bs-toggle="pill"]').forEach(btn => {
                 btn.addEventListener('shown.bs.tab', e => {

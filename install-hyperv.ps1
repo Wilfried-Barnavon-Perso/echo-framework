@@ -3,7 +3,7 @@
 # ==============================================================================
 # SCRIPT DE DÉPLOIEMENT : ARCHITECTURE "ECHO V6 INFRASTRUCTURE"
 # ==============================================================================
-# VERSION : 6.37.0.1
+# VERSION : 6.59.3.1
 # DATE    : 2026-12-07
 # AUTHOR         : Wilfried BARNAVON
 # ==============================================================================
@@ -31,11 +31,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.59.3.1: Removed duplicated cloud-init runsc install (centralized fail-closed in install-stack.sh) and enforced pipefail around install-stack.sh | tee.
+# 6.55.10.1: Added gVisor official APT repository and non-blocking runsc installation in cloud-init.
 # 6.37.0.1: Added configurable $KeyboardLayout/$VmLocale/$VmTimezone cloud-init variables and switched CLI prompts/logs to English.
 # 6.18.12.1: Bascule de l'IP statique VM ($STATIC_IP_CIDR) de 192.168.118.101/24 vers 192.168.118.100/24.
 # 6.18.11.1: Bascule de la branche par défaut de dev_v6 vers dev.
-# 6.6.27.1: Retrait du port 8000 (MCP Broker interne uniquement) de $DNAT_PORTS_TCP.
-# 6.6.26.1: Portage architecture réseau interne portable (vSwitch ECHO-Internal, ECHO-NAT, IP .101, DNAT optionnel désactivé) et idempotence VM.
 
 # --- CONFIGURATION RESEAU INTERNE & DNAT (HYPER-V) ---
 $SwitchName = "ECHO-Internal"
@@ -290,7 +290,7 @@ function Show-EchoAccessSummary {
 }
 
 # --- 1. INITIALISATION & VERSIONING ---
-$SCRIPT_VERSION = "6.37.0.1"
+$SCRIPT_VERSION = "6.59.3.1"
 $ScriptDir = $PSScriptRoot
 Set-Location -Path $ScriptDir
 $VersionFile = "$ScriptDir\VERSION"
@@ -455,6 +455,9 @@ autoinstall:
       - git
       - jq
       - chrony
+      - apt-transport-https
+      - ca-certificates
+      - gnupg
       - docker.io
       - docker-compose-v2
       - docker-buildx
@@ -491,7 +494,7 @@ $WriteFilesBlock
       - "/opt/ECHO/source/00-echo-scripts/echo-sync.sh --local-only"
 
       # 7. Lancement Installation de la Stack avec journalisation temps réel
-      - "bash /opt/ECHO/echo-scripts/install-stack.sh 2>&1 | tee /opt/ECHO/install.log"
+      - "bash -o pipefail -c 'bash /opt/ECHO/echo-scripts/install-stack.sh 2>&1 | tee /opt/ECHO/install.log'"
 "@
 
 # --- 7. CREATION DISQUES & VM (HYPER-V) ---

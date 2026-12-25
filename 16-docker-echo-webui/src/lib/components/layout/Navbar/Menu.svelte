@@ -39,6 +39,8 @@
 	import Messages from '$lib/components/chat/Messages.svelte';
 	import Download from '$lib/components/icons/Download.svelte';
 	import EditPencilIcon from '$lib/components/layout/Sidebar/icons/EditPencil.svelte';
+	import Hashtag from '$lib/components/icons/Hashtag.svelte';
+	import { copyChatId, isPersistableChatId } from '$lib/utils/echo/chatId';
 
 	const i18n = getContext('i18n');
 
@@ -607,6 +609,21 @@
 						<Tags chatId={chat.id} />
 					</div>
 				{/if}
+			{/if}
+
+			{#if !$temporaryChatEnabled && isPersistableChatId(chat?.id)}
+				<hr class="border-gray-50/30 dark:border-gray-800/30 mx-1 my-0.5" />
+
+				<button
+					draggable="false"
+					class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] cursor-pointer select-none hover:bg-gray-50/40 dark:hover:bg-gray-800/40"
+					on:click={() => {
+						void copyChatId(chat.id, (k, o) => $i18n.t(k, o));
+					}}
+				>
+					<Hashtag className="size-3.5 shrink-0" strokeWidth="1.5" />
+					<div class="flex items-center">{$i18n.t('echo.chat_menu.copy_id')}</div>
+				</button>
 			{/if}
 		</DropdownMenu>
 	</div>

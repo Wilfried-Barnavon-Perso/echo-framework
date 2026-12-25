@@ -1,11 +1,25 @@
 ---
 domain_id: codex_management
-version: 6.46.2.1
-updated_at: 2026-12-14
+version: 6.55.3.1
+updated_at: 2026-12-21
 name: Gestionnaire Documentaire & Versionnement Git (ECHO Codex)
 description: Création, édition directe ou assistée, gestion d'arborescence (dossiers, déplacement/renommage), transferts inter-workspaces sécurisés, suppression contrôlée, lecture paginée/historique, recherche récursive/temporelle et versionnement Git sur main, plans, generated et sandbox.
-tools: [create_codex, edit_codex, create_codex_directory, move_codex, transfer_codex, delete_codex, read_codex, restore_codex, search_codex, summarize_codex, list_codex, list_other_chats_ids, history_codex, open_codex_ui]
+tools: [create_codex, edit_codex, create_codex_directory, move_codex, transfer_codex, delete_codex, read_codex, restore_codex, search_codex, summarize_codex, list_codex, history_codex, open_codex_ui]
 keywords: [codex, codex_main, document, file, fichier, git, commit, version, diff, workspace, plans, generated, sandbox, multi_chat, target_chat_id, source_chat_id, read_only, urn, binary, is_binary, binary_content_omitted, pagination, has_more, next_start_line, folder, directory, dossier, repertoire, mkdir, sous_dossier, rename, move, copy, promote, restore, history, search, list, transfer, delete, renommer, deplacer, copier, promouvoir, recursive, overwrite, files, browserviews, skipped_entries, concurrent_modification_conflict, file_too_large_for_assisted_edit, output_truncated_max_tokens, truncated_lines]
+quickstarts:
+  create_codex: create_codex(filename, content, workspace='main'|'sandbox', ...) — crée un fichier Codex.
+  edit_codex: edit_codex(filename, new_content=None, instructions=None, workspace='main'|'sandbox', ...) — édite un fichier (direct ou assisté).
+  create_codex_directory: create_codex_directory(path, workspace='main'|'sandbox') — crée une arborescence de dossiers.
+  move_codex: move_codex(source_path, destination_path, workspace='main'|'sandbox', overwrite=False, ...) — déplace ou renomme intra-workspace.
+  transfer_codex: transfer_codex(source_path, source_workspace, destination_workspace, mode='copy'|'move', ...) — copie ou déplace inter-workspaces/chats.
+  delete_codex: delete_codex(filename, workspace='main'|'sandbox', recursive=False) — supprime un fichier ou dossier.
+  read_codex: read_codex(filename, start_line=None, end_line=None, commit_hash=None, workspace='main', target_chat_id=None) — lit un fichier paginé.
+  restore_codex: restore_codex(filename, commit_hash, workspace='main') — restaure une révision Git antérieure.
+  search_codex: search_codex(query, target_paths=None, is_regex=False, trace_history=False, workspace='main') — recherche texte/regex ou historique Git.
+  summarize_codex: summarize_codex(filename, workspace='main') — synthétise un fichier volumineux via MODEL_APOLLO.
+  list_codex: list_codex(workspace='main', path='', recursive=False, target_chat_id=None) — liste fichiers et dossiers.
+  history_codex: history_codex(filename=None, limit=20, workspace='main') — affiche l'historique des commits Git.
+  open_codex_ui: open_codex_ui(filename, commit_hash=None, workspace='main', target_chat_id=None) — ouvre l'onglet HUD Codex.
 ---
 
 # MANUEL OPÉRATIONNEL : ECHO CODEX (`codex_management`)
@@ -14,9 +28,9 @@ keywords: [codex, codex_main, document, file, fichier, git, commit, version, dif
 Le Codex ECHO gère des fichiers texte, code et médias répartis en 4 espaces de travail et synchronisés avec le Registre Unifié :
 - **Séparation des Espaces (`workspace: Literal["main", "plans", "generated", "sandbox"] = "main"`)** :
   - `"main"` (Défaut, versionné Git, indexé dans le Registre Unifié, écriture ouverte, `resource_type="codex"`) : Espace principal de la session pour les documents, architectures et livrables destinés à L'Utilisateur.
-  - `"plans"` (Versionné Git, indexé dans le Registre Unifié, **lecture seule directe**, `resource_type="plan"`) : Espace dédié aux plans stratégiques (`{plan_id}_{slug}.md`) et listes de tâches (`tasks_{plan_id}_{slug}.md`). L'écriture et la suppression passent exclusivement par `build_plan`, `update_plan`, `manage_tasks`, `process_plan`, `close_plan` et `delete_plan` (`create_codex`/`edit_codex` renvoient `workspace_read_only` sur `plans`/`generated`, tandis que `delete_codex`, `create_codex_directory` et `move_codex` contraignent strictement `workspace` à `Literal["main", "sandbox"]`).
+  - `"plans"` (Versionné Git, indexé dans le Registre Unifié, **lecture seule directe**, `resource_type="plan"`) : Espace dédié aux plans stratégiques (`{plan_id}_{slug}.md`) et listes de tâches (`tasks_{plan_id}_{slug}.md`). L'écriture et la suppression passent exclusivement par `manage_plan` et `manage_tasks` (`create_codex`/`edit_codex` renvoient `workspace_read_only` sur `plans`/`generated`, tandis que `delete_codex`, `create_codex_directory` et `move_codex` contraignent strictement `workspace` à `Literal["main", "sandbox"]`).
   - `"generated"` (Versionné Git, indexé dans le Registre Unifié, **lecture seule directe**, `resource_type="generated"`) : Espace dédié aux médias générés (images `<nom_court>.png` versionnées par essai et retouche via `generate_image`).
-  - `"sandbox"` (Non versionné, non indexé dans le Registre Unifié, monté `rw` en exécution, écriture ouverte) : Espace de travail technique isolé utilisé pour écrire et exécuter les scripts `.py`, `.js` et `.sh` via `code_executor`. Sous un Sous-Agent (`sub_sid`), la création (`create_codex`, `create_codex_directory`, destination `transfer_codex`) est isolée sous `sandbox/<sub_sid>/`, tandis que `read_codex`, `edit_codex`, `summarize_codex` et `delete_codex` résolvent prioritairement `sandbox/<sub_sid>/<fichier>` puis se replient sur un fichier existant à la racine `sandbox/<fichier>` (et le Sous-Agent PEUT lire directement les fichiers d'un pair via `read_codex(filename="<peer_sid>/<fichier>", workspace="sandbox")` ou `list_codex(workspace="sandbox", path="<peer_sid>")`).
+  - `"sandbox"` (Non versionné, non indexé dans le Registre Unifié, monté `rw` en exécution, écriture ouverte) : Espace de travail technique isolé utilisé pour écrire et exécuter les scripts `.py`, `.js` et `.sh` via `manage_sandbox`. Sous un Sous-Agent (`sub_sid`), la création (`create_codex`, `create_codex_directory`, destination `transfer_codex`) est isolée sous `sandbox/<sub_sid>/`, tandis que `read_codex`, `edit_codex`, `summarize_codex` et `delete_codex` résolvent prioritairement `sandbox/<sub_sid>/<fichier>` puis se replient sur un fichier existant à la racine `sandbox/<fichier>` (et le Sous-Agent PEUT lire directement les fichiers d'un pair via `read_codex(filename="<peer_sid>/<fichier>", workspace="sandbox")` ou `list_codex(workspace="sandbox", path="<peer_sid>")`). Pour un membre de Phalange ou Cohorte (`group_id` en `phx_*`), les chemins `<group_id>/...` sont routés automatiquement sans préfixation `sub_sid` en lecture comme en écriture (`notes/<sub_sid>.md`, `shared/`), tandis que l'écriture/suppression dans tout autre dossier `phx_*` est bloquée, et l'écriture/suppression/création de dossier/transfert d'un Sous-Agent dans le dossier privé `<peer_sid>/` d'un pair connu est bloquée (`error_code="invalid_path"`).
   - `"files"` : Source de session externe en lecture seule (fichiers téléversés), utilisable en copie vers `"main"` ou `"sandbox"` via `transfer_codex` (copie du fichier régulier cible). Les espaces `"plans"` et `"browserviews"` ne peuvent être ni copiés ni déplacés via `transfer_codex`.
 - **Sécurité d'Arborescence** : La profondeur maximale de chemin est bornée à **`16 segments max`**. Les chemins ciblant `.git`, `.tmp` (également réservé dans `sandbox`), les traversées `..`, les octets nuls et tous les liens symboliques (symlinks interdits dans les 4 espaces Codex) sont **ABSOLUMENT INTERDITS**.
 - **Navigation Transverse Multi-Chat (Lecture Seule)** :
@@ -41,7 +55,7 @@ Le Codex ECHO gère des fichiers texte, code et médias répartis en 4 espaces d
   1. **Mode Remplacement Direct (`new_content="..."`, `instructions=None`)** : Remplace immédiatement l'intégralité du fichier par `new_content` et crée un commit Git sur `main` (latence nulle). À utiliser pour les fichiers courts ou entièrement régénérés.
   2. **Mode Édition Assistée (`instructions="...", new_content=None`)** : Délègue la modification chirurgicale du fichier existant à un Sous-Agent éditeur (piloté par la Vanne d'**`ECHO - Éditeur Codex`**, qui attend un **modèle nu** sans suffixe `:level` et s'exécute au niveau nominal `high` sous `MODEL_APOLLO` par défaut) qui applique les `instructions` sur le document complet et commite le résultat. À utiliser pour modifier une section précise d'un long fichier sans réécrire tout le contenu :
      - Ne jamais altérer les jetons de masquage Base64 (rejet sans modification avec `error_code="corrupted_base64_placeholder"`), et relire le fichier avant réessai en cas de `error_code="concurrent_modification_conflict"`.
-     - Au-delà de `131 072` caractères (`128 Ko` hors Base64), `edit_codex(instructions=...)` refuse en pré-vol (`error_code="file_too_large_for_assisted_edit"`) : Le Modèle DOIT alors éditer le fichier par script Python via `code_executor` dans `workspace="sandbox"` (après copie via `transfer_codex` si nécessaire) puis promouvoir le résultat via `transfer_codex`.
+     - Au-delà de `131 072` caractères (`128 Ko` hors Base64), `edit_codex(instructions=...)` refuse en pré-vol (`error_code="file_too_large_for_assisted_edit"`) : Le Modèle DOIT alors éditer le fichier par script Python via `manage_sandbox` dans `workspace="sandbox"` (après copie via `transfer_codex` si nécessaire) puis promouvoir le résultat via `transfer_codex`.
      - Toute sortie tronquée (`finishReason="MAX_TOKENS"`, `error_code="output_truncated_max_tokens"`) est rejetée sans modifier le fichier Git.
 - **Restriction Binaire** : L'édition assistée par instructions est formellement refusée sur les fichiers binaires (`error_code="binary_edit_not_supported"`).
 
@@ -64,7 +78,7 @@ Le Codex ECHO gère des fichiers texte, code et médias répartis en 4 espaces d
   - **`mode="copy"` en local** : inter-workspaces uniquement (`source_workspace != destination_workspace`, incluant `generated` et `files` vers `main` ou `sandbox`). Un appel local avec `source_workspace == destination_workspace` est refusé (`error_code="intra_workspace_forbidden"` -> Le Modèle DOIT utiliser `move_codex`).
   - **`mode="copy"` en inter-chat (`source_chat_id="<chat_id>"`)** : lecture seule stricte sur la conversation source, copie autorisée depuis `main`, `generated`, `sandbox` ou `files` vers `main` ou `sandbox` du chat courant (y compris `main -> main` et `sandbox -> sandbox`). Tout `source_chat_id` invalide ou interdit (y compris en Canal) est rejeté avec `error_code="invalid_or_forbidden_chat"`.
   - **Invariants & Quotas** :
-    - L'usage de `transfer_codex` vers `main` comme SAS de transit temporaire entre sous-agents est **ABSOLUMENT INTERDIT** (un Sous-Agent DOIT lire les productions d'un pair directement dans `workspace="sandbox"` via `<peer_sid>/<fichier>`).
+    - L'usage de `transfer_codex` vers `main` comme SAS de transit temporaire entre sous-agents est **ABSOLUMENT INTERDIT** (un Sous-Agent DOIT lire les productions d'un pair directement dans `workspace="sandbox"` via `<peer_sid>/<fichier>`, ou partager les livrables de son groupe via `<group_id>/...` pour un `phx_*`, l'écriture/suppression dans un autre `phx_*` étant bloquée).
     - Filtre automatiquement les entrées exclues (`.git`, `.venv`, `venv`, `node_modules`, `__pycache__`, `.tmp` et fichiers cachés `.*`) qui sont restituées dans `skipped_entries`.
     - Quotas de destination `main` : maximum `200` fichiers, `25 Mo` par fichier et `100 Mo` cumulés (`error_code="quota_exceeded"` en cas de dépassement).
     - Quotas de destination `sandbox` : maximum `500` fichiers, `512 Mo` par fichier et `1 Go` cumulés (`error_code="quota_exceeded"` en cas de dépassement).
@@ -76,15 +90,15 @@ Le Codex ECHO gère des fichiers texte, code et médias répartis en 4 espaces d
 - Si `target_chat_id` est spécifié (`target_chat_id != current_chat_id`), l'onglet bascule sur la conversation distante en lecture seule.
 - Si `commit_hash` est fourni, l'onglet charge l'état historique exact du fichier à cette révision Git.
 - **RÈGLE DE PARCIMONIE** : Le Modèle DOIT appeler `open_codex_ui` **UNIQUEMENT** si L'Utilisateur en a fait la demande expresse, ou si une relecture visuelle immédiate par L'Utilisateur d'un livrable créé ou modifié est indispensable. Il est ABSOLUMENT INTERDIT d'appeler cet outil depuis un Sous-Agent headless.
-- **NATURE DE L'OUTIL** : `open_codex_ui` assure l'affichage dans l'onglet natif `Codex & Fichiers` (éditeur de code, visionneuse hexadécimale et prévisualisation documentaire Markdown, HTML statique, SVG, images). Pour déployer et exécuter une interface applicative interactive communicante, Le Modèle DOIT utiliser `code_executor` avec `echo_monitor` (voir guide `code_and_files`).
+- **NATURE DE L'OUTIL** : `open_codex_ui` assure l'affichage dans l'onglet natif `Codex & Fichiers` (éditeur de code, visionneuse hexadécimale et prévisualisation documentaire Markdown, HTML statique, SVG, images). Pour déployer et exécuter une interface applicative interactive communicante, Le Modèle DOIT utiliser `manage_sandbox` avec `echo_monitor` (voir guide `code_and_files`).
 
 ---
 
 ## 3. LECTURE, RECHERCHE, MULTI-CHAT & VOYAGE TEMPOREL GIT
 
 ### 3.1 Lecture, Synthèse et Inventaire Multi-Chat
-- **`list_other_chats_ids()` vs `list_ui_chats`** :
-  - `list_other_chats_ids()` inventorie uniquement les autres conversations de L'Utilisateur **possédant déjà des fichiers dans un espace Codex** (`main`, `plans`, `generated`, `sandbox`), en retournant `chat_id`, titre et compteurs de fichiers (conversation courante exclue) — à utiliser en amont de `list_codex(target_chat_id=...)`, `read_codex(target_chat_id=...)` et `transfer_codex(..., source_chat_id=...)`.
+- **`list_other_chats_ids()` (`generalist` / `ui_conversations`) vs `list_ui_chats`** :
+  - `list_other_chats_ids()` (exposé dans le pack `generalist` / domaine `ui_conversations`) inventorie uniquement les autres conversations de L'Utilisateur **possédant déjà des fichiers dans un espace Codex** (`main`, `plans`, `generated`, `sandbox`), en retournant `chat_id`, titre et compteurs de fichiers (conversation courante exclue) — à utiliser en amont de `list_codex(target_chat_id=...)`, `read_codex(target_chat_id=...)` et `transfer_codex(..., source_chat_id=...)`.
   - Pour rechercher n'importe quelle conversation par titre, contenu, dossier, étiquette ou état d'exécution, Le Modèle DOIT utiliser `list_ui_chats` (`ui_conversations`).
 - `list_codex(workspace="main", path="", recursive=False, target_chat_id=None)` :
   - **Local (`target_chat_id=None`)** ou **Chat distant (`target_chat_id="..."`, lecture seule)** : explore la racine ou un sous-dossier `path` avec option `recursive=True`. Chaque appel est plafonné à `200` entrées (indicateur `truncated` dans la sortie structurée).
@@ -92,10 +106,10 @@ Le Codex ECHO gère des fichiers texte, code et médias répartis en 4 espaces d
   - Lit le contenu d'un fichier du workspace local ou d'un chat distant (`target_chat_id`).
   - Si `commit_hash` est fourni, lit l'état exact du fichier à ce commit sans impacter HEAD.
   - **Pagination Bornée Unifiée (`HEAD` & `commit_hash`)** : Chaque appel retourne au plus `800` lignes et `46 080` octets (~45 Ko) via `start_line` et `end_line`. Le retour inclut `total_lines`, `has_more`, `next_start_line` (et retourne un statut `"warning"` si `start_line > total_lines`). Si une ligne unique dépasse à elle seule `46 080` octets (ex. ligne minifiée ou Base64), elle est tronquée proprement en UTF-8 Head+Tail (`truncated_lines` dans `status`) tout en avançant `next_start_line` à la ligne suivante.
-  - **Traitement des Fichiers Binaires** : Interception automatique de tout fichier non textuel (images, audio/vidéo, PDF compilés, archives, exécutables, bases SQLite). Le contenu brut est omis (`status="warning"`, `error_code="binary_content_omitted"`) avec restitution des métadonnées (`mime`, `size_bytes`). Le Modèle **DOIT** s'abstenir de lire un binaire sous forme textuelle, et **DOIT** mobiliser `semantic_probe`, `read_multimedia_file` ou `show_image_to_user` pour les médias, ou un script Python via `code_executor` / `open_codex_ui` pour tout autre fichier binaire.
+  - **Traitement des Fichiers Binaires** : Interception automatique de tout fichier non textuel (images, audio/vidéo, PDF compilés, archives, exécutables, bases SQLite). Le contenu brut est omis (`status="warning"`, `error_code="binary_content_omitted"`) avec restitution des métadonnées (`mime`, `size_bytes`). Le Modèle **DOIT** s'abstenir de lire un binaire sous forme textuelle, et **DOIT** mobiliser `consult_multimedia_file` ou `show_image_to_user` pour les médias, ou un script Python via `manage_sandbox` / `open_codex_ui` pour tout autre fichier binaire.
 - `summarize_codex(filename, workspace="main")` :
   - Génère un résumé technique structuré d'un fichier volumineux via `MODEL_APOLLO` pour économiser le contexte du Modèle principal (résout prioritairement `<sub_sid>/` en sandbox sous-agent).
-  - **Restriction Binaire** : La synthèse textuelle est non applicable aux fichiers binaires (`error_code="binary_summary_not_supported"`). Le Modèle DOIT utiliser `read_multimedia_file` (si image/audio/vidéo) ou un script dédié via `code_executor`.
+  - **Restriction Binaire** : La synthèse textuelle est non applicable aux fichiers binaires (`error_code="binary_summary_not_supported"`). Le Modèle DOIT utiliser `consult_multimedia_file` (si image/audio/vidéo) ou un script dédié via `manage_sandbox`.
 
 ### 3.2 Recherche Spatiale / Temporelle & Restauration
 - `search_codex(query, target_paths=None, is_regex=False, commit_hash=None, trace_history=False, history_depth=50, workspace="main")` :

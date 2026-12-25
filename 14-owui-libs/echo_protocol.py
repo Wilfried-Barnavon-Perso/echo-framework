@@ -3,22 +3,22 @@
 """
 title: ECHO Protocol Adapter
 author: Wilfried BARNAVON
-version: 6.45.3.1
+version: 6.65.3.1
 description: Couche de traduction parametres ECHO -> format API Gemini. Deux backends : AI Studio (cle API) et Code Assist v1internal (OAuth2). Fonctions pures -- aucun appel reseau, aucun etat. Point de modification unique pour adapter les requetes CA.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.65.3.1: Simplification KISS de ChannelSentinelOutput (reason optionnel) et ChannelPartnerWhisperOutput (rationale/proposed_public_message optionnels).
+# 6.64.0.2: Suppression de l'import inutilisé get_generation_config.
+# 6.50.4.1: Suppression du champ short_name de VisualCriticOutput (radical désormais imposé par filename_no_ext).
 # 6.45.3.1: Suppression du schéma obsolète RagDistillOutput.
 # 6.43.14.1: Remontée top-level de ECHO_MODELS_REGISTRY.
-# 6.29.1.1: Ajout des modèles Pydantic contraints ChannelSentinelOutput et ChannelPartnerWhisperOutput pour les Canaux ECHO.
-# 6.19.0.1: Remplacement de SupervisorCriticOutput/WorkerFeedbackItem par le modèle Pydantic HandoffSpec (acquis, ressources, mission).
-# 6.7.4.1: Alignement du modèle de repli de get_ca_model_id sur gemini-3.5-flash-lite.
 
 import copy
 from typing import Any, Dict, List, Literal, Optional, Type, Union
 from pydantic import BaseModel, Field
 
-from echo_constants import ECHO_MODELS_REGISTRY, get_generation_config
+from echo_constants import ECHO_MODELS_REGISTRY
 
 # Champs de generationConfig exclus du payload Code Assist v1internal.
 # Seul endroit a modifier si un champ doit etre exclu.
@@ -77,7 +77,6 @@ class HandoffSpec(BaseModel):
 class VisualCriticOutput(BaseModel):
     verdict: Literal["APPROVED", "REJECTED"] = Field(description="Verdict de conformité visuelle.")
     score: int = Field(description="Score esthétique et technique de 0 à 100.")
-    short_name: str = Field(default="", description="Nom synthétique du sujet visuel.")
     analysis: str = Field(description="Analyse critique détaillée.")
     defects: List[str] = Field(default_factory=list, description="Défauts visuels ou anomalies identifiés.")
     correction_prompt: str = Field(default="", description="Prompt de correction à appliquer.")
@@ -243,8 +242,7 @@ def build_ca_generation_config(raw_gen_conf: dict) -> dict:
     Transformations :
       1. Normalisation responseSchema et responseMimeType via normalize_generation_config.
       2. Exclusion des champs CA_EXCLUDED_GEN_CONF_FIELDS (actuellement vide).
-      3. Cap maxOutputTokens a MAX_TOKENS_DEFAULT (65535 universel, decision D1).
-         Corrige le 400 de production : 65536 > 65535 sur Gemini 3.1 Pro/Lite CA.
+      3. Cap maxOutputTokens a MAX_TOKENS_DEFAULT (65536 universel).
 
     thinkingConfig : passe integralement.
       includeThoughts=True est pose par echo_orchestrator pour rendre les pensees visibles
@@ -266,21 +264,21 @@ def build_ca_generation_config(raw_gen_conf: dict) -> dict:
     # 2. Exclusion des champs redondants / incompatibles
     gen = {k: v for k, v in normalized.items() if k not in CA_EXCLUDED_GEN_CONF_FIELDS}
 
-    # 3. Cap universel maxOutputTokens (meme valeur AI Studio et CA -- decision D1)
+    # 3. Cap universel maxOutputTokens (65536)
     if "maxOutputTokens" in gen:
-        gen["maxOutputTokens"] = min(gen["maxOutputTokens"], get_generation_config("MODEL_APOLLO").get("maxOutputTokens", 65535))
+        gen["maxOutputTokens"] = min(gen["maxOutputTokens"], 65536)
 
     return gen
 
 
 class ChannelSentinelOutput(BaseModel):
-    """Sortie structurée de la sentinelle MODEL_ZEPHYR pour Écho #0 en canal."""
+    """Sortie structurée binaire de la sentinelle Écho #0 en canal."""
     speak: bool = Field(..., description="True uniquement si Écho #0 doit intervenir publiquement.")
-    reason: str = Field(..., description="Justification brève de la décision d'intervention ou de silence.")
+    reason: str = Field(default="", description="Justification optionnelle de la décision.")
 
 
 class ChannelPartnerWhisperOutput(BaseModel):
     """Sortie structurée d'évaluation privée pour une Partenaire Écho #k."""
-    should_whisper: bool = Field(..., description="True uniquement si une alerte ou proposition à forte valeur ajoutée doit être chuchotée à l'utilisateur.")
-    rationale: str = Field(..., description="Explication privée concise (1-2 phrases) destinée au propriétaire de la Partenaire.")
-    proposed_public_message: str = Field(..., description="Message public concis prêt à être publié au nom du propriétaire si validé.")
+    should_whisper: bool = Field(..., description="True uniquement si une opportunité à forte valeur ajoutée justifie une proposition privée.")
+    rationale: str = Field(default="", description="Explication privée concise (1-2 phrases) destinée au propriétaire de la Partenaire.")
+    proposed_public_message: str = Field(default="", description="Ébauche optionnelle (remplacée en production par le tour outillé Étape 2).")

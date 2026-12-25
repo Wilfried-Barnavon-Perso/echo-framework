@@ -34,7 +34,7 @@
 	import AdjustmentsHorizontal from '../icons/AdjustmentsHorizontal.svelte';
 	import ChevronLeft from '../icons/ChevronLeft.svelte';
 	import Keyboard from '../icons/Keyboard.svelte';
-	import LockClosed from '../icons/LockClosed.svelte';
+	import AiChip from '$lib/components/icons/AiChip.svelte';
 
 	const i18n: Writable<any> = getContext('i18n');
 
@@ -117,10 +117,10 @@
 		interface: $i18n.t('Basics'),
 		notifications: $i18n.t('Basics'),
 		shortcuts: $i18n.t('Basics'),
+		llm_auth: $i18n.t('Preferences'),
 		audio: $i18n.t('Preferences'),
 		data_controls: $i18n.t('Data'),
 		account: $i18n.t('Profile'),
-		llm_auth: $i18n.t('Profile'),
 		about: $i18n.t('Profile')
 	};
 	// $i18n.t('Experience');
@@ -160,6 +160,12 @@
 			searchPrefixes: ['settings.personal.shortcuts.']
 		},
 		{
+			id: 'llm_auth',
+			titleKey: 'echo.llm_auth.title',
+			title: $i18n.t('echo.llm_auth.title'),
+			searchPrefixes: ['echo.llm_auth.', 'echo.engines.', 'echo.pantheon.']
+		},
+		{
 			id: 'audio',
 			titleKey: 'settings.personal.audio.title',
 			title: $i18n.t('settings.personal.audio.title'),
@@ -176,12 +182,6 @@
 			titleKey: 'settings.personal.account.title',
 			title: $i18n.t('settings.personal.account.title'),
 			searchPrefixes: ['settings.personal.account.']
-		},
-		{
-			id: 'llm_auth',
-			titleKey: 'echo.llm_auth.title',
-			title: $i18n.t('echo.llm_auth.title'),
-			searchPrefixes: ['echo.llm_auth.']
 		},
 		{
 			id: 'about',
@@ -497,7 +497,7 @@
 									selectTab('llm_auth');
 								}}
 							>
-								<LockClosed className="size-3.5" strokeWidth="2" />
+								<AiChip className="size-3.5" strokeWidth="1.8" />
 								<span>{$i18n.t('echo.llm_auth.title')}</span>
 							</button>
 						{:else if tabId === 'about'}

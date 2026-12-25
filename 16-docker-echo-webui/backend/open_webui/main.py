@@ -528,6 +528,16 @@ async def lifespan(app: FastAPI):
 
     await close_session()
 
+    try:
+        from open_webui.echo.runtime import ensure_echo_sys_path
+
+        ensure_echo_sys_path()
+        from echo_eval_bridge import shutdown_eval_bridge_sessions  # type: ignore
+
+        await shutdown_eval_bridge_sessions()
+    except Exception as exc:
+        log.warning("Failed to shutdown eval bridge sessions cleanly: %s", exc)
+
     if hasattr(app.state, 'redis_task_command_listener'):
         app.state.redis_task_command_listener.cancel()
 
@@ -868,6 +878,11 @@ from open_webui.echo.routers import (
     channels_echo as echo_channels_router,
     i18n as echo_i18n_router,
     desktop as echo_desktop_router,
+    assets as echo_assets_router,
+    models_admin as echo_models_admin_router,
+    telemetry as echo_telemetry_router,
+    pricing as echo_pricing_router,
+    side_chat as echo_side_chat_router,
 )
 app.include_router(echo_skills_router.router, prefix='/echo/v1/skills', tags=['echo-skills'])
 app.include_router(echo_skills_router.router, prefix='/api/v1/skills', tags=['skills'])
@@ -883,6 +898,11 @@ app.include_router(echo_terminals_router.router, prefix='/echo/v1/terminals', ta
 app.include_router(echo_channels_router.router, prefix='/echo/v1/channels', tags=['echo-channels'])
 app.include_router(echo_i18n_router.router, prefix='/echo/v1/i18n', tags=['echo-i18n'])
 app.include_router(echo_desktop_router.router, prefix='/echo/v1/desktop', tags=['echo-desktop'])
+app.include_router(echo_assets_router.router, prefix='/echo/v1/assets', tags=['echo-assets'])
+app.include_router(echo_models_admin_router.router, prefix='/echo/v1/admin/models', tags=['echo-admin-models'])
+app.include_router(echo_telemetry_router.router, prefix='/echo/v1/admin/telemetry', tags=['echo-admin-telemetry'])
+app.include_router(echo_pricing_router.router, prefix='/echo/v1/pricing', tags=['echo-pricing'])
+app.include_router(echo_side_chat_router.router, prefix='/echo/v1/side-chat', tags=['echo-side-chat'])
 # app.include_router(memories.router, prefix='/api/v1/memories', tags=['memories'])
 app.include_router(folders.router, prefix='/api/v1/folders', tags=['folders'])
 app.include_router(groups.router, prefix='/api/v1/groups', tags=['groups'])

@@ -1,5 +1,6 @@
 // Copyright (c) 2025-2026 Wilfried BARNAVON
 // SPDX-License-Identifier: Apache-2.0
+// version: 6.62.6.1
 import { get, writable } from 'svelte/store';
 import { toast } from 'svelte-sonner';
 import i18n from '$lib/i18n';
@@ -36,6 +37,8 @@ import {
 	type EchoDesktopDevice,
 	type EchoDesktopMode
 } from '$lib/apis/echo/desktop';
+import { getLlmAuthStatus, type LlmAuthStatusResponse } from '$lib/apis/echo/llm_auth';
+import { getEchoPricingRates, type EchoPricingRatesResponse } from '$lib/apis/echo/telemetry';
 import { isSavedChatId } from '$lib/utils/chatId';
 
 export type { EchoDesktopDevice, EchoDesktopMode };
@@ -96,6 +99,21 @@ export interface EchoContextGaugePayload {
 		rpd_usage?: number;
 		rpd_limit?: number;
 		reset_seconds?: number;
+		[key: string]: any;
+	};
+	engine_id?: string;
+	engine_label?: string;
+	quota_mode?: 'windows_5h_weekly' | 'usage_ledger' | 'unmetered' | string;
+	quota_payload?: {
+		mode?: string;
+		totals?: {
+			input_tokens?: number;
+			cached_tokens?: number;
+			output_tokens?: number;
+			estimated_cost_usd?: number;
+			requests_count?: number;
+		};
+		by_model?: Record<string, any>;
 		[key: string]: any;
 	};
 	[key: string]: any;
@@ -301,10 +319,210 @@ export const ECHO_COGNITIVE_MODELS: Record<
 	}
 };
 
+export interface EchoPantheonModelSpec {
+	key: string;
+	role: string;
+	label: string;
+	labelKey: string;
+	icon: string;
+	badgeClass: string;
+	conversationalPyramid: boolean;
+}
+
+export const ECHO_PANTHEON_MODELS: Record<string, EchoPantheonModelSpec> = {
+	MODEL_ZEPHYR: {
+		...ECHO_COGNITIVE_MODELS.MODEL_ZEPHYR,
+		role: 'chat',
+		conversationalPyramid: true
+	},
+	MODEL_APOLLO: {
+		...ECHO_COGNITIVE_MODELS.MODEL_APOLLO,
+		role: 'chat',
+		conversationalPyramid: true
+	},
+	MODEL_PROMETHEUS: {
+		...ECHO_COGNITIVE_MODELS.MODEL_PROMETHEUS,
+		role: 'chat',
+		conversationalPyramid: true
+	},
+	MODEL_ATHENA: {
+		...ECHO_COGNITIVE_MODELS.MODEL_ATHENA,
+		role: 'chat',
+		conversationalPyramid: true
+	},
+	MODEL_DIONYSOS: {
+		key: 'MODEL_DIONYSOS',
+		role: 'distill',
+		label: 'Dionysos',
+		labelKey: 'echo.cognition.model_dionysos',
+		icon: '⚗️',
+		badgeClass: 'bg-pink-500/15 text-pink-400 border-pink-500/30',
+		conversationalPyramid: false
+	},
+	MODEL_HERMES: {
+		key: 'MODEL_HERMES',
+		role: 'stt',
+		label: 'Hermes',
+		labelKey: 'echo.cognition.model_hermes',
+		icon: '🎙️',
+		badgeClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+		conversationalPyramid: false
+	},
+	MODEL_PEITHO: {
+		key: 'MODEL_PEITHO',
+		role: 'tts',
+		label: 'Peitho',
+		labelKey: 'echo.cognition.model_peitho',
+		icon: '🔊',
+		badgeClass: 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30',
+		conversationalPyramid: false
+	},
+	MODEL_HEPHAESTUS: {
+		key: 'MODEL_HEPHAESTUS',
+		role: 'image_gen',
+		label: 'Hephaestus',
+		labelKey: 'echo.cognition.model_hephaestus',
+		icon: '🎨',
+		badgeClass: 'bg-stone-500/15 text-stone-400 border-stone-500/30',
+		conversationalPyramid: false
+	}
+};
+
 export function getEchoModelBadge(modelKey?: string | null) {
 	if (!modelKey) return null;
-	return ECHO_COGNITIVE_MODELS[modelKey] ?? null;
+	const meta = get(echoLlmCatalog)?.logical_models?.find((m) => m.key === modelKey);
+	const base = ECHO_COGNITIVE_MODELS[modelKey] ?? ECHO_PANTHEON_MODELS[modelKey];
+	if (base) {
+		if (!meta?.label && !meta?.label_i18n && !meta?.icon && !meta?.role) {
+			return base;
+		}
+		return {
+			...base,
+			...(meta.label ? { label: meta.label } : {}),
+			...(meta.label_i18n ? { labelKey: meta.label_i18n } : {}),
+			...(meta.icon ? { icon: meta.icon } : {}),
+			...(meta.role ? { role: meta.role } : {})
+		};
+	}
+	return {
+		key: modelKey,
+		label: meta?.label || modelKey,
+		labelKey: meta?.label_i18n || '',
+		icon: meta?.icon || '🤖',
+		badgeClass: 'bg-gray-500/15 text-gray-500 border-gray-500/30',
+		...(meta?.role ? { role: meta.role } : {})
+	};
 }
+
+export const echoLlmCatalog = writable<LlmAuthStatusResponse | null>(null);
+export const echoLlmCatalogVersion = writable<number>(0);
+export const echoEffectiveBindings = writable<Record<string, any>>({});
+export const echoChatSealedEngines = writable<Record<string, string>>({});
+
+export const bumpEchoLlmCatalogVersion = (): void => {
+	echoLlmCatalogVersion.update((v) => v + 1);
+};
+
+export const echoPricingRates = writable<EchoPricingRatesResponse | null>(null);
+
+const PRICING_RATES_TTL_MS = 5 * 60 * 1000;
+let _pricingRatesPromise: Promise<EchoPricingRatesResponse | null> | null = null;
+let _pricingRatesLoadedAt = 0;
+
+export const invalidateEchoPricingRates = (): void => {
+	_pricingRatesLoadedAt = 0;
+};
+
+export const loadEchoPricingRates = async (
+	force = false
+): Promise<EchoPricingRatesResponse | null> => {
+	const current = get(echoPricingRates);
+	if (!force && current && Date.now() - _pricingRatesLoadedAt < PRICING_RATES_TTL_MS) {
+		return current;
+	}
+	if (_pricingRatesPromise) {
+		return _pricingRatesPromise;
+	}
+	const token = getEchoToken();
+	if (!token) {
+		return null;
+	}
+	_pricingRatesPromise = getEchoPricingRates(token)
+		.then((res) => {
+			echoPricingRates.set(res);
+			_pricingRatesLoadedAt = Date.now();
+			return res;
+		})
+		.catch(() => get(echoPricingRates))
+		.finally(() => {
+			_pricingRatesPromise = null;
+		});
+	return _pricingRatesPromise;
+};
+
+const LLM_CATALOG_TTL_MS = 15000;
+let _llmCatalogFetchedAt = 0;
+const _llmCatalogInFlight = new Map<string, Promise<LlmAuthStatusResponse | null>>();
+
+export const invalidateEchoLlmCatalog = (): void => {
+	_llmCatalogFetchedAt = 0;
+};
+
+export const refreshEchoLlmCatalog = async (opts?: {
+	chatId?: string;
+	force?: boolean;
+}): Promise<LlmAuthStatusResponse | null> => {
+	const rawChatId = opts?.chatId?.trim();
+	const cleanChatId = rawChatId && rawChatId !== '_new' ? rawChatId : undefined;
+	const force = Boolean(opts?.force);
+
+	if (!force && !cleanChatId) {
+		const current = get(echoLlmCatalog);
+		if (current && Date.now() - _llmCatalogFetchedAt < LLM_CATALOG_TTL_MS) {
+			return current;
+		}
+	}
+
+	const inflightKey = cleanChatId || '__global__';
+	const existing = _llmCatalogInFlight.get(inflightKey);
+	if (existing) {
+		return existing;
+	}
+
+	const token = getEchoToken();
+	if (!token) {
+		return null;
+	}
+
+	const req = (async (): Promise<LlmAuthStatusResponse | null> => {
+		try {
+			const res = await getLlmAuthStatus(token, force, cleanChatId);
+			echoLlmCatalog.set(res);
+			if (res?.effective_bindings) {
+				echoEffectiveBindings.set(res.effective_bindings);
+			}
+			echoLlmCatalogVersion.update((v) => v + 1);
+			if (!cleanChatId) {
+				_llmCatalogFetchedAt = Date.now();
+			}
+			if (cleanChatId && res?.sealed_chat_engine_id) {
+				const sealedEngineId = res.sealed_chat_engine_id;
+				echoChatSealedEngines.update((prev) => ({
+					...prev,
+					[cleanChatId]: sealedEngineId
+				}));
+			}
+			return res;
+		} catch {
+			return null;
+		} finally {
+			_llmCatalogInFlight.delete(inflightKey);
+		}
+	})();
+
+	_llmCatalogInFlight.set(inflightKey, req);
+	return req;
+};
 
 export type EchoTabKind =
 	| 'echo-cognition'
@@ -411,6 +629,80 @@ export const echoVaultTarget = writable<{ openSchema?: string; ts?: number } | n
 export const echoBrowserLiveFrames = writable<Record<string, any[]>>({});
 export const echoCanvasFrames = writable<Record<string, EchoCanvasFrame[]>>({});
 export const echoCanvasActiveFrame = writable<Record<string, string>>({});
+
+export interface EchoCloneHudState {
+	active: boolean;
+	chatId: string;
+	title: string;
+	progress: number;
+	step: string;
+}
+
+export const echoCloneHud = writable<EchoCloneHudState | null>(null);
+
+const ECHO_CLONE_HUD_TIMEOUT_MS = 25000;
+let echoCloneHudTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearEchoCloneHud(): void {
+	if (echoCloneHudTimer) {
+		clearTimeout(echoCloneHudTimer);
+		echoCloneHudTimer = null;
+	}
+	echoCloneHud.set(null);
+}
+
+function armEchoCloneHudTimeout(): void {
+	if (echoCloneHudTimer) {
+		clearTimeout(echoCloneHudTimer);
+	}
+	echoCloneHudTimer = setTimeout(() => {
+		clearEchoCloneHud();
+	}, ECHO_CLONE_HUD_TIMEOUT_MS);
+}
+
+function applyEchoCloneHudEvent(data: Record<string, any>): void {
+	const action = String(data?.action || '');
+	if (action === 'close') {
+		clearEchoCloneHud();
+		return;
+	}
+	const chatIdVal = String(data?.chat_id || '');
+	const clampPct = (val: unknown, fallback: number): number => {
+		const num = Number(val);
+		return Number.isFinite(num) ? Math.max(0, Math.min(100, Math.round(num))) : fallback;
+	};
+	if (action === 'mount') {
+		echoCloneHud.set({
+			active: true,
+			chatId: chatIdVal,
+			title: String(data?.title || ''),
+			progress: clampPct(data?.progress, 15),
+			step: String(data?.step || '')
+		});
+		armEchoCloneHudTimeout();
+		return;
+	}
+	if (action === 'update') {
+		echoCloneHud.update((prev) => {
+			if (!prev || !prev.active) {
+				return {
+					active: true,
+					chatId: chatIdVal,
+					title: String(data?.title || ''),
+					progress: clampPct(data?.progress, 0),
+					step: String(data?.step || '')
+				};
+			}
+			return {
+				...prev,
+				chatId: chatIdVal || prev.chatId,
+				progress: data?.progress !== undefined ? clampPct(data.progress, prev.progress) : prev.progress,
+				step: data?.step !== undefined ? String(data.step) : prev.step
+			};
+		});
+		armEchoCloneHudTimeout();
+	}
+}
 
 export const hydrateEchoCanvasFrames = (chatId: string, rawFrames: any[]): void => {
 	if (!chatId || !Array.isArray(rawFrames) || rawFrames.length === 0) return;
@@ -902,6 +1194,7 @@ const sendWmRpcOverWs = (payload: Record<string, any>): Promise<any> | null => {
 
 const closeWmSocket = () => {
 	clearWmReconnectTimer();
+	clearEchoCloneHud();
 	wmSocketAuthenticated = false;
 	registerEchoWmWsTransport(null);
 	rejectAllPendingWmRpcs('WM WebSocket closed');
@@ -1016,6 +1309,8 @@ const openWmSocket = () => {
 				if ((cid || data.kind === 'echo-vault') && data.kind) {
 					requestEchoTabOpen(cid, data.kind, data.payload);
 				}
+			} else if (data.type === 'echo_clone_hud') {
+				applyEchoCloneHudEvent(data);
 			} else if (data.type === 'echo_terminal_state') {
 				const cid = String(data.chat_id || wmGetActiveChatId() || '');
 				const term = data.terminal as EchoTerminalSessionInfo | undefined;
@@ -1319,6 +1614,8 @@ const openWmSocket = () => {
 export const stopEchoWmStream = (): void => {
 	wmActive = false;
 	wmReconnectAttempt = 0;
+	_llmCatalogFetchedAt = 0;
+	_llmCatalogInFlight.clear();
 	closeWmSocket();
 };
 
@@ -1880,7 +2177,6 @@ export const clearEchoChannelUnread = async (
 		);
 	}
 	const token = getEchoToken();
-	if (!token) return;
 	try {
 		await markEchoChannelRead(token, cid);
 	} catch (error) {
@@ -1894,7 +2190,7 @@ export const refreshEchoChannelState = async (
 ): Promise<EchoChannelState | null> => {
 	const cid = (channelId || '').trim();
 	const token = tokenOverride ?? getEchoToken();
-	if (!cid || !isSavedChatId(cid) || !token) return null;
+	if (!cid || !isSavedChatId(cid)) return null;
 	try {
 		const state = await getEchoChannelState(token, cid);
 		if (state && typeof state === 'object') {

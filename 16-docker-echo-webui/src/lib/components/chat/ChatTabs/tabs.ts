@@ -19,7 +19,8 @@ export type PanelTabKind =
 	| 'echo-vault'
 	| 'echo-canvas'
 	| 'echo-desktop'
-	| 'echo-sftp';
+	| 'echo-sftp'
+	| 'echo-side-chat';
 export type PanelTab = {
 	id: string;
 	kind: PanelTabKind;
@@ -27,6 +28,7 @@ export type PanelTab = {
 	initialPrompt?: string;
 	chatId?: string;
 	sideChatNumber?: number;
+	sideChatId?: string;
 	terminalId?: string;
 	terminalNumber?: number;
 	path?: string;

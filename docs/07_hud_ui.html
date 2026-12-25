@@ -262,17 +262,16 @@
 
       <h4>2. Routeurs Spécialisés &amp; Intégration SvelteKit (<code>16-docker-echo-webui</code>)</h4>
       <ul>
-        <li><strong><code>routers/cognition.py</code> (<code>v6.39.4.1</code>) :</strong> Snapshot lecture seule
-          <code>/{chat_id}/snapshot</code> (temps réel poussé par <code>echo_cognition_update</code> sur
+        <li><strong><code>routers/cognition.py</code> (<code>v6.51.3.2</code>) :</strong> Snapshot lecture seule
+          <code>/{chat_id}/snapshot</code> (sur <code>tool_calls</code>, temps réel poussé par <code>echo_cognition_update</code> sur
           <code>/echo/v1/wm/ws</code>), flux WebSocket binaire <code>/{chat_id}/browser-ws</code> (header 16 octets
           Big-Endian <code>!BBHHHHIH</code> + JPEG), clips <code>/clip</code>, rétention <code>/retain</code> et
           pilotage <code>/message</code> / <code>/control</code> (incluant <code>purge_now</code>).</li>
-        <li><strong><code>routers/llm_auth.py</code> (<code>v6.37.0.1</code>) &amp; <code>routers/chat_actions.py</code>
-            (<code>v6.45.2.1</code>) :</strong> Routeurs souverains dédiés respectivement à l'authentification des
-          fournisseurs LLM (<code>LlmAuth.svelte</code>), à la reprise distillée en nouveau chat
+        <li><strong><code>routers/llm_auth.py</code> (<code>v6.51.3.3</code>), <code>routers/models_admin.py</code> (<code>v6.51.3.2</code>) &amp; <code>routers/chat_actions.py</code>
+            (<code>v6.45.2.1</code>) :</strong> Routeurs souverains dédiés respectivement à l'authentification Schema-Driven et aux liaisons modèles (<code>LlmAuth.svelte</code>), à la configuration administrateur multi-moteurs sur <code>/echo/v1/admin/models</code> (<code>EchoAdminModels.svelte</code>), à la reprise distillée en nouveau chat
           (<code>ChatMenu.svelte</code>) et au fenêtrage serveur (<code>chat_windowing.py</code> :
           <code>GET /{chat_id}/window</code>, <code>POST /{chat_id}/messages/details</code>).</li>
-        <li><strong><code>routers/codex.py</code> (<code>v6.45.1.1</code>) :</strong> Opérations Git Dulwich déportées
+        <li><strong><code>routers/codex.py</code> (<code>v6.51.3.3</code>) :</strong> Opérations Git Dulwich déportées
           via <code>asyncio.to_thread</code> sous verrou <code>get_codex_lock</code>, édition CodeMirror 6
           (<code>EchoCodexEditor.svelte</code> + <code>codexLanguages.ts</code>), téléchargement avec support
           <code>?commit=</code>, MIME IANA + <code>X-Content-Type-Options: nosniff</code>, défense XSS
@@ -297,7 +296,7 @@
           <code>EchoDesktopModeSelector.svelte</code>, <code>EchoDesktopClipboardToggle.svelte</code>,
           <code>EchoDesktopWorkspace.svelte</code>). <code>routers/i18n.py</code> expose le catalogue public
           <code>GET /echo/v1/i18n/{lang}</code> adossé à <code>echo_i18n.py</code> (<code>v6.38.1.1</code>, 6 langues
-          et <code>2 696</code> clés). Les routeurs <code>routers/wm.py</code> (<code>v6.37.0.1</code>) et les pages
+          et <code>2 786</code> clés). Les routeurs <code>routers/wm.py</code> (<code>v6.51.3.1</code>) et les pages
           Workspace (<code>/workspace/vault</code>, <code>/workspace/desktop</code>, <code>/workspace/archived</code>)
           complètent l'intégration SvelteKit.</li>
         <li><strong><code>routers/embeds.py</code> &amp; <code>FullHeightIframe.svelte</code> :</strong> Externalisation
@@ -321,7 +320,7 @@
       <a href="08_cerveau_cognitif.html">8. La Cognition &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
+    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
     </footer>
   </main>
 

@@ -3,16 +3,16 @@
 """
 title: ECHO Memory & RAG Tool
 author: Wilfried BARNAVON
-version: 6.46.0.1
+version: 6.52.9.1
 description: ECHO Toolbox pour gestion RAG (Sessions & Codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.46.0.1: Factorisation _StatusScope (clôture garantie done=True) et _resolve_lang, validation runtime META_ARTIFACT_NAMES et normalisation strip.
-# 6.45.3.1: Support des 3 registres META_ARTIFACT_LITERAL (dont writing_styles), memory_id déterministe via normalize_meta_memory_id/build_meta_artifact_point_id, ensure_meta_artifacts_collection, conservation des tags si tags=None et tri global par importance/date.
-# 6.43.14.1: Bascule des appels Qdrant sur get_internal_http_client() et remontée top-level des constantes echo_constants.
-# 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
-# 6.37.0.2: Internationalisation i18n (echo_i18n) des statuts RAG et mémoire.
+# 6.52.9.1: Lecture RAG locale partagée par group_id (phx_*) dans search_sessions_context (hors global_search/tag, suppression isolée par sub_sid).
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='memory' et allègement docstrings/Field (<= 180 / <= 80 car.).
+# 6.49.2.2: Retour de status.results (memory_id, artifact_name, importance, score) dans search_meta_artifacts (modes semantic et chronological).
+# 6.49.2.1: Rend memory_id optionnel en création (auto-préfixage et génération via resolve_meta_memory_id, retour status.memory_id/created), obligatoire en modification/suppression (validate_meta_memory_id_prefixed) et rejet invalid_memory_id pré-embedding.
 
 from typing import Optional, Any, Literal
 from datetime import datetime, timezone
@@ -29,13 +29,14 @@ sys.path.append("/app/backend/echo_libs")
 import echo_i18n
 from echo_events import EchoEvents
 from echo_core import echo_tool, wrap_tool_output, EchoCompactionEngine  # noqa: E402
-from echo_gemini_client import EchoGeminiClient
+import echo_rag
 from echo_session_gc import build_branch_rag_filter
 from echo_constants import (
     COLLECTION_META_ARTIFACTS, COLLECTION_SESSION_RAG,
     MEMORY_IMPORTANCE_WEIGHTS, MEMORY_IMPORTANCE_LABELS,
     ECHO_QDRANT_URL, ECHO_SUBAGENT_CONTEXT, META_ARTIFACT_LITERAL,
-    META_ARTIFACT_NAMES, build_meta_artifact_point_id, normalize_meta_memory_id
+    META_ARTIFACT_NAMES, build_meta_artifact_point_id,
+    resolve_meta_memory_id, validate_meta_memory_id_prefixed,
 )
 from echo_http import get_internal_http_client
 from echo_channels import resolve_active_channel_context
@@ -70,6 +71,9 @@ class _StatusScope:
             text = self._active_text
             self._active_text = None
             await self._events.status(text, done=True)
+
+
+ECHO_TOOL_PACK = "memory"
 
 
 class Tools:
@@ -188,29 +192,20 @@ class Tools:
     # ÉCRITURE : Mémoriser un fait explicitement
     # ==========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def update_meta_artifact(
         self,
         artifact_name: META_ARTIFACT_LITERAL = Field(
             ...,
-            description=(
-                "Registre cible exclusif : 'alignment_profile' (PACP : posture vers L'Utilisateur, psychologie, "
-                "objectifs stratégiques et connaissances durables sur L'Utilisateur), 'learning_hypotheses' "
-                "(PRAC : tactique technique Outils/Sous-Agents et calibrage d'efficience interne d'ECHO uniquement), "
-                "ou 'writing_styles' (PACP/Rédacteur : style d'écriture propre de L'Utilisateur par destinataire/cadre "
-                "avec marqueurs et courts extraits verbatim sans secrets, uniquement pour écrire en son nom)."
-            ),
+            description="Registre cible : alignment_profile, learning_hypotheses ou writing_styles.",
         ),
-        memory_id: str = Field(
-            ...,
-            description=(
-                "Identifiant snake_case stable (convention : pref_*, learn_*, style_*). "
-                "Réutiliser le memory_id existant pour mettre à jour, promouvoir ou enrichir une entrée sans doublon."
-            ),
+        memory_id: Optional[str] = Field(
+            default=None,
+            description="Optionnel en création ; memory_id préfixé exact obligatoire en mise à jour.",
         ),
         fact: str = Field(
             ...,
-            description="Énoncé autonome et dense à mémoriser (pour writing_styles : Cible/Cadre + Marqueurs + courts extraits verbatim).",
+            description="Énoncé autonome et dense à mémoriser dans le Méta-Artéfact.",
         ),
         importance: Literal["1", "2", "3", "4", "5"] = Field(
             ...,
@@ -218,13 +213,13 @@ class Tools:
         ),
         tags: Optional[list[str]] = Field(
             default=None,
-            description="Liste optionnelle de 1 à 5 mots-clés courts (préservée si omise lors d'une mise à jour).",
+            description="Liste optionnelle de 1 à 5 mots-clés (préservée si omise).",
         ),
         __user__: Optional[dict] = None,
         __metadata__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None,
     ) -> dict:
-        """Consigne ou met à jour de manière persistante un fait dans un Méta-Artéfact (`alignment_profile`, `learning_hypotheses` ou `writing_styles`) et retourne son `memory_id`."""
+        """Crée ou met à jour un fait dans un Méta-Artéfact (`alignment_profile`, `learning_hypotheses` ou `writing_styles`) et retourne son `memory_id`."""
         events = EchoEvents(__event_emitter__)
         if not __user__ or not __user__.get("id") or not __metadata__:
             return wrap_tool_output(
@@ -257,28 +252,23 @@ class Tools:
                 status={"status": "error", "error_code": "invalid_parameter"},
             )
 
+        clean_memory_id, id_err = resolve_meta_memory_id(
+            memory_id, artifact_name, fallback_text=fact
+        )
+        if id_err or not clean_memory_id:
+            return wrap_tool_output(
+                text=f"❌ {id_err}",
+                status={"status": "error", "error_code": "invalid_memory_id"},
+            )
+
         async with contextlib.aclosing(_StatusScope(events)) as st:
             await st.step(echo_i18n.t("echo.tool.memory.saving_meta_artifact", lang, artifact=artifact_name))
             try:
-                clean_memory_id = normalize_meta_memory_id(
-                    memory_id, artifact_name=artifact_name, fallback_text=fact
-                )
-
-                # Vectorisation
-                vector = await EchoGeminiClient.generate_embedding(
-                    fact, "document", __user__, __metadata__, title=clean_memory_id
-                )
-                if not vector:
-                    return wrap_tool_output(
-                        text="❌ Échec vectorisation.",
-                        status={"status": "error", "error_code": "embedding_failed"},
-                    )
-
                 # UUIDv5 déterministe (anti-doublons)
                 point_id = build_meta_artifact_point_id(str(user_id), clean_memory_id)
 
                 client = get_internal_http_client()
-                ok, ensure_err = await EchoGeminiClient.ensure_meta_artifacts_collection(client)
+                ok, ensure_err = await echo_rag.ensure_meta_artifacts_collection(client)
                 if not ok:
                     return wrap_tool_output(
                         text=f"❌ Erreur Qdrant : {ensure_err}",
@@ -286,17 +276,29 @@ class Tools:
                     )
                 # Préservation du score memory_importance maximal et des tags existants si tags=None
                 existing_payload: dict[str, Any] = {}
+                existed = False
                 try:
                     existing_resp = await client.get(
                         f"{ECHO_QDRANT_URL}/collections/{COLLECTION_META_ARTIFACTS}/points/{point_id}",
                         timeout=self.valves.RECALL_TIMEOUT,
                     )
                     if existing_resp.status_code == 200:
+                        existed = True
                         existing_payload = existing_resp.json().get("result", {}).get("payload", {}) or {}
                         existing_imp = int(existing_payload.get("memory_importance", 1))
                         imp_val = max(imp_val, existing_imp)
                 except Exception:
                     pass
+
+                # Vectorisation
+                vector = await echo_rag.generate_embedding(
+                    fact, "document", __user__, __metadata__, title=clean_memory_id
+                )
+                if not vector:
+                    return wrap_tool_output(
+                        text="❌ Échec vectorisation.",
+                        status={"status": "error", "error_code": "embedding_failed"},
+                    )
 
                 if tags is None:
                     raw_existing_tags = existing_payload.get("tags") or []
@@ -337,7 +339,13 @@ class Tools:
                         f"✅ Souvenir `{clean_memory_id}` enregistré dans la base vectorielle "
                         f"(Niveau {imp_val} - {imp_label})."
                     ),
-                    status={"status": "success", "memory_id": clean_memory_id, "importance": imp_val},
+                    status={
+                        "status": "success",
+                        "memory_id": clean_memory_id,
+                        "artifact_name": artifact_name,
+                        "importance": imp_val,
+                        "created": not existed,
+                    },
                 )
 
             except Exception as e:
@@ -350,16 +358,16 @@ class Tools:
     # LECTURE : Recherche sémantique
     # ==========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def search_meta_artifacts(
         self,
         query: Optional[str] = Field(
             default=None,
-            description="Requête sémantique ciblée ; omettre pour une lecture globale ordonnée par importance et date.",
+            description="Requête sémantique (omettre pour une lecture globale par importance).",
         ),
         artifact_name: Optional[META_ARTIFACT_LITERAL] = Field(
             default=None,
-            description="Filtre de registre ('alignment_profile', 'learning_hypotheses', 'writing_styles') ; None pour consulter les 3.",
+            description="Filtre de registre cible (None pour consulter les 3 registres).",
         ),
         limit: int = 20,
         start_date: str = "",
@@ -390,7 +398,7 @@ class Tools:
         async with contextlib.aclosing(_StatusScope(events)) as st:
             try:
                 client = get_internal_http_client()
-                ok, ensure_err = await EchoGeminiClient.ensure_meta_artifacts_collection(client)
+                ok, ensure_err = await echo_rag.ensure_meta_artifacts_collection(client)
                 if not ok:
                     return wrap_tool_output(
                         text=f"❌ Erreur Qdrant : {ensure_err}",
@@ -413,7 +421,7 @@ class Tools:
                 if clean_query:
                     # RECHERCHE SÉMANTIQUE
                     await st.step(echo_i18n.t("echo.tool.memory.semantic_search", lang))
-                    vector = await EchoGeminiClient.generate_embedding(clean_query, "query", __user__, __metadata__)
+                    vector = await echo_rag.generate_embedding(clean_query, "query", __user__, __metadata__)
                     if not vector:
                         return wrap_tool_output(
                             text="❌ Échec vectorisation.",
@@ -467,10 +475,17 @@ class Tools:
                         print(f"[ECHO-MEMORY] search_memory : {len(reranked)} résultats retournés pour '{clean_query}' après reranking.", flush=True)
 
                     md = "🧠 **Souvenirs retrouvés (Recherche)**\n\n"
+                    results: list[dict[str, Any]] = []
                     for r in reranked:
                         p = r["payload"]
                         imp = int(p.get("memory_importance", p.get("importance", 3)))
                         label = MEMORY_IMPORTANCE_LABELS.get(imp, "?")
+                        results.append({
+                            "memory_id": p.get("memory_id"),
+                            "artifact_name": p.get("artifact_name"),
+                            "importance": imp,
+                            "score": round(r["_weighted"], 2),
+                        })
 
                         ts = p.get("timestamp")
                         date_str = f" | {self._format_rag_ts(ts)}" if ts else ""
@@ -484,7 +499,7 @@ class Tools:
                     await st.done(echo_i18n.t("echo.tool.memory.search_done", lang))
                     return wrap_tool_output(
                         text=md,
-                        status={"status": "success", "mode": "semantic", "count": len(reranked)},
+                        status={"status": "success", "mode": "semantic", "count": len(reranked), "results": results},
                     )
 
                 else:
@@ -528,6 +543,7 @@ class Tools:
                         print(f"[ECHO-MEMORY] read_memory_global : {len(points)} souvenirs trouvés pour {user_id}.", flush=True)
 
                     md = "### 🧠 Contenu de la Base Vectorielle (Lecture Globale)\n\n"
+                    results = []
                     for p in points:
                         pay = p.get("payload", {})
                         ts = pay.get("timestamp")
@@ -535,6 +551,11 @@ class Tools:
                         pay_tags = pay.get('tags') or []
                         imp = int(pay.get("memory_importance", pay.get("importance", 1)))
                         label = MEMORY_IMPORTANCE_LABELS.get(imp, "?")
+                        results.append({
+                            "memory_id": pay.get("memory_id"),
+                            "artifact_name": pay.get("artifact_name"),
+                            "importance": imp,
+                        })
 
                         md += (
                             f"- **{pay.get('memory_id', pay.get('slug', 'Note'))}** "
@@ -545,7 +566,7 @@ class Tools:
                     await st.done(echo_i18n.t("echo.tool.memory.global_read_done", lang))
                     return wrap_tool_output(
                         text=md,
-                        status={"status": "success", "mode": "chronological", "count": len(points)},
+                        status={"status": "success", "mode": "chronological", "count": len(points), "results": results},
                     )
 
             except Exception as e:
@@ -558,10 +579,13 @@ class Tools:
     # SUPPRESSION : Oublier un souvenir
     # ==========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def delete_meta_artifact_item(
         self,
-        memory_id: str,
+        memory_id: str = Field(
+            ...,
+            description="OBLIGATOIRE : identifiant exact préfixé (pref_*, learn_* ou style_*).",
+        ),
         __user__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None,
         __metadata__: Optional[dict] = None,
@@ -576,11 +600,11 @@ class Tools:
 
         user_id = __user__.get("id")
         lang = self._resolve_lang(user_id, __metadata__)
-        clean_memory_id = memory_id.strip() if isinstance(memory_id, str) else ""
-        if not clean_memory_id:
+        clean_memory_id, mem_err = validate_meta_memory_id_prefixed(memory_id)
+        if mem_err or not clean_memory_id:
             return wrap_tool_output(
-                text="❌ Paramètre `memory_id` vide ou invalide.",
-                status={"status": "error", "error_code": "invalid_parameter"},
+                text=f"❌ {mem_err}",
+                status={"status": "error", "error_code": "invalid_memory_id"},
             )
 
         async with contextlib.aclosing(_StatusScope(events)) as st:
@@ -589,7 +613,7 @@ class Tools:
                 point_id = build_meta_artifact_point_id(str(user_id), clean_memory_id)
 
                 client = get_internal_http_client()
-                ok, ensure_err = await EchoGeminiClient.ensure_meta_artifacts_collection(client)
+                ok, ensure_err = await echo_rag.ensure_meta_artifacts_collection(client)
                 if not ok:
                     return wrap_tool_output(
                         text=f"❌ Erreur Qdrant : {ensure_err}",
@@ -626,7 +650,7 @@ class Tools:
     # MÉMOIRE VECTORISÉE DE SESSION : Écriture + Lecture documentaire sur la session
     # ==========================================================================
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def save_session_context(
         self,
         text: str,
@@ -656,7 +680,7 @@ class Tools:
             await st.step(echo_i18n.t("echo.tool.memory.indexing_source", lang, source_id=source_id))
 
             try:
-                nb_points, err = await EchoGeminiClient.index_text_in_ephemeral_rag(
+                nb_points, err = await echo_rag.index_text_in_ephemeral_rag(
                     distillate=text,
                     source_id=source_id,
                     uid=user_id,
@@ -679,7 +703,7 @@ class Tools:
                     status={"status": "error", "error_code": "internal_error"},
                 )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def delete_session_context_source(
         self,
         source_id: str,
@@ -765,7 +789,7 @@ class Tools:
                     status={"status": "error", "error_code": "internal_error"},
                 )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def search_sessions_context(
         self,
         mode: Literal["inventory", "chronological", "semantic"],
@@ -784,7 +808,7 @@ class Tools:
         __event_emitter__: Optional[Any] = None,
         __event_call__: Optional[Any] = None
     ) -> dict:
-        """Interroge la mémoire vectorielle de session (`global_search=False`) ou inter-sessions (`True`) selon `mode` : `inventory` (liste les `source_id`, leur nombre de fragments et leurs dates début/fin), `chronological` (lit les extraits par date `newest_first`/`oldest_first`), ou `semantic` (recherche par sens avec `query`, selon un palier `certainty_level` ou un seuil `cosine_threshold` si `certainty_level="COSINE"`)."""
+        """Interroge la mémoire vectorielle de session ou inter-sessions en mode inventaire, chronologique ou sémantique."""
         events = EchoEvents(__event_emitter__, __event_call__)
         if not __user__ or not __user__.get("id") or not __metadata__:
             return wrap_tool_output(
@@ -981,12 +1005,14 @@ class Tools:
             if source_id and source_id.strip():
                 must_filters.append({"key": "source_id", "match": {"value": source_id.strip()}})
             if sub_ctx and sub_ctx.get("is_subagent") and sub_ctx.get("sub_sid"):
-                must_filters.append({
-                    "should": [
-                        {"is_empty": {"key": "sub_sid"}},
-                        {"key": "sub_sid", "match": {"value": sub_ctx["sub_sid"]}},
-                    ]
-                })
+                sub_should = [
+                    {"is_empty": {"key": "sub_sid"}},
+                    {"key": "sub_sid", "match": {"value": sub_ctx["sub_sid"]}},
+                ]
+                active_group_id = str(sub_ctx.get("group_id") or "")
+                if active_group_id.startswith("phx_") and not global_search and matching_chat_ids is None:
+                    sub_should.append({"key": "group_id", "match": {"value": active_group_id}})
+                must_filters.append({"should": sub_should})
 
             if ts_start is not None or ts_end is not None:
                 rng = {}
@@ -1145,7 +1171,7 @@ class Tools:
             # --- MODE 3 : RECHERCHE SÉMANTIQUE ---
             effective_order = sort_order or "cosine_desc"
             await events.status(echo_i18n.t("echo.tool.memory.rag_session_search", lang, scope=scope))
-            vector = await EchoGeminiClient.generate_embedding(query, "query", __user__, __metadata__)
+            vector = await echo_rag.generate_embedding(query, "query", __user__, __metadata__)
             if not vector:
                 return wrap_tool_output(
                     text="❌ Échec vectorisation.",

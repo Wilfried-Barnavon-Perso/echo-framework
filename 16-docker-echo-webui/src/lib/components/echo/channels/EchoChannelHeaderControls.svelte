@@ -108,9 +108,12 @@
 	};
 
 	const handleWindowClick = (e: MouseEvent) => {
+		if (!showEcho0Popover || !echo0AnchorRef) return;
+		const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
 		const target = e.target as Node | null;
-		if (!target) return;
-		if (showEcho0Popover && echo0AnchorRef && !echo0AnchorRef.contains(target)) {
+		const clickedInside =
+			path.includes(echo0AnchorRef) || (target !== null && echo0AnchorRef.contains(target));
+		if (!clickedInside) {
 			showEcho0Popover = false;
 		}
 	};
@@ -127,7 +130,6 @@
 	) => {
 		if (!normalizedChatId) return;
 		const token = getEchoToken();
-		if (!token) return;
 		if (target === 'echo0') savingEcho0 = true;
 		else savingPartner = true;
 		try {
@@ -146,7 +148,6 @@
 		if (!showInvitePicker) return;
 		inviteSelectedIds = [];
 		const token = getEchoToken();
-		if (!token) return;
 		loadingInvitable = true;
 		try {
 			const allUsers = await listEchoInvitableUsers(token);
@@ -176,7 +177,6 @@
 	const handleSendInvites = async () => {
 		if (!normalizedChatId || inviteSelectedIds.length === 0) return;
 		const token = getEchoToken();
-		if (!token) return;
 		sendingInvites = true;
 		try {
 			const updated = await inviteEchoChannelMembers(token, normalizedChatId, inviteSelectedIds);
@@ -194,7 +194,6 @@
 	const handleRemoveMember = async (targetUid: string) => {
 		if (!normalizedChatId || !targetUid) return;
 		const token = getEchoToken();
-		if (!token) return;
 		removingUid = targetUid;
 		try {
 			await removeEchoChannelMember(token, normalizedChatId, targetUid);
@@ -210,7 +209,6 @@
 	const handleLeaveChannel = async () => {
 		if (!normalizedChatId) return;
 		const token = getEchoToken();
-		if (!token) return;
 		leavingChannel = true;
 		try {
 			await leaveEchoChannel(token, normalizedChatId);
@@ -239,7 +237,6 @@
 	const handleDeleteChannel = async () => {
 		if (!normalizedChatId) return;
 		const token = getEchoToken();
-		if (!token) return;
 		deletingChannel = true;
 		try {
 			await deleteEchoChannel(token, normalizedChatId);
@@ -507,7 +504,7 @@
 								<button
 									type="button"
 									class="px-2.5 py-1 max-md:py-2 max-md:min-h-9 rounded-lg text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 transition"
-									on:click={() => (confirmDeleteChannel = true)}
+									on:click|stopPropagation={() => (confirmDeleteChannel = true)}
 								>
 									{$i18n.t('echo.channels.delete_channel')}
 								</button>
@@ -517,7 +514,7 @@
 									type="button"
 									class="px-2 py-1 max-md:py-2 max-md:min-h-9 rounded-lg text-[11px] bg-gray-100 dark:bg-gray-800"
 									disabled={deletingChannel}
-									on:click={() => (confirmDeleteChannel = false)}
+									on:click|stopPropagation={() => (confirmDeleteChannel = false)}
 								>
 									{$i18n.t('echo.common.cancel')}
 								</button>
@@ -535,7 +532,7 @@
 								<button
 									type="button"
 									class="px-2.5 py-1 max-md:py-2 max-md:min-h-9 rounded-lg text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 transition"
-									on:click={() => (confirmLeaveChannel = true)}
+									on:click|stopPropagation={() => (confirmLeaveChannel = true)}
 								>
 									{$i18n.t('echo.channels.leave_channel')}
 								</button>
@@ -545,7 +542,7 @@
 									type="button"
 									class="px-2 py-1 max-md:py-2 max-md:min-h-9 rounded-lg text-[11px] bg-gray-100 dark:bg-gray-800"
 									disabled={leavingChannel}
-									on:click={() => (confirmLeaveChannel = false)}
+									on:click|stopPropagation={() => (confirmLeaveChannel = false)}
 								>
 									{$i18n.t('echo.common.cancel')}
 								</button>

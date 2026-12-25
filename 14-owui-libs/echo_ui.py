@@ -3,20 +3,21 @@
 """
 title: ECHO UI Rendering Engine
 author: Wilfried BARNAVON
-version: 6.43.14.1
+version: 6.65.3.1
 description: Composant système interne : ECHO UI Rendering Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.43.14.1: Remontée top-level des imports urllib.parse.quote et VisualEngine.
-# 6.37.0.1: Internationalisation echo_i18n des viewers HTML/JS et JS d'impression.
-# 6.29.1.1: Paramétrage dynamique de tenant_id (None par défaut) dans deploy_context_gauge.
-# 6.21.8.1: Neutralisation @media print de .w-0, max-width, min-width et content-visibility/contain dans get_print_isolation_js.
-# 6.20.3.1: Suppression des helpers JS morts get_custom_modals_js et get_sanitize_html_js.
+# 6.65.3.1: Ajout de EchoUI.redact_snapshot_for_viewer() pour masquer identité, quotas et coûts aux non-propriétaires.
+# 6.63.3.1: Prise en charge des instances dérivées multi-instances dans la jauge et le formatage des libellés moteur.
+# 6.62.6.1: Suppression de get_print_isolation_js (porté vers echoPrint.ts) et du garde mort window.EchoWM.isReplaying.
+# 6.61.3.1: resolve_engine_gauge_snapshot_sync (repli MODEL_ZEPHYR, cred_uid/cred_root, usage_ledger sur user_id réel, masquage forced).
+# 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
 
 
+import asyncio
 import sys
-import orjson as std_json
+import orjson
 from typing import Optional, Any, List, Dict
 from urllib.parse import quote
 from fastapi.responses import HTMLResponse
@@ -24,6 +25,7 @@ from fastapi.responses import HTMLResponse
 # Importations ECHO Standard
 sys.path.append("/app/backend/echo_libs")
 
+from echo_assets import render_asset_tags  # noqa: E402
 from echo_constants import (  # noqa: E402
     ECHO_MAX_CONTEXT_SIZE,
 )
@@ -59,7 +61,9 @@ class EchoRichUI:
         "Cpu": "<rect x='4' y='4' width='16' height='16' rx='2' ry='2'/><rect x='9' y='9' width='6' height='6'/><line x1='9' y1='1' x2='9' y2='4'/><line x1='15' y1='1' x2='15' y2='4'/><line x1='9' y1='20' x2='9' y2='23'/><line x1='15' y1='20' x2='15' y2='23'/><line x1='20' y1='9' x2='23' y2='9'/><line x1='20' y1='14' x2='23' y2='14'/><line x1='1' y1='9' x2='4' y2='9'/><line x1='1' y1='14' x2='4' y2='14'/>",
         "Shrink": "<path d='M4 14h6v6m10-10h-6V4m0 6 7-7M3 21l7-7'/>",
         "Lock": "<rect x='3' y='11' width='18' height='11' rx='2' ry='2'/><path d='M7 11V7a5 5 0 0 1 10 0v4'/>",
-        "Unlock": "<rect x='3' y='11' width='18' height='11' rx='2' ry='2'/><path d='M7 11V7a5 5 0 0 1 9.9-1'/>"
+        "Unlock": "<rect x='3' y='11' width='18' height='11' rx='2' ry='2'/><path d='M7 11V7a5 5 0 0 1 9.9-1'/>",
+        "Codex": "<path d='M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z'/><path d='M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z'/>",
+        "ExternalLink": "<path d='M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'/><polyline points='15 3 21 3 21 9'/><line x1='10' y1='14' x2='21' y2='3'/>"
     }
 
     @staticmethod
@@ -74,24 +78,35 @@ class EchoRichUI:
         content: str,
         title: str = "ECHO Visual",
         lang: Optional[str] = None,
+        csp: Optional[str] = None,
     ) -> str:
         """Encapsulation HTML standard avec détection de thème hybride (Open WebUI Native)."""
         norm_lang = normalize_lang(lang)
-        max_icon_j = std_json.dumps(EchoRichUI.get_icon("Maximize", size=14)).decode("utf-8")
-        shrink_icon_j = std_json.dumps(EchoRichUI.get_icon("Shrink", size=14)).decode("utf-8")
-        lbl_exit_j = std_json.dumps(t("echo.lib.ui.exit_fullscreen", norm_lang)).decode("utf-8")
-        lbl_fs_j = std_json.dumps(t("echo.lib.ui.fullscreen", norm_lang)).decode("utf-8")
-        title_exit_j = std_json.dumps(
+        csp_meta = ""
+        if csp and str(csp).strip():
+            safe_csp = (
+                str(csp)
+                .replace("&", "&amp;")
+                .replace('"', "&quot;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+            )
+            csp_meta = f'\n      <meta http-equiv="Content-Security-Policy" content="{safe_csp}">'
+        max_icon_j = orjson.dumps(EchoRichUI.get_icon("Maximize", size=14)).decode("utf-8")
+        shrink_icon_j = orjson.dumps(EchoRichUI.get_icon("Shrink", size=14)).decode("utf-8")
+        lbl_exit_j = orjson.dumps(t("echo.lib.ui.exit_fullscreen", norm_lang)).decode("utf-8")
+        lbl_fs_j = orjson.dumps(t("echo.lib.ui.fullscreen", norm_lang)).decode("utf-8")
+        title_exit_j = orjson.dumps(
             t("echo.lib.ui.exit_fullscreen_title", norm_lang)
         ).decode("utf-8")
-        title_fs_j = std_json.dumps(
+        title_fs_j = orjson.dumps(
             t("echo.lib.ui.fullscreen_title", norm_lang)
         ).decode("utf-8")
         return f"""
     <!DOCTYPE html>
     <html lang="{norm_lang}" class="dark">
     <head>
-      <meta charset="UTF-8">
+      <meta charset="UTF-8">{csp_meta}
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
       <title>{title}</title>
       <style>
@@ -503,18 +518,21 @@ class EchoRichUI:
     """
 
 
+_INFLIGHT_QUOTA_REFRESHES: set[tuple[str, str]] = set()
+
+
 class EchoUI(EchoRichUI):
     """Moteur de pilotage HUD pour ECHO."""
 
     @staticmethod
     def get_media_export_js(lang: Optional[str] = None) -> str:
-        """Génère les moteurs factorisés window.echoTriggerDownload et window.echoExportImage."""
+        """Génère les moteurs factorisés window.echoTriggerDownload, window.echoExportImage et window.echoSendToCodex."""
         norm_lang = normalize_lang(lang)
         check_svg = EchoRichUI.get_icon("Check", size=16, color="#4ade80")
-        hint_save_j = std_json.dumps(
+        hint_save_j = orjson.dumps(
             t("echo.lib.ui.restricted_save_hint", norm_lang)
         ).decode("utf-8")
-        hint_copy_j = std_json.dumps(
+        hint_copy_j = orjson.dumps(
             t("echo.lib.ui.restricted_copy_hint", norm_lang)
         ).decode("utf-8")
         close_hint_html = (
@@ -526,7 +544,7 @@ class EchoUI(EchoRichUI):
         return f"""
         window.echoTriggerDownload = function(blob, filename) {{
             if (!blob) return false;
-            if ((window.EchoWM && window.EchoWM.isReplaying) || document.hidden) return false;
+            if (document.hidden) return false;
             const safeName = String(filename || 'download').split('/').pop() || 'download';
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -774,6 +792,56 @@ class EchoUI(EchoRichUI):
                 }}
             }});
         }};
+
+        window.echoSendToCodex = function(opts) {{
+            if (!opts) return false;
+            const btnEl = opts.btnEl || null;
+            const reqId = 'cdx_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+            if (!(window.parent && window.parent !== window)) {{
+                if (btnEl) btnEl.disabled = false;
+                return false;
+            }}
+            if (opts.error) {{
+                window.parent.postMessage({{ type: 'echo:save-to-codex', reqId: reqId, error: String(opts.error) }}, '*');
+                if (btnEl) btnEl.disabled = false;
+                return false;
+            }}
+            if (btnEl) btnEl.disabled = true;
+            let timer = null;
+            const cleanup = function() {{
+                window.removeEventListener('message', onResp);
+                if (timer) {{
+                    clearTimeout(timer);
+                    timer = null;
+                }}
+                if (btnEl) btnEl.disabled = false;
+            }};
+            function onResp(e) {{
+                if (e.source !== window.parent) return;
+                const d = e.data;
+                if (!d || d.reqId !== reqId) return;
+                if (d.type !== 'echo:codex-saved' && d.type !== 'echo:codex-error') return;
+                cleanup();
+                if (d.type === 'echo:codex-saved' && btnEl) {{
+                    if (opts.onSuccessHtml && opts.origHtml) {{
+                        btnEl.innerHTML = opts.onSuccessHtml;
+                        setTimeout(function() {{
+                            btnEl.innerHTML = opts.origHtml;
+                        }}, 1500);
+                    }}
+                }}
+            }}
+            timer = setTimeout(cleanup, 15000);
+            window.addEventListener('message', onResp);
+            window.parent.postMessage({{
+                type: 'echo:save-to-codex',
+                reqId: reqId,
+                filename: opts.filename || 'schema.png',
+                mimeType: opts.mimeType || 'image/png',
+                dataUrl: opts.dataUrl || ''
+            }}, '*');
+            return true;
+        }};
         """
 
     @staticmethod
@@ -870,7 +938,11 @@ class EchoUI(EchoRichUI):
             compaction_count: int = 0,
             compacted_turns: int = 0,
             is_pending: bool = False,
-            chat_id: Optional[str] = None):
+            chat_id: Optional[str] = None,
+            engine_id: str = "",
+            engine_label: str = "",
+            quota_mode: str = "",
+            quota_payload: Optional[Dict[str, Any]] = None):
         """Déploie ou met à jour le HUD contextuel ECHO de façon unifiée et non-bloquante."""
         payload = {
             "chat_id": chat_id or (getattr(events, "chat_id", None) if events else None),
@@ -904,6 +976,10 @@ class EchoUI(EchoRichUI):
             "compaction_count": compaction_count,
             "compacted_turns": compacted_turns,
             "is_pending": is_pending,
+            "engine_id": engine_id,
+            "engine_label": engine_label,
+            "quota_mode": quota_mode,
+            "quota_payload": quota_payload or {},
         }
 
         # Diffusion SSE immédiate via EchoWindowManager
@@ -918,6 +994,307 @@ class EchoUI(EchoRichUI):
         except Exception:
             pass
 
+    @staticmethod
+    def resolve_engine_gauge_snapshot_sync(
+        user_id: str,
+        chat_id: Optional[str],
+        logical_model_key: Optional[str] = None,
+        raw_quota_override: Optional[Dict[str, Any]] = None,
+        engine_override: Any = None,
+        model_spec_override: Any = None,
+        resolved_options_override: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Résout de façon synchrone les métadonnées moteur et l'instantané de quota normalisé pour le HUD."""
+        from engines import EchoEngineRouter
+        from engines.engine_db import EngineDbStore
+
+        resolved_options: Dict[str, Any] = {}
+        if engine_override is not None and model_spec_override is not None:
+            engine = engine_override
+            model_spec = model_spec_override
+            if isinstance(resolved_options_override, dict):
+                resolved_options = resolved_options_override
+        else:
+            eff_model_key = logical_model_key
+            if not eff_model_key:
+                if chat_id:
+                    try:
+                        from echo_state_manager import EchoStateManager
+
+                        eff_model_key = EchoStateManager(user_id, chat_id).get_last_active_model()
+                    except Exception:
+                        eff_model_key = None
+                eff_model_key = eff_model_key or "MODEL_ZEPHYR"
+            resolved_engine, resolved_model_spec, resolved_opts = EchoEngineRouter().resolve_binding(
+                user_id, eff_model_key, chat_id=chat_id
+            )
+            engine = engine_override if engine_override is not None else resolved_engine
+            model_spec = model_spec_override if model_spec_override is not None else resolved_model_spec
+            if isinstance(resolved_opts, dict):
+                resolved_options = resolved_opts
+
+        binding_mode = str(resolved_options.get("_binding_mode") or "per_user")
+        cred_uid = str(resolved_options.get("_cred_user_id") or user_id)
+        cred_root = resolved_options.get("_cred_users_root")
+        is_forced = binding_mode == "forced"
+
+        max_tokens = model_spec.max_input_tokens or ECHO_MAX_CONTEXT_SIZE
+        engine_id = engine.spec.engine_id
+        engine_label = str(resolved_options.get("_engine_display_name") or engine.spec.label)
+        quota_mode = engine.spec.quota_mode
+
+        result: Dict[str, Any] = {
+            "engine_id": engine_id,
+            "engine_label": engine_label,
+            "quota_mode": quota_mode,
+            "binding_mode": binding_mode,
+            "max_tokens": max_tokens,
+            "quota_model": model_spec.id,
+            "quota_payload": {},
+        }
+
+        if quota_mode == "usage_ledger":
+            by_model: Dict[str, Any] = {}
+            try:
+                db = EngineDbStore(engine.spec)
+                # Toujours agréger sur l'utilisateur réel (pas cred_uid) pour sa propre facture.
+                by_model = db.get_usage_summary(user_id) or {}
+            except Exception:
+                by_model = {}
+            totals = {
+                "input_tokens": sum(int((v or {}).get("input_tokens") or 0) for v in by_model.values()),
+                "cached_tokens": sum(int((v or {}).get("cached_tokens") or 0) for v in by_model.values()),
+                "output_tokens": sum(int((v or {}).get("output_tokens") or 0) for v in by_model.values()),
+                "estimated_cost_usd": sum(float((v or {}).get("estimated_cost_usd") or 0.0) for v in by_model.values()),
+                "requests_count": sum(int((v or {}).get("requests_count") or 0) for v in by_model.values()),
+            }
+            result.update({
+                "quota_type": "USAGE_LEDGER",
+                "quota_payload": {"mode": "usage_ledger", "totals": totals, "by_model": by_model},
+                "plan_name": engine_label,
+                "credits_val": None,
+            })
+            return result
+
+        if quota_mode == "unmetered":
+            result.update({
+                "quota_type": "UNMETERED",
+                "quota_payload": {"mode": "unmetered"},
+                "plan_name": engine_label,
+            })
+            return result
+
+        # windows_5h_weekly
+        cached_snap: Optional[Dict[str, Any]] = None
+        creds: Dict[str, Any] = {}
+        has_oauth = False
+        try:
+            cached_snap = engine.get_cached_quota_snapshot(cred_uid, users_root=cred_root)
+        except Exception:
+            cached_snap = None
+        if quota_mode == "windows_5h_weekly":
+            try:
+                auth_status = engine.get_auth_status(cred_uid, users_root=cred_root)
+                has_oauth = bool(auth_status.get("oauth_connected") or auth_status.get("configured"))
+                if has_oauth:
+                    creds = {
+                        "user_email": auth_status.get("user_email") or "",
+                        "user_tier": auth_status.get("user_tier") or "",
+                        "project_id": auth_status.get("project_id") or "",
+                    }
+            except Exception:
+                creds = {}
+                has_oauth = False
+
+        def _is_normalized(d: Any) -> bool:
+            return isinstance(d, dict) and (
+                d.get("quota_type") == "CODE_ASSIST"
+                or any(d.get(k) is not None for k in ("quota_5h_fraction", "quota_weekly_fraction", "credits_val"))
+            )
+
+        snap: Optional[Dict[str, Any]] = (
+            raw_quota_override if _is_normalized(raw_quota_override)
+            else (cached_snap if isinstance(cached_snap, dict) else None)
+        )
+        has_normalized = _is_normalized(snap)
+
+        if has_normalized and snap is not None:
+            raw_qfrac = snap.get("quota_fraction")
+            try:
+                q_frac = float(raw_qfrac) if raw_qfrac is not None and not isinstance(raw_qfrac, bool) else 1.0
+            except (TypeError, ValueError):
+                q_frac = 1.0
+
+            def _fmt_ui_reset(iso_val: Any, frac_val: Any, fallback_val: Any) -> str:
+                iso_str = str(iso_val or "").strip()
+                fb_str = str(fallback_val or "").strip() or "N/A"
+                if iso_str and iso_str != "N/A":
+                    try:
+                        from engines.helpers import format_quota_reset_time
+                        frac_f = float(frac_val) if isinstance(frac_val, (int, float)) and not isinstance(frac_val, bool) else None
+                        return format_quota_reset_time(iso_str, remaining_fraction=frac_f)
+                    except Exception:
+                        return fb_str if fb_str != "N/A" else iso_str
+                return fb_str
+
+            q5_frac = snap.get("quota_5h_fraction")
+            qw_frac = snap.get("quota_weekly_fraction")
+            result.update({
+                "auth_sources": list(snap.get("auth_sources") or (["OAUTH2"] if has_oauth else [])),
+                "quota_type": str(snap.get("quota_type") or "CODE_ASSIST"),
+                "user_email": None if is_forced else (snap.get("user_email") or creds.get("user_email") or result.get("user_email")),
+                "user_tier": snap.get("user_tier") or creds.get("user_tier") or "",
+                "project_id": None if is_forced else (snap.get("project_id") or creds.get("project_id") or ""),
+                "tenant_id": None if is_forced else (snap.get("tenant_id") or ""),
+                "credits_val": str(snap.get("credits_val")) if snap.get("credits_val") is not None else "0",
+                "quota_fraction": q_frac,
+                "quota_5h_fraction": q5_frac,
+                "quota_5h_disabled": bool(snap.get("quota_5h_disabled", False)),
+                "quota_weekly_fraction": qw_frac,
+                "quota_rpd_rem": str(snap.get("quota_rpd_rem") or "N/A"),
+                "quota_rpd_lim": str(snap.get("quota_rpd_lim") or "N/A"),
+                "quota_rpm_rem": str(snap.get("quota_rpm_rem") or "N/A"),
+                "quota_rpm_lim": str(snap.get("quota_rpm_lim") or "N/A"),
+                "quota_5h_reset": _fmt_ui_reset(snap.get("quota_5h_reset_iso"), q5_frac, snap.get("quota_5h_reset")),
+                "quota_weekly_reset": _fmt_ui_reset(snap.get("quota_weekly_reset_iso"), qw_frac, snap.get("quota_weekly_reset")),
+                "quota_reset": _fmt_ui_reset(snap.get("quota_reset_iso"), q_frac, snap.get("quota_reset")),
+            })
+        elif has_oauth:
+            result.update({
+                "auth_sources": ["OAUTH2"],
+                "quota_type": "CODE_ASSIST",
+                "user_email": None if is_forced else (creds.get("user_email") or None),
+                "user_tier": creds.get("user_tier") or None,
+                "project_id": None if is_forced else (creds.get("project_id") or None),
+                "tenant_id": None if is_forced else result.get("tenant_id"),
+                "credits_val": "0",
+                "quota_fraction": 1.0,
+            })
+
+        result.update({
+            "engine_id": engine_id,
+            "engine_label": engine_label,
+            "quota_mode": quota_mode,
+            "binding_mode": binding_mode,
+            "max_tokens": max_tokens,
+        })
+        payload = dict(result.get("quota_payload") or {})
+        if isinstance(cached_snap, dict):
+            payload.update(cached_snap)
+        if isinstance(raw_quota_override, dict):
+            payload.update(raw_quota_override)
+        if is_forced:
+            # Masquage strict : ne jamais exposer l'identité/projet du compte admin forcé.
+            result["user_email"] = None
+            result["project_id"] = None
+            result["tenant_id"] = None
+            result.pop("google_email", None)
+            for _secret_key in ("user_email", "google_email", "project_id", "tenant_id"):
+                payload.pop(_secret_key, None)
+        if payload:
+            result["quota_payload"] = payload
+        if not is_forced:
+            user_email = result.get("user_email") or (creds.get("user_email") if isinstance(creds, dict) else None)
+            if user_email and not result.get("google_email"):
+                result["google_email"] = user_email
+        return result
+
+    _PRIVATE_OWNER_GAUGE_KEYS = frozenset({
+        "user_email",
+        "google_email",
+        "project_id",
+        "tenant_id",
+        "user_tier",
+        "quota_payload",
+        "quota_type",
+        "plan_name",
+        "credits_val",
+        "quota_fraction",
+        "quota_reset",
+        "quota_model",
+    })
+
+    @staticmethod
+    def redact_snapshot_for_viewer(snapshot: Any, *, is_owner: bool) -> Any:
+        """Masque l'identité moteur, les quotas et les coûts PAYG du propriétaire pour un lecteur tiers."""
+        if is_owner or not isinstance(snapshot, dict):
+            return snapshot
+        for key in EchoUI._PRIVATE_OWNER_GAUGE_KEYS:
+            snapshot.pop(key, None)
+        ctx_stats = snapshot.get("context_stats")
+        if isinstance(ctx_stats, dict):
+            for key in EchoUI._PRIVATE_OWNER_GAUGE_KEYS:
+                ctx_stats.pop(key, None)
+        return snapshot
+
+    @staticmethod
+    async def resolve_engine_gauge_snapshot(
+        user_id: str,
+        chat_id: Optional[str],
+        logical_model_key: Optional[str] = None,
+        force_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        """Résout les métadonnées moteur et l'instantané de quota normalisé pour le HUD."""
+        from engines import EchoEngineRouter
+
+        raw_snap: Optional[Dict[str, Any]] = None
+        engine, model_spec, resolved_opts = EchoEngineRouter().resolve_binding(
+            user_id, logical_model_key or "MODEL_APOLLO", chat_id=chat_id
+        )
+        if engine.spec.quota_mode == "windows_5h_weekly":
+            try:
+                snap = await engine.get_quota_snapshot(user_id, force_refresh=force_refresh)
+                if isinstance(snap, dict):
+                    raw_snap = snap
+            except Exception:
+                raw_snap = None
+        return EchoUI.resolve_engine_gauge_snapshot_sync(
+            user_id,
+            chat_id,
+            logical_model_key=logical_model_key,
+            raw_quota_override=raw_snap,
+            engine_override=engine,
+            model_spec_override=model_spec,
+            resolved_options_override=resolved_opts,
+        )
+
+    @staticmethod
+    def schedule_engine_quota_refresh_background(
+        user_id: str,
+        chat_id: Optional[str],
+        logical_model_key: Optional[str] = None,
+    ) -> bool:
+        """Planifie un rafraîchissement quota non bloquant dédupliqué par (user_id, engine_id)."""
+        from engines import EchoEngineRouter
+
+        try:
+            engine, _, _ = EchoEngineRouter().resolve_binding(
+                user_id, logical_model_key or "MODEL_APOLLO", chat_id=chat_id
+            )
+        except Exception:
+            return False
+        if engine.spec.quota_mode != "windows_5h_weekly":
+            return False
+        key = (str(user_id), engine.spec.engine_id)
+        if key in _INFLIGHT_QUOTA_REFRESHES:
+            return False
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        _INFLIGHT_QUOTA_REFRESHES.add(key)
+
+        async def _bg_refresh() -> None:
+            try:
+                await engine.get_quota_snapshot(user_id, force_refresh=False)
+            except Exception:
+                pass
+            finally:
+                _INFLIGHT_QUOTA_REFRESHES.discard(key)
+
+        loop.create_task(_bg_refresh())
+        return True
+
     @classmethod
     def image_viewer(
             cls,
@@ -929,9 +1306,9 @@ class EchoUI(EchoRichUI):
             lang: Optional[str] = None) -> HTMLResponse:
         """Génère une Iframe inline responsive et auto-adaptative pour l'affichage d'images (locales B64 ou distantes) avec outils de copie, d'export et galerie multi-essais."""
         norm_lang = normalize_lang(lang)
-        img_url_j = std_json.dumps(img_url or "").decode("utf-8")
-        fname_j = std_json.dumps(filename or "").decode("utf-8")
-        gallery_j = std_json.dumps(gallery or []).decode("utf-8")
+        img_url_j = orjson.dumps(img_url or "").decode("utf-8")
+        fname_j = orjson.dumps(filename or "").decode("utf-8")
+        gallery_j = orjson.dumps(gallery or []).decode("utf-8")
         resolved_title = title or t("echo.lib.ui.image_preview_title", norm_lang)
         safe_title = (
             resolved_title
@@ -963,19 +1340,19 @@ class EchoUI(EchoRichUI):
         lbl_export = _esc(t("echo.lib.ui.export", norm_lang))
         lbl_remote_err = _esc(t("echo.lib.ui.remote_image_error", norm_lang))
         lbl_open_tab = _esc(t("echo.lib.ui.open_in_new_tab", norm_lang))
-        err_blob_j = std_json.dumps(
+        err_blob_j = orjson.dumps(
             t("echo.lib.ui.asset_blob_missing", norm_lang)
         ).decode("utf-8")
-        err_load_j = std_json.dumps(
+        err_load_j = orjson.dumps(
             t("echo.lib.ui.asset_load_error", norm_lang)
         ).decode("utf-8")
-        err_timeout_j = std_json.dumps(
+        err_timeout_j = orjson.dumps(
             t("echo.lib.ui.asset_timeout", norm_lang)
         ).decode("utf-8")
-        lbl_fit_j = std_json.dumps(
+        lbl_fit_j = orjson.dumps(
             t("echo.lib.ui.fit_label", norm_lang)
         ).decode("utf-8")
-        lbl_attempt_j = std_json.dumps(
+        lbl_attempt_j = orjson.dumps(
             t("echo.lib.ui.attempt_prefix", norm_lang) + " "
         ).decode("utf-8")
 
@@ -1449,25 +1826,152 @@ class EchoUI(EchoRichUI):
             cls,
             query: str,
             title: Optional[str] = None,
-            lang: Optional[str] = None) -> HTMLResponse:
-        """Affiche une carte Google Maps interactive via l'embed natif.
-        Utilise conjointement avec le grounding googleMaps de Gemini (gemini_maps_grounding.py)."""
+            lang: Optional[str] = None,
+            external_url: Optional[str] = None,
+            places: Optional[List[Dict[str, str]]] = None,
+            latitude: Optional[float] = None,
+            longitude: Optional[float] = None,
+            origin: Optional[str] = None,
+            destination: Optional[str] = None,
+            travel_mode: Optional[str] = None,
+            waypoints: Optional[List[str]] = None) -> HTMLResponse:
+        """Affiche une carte Google Maps interactive (lieu ou itinéraire) via l'embed natif."""
         norm_lang = normalize_lang(lang)
         resolved_title = title or t("echo.lib.ui.map_title", norm_lang)
-        explorer_label = (
-            t("echo.lib.ui.maps_explorer", norm_lang)
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-        )
-        safe_query = quote(query.strip())
+
+        def _esc(val: str) -> str:
+            return (
+                val.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace('"', "&quot;")
+            )
+
+        safe_title = _esc(resolved_title)
+        explorer_label = _esc(t("echo.lib.ui.maps_explorer", norm_lang))
+        title_open_ext = _esc(t("echo.lib.ui.open_in_new_tab", norm_lang))
+        ext_icon = cls.get_icon("ExternalLink", size=14)
+        clean_origin = (origin or "").strip()
+        clean_dest = (destination or "").strip()
+        if clean_origin and clean_dest:
+            mode_key = (travel_mode or "driving").strip().lower()
+            dirflg_map = {
+                "driving": "d",
+                "walking": "w",
+                "bicycling": "b",
+                "transit": "r",
+            }
+            dirflg = dirflg_map.get(mode_key, "d")
+            safe_origin = quote(clean_origin)
+            safe_dest = quote(clean_dest)
+            # Google Maps Embed ignore/rejette les étapes intermédiaires en mode transit (dirflg=r)
+            clean_wps = (
+                [str(w).strip() for w in (waypoints or []) if str(w).strip()][:10]
+                if mode_key != "transit"
+                else []
+            )
+            if clean_wps:
+                daddr_expr = "+to:".join(quote(p) for p in [*clean_wps, clean_dest])
+                # Limite officielle Google Maps URLs api=1 desktop : 9 étapes max
+                wp_param = "|".join(quote(p) for p in clean_wps[:9])
+                embed_url = (
+                    f"https://maps.google.com/maps?saddr={safe_origin}"
+                    f"&daddr={daddr_expr}&dirflg={dirflg}&hl={norm_lang}&output=embed"
+                )
+                resolved_ext_url = (
+                    (external_url or "").strip()
+                    or f"https://www.google.com/maps/dir/?api=1&origin={safe_origin}&destination={safe_dest}&waypoints={wp_param}&travelmode={mode_key}"
+                )
+            else:
+                embed_url = (
+                    f"https://maps.google.com/maps?saddr={safe_origin}"
+                    f"&daddr={safe_dest}&dirflg={dirflg}&hl={norm_lang}&output=embed"
+                )
+                resolved_ext_url = (
+                    (external_url or "").strip()
+                    or f"https://www.google.com/maps/dir/?api=1&origin={safe_origin}&destination={safe_dest}&travelmode={mode_key}"
+                )
+        else:
+            raw_query = (query or "").strip()
+            if not raw_query and latitude is not None and longitude is not None:
+                raw_query = f"{float(latitude):.6f},{float(longitude):.6f}"
+            safe_query = quote(raw_query)
+            embed_url = f"https://www.google.com/maps?q={safe_query}&hl={norm_lang}&output=embed"
+            resolved_ext_url = (
+                (external_url or "").strip()
+                or f"https://www.google.com/maps/search/?api=1&query={safe_query}"
+            )
+        resolved_ext_url_j = orjson.dumps(resolved_ext_url).decode("utf-8")
+
+        places_html = ""
+        if places and isinstance(places, list):
+            chips = []
+            for p in places[:8]:
+                if not isinstance(p, dict):
+                    continue
+                p_title = _esc(str(p.get("title") or "").strip())
+                p_uri = _esc(str(p.get("uri") or "").strip())
+                if p_title and p_uri:
+                    chips.append(
+                        f'<button type="button" class="echo-iv-btn echo-map-place-chip" '
+                        f'data-ext-url="{p_uri}" title="{title_open_ext}">'
+                        f'<span>📍 {p_title} ↗</span></button>'
+                    )
+            if chips:
+                places_html = (
+                    '<div class="echo-map-places" style="display:flex; flex-wrap:wrap; gap:6px; '
+                    'padding:8px 12px; background:#f8fafc; border-bottom:1px solid #e2e8f0;">'
+                    + "".join(chips)
+                    + "</div>"
+                )
+
         content = f"""
-    <div id="hud-bar"><span style="font-weight:bold;">🗺️ {explorer_label}</span></div>
-    <div style='width: 100%; height: 600px; background: white;'>
-      <iframe width='100%' height='100%' frameborder='0' style='border:0;'
-        src='https://www.google.com/maps?q={safe_query}&output=embed' allowfullscreen>
-      </iframe>
+    <div id="echo-iv-root">
+      <div id="hud-bar">
+        <div class="echo-iv-title-group">
+          <span style="font-size:15px;">🗺️</span>
+          <span style="font-weight:bold;">{explorer_label}</span>
+          <span class="echo-iv-title" title="{safe_title}">{safe_title}</span>
+        </div>
+        <div class="echo-iv-actions">
+          <button type="button" id="echo-map-btn-ext" class="echo-iv-btn" data-ext-url="{_esc(resolved_ext_url)}" title="{title_open_ext}">
+            {ext_icon} <span>Google Maps</span>
+          </button>
+        </div>
+      </div>
+      {places_html}
+      <div style="width: 100%; height: 540px; background: white;">
+        <iframe width="100%" height="100%" frameborder="0" style="border:0;"
+          src="{embed_url}" allowfullscreen>
+        </iframe>
+      </div>
     </div>
+    <script>
+      (function() {{
+        const openExternal = (url) => {{
+          if (!url) return;
+          if (window.parent && window.parent !== window) {{
+            window.parent.postMessage({{ type: 'echo:open-external-url', url: url }}, '*');
+          }} else {{
+            window.open(url, '_blank', 'noopener,noreferrer');
+          }}
+        }};
+        const btnExt = document.getElementById('echo-map-btn-ext');
+        if (btnExt) {{
+          btnExt.onclick = function(e) {{
+            e.stopPropagation();
+            openExternal(btnExt.getAttribute('data-ext-url') || {resolved_ext_url_j});
+          }};
+        }}
+        document.querySelectorAll('[data-ext-url]').forEach((el) => {{
+          if (el === btnExt) return;
+          el.addEventListener('click', function(e) {{
+            e.stopPropagation();
+            openExternal(el.getAttribute('data-ext-url'));
+          }});
+        }});
+      }})();
+    </script>
     """
         html = cls._get_boilerplate(content, resolved_title, lang=norm_lang)
         return HTMLResponse(
@@ -1481,7 +1985,9 @@ class EchoUI(EchoRichUI):
             payload: str,
             title: Optional[str] = None,
             cdn_timeout_ms: int = 30000,
-            lang: Optional[str] = None) -> str:
+            lang: Optional[str] = None,
+            external_url: Optional[str] = None,
+            external_label: Optional[str] = None) -> str:
         """Construit le document HTML autonome pour un moteur de visualisation riche."""
         norm_lang = normalize_lang(lang)
         cfg = VisualEngine.get_config(
@@ -1498,13 +2004,17 @@ class EchoUI(EchoRichUI):
         safe_moteur = (moteur or "mermaid").upper()
         copy_icon = cls.get_icon("Copy", size=15)
         export_icon = cls.get_icon("Export", size=15)
+        codex_icon = cls.get_icon("Codex", size=15)
+        check_icon = cls.get_icon("Check", size=15)
         max_icon = cls.get_icon("Maximize", size=14)
         lock_icon = cls.get_icon("Lock", size=14)
         unlock_icon = cls.get_icon("Unlock", size=14)
         media_export_js = cls.get_media_export_js(lang=norm_lang)
-        moteur_j = std_json.dumps(moteur or "visual").decode("utf-8")
-        lock_icon_j = std_json.dumps(lock_icon).decode("utf-8")
-        unlock_icon_j = std_json.dumps(unlock_icon).decode("utf-8")
+        moteur_j = orjson.dumps(moteur or "visual").decode("utf-8")
+        lock_icon_j = orjson.dumps(lock_icon).decode("utf-8")
+        unlock_icon_j = orjson.dumps(unlock_icon).decode("utf-8")
+        codex_icon_j = orjson.dumps(codex_icon).decode("utf-8")
+        check_icon_j = orjson.dumps(check_icon).decode("utf-8")
 
         def _esc(val: str) -> str:
             return (
@@ -1523,39 +2033,57 @@ class EchoUI(EchoRichUI):
         lbl_copy = _esc(t("echo.lib.ui.copy", norm_lang))
         title_export_view = _esc(t("echo.lib.ui.export_view_title", norm_lang))
         lbl_export = _esc(t("echo.lib.ui.export", norm_lang))
+        lbl_codex = _esc(t("echo.lib.ui.send_to_codex", norm_lang))
+        title_codex = _esc(t("echo.lib.ui.send_to_codex_title", norm_lang))
+        lbl_codex_j = orjson.dumps(t("echo.lib.ui.send_to_codex", norm_lang)).decode("utf-8")
+        lbl_codex_sent_j = orjson.dumps(t("echo.lib.ui.sent_to_codex", norm_lang)).decode("utf-8")
         title_locked_shield = _esc(t("echo.lib.ui.interaction_locked_title", norm_lang))
-        lbl_interactive_j = std_json.dumps(
+        lbl_interactive_j = orjson.dumps(
             t("echo.lib.ui.interactive", norm_lang)
         ).decode("utf-8")
-        lbl_locked_j = std_json.dumps(
+        lbl_locked_j = orjson.dumps(
             t("echo.lib.ui.locked", norm_lang)
         ).decode("utf-8")
-        title_active_j = std_json.dumps(
+        title_active_j = orjson.dumps(
             t("echo.lib.ui.interaction_active_title", norm_lang)
         ).decode("utf-8")
-        title_locked_j = std_json.dumps(
+        title_locked_j = orjson.dumps(
             t("echo.lib.ui.interaction_locked_title", norm_lang)
         ).decode("utf-8")
-        lbl_fit_j = std_json.dumps(
+        lbl_fit_j = orjson.dumps(
             t("echo.lib.ui.fit_label", norm_lang)
         ).decode("utf-8")
 
-        styles_list = [s for s in cfg.get("scripts", []) if s.endswith('.css')]
-        scripts_list = [
-            s for s in cfg.get(
-                "scripts",
-                []) if not s.endswith('.css')]
+        clean_ext_url = (external_url or "").strip()
+        if clean_ext_url:
+            ext_icon = cls.get_icon("ExternalLink", size=14)
+            title_open_ext = _esc(t("echo.lib.ui.open_in_new_tab", norm_lang))
+            lbl_ext = _esc((external_label or "").strip() or "Google Maps")
+            ext_btn_html = (
+                f'<button id="echo-iv-btn-ext" class="echo-iv-btn" title="{title_open_ext}">'
+                f'{ext_icon} <span>{lbl_ext}</span></button>'
+            )
+            ext_url_j = orjson.dumps(clean_ext_url).decode("utf-8")
+        else:
+            ext_btn_html = ""
+            ext_url_j = '""'
 
-        html_to_image_cdn = (
-            "https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js"
-        )
-        if html_to_image_cdn not in scripts_list:
-            scripts_list.append(html_to_image_cdn)
-
-        styles_html = "\n".join(
-            [f'<link rel="stylesheet" href="{s}">' for s in styles_list])
-        scripts_html = "\n".join(
-            [f'<script src="{s}"></script>' for s in scripts_list])
+        if "asset_keys" in cfg and cfg.get("asset_keys") is not None:
+            asset_keys = list(cfg.get("asset_keys") or [])
+            if "html_to_image" not in asset_keys:
+                asset_keys.append("html_to_image")
+            styles_html, scripts_html = render_asset_tags(asset_keys)
+        else:
+            styles_list = [s for s in cfg.get("scripts", []) if s.endswith('.css')]
+            scripts_list = [s for s in cfg.get("scripts", []) if not s.endswith('.css')]
+            _, html_to_image_tag = render_asset_tags(["html_to_image"])
+            styles_html = "\n".join(
+                [f'<link rel="stylesheet" href="{s}">' for s in styles_list]
+            )
+            scripts_html = "\n".join(
+                [f'<script src="{s}"></script>' for s in scripts_list]
+                + ([html_to_image_tag] if html_to_image_tag else [])
+            )
 
         content = f"""
     <style>
@@ -1601,6 +2129,10 @@ class EchoUI(EchoRichUI):
           <button id="echo-iv-btn-export" class="echo-iv-btn" title="{title_export_view}">
             {export_icon} <span>{lbl_export}</span>
           </button>
+          <button id="echo-iv-btn-codex" class="echo-iv-btn" title="{title_codex}">
+            {codex_icon} <span id="echo-iv-codex-label">{lbl_codex}</span>
+          </button>
+          {ext_btn_html}
         </div>
       </div>
       <div id="canvas-area" style="padding:0; display:block; position:relative;">
@@ -1628,6 +2160,7 @@ class EchoUI(EchoRichUI):
         }};
         window.addEventListener('error', (e) => recordErr(e.message || e.error));
         window.addEventListener('unhandledrejection', (e) => recordErr(e.reason));
+        window.addEventListener('securitypolicyviolation', (e) => recordErr('CSP blocked: ' + (e.violatedDirective || '') + ' ' + (e.blockedURI || '')));
       }})();
 
       {media_export_js}
@@ -1641,9 +2174,16 @@ class EchoUI(EchoRichUI):
         const fitLabel = document.getElementById('echo-iv-fit-label');
         const btnCopy = document.getElementById('echo-iv-btn-copy');
         const btnExport = document.getElementById('echo-iv-btn-export');
+        const btnCodex = document.getElementById('echo-iv-btn-codex');
+        const btnExt = document.getElementById('echo-iv-btn-ext');
+        const EXT_URL = {ext_url_j};
         const MOTEUR = {moteur_j};
         const lockIcon = {lock_icon_j};
         const unlockIcon = {unlock_icon_j};
+        const codexIcon = {codex_icon_j};
+        const checkIcon = {check_icon_j};
+        const lblCodex = {lbl_codex_j};
+        const lblCodexSent = {lbl_codex_sent_j};
 
         let interactiveMode = false;
         function setInteractiveMode(enabled) {{
@@ -1704,28 +2244,99 @@ class EchoUI(EchoRichUI):
           }};
         }}
 
+        function getFallbackCodexPayload() {{
+          const payloadEl = document.getElementById('visual-payload');
+          const b64 = payloadEl ? (payloadEl.textContent || '').trim() : '';
+          if (MOTEUR === 'svg' && b64) {{
+            return {{
+              dataUrl: 'data:image/svg+xml;base64,' + b64,
+              filename: 'schema_svg.svg',
+              mimeType: 'image/svg+xml'
+            }};
+          }}
+          if (MOTEUR === 'html' && b64) {{
+            return {{
+              dataUrl: 'data:text/html;base64,' + b64,
+              filename: 'widget_html.html',
+              mimeType: 'text/html'
+            }};
+          }}
+          return null;
+        }}
+
+        async function captureAreaPngDataUrl() {{
+          let bg = '#171717';
+          try {{
+            const cs = window.getComputedStyle(area);
+            if (cs && cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') {{
+              bg = cs.backgroundColor;
+            }} else if (document.body) {{
+              const bcs = window.getComputedStyle(document.body);
+              if (bcs && bcs.backgroundColor && bcs.backgroundColor !== 'rgba(0, 0, 0, 0)' && bcs.backgroundColor !== 'transparent') {{
+                bg = bcs.backgroundColor;
+              }}
+            }}
+          }} catch(e) {{}}
+
+          return await window.htmlToImage.toPng(area, {{
+            pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+            skipFonts: true,
+            backgroundColor: bg
+          }});
+        }}
+
         async function exportCurrentView(mode, btnEl) {{
+          if (mode === 'codex') {{
+            const codexSuccessHtml = checkIcon + ' <span id="echo-iv-codex-label">' + lblCodexSent + '</span>';
+            const codexOrigHtml = codexIcon + ' <span id="echo-iv-codex-label">' + lblCodex + '</span>';
+            if (btnEl) btnEl.disabled = true;
+            try {{
+              if (!window.htmlToImage || !window.htmlToImage.toPng || !area) {{
+                throw new Error('html-to-image unavailable');
+              }}
+              const dataUrl = await captureAreaPngDataUrl();
+              if (!dataUrl) {{
+                throw new Error('Empty PNG dataUrl');
+              }}
+              if (window.echoSendToCodex) {{
+                window.echoSendToCodex({{
+                  dataUrl: dataUrl,
+                  filename: 'schema_' + String(MOTEUR || 'visual').toLowerCase() + '.png',
+                  mimeType: 'image/png',
+                  btnEl: btnEl,
+                  onSuccessHtml: codexSuccessHtml,
+                  origHtml: codexOrigHtml
+                }});
+              }} else if (btnEl) {{
+                btnEl.disabled = false;
+              }}
+            }} catch(err) {{
+              console.error('Erreur exportCurrentView:', err);
+              const fb = getFallbackCodexPayload();
+              if (fb && window.echoSendToCodex) {{
+                window.echoSendToCodex({{
+                  dataUrl: fb.dataUrl,
+                  filename: fb.filename,
+                  mimeType: fb.mimeType,
+                  btnEl: btnEl,
+                  onSuccessHtml: codexSuccessHtml,
+                  origHtml: codexOrigHtml
+                }});
+              }} else if (window.echoSendToCodex) {{
+                window.echoSendToCodex({{
+                  error: (err && err.message) ? err.message : 'html-to-image unavailable',
+                  btnEl: btnEl
+                }});
+              }} else if (btnEl) {{
+                btnEl.disabled = false;
+              }}
+            }}
+            return;
+          }}
+
           if (!window.htmlToImage || !window.htmlToImage.toPng || !area) return;
           try {{
-            let bg = '#171717';
-            try {{
-              const cs = window.getComputedStyle(area);
-              if (cs && cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') {{
-                bg = cs.backgroundColor;
-              }} else if (document.body) {{
-                const bcs = window.getComputedStyle(document.body);
-                if (bcs && bcs.backgroundColor && bcs.backgroundColor !== 'rgba(0, 0, 0, 0)' && bcs.backgroundColor !== 'transparent') {{
-                  bg = bcs.backgroundColor;
-                }}
-              }}
-            }} catch(e) {{}}
-
-            const dataUrl = await window.htmlToImage.toPng(area, {{
-              pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
-              skipFonts: true,
-              backgroundColor: bg
-            }});
-
+            const dataUrl = await captureAreaPngDataUrl();
             const tmpImg = new Image();
             tmpImg.onload = function() {{
               if (window.echoExportImage) {{
@@ -1755,138 +2366,25 @@ class EchoUI(EchoRichUI):
             exportCurrentView('save', btnExport);
           }};
         }}
+        if (btnCodex) {{
+          btnCodex.onclick = function(e) {{
+            e.stopPropagation();
+            exportCurrentView('codex', btnCodex);
+          }};
+        }}
+        if (btnExt && EXT_URL) {{
+          btnExt.onclick = function(e) {{
+            e.stopPropagation();
+            if (window.parent && window.parent !== window) {{
+              window.parent.postMessage({{ type: 'echo:open-external-url', url: EXT_URL }}, '*');
+            }} else {{
+              window.open(EXT_URL, '_blank', 'noopener,noreferrer');
+            }}
+          }};
+        }}
       }})();
 
       {cfg.get('init', '')}
     </script>
     """
-        return cls._get_boilerplate(content, resolved_title, lang=norm_lang)
-
-    @staticmethod
-    def get_print_isolation_js(
-        target_selectors: str,
-        lang: Optional[str] = None,
-    ) -> str:
-        """Génère le script JS d'isolation CSS Path-Marking + window.print() natif."""
-        norm_lang = normalize_lang(lang)
-        safe_selector_js = std_json.dumps(target_selectors).decode("utf-8")
-        err_not_found_j = std_json.dumps(
-            t("echo.lib.ui.print_container_not_found", norm_lang)
-        ).decode("utf-8")
-        return f"""
-return new Promise(function(resolve) {{
-    var STYLE_ID = 'echo-print-isolation-css';
-    var targetSelector = {safe_selector_js};
-    var chatContainer = document.querySelector(targetSelector);
-
-    if (!chatContainer) {{
-        resolve({{ success: false, error: {err_not_found_j} }});
-        return;
-    }}
-
-    var printStyle = document.createElement('style');
-    printStyle.id = STYLE_ID;
-    printStyle.textContent =
-        '@media print {{\\n' +
-        '  html, body.echo-printing {{\\n' +
-        '    overflow: visible !important;\\n' +
-        '    height: auto !important;\\n' +
-        '    max-height: none !important;\\n' +
-        '  }}\\n' +
-        '  body.echo-printing > *:not(.echo-print-ancestor):not(.echo-print-target) {{\\n' +
-        '    display: none !important;\\n' +
-        '  }}\\n' +
-        '  .echo-print-ancestor > *:not(.echo-print-ancestor):not(.echo-print-target) {{\\n' +
-        '    display: none !important;\\n' +
-        '  }}\\n' +
-        '  .echo-print-ancestor {{\\n' +
-        '    display: block !important;\\n' +
-        '    position: static !important;\\n' +
-        '    overflow: visible !important;\\n' +
-        '    height: auto !important;\\n' +
-        '    max-height: none !important;\\n' +
-        '    width: 100% !important;\\n' +
-        '    max-width: none !important;\\n' +
-        '    min-width: 0 !important;\\n' +
-        '    content-visibility: visible !important;\\n' +
-        '    contain: none !important;\\n' +
-        '    background: transparent !important;\\n' +
-        '    padding: 0 !important;\\n' +
-        '    margin: 0 !important;\\n' +
-        '    border: none !important;\\n' +
-        '    box-shadow: none !important;\\n' +
-        '    transform: none !important;\\n' +
-        '  }}\\n' +
-        '  .echo-print-target {{\\n' +
-        '    display: block !important;\\n' +
-        '    position: static !important;\\n' +
-        '    width: 100% !important;\\n' +
-        '    max-width: none !important;\\n' +
-        '    min-width: 0 !important;\\n' +
-        '    content-visibility: visible !important;\\n' +
-        '    contain: none !important;\\n' +
-        '    height: auto !important;\\n' +
-        '    max-height: none !important;\\n' +
-        '    overflow: visible !important;\\n' +
-        '    padding: 0 !important;\\n' +
-        '    margin: 0 !important;\\n' +
-        '  }}\\n' +
-        '  .echo-print-target > .w-0 {{\\n' +
-        '    width: 100% !important;\\n' +
-        '    max-width: 100% !important;\\n' +
-        '    min-width: 0 !important;\\n' +
-        '    padding-left: 0 !important;\\n' +
-        '  }}\\n' +
-        '  .echo-print-target * {{\\n' +
-        '    overflow: visible !important;\\n' +
-        '    max-height: none !important;\\n' +
-        '  }}\\n' +
-        '  .echo-print-target iframe {{\\n' +
-        '    overflow: visible !important;\\n' +
-        '    max-height: none !important;\\n' +
-        '  }}\\n' +
-        '  .echo-print-target .buttons,\\n' +
-        '  .echo-print-target .print\\\\:hidden,\\n' +
-        '  .echo-print-target [role="toolbar"] {{\\n' +
-        '    display: none !important;\\n' +
-        '  }}\\n' +
-        '  @page {{ margin: 15mm; }}\\n' +
-        '}}';
-    document.head.appendChild(printStyle);
-
-    var ancestors = [];
-    var ancestor = chatContainer.parentElement;
-    while (ancestor && ancestor !== document.body) {{
-        ancestor.classList.add('echo-print-ancestor');
-        ancestors.push(ancestor);
-        ancestor = ancestor.parentElement;
-    }}
-    document.body.classList.add('echo-printing');
-    chatContainer.classList.add('echo-print-target');
-
-    var resolved = false;
-    function cleanup(outcome) {{
-        if (resolved) return;
-        resolved = true;
-        document.body.classList.remove('echo-printing');
-        chatContainer.classList.remove('echo-print-target');
-        ancestors.forEach(function(a) {{ a.classList.remove('echo-print-ancestor'); }});
-        var styleEl = document.getElementById(STYLE_ID);
-        if (styleEl) styleEl.remove();
-        resolve(outcome);
-    }}
-
-    window.addEventListener('afterprint', function onAfterPrint() {{
-        window.removeEventListener('afterprint', onAfterPrint);
-        cleanup({{ success: true }});
-    }});
-
-    setTimeout(function() {{
-        cleanup({{ success: true, timeout: true }});
-    }}, 60000);
-
-    setTimeout(function() {{
-        window.print();
-    }}, 3000);
-}});
-"""
+        return cls._get_boilerplate(content, resolved_title, lang=norm_lang, csp=cfg.get("csp"))

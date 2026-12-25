@@ -3,21 +3,24 @@
 """
 ================================================================================
 MODULE : ECHO MCP BROKER
-VERSION : 6.44.1.1
+VERSION : 6.54.1.1
 AUTEUR : Wilfried BARNAVON & ECHO Team
 DATE MAJ : 2026-12-13
 ===============================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.54.1.1: Middleware EchoTraceASGIMiddleware (traceparent W3C) et logs JSON structurés.
 # 6.44.1.1: Ajout du champ optionnel 'shell' (auto/posix/cmd/powershell/raw) dans SERVICE_SCHEMAS['ssh'].  # noqa: E501
 # 6.43.4.1: Routes POST /stage_file, DELETE /stage_file/{ticket_id} et reset_stage_root au démarrage.  # noqa: E501
 # 6.43.3.1: Retrait user_required_instructions de SERVICE_SCHEMAS et pointeur setup_guide='mcp_connectors_setup' sur AuthRequiredError.  # noqa: E501
 # 6.26.12.1: Orientation user_required_instructions (jobs_omnisearch, ssh) vers 'Espace de travail → Coffre & Identité'.  # noqa: E501
-# 6.26.8.1: Compatibilité duale MCP 1.x/2.x (stateless_http, json_response et désactivation DNS rebinding Host echo-mcp-broker).  # noqa: E501
 import base64
 import json
 import logging
+import os
+import sys
+from pathlib import Path
 import uvicorn
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, JSONResponse
@@ -34,6 +37,19 @@ from modules.m5_providers import get_service_provider
 from modules.m2_jobs_omnisearch import setup_jobs_omnisearch_mcp
 from modules.m3_corporate import register_corporate_tools
 from modules.m4_academic import register_academic_tools
+
+for _echo_libs_candidate in ("/app/echo_libs", str(Path(__file__).resolve().parent.parent / "14-owui-libs")):
+    if os.path.isdir(_echo_libs_candidate) and _echo_libs_candidate not in sys.path:
+        sys.path.insert(0, _echo_libs_candidate)
+
+try:
+    from echo_telemetry import configure_echo_logging, EchoTraceASGIMiddleware  # noqa: E402
+except ImportError:
+    configure_echo_logging = None
+    EchoTraceASGIMiddleware = None
+
+if configure_echo_logging is not None:
+    configure_echo_logging("echo-mcp-broker")
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +90,9 @@ try:
     app = mcp.streamable_http_app(**_MCP_HTTP_KWARGS)
 except TypeError:
     app = mcp.streamable_http_app()
+
+if EchoTraceASGIMiddleware is not None:
+    app.add_middleware(EchoTraceASGIMiddleware)
 
 # Route HTTP pour le Docker Healthcheck
 

@@ -57,7 +57,11 @@ func appendH264EncoderArgs(args []string, encoder string, d3d11ZeroCopy bool) []
 		}
 		args = append(args, "-aud", "1")
 	case "h264_qsv":
-		args = append(args, "-c:v", "h264_qsv", "-preset", "veryfast", "-look_ahead", "0", "-pix_fmt", "nv12", "-aud", "1")
+		args = append(args, "-c:v", "h264_qsv", "-preset", "veryfast", "-look_ahead", "0", "-async_depth", "1")
+		if !d3d11ZeroCopy {
+			args = append(args, "-pix_fmt", "nv12")
+		}
+		args = append(args, "-aud", "1")
 	case "h264_amf":
 		args = append(args, "-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed", "-profile:v", "main")
 		if !d3d11ZeroCopy {
@@ -74,7 +78,7 @@ func appendH264EncoderArgs(args []string, encoder string, d3d11ZeroCopy bool) []
 
 // SupportsDDAGrabZeroCopy indique si l'encodeur accepte les surfaces D3D11 directes de ddagrab.
 func SupportsDDAGrabZeroCopy(encoder string) bool {
-	return encoder == "h264_nvenc" || encoder == "h264_amf"
+	return encoder == "h264_nvenc" || encoder == "h264_amf" || encoder == "h264_qsv"
 }
 
 func probeFFmpegEncoder(ffmpegPath, encoder string) bool {
@@ -156,6 +160,9 @@ func buildDDAGrabFFmpegArgs(outputIdx, w, h int, encoder string, fps int) []stri
 	filter := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%d:draw_mouse=1:dup_frames=0", outputIdx, fps)
 	if ew != w || eh != h {
 		filter += fmt.Sprintf(":video_size=%dx%d", ew, eh)
+	}
+	if encoder == "h264_qsv" {
+		filter += ",hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:async_depth=1"
 	}
 	args := []string{
 		"-hide_banner",

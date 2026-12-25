@@ -3,16 +3,16 @@
 """
 title: ECHO Browser Lib
 author: ECHO Framework
-version: 6.43.14.1
+version: 6.50.1.1
 description: Composant système interne : ECHO Browser Lib.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.50.1.1: Passage schéma/actions vision en 0..1000 sans grille (suppression vision_grid/vision_grid_step et double highlight, zoom_out explicite, correction bug cx/cy et écrasement du message de zoom, conservation de is_zooming sur hover).
 # 6.43.14.1: Mutualisation des requêtes browser-worker via get_internal_http_client() (suppression de _get_browser_client).
 # 6.38.1.2: Délégation de l'élagage inlineData dans prune_browser_heavy_context à echo_core.prune_inline_media_history (avec garde-fou parts non vide).
 # 6.38.1.1: Repli dégradé passé en anglais ('en') lorsque echo_i18n est indisponible.
 # 6.37.0.2: Internationalisation echo_i18n des statuts BrowserToolDispatcher.
-# 6.37.0.1: Résolution locale/timezone utilisateur via echo_i18n dans start_session et ensure_engine_ready.
 
 import asyncio
 import json
@@ -38,7 +38,6 @@ from echo_constants import (
     ECHO_MAX_PARALLEL_TOOLS_PER_TURN,
     ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES,
     NAVIGATION_ENGINE_URL,
-    DEFAULT_VISION_GRID_STEP,
     EPHEMERAL_RENDER_ENDPOINT,
     EPHEMERAL_RENDER_VIEWPORT_W,
     EPHEMERAL_RENDER_VIEWPORT_H,
@@ -94,8 +93,8 @@ BROWSER_TOOLS_SCHEMA = [
             "properties": {
                 "action_type": {"type": "string", "enum": ["click", "click_current", "type", "select", "hover", "download", "save_target"], "description": "Le type d'interaction (click_current=pression sur place sans bouger, select=sélectionne l'option, download force un clic et attend le fichier, save_target extrait l'URL et la télécharge furtivement)."},
                 "index": {"type": "integer", "description": "L'ID numérique de l'élément (indiqué entre crochets sur la carte du DOM). À utiliser en priorité absolue."},
-                "x": {"type": "integer", "description": "Coordonnée X en pixels (à n'utiliser QUE si l'index est introuvable ou en cas de vérification humaine, suite à une action_inspect_page avec target='vision')."},
-                "y": {"type": "integer", "description": "Coordonnée Y en pixels (à n'utiliser QUE si l'index est introuvable)."},
+                "x": {"type": "integer", "description": "Coordonnée X normalisée (entier 0..1000 relatif à la dernière image affichée : viewport complet ou zone zoomée). À n'utiliser QUE si l'index est introuvable ou en cas de vérification humaine."},
+                "y": {"type": "integer", "description": "Coordonnée Y normalisée (entier 0..1000 relatif à la dernière image affichée : viewport complet ou zone zoomée). À n'utiliser QUE si l'index est introuvable ou en cas de vérification humaine."},
                 "text_to_type": {"type": "string", "description": "(Optionnel) Le texte à insérer si action_type='type' ou 'select'."},
                 "clear_before": {"type": "boolean", "description": "(Optionnel) Efface le champ avant de taper (défaut: true)."}
             },
@@ -110,8 +109,7 @@ BROWSER_TOOLS_SCHEMA = [
             "properties": {
                 "target": {"type": "string", "enum": ["a11y_tree", "dom_map", "vision", "read_text", "read_html", "search_dom", "url"], "description": "L'information à extraire."},
                 "index": {"type": "integer", "description": "(Optionnel) L'ID de l'élément si target='url'."},
-                "value": {"type": "string", "description": "(Optionnel) Le texte court à rechercher si target='search_dom'. Cherche dans TOUTE la page, y fait défiler et marque l'élément 'found: true' dans la carte DOM."},
-                "vision_grid": {"type": "boolean", "description": "(Optionnel) True pour calquer une grille orthonormée si target='vision' (requis pour résoudre des vérifications humaines)."}
+                "value": {"type": "string", "description": "(Optionnel) Le texte court à rechercher si target='search_dom'. Cherche dans TOUTE la page, y fait défiler et marque l'élément 'found: true' dans la carte DOM."}
             },
             "required": ["target"]
         }
@@ -130,21 +128,21 @@ BROWSER_TOOLS_SCHEMA = [
     },
     {
         "name": "action_zoom_in",
-        "description": "Agrandit réellement la zone (×1 à ×4). Les graduations donnent les coordonnées ABSOLUES de la page. Viseur rouge = centre, anneau cyan = souris.",
+        "description": "Agrandit réellement la zone cible (×1 à ×4, cumulable) sur l'image actuelle. Les coordonnées x1, y1, x2, y2 sont normalisées (entiers 0..1000 : [0,0] haut-gauche, [1000,1000] bas-droit). L'image zoomée est sans grille ; un anneau cyan marque le curseur s'il est visible.",
         "parameters": {
             "type": "object",
             "properties": {
-                "x1": {"type": "integer", "description": "Coordonnée X du coin supérieur gauche."},
-                "y1": {"type": "integer", "description": "Coordonnée Y du coin supérieur gauche."},
-                "x2": {"type": "integer", "description": "Coordonnée X du coin inférieur droit."},
-                "y2": {"type": "integer", "description": "Coordonnée Y du coin inférieur droit."}
+                "x1": {"type": "integer", "description": "Coordonnée X du coin supérieur gauche (entier 0..1000)."},
+                "y1": {"type": "integer", "description": "Coordonnée Y du coin supérieur gauche (entier 0..1000)."},
+                "x2": {"type": "integer", "description": "Coordonnée X du coin inférieur droit (entier 0..1000)."},
+                "y2": {"type": "integer", "description": "Coordonnée Y du coin inférieur droit (entier 0..1000)."}
             },
             "required": ["x1", "y1", "x2", "y2"]
         }
     },
     {
         "name": "action_zoom_out",
-        "description": "Annule le zoom actuel et revient à la vue globale de l'écran.",
+        "description": "Annule le zoom actuel et revient à la vue globale du viewport.",
         "parameters": {"type": "object", "properties": {}}
     }
 ]
@@ -459,24 +457,18 @@ async def render_ephemeral_html(
 
 class EchoBrowserLib:
     """Encapsule les actions réseau pour le sous-agent navigateur."""
-    def __init__(self, timeout: int, session_id: str, user_id: str, vision_grid_step: int = DEFAULT_VISION_GRID_STEP, chat_id: str = None):
+    def __init__(self, timeout: int, session_id: str, user_id: str, chat_id: str = None):
         self.timeout = timeout
         self.session_id = session_id
         self.user_id = user_id
-        self.vision_grid_step = vision_grid_step
         self.chat_id = chat_id or session_id
 
     async def _action(self, action: str, params: dict = None) -> dict:
         params = params or {}
-        if action == "inspect_page" and params.get("target") == "vision" and params.get("vision_grid"):
-            params["vision_grid_step"] = self.vision_grid_step
         return await req_to_browser(self.timeout, "/action", {"session_id": self.session_id, "chat_id": self.chat_id, "action": action, "params": params}, self.user_id)
 
     async def highlight(self) -> dict:
-        return await self._action("inspect_page", {"target": "vision", "vision_grid": False})
-
-    async def vision_grid(self) -> dict:
-        return await self._action("inspect_page", {"target": "vision", "vision_grid": True})
+        return await self._action("inspect_page", {"target": "vision"})
 
     async def ping(self) -> dict:
         return await self._action("ping")
@@ -517,35 +509,33 @@ class EchoBrowserLib:
     async def action_interact_dom(self, action_type: str, index: int = None, x: int = None, y: int = None, text_to_type: str = "", clear_before: bool = True, download_file_id: str = None) -> dict:
         return await self._action("interact_dom", {"action_type": action_type, "index": index, "x": x, "y": y, "text_to_type": text_to_type, "clear_before": clear_before, "download_file_id": download_file_id})
 
-    async def vision_capture(self, grid: bool, zoom_box: dict = None) -> dict:
-        """Capture grille/zoom sans réindexation (la carte DOM du modèle reste valide)."""
-        return await self._action("inspect_page", {"target": "vision", "vision_grid": grid or bool(zoom_box),
-                                                   "zoom_box": zoom_box, "reindex": False})
+    async def vision_capture(self, zoom_box: dict = None, zoom_out: bool = False) -> dict:
+        """Capture zoom/dézoom sans réindexation (la carte DOM du modèle reste valide)."""
+        return await self._action("inspect_page", {"target": "vision", "zoom_box": zoom_box,
+                                                   "zoom_out": zoom_out, "reindex": False})
 
-    async def action_inspect_page(self, target: str, index: int = None, value: str = "", vision_grid: bool = False) -> dict:
+    async def action_inspect_page(self, target: str, index: int = None, value: str = "") -> dict:
         if target == "vision":
-            # Cette fonction est interceptée par l'orchestrateur, on flag la demande de grille
-            return {"status": "success", "message": "Capture d'écran demandée.", "_trigger_vision": True, "grid": vision_grid}
-        return await self._action("inspect_page", {"target": target, "index": index, "value": value, "vision_grid": vision_grid})
+            # Cette fonction est interceptée par l'orchestrateur, on flag la demande de capture
+            return {"status": "success", "message": "Capture d'écran demandée.", "_trigger_vision": True}
+        return await self._action("inspect_page", {"target": target, "index": index, "value": value})
 
     async def action_browser_control(self, command: str, value: str = "") -> dict:
         return await self._action("browser_control", {"command": command, "value": str(value) if value is not None else ""})
 
     async def action_zoom_in(self, x1: int, y1: int, x2: int, y2: int) -> dict:
         return {
-            "status": "success", 
-            "_trigger_vision": True, 
-            "grid": True, 
-            "is_zoom": True, 
-            "zoom_box": {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
+            "status": "success",
+            "_trigger_vision": True,
+            "is_zoom": True,
+            "zoom_box": {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
         }
 
     async def action_zoom_out(self) -> dict:
         return {
-            "status": "success", 
-            "_trigger_vision": True, 
-            "grid": True,
-            "is_zoom_out": True
+            "status": "success",
+            "_trigger_vision": True,
+            "is_zoom_out": True,
         }
         
     def get_registry(self) -> Dict[str, Callable]:
@@ -634,7 +624,7 @@ def format_browser_dom_view(res_view: dict) -> str:
     dom_text = json.dumps(dom_data, ensure_ascii=False)[:60000]
     vp = res_view.get("viewport")
     vp_text = (
-        f"\nDimensions de l'écran (Viewport) : {vp['width']}x{vp['height']} pixels."
+        f"\nDimensions de l'écran (Viewport) : {vp['width']}x{vp['height']} pixels (repère visuel normalisé 0..1000)."
         if vp
         else ""
     )
@@ -802,7 +792,6 @@ class BrowserToolDispatcher:
         browser_mode: str = "desktop",
         show_browser_hud: bool = True,
         use_multimodal_vision: bool = True,
-        vision_grid_step: int = DEFAULT_VISION_GRID_STEP,
         prune_threshold: int = PRUNE_CONTENT_THRESHOLD,
         analyze_page_cb: Any = None,
         archive_page_cb: Any = None,
@@ -822,7 +811,6 @@ class BrowserToolDispatcher:
         self.browser_mode = browser_mode
         self.show_browser_hud = show_browser_hud
         self.use_vision = use_multimodal_vision
-        self.vision_grid_step = vision_grid_step
         self.prune_threshold = prune_threshold
         self.analyze_page_cb = analyze_page_cb
         self.archive_page_cb = archive_page_cb
@@ -831,7 +819,6 @@ class BrowserToolDispatcher:
             self.http_timeout,
             self.browser_session_id,
             self.user_id,
-            vision_grid_step=self.vision_grid_step,
             chat_id=self.chat_id,
         )
         self.registry = self.browser.get_registry()
@@ -1146,64 +1133,63 @@ class BrowserToolDispatcher:
                         action_res = await self.registry[fn_name](**fn_args)
                         if action_res.get("_trigger_vision"):
                             self.vision_requested = True
-                            grid = action_res.get("grid", False)
                             zb = action_res.get("zoom_box")
                             if action_res.get("is_zoom"):
-                                self.is_zooming = True
-                                self.zoom_attempts += 1
-                                cx, cy = action_res.get("cx"), action_res.get("cy")
-                                _resp = {
-                                    "status": "success",
-                                    "message": (
-                                        f"Zoom appliqué (Essai {self.zoom_attempts}/3). L'image jointe est rognée sur la zone cible. "
-                                        f"Un VISEUR ROUGE a été dessiné au centre absolu (X={cx}, Y={cy}). "
-                                        f"Si le point central de ce viseur est STRICTEMENT sur la cible, le Sous-Agent DOIT utiliser "
-                                        f"action_interact_dom(x={cx}, y={cy}, action_type='click')."
-                                    ),
-                                }
+                                zoom_res = await self.browser.vision_capture(zoom_box=zb)
+                                if zoom_res.get("status") == "error":
+                                    _resp = zoom_res
+                                    self.vision_requested = False
+                                    is_err = True
+                                else:
+                                    last_view = zoom_res
+                                    self.is_zooming = True
+                                    self.zoom_attempts += 1
+                                    scale = (last_view.get("zoom") or {}).get("scale", 1.0)
+                                    _resp = {
+                                        "status": "success",
+                                        "message": (
+                                            f"Zoom appliqué (Essai {self.zoom_attempts}/3, facteur ×{scale}). "
+                                            "Coordonnées normalisées 0..1000 relatives à cette image recadrée "
+                                            "([0,0] haut-gauche, [1000,1000] bas-droit ; centre = 500,500)."
+                                        ),
+                                    }
                             elif action_res.get("is_zoom_out"):
+                                last_view = await self.browser.vision_capture(zoom_out=True)
                                 self.is_zooming = False
                                 self.zoom_attempts = 0
                                 _resp = {
                                     "status": "success",
-                                    "message": "Zoom annulé. Retour à la vue globale.",
+                                    "message": "Zoom annulé. Retour à la vue globale (coordonnées 0..1000 relatives au viewport).",
                                 }
                             else:
+                                last_view = await self.browser.highlight()
                                 _resp = {
                                     "status": "success",
                                     "message": "Capture d'écran demandée. Elle est jointe à ce message.",
                                 }
 
-                            if grid:
-                                last_view = await self.browser.vision_capture(
-                                    grid=True, zoom_box=zb
+                            if not is_err:
+                                hud_view = last_view
+                                _propagate_http_fields(last_view, action_res)
+                                if is_last_tool:
+                                    sc_res = await _stop_and_collect_clip()
+                                    _attach_clip_fields(hud_view, sc_res)
+                                await deploy_browser_navigation_monitor(
+                                    hud_view,
+                                    self.chat_id,
+                                    self.user_id,
+                                    show_browser_hud=self.show_browser_hud,
+                                    browser_session_id=self.browser_session_id,
                                 )
-                            else:
-                                last_view = await self.browser.highlight()
-
-                            hud_view = (
-                                await self.browser.highlight() if grid else last_view
-                            )
-                            _propagate_http_fields(last_view, action_res)
-                            if hud_view is not last_view:
-                                _propagate_http_fields(hud_view, action_res)
-                            if is_last_tool:
-                                sc_res = await _stop_and_collect_clip()
-                                _attach_clip_fields(hud_view, sc_res)
-                            await deploy_browser_navigation_monitor(
-                                hud_view,
-                                self.chat_id,
-                                self.user_id,
-                                show_browser_hud=self.show_browser_hud,
-                                browser_session_id=self.browser_session_id,
-                            )
-                            self._record_http_telemetry(hud_view or last_view)
-                            last_fn_name = fn_name
+                                self._record_http_telemetry(hud_view or last_view)
+                                last_fn_name = fn_name
                         elif action_res.get("status") != "error":
                             if fn_name in (
-                                "action_interact_dom",
                                 "action_interact_a11y",
                                 "action_browser_control",
+                            ) or (
+                                fn_name == "action_interact_dom"
+                                and fn_args.get("action_type") != "hover"
                             ):
                                 self.is_zooming = False
                                 self.zoom_attempts = 0
@@ -1346,9 +1332,15 @@ class BrowserToolDispatcher:
             if not target_fr and response_parts:
                 target_fr = response_parts[-1]["functionResponse"]
             if target_fr:
-                target_fr["response"]["message"] = (
-                    "Capture d'écran disponible. Le Sous-Agent DOIT analyser la capture."
-                )
+                cur_msg = target_fr["response"].get("message", "")
+                if cur_msg in (
+                    "",
+                    "Capture d'écran demandée. Elle est jointe à ce message.",
+                    "Capture d'écran demandée.",
+                ):
+                    target_fr["response"]["message"] = (
+                        "Capture d'écran disponible. Le Sous-Agent DOIT analyser la capture."
+                    )
                 response_parts.append({
                     "inlineData": {
                         "mimeType": "image/jpeg",

@@ -67,6 +67,7 @@ export function serializeChatView(state: ChatViewState): ChatViewState {
 			tab.untitled ||
 			['voice', 'preview', 'echo-vault'].includes(tab.kind) ||
 			(tab.kind === 'side' && !isSavedChatId(tab.chatId)) ||
+			(tab.kind === 'echo-side-chat' && !tab.sideChatId) ||
 			(tab.kind === 'terminal' && !tab.sessionId)
 		)
 			panels = removeTab(panels, tab.id);
@@ -84,6 +85,7 @@ export function serializeChatView(state: ChatViewState): ChatViewState {
 				terminalNumber: tab.terminalNumber,
 				chatId: tab.chatId,
 				sideChatNumber: tab.sideChatNumber,
+				sideChatId: tab.sideChatId,
 				path: tab.path,
 				page: tab.page,
 				sessionId: tab.sessionId,

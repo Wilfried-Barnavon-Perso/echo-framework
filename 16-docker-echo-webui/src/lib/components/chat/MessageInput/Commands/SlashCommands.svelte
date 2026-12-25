@@ -24,6 +24,7 @@
 	export let forkDisabled = false;
 	export let canCompact = false;
 	export let compactDisabled = false;
+	export let canSideChat = false;
 	export let canTemporary = false;
 	export let temporaryEnabled = false;
 	export let hasChatContent = false;
@@ -66,6 +67,9 @@
 			: []),
 		...(canCompact && matchesCmd(['compact', 'compacter'], query)
 			? [{ type: 'command', data: { id: 'compact' } }]
+			: []),
+		...(canSideChat && matchesCmd(['side', 'side-chat', 'aparte', 'aparté'], query)
+			? [{ type: 'command', data: { id: 'side' } }]
 			: []),
 		...(canComments && matchesCmd(['comments'], query)
 			? [{ type: 'command', data: { id: 'comments' } }]
@@ -270,6 +274,41 @@
 						<span class="min-w-0 flex-1 truncate">{$i18n.t('echo.slash.compact_label')}</span>
 						<span class="app-muted max-w-24 shrink-0 truncate text-[0.625rem]">
 							{$i18n.t('echo.slash.compact_hint')}
+						</span>
+					</span>
+				</button>
+			</Tooltip>
+		{:else if item.data.id === 'side'}
+			<Tooltip content={$i18n.t('echo.slash.side_tooltip')} placement="top">
+				<button
+					type="button"
+					aria-label={$i18n.t('echo.slash.side_tooltip')}
+					class="slash-command-row flex items-center gap-2 w-full h-6 px-2 rounded-xl text-[0.8125rem] text-left transition-colors duration-75 hover:bg-gray-50/40 dark:hover:bg-gray-800/40
+						{commandIdx === selectedIdx ? 'app-interactive-active selected-command-option-button' : ''}"
+					on:mousedown={(e) => e.preventDefault()}
+					on:click={() => onSelect(item)}
+					on:mouseenter={() => (selectedIdx = commandIdx)}
+					on:focus={() => {}}
+					data-selected={commandIdx === selectedIdx}
+				>
+					<span class="app-icon-muted flex items-center justify-center w-4 shrink-0">
+						<svg
+							class="size-3.5"
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="1.8"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							aria-hidden="true"
+						>
+							<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+						</svg>
+					</span>
+					<span class="flex-1 min-w-0 flex items-center gap-2 overflow-hidden">
+						<span class="min-w-0 flex-1 truncate">{$i18n.t('echo.slash.side_label')}</span>
+						<span class="app-muted max-w-24 shrink-0 truncate text-[0.625rem]">
+							{$i18n.t('echo.slash.side_hint')}
 						</span>
 					</span>
 				</button>

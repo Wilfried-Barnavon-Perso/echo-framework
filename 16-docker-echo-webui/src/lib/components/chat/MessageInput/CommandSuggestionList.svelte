@@ -15,12 +15,13 @@
 
 	export let onUpload: (e: any) => void = () => {};
 	export let onComments: () => void = () => {};
+	export let onSideChat: () => void = () => {};
 	export let onFork: () => void = () => {};
-	export let onCompact: () => void = () => {};
 	export let onSettings: () => void = () => {};
 	export let onTemporary: () => void = () => {};
 	export let insertTextHandler: (text: string) => void = () => {};
 	export let canComments: boolean | (() => boolean) = false;
+	export let canSideChat: boolean | (() => boolean) = false;
 	export let canFork: boolean | (() => boolean) = false;
 	export let forkDisabled: boolean | (() => boolean) = false;
 	export let canCompact: boolean | (() => boolean) = false;
@@ -31,6 +32,7 @@
 	export let fileUploadEnabled: boolean | (() => boolean) = true;
 
 	$: commentsAvailable = typeof canComments === 'function' ? canComments() : canComments;
+	$: sideChatAvailable = typeof canSideChat === 'function' ? canSideChat() : canSideChat;
 	$: forkAvailable = typeof canFork === 'function' ? canFork() : canFork;
 	$: isForkDisabled = typeof forkDisabled === 'function' ? forkDisabled() : forkDisabled;
 	$: compactAvailable = typeof canCompact === 'function' ? canCompact() : canCompact;
@@ -62,10 +64,7 @@
 		}
 		if (event.key === 'Enter' || event.key === 'Tab') {
 			suggestionElement?.select();
-
-			if (event.key === 'Enter') {
-				event.preventDefault();
-			}
+			event.preventDefault();
 			return true;
 		}
 		if (event.key === 'Escape') {
@@ -93,6 +92,7 @@
 					{query}
 					bind:filteredItems
 					canComments={commentsAvailable}
+					canSideChat={sideChatAvailable}
 					canFork={forkAvailable}
 					forkDisabled={isForkDisabled}
 					canCompact={compactAvailable}
@@ -104,10 +104,10 @@
 						const { type, data } = e;
 
 						if (type === 'echo_command') {
+							const cleanLabel = String(data.slash || data.id).replace(/^\//, '');
 							command({
-								id: data.id,
-								label: data.slash,
-								content: data.slash,
+								id: `CMD:${data.id}|${cleanLabel}`,
+								label: cleanLabel,
 								type: 'echo_command'
 							});
 							return;
@@ -123,12 +123,18 @@
 						} else if (type === 'command' && data.id === 'comments') {
 							command({ id: data.id, label: data.id });
 							onComments();
+						} else if (type === 'command' && data.id === 'side') {
+							command({ id: data.id, label: data.id });
+							onSideChat();
 						} else if (type === 'command' && data.id === 'fork') {
 							command({ id: data.id, label: data.id });
 							onFork();
 						} else if (type === 'command' && data.id === 'compact') {
-							command({ id: data.id, label: data.id });
-							onCompact();
+							command({
+								id: 'CMD:compact|compact',
+								label: 'compact',
+								type: 'echo_command'
+							});
 						} else if (type === 'command' && data.id === 'settings') {
 							command({ id: data.id, label: data.id });
 							onSettings();

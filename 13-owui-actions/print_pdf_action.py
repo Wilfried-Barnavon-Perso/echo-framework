@@ -3,17 +3,17 @@
 """
 title: Print / PDF
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.62.6.1
 description: Outil d'exportation du message courant vers un document PDF formaté pour l'impression.
 icon_url: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9ImN1cnJlbnRDb2xvciIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik0xNCAySDZhMiAyIDAgMCAwLTIgMnYxNmEyIDIgMCAwIDAgMiAyaDEyYTIgMiAwIDAgMCAyLTJWOHoiLz48cG9seWxpbmUgcG9pbnRzPSIxNCAyIDE0IDggMjAgOCIvPjxsaW5lIHgxPSIxMiIgeTE9IjEyIiB4Mj0iMTIiIHkyPSIxOCIvPjxwb2x5bGluZSBwb2ludHM9IjkgMTUgMTIgMTggMTUgMTUiLz48L3N2Zz4=
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.62.6.1: Remplacement de call_execute + EchoUI.get_print_isolation_js par l'appel typé echo:print_message.
 # 6.37.0.1: Internationalisation echo_i18n des statuts, toasts et appel EchoUI.get_print_isolation_js.
 # 6.35.1.1: Masquage UI de Valves.priority via json_schema_extra={"hidden": True}.
 # 6.18.23.1: Ciblage exclusif du message courant (#message-{safe_msg_id}) sans repli global sur le fil de discussion.
 # 5.231.46.1: Remplacement de l'appel direct __event_call__ par events.call_execute (conformité UCTP, traçage EchoWM et double transport).
-# 5.226.18.0: Alignement sur le versioning global ECHO.
 
 import re
 import sys
@@ -24,7 +24,6 @@ from pydantic import BaseModel, Field
 sys.path.append("/app/backend/echo_libs")
 from echo_events import EchoEvents
 import echo_i18n
-from echo_ui import EchoUI
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -97,11 +96,10 @@ class Action:
             "info",
         )
 
-        js_logic = EchoUI.get_print_isolation_js(
-            f"#message-{safe_msg_id}", lang=lang
+        result = await events.call(
+            "echo:print_message",
+            {"selector": f"#message-{safe_msg_id}"},
         )
-
-        result = await events.call_execute(js_logic)
 
         if not isinstance(result, dict):
             logger.error(f"[PRINT-PDF] Résultat JS non reçu : {result!r}")

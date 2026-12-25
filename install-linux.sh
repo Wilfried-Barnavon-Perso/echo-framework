@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : install-linux.sh
-# VERSION : 6.37.0.1
+# VERSION : 6.59.3.1
 # AUTEUR  : Wilfried BARNAVON
 # ==============================================================================
 # ROLE :
@@ -21,16 +21,16 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.59.3.1: Removed duplicated gVisor runsc installation and runc fallback (centralized fail-closed in install-stack.sh).
+# 6.55.10.1: Added apt-transport-https and non-blocking official gVisor APT runsc installation.
 # 6.37.0.1: Switched all CLI prompts, logs, and usage documentation to English.
 # 6.18.16.1: Mapping dynamique yq, contrôles RAM/disque, installation Docker non-destructive, paquets cron/rsync/psmisc, traçabilité linux: dans echo_deploy_script_version et garde WSL2 sans TTY.
 # 5.231.39.1: Mise à jour des références vers echo-sync.sh, echo-update, echo-upgrade et echo-show-admin.
-# 5.226.18.0: Alignement sur le versioning global ECHO.
-# 1.3: Retrait de la configuration Docker redondante (déplacée dans install-stack.sh).
 
 set -euo pipefail
 
 # --- CONSTANTES ---
-readonly SCRIPT_VERSION="6.37.0.1"
+readonly SCRIPT_VERSION="6.59.3.1"
 readonly GIT_REPO="https://github.com/Wilfried-Barnavon-Perso/echo-framework.git"
 readonly ECHO_ROOT="/opt/ECHO"
 readonly ECHO_SOURCE="$ECHO_ROOT/source"
@@ -160,6 +160,7 @@ apt-get update -qq
 
 log_info "Installing prerequisites (HTTPS transport, GPG, utilities)..."
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    apt-transport-https \
     ca-certificates \
     curl \
     gnupg \

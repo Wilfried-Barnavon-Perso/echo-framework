@@ -6,10 +6,14 @@
 </script>
 
 <script lang="ts">
-	import { onDestroy, onMount, tick } from 'svelte';
+	import { getContext, onDestroy, onMount, tick } from 'svelte';
+	import { toast } from 'svelte-sonner';
 	import { chatId, config } from '$lib/stores';
-	import { getEchoToken } from '$lib/apis/echo';
+	import { getEchoToken, sendToEchoCodexMain } from '$lib/apis/echo';
+	import { requestEchoTabOpen } from '$lib/stores/echo';
 	import { injectCsp } from '$lib/utils/csp';
+
+	const i18n = getContext('i18n') as any;
 
 	// Props
 	export let src: string | null = null; // URL or raw HTML (auto-detected)
@@ -39,6 +43,15 @@
 	let registeredWindow: Window | null = null;
 	let activeEmbedChatId: string | null = null;
 	let loadSeq = 0;
+	let savingToCodex = false;
+
+	const resolveEchoAssetsOrigin = (doc: string): string => {
+		if (!doc || !doc.includes('__ECHO_ASSETS_ORIGIN__/echo/v1/assets/')) return doc;
+		const origin = typeof window !== 'undefined' ? window.location.origin : '';
+		return origin
+			? doc.replaceAll('__ECHO_ASSETS_ORIGIN__/echo/v1/assets/', `${origin}/echo/v1/assets/`)
+			: doc;
+	};
 
 	// Derived: build sandbox attribute from flags
 	$: sandbox =
@@ -240,6 +253,74 @@ window.Chart = parent.Chart; // Chart previously assigned on parent
 		}
 	}
 
+	async function handleSaveToCodex(data: {
+		reqId?: unknown;
+		filename?: unknown;
+		mimeType?: unknown;
+		dataUrl?: unknown;
+		blob?: unknown;
+		error?: unknown;
+	}) {
+		const reqId = data?.reqId ?? null;
+		if (typeof data?.error === 'string' && data.error.trim()) {
+			toast.error(data.error.trim());
+			iframe?.contentWindow?.postMessage(
+				{ type: 'echo:codex-error', reqId, reason: 'render_error' },
+				'*'
+			);
+			return;
+		}
+		if (savingToCodex) {
+			iframe?.contentWindow?.postMessage({ type: 'echo:codex-error', reqId, reason: 'busy' }, '*');
+			return;
+		}
+		const cid = activeEmbedChatId || $chatId || '';
+		const rawName = typeof data?.filename === 'string' ? data.filename.trim() : '';
+		const cleanName = rawName
+			.replace(/^.*[\\/]/, '')
+			.replace(/[^A-Za-z0-9._-]/g, '_')
+			.slice(0, 120);
+		const baseName = /\.(png|svg|html|json|md|txt)$/i.test(cleanName) ? cleanName : 'schema.png';
+
+		savingToCodex = true;
+		try {
+			const { path: savedPath } = await sendToEchoCodexMain({
+				chatId: cid,
+				baseName,
+				dataUrl: typeof data?.dataUrl === 'string' ? data.dataUrl : undefined,
+				blob: data?.blob instanceof Blob ? data.blob : undefined,
+				mimeType: typeof data?.mimeType === 'string' ? data.mimeType : undefined
+			});
+			requestEchoTabOpen(cid, 'echo-codex', {
+				workspace: 'main',
+				file: savedPath
+			});
+			toast.success($i18n?.t('echo.codeblock.sent_to_codex') ?? 'Envoyé au Codex');
+			iframe?.contentWindow?.postMessage(
+				{ type: 'echo:codex-saved', reqId, path: savedPath },
+				'*'
+			);
+		} catch (err: any) {
+			toast.error(
+				err?.message || $i18n?.t('echo.codeblock.send_to_codex_error') || 'Codex upload failed'
+			);
+			iframe?.contentWindow?.postMessage({ type: 'echo:codex-error', reqId }, '*');
+		} finally {
+			savingToCodex = false;
+		}
+	}
+
+	function handleOpenExternalUrl(data: { url?: unknown }) {
+		const rawUrl = typeof data?.url === 'string' ? data.url.trim() : '';
+		if (
+			!rawUrl ||
+			!/^https:\/\/(?:(?:www\.|maps\.)?google\.[a-z.]{2,6}\/maps|maps\.app\.goo\.gl\/)/i.test(rawUrl)
+		) {
+			return;
+		}
+		window.open(rawUrl, '_blank', 'noopener,noreferrer');
+	}
+
 	function onMessage(e: MessageEvent) {
 		if (!iframe || e.source !== iframe.contentWindow) return;
 
@@ -267,6 +348,16 @@ window.Chart = parent.Chart; // Chart previously assigned on parent
 		// Fetch session-scoped binary embed asset and relay as Blob
 		if (data?.type === 'echo:fetch-asset') {
 			void handleFetchAsset(data);
+		}
+
+		// Save visual export (PNG/file Blob) into Codex main workspace
+		if (data?.type === 'echo:save-to-codex') {
+			void handleSaveToCodex(data);
+		}
+
+		// Open allowlisted external Google Maps URL in a real non-sandboxed tab
+		if (data?.type === 'echo:open-external-url') {
+			handleOpenExternalUrl(data);
 		}
 	}
 
@@ -308,7 +399,7 @@ window.Chart = parent.Chart; // Chart previously assigned on parent
 {#if iframeDoc}
 	<iframe
 		bind:this={iframe}
-		srcdoc={injectCsp(iframeDoc, $config?.ui?.iframe_csp ?? '')}
+		srcdoc={injectCsp(resolveEchoAssetsOrigin(iframeDoc), $config?.ui?.iframe_csp ?? '')}
 		{title}
 		class={iframeClassName}
 		style={`${initialHeight ? `height:${initialHeight}px;` : ''}`}

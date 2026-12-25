@@ -228,7 +228,7 @@ sudo disable-bunkerweb</code></pre>
         <code>install-wsl2.sh</code>)
       </h3>
       <ul>
-        <li><strong><code>install-hyperv.ps1</code> (v6.37.0.1)</strong> : Crée de façon idempotente le commutateur
+        <li><strong><code>install-hyperv.ps1</code> (v6.59.3.1)</strong> : Crée de façon idempotente le commutateur
           interne <code>ECHO-Internal</code>, le NAT <code>ECHO-NAT</code> (sous-réseau <code>192.168.118.0/24</code>,
           passerelle <code>192.168.118.254</code>, IP statique VM <code>192.168.118.100/24</code>, DNS
           <code>[86.54.11.100, 1.1.1.1, 8.8.8.8]</code>) et optionnellement les règles DNAT multi-VM safe
@@ -241,7 +241,7 @@ sudo disable-bunkerweb</code></pre>
           <code>dev</code>, hostname normalisé <code>echo-v&lt;majeure&gt;-&lt;branche&gt;</code>, sorties et invites
           CLI en anglais).
         </li>
-        <li><strong><code>install-linux.sh</code> (v6.37.0.1)</strong> : Supporte Ubuntu et Debian natifs (garde
+        <li><strong><code>install-linux.sh</code> (v6.59.3.1)</strong> : Supporte Ubuntu et Debian natifs (garde
           non-interactive si WSL2 détecté sans TTY, sorties et invites CLI en anglais). Contrôles pré-vol : RAM
           (avertissement si <code>&lt; 7500 Mo</code>) et disque sur <code>/opt</code> (blocage si
           <code>&lt; 10 Go</code>, avertissement si <code>&lt; 20 Go</code>). Installe de façon non-destructive Docker
@@ -250,7 +250,7 @@ sudo disable-bunkerweb</code></pre>
           <code>psmisc</code>, <code>chrony</code>, <code>jq</code>, et enregistre la traçabilité <code>linux:</code>
           dans <code>echo_deploy_script_version</code>.
         </li>
-        <li><strong><code>install-wsl2.sh</code> (v6.37.0.1)</strong> : Cible Ubuntu 22.04+ / Debian sous WSL2 (sorties
+        <li><strong><code>install-wsl2.sh</code> (v6.59.3.1)</strong> : Cible Ubuntu 22.04+ / Debian sous WSL2 (sorties
           et invites CLI en anglais). Détecte et bloque l'intégration Docker Desktop scopée sur la distribution
           (<code>_is_docker_desktop_integrated</code>). Vérifie la mémoire totale RAM + Swap (avertissement RAM
           <code>&lt; 7500 Mo</code>, seuil critique RAM + Swap <code>&lt; 6800 Mo</code> orientant vers
@@ -259,8 +259,8 @@ sudo disable-bunkerweb</code></pre>
         </li>
       </ul>
 
-      <h3>2. Cycle de Déploiement Compose (<code>00-echo-scripts/install-stack.sh</code> v6.41.10.1 &amp;
-        <code>echo-globals.sh</code> v6.37.0.1)
+      <h3>2. Cycle de Déploiement Compose (<code>00-echo-scripts/install-stack.sh</code> v6.61.0.1 &amp;
+        <code>echo-globals.sh</code> v6.56.1.1)
       </h3>
       <ul>
         <li><strong>Orchestration factorisée</strong> : <code>init_echo_compose_cmd()</code>,
@@ -268,7 +268,11 @@ sudo disable-bunkerweb</code></pre>
           <code>compute_echo_detected_origins()</code> détectent Compose V2/V1 et assemblent
           <code>01-config/stack-echo.yml</code> (et <code>01-config/bunkerweb-stack.yml</code> si actif).
         </li>
-        <li><strong>Pré-build isolé</strong> : Purge les éventuels conteneurs Compose temporaires
+        <li><strong>Confinement gVisor &amp; Pré-build isolé</strong> : Installe, enregistre dans
+          <code>/etc/docker/daemon.json</code> et vérifie en mode <strong>fail-closed</strong> le runtime
+          <code>runsc</code> (gVisor strict sans repli <code>runc</code>) pour <code>echo-coding-worker</code>, génère
+          de façon idempotente <code>${ECHO_CONFIG}/sandbox-resolv.conf</code> via
+          <code>ensure_sandbox_resolv_conf()</code>, purge les éventuels conteneurs Compose temporaires
           (<code>^[0-9a-f]{12}_echo-</code>) en état <code>Created</code>, compile l'image socle
           <code>echo-python-base:latest</code> (<code>CMAKE_BUILD_PARALLEL_LEVEL=2</code>, throttle 30 jours via
           <code>.last_base_pull</code>), puis pré-construit isolément <code>echo-webui</code> (allocation Node V8
@@ -286,13 +290,15 @@ sudo disable-bunkerweb</code></pre>
           <code>umask 077</code> les clés de <code>/opt/ECHO/.secrets/.env</code> (avec lien symbolique
           <code>/opt/ECHO/.env</code> : <code>BW_DB_PASSWORD</code>, <code>SEARXNG_SECRET</code>,
           <code>ECHO_SSO_SECRET</code>, <code>N8N_ENCRYPTION_KEY</code>, <code>ECHO_VAULT_ENCRYPTION_KEY</code>,
-          <code>ECHO_AUTH_ENCRYPTION_KEY</code>, <code>ECHO_BACKUP_ENCRYPTION_KEY</code> et
-          <code>ECHO_ADMIN_PASSWORD</code>). Le provisioning des plugins et du modèle maître est assuré au boot par
+          <code>ECHO_AUTH_ENCRYPTION_KEY</code>, <code>ECHO_BACKUP_ENCRYPTION_KEY</code>,
+          <code>ECHO_AUDIT_HMAC_KEY</code>, <code>BW_API_TOKEN</code> et
+          <code>ECHO_ADMIN_PASSWORD</code>, plus backfill <code>OTEL_EXPORTER_OTLP_ENDPOINT</code> et
+          <code>ECHO_LOG_FORMAT</code>). Le provisioning des plugins et du modèle maître est assuré au boot par
           <code>open_webui.echo.bootstrap</code>.
         </li>
       </ul>
 
-      <h3>3. Cartographie Complète des 14 Scripts (<code>00-echo-scripts/</code>) &amp; Hygiène</h3>
+      <h3>3. Cartographie Complète des Scripts d'Exploitation (<code>00-echo-scripts/</code>) &amp; Hygiène</h3>
       <table>
         <thead>
           <tr>
@@ -304,31 +310,31 @@ sudo disable-bunkerweb</code></pre>
         <tbody>
           <tr>
             <td><code>install-stack.sh</code></td>
-            <td><code>v6.41.10.1</code></td>
-            <td>Déploiement complet Compose à froid (sans Hot Reload post-déploiement), création IPAM avec bridges déterministes (<code>br-echo-net</code>, <code>br-echo-sandbox</code>, <code>br-echo-client</code>), pré-build isolé <code>echo-webui</code>, swap, cron et activation de <code>echo-firewall.sh start</code>.</td>
+            <td><code>v6.61.0.1</code></td>
+            <td>Déploiement complet Compose à froid (sans Hot Reload post-déploiement), création IPAM avec bridges déterministes (<code>br-echo-net</code>, <code>br-echo-sandbox</code>, <code>br-echo-client</code>, <code>br-echo-docker</code> <code>--internal</code>), vérification fail-closed gVisor <code>runsc</code> et <code>ensure_sandbox_resolv_conf()</code>, pré-build isolé <code>echo-webui</code>, pré-création <code>vendor-assets</code>, swap, cron et activation de <code>echo-firewall.sh start</code>.</td>
           </tr>
           <tr>
             <td><code>echo-globals.sh</code></td>
-            <td><code>v6.37.0.1</code></td>
-            <td>Variables globales (<code>ECHO_DOCKER_CLIENT</code>, <code>ECHO_NET_CLIENT_PREFIX</code>), layout <code>.secrets/.env</code> (garde <code>-ef</code>), primitives Compose
+            <td><code>v6.56.1.1</code></td>
+            <td>Variables globales (<code>ECHO_DOCKER_CLIENT</code>, <code>ECHO_DOCKER_SOCKET_PROXY</code>, <code>ECHO_NET_CLIENT_PREFIX</code>, <code>ECHO_NET_AM_DOCKER_PREFIX="10.20.70"</code>), layout <code>.secrets/.env</code> (garde <code>-ef</code>), primitives Compose
               V2/V1, <code>is_wsl2()</code>,
               <code>generate_secret()</code> (préservation des secrets quotés),
-              <code>ensure_echo_secrets()</code>.
+              <code>ensure_echo_secrets()</code> (incluant <code>ECHO_AUDIT_HMAC_KEY</code> et <code>BW_API_TOKEN</code>).
             </td>
           </tr>
           <tr>
             <td><code>echo-sync.sh</code></td>
-            <td><code>v6.38.2.1</code></td>
+            <td><code>v6.48.1.1</code></td>
             <td>Distribution déclarative vers <code>/opt/ECHO</code>, pré-synchronisation de
-              <code>echo-globals.sh</code>, initialisation <code>.secrets/.env</code>,
+              <code>echo-globals.sh</code> et pré-sync <code>vendor-assets</code>, initialisation <code>.secrets/.env</code>,
               auto-relance post-Git, gestion liens <code>/usr/local/bin/</code>
               et normalisation LF/BOM préservant le cache BuildKit.</td>
           </tr>
           <tr>
             <td><code>enable-bunkerweb.sh</code></td>
-            <td><code>v6.37.0.2</code></td>
+            <td><code>v6.56.1.1</code></td>
             <td>Active le mode Secure Edge (<code>bunkerweb-stack.yml</code>), expose <code>ui.*</code>,
-              <code>auth.*</code>, <code>my.*</code>, <code>am.*</code>, crée les bridges nommés (<code>br-echo-net</code>, <code>br-echo-sandbox</code>, <code>br-echo-client</code>) et réapplique <code>echo-firewall.sh</code>.
+              <code>auth.*</code>, <code>my.*</code>, <code>am.*</code>, crée les bridges nommés (<code>br-echo-net</code>, <code>br-echo-sandbox</code>, <code>br-echo-client</code>, <code>br-echo-docker</code>), propage <code>BW_API_TOKEN</code> et réapplique <code>echo-firewall.sh</code>.
             </td>
           </tr>
           <tr>
@@ -340,8 +346,8 @@ sudo disable-bunkerweb</code></pre>
           </tr>
           <tr>
             <td><code>echo-firewall.sh</code></td>
-            <td><code>v6.37.0.1</code></td>
-            <td>Pare-feu Netfilter dynamique (<code>ECHO-INPUT</code>, <code>ECHO-DOCKER</code> via <code>iptables-restore --noflush</code>), <code>br_netfilter</code>, cloisonnement <code>br-echo-sandbox</code> et <code>br-echo-client</code>, fermeture externe <code>3000</code>/<code>3001</code> sous BunkerWeb et service <code>echo-firewall.service</code>.
+            <td><code>v6.56.1.1</code></td>
+            <td>Pare-feu Netfilter dynamique (<code>ECHO-INPUT</code>, <code>ECHO-DOCKER</code> via <code>iptables-restore --noflush</code>), <code>br_netfilter</code>, cloisonnement <code>br-echo-sandbox</code>, <code>br-echo-client</code> et <code>br-echo-docker</code> (<code>.20 &rarr; .31:2375</code> sans sortie WAN), fermeture externe <code>3000</code>/<code>3001</code> sous BunkerWeb et service <code>echo-firewall.service</code>.
             </td>
           </tr>
           <tr>
@@ -380,8 +386,8 @@ sudo disable-bunkerweb</code></pre>
           </tr>
           <tr>
             <td><code>echo-logs.sh</code></td>
-            <td><code>v6.37.0.1</code></td>
-            <td>Suivi temps réel des journaux (<code>logs -f --tail=100</code>) via les arguments Compose actifs.</td>
+            <td><code>v6.54.1.1</code></td>
+            <td>Suivi temps réel des journaux (<code>logs -f --tail=100</code>, format JSON structuré) via les arguments Compose actifs ; complété par <code>echo-set-otel-exp.sh</code> (<code>v6.54.1.1</code>) pour configurer/désactiver l'export OTLP <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>.</td>
           </tr>
           <tr>
             <td><code>echo-version.sh</code></td>
@@ -406,7 +412,7 @@ sudo disable-bunkerweb</code></pre>
       <a href="16_infrastructure_globale.html">16. Périphériques &amp; Infra &rarr;</a>
     </div>
 
-    <footer>ECHO Framework - Version 6.46.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 6.68.4 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

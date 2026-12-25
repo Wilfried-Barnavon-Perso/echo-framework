@@ -4,11 +4,12 @@
 """
 ================================================================================
 MODULE : ECHO USER MANAGER - CORE SECURITY & SSO
-VERSION : 6.37.0.1
+VERSION : 6.48.1.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.1: Exemption du préfixe statique /vendor-assets/ dans check_user_sso_auth() pour éviter l'ouverture SQLite sur les assets publics.
 # 6.37.0.1: Internationalisation des erreurs middleware SSO et de validate_password_policy.
 # 6.21.11.1: Délégation Zero-Key de verify_user_totp vers POST /internal/verify-totp de echo-auth-manager (suppression import pyotp).
 # 6.6.3.1: Lecture et normalisation de g.user_gender (M/F/X) depuis auth.db.
@@ -52,7 +53,7 @@ def normalize_gender(value: str | None) -> str:
 @app.before_request
 def check_user_sso_auth():
     """Middleware de sécurité Zero-Trust validant l'identité SSO injectée par BunkerWeb."""
-    if request.path == "/health":
+    if request.path == "/health" or request.path.startswith("/vendor-assets/"):
         return None
 
     lang = get_portal_lang()

@@ -4,22 +4,23 @@
 """
 ================================================================================
 MODULE : ECHO USER MANAGER - DATA EXPORT SERVICE (TAR.XZ)
-VERSION : 6.37.0.1
+VERSION : 6.51.3.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.51.3.1: Export utilisateur compatible SQLite v4 (identity/session/engine-*.db).
 # 6.37.0.1: Internationalisation des étapes et messages de progression d'export utilisateur.
 # 6.35.5.1: Export RGPD chat_message étendu aux chats possédés avec décodage JSON complet des colonnes message.
 # 5.237.20.1: Décodage JSON natif de full_parts_json (message_shadows) et content_json (cognitive_threads) dans dump_sqlite_db_to_json.
 # 5.237.5.1: Sanctuarisation de l'archive pendant le téléchargement (is_downloading),
 #            purge conditionnée au succès strict à 100% et exposition de expires_at.
-# 5.237.2.2: Priorité système minimale (nice 19, ionice idle c3, XZ_OPT="-T2 -1", IDLE_PRIORITY_CLASS) et régulation I/O.
 
 from contextlib import closing
 import datetime
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -27,6 +28,7 @@ import tarfile
 import tempfile
 import threading
 import time
+from typing import Any, Optional
 from core.config import (
     COLLECTION_META_ARTIFACTS,
     COLLECTION_SESSION_RAG,
@@ -493,6 +495,25 @@ def dump_sqlite_db_to_json(db_path: str, redact_tables: set[str] | None = None) 
     return result
 
 
+_ENGINE_DB_FILE_RE = re.compile(r"^engine-[a-z0-9][a-z0-9_-]*\.db$")
+
+
+def _dump_user_engine_usage_public(src_file: str) -> Optional[list[dict[str, Any]]]:
+    """Extrait uniquement usage_ledger en lecture seule sans jamais lire engine_kv."""
+    try:
+        with closing(sqlite3.connect(f"file:{src_file}?mode=ro", uri=True, timeout=5.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_ledger'"
+            ).fetchone()
+            if tbl is None:
+                return None
+            rows = conn.execute("SELECT * FROM usage_ledger").fetchall()
+            return [dict(r) for r in rows] if rows else None
+    except Exception:
+        return None
+
+
 def _copy_user_domain_tree(
     src_user_dir: str,
     dst_user_dir: str,
@@ -524,6 +545,14 @@ def _copy_user_domain_tree(
             src_file = os.path.join(root, fname)
             dst_file = os.path.join(target_dir, fname)
             try:
+                if _ENGINE_DB_FILE_RE.match(fname):
+                    if rel_dir == "." and os.path.isfile(src_file):
+                        usage_rows = _dump_user_engine_usage_public(src_file)
+                        if usage_rows:
+                            usage_path = os.path.join(target_dir, f"{fname[:-3]}_usage_public.json")
+                            with open(usage_path, "w", encoding="utf-8") as uf:
+                                json.dump(usage_rows, uf, ensure_ascii=False, indent=2)
+                    continue
                 if os.path.islink(src_file):
                     real_target = os.path.realpath(src_file)
                     in_root = os.path.commonpath([real_src_root, real_target]) == real_src_root
@@ -545,7 +574,7 @@ def _copy_user_domain_tree(
                     elif fname == "identity.db":
                         identity_json = dump_sqlite_db_to_json(
                             src_file,
-                            redact_tables={"auth_data", "identity_vault"},
+                            redact_tables={"auth_data", "identity_vault", "engine_credentials"},
                         )
                         json_path = os.path.join(target_dir, "identity_db_public.json")
                         with open(json_path, "w", encoding="utf-8") as jf:

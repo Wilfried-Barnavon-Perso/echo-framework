@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { models, pinnedModels, settings, user } from '$lib/stores';
 	import { getContext, onMount } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
@@ -17,6 +16,7 @@
 	export let multipleEnabled = true;
 
 	export let showSetDefault = true;
+	export let isBlankChat: boolean | undefined = undefined;
 	export let triggerClassName = 'text-lg';
 	export let className = undefined;
 	export let placement: 'top' | 'bottom' | 'auto' = 'bottom';
@@ -99,7 +99,7 @@
 		: $i18n.t('echo.cortex.tooltip', { mode: cognitiveModeLabel });
 </script>
 
-<div class="flex min-w-0 max-w-full items-center select-none shrink-0">
+<div class="flex min-w-0 max-w-full items-center gap-1 select-none shrink-0">
 	<Tooltip content={tooltipText} placement="top">
 		<div
 			class="inline-flex h-[1.875rem] items-center gap-1.5 px-2.5 rounded-xl bg-gray-100/80 dark:bg-gray-800/80 border border-gray-200/80 dark:border-gray-700/80 text-gray-900 dark:text-gray-100 cursor-default shadow-xs transition"

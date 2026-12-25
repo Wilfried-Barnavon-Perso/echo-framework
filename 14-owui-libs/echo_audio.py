@@ -4,53 +4,54 @@
 """
 title: ECHO In-Process Audio Bridge
 author: ECHO Framework
-version: 6.21.7.1
-description: Pont audio in-process (STT Gemini MODEL_ZEPHYR & TTS Edge Vivienne).
+version: 6.68.0.1
+description: Pont audio in-process (STT Gemini & TTS multi-moteurs normalisé).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.21.7.1: Factorisation de sniff_audio_mime_type et ECHO_AUDIO_STT_THINKING_LEVEL depuis echo_constants.
-# 6.6.14.1: Prise en compte du paramètre optionnel language (ISO-639-1) dans la consigne STT de /transcriptions.
-# 6.6.9.1: Durcissement de resolve_user_id (JWT valide ou loopback strict, sinon HTTP 401) sur /transcriptions, /speech, /models et /voices.
-# 5.226.18.0: Alignement sur le versioning global ECHO.
-# 1.4: Intégration du paramètre pitch (-2Hz) et rétablissement de la vitesse nominale 1.0.
+# 6.68.0.1: Support query params refresh/cache_ttl_sec et indicateur voices_from_fallback sur GET /echo/v1/audio/tts/capabilities.
+# 6.67.6.1: Ajout GET /echo/v1/audio/tts/capabilities, priorité body > options > caps.default_* et StreamingResponse via synthesize_tts_stream().
+# 6.59.4.2: Application prioritaire des options modèle voice et pitch résolues via EchoEngineRouter.resolve_binding() dans text_to_speech.
+# 6.59.4.1: Propagation du media_type déclaré dans role_params du modèle TTS sur StreamingResponse (/speech).
+# 6.52.5.1: Garde-fou EngineRoleUnavailableError (HTTP 503 /transcriptions et /speech, filtrage /models, [] sur /voices).
 
 import os
 import sys
-from typing import Optional, Dict, Any, AsyncGenerator
+from typing import Optional
 
 from fastapi import APIRouter, Request, Response, UploadFile, File, Form, HTTPException
 from fastapi.responses import StreamingResponse, JSONResponse
-
-try:
-    import pybase64 as base64
-except ImportError:
-    import base64
-
-try:
-    import edge_tts
-except ImportError:
-    edge_tts = None
 
 from echo_constants import (
     ECHO_AUDIO_PREFIX,
     ECHO_AUDIO_DEFAULT_TTS_VOICE,
     ECHO_AUDIO_DEFAULT_TTS_SPEED,
     ECHO_AUDIO_DEFAULT_TTS_PITCH,
-    ECHO_AUDIO_DEFAULT_STT_MODEL,
-    ECHO_AUDIO_STT_THINKING_LEVEL,
     ECHO_AUDIO_MAX_UPLOAD_SIZE,
     ECHO_USERS_ROOT,
+    MODEL_HERMES,
+    MODEL_PEITHO,
     sniff_audio_mime_type,
 )
+import echo_i18n
 from echo_prompts import USR_AUDIO_TRANSCRIBE
-from echo_gemini_client import EchoGeminiClient
+from engines import EchoEngineRouter, EngineRoleUnavailableError
 
 # Routeur dédié au pont audio ECHO
 audio_router = APIRouter(prefix=f"{ECHO_AUDIO_PREFIX}/audio", tags=["echo_audio"])
 
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+
+def _role_unavailable_response(exc: EngineRoleUnavailableError, user_id: str) -> JSONResponse:
+    """Retourne un HTTP 503 explicite lorsqu'un rôle audio n'est pas configuré ou activé."""
+    lang = echo_i18n.resolve_backend_lang(user_id=user_id)
+    msg = echo_i18n.t("echo.be.engines.role_unavailable", lang, model=exc.logical_model_key, role=exc.role)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": msg, "error": {"message": msg, "type": "model_not_configured"}},
+    )
 
 
 def _is_loopback_request(request: Optional[Request]) -> bool:
@@ -109,39 +110,15 @@ async def resolve_user_id(request: Optional[Request] = None) -> str:
     return "system"
 
 
-def speed_to_rate(speed: float) -> str:
-    """Convertit un multiplicateur numérique (ex: 1.25) en pourcentage Edge TTS (ex: '+25%')."""
-    try:
-        pct = int(round((float(speed) - 1.0) * 100))
-        return f"{pct:+d}%"
-    except Exception:
-        return "+0%"
-
-
-def extract_text_from_gemini_response(response: Dict[str, Any]) -> str:
-    """Extrait le texte transcrit de la réponse multimodale Gemini en filtrant le thinking."""
-    try:
-        candidates = response.get("candidates", [])
-        if not candidates:
-            return ""
-        parts = candidates[0].get("content", {}).get("parts", [])
-        text_parts = []
-        for part in parts:
-            if "text" in part and not part.get("thought", False):
-                text_parts.append(part["text"])
-        return "".join(text_parts).strip()
-    except Exception:
-        return ""
-
-
 @audio_router.post("/transcriptions")
 async def transcribe_audio(
     request: Request,
     file: UploadFile = File(...),
-    model: Optional[str] = Form(ECHO_AUDIO_DEFAULT_STT_MODEL),
+    model: Optional[str] = Form(None),
     language: Optional[str] = Form(None),
 ) -> JSONResponse:
-    """Endpoint STT compatible OpenAI relayé vers Gemini MODEL_ZEPHYR."""
+    """Endpoint STT compatible OpenAI relayé via EchoEngineRouter (MODEL_HERMES)."""
+    _ = model
     audio_bytes = await file.read()
     if not audio_bytes or len(audio_bytes) < 100:
         return JSONResponse(content={"text": ""})
@@ -153,59 +130,35 @@ async def transcribe_audio(
         )
 
     mime_type = sniff_audio_mime_type(audio_bytes)
-    b64_audio = base64.b64encode(audio_bytes).decode("utf-8")
     user_id = await resolve_user_id(request)
-    target_model = model or ECHO_AUDIO_DEFAULT_STT_MODEL
     lang_hint = (language or "").strip()
     stt_prompt = (
         f"{USR_AUDIO_TRANSCRIBE}\nLangue attendue de l'audio (code ISO) : {lang_hint}."
         if lang_hint else USR_AUDIO_TRANSCRIBE
     )
 
-    payload = {
-        "contents": [
-            {
-                "role": "user",
-                "parts": [
-                    {
-                        "inlineData": {
-                            "mimeType": mime_type,
-                            "data": b64_audio,
-                        }
-                    },
-                    {
-                        "text": stt_prompt
-                    }
-                ]
-            }
-        ],
-        "generationConfig": {
-            "maxOutputTokens": 8192,
-            "thinkingConfig": {
-                "thinkingLevel": ECHO_AUDIO_STT_THINKING_LEVEL
-            }
-        }
-    }
-
     try:
-        gemini_resp = await EchoGeminiClient.call(
-            target_model=target_model,
-            payload=payload,
-            user_id=user_id,
-            timeout=60,
+        transcribed_text = await EchoEngineRouter().transcribe_stt(
+            user_id,
+            audio_bytes,
+            mime_type,
+            stt_prompt,
+            logical_model_key=MODEL_HERMES,
+            timeout=60.0,
         )
-        transcribed_text = extract_text_from_gemini_response(gemini_resp)
         return JSONResponse(content={"text": transcribed_text})
+    except EngineRoleUnavailableError as e:
+        return _role_unavailable_response(e, user_id)
     except Exception as e:
-        print(f"[ECHO Audio] Erreur transcription STT Gemini : {e}")
+        print(f"[ECHO Audio] Erreur transcription STT : {e}")
         # Tolérance de panne : renvoie une chaîne vide plutôt qu'un crash de l'interface vocale
         return JSONResponse(content={"text": ""})
 
 
 @audio_router.post("/speech")
 async def text_to_speech(request: Request) -> Response:
-    """Endpoint TTS compatible OpenAI relayé vers Microsoft Edge Read-Aloud."""
-    await resolve_user_id(request)
+    """Endpoint TTS compatible OpenAI relayé via EchoEngineRouter (MODEL_PEITHO)."""
+    user_id = await resolve_user_id(request)
     try:
         body = await request.json()
     except Exception:
@@ -213,61 +166,144 @@ async def text_to_speech(request: Request) -> Response:
 
     text = str(body.get("input", "")).strip()
     if not text:
-        # Buffer MP3 vide silencieux
         return Response(content=b"", media_type="audio/mpeg")
 
-    voice = str(body.get("voice", "")).strip() or ECHO_AUDIO_DEFAULT_TTS_VOICE
-    speed = float(body.get("speed", ECHO_AUDIO_DEFAULT_TTS_SPEED))
-    pitch = str(body.get("pitch", ECHO_AUDIO_DEFAULT_TTS_PITCH)).strip() or ECHO_AUDIO_DEFAULT_TTS_PITCH
-    rate = speed_to_rate(speed)
-
-    if edge_tts is None:
-        raise HTTPException(status_code=500, detail="Bibliothèque edge-tts non installée.")
-
     try:
-        communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
+        router = EchoEngineRouter()
+        engine, tts_model_spec, tts_options = router.resolve_binding(user_id, MODEL_PEITHO)
+        caps = engine.get_tts_capabilities(tts_model_spec)
+        body_voice = str(body.get("voice") or "").strip()
+        opt_voice = str((tts_options or {}).get("voice") or "").strip()
+        cap_voice = caps.default_voice if caps is not None else ""
+        voice = body_voice or opt_voice or cap_voice or ECHO_AUDIO_DEFAULT_TTS_VOICE
 
-        async def stream_generator() -> AsyncGenerator[bytes, None]:
-            async for chunk in communicate.stream():
-                if chunk["type"] == "audio":
-                    yield chunk["data"]
+        speed_raw = body.get("speed") if body.get("speed") is not None else (tts_options or {}).get("speed")
+        if speed_raw is not None and str(speed_raw).strip() != "":
+            speed = float(speed_raw)
+        elif caps is not None and caps.speed is not None:
+            speed = float(caps.speed.default)
+        else:
+            speed = ECHO_AUDIO_DEFAULT_TTS_SPEED
 
-        return StreamingResponse(stream_generator(), media_type="audio/mpeg")
+        pitch_raw = (
+            body.get("pitch")
+            if body.get("pitch") is not None and str(body.get("pitch")).strip() != ""
+            else (tts_options or {}).get("pitch")
+        )
+        if pitch_raw is not None and str(pitch_raw).strip() != "":
+            pitch = str(pitch_raw).strip()
+        elif caps is not None and caps.pitch is not None:
+            pitch = f"{int(caps.pitch.default):+d}{caps.pitch.unit}"
+        else:
+            pitch = ECHO_AUDIO_DEFAULT_TTS_PITCH
+
+        tts_stream = await router.synthesize_tts_stream(
+            user_id,
+            text,
+            logical_model_key=MODEL_PEITHO,
+            voice=voice,
+            speed=speed,
+            pitch=pitch,
+        )
+        return StreamingResponse(tts_stream.chunks, media_type=tts_stream.media_type)
+    except EngineRoleUnavailableError as e:
+        return _role_unavailable_response(e, user_id)
     except Exception as e:
-        print(f"[ECHO Audio] Erreur synthèse TTS Edge : {e}")
-        raise HTTPException(status_code=502, detail=f"Erreur synthèse Edge TTS : {e}")
+        print(f"[ECHO Audio] Erreur synthèse TTS : {e}")
+        raise HTTPException(status_code=502, detail=f"Erreur synthèse TTS : {e}")
 
 
 @audio_router.get("/models")
 async def list_audio_models(request: Request) -> JSONResponse:
-    """Liste les modèles STT et TTS disponibles."""
-    await resolve_user_id(request)
+    """Liste les modèles STT et TTS disponibles via EchoEngineRouter."""
+    try:
+        user_id = await resolve_user_id(request)
+    except HTTPException:
+        user_id = ""
+    router = EchoEngineRouter()
+    models = []
+    for logical_key, model_type in ((MODEL_PEITHO, "tts"), (MODEL_HERMES, "stt")):
+        try:
+            eng, spec, _ = router.resolve_binding(user_id, logical_key)
+        except EngineRoleUnavailableError:
+            continue
+        models.append(
+            {
+                "id": spec.id,
+                "name": spec.label,
+                "logical_model": logical_key,
+                "engine_id": eng.spec.engine_id,
+                "type": model_type,
+            }
+        )
+    return JSONResponse(content={"models": models})
+
+
+@audio_router.get("/tts/capabilities")
+async def get_tts_capabilities(request: Request) -> JSONResponse:
+    """Retourne les capacités déclaratives et les voix disponibles du moteur TTS actif."""
+    user_id = await resolve_user_id(request)
+    query = getattr(request, "query_params", None) or {}
+    raw_refresh = str(query.get("refresh", "")).strip().lower()
+    refresh_flag = raw_refresh in ("1", "true", "yes", "on")
+    raw_ttl = query.get("cache_ttl_sec")
+    ttl_val: Optional[int] = None
+    if raw_ttl is not None and not isinstance(raw_ttl, bool) and str(raw_ttl).strip() != "":
+        try:
+            ttl_val = int(str(raw_ttl).strip())
+        except (TypeError, ValueError):
+            ttl_val = None
+
+    router = EchoEngineRouter()
+    try:
+        engine, model_spec, options = router.resolve_binding(user_id, MODEL_PEITHO)
+    except EngineRoleUnavailableError:
+        return JSONResponse(
+            content={
+                "available": False,
+                "engine_id": "",
+                "engine_label": "",
+                "model_id": "",
+                "capabilities": None,
+                "voices": [],
+                "voices_from_fallback": False,
+            }
+        )
+    caps = engine.get_tts_capabilities(model_spec)
+    try:
+        voices = await router.list_tts_voices(
+            user_id,
+            logical_model_key=MODEL_PEITHO,
+            refresh=refresh_flag,
+            cache_ttl_sec=ttl_val,
+        )
+    except Exception:
+        voices = []
     return JSONResponse(
         content={
-            "models": [
-                {"id": "edge-tts", "name": "Microsoft Edge TTS (Vivienne Multilingual)"},
-                {"id": ECHO_AUDIO_DEFAULT_STT_MODEL, "name": "ECHO Gemini Transcriber (Zephyr)"},
-            ]
+            "available": True,
+            "engine_id": engine.spec.engine_id,
+            "engine_label": str((options or {}).get("_engine_display_name") or engine.spec.label),
+            "model_id": model_spec.id,
+            "capabilities": caps.to_public_dict() if caps is not None else None,
+            "voices": voices,
+            "voices_from_fallback": bool(getattr(engine, "last_voices_from_fallback", False)),
         }
     )
 
 
 @audio_router.get("/voices")
 async def list_audio_voices(request: Request) -> JSONResponse:
-    """Liste les voix Edge TTS recommandées pour Open WebUI."""
-    await resolve_user_id(request)
-    return JSONResponse(
-        content={
-            "voices": [
-                {"id": "fr-FR-VivienneMultilingualNeural", "name": "Vivienne (Français - Naturelle)"},
-                {"id": "fr-FR-RemyMultilingualNeural", "name": "Remy (Français - Naturel)"},
-                {"id": "fr-FR-DeniseNeural", "name": "Denise (Français)"},
-                {"id": "fr-FR-HenriNeural", "name": "Henri (Français)"},
-                {"id": "en-US-AvaMultilingualNeural", "name": "Ava (English - Natural)"},
-                {"id": "en-US-AndrewMultilingualNeural", "name": "Andrew (English - Natural)"},
-            ]
-        }
-    )
+    """Liste les voix TTS disponibles via EchoEngineRouter."""
+    try:
+        user_id = await resolve_user_id(request)
+    except HTTPException:
+        user_id = ""
+    try:
+        voices = await EchoEngineRouter().list_tts_voices(user_id, logical_model_key=MODEL_PEITHO)
+    except EngineRoleUnavailableError:
+        return JSONResponse(content={"voices": []})
+    return JSONResponse(content={"voices": voices})
 
 
 def register_echo_audio_routes() -> None:

@@ -454,7 +454,8 @@ async def _tts_openai(request, payload, file_path, file_body_path, user):
     payload['model'] = await Config.get('audio.tts.model')
     if not payload.get('voice'):
         payload['voice'] = await Config.get('audio.tts.voice')
-    payload = {**payload, **(await Config.get('audio.tts.openai.params') or {})}
+    default_params = await Config.get('audio.tts.openai.params') or {}
+    payload = {**default_params, **{k: v for k, v in payload.items() if v is not None}}
     api_key = await Config.get('audio.tts.openai.api_key')
     api_base_url = await Config.get('audio.tts.openai.api_base_url')
 

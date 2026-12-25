@@ -4,17 +4,19 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - CORE SECURITY & SSO
-VERSION : 6.37.0.1
+VERSION : 6.56.1.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.56.1.1: Ajout du helper centralisé compact_sqlite_db(mode="vacuum"|"checkpoint") avec garde os.path.isfile et journalisation.
 # 6.37.0.1: Internationalisation des erreurs SSO et messages de changement de mot de passe système.
 # 6.22.1.1: Lecture dynamique .secrets/.env (get_instance_secret) et vérification temps constant hmac.compare_digest sur X-Echo-Sso-Secret.
 # 6.18.23.1: Ajout du helper centralisé open_sqlite_db (PRAGMA journal_mode=WAL, synchronous=NORMAL, busy_timeout et fermeture garantie) et bascule de check_sso_auth.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
 from contextlib import contextmanager
 import hmac
+import logging
 import os
 import sqlite3
 import time
@@ -35,6 +37,7 @@ from core.settings_io import get_auth_settings
 
 __all__ = [
     'open_sqlite_db',
+    'compact_sqlite_db',
     'parse_env_content',
     'read_host_env_dict',
     'get_instance_secret',
@@ -99,6 +102,29 @@ def open_sqlite_db(
         raise
     finally:
         conn.close()
+
+
+def compact_sqlite_db(
+    db_path: str,
+    *,
+    mode: str = "vacuum",
+    timeout: float = 10.0,
+) -> bool:
+    """Compacte ou fige (WAL checkpoint) une base SQLite existante sans jamais la créer."""
+    if mode not in ("vacuum", "checkpoint"):
+        raise ValueError(f"Mode SQLite non supporté: {mode}")
+    if not db_path or not os.path.isfile(db_path):
+        return False
+    try:
+        with open_sqlite_db(db_path, timeout=timeout, auto_commit=False) as conn:
+            if mode == "vacuum":
+                conn.execute("VACUUM;")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        return True
+    except Exception as exc:
+        logging.warning("[ECHO-SQLITE] %s échoué (%s): %s", mode, db_path, exc)
+        return False
+
 
 def generate_complex_temp_password():
     settings = get_auth_settings()

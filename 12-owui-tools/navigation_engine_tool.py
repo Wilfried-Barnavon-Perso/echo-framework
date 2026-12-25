@@ -3,23 +3,23 @@
 """
 title: ECHO Navigation Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.45.1.1
+version: 6.57.1.1
 description: Composant système interne : ECHO Navigation Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.45.1.1: Remplacement de tmp_stream_*.txt dans files/ par EchoGeminiClient.register_memory_stream + release_memory_stream en bloc finally dans analyze_web_page.  # noqa: E501
-# 6.43.14.1: Remontée top-level des imports orjson et constantes echo_constants.
-# 6.38.1.1: Repli dégradé en anglais ('en') lorsque echo_i18n est indisponible.
-# 6.37.0.2: Internationalisation echo_i18n des statuts et propagation lang vers BrowserToolDispatcher.
-# 6.37.0.1: Injection locale/timezone utilisateur dans _verify_engine_status (/start_session) via echo_i18n.
+# 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
+# 6.54.0.1: Retrait du transport doublon emit_execute echo:open-tab dans open_browser_ui.
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
+# 6.50.1.1: Suppression de DEFAULT_VISION_GRID_STEP et de la UserValve VISION_GRID_STEP (protocole navigateur 0..1000 sans grille).
+# 6.49.4.1: Déclaration ECHO_TOOL_PACK='browser' et activation à la demande des outils navigateur.
 
 import os
 import time
 import sys
 import uuid
 import urllib.parse
-import orjson as json
+import orjson
 from pydantic import BaseModel, Field
 from typing import Optional, Literal, Any
 
@@ -32,7 +32,7 @@ from echo_core import (
 )
 from echo_state_manager import EchoStateManager
 from echo_paths import get_echo_session_path, sanitize_echo_id
-from echo_gemini_client import EchoGeminiClient
+from engines import dispatch_tool_cascade, register_memory_stream, release_memory_stream
 from echo_prompts import SYS_NAV_BROWSER
 from echo_window_manager import get_window_manager
 from echo_browser_lib import (
@@ -46,7 +46,6 @@ from echo_constants import (
     BROWSER_VIEW_STATUS,
     FILE_INGESTION_STATUS,
     PRUNE_CONTENT_THRESHOLD,
-    DEFAULT_VISION_GRID_STEP,
     ECHO_SUBAGENT_CHECKPOINT_TURNS,
     ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC,
     ECHO_SUBAGENT_CONTEXT,
@@ -115,6 +114,9 @@ async def _verify_engine_status(
         return start_res.get("status") == "success"
     return True
 
+ECHO_TOOL_PACK = "browser"
+
+
 class Tools:
     class Valves(BaseModel):
         HTTP_TIMEOUT: int = Field(default=120, description="Timeout global (sec).")
@@ -123,13 +125,12 @@ class Tools:
         BROWSER_MODE: Literal["mobile", "desktop"] = Field(default="desktop", description="Mode de navigation")
         SHOW_BROWSER_HUD: bool = Field(default=True, description="Afficher le moniteur de navigation (HUD)")
         USE_MULTIMODAL_VISION: bool = Field(default=True, description="Fournir les captures d'écran à l'agent")
-        VISION_GRID_STEP: int = Field(default=48, description="Pas de la grille de vision en pixels. La grille sera bicolore (Magenta/Cyan) avec des crénelures au quart du pas.")
         PRUNE_CONTENT_THRESHOLD: int = Field(default=1000, description="Seuil d'élagage (en caractères) des contenus lourds (A11y, HTML) obsolètes.")
 
     def __init__(self):
         self.valves = self.Valves()
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def delegate_web_browsing(
         self,
         task_objective: str,
@@ -177,7 +178,6 @@ class Tools:
             browser_mode=getattr(u_valves, "BROWSER_MODE", "desktop"),
             show_browser_hud=getattr(u_valves, "SHOW_BROWSER_HUD", True),
             use_multimodal_vision=getattr(u_valves, "USE_MULTIMODAL_VISION", True),
-            vision_grid_step=getattr(u_valves, "VISION_GRID_STEP", DEFAULT_VISION_GRID_STEP),
             prune_threshold=getattr(u_valves, "PRUNE_CONTENT_THRESHOLD", PRUNE_CONTENT_THRESHOLD),
             analyze_page_cb=_analyze_cb,
             archive_page_cb=_archive_cb,
@@ -206,7 +206,7 @@ class Tools:
             __event_call__=__event_call__,
         )
 
-    @echo_tool
+    @echo_tool(on_demand=False)
     async def analyze_web_page(self, url: str, query: str, __user__: Optional[dict] = None, __metadata__: Optional[dict] = None, __event_call__: Any = None, __event_emitter__: Any = None) -> dict:
         """Extrait et analyse sémantiquement le contenu d'une URL connue pour répondre à une directive précise."""
         chat_id = (__metadata__ or {}).get("chat_id", "default_session")
@@ -253,7 +253,7 @@ class Tools:
         http_status_label = f"{http_status} {http_status_text}".strip() if http_status is not None else ""
         http_line = f"\nStatut HTTP reçu : {http_status_label}" if http_status is not None else ""
 
-        mem_marker = EchoGeminiClient.register_memory_stream(markdown_text.encode("utf-8"))
+        mem_marker = register_memory_stream(markdown_text.encode("utf-8"))
         try:
             await events.status(
                 echo_i18n.t("echo.tool.navigation.subagent_analyzing", lang)
@@ -279,7 +279,7 @@ class Tools:
                 ),
             }
 
-            data, model_used, _ = await EchoGeminiClient.call_cascade(
+            data, model_used, _ = await dispatch_tool_cascade(
                 target_model_key=analyse_model,
                 payload=payload,
                 user_id=uid,
@@ -290,7 +290,7 @@ class Tools:
                 override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
             )
         finally:
-            EchoGeminiClient.release_memory_stream(mem_marker)
+            release_memory_stream(mem_marker)
 
         if data is None:
             distillate = ""
@@ -311,7 +311,7 @@ class Tools:
             model_used=model_used,
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def archive_web_page(self, url: str, __user__: Optional[dict] = None, __metadata__: Optional[dict] = None, __event_call__: Any = None, __event_emitter__: Any = None) -> dict:
         """Archive le texte intégral d'une page Web en tâche de fond dans la Mémoire Vectorielle de la session."""
         chat_id = (__metadata__ or {}).get("chat_id", "default_session")
@@ -405,7 +405,7 @@ class Tools:
             status={"status": "success", "file_id": file_id, "filename": filename, "url": url},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def web_browse_reset(self, __user__: Optional[dict] = None, __metadata__: Optional[dict] = None, __event_call__: Any = None, __event_emitter__: Any = None) -> dict:
         """Réinitialise la session courante du Navigateur Autonome."""
         chat_id = (__metadata__ or {}).get("chat_id", "default_session")
@@ -427,7 +427,7 @@ class Tools:
             status={**(res if isinstance(res, dict) else {}), "status": "success"},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def get_browser_frames_history(self, depth: Optional[int] = 10, __user__: Optional[dict] = None, __metadata__: Optional[dict] = None) -> dict:
         """Consulte l'historique des captures d'écran de navigation de la session."""
         chat_id = (__metadata__ or {}).get("chat_id") or "default_session"
@@ -471,7 +471,7 @@ class Tools:
                     meta = raw_meta
                 elif isinstance(raw_meta, str) and raw_meta:
                     try:
-                        parsed = json.loads(raw_meta)
+                        parsed = orjson.loads(raw_meta)
                         if isinstance(parsed, dict):
                             meta = parsed
                     except Exception:
@@ -493,7 +493,7 @@ class Tools:
                     break
 
             return wrap_tool_output(
-                text=json.dumps(history, option=json.OPT_INDENT_2).decode('utf-8'),
+                text=orjson.dumps(history, option=orjson.OPT_INDENT_2).decode('utf-8'),
                 status={"status": "success", "frames": nouveaux},
             )
         except Exception as e:
@@ -502,7 +502,7 @@ class Tools:
                 status={"status": "error", "error_code": "history_error"},
             )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def retain_browser_frame(
         self,
         file_id: str,
@@ -535,7 +535,7 @@ class Tools:
             meta = dict(raw_meta)
         elif isinstance(raw_meta, str) and raw_meta:
             try:
-                parsed = json.loads(raw_meta)
+                parsed = orjson.loads(raw_meta)
                 if isinstance(parsed, dict):
                     meta = parsed
             except Exception:
@@ -545,7 +545,7 @@ class Tools:
         state_manager.update_resource_fields(
             file_id,
             status=new_status,
-            metadata=json.dumps(meta).decode("utf-8"),
+            metadata=orjson.dumps(meta).decode("utf-8"),
         )
         try:
             wm = get_window_manager()
@@ -581,7 +581,7 @@ class Tools:
             status={"status": "success", "file_id": file_id, "retained": bool(retain), "resource_status": new_status},
         )
 
-    @echo_tool
+    @echo_tool(on_demand=True)
     async def open_browser_ui(
         self,
         frame_index: Optional[int] = None,
@@ -597,14 +597,6 @@ class Tools:
 
         wm = get_window_manager()
         await wm.open_tab(uid, chat_id, "echo-browser", payload)
-
-        events = EchoEvents(__event_emitter__, __event_call__)
-        detail_json = json.dumps(
-            {"chatId": chat_id, "kind": "echo-browser", "payload": payload}
-        ).decode("utf-8")
-        await events.emit_execute(
-            f"window.dispatchEvent(new CustomEvent('echo:open-tab', {{ detail: {detail_json} }}));"
-        )
 
         return wrap_tool_output(
             text="✅ Onglet Navigateur Web ouvert dans l'interface ECHO.",

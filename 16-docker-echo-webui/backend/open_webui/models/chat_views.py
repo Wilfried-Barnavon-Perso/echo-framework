@@ -21,13 +21,15 @@ class PanelTab(ViewModel):
         # Tolérance transitoire pré-migration / cache client
         # (Coffre porté vers /workspace/vault)
         'echo-cognition', 'echo-codex', 'echo-vault',
-        'echo-canvas', 'echo-browser', 'echo-desktop', 'echo-sftp'
+        'echo-canvas', 'echo-browser', 'echo-desktop', 'echo-sftp',
+        'echo-side-chat'
     ]
     label: str
     terminalId: str | None = None
     terminalNumber: int | None = None
     chatId: str | None = None
     sideChatNumber: int | None = None
+    sideChatId: str | None = None
     path: str | None = None
     page: int | None = None
     sessionId: str | None = None

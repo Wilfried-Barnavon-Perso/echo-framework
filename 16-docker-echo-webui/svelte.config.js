@@ -1,7 +1,6 @@
 import adapter from '@sveltejs/adapter-static';
-import { resolveBuildInfo } from './scripts/build-info.js';
+import { resolveBuildInfo, resolveUiVersion } from './scripts/build-info.js';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
-import fs from 'node:fs';
 
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
@@ -21,25 +20,11 @@ const config = {
 		version: {
 			name: (() => {
 				const { hash } = resolveBuildInfo();
-				try {
-					const uiVersion = fs
-						.readFileSync(new URL('./UI_VERSION', import.meta.url), 'utf8')
-						.trim();
-					if (uiVersion) {
-						return hash ? `${uiVersion}+${hash.slice(0, 8)}` : uiVersion;
-					}
-				} catch {
-					// Fallback to package.json if UI_VERSION is absent or unreadable.
+				const uiVersion = resolveUiVersion();
+				if (uiVersion) {
+					return hash ? `${uiVersion}+${hash.slice(0, 8)}` : uiVersion;
 				}
-				if (hash) return hash;
-				try {
-					return (
-						JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
-							?.version || Date.now().toString()
-					);
-				} catch {
-					return Date.now().toString();
-				}
+				return hash || Date.now().toString();
 			})(),
 			pollInterval: 60000
 		},

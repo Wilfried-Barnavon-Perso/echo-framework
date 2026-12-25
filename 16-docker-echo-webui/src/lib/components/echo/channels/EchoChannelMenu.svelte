@@ -41,6 +41,8 @@
 	import EditPencilIcon from '$lib/components/layout/Sidebar/icons/EditPencil.svelte';
 	import MapIcon from '$lib/components/icons/Map.svelte';
 	import TrashIcon from '$lib/components/layout/Sidebar/icons/Trash.svelte';
+	import HashtagIcon from '$lib/components/icons/Hashtag.svelte';
+	import { copyChatId, isPersistableChatId } from '$lib/utils/echo/chatId';
 
 	const i18n: Writable<i18nType> = getContext('i18n');
 
@@ -615,6 +617,23 @@
 				>
 					<TrashIcon className="size-3.5" strokeWidth="1.5" />
 					<div class="flex items-center">{$i18n.t('echo.channels.delete_channel')}</div>
+				</button>
+			{/if}
+
+			{#if isPersistableChatId(channel?.channel_id)}
+				<hr class="border-gray-50/30 dark:border-gray-800/30 mx-1 my-0.5" />
+
+				<button
+					type="button"
+					role="menuitem"
+					draggable="false"
+					class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
+					on:click={() => {
+						void copyChatId(channel.channel_id, (k, o) => $i18n.t(k, o));
+					}}
+				>
+					<HashtagIcon className="size-3.5 shrink-0" strokeWidth="1.5" />
+					<div class="flex items-center">{$i18n.t('echo.chat_menu.copy_id')}</div>
 				</button>
 			{/if}
 		</DropdownMenu>

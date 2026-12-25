@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-sync.sh
-# VERSION : 6.38.2.1
+# VERSION : 6.48.1.1
 # AUTEUR : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : 
@@ -12,11 +12,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.48.1.1: Préparation de $ECHO_ROOT/vendor-assets et pré-synchronisation best-effort via echo_assets.py.
 # 6.38.2.1: Synchronisation du code source 29-desktop-agent vers /opt/ECHO/desktop-agent pour cross-compilation BuildKit.
 # 6.37.0.1: Switched all CLI output and error messages to English.
 # 6.23.0.1: Pré-synchronisation de echo-globals.sh avant migration .secrets/.env, garde d'inode -ef et backfill ensure_echo_secrets sur instance existante.
 # 6.22.1.1: Initialisation unifiée de /opt/ECHO/.secrets/.env et du lien symbolique /opt/ECHO/.env via ensure_echo_env_layout.
-# 6.21.0.1: Auto-relance (--local-only) après synchronisation Git lorsque echo-sync.sh évolue.
 
 # --- 0. INITIALISATION CORE ---
 ECHO_ROOT="/opt/ECHO"
@@ -301,6 +301,14 @@ chmod +x "$ECHO_SCRIPTS"/*.sh
 # RELANCE DU SCRIPT SI MIS A JOUR
 if [ -f "$MY_OWN_ORIGIN" ] && ! diff "$MY_OWN_ORIGIN" "$CURRENT_SCRIPT" > /dev/null 2>&1 ; then
     exec "$MY_OWN_ORIGIN" "$@"; exit 0
+fi
+
+# Préparation et pré-synchronisation best-effort du dépôt local vendor-assets
+mkdir -p "$ECHO_ROOT/vendor-assets"
+if command -v python3 >/dev/null 2>&1 && [ -f "$ECHO_ROOT/owui-libs/echo_assets.py" ]; then
+    echo "   📦 Pre-syncing local vendor assets mirror..."
+    python3 "$ECHO_ROOT/owui-libs/echo_assets.py" --base-dir "$ECHO_ROOT/vendor-assets" sync || \
+        echo "   ⚠️ Vendor assets pre-sync incomplete (echo-webui will retry at startup)."
 fi
 
 # Lecture Version Finale

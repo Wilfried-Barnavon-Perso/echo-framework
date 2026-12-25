@@ -4,16 +4,16 @@
 title: ECHO New Context Filter
 author: Wilfried BARNAVON
 author_url: https://github.com/Wilfried-Barnavon-Perso
-version: 6.43.14.1
+version: 6.67.0.1
 description: Composant système interne : ECHO New Context Filter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.67.0.1: Garde None-safe (meta.get("user_message") or {}) dans inlet() pour les tours autonomes Écho #0 et Partenaires Écho #k.
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
+# 6.51.2.1: Extraction des commandes sérialisées </CMD:id|label> en toute position via extract_serialized_slash_commands (repli extract_leading_slash_commands sur canal) et nettoyage via clean_serialized_slash_commands.
+# 6.49.0.1: Propagation systématique de source_id sur AEC_evenement_systeme et réhydratation des fichiers INDEXED dans files_already_processed.
 # 6.43.14.1: Remontée top-level des imports echo_* et timezone (alias dt_timezone).
-# 6.39.5.2: Résolution inconditionnelle de user_tz avant if raw_dt_valid (fix UnboundLocalError bloquant l'injection d'images/fichiers, repli UTC sans écrasement sous raw_dt_valid) et complétion name/mime/created_at en réhydratation files_already_processed.
-# 6.37.0.2: Internationalisation echo_i18n des statuts d'ingestion et du masquage clé API dans outlet.
-# 6.37.0.1: Résolution BCP-47 user_locale/timezone via echo_i18n, persistance différentielle user_locale/user_timezone et injection <langue> dans AEC_identite.
-# 6.36.5.1: Résolution ZoneInfo temporelle de repli (__user__["timezone"] -> TZ -> UTC) et calcul datetime.now(user_tz) quand {{CURRENT_DATETIME}} est absent ou "Inconnu".
 
 
 from pydantic import BaseModel, Field
@@ -36,14 +36,18 @@ from echo_paths import (
     resolve_upload_file_path,
     wait_for_chat_clone,
 )
-from echo_gemini_client import EchoGeminiClient
-from echo_auth import EchoAuth
+import echo_rag
 from echo_constants import (
     GOOGLE_API_KEY_REGEX,
     DEFAULT_MAX_OFFICE_CONVERT_SIZE_MB,
     FILE_INGESTION_STATUS,
 )
-from echo_core import EchoCompactionEngine, extract_leading_slash_commands
+from echo_core import (
+    EchoCompactionEngine,
+    extract_leading_slash_commands,
+    extract_serialized_slash_commands,
+    clean_serialized_slash_commands,
+)
 from echo_events import EchoEvents
 from echo_state_manager import EchoStateManager
 from echo_aec import EchoAEC
@@ -79,7 +83,6 @@ class Filter:
         # ==============================================================================
 
         self.valves = self.Valves()
-        self.auth = EchoAuth()
 
     async def inlet(self, body: dict, __user__: Optional[dict] = None, __metadata__: Optional[Dict] = None, __event_emitter__: Optional[Any] = None) -> dict:
         try:
@@ -101,7 +104,7 @@ class Filter:
                 if fid:
                     all_files_dict[fid] = f
 
-            user_msg_files = meta.get("user_message", {}).get("files") or []
+            user_msg_files = (meta.get("user_message") or {}).get("files") or []
             for f in user_msg_files:
                 fid = f.get("id") or f.get("file", {}).get("id")
                 if fid:
@@ -119,9 +122,6 @@ class Filter:
             msgs = body.get("messages") or []
             if not msgs:
                 return body
-
-            if __user__ and "id" in __user__:
-                self.auth.get_api_keys(__user__["id"])
 
             files_to_process = []
             files_already_processed = []
@@ -153,7 +153,7 @@ class Filter:
                                             os.symlink(os.path.realpath(path), target_vault_path)
                                         except OSError:
                                             shutil.copy2(path, target_vault_path)
-                                    cloned_pts = await EchoGeminiClient.clone_file_rag_points_to_chat(user_id, fid, chat_id)
+                                    cloned_pts = await echo_rag.clone_file_rag_points_to_chat(user_id, fid, chat_id)
                                     if cloned_pts > 0:
                                         results_to_seal.append({
                                             "status": "success",
@@ -293,10 +293,25 @@ class Filter:
                                 "status": "success",
                                 "type": res.get("status", FILE_INGESTION_STATUS["PUT_IN_CONTEXT"]),
                                 "sub_type": "text" if "text" in str(res.get("mime", "")) or "json" in str(res.get("mime", "")) else "image",
+                                "source_id": fid,
+                                "fid": fid,
                                 "name": filename,
                                 "mime": mime,
                                 "created_at": res.get("created_at") or time.time(),
                                 "content": res["summary"]
+                            })
+                        elif res.get("status") == FILE_INGESTION_STATUS["INDEXED"]:
+                            # CAS 4 (Indexé seul : média volumineux ou binaire brut)
+                            filename = res.get("name", "fichier")
+                            mime = res.get("mime", "application/octet-stream")
+                            results.append({
+                                "status": "success",
+                                "type": FILE_INGESTION_STATUS["INDEXED"],
+                                "source_id": fid,
+                                "fid": fid,
+                                "name": filename,
+                                "mime": mime,
+                                "created_at": res.get("created_at") or time.time(),
                             })
 
             # Détermine si des images du message courant ont été prises en charge par le pipeline ECHO via un fid disque.
@@ -361,7 +376,9 @@ class Filter:
                                     txt_val = p.get("text", "")
                                     if txt_val.strip():
                                         user_raw_texts.append(txt_val)
-                                        current_user_multipart_payload.append({"text": _wrap_user_text_for_channel(txt_val)})
+                                        cleaned_txt = clean_serialized_slash_commands(txt_val)
+                                        if cleaned_txt.strip():
+                                            current_user_multipart_payload.append({"text": _wrap_user_text_for_channel(cleaned_txt)})
                                 else:
                                     # [PASSTHROUGH] Liste Blanche implicite.
                                     # On laisse passer les 'inline_data' d'ECHO, et tout futur format inattendu.
@@ -370,7 +387,9 @@ class Filter:
                         txt_val = str(orig_content or "")
                         if txt_val.strip():
                             user_raw_texts.append(txt_val)
-                            current_user_multipart_payload.append({"text": _wrap_user_text_for_channel(txt_val)})
+                            cleaned_txt = clean_serialized_slash_commands(txt_val)
+                            if cleaned_txt.strip():
+                                current_user_multipart_payload.append({"text": _wrap_user_text_for_channel(cleaned_txt)})
                     break
 
             if idx != -1:
@@ -583,7 +602,11 @@ class Filter:
                     })
 
                 if idx == len(msgs) - 1 and user_raw_texts:
-                    for cmd_entry in extract_leading_slash_commands("\n".join(user_raw_texts)):
+                    joined_raw = "\n".join(user_raw_texts)
+                    matched_cmds, _ = extract_serialized_slash_commands(joined_raw)
+                    if chan_ctx and not matched_cmds:
+                        matched_cmds = extract_leading_slash_commands(joined_raw)
+                    for cmd_entry in matched_cmds:
                         rich_parts.append({
                             "text": EchoAEC.render_command_directive(
                                 cmd_entry["slash"],
@@ -598,8 +621,9 @@ class Filter:
                     if r.get("status") == "success":
                         evt = {"type": r.get("type"), "name": r.get("name"), "mime": r.get("mime")}
                         evt["date"] = datetime.fromtimestamp(r.get("created_at") or time.time(), tz=user_tz).strftime("%Y-%m-%d %H:%M:%S")
-                        if r.get("source_id"):
-                            evt["source_id"] = r["source_id"]
+                        src_id = r.get("source_id") or r.get("fid")
+                        if src_id:
+                            evt["source_id"] = src_id
                         if evt not in sys_events:
                             sys_events.append(evt)
                     elif r.get("status") == "error":
@@ -727,7 +751,7 @@ class Filter:
 
                 body["metadata"]["_echo_user_msg_id"] = resolved_user_msg_id
                 body["metadata"]["_echo_user_msg_parent_id"] = resolved_user_parent_id
-                body["metadata"]["_echo_user_msg_updated_at"] = msgs[idx].get("updated_at") or meta.get("user_message", {}).get("updated_at") or int(time.time())
+                body["metadata"]["_echo_user_msg_updated_at"] = msgs[idx].get("updated_at") or (meta.get("user_message") or {}).get("updated_at") or int(time.time())
                 body["metadata"]["_echo_files_to_seal"] = results_to_seal
 
             if all_files:

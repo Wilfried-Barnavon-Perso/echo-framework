@@ -4,16 +4,16 @@
 """
 title: ECHO Desktop Lib
 author: ECHO Framework
-version: 6.42.4.1
+version: 6.54.0.1
 description: Composant système interne : ECHO Desktop Lib (observateur & pilote Bureau Distant B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.54.0.1: Retrait du transport doublon emit_execute echo:open-tab et de l'import orjson inutilisé dans open_desktop_ui_tab (send_to_user conservé).
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.42.4.1: Gestion 6e mode remote_console (desktop_remote_console), outil desktop_clipboard_read, filtrage clipboard_enabled dans DesktopToolDispatcher et i18n desktop_clipboard_disabled.
 # 6.41.12.1: Exposition session_locked, support repeat (1..50) sur desktop_press_key, garde caret/ANSI use_press_key sur desktop_type_text et mapping/abort desktop_session_locked.
 # 6.41.8.1: Passage de la capture post-action en opt-in sur paramètre return_screenshot=False par défaut (filtré hors RPC Go) et bascule _last_was_inspect conditionnelle.
-# 6.41.6.1: Durcissement anti-hallucination Desktop : statut "injected" sur actions HID, détection d'écran inchangé (screen_changed/_unchanged_streak) et mapping desktop_uipi_blocked i18n.
-# 6.41.0.2: Factorisation de prune_desktop_heavy_context vers echo_core.prune_inline_media_history.
 
 import asyncio
 import base64
@@ -22,8 +22,6 @@ import hashlib
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
-
-import orjson
 
 from echo_constants import (
     DESKTOP_AI_CONTROL_MODES,
@@ -487,14 +485,16 @@ async def observe_desktop_clip(
             "generationConfig": get_generation_config(eff_model),
         }
 
-        from echo_gemini_client import EchoGeminiClient, describe_empty_llm_response
+        from engines import describe_empty_llm_response, dispatch_engine_call
+        from engines.specs import LANE_SUBAGENT
 
-        resp = await EchoGeminiClient.call(
-            target_model=eff_model,
-            payload=payload,
+        resp = await dispatch_engine_call(
             user_id=user_id,
+            logical_model_key=eff_model,
+            payload=payload,
             chat_id=chat_id,
             lang=lang,
+            lane=LANE_SUBAGENT,
         )
         target = resp.get("response", {}) if isinstance(resp, dict) and "response" in resp else resp
         candidates = (target.get("candidates") or []) if isinstance(target, dict) else []
@@ -810,13 +810,6 @@ async def open_desktop_ui_tab(
             "payload": payload,
         },
     )
-    if events is not None and hasattr(events, "emit_execute"):
-        detail_json = orjson.dumps(
-            {"kind": "echo-desktop", "chatId": chat_id, "payload": payload}
-        ).decode("utf-8")
-        await events.emit_execute(
-            f"window.dispatchEvent(new CustomEvent('echo:open-tab', {{ detail: {detail_json} }}));"
-        )
     return payload
 
 

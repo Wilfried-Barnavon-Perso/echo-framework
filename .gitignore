@@ -53,6 +53,7 @@ scratch_openwebui/
 # --- Node / SvelteKit (16-docker-echo-webui) ---
 node_modules/
 .svelte-kit/
+.vite/
 16-docker-echo-webui/build/
 16-docker-echo-webui/static/pyodide/
 

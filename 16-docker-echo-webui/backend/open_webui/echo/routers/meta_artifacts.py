@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Native Meta-Artifacts Router
 author: Wilfried BARNAVON
-version: 6.45.3.1
+version: 6.51.3.1
 description: Routeur souverain FastAPI pour la gestion CRUD des Méta-Artéfacts Qdrant (/echo/v1/meta-artifacts).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.45.3.1: Support des 3 registres (PACP / PRAC / Styles), comptage global en 1 scroll (pacp, prac, styles, axioms), délégation ensure_meta_artifacts_collection / build_meta_artifact_point_id / normalize_meta_memory_id et préservation de chat_id.
 # 6.37.0.2: Localisation i18n des erreurs HTTP et importance_label (niveaux 1..5) via resolve_api_lang(request, user).  # noqa: E501
 # 6.37.0.1: Normalisation des identifiants canoniques META_ARTIFACT_* (alignment_profile, learning_hypotheses).
 # 6.21.9.1: Réutilisation de echo_http._get_global_client() et pagination complète du scroll Qdrant par lots de 500 via next_page_offset.
-# 6.2.0.1: Routeur souverain /echo/v1/meta-artifacts (CRUD, promotion Axiome et vectorisation Qdrant PACP/PRAC).
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ try:
         build_meta_artifact_point_id,
         normalize_meta_memory_id,
     )
-    from echo_gemini_client import EchoGeminiClient  # type: ignore
+    import echo_rag  # type: ignore
     from echo_http import _get_global_client  # type: ignore
     from echo_i18n import (  # type: ignore
         ECHO_LOCALE_COOKIE_NAME,
@@ -76,7 +76,7 @@ except ImportError:
         build_meta_artifact_point_id,
         normalize_meta_memory_id,
     )
-    from echo_gemini_client import EchoGeminiClient  # type: ignore
+    import echo_rag  # type: ignore
     from echo_http import _get_global_client  # type: ignore
     from echo_i18n import (  # type: ignore
         ECHO_LOCALE_COOKIE_NAME,
@@ -154,7 +154,7 @@ async def _ensure_meta_collection(
     lang: Optional[str] = None,
 ) -> None:
     """Vérifie l'existence de la collection Qdrant des méta-artéfacts et de ses index."""
-    ok, err = await EchoGeminiClient.ensure_meta_artifacts_collection(client)
+    ok, err = await echo_rag.ensure_meta_artifacts_collection(client)
     if not ok:
         log.warning("Impossible de vérifier/initialiser la collection Qdrant: %s", err)
         raise HTTPException(
@@ -169,9 +169,9 @@ async def _generate_vector(
     memory_id: str,
     lang: Optional[str] = None,
 ) -> list[float]:
-    """Vectorise le résumé du méta-artéfact via EchoGeminiClient."""
+    """Vectorise le résumé du méta-artéfact via echo_rag."""
     try:
-        vec = await EchoGeminiClient.generate_embedding(
+        vec = await echo_rag.generate_embedding(
             summary, "document", {"id": user_id}, {}, title=memory_id
         )
         if vec and isinstance(vec, list):

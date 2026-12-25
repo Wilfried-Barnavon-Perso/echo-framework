@@ -4,14 +4,16 @@
 """
 title: ECHO Crypto (Unified AEAD Engine)
 author: Wilfried BARNAVON
-version: 6.22.1.1
+version: 6.54.1.1
 description: Chiffrement AEAD (AES-256-GCM + HKDF-SHA256) Vault, Auth, TOTP, Admin et Sauvegardes EBKP1.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.54.1.1: Ajout derive_audit_hmac_key pour le scellement HMAC-SHA256 du registre d'audit.
+# 6.51.3.2: Suppression encrypt_auth_data_payload() (decrypt_auth_data_payload conservé RO pour migrations v3/v4 -> v5).
+# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.22.1.1: Moteur streaming Zéro-RAM EBKP1 (AES-256-GCM par blocs 4 MiB, vérification clé d'en-tête) et chiffrement admin_settings.
 # 6.21.10.1: Unification AEAD multi-domaines (HKDF Vault, auth_data et TOTP SSO) via _derive_scoped_key/_encrypt_scoped_payload/_decrypt_scoped_payload.
-# 5.231.21.3: Création du moteur cryptographique AEAD AES-256-GCM (HKDF-SHA256, AAD et politique Fail-Closed) pour l'Identity Vault.
 
 import base64
 import hashlib
@@ -27,12 +29,15 @@ ENC_PREFIX = "enc:v1:"
 ENV_VAULT_KEY = "ECHO_VAULT_ENCRYPTION_KEY"
 ENV_AUTH_KEY = "ECHO_AUTH_ENCRYPTION_KEY"
 ENV_BACKUP_KEY = "ECHO_BACKUP_ENCRYPTION_KEY"
+ENV_AUDIT_KEY = "ECHO_AUDIT_HMAC_KEY"
 
 HKDF_INFO = b"echo-identity-vault"
 HKDF_INFO_AUTH_DATA = b"echo-auth-data"
 HKDF_INFO_AUTH_TOTP = b"echo-auth-totp"
 HKDF_INFO_ADMIN_SETTINGS = b"echo-admin-settings"
 HKDF_INFO_BACKUP_STREAM = b"echo-backup-stream-v1"
+HKDF_INFO_ENGINE_CREDENTIALS = b"echo-engine-credentials"
+HKDF_INFO_AUDIT_CHAIN = b"echo-audit-chain-v1"
 
 BACKUP_ENC_MAGIC = b"EBKP1"
 BACKUP_DEFAULT_CHUNK_SIZE = 4 * 1024 * 1024
@@ -78,6 +83,11 @@ def _derive_scoped_key(env_var: str, scope_id: str, hkdf_info: bytes) -> bytes:
 def derive_user_key(user_id: str) -> bytes:
     """Dérive une clé AES-256 dédiée par utilisateur pour l'Identity Vault."""
     return _derive_scoped_key(ENV_VAULT_KEY, str(user_id), HKDF_INFO)
+
+
+def derive_audit_hmac_key(scope_id: str = "global") -> bytes:
+    """Dérive la clé HMAC-SHA256 (32 octets) dédiée au chaînage d'audit immuable."""
+    return _derive_scoped_key(ENV_AUDIT_KEY, str(scope_id or "global"), HKDF_INFO_AUDIT_CHAIN)
 
 
 def is_encrypted_payload(payload: str) -> bool:
@@ -154,19 +164,29 @@ def decrypt_vault_payload(payload: str, user_id: str, service: str, account_id: 
     )
 
 
-def encrypt_auth_data_payload(plaintext: str, safe_uid: str, key_name: str) -> str:
-    """Chiffre une entrée sensible auth_data (Gemini API / OAuth2) avec AAD (safe_uid:auth_data:key_name)."""
-    uid = str(safe_uid)
-    return _encrypt_scoped_payload(
-        plaintext, ENV_VAULT_KEY, uid, HKDF_INFO_AUTH_DATA, f"{uid}:auth_data:{key_name}"
-    )
-
-
 def decrypt_auth_data_payload(payload: str, safe_uid: str, key_name: str) -> str:
-    """Déchiffre une entrée sensible auth_data avec vérification AAD."""
+    """Déchiffre une entrée auth_data legacy (strictement réservé en RO aux migrations v3/v4 -> v5)."""
     uid = str(safe_uid)
     return _decrypt_scoped_payload(
         payload, ENV_VAULT_KEY, uid, HKDF_INFO_AUTH_DATA, f"{uid}:auth_data:{key_name}"
+    )
+
+
+def encrypt_engine_credentials(plaintext: str, safe_uid: str, engine_id: str) -> str:
+    """Chiffre un payload credentials moteur avec AAD stricte (safe_uid:engine_id)."""
+    uid = str(safe_uid)
+    eid = str(engine_id)
+    return _encrypt_scoped_payload(
+        plaintext, ENV_VAULT_KEY, uid, HKDF_INFO_ENGINE_CREDENTIALS, f"{uid}:{eid}"
+    )
+
+
+def decrypt_engine_credentials(payload: str, safe_uid: str, engine_id: str) -> str:
+    """Déchiffre un payload credentials moteur avec vérification AAD (safe_uid:engine_id)."""
+    uid = str(safe_uid)
+    eid = str(engine_id)
+    return _decrypt_scoped_payload(
+        payload, ENV_VAULT_KEY, uid, HKDF_INFO_ENGINE_CREDENTIALS, f"{uid}:{eid}"
     )
 
 

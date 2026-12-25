@@ -35,6 +35,8 @@
 	import TrashIcon from './icons/Trash.svelte';
 	import ChatCheckIcon from '$lib/components/icons/ChatCheck.svelte';
 	import ArrowForwardIcon from '$lib/components/icons/ArrowForward.svelte';
+	import HashtagIcon from './icons/Hashtag.svelte';
+	import { copyChatId, isPersistableChatId } from '$lib/utils/echo/chatId';
 
 	const i18n = getContext('i18n');
 
@@ -614,6 +616,22 @@
 						<div class="flex items-center">{$i18n.t('Delete')}</div>
 					</button>
 				{/if}
+			{/if}
+
+			{#if isPersistableChatId(chatId)}
+				<hr class="border-gray-50/30 dark:border-gray-800/30 mx-1 my-0.5" />
+
+				<button
+					role="menuitem"
+					draggable="false"
+					class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
+					on:click={() => {
+						void copyChatId(chatId, (k, o) => $i18n.t(k, o));
+					}}
+				>
+					<HashtagIcon className="size-3.5 shrink-0" strokeWidth="1.5" />
+					<div class="flex items-center">{$i18n.t('echo.chat_menu.copy_id')}</div>
+				</button>
 			{/if}
 		</DropdownMenu>
 	</div>

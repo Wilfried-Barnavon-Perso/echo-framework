@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Http
 author: Wilfried BARNAVON
-version: 6.43.14.1
+version: 6.62.6.1
 description: Client HTTP bas niveau (H2). Utilisation de l'UA furtif global.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.62.6.1: Indexation de _get_global_client par event loop (WeakKeyDictionary + RLock) et follow_redirects=False explicite.
+# 6.54.1.1: Propagation automatique de l'en-tête W3C traceparent sur les requêtes HTTP internes.
 # 6.43.14.1: Ajout du pool HTTP/1.1 interne mutualisé par boucle événementielle get_internal_http_client().
 # 6.37.0.1: Paramètre optionnel locale dans get_stealth_headers pour Accept-Language dynamique via echo_i18n.
 # 6.21.8.1: Alignement de l'en-tête sec-ch-ua sur Chromium/Google Chrome 142 dans get_stealth_headers.
-# 5.239.16.1: Suppression de la fermeture destructive old_client.aclose() sur inactivité dans _get_global_client pour prévenir la clôture de requêtes longues en vol.
-# 5.231.59.1: Factorisation de load_image_as_base64 (encapsulation pybase64 locale/distante avec garde SSRF, sniff_image_mime et option disallow_svg).
 import asyncio
 import ipaddress
 import mimetypes
@@ -49,6 +49,8 @@ class FatalAPIError(Exception):
     pass
 
 
+_GLOBAL_HTTP_CLIENTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
+_GLOBAL_HTTP_LOCK = threading.RLock()
 _SHARED_ASYNC_CLIENT: Optional[httpx.AsyncClient] = None
 _LAST_CLIENT_ACCESS: float = 0.0
 
@@ -59,7 +61,7 @@ async def _get_global_client(
     max_keepalive: int = None,
     keepalive_expiry: int = None
 ) -> httpx.AsyncClient:
-    """Gestionnaire de client HTTP/2 STRICT (Mutualisé)."""
+    """Gestionnaire de client HTTP/2 STRICT (Mutualisé, indexé par event loop)."""
     global _SHARED_ASYNC_CLIENT, _LAST_CLIENT_ACCESS
 
     timeout = timeout or ECHO_HTTP_CLIENT_TIMEOUT
@@ -68,21 +70,40 @@ async def _get_global_client(
     keepalive_expiry = keepalive_expiry or ECHO_HTTP_KEEPALIVE_EXPIRY
 
     now = time.time()
-
-    if _SHARED_ASYNC_CLIENT is None or _SHARED_ASYNC_CLIENT.is_closed:
-        limits = httpx.Limits(
-            max_keepalive_connections=max_keepalive,
-            max_connections=max_connections,
-            keepalive_expiry=keepalive_expiry
-        )
-        _SHARED_ASYNC_CLIENT = httpx.AsyncClient(timeout=timeout, limits=limits, http2=True)
-
-    _LAST_CLIENT_ACCESS = now
-    return _SHARED_ASYNC_CLIENT
+    loop = asyncio.get_running_loop()
+    with _GLOBAL_HTTP_LOCK:
+        client = _GLOBAL_HTTP_CLIENTS.get(loop)
+        if client is None or client.is_closed:
+            limits = httpx.Limits(
+                max_keepalive_connections=max_keepalive,
+                max_connections=max_connections,
+                keepalive_expiry=keepalive_expiry,
+            )
+            client = httpx.AsyncClient(
+                timeout=timeout,
+                limits=limits,
+                http2=True,
+                follow_redirects=False,
+            )
+            _GLOBAL_HTTP_CLIENTS[loop] = client
+        _SHARED_ASYNC_CLIENT = client
+        _LAST_CLIENT_ACCESS = now
+        return client
 
 
 _INTERNAL_HTTP_CLIENTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
 _INTERNAL_HTTP_LOCK = threading.RLock()
+
+
+async def _inject_trace_headers(request: httpx.Request) -> None:
+    """Injecte les en-têtes W3C traceparent et corrélation ECHO s'ils sont absents."""
+    try:
+        from echo_telemetry import build_propagation_headers
+    except ImportError:
+        return
+    for k, v in build_propagation_headers().items():
+        if k not in request.headers:
+            request.headers[k] = v
 
 
 def get_internal_http_client() -> httpx.AsyncClient:
@@ -96,7 +117,12 @@ def get_internal_http_client() -> httpx.AsyncClient:
                 max_connections=ECHO_HTTP_MAX_CONNECTIONS,
                 keepalive_expiry=30.0,
             )
-            client = httpx.AsyncClient(timeout=30.0, limits=limits, http2=False)
+            client = httpx.AsyncClient(
+                timeout=30.0,
+                limits=limits,
+                http2=False,
+                event_hooks={"request": [_inject_trace_headers]},
+            )
             _INTERNAL_HTTP_CLIENTS[loop] = client
         return client
 
