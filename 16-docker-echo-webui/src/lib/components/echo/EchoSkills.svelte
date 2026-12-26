@@ -5,8 +5,8 @@
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import { workspaceCounts } from '$lib/stores';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
+	import EchoConfirmDialog from '$lib/components/echo/ui/EchoConfirmDialog.svelte';
 	import {
 		listEchoSkills,
 		getEchoSkill,
@@ -190,7 +190,7 @@
 	<!-- Contenu : Liste ou État de Chargement -->
 	{#if loading}
 		<div class="flex flex-col items-center justify-center flex-1 py-16">
-			<Spinner className="size-8 text-blue-500" />
+			<EchoSpinner className="size-8 text-blue-500" />
 			<p class="text-sm text-gray-500 dark:text-gray-400 mt-3">{$i18n.t('echo.skills.loading')}</p>
 		</div>
 	{:else if filteredSkills.length === 0}
@@ -351,7 +351,7 @@
 					disabled={isSaving}
 				>
 					{#if isSaving}
-						<Spinner className="size-4 mr-2" />
+						<EchoSpinner className="size-4 mr-2" />
 						{$i18n.t('echo.skills.saving')}
 					{:else}
 						{$i18n.t('echo.common.save')}
@@ -362,7 +362,7 @@
 	</div>
 {/if}
 
-<ConfirmDialog
+<EchoConfirmDialog
 	bind:show={showDeleteConfirm}
 	title={$i18n.t('echo.common.delete')}
 	message={$i18n.t('echo.skills.delete_confirm', {

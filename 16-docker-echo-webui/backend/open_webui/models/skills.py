@@ -1,6 +1,6 @@
 import logging
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import HTTPException
 from open_webui.models.notifications import emit_changes
@@ -11,7 +11,6 @@ from open_webui.models.groups import Groups
 from open_webui.models.skill_history import SkillHistories, SkillHistory
 from open_webui.models.users import User, UserModel, UserResponse, Users
 from open_webui.utils.misc import json_text_variants
-from open_webui.utils.skill_files import SkillFile, SkillFileOperation, apply_operations, validate_files
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, BigInteger, Boolean, Column, String, Text, cast, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -97,7 +96,7 @@ class SkillDetailResponse(SkillAccessResponse):
 
 class SkillData(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    files: list[SkillFile]
+    files: list[dict[str, Any]]
 
 
 class SkillForm(BaseModel):
@@ -105,9 +104,9 @@ class SkillForm(BaseModel):
     name: str
     description: Optional[str] = None
     content: str | None = None
-    files: list[SkillFile] | None = None
+    files: list[dict[str, Any]] | None = None
     data: SkillData | None = None
-    operations: list[SkillFileOperation] | None = None
+    operations: list[dict[str, Any]] | None = None
     expected_version_id: str | None = None
     commit_message: str | None = None
     meta: SkillMeta = Field(default_factory=SkillMeta)
@@ -174,7 +173,7 @@ class SkillsTable:
             if data.get('data') is not None
             else data.get('files', [{'path': 'SKILL.md', 'content': data.get('content', '')}])
         )
-        files = validate_files(files)
+        files = list(files or [])
         snapshot = {
             'name': form_data.name,
             'description': form_data.description,
@@ -399,13 +398,11 @@ class SkillsTable:
                     else updated.get('files')
                 )
                 files = files if files is not None else skill.data['files']
-                if updated.get('operations') is not None:
-                    files = apply_operations(files, updated['operations'])
                 if updated.get('content') is not None:
                     files = [f for f in files if f['path'] != 'SKILL.md'] + [
                         {'path': 'SKILL.md', 'content': updated['content']}
                     ]
-                files = validate_files(files, skill.data['files'])
+                files = list(files or [])
                 snapshot = {key: updated.get(key, old.get(key)) for key in ('name', 'description', 'meta')}
                 snapshot['meta'] = SkillMeta.model_validate(snapshot['meta'] or {}).model_dump()
                 snapshot['data'] = {'files': files}

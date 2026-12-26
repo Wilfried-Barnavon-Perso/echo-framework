@@ -313,12 +313,6 @@ async def recall_memories(request, messages: list[dict], user, model: dict | Non
 
     all_memories = await Memories.get_memories_by_user_id(user.id)
     results = None
-    try:
-        from open_webui.routers.memories import QueryMemoryForm, query_memory
-
-        results = await query_memory(request, QueryMemoryForm(content=query, k=8), user)
-    except Exception as e:
-        log.debug(e)
 
     sections = {'user': [], 'neighborhood': [], 'context': []}
     seen_ids = set()
@@ -524,9 +518,8 @@ async def _review_memory(
         transcript='\n\n'.join(transcript_lines),
     )
     if operations:
-        from open_webui.routers.memories import UpdateMemoriesForm, update_memories
-
-        await update_memories(request, UpdateMemoriesForm(operations=operations, source='background_review'), user)
+        # [ECHO-V6-HOOK] Native OWUI memories router removed in Hard-Fork Lot 1
+        return
 
 
 async def _generate_memory_operations(

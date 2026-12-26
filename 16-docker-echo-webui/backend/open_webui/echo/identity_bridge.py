@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Canonical Identity Bridge
 author: Wilfried BARNAVON
-version: 6.31.10.1
+version: 6.68.21.1
 description: Pont déterministe Email SSO (X-Webui-User) <-> User UUID (webui.db) <-> identity.db (Schéma v2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Découplage de open_webui.config.STATIC_DIR et open_webui.models.users vers echo_host_store (resolve_static_dir, HostUsers).  # noqa: E501
 # 6.31.10.1: Exposition SSOT de GENDER_AVATAR_FILES et ECHO_GENDER_AVATAR_STATIC_PATHS (consommés par validate.py, bootstrap.py et routers/users.py).
 # 6.18.9.1: SSOT webui.db (user.gender) sans duplication identity.db, migration douce unique et resolve_profile_gender_and_avatar.
 # 6.7.16.1: Ajout du cache mémoire _CANONICAL_GENDER_CACHE et déport asyncio.to_thread sur cache miss dans resolve_canonical_user.
 # 6.6.3.1: Résolution X-Webui-Gender, persistance canonical_gender et bascule dynamique d'avatar M/F/X sans écraser les avatars personnalisés.
-# 6.6.2.1: Stabilisation de la résolution identitaire SSO et synchronisation identity.db.
 
 from __future__ import annotations
 
@@ -65,10 +65,12 @@ def get_default_user_avatar_data_uri(gender: str = "X") -> str | None:
         Path("/app/build/static/user.png"),
     ]
     try:
-        from open_webui.config import STATIC_DIR
-        candidates.append(Path(STATIC_DIR) / "user.png")
+        ensure_echo_sys_path()
+        from echo_host_store import resolve_static_dir  # type: ignore
+
+        candidates.append(resolve_static_dir() / "user.png")
     except Exception:
-        pass
+        candidates.append(Path(__file__).resolve().parents[1] / "static" / "user.png")
 
     for img_path in candidates:
         try:
@@ -150,7 +152,9 @@ async def ensure_user_default_avatar(user: Any, gender: str = "X") -> str | None
         return current_url
 
     try:
-        from open_webui.models.users import Users
+        ensure_echo_sys_path()
+        from echo_host_store import HostUsers as Users  # type: ignore
+
         await Users.update_user_profile_image_url_by_id(uid, avatar_uri)
         try:
             setattr(user, "profile_image_url", avatar_uri)
@@ -274,7 +278,8 @@ async def resolve_canonical_user(request: Any, user: Any) -> EchoIdentityContext
             norm_gender = normalize_gender(raw_fallback)
 
         try:
-            from open_webui.models.users import Users
+            ensure_echo_sys_path()
+            from echo_host_store import HostUsers as Users  # type: ignore
 
             await Users.update_user_by_id(uid, {"gender": norm_gender})
         except Exception as exc:

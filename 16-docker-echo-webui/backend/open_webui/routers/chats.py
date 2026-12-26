@@ -49,8 +49,13 @@ from open_webui.utils.chat_fork import build_fork_history
 from open_webui.utils.json_codec import JSONCodec
 from open_webui.utils.misc import get_message_list
 from open_webui.utils.models import get_all_models
-from open_webui.utils.tool_permissions import DEFAULT_TOOL_PERMISSIONS_AUTO_PROMPT, get_tool_permissions_auto_config
-from open_webui.utils.tool_search import DEFAULT_TOOL_SEARCH_DECISIONS_PROMPT, validate_decisions_config
+from open_webui.utils.tool_permissions import (
+    DEFAULT_TOOL_PERMISSIONS_AUTO_PROMPT,
+    get_tool_permissions_auto_config,
+    validate_decisions_config,
+)
+
+DEFAULT_TOOL_SEARCH_DECISIONS_PROMPT = ''
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession

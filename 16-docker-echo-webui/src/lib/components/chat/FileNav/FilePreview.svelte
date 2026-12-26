@@ -1,5 +1,4 @@
 <script lang="ts">
-	import ExcelPreview from '$lib/components/common/ExcelPreview.svelte';
 	import { getContext, tick } from 'svelte';
 	import { downloadFileBlob } from '$lib/apis/terminal';
 	import MarkdownFileEditor from './MarkdownFileEditor.svelte';
@@ -15,7 +14,6 @@
 	import PptxPreview from '../../common/PptxPreview.svelte';
 	import JsonTreeView from './JsonTreeView.svelte';
 	import NotebookView from './NotebookView.svelte';
-	import SqliteView from './SqliteView.svelte';
 	import FileCodeEditor from './FileCodeEditor.svelte';
 
 	let pdfPagesPreviewRef: PdfPagesPreview;
@@ -30,8 +28,6 @@
 	export let fileVideoUrl: string | null = null;
 	export let fileAudioUrl: string | null = null;
 	export let filePdfData: ArrayBuffer | null = null;
-	export let fileSqliteData: ArrayBuffer | null = null;
-	export let fileModelData: ArrayBuffer | null = null;
 	export let fileDocxData: ArrayBuffer | null = null;
 	export let fileContent: string | null = null;
 	export let gitBaseContent: string | null = null;
@@ -77,13 +73,9 @@
 	}
 
 	// Office preview props
-	export let fileOfficeHtml: string | null = null;
 	export let fileOfficeSlides: string[] | null = null;
 	export let currentSlide = 0;
 	export let targetPage: number | null = null;
-	export let excelSheetNames: string[] = [];
-	export let selectedExcelSheet = '';
-	export let onSheetChange: ((sheet: string) => void) | null = null;
 
 	export let overlay = false;
 	export let readOnly = false;
@@ -244,7 +236,6 @@
 	svgPreview ||
 	fileVideoUrl !== null ||
 	fileDocxData !== null ||
-	fileModelData !== null ||
 	filePdfData !== null ||
 	(fileOfficeSlides !== null && fileOfficeSlides.length > 0)
 		? 'overflow-hidden'
@@ -293,49 +284,8 @@
 			listLabel={isPptx ? 'Slides' : 'Pages'}
 			className="w-full h-full"
 		/>
-	{:else if fileModelData !== null}
-		{#key fileModelData}
-			{#await import('../../common/ModelPreview.svelte')}
-				<div class="flex h-full items-center justify-center">
-					<Spinner className="size-3.5 text-gray-400 dark:text-gray-500" />
-				</div>
-			{:then { default: ModelPreview }}
-				<ModelPreview
-					data={fileModelData}
-					path={selectedFile ?? ''}
-					loadResource={baseUrl
-						? async (path, signal) => {
-								const result = await downloadFileBlob(
-									baseUrl,
-									apiKey,
-									path,
-									chatId ?? undefined,
-									signal
-								);
-								if (!result) throw new Error('Could not load model resource.');
-								return result.blob;
-							}
-						: undefined}
-				/>
-			{:catch}
-				<div
-					class="flex h-full items-center justify-center p-4 text-center text-sm text-gray-500 dark:text-gray-400"
-				>
-					{$i18n.t('Preview failed')}
-				</div>
-			{/await}
-		{/key}
-	{:else if fileSqliteData !== null}
-		<SqliteView data={fileSqliteData} />
 	{:else if fileDocxData !== null}
 		<DocxPreview data={fileDocxData} {targetPage} className="w-full h-full" />
-	{:else if fileOfficeHtml !== null}
-		<ExcelPreview
-			html={fileOfficeHtml}
-			sheetNames={excelSheetNames}
-			selectedSheet={selectedExcelSheet}
-			{onSheetChange}
-		/>
 	{:else if fileOfficeSlides !== null && fileOfficeSlides.length > 0}
 		<PptxPreview
 			bind:this={pptxPreviewRef}

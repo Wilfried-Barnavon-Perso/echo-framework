@@ -4,9 +4,14 @@
 """
 title: ECHO Audit KISS/SSOT
 author: Wilfried BARNAVON
-version: 6.61.3.1
-description: Audit AST deterministe KISS/SSOT pour le Lot 1 (14-owui-libs/engines + echo_rag + echo_constants + echo_gemini_client).
+version: 6.68.22.1
+description: Audit AST deterministe KISS/SSOT et gardes frontiere Apache 2.0 (Lots 1..5).
 """
+# Règle : Conserver uniquement les 5 dernières versions dans l'historique.
+# Historique des versions :
+# 6.68.22.1: Ajout de la Pass #9 (audit_echo_frontend_apache2_boundary) verrouillant SPDX Apache 2.0 et zéro import hors echo/ sur 75 fichiers souverains Frontend.
+# 6.68.21.1: Ajout de la Pass #8 (audit_echo_backend_orm_boundary) interdisant open_webui.models/internal.db/config et sqlalchemy dans echo/.
+# 6.61.3.1: Gardes KISS/SSOT multi-moteurs et frontiere Apache 2.0 (Pass #7).
 
 from __future__ import annotations
 
@@ -69,6 +74,189 @@ def audit_ui_engine_agnosticism(errors: list[str]) -> int:
     return len(targets)
 
 
+FORBIDDEN_ECHO_BACKEND_PREFIXES = (
+    "open_webui.models",
+    "open_webui.internal.db",
+    "open_webui.config",
+    "sqlalchemy",
+)
+
+
+def _is_forbidden_echo_backend_import(target: str) -> bool:
+    return any(target == prefix or target.startswith(f"{prefix}.") for prefix in FORBIDDEN_ECHO_BACKEND_PREFIXES)
+
+
+def audit_echo_backend_orm_boundary(echo_dir: Path, errors: list[str], base_root: Path | None = None) -> int:
+    """Pass #8 : interdit open_webui.{models,internal.db,config} et sqlalchemy dans open_webui/echo/."""
+    if not echo_dir.is_dir():
+        return 0
+    rel_root = base_root or ROOT
+    scanned = 0
+    for pyf in sorted(echo_dir.rglob("*.py")):
+        if "__pycache__" in pyf.relative_to(echo_dir).parts:
+            continue
+        scanned += 1
+        try:
+            rel_posix = pyf.relative_to(rel_root).as_posix()
+        except ValueError:
+            rel_posix = pyf.as_posix()
+        try:
+            tree = ast.parse(pyf.read_text(encoding="utf-8"), filename=str(pyf))
+        except (OSError, SyntaxError) as exc:
+            errors.append(f"ECHO_BACKEND_ORM_IMPORT_PARSE_ERROR: {rel_posix}: {exc}")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if _is_forbidden_echo_backend_import(alias.name):
+                        errors.append(f"ECHO_BACKEND_ORM_IMPORT_FORBIDDEN: {rel_posix}:{node.lineno} ({alias.name})")
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if _is_forbidden_echo_backend_import(mod):
+                    errors.append(f"ECHO_BACKEND_ORM_IMPORT_FORBIDDEN: {rel_posix}:{node.lineno} ({mod})")
+            elif isinstance(node, ast.Call):
+                fn = node.func
+                fname = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+                if fname in ("import_module", "__import__") and node.args:
+                    arg0 = node.args[0]
+                    if (
+                        isinstance(arg0, ast.Constant)
+                        and isinstance(arg0.value, str)
+                        and _is_forbidden_echo_backend_import(arg0.value)
+                    ):
+                        errors.append(f"ECHO_BACKEND_ORM_IMPORT_FORBIDDEN: {rel_posix}:{node.lineno} ({arg0.value})")
+    return scanned
+
+
+_FE_COMMENT_OR_STRING_RE = re.compile(
+    r"(?P<str>'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`)"
+    r"|(?P<comment><!--[\s\S]*?-->|/\*[\s\S]*?\*/|//[^\n]*)"
+)
+_FE_IMPORT_FROM_RE = re.compile(
+    r"""\b(?:import|export)(?:\s+type)?\s+[*{}\w\s,$]+?\bfrom\s+['"]([^'"]+)['"]"""
+)
+_FE_SIDE_EFFECT_IMPORT_RE = re.compile(r"""\bimport\s+['"]([^'"]+)['"]""")
+_FE_DYNAMIC_IMPORT_RE = re.compile(r"""\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)""")
+
+
+def _strip_frontend_comments(source: str) -> str:
+    return _FE_COMMENT_OR_STRING_RE.sub(
+        lambda m: m.group("str") if m.group("str") is not None else "",
+        source,
+    )
+
+
+def _extract_frontend_import_specs(source: str) -> list[str]:
+    clean = _strip_frontend_comments(source)
+    specs: list[str] = []
+    for pat in (_FE_IMPORT_FROM_RE, _FE_SIDE_EFFECT_IMPORT_RE, _FE_DYNAMIC_IMPORT_RE):
+        specs.extend(pat.findall(clean))
+    return specs
+
+
+def audit_echo_frontend_apache2_boundary(
+    webui_src: Path,
+    errors: list[str],
+    base_root: Path | None = None,
+) -> int:
+    root_ref = base_root if base_root is not None else ROOT
+    sovereign_dirs = (
+        webui_src / "lib" / "components" / "echo",
+        webui_src / "lib" / "apis" / "echo",
+        webui_src / "lib" / "stores" / "echo",
+        webui_src / "lib" / "utils" / "echo",
+        webui_src / "lib" / "components" / "chat" / "Settings" / "llm_auth",
+    )
+    sovereign_singles = (
+        webui_src / "lib" / "utils" / "echoPrint.ts",
+        webui_src / "lib" / "utils" / "remoteKeyboard.ts",
+        webui_src / "lib" / "utils" / "remoteKeyboard.test.ts",
+        webui_src / "lib" / "components" / "admin" / "Settings" / "EchoAdminModels.svelte",
+        webui_src / "lib" / "components" / "chat" / "Messages" / "EchoCompactionBoundary.svelte",
+        webui_src / "lib" / "components" / "chat" / "Settings" / "LlmAuth.svelte",
+        webui_src / "lib" / "components" / "icons" / "AiChip.svelte",
+        webui_src / "routes" / "(app)" / "workspace" / "desktop" / "+page.svelte",
+        webui_src / "routes" / "(app)" / "workspace" / "vault" / "+page.svelte",
+        webui_src / "routes" / "(app)" / "workspace" / "meta-artifacts" / "+page.svelte",
+        webui_src / "service-worker.ts",
+    )
+    exts = {".svelte", ".ts", ".js"}
+    targets_map: dict[Path, Path] = {}
+    for sdir in sovereign_dirs:
+        if sdir.is_dir():
+            for fpath in sorted(sdir.rglob("*")):
+                if fpath.is_file() and fpath.suffix in exts:
+                    targets_map[fpath.resolve()] = fpath
+    for fpath in sovereign_singles:
+        if fpath.is_file() and fpath.suffix in exts:
+            targets_map[fpath.resolve()] = fpath
+
+    sovereign_set = set(targets_map.keys())
+    components_dir = (webui_src / "lib" / "components").resolve()
+    llm_auth_dir = (webui_src / "lib" / "components" / "chat" / "Settings" / "llm_auth").resolve()
+    llm_auth_singles = {
+        (webui_src / "lib" / "components" / "admin" / "Settings" / "EchoAdminModels.svelte").resolve(),
+        (webui_src / "lib" / "components" / "chat" / "Settings" / "LlmAuth.svelte").resolve(),
+    }
+
+    scanned = 0
+    for resolved, fpath in sorted(targets_map.items(), key=lambda kv: kv[0].as_posix()):
+        scanned += 1
+        try:
+            rel_posix = fpath.resolve().relative_to(root_ref.resolve()).as_posix()
+        except ValueError:
+            rel_posix = fpath.as_posix()
+        try:
+            text = fpath.read_text(encoding="utf-8")
+        except OSError as exc:
+            errors.append(f"ECHO_FRONTEND_READ_ERROR: {rel_posix}: {exc}")
+            continue
+
+        header = "\n".join(text.splitlines()[:10])
+        if "SPDX-License-Identifier: Apache-2.0" not in header:
+            errors.append(f"ECHO_FRONTEND_MISSING_APACHE_SPDX: {rel_posix}")
+
+        is_llm_auth = (
+            resolved in llm_auth_singles
+            or resolved == llm_auth_dir
+            or llm_auth_dir in resolved.parents
+        )
+        for spec in _extract_frontend_import_specs(text):
+            if spec.startswith("$lib/components/"):
+                allowed = spec.startswith("$lib/components/echo/") or (
+                    is_llm_auth and spec.startswith("$lib/components/chat/Settings/llm_auth/")
+                )
+                if not allowed:
+                    errors.append(f"ECHO_FRONTEND_OWUI_COMPONENT_IMPORT_FORBIDDEN: {rel_posix} ({spec})")
+            elif spec.startswith("./") or spec.startswith("../"):
+                raw_cand = (fpath.parent / spec).resolve()
+                candidates = [raw_cand]
+                if not raw_cand.suffix:
+                    candidates.extend(
+                        [
+                            raw_cand.with_suffix(".svelte"),
+                            raw_cand.with_suffix(".ts"),
+                            raw_cand.with_suffix(".js"),
+                            raw_cand / "index.ts",
+                            raw_cand / "index.js",
+                        ]
+                    )
+                under_components = any(
+                    c == components_dir or components_dir in c.parents for c in candidates
+                )
+                if under_components:
+                    is_allowed = any(
+                        c in sovereign_set
+                        or (is_llm_auth and (c == llm_auth_dir or llm_auth_dir in c.parents))
+                        for c in candidates
+                    )
+                    if not is_allowed:
+                        errors.append(
+                            f"ECHO_FRONTEND_OWUI_COMPONENT_IMPORT_FORBIDDEN: {rel_posix} ({spec})"
+                        )
+    return scanned
+
+
 def _collect_imports(py_file: Path) -> set[str]:
     tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
     found: set[str] = set()
@@ -100,6 +288,7 @@ def main() -> int:
         LIBS_DIR / "echo_gemini_client.py",
         LIBS_DIR / "echo_crypto.py",
         LIBS_DIR / "echo_db_schema.py",
+        LIBS_DIR / "echo_host_store.py",
         LIBS_DIR / "migrations" / "011_multi_engine_and_four_dbs.py",
         LIBS_DIR / "migrations" / "012_canonicalize_engine_credentials.py",
         LIBS_DIR / "migrations" / "013_drop_legacy_auth_data.py",
@@ -387,7 +576,62 @@ def main() -> int:
                     if pat.search(line):
                         errors.append(f"SECRET_LITERAL_LEAK: {rel}:{line_no} ({kind})")
 
-    print(f"Audited {len(engine_files)} engine files + {len(extra_files)} core files + {len(ui_lot6_files)} UI Lot 6 files + {audited_ui_agnostic} UI agnostic files.")
+    # 7. Garde frontière Apache 2.0 Lot 3 : zéro import open_webui dans 10-owui-pipes..15-owui-events
+    echo_boundary_dirs = (
+        "10-owui-pipes",
+        "11-owui-filters",
+        "12-owui-tools",
+        "13-owui-actions",
+        "14-owui-libs",
+        "15-owui-events",
+    )
+    for dname in echo_boundary_dirs:
+        bdir = ROOT / dname
+        if not bdir.is_dir():
+            continue
+        for pyf in sorted(bdir.rglob("*.py")):
+            if "__pycache__" in pyf.relative_to(ROOT).parts:
+                continue
+            try:
+                tree = ast.parse(pyf.read_text(encoding="utf-8"), filename=str(pyf))
+            except (OSError, SyntaxError) as exc:
+                errors.append(f"OPEN_WEBUI_IMPORT_PARSE_ERROR: {pyf.relative_to(ROOT).as_posix()}: {exc}")
+                continue
+            rel_posix = pyf.relative_to(ROOT).as_posix()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == "open_webui" or alias.name.startswith("open_webui."):
+                            errors.append(f"OPEN_WEBUI_IMPORT_FORBIDDEN: {rel_posix}:{node.lineno}")
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ""
+                    if mod == "open_webui" or mod.startswith("open_webui."):
+                        errors.append(f"OPEN_WEBUI_IMPORT_FORBIDDEN: {rel_posix}:{node.lineno}")
+                elif isinstance(node, ast.Call):
+                    fn = node.func
+                    fname = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+                    if fname in ("import_module", "__import__") and node.args:
+                        arg0 = node.args[0]
+                        if (
+                            isinstance(arg0, ast.Constant)
+                            and isinstance(arg0.value, str)
+                            and (arg0.value == "open_webui" or arg0.value.startswith("open_webui."))
+                        ):
+                            errors.append(f"OPEN_WEBUI_IMPORT_FORBIDDEN: {rel_posix}:{node.lineno}")
+
+    # 8. Garde frontière Apache 2.0 Lot 4 : zéro import ORM/models/internal.db/config dans open_webui/echo/
+    audit_echo_backend_orm_boundary(ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo", errors)
+
+    # 9. Garde frontière Apache 2.0 Lot 5 : SPDX + zéro import composant hôte OWUI dans Zone A UI
+    audited_echo_frontend = audit_echo_frontend_apache2_boundary(
+        ROOT / "16-docker-echo-webui" / "src", errors
+    )
+
+    print(
+        f"Audited {len(engine_files)} engine files + {len(extra_files)} core files "
+        f"+ {len(ui_lot6_files)} UI Lot 6 files + {audited_ui_agnostic} UI agnostic files "
+        f"+ {audited_echo_frontend} sovereign UI Apache 2.0 files."
+    )
     if errors:
         print("AUDIT_FAIL:")
         for e in errors:

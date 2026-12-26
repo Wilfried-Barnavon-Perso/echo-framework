@@ -4,11 +4,12 @@
 """
 title: ECHO Gemini Vertex AI Discovery
 author: Wilfried BARNAVON
-version: 6.66.0.2
+version: 6.68.29.1
 description: Découverte best-effort des modèles publisher Vertex AI, cache TTL, ModelSpec dynamique et usage_ledger.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.29.1: Ajout du plafond _DISCOVERY_CACHE_MAX_ENTRIES (512) et purge passive TTL via _store_discovery_cache.
 # 6.66.0.2: Prise en compte du cache persistant d'incompatibilité thinking (model_meta:<id>.thinking_supported=False).
 # 6.66.0.1: Création initiale du moteur Gemini Vertex AI (OAuth2 PKCE/SSH).
 
@@ -36,6 +37,7 @@ from .constants import ENGINE_SPEC, build_vertex_publisher_models_url, normalize
 log = logging.getLogger(__name__)
 
 _DISCOVERY_CACHE_TTL_SEC = 300.0
+_DISCOVERY_CACHE_MAX_ENTRIES = 512
 _MAX_DISCOVERY_PAGES = 3
 _MODEL_INCLUDED_MARKERS = ("gemini", "imagen", "nano-banana")
 _MODEL_EXCLUDED_MARKERS = ("embed", "aqa", "text-embedding", "gecko")
@@ -43,6 +45,22 @@ _IMAGE_MODEL_MARKERS = ("image", "imagen", "nano-banana")
 
 _DISCOVERY_LOCK = threading.Lock()
 _DISCOVERY_CACHE: dict[tuple[str, str, str, str], tuple[float, list[dict[str, Any]]]] = {}  # (safe_uid, engine_id, project_id, location)
+
+
+def _store_discovery_cache(
+    cache_key: tuple[str, str, str, str],
+    now: float,
+    entries: list[dict[str, Any]],
+) -> None:
+    """Insère une entrée dans _DISCOVERY_CACHE après purge TTL et plafonnement (sous _DISCOVERY_LOCK)."""
+    expired = [k for k, (ts, _) in _DISCOVERY_CACHE.items() if (now - ts) >= _DISCOVERY_CACHE_TTL_SEC]
+    for k in expired:
+        _DISCOVERY_CACHE.pop(k, None)
+    _DISCOVERY_CACHE.pop(cache_key, None)
+    while len(_DISCOVERY_CACHE) >= _DISCOVERY_CACHE_MAX_ENTRIES:
+        oldest_key = min(_DISCOVERY_CACHE.items(), key=lambda item: item[1][0])[0]
+        _DISCOVERY_CACHE.pop(oldest_key, None)
+    _DISCOVERY_CACHE[cache_key] = (now, list(entries))
 
 
 def clear_discovery_cache() -> None:
@@ -223,7 +241,7 @@ async def discover_vertex_models(
                 if ok:
                     entries = probed
                     with _DISCOVERY_LOCK:
-                        _DISCOVERY_CACHE[cache_key] = (now, list(probed))
+                        _store_discovery_cache(cache_key, now, probed)
             for entry in entries or []:
                 merged.setdefault(entry["id"], dict(entry))
         except Exception as exc:

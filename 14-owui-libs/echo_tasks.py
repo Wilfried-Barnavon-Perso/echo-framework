@@ -4,11 +4,13 @@
 """
 title: ECHO Tasks Engine
 author: Wilfried BARNAVON
-version: 6.40.1.2
+version: 6.68.21.1
 description: Moteur SSOT unifié de gestion des tâches de plan et checklists UI.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Retrait de sio_proxy et diffusion souveraine des tâches via EchoWindowManager.broadcast_chat_tasks().
+# 6.68.20.1: Découplage total de open_webui.* via echo_host_store (HostChats, is_saved_chat_id, sio_proxy) au niveau module.
 # 6.40.1.2: Suppression de parent_id et déduction systématique de la hiérarchie depuis id (_infer_parent_id, add_tasks_to_tree par id).
 # 6.40.1.1: Création du moteur SSOT unifié des tâches de plan et checklists UI (arbre n-aire, rollup/cascade, Markdown bidirectionnel, projection chat.tasks + Socket.IO).
 
@@ -34,6 +36,20 @@ from echo_constants import (
 )
 from echo_paths import get_codex_lock
 from echo_state_manager import EchoStateManager
+
+try:
+    from echo_host_store import (
+        HostChats as Chats,
+        is_saved_chat_id,
+    )
+except ImportError:
+    Chats = None  # type: ignore
+    is_saved_chat_id = None  # type: ignore
+
+try:
+    from echo_window_manager import get_window_manager
+except ImportError:
+    get_window_manager = None  # type: ignore
 
 _MD_TASK_LINE_RE = re.compile(r"^([ \t]*)[-*]\s+\[([ /xX!-])\]\s+(.*)$")
 _MD_BACKTICK_ID_RE = re.compile(r"^`(\d+(?:\.\d+)*)`\s+(.+)$")
@@ -914,43 +930,26 @@ async def sync_tasks_to_ui(
 
     if chat_id:
         try:
-            from open_webui.models.chats import Chats
-            from open_webui.utils.chat_id import is_saved_chat_id
-
-            if is_saved_chat_id(chat_id):
+            if Chats is not None and is_saved_chat_id is not None and is_saved_chat_id(chat_id):
                 res = Chats.update_chat_tasks_by_id(chat_id, payload)
                 if inspect.isawaitable(res):
                     await res
-        except ImportError:
-            pass
         except Exception:
             pass
 
-    event_data = {"type": "chat:message:tasks", "data": {"tasks": payload}}
-    if event_emitter is not None:
+    delivered = 0
+    if user_id and chat_id and get_window_manager is not None:
+        try:
+            delivered = await get_window_manager().broadcast_chat_tasks(user_id, chat_id, payload)
+        except Exception:
+            delivered = 0
+
+    if delivered == 0 and event_emitter is not None:
+        event_data = {"type": "chat:message:tasks", "data": {"tasks": payload}}
         try:
             res = event_emitter(event_data)
             if inspect.isawaitable(res):
                 await res
-        except Exception:
-            pass
-    elif user_id and chat_id:
-        try:
-            from open_webui.socket.main import sio
-
-            res = sio.emit(
-                "events",
-                {
-                    "chat_id": chat_id,
-                    "message_id": None,
-                    "data": event_data,
-                },
-                room=f"user:{user_id}",
-            )
-            if inspect.isawaitable(res):
-                await res
-        except ImportError:
-            pass
         except Exception:
             pass
 
@@ -967,13 +966,7 @@ async def clear_ui_tasks_if_plan(
     if not chat_id or not plan_id:
         return False
 
-    try:
-        from open_webui.models.chats import Chats
-        from open_webui.utils.chat_id import is_saved_chat_id
-    except ImportError:
-        return False
-
-    if not is_saved_chat_id(chat_id):
+    if Chats is None or is_saved_chat_id is None or not is_saved_chat_id(chat_id):
         return False
 
     try:
@@ -1001,21 +994,20 @@ def sync_chat_tasks_db_sync(
 
     db_path = webui_db_path
     if not db_path:
-        try:
-            from open_webui.models.chats import Chats
-            from open_webui.utils.chat_id import is_saved_chat_id
-
-            if not is_saved_chat_id(chat_id):
-                return False
-            fn = Chats.update_chat_tasks_by_id
-            if not inspect.iscoroutinefunction(fn):
-                res = fn(chat_id, payload)
-                if not inspect.isawaitable(res):
-                    return True
-        except ImportError:
-            pass
-        except Exception:
-            pass
+        if is_saved_chat_id is not None and not is_saved_chat_id(chat_id):
+            return False
+        if Chats is not None:
+            try:
+                fn = getattr(Chats, "update_chat_tasks_by_id", None)
+                if fn is not None and not inspect.iscoroutinefunction(fn):
+                    res = fn(chat_id, payload)
+                    if not inspect.isawaitable(res):
+                        return True
+                sync_fn = getattr(Chats, "update_chat_tasks_by_id_sync", None)
+                if sync_fn is not None:
+                    return sync_fn(chat_id, payload) is not None
+            except Exception:
+                pass
 
         for candidate in (
             os.path.join(ECHO_BASE_DATA_DIR, "webui.db"),

@@ -9,9 +9,6 @@ ARG USE_EMBEDDING_MODEL=""
 ARG USE_RERANKING_MODEL=""
 ARG USE_AUXILIARY_EMBEDDING_MODEL=""
 
-# Tiktoken encoding name; models to use can be found at https://huggingface.co/models?library=tiktoken
-ARG USE_TIKTOKEN_ENCODING_NAME="cl100k_base"
-
 ARG BUILD_HASH=dev-build
 ARG BUILD_CHANNEL=unknown
 # Override at your own risk - non-root configurations are untested
@@ -39,11 +36,6 @@ COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
     ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci --no-audit --no-fund
 
-COPY scripts/prepare-pyodide.js ./scripts/prepare-pyodide.js
-RUN mkdir -p static/pyodide && \
-    USE_SLIM="${USE_SLIM}" npm run pyodide:fetch && \
-    mv static/pyodide /tmp/pyodide-bundle
-
 COPY crypto ./crypto
 COPY scripts ./scripts
 COPY src ./src
@@ -51,9 +43,7 @@ COPY static ./static
 COPY postcss.config.js svelte.config.js tailwind.config.js tsconfig.json vite.config.ts UI_VERSION CHANGELOG.md LICENSE LICENSE_HISTORY ./
 ENV APP_BUILD_HASH=${BUILD_HASH}
 ENV APP_BUILD_CHANNEL=${BUILD_CHANNEL}
-RUN rm -rf static/pyodide && \
-    mv /tmp/pyodide-bundle static/pyodide && \
-    npm run crypto:verify && \
+RUN npm run crypto:verify && \
     node --max-old-space-size=6144 node_modules/vite/bin/vite.js build && \
     if [ "$USE_SLIM" = "true" ]; then find build -type f -name '*.map' -delete; fi
 
@@ -148,10 +138,6 @@ ENV RAG_EMBEDDING_MODEL="$USE_EMBEDDING_MODEL_DOCKER" \
     AUXILIARY_EMBEDDING_MODEL="$USE_AUXILIARY_EMBEDDING_MODEL_DOCKER" \
     SENTENCE_TRANSFORMERS_HOME="/app/backend/data/cache/embedding/models"
 
-## Tiktoken model settings ##
-ENV TIKTOKEN_ENCODING_NAME="cl100k_base" \
-    TIKTOKEN_CACHE_DIR="/app/backend/data/cache/tiktoken"
-
 ## Hugging Face download cache ##
 ENV HF_HOME="/app/backend/data/cache/embedding/models"
 
@@ -171,9 +157,6 @@ RUN if [ $UID -ne 0 ]; then \
     adduser --uid $UID --gid $GID --home $HOME --disabled-password --no-create-home app; \
     fi
 
-RUN mkdir -p $HOME/.cache/chroma
-RUN echo -n 00000000-0000-0000-0000-000000000000 > $HOME/.cache/chroma/telemetry_user_id
-
 # Make sure the user has access to the app and root directory
 RUN chown -R $UID:$GID /app $HOME
 
@@ -189,7 +172,7 @@ RUN apt-get update && \
     && rm -rf /var/lib/apt/lists/*
 
 # install python dependencies
-COPY --chown=$UID:$GID ./backend/requirements*.txt ./
+COPY --chown=$UID:$GID ./backend/requirements.txt ./
 
 # Set UV_LINK_MODE to copy to prevent 0-byte file corruption in QEMU arm64 cross-builds
 ENV UV_LINK_MODE=copy
@@ -202,14 +185,9 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.12.10,source=/uv,target=/bin/uv \
     UV_HTTP_TIMEOUT=120 \
     UV_HTTP_RETRIES=8 \
     uv pip install --system -r requirements.txt; \
-    python -c "import os; import tiktoken; tiktoken.get_encoding(os.environ['TIKTOKEN_ENCODING_NAME'])"; \
     mkdir -p /app/backend/data; chown -R $UID:$GID /app/backend/data/; \
     if [ -d /app/backend/data/cache ]; then chmod -R a+rX /app/backend/data/cache; fi; \
     rm -rf /var/lib/apt/lists/*;
-
-# copy embedding weight from build
-# RUN mkdir -p /root/.cache/chroma/onnx_models/all-MiniLM-L6-v2
-# COPY --from=build /app/onnx /root/.cache/chroma/onnx_models/all-MiniLM-L6-v2/onnx
 
 # copy built frontend files
 COPY --chown=$UID:$GID --from=build /app/build /app/build
@@ -248,7 +226,7 @@ ENV WEBUI_BUILD_HASH=${BUILD_HASH}
 ENV DOCKER=true
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="6.68.15.1"
+LABEL version="6.68.29.2"
 LABEL description="ECHO-UI (Open WebUI v0.13.2 Fork)"
 
 CMD [ "bash", "start.sh"]

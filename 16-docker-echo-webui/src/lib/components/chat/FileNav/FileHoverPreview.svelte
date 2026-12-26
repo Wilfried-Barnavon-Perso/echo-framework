@@ -21,8 +21,6 @@
 	let fileImageUrl: string | null = null;
 	let fileVideoUrl: string | null = null;
 	let fileAudioUrl: string | null = null;
-	let fileSqliteData: ArrayBuffer | null = null;
-	let fileModelData: ArrayBuffer | null = null;
 	let disposed = false;
 	const controller = new AbortController();
 	const documentPreview = supportsComments(path);
@@ -40,10 +38,8 @@
 		const isAudio = ['mp3', 'wav', 'ogg', 'oga', 'flac', 'm4a', 'aac', 'wma', 'opus'].includes(
 			extension
 		);
-		const isModel = ['glb', 'gltf', 'stl', 'obj', 'ply'].includes(extension);
-		const isSqlite = ['db', 'sqlite', 'sqlite3', 'db3'].includes(extension);
 		try {
-			if (isImage || isVideo || isAudio || isSqlite || isModel) {
+			if (isImage || isVideo || isAudio) {
 				const result = await downloadFileBlob(
 					terminalUrl,
 					terminalKey,
@@ -52,18 +48,10 @@
 					controller.signal
 				);
 				if (!result || disposed) return;
-				if (isSqlite || isModel) {
-					const bytes = await result.blob.arrayBuffer();
-					if (!disposed) {
-						if (isModel) fileModelData = bytes;
-						else fileSqliteData = bytes;
-					}
-				} else {
-					const url = URL.createObjectURL(result.blob);
-					if (isImage) fileImageUrl = url;
-					else if (isVideo) fileVideoUrl = url;
-					else fileAudioUrl = url;
-				}
+				const url = URL.createObjectURL(result.blob);
+				if (isImage) fileImageUrl = url;
+				else if (isVideo) fileVideoUrl = url;
+				else fileAudioUrl = url;
 			} else if (entry.size! <= 1024 * 1024) {
 				const text = await readFile(terminalUrl, terminalKey, path, sessionId);
 				if (!disposed && text !== null && !text.startsWith('[Binary file:')) fileContent = text;
@@ -115,7 +103,7 @@
 					apiKey={terminalKey}
 					chatId={sessionId ?? null}
 				/>
-			{:else if loading || fileContent !== null || fileImageUrl || fileVideoUrl || fileAudioUrl || fileSqliteData || fileModelData}
+			{:else if loading || fileContent !== null || fileImageUrl || fileVideoUrl || fileAudioUrl}
 				<FilePreview
 					selectedFile={path}
 					fileLoading={loading}
@@ -123,8 +111,6 @@
 					{fileImageUrl}
 					{fileVideoUrl}
 					{fileAudioUrl}
-					{fileSqliteData}
-					{fileModelData}
 					baseUrl={terminalUrl}
 					apiKey={terminalKey}
 					chatId={sessionId ?? null}

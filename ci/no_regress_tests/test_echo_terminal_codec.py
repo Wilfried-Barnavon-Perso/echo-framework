@@ -43,6 +43,7 @@ from echo_terminal_codec import (  # noqa: E402
     looks_like_prompt_tail,
     normalize_pty_input,
     normalize_shell_profile,
+    strip_exec_sentinels,
 )
 
 _ISOLATION_GUARD = ModuleIsolationGuard()
@@ -352,6 +353,61 @@ class TestEchoTerminalCodecUnit(unittest.TestCase):
         self.assertTrue(looks_like_prompt_tail("C:\\Users\\wilfr>"))
         self.assertFalse(looks_like_prompt_tail("line without prompt"))
         self.assertFalse(looks_like_prompt_tail("<html>"))
+
+    def test_strip_exec_sentinels_all_profiles(self) -> None:
+        """Purge agnostique de profil des sentinelles exec internes sans altérer les vraies sorties."""
+        self.assertEqual(strip_exec_sentinels(""), "")
+
+        ps_text = "\n".join(
+            [
+                "$__echo_ec = 0; $global:LASTEXITCODE = 0",
+                "PS C:\\WINDOWS\\system32> $__echo_ec = 0; $global:LASTEXITCODE = 0",
+                "ok_win_pty",
+                (
+                    "PS C:\\WINDOWS\\system32> if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) "
+                    "{ $__echo_ec = $LASTEXITCODE } else { $__echo_ec = 0 }; "
+                    '[Console]::Out.Write("`n$([char]27)]777;echo_done;abcd1234;$__echo_ec$([char]7)`n")'
+                ),
+                "echo_done;abcd1234;0 echo_done;abcd1234;$__echo_ec",
+                "PS C:\\WINDOWS\\system32>",
+            ]
+        )
+        ps_clean = strip_exec_sentinels(ps_text)
+        self.assertEqual(ps_clean, "ok_win_pty\nPS C:\\WINDOWS\\system32>")
+        self.assertNotIn("echo_done", ps_clean)
+        self.assertNotIn("$__echo_ec", ps_clean)
+
+        # Sortie utile collée avant la sentinelle PS
+        self.assertEqual(
+            strip_exec_sentinels("ok_win_pty PS C:\\> echo_done;abcd1234;0"),
+            "ok_win_pty",
+        )
+
+        # Texte utilisateur légitime contenant echo_done; sans token hex8 ni 777; : préservé
+        self.assertEqual(
+            strip_exec_sentinels("log: echo_done;custom"),
+            "log: echo_done;custom",
+        )
+
+        # Profil POSIX
+        posix_text = (
+            "hello posix\n"
+            "}; __echo_rc=$?; printf '\\033]777;echo_done;abcd1234;%d\\007' $__echo_rc\n"
+            "after posix"
+        )
+        self.assertEqual(strip_exec_sentinels(posix_text), "hello posix\nafter posix")
+
+        # Profil CMD
+        cmd_text = "\n".join(
+            [
+                "hello cmd",
+                "C:\\>echo __ECHO_DONE_abcd1234_%ERRORLEVEL%__",
+                "call echo __ECHO_DONE_abcd1234_%ERRORLEVEL%__",
+                "__ECHO_DONE_abcd1234_0__",
+                "after cmd",
+            ]
+        )
+        self.assertEqual(strip_exec_sentinels(cmd_text), "hello cmd\nafter cmd")
 
 
 class TestVaultAndTerminalsShellPropagation(unittest.TestCase):

@@ -556,11 +556,6 @@ class TestWebuiTerminalsSftpAndPermissionsRouter(unittest.IsolatedAsyncioTestCas
         self.app = FastAPI()
         self.app.include_router(self.router_mod.router, prefix="/echo/v1/terminals")
         self.app.dependency_overrides[self.router_mod.get_echo_verified_user] = lambda: self.user
-
-        async def _fake_db():
-            yield object()
-
-        self.app.dependency_overrides[self.router_mod.get_async_session] = _fake_db
         self.router_mod.Chats.has_chat_access = mock.AsyncMock(return_value=True)
 
     async def test_permissions_defaults_and_chat_routes(self) -> None:

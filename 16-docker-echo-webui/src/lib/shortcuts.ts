@@ -19,10 +19,8 @@ type ShortcutRegistry = {
 export enum Shortcut {
 	// Workspace tabs
 	QUICK_OPEN = 'quickOpen',
-	VOICE_NOTE = 'voiceNote',
 	OPEN_FILES = 'openFiles',
 	OPEN_DESKTOP = 'openDesktop',
-	NEW_CHAT_TAB = 'newChatTab',
 	OPEN_COMMENTS = 'openComments',
 	NEW_FILE = 'newFile',
 	NEW_TERMINAL = 'newTerminal',
@@ -74,10 +72,8 @@ export enum Shortcut {
 
 export const CONFIGURABLE_SHORTCUTS = [
 	Shortcut.QUICK_OPEN,
-	Shortcut.VOICE_NOTE,
 	Shortcut.OPEN_FILES,
 	Shortcut.OPEN_DESKTOP,
-	Shortcut.NEW_CHAT_TAB,
 	Shortcut.OPEN_COMMENTS,
 
 	Shortcut.NEW_FILE,
@@ -116,10 +112,8 @@ export type KeybindingsMap = Record<ConfigurableShortcut, string>;
 
 export const DEFAULT_KEYBINDINGS: KeybindingsMap = {
 	[Shortcut.QUICK_OPEN]: 'Cmd+P',
-	[Shortcut.VOICE_NOTE]: 'Cmd+Alt+M',
 	[Shortcut.OPEN_FILES]: 'Cmd+Shift+E',
 	[Shortcut.OPEN_DESKTOP]: 'Cmd+Alt+D',
-	[Shortcut.NEW_CHAT_TAB]: 'Cmd+Alt+O',
 	[Shortcut.OPEN_COMMENTS]: 'Cmd+Shift+Y',
 
 	[Shortcut.NEW_FILE]: 'Cmd+Alt+N',
@@ -263,12 +257,6 @@ export function matchKeybinding(event: KeyboardEvent): ConfigurableShortcut | nu
 }
 
 export const shortcuts: ShortcutRegistry = {
-	[Shortcut.VOICE_NOTE]: {
-		name: (t) => t('settings.personal.shortcuts.voiceNote.label'),
-		keys: [],
-		category: 'Tabs',
-		configurable: true
-	},
 	[Shortcut.QUICK_OPEN]: {
 		name: (t) => t('settings.personal.shortcuts.quickOpen.label'),
 		keys: [],
@@ -283,12 +271,6 @@ export const shortcuts: ShortcutRegistry = {
 	},
 	[Shortcut.OPEN_DESKTOP]: {
 		name: (t) => t('settings.personal.shortcuts.openDesktop.label'),
-		keys: [],
-		category: 'Tabs',
-		configurable: true
-	},
-	[Shortcut.NEW_CHAT_TAB]: {
-		name: (t) => t('settings.personal.shortcuts.newChatTab.label'),
 		keys: [],
 		category: 'Tabs',
 		configurable: true

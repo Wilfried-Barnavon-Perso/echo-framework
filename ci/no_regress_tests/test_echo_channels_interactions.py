@@ -405,7 +405,7 @@ class TestPostHooks(_ChannelBase):
             mock.patch.object(svc, "seal_silent_channel_message", mocks["seal"]),
             mock.patch.object(svc, "_emit_chat_messages_to_room", mocks["emit"]),
             mock.patch.object(svc, "load_channel_public_digest_for_partner", mocks["digest"]),
-            mock.patch.object(self.Chats, "get_message_by_id_and_message_id", mocks["get_msg"]),
+            mock.patch.object(self.svc.Chats, "get_message_by_id_and_message_id", mocks["get_msg"]),
         ):
             p.start()
             self.addCleanup(p.stop)

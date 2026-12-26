@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Chat Actions Router
 author: Wilfried BARNAVON
-version: 6.61.3.1
+version: 6.68.21.1
 description: Routeur FastAPI pour les actions souveraines sur les conversations (/echo/v1/chats).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Découplage de sqlalchemy/internal.db/open_webui.models vers echo_host_store (HostChats, HostChatMessages, is_channel_chat).
 # 6.61.3.1: Calcul current_pct sur EchoCompactionEngine.resolve_max_context_tokens() (fenêtre dynamique Panthéon v2).
 # 6.45.2.1: Attente wait_for_chat_clone et migration ensure_echo_session_environment avant compaction manuelle.
 # 6.44.6.1: Ajout de POST /{chat_id}/compact pour la compaction manuelle sur seuil > 20% avec verrou anti-concurrence.
 # 6.37.0.1: Localisation i18n via resolve_api_lang(request, user) et propagation conditionnelle lang à resume_chat_in_new_session.  # noqa: E501
-# 6.35.5.1: Endpoint post_chat_message_details unifié en O(k) sur ChatMessages.get_messages_map_by_message_ids.
 
 import asyncio
 import inspect
@@ -23,7 +23,6 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from open_webui.echo.chat_windowing import extract_older_window_slice
 from open_webui.echo.http_utils import (
@@ -32,9 +31,6 @@ from open_webui.echo.http_utils import (
     resolve_authorized_chat_owner,
 )
 from open_webui.echo.runtime import ensure_echo_sys_path
-from open_webui.internal.db import get_async_session
-from open_webui.models.chat_messages import ChatMessages
-from open_webui.models.chats import Chats, is_channel_chat
 
 ensure_echo_sys_path()
 try:
@@ -46,6 +42,11 @@ try:
         get_compaction_shares,
     )
     from echo_core import EchoCompactionEngine, clamp_model  # type: ignore
+    from echo_host_store import (  # type: ignore
+        HostChatMessages as ChatMessages,
+        HostChats as Chats,
+        is_channel_chat,
+    )
     from echo_i18n import t  # type: ignore
     from echo_paths import wait_for_chat_clone  # type: ignore
     from echo_session_resume import ResumeSessionError, resume_chat_in_new_session  # type: ignore
@@ -62,6 +63,11 @@ except ImportError:
         get_compaction_shares,
     )
     from echo_core import EchoCompactionEngine, clamp_model  # type: ignore
+    from echo_host_store import (  # type: ignore
+        HostChatMessages as ChatMessages,
+        HostChats as Chats,
+        is_channel_chat,
+    )
     from echo_i18n import t  # type: ignore
     from echo_paths import wait_for_chat_clone  # type: ignore
     from echo_session_resume import ResumeSessionError, resume_chat_in_new_session  # type: ignore
@@ -220,10 +226,9 @@ async def get_chat_window_slice(
     limit: int | None = None,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     lang = resolve_api_lang(request, user)
-    chat = await Chats.get_accessible_chat_by_id(chat_id, user, db=db)
+    chat = await Chats.get_accessible_chat_by_id(chat_id, user)
     if not chat:
         raise HTTPException(
             status_code=404,
@@ -247,10 +252,9 @@ async def post_chat_message_details(
     form_data: MessageDetailsRequest,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     lang = resolve_api_lang(request, user)
-    if not await Chats.has_chat_access(chat_id, user, db=db):
+    if not await Chats.has_chat_access(chat_id, user):
         raise HTTPException(
             status_code=401,
             detail=t("echo.be.common.unauthorized", lang),
@@ -260,7 +264,7 @@ async def post_chat_message_details(
     if not clean_ids:
         return {"messages": {}}
 
-    fetched = await ChatMessages.get_messages_map_by_message_ids(chat_id, clean_ids, db=db) or {}
+    fetched = await ChatMessages.get_messages_map_by_message_ids(chat_id, clean_ids) or {}
     messages_out: dict[str, dict[str, Any]] = {}
     for mid in clean_ids:
         row_dict = fetched.get(mid)

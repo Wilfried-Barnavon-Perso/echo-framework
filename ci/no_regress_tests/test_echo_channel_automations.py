@@ -953,9 +953,6 @@ def _load_lot1_modules(store: _AutomationSQLiteStore, *, sio_mock: Any):
     recurrence_stub.rrule_interval_seconds = mock.AsyncMock(return_value=3600)
     recurrence_stub.validate_rrule = mock.AsyncMock(return_value=None)
 
-    subagents_stub = types.ModuleType("open_webui.utils.subagents")
-    subagents_stub._parent_locks = {}
-
     task_stub = types.ModuleType("open_webui.utils.task")
     task_stub.prompt_template = mock.AsyncMock(side_effect=lambda p, u: p)
 
@@ -975,8 +972,6 @@ def _load_lot1_modules(store: _AutomationSQLiteStore, *, sio_mock: Any):
 
     routers_pkg = types.ModuleType("open_webui.routers")
     routers_pkg.__path__ = [str(BACKEND_DIR / "open_webui" / "routers")]
-    tools_pkg = types.ModuleType("open_webui.tools")
-    tools_pkg.__path__ = [str(BACKEND_DIR / "open_webui" / "tools")]
 
     stubs.update(
         {
@@ -1009,7 +1004,6 @@ def _load_lot1_modules(store: _AutomationSQLiteStore, *, sio_mock: Any):
             "open_webui.utils.misc": misc_stub,
             "open_webui.utils.models": models_util_stub,
             "open_webui.utils.recurrence": recurrence_stub,
-            "open_webui.utils.subagents": subagents_stub,
             "open_webui.utils.task": task_stub,
             "open_webui.utils.tether": tether_stub,
             "open_webui.utils.terminals": terminals_stub,
@@ -1017,7 +1011,6 @@ def _load_lot1_modules(store: _AutomationSQLiteStore, *, sio_mock: Any):
             "open_webui.echo.runtime": runtime_stub,
             "open_webui.echo.chat_windowing": chat_windowing_stub,
             "open_webui.routers": routers_pkg,
-            "open_webui.tools": tools_pkg,
         }
     )
 
@@ -1037,7 +1030,6 @@ def _load_lot1_modules(store: _AutomationSQLiteStore, *, sio_mock: Any):
         "open_webui.echo.channels_service",
         "open_webui.utils.automations",
         "open_webui.routers.automations",
-        "open_webui.tools.builtin",
     ]
 
     def _exec(mod_name: str, file_path: Path):
@@ -1193,10 +1185,6 @@ def _load_lot1_modules(store: _AutomationSQLiteStore, *, sio_mock: Any):
             "open_webui.routers.automations",
             BACKEND_DIR / "open_webui" / "routers" / "automations.py",
         )
-        builtin_mod = _exec(
-            "open_webui.tools.builtin",
-            BACKEND_DIR / "open_webui" / "tools" / "builtin.py",
-        )
     except Exception:
         for name in reversed(loaded_names):
             sys.modules.pop(name, None)
@@ -1221,7 +1209,6 @@ def _load_lot1_modules(store: _AutomationSQLiteStore, *, sio_mock: Any):
             channels_service=channels_svc_mod,
             utils_automations=utils_auto_mod,
             routers_automations=routers_auto_mod,
-            builtin=builtin_mod,
             Automations=_Automations,
             AutomationRuns=_AutomationRuns,
             AutomationTarget=AutomationTarget,
@@ -1397,80 +1384,178 @@ class TestEchoChannelAutomationsLot1(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.channel_id, returned_ids)
 
     async def test_builtin_auto_promotes_echo_channel_target(self) -> None:
-        builtin_mod = self.mods.builtin
+        import echo_host_store
+
         req = Request({"type": "http", "method": "POST", "path": "/tool", "headers": []})
         user_ctx = {"id": self.master.id}
         meta_ctx = {"model_id": "echo-orchestrator", "chat_id": self.private_chat_id}
 
-        # create_automation avec existing_chat sur un channel_id -> auto-promotion en channel
-        created_raw = await builtin_mod.create_automation(
-            name="Veille Auto",
-            prompt="Analyse du matin",
-            rrule="RRULE:FREQ=DAILY",
-            folder_id="ignored-folder",
-            target_type="existing_chat",
-            target_chat_id=self.channel_id,
-            __request__=req,
-            __user__=user_ctx,
-            __metadata__=meta_ctx,
-        )
-        created = json.loads(created_raw)
-        self.assertNotIn("error", created, created_raw)
-        created_row = await self.mods.Automations.get_by_id(created["id"])
-        self.assertIsNotNone(created_row)
-        self.assertIsNone(created_row.folder_id)
-        self.assertEqual(created_row.data["target"]["type"], "channel")
-        self.assertEqual(created_row.data["target"]["channel_id"], self.channel_id)
-        self.assertIsNone(created_row.data["target"].get("chat_id"))
+        db_path = Path(self._tmp_dir.name) / "webui_auto_promote.db"
+        now_sec = int(time.time())
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE "user" (
+                    id TEXT PRIMARY KEY,
+                    email TEXT,
+                    role TEXT,
+                    name TEXT,
+                    timezone TEXT,
+                    settings TEXT,
+                    last_active_at INTEGER,
+                    updated_at INTEGER,
+                    created_at INTEGER
+                );
+                CREATE TABLE folder (
+                    id TEXT PRIMARY KEY,
+                    parent_id TEXT,
+                    user_id TEXT,
+                    name TEXT,
+                    created_at INTEGER,
+                    updated_at INTEGER
+                );
+                CREATE TABLE config (
+                    key TEXT PRIMARY KEY,
+                    value TEXT,
+                    updated_at INTEGER
+                );
+                CREATE TABLE access_grant (
+                    id TEXT PRIMARY KEY,
+                    resource_type TEXT,
+                    resource_id TEXT,
+                    principal_type TEXT,
+                    principal_id TEXT,
+                    permission TEXT,
+                    created_at INTEGER
+                );
+                CREATE TABLE chat (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT,
+                    title TEXT,
+                    chat TEXT,
+                    meta TEXT,
+                    folder_id TEXT,
+                    archived INTEGER DEFAULT 0,
+                    pinned INTEGER DEFAULT 0,
+                    created_at INTEGER,
+                    updated_at INTEGER
+                );
+                CREATE TABLE automation (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    folder_id TEXT,
+                    name TEXT NOT NULL,
+                    data TEXT NOT NULL,
+                    meta TEXT,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    last_run_at INTEGER,
+                    next_run_at INTEGER,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE automation_run (
+                    id TEXT PRIMARY KEY,
+                    automation_id TEXT NOT NULL,
+                    chat_id TEXT,
+                    status TEXT NOT NULL,
+                    error TEXT,
+                    created_at INTEGER NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                'INSERT INTO "user" (id, email, role, name, last_active_at, updated_at, created_at) '
+                "VALUES (?, 'master@example.com', 'admin', 'Master', ?, ?, ?)",
+                (self.master.id, now_sec, now_sec, now_sec),
+            )
+            conn.execute(
+                "INSERT INTO chat (id, user_id, title, chat, meta, created_at, updated_at) "
+                "VALUES (?, ?, 'Private', '{}', '{}', ?, ?)",
+                (self.private_chat_id, self.master.id, now_sec, now_sec),
+            )
+            conn.execute(
+                "INSERT INTO chat (id, user_id, title, chat, meta, created_at, updated_at) "
+                "VALUES (?, ?, 'Channel', '{}', ?, ?, ?)",
+                (self.channel_id, self.master.id, json.dumps({"is_channel": True}), now_sec, now_sec),
+            )
+            conn.commit()
+        finally:
+            conn.close()
 
-        # create_automation avec persistent_chat sur le canal -> erreur propre
-        bad_create_raw = await builtin_mod.create_automation(
-            name="Bad Persistent",
-            prompt="Test",
-            rrule="RRULE:FREQ=DAILY",
-            target_type="persistent_chat",
-            target_chat_id=self.channel_id,
-            __request__=req,
-            __user__=user_ctx,
-            __metadata__=meta_ctx,
-        )
-        self.assertIn("error", json.loads(bad_create_raw))
-
-        # update_automation avec existing_chat vers le canal -> auto-promotion en channel
-        priv_form = self.mods.AutomationForm(
-            name="Auto Privée",
-            data=self.mods.AutomationData(
-                prompt="Init",
-                model_id="echo-orchestrator",
+        with mock.patch.dict(os.environ, {"ECHO_WEBUI_DB_PATH": str(db_path)}):
+            # create_automation avec existing_chat sur un channel_id -> auto-promotion en channel
+            created_raw = await echo_host_store.create_automation(
+                name="Veille Auto",
+                prompt="Analyse du matin",
                 rrule="RRULE:FREQ=DAILY",
-                target=self.mods.AutomationTarget(type="existing_chat", chat_id=self.private_chat_id),
-            ),
-        )
-        priv_auto = await self.mods.Automations.insert(self.master.id, priv_form, 1_700_000_000_000_000_000)
+                folder_id="ignored-folder",
+                target_type="existing_chat",
+                target_chat_id=self.channel_id,
+                __request__=req,
+                __user__=user_ctx,
+                __metadata__=meta_ctx,
+            )
+            created = json.loads(created_raw)
+            self.assertNotIn("error", created, created_raw)
+            created_row = await echo_host_store.HostAutomations.get_by_id(created["id"])
+            self.assertIsNotNone(created_row)
+            self.assertIsNone(created_row.folder_id)
+            self.assertEqual(created_row.data["target"]["type"], "channel")
+            self.assertEqual(created_row.data["target"]["channel_id"], self.channel_id)
+            self.assertIsNone(created_row.data["target"].get("chat_id"))
 
-        updated_raw = await builtin_mod.update_automation(
-            automation_id=priv_auto.id,
-            target_type="existing_chat",
-            target_chat_id=self.channel_id,
-            __request__=req,
-            __user__=user_ctx,
-        )
-        updated = json.loads(updated_raw)
-        self.assertNotIn("error", updated, updated_raw)
-        updated_row = await self.mods.Automations.get_by_id(priv_auto.id)
-        self.assertIsNone(updated_row.folder_id)
-        self.assertEqual(updated_row.data["target"]["type"], "channel")
-        self.assertEqual(updated_row.data["target"]["channel_id"], self.channel_id)
+            # create_automation avec persistent_chat sur le canal -> erreur propre
+            bad_create_raw = await echo_host_store.create_automation(
+                name="Bad Persistent",
+                prompt="Test",
+                rrule="RRULE:FREQ=DAILY",
+                target_type="persistent_chat",
+                target_chat_id=self.channel_id,
+                __request__=req,
+                __user__=user_ctx,
+                __metadata__=meta_ctx,
+            )
+            self.assertIn("error", json.loads(bad_create_raw))
 
-        # update_automation avec persistent_chat sur le canal -> erreur propre
-        bad_update_raw = await builtin_mod.update_automation(
-            automation_id=priv_auto.id,
-            target_type="persistent_chat",
-            target_chat_id=self.channel_id,
-            __request__=req,
-            __user__=user_ctx,
-        )
-        self.assertIn("error", json.loads(bad_update_raw))
+            # update_automation avec existing_chat vers le canal -> auto-promotion en channel
+            priv_raw = await echo_host_store.create_automation(
+                name="Auto Privée",
+                prompt="Init",
+                rrule="RRULE:FREQ=DAILY",
+                model_id="echo-orchestrator",
+                target_type="existing_chat",
+                target_chat_id=self.private_chat_id,
+                __request__=req,
+                __user__=user_ctx,
+                __metadata__=meta_ctx,
+            )
+            priv_auto = json.loads(priv_raw)
+            self.assertNotIn("error", priv_auto, priv_raw)
+
+            updated_raw = await echo_host_store.update_automation(
+                automation_id=priv_auto["id"],
+                target_type="existing_chat",
+                target_chat_id=self.channel_id,
+                __request__=req,
+                __user__=user_ctx,
+            )
+            updated = json.loads(updated_raw)
+            self.assertNotIn("error", updated, updated_raw)
+            updated_row = await echo_host_store.HostAutomations.get_by_id(priv_auto["id"])
+            self.assertIsNone(updated_row.folder_id)
+            self.assertEqual(updated_row.data["target"]["type"], "channel")
+            self.assertEqual(updated_row.data["target"]["channel_id"], self.channel_id)
+
+            # update_automation avec persistent_chat sur le canal -> erreur propre
+            bad_update_raw = await echo_host_store.update_automation(
+                automation_id=priv_auto["id"],
+                target_type="persistent_chat",
+                target_chat_id=self.channel_id,
+                __request__=req,
+                __user__=user_ctx,
+            )
+            self.assertIn("error", json.loads(bad_update_raw))
 
     async def test_execute_and_drain_channel_automation_2a_end_to_end(self) -> None:
         svc = self.mods.channels_service

@@ -15,6 +15,7 @@ from unittest import mock
 from pydantic import BaseModel
 
 from _test_isolation import ModuleIsolationGuard
+from _test_stubs import load_module_with_stubs as _shared_load_module_with_stubs
 
 REPO_ROOT = next(p for p in Path(__file__).resolve().parents if (p / 'VERSION').is_file())
 BACKEND_DIR = REPO_ROOT / '16-docker-echo-webui' / 'backend'
@@ -157,9 +158,6 @@ def _build_sqlalchemy_stubs() -> dict[str, types.ModuleType]:
         'sqlalchemy.sql': sa_sql,
         'sqlalchemy.sql.expression': sa_sql_expr,
     }
-
-
-from _test_stubs import load_module_with_stubs as _shared_load_module_with_stubs  # noqa: E402
 
 
 def _load_module_with_stubs(mod_name: str, file_path: Path, stubs: dict[str, types.ModuleType]):
@@ -411,9 +409,7 @@ def _load_chats_router():
     tool_perm_stub = types.ModuleType('open_webui.utils.tool_permissions')
     tool_perm_stub.DEFAULT_TOOL_PERMISSIONS_AUTO_PROMPT = ''
     tool_perm_stub.get_tool_permissions_auto_config = lambda *a, **kw: {}
-    tool_search_stub = types.ModuleType('open_webui.utils.tool_search')
-    tool_search_stub.DEFAULT_TOOL_SEARCH_DECISIONS_PROMPT = ''
-    tool_search_stub.validate_decisions_config = lambda *a, **kw: None
+    tool_perm_stub.validate_decisions_config = lambda *a, **kw: None
 
     stubs.update(
         {
@@ -440,7 +436,6 @@ def _load_chats_router():
             'open_webui.utils.json_codec': json_codec_stub,
             'open_webui.utils.models': models_util_stub,
             'open_webui.utils.tool_permissions': tool_perm_stub,
-            'open_webui.utils.tool_search': tool_search_stub,
         }
     )
     return _load_module_with_stubs(

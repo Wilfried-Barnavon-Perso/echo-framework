@@ -1153,6 +1153,8 @@
   "echo.common.close": "Schließen",
   "echo.common.confirm": "Bestätigen",
   "echo.common.delete": "Löschen",
+  "echo.common.disabled": "Deaktiviert",
+  "echo.common.enabled": "Aktiviert",
   "echo.common.error": "Fehler",
   "echo.common.loading": "Wird geladen...",
   "echo.common.no": "Nein",

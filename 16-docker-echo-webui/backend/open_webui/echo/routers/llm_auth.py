@@ -3,16 +3,16 @@
 """
 title: ECHO V6 LLM Authentication Router
 author: Wilfried BARNAVON
-version: 6.64.1.1
+version: 6.68.27.1
 description: Façade HTTP agnostique multi-moteurs (/echo/v1/llm-auth) gouvernée par Panthéon v2.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.27.1: Mode forced windows_5h_weekly sur credentials admin masqués (strip_forced_admin_identity) et refresh BG ciblé.
 # 6.64.1.1: Héritage admin.model_id sur même moteur pour la validation thinking_level en per_user et résolution dynamique.
 # 6.64.0.1: Exposition effective_bindings.max_output_tokens et engine_scope_only sur PUT /bindings (service_tier préservé).
 # 6.63.3.1: Routes CRUD multi-instances utilisateur (/engines/{id}/instances[...]) gardées en mode forced et purge sur DELETE /reset.
 # 6.63.2.1: Réutilisation de normalize_thinking_level_option() depuis _engine_auth_helpers.
-# 6.63.1.1: Autorisation et validation de thinking_level dans _allowed_option_keys() et put_user_bindings() (suppression sur chaîne vide, HTTP 400 si invalide).
 
 import asyncio
 import inspect
@@ -50,7 +50,7 @@ ensure_echo_sys_path()
 try:
     from echo_constants import ECHO_LOGICAL_MODELS  # type: ignore
     from echo_i18n import t  # type: ignore
-    from echo_paths import ECHO_ADMIN_CRED_UID, sanitize_echo_id  # type: ignore
+    from echo_paths import ECHO_ADMIN_CRED_UID, resolve_admin_engines_root, sanitize_echo_id  # type: ignore
     from echo_state_manager import EchoStateManager  # type: ignore
     from echo_ui import EchoUI  # type: ignore
     from engines import (  # type: ignore
@@ -72,7 +72,7 @@ except ImportError:
         sys.path.insert(0, str(local_libs))
     from echo_constants import ECHO_LOGICAL_MODELS  # type: ignore
     from echo_i18n import t  # type: ignore
-    from echo_paths import ECHO_ADMIN_CRED_UID, sanitize_echo_id  # type: ignore
+    from echo_paths import ECHO_ADMIN_CRED_UID, resolve_admin_engines_root, sanitize_echo_id  # type: ignore
     from echo_state_manager import EchoStateManager  # type: ignore
     from echo_ui import EchoUI  # type: ignore
     from engines import (  # type: ignore
@@ -309,13 +309,23 @@ def _read_status_sync(user_id: str, user_email: str, user_name: str, chat_id: Op
     }
 
 
-def _call_quota_snapshot(eng: Any, safe_uid: str, refresh: bool) -> Any:
+def _call_quota_snapshot(
+    eng: Any,
+    safe_uid: str,
+    refresh: bool,
+    cred_user_id: Optional[str] = None,
+    cred_users_root: Optional[str] = None,
+) -> Any:
     sig = inspect.signature(eng.get_quota_snapshot)
+    params = sig.parameters
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
     kwargs: dict[str, Any] = {}
-    if "force_refresh" in sig.parameters or any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    ):
+    if accepts_var_kw or "force_refresh" in params:
         kwargs["force_refresh"] = refresh
+    if cred_user_id is not None and (accepts_var_kw or "cred_user_id" in params):
+        kwargs["cred_user_id"] = cred_user_id
+    if cred_users_root is not None and (accepts_var_kw or "cred_users_root" in params):
+        kwargs["cred_users_root"] = cred_users_root
     return eng.get_quota_snapshot(safe_uid, **kwargs)
 
 
@@ -333,23 +343,48 @@ async def get_llm_auth_status(
     await asyncio.to_thread(ensure_user_identity_db, user.id, user_email, user_name)
 
     status_data = await asyncio.to_thread(_read_status_sync, user.id, user_email, user_name, chat_id)
+    is_forced = status_data.get("governance_mode") == "forced"
+    admin_cred_uid = ECHO_ADMIN_CRED_UID if is_forced else None
+    admin_cred_root = resolve_admin_engines_root() if is_forced else None
     for ed in status_data.get("engines") or []:
         quota_mode = ed.get("quota_mode")
+        use_admin_creds = is_forced and quota_mode == "windows_5h_weekly"
+        eff_uid = admin_cred_uid if use_admin_creds else None
+        eff_root = admin_cred_root if use_admin_creds else None
         if quota_mode == "windows_5h_weekly" and not refresh:
+            eng = None
             try:
                 eng = get_engine(ed["engine_id"])
-                ed["quota"] = await asyncio.to_thread(eng.get_cached_quota_snapshot, safe_uid)
+                if use_admin_creds:
+                    ed["quota"] = await asyncio.to_thread(
+                        eng.get_cached_quota_snapshot, eff_uid, users_root=eff_root
+                    )
+                else:
+                    ed["quota"] = await asyncio.to_thread(eng.get_cached_quota_snapshot, safe_uid)
+                if use_admin_creds and isinstance(ed["quota"], dict):
+                    ed["quota"] = EchoUI.strip_forced_admin_identity(dict(ed["quota"]))
             except Exception as exc:
                 log.debug(f"[ECHO-LLM-AUTH] Cache quota indisponible ({ed['engine_id']}): {exc}")
                 ed["quota"] = None
-            try:
-                EchoUI.schedule_engine_quota_refresh_background(safe_uid, chat_id)
-            except Exception:
-                pass
+            if eng is not None:
+                try:
+                    EchoUI.schedule_engine_quota_refresh_background(
+                        safe_uid,
+                        chat_id,
+                        engine_override=eng,
+                        cred_user_id=eff_uid,
+                        cred_users_root=eff_root,
+                    )
+                except Exception:
+                    pass
         elif quota_mode != "unmetered":
             try:
                 eng = get_engine(ed["engine_id"])
-                ed["quota"] = await _call_quota_snapshot(eng, safe_uid, refresh)
+                ed["quota"] = await _call_quota_snapshot(
+                    eng, safe_uid, refresh, cred_user_id=eff_uid, cred_users_root=eff_root
+                )
+                if use_admin_creds and isinstance(ed["quota"], dict):
+                    ed["quota"] = EchoUI.strip_forced_admin_identity(dict(ed["quota"]))
             except Exception as exc:
                 log.debug(f"[ECHO-LLM-AUTH] Quota indisponible ({ed['engine_id']}): {exc}")
                 ed["quota"] = None

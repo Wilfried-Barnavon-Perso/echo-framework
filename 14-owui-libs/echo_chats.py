@@ -3,11 +3,12 @@
 """
 title: ECHO Conversations & Runtime Inspector
 author: Wilfried BARNAVON
-version: 6.33.0.1
+version: 6.68.20.1
 description: Découverte SQL projetée des conversations, résolution batch de leur état runtime et lecture paginée/assainie des transcripts.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.20.1: Découplage total de sqlalchemy/open_webui.* via echo_host_store (HostAutomations, HostChatMessages, HostChats, HostFolders, HostRuntime, sio_proxy).
 # 6.33.0.1: Option A pour delegate_to_new_chat (titre fixé manuellement, omission de title_generation pour éviter l'écrasement OWUI, alignement autoTags/autoFollowUps, suppression du code mort generate_title).
 # 6.32.3.1: Ajout de create_and_launch_delegated_chat (création conversation, lancement asynchrone du 1er tour et génération immédiate du titre).
 # 6.23.11.1: Création du module d'inspection des conversations, d'état runtime batch et de lecture paginée/assainie des transcripts.
@@ -124,28 +125,22 @@ def _get_running_subagents_counts(chat_ids: set[str]) -> Dict[str, int]:
 
 
 def _load_owui_deps() -> Dict[str, Any]:
-    """Charge paresseusement les dépendances Open WebUI (préserve les tests hors conteneur)."""
-    from sqlalchemy import or_, select, text
-    from open_webui.internal.db import get_async_db_context
-    from open_webui.models.automations import AutomationRun
-    from open_webui.models.chat_messages import ChatMessage, ChatMessages
-    from open_webui.models.chats import Chat, Chats
-    from open_webui.models.folders import Folders
-    from open_webui.tasks import get_response_streams_by_chat_id, has_active_tasks
+    """Charge paresseusement les dépendances souveraines echo_host_store."""
+    from echo_host_store import (
+        HostAutomations,
+        HostChatMessages,
+        HostChats,
+        HostFolders,
+        HostRuntime,
+    )
 
     return {
-        "or_": or_,
-        "select": select,
-        "text": text,
-        "get_async_db_context": get_async_db_context,
-        "AutomationRun": AutomationRun,
-        "ChatMessage": ChatMessage,
-        "ChatMessages": ChatMessages,
-        "Chat": Chat,
-        "Chats": Chats,
-        "Folders": Folders,
-        "get_response_streams_by_chat_id": get_response_streams_by_chat_id,
-        "has_active_tasks": has_active_tasks,
+        "Automations": HostAutomations,
+        "ChatMessages": HostChatMessages,
+        "Chats": HostChats,
+        "Folders": HostFolders,
+        "get_response_streams_by_chat_id": HostRuntime.get_response_streams_by_chat_id,
+        "has_active_tasks": HostRuntime.has_active_tasks,
     }
 
 
@@ -272,11 +267,8 @@ async def resolve_chats_runtime_state(
         return {}
 
     deps = _load_owui_deps()
-    select = deps["select"]
-    get_async_db_context = deps["get_async_db_context"]
-    ChatMessage = deps["ChatMessage"]
+    Automations = deps["Automations"]
     ChatMessages = deps["ChatMessages"]
-    AutomationRun = deps["AutomationRun"]
     has_active_tasks = deps["has_active_tasks"]
 
     cids = [str(r["id"]) for r in chat_rows if r.get("id")]
@@ -309,41 +301,22 @@ async def resolve_chats_runtime_state(
             composite_to_cid[f"{cid}-{curr_mid}"] = cid
             composite_to_cid[str(curr_mid)] = cid
 
-    async with get_async_db_context() as session:
-        if task_active_ids:
-            res_unf = await session.execute(
-                select(ChatMessage.chat_id)
-                .where(ChatMessage.chat_id.in_(list(task_active_ids)))
-                .where(ChatMessage.role == "assistant")
-                .where(ChatMessage.done.is_(False))
-                .distinct()
-            )
-            unfinished_ids = {str(row[0]) for row in res_unf.all() if row[0]}
-
-        if composite_to_cid:
-            res_leaf = await session.execute(
-                select(ChatMessage.id, ChatMessage.chat_id, ChatMessage.role, ChatMessage.done, ChatMessage.error)
-                .where(ChatMessage.id.in_(list(composite_to_cid.keys())))
-            )
-            for mid, m_cid, role, done, err in res_leaf.all():
-                target_cid = composite_to_cid.get(str(mid)) or str(m_cid)
-                leaf_state_by_cid[target_cid] = {
-                    "role": role,
-                    "done": bool(done) if done is not None else True,
-                    "has_error": bool(err),
-                }
-
-        res_auto = await session.execute(
-            select(AutomationRun.chat_id, AutomationRun.status)
-            .where(AutomationRun.chat_id.in_(cids))
-            .where(AutomationRun.status.in_(["running", "queued"]))
+    if task_active_ids:
+        unfinished_ids = set(
+            await ChatMessages.get_unfinished_assistant_chat_ids(list(task_active_ids))
         )
-        for a_cid, a_status in res_auto.all():
-            if not a_cid:
-                continue
-            s_cid = str(a_cid)
-            if a_status == "running" or s_cid not in automation_by_cid:
-                automation_by_cid[s_cid] = str(a_status)
+
+    if composite_to_cid:
+        leaf_states = await ChatMessages.get_leaf_states_by_ids(list(composite_to_cid.keys()))
+        for mid, st in leaf_states.items():
+            target_cid = composite_to_cid.get(str(mid)) or str(st.get("chat_id") or "")
+            leaf_state_by_cid[target_cid] = {
+                "role": st.get("role"),
+                "done": bool(st.get("done", True)),
+                "has_error": bool(st.get("error")),
+            }
+
+    automation_by_cid = dict(await Automations.get_active_runs_by_chat_ids(cids))
 
     out: Dict[str, Dict[str, Any]] = {}
     for r in chat_rows:
@@ -436,9 +409,6 @@ async def list_user_chats(
         return {"status": "error", "error_code": "invalid_date_range", "error": "'start_date' est postérieure à 'end_date'."}
 
     deps = _load_owui_deps()
-    select = deps["select"]
-    get_async_db_context = deps["get_async_db_context"]
-    Chat = deps["Chat"]
     Chats = deps["Chats"]
     Folders = deps["Folders"]
 
@@ -448,36 +418,6 @@ async def list_user_chats(
 
     folders_list = await Folders.get_folders_by_user_id(user_id) if hasattr(Folders, "get_folders_by_user_id") else []
     folder_names_map = {str(f.id): f.name for f in (folders_list or [])}
-
-    projected_cols = (
-        Chat.id,
-        Chat.title,
-        Chat.folder_id,
-        Chat.archived,
-        Chat.pinned,
-        Chat.meta,
-        Chat.current_message_id,
-        Chat.created_at,
-        Chat.updated_at,
-        Chat.last_read_at,
-        Chat.timer_at,
-    )
-
-    def _row_to_dict(row: Any) -> Dict[str, Any]:
-        meta = row[5] if isinstance(row[5], dict) else {}
-        return {
-            "id": str(row[0]),
-            "title": row[1] or "",
-            "folder_id": row[2],
-            "archived": bool(row[3]),
-            "pinned": bool(row[4]),
-            "meta": meta,
-            "current_message_id": row[6],
-            "created_at": row[7],
-            "updated_at": row[8],
-            "last_read_at": row[9],
-            "timer_at": row[10],
-        }
 
     candidates: List[Dict[str, Any]] = []
     if clean_query:
@@ -491,36 +431,23 @@ async def list_user_chats(
         )
         ordered_ids = [str(c.id) for c in (matched_items or []) if getattr(c, "id", None)]
         if ordered_ids:
-            async with get_async_db_context() as session:
-                res_proj = await session.execute(
-                    select(*projected_cols)
-                    .where(Chat.user_id == user_id)
-                    .where(Chat.id.in_(ordered_ids))
-                )
-                by_id = {str(r[0]): _row_to_dict(r) for r in res_proj.all()}
+            by_id = await Chats.list_projected_chats_by_ids(user_id, ordered_ids)
             for cid in ordered_ids:
                 item = by_id.get(cid)
                 if item and not _is_internal_meta(item["meta"]):
                     candidates.append(item)
     else:
-        async with get_async_db_context() as session:
-            stmt = select(*projected_cols).where(Chat.user_id == user_id)
-            if not include_archived:
-                stmt = stmt.where(Chat.archived.is_(False))
-            if clean_folder:
-                stmt = stmt.where(Chat.folder_id == clean_folder)
-            if not include_current and current_chat_id:
-                stmt = stmt.where(Chat.id != current_chat_id)
-            if ts_start is not None:
-                stmt = stmt.where(Chat.updated_at >= ts_start)
-            if ts_end is not None:
-                stmt = stmt.where(Chat.updated_at <= ts_end)
-            stmt = stmt.order_by(Chat.updated_at.desc(), Chat.id)
-            res_all = await session.execute(stmt)
-            for r in res_all.all():
-                item = _row_to_dict(r)
-                if not _is_internal_meta(item["meta"]):
-                    candidates.append(item)
+        rows_proj = await Chats.list_projected_user_chats(
+            user_id,
+            include_archived=include_archived,
+            folder_id=clean_folder,
+            exclude_chat_id=(current_chat_id if not include_current else None),
+            updated_at_min=ts_start,
+            updated_at_max=ts_end,
+        )
+        for item in rows_proj:
+            if not _is_internal_meta(item["meta"]):
+                candidates.append(item)
 
     filtered: List[Dict[str, Any]] = []
     for item in candidates:
@@ -786,36 +713,33 @@ async def read_user_chat_transcript(
 
 
 def _load_owui_launch_deps() -> Dict[str, Any]:
-    """Charge paresseusement les dépendances Open WebUI requises pour la création/lancement d'un chat délégué."""
+    """Charge paresseusement les dépendances echo_host_store requises pour créer/lancer un chat délégué."""
     from fastapi import Request
     from fastapi.security import HTTPAuthorizationCredentials
     from starlette.datastructures import Headers
-    from open_webui.models.auths import Auths
-    from open_webui.models.chats import ChatForm, Chats
-    from open_webui.models.config import Config
-    from open_webui.models.users import Users
-    from open_webui.socket.main import sio
-    from open_webui.utils.auth import create_token
-    from open_webui.utils.models import get_all_models
-
-    try:
-        from open_webui.utils.automations import _resolve_model_defaults
-    except Exception:
-        _resolve_model_defaults = None
+    from echo_host_store import (
+        HostAuths,
+        HostChatForm,
+        HostChats,
+        HostConfig,
+        HostRuntime,
+        HostUsers,
+        sio_proxy,
+    )
 
     return {
         "Request": Request,
         "HTTPAuthorizationCredentials": HTTPAuthorizationCredentials,
         "Headers": Headers,
-        "Auths": Auths,
-        "ChatForm": ChatForm,
-        "Chats": Chats,
-        "Config": Config,
-        "Users": Users,
-        "sio": sio,
-        "create_token": create_token,
-        "get_all_models": get_all_models,
-        "_resolve_model_defaults": _resolve_model_defaults,
+        "Auths": HostAuths,
+        "ChatForm": HostChatForm,
+        "Chats": HostChats,
+        "Config": HostConfig,
+        "Users": HostUsers,
+        "sio": sio_proxy,
+        "create_token": HostRuntime.create_token,
+        "get_all_models": HostRuntime.get_all_models,
+        "_resolve_model_defaults": HostRuntime.resolve_model_defaults,
     }
 
 

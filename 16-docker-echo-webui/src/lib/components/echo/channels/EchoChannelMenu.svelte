@@ -17,11 +17,11 @@
 		setTimeout(() => URL.revokeObjectURL(url), 1000);
 	};
 
-	import Dropdown from '$lib/components/common/Dropdown.svelte';
-	import DropdownMenu from '$lib/components/common/DropdownMenu.svelte';
-	import DropdownSub from '$lib/components/common/DropdownSub.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
+	import EchoDropdown from '$lib/components/echo/ui/EchoDropdown.svelte';
+	import EchoDropdownMenu from '$lib/components/echo/ui/EchoDropdownMenu.svelte';
+	import EchoDropdownSub from '$lib/components/echo/ui/EchoDropdownSub.svelte';
+	import EchoTooltip from '$lib/components/echo/ui/EchoTooltip.svelte';
+	import EchoConfirmDialog from '$lib/components/echo/ui/EchoConfirmDialog.svelte';
 
 	import { getChatById } from '$lib/apis/chats';
 	import { getEchoToken } from '$lib/apis/echo';
@@ -33,15 +33,10 @@
 	import { config, showOverview, user } from '$lib/stores';
 	import { refreshEchoChannels } from '$lib/stores/echo';
 	import { copyToClipboard, createMessagesList } from '$lib/utils';
-	import { getOutputText } from '$lib/components/chat/Messages/structuredOutput';
+	import { getOutputText } from '$lib/utils/echo/structuredOutput';
 
-	import AutomationModal from '$lib/components/AutomationModal.svelte';
-	import DownloadIcon from '$lib/components/layout/Sidebar/icons/Download.svelte';
-	import ClipboardIcon from '$lib/components/icons/Clipboard.svelte';
-	import EditPencilIcon from '$lib/components/layout/Sidebar/icons/EditPencil.svelte';
-	import MapIcon from '$lib/components/icons/Map.svelte';
-	import TrashIcon from '$lib/components/layout/Sidebar/icons/Trash.svelte';
-	import HashtagIcon from '$lib/components/icons/Hashtag.svelte';
+	import { echoHostComponents } from '$lib/stores/echo/hostComponents';
+	import EchoIcon from '$lib/components/echo/ui/EchoIcon.svelte';
 	import { copyChatId, isPersistableChatId } from '$lib/utils/echo/chatId';
 
 	const i18n: Writable<i18nType> = getContext('i18n');
@@ -375,7 +370,7 @@
 	};
 </script>
 
-<Dropdown
+<EchoDropdown
 	{align}
 	{sideOffset}
 	closeOnSelect
@@ -384,12 +379,12 @@
 		onOpenChange?.(state);
 	}}
 >
-	<Tooltip content={$i18n.t('More')}>
+	<EchoTooltip content={$i18n.t('More')}>
 		<slot />
-	</Tooltip>
+	</EchoTooltip>
 
 	<div slot="content">
-		<DropdownMenu className="select-none min-w-[12.5rem] transition">
+		<EchoDropdownMenu className="select-none min-w-[12.5rem] transition">
 			{#if scrollToTop}
 				<button
 					type="button"
@@ -432,7 +427,7 @@
 						showOverview.set(true);
 					}}
 				>
-					<MapIcon className="size-3.5 shrink-0" strokeWidth="1.5" />
+					<EchoIcon name="map" className="size-3.5 shrink-0" strokeWidth="1.5" />
 					<div class="flex items-center whitespace-nowrap text-left">{$i18n.t('Overview')}</div>
 				</button>
 			{/if}
@@ -469,7 +464,7 @@
 				</button>
 			{/if}
 
-			<DropdownSub contentClass="select-none z-50">
+			<EchoDropdownSub contentClass="select-none z-50">
 				<button
 					type="button"
 					role="menuitem"
@@ -477,7 +472,7 @@
 					draggable="false"
 					class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
 				>
-					<DownloadIcon className="size-3.5" strokeWidth="1.5" />
+					<EchoIcon name="download" className="size-3.5" strokeWidth="1.5" />
 					<div class="flex items-center">{$i18n.t('Download')}</div>
 				</button>
 
@@ -516,7 +511,7 @@
 				>
 					<div class="flex items-center line-clamp-1">{$i18n.t('PDF document (.pdf)')}</div>
 				</button>
-			</DropdownSub>
+			</EchoDropdownSub>
 
 			<button
 				type="button"
@@ -527,7 +522,7 @@
 					void copyChannelText();
 				}}
 			>
-				<ClipboardIcon className="size-3.5" strokeWidth="1.5" />
+				<EchoIcon name="clipboard" className="size-3.5" strokeWidth="1.5" />
 				<div class="flex items-center">{$i18n.t('Copy')}</div>
 			</button>
 
@@ -568,7 +563,7 @@
 						onRename?.();
 					}}
 				>
-					<EditPencilIcon className="size-3.5" strokeWidth="1.5" />
+					<EchoIcon name="edit-pencil" className="size-3.5" strokeWidth="1.5" />
 					<div class="flex items-center">{$i18n.t('Rename')}</div>
 				</button>
 			{/if}
@@ -615,7 +610,7 @@
 						showDeleteConfirm = true;
 					}}
 				>
-					<TrashIcon className="size-3.5" strokeWidth="1.5" />
+					<EchoIcon name="trash" className="size-3.5" strokeWidth="1.5" />
 					<div class="flex items-center">{$i18n.t('echo.channels.delete_channel')}</div>
 				</button>
 			{/if}
@@ -632,15 +627,15 @@
 						void copyChatId(channel.channel_id, (k, o) => $i18n.t(k, o));
 					}}
 				>
-					<HashtagIcon className="size-3.5 shrink-0" strokeWidth="1.5" />
+					<EchoIcon name="hashtag" className="size-3.5 shrink-0" strokeWidth="1.5" />
 					<div class="flex items-center">{$i18n.t('echo.chat_menu.copy_id')}</div>
 				</button>
 			{/if}
-		</DropdownMenu>
+		</EchoDropdownMenu>
 	</div>
-</Dropdown>
+</EchoDropdown>
 
-<ConfirmDialog
+<EchoConfirmDialog
 	bind:show={showLeaveConfirm}
 	title={$i18n.t('echo.channels.leave_confirm_title')}
 	message={$i18n.t('echo.channels.leave_confirm_message', { title: channel.title })}
@@ -650,7 +645,7 @@
 	}}
 />
 
-<ConfirmDialog
+<EchoConfirmDialog
 	bind:show={showDeleteConfirm}
 	title={$i18n.t('echo.channels.delete_confirm_title')}
 	message={$i18n.t('echo.channels.delete_confirm_message', { title: channel.title })}
@@ -660,8 +655,9 @@
 	}}
 />
 
-{#if showAutomationModal}
-	<AutomationModal
+{#if showAutomationModal && $echoHostComponents.AutomationModal}
+	<svelte:component
+		this={$echoHostComponents.AutomationModal}
 		bind:show={showAutomationModal}
 		defaultTargetType="channel"
 		defaultChannelId={channel.channel_id}

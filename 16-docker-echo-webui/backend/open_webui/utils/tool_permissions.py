@@ -3,13 +3,84 @@
 import asyncio
 import hashlib
 import math
+from urllib.parse import urlsplit
 
+import aiohttp
 from fastapi import HTTPException
+from open_webui.env import AIOHTTP_CLIENT_SESSION_SSL
 from open_webui.models.config import Config
 from open_webui.utils.json_codec import JSONCodec
 from open_webui.utils.misc import add_or_update_system_message, get_content_from_message
 from open_webui.utils.tool_calling import strip_tool_approval_prompt
-from open_webui.utils.tool_search import parse_decision_scores, post_decisions, validate_decisions_config
+
+
+class ToolSearchError(ValueError):
+    """A search error whose message is safe to return to the model."""
+
+
+def validate_decisions_config(base_url: str, model: str) -> None:
+    try:
+        parsed = urlsplit(base_url)
+        valid = (
+            parsed.scheme in ('http', 'https')
+            and parsed.hostname
+            and parsed.username is None
+            and parsed.password is None
+            and not parsed.query
+            and not parsed.fragment
+        )
+        # Accessing the port also validates malformed/out-of-range ports.
+        parsed.port
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ToolSearchError('Decisions API requires an HTTP(S) base URL without credentials, query, or fragment.')
+    if not model.strip():
+        raise ToolSearchError('Decisions API requires a model name.')
+
+
+def parse_decision_scores(response: dict, expected_names: set[str]) -> dict[str, float]:
+    answers = response.get('answers') if isinstance(response, dict) else None
+    if not isinstance(answers, list):
+        raise ToolSearchError('Decisions API returned invalid answers.')
+    scores = {}
+    for answer in answers:
+        if not isinstance(answer, dict):
+            raise ToolSearchError('Decisions API returned an invalid answer.')
+        name = answer.get('name')
+        if not isinstance(name, str) or name not in expected_names or name in scores:
+            raise ToolSearchError('Decisions API returned invalid tool identifiers.')
+        if answer.get('type') == 'refusal':
+            raise ToolSearchError('Decisions API declined a relevance question.')
+        if answer.get('type') != 'predicate':
+            raise ToolSearchError('Decisions API returned an unexpected answer type.')
+        probability = answer.get('probability')
+        if type(probability) not in (int, float) or not 0 <= probability <= 1 or not math.isfinite(probability):
+            raise ToolSearchError('Decisions API returned an invalid probability.')
+        scores[name] = float(probability)
+    if scores.keys() != expected_names:
+        raise ToolSearchError('Decisions API omitted tool relevance scores.')
+    return scores
+
+
+async def post_decisions(payload: dict, base_url: str, api_key: str) -> dict:
+    from open_webui.utils.session_pool import get_session
+
+    session = await get_session()
+    headers = {'Content-Type': 'application/json'}
+    if api_key:
+        headers['Authorization'] = f'Bearer {api_key}'
+    async with session.post(
+        f'{base_url.rstrip("/")}/decisions',
+        json=payload,
+        headers=headers,
+        timeout=aiohttp.ClientTimeout(total=15),
+        ssl=AIOHTTP_CLIENT_SESSION_SSL,
+        allow_redirects=False,
+    ) as response:
+        if response.status != 200:
+            raise ToolSearchError(f'Decisions API request failed: HTTP {response.status}')
+        return await response.json(loads=JSONCodec.loads)
 
 DEFAULT_TOOL_PERMISSIONS_AUTO_PROMPT = (
     'Decide whether this exact tool call requires human approval before execution. '

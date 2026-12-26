@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import gc
 import importlib.util
 import json
 import os
@@ -840,6 +841,46 @@ class TestVertexResilienceStreamSttAndDiscovery(unittest.IsolatedAsyncioTestCase
                 models = await self.engine.discover_models("u_vdeg", users_root=tmp)
             by_id = {m["id"]: m for m in models}
             self.assertIsNone(by_id["gemini-transcribe-1"]["thinking"])
+
+    async def test_refresh_locks_released_by_gc(self) -> None:
+        from engines.gemini_vertex.auth import _REFRESH_LOCKS, _get_refresh_lock
+
+        loop = asyncio.get_running_loop()
+        key = ("u_gc_lock", ENGINE_ID)
+        lock = _get_refresh_lock("u_gc_lock", ENGINE_ID)
+        self.assertIs(_get_refresh_lock("u_gc_lock", ENGINE_ID), lock)
+        loop_locks = _REFRESH_LOCKS[loop]
+        self.assertIn(key, loop_locks)
+
+        del lock
+        gc.collect()
+        self.assertNotIn(key, loop_locks)
+
+    def test_discovery_cache_ttl_purge_and_max_entries_eviction(self) -> None:
+        from engines.gemini_vertex import discovery as v_disc
+
+        now = 1000.0
+        v_disc.clear_discovery_cache()
+        self.addCleanup(v_disc.clear_discovery_cache)
+        with mock.patch.object(v_disc, "_DISCOVERY_CACHE_MAX_ENTRIES", 3):
+            with v_disc._DISCOVERY_LOCK:
+                v_disc._DISCOVERY_CACHE[("u_exp", ENGINE_ID, "p", "global")] = (
+                    (now - 20.0) - v_disc._DISCOVERY_CACHE_TTL_SEC - 1.0, [{"id": "old-exp"}],
+                )
+                v_disc._store_discovery_cache(("u1", ENGINE_ID, "p", "global"), now - 20.0, [{"id": "m1"}])
+                self.assertNotIn(("u_exp", ENGINE_ID, "p", "global"), v_disc._DISCOVERY_CACHE)
+                v_disc._store_discovery_cache(("u2", ENGINE_ID, "p", "global"), now - 10.0, [{"id": "m2"}])
+                v_disc._store_discovery_cache(("u3", ENGINE_ID, "p", "global"), now - 5.0, [{"id": "m3"}])
+                v_disc._store_discovery_cache(("u4", ENGINE_ID, "p", "global"), now, [{"id": "m4"}])
+                self.assertEqual(len(v_disc._DISCOVERY_CACHE), 3)
+                self.assertNotIn(("u1", ENGINE_ID, "p", "global"), v_disc._DISCOVERY_CACHE)
+                self.assertIn(("u2", ENGINE_ID, "p", "global"), v_disc._DISCOVERY_CACHE)
+                self.assertIn(("u3", ENGINE_ID, "p", "global"), v_disc._DISCOVERY_CACHE)
+                self.assertIn(("u4", ENGINE_ID, "p", "global"), v_disc._DISCOVERY_CACHE)
+                # Mise à jour d'une clé existante sans éviction d'une autre clé fraîche
+                v_disc._store_discovery_cache(("u2", ENGINE_ID, "p", "global"), now + 1.0, [{"id": "m2-new"}])
+                self.assertEqual(len(v_disc._DISCOVERY_CACHE), 3)
+                self.assertEqual(v_disc._DISCOVERY_CACHE[("u2", ENGINE_ID, "p", "global")][1], [{"id": "m2-new"}])
 
 
 if __name__ == "__main__":

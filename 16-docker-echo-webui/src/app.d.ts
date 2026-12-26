@@ -20,6 +20,7 @@ declare global {
 				callback: (access: { token: string; expiresAt: number | null } | null) => void
 			): () => void;
 		};
+		[key: string]: any;
 	}
 
 	class AudioWorkletProcessor {

@@ -16,8 +16,8 @@ from open_webui.models.config import Config
 from open_webui.models.functions import Functions
 from open_webui.models.groups import Groups
 from open_webui.models.models import Models
-from open_webui.models.users import UserModel
-from open_webui.routers import ollama, openai
+from open_webui.models.users import UserModel, ensure_user_model
+from open_webui.routers import openai
 from open_webui.socket.utils import RedisDict
 from open_webui.utils.access_control import has_access, has_base_model_access
 from open_webui.utils.chat_variables import get_chat_variables_schema
@@ -58,21 +58,7 @@ def public_model_params(params):
 
 
 async def fetch_ollama_models(request: Request, user: UserModel = None):
-    raw_ollama_models = await ollama.get_all_models(request, user=user)
-    return [
-        {
-            'id': model['model'],
-            'name': model['name'],
-            'object': 'model',
-            'created': 0,
-            'owned_by': 'ollama',
-            'ollama': model,
-            'loaded': 'expires_at' in model,
-            'connection_type': model.get('connection_type', 'local'),
-            'tags': model.get('tags', []),
-        }
-        for model in raw_ollama_models['models']
-    ]
+    return []
 
 
 async def fetch_openai_models(request: Request, user: UserModel = None):
@@ -119,6 +105,7 @@ async def publish_model_availability_events(request: Request, base_models: list[
 
 
 async def get_all_models(request, refresh: bool = False, user: UserModel = None):
+    user = ensure_user_model(user)
     config = await Config.get_many(
         'models.base_models_cache',
         'evaluation.arena.enable',
@@ -128,7 +115,6 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
     )
     if refresh:
         await openai.get_all_models.cache.clear()
-        await ollama.get_all_models.cache.clear()
         redis = getattr(request.app.state, 'redis', None)
         if redis is not None:
             await redis.delete(BASE_MODELS_CACHE_KEY)
@@ -145,7 +131,6 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
             request.app.state.BASE_MODELS = base_models
         else:
             await openai.get_all_models.cache.clear()
-            await ollama.get_all_models.cache.clear()
     elif use_cache and request.app.state.MODELS and request.app.state.BASE_MODELS:
         base_models = request.app.state.BASE_MODELS
 

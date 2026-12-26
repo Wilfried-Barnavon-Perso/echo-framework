@@ -1,3 +1,5 @@
+import asyncio
+import weakref
 from uuid import UUID
 
 TEMPORARY_CHAT_ID_PREFIX = 'temporary:'
@@ -9,6 +11,17 @@ TEMPORARY_CHAT_ID_PREFIXES = (
     LEGACY_TEMPORARY_CHAT_ID_PREFIX,
 )
 NON_SAVED_CHAT_ID_PREFIXES = (*TEMPORARY_CHAT_ID_PREFIXES, CHANNEL_CHAT_ID_PREFIX)
+
+_CHAT_TURN_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+def get_chat_turn_lock(chat_id: str) -> asyncio.Lock:
+    """Return a per-chat asyncio.Lock held only while strong references exist."""
+    lock = _CHAT_TURN_LOCKS.get(chat_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _CHAT_TURN_LOCKS[chat_id] = lock
+    return lock
 
 
 def is_saved_chat_id(chat_id: str | None) -> bool:

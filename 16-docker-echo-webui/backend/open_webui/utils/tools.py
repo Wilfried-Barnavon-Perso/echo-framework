@@ -45,23 +45,7 @@ from open_webui.models.config import Config
 from open_webui.models.groups import Groups
 from open_webui.models.tools import Tools
 from open_webui.models.users import UserModel
-from open_webui.tools.builtin import (
-    create_automation,
-    create_calendar_event,
-    create_tasks,
-    delete_automation,
-    delete_calendar_event,
-    list_automations,
-    search_calendar_events,
-    search_chats,
-    toggle_automation,
-    update_automation,
-    update_calendar_event,
-    update_task,
-    view_chat,
-)
-from open_webui.utils.access_control import has_access, has_connection_access, has_permission
-from open_webui.utils.chat_id import is_saved_chat_id
+from open_webui.utils.access_control import has_access, has_connection_access
 from open_webui.utils.headers import (
     bearer_auth_header,
     get_custom_headers,
@@ -586,92 +570,7 @@ def get_attached_knowledge(model: dict, metadata: dict) -> list[dict]:
 async def get_builtin_tools(
     request: Request, extra_params: dict, features: dict = None, model: dict = None, is_note_chat: bool = False
 ) -> dict[str, dict]:
-    """
-    Get built-in tools for native function calling.
-    Only returns tools when BOTH the global config is enabled AND the model capability allows it.
-    """
-    # [ECHO-V6-HOOK] Built-in tools pruned to Level-1 subset
-    tools_dict = {}
-    builtin_functions = []
-    features = features or {}
-    model = model or {}
-
-    # Helper to check if a builtin tool category is enabled via meta.builtinTools
-    # Defaults to True if not specified (backward compatible)
-    def is_builtin_tool_enabled(category: str, default: bool = True) -> bool:
-        builtin_tools = model.get('info', {}).get('meta', {}).get('builtinTools', {})
-        return builtin_tools.get(category, default)
-
-    # Helper to check user-level feature permission (admins always pass)
-    user = extra_params.get('__user__', {})
-    config = await Config.get_many(
-        'automations.enable',
-        'calendar.enable',
-    )
-
-    async def has_user_permission(feature_key: str) -> bool:
-        if user.get('role') == 'admin':
-            return True
-        return await has_permission(
-            user.get('id', ''),
-            f'features.{feature_key}',
-            await Config.get('user.permissions'),
-        )
-
-    metadata = extra_params.get('__metadata__') or {}
-
-    # Chats tools - search and fetch user's chat history
-    if is_builtin_tool_enabled('chats'):
-        builtin_functions.extend([search_chats, view_chat])
-
-    # Task management - break down complex work into trackable steps
-    # Task state is stored on the chats row; local/channel IDs do not have one.
-    if is_builtin_tool_enabled('tasks') and is_saved_chat_id(metadata.get('chat_id')):
-        builtin_functions.extend([create_tasks, update_task])
-
-    # Automation tools - create and manage scheduled automations from chat
-    if (
-        is_builtin_tool_enabled('automations')
-        and config.get('automations.enable')
-        and await has_user_permission('automations')
-    ):
-        builtin_functions.extend(
-            [create_automation, update_automation, list_automations, toggle_automation, delete_automation]
-        )
-
-    # Calendar tools - search/create/update/delete events
-    if is_builtin_tool_enabled('calendar') and config.get('calendar.enable') and await has_user_permission('calendar'):
-        builtin_functions.extend(
-            [search_calendar_events, create_calendar_event, update_calendar_event, delete_calendar_event]
-        )
-
-    for func in builtin_functions:
-        callable = await get_async_tool_function_and_apply_extra_params(
-            func,
-            {
-                '__request__': request,
-                '__user__': extra_params.get('__user__', {}),
-                '__event_emitter__': extra_params.get('__event_emitter__'),
-                '__event_call__': extra_params.get('__event_call__'),
-                '__metadata__': extra_params.get('__metadata__'),
-                '__files__': [],
-                '__chat_id__': extra_params.get('__chat_id__'),
-                '__message_id__': extra_params.get('__message_id__'),
-                '__model_knowledge__': [],
-            },
-            get_builtin_function_introspection(func),
-        )
-
-        spec = get_builtin_tool_spec(func)
-
-        tools_dict[func.__name__] = {
-            'tool_id': f'builtin:{func.__name__}',
-            'callable': callable,
-            'spec': spec,
-            'type': 'builtin',
-        }
-
-    return tools_dict
+    return {}
 
 
 def parse_description(docstring: str | None) -> str:

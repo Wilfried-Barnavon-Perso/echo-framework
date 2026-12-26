@@ -613,12 +613,20 @@ class TestChatsAccessAndResolveAuthorizedOwner(unittest.TestCase):
         user_paul = types.SimpleNamespace(id="uid_paul", role="user")
 
         async def _run() -> None:
+            import echo_host_store
+
             with mock.patch.object(
                 self.chats_mod.Chats, "get_chat_by_id", side_effect=_fake_get_chat_by_id
             ), mock.patch.object(
                 self.chats_mod.Chats, "get_chat_metadata_by_id", side_effect=_fake_get_chat_by_id
             ), mock.patch.object(
                 self.chats_mod, "is_channel_chat", wraps=self.chats_mod.is_channel_chat
+            ), mock.patch.object(
+                echo_host_store.HostChats, "get_chat_by_id", side_effect=_fake_get_chat_by_id
+            ), mock.patch.object(
+                echo_host_store.HostChats, "get_chat_metadata_by_id", side_effect=_fake_get_chat_by_id
+            ), mock.patch.object(
+                echo_host_store.HostChats, "has_chat_access", side_effect=self.chats_mod.Chats.has_chat_access
             ):
                 # Vérification directe Chats.has_chat_access
                 self.assertTrue(
@@ -758,7 +766,9 @@ class TestWmGetChatSnapshotMaskingAndHydration(unittest.TestCase):
         wm = echo_window_manager.EchoWindowManager()
         snapshot_calls: List[tuple] = []
 
-        def _fake_get_chat_snapshot(owner_uid: str, cid: str) -> Dict[str, Any]:
+        def _fake_get_chat_snapshot(
+            owner_uid: str, cid: str, gauge_override: Any = None
+        ) -> Dict[str, Any]:
             snapshot_calls.append((owner_uid, cid))
             return {
                 "chat_id": cid,
@@ -801,10 +811,18 @@ class TestWmGetChatSnapshotMaskingAndHydration(unittest.TestCase):
         resolve_gauge_mock = mock.AsyncMock(return_value={"quota_model": "secret-m"})
 
         async def _run() -> None:
+            import echo_host_store
+
             with mock.patch.object(
                 self.chats_mod.Chats, "get_chat_by_id", new=mock.AsyncMock(return_value=channel_chat)
             ), mock.patch.object(
                 self.chats_mod.Chats, "get_chat_metadata_by_id", new=mock.AsyncMock(return_value=channel_chat)
+            ), mock.patch.object(
+                echo_host_store.HostChats, "get_chat_by_id", new=mock.AsyncMock(return_value=channel_chat)
+            ), mock.patch.object(
+                echo_host_store.HostChats, "get_chat_metadata_by_id", new=mock.AsyncMock(return_value=channel_chat)
+            ), mock.patch.object(
+                echo_host_store.HostChats, "has_chat_access", side_effect=self.chats_mod.Chats.has_chat_access
             ), mock.patch.object(
                 self.wm_mod, "get_window_manager", return_value=wm
             ), mock.patch.object(

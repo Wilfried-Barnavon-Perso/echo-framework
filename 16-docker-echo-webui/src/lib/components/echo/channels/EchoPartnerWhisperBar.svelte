@@ -4,8 +4,8 @@
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import Markdown from '$lib/components/chat/Messages/Markdown.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
+	import { echoHostComponents } from '$lib/stores/echo/hostComponents';
 	import { getEchoToken } from '$lib/apis/echo';
 	import {
 		getEchoPartnerState,
@@ -340,13 +340,16 @@
 						<div
 							class="rounded-xl bg-white/80 dark:bg-gray-900/70 border border-amber-500/20 px-3 py-2 text-xs text-gray-800 dark:text-gray-100 mb-2"
 						>
-							<Markdown
-								id={activeWhisper.id}
-								content={activeWhisper.proposed_message}
-								done={true}
-								allowHtml={false}
-								allowRemoteContent={false}
-							/>
+							{#if $echoHostComponents.Markdown}
+								<svelte:component
+									this={$echoHostComponents.Markdown}
+									id={activeWhisper.id}
+									content={activeWhisper.proposed_message}
+									done={true}
+									allowHtml={false}
+									allowRemoteContent={false}
+								/>
+							{/if}
 						</div>
 					{/if}
 
@@ -358,7 +361,7 @@
 							on:click={() => handlePublish()}
 						>
 							{#if actionBusy}
-								<Spinner className="size-3" />
+								<EchoSpinner className="size-3" />
 							{:else}
 								<span>✅</span>
 							{/if}
@@ -453,7 +456,7 @@
 					>
 						{#if loadingPartner && visiblePartnerMessages.length === 0}
 							<div class="flex items-center justify-center gap-2 py-4 text-gray-400">
-								<Spinner className="size-4" />
+								<EchoSpinner className="size-4" />
 								<span>{$i18n.t('echo.channels.drawer_loading_history')}</span>
 							</div>
 						{:else if visiblePartnerMessages.length === 0}
@@ -484,16 +487,19 @@
 											{#if isUserMsg}
 												<div class="whitespace-pre-wrap">{msg.content}</div>
 											{:else}
-												<Markdown
-													id={msg.id}
-													content={extractVisibleAssistantText(msg) ||
-														(msg.error
-															? $i18n.t('echo.channels.partner_gen_error')
-															: $i18n.t('echo.channels.partner_no_response'))}
-													done={true}
-													allowHtml={false}
-													allowRemoteContent={false}
-												/>
+												{#if $echoHostComponents.Markdown}
+													<svelte:component
+														this={$echoHostComponents.Markdown}
+														id={msg.id}
+														content={extractVisibleAssistantText(msg) ||
+															(msg.error
+																? $i18n.t('echo.channels.partner_gen_error')
+																: $i18n.t('echo.channels.partner_no_response'))}
+														done={true}
+														allowHtml={false}
+														allowRemoteContent={false}
+													/>
+												{/if}
 											{/if}
 										</div>
 									</div>
@@ -502,7 +508,7 @@
 						{/if}
 						{#if replyBusy}
 							<div class="flex items-center gap-1.5 text-[11px] text-gray-400">
-								<Spinner className="size-3.5" />
+								<EchoSpinner className="size-3.5" />
 								<span>{$i18n.t('echo.channels.partner_thinking', { num: echoNumber })}</span>
 							</div>
 						{/if}
@@ -534,7 +540,7 @@
 							on:click={handleDraft}
 						>
 							{#if draftBusy}
-								<Spinner className="size-3" />
+								<EchoSpinner className="size-3" />
 							{:else}
 								<span>✍️</span>
 							{/if}

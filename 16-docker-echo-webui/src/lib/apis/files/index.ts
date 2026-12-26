@@ -516,3 +516,24 @@ export const getFileIndexedText = async (
 	}
 	return (await response.json()).content ?? '';
 };
+
+export const getFileOfficePreviewById = async (
+	token: string,
+	id: string
+): Promise<{ markdown: string; truncated: boolean }> => {
+	const res = await fetch(
+		`${WEBUI_API_BASE_URL}/files/${encodeURIComponent(id)}/office-preview`,
+		{
+			method: 'GET',
+			headers: {
+				Accept: 'application/json',
+				authorization: `Bearer ${token}`
+			}
+		}
+	);
+	if (!res.ok) {
+		const error = await res.json().catch(() => null);
+		throw new Error(error?.detail || `Unable to load spreadsheet preview (${res.status})`);
+	}
+	return res.json();
+};

@@ -5,9 +5,9 @@
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
-	import Modal from '$lib/components/common/Modal.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import ProfileImage from '$lib/components/chat/Messages/ProfileImage.svelte';
+	import EchoModal from '$lib/components/echo/ui/EchoModal.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
+	import EchoAvatar from '$lib/components/echo/ui/EchoAvatar.svelte';
 	import { getEchoToken } from '$lib/apis/echo';
 	import {
 		createEchoChannel,
@@ -122,7 +122,7 @@
 	};
 </script>
 
-<Modal size="sm" bind:show ariaLabel={$i18n.t('echo.channels.create_modal_aria')}>
+<EchoModal size="sm" bind:show ariaLabel={$i18n.t('echo.channels.create_modal_aria')}>
 	<div class="p-5 text-gray-900 dark:text-gray-100">
 		<div class="flex items-center justify-between pb-3 border-b border-gray-100 dark:border-gray-800">
 			<div class="flex items-center gap-2">
@@ -238,7 +238,7 @@
 				>
 					{#if loadingUsers}
 						<div class="flex items-center justify-center gap-2 py-6 text-xs text-gray-500">
-							<Spinner className="size-4" />
+							<EchoSpinner className="size-4" />
 							<span>{$i18n.t('echo.channels.loading_users')}</span>
 						</div>
 					{:else if filteredUsers.length === 0}
@@ -258,7 +258,7 @@
 								disabled={submitting}
 							>
 								<div class="flex items-center gap-2.5 min-w-0">
-									<ProfileImage
+									<EchoAvatar
 										src={item.profile_image_url || undefined}
 										className="size-7 !rounded-full shrink-0"
 									/>
@@ -303,7 +303,7 @@
 					disabled={submitting || !title.trim()}
 				>
 					{#if submitting}
-						<Spinner className="size-3.5" />
+						<EchoSpinner className="size-3.5" />
 						<span>{$i18n.t('echo.channels.creating')}</span>
 					{:else}
 						<span>{$i18n.t('echo.channels.create_btn')}</span>
@@ -312,4 +312,4 @@
 			</div>
 		</form>
 	</div>
-</Modal>
+</EchoModal>

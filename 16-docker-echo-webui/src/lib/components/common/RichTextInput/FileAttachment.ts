@@ -2,7 +2,6 @@ import { Node } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { createClassComponent } from 'svelte/legacy';
-import { ySyncPluginKey } from 'y-prosemirror';
 import FileItem from '../FileItem.svelte';
 
 export const fileUploadsKey = new PluginKey<DecorationSet>('fileUploads');
@@ -67,17 +66,7 @@ export default Node.create<{ context: Map<any, any> }>({
 				state: {
 					init: () => DecorationSet.empty,
 					apply: (transaction, decorations) => {
-						// Yjs replaces the whole document, including on undo, dropping local widgets.
-						if (transaction.docChanged && transaction.getMeta(ySyncPluginKey)?.isChangeOrigin) {
-							const widgets = decorations.find().map((widget) => {
-								// shortcut: Keep the old offset; use Yjs relative positions for exact placement across edits.
-								const pos = Math.min(widget.from, transaction.doc.content.size);
-								return widget.spec.create(pos);
-							});
-							decorations = DecorationSet.create(transaction.doc, widgets);
-						} else {
-							decorations = decorations.map(transaction.mapping, transaction.doc);
-						}
+						decorations = decorations.map(transaction.mapping, transaction.doc);
 						const action = transaction.getMeta(fileUploadsKey);
 						if (action?.add) {
 							const { id, pos, file } = action.add;

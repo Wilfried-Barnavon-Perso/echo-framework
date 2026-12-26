@@ -61,11 +61,8 @@ These projects form the core backbone of the ECHO Framework.
 * **[KaTeX](https://katex.org/)**: Fast math typesetting library for LaTeX rendering in chat and rich views. (MIT License)
 * **[MapLibre GL](https://maplibre.org/) & [OpenFreeMap](https://openfreemap.org/)**: Open-source vector map rendering engine and open tile service for interactive geographic views. (BSD-3-Clause / ODbL)
 * **[Mermaid](https://mermaid.js.org/)**: Diagramming and flowchart rendering engine for markdown and interactive documentation. (MIT License)
-* **[noVNC](https://novnc.com/)**: HTML5 VNC client used for interactive remote browser/display views. (MPL-2.0)
-* **[Pyodide](https://pyodide.org/)**: WebAssembly Python runtime for client-side interactive execution. (MPL-2.0)
 * **[Shiki](https://shiki.style/)**: Syntax highlighter powered by TextMate grammars for code blocks and rich previews. (MIT License)
-* **[Three.js](https://threejs.org/)**: WebGL/3D rendering library for interactive 3D visualizations. (MIT License)
-* **[Tiptap](https://tiptap.dev/) & [Yjs](https://yjs.dev/)**: Headless rich-text editor framework and CRDT collaborative state library used in ECHO-UI. (MIT License)
+* **[Tiptap](https://tiptap.dev/)**: Headless rich-text editor framework used in ECHO-UI. (MIT License)
 * **[Vega-Lite](https://vega.github.io/vega-lite/)**: Grammar of interactive graphics for declarative statistical visualizations. (BSD-3-Clause)
 
 ---

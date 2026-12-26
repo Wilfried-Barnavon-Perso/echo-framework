@@ -3,7 +3,7 @@
 	import { getContext } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
-	import Icon from '$lib/components/chat/FileNav/Icon.svelte';
+	import EchoIcon from '$lib/components/echo/ui/EchoIcon.svelte';
 
 	export let enabled = false;
 	export let disabled = false;
@@ -27,7 +27,7 @@
 		? 'border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300'
 		: 'border-gray-200 dark:border-gray-700 bg-white/80 dark:bg-gray-800/80 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'}"
 >
-	<Icon name="copy" size={12} />
+	<EchoIcon name="copy" size={12} />
 	<span>{$i18n.t('echo.desktop.clipboard_label')}</span>
 	<span
 		class="rounded px-1 py-0 text-[9px] font-semibold uppercase {enabled

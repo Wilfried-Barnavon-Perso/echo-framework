@@ -5,10 +5,10 @@
 	import type { i18n as i18nType } from 'i18next';
 	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
-	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import UserSettingField from '$lib/components/chat/Settings/UserSettingField.svelte';
-	import UserSettingSection from '$lib/components/chat/Settings/UserSettingSection.svelte';
+	import EchoConfirmDialog from '$lib/components/echo/ui/EchoConfirmDialog.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
+	import EchoSettingField from '$lib/components/echo/ui/EchoSettingField.svelte';
+	import EchoSettingSection from '$lib/components/echo/ui/EchoSettingSection.svelte';
 	import { chatId, workspaceCounts } from '$lib/stores';
 	import { copyToClipboard as writeToClipboard } from '$lib/utils';
 	import {
@@ -324,10 +324,10 @@
 	<div class="w-full">
 		{#if loading}
 			<div class="flex h-40 items-center justify-center">
-				<Spinner className="size-5" />
+				<EchoSpinner className="size-5" />
 			</div>
 		{:else}
-			<UserSettingSection first title={$i18n.t('echo.desktop.section_download')}>
+			<EchoSettingSection first title={$i18n.t('echo.desktop.section_download')}>
 				<div
 					class="flex flex-col gap-2.5 rounded-xl border border-gray-100/70 bg-gray-50/40 p-3 dark:border-white/[0.06] dark:bg-white/[0.02]"
 				>
@@ -335,7 +335,7 @@
 						{$i18n.t('echo.desktop.section_download_desc')}
 					</p>
 
-					<UserSettingField
+					<EchoSettingField
 						forId="echo-desktop-bundle-name"
 						label={$i18n.t('echo.desktop.device_name_label')}
 					>
@@ -346,7 +346,7 @@
 							placeholder={$i18n.t('echo.desktop.device_name_placeholder')}
 							class={inputClass}
 						/>
-					</UserSettingField>
+					</EchoSettingField>
 
 					<div class="flex flex-wrap items-center gap-2">
 						<button
@@ -356,7 +356,7 @@
 							class={primaryBtnClass}
 						>
 							{#if downloadingBundle}
-								<Spinner className="size-3.5" />
+								<EchoSpinner className="size-3.5" />
 							{/if}
 							<span>{$i18n.t('echo.desktop.download_bundle_btn')}</span>
 						</button>
@@ -368,7 +368,7 @@
 							class={secondaryBtnClass}
 						>
 							{#if downloadingExe}
-								<Spinner className="size-3.5" />
+								<EchoSpinner className="size-3.5" />
 							{/if}
 							<span>{$i18n.t('echo.desktop.download_installer_btn')}</span>
 						</button>
@@ -412,9 +412,9 @@
 						</div>
 					{/if}
 				</div>
-			</UserSettingSection>
+			</EchoSettingSection>
 
-			<UserSettingSection title={$i18n.t('echo.desktop.section_pair')}>
+			<EchoSettingSection title={$i18n.t('echo.desktop.section_pair')}>
 				<div
 					class="flex flex-col gap-2.5 rounded-xl border border-gray-100/70 bg-gray-50/40 p-3 dark:border-white/[0.06] dark:bg-white/[0.02]"
 				>
@@ -424,7 +424,7 @@
 
 					<div class="flex flex-col gap-2 sm:flex-row sm:items-end">
 						<div class="flex-1">
-							<UserSettingField
+							<EchoSettingField
 								forId="echo-desktop-pair-name"
 								label={$i18n.t('echo.desktop.device_name_label')}
 							>
@@ -435,7 +435,7 @@
 									placeholder={$i18n.t('echo.desktop.device_name_placeholder')}
 									class={inputClass}
 								/>
-							</UserSettingField>
+							</EchoSettingField>
 						</div>
 						<button
 							type="button"
@@ -444,7 +444,7 @@
 							class={primaryBtnClass}
 						>
 							{#if generatingPair}
-								<Spinner className="size-3.5" />
+								<EchoSpinner className="size-3.5" />
 							{/if}
 							<span>{$i18n.t('echo.desktop.generate_pair_btn')}</span>
 						</button>
@@ -543,9 +543,9 @@
 						</div>
 					{/if}
 				</div>
-			</UserSettingSection>
+			</EchoSettingSection>
 
-			<UserSettingSection title={$i18n.t('echo.desktop.section_devices')}>
+			<EchoSettingSection title={$i18n.t('echo.desktop.section_devices')}>
 				<div
 					class="flex flex-col gap-2.5 rounded-xl border border-gray-100/70 bg-gray-50/40 p-3 dark:border-white/[0.06] dark:bg-white/[0.02]"
 				>
@@ -560,7 +560,7 @@
 							class={secondaryBtnClass}
 						>
 							{#if refreshingDevices}
-								<Spinner className="size-3.5" />
+								<EchoSpinner className="size-3.5" />
 							{/if}
 							<span>{$i18n.t('echo.desktop.refresh_btn')}</span>
 						</button>
@@ -693,12 +693,12 @@
 						</div>
 					{/if}
 				</div>
-			</UserSettingSection>
+			</EchoSettingSection>
 		{/if}
 	</div>
 </div>
 
-<ConfirmDialog
+<EchoConfirmDialog
 	bind:show={confirmRevokeOpen}
 	title={$i18n.t('echo.desktop.revoke_confirm_title')}
 	message={$i18n.t('echo.desktop.revoke_confirm_msg', {

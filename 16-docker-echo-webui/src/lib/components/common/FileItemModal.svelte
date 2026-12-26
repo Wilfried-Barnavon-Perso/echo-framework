@@ -1,15 +1,11 @@
 <script lang="ts">
-	import type { WorkBook } from 'xlsx';
-	import ExcelPreview from './ExcelPreview.svelte';
-	import DOMPurify from 'dompurify';
-
 	import { getContext, onMount, tick } from 'svelte';
 
 	import { formatFileSize, getLineCount, safeLinkUrl } from '$lib/utils';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { settings } from '$lib/stores';
 	import { getKnowledgeById } from '$lib/apis/knowledge';
-	import { getFileById, getFileContentById } from '$lib/apis/files';
+	import { getFileById, getFileContentById, getFileOfficePreviewById } from '$lib/apis/files';
 
 	import CodeBlock from '$lib/components/chat/Messages/CodeBlock.svelte';
 	import MarkdownDocument from '$lib/components/chat/FileNav/MarkdownDocument.svelte';
@@ -44,12 +40,9 @@
 	let isPptx = false;
 
 	let selectedTab = '';
-	let excelWorkbook: WorkBook | null = null;
-	let excelSheetNames: string[] = [];
-	let selectedSheet = '';
-	let excelHtml = '';
+	let excelMarkdown = '';
 	let excelError = false;
-	let rowCount = 0;
+	let excelTruncated = false;
 
 	// DOCX state
 	let docxData: ArrayBuffer | null = null;
@@ -121,11 +114,15 @@
 		item?.meta?.content_type === 'application/vnd.ms-excel' ||
 		item?.meta?.content_type ===
 			'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+		item?.meta?.content_type === 'application/vnd.ms-excel.sheet.macroEnabled.12' ||
+		item?.meta?.content_type === 'application/vnd.oasis.opendocument.spreadsheet' ||
 		item?.meta?.content_type === 'text/csv' ||
 		item?.meta?.content_type === 'application/csv' ||
 		(item?.name &&
 			(item.name.toLowerCase().endsWith('.xls') ||
 				item.name.toLowerCase().endsWith('.xlsx') ||
+				item.name.toLowerCase().endsWith('.xlsm') ||
+				item.name.toLowerCase().endsWith('.ods') ||
 				item.name.toLowerCase().endsWith('.csv')));
 
 	$: isDocx =
@@ -141,35 +138,15 @@
 	const loadExcelContent = async () => {
 		try {
 			excelError = false;
-			const [arrayBuffer, { readExcelWorkbook }] = await Promise.all([
-				getFileContentById(item.id),
-				import('$lib/utils/excelToTable')
-			]);
-			excelWorkbook = await readExcelWorkbook(arrayBuffer);
-			excelSheetNames = excelWorkbook.SheetNames;
-
-			if (excelSheetNames.length > 0) {
-				selectedSheet = excelSheetNames[0];
-				await renderExcelSheet();
-			}
+			excelTruncated = false;
+			const res = await getFileOfficePreviewById(localStorage.token, item.id);
+			excelMarkdown = res?.markdown ?? '';
+			excelTruncated = Boolean(res?.truncated);
 		} catch (error) {
 			console.error('Error loading Excel/CSV file:', error);
 			excelError = true;
 		}
 	};
-
-	const renderExcelSheet = async () => {
-		if (!excelWorkbook || !selectedSheet) return;
-		const { excelToTable } = await import('$lib/utils/excelToTable');
-		const worksheet = excelWorkbook.Sheets[selectedSheet];
-		const result = await excelToTable(worksheet);
-		excelHtml = DOMPurify.sanitize(result.html, { ADD_ATTR: ['target'] });
-		rowCount = result.rowCount;
-	};
-
-	$: if (selectedSheet && excelWorkbook) {
-		renderExcelSheet();
-	}
 
 	const loadDocxContent = async () => {
 		try {
@@ -200,6 +177,9 @@
 	const loadContent = async () => {
 		selectedTab = '';
 		expandedContent = false;
+		excelMarkdown = '';
+		excelError = false;
+		excelTruncated = false;
 		docxData = null;
 		fileContent = '';
 		if (item?.type === 'collection') {
@@ -269,7 +249,7 @@
 									? item.url
 									: `${WEBUI_API_BASE_URL}/files/${item?.id ?? item?.tempId}/content`
 								: item?.type === 'collection' && item?.id
-									? `/workspace/knowledge/${item.id}`
+									? null
 									: safeLinkUrl(item?.url)}
 							target="_blank"
 							rel="noreferrer"
@@ -322,15 +302,9 @@
 
 						{#if item?.file?.data?.content}
 							<div class="capitalize shrink-0">
-								{#if isExcel && rowCount > 0 && selectedTab === 'preview'}
-									{$i18n.t('{{COUNT}} Rows', {
-										COUNT: rowCount
-									})}
-								{:else}
-									{$i18n.t('{{COUNT}} extracted lines', {
-										COUNT: getLineCount(item?.file?.data?.content ?? '')
-									})}
-								{/if}
+								{$i18n.t('{{COUNT}} extracted lines', {
+									COUNT: getLineCount(item?.file?.data?.content ?? '')
+								})}
 							</div>
 
 							<div class="flex items-center gap-1 shrink-0">
@@ -491,17 +465,19 @@
 							<div class="text-red-500 text-sm p-4">
 								{$i18n.t('Failed to load Excel/CSV file. Please try downloading it instead.')}
 							</div>
-						{:else}
-							<div class="h-[60vh]">
-								<ExcelPreview
-									html={excelHtml}
-									sheetNames={excelSheetNames}
-									{selectedSheet}
-									onSheetChange={(sheet) => {
-										selectedSheet = sheet;
-									}}
-								/>
+						{:else if excelMarkdown.trim()}
+							{#if excelTruncated}
+								<div
+									class="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200"
+								>
+									{$i18n.t('echo.codex.office_preview_truncated')}
+								</div>
+							{/if}
+							<div class="max-h-[60vh] overflow-scroll scrollbar-hidden">
+								<MarkdownDocument content={excelMarkdown} id="excel-markdown-viewer" />
 							</div>
+						{:else}
+							<div class="text-gray-500 text-sm p-4">{$i18n.t('No content available')}</div>
 						{/if}
 					{:else if isCode && (item?.file?.data?.content || fileContent)}
 						<div class="max-h-[60vh] overflow-scroll scrollbar-hidden text-sm relative">

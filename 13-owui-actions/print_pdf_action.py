@@ -3,17 +3,17 @@
 """
 title: Print / PDF
 author: Wilfried BARNAVON
-version: 6.62.6.1
+version: 6.68.21.2
 description: Outil d'exportation du message courant vers un document PDF formaté pour l'impression.
 icon_url: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9ImN1cnJlbnRDb2xvciIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik0xNCAySDZhMiAyIDAgMCAwLTIgMnYxNmEyIDIgMCAwIDAgMiAyaDEyYTIgMiAwIDAgMCAyLTJWOHoiLz48cG9seWxpbmUgcG9pbnRzPSIxNCAyIDE0IDggMjAgOCIvPjxsaW5lIHgxPSIxMiIgeTE9IjEyIiB4Mj0iMTIiIHkyPSIxOCIvPjxwb2x5bGluZSBwb2ludHM9IjkgMTUgMTIgMTggMTUgMTUiLz48L3N2Zz4=
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.2: Ajout # noqa: E402 sur l'import echo_window_manager.
+# 6.68.21.1: Prise en compte des abonnés SSE EchoWindowManager pour autoriser echo:print_message sans __event_call__.
 # 6.62.6.1: Remplacement de call_execute + EchoUI.get_print_isolation_js par l'appel typé echo:print_message.
 # 6.37.0.1: Internationalisation echo_i18n des statuts, toasts et appel EchoUI.get_print_isolation_js.
 # 6.35.1.1: Masquage UI de Valves.priority via json_schema_extra={"hidden": True}.
-# 6.18.23.1: Ciblage exclusif du message courant (#message-{safe_msg_id}) sans repli global sur le fil de discussion.
-# 5.231.46.1: Remplacement de l'appel direct __event_call__ par events.call_execute (conformité UCTP, traçage EchoWM et double transport).
 
 import re
 import sys
@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 sys.path.append("/app/backend/echo_libs")
 from echo_events import EchoEvents
+from echo_window_manager import get_window_manager  # noqa: E402
 import echo_i18n
 
 logging.basicConfig(level=logging.INFO)
@@ -71,7 +72,8 @@ class Action:
         )
         events = EchoEvents(__event_emitter__, __event_call__, user_id=uid, chat_id=cid)
 
-        if not __event_call__:
+        has_ws = bool(uid and get_window_manager().has_user_subscribers(uid))
+        if not (__event_call__ or has_ws):
             await events.toast(
                 echo_i18n.t("echo.action.pdf.event_call_unavailable", lang),
                 "error",

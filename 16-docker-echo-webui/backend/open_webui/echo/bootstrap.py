@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Declarative Lifespan Bootstrap
 author: Wilfried BARNAVON
-version: 6.56.1.1
+version: 6.68.21.1
 description: Provisioning déclaratif au démarrage FastAPI remplaçant intégralement config-owui.sh.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Découplage total de sqlalchemy/open_webui.models/internal.db/config via echo_host_store (+ STATIC_DIR/upload_dir DIP et union pending_approval).  # noqa: E501
+# 6.68.20.1: Enregistrement DIP de HostRuntime (_register_echo_host_runtime) et passage explicite de app à register_echo_audio_routes(app).
 # 6.56.1.1: Synchronisation asynchrone non bloquante des tarifs models.dev et taux FX au démarrage (_sync_pricing_and_fx_background).
 # 6.55.9.1: Initialisation fail-safe de audit.db via ensure_audit_db() au démarrage.
 # 6.48.1.2: Court-circuit de _sync_vendor_assets_background() lorsque ECHO_ASSETS_MODE vaut local_only ou cdn_only.
-# 6.48.1.1: Lancement asynchrone non bloquant de echo_assets.sync_vendor_assets() en tâche de fond dans bootstrap_echo_runtime().
-# 6.38.0.1: Injection automatique de meta.i18n (6 langues) sur Tools et Functions depuis echo.owui.* de 14-owui-libs/locales/.
 
 from __future__ import annotations
 
@@ -29,7 +29,6 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
-from sqlalchemy import text
 
 from open_webui.echo.identity_bridge import (
     ensure_user_default_avatar,
@@ -43,16 +42,33 @@ from open_webui.echo.runtime import (
     load_echo_function_from_disk,
     load_echo_tool_from_disk,
 )
-from open_webui.internal.db import async_engine
-from open_webui.models.access_grants import AccessGrants
-from open_webui.models.auths import Auths
-from open_webui.models.config import Config
-from open_webui.models.functions import FunctionForm, FunctionMeta, Functions
-from open_webui.models.models import ModelMeta, ModelModel, ModelParams, Models
-from open_webui.models.tools import ToolForm, ToolMeta, Tools
-from open_webui.models.users import Users
 from open_webui.utils.auth import get_password_hash
 from open_webui.utils.tools import get_tool_specs
+
+ensure_echo_sys_path()
+from echo_host_store import (  # type: ignore  # noqa: E402
+    HostAccessGrants as AccessGrants,
+    HostAuths as Auths,
+    HostConfig as Config,
+    HostFunctionForm as FunctionForm,
+    HostFunctionMeta as FunctionMeta,
+    HostFunctions as Functions,
+    HostModelMeta as ModelMeta,
+    HostModelModel as ModelModel,
+    HostModelParams as ModelParams,
+    HostModels as Models,
+    HostRuntime,
+    HostToolForm as ToolForm,
+    HostToolMeta as ToolMeta,
+    HostTools as Tools,
+    HostUsers as Users,
+    ensure_chat_message_data_column,
+    ensure_file_table_indexes_and_purge_legacy_content,
+    is_sqlite_webui_db_available,
+    resolve_upload_dir,
+)
+
+STATIC_DIR = Path(os.getenv("STATIC_DIR", str(Path(__file__).resolve().parents[1] / "static"))).resolve()
 
 log = logging.getLogger(__name__)
 
@@ -342,8 +358,6 @@ async def _sync_master_model(
     meta_dict["actionIds"] = action_ids
 
     # Encodage Data-URI de l'avatar local si disponible
-    from open_webui.config import STATIC_DIR
-
     img_filename = entry.get("local_image_filename") or "logo-echo.png"
     img_candidates = [
         root / "echo-images" / img_filename,
@@ -451,21 +465,13 @@ _FILE_TABLE_INDEX_DDL = (
 
 async def _ensure_chat_message_schema() -> bool:
     """Garantit la présence de la colonne JSON `data` sur chat_message pour SQLite (#34689)."""
-    if async_engine.dialect.name != "sqlite":
+    if not is_sqlite_webui_db_available():
         return False
     try:
-        async with async_engine.begin() as conn:
-            has_table = await conn.scalar(
-                text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_message'")
-            )
-            if not has_table:
-                return False
-            rows = (await conn.execute(text("PRAGMA table_info(chat_message)"))).fetchall()
-            cols = {row[1] for row in rows}
-            if "data" not in cols:
-                await conn.execute(text("ALTER TABLE chat_message ADD COLUMN data JSON"))
-                log.info("[ECHO-BOOTSTRAP] Colonne chat_message.data ajoutée (SQLite).")
-                return True
+        added = await asyncio.to_thread(ensure_chat_message_data_column)
+        if added:
+            log.info("[ECHO-BOOTSTRAP] Colonne chat_message.data ajoutée (SQLite).")
+        return bool(added)
     except Exception as exc:
         log.warning("[ECHO-BOOTSTRAP] Vérification schéma chat_message ignorée: %s", exc)
     return False
@@ -474,51 +480,47 @@ async def _ensure_chat_message_schema() -> bool:
 async def _ensure_file_table_indexes_and_hygiene(run_hygiene: bool = True) -> dict[str, Any]:
     """Crée les index composites sur la table file et purge data.content en mode bypass RAG."""
     stats: dict[str, Any] = {"indexes_ok": False, "hygiene_applied": False, "rows_cleaned": 0}
-    try:
-        async with async_engine.begin() as conn:
-            for ddl in _FILE_TABLE_INDEX_DDL:
-                await conn.execute(text(ddl))
-        stats["indexes_ok"] = True
-    except Exception as exc:
-        log.warning("[ECHO-BOOTSTRAP] Création index table file ignorée: %s", exc)
-
-    if not run_hygiene or async_engine.dialect.name != "sqlite":
+    if not is_sqlite_webui_db_available():
         return stats
 
+    should_purge = False
+    if run_hygiene:
+        try:
+            already_done = bool(await Config.get(_FILE_HYGIENE_CONFIG_KEY))
+            bypass_rag = bool(await Config.get("rag.bypass_embedding_and_retrieval"))
+            should_purge = (not already_done) and bypass_rag
+        except Exception as exc:
+            log.warning("[ECHO-BOOTSTRAP] Lecture config hygiène file ignorée: %s", exc)
+
     try:
-        if await Config.get(_FILE_HYGIENE_CONFIG_KEY):
-            return stats
-        if not bool(await Config.get("rag.bypass_embedding_and_retrieval")):
-            return stats
-
-        async with async_engine.begin() as conn:
-            has_kf = await conn.scalar(
-                text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_file'")
-            )
-            sql = (
-                "UPDATE file SET data = json_remove(data, '$.content') "
-                "WHERE data IS NOT NULL AND json_valid(data) AND json_type(data, '$.content') IS NOT NULL"
-            )
-            if has_kf:
-                sql += " AND id NOT IN (SELECT file_id FROM knowledge_file WHERE file_id IS NOT NULL)"
-            res = await conn.execute(text(sql))
-            stats["rows_cleaned"] = int(res.rowcount or 0)
-
-        await Config.upsert({_FILE_HYGIENE_CONFIG_KEY: True})
-        stats["hygiene_applied"] = True
-        log.info(
-            "[ECHO-BOOTSTRAP] Hygiène file.data.content terminée (%d lignes nettoyées).",
-            stats["rows_cleaned"],
+        cleaned = await asyncio.to_thread(
+            ensure_file_table_indexes_and_purge_legacy_content,
+            _FILE_TABLE_INDEX_DDL,
+            should_purge,
         )
+        stats["indexes_ok"] = True
+        stats["rows_cleaned"] = int(cleaned or 0)
     except Exception as exc:
-        log.warning("[ECHO-BOOTSTRAP] Hygiène file.data.content ignorée: %s", exc)
+        log.warning("[ECHO-BOOTSTRAP] Maintenance index/hygiène table file ignorée: %s", exc)
+        return stats
+
+    if should_purge:
+        try:
+            await Config.upsert({_FILE_HYGIENE_CONFIG_KEY: True})
+            stats["hygiene_applied"] = True
+            log.info(
+                "[ECHO-BOOTSTRAP] Hygiène file.data.content terminée (%d lignes nettoyées).",
+                stats["rows_cleaned"],
+            )
+        except Exception as exc:
+            log.warning("[ECHO-BOOTSTRAP] Persistance flag hygiène file ignorée: %s", exc)
 
     return stats
 
 
 async def _run_echo_migrations() -> dict[str, Any]:
     """Exécute les migrations ponctuelles 14-owui-libs/migrations/ non encore enregistrées dans webui.db."""
-    if async_engine.dialect.name != "sqlite":
+    if not is_sqlite_webui_db_available():
         return {"skipped_env": True}
     try:
         from echo_migrations import APPLIED_MIGRATIONS_CONFIG_KEY, run_pending_migrations  # type: ignore
@@ -577,12 +579,7 @@ def _sync_branding_assets(
             "version": "",
         }
 
-    if static_dir is not None:
-        target_dir = Path(static_dir)
-    else:
-        from open_webui.config import STATIC_DIR
-
-        target_dir = Path(STATIC_DIR)
+    target_dir = Path(static_dir) if static_dir is not None else STATIC_DIR
     target_dir.mkdir(parents=True, exist_ok=True)
 
     from open_webui.echo.identity_bridge import GENDER_AVATAR_FILES
@@ -680,9 +677,70 @@ async def _sync_pricing_and_fx_background() -> None:
         log.warning("[ECHO-BOOTSTRAP] Sync pricing/FX ignorée : %s", exc)
 
 
+def _register_echo_host_runtime(app: FastAPI) -> None:
+    """Enregistre les callbacks runtime hôtes dans echo_host_store.HostRuntime (DIP)."""
+    from open_webui.socket.main import sio
+    from open_webui.tasks import get_response_streams_by_chat_id, has_active_tasks
+    from open_webui.utils.auth import create_token, decode_token, is_valid_token
+    from open_webui.utils.models import get_all_models
+
+    try:
+        from open_webui.socket.main import get_pending_socket_interaction_chat_ids as _host_pending
+    except ImportError:
+        _host_pending = None
+
+    try:
+        from open_webui.utils.automations import _resolve_model_defaults
+    except ImportError:
+        _resolve_model_defaults = None
+
+    async def _decode_and_validate(token: str, redis: Any = None) -> str | None:
+        decoded = decode_token(token)
+        if not decoded or not await is_valid_token(decoded, redis=redis):
+            return None
+        uid = decoded.get("id")
+        return str(uid) if uid else None
+
+    async def _emit_socket_event(event: str, data: Any, room: str | None = None, **kwargs: Any) -> None:
+        if room is not None:
+            await sio.emit(event, data, room=room, **kwargs)
+        else:
+            await sio.emit(event, data, **kwargs)
+
+    async def _get_pending_interaction_chat_ids(chat_ids: list[str]) -> set[str]:
+        result: set[str] = set()
+        if _host_pending is not None:
+            try:
+                result.update(_host_pending(chat_ids) or set())
+            except Exception:
+                pass
+        try:
+            from echo_window_manager import get_window_manager  # type: ignore
+
+            result.update(get_window_manager().get_pending_interaction_chat_ids(chat_ids))
+        except Exception:
+            pass
+        return result
+
+    HostRuntime.register(
+        app=app,
+        static_dir=STATIC_DIR,
+        upload_dir=resolve_upload_dir(),
+        decode_and_validate_token=_decode_and_validate,
+        create_token=create_token,
+        emit_socket_event=_emit_socket_event,
+        has_active_tasks=has_active_tasks,
+        get_response_streams_by_chat_id=get_response_streams_by_chat_id,
+        get_pending_socket_interaction_chat_ids=_get_pending_interaction_chat_ids,
+        get_all_models=get_all_models,
+        resolve_model_defaults=_resolve_model_defaults,
+    )
+
+
 async def bootstrap_echo_runtime(app: FastAPI) -> dict[str, Any]:
     """Point d'entrée unique exécuté dans le lifespan de FastAPI."""
     ensure_echo_sys_path()
+    _register_echo_host_runtime(app)
     _prepare_tmp_uploads_dir()
     try:
         from echo_audit import ensure_audit_db  # type: ignore
@@ -696,7 +754,7 @@ async def bootstrap_echo_runtime(app: FastAPI) -> dict[str, Any]:
     try:
         from echo_audio import register_echo_audio_routes  # type: ignore
 
-        register_echo_audio_routes()
+        register_echo_audio_routes(app)
     except Exception as exc:
         log.warning(
             "[ECHO-BOOTSTRAP] Montage routes audio /echo/v1 ignoré: %s",

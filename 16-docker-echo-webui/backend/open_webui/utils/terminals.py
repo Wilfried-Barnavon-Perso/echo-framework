@@ -1,7 +1,6 @@
 """Shared routing helpers for admin-configured terminal servers."""
 
 import asyncio
-import hashlib
 import logging
 import ntpath
 import posixpath
@@ -10,13 +9,6 @@ from urllib.parse import quote
 
 from open_webui.env import AIOHTTP_CLIENT_TIMEOUT_TERMINAL, ENABLE_TOOL_SERVERS
 from open_webui.utils.chat_id import is_saved_chat_id
-from open_webui.utils.skill_files import (
-    SKILL_CONTENT_MAX_CHARS,
-    bounded_skill_manifest,
-    format_skill_content,
-    skill_content_page,
-    skill_overview,
-)
 
 TERMINAL_CONTEXT_HEADER = 'X-Terminal-Context-Id'
 TERMINAL_CONTEXT_DEFAULT = 'default'
@@ -137,11 +129,11 @@ async def resolve_terminal_connection(request, user, metadata):
         return None
     from open_webui.utils.tether import get_terminal_connections
     from open_webui.models.groups import Groups
-    from open_webui.models.users import UserModel
+    from open_webui.models.users import ensure_user_model
     from open_webui.utils.access_control import has_connection_access
     from open_webui.utils.tools import build_tool_server_headers
 
-    user_model = user if isinstance(user, UserModel) else UserModel(**user)
+    user_model = ensure_user_model(user)
     connections = await get_terminal_connections(user_model)
     connection = next((item for item in connections if item.get('id') == terminal_id), None)
 
@@ -450,94 +442,3 @@ def add_terminal_agents_md(messages: list[dict], agents_md: str) -> list[dict]:
         if message.get('role') == 'user':
             return [*messages[:index], {'role': 'user', 'content': agents_md}, *messages[index:]]
     return messages
-
-
-async def load_terminal_skill(
-    request,
-    user,
-    metadata: dict,
-    skill_name: str,
-    extra_params: dict | None = None,
-    *,
-    refresh: bool = True,
-) -> dict | None:
-    """Load the full source internally and pin/check its fingerprint before shaping model output."""
-    skill = await get_terminal_json(
-        request, user, metadata, f'/skills/read?name={quote(skill_name, safe="")}', extra_params
-    )
-
-    if not isinstance(skill, dict) or not isinstance(skill.get('content'), str):
-        return None
-
-    context = metadata.get('chat_context') or {}
-    metadata['chat_context'] = context
-    fingerprints = context.setdefault('terminal_skill_fingerprints', {}).setdefault(metadata['terminal_id'], {})
-    skill_id = f'terminal:{quote(skill_name, safe="")}'
-    fingerprint = hashlib.sha256(skill['content'].encode('utf-8')).hexdigest()
-    previous = fingerprints.get(skill_id)
-    if not refresh and previous is not None and previous != fingerprint:
-        raise ValueError('Skill changed while reading. Call view_skill again and restart reading.')
-    fingerprints[skill_id] = fingerprint
-    return skill
-
-
-async def get_terminal_skill(
-    request,
-    user,
-    metadata: dict,
-    skill_name: str,
-    extra_params: dict | None = None,
-    *,
-    offset: int = 0,
-    max_chars: int = SKILL_CONTENT_MAX_CHARS,
-    refresh: bool = True,
-    overview: bool = False,
-    tools_enabled: bool = True,
-) -> dict | None:
-    skill = await load_terminal_skill(request, user, metadata, skill_name, extra_params, refresh=refresh)
-    if skill is None:
-        return None
-
-    location = skill.get('location') or skill.get('path') or ''
-    directory = location.rsplit('/', 1)[0] if '/' in location else location
-    resources = skill.get('resources') if isinstance(skill.get('resources'), list) else []
-    return {
-        'name': skill.get('name'),
-        'description': skill.get('description'),
-        'directory': directory,
-        **(
-            await skill_overview(skill['content'], resources, 'resources', tools_enabled)
-            if overview
-            else {
-                **await skill_content_page(skill['content'], offset, max_chars),
-                **bounded_skill_manifest(resources, 'resources'),
-            }
-        ),
-    }
-
-
-def format_terminal_skill_context(skill: dict, skill_id: str, tools_enabled: bool) -> str:
-    resources = skill.get('resources') if isinstance(skill.get('resources'), list) else []
-    parts = [f'<skill name="{skill.get("name") or ""}">', format_skill_content(skill, skill_id, tools_enabled)]
-    if skill.get('directory'):
-        parts.append(f'<directory>{skill["directory"]}</directory>')
-    if resources:
-        parts.append('<resources>')
-        parts.extend(f'<file>{resource}</file>' for resource in resources)
-        parts.append('</resources>')
-    if skill.get('notice'):
-        parts.append(skill['notice'])
-    parts.append('</skill>')
-    return '\n'.join(parts)
-
-
-def format_terminal_skill_manifest_entry(skill: dict) -> str:
-    location = skill.get('location') or skill.get('path') or ''
-    location_tag = f'<location>{location}</location>\n' if location else ''
-    return (
-        f'<skill>\n<id>{skill["id"]}</id>\n<name>{skill["name"]}</name>\n'
-        f'<description>{skill.get("description") or ""}</description>\n'
-        f'<source>terminal</source>\n'
-        f'{location_tag}'
-        f'</skill>\n'
-    )

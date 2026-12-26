@@ -1,3 +1,4 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 6.68.22.1 -->
 <script lang="ts">
 	export let className = 'w-4 h-4';
 	export let strokeWidth = '1.5';

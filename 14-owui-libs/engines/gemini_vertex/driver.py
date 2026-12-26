@@ -4,11 +4,12 @@
 """
 title: ECHO Gemini Vertex AI Driver
 author: Wilfried BARNAVON
-version: 6.66.0.2
+version: 6.68.27.1
 description: Adaptateur Google Vertex AI v1 (OAuth2 PKCE/SSH multi-instances, en-tête tier, usage_ledger).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.27.1: Résolution eff_cred_root via options['_cred_users_root'] pour maybe_strip_gemini_thinking.
 # 6.66.0.2: Auto-détection/auto-dégradation thinking via helpers SSOT _gemini_shared et retrait _merge_gen_overrides local.
 # 6.66.0.1: Création initiale du moteur Gemini Vertex AI (OAuth2 PKCE/SSH).
 
@@ -142,7 +143,8 @@ class GeminiVertexEngine(BaseEngine):
                 ov["thinking"] = model_spec.thinking
             if ov:
                 target_spec = dataclasses.replace(target_spec, **ov)
-        target_spec = maybe_strip_gemini_thinking(target_spec, db=self._resolve_db(users_root), user_id=cred_uid, discovered_meta=cached)
+        eff_cred_root = (options or {}).get("_cred_users_root") if "_cred_users_root" in (options or {}) else users_root
+        target_spec = maybe_strip_gemini_thinking(target_spec, db=self._resolve_db(eff_cred_root), user_id=cred_uid, discovered_meta=cached)
         return super().resolve_effective_model_spec(
             user_id, target_spec, options, users_root=users_root,
             detected_is_authoritative=in_auth if detected_is_authoritative is None else detected_is_authoritative,

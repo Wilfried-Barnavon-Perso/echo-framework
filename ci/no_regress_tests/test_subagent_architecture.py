@@ -42,6 +42,7 @@ import echo_skills  # noqa: E402
 import echo_state_manager  # noqa: E402
 import echo_subagent_hub  # noqa: E402
 from _test_isolation import ModuleIsolationGuard  # noqa: E402
+from _test_stubs import ensure_open_webui_stubs as _shared_ensure_open_webui_stubs  # noqa: E402
 from echo_gemini_client import EchoGeminiClient, PromptBlockedError, describe_empty_llm_response  # noqa: E402
 from echo_state_manager import EchoStateManager  # noqa: E402
 from echo_subagent_hub import (  # noqa: E402
@@ -61,9 +62,6 @@ from echo_subagent_hub import (  # noqa: E402
     save_subagent_system_prompt,
     validate_or_create_sub_sid,
 )
-
-
-from _test_stubs import ensure_open_webui_stubs as _shared_ensure_open_webui_stubs  # noqa: E402
 
 
 def _ensure_open_webui_stubs() -> None:

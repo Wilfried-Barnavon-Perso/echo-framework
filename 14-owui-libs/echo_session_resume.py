@@ -3,11 +3,12 @@
 """
 title: ECHO Session Resume Engine
 author: Wilfried BARNAVON
-version: 6.51.3.1
+version: 6.68.20.1
 description: Logique pure de migration et distillation d'une conversation vers un nouveau chat (sans HUD JS).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.20.1: Découplage total de open_webui.models.chats via echo_host_store (HostChatForm, HostChats).
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.37.0.1: Internationalisation echo_i18n des erreurs ResumeSessionError dans resume_chat_in_new_session.
 # 6.18.23.1: Extraction de la logique de reprise hors de resume_in_new_chat_action.py pour exposition REST /echo/v1/chats/{chat_id}/resume.
@@ -38,7 +39,7 @@ from echo_prompts import USR_ACTION_RESUME_GLOBAL, USR_ACTION_RESUME_RECENT  # n
 from echo_session_clone import duplicate_session_rag, sync_resumed_session  # noqa: E402
 
 try:
-    from open_webui.models.chats import ChatForm, Chats
+    from echo_host_store import HostChatForm as ChatForm, HostChats as Chats
 except ImportError:
     Chats = None  # type: ignore
     ChatForm = None  # type: ignore

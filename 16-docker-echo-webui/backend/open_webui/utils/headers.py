@@ -232,16 +232,7 @@ async def get_headers_and_cookies(
 
 def get_microsoft_entra_id_access_token():
     """
-    Get Microsoft Entra ID access token using DefaultAzureCredential for Azure OpenAI.
-    Returns the token string or None if authentication fails.
+    Get Microsoft Entra ID access token (disabled in ECHO).
     """
-    from azure.identity import DefaultAzureCredential, get_bearer_token_provider
-
-    try:
-        token_provider = get_bearer_token_provider(
-            DefaultAzureCredential(), 'https://cognitiveservices.azure.com/.default'
-        )
-        return token_provider()
-    except Exception as e:
-        log.error(f'Error getting Microsoft Entra ID access token: {e}')
-        return None
+    log.warning('Azure Entra ID token provider is disabled in ECHO')
+    return None

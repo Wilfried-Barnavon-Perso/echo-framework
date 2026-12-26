@@ -28,6 +28,7 @@ for _p in (str(LIBS_DIR), str(PIPES_DIR)):
         sys.path.insert(0, _p)
 
 
+from _test_isolation import ModuleIsolationGuard  # noqa: E402
 import echo_constants  # noqa: E402
 import echo_db_schema  # noqa: E402
 import echo_gemini_client  # noqa: E402
@@ -37,6 +38,16 @@ from engines import get_engine_spec  # noqa: E402
 import engines.engine_db as engine_db  # noqa: E402
 from engines.gemini_codeassist import auth as ca_auth  # noqa: E402
 from engines.gemini_codeassist import quota as ca_quota  # noqa: E402
+
+_ISOLATION_GUARD = ModuleIsolationGuard()
+
+
+def setUpModule() -> None:
+    _ISOLATION_GUARD.snapshot()
+
+
+def tearDownModule() -> None:
+    _ISOLATION_GUARD.restore()
 
 
 class _FakeResponse:

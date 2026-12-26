@@ -3,6 +3,9 @@
   "base_tag": "v0.13.2",
   "base_commit": "b7a005e5a5c0c0d869f2aebf4b8f051c5fb37245",
   "extracted_at": "2026-11-08",
+  "fork_status": "frozen_hard_fork",
+  "frozen_at": "2026-12-26",
+  "frozen_reason": "ECHO v6 Scenario 2 Hard-Fork pruning preparing ECHO v7 Apache 2.0 sovereignty",
   "backported_commits": [
     "5f1d050ed",
     "87bdec44c",

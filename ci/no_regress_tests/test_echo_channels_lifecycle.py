@@ -956,9 +956,7 @@ def _load_lot3_modules(
     tool_perm_stub = types.ModuleType("open_webui.utils.tool_permissions")
     tool_perm_stub.DEFAULT_TOOL_PERMISSIONS_AUTO_PROMPT = ""
     tool_perm_stub.get_tool_permissions_auto_config = lambda *a, **kw: {}
-    tool_search_stub = types.ModuleType("open_webui.utils.tool_search")
-    tool_search_stub.DEFAULT_TOOL_SEARCH_DECISIONS_PROMPT = ""
-    tool_search_stub.validate_decisions_config = lambda *a, **kw: None
+    tool_perm_stub.validate_decisions_config = lambda *a, **kw: None
 
     echo_pkg = types.ModuleType("open_webui.echo")
     echo_pkg.__path__ = [str(BACKEND_DIR / "open_webui" / "echo")]
@@ -1001,7 +999,6 @@ def _load_lot3_modules(
             "open_webui.utils.misc": misc_stub,
             "open_webui.utils.models": models_util_stub,
             "open_webui.utils.tool_permissions": tool_perm_stub,
-            "open_webui.utils.tool_search": tool_search_stub,
             "open_webui.echo": echo_pkg,
             "open_webui.echo.routers": echo_routers_pkg,
             "open_webui.echo.runtime": runtime_stub,

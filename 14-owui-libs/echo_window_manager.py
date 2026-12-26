@@ -4,20 +4,21 @@
 """
 title: ECHO Window Manager
 author: Wilfried BARNAVON
-version: 6.62.6.1
+version: 6.68.27.1
 description: Gestionnaire de fenêtres et d'exécutions JS agnostique, multi-chats et multi-navigateurs.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.27.1: Garde isolation broadcast(), gauge_override, fusion SSOT et max_context_size dans get_chat_snapshot().
+# 6.68.24.1: Préservation de l'état active (HostRuntime.has_active_tasks) lors des notifications echo_chat_pending_approval.
+# 6.68.21.1: Interactions utilisateur souveraines (toast, chat_tasks, pending_approval, interaction_request/response, replay).
 # 6.62.6.1: Suppression du code mort UCTP/JS (register_exec, _broadcast_execute, emit_js, call_js, rpc_result, _pending_calls, _recent_execs).
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
-# 6.49.4.1: Alignement de la docstring set_sandbox_stream_offsets sur manage_sandbox(action='listen').
-# 6.43.15.1: Ajout de broadcast_remote_permissions (echo_remote_permissions) pour synchroniser en temps réel la matrice de droits SSH/SFTP.
-# 6.43.14.1: Bascule des appels coding-worker sur get_internal_http_client() et remontée top-level de get_model_identity.
 
 import asyncio
 import base64
 from contextlib import closing
+from dataclasses import dataclass
 import hashlib
 import hmac
 import json
@@ -25,20 +26,41 @@ import os
 import secrets
 import sqlite3
 import time
-from typing import Any, Dict, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, Optional, Set, Tuple
 
-from echo_constants import ECHO_BASE_DATA_DIR, ECHO_USERS_ROOT, get_model_identity
+from echo_constants import (
+    ECHO_BASE_DATA_DIR,
+    ECHO_MAX_CONTEXT_SIZE,
+    ECHO_USERS_ROOT,
+    get_model_identity,
+)
 try:
     from echo_constants import ECHO_CODING_WORKER_BASE_URL, ECHO_CODING_WORKER_URL
 except ImportError:
     ECHO_CODING_WORKER_URL = "http://echo-coding-worker:5000/execute"
     ECHO_CODING_WORKER_BASE_URL = "http://echo-coding-worker:5000"
+from echo_host_store import HostRuntime
 from echo_http import get_internal_http_client
 from echo_paths import sanitize_echo_id
 from echo_state_manager import EchoStateManager
 
 _OWUI_DB_PATH = os.path.join(ECHO_BASE_DATA_DIR, "webui.db")
 _EMAIL_TO_UID_CACHE: Dict[str, str] = {}
+_RESUMABLE_INTERACTION_TYPES = frozenset({"confirmation", "input", "request:user_input"})
+
+
+@dataclass
+class _PendingInteraction:
+    interaction_id: str
+    user_id: str
+    chat_id: str
+    message_id: str
+    interaction_type: str
+    data: Dict[str, Any]
+    deadline_mono: float
+    timeout_ms: int
+    future: asyncio.Future
+    resumable: bool
 
 
 def extract_closure_context(fn: Any) -> Dict[str, str]:
@@ -132,6 +154,7 @@ class EchoWindowManager:
         self._sandbox_run_owners: Dict[str, str] = {}
         self._sandbox_stream_offsets: Dict[str, Tuple[int, int]] = {}
         self._revoked_app_runs: Set[str] = set()
+        self._pending_interactions: Dict[str, _PendingInteraction] = {}
         raw_secret = (
             os.environ.get("WEBUI_SECRET_KEY")
             or os.environ.get("ECHO_VAULT_ENCRYPTION_KEY")
@@ -252,6 +275,209 @@ class EchoWindowManager:
                 return True
         return False
 
+    def has_user_subscribers(self, user_id: str) -> bool:
+        """Indique si l'utilisateur dispose d'au moins un abonné SSE actif (sans fallback global)."""
+        uid = str(user_id or "").strip()
+        if not uid:
+            return False
+        subs = self._subscribers.get(uid)
+        return bool(subs)
+
+    def get_pending_interaction_chat_ids(self, chat_ids: Optional[Iterable[str]] = None) -> Set[str]:
+        """Retourne l'ensemble des chat_id ayant une interaction utilisateur résumable en attente."""
+        filter_set: Optional[Set[str]] = None
+        if chat_ids is not None:
+            filter_set = {str(cid) for cid in chat_ids if cid}
+            if not filter_set:
+                return set()
+        pending: Set[str] = set()
+        for entry in list(self._pending_interactions.values()):
+            if not entry.resumable or entry.future.done():
+                continue
+            cid = str(entry.chat_id or "")
+            if not cid:
+                continue
+            if filter_set is None or cid in filter_set:
+                pending.add(cid)
+        return pending
+
+    @staticmethod
+    def _is_saved_cid(chat_id: str) -> bool:
+        cid = str(chat_id or "")
+        return bool(cid) and not cid.startswith(("temporary:", "local:", "channel:"))
+
+    async def send_toast(
+        self,
+        user_id: str,
+        content: str,
+        level: str = "info",
+        title: str = "ECHO",
+        chat_id: str = "",
+    ) -> int:
+        """Diffuse une notification toast native typée sur le bus WM (strictement privée)."""
+        event = {
+            "type": "echo_toast",
+            "chat_id": chat_id or "",
+            "level": level or "info",
+            "title": title or "ECHO",
+            "content": content or "",
+        }
+        return await self.send_to_user(user_id, event)
+
+    async def broadcast_chat_tasks(
+        self,
+        user_id: str,
+        chat_id: str,
+        tasks: Any,
+    ) -> int:
+        """Diffuse la checklist de tâches d'un chat aux abonnés concernés."""
+        event = {
+            "type": "echo_chat_tasks",
+            "chat_id": chat_id or "",
+            "tasks": list(tasks) if isinstance(tasks, (list, tuple)) else [],
+        }
+        if chat_id:
+            return await self.broadcast_to_chat(user_id, chat_id, event)
+        return await self.send_to_user(user_id, event)
+
+    async def _notify_pending_approval_change(self, user_id: str, chat_id: str) -> None:
+        """Notifie le changement d'état d'approbation en attente pour un chat persisté."""
+        if not self._is_saved_cid(chat_id):
+            return
+        has_pending = chat_id in self.get_pending_interaction_chat_ids([chat_id])
+        if not has_pending:
+            try:
+                socket_pending = await HostRuntime.get_pending_socket_interaction_chat_ids([chat_id])
+                has_pending = chat_id in socket_pending
+            except Exception:
+                pass
+        is_active = has_pending
+        if not is_active:
+            try:
+                app = HostRuntime.get_app()
+                redis = getattr(getattr(app, "state", None), "redis", None) if app is not None else None
+                is_active = bool(await HostRuntime.has_active_tasks(redis, chat_id))
+            except Exception:
+                is_active = False
+        event = {
+            "type": "echo_chat_pending_approval",
+            "chat_id": chat_id,
+            "pending_approval": has_pending,
+            "active": is_active,
+        }
+        await self.broadcast_to_chat(user_id, chat_id, event)
+
+    def replay_pending_interactions_for_client(self, user_id: str, client_id: str) -> int:
+        """Rejoue les interactions résumables en attente dans la queue SSE d'un client reconnecté."""
+        uid = str(user_id or "").strip()
+        if not uid:
+            return 0
+        sub_map = self._subscribers.get(uid)
+        if not sub_map or client_id not in sub_map:
+            return 0
+        q = sub_map[client_id]
+        now_mono = time.monotonic()
+        replayed = 0
+        for entry in list(self._pending_interactions.values()):
+            if entry.user_id != uid or not entry.resumable or entry.future.done():
+                continue
+            remaining_ms = max(1000, int((entry.deadline_mono - now_mono) * 1000))
+            payload_data = dict(entry.data)
+            payload_data["timeout_ms"] = remaining_ms
+            event = {
+                "type": "echo_interaction_request",
+                "interaction_id": entry.interaction_id,
+                "chat_id": entry.chat_id,
+                "message_id": entry.message_id,
+                "interaction_type": entry.interaction_type,
+                "data": payload_data,
+                "timeout_ms": remaining_ms,
+                "resumable": entry.resumable,
+                "replayed": True,
+            }
+            try:
+                if q.full():
+                    try:
+                        q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                q.put_nowait(event)
+                replayed += 1
+            except Exception:
+                pass
+        return replayed
+
+    async def request_user_interaction(
+        self,
+        user_id: str,
+        event_type: str,
+        data: Optional[Dict[str, Any]] = None,
+        chat_id: str = "",
+        message_id: str = "",
+        timeout_ms: int = 300000,
+    ) -> Any:
+        """Sollicite une interaction utilisateur typée via SSE + RPC interaction_response."""
+        uid = str(user_id or "").strip()
+        if not uid:
+            return {"error": "Missing user_id"}
+        loop = asyncio.get_running_loop()
+        clamped_ms = max(1000, min(int(timeout_ms or 300000), 600000))
+        interaction_id = secrets.token_hex(16)
+        payload_data = dict(data) if isinstance(data, dict) else {}
+        payload_data.setdefault("timeout_ms", clamped_ms)
+        resumable = event_type in _RESUMABLE_INTERACTION_TYPES
+        fut: asyncio.Future = loop.create_future()
+        entry = _PendingInteraction(
+            interaction_id=interaction_id,
+            user_id=uid,
+            chat_id=str(chat_id or ""),
+            message_id=str(message_id or ""),
+            interaction_type=str(event_type or ""),
+            data=payload_data,
+            deadline_mono=time.monotonic() + (clamped_ms / 1000.0),
+            timeout_ms=clamped_ms,
+            future=fut,
+            resumable=resumable,
+        )
+        self._pending_interactions[interaction_id] = entry
+        try:
+            if resumable and entry.chat_id:
+                await self._notify_pending_approval_change(uid, entry.chat_id)
+            req_event = {
+                "type": "echo_interaction_request",
+                "interaction_id": interaction_id,
+                "chat_id": entry.chat_id,
+                "message_id": entry.message_id,
+                "interaction_type": entry.interaction_type,
+                "data": payload_data,
+                "timeout_ms": clamped_ms,
+                "resumable": resumable,
+            }
+            await self.send_to_user(uid, req_event)
+            try:
+                return await asyncio.wait_for(fut, timeout=clamped_ms / 1000.0)
+            except asyncio.TimeoutError:
+                return {"error": "Interaction timeout"}
+        finally:
+            self._pending_interactions.pop(interaction_id, None)
+            try:
+                await self.send_to_user(
+                    uid,
+                    {
+                        "type": "echo_interaction_done",
+                        "interaction_id": interaction_id,
+                        "chat_id": entry.chat_id,
+                        "message_id": entry.message_id,
+                    },
+                )
+            except Exception:
+                pass
+            if resumable and entry.chat_id:
+                try:
+                    await self._notify_pending_approval_change(uid, entry.chat_id)
+                except Exception:
+                    pass
+
     def subscribe(self, user_id: str, client_id: str) -> asyncio.Queue:
         try:
             self._loop = asyncio.get_running_loop()
@@ -357,8 +583,11 @@ class EchoWindowManager:
         """Diffuse un événement SSE à tous les navigateurs connectés de l'utilisateur."""
         delivered = 0
         target_maps = []
-        if user_id and user_id in self._subscribers and self._subscribers[user_id]:
-            target_maps.append(self._subscribers[user_id])
+        clean_uid = str(user_id or "").strip()
+        if clean_uid:
+            sub_map = self._subscribers.get(clean_uid)
+            if sub_map:
+                target_maps.append(sub_map)
         else:
             target_maps.extend(self._subscribers.values())
 
@@ -1048,6 +1277,17 @@ class EchoWindowManager:
         action = payload.get("action") or ""
         chat_id = str(payload.get("chat_id") or "")
 
+        if action == "interaction_response":
+            iid = str(payload.get("interaction_id") or "").strip()
+            if not iid:
+                return {"status": "not_found", "interaction_id": iid}
+            pending = self._pending_interactions.get(iid)
+            if pending is None or pending.user_id != str(user_id or "").strip():
+                return {"status": "not_found", "interaction_id": iid}
+            if not pending.future.done():
+                pending.future.set_result(payload.get("result"))
+            return {"status": "ok", "interaction_id": iid}
+
         if action == "get_active_model":
             if not chat_id or chat_id == "_new" or chat_id.startswith("local:"):
                 return {"status": "ok", "chat_id": chat_id, "model_key": None}
@@ -1127,7 +1367,12 @@ class EchoWindowManager:
 
         return {"status": "ignored"}
 
-    def get_chat_snapshot(self, user_id: str, chat_id: str) -> Dict[str, Any]:
+    def get_chat_snapshot(
+        self,
+        user_id: str,
+        chat_id: str,
+        gauge_override: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """Retourne l'état complet (stats contexte et frames Canvas) pour un chat."""
         context_stats = {}
         try:
@@ -1142,22 +1387,20 @@ class EchoWindowManager:
                 prev_stats = sm.get_previous_context_stats()
                 last_model = sm.get_last_active_model()
 
-            gauge_snap = EchoUI.resolve_engine_gauge_snapshot_sync(
-                uid, chat_id, logical_model_key=last_model
-            )
+            if isinstance(gauge_override, dict):
+                gauge_snap = gauge_override
+            else:
+                gauge_snap = EchoUI.resolve_engine_gauge_snapshot_sync(
+                    uid, chat_id, logical_model_key=last_model
+                )
             if isinstance(gauge_snap, dict):
-                prev_engine_id = context_stats.get("engine_id")
-                for k, v in gauge_snap.items():
-                    if k == "max_tokens":
-                        if not context_stats.get("max_tokens") or (
-                            v and prev_engine_id != gauge_snap.get("engine_id")
-                        ):
-                            context_stats[k] = v
-                    elif k not in ("used_tokens", "input_tokens", "output_tokens", "cached_tokens", "thinking_tokens"):
-                        context_stats[k] = v
+                EchoUI.merge_gauge_snapshot_into_context_stats(context_stats, gauge_snap)
 
             if prev_stats is not None or context_stats:
-                context_stats["delta"] = EchoUI.calculate_context_delta(context_stats, prev_stats)
+                max_ctx = context_stats.get("max_tokens") or ECHO_MAX_CONTEXT_SIZE
+                context_stats["delta"] = EchoUI.calculate_context_delta(
+                    context_stats, prev_stats, max_context_size=max_ctx
+                )
         except Exception:
             pass
 

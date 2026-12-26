@@ -2210,17 +2210,6 @@ export const extractContentFromFile = async (file: File) => {
 		});
 	}
 
-	async function extractOdsText(file: File) {
-		const [arrayBuffer, XLSX] = await Promise.all([file.arrayBuffer(), import('xlsx')]);
-		const workbook = XLSX.read(arrayBuffer, { type: 'array' });
-
-		return workbook.SheetNames.map((name) =>
-			XLSX.utils.sheet_to_csv(workbook.Sheets[name], { FS: '\t' }).trim()
-		)
-			.filter(Boolean)
-			.join('\n\n');
-	}
-
 	async function extractOdfText(file: File) {
 		const [arrayBuffer, { default: JSZip }] = await Promise.all([
 			file.arrayBuffer(),
@@ -2324,16 +2313,12 @@ export const extractContentFromFile = async (file: File) => {
 		return await extractDocxText(file);
 	}
 
-	// OpenDocument spreadsheet check
-	if (type === 'application/vnd.oasis.opendocument.spreadsheet' || ext === '.ods') {
-		return await extractOdsText(file);
-	}
-
-	// OpenDocument text/presentation check
+	// OpenDocument text/presentation/spreadsheet check
 	if (
 		type === 'application/vnd.oasis.opendocument.text' ||
 		type === 'application/vnd.oasis.opendocument.presentation' ||
-		['.odt', '.odp'].includes(ext)
+		type === 'application/vnd.oasis.opendocument.spreadsheet' ||
+		['.odt', '.odp', '.ods'].includes(ext)
 	) {
 		return await extractOdfText(file);
 	}
@@ -2706,15 +2691,8 @@ export function commentLink(
 	const query = new URLSearchParams({ comment: comment.id });
 	let path = '/';
 	if (comment.resource_type === 'chat') path = `/c/${encodeURIComponent(comment.resource_id)}`;
-	if (comment.resource_type === 'note') path = `/notes/${encodeURIComponent(comment.resource_id)}`;
-	if (['model', 'skill', 'tool'].includes(comment.resource_type)) {
-		path = `/workspace/${comment.resource_type}s/edit`;
-		query.set('id', comment.resource_id);
-	}
 	if (comment.resource_type === 'prompt')
 		path = `/workspace/prompts/${encodeURIComponent(comment.resource_id)}`;
-	if (comment.resource_type === 'knowledge')
-		path = `/workspace/knowledge/${encodeURIComponent(comment.resource_id)}`;
 	if (comment.target_type === 'chat_message' && comment.target_id)
 		query.set('message', comment.target_id);
 	if (comment.target_type === 'note_page' && comment.target_id)

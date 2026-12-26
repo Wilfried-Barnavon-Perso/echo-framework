@@ -3,7 +3,7 @@
 	import { onMount, onDestroy, getContext } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import EchoTooltip from '$lib/components/echo/ui/EchoTooltip.svelte';
 	import { showTabs } from '$lib/stores';
 	import {
 		acquireCognitionStream,
@@ -75,7 +75,7 @@
 </script>
 
 {#if visible}
-	<Tooltip content={tooltipText}>
+	<EchoTooltip content={tooltipText}>
 		<button
 			type="button"
 			class="flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono font-medium rounded-lg border bg-gray-50 dark:bg-gray-850 hover:bg-gray-100 dark:hover:bg-gray-800 transition shadow-sm {runningCount > 0
@@ -113,5 +113,5 @@
 			<span class="font-semibold text-gray-800 dark:text-gray-200">{displayCount}</span>
 			<span class="hidden sm:inline font-sans text-gray-600 dark:text-gray-300">{$i18n.t('echo.cognition.title')}</span>
 		</button>
-	</Tooltip>
+	</EchoTooltip>
 {/if}

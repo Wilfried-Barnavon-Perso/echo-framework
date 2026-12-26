@@ -1,4 +1,4 @@
-<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 6.63.3.1 -->
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 6.68.27.1 -->
 <script lang="ts">
 	import { onDestroy, onMount, getContext } from 'svelte';
 	import type { Writable } from 'svelte/store';
@@ -31,17 +31,19 @@
 	import { chatId } from '$lib/stores';
 	import { copyToClipboard } from '$lib/utils';
 	import {
+		bumpEchoLlmCatalogVersion,
 		echoContextGauge,
+		echoEffectiveBindings,
 		echoLlmCatalog,
 		refreshEchoLlmCatalog
 	} from '$lib/stores/echo';
-	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
+	import EchoConfirmDialog from '$lib/components/echo/ui/EchoConfirmDialog.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
 
 	import EngineCard from './llm_auth/EngineCard.svelte';
 	import PantheonBindingsTable from './llm_auth/PantheonBindingsTable.svelte';
-	import UserSettingRow from './UserSettingRow.svelte';
-	import UserSettingSection from './UserSettingSection.svelte';
+	import EchoSettingRow from '$lib/components/echo/ui/EchoSettingRow.svelte';
+	import EchoSettingSection from '$lib/components/echo/ui/EchoSettingSection.svelte';
 
 	const i18n: Writable<i18nType> = getContext('i18n');
 
@@ -159,6 +161,9 @@
 			const next = await getLlmAuthStatus(getEchoToken(), refresh, cleanChatId);
 			statusData = next;
 			echoLlmCatalog.set(next);
+			if (next?.effective_bindings) {
+				echoEffectiveBindings.set(next.effective_bindings);
+			}
 
 			if (!bindingsDirty || forceSyncDraft) {
 				syncDrafts(next);
@@ -178,6 +183,8 @@
 				if (res) {
 					if (res.success) {
 						toast.success(res.message);
+						bumpEchoLlmCatalogVersion();
+						void refreshGaugeSnapshot();
 					} else {
 						toast.error(res.message);
 					}
@@ -249,6 +256,8 @@
 				credentialInputs = nextInputs;
 			}
 			await fetchStatus(false, true);
+			bumpEchoLlmCatalogVersion();
+			void refreshGaugeSnapshot();
 			toast.success($i18n.t('echo.llm_auth.credentials_saved'));
 		} catch (err) {
 			toast.error(`${err}`);
@@ -263,6 +272,8 @@
 		try {
 			await deleteEngineCredentials(getEchoToken(), engineId, fieldKey);
 			await fetchStatus(false, true);
+			bumpEchoLlmCatalogVersion();
+			void refreshGaugeSnapshot();
 			toast.success($i18n.t('echo.llm_auth.credentials_deleted'));
 		} catch (err) {
 			toast.error(`${err}`);
@@ -276,6 +287,8 @@
 		try {
 			const res = await createUserEngineInstance(getEchoToken(), baseEngineId);
 			await fetchStatus(false, true);
+			bumpEchoLlmCatalogVersion();
+			void refreshGaugeSnapshot();
 			toast.success($i18n.t('echo.llm_auth.instance_created', { engine: res.engine_id }));
 		} catch (err: any) {
 			toast.error(err?.message || `${err}`);
@@ -289,6 +302,8 @@
 		try {
 			await renameUserEngineInstance(getEchoToken(), engineId, displayName);
 			await fetchStatus(false, true);
+			bumpEchoLlmCatalogVersion();
+			void refreshGaugeSnapshot();
 			toast.success($i18n.t('echo.llm_auth.instance_renamed'));
 		} catch (err: any) {
 			toast.error(err?.message || `${err}`);
@@ -465,7 +480,7 @@
 			on:click={() => fetchStatus(true, false)}
 		>
 			{#if refreshing}
-				<Spinner className="size-3.5" />
+				<EchoSpinner className="size-3.5" />
 			{/if}
 			<span>{$i18n.t('Refresh')}</span>
 		</button>
@@ -474,7 +489,7 @@
 	<div class="min-h-0 w-full flex-1 overflow-y-auto pr-1.5 scrollbar-hover">
 		{#if loading && !statusData}
 			<div class="flex h-40 items-center justify-center">
-				<Spinner className="size-5" />
+				<EchoSpinner className="size-5" />
 			</div>
 		{:else if statusData}
 			{#if governanceMode === 'forced'}
@@ -485,7 +500,7 @@
 				</div>
 			{:else}
 				<!-- Bloc 1 : Connexions moteurs personnelles -->
-				<UserSettingSection first title={$i18n.t('echo.llm_auth.engines_section_title')}>
+				<EchoSettingSection first title={$i18n.t('echo.llm_auth.engines_section_title')}>
 					<div class="flex flex-col gap-3">
 						{#each engines as engine (engine.engine_id)}
 							<EngineCard
@@ -527,11 +542,11 @@
 							/>
 						{/each}
 					</div>
-				</UserSettingSection>
+				</EchoSettingSection>
 			{/if}
 
 			<!-- Bloc 2 : Préférences Panthéon -->
-			<UserSettingSection
+			<EchoSettingSection
 				first={governanceMode === 'forced'}
 				title={$i18n.t('echo.llm_auth.bindings_section_title')}
 			>
@@ -557,18 +572,18 @@
 								disabled={savingBindings}
 								on:click={handleSaveBindings}
 							>
-								{#if savingBindings}<Spinner className="size-3.5" />{/if}
+								{#if savingBindings}<EchoSpinner className="size-3.5" />{/if}
 								<span>{$i18n.t('echo.llm_auth.save_bindings_button')}</span>
 							</button>
 						</div>
 					{/if}
 				</div>
-			</UserSettingSection>
+			</EchoSettingSection>
 
 			<!-- Section 3 : Zone sensible -->
 			{#if governanceMode !== 'forced'}
-				<UserSettingSection title={$i18n.t('echo.llm_auth.danger_section_title')}>
-					<UserSettingRow
+				<EchoSettingSection title={$i18n.t('echo.llm_auth.danger_section_title')}>
+					<EchoSettingRow
 						label={$i18n.t('echo.llm_auth.reset_label')}
 						description={$i18n.t('echo.llm_auth.reset_description')}
 					>
@@ -580,17 +595,17 @@
 								showResetConfirm = true;
 							}}
 						>
-							{#if resetting}<Spinner className="size-3.5" />{/if}
+							{#if resetting}<EchoSpinner className="size-3.5" />{/if}
 							<span>{$i18n.t('echo.llm_auth.reset_button')}</span>
 						</button>
-					</UserSettingRow>
-				</UserSettingSection>
+					</EchoSettingRow>
+				</EchoSettingSection>
 			{/if}
 		{/if}
 	</div>
 </div>
 
-<ConfirmDialog
+<EchoConfirmDialog
 	bind:show={showResetConfirm}
 	title={$i18n.t('echo.llm_auth.reset_confirm_title')}
 	message={$i18n.t('echo.llm_auth.reset_confirm_message')}
@@ -598,7 +613,7 @@
 	on:confirm={handleResetAuth}
 />
 
-<ConfirmDialog
+<EchoConfirmDialog
 	bind:show={showDeleteInstanceConfirm}
 	title={$i18n.t('echo.llm_auth.delete_instance_confirm_title')}
 	message={$i18n.t('echo.llm_auth.delete_instance_confirm_message', {

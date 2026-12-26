@@ -253,7 +253,13 @@ def set_faster_whisper_model(model: str, auto_update: bool = False):
         raise HTTPException(503, 'Configure an external speech-to-text engine. Local Whisper is unavailable in slim.')
     whisper_model = None
     if model:
-        from faster_whisper import WhisperModel
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError as exc:
+            raise HTTPException(
+                503,
+                'Configure an external speech-to-text engine. Local Whisper is not installed in ECHO-UI.',
+            ) from exc
 
         faster_whisper_kwargs = {
             'model_size_or_path': model,
@@ -381,8 +387,14 @@ async def update_audio_config(request: Request, form_data: AudioConfigUpdateForm
 def load_speech_pipeline(request):
     if USE_SLIM:
         raise HTTPException(503, 'Configure an external text-to-speech engine. Local TTS is unavailable in slim.')
-    from datasets import load_dataset
-    from transformers import pipeline
+    try:
+        from datasets import load_dataset
+        from transformers import pipeline
+    except ImportError as exc:
+        raise HTTPException(
+            503,
+            'Configure an external text-to-speech engine. Local Transformers TTS is not installed in ECHO-UI.',
+        ) from exc
 
     if request.app.state.speech_synthesiser is None:
         request.app.state.speech_synthesiser = pipeline('text-to-speech', 'microsoft/speecht5_tts')
@@ -693,8 +705,14 @@ async def _tts_transformers(request, payload, file_path, file_body_path, user):
     """Generate speech via the local HuggingFace SpeechT5 pipeline (thread-offloaded)."""
     if USE_SLIM:
         raise HTTPException(503, 'Configure an external text-to-speech engine. Local TTS is unavailable in slim.')
+    try:
+        import torch  # noqa: F401
+    except ImportError as exc:
+        raise HTTPException(
+            503,
+            'Configure an external text-to-speech engine. Local PyTorch TTS is not installed in ECHO-UI.',
+        ) from exc
     import soundfile as sf
-    import torch
 
     await asyncio.to_thread(load_speech_pipeline, request)
 

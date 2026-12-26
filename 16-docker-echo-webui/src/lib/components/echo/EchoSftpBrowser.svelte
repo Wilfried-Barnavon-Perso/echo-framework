@@ -4,7 +4,7 @@
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
-	import Spinner from '$lib/components/common/Spinner.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
 	import {
 		deleteEchoSftp,
 		downloadEchoSftpToCodex,
@@ -1005,7 +1005,7 @@
 			>
 				{#if uploadTreeLoading}
 					<div class="flex items-center justify-center py-4">
-						<Spinner className="w-4 h-4 text-amber-500" />
+						<EchoSpinner className="w-4 h-4 text-amber-500" />
 					</div>
 				{:else if uploadTreeEntries.length === 0}
 					<div class="p-2 text-center text-[11px] text-gray-400">
@@ -1088,7 +1088,7 @@
 	<div class="flex-1 min-h-0 overflow-y-auto">
 		{#if loading}
 			<div class="flex items-center justify-center h-32">
-				<Spinner className="w-5 h-5 text-amber-500" />
+				<EchoSpinner className="w-5 h-5 text-amber-500" />
 			</div>
 		{:else if errorMsg}
 			<div class="p-3 text-xs text-red-600 dark:text-red-400 space-y-2">

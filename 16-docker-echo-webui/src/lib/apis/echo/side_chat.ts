@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 6.68.22.1
 import { get } from 'svelte/store';
 import i18n from '$lib/i18n';
 import {
@@ -6,7 +9,7 @@ import {
 	extractEchoErrorMessage,
 	getEchoAcceptLanguage
 } from '$lib/apis/echo';
-import type { OutputItem } from '$lib/components/chat/Messages/structuredOutput';
+import type { OutputItem } from '$lib/utils/echo/structuredOutput';
 
 export type SideChatMeta = {
 	side_id: string;

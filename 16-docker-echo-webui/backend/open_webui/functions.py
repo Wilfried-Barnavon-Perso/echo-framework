@@ -22,7 +22,7 @@ from open_webui.constants import ERROR_MESSAGES
 from open_webui.env import BYPASS_MODEL_ACCESS_CONTROL, ENABLE_FUNCTIONS, GLOBAL_LOG_LEVEL
 from open_webui.models.functions import Functions
 from open_webui.models.models import Models
-from open_webui.models.users import UserModel
+from open_webui.models.users import UserModel, ensure_user_model
 from open_webui.socket.main import (
     get_event_call,
     get_event_emitter,
@@ -267,7 +267,7 @@ async def generate_function_chat_completion(request, form_data, user, models: di
 
         if not BYPASS_MODEL_ACCESS_CONTROL:
             bypass = isinstance(user, UserModel) and user.role == 'admin' and BYPASS_ADMIN_ACCESS_CONTROL
-            await check_model_access(user if isinstance(user, UserModel) else UserModel(**user), model_info, bypass)
+            await check_model_access(ensure_user_model(user), model_info, bypass)
 
         params = model_info.params.model_dump()
 

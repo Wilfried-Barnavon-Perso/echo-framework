@@ -1813,7 +1813,7 @@ export interface ModelConfig {
 }
 
 export interface ModelMeta {
-	voice_avatar?: import('$lib/utils/voice-avatar').VoiceAvatarConfig | null;
+	voice_avatar?: Record<string, unknown> | null;
 	voice?: { voice?: string };
 	toolIds: never[];
 	description?: string;

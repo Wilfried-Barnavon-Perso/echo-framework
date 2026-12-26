@@ -3,7 +3,7 @@
 	import { getContext } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
-	import Icon from '$lib/components/chat/FileNav/Icon.svelte';
+	import EchoIcon from '$lib/components/echo/ui/EchoIcon.svelte';
 	import EchoDesktopModeSelector from './EchoDesktopModeSelector.svelte';
 	import EchoDesktopClipboardToggle from './EchoDesktopClipboardToggle.svelte';
 	import {
@@ -146,7 +146,7 @@
 			on:click={() => onToggleAudio?.()}
 			class="relative inline-flex h-6 w-6 items-center justify-center rounded-md border border-gray-200 dark:border-gray-700 bg-white/80 dark:bg-gray-800/80 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed"
 		>
-			<Icon name="speaker" size={13} />
+			<EchoIcon name="speaker" size={13} />
 			{#if !audioEnabled}
 				<span class="pointer-events-none absolute h-px w-3.5 -rotate-45 bg-current"></span>
 			{/if}
@@ -160,7 +160,7 @@
 			on:click={() => onRefresh?.()}
 			class="relative inline-flex h-6 w-6 items-center justify-center rounded-md border border-gray-200 dark:border-gray-700 bg-white/80 dark:bg-gray-800/80 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed"
 		>
-			<Icon name="refresh" size={13} />
+			<EchoIcon name="refresh" size={13} />
 		</button>
 
 		<EchoDesktopClipboardToggle

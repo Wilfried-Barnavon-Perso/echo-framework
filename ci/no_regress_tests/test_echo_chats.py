@@ -238,6 +238,23 @@ def _build_fake_owui_deps(
         async def __aexit__(self, exc_type, exc, tb) -> bool:
             return False
 
+    def _project_chat(row: Dict[str, Any]) -> Dict[str, Any]:
+        meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+        return {
+            "id": str(row.get("id")),
+            "user_id": row.get("user_id"),
+            "title": row.get("title") or "",
+            "folder_id": row.get("folder_id"),
+            "archived": bool(row.get("archived")),
+            "pinned": bool(row.get("pinned")),
+            "meta": meta,
+            "current_message_id": row.get("current_message_id"),
+            "created_at": row.get("created_at"),
+            "updated_at": row.get("updated_at"),
+            "last_read_at": row.get("last_read_at"),
+            "timer_at": row.get("timer_at"),
+        }
+
     class _FakeChats:
         @staticmethod
         async def get_chats_by_user_id_and_search_text(
@@ -248,6 +265,47 @@ def _build_fake_owui_deps(
             limit: int = 60,
         ):
             return [SimpleNamespace(id=cid) for cid in search_list[skip: skip + limit]]
+
+        @staticmethod
+        async def list_projected_chats_by_ids(user_id: str, chat_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+            wanted = {str(cid) for cid in (chat_ids or [])}
+            return {
+                str(r.get("id")): _project_chat(r)
+                for r in tables["Chat"]
+                if r.get("user_id") == user_id and str(r.get("id")) in wanted
+            }
+
+        @staticmethod
+        async def list_projected_user_chats(
+            user_id: str,
+            *,
+            include_archived: bool = False,
+            folder_id: Optional[str] = None,
+            exclude_chat_id: Optional[str] = None,
+            updated_at_min: Optional[int] = None,
+            updated_at_max: Optional[int] = None,
+        ) -> List[Dict[str, Any]]:
+            rows = []
+            for r in tables["Chat"]:
+                if r.get("user_id") != user_id:
+                    continue
+                meta = r.get("meta") if isinstance(r.get("meta"), dict) else {}
+                if meta.get("internal") is True:
+                    continue
+                if not include_archived and r.get("archived"):
+                    continue
+                if folder_id is not None and r.get("folder_id") != folder_id:
+                    continue
+                if exclude_chat_id and str(r.get("id")) == str(exclude_chat_id):
+                    continue
+                upd = r.get("updated_at") or 0
+                if updated_at_min is not None and upd < updated_at_min:
+                    continue
+                if updated_at_max is not None and upd > updated_at_max:
+                    continue
+                rows.append(_project_chat(r))
+            rows.sort(key=lambda item: (-(item.get("updated_at") or 0), str(item.get("id") or "")))
+            return rows
 
         @staticmethod
         async def get_chat_search_snippets(chat_ids: List[str], user_id: str, query: str) -> Dict[str, str]:
@@ -267,6 +325,46 @@ def _build_fake_owui_deps(
         async def get_chat_ids_with_pending_approval(cids: List[str]) -> List[str]:
             return [cid for cid in cids if cid in pending_set]
 
+        @staticmethod
+        async def get_unfinished_assistant_chat_ids(chat_ids: List[str]) -> set[str]:
+            wanted = {str(cid) for cid in (chat_ids or [])}
+            return {
+                str(r.get("chat_id"))
+                for r in tables["ChatMessage"]
+                if str(r.get("chat_id")) in wanted and r.get("role") == "assistant" and r.get("done") is False
+            }
+
+        @staticmethod
+        async def get_leaf_states_by_ids(composite_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+            wanted = {str(mid) for mid in (composite_ids or [])}
+            out: Dict[str, Dict[str, Any]] = {}
+            for r in tables["ChatMessage"]:
+                mid = str(r.get("id"))
+                if mid in wanted:
+                    out[mid] = {
+                        "id": mid,
+                        "chat_id": r.get("chat_id"),
+                        "role": r.get("role"),
+                        "done": bool(r.get("done")) if r.get("done") is not None else True,
+                        "error": r.get("error"),
+                    }
+            return out
+
+    class _FakeAutomations:
+        @staticmethod
+        async def get_active_runs_by_chat_ids(chat_ids: List[str]) -> Dict[str, str]:
+            wanted = {str(cid) for cid in (chat_ids or [])}
+            out: Dict[str, str] = {}
+            for r in tables["AutomationRun"]:
+                cid = r.get("chat_id")
+                st = r.get("status")
+                if not cid or str(cid) not in wanted or st not in ("running", "queued"):
+                    continue
+                scid = str(cid)
+                if st == "running" or scid not in out:
+                    out[scid] = str(st)
+            return out
+
     class _FakeFolders:
         @staticmethod
         async def get_folders_by_user_id(user_id: str):
@@ -283,6 +381,7 @@ def _build_fake_owui_deps(
         "select": lambda *cols: _FakeSelectStmt(*cols),
         "text": lambda s: s,
         "get_async_db_context": lambda: _FakeDbCtx(),
+        "Automations": _FakeAutomations,
         "AutomationRun": _FakeAutomationRun,
         "ChatMessage": _FakeChatMessage,
         "ChatMessages": _FakeChatMessages,

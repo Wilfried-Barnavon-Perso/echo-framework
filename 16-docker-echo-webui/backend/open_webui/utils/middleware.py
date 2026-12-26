@@ -43,6 +43,7 @@ from open_webui.env import (
     ENABLE_RESPONSES_API_STATEFUL,
     ENABLE_TOOL_SERVERS,
     GLOBAL_LOG_LEVEL,
+    RAG_SOURCE_METADATA_KEYS,
     RAG_SYSTEM_CONTEXT,
 )
 from open_webui.events import EVENTS, publish_event
@@ -52,7 +53,6 @@ from open_webui.models.config import Config
 from open_webui.models.folders import Folders
 from open_webui.models.models import Models
 from open_webui.models.users import UserModel, Users
-from open_webui.retrieval.utils import filter_source_metadata, get_sources_from_items
 from open_webui.routers.images import (
     CreateImageForm,
     EditImageForm,
@@ -63,10 +63,6 @@ from open_webui.routers.pipelines import (
     get_sorted_filters,
     process_pipeline_inlet_filter,
     process_pipeline_outlet_filter,
-)
-from open_webui.routers.retrieval import (
-    SearchForm,
-    process_web_search,
 )
 from open_webui.routers.tasks import (
     generate_chat_tags,
@@ -83,7 +79,6 @@ from open_webui.tasks import append_response_stream, clear_response_stream, save
 from open_webui.utils.access_control import has_permission
 from open_webui.utils.access_control.files import get_owner_accessible_folder_files
 from open_webui.utils.access_control.folders import has_folder_access
-from open_webui.utils.ask_user import stage_ask_user_tool_calls
 from open_webui.utils.audit import log_model_usage
 from open_webui.utils.auth import get_verified_user_by_id
 from open_webui.utils.chat import generate_chat_completion
@@ -161,7 +156,6 @@ from open_webui.utils.tool_calling import (
     split_tool_calls,
     tool_repetition_error,
 )
-from open_webui.utils.tool_search import apply_tool_search, resolve_tool_call, split_tool_call_batches
 from open_webui.utils.tools import (
     connect_mcp_server,
     get_attached_knowledge,
@@ -184,6 +178,18 @@ except Exception:
 
 logging.basicConfig(stream=sys.stdout, level=GLOBAL_LOG_LEVEL)
 log = logging.getLogger(__name__)
+
+
+def filter_source_metadata(metadata: dict) -> dict:
+    """Keep allowed metadata; expose uploaded-file pages as 1-based for the model."""
+    result = {key: metadata[key] for key in RAG_SOURCE_METADATA_KEYS if metadata.get(key) is not None}
+    if metadata.get('file_id') and not metadata.get('external'):
+        page = result.get('page')
+        if type(page) is float and page.is_integer():
+            page = int(page)
+        if type(page) is int and page >= 0:
+            result['page'] = page + 1
+    return result
 
 
 def _is_tool_result_error(value: Any) -> bool:
@@ -1313,11 +1319,7 @@ async def chat_web_search_handler(request: Request, form_data: dict, extra_param
     )
 
     try:
-        results = await process_web_search(
-            request,
-            SearchForm(queries=queries),
-            user=user,
-        )
+        results = None
 
         if results:
             files = form_data.get('files', [])
@@ -1766,27 +1768,7 @@ async def chat_completion_files_handler(
                 'rag.enable_hybrid_search',
                 'rag.full_context',
             )
-            # Directly await async get_sources_from_items (no thread needed - fully async now)
-            sources = await get_sources_from_items(
-                request=request,
-                items=files,
-                queries=queries,
-                embedding_function=lambda query, prefix: request.app.state.EMBEDDING_FUNCTION(
-                    query, prefix=prefix, user=user
-                ),
-                k=rag_config.get('rag.top_k'),
-                reranking_function=(
-                    (lambda query, documents: request.app.state.RERANKING_FUNCTION(query, documents, user=user))
-                    if request.app.state.RERANKING_FUNCTION
-                    else None
-                ),
-                k_reranker=rag_config.get('rag.top_k_reranker'),
-                r=rag_config.get('rag.relevance_threshold'),
-                hybrid_bm25_weight=rag_config.get('rag.hybrid_bm25_weight'),
-                hybrid_search=rag_config.get('rag.enable_hybrid_search'),
-                full_context=all_full_context or rag_config.get('rag.full_context'),
-                user=user,
-            )
+            sources = []
         except Exception as e:
             log.exception(e)
 
@@ -2692,10 +2674,6 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             metadata['tools'] = tools_dict
 
             if metadata.get('params', {}).get('function_calling') != 'legacy':
-                deferred = await apply_tool_search(
-                    form_data, metadata, tools_dict, inlet_filter_tools, extra_params=extra_params
-                )
-
                 settings = await Config.get_many(
                     'chat.tool_call_labels.enable',
                     'chat.tool_permissions.enable',
@@ -2721,8 +2699,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                 # If the function calling is native, then call the tools function calling handler
                 form_data['tools'] = [
                     {'type': 'function', 'function': tool.get('spec', {})}
-                    for name, tool in tools_dict.items()
-                    if name not in deferred
+                    for tool in tools_dict.values()
                 ]
                 if inlet_filter_tools:
                     form_data['tools'].extend(inlet_filter_tools)
@@ -5600,10 +5577,8 @@ async def streaming_chat_response_handler(response, ctx):
                     output_by_call_id = {
                         item.get('call_id'): item for item in output if item.get('type') == 'function_call'
                     }
-                    for tool_call in split_tool_call_batches(tool_calls.pop(0), metadata.get('tools', {})):
-                        error = tool_call.get('execution_error') or resolve_tool_call(
-                            tool_call, metadata.get('tools', {})
-                        )
+                    for tool_call in tool_calls.pop(0):
+                        error = tool_call.get('execution_error')
                         call_id = tool_call.get('id') or output_id('fc')
                         tool_call['id'] = call_id
                         function = tool_call.get('function', {})
@@ -5656,30 +5631,6 @@ async def streaming_chat_response_handler(response, ctx):
                             )
                         else:
                             response_tool_calls.append(tool_call)
-
-                    ask_user_staged, ask_user_error = stage_ask_user_tool_calls(response_tool_calls, output, output_id)
-                    if ask_user_error:
-                        response_tool_calls = [
-                            tool_call
-                            for tool_call in response_tool_calls
-                            if tool_call.get('function', {}).get('name') != 'ask_user'
-                        ]
-                    elif ask_user_staged and save_to_chat:
-                        if is_saved_chat_id(metadata.get('chat_id')) and metadata.get('message_id'):
-                            await pause_for_tool_approval(
-                                metadata['chat_id'],
-                                metadata['message_id'],
-                                full_output(),
-                                form_data,
-                                metadata,
-                            )
-                        await event_emitter({'type': 'chat:completion', 'data': {'output': full_output()}})
-                        return
-                    elif ask_user_staged:
-                        # Live questions await the socket callback, not the saved-chat resolver.
-                        for item in output:
-                            if item.get('name') == 'ask_user' and item.get('status') == 'pending':
-                                item['status'] = 'in_progress'
 
                     tool_approval_mode = metadata.get('params', {}).get('tool_approval_mode', 'full')
                     if (

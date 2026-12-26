@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Codex Router
 author: Wilfried BARNAVON
-version: 6.51.3.3
+version: 6.68.21.1
 description: Routeur FastAPI pour dépôts Codex et conteneurs de session (/echo/v1/codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Découplage de open_webui.models.chats vers echo_host_store (HostChats, is_channel_chat).
 # 6.51.3.3: Edition assistee Codex routee via engines.dispatch_tool_cascade.
 # 6.48.1.2: Marquage binaire forcé des fichiers OOXML (même vides) dans _read_files_entry_sync et résolution d'extension Office prioritaire dans preview_codex_office_file.  # noqa: E501
 # 6.48.1.1: Support MIME OOXML (SSOT CONVERTIBLE_OFFICE_EXTENSIONS) et endpoint GET /{chat_id}/office-preview via MarkItDown.  # noqa: E501
 # 6.45.1.1: Résolution du nom propre Files depuis session.db::echo_resources, filtrage des artefacts internes, tri chronologique décroissant, et nom propre dans /file et /download.  # noqa: E501
-# 6.40.1.1: Purge défensive clear_ui_tasks_if_plan lors de la suppression d'un plan dans DELETE /file.
 
 from __future__ import annotations
 
@@ -44,11 +44,11 @@ from pydantic import BaseModel
 from open_webui.echo.http_utils import resolve_authorized_chat_owner
 from open_webui.echo.runtime import ensure_echo_sys_path
 from open_webui.echo.storage import EchoStorageProvider
-from open_webui.models.chats import Chats, is_channel_chat
 from open_webui.utils.auth import get_verified_user
 
 ensure_echo_sys_path()
 try:
+    from echo_host_store import HostChats as Chats, is_channel_chat  # type: ignore
     from echo_codex_git import (  # type: ignore
         CodexDirectoryNotEmptyError,
         CodexPathConflictError,
@@ -104,6 +104,7 @@ except ImportError:
     local_libs = Path(__file__).resolve().parents[5] / "14-owui-libs"
     if local_libs.is_dir() and str(local_libs) not in sys.path:
         sys.path.insert(0, str(local_libs))
+    from echo_host_store import HostChats as Chats, is_channel_chat  # type: ignore
     from echo_codex_git import (  # type: ignore
         CodexDirectoryNotEmptyError,
         CodexPathConflictError,

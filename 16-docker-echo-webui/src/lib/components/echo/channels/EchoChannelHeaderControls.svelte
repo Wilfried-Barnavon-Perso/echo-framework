@@ -5,9 +5,9 @@
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
-	import ProfileImage from '$lib/components/chat/Messages/ProfileImage.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import EchoAvatar from '$lib/components/echo/ui/EchoAvatar.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
+	import EchoTooltip from '$lib/components/echo/ui/EchoTooltip.svelte';
 	import { getEchoToken } from '$lib/apis/echo';
 	import {
 		deleteEchoChannel,
@@ -293,7 +293,7 @@
 			class="hidden md:flex items-center gap-1 h-[1.875rem] px-2 rounded-xl border border-gray-200/80 dark:border-gray-700/80 bg-gray-100/70 dark:bg-gray-800/70 overflow-hidden max-w-[26rem]"
 		>
 			{#each activeOrPendingMembers as member (member.user_id)}
-				<Tooltip
+				<EchoTooltip
 					content={`${member.name}${member.role === 'master' ? ` (${$i18n.t('echo.channels.role_master')})` : ''}${
 						member.status === 'pending' ? ` · ${$i18n.t('echo.channels.status_pending')}` : ''
 					}${member.is_echo_active && member.echo_number ? ` · ${$i18n.t('echo.channels.echo_standby_badge', { num: member.echo_number })}` : ''}`}
@@ -305,7 +305,7 @@
 							? 'opacity-55 border border-dashed border-gray-300 dark:border-gray-600'
 							: 'bg-white/80 dark:bg-gray-900/70 border border-gray-200/70 dark:border-gray-700/70'}"
 					>
-						<ProfileImage
+						<EchoAvatar
 							src={member.profile_image_url || undefined}
 							className="size-4 !rounded-full shrink-0"
 						/>
@@ -323,7 +323,7 @@
 							</span>
 						{/if}
 					</div>
-				</Tooltip>
+				</EchoTooltip>
 			{/each}
 		</div>
 	{/if}
@@ -365,7 +365,7 @@
 					<div class="flex items-center gap-1.5">
 						<span class="font-semibold text-gray-900 dark:text-white">{$i18n.t('echo.channels.echo0_panel_title')}</span>
 						{#if savingEcho0}
-							<Spinner className="size-3.5" />
+							<EchoSpinner className="size-3.5" />
 						{/if}
 					</div>
 					<span class="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-gray-500">
@@ -430,7 +430,7 @@
 							<div class="mb-2.5 p-2 rounded-lg border border-indigo-500/30 bg-indigo-500/5 space-y-2">
 								{#if loadingInvitable}
 									<div class="flex items-center gap-1.5 text-[11px] text-gray-500 py-1">
-										<Spinner className="size-3.5" />
+										<EchoSpinner className="size-3.5" />
 										<span>{$i18n.t('echo.common.loading')}</span>
 									</div>
 								{:else if invitableUsers.length === 0}
@@ -469,7 +469,7 @@
 							{#each activeOrPendingMembers as member (member.user_id)}
 								<div class="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-gray-50/80 dark:bg-gray-850/80">
 									<div class="flex items-center gap-1.5 min-w-0">
-										<ProfileImage
+										<EchoAvatar
 											src={member.profile_image_url || undefined}
 											className="size-4 !rounded-full shrink-0"
 										/>
@@ -585,7 +585,7 @@
 			<span class="opacity-45" aria-hidden="true">·</span>
 			<span class="font-semibold"><span class="hidden md:inline">{$i18n.t('echo.channels.my_echo_prefix')}{' '}</span>#{partnerNum}</span>
 			{#if savingPartner}
-				<Spinner className="size-3" />
+				<EchoSpinner className="size-3" />
 			{/if}
 		</button>
 	{/if}

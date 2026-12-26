@@ -4,16 +4,16 @@
 """
 title: ECHO V6 Telemetry & Audit Admin Router
 author: Wilfried BARNAVON
-version: 6.63.3.1
+version: 6.68.21.1
 description: Routeur FastAPI d'administration observabilité et audit (/echo/v1/admin/telemetry).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Découplage de open_webui.models.config vers echo_host_store.HostConfig.
 # 6.63.3.1: Détection des instances dérivées via is_known_engine_id() et plafonnement by_engine[:100].
 # 6.63.1.2: Repli is_payg sur cost_usd > 0 uniquement pour les engine_id absents de discover_engines() dans get_telemetry_summary().
 # 6.61.0.1: Ajout des routes admin /evals/bridge/sessions* pour le Bridge OpenAI Eval éphémère.
 # 6.57.3.2: Ajout des routes admin /evals/* pour l'évaluation sémantique (non-dérive).
-# 6.56.1.1: Conversion multi-devises historique sur GET /summary et routes admin GET/PUT /pricing + POST /pricing/sync.
 
 import asyncio
 import contextlib
@@ -1042,7 +1042,8 @@ def _emit_pricing_audit(actor_id: str, event_type: str, action: str, outcome: st
 
 async def _write_pricing_config_to_store(normalized: dict[str, Any]) -> None:
     try:
-        from open_webui.models.config import Config  # type: ignore
+        ensure_echo_sys_path()
+        from echo_host_store import HostConfig as Config  # type: ignore
 
         res = Config.upsert({PRICING_CONFIG_KEY: normalized})
         if inspect.isawaitable(res):

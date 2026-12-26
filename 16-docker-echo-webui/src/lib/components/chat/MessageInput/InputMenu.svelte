@@ -27,7 +27,6 @@
 	export let inputFilesHandler: Function;
 
 	export let uploadGoogleDriveHandler: Function;
-	export let uploadOneDriveHandler: Function;
 
 	export let onUpload: Function;
 	export let onClose: Function;

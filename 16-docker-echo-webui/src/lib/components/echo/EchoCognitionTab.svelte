@@ -21,7 +21,7 @@
 		type EchoCognitionToolCall
 	} from '$lib/stores/echo';
 	import { isSavedChatId } from '$lib/utils/chatId';
-	import Spinner from '$lib/components/common/Spinner.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
 
 	export let chatId: string = '';
 
@@ -1144,7 +1144,7 @@
 
 	{#if initialLoading}
 		<div class="flex-1 flex items-center justify-center">
-			<Spinner className="w-6 h-6 text-indigo-500" />
+			<EchoSpinner className="w-6 h-6 text-indigo-500" />
 		</div>
 	{:else if activeTab === 'threads'}
 		{#if !isSavedChatId(chatId)}
@@ -1768,7 +1768,7 @@
 							class="px-3 py-2 rounded-xl text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white transition disabled:opacity-40 disabled:cursor-not-allowed shrink-0 flex items-center gap-1.5"
 						>
 							{#if sending}
-								<Spinner className="w-3.5 h-3.5" />
+								<EchoSpinner className="w-3.5 h-3.5" />
 							{:else}
 								<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 									<path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" />

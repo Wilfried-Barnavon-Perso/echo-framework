@@ -150,7 +150,7 @@ from open_webui.models.config import Config
 from open_webui.models.functions import Functions
 from open_webui.models.models import Models, normalize_model_tags
 from open_webui.models.groups import Groups, resolve_group_default_models
-from open_webui.models.users import Users
+from open_webui.models.users import Users, ensure_user_model
 from open_webui.routers import (
     analytics,
     audio,
@@ -160,36 +160,23 @@ from open_webui.routers import (
     chats,
     comments,
     configs,
-    evaluations,
     files,
     folders,
     functions,
     groups,
     images,
-    knowledge,
-    memories,
     mfa,
     models,
-    notes,
     notifications,
-    ollama,
     openai,
     pipelines,
     prompts,
-    retrieval,
     scim,
     search,
     tasks,
-    terminals,
     tools,
     users,
     utils,
-)
-from open_webui.routers.retrieval import (
-    get_ef,
-    get_embedding_function,
-    get_reranking_function,
-    get_rf,
 )
 from open_webui.socket.main import (
     MODELS,
@@ -715,87 +702,11 @@ async def initialize_runtime_config(app: FastAPI):
     app.state.rf = None
     app.state.YOUTUBE_LOADER_TRANSLATION = None
 
-    try:
-        rag_config = await Config.get_many(
-            'rag.embedding_engine',
-            'rag.embedding_model',
-            'rag.enable_hybrid_search',
-            'rag.bypass_embedding_and_retrieval',
-            'rag.reranking_engine',
-            'rag.reranking_model',
-            'rag.external_reranker_url',
-            'rag.external_reranker_api_key',
-            'rag.external_reranker_timeout',
-        )
-        app.state.ef = get_ef(rag_config.get('rag.embedding_engine'), rag_config.get('rag.embedding_model'))
-        if rag_config.get('rag.enable_hybrid_search') and not rag_config.get('rag.bypass_embedding_and_retrieval'):
-            app.state.rf = get_rf(
-                rag_config.get('rag.reranking_engine'),
-                rag_config.get('rag.reranking_model'),
-                rag_config.get('rag.external_reranker_url'),
-                rag_config.get('rag.external_reranker_api_key'),
-                rag_config.get('rag.external_reranker_timeout'),
-            )
-        else:
-            app.state.rf = None
-    except Exception as e:
-        log.error(f'Error updating models: {e}')
-        app.state.rf = None
-
-    rag_config = await Config.get_many(
-        'rag.embedding_engine',
-        'rag.embedding_model',
-        'rag.openai.api_base_url',
-        'rag.ollama.base_url',
-        'rag.azure_openai.base_url',
-        'rag.openai.api_key',
-        'rag.ollama.api_key',
-        'rag.azure_openai.api_key',
-        'rag.embedding_batch_size',
-        'rag.azure_openai.api_version',
-        'rag.enable_async_embedding',
-        'rag.embedding_concurrent_requests',
-        'rag.reranking_engine',
-        'rag.reranking_model',
-        'rag.reranking_batch_size',
-    )
-    embedding_engine = rag_config.get('rag.embedding_engine')
-    app.state.EMBEDDING_FUNCTION = get_embedding_function(
-        embedding_engine,
-        rag_config.get('rag.embedding_model'),
-        embedding_function=app.state.ef,
-        url=(
-            rag_config.get('rag.openai.api_base_url')
-            if embedding_engine == 'openai'
-            else (
-                rag_config.get('rag.ollama.base_url')
-                if embedding_engine == 'ollama'
-                else rag_config.get('rag.azure_openai.base_url')
-            )
-        ),
-        key=(
-            rag_config.get('rag.openai.api_key')
-            if embedding_engine == 'openai'
-            else (
-                rag_config.get('rag.ollama.api_key')
-                if embedding_engine == 'ollama'
-                else rag_config.get('rag.azure_openai.api_key')
-            )
-        ),
-        embedding_batch_size=rag_config.get('rag.embedding_batch_size'),
-        azure_api_version=(
-            rag_config.get('rag.azure_openai.api_version') if embedding_engine == 'azure_openai' else None
-        ),
-        enable_async=rag_config.get('rag.enable_async_embedding'),
-        concurrent_requests=rag_config.get('rag.embedding_concurrent_requests'),
-    )
-
-    app.state.RERANKING_FUNCTION = get_reranking_function(
-        rag_config.get('rag.reranking_engine'),
-        rag_config.get('rag.reranking_model'),
-        reranking_function=app.state.rf,
-        reranking_batch_size=rag_config.get('rag.reranking_batch_size'),
-    )
+    # [ECHO-V6-HOOK] Native OWUI RAG purged in Hard-Fork Lot 1 (ECHO Qdrant/Harrier-OSS SSoT)
+    app.state.ef = None
+    app.state.rf = None
+    app.state.EMBEDDING_FUNCTION = None
+    app.state.RERANKING_FUNCTION = None
 
 
 # Audio
@@ -1082,8 +993,6 @@ async def unload_model(request: Request, form_data: ModelUnloadForm, user=Depend
                 log.exception(f'Failed to unload model on Ollama node {idx}: {e}')
                 errors.append({'url_idx': idx, 'error': str(e)})
 
-        await ollama.clear_models_cache(request)
-
         if errors:
             raise HTTPException(
                 status_code=500,
@@ -1184,6 +1093,7 @@ async def chat_completion(
     form_data: dict,
     user=Depends(get_verified_user),
 ):
+    user = ensure_user_model(user)
     if not request.app.state.MODELS:
         await get_all_models(request, user=user)
 
@@ -1616,9 +1526,9 @@ async def chat_completion(
                             raise HTTPException(status_code=400, detail='Invalid response ID.')
                         metadata['user_message_id'] = message.get('parentId')
                     else:
-                        from open_webui.utils.subagents import _parent_locks
+                        from open_webui.utils.chat_id import get_chat_turn_lock
 
-                        lock = _parent_locks.setdefault(chat_id, asyncio.Lock())
+                        lock = get_chat_turn_lock(chat_id)
                         async with lock:
                             turn = await Chats.insert_chat_turn(chat_id, user, user_message, message_ids)
                         event_emitter = await get_event_emitter(
@@ -1651,17 +1561,6 @@ async def chat_completion(
                                 subject_id=message_id,
                                 data={'chat_id': chat_id, 'role': message['role'], 'model': message.get('model')},
                             )
-                        if user_message_id and not (
-                            getattr(request.state, 'internal', False)
-                            or (user_message.get('meta') or {}).get('internal')
-                            or metadata.get('automation_id')
-                        ):
-                            try:
-                                from open_webui.utils.timers import cancel_timers_for_chat
-
-                                await cancel_timers_for_chat(chat_id, 'chat.user_message', user.id)
-                            except Exception:
-                                log.exception('Failed to cancel chat.user_message timers for chat %s', chat_id)
 
                     if chat.user_id == user.id:
                         selected_chat_models = user_message.get('models') or [
@@ -1863,33 +1762,6 @@ async def chat_completion(
                                 pass
             except Exception:
                 pass
-
-            try:
-                chat_id = metadata.get('chat_id')
-                if (
-                    chat_id
-                    and getattr(request.state, 'internal', False) is not True
-                    and not await has_active_tasks(request.app.state.redis, chat_id)
-                ):
-                    from open_webui.utils.subagents import process_pending_internal_messages
-
-                    await process_pending_internal_messages(
-                        request,
-                        chat_id,
-                        user.id,
-                        {
-                            'model_id': metadata.get('model_id') or form_data.get('model'),
-                            'session_id': metadata.get('session_id'),
-                            'tool_ids': metadata.get('tool_ids') or [],
-                            'chat_context': metadata.get('chat_context'),
-                            'filter_ids': metadata.get('filter_ids') or [],
-                            'terminal_id': metadata.get('terminal_id'),
-                            'features': metadata.get('features') or {},
-                            'variables': metadata.get('variables') or {},
-                        },
-                    )
-            except Exception:
-                log.exception('Failed to process pending internal messages for chat %s', metadata.get('chat_id'))
 
             try:
                 chat_id = metadata.get('chat_id')

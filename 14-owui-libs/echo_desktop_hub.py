@@ -4,16 +4,16 @@
 """
 title: ECHO Desktop Hub
 author: ECHO Framework
-version: 6.44.1.1
+version: 6.68.28.1
 description: Hub WSS multiplexé in-memory pour les agents ECHO Remote Desktop (B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.28.1: Purge des sentinelles exec internes via echo_terminal_codec.strip_exec_sentinels() dans read_terminal_buffer.
 # 6.44.1.1: Factorisation des utilitaires PTY (_TERMINAL_SIGNAL_MAP, _strip_ansi_and_cr, write_terminal_input, exec_in_terminal, _clean_windows_exec_output) via echo_terminal_codec.
 # 6.43.1.1: Exécution PTY contingente à shell ('powershell' -> LF/CRLF vers CR et CR+CR sur multiligne sans altérer POSIX bash/sh, Ctrl+C sur timeout, nettoyage _clean_windows_exec_output sur prompt/sentinelle collés).
 # 6.43.0.1: Reset et blocage de clipboard_enabled sur tous les modes hors DESKTOP_VIEWER_ALLOWED_MODES (local_only et remote_console, HTTP 423 desktop_remote_console).
 # 6.42.4.2: Support multi-sessions ConPTY PowerShell wint_* (canal 0x04, DesktopTerminalSession, exec OSC 777, signaux, verrou agent_locked=True, WS subscribe/send_user_bytes).
-# 6.42.4.1: Mode remote_console (coupure flux viewer/audio), verrou clipboard_enabled (OFF par défaut), set_clipboard_enabled, relais clipboard_sync/text et garde clipboard_read/write.
 
 import asyncio
 from dataclasses import dataclass, field
@@ -68,6 +68,7 @@ from echo_terminal_codec import (
     clean_exec_output,
     normalize_pty_input,
     strip_ansi_and_cr,
+    strip_exec_sentinels,
 )
 
 DESKTOP_VIDEO_SEND_TIMEOUT_SEC = 10.0
@@ -1362,7 +1363,7 @@ class EchoDesktopHub:
             raw_bytes = buffered
 
         raw_text = raw_bytes.decode("utf-8", errors="replace")
-        cleaned = _strip_ansi_and_cr(raw_text)
+        cleaned = strip_exec_sentinels(raw_text)
         safe_tail = max(1, min(int(tail_lines or TERMINAL_DEFAULT_READ_LINES), TERMINAL_MAX_READ_LINES))
         if cleaned:
             lines = cleaned.splitlines()

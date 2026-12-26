@@ -831,34 +831,6 @@ html.high-contrast.dark .ProseMirror p.is-editor-empty:first-child::before {
 	padding: 0;
 }
 
-/* This gives the remote user caret. The colors are automatically overwritten*/
-.ProseMirror-yjs-cursor {
-	position: relative;
-	margin-left: -1px;
-	margin-right: -1px;
-	border-left: 1px solid black;
-	border-right: 1px solid black;
-	border-color: orange;
-	word-break: normal;
-	pointer-events: none;
-}
-/* This renders the username above the caret */
-.ProseMirror-yjs-cursor-label {
-	font-size: 0.8125rem;
-	line-height: 1.25;
-	background-color: rgb(250, 129, 0);
-	user-select: none;
-	color: white;
-	padding-left: 0.125rem;
-	padding-right: 0.125rem;
-	white-space: nowrap;
-	pointer-events: none;
-}
-
-.ProseMirror-yjs-cursor-label[data-popper-reference-hidden] {
-	opacity: 0;
-}
-
 body {
 	background: #fff;
 	color: #000;

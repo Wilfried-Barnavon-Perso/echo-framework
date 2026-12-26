@@ -106,14 +106,6 @@ async def scheduler_worker_loop(app) -> None:
     while True:
         try:
             now = time.monotonic()
-            # Timers
-            try:
-                from open_webui.utils.timers import claim_due_timers, execute_due_timer
-
-                for timer_id, claim_id in await claim_due_timers(int(time.time_ns()), limit=10):
-                    asyncio.create_task(execute_due_timer(app, timer_id, claim_id))
-            except Exception:
-                log.exception('Scheduler: timer error')
 
             if now < next_scheduler_poll:
                 await asyncio.sleep(max(1, TIMER_POLL_INTERVAL))
@@ -668,8 +660,7 @@ async def drain_queued_automations_for_chat(app, chat_id: str) -> None:
         from open_webui.models.chats import is_channel_chat, is_internal_chat
         from open_webui.socket.main import sio
         from open_webui.utils.access_control import has_permission
-        from open_webui.utils.chat_id import is_saved_chat_id
-        from open_webui.utils.subagents import _parent_locks
+        from open_webui.utils.chat_id import get_chat_turn_lock, is_saved_chat_id
 
         while True:
             run = None
@@ -678,7 +669,7 @@ async def drain_queued_automations_for_chat(app, chat_id: str) -> None:
             parent_id = None
             req = _build_request(app)
 
-            lock = _parent_locks.setdefault(chat_id, asyncio.Lock())
+            lock = get_chat_turn_lock(chat_id)
             async with lock:
                 if await _is_chat_busy(app, chat_id):
                     return

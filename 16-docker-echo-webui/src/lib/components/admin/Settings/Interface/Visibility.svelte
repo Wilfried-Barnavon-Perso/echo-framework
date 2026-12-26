@@ -31,9 +31,7 @@
 		'chat.usage'
 	]);
 
-	const filteredGroups = CONTROL_GROUPS.filter(
-		([prefix]) => !prefix.startsWith('model_editor.') && !prefix.startsWith('models.')
-	);
+	const filteredGroups = CONTROL_GROUPS.filter(([prefix]) => !prefix.startsWith('models.'));
 	const controls = (Object.keys(CONTROL_LABELS) as ControlId[]).filter(
 		(id) => !EXCLUDED_CONTROLS.has(id)
 	);

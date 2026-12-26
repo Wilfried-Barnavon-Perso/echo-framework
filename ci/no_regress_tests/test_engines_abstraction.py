@@ -1640,6 +1640,29 @@ class TestAiStudioFreeformDiscoveryAndTemplates(unittest.IsolatedAsyncioTestCase
             _DISCOVERY_CACHE[k] = (time.monotonic() - 600.0, vals)
         self.assertIsNone(get_cached_aistudio_model_meta("u_cache", "gemini-2.5-custom"))
 
+    def test_aistudio_discovery_cache_ttl_purge_and_max_entries_eviction(self) -> None:
+        from engines.gemini_aistudio import discovery as a_disc
+
+        a_disc.clear_discovery_cache()
+        self.addCleanup(a_disc.clear_discovery_cache)
+        now = 2000.0
+        with mock.patch.object(a_disc, "_DISCOVERY_CACHE_MAX_ENTRIES", 3):
+            with a_disc._DISCOVERY_LOCK:
+                a_disc._DISCOVERY_CACHE[("u_exp", "k0")] = ((now - 20.0) - a_disc._DISCOVERY_CACHE_TTL_SEC - 1.0, [{"id": "exp"}])
+                a_disc._store_discovery_cache(("u1", "k1"), now - 20.0, [{"id": "m1"}])
+                self.assertNotIn(("u_exp", "k0"), a_disc._DISCOVERY_CACHE)
+                a_disc._store_discovery_cache(("u2", "k2"), now - 10.0, [{"id": "m2"}])
+                a_disc._store_discovery_cache(("u3", "k3"), now - 5.0, [{"id": "m3"}])
+                a_disc._store_discovery_cache(("u4", "k4"), now, [{"id": "m4"}])
+                self.assertEqual(len(a_disc._DISCOVERY_CACHE), 3)
+                self.assertNotIn(("u1", "k1"), a_disc._DISCOVERY_CACHE)
+                self.assertIn(("u2", "k2"), a_disc._DISCOVERY_CACHE)
+                self.assertIn(("u3", "k3"), a_disc._DISCOVERY_CACHE)
+                self.assertIn(("u4", "k4"), a_disc._DISCOVERY_CACHE)
+                a_disc._store_discovery_cache(("u2", "k2"), now + 1.0, [{"id": "m2-new"}])
+                self.assertEqual(len(a_disc._DISCOVERY_CACHE), 3)
+                self.assertEqual(a_disc._DISCOVERY_CACHE[("u2", "k2")][1], [{"id": "m2-new"}])
+
 
 class TestThinkingSpecNoneContract(unittest.TestCase):
     """Vérifie l'ordre canonique avec 'none', le clamp actif et l'absence de réactivation de 'none'."""

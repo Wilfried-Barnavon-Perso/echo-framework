@@ -70,7 +70,6 @@
 	import { AudioQueue } from '$lib/utils/audio';
 	import { RealtimeCall, getBridgeTurnState, type BridgeSubmission } from '$lib/utils/realtime';
 	import { acquireWakeLock } from '$lib/utils/wakeLock';
-	import { routeAvatarAnimation } from '$lib/utils/voice-avatar';
 	import { createTemporaryChatId, isTemporaryChatId } from '$lib/utils/chatId';
 	import { resumeTemporaryChat } from '$lib/apis';
 	import {
@@ -108,8 +107,11 @@
 		echoChatCheckpoints,
 		echoCodexDetachedFile,
 		echoContextGauge,
+		echoPendingInteractions,
 		refreshEchoChannelState,
-		setEchoCompactionStatus
+		resolveEchoWmInteraction,
+		setEchoCompactionStatus,
+		subscribeEchoChatTasks
 	} from '$lib/stores/echo';
 	import EchoPartnerWhisperBar from '$lib/components/echo/channels/EchoPartnerWhisperBar.svelte';
 	import { printIsolatedElement } from '$lib/utils/echoPrint';
@@ -216,7 +218,25 @@
 	};
 	let browserInteractions: BrowserInteraction[] = [];
 	let browserApprovalMode: string | null = null;
-	$: browserInteraction = browserInteractions[0];
+	$: wmBrowserInteractions = (($echoPendingInteractions[$chatId] ?? []) as any[]).map(
+		(item): BrowserInteraction => ({
+			id: item.id,
+			messageId: item.messageId,
+			type: item.type,
+			data: {
+				...(item.data ?? {}),
+				timeout_ms:
+					typeof item.deadlineAt === 'number'
+						? Math.max(1000, item.deadlineAt - Date.now())
+						: (item.data?.timeout_ms ?? null)
+			},
+			callback: (val: any) => {
+				void resolveEchoWmInteraction(item.id, val);
+			}
+		})
+	);
+	$: activeBrowserInteractions = [...wmBrowserInteractions, ...browserInteractions];
+	$: browserInteraction = activeBrowserInteractions[0];
 
 	const getCancelledInteractionValue = (interaction: BrowserInteraction) => {
 		if (interaction.type === 'confirmation') return false;
@@ -225,8 +245,8 @@
 	};
 
 	const resolveBrowserInteraction = (interaction: BrowserInteraction, value: any) => {
-		if (!browserInteractions.includes(interaction)) return;
-		browserInteractions = browserInteractions.filter((item) => item !== interaction);
+		if (!activeBrowserInteractions.some((item) => item.id === interaction.id)) return;
+		browserInteractions = browserInteractions.filter((item) => item.id !== interaction.id);
 		interaction.callback(value);
 	};
 
@@ -237,7 +257,7 @@
 
 	const cancelBrowserInteractions = () => {
 		browserApprovalMode = null;
-		for (const interaction of [...browserInteractions]) {
+		for (const interaction of [...activeBrowserInteractions]) {
 			resolveBrowserInteraction(interaction, getCancelledInteractionValue(interaction));
 		}
 	};
@@ -1503,18 +1523,6 @@
 			return;
 		}
 		console.log(event);
-		if (event?.data?.type === 'voice:play_animation') {
-			cb?.(
-				routeAvatarAnimation(eventTarget, event, {
-					active: $showCallOverlay && callMode === 'current' && selectedModelIds.length === 1,
-					chatId: $chatId,
-					modelId: selectedModelIds[0],
-					messageId: history.currentId,
-					message: history.messages[event.message_id]
-				})
-			);
-			return;
-		}
 		if (event.shared && event.user_id === $user?.id && event.data?.type !== 'chat:messages') return;
 		// The first event can identify a new chat before the HTTP response arrives.
 		if (!$chatId && event.chat_id && history.messages[event.message_id]) {
@@ -1652,7 +1660,7 @@
 					autoScrollToBottom();
 					return;
 				} else if (type === 'chat:tasks:cancel') {
-					for (const interaction of [...browserInteractions]) {
+					for (const interaction of [...activeBrowserInteractions]) {
 						if (interaction.messageId === event.message_id) {
 							resolveBrowserInteraction(interaction, getCancelledInteractionValue(interaction));
 						}
@@ -1965,6 +1973,11 @@
 		$socket?.on('disconnect', clearTyping);
 		$socket?.on('disconnect', clearPresence);
 		$socket?.on('disconnect', clearLocalBrowserInteractions);
+		const unsubscribeEchoChatTasks = subscribeEchoChatTasks((cid, nextTasks) => {
+			if (cid && cid === $chatId) {
+				chatTasks = nextTasks;
+			}
+		});
 
 		$audioQueue?.destroy();
 
@@ -2100,6 +2113,7 @@
 				$socket?.off('disconnect', clearTyping);
 				$socket?.off('disconnect', clearPresence);
 				$socket?.off('disconnect', clearLocalBrowserInteractions);
+				unsubscribeEchoChatTasks();
 				audioQueueInstance?.destroy();
 				audioQueue.set(null);
 			} catch (e) {
@@ -2586,7 +2600,7 @@
 		loading = true;
 		if (
 			!embedded &&
-			($showTabs === 'comments' || $showTabs === 'side' || typeof $showTabs === 'object')
+			($showTabs === 'comments' || $showTabs === 'echo-side-chat' || typeof $showTabs === 'object')
 		)
 			showTabs.set(false);
 		const signal = startChatLoad();
@@ -5922,7 +5936,6 @@
 					bind:callMode
 					{showMessage}
 					{eventTarget}
-					{codeInterpreterEnabled}
 				/>
 			{/if}
 		</div>

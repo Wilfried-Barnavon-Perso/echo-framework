@@ -1082,7 +1082,7 @@ class TestCryptoHardening(unittest.TestCase):
         self.assertEqual(kwargs.get("key_size"), 3072)
 
     def test_qdrant_server_and_client_alignment(self):
-        """Verifie l'alignement Qdrant serveur (>= v1.20.4) et client (majeur egal, |Δ mineur| <= 1)."""
+        """Verifie echo-qdrant >= v1.20.4 et l'absence de qdrant-client cote echo-webui (Hard-Fork Lot 1)."""
         stack_path = REPO_ROOT / "01-config" / "stack-echo.yml"
         with open(stack_path, "r", encoding="utf-8") as f:
             stack = yaml.safe_load(f)
@@ -1095,32 +1095,18 @@ class TestCryptoHardening(unittest.TestCase):
 
         req_path = REPO_ROOT / "16-docker-echo-webui" / "backend" / "requirements.txt"
         req_matches = re.findall(
-            r"(?m)^qdrant-client==(\d+\.\d+\.\d+)\s*$",
+            r"(?im)^qdrant-client\b",
             req_path.read_text(encoding="utf-8"),
         )
-        self.assertEqual(len(req_matches), 1, f"Attendu 1 epingle qdrant-client dans requirements.txt (reçu: {req_matches})")
-        req_ver = req_matches[0]
+        self.assertEqual(req_matches, [], f"qdrant-client doit etre absent de requirements.txt (reçu: {req_matches})")
 
         toml_path = REPO_ROOT / "16-docker-echo-webui" / "pyproject.toml"
         pyproject = tomllib.loads(toml_path.read_text(encoding="utf-8"))
-        all_deps = pyproject["project"]["optional-dependencies"]["all"]
-        toml_matches = [
-            m.group(1)
-            for dep in all_deps
-            if (m := re.fullmatch(r"qdrant-client==(\d+\.\d+\.\d+)", str(dep).strip()))
-        ]
-        self.assertEqual(len(toml_matches), 1, f"Attendu 1 epingle qdrant-client dans pyproject.toml (reçu: {toml_matches})")
-        toml_ver = toml_matches[0]
-
-        self.assertEqual(req_ver, toml_ver, f"Versions qdrant-client divergentes: requirements={req_ver}, pyproject={toml_ver}")
-        client_major, client_minor, _ = (int(p) for p in req_ver.split("."))
-        server_major, server_minor, _ = srv_ver
-        self.assertEqual(client_major, server_major, f"Majeur incompatible: client={req_ver}, serveur={qdrant_image}")
-        self.assertLessEqual(
-            abs(client_minor - server_minor),
-            1,
-            f"Mineur incompatible (|Δ| > 1): client={req_ver}, serveur={qdrant_image}",
-        )
+        all_deps = list(pyproject.get("project", {}).get("dependencies", []))
+        for group_deps in pyproject.get("project", {}).get("optional-dependencies", {}).values():
+            all_deps.extend(group_deps)
+        toml_matches = [str(dep).strip() for dep in all_deps if re.match(r"(?i)^qdrant-client\b", str(dep).strip())]
+        self.assertEqual(toml_matches, [], f"qdrant-client doit etre absent de pyproject.toml (reçu: {toml_matches})")
 
 
 if __name__ == "__main__":

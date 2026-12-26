@@ -251,7 +251,6 @@ class ChatPermissions(BaseModel):
     call: bool = True
     multiple_models: bool = True
     temporary: bool = True
-    side_chat: bool = False
     temporary_enforced: bool = False
 
 

@@ -4,16 +4,16 @@
 """
 title: ECHO V6 Models Admin Router
 author: Wilfried BARNAVON
-version: 6.64.1.1
+version: 6.68.21.1
 description: Routeur FastAPI d'administration Panthéon v2 et credentials centraux (/echo/v1/admin/models).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Découplage de open_webui.models.config vers echo_host_store.HostConfig.
 # 6.64.1.1: Validation forced autorisant model_id vide si default_role_models renseigné et thinking_level sur modèle effectif.
 # 6.63.3.1: Routes CRUD multi-instances admin (/engines/{id}/instances[...]) avec _ADMIN_CONFIG_WRITE_LOCK et garde 409 Panthéon.
 # 6.63.2.1: Validation/normalisation de thinking_level dans pantheon via normalize_thinking_level_option().
 # 6.62.5.1: Chargement du quota en cache pour les moteurs usage_ledger.
-# 6.62.3.1: Gouvernance globale stricte governance_mode (forced/per_user), alignement slots et revalidation forced avec pantheon=None.
 
 import asyncio
 import contextlib
@@ -156,7 +156,8 @@ def _write_admin_config_sqlite_fallback(normalized: dict[str, Any]) -> None:
 
 async def _read_admin_config_from_store() -> dict[str, Any]:
     try:
-        from open_webui.models.config import Config  # type: ignore
+        ensure_echo_sys_path()
+        from echo_host_store import HostConfig as Config  # type: ignore
 
         raw = Config.get(ADMIN_MODELS_CONFIG_KEY)
         if inspect.isawaitable(raw):
@@ -170,7 +171,8 @@ async def _read_admin_config_from_store() -> dict[str, Any]:
 
 async def _write_admin_config_to_store(normalized: dict[str, Any]) -> None:
     try:
-        from open_webui.models.config import Config  # type: ignore
+        ensure_echo_sys_path()
+        from echo_host_store import HostConfig as Config  # type: ignore
 
         res = Config.upsert({ADMIN_MODELS_CONFIG_KEY: normalized})
         if inspect.isawaitable(res):

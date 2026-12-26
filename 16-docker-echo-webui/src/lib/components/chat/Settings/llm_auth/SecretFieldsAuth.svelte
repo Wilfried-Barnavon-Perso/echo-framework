@@ -1,10 +1,11 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 6.68.22.1 -->
 <script lang="ts">
 	import { getContext } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 
 	import type { EngineStatusItem } from '$lib/apis/echo/llm_auth';
-	import Spinner from '$lib/components/common/Spinner.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
 
 	const i18n: Writable<i18nType> = getContext('i18n');
 
@@ -96,7 +97,7 @@
 							disabled={savingFieldKey === inputKey || !inputVal.trim()}
 							on:click={() => onSaveField(engine, field.key, field.pattern)}
 						>
-							{#if savingFieldKey === inputKey}<Spinner className="size-3.5" />{/if}
+							{#if savingFieldKey === inputKey}<EchoSpinner className="size-3.5" />{/if}
 							<span>{$i18n.t('Save')}</span>
 						</button>
 					{/if}
@@ -127,7 +128,7 @@
 					disabled={isGroupSaving || !hasAnyGroupInput}
 					on:click={() => onSaveAllFields?.(engine)}
 				>
-					{#if isGroupSaving}<Spinner className="size-3.5" />{/if}
+					{#if isGroupSaving}<EchoSpinner className="size-3.5" />{/if}
 					<span>{$i18n.t('Save')}</span>
 				</button>
 			</div>

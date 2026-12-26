@@ -30,6 +30,7 @@ if str(LIBS_DIR) not in sys.path:
 
 from fastapi import HTTPException  # noqa: E402
 from _test_isolation import ModuleIsolationGuard  # noqa: E402
+from _test_stubs import patch_ephemeral_vault_key as _patch_ephemeral_vault_key  # noqa: E402
 
 from echo_paths import ECHO_ADMIN_CRED_UID, resolve_admin_engines_root  # noqa: E402
 from echo_state_manager import EchoStateManager  # noqa: E402
@@ -57,9 +58,6 @@ def setUpModule() -> None:
 
 def tearDownModule() -> None:
     _ISOLATION_GUARD.restore()
-
-
-from _test_stubs import patch_ephemeral_vault_key as _patch_ephemeral_vault_key  # noqa: E402
 
 
 class _FakeHttpClient:

@@ -816,7 +816,13 @@ class TestCodexRouterHttp(unittest.IsolatedAsyncioTestCase, IsolatedCodexTestMix
         self.app = FastAPI()
         self.app.include_router(self.router_mod.router, prefix="/echo/v1/codex")
         self.app.dependency_overrides[self.router_mod.get_verified_user] = lambda: self.user
-        self.router_mod.Chats.detach_files_from_chat = mock.AsyncMock(return_value=[])
+        detach_patch = mock.patch.object(
+            self.router_mod.Chats,
+            "detach_files_from_chat",
+            new=mock.AsyncMock(return_value=[]),
+        )
+        detach_patch.start()
+        self.addCleanup(detach_patch.stop)
 
     def tearDown(self) -> None:
         self._stop_isolation()
@@ -835,7 +841,7 @@ class TestCodexRouterHttp(unittest.IsolatedAsyncioTestCase, IsolatedCodexTestMix
             status="vectorized_sum_up",
             storage_path=fpath,
         )
-        self.router_mod.Chats.detach_files_from_chat = mock.AsyncMock(return_value=["f77"])
+        self.router_mod.Chats.detach_files_from_chat.return_value = ["f77"]
 
         with mock.patch.object(
             echo_rag, "delete_file_rag_points_sync", return_value=True

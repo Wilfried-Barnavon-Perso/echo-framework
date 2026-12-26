@@ -7,11 +7,9 @@ import random
 import sys
 import time
 from contextlib import suppress
-from functools import wraps
 from typing import Any
 from uuid import uuid4
 
-import pycrdt as Y
 import socketio
 from open_webui.config import (
     CORS_ALLOW_ORIGIN,
@@ -41,21 +39,17 @@ from open_webui.models.chat_messages import ChatMessages
 from open_webui.models.chats import Chats
 from open_webui.models.config import Config
 from open_webui.models.folders import Folders
-from open_webui.models.notes import Notes, NoteUpdateForm, document_page, get_content_files, get_page, normalize_pages
+from open_webui.models.notes import Notes
 from open_webui.models.users import UserNameResponse, Users
 from open_webui.socket.encryption import Relay
 from open_webui.socket.redis_room_channels import AsyncRedisRoomChannelManager
-from open_webui.socket.utils import SOCKET_EVENT_LOCKS, CachedRedisDict, RedisDict, RedisLock, YdocManager
+from open_webui.socket.utils import SOCKET_EVENT_LOCKS, CachedRedisDict, RedisDict, RedisLock
 from open_webui.tasks import (
     REDIS_PUBSUB_MAX_RECONNECT_INTERVAL,
     REDIS_PUBSUB_RECONNECT_INTERVAL,
-    cleanup_task,
-    create_task,
     has_active_tasks,
-    stop_item_tasks,
 )
 from open_webui.utils.access_control import has_permission
-from open_webui.utils.access_control.files import has_access_to_note_files
 from open_webui.utils.auth import get_verified_user_by_token
 from open_webui.utils.chat_id import is_saved_chat_id, is_temporary_chat_id
 from open_webui.utils.json_codec import SOCKETIO_JSON, JSONCodec, dumps_bytes
@@ -227,11 +221,6 @@ else:
     session_aquire_func = session_release_func = session_renew_func = lambda: True
 
 
-YDOC_MANAGER = YdocManager(
-    redis=REDIS,
-    redis_key_prefix=f'{REDIS_KEY_PREFIX}:ydoc:documents',
-)
-
 REDIS_EVENT_CHANNEL = f'{REDIS_KEY_PREFIX}:direct_completion'
 
 EVENT_QUEUES: dict[str, asyncio.Queue] = {}
@@ -321,9 +310,7 @@ async def publish_note_presence(note_id: str):
 
 
 async def remove_document_session(sid: str):
-    for document_id in await YDOC_MANAGER.remove_user_from_all_documents(sid):
-        async with YDOC_MANAGER.lock(document_id):
-            await sio.leave_room(sid, f'doc_{document_id}')
+    return
 
 
 async def periodic_session_pool_cleanup():
@@ -571,10 +558,7 @@ async def leave_room_for_users(room: str, user_ids: list[str]):
     for sid in get_session_ids_by_user_ids(user_ids):
         try:
             if room.startswith('doc_'):
-                document_id = room.removeprefix('doc_')
-                async with YDOC_MANAGER.lock(document_id):
-                    await sio.leave_room(sid, room)
-                    await YDOC_MANAGER.remove_user(document_id, sid)
+                await sio.leave_room(sid, room)
             elif room.startswith('note:'):
                 await leave_note(sid, {'note_id': room.removeprefix('note:')})
             else:
@@ -992,457 +976,6 @@ async def chat_events(sid, data):
             },
             room=f'user:{user["id"]}',
         )
-        try:
-            from open_webui.utils.timers import cancel_timers_for_chat
-
-            await cancel_timers_for_chat(data['chat_id'], 'chat.read', user['id'])
-        except Exception:
-            log.exception('Failed to cancel chat.read timers for chat %s', data.get('chat_id'))
-
-
-def normalize_document_id(document_id: str) -> str:
-    """Canonicalize document IDs to prevent auth bypass via prefix variants.
-
-    An underscore-prefixed ID like "note_abc" would skip the authorization
-    checks, which key on "note:". Rewrite it back to the colon form so
-    those checks always fire and both forms reach the same document.
-    """
-    if document_id.startswith('note_'):
-        document_id = 'note:' + document_id[5:]
-    return document_id
-
-
-async def close_changed_note_documents(previous, current):
-    remaining = {p['id']: p.get('generation', 0) for p in normalize_pages(current.data)['pages']} if current else {}
-    for page in normalize_pages(previous.data)['pages']:
-        if remaining.get(page['id']) == page.get('generation', 0):
-            continue
-        ids = [f'note:{previous.id}:page:{page["id"]}:{page.get("generation", 0)}']
-        if len(previous.data['pages']) == 1:
-            ids.append(f'note:{previous.id}')
-        for document_id in ids:
-            async with YDOC_MANAGER.lock(document_id):
-                await stop_item_tasks(REDIS, document_id)
-                await sio.close_room(f'doc_{document_id}')
-                for sid in list(await YDOC_MANAGER.get_users(document_id)):
-                    await YDOC_MANAGER.remove_user(document_id, sid)
-                await YDOC_MANAGER.clear_document(document_id)
-
-
-def with_document_lock(handler):
-    @wraps(handler)
-    async def wrapped(sid, data):
-        try:
-            async with YDOC_MANAGER.lock(normalize_document_id(data['document_id'])):
-                return await handler(sid, data)
-        except Exception:
-            log.exception('Error in %s', handler.__name__)
-
-    return wrapped
-
-
-@sio.on('ydoc:document:join')
-@with_document_lock
-async def ydoc_document_join(sid, data):
-    """Handle user joining a document"""
-    user = await get_socket_session_user(sid, wait_for_disconnect=False)
-    if not user:
-        return
-
-    try:
-        document_id = normalize_document_id(data['document_id'])
-
-        if document_id.startswith('note:'):
-            if not await has_notes_access(user.get('id'), user.get('role')):
-                return
-
-            note_id = document_id.split(':')[1]
-            note = await Notes.get_note_by_id(note_id)
-            if not note:
-                log.error(f'Note {note_id} not found')
-                return
-            page = document_page(note.data, document_id)
-
-            if (
-                user.get('role') != 'admin'
-                and user.get('id') != note.user_id
-                and not await AccessGrants.has_access(
-                    user_id=user.get('id'),
-                    resource_type='note',
-                    resource_id=note.id,
-                    permission='read',
-                )
-            ):
-                log.error(f'User {user.get("id")} does not have access to note {note_id}')
-                return
-        else:
-            # Only notes have access checks, so no other document gets a room.
-            return
-
-        user_id = user['id']
-        user_name = user.get('name', '')
-        user_color = data.get('user_color', '#000000')
-
-        # Serialise per user so parallel joins cannot exceed the limit
-        async with SOCKET_EVENT_LOCKS.setdefault(('user', user_id), asyncio.Lock()):
-            user_sids = get_session_ids_by_user_ids([user_id])
-            if sid not in await YDOC_MANAGER.get_users(document_id) and (
-                sum([await YDOC_MANAGER.count_documents_for_user(user_sid) for user_sid in user_sids])
-                >= YDOC_MANAGER.MAX_DOCUMENTS_PER_USER
-            ):
-                log.warning('User %s is at the open-document limit. Rejecting join.', user_id)
-                return
-
-            log.info('User %s joining document %s', user_id, document_id)
-            await YDOC_MANAGER.add_user(document_id=document_id, user_id=sid)
-
-        # Join Socket.IO room
-        await sio.enter_room(sid, f'doc_{document_id}')
-        if document_id.startswith('note:'):
-            session = SESSION_POOL.get(sid)
-            if session:
-                SESSION_POOL[sid] = {
-                    **session,
-                    'note_locations': {
-                        **session.get('note_locations', {}),
-                        note_id: {'page_id': page['id'], 'document_id': document_id, 'updated_at': time.time()},
-                    },
-                }
-                await publish_note_presence(note_id)
-
-        # Get the Yjs document state
-        ydoc = Y.Doc()
-        updates = await YDOC_MANAGER.get_updates(document_id)
-        for update in updates:
-            ydoc.apply_update(bytes(update))
-
-        # Encode the entire document state as an update
-        state_update = ydoc.get_update()
-        await sio.emit(
-            'ydoc:document:state',
-            {
-                'document_id': document_id,
-                'state': list(state_update),  # Convert bytes to list for JSON
-                'content': page['content'] if document_id.startswith('note:') else None,
-            },
-            room=sid,
-        )
-
-        # Notify other users about the new user
-        await sio.emit(
-            'ydoc:user:joined',
-            {
-                'document_id': document_id,
-                'user_id': user_id,
-                'user_name': user_name,
-                'user_color': user_color,
-            },
-            room=f'doc_{document_id}',
-            skip_sid=sid,
-        )
-
-        log.info('User %s successfully joined document %s', user_id, document_id)
-
-    except Exception as e:
-        log.error(f'Error in yjs_document_join: {e}')
-        await sio.emit('error', {'message': 'Failed to join document'}, room=sid)
-
-
-async def document_save_handler(document_id, data, user):
-    document_id = normalize_document_id(document_id)
-
-    if document_id.startswith('note:'):
-        note_id = document_id.split(':')[1]
-        note = await Notes.get_note_by_id(note_id)
-        if not note:
-            log.error(f'Note {note_id} not found')
-            return
-
-        if (
-            user.get('role') != 'admin'
-            and user.get('id') != note.user_id
-            and not await AccessGrants.has_access(
-                user_id=user.get('id'),
-                resource_type='note',
-                resource_id=note.id,
-                permission='write',
-            )
-        ):
-            log.error(f'User {user.get("id")} does not have write access to note {note_id}')
-            return
-
-        page = document_page(note.data, document_id)
-        if not isinstance(data.get('content'), dict):
-            return None
-        editor = await Users.get_user_by_id(user['id'])
-        if not editor or not await has_access_to_note_files(note, get_content_files(data['content']), editor):
-            raise ValueError('Cannot attach files you cannot access')
-        saved = await Notes.update_note_by_id(
-            note_id,
-            NoteUpdateForm(
-                data={'content': data['content']},
-                page_id=page['id'],
-                page_generation=page.get('generation', 0),
-            ),
-        )
-        if saved:
-            await sio.emit(
-                'events:note',
-                {
-                    'id': note_id,
-                    'page': get_page(saved.data, page['id']),
-                    'updated_at': saved.updated_at,
-                },
-                to=f'note:{note_id}',
-            )
-        return saved
-
-
-@sio.on('ydoc:document:state')
-@with_document_lock
-async def yjs_document_state(sid, data):
-    """Send the current state of the Yjs document to the user"""
-    try:
-        document_id = data['document_id']
-
-        document_id = normalize_document_id(document_id)
-        room = f'doc_{document_id}'
-
-        active_session_ids = get_session_ids_from_room(room)
-
-        if sid not in active_session_ids:
-            log.warning(f'Session {sid} not in room {room}. Cannot send state.')
-            return
-
-        if not await YDOC_MANAGER.document_exists(document_id):
-            log.warning(f'Document {document_id} not found')
-            return
-
-        # Get the Yjs document state
-        ydoc = Y.Doc()
-        updates = await YDOC_MANAGER.get_updates(document_id)
-        for update in updates:
-            ydoc.apply_update(bytes(update))
-
-        # Encode the entire document state as an update
-        state_update = ydoc.get_update()
-
-        await sio.emit(
-            'ydoc:document:state',
-            {
-                'document_id': document_id,
-                'state': list(state_update),  # Convert bytes to list for JSON
-                'sessions': active_session_ids,
-            },
-            room=sid,
-        )
-    except Exception as e:
-        log.error(f'Error in yjs_document_state: {e}')
-
-
-@sio.on('ydoc:document:update')
-@with_document_lock
-async def yjs_document_update(sid, data):
-    """Handle Yjs document updates"""
-    try:
-        document_id = data['document_id']
-
-        document_id = normalize_document_id(document_id)
-
-        # Verify the sender actually joined this document room
-        room = f'doc_{document_id}'
-        active_session_ids = get_session_ids_from_room(room)
-        if sid not in active_session_ids:
-            log.warning(f'Session {sid} not in room {room}. Rejecting update.')
-            return
-
-        # Verify write permission — room membership only proves read access
-        user = await get_socket_session_user(sid, wait_for_disconnect=False)
-        if not user:
-            return
-
-        if document_id.startswith('note:'):
-            if not await has_notes_access(user.get('id'), user.get('role')):
-                return
-
-            note_id = document_id.split(':')[1]
-            note = await Notes.get_note_by_id(note_id)
-            if not note:
-                log.error(f'Note {note_id} not found')
-                return
-            page = document_page(note.data, document_id)
-
-            if (
-                user.get('role') != 'admin'
-                and user.get('id') != note.user_id
-                and not await AccessGrants.has_access(
-                    user_id=user.get('id'),
-                    resource_type='note',
-                    resource_id=note.id,
-                    permission='write',
-                )
-            ):
-                log.warning(f'User {user.get("id")} does not have write access to note {note_id}. Rejecting update.')
-                return
-
-            snapshot = data.get('data')
-            if isinstance(snapshot, dict) and 'content' in snapshot:
-                editor = await Users.get_user_by_id(user['id'])
-                if not editor or not await has_access_to_note_files(
-                    note, get_content_files(snapshot['content']), editor
-                ):
-                    await sio.emit('error', {'message': 'Cannot attach files you cannot access'}, room=sid)
-                    return
-
-        update = data.get('update')  # List of bytes from frontend
-
-        # The document lock makes initialization first-write-wins across workers.
-        # Return the stored state so losing clients never apply their own seed.
-        if data.get('initialize'):
-            updates = await YDOC_MANAGER.get_updates(document_id)
-            if updates:
-                ydoc = Y.Doc()
-                for stored_update in updates:
-                    ydoc.apply_update(bytes(stored_update))
-                return list(ydoc.get_update())
-
-        if update:
-            user_id = data.get('user_id', sid)
-
-            stored = await YDOC_MANAGER.append_to_updates(
-                document_id=document_id,
-                update=update,  # Convert list of bytes to bytes
-            )
-            if stored:
-                # Broadcast update to all other users in the document
-                await sio.emit(
-                    'ydoc:document:update',
-                    {
-                        'document_id': document_id,
-                        'user_id': user_id,
-                        'update': update,
-                        'socket_id': sid,  # Add socket_id to match frontend filtering
-                    },
-                    room=f'doc_{document_id}',
-                    skip_sid=sid,
-                )
-            else:
-                log.warning(f'Update for document {document_id} is invalid or over the size limit. Rejecting update.')
-
-            if data.get('initialize'):
-                return update if stored else None
-
-        if data.get('flush'):
-            await stop_item_tasks(REDIS, document_id)
-            saved = await document_save_handler(document_id, data.get('data', {}), user)
-            return {'ok': bool(saved)}
-
-        async def debounced_save():
-            await asyncio.sleep(0.5)
-            async with YDOC_MANAGER.lock(document_id):
-                if await document_save_handler(document_id, data.get('data', {}), user):
-                    if not await YDOC_MANAGER.get_users(document_id):
-                        await YDOC_MANAGER.clear_document(document_id)
-                # A waiting disconnect must see that this save has finished.
-                await cleanup_task(REDIS, task_id, document_id)
-
-        if document_id.startswith('note:') and data.get('data'):
-            # Only drop the pending save when a new one takes its place.
-            # Updates without a content snapshot (the resync a client sends
-            # after rejoining a document) would otherwise cancel the pending
-            # save without scheduling a replacement, so the edits made just
-            # before the resync never reach the database.
-            try:
-                await stop_item_tasks(REDIS, document_id)
-            except Exception:
-                pass
-
-            task_id, _ = await create_task(REDIS, debounced_save(), document_id)
-
-    except Exception as e:
-        log.error(f'Error in yjs_document_update: {e}')
-        return {'error': str(e)}
-
-
-@sio.on('ydoc:document:leave')
-@with_document_lock
-async def yjs_document_leave(sid, data):
-    """Handle user leaving a document"""
-    user = await get_socket_session_user(sid, wait_for_disconnect=False)
-    if not user:  # authenticated session required (parity with sibling handlers)
-        return
-    try:
-        document_id = normalize_document_id(data['document_id'])
-
-        log.info('User %s leaving document %s', user['id'], document_id)
-
-        # Remove user from the document
-        await YDOC_MANAGER.remove_user(document_id=document_id, user_id=sid)
-
-        # Leave Socket.IO room
-        await sio.leave_room(sid, f'doc_{document_id}')
-
-        # Notify other users; user_id is the authenticated identity, not client-supplied
-        await sio.emit(
-            'ydoc:user:left',
-            {'document_id': document_id, 'user_id': user['id']},
-            room=f'doc_{document_id}',
-        )
-
-        if not await YDOC_MANAGER.get_users(document_id) and not await has_active_tasks(REDIS, document_id):
-            log.info('Cleaning up document %s as no users are left', document_id)
-            await YDOC_MANAGER.clear_document(document_id)
-
-    except Exception as e:
-        log.error(f'Error in yjs_document_leave: {e}')
-
-
-@sio.on('ydoc:awareness:update')
-async def yjs_awareness_update(sid, data):
-    """Handle awareness updates (cursors, selections, etc.)"""
-    user = await get_socket_session_user(sid)
-    if not user:  # authenticated session required (parity with sibling handlers)
-        return
-    try:
-        document_id = normalize_document_id(data['document_id'])
-        room = f'doc_{document_id}'
-        if room not in sio.rooms(sid):  # must have joined the document first
-            return
-        update = data['update']
-        if document_id.startswith('note:'):
-            note_id = document_id.split(':')[1]
-            session = SESSION_POOL.get(sid)
-            location = (session or {}).get('note_locations', {}).get(note_id)
-            cursor = data.get('cursor')
-            position = data.get('cursor_position')
-            if (
-                location
-                and location.get('document_id') == document_id
-                and isinstance(cursor, dict)
-                and isinstance(cursor.get('head'), dict)
-                and len(dumps_bytes(cursor)) <= 1024
-                and isinstance(position, int)
-                and 0 <= position <= 100_000_000
-            ):
-                SESSION_POOL[sid] = {
-                    **session,
-                    'note_locations': {
-                        **session.get('note_locations', {}),
-                        note_id: {**location, 'cursor': cursor, 'cursor_position': position, 'updated_at': time.time()},
-                    },
-                }
-                await publish_note_presence(note_id)
-
-        # Broadcast to the room; user_id is the authenticated identity, not client-supplied
-        await sio.emit(
-            'ydoc:awareness:update',
-            {'document_id': document_id, 'user_id': user['id'], 'update': update},
-            room=room,
-            skip_sid=sid,
-        )
-
-    except Exception as e:
-        log.error(f'Error in yjs_awareness_update: {e}')
 
 
 @sio.event
@@ -1904,8 +1437,16 @@ def _get_chat_room_event(user_id: str, chat_id: str) -> asyncio.Event:
 
 def get_pending_socket_interaction_chat_ids(chat_ids: list[str] | set[str] | None = None) -> set[str]:
     if chat_ids is None:
-        return {cid for cid, count in _PENDING_SOCKET_INTERACTIONS.items() if count > 0}
-    return {cid for cid in chat_ids if _PENDING_SOCKET_INTERACTIONS.get(cid, 0) > 0}
+        result = {cid for cid, count in _PENDING_SOCKET_INTERACTIONS.items() if count > 0}
+    else:
+        result = {cid for cid in chat_ids if _PENDING_SOCKET_INTERACTIONS.get(cid, 0) > 0}
+    try:
+        from echo_window_manager import get_window_manager  # type: ignore
+
+        result |= set(get_window_manager().get_pending_interaction_chat_ids(chat_ids))
+    except Exception:
+        pass
+    return result
 
 
 async def _emit_pending_interaction_state(

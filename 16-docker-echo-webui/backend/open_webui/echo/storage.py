@@ -3,17 +3,17 @@
 """
 title: ECHO V6 Unified Vault Storage Provider
 author: Wilfried BARNAVON
-version: 6.55.5.1
+version: 6.68.21.1
 description: Écriture directe des uploads dans /users/{uid}/files/{filename} (avec lien symbolique
              dans /users/{uid}/chats/{cid}/files/{filename} si chat_id) et indexation dans echo_resources.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Découplage de open_webui.config.UPLOAD_DIR et open_webui.models.chats vers echo_host_store (resolve_upload_dir, HostChats).
 # 6.55.5.1: Remplacement de starlette.formparsers._user_safe_decode par _decode_multipart_utf8 (compatibilite Starlette 1.11.0 / CVE-2026-155725) et fixation self._charset='utf-8' sans codecs.lookup.
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.37.0.1: Localisation i18n du message d'erreur répertoire dans unlink_file_from_chat(..., lang=None).  # noqa: E501
 # 6.32.2.1: Factorisation SSOT suppression fichiers mono-utilisateur (_purge_file_entries_in_dir, _cleanup_session_file_state, record_removal_aec), refonte delete_file (compagnons _converted.md, garde codex/, Qdrant sélectif) et orchestrateur finalize_file_deletion.  # noqa: E501
-# 6.26.10.1: _create_vault_symlink strict, link_existing_file_to_chat, unlink_file_from_chat et helper _purge_file_rag_points(..., chat_id=...).  # noqa: E501
 
 from __future__ import annotations
 
@@ -38,10 +38,14 @@ try:
 except ImportError:
     from starlette.datastructures import UploadFile
 
-from open_webui.config import UPLOAD_DIR
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.echo.identity_bridge import ensure_user_identity_db
 from open_webui.echo.runtime import ensure_echo_sys_path
+
+ensure_echo_sys_path()
+from echo_host_store import resolve_upload_dir  # type: ignore  # noqa: E402
+
+UPLOAD_DIR = str(resolve_upload_dir())
 
 if TYPE_CHECKING:
     from python_multipart.multipart import MultipartCallbacks
@@ -1012,10 +1016,9 @@ class EchoStorageProvider:
                 "affected_chats": [],
             }
 
-        from open_webui.models.chats import Chats
-
         ensure_echo_sys_path()
         from echo_constants import CODEX_FILES_DOMAIN_NAME
+        from echo_host_store import HostChats as Chats  # type: ignore
         from echo_paths import get_codex_lock, sanitize_echo_id
 
         safe_uid = res.get("user_id") or (

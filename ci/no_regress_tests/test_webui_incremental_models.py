@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -653,6 +654,8 @@ class TestWebuiIncrementalModels(unittest.TestCase):
         self._guard.snapshot()
         self._tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self._tmp.name) / "webui.db"
+        self._env_patch = mock.patch.dict(os.environ, {"ECHO_WEBUI_DB_PATH": str(self.db_path)})
+        self._env_patch.start()
         self.conn = sqlite3.connect(str(self.db_path))
         _init_sqlite_tables(self.conn, include_data=True)
         self.cm_mod, self.chats_mod, self.boot_mod, self.session_holder = _build_env_and_load(self.conn)
@@ -661,6 +664,7 @@ class TestWebuiIncrementalModels(unittest.TestCase):
         try:
             self.conn.close()
         finally:
+            self._env_patch.stop()
             self._tmp.cleanup()
             self._guard.restore()
 

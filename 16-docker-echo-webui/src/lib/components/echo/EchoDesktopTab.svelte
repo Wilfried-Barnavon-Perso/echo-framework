@@ -1,12 +1,12 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-	import { getContext, onDestroy, onMount, tick } from 'svelte';
+	import { getContext, onDestroy, onMount, tick, type SvelteComponent } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import NativeDesktop from '$lib/components/chat/ChatTabs/NativeDesktop.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
+	import { echoHostComponents, type EchoHostDesktopHandle } from '$lib/stores/echo/hostComponents';
 	import EchoDesktopHeader from './EchoDesktopHeader.svelte';
 	import { chatId } from '$lib/stores';
 	import { echoDesktopDevices, refreshEchoDesktopDevices } from '$lib/stores/echo';
@@ -31,7 +31,8 @@
 
 	let mounted = false;
 	let loading = true;
-	let native: NativeDesktop | null = null;
+	let nativeComponent: SvelteComponent | null = null;
+	$: native = nativeComponent as unknown as EchoHostDesktopHandle | null;
 	let modeBusy = false;
 	let monitorBusy = false;
 	let clipboardBusy = false;
@@ -499,7 +500,7 @@
 	<div class="relative flex-1 min-h-0 overflow-hidden bg-black">
 		{#if loading && $echoDesktopDevices.length === 0}
 			<div class="h-full w-full flex items-center justify-center bg-white dark:bg-gray-950">
-				<Spinner className="size-5" />
+				<EchoSpinner className="size-5" />
 			</div>
 		{:else if !selectedDevice}
 			<div
@@ -629,16 +630,19 @@
 				</div>
 			</div>
 		{:else}
-			<NativeDesktop
-				bind:this={native}
-				{send}
-				interactive={isInteractive}
-				hideCursor={isInteractive}
-				{clipboardEnabled}
-				onZoomChange={(value) => {
-					zoom = value;
-				}}
-			/>
+			{#if $echoHostComponents.NativeDesktop}
+				<svelte:component
+					this={$echoHostComponents.NativeDesktop}
+					bind:this={nativeComponent}
+					{send}
+					interactive={isInteractive}
+					hideCursor={isInteractive}
+					{clipboardEnabled}
+					onZoomChange={(value: number) => {
+						zoom = value;
+					}}
+				/>
+			{/if}
 
 			{#if amberBannerCount > 0}
 				<div

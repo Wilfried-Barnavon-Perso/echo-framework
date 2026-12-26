@@ -3,7 +3,6 @@
 	import NativeDesktop from './NativeDesktop.svelte';
 	import DesktopAudio from './DesktopAudio.svelte';
 	import { toast } from 'svelte-sonner';
-	import type RFB from '@novnc/novnc';
 	import Icon from '../FileNav/Icon.svelte';
 	import { terminalRequest, type TerminalConnection } from '$lib/apis/terminal';
 	import { openTerminalSocket } from '$lib/apis/terminal/socket';
@@ -17,7 +16,6 @@
 	let container: HTMLDivElement;
 	let fullscreen = false;
 	let fullscreenEnabled = false;
-	let surface: HTMLDivElement;
 	let native: NativeDesktop;
 	let transport = 'vnc';
 	let audioAvailable = false;
@@ -25,21 +23,14 @@
 		if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 	};
 	let socket: WebSocket | null = null;
-	let viewer: RFB | null = null;
 	let error = '';
 	let status = '';
 	let generation = 0;
 	let connecting = false;
 	let retry: ReturnType<typeof setTimeout>;
 
-	const syncFullscreenCursor = () => {
-		const cursor = viewer?._cursor._canvas;
-		// noVNC's touch cursor lives on body, outside the fullscreen panel.
-		if (cursor?.isConnected) (fullscreen ? container : document.body).appendChild(cursor);
-	};
 	const fullscreenChanged = () => {
 		fullscreen = document.fullscreenElement === container;
-		syncFullscreenCursor();
 	};
 	const toggleFullscreen = async () => {
 		try {
@@ -54,8 +45,6 @@
 		generation++;
 		connecting = false;
 		clearTimeout(retry);
-		viewer?.disconnect();
-		viewer = null;
 		socket?.close();
 		socket = null;
 	};
@@ -96,35 +85,13 @@
 					}
 				};
 			} else {
-				const { default: RFB } = await import('@novnc/novnc');
-				if (version !== generation) return;
-				socket = openTerminalSocket(connection, chatId, '/desktop/stream', (channel) => {
-					if (version !== generation) return;
-					viewer = new RFB(surface, channel);
-					const cursor = viewer._cursor;
-					const detachCursor = cursor.detach.bind(cursor);
-					cursor.detach = () => {
-						// noVNC removes this canvas from body, including on a server disconnect.
-						if (cursor._canvas.parentElement === container)
-							document.body.appendChild(cursor._canvas);
-						detachCursor();
-					};
-					viewer.scaleViewport = true;
-					viewer.resizeSession = false;
-					viewer.qualityLevel = 6;
-					viewer.addEventListener('connect', () => {
-						status = '';
-						syncFullscreenCursor();
-					});
-					viewer.addEventListener('securityfailure', () => {
-						error = $i18n.t('Desktop connection failed.');
-					});
-				});
+				error = $i18n.t('Desktop connection failed.');
+				status = '';
+				connecting = false;
+				return;
 			}
 			socket.addEventListener('close', (event) => {
 				if (version !== generation) return;
-				viewer?.disconnect();
-				viewer = null;
 				socket = null;
 				if (event.code >= 4000 && event.code < 5000) {
 					error = $i18n.t('Desktop access denied. Reopen this tab.');
@@ -143,18 +110,10 @@
 			if (version === generation) connecting = false;
 		}
 	};
-	const paste = (text: string, shift = false) => {
+	const paste = (text: string) => {
 		if (transport === 'frames') {
 			send({ type: 'paste', text });
-			return;
 		}
-		if (!viewer) return;
-		viewer.clipboardPasteFrom(text);
-		viewer.sendKey(0xffe3, 'ControlLeft', true);
-		if (shift) viewer.sendKey(0xffe1, 'ShiftLeft', true);
-		viewer.sendKey(0x76, 'KeyV');
-		if (shift) viewer.sendKey(0xffe1, 'ShiftLeft', false);
-		viewer.sendKey(0xffe3, 'ControlLeft', false);
 	};
 	$: if (mounted) {
 		if (active) void connect();
@@ -175,7 +134,6 @@
 <div bind:this={container} class="relative h-full w-full min-h-0 bg-white dark:bg-gray-900">
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 	<div
-		bind:this={surface}
 		class="h-full w-full overflow-hidden"
 		role="application"
 		aria-label={$i18n.t('Desktop')}
@@ -193,7 +151,7 @@
 				event.stopPropagation();
 				void navigator.clipboard
 					.readText()
-					.then((text) => paste(text, event.shiftKey))
+					.then((text) => paste(text))
 					.catch(() => {});
 			}
 		}}

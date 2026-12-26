@@ -519,44 +519,53 @@ class TestCompactionFunctionalSQLite(unittest.IsolatedAsyncioTestCase):
         ws_events = []
 
         class _SpyWindowManager:
-            async def broadcast(self, uid: str, event: dict) -> None:
-                ws_events.append({"user_id": uid, **event})
+            async def broadcast_to_chat(self, uid: str, cid: str, event: dict) -> None:
+                ws_events.append({"user_id": uid, "chat_id": cid, **event})
 
         wm_instance = _SpyWindowManager()
         wm_stub = types.ModuleType("echo_window_manager")
         wm_stub.get_window_manager = lambda: wm_instance
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = os.path.join(tmpdir, user_id, "chats", chat_id, "session.db")
-            ensure_db(db_path, DB_KIND_SESSION)
+        # Sauvegarde/restauration ciblée sur la seule clé echo_window_manager pour éviter
+        # que mock.patch.dict(sys.modules, ...) n'évince les sous-modules engines.* chargés dynamiquement.
+        _prev_wm = sys.modules.get("echo_window_manager")
+        sys.modules["echo_window_manager"] = wm_stub
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                db_path = os.path.join(tmpdir, user_id, "chats", chat_id, "session.db")
+                ensure_db(db_path, DB_KIND_SESSION)
 
-            with (
-                mock.patch.object(echo_paths, "ECHO_USERS_ROOT", tmpdir),
-                mock.patch.object(echo_paths, "get_echo_db_path", return_value=db_path),
-                mock.patch.object(echo_core, "get_echo_db_path", return_value=db_path),
-                mock.patch.object(
-                    EchoCompactionEngine,
-                    "load_active_branch_messages",
-                    new=mock.AsyncMock(return_value=branch),
-                ),
-                mock.patch.object(
-                    echo_gemini_client.EchoGeminiClient,
-                    "call_distillation",
-                    new=mock.AsyncMock(side_effect=distillation_side_effect),
-                ),
-                mock.patch.dict(sys.modules, {"echo_window_manager": wm_stub}),
-            ):
-                sm = EchoStateManager(user_id=user_id, chat_id=chat_id)
-                sm.save_context_stats(
-                    {
-                        "promptTokenCount": 280000,
-                        "totalTokenCount": 280000,
-                        "cachedContentTokenCount": 250000,
-                        "candidatesTokenCount": 4000,
-                        "last_turn_msg_id": "u4",
-                    }
-                )
-                yield user_id, chat_id, sm, ws_events
+                with (
+                    mock.patch.object(echo_paths, "ECHO_USERS_ROOT", tmpdir),
+                    mock.patch.object(echo_paths, "get_echo_db_path", return_value=db_path),
+                    mock.patch.object(echo_core, "get_echo_db_path", return_value=db_path),
+                    mock.patch.object(
+                        EchoCompactionEngine,
+                        "load_active_branch_messages",
+                        new=mock.AsyncMock(return_value=branch),
+                    ),
+                    mock.patch.object(
+                        echo_gemini_client.EchoGeminiClient,
+                        "call_distillation",
+                        new=mock.AsyncMock(side_effect=distillation_side_effect),
+                    ),
+                ):
+                    sm = EchoStateManager(user_id=user_id, chat_id=chat_id)
+                    sm.save_context_stats(
+                        {
+                            "promptTokenCount": 280000,
+                            "totalTokenCount": 280000,
+                            "cachedContentTokenCount": 250000,
+                            "candidatesTokenCount": 4000,
+                            "last_turn_msg_id": "u4",
+                        }
+                    )
+                    yield user_id, chat_id, sm, ws_events
+        finally:
+            if _prev_wm is None:
+                sys.modules.pop("echo_window_manager", None)
+            else:
+                sys.modules["echo_window_manager"] = _prev_wm
 
     async def test_full_manual_compaction_pipeline_sqlite_and_ws_events(self) -> None:
         branch = self._build_heavy_branch()

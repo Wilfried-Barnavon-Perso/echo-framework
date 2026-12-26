@@ -580,10 +580,11 @@ class TestCortexMultiEngineLot3(unittest.IsolatedAsyncioTestCase):
         )
         broadcasts: list[dict[str, Any]] = []
         wm = MagicMock()
-        wm.broadcast = AsyncMock(side_effect=lambda _u, msg: broadcasts.append(msg))
+        wm.send_to_user = AsyncMock(side_effect=lambda _u, msg: broadcasts.append(msg))
         with patch("echo_window_manager.get_window_manager", return_value=wm):
             gf = context_gauge_filter.Filter()
             await gf._render_gauge(MagicMock(chat_id=cid, user_id=uid), uid, cid, {"promptTokenCount": 100, "totalTokenCount": 100}, is_pending=False)
+        wm.broadcast.assert_not_called()
         self.assertTrue(broadcasts)
         pl = broadcasts[-1]["payload"]
         self.assertEqual(pl["engine_id"], "gemini-aistudio")

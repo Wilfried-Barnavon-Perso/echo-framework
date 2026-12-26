@@ -146,11 +146,6 @@ def _install_fallback_stubs_and_load() -> tuple[Any, Any]:
             pkg.__path__ = [str(BACKEND_DIR / pkg_name.replace(".", "/"))]  # type: ignore[attr-defined]
             sys.modules[pkg_name] = pkg
 
-    if "pycrdt" not in sys.modules:
-        pycrdt_mod = types.ModuleType("pycrdt")
-        pycrdt_mod.Doc = object  # type: ignore[attr-defined]
-        sys.modules["pycrdt"] = pycrdt_mod
-
     if "socketio" not in sys.modules:
         sio_mod = types.ModuleType("socketio")
         sio_mod.AsyncServer = lambda *a, **kw: _FakeSioServer()  # type: ignore[attr-defined]
@@ -340,13 +335,6 @@ def setUpModule() -> None:
             sys.path.insert(0, path_entry)
 
     try:
-        try:
-            import pycrdt  # type: ignore  # noqa: F401
-        except ImportError:
-            pycrdt_stub = types.ModuleType("pycrdt")
-            pycrdt_stub.Doc = object  # type: ignore[attr-defined]
-            sys.modules["pycrdt"] = pycrdt_stub
-
         import open_webui.models.chat_messages as cm_real
         import open_webui.socket.main as sm_real
 

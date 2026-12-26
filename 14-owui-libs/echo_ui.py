@@ -3,19 +3,21 @@
 """
 title: ECHO UI Rendering Engine
 author: Wilfried BARNAVON
-version: 6.65.3.1
+version: 6.68.27.1
 description: Composant système interne : ECHO UI Rendering Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.27.1: Helpers SSOT jauge (résolution modèle, masquage identité forcée, fusion transitoires), send_to_user, rédaction étendue et refresh BG poussé.
 # 6.65.3.1: Ajout de EchoUI.redact_snapshot_for_viewer() pour masquer identité, quotas et coûts aux non-propriétaires.
 # 6.63.3.1: Prise en charge des instances dérivées multi-instances dans la jauge et le formatage des libellés moteur.
 # 6.62.6.1: Suppression de get_print_isolation_js (porté vers echoPrint.ts) et du garde mort window.EchoWM.isReplaying.
 # 6.61.3.1: resolve_engine_gauge_snapshot_sync (repli MODEL_ZEPHYR, cred_uid/cred_root, usage_ledger sur user_id réel, masquage forced).
-# 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
 
 
 import asyncio
+import inspect
+import os
 import sys
 import orjson
 from typing import Optional, Any, List, Dict
@@ -903,6 +905,112 @@ class EchoUI(EchoRichUI):
             "is_first_turn": is_first_turn,
         }
 
+    _ENGINE_GAUGE_TRANSIENT_KEYS = frozenset({
+        "quota_5h_fraction",
+        "quota_5h_reset",
+        "quota_5h_disabled",
+        "quota_weekly_fraction",
+        "quota_weekly_reset",
+        "quota_rpd_rem",
+        "quota_rpd_lim",
+        "quota_rpm_rem",
+        "quota_rpm_lim",
+        "quota_fraction",
+        "quota_reset",
+        "quota_type",
+        "quota_str",
+        "credits_val",
+        "plan_name",
+        "user_email",
+        "google_email",
+        "user_tier",
+        "project_id",
+        "tenant_id",
+        "auth_sources",
+        "quota_payload",
+    })
+
+    @staticmethod
+    def _resolve_effective_model_key(
+        user_id: str,
+        chat_id: Optional[str],
+        logical_model_key: Optional[str] = None,
+        default: str = "MODEL_ZEPHYR",
+    ) -> str:
+        """Résout la clé modèle effective (argument explicite > dernier modèle du chat > défaut)."""
+        if logical_model_key:
+            return logical_model_key
+        if chat_id:
+            try:
+                from echo_state_manager import EchoStateManager
+
+                last_model = EchoStateManager(user_id, chat_id).get_last_active_model()
+                if last_model:
+                    return last_model
+            except Exception:
+                pass
+        return default
+
+    @staticmethod
+    def strip_forced_admin_identity(payload: Any, *, nullify: bool = False) -> Any:
+        """Retire ou annule les champs d'identité du compte admin forcé dans un payload."""
+        if not isinstance(payload, dict):
+            return payload
+        if nullify:
+            payload["user_email"] = None
+            payload["project_id"] = None
+            payload["tenant_id"] = None
+            payload.pop("google_email", None)
+        else:
+            for _secret_key in ("user_email", "google_email", "project_id", "tenant_id"):
+                payload.pop(_secret_key, None)
+        return payload
+
+    @staticmethod
+    def merge_gauge_snapshot_into_context_stats(
+        context_stats: Dict[str, Any],
+        gauge_snap: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Fusionne un instantané moteur dans context_stats en purgeant les clés transitoires si moteur/quota change."""
+        prev_quota_mode = context_stats.get("quota_mode")
+        new_quota_mode = gauge_snap.get("quota_mode")
+        prev_engine_id = context_stats.get("engine_id")
+        new_engine_id = gauge_snap.get("engine_id")
+        if prev_quota_mode != new_quota_mode or prev_engine_id != new_engine_id:
+            for key in EchoUI._ENGINE_GAUGE_TRANSIENT_KEYS:
+                if key not in gauge_snap:
+                    context_stats.pop(key, None)
+
+        for k, v in gauge_snap.items():
+            if k == "max_tokens":
+                if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+                    context_stats["max_tokens"] = v
+            elif k not in ("used_tokens", "input_tokens", "output_tokens", "cached_tokens", "thinking_tokens"):
+                context_stats[k] = v
+        return context_stats
+
+    @staticmethod
+    def _call_engine_quota_snapshot_kwargs(
+        engine: Any,
+        cred_user_id: Optional[str] = None,
+        cred_users_root: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Construit les kwargs optionnels (cred_user_id/cred_users_root) acceptés par engine.get_quota_snapshot."""
+        kwargs: Dict[str, Any] = {}
+        if cred_user_id is None and cred_users_root is None:
+            return kwargs
+        try:
+            sig = inspect.signature(engine.get_quota_snapshot)
+            params = sig.parameters
+            accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            return kwargs
+        if cred_user_id is not None and (accepts_var_kw or "cred_user_id" in params):
+            kwargs["cred_user_id"] = cred_user_id
+        if cred_users_root is not None and (accepts_var_kw or "cred_users_root" in params):
+            kwargs["cred_users_root"] = cred_users_root
+        return kwargs
+
     @staticmethod
     async def deploy_context_gauge(
             events: Any,
@@ -942,7 +1050,8 @@ class EchoUI(EchoRichUI):
             engine_id: str = "",
             engine_label: str = "",
             quota_mode: str = "",
-            quota_payload: Optional[Dict[str, Any]] = None):
+            quota_payload: Optional[Dict[str, Any]] = None,
+            binding_mode: str = ""):
         """Déploie ou met à jour le HUD contextuel ECHO de façon unifiée et non-bloquante."""
         payload = {
             "chat_id": chat_id or (getattr(events, "chat_id", None) if events else None),
@@ -980,13 +1089,14 @@ class EchoUI(EchoRichUI):
             "engine_label": engine_label,
             "quota_mode": quota_mode,
             "quota_payload": quota_payload or {},
+            "binding_mode": binding_mode,
         }
 
-        # Diffusion SSE immédiate via EchoWindowManager
+        # Diffusion SSE immédiate via EchoWindowManager (privée au propriétaire)
         try:
             from echo_window_manager import get_window_manager
             uid = getattr(events, "user_id", None) or "system"
-            await get_window_manager().broadcast(uid, {
+            await get_window_manager().send_to_user(uid, {
                 "type": "echo_context_gauge",
                 "chat_id": payload.get("chat_id"),
                 "payload": payload,
@@ -1015,16 +1125,9 @@ class EchoUI(EchoRichUI):
             if isinstance(resolved_options_override, dict):
                 resolved_options = resolved_options_override
         else:
-            eff_model_key = logical_model_key
-            if not eff_model_key:
-                if chat_id:
-                    try:
-                        from echo_state_manager import EchoStateManager
-
-                        eff_model_key = EchoStateManager(user_id, chat_id).get_last_active_model()
-                    except Exception:
-                        eff_model_key = None
-                eff_model_key = eff_model_key or "MODEL_ZEPHYR"
+            eff_model_key = EchoUI._resolve_effective_model_key(
+                user_id, chat_id, logical_model_key, default="MODEL_ZEPHYR"
+            )
             resolved_engine, resolved_model_spec, resolved_opts = EchoEngineRouter().resolve_binding(
                 user_id, eff_model_key, chat_id=chat_id
             )
@@ -1185,12 +1288,8 @@ class EchoUI(EchoRichUI):
             payload.update(raw_quota_override)
         if is_forced:
             # Masquage strict : ne jamais exposer l'identité/projet du compte admin forcé.
-            result["user_email"] = None
-            result["project_id"] = None
-            result["tenant_id"] = None
-            result.pop("google_email", None)
-            for _secret_key in ("user_email", "google_email", "project_id", "tenant_id"):
-                payload.pop(_secret_key, None)
+            EchoUI.strip_forced_admin_identity(result, nullify=True)
+            EchoUI.strip_forced_admin_identity(payload, nullify=False)
         if payload:
             result["quota_payload"] = payload
         if not is_forced:
@@ -1212,6 +1311,17 @@ class EchoUI(EchoRichUI):
         "quota_fraction",
         "quota_reset",
         "quota_model",
+        "quota_5h_fraction",
+        "quota_5h_reset",
+        "quota_5h_disabled",
+        "quota_weekly_fraction",
+        "quota_weekly_reset",
+        "quota_rpd_rem",
+        "quota_rpd_lim",
+        "quota_rpm_rem",
+        "quota_rpm_lim",
+        "auth_sources",
+        "quota_str",
     })
 
     @staticmethod
@@ -1238,12 +1348,23 @@ class EchoUI(EchoRichUI):
         from engines import EchoEngineRouter
 
         raw_snap: Optional[Dict[str, Any]] = None
-        engine, model_spec, resolved_opts = EchoEngineRouter().resolve_binding(
-            user_id, logical_model_key or "MODEL_APOLLO", chat_id=chat_id
+        eff_model = EchoUI._resolve_effective_model_key(
+            user_id, chat_id, logical_model_key, default="MODEL_ZEPHYR"
         )
+        engine, model_spec, resolved_opts = EchoEngineRouter().resolve_binding(
+            user_id, eff_model, chat_id=chat_id
+        )
+        opts = resolved_opts if isinstance(resolved_opts, dict) else {}
         if engine.spec.quota_mode == "windows_5h_weekly":
             try:
-                snap = await engine.get_quota_snapshot(user_id, force_refresh=force_refresh)
+                snap_kwargs = EchoUI._call_engine_quota_snapshot_kwargs(
+                    engine,
+                    cred_user_id=opts.get("_cred_user_id"),
+                    cred_users_root=opts.get("_cred_users_root"),
+                )
+                snap = await engine.get_quota_snapshot(
+                    user_id, force_refresh=force_refresh, **snap_kwargs
+                )
                 if isinstance(snap, dict):
                     raw_snap = snap
             except Exception:
@@ -1251,11 +1372,11 @@ class EchoUI(EchoRichUI):
         return EchoUI.resolve_engine_gauge_snapshot_sync(
             user_id,
             chat_id,
-            logical_model_key=logical_model_key,
+            logical_model_key=eff_model,
             raw_quota_override=raw_snap,
             engine_override=engine,
             model_spec_override=model_spec,
-            resolved_options_override=resolved_opts,
+            resolved_options_override=opts,
         )
 
     @staticmethod
@@ -1263,19 +1384,41 @@ class EchoUI(EchoRichUI):
         user_id: str,
         chat_id: Optional[str],
         logical_model_key: Optional[str] = None,
+        engine_override: Any = None,
+        cred_user_id: Optional[str] = None,
+        cred_users_root: Optional[str] = None,
     ) -> bool:
-        """Planifie un rafraîchissement quota non bloquant dédupliqué par (user_id, engine_id)."""
+        """Planifie un rafraîchissement quota non bloquant dédupliqué par (cred_user_id, engine_id)."""
         from engines import EchoEngineRouter
 
-        try:
-            engine, _, _ = EchoEngineRouter().resolve_binding(
-                user_id, logical_model_key or "MODEL_APOLLO", chat_id=chat_id
+        eff_model: Optional[str] = logical_model_key
+        model_spec_override: Any = None
+        resolved_opts_override: Optional[Dict[str, Any]] = None
+        if engine_override is None:
+            eff_model = EchoUI._resolve_effective_model_key(
+                user_id, chat_id, logical_model_key, default="MODEL_ZEPHYR"
             )
-        except Exception:
-            return False
+            try:
+                engine, model_spec_override, raw_opts = EchoEngineRouter().resolve_binding(
+                    user_id, eff_model, chat_id=chat_id
+                )
+            except Exception:
+                return False
+            resolved_opts_override = raw_opts if isinstance(raw_opts, dict) else {}
+            eff_cred_uid = cred_user_id or resolved_opts_override.get("_cred_user_id") or user_id
+            eff_cred_root = (
+                cred_users_root
+                if cred_users_root is not None
+                else resolved_opts_override.get("_cred_users_root")
+            )
+        else:
+            engine = engine_override
+            eff_cred_uid = cred_user_id or user_id
+            eff_cred_root = cred_users_root
+
         if engine.spec.quota_mode != "windows_5h_weekly":
             return False
-        key = (str(user_id), engine.spec.engine_id)
+        key = (str(eff_cred_uid), engine.spec.engine_id)
         if key in _INFLIGHT_QUOTA_REFRESHES:
             return False
         try:
@@ -1286,7 +1429,53 @@ class EchoUI(EchoRichUI):
 
         async def _bg_refresh() -> None:
             try:
-                await engine.get_quota_snapshot(user_id, force_refresh=False)
+                snap_kwargs = EchoUI._call_engine_quota_snapshot_kwargs(
+                    engine,
+                    cred_user_id=eff_cred_uid,
+                    cred_users_root=eff_cred_root,
+                )
+                snap = await engine.get_quota_snapshot(
+                    user_id, force_refresh=False, **snap_kwargs
+                )
+                if chat_id:
+                    from echo_window_manager import get_window_manager
+
+                    wm = get_window_manager()
+                    clean_uid = str(user_id or "").strip()
+                    if clean_uid and wm._subscribers.get(clean_uid):
+                        from echo_state_manager import EchoStateManager
+
+                        sm = EchoStateManager(user_id, chat_id)
+                        if os.path.isfile(sm.db_path):
+                            context_stats = sm.get_last_context_stats() or {}
+                            prev_stats = sm.get_previous_context_stats()
+                            last_model = eff_model or sm.get_last_active_model() or "MODEL_ZEPHYR"
+                            gauge_snap = EchoUI.resolve_engine_gauge_snapshot_sync(
+                                user_id,
+                                chat_id,
+                                logical_model_key=last_model,
+                                raw_quota_override=snap if isinstance(snap, dict) else None,
+                                engine_override=engine,
+                                model_spec_override=model_spec_override,
+                                resolved_options_override=resolved_opts_override,
+                            )
+                            payload = dict(context_stats)
+                            if isinstance(gauge_snap, dict):
+                                EchoUI.merge_gauge_snapshot_into_context_stats(payload, gauge_snap)
+                            if prev_stats is not None or payload:
+                                max_ctx = payload.get("max_tokens") or ECHO_MAX_CONTEXT_SIZE
+                                payload["delta"] = EchoUI.calculate_context_delta(
+                                    payload, prev_stats, max_context_size=max_ctx
+                                )
+                            payload.setdefault("chat_id", chat_id)
+                            await wm.send_to_user(
+                                user_id,
+                                {
+                                    "type": "echo_context_gauge",
+                                    "chat_id": chat_id,
+                                    "payload": payload,
+                                },
+                            )
             except Exception:
                 pass
             finally:

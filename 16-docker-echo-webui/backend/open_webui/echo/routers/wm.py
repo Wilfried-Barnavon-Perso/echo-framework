@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Window Manager Router
 author: Wilfried BARNAVON
-version: 6.65.3.1
+version: 6.68.27.1
 description: Routeur souverain FastAPI pour le gestionnaire de fenêtres et événements temps réel (/echo/v1/wm).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.27.1: Passage de fresh_gauge à wm.get_chat_snapshot() (fusion SSOT sans écrasement de context_stats).
+# 6.68.21.1: Découplage de open_webui.models.chats.is_channel_chat vers echo_host_store et replay des interactions en attente à la reconnexion WS.
 # 6.65.3.1: Restriction du refresh quota au propriétaire et délégation du masquage multi-moteurs à EchoUI.redact_snapshot_for_viewer().
 # 6.52.4.1: Restauration garde if refresh sur wm_get_chat_snapshot avec refresh quota arriere-plan.
 # 6.52.2.1: Appel systematique de EchoUI.resolve_engine_gauge_snapshot dans wm_get_chat_snapshot.
-# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
-# 6.37.0.1: Localisation i18n des réponses d'erreur JSON via resolve_api_lang(request) dans wm.py.
 
 from __future__ import annotations
 
@@ -38,10 +38,10 @@ from open_webui.echo.http_utils import (
     resolve_authorized_chat_owner,
 )
 from open_webui.echo.runtime import ensure_echo_sys_path
-from open_webui.models.chats import is_channel_chat
 
 ensure_echo_sys_path()
 try:
+    from echo_host_store import is_channel_chat  # type: ignore
     from echo_ui import EchoUI  # type: ignore
     from echo_constants import ECHO_CODING_WORKER_BASE_URL, ECHO_CODING_WORKER_WS_BASE_URL  # type: ignore
     from echo_i18n import t  # type: ignore
@@ -51,6 +51,7 @@ except ImportError:
     local_libs = Path(__file__).resolve().parents[5] / "14-owui-libs"
     if local_libs.is_dir() and str(local_libs) not in sys.path:
         sys.path.insert(0, str(local_libs))
+    from echo_host_store import is_channel_chat  # type: ignore
     from echo_ui import EchoUI  # type: ignore
     from echo_constants import ECHO_CODING_WORKER_BASE_URL, ECHO_CODING_WORKER_WS_BASE_URL  # type: ignore
     from echo_i18n import t  # type: ignore
@@ -124,6 +125,7 @@ async def wm_websocket_endpoint(websocket: WebSocket):
     receiver_task: asyncio.Task | None = None
     try:
         await _safe_send_json({"type": "wm_connected", "client_id": cid, "user_id": user_id})
+        wm.replay_pending_interactions_for_client(user_id, cid)
         sender_task = asyncio.create_task(_sender())
         receiver_task = asyncio.create_task(_receiver())
         _, pending = await asyncio.wait(
@@ -188,11 +190,7 @@ async def wm_get_chat_snapshot(
     except Exception as e:
         log.debug("Erreur reconcile_canvas_frames pour snapshot WM: %s", e)
 
-    snapshot = await asyncio.to_thread(wm.get_chat_snapshot, owner_uid, chat_id)
-    if isinstance(fresh_gauge, dict) and isinstance(snapshot, dict):
-        ctx_stats = snapshot.setdefault("context_stats", {})
-        if isinstance(ctx_stats, dict):
-            ctx_stats.update(fresh_gauge)
+    snapshot = await asyncio.to_thread(wm.get_chat_snapshot, owner_uid, chat_id, fresh_gauge)
     snapshot = EchoUI.redact_snapshot_for_viewer(snapshot, is_owner=is_owner)
     return JSONResponse(content=snapshot)
 

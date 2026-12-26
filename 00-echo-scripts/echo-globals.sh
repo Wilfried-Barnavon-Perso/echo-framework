@@ -3,17 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-globals.sh
-# VERSION : 6.68.13.1
+# VERSION : 6.68.23.1
 # AUTEUR : Wilfried BARNAVON
 # ROLE : Centralisation des constantes de chemins pour le framework ECHO
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.23.1: Alignement ECHO_DOCKER_WORKER et ECHO_DOCKER_BROWSER sur docker-coding-worker et docker-browser-worker.
 # 6.68.13.1: Factorisation SSOT de ensure_sandbox_resolv_conf() avec auto-réparation si répertoire.
 # 6.56.1.1: Ajout ECHO_DOCKER_SOCKET_PROXY, ECHO_NET_AM_DOCKER_PREFIX ("10.20.70") et secret BW_API_TOKEN (64 chars).
 # 6.54.1.1: Ajout ECHO_AUDIT_HMAC_KEY et backfill OTEL_EXPORTER_OTLP_ENDPOINT / ECHO_LOG_FORMAT.
 # 6.37.0.1: Switched all CLI log and error messages to English.
-# 6.28.0.1: Ajout de ECHO_DOCKER_CLIENT et ECHO_NET_CLIENT_PREFIX ("10.20.60").
 
 # Racine principale du framework
 export ECHO_ROOT="/opt/ECHO"
@@ -42,8 +42,8 @@ export ECHO_OWUI_EVENTS="$ECHO_ROOT/owui-events"
 export ECHO_DOCKER_WEBUI="$ECHO_ROOT/docker-echo-webui"
 export ECHO_DOCKER_ADMIN="$ECHO_ROOT/docker-admin-manager"
 export ECHO_DOCKER_USER="$ECHO_ROOT/docker-user-manager"
-export ECHO_DOCKER_WORKER="$ECHO_ROOT/docker-python-worker"
-export ECHO_DOCKER_BROWSER="$ECHO_ROOT/docker-browser-agent"
+export ECHO_DOCKER_WORKER="$ECHO_ROOT/docker-coding-worker"
+export ECHO_DOCKER_BROWSER="$ECHO_ROOT/docker-browser-worker"
 export ECHO_DOCKER_EMBEDDING="$ECHO_ROOT/docker-embedding-worker"
 export ECHO_DOCKER_CLIENT="$ECHO_ROOT/docker-client"
 export ECHO_DOCKER_SOCKET_PROXY="$ECHO_ROOT/docker-socket-proxy"

@@ -2,7 +2,6 @@ import { Plugin, PluginKey, NodeSelection } from 'prosemirror-state';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import { Fragment } from 'prosemirror-model';
 import { closeHistory } from 'prosemirror-history';
-import { yUndoPluginKey } from 'y-prosemirror';
 
 export const listPointerDragKey = new PluginKey('listPointerDrag');
 
@@ -20,10 +19,7 @@ export function moveBlock(view, from, to) {
 	const tr = state.tr.delete(from, from + node.nodeSize);
 	const target = tr.mapping.map(to);
 	tr.insert(target, node).setSelection(NodeSelection.create(tr.doc, target));
-	const undoManager = yUndoPluginKey.getState(state)?.undoManager;
-	undoManager?.stopCapturing();
 	view.dispatch(closeHistory(tr).scrollIntoView());
-	undoManager?.stopCapturing();
 	view.focus();
 	return true;
 }

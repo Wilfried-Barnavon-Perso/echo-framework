@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Terminals Router
 author: Wilfried BARNAVON
-version: 6.68.14.1
+version: 6.68.21.1
 description: Routeur FastAPI souverain pour la gestion des sessions terminales PTY et cibles SSH (/echo/v1/terminals).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Découplage de sqlalchemy/internal.db/open_webui.models.chats vers echo_host_store.HostChats.
 # 6.68.14.1: Souveraineté GET/WS /api/terminals/{session_id} sur wint_*/term_*/ssht_* (double barrière user_id/chat_id, reject_code=4001, handshake reconstruit sans JWT, blocage mutation chat_id).
 # 6.55.9.1: Émission d'audit immuable fail-safe sur ouverture terminal et mutations permissions.
 # 6.44.2.1: Ajout de recursive: bool = False sur SftpDownloadRequest / SftpUploadRequest et propagation vers sftp_download_to_codex / sftp_upload_from_codex.
 # 6.44.0.1: Ajout de POST /ssh-targets/{account_id}/probe et mapping HTTP 409/502/503 des capacités SSH/SFTP.
-# 6.43.15.1: Ajout des routes REST /permissions/defaults, /{chat_id}/permissions (WS echo_remote_permissions) et /{chat_id}/sftp/* (actor=user).
 
 from __future__ import annotations
 
@@ -30,15 +30,12 @@ from urllib.parse import quote
 import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from open_webui.echo.http_utils import (
     authenticate_echo_websocket_with_payload,
     get_echo_verified_user,
 )
 from open_webui.echo.runtime import ensure_echo_sys_path
-from open_webui.internal.db import get_async_session
-from open_webui.models.chats import Chats
 
 ensure_echo_sys_path()
 try:
@@ -50,6 +47,7 @@ try:
         TERMINAL_SESSION_PREFIX_WINDOWS,
     )
     from echo_desktop_hub import get_desktop_hub  # type: ignore
+    from echo_host_store import HostChats as Chats  # type: ignore
     from echo_i18n import (  # type: ignore
         ECHO_LOCALE_COOKIE_NAME,
         get_default_locale,
@@ -95,6 +93,7 @@ except ImportError:
         TERMINAL_SESSION_PREFIX_WINDOWS,
     )
     from echo_desktop_hub import get_desktop_hub  # type: ignore
+    from echo_host_store import HostChats as Chats  # type: ignore
     from echo_i18n import (  # type: ignore
         ECHO_LOCALE_COOKIE_NAME,
         get_default_locale,
@@ -224,11 +223,12 @@ class SftpDeleteRequest(BaseModel):
 async def _verify_chat_access(
     chat_id: str,
     user: Any,
-    db: AsyncSession,
+    db: Any = None,
     write: bool = False,
     lang: Optional[str] = None,
 ) -> str:
     """Valide l'identifiant de conversation et vérifie les droits d'accès read/write de l'utilisateur."""
+    _ = db
     clean_chat_id = (chat_id or "").strip()
     if not clean_chat_id or clean_chat_id.startswith("local:"):
         raise HTTPException(
@@ -240,7 +240,6 @@ async def _verify_chat_access(
     has_access = await Chats.has_chat_access(
         clean_chat_id,
         user,
-        db=db,
         permission=permission,
     )
     if not has_access:
@@ -329,7 +328,6 @@ async def post_probe_ssh_target(
     chat_id: Optional[str] = None,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Sonde les capacités SSH (shell interactif) et SFTP d'une cible Vault SSH."""
     lang = resolve_api_lang(request, user)
@@ -339,7 +337,7 @@ async def post_probe_ssh_target(
         else ""
     )
     if clean_cid:
-        await _verify_chat_access(clean_cid, user, db, write=False, lang=lang)
+        await _verify_chat_access(clean_cid, user, write=False, lang=lang)
     res = await worker_probe_ssh_host(
         user.id, account_id, chat_id=clean_cid, lang=lang
     )
@@ -686,11 +684,10 @@ async def get_chat_terminals(
     chat_id: str,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Liste les sessions terminales actives pour la conversation donnée."""
     lang = resolve_api_lang(request, user)
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=False, lang=lang)
+    clean_chat_id = await _verify_chat_access(chat_id, user, write=False, lang=lang)
     list_kwargs: dict[str, Any] = {}
     if _supports_lang_kwarg(worker_list_terminals):
         list_kwargs["lang"] = lang
@@ -707,11 +704,10 @@ async def post_open_terminal(
     payload: OpenTerminalRequest,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Ouvre une session terminale locale ou SSH et diffuse son état via Window Manager."""
     lang = resolve_api_lang(request, user)
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
+    clean_chat_id = await _verify_chat_access(chat_id, user, write=True, lang=lang)
     eff_account_id = (
         (payload.device_id or payload.account_id or "").strip()
         if payload.mode == "windows"
@@ -756,11 +752,10 @@ async def get_chat_remote_permissions(
     chat_id: str,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Retourne la matrice de droits SSH/SFTP effective pour ce chat."""
     lang = resolve_api_lang(request, user)
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=False, lang=lang)
+    clean_chat_id = await _verify_chat_access(chat_id, user, write=False, lang=lang)
     state = await asyncio.to_thread(get_effective_remote_permissions_sync, user.id, clean_chat_id)
     return {"chat_id": clean_chat_id, **state}
 
@@ -771,11 +766,10 @@ async def patch_chat_remote_permissions(
     payload: RemotePermissionsUpdateRequest,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Met à jour la surcharge de droits SSH/SFTP pour ce chat et la diffuse via WM."""
     lang = resolve_api_lang(request, user)
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
+    clean_chat_id = await _verify_chat_access(chat_id, user, write=True, lang=lang)
     patch = {k: v for k, v in payload.model_dump().items() if v is not None}
     if not patch:
         raise HTTPException(
@@ -812,11 +806,10 @@ async def delete_chat_remote_permissions(
     chat_id: str,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Réinitialise la surcharge de droits SSH/SFTP du chat aux défauts utilisateur."""
     lang = resolve_api_lang(request, user)
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
+    clean_chat_id = await _verify_chat_access(chat_id, user, write=True, lang=lang)
     state = await asyncio.to_thread(reset_chat_remote_permissions_sync, user.id, clean_chat_id)
     await get_window_manager().broadcast_remote_permissions(user.id, clean_chat_id, state)
     try:
@@ -844,11 +837,10 @@ async def patch_terminal_lock(
     payload: SetTerminalLockRequest,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Seul point d'entrée autorisé pour modifier le verrou agent_locked d'un terminal."""
     lang = resolve_api_lang(request, user)
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
+    clean_chat_id = await _verify_chat_access(chat_id, user, write=True, lang=lang)
     res = await worker_set_terminal_lock(
         user.id,
         clean_chat_id,
@@ -882,11 +874,10 @@ async def delete_terminal_session(
     session_id: str,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Ferme une session terminale à la demande de l'utilisateur et diffuse la clôture."""
     lang = resolve_api_lang(request, user)
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
+    clean_chat_id = await _verify_chat_access(chat_id, user, write=True, lang=lang)
     res = await worker_close_terminal(
         user.id,
         clean_chat_id,
@@ -911,11 +902,10 @@ async def post_sftp_list(
     payload: SftpListRequest,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Liste un répertoire distant SFTP pour le compte SSH du chat."""
     lang = resolve_api_lang(request, user)
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=False, lang=lang)
+    clean_chat_id = await _verify_chat_access(chat_id, user, write=False, lang=lang)
     res = await sftp_list(
         user.id,
         clean_chat_id,
@@ -935,11 +925,10 @@ async def post_sftp_stat(
     payload: SftpStatRequest,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Retourne les métadonnées SFTP d'un chemin distant."""
     lang = resolve_api_lang(request, user)
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=False, lang=lang)
+    clean_chat_id = await _verify_chat_access(chat_id, user, write=False, lang=lang)
     res = await sftp_stat(
         user.id,
         clean_chat_id,
@@ -959,11 +948,10 @@ async def post_sftp_download(
     payload: SftpDownloadRequest,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Télécharge un fichier distant SFTP vers Codex (main ou sandbox)."""
     lang = resolve_api_lang(request, user)
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
+    clean_chat_id = await _verify_chat_access(chat_id, user, write=True, lang=lang)
     res = await sftp_download_to_codex(
         user.id,
         clean_chat_id,
@@ -987,11 +975,10 @@ async def post_sftp_upload(
     payload: SftpUploadRequest,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Téléverse un fichier Codex (main ou sandbox) vers une cible SFTP."""
     lang = resolve_api_lang(request, user)
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
+    clean_chat_id = await _verify_chat_access(chat_id, user, write=True, lang=lang)
     res = await sftp_upload_from_codex(
         user.id,
         clean_chat_id,
@@ -1015,11 +1002,10 @@ async def post_sftp_mkdir(
     payload: SftpMkdirRequest,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Crée un répertoire distant SFTP."""
     lang = resolve_api_lang(request, user)
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
+    clean_chat_id = await _verify_chat_access(chat_id, user, write=True, lang=lang)
     res = await sftp_mkdir(
         user.id,
         clean_chat_id,
@@ -1040,11 +1026,10 @@ async def post_sftp_rename(
     payload: SftpRenameRequest,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Renomme ou déplace une ressource distante SFTP."""
     lang = resolve_api_lang(request, user)
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
+    clean_chat_id = await _verify_chat_access(chat_id, user, write=True, lang=lang)
     res = await sftp_rename(
         user.id,
         clean_chat_id,
@@ -1065,11 +1050,10 @@ async def post_sftp_delete(
     payload: SftpDeleteRequest,
     request: Request = None,
     user=Depends(get_echo_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Supprime un fichier ou répertoire distant SFTP."""
     lang = resolve_api_lang(request, user)
-    clean_chat_id = await _verify_chat_access(chat_id, user, db=db, write=True, lang=lang)
+    clean_chat_id = await _verify_chat_access(chat_id, user, write=True, lang=lang)
     res = await sftp_delete(
         user.id,
         clean_chat_id,

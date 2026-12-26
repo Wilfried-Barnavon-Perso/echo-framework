@@ -51,7 +51,8 @@
 				($settings?.keyboardShortcuts !== false &&
 					matchKeybinding(event) === Shortcut.CLOSE_MODAL)) &&
 			!(
-				event.target instanceof Element && event.target.closest('[role="menu"], [role="listbox"]')
+				event.target instanceof Element &&
+				event.target.closest('[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"]')
 			) &&
 			isTopModal()
 		) {
@@ -63,7 +64,7 @@
 		if (
 			event.target instanceof HTMLElement &&
 			!modalElement?.contains(event.target) &&
-			!event.target.closest('[role="menu"], [role="listbox"]')
+			!event.target.closest('[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"]')
 		) {
 			returnFocusTarget = event.target;
 		}
@@ -121,7 +122,7 @@
 				!modalElement.contains(e.target) &&
 				(e.type === 'pointerdown' ||
 					(e.target instanceof Element &&
-						e.target.closest('[role="menu"], [role="listbox"], [role="combobox"]')))
+						e.target.closest('[role="menu"], [role="listbox"], [role="combobox"], [role="dialog"], [role="alertdialog"]')))
 			) {
 				focusTrap.pause();
 			} else if (

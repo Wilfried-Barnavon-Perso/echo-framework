@@ -4,7 +4,7 @@
 """
 title: ECHO Ephemeral OpenAI Eval Bridge
 author: Wilfried BARNAVON
-version: 6.63.3.1
+version: 6.68.20.1
 description: Bridge OpenAI éphémère isolé (micro-listener 127.0.0.1:8035..8039 + tunnel SSH) pour évaluation externe.
 
 VERROU DE SÉCURITÉ MICRO-LISTENER (127.0.0.1:8035..8039) :
@@ -18,6 +18,7 @@ VERROU DE SÉCURITÉ MICRO-LISTENER (127.0.0.1:8035..8039) :
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.20.1: Découplage total de open_webui.models.users via echo_host_store.HostUsers dans _get_users_model().
 # 6.63.3.1: Prise en charge des instances dérivées multi-instances dans le bridge d'évaluation.
 # 6.62.6.1: Mutualisation de la purge Qdrant dans _teardown_temp_user sur echo_http.get_internal_http_client().
 # 6.61.0.1: Bridge OpenAI Eval éphémère complet (dry_run, mode orchestrator, eval_tmp_* 49+1<=50, teardown, micro-listener 127.0.0.1:8035..8039, SSH).
@@ -95,13 +96,13 @@ Users: Any = None
 
 
 def _get_users_model() -> Any:
-    """Résout paresseusement `open_webui.models.users.Users` (injectable en test)."""
+    """Résout paresseusement `echo_host_store.HostUsers` (injectable en test)."""
     global Users
     if Users is not None:
         return Users
-    from open_webui.models.users import Users as _OwuiUsers  # type: ignore
+    from echo_host_store import HostUsers as _HostUsers  # type: ignore
 
-    Users = _OwuiUsers
+    Users = _HostUsers
     return Users
 
 

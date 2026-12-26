@@ -4,16 +4,16 @@
 """
 title: ECHO Context Gauge Filter
 author: Wilfried BARNAVON
-version: 6.52.4.1
+version: 6.68.27.1
 description: Filtre Inlet/Outlet (Priorité 40) diffusant les métriques contextuelles vers la jauge Svelte.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.27.1: Propagation de binding_mode vers EchoUI.deploy_context_gauge.
 # 6.52.4.1: Jauge inlet synchrone sans blocage HTTP, refresh arriere-plan et garde outlet is None.
 # 6.51.3.2: Retrait AuthService et rafraichissement quota via EchoUI.resolve_engine_gauge_snapshot.
 # 6.35.1.1: Suppression de la Valve show_context_metrics et passage de priority en json_schema_extra={"hidden": True}.
 # 6.29.1.1: Propagation explicite de tenant_id vers EchoUI.deploy_context_gauge.
-# 6.3.0.1: Transition vers la jauge SvelteKit native via diffusion SSE et CustomEvent léger.
 
 import sys
 from typing import Any, Dict, Optional
@@ -123,6 +123,7 @@ class Filter:
             engine_label=quota_snap.get("engine_label", ""),
             quota_mode=quota_snap.get("quota_mode", ""),
             quota_payload=quota_snap.get("quota_payload"),
+            binding_mode=quota_snap.get("binding_mode", ""),
         )
 
     async def inlet(

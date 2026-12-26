@@ -1,3 +1,5 @@
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
 /// <reference types="@sveltejs/kit" />
 /// <reference no-default-lib="true"/>
 /// <reference lib="esnext" />
@@ -40,7 +42,6 @@ function shouldBypass(request: Request, url: URL): boolean {
 function isStaticAsset(pathname: string): boolean {
 	if (
 		pathname.startsWith('/wasm/') ||
-		pathname.startsWith('/pyodide/') ||
 		pathname.startsWith('/audio/')
 	) {
 		return true;

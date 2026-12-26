@@ -22,10 +22,6 @@ export default defineConfig({
 					dest: 'licenses/encryption'
 				},
 				{
-					src: ['node_modules/@novnc/novnc/docs/LICENSE*', 'node_modules/@novnc/novnc/AUTHORS'],
-					dest: 'licenses/novnc'
-				},
-				{
 					src: 'node_modules/onnxruntime-web/dist/*.jsep.*',
 
 					dest: 'wasm'

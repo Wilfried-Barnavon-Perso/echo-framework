@@ -55,7 +55,6 @@ node_modules/
 .svelte-kit/
 .vite/
 16-docker-echo-webui/build/
-16-docker-echo-webui/static/pyodide/
 
 # ECHO Desktop Agent (FFmpeg embarqué généré au build)
 29-desktop-agent/internal/ffmpegbin/ffmpeg.exe.gz

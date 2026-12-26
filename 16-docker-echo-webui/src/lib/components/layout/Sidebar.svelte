@@ -33,7 +33,8 @@
 		loadNextChatListPage,
 		refreshChatList,
 		refreshSidebar,
-		registerFolderRefreshHandler,
+		registerFolderChatActiveHandler,
+	registerFolderRefreshHandler,
 		setAllChatsRead,
 		setChatActive,
 		setChatReadAt
@@ -66,9 +67,7 @@
 		getSharedFolders,
 		updateFolderParentIdById
 	} from '$lib/apis/folders';
-	import { createNewNote, getPinnedNoteList, toggleNotePinnedStatusById } from '$lib/apis/notes';
 	import { updateUserSettings } from '$lib/apis/users';
-	import { createNoteHandler } from '$lib/components/notes/utils';
 	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
 
 	import InboxButton from './InboxButton.svelte';
@@ -104,12 +103,9 @@
 	import SearchModal from './SearchModal.svelte';
 	import FolderModal from './Sidebar/Folders/FolderModal.svelte';
 	import PinnedModelList from './Sidebar/PinnedModelList.svelte';
-	import PinnedNoteList from './Sidebar/PinnedNoteList.svelte';
 	import CalendarIcon from './Sidebar/icons/Calendar.svelte';
 	import ClockIcon from './Sidebar/icons/Clock.svelte';
-	import CodeIcon from './Sidebar/icons/Code.svelte';
 	import EditPencilIcon from './Sidebar/icons/EditPencil.svelte';
-	import NotesIcon from './Sidebar/icons/Notes.svelte';
 	import SearchIcon from './Sidebar/icons/Search.svelte';
 	import Sidebar from '../icons/Sidebar.svelte';
 	import WorkspaceIcon from './Sidebar/icons/Workspace.svelte';
@@ -363,9 +359,6 @@
 
 	$: isMenuItemVisible = (id) => {
 		switch (id) {
-			case 'notes':
-				// [ECHO-V6-HOOK] Notes désactivées au profit du Codex et des Méta-Artéfacts
-				return false;
 			case 'workspace':
 				// [ECHO-V6-HOOK] Workspace souverain ECHO accessible
 				return true;
@@ -379,9 +372,6 @@
 					$config?.features?.enable_calendar &&
 					($user?.role === 'admin' || $user?.permissions?.features?.calendar)
 				);
-			case 'playground':
-				// [ECHO-V6-HOOK] Playground désactivé
-				return false;
 			default:
 				return false;
 		}
@@ -389,21 +379,17 @@
 
 	const getMenuItemMeta = (id) => {
 		const items = {
-			notes: { label: $i18n.t('Notes'), href: '/notes', iconType: 'note' },
 			workspace: { label: $i18n.t('Workspace'), href: '/workspace', iconType: 'workspace' },
 			automations: { label: $i18n.t('Automations'), href: '/automations', iconType: 'automations' },
-			calendar: { label: $i18n.t('Calendar'), href: '/calendar', iconType: 'calendar' },
-			playground: { label: $i18n.t('Playground'), href: '/playground', iconType: 'playground' }
+			calendar: { label: $i18n.t('Calendar'), href: '/calendar', iconType: 'calendar' }
 		};
 		return items[id];
 	};
 
 	const menuItemPathPrefixes = {
-		notes: '/notes',
 		workspace: '/workspace',
 		calendar: '/calendar',
-		automations: '/automations',
-		playground: '/playground'
+		automations: '/automations'
 	};
 
 	const getActiveMenuItemId = (pathname) => {
@@ -960,6 +946,16 @@
 			return Promise.all(Object.values(folderRegistry).map((folder) => folder?.setFolderItems?.()));
 		});
 
+		const unregisterFolderChatActiveHandler = registerFolderChatActiveHandler(
+			(cid, active, pendingApproval) => {
+				let matched = false;
+				for (const folder of Object.values(folderRegistry)) {
+					matched = folder?.setChatActive?.(cid, active, pendingApproval) || matched;
+				}
+				return matched;
+			}
+		);
+
 		await tick();
 		await initSidebarData();
 		initPinnedMenuSortable();
@@ -983,6 +979,7 @@
 			socketInstance?.off('connect', refreshChatRows);
 
 			unregisterFolderRefreshHandler();
+			unregisterFolderChatActiveHandler();
 		};
 	});
 
@@ -1259,16 +1256,12 @@
 													: 'bg-black/[0.035] dark:bg-white/[0.045]'
 												: 'group-hover:bg-gray-100 dark:group-hover:bg-gray-900'}"
 										>
-											{#if itemId === 'notes'}
-												<NotesIcon className="size-4" strokeWidth="1.5" />
-											{:else if itemId === 'workspace'}
+											{#if itemId === 'workspace'}
 												<WorkspaceIcon className="size-4" strokeWidth="1.5" />
 											{:else if itemId === 'automations'}
 												<ClockIcon className="size-4" strokeWidth="1.5" />
 											{:else if itemId === 'calendar'}
 												<CalendarIcon className="size-4" strokeWidth="1.5" />
-											{:else if itemId === 'playground'}
-												<CodeIcon className="size-4" strokeWidth="1.5" />
 											{/if}
 										</div>
 									</a>
@@ -1513,16 +1506,12 @@
 											aria-label={$i18n.t(meta.label)}
 										>
 											<div class="self-center flex size-4 shrink-0 items-center justify-center">
-												{#if itemId === 'notes'}
-													<NotesIcon className="size-4" strokeWidth="1.5" />
-												{:else if itemId === 'workspace'}
+												{#if itemId === 'workspace'}
 													<WorkspaceIcon className="size-4" strokeWidth="1.5" />
 												{:else if itemId === 'automations'}
 													<ClockIcon className="size-4" strokeWidth="1.5" />
 												{:else if itemId === 'calendar'}
 													<CalendarIcon className="size-4" strokeWidth="1.5" />
-												{:else if itemId === 'playground'}
-													<CodeIcon className="size-4" strokeWidth="1.5" />
 												{/if}
 											</div>
 
@@ -1547,25 +1536,6 @@
 							dragAndDrop={false}
 						>
 							<PinnedModelList bind:selectedChatId {shiftKey} />
-						</SidebarSection>
-					{/if}
-
-					<!-- [ECHO-V6-HOOK] Neutralisation de la section Notes dans la barre latérale -->
-					{#if false && ($config?.features?.enable_notes ?? false) && ($user?.role === 'admin' || ($user?.permissions?.features?.notes ?? true)) && $pinnedNotes.length > 0}
-						<SidebarSection
-							id="sidebar-pinned-notes"
-							bind:open={showPinnedNotes}
-							name={$i18n.t('Notes')}
-							dragAndDrop={false}
-							onAdd={async () => {
-								const note = await createNoteHandler('New Note');
-								if (note) {
-									goto(`/notes/${note.id}`);
-								}
-							}}
-							onAddLabel={$i18n.t('New Note')}
-						>
-							<PinnedNoteList bind:selectedChatId />
 						</SidebarSection>
 					{/if}
 

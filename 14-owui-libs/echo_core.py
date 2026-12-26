@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.64.0.1
+version: 6.68.27.1
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.27.1: Résolution modèle effective compaction, broadcast_to_chat et émission privée echo_context_gauge post-compaction.
+# 6.68.20.1: Découplage total de open_webui.models.{chats,chat_messages} via echo_host_store dans EchoCompactionEngine.
 # 6.64.0.1: Alignement GEMINI_MAX_OUTPUT_TOKENS=65536 et adaptation du prompt de compaction selon eff_max_out sans mutation.
 # 6.61.3.1: Helper SSOT compute_context_thresholds() et ancrage usable_budget dans EchoCompactionEngine.
 # 6.61.2.1: Factorisation SSOT de build_adapt_cognition_decl (Orchestrateur et Sous-Agents).
-# 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
-# 6.55.1.1: Hygiène anti-injection SSOT (sanitize_tool_output_text, purge Unicode invisible/bidi et échappement des balises protocolaires hors ECHO_RAW_CODE_READER_TOOLS).
 import ast
 import os
 import re
@@ -2206,14 +2206,12 @@ class EchoCompactionEngine:
         cls,
         chat_id: str,
     ) -> Optional[List[Dict[str, Any]]]:
-        """Charge de manière asynchrone/hybride la branche active de messages depuis Open WebUI Chats/ChatMessages."""
+        """Charge de manière asynchrone/hybride la branche active de messages depuis echo_host_store."""
         try:
-            from open_webui.models.chats import Chats
-
-            try:
-                from open_webui.models.chat_messages import ChatMessages
-            except Exception:
-                ChatMessages = None
+            from echo_host_store import (
+                HostChatMessages as ChatMessages,
+                HostChats as Chats,
+            )
 
             if ChatMessages is not None and hasattr(ChatMessages, "get_messages_map_by_chat_id"):
                 try:
@@ -2403,12 +2401,20 @@ class EchoCompactionEngine:
     def resolve_max_context_tokens(
         user_id: str,
         chat_id: Optional[str] = None,
-        logical_model_key: str = "MODEL_PROMETHEUS",
+        logical_model_key: Optional[str] = None,
     ) -> int:
         try:
             from engines import EchoEngineRouter
+
+            eff_model = logical_model_key
+            if not eff_model:
+                from echo_ui import EchoUI
+
+                eff_model = EchoUI._resolve_effective_model_key(
+                    user_id, chat_id, None, default="MODEL_PROMETHEUS"
+                )
             max_in, _ = EchoEngineRouter().get_context_limits(
-                user_id, logical_model_key, chat_id=chat_id
+                user_id, eff_model, chat_id=chat_id
             )
             if isinstance(max_in, int) and max_in > 0:
                 return max_in
@@ -3118,8 +3124,9 @@ class EchoCompactionEngine:
         try:
             from echo_window_manager import get_window_manager
 
-            await get_window_manager().broadcast(
+            await get_window_manager().broadcast_to_chat(
                 user_id,
+                chat_id,
                 {
                     "type": "echo_compaction_status",
                     "chat_id": chat_id,
@@ -3454,8 +3461,9 @@ class EchoCompactionEngine:
             try:
                 from echo_window_manager import get_window_manager
 
-                await get_window_manager().broadcast(
+                await get_window_manager().broadcast_to_chat(
                     user_id,
+                    chat_id,
                     {
                         "type": "echo_context_checkpoint",
                         "chat_id": chat_id,
@@ -3484,6 +3492,24 @@ class EchoCompactionEngine:
                     "compacted_turns": plan["new_pivot_turn_idx"],
                 }
             )
+
+            try:
+                from echo_window_manager import get_window_manager
+
+                wm = get_window_manager()
+                snap = wm.get_chat_snapshot(user_id, chat_id)
+                payload = dict(snap.get("context_stats") or {}) if isinstance(snap, dict) else {}
+                payload.setdefault("chat_id", chat_id)
+                await wm.send_to_user(
+                    user_id,
+                    {
+                        "type": "echo_context_gauge",
+                        "chat_id": chat_id,
+                        "payload": payload,
+                    },
+                )
+            except Exception as e:
+                logger.debug(f"ECHO Compaction: Broadcast context gauge ignoré ({e})")
 
             EchoAEC.record_event(
                 state_manager=state_mgr,

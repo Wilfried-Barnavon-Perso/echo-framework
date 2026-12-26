@@ -1153,6 +1153,8 @@
   "echo.common.close": "Close",
   "echo.common.confirm": "Confirm",
   "echo.common.delete": "Delete",
+  "echo.common.disabled": "Disabled",
+  "echo.common.enabled": "Enabled",
   "echo.common.error": "Error",
   "echo.common.loading": "Loading...",
   "echo.common.no": "No",

@@ -1,9 +1,10 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 6.68.22.1 -->
 <script lang="ts">
 	import { getContext } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import type { EchoCompactionCheckpoint } from '$lib/apis/echo/chat_actions';
-	import Spinner from '$lib/components/common/Spinner.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
 
 	const i18n: Writable<i18nType> = getContext('i18n');
 
@@ -49,7 +50,7 @@
 				class="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-2.5 py-0.5 text-[0.7rem] font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:bg-gray-850 dark:text-gray-200 dark:hover:bg-gray-800"
 			>
 				{#if loading}
-					<Spinner className="size-3" />
+					<EchoSpinner className="size-3" />
 					<span>{$i18n.t('echo.common.loading')}</span>
 				{:else}
 					<span>{$i18n.t('echo.compaction.load_previous')}</span>

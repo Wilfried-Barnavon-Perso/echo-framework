@@ -30,9 +30,20 @@ WEBUI_SRC = REPO_ROOT / "16-docker-echo-webui" / "src"
 if str(LIBS_DIR) not in sys.path:
     sys.path.insert(0, str(LIBS_DIR))
 
+from _test_isolation import ModuleIsolationGuard  # noqa: E402
 from echo_constants import ECHO_LOGICAL_MODELS  # noqa: E402
 from echo_state_manager import EchoStateManager  # noqa: E402
 from engines import EchoEngineRouter, list_engine_specs  # noqa: E402
+
+_ISOLATION_GUARD = ModuleIsolationGuard()
+
+
+def setUpModule() -> None:
+    _ISOLATION_GUARD.snapshot()
+
+
+def tearDownModule() -> None:
+    _ISOLATION_GUARD.restore()
 
 
 class TestLot6TypeScriptApiContracts(unittest.TestCase):

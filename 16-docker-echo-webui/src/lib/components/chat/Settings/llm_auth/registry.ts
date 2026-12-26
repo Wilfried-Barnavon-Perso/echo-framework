@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 6.68.22.1
 import type { ComponentType, SvelteComponent } from 'svelte';
 import type { EngineStatusItem } from '$lib/apis/echo/llm_auth';
 

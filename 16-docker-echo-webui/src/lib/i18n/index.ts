@@ -120,9 +120,7 @@ const toBundleCode = (code: string) => {
 	const baseLanguage = code.split('-')[0].toLowerCase();
 	const primaryBundle = `${baseLanguage}-${baseLanguage.toUpperCase()}`;
 	if (languageCodes.includes(primaryBundle)) return primaryBundle;
-	// the first sibling of a regional code can be another script (zh-HK would get zh-CN)
-	if (code.includes('-')) return code;
-	return languageCodes.find((bundle) => bundle.startsWith(`${baseLanguage}-`)) ?? code;
+	return languageCodes.find((bundle) => bundle.startsWith(`${baseLanguage}-`)) ?? 'en-US';
 };
 
 const syncEchoLocaleCookie = (lang: string | undefined | null) => {

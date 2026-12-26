@@ -4,20 +4,19 @@
 """
 title: ECHO In-Process Audio Bridge
 author: ECHO Framework
-version: 6.68.0.1
+version: 6.68.20.1
 description: Pont audio in-process (STT Gemini & TTS multi-moteurs normalisé).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.20.1: Découplage total de open_webui.* via echo_host_store.HostRuntime (auth JWT & register_echo_audio_routes(app)).
 # 6.68.0.1: Support query params refresh/cache_ttl_sec et indicateur voices_from_fallback sur GET /echo/v1/audio/tts/capabilities.
 # 6.67.6.1: Ajout GET /echo/v1/audio/tts/capabilities, priorité body > options > caps.default_* et StreamingResponse via synthesize_tts_stream().
 # 6.59.4.2: Application prioritaire des options modèle voice et pitch résolues via EchoEngineRouter.resolve_binding() dans text_to_speech.
 # 6.59.4.1: Propagation du media_type déclaré dans role_params du modèle TTS sur StreamingResponse (/speech).
-# 6.52.5.1: Garde-fou EngineRoleUnavailableError (HTTP 503 /transcriptions et /speech, filtrage /models, [] sur /voices).
 
 import os
-import sys
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Request, Response, UploadFile, File, Form, HTTPException
 from fastapi.responses import StreamingResponse, JSONResponse
@@ -74,11 +73,12 @@ async def resolve_user_id(request: Optional[Request] = None) -> str:
 
         if token and not token.startswith("sk-"):
             try:
-                from open_webui.utils.auth import decode_token, is_valid_token
-                decoded = decode_token(token)
+                from echo_host_store import HostRuntime
+
                 redis_client = getattr(getattr(request.app, "state", None), "redis", None)
-                if isinstance(decoded, dict) and decoded.get("id") and await is_valid_token(decoded, redis_client):
-                    return str(decoded["id"])
+                validated_uid = await HostRuntime.decode_and_validate_token(token, redis_client)
+                if validated_uid:
+                    return str(validated_uid)
             except ImportError:
                 pass
             except Exception:
@@ -306,18 +306,13 @@ async def list_audio_voices(request: Request) -> JSONResponse:
     return JSONResponse(content={"voices": voices})
 
 
-def register_echo_audio_routes() -> None:
-    """Injecte de manière idempotente les routes audio in-process en tête du routeur Open WebUI."""
+def register_echo_audio_routes(app: Any = None) -> None:
+    """Injecte de manière idempotente les routes audio in-process en tête du routeur hôte."""
     try:
-        if "open_webui.main" not in sys.modules:
-            try:
-                import open_webui.main as owui_main
-            except ImportError:
-                return
-        else:
-            import open_webui.main as owui_main
+        if app is None:
+            from echo_host_store import HostRuntime
 
-        app = getattr(owui_main, "app", None)
+            app = HostRuntime.get_app()
         if not app or not hasattr(app, "router"):
             return
 

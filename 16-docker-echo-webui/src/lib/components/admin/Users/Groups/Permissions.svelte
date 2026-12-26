@@ -969,20 +969,6 @@
 				{/if}
 			</div>
 		{/if}
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class="self-center text-xs font-normal">
-					{$i18n.t('Allow Side Chat')}
-				</div>
-				<Switch bind:state={permissions.chat.side_chat} ariaLabel={$i18n.t('Allow Side Chat')} />
-			</div>
-			{#if defaultPermissions?.chat?.side_chat && !permissions.chat.side_chat}
-				<div class="text-xs text-gray-500">
-					{$i18n.t('This is a default user permission and will remain enabled.')}
-				</div>
-			{/if}
-		</div>
 	</div>
 
 	<hr class=" border-gray-100/30 dark:border-gray-850/30" />

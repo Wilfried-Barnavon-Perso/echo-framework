@@ -301,6 +301,30 @@ class TestDesktopHubWindowsTerminals(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(buf_res["ok"])
         self.assertNotIn("\x1b[", buf_res["text"])
 
+    async def test_read_terminal_buffer_strips_exec_sentinels_before_tail_lines(self) -> None:
+        agent_sess, _ = await self._register_online_pc()
+        term_info = await self.hub.open_terminal("u1", "c1", "desk_win1")
+        sid = term_info["id"]
+        raw_stream = (
+            "$__echo_ec = 0; $global:LASTEXITCODE = 0\r\n"
+            "ligne_1\r\n"
+            "ligne_2\r\n"
+            "echo_done;deadbeef;$__echo_ec echo_done;deadbeef;$__echo_ec\r\n"
+            "\x1b]777;echo_done;deadbeef;0\x07\r\n"
+            "PS C:\\WINDOWS\\system32>\r\n"
+        )
+        await self.hub.handle_agent_binary(
+            agent_sess, echo_desktop_hub.pack_terminal_frame(sid, raw_stream.encode("utf-8"))
+        )
+        buf_res = self.hub.read_terminal_buffer(sid, tail_lines=3)
+        self.assertTrue(buf_res["ok"])
+        text = buf_res["text"]
+        self.assertIn("ligne_1", text)
+        self.assertIn("ligne_2", text)
+        self.assertIn("PS C:\\WINDOWS\\system32>", text)
+        self.assertNotIn("echo_done", text)
+        self.assertNotIn("$__echo_ec", text)
+
     async def test_terminal_lifecycle_on_local_only_disconnect_and_term_exit(self) -> None:
         agent_sess, _ = await self._register_online_pc()
         exited: list[str] = []
@@ -582,11 +606,6 @@ class TestEchoTerminalsRouterAndToolWindows(unittest.IsolatedAsyncioTestCase):
         app.include_router(self.router_mod.router, prefix="/echo/v1/terminals")
         current_user = types.SimpleNamespace(id="user-1", role="user")
         app.dependency_overrides[self.router_mod.get_echo_verified_user] = lambda: current_user
-
-        async def _fake_db():
-            yield object()
-
-        app.dependency_overrides[self.router_mod.get_async_session] = _fake_db
         self.router_mod.Chats.has_chat_access = mock.AsyncMock(return_value=True)
 
         async with httpx.AsyncClient(
@@ -636,11 +655,6 @@ class TestEchoTerminalsRouterAndToolWindows(unittest.IsolatedAsyncioTestCase):
         app.include_router(self.router_mod.router, prefix="/echo/v1/terminals")
         current_user = types.SimpleNamespace(id="user-1", role="user")
         app.dependency_overrides[self.router_mod.get_echo_verified_user] = lambda: current_user
-
-        async def _fake_db():
-            yield object()
-
-        app.dependency_overrides[self.router_mod.get_async_session] = _fake_db
 
         # 1. GET souverain pour term_* et ssht_*
         async with httpx.AsyncClient(
@@ -988,11 +1002,6 @@ class TestWebuiTerminalsRouter(unittest.IsolatedAsyncioTestCase):
         self.app = FastAPI()
         self.app.include_router(self.router_mod.router, prefix="/echo/v1/terminals")
         self.app.dependency_overrides[self.router_mod.get_echo_verified_user] = lambda: self.user
-
-        async def _fake_db():
-            yield object()
-
-        self.app.dependency_overrides[self.router_mod.get_async_session] = _fake_db
         self.router_mod.Chats.has_chat_access = mock.AsyncMock(return_value=True)
 
     async def test_ssh_targets_no_ghost_db_and_no_secrets(self) -> None:

@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.65.3.1
+version: 6.68.20.1
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.20.1: Découplage total de open_webui.* via echo_host_store (HostChats, HostTags) dans le contexte tags_generation.
 # 6.65.3.1: Fast-Track agnostique sans normalize_response_schema prématuré, garde Auto-Continue/boost en canal, élagage pré-refus canal et publication turn_status.
 # 6.64.1.1: Garde HUD _get_ui_display model_selection_mode == 'static' et affichage thinking 'auto' si default_level vide.
 # 6.64.0.1: Garde Auto-Continue limitée à max_output_tokens=0 (Auto) et diagnostic troncature <thought>/toolCallTruncated.
 # 6.62.4.2: Panthéon v2 utilisateur (has_user_pantheon), sonde initiale résiliente, _is_model_available + garde adapt_cognition, current_engine dynamique intra-tour, _get_ui_display protégé.
-# 6.62.3.1: Pré-contrôle has_active_credentials() via logical_model_key="MODEL_APOLLO" pour vérifier _admin en mode forced global.
 
 
 # ==============================================================================
@@ -1333,8 +1333,7 @@ class Pipe:
                 known_user_tags = []
                 current_chat_tags = []
                 try:
-                    from open_webui.models.tags import Tags
-                    from open_webui.models.chats import Chats
+                    from echo_host_store import HostChats as Chats, HostTags as Tags
                     if user_id:
                         user_tag_objs = await Tags.get_tags_by_user_id(user_id) if hasattr(Tags, "get_tags_by_user_id") else []
                         known_user_tags = [t.name for t in user_tag_objs]

@@ -32,7 +32,10 @@ from unittest import mock
 from fastapi import HTTPException
 
 from _test_isolation import ModuleIsolationGuard  # noqa: E402
-from _test_stubs import load_telemetry_router as _shared_load_telemetry_router  # noqa: E402
+from _test_stubs import (  # noqa: E402
+    load_telemetry_router as _shared_load_telemetry_router,
+    patch_ephemeral_vault_key as _patch_ephemeral_vault_key,
+)
 
 REPO_ROOT = next(p for p in Path(__file__).resolve().parents if (p / "VERSION").is_file())
 LIBS_DIR = REPO_ROOT / "14-owui-libs"
@@ -62,9 +65,6 @@ def setUpModule() -> None:
 
 def tearDownModule() -> None:
     _ISOLATION_GUARD.restore()
-
-
-from _test_stubs import patch_ephemeral_vault_key as _patch_ephemeral_vault_key  # noqa: E402
 
 
 def _load_isolated_module(mod_name: str, file_path: Path, stubs: dict[str, types.ModuleType]):

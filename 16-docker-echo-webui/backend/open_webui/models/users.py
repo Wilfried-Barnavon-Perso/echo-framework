@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import datetime
 import time
-from typing import Literal, Optional
+from collections.abc import Mapping
+from typing import Any, Literal, Optional
 from open_webui.env import DATABASE_USER_ACTIVE_STATUS_UPDATE_INTERVAL
 from open_webui.internal.db import Base, JSONField, get_async_db_context
 from open_webui.utils.misc import throttle
@@ -226,6 +227,30 @@ class UserStatusModel(UserModel):
     is_active: bool = False
 
     model_config = ConfigDict(from_attributes=True)
+
+
+def ensure_user_model(user: Any) -> UserModel | None:
+    """Convertit un HostRecord, dict ou Mapping en UserModel sans modifier une instance déjà valide."""
+    if user is None:
+        return None
+    if isinstance(user, UserModel):
+        return user
+    if hasattr(user, 'model_dump'):
+        payload = user.model_dump()
+    elif isinstance(user, Mapping):
+        payload = dict(user)
+    else:
+        raise TypeError(f'Expected UserModel, HostRecord or Mapping, got {type(user).__name__}')
+    if not isinstance(payload, Mapping):
+        raise TypeError(f'model_dump() must return a mapping, got {type(payload).__name__}')
+    payload = dict(payload)
+    for str_key, default in (('email', ''), ('name', ''), ('role', 'pending')):
+        if payload.get(str_key) is None:
+            payload[str_key] = default
+    for ts_key in ('last_active_at', 'updated_at', 'created_at'):
+        if payload.get(ts_key) is None:
+            payload[ts_key] = 0
+    return UserModel.model_validate(payload)
 
 
 class ApiKey(Base):

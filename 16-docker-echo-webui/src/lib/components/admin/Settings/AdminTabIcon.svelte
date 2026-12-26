@@ -1,7 +1,6 @@
 <script lang="ts">
 	import Grid from '$lib/components/icons/Grid.svelte';
 	import AiChip from '$lib/components/icons/AiChip.svelte';
-	import CodeBracket from '$lib/components/icons/CodeBracket.svelte';
 	import BarsArrowUp from '$lib/components/icons/BarsArrowUp.svelte';
 	import Computer from '$lib/components/icons/Computer.svelte';
 	import Database from '$lib/components/icons/Database.svelte';
@@ -55,8 +54,6 @@
 	<Document {className} {strokeWidth} />
 {:else if id === 'web'}
 	<GlobeAlt {className} {strokeWidth} />
-{:else if id === 'code-execution'}
-	<CodeBracket {className} {strokeWidth} />
 {:else if id === 'interface'}
 	<Computer {className} {strokeWidth} />
 {:else if id === 'audio'}

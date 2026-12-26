@@ -799,7 +799,7 @@ class TestConsolidatedGeneralistAndSandboxTools(unittest.IsolatedAsyncioTestCase
                 mock.patch.object(echo_paths, "ECHO_USERS_ROOT", users_root),
                 mock.patch.object(echo_state_manager, "ECHO_USERS_ROOT", users_root),
                 mock.patch.object(echo_tasks, "ECHO_USERS_ROOT", users_root),
-                mock.patch.object(sys.modules["open_webui.models.chats"], "Chats", _FakeChats),
+                mock.patch.object(echo_tasks, "Chats", _FakeChats),
             ):
                 # 1. Garde sous-agent stricte (headless_forbidden)
                 tok_sub = ECHO_SUBAGENT_CONTEXT.set({"is_subagent": True, "sub_sid": "dlg_1"})

@@ -3,16 +3,16 @@
 """
 title: ECHO Generalist Tools
 author: Antigravity
-version: 6.54.1.1
+version: 6.68.28.1
 description: Composant système interne : ECHO Generalist Tools.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.28.1: Précision de la docstring list_ui_chats (recherche libre ou expression exacte "...") sous le budget de schéma.
+# 6.68.20.1: Découplage total de open_webui.* via echo_host_store (alias conservés pour les tests).
 # 6.54.1.1: Typage strict Literal["text", "confirm"] du paramètre input_type de ask_user_input.
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.50.3.1: Clarification de la docstring de tool_advisor pour expliciter la découverte des packs via activate_tool_packs.
-# 6.49.4.1: Intégration call_api/list_other_chats_ids/activate_tool_packs, enrichissement tool_advisor (0-LLM) et allègement docstrings/Field.
-# 6.46.0.1: Typage Optional[str] de target_tools/error_context dans tool_advisor et retrait du contournement manuel FieldInfo.
 
 # ECHO CONFIG NAME : ECHO Generalist Tools
 
@@ -94,24 +94,26 @@ try:
 except ImportError:
     get_window_manager = None
 
-from open_webui.tools.builtin import (
-    search_calendar_events as _owui_search,
-    create_calendar_event as _owui_create_cal,
-    update_calendar_event as _owui_update_cal,
-    delete_calendar_event as _owui_delete_cal,
-    create_automation as _owui_create_auto,
-    update_automation as _owui_update_auto,
-    toggle_automation as _owui_toggle_auto,
-    delete_automation as _owui_delete_auto,
+from echo_host_store import (
+    HostAutomations as Automations,
+    HostCalendarEvents as CalendarEvents,
+    HostChats as Chats,
+    HostFolderForm as FolderForm,
+    HostFolders as Folders,
+    HostTags as Tags,
     _get_user_tz,
     _ns_to_dt,
+    create_automation as _owui_create_auto,
+    create_calendar_event as _owui_create_cal,
+    delete_automation as _owui_delete_auto,
+    delete_calendar_event as _owui_delete_cal,
+    is_internal_chat,
+    is_saved_chat_id,
+    search_calendar_events as _owui_search,
+    toggle_automation as _owui_toggle_auto,
+    update_automation as _owui_update_auto,
+    update_calendar_event as _owui_update_cal,
 )
-from open_webui.models.folders import Folders, FolderForm
-from open_webui.models.tags import Tags
-from open_webui.models.chats import Chats, is_internal_chat
-from open_webui.models.automations import Automations
-from open_webui.models.calendar import CalendarEvents
-from open_webui.utils.chat_id import is_saved_chat_id
 import logging
 
 log = logging.getLogger(__name__)
@@ -1190,7 +1192,7 @@ class Tools:
         __user__: dict = {},
         __metadata__: dict = {},
     ) -> dict:
-        """Liste et recherche les conversations existantes de l'Utilisateur avec leur état d'exécution temps réel (`running`, `pending_approval`, `queued`, `error`, `idle`)."""
+        """Liste et recherche les conversations (`query` libre ou `"exacte"`) avec leur état temps réel (`running`, `pending_approval`, `queued`, `error`, `idle`)."""
         uid = (__user__ or {}).get("id")
         cid = (__metadata__ or {}).get("chat_id")
         redis = getattr(getattr(__request__, "app", None), "state", None)

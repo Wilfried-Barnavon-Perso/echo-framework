@@ -3,16 +3,16 @@
 """
 title: ECHO V6 HTTP, SSE & WebSocket Utilities
 author: Wilfried BARNAVON
-version: 6.68.14.1
+version: 6.68.21.1
 description: Helpers centralisés pour l'authentification HTTP/WebSocket/SSE et les flux temps réel ECHO.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Découplage de open_webui.models.chats vers echo_host_store.HostChats dans resolve_authorized_chat_owner.
 # 6.68.14.1: Extraction de authenticate_echo_websocket_with_payload(reject_code=1008) ; authenticate_echo_websocket devient wrapper SSOT.  # noqa: E501
 # 6.37.0.1: Ajout du helper SSOT resolve_api_lang et localisation i18n de resolve_authorized_chat_owner(..., request=None).  # noqa: E501
 # 6.35.5.1: Résolution légère du propriétaire via Chats.get_chat_metadata_by_id dans resolve_authorized_chat_owner.
 # 6.29.1.1: Ajout du helper factorisé multi-membres resolve_authorized_chat_owner (owner, AccessGrants echo_channel et contrôle require_owner).  # noqa: E501
-# 6.16.0.1: Ajout de authenticate_echo_websocket (authentification WebSocket First-Message sans JWT en URL, contrôle SSO X-Webui-User et liaison resolve_canonical_user).  # noqa: E501
 
 from __future__ import annotations
 
@@ -210,9 +210,9 @@ async def resolve_authorized_chat_owner(
 ) -> tuple[str, str, Any]:
     """Résout (owner_uid, safe_owner_uid, chat) après contrôle d'accès Chat / Canal ECHO."""
     from open_webui.echo.runtime import ensure_echo_sys_path
-    from open_webui.models.chats import Chats
 
     ensure_echo_sys_path()
+    from echo_host_store import HostChats as Chats  # type: ignore
     from echo_paths import sanitize_echo_id  # type: ignore
 
     if not user or not getattr(user, "id", None):

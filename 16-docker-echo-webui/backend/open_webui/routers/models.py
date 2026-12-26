@@ -56,12 +56,6 @@ from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.chat_variables import get_chat_variables_schema
 from open_webui.utils.models import get_all_models
 from open_webui.utils.validate import BACKGROUND_IMAGE_MAX_BYTES, validate_background_image
-from open_webui.utils.voice_avatar import (
-    ANIMATION_MAX_BYTES,
-    AVATAR_MAX_BYTES,
-    validate_voice_animation,
-    validate_voice_avatar,
-)
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -156,36 +150,7 @@ async def _verify_background_image(url: str | None, user, db, previous_url: str 
 
 
 async def _verify_voice_avatar(avatar, user, db, previous=None) -> None:
-    if not avatar:
-        return
-    assets = {avatar.file_id: (AVATAR_MAX_BYTES, validate_voice_avatar)}
-    for asset in [*avatar.states.values(), *avatar.gestures]:
-        if asset.file_id == avatar.file_id:
-            raise HTTPException(status_code=400, detail='An animation must be a VRMA file, not the avatar.')
-        assets[asset.file_id] = (ANIMATION_MAX_BYTES, validate_voice_animation)
-    previous_assets = (
-        (
-            {previous.file_id: validate_voice_avatar}
-            | {asset.file_id: validate_voice_animation for asset in [*previous.states.values(), *previous.gestures]}
-        )
-        if previous
-        else {}
-    )
-    for file_id, (limit, validate) in assets.items():
-        if previous_assets.get(file_id) is validate:
-            continue
-        file = await Files.get_file_by_id(file_id, db=db)
-        if not file or not (
-            user.role == 'admin' or file.user_id == user.id or await has_access_to_file(file_id, 'read', user, db=db)
-        ):
-            raise HTTPException(status_code=403, detail='Avatar or animation file is not accessible. Upload it again.')
-        try:
-            path = await asyncio.to_thread(Storage.get_file, file.path)
-            with open(path, 'rb') as source:
-                data = await asyncio.to_thread(source.read, limit + 1)
-            await asyncio.to_thread(validate, data)
-        except (ValueError, OSError) as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
+    return None
 
 
 async def _verify_knowledge_file_access(
@@ -878,7 +843,6 @@ async def _verify_version_dependencies(request, form, user, db):
     from open_webui.models.knowledge import Knowledges
     from open_webui.models.notes import Notes
     from open_webui.models.skills import Skills
-    from open_webui.routers.terminals import list_terminal_servers
     from open_webui.routers.tools import get_tools
 
     async def require_resource(resource_type, resource_id, resource):
@@ -918,7 +882,7 @@ async def _verify_version_dependencies(request, form, user, db):
             if not function or not function.is_active:
                 raise HTTPException(400, f'A referenced function is unavailable: {function_id}')
     terminal_id = getattr(form.meta, 'terminalId', None)
-    if terminal_id and terminal_id not in {t['id'] for t in await list_terminal_servers(request, user=user)}:
+    if terminal_id and terminal_id not in {t['id'] for t in []}:
         raise HTTPException(400, 'The referenced terminal is missing or inaccessible.')
 
 

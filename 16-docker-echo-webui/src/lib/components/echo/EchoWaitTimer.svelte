@@ -3,7 +3,7 @@
 	import { onDestroy, getContext } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import EchoTooltip from '$lib/components/echo/ui/EchoTooltip.svelte';
 	import { clearEchoWaitTimer, echoWaitTimers } from '$lib/stores/echo';
 
 	export let chatId: string = '';
@@ -68,7 +68,7 @@
 </script>
 
 {#if visible}
-	<Tooltip content={tooltipText}>
+	<EchoTooltip content={tooltipText}>
 		<div
 			class="flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono font-medium rounded-lg border bg-gray-50 dark:bg-gray-850 border-amber-500/40 shadow-sm"
 			role="timer"
@@ -106,5 +106,5 @@
 				×
 			</button>
 		</div>
-	</Tooltip>
+	</EchoTooltip>
 {/if}

@@ -1,4 +1,4 @@
-<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 6.63.3.1 -->
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 6.68.27.1 -->
 <script lang="ts">
 	import { getContext, onDestroy, onMount } from 'svelte';
 	import type { Writable } from 'svelte/store';
@@ -29,13 +29,13 @@
 		LlmQuotaSnapshot,
 		PkceFlowState
 	} from '$lib/apis/echo/llm_auth';
-	import { invalidateEchoLlmCatalog } from '$lib/stores/echo';
+	import { invalidateEchoLlmCatalog, refreshEchoLlmCatalog } from '$lib/stores/echo';
 	import { copyToClipboard } from '$lib/utils';
-	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
-	import Switch from '$lib/components/common/Switch.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
+	import EchoConfirmDialog from '$lib/components/echo/ui/EchoConfirmDialog.svelte';
+	import EchoSwitch from '$lib/components/echo/ui/EchoSwitch.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
 
-	import AdminSettingSection from './AdminSettingSection.svelte';
+	import EchoSettingSection from '$lib/components/echo/ui/EchoSettingSection.svelte';
 	import EngineCard from '$lib/components/chat/Settings/llm_auth/EngineCard.svelte';
 	import PantheonBindingsTable from '$lib/components/chat/Settings/llm_auth/PantheonBindingsTable.svelte';
 
@@ -422,6 +422,7 @@
 			const res = await createAdminEngineInstance(getEchoToken(), baseEngineId);
 			await loadConfig(true);
 			invalidateEchoLlmCatalog();
+			void refreshEchoLlmCatalog({ force: true });
 			toast.success($i18n.t('echo.llm_auth.instance_created', { engine: res.engine_id }));
 		} catch (err: any) {
 			toast.error(err?.message || `${err}`);
@@ -436,6 +437,7 @@
 			await renameAdminEngineInstance(getEchoToken(), engineId, displayName);
 			await loadConfig(true);
 			invalidateEchoLlmCatalog();
+			void refreshEchoLlmCatalog({ force: true });
 			toast.success($i18n.t('echo.llm_auth.instance_renamed'));
 		} catch (err: any) {
 			toast.error(err?.message || `${err}`);
@@ -484,6 +486,7 @@
 			}
 			await loadConfig(true);
 			invalidateEchoLlmCatalog();
+			void refreshEchoLlmCatalog({ force: true });
 			toast.success($i18n.t('echo.llm_auth.instance_deleted', { engine: target.engine_id }));
 		} catch (err: any) {
 			toast.error(err?.message || `${err}`);
@@ -523,6 +526,7 @@
 			});
 			applyResponse(res, true);
 			invalidateEchoLlmCatalog();
+			void refreshEchoLlmCatalog({ force: true });
 			toast.success($i18n.t('echo.admin_models.save_success'));
 			saveHandler();
 		} catch (err: any) {
@@ -541,7 +545,7 @@
 	<div class="h-full overflow-y-scroll pr-1 scrollbar-hidden">
 		{#if loading}
 			<div class="flex h-full min-h-40 items-center justify-center">
-				<Spinner />
+				<EchoSpinner />
 			</div>
 		{:else if loadError}
 			<div
@@ -558,7 +562,7 @@
 			</div>
 		{:else if data}
 			<!-- Bloc 1 : Moteurs & Connexions centrales administrateur (_admin) -->
-			<AdminSettingSection
+			<EchoSettingSection
 				first={true}
 				title={$i18n.t('echo.admin_models.engines_section_title')}
 			>
@@ -611,7 +615,7 @@
 								</span>
 								{#if !engine.is_instance}
 									{#key engineSwitchNonce[engine.engine_id] ?? 0}
-										<Switch
+										<EchoSwitch
 											state={isEnabled}
 											tooltip={true}
 											ariaLabel={engine.label}
@@ -623,10 +627,10 @@
 						</EngineCard>
 					{/each}
 				</div>
-			</AdminSettingSection>
+			</EchoSettingSection>
 
 			<!-- Bloc 2 : Table de gouvernance Panthéon -->
-			<AdminSettingSection title={$i18n.t('echo.admin_models.pantheon_governance_title')}>
+			<EchoSettingSection title={$i18n.t('echo.admin_models.pantheon_governance_title')}>
 				<div class="flex flex-col gap-3">
 					<div class="flex flex-col gap-2">
 						<div class="text-xs font-medium text-gray-800 dark:text-gray-200">
@@ -695,7 +699,7 @@
 						}}
 					/>
 				</div>
-			</AdminSettingSection>
+			</EchoSettingSection>
 		{/if}
 	</div>
 
@@ -707,7 +711,7 @@
 		>
 			{#if saving}
 				<span class="inline-flex items-center gap-1.5">
-					<Spinner className="size-3.5" />
+					<EchoSpinner className="size-3.5" />
 					<span>{$i18n.t('Save')}</span>
 				</span>
 			{:else}
@@ -717,7 +721,7 @@
 	</div>
 </form>
 
-<ConfirmDialog
+<EchoConfirmDialog
 	bind:show={showDeleteInstanceConfirm}
 	title={$i18n.t('echo.llm_auth.delete_instance_confirm_title')}
 	message={$i18n.t('echo.llm_auth.delete_instance_confirm_message', {

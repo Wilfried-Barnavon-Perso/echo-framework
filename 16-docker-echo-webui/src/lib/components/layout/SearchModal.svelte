@@ -29,7 +29,6 @@
 	import Pin from '$lib/components/icons/Pin.svelte';
 	import HighlightedText from './Search/HighlightedText.svelte';
 	import ChatPreview from './Sidebar/ChatPreview.svelte';
-	import NotePreview from './Search/NotePreview.svelte';
 	import PreviewMarkdown from './Search/PreviewMarkdown.svelte';
 
 	const i18n: any = getContext('i18n');
@@ -84,7 +83,7 @@
 	$: selected = results[selectedIndex];
 	$: suggestions = suggesting && !panel ? getSuggestions(query, $tags, $folders) : [];
 	$: scopeName = scopes.find((item) => item.id === scope)?.name ?? '';
-	$: canCreateNote = kinds.includes('note');
+	$: canCreateNote = false;
 	$: selectionClass = $settings?.highContrastMode
 		? 'bg-gray-200 dark:bg-gray-800'
 		: 'bg-gray-50/70 dark:bg-gray-800/60';
@@ -296,11 +295,8 @@
 	}
 
 	async function create(type: 'chat' | 'note') {
-		await goto(
-			type === 'chat'
-				? `/?q=${encodeURIComponent(query)}`
-				: `/notes/new?content=${encodeURIComponent(query)}`
-		);
+		if (type === 'note') return;
+		await goto(`/?q=${encodeURIComponent(query)}`);
 		close();
 	}
 
@@ -721,14 +717,10 @@
 								)}
 							</div>
 							<div class="mt-3 break-words text-xs leading-snug text-gray-600 dark:text-gray-300">
-								{#if selected.kind === 'note'}
-									<NotePreview id={selected.id.slice(5)} {query} />
-								{:else}
-									<PreviewMarkdown
-										id={`message-preview-${selected.id}`}
-										content={selected.preview}
-									/>
-								{/if}
+								<PreviewMarkdown
+									id={`message-preview-${selected.id}`}
+									content={selected.preview}
+								/>
 							</div>
 						</div>
 					{/if}

@@ -4,7 +4,7 @@
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import EchoTooltip from '$lib/components/echo/ui/EchoTooltip.svelte';
 	import { copyToClipboard } from '$lib/utils';
 	import type { EchoRemotePermissions, EchoSshHostCapabilities } from '$lib/apis/echo';
 
@@ -196,7 +196,7 @@
 >
 	<div class="min-w-0 flex items-center gap-1.5">
 		{#if terminalMode === 'ssh'}
-			<Tooltip
+			<EchoTooltip
 				content={terminalTarget
 					? $i18n.t('echo.terminal.ssh_session_target', { target: terminalTarget })
 					: $i18n.t('echo.terminal.ssh_session_remote')}
@@ -207,7 +207,7 @@
 				>
 					SSH
 				</span>
-			</Tooltip>
+			</EchoTooltip>
 			{#if terminalTarget}
 				<span
 					class="text-[11px] font-mono text-gray-500 dark:text-gray-400 truncate max-w-44"
@@ -232,13 +232,13 @@
 				</span>
 			{/if}
 		{:else}
-			<Tooltip content={$i18n.t('echo.terminal.local_env_tooltip')} className="inline-flex shrink-0">
+			<EchoTooltip content={$i18n.t('echo.terminal.local_env_tooltip')} className="inline-flex shrink-0">
 				<span
 					class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20"
 				>
 					{$i18n.t('echo.terminal.local_badge')}
 				</span>
-			</Tooltip>
+			</EchoTooltip>
 		{/if}
 
 		<span class="font-medium text-gray-700 dark:text-gray-200 truncate">
@@ -251,7 +251,7 @@
 		</span>
 
 		{#if sessionId}
-			<Tooltip
+			<EchoTooltip
 				content={copied
 					? $i18n.t('echo.terminal.id_copied_tooltip')
 					: $i18n.t('echo.terminal.copy_full_id_tooltip', { id: sessionId })}
@@ -264,14 +264,14 @@
 				>
 					{copied ? `✓ ${$i18n.t('echo.terminal.copied_badge')}` : `#${shortSessionId}`}
 				</button>
-			</Tooltip>
+			</EchoTooltip>
 		{/if}
 	</div>
 
 	<div class="shrink-0 flex items-center gap-1.5">
 		{#if showClosedBadge}
 			{#if terminalMode === 'ssh' && onProbeCapabilities}
-				<Tooltip
+				<EchoTooltip
 					content={$i18n.t('echo.terminal.probe_tooltip')}
 					placement="bottom"
 					className="inline-flex shrink-0"
@@ -285,7 +285,7 @@
 					>
 						<span class="inline-block leading-none {probingCapabilities ? 'animate-spin' : ''}">↻</span>
 					</button>
-				</Tooltip>
+				</EchoTooltip>
 			{/if}
 			<span
 				class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium border border-gray-300/70 dark:border-gray-700 bg-gray-200/60 dark:bg-gray-800/70 text-gray-500 dark:text-gray-400"
@@ -299,7 +299,7 @@
 					role="group"
 					aria-label={$i18n.t('echo.terminal.view_mode_group')}
 				>
-					<Tooltip content={sshViewTooltip} placement="bottom" className="inline-flex">
+					<EchoTooltip content={sshViewTooltip} placement="bottom" className="inline-flex">
 						<button
 							type="button"
 							disabled={sshDisabled}
@@ -311,8 +311,8 @@
 						>
 							{$i18n.t('echo.terminal.view_ssh')}
 						</button>
-					</Tooltip>
-					<Tooltip content={splitViewTooltip} placement="bottom" className="inline-flex">
+					</EchoTooltip>
+					<EchoTooltip content={splitViewTooltip} placement="bottom" className="inline-flex">
 						<button
 							type="button"
 							disabled={splitDisabled}
@@ -324,8 +324,8 @@
 						>
 							{$i18n.t('echo.terminal.view_split')}
 						</button>
-					</Tooltip>
-					<Tooltip content={sftpViewTooltip} placement="bottom" className="inline-flex">
+					</EchoTooltip>
+					<EchoTooltip content={sftpViewTooltip} placement="bottom" className="inline-flex">
 						<button
 							type="button"
 							disabled={sftpDisabled}
@@ -337,12 +337,12 @@
 						>
 							{$i18n.t('echo.terminal.view_sftp')}
 						</button>
-					</Tooltip>
+					</EchoTooltip>
 				</div>
 			{/if}
 
 			{#if onProbeCapabilities}
-				<Tooltip
+				<EchoTooltip
 					content={$i18n.t('echo.terminal.probe_tooltip')}
 					placement="bottom"
 					className="inline-flex shrink-0"
@@ -356,7 +356,7 @@
 					>
 						<span class="inline-block leading-none {probingCapabilities ? 'animate-spin' : ''}">↻</span>
 					</button>
-				</Tooltip>
+				</EchoTooltip>
 			{/if}
 
 			<div class="relative inline-flex shrink-0" bind:this={permsMenuWrapper}>
@@ -448,7 +448,7 @@
 				{/if}
 			</div>
 		{:else}
-			<Tooltip
+			<EchoTooltip
 				content={agentLocked
 					? $i18n.t('echo.terminal.locked_tooltip')
 					: $i18n.t('echo.terminal.unlocked_tooltip')}
@@ -469,7 +469,7 @@
 						<span>🔓 {$i18n.t('echo.terminal.agent_allowed_badge')}</span>
 					{/if}
 				</button>
-			</Tooltip>
+			</EchoTooltip>
 		{/if}
 	</div>
 </div>

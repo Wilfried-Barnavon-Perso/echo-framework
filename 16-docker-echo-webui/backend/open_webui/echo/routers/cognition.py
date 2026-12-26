@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Cognition Router
 author: Wilfried BARNAVON
-version: 6.57.1.1
+version: 6.68.21.1
 description: Routeur FastAPI pour la visualisation cognitive et des sous-agents (/echo/v1/cognition).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Suppression de l'import mort open_webui.models.chats.Chats.
 # 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
 # 6.51.3.2: Snapshot lecture seule sur tool_calls v4 sans colonne signature.
 # 6.39.4.1: Fusion call_bridge (orchestrateur) et functionCall de cognitive_threads (sous-agents) dans snapshot.tool_calls avec origine, groupe et plafond 500.
 # 6.38.2.1: Prise en charge de desktop_agent dans l'observabilité cognition (directive, inférence et classification).
-# 6.38.0.1: Extraction des transitions cognitives via ECHO_COGNITIVE_TOOL_NAME ("adapt_cognition") et target_model.
 
 from __future__ import annotations
 
@@ -40,7 +40,6 @@ from open_webui.echo.http_utils import (
     resolve_authorized_chat_owner,
 )
 from open_webui.echo.runtime import ensure_echo_sys_path
-from open_webui.models.chats import Chats  # noqa: F401
 
 ensure_echo_sys_path()
 try:

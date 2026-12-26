@@ -665,11 +665,6 @@ class TestFinalizeFileDeletion(
             )
 
         detach_mock = mock.AsyncMock(return_value=[fid])
-        chats_stub = types.ModuleType("open_webui.models.chats")
-        chats_stub.Chats = types.SimpleNamespace(detach_files_from_chat=detach_mock)
-        models_pkg = sys.modules.get("open_webui.models") or types.ModuleType(
-            "open_webui.models"
-        )
 
         locked_calls: list[tuple[str, str]] = []
 
@@ -678,14 +673,10 @@ class TestFinalizeFileDeletion(
             locked_calls.append((lock_uid, lock_cid))
             yield
 
+        import echo_host_store
+
         with (
-            mock.patch.dict(
-                sys.modules,
-                {
-                    "open_webui.models": models_pkg,
-                    "open_webui.models.chats": chats_stub,
-                },
-            ),
+            mock.patch.object(echo_host_store.HostChats, "detach_files_from_chat", detach_mock),
             mock.patch.object(self.storage_mod, "UPLOAD_DIR", self.upload_dir),
             mock.patch.object(self.storage_mod, "_purge_file_rag_points"),
             mock.patch.object(echo_paths, "get_codex_lock", _fake_lock),
@@ -736,24 +727,15 @@ class TestFinalizeFileDeletion(
     async def test_finalize_file_deletion_with_third_party_storage_stub(self) -> None:
         third_party = types.SimpleNamespace(delete_file=mock.MagicMock())
         detach_mock = mock.AsyncMock(return_value=["f_ext"])
-        chats_stub = types.ModuleType("open_webui.models.chats")
-        chats_stub.Chats = types.SimpleNamespace(detach_files_from_chat=detach_mock)
-        models_pkg = sys.modules.get("open_webui.models") or types.ModuleType(
-            "open_webui.models"
-        )
 
         @asynccontextmanager
         async def _fake_lock(lock_uid: str, lock_cid: str):
             yield
 
+        import echo_host_store
+
         with (
-            mock.patch.dict(
-                sys.modules,
-                {
-                    "open_webui.models": models_pkg,
-                    "open_webui.models.chats": chats_stub,
-                },
-            ),
+            mock.patch.object(echo_host_store.HostChats, "detach_files_from_chat", detach_mock),
             mock.patch.object(echo_paths, "get_codex_lock", _fake_lock),
         ):
             res = await self.storage_mod.EchoStorageProvider.finalize_file_deletion(

@@ -3,21 +3,20 @@
 """
 title: ECHO V6 Channels Service
 author: Wilfried BARNAVON
-version: 6.67.0.1
+version: 6.68.21.1
 description: Service métier souverain des Canaux ECHO Multi-Utilisateurs (persistance Chat.meta['channel'] + AccessGrants, suture silencieuse, debounce dynamique, sentinelle Écho #0 et Partenaires privées Écho #k).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Découplage total de sqlalchemy/internal.db/open_webui.models via echo_host_store (HostAccessGrants, HostChats, HostChatMessages, HostUsers).  # noqa: E501
 # 6.67.0.1: Propagation de user_message dans le debounce autonome Écho #0 et journalisation des verdicts/erreurs sentinelle post-debounce.
 # 6.65.3.1: Sentinelles agnostiques ROLE_DISTILL avec system_instruction <MPSI> (SYS_CHANNEL_*), qualification turn_status hors-bande et invalidation cache session.
 # 6.65.2.1: Mutualisation de _purge_qdrant_chat_points sur echo_http.get_internal_http_client() (timeout=3.0) et retrait de import httpx.
 # 6.51.3.3: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
-# 6.39.5.1: Propagation de user_message=persisted["user_message"] vers _trigger_echo0_turn dans post_human_channel_message (accès aux fichiers/images par new_context_filter).
 
 from __future__ import annotations
 
 import asyncio
-import copy
 import json
 import logging
 import os
@@ -30,20 +29,22 @@ from typing import Any, Callable, Dict, List, Optional, Set
 
 from fastapi import HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy import select
-from sqlalchemy.orm.attributes import flag_modified
 from starlette.datastructures import Headers
 
 from open_webui.echo.http_utils import resolve_api_lang
 from open_webui.echo.runtime import ensure_echo_sys_path
-from open_webui.internal.db import get_async_db_context
-from open_webui.models.access_grants import AccessGrants
-from open_webui.models.chat_messages import ChatMessages
-from open_webui.models.chats import Chat, ChatForm, ChatModel, Chats, is_channel_chat
-from open_webui.models.users import User, Users
 from open_webui.tasks import stop_item_tasks
 
 ensure_echo_sys_path()
+from echo_host_store import (  # type: ignore  # noqa: E402
+    HostAccessGrants as AccessGrants,
+    HostChatForm as ChatForm,
+    HostChatMessages as ChatMessages,
+    HostChats as Chats,
+    HostRecord as ChatModel,
+    HostUsers as Users,
+    is_channel_chat,
+)
 from echo_channels import (  # type: ignore
     CHANNEL_DEBOUNCE_SEC,
     CHANNEL_MAX_DEBOUNCE_WAIT_SEC,
@@ -192,17 +193,7 @@ async def _update_chat_meta_atomic(
 
     `touch=False` évite de modifier `updated_at` (ex. curseur de lecture).
     """
-    async with Chats._chat_transaction(channel_id) as (session, chat_item):
-        if chat_item is None:
-            return None
-        current_meta = copy.deepcopy(chat_item.meta) if isinstance(chat_item.meta, dict) else {}
-        next_meta = mutator(current_meta)
-        chat_item.meta = next_meta
-        if touch:
-            chat_item.updated_at = int(time.time())
-        flag_modified(chat_item, "meta")
-        await session.flush()
-        return ChatModel.model_validate(chat_item)
+    return await Chats.update_chat_meta_atomic(channel_id, mutator, touch=touch)
 
 
 async def _load_users_map(user_ids: List[str]) -> Dict[str, Any]:
@@ -210,11 +201,8 @@ async def _load_users_map(user_ids: List[str]) -> Dict[str, Any]:
     clean_ids = list({str(uid) for uid in user_ids if uid})
     if not clean_ids:
         return {}
-    async with get_async_db_context() as session:
-        rows = (
-            await session.execute(select(User).where(User.id.in_(clean_ids)))
-        ).scalars().all()
-        return {str(u.id): u for u in rows}
+    rows = await Users.get_users_by_user_ids(clean_ids)
+    return {str(u.id): u for u in rows}
 
 
 def _build_channel_state_payload(
@@ -510,9 +498,7 @@ async def _record_channel_activity(
 async def list_invitable_users(current_user_id: str, query: str = "") -> Dict[str, Any]:
     """Liste les utilisateurs locaux invitables sans dépendre de ChannelMember legacy."""
     q = (query or "").strip().lower()
-    async with get_async_db_context() as session:
-        stmt = select(User).where(User.role.in_(["user", "admin"])).order_by(User.name.asc())
-        rows = (await session.execute(stmt)).scalars().all()
+    rows = await Users.list_users_by_roles(("user", "admin"))
 
     users_list: List[Dict[str, Any]] = []
     for u in rows:
@@ -533,44 +519,7 @@ async def list_invitable_users(current_user_id: str, query: str = "") -> Dict[st
 
 async def _get_user_channel_chats(user_id: str) -> List[ChatModel]:
     """Retourne les canaux ECHO accessibles (AccessGrants) ou possédés par user_id."""
-    async with get_async_db_context() as session:
-        candidate_rows = (
-            await session.execute(
-                select(Chat.id).where(
-                    Chat.meta["is_channel"].as_boolean().is_(True),
-                    Chat.archived.is_(False),
-                )
-            )
-        ).scalars().all()
-        candidate_ids = [str(cid) for cid in candidate_rows if cid]
-
-    if not candidate_ids:
-        return []
-
-    accessible_ids = await AccessGrants.get_accessible_resource_ids(
-        user_id=user_id,
-        resource_type="echo_channel",
-        resource_ids=candidate_ids,
-        permission="read",
-    )
-
-    # Inclure explicitement les canaux possédés par user_id même si un grant manquait
-    async with get_async_db_context() as session:
-        owned_rows = (
-            await session.execute(
-                select(Chat.id).where(
-                    Chat.user_id == user_id,
-                    Chat.meta["is_channel"].as_boolean().is_(True),
-                    Chat.archived.is_(False),
-                )
-            )
-        ).scalars().all()
-        all_ids = list(accessible_ids | {str(cid) for cid in owned_rows if cid})
-
-    if not all_ids:
-        return []
-
-    return await Chats.get_chat_list_by_chat_ids(all_ids, limit=200)
+    return await Chats.list_user_channel_chats(user_id, limit=200)
 
 
 async def broadcast_member_profile_update(user_id: str) -> int:
@@ -1294,61 +1243,18 @@ async def _append_message_to_chat_history(
     lang: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Ajoute atomiquement un message dans ChatMessage et met à jour les métadonnées de Chat."""
-    async with Chats._chat_transaction(channel_id) as (session, chat_item):
-        if chat_item is None:
-            raise HTTPException(
-                status_code=404,
-                detail=t("echo.be.common.conversation_not_found", lang),
-            )
-
-        requested_parent = message_payload.get("parentId")
-        current_id = chat_item.current_message_id
-        lookup_ids = list({x for x in (message_id, requested_parent, current_id) if x})
-        existing_msgs = await ChatMessages.get_messages_map_by_message_ids(channel_id, lookup_ids, db=session) or {}
-        history: Dict[str, Any] = {"currentId": current_id, "messages": dict(existing_msgs)}
-        messages = history["messages"]
-
-        parent_id = requested_parent
-        if parent_id is None:
-            if current_id and current_id in messages:
-                parent_id = current_id
-        elif parent_id not in messages:
-            parent_id = current_id if current_id in messages else None
-
-        msg = {**message_payload, "id": message_id, "parentId": parent_id}
-        saved_msg = Chats.upsert_message_to_history(history, message_id, msg)
-        await ChatMessages.upsert_message(
-            message_id,
-            channel_id,
-            saved_msg.get("user_id") or chat_item.user_id,
-            saved_msg,
-            db=session,
+    turn_data = await Chats.append_message_to_chat_history_atomic(
+        channel_id,
+        message_id,
+        message_payload,
+        user_id=message_payload.get("user_id"),
+    )
+    if turn_data is None:
+        raise HTTPException(
+            status_code=404,
+            detail=t("echo.be.common.conversation_not_found", lang),
         )
-        if parent_id and parent_id in messages:
-            parent_msg = messages[parent_id]
-            await ChatMessages.upsert_message(
-                parent_id,
-                channel_id,
-                parent_msg.get("user_id") or chat_item.user_id,
-                parent_msg,
-                db=session,
-            )
-
-        if isinstance(chat_item.chat, dict) and ("history" in chat_item.chat or "messages" in chat_item.chat):
-            chat_item.chat = Chats._without_history(chat_item.chat)
-            flag_modified(chat_item, "chat")
-        chat_item.current_message_id = history.get("currentId")
-        chat_item.updated_at = int(time.time())
-
-        turn_messages = {message_id: dict(saved_msg)}
-        if parent_id and parent_id in messages:
-            turn_messages[parent_id] = dict(messages[parent_id])
-        return {
-            "currentId": history.get("currentId"),
-            "messages": turn_messages,
-            "parentId": parent_id,
-            "saved_message": saved_msg,
-        }
+    return turn_data
 
 
 async def _emit_chat_messages_to_room(

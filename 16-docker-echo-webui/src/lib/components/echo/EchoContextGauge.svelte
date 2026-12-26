@@ -1,4 +1,4 @@
-<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 6.61.3.1 -->
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 6.68.27.1 -->
 <script lang="ts">
   import { onMount, onDestroy, getContext } from "svelte";
   import type { Writable } from "svelte/store";
@@ -29,6 +29,7 @@
   let currentChatId = "__init__";
   let lastCatalogVersion = 0;
   let isRefreshing = false;
+  let activeForceRefreshes = 0;
   let refreshSeq = 0;
   let clickTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -41,6 +42,7 @@
     if (!token) return;
     const seq = ++refreshSeq;
     if (forceRefresh) {
+      activeForceRefreshes += 1;
       isRefreshing = true;
     }
     try {
@@ -52,14 +54,18 @@
       if (seq !== refreshSeq || cid !== currentChatId) return;
       if (res && res.context_stats) {
         echoContextGauge.set(res.context_stats);
-      } else if (!cid || cid === "_new") {
+      } else {
         echoContextGauge.set({});
       }
     } catch (e) {
+      if (seq === refreshSeq && cid === currentChatId) {
+        echoContextGauge.set({});
+      }
       // Silencieux si pas encore de session
     } finally {
-      if (forceRefresh && seq === refreshSeq) {
-        isRefreshing = false;
+      if (forceRefresh) {
+        activeForceRefreshes = Math.max(0, activeForceRefreshes - 1);
+        isRefreshing = activeForceRefreshes > 0;
       }
     }
   };
@@ -164,7 +170,10 @@
   );
 
   $: pct =
-    stats?.percentage !== undefined
+    stats?.percentage !== undefined &&
+    (!clientMaxInputTokens ||
+      !stats?.max_tokens ||
+      clientMaxInputTokens === stats.max_tokens)
       ? Math.min(100, Math.max(0, stats.percentage))
       : Math.min(100, Math.max(0, (totalTokens / maxTokens) * 100));
   $: pctFormatted = pct.toFixed(1);
@@ -229,26 +238,40 @@
   $: ledgerTotals = quotaPayload?.totals ?? null;
   $: ledgerByModelEntries =
     quotaPayload?.by_model && typeof quotaPayload.by_model === "object"
-      ? Object.entries(quotaPayload.by_model).slice(0, 4)
+      ? Object.entries(quotaPayload.by_model)
+          .sort((a: [string, any], b: [string, any]) => {
+            const costDiff =
+              (b[1]?.estimated_cost_usd ?? 0) - (a[1]?.estimated_cost_usd ?? 0);
+            if (costDiff !== 0) return costDiff;
+            const tokA = (a[1]?.input_tokens ?? 0) + (a[1]?.output_tokens ?? 0);
+            const tokB = (b[1]?.input_tokens ?? 0) + (b[1]?.output_tokens ?? 0);
+            return tokB - tokA;
+          })
+          .slice(0, 4)
       : [];
 
+  $: hasQuotaFrac = typeof stats?.quota_fraction === "number";
   $: quotaFrac =
     typeof stats?.quota_fraction === "number"
       ? Math.min(1, Math.max(0, stats.quota_fraction))
-      : 1.0;
+      : 0;
   $: quotaRingColor =
     quotaMode === "windows_5h_weekly"
-      ? quotaFrac < 0.2
-        ? "#ef4444"
-        : quotaFrac < 0.5
-          ? "#f59e0b"
-          : "#10b981"
+      ? !hasQuotaFrac
+        ? "#9ca3af"
+        : quotaFrac < 0.2
+          ? "#ef4444"
+          : quotaFrac < 0.5
+            ? "#f59e0b"
+            : "#10b981"
       : quotaMode === "usage_ledger"
         ? "#0ea5e9"
         : "#10b981";
   $: ringDashOffset =
     quotaMode === "windows_5h_weekly"
-      ? RING_CIRCUMFERENCE * (1 - quotaFrac)
+      ? !hasQuotaFrac
+        ? RING_CIRCUMFERENCE
+        : RING_CIRCUMFERENCE * (1 - quotaFrac)
       : 0;
 
   $: quota5hPct =
@@ -636,7 +659,7 @@
               <span>{$i18n.t("echo.gauge.window_5h_label")}</span>
               <span>{$i18n.t("echo.gauge.disabled")}</span>
             </div>
-          {:else if quota5hPct !== undefined}
+          {:else if quota5hPct !== null && quota5hPct !== undefined}
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
               <span>{$i18n.t("echo.gauge.window_5h_label")}</span>
               <span>
@@ -660,7 +683,7 @@
               </span>
             </div>
           {/if}
-          {#if quotaWeeklyPct !== undefined}
+          {#if quotaWeeklyPct !== null && quotaWeeklyPct !== undefined}
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
               <span>{$i18n.t("echo.gauge.weekly_label")}</span>
               <span>
@@ -684,13 +707,13 @@
               </span>
             </div>
           {/if}
-          {#if rpdRem !== undefined && rpdRem !== "N/A"}
+          {#if rpdRem !== null && rpdRem !== undefined && rpdRem !== "" && rpdRem !== "N/A"}
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
               <span>RPD:</span>
               <span class="font-semibold">{rpdRem} / {rpdLim ?? "∞"}</span>
             </div>
           {/if}
-          {#if rpmRem !== undefined && rpmRem !== "N/A"}
+          {#if rpmRem !== null && rpmRem !== undefined && rpmRem !== "" && rpmRem !== "N/A"}
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
               <span>RPM:</span>
               <span class="font-semibold">{rpmRem} / {rpmLim ?? "∞"}</span>

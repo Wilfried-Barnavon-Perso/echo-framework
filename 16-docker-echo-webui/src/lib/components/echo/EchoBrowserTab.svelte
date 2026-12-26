@@ -4,7 +4,7 @@
   import type { Writable } from "svelte/store";
   import type { i18n as i18nType } from "i18next";
   import { toast } from "svelte-sonner";
-  import Spinner from "$lib/components/common/Spinner.svelte";
+  import EchoSpinner from "$lib/components/echo/ui/EchoSpinner.svelte";
   import {
     fetchEchoBrowserFrameBlob,
     getEchoBrowserFrameClipUrl,
@@ -1248,7 +1248,7 @@
         {/if}
       </div>
     {:else if loading && frames.length === 0}
-      <Spinner className="w-7 h-7 text-sky-400" />
+      <EchoSpinner className="w-7 h-7 text-sky-400" />
     {:else if frames.length === 0}
       <div class="text-center p-6 text-gray-400 text-xs space-y-1.5">
         <div class="text-2xl">🌐</div>
@@ -1261,7 +1261,7 @@
       </div>
     {:else if showClipVideo}
       {#if !activeClipSrc}
-        <Spinner className="w-6 h-6 text-sky-400" />
+        <EchoSpinner className="w-6 h-6 text-sky-400" />
       {:else}
         <div
           class="relative {fittedDimensions
@@ -1312,7 +1312,7 @@
         </div>
       {/if}
     {:else if !activeImageSrc}
-      <Spinner className="w-6 h-6 text-sky-400" />
+      <EchoSpinner className="w-6 h-6 text-sky-400" />
     {:else}
       <div
         class="relative {fittedDimensions

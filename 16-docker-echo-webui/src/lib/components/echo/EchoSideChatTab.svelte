@@ -4,10 +4,10 @@
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import Modal from '$lib/components/common/Modal.svelte';
-	import Messages from '$lib/components/chat/Messages.svelte';
-	import XMark from '$lib/components/icons/XMark.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
+	import EchoModal from '$lib/components/echo/ui/EchoModal.svelte';
+	import { echoHostComponents } from '$lib/stores/echo/hostComponents';
+	import EchoIcon from '$lib/components/echo/ui/EchoIcon.svelte';
 	import { user } from '$lib/stores';
 	import { isSavedChatId } from '$lib/utils/chatId';
 	import { getEchoToken } from '$lib/apis/echo';
@@ -490,7 +490,7 @@
 		>
 			{#if loading}
 				<div class="flex h-full items-center justify-center gap-2 text-xs text-gray-500 dark:text-gray-400">
-					<Spinner className="size-4" />
+					<EchoSpinner className="size-4" />
 					<span>{$i18n.t('echo.side_chat.loading')}</span>
 				</div>
 			{:else if messages.length === 0}
@@ -498,24 +498,27 @@
 					{$i18n.t('echo.side_chat.empty_state')}
 				</div>
 			{:else}
-				<Messages
-					className="flex w-full pt-1 pb-0 [&_.pb-18]:!pb-4"
-					chatId=""
-					user={$user}
-					prompt=""
-					readOnly={true}
-					allowDelete={false}
-					selectedModels={parentModelId ? [parentModelId] : []}
-					atSelectedModel={null}
-					history={sideHistory}
-					{autoScroll}
-					messagesContainerId={containerId}
-					sendMessage={() => {}}
-					continueResponse={() => {}}
-					regenerateResponse={() => {}}
-					mergeResponses={() => {}}
-					chatActionHandler={() => {}}
-				/>
+				{#if $echoHostComponents.Messages}
+					<svelte:component
+						this={$echoHostComponents.Messages}
+						className="flex w-full pt-1 pb-0 [&_.pb-18]:!pb-4"
+						chatId=""
+						user={$user}
+						prompt=""
+						readOnly={true}
+						allowDelete={false}
+						selectedModels={parentModelId ? [parentModelId] : []}
+						atSelectedModel={null}
+						history={sideHistory}
+						bind:autoScroll
+						messagesContainerId={containerId}
+						sendMessage={() => {}}
+						continueResponse={() => {}}
+						regenerateResponse={() => {}}
+						mergeResponses={() => {}}
+						chatActionHandler={() => {}}
+					/>
+				{/if}
 			{/if}
 		</div>
 
@@ -580,7 +583,7 @@
 		</div>
 
 		<!-- Merge Modal -->
-		<Modal
+		<EchoModal
 			bind:show={showMergePanel}
 			size="md"
 			ariaLabel={$i18n.t('echo.side_chat.merge_title')}
@@ -607,7 +610,7 @@
 						class="rounded-full p-1 text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100 disabled:opacity-40 transition"
 						on:click={() => (showMergePanel = false)}
 					>
-						<XMark className="size-4" />
+						<EchoIcon name="x-mark" className="size-4" />
 					</button>
 				</div>
 
@@ -680,6 +683,6 @@
 					</div>
 				</div>
 			</div>
-		</Modal>
+		</EchoModal>
 	{/if}
 </div>

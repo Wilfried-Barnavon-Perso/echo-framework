@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Events
 author: Wilfried BARNAVON
-version: 6.62.6.1
+version: 6.68.21.1
 description: Gestionnaire des événements WebSocket et UI natifs (statuts, toasts et interactions typées).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Routage souverain de toast() et call() vers EchoWindowManager (SSE + RPC) avec repli hôte.
 # 6.62.6.1: Éradication finale du protocole UCTP et de l'exécution JS distante (emit_execute, call_execute, _wrap_wm_js, _build_uctp_frames).
 # 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
 # 6.54.0.1: Suppression des méthodes orphelines wait_hud_action, resolve_live_session et trigger_action.
 # 6.31.0.1: Injection systématique de timeout_ms SSOT borné (10s..600s, défaut 300s) dans EchoEvents.confirm et EchoEvents.input.
-# 6.20.3.1: Support optionnel de timeout_seconds (timeout_ms) sur EchoEvents.confirm.
 from typing import Any, Optional
 from echo_constants import (
     ECHO_INTERACTION_DEFAULT_TIMEOUT_SEC,
@@ -26,9 +26,20 @@ except ImportError:
     def is_automation_context(metadata=None) -> bool:
         return False
 try:
-    from echo_window_manager import extract_closure_context
+    from echo_window_manager import extract_closure_context, get_window_manager
 except ImportError:
     extract_closure_context = None
+    get_window_manager = None
+
+
+def _is_host_runtime_registered() -> bool:
+    """Vérifie sans dépendance dure si HostRuntime est enregistré auprès d'un hôte actif."""
+    try:
+        from echo_host_store import HostRuntime
+
+        return bool(HostRuntime.is_registered())
+    except Exception:
+        return False
 
 
 class EchoEvents:
@@ -62,6 +73,20 @@ class EchoEvents:
         await self.emit("status", {"description": description, "done": done, "hidden": hidden})
 
     async def toast(self, content: str, level: str = "info", title: str = "ECHO"):
+        if self.user_id and get_window_manager is not None:
+            try:
+                wm = get_window_manager()
+                if wm.has_user_subscribers(self.user_id):
+                    await wm.send_toast(
+                        self.user_id,
+                        content,
+                        level=level,
+                        title=title,
+                        chat_id=self.chat_id,
+                    )
+                    return
+            except Exception as e:
+                print(f"[EchoEvents] WM Toast Error: {e}")
         await self.emit("notification", {"type": level, "content": content})
 
     def _is_automation_session(self) -> bool:
@@ -70,6 +95,24 @@ class EchoEvents:
     async def call(self, event_type: str, data: dict) -> Any:
         if self._is_automation_session():
             return {"error": "Interaction bloquée : exécution automatisée sans opérateur interactif."}
+        payload = dict(data) if isinstance(data, dict) else {}
+        raw_timeout_ms = payload.get("timeout_ms")
+        timeout_ms = int(raw_timeout_ms) if isinstance(raw_timeout_ms, (int, float)) and raw_timeout_ms > 0 else self._resolve_timeout_ms()
+        if self.user_id and get_window_manager is not None:
+            try:
+                wm = get_window_manager()
+                is_resumable = event_type in {"confirmation", "input", "request:user_input"}
+                if wm.has_user_subscribers(self.user_id) or (is_resumable and _is_host_runtime_registered()):
+                    return await wm.request_user_interaction(
+                        self.user_id,
+                        event_type,
+                        payload,
+                        chat_id=self.chat_id,
+                        message_id=self.message_id,
+                        timeout_ms=timeout_ms,
+                    )
+            except Exception as e:
+                print(f"[EchoEvents] WM Call Error: {e}")
         if self.caller:
             try:
                 return await self.caller({"type": event_type, "data": data})

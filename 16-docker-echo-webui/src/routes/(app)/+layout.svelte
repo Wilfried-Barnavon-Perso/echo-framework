@@ -8,6 +8,7 @@ import {
 	echoTabOpenRequest,
 	echoVaultTarget,
 	refreshEchoChannels,
+	refreshEchoLlmCatalog,
 	requestEchoTabOpen,
 	startEchoWmStream,
 	stopEchoWmStream,
@@ -16,6 +17,19 @@ import {
 	type EchoTabKind
 } from '$lib/stores/echo';
 import EchoCloneHud from '$lib/components/echo/EchoCloneHud.svelte';
+// [ECHO-V6-HOOK] Enregistrement DIP des adaptateurs UI Zone B pour les composants souverains ECHO (Apache 2.0)
+import { registerEchoHostComponents } from '$lib/stores/echo/hostComponents';
+import EchoHostMarkdown from '$lib/components/chat/Messages/Markdown.svelte';
+import EchoHostMessages from '$lib/components/chat/Messages.svelte';
+import EchoHostNativeDesktop from '$lib/components/chat/ChatTabs/NativeDesktop.svelte';
+import EchoHostAutomationModal from '$lib/components/AutomationModal.svelte';
+
+registerEchoHostComponents({
+	Markdown: EchoHostMarkdown,
+	Messages: EchoHostMessages,
+	NativeDesktop: EchoHostNativeDesktop,
+	AutomationModal: EchoHostAutomationModal
+});
 
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
@@ -24,7 +38,6 @@ import EchoCloneHud from '$lib/components/echo/EchoCloneHud.svelte';
 	import { getTools } from '$lib/apis/tools';
 	import { getSessionUser } from '$lib/apis/auths';
 	import { getBanners } from '$lib/apis/configs';
-	import { getTerminalServers } from '$lib/apis/terminal';
 	import { getUserSettings } from '$lib/apis/users';
 	import { setAppFontFamily, setTextScale } from '$lib/utils/text-scale';
 
@@ -142,11 +155,8 @@ import EchoCloneHud from '$lib/components/echo/EchoCloneHud.svelte';
 				: []
 		).filter((s: any) => s.enabled || s.url === $selectedTerminalId);
 
-		// Fetch terminal servers the user has access to (for FileNav + terminal_id)
-		const systemTerminals = ($config?.features as Record<string, unknown> | undefined)
-			?.enable_terminal_servers
-			? await getTerminalServers(localStorage.token)
-			: [];
+		// [ECHO-V6-HOOK] /api/v1/terminals router removed in Lot 1 (replaced by /echo/v1/terminals)
+		const systemTerminals: any[] = [];
 		const allTerminals = [
 			...(enabledTerminals.length > 0
 				? (
@@ -533,6 +543,7 @@ import EchoCloneHud from '$lib/components/echo/EchoCloneHud.svelte';
 
 		// [ECHO-V6-HOOK] Flux SSE Window Manager centralisé (jauge contextuelle, onglets, navigateur, Canvas)
 		startEchoWmStream(() => $chatId);
+		void refreshEchoLlmCatalog();
 		startEchoEdgeEmbedding(() => $mobile);
 		void refreshEchoChannels();
 

@@ -138,7 +138,6 @@
 		type EchoSshHostCapabilities
 	} from '$lib/apis/echo';
 	import FileNav from './FileNav.svelte';
-	import PyodideFileNav from './PyodideFileNav.svelte';
 	import Overview from './Overview.svelte';
 	import Modal from '../common/Modal.svelte';
 	import ConfirmDialog from '../common/ConfirmDialog.svelte';
@@ -169,7 +168,6 @@
 	export let files: any[];
 	export let modelId;
 
-	export let codeInterpreterEnabled = false;
 	// Retired layout controls: keep their translations.
 	// $i18n.t('Use full-width tabs')
 	// $i18n.t('Use side tabs')
@@ -537,7 +535,6 @@
 		preview: 'browser',
 		voice: 'microphone',
 		comments: 'chat-bubble',
-		side: 'chat-lines',
 		'echo-cognition': 'spark',
 		'echo-codex': 'code',
 		'echo-browser': 'browser',
@@ -625,12 +622,7 @@
 		}
 	};
 	const openFiles = (selector = $selectedTerminalId, directory?: string, _newTab = false) => {
-		if (
-			selector
-				? !terminalAccessible(selector)
-				: !(codeInterpreterEnabled && $config?.code?.interpreter_engine !== 'jupyter')
-		)
-			return;
+		if (!selector || !terminalAccessible(selector)) return;
 		directory ??=
 			terminalContext?.terminalId === selector
 				? terminalContext.currentDirectory || undefined
@@ -1637,8 +1629,6 @@
 			case Shortcut.OPEN_DESKTOP:
 				if (desktopEnabled && selectedConnection) action = openDesktop;
 				break;
-			case Shortcut.NEW_CHAT_TAB:
-				break;
 			case Shortcut.OPEN_COMMENTS:
 				if (showCommentsTab) action = () => openFeature('comments');
 				break;
@@ -1777,7 +1767,7 @@
 		else if (!options.length) showTabs.set(false);
 		hasOpenedTabs = true;
 	}
-	$: if (viewReady && $showTabs === 'side') {
+	$: if (viewReady && $showTabs === 'echo-side-chat') {
 		showTabs.set(tabs.tabs.length > 0);
 		openFeature('echo-side-chat', true);
 	}
@@ -2587,8 +2577,6 @@
 							/>
 						{/if}
 					</div>
-				{:else if tab.kind === 'files' && codeInterpreterEnabled}
-					<PyodideFileNav overlay={dragged} />
 				{/if}
 			</div>
 		{/each}

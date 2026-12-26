@@ -20,7 +20,6 @@
 	import { onMount, tick, getContext, createEventDispatcher } from 'svelte';
 
 	import { createPicker, getAuthToken } from '$lib/utils/google-drive-picker';
-	import { pickAndDownloadFile } from '$lib/utils/onedrive-file-picker';
 
 	const dispatch = createEventDispatcher();
 
@@ -71,7 +70,6 @@
 	import { WEBUI_BASE_URL, WEBUI_API_BASE_URL, PASTED_TEXT_CHARACTER_LIMIT } from '$lib/constants';
 	import { matchKeybinding, Shortcut } from '$lib/shortcuts';
 
-	import { createNoteHandler } from '../notes/utils';
 	import { getSuggestionRenderer } from '../common/RichTextInput/suggestions';
 
 	import InputMenu from './MessageInput/InputMenu.svelte';
@@ -215,7 +213,7 @@
 		isSavedChatId(chatId)
 	);
 	export const openSideChat = () => {
-		if (canSideChat) showTabs.set('side');
+		if (canSideChat) showTabs.set('echo-side-chat');
 	};
 	$: hasChatContent = history?.currentId
 		? createMessagesList(history, history.currentId).some(
@@ -1237,25 +1235,6 @@
 		});
 	};
 
-	const createNote = async () => {
-		if (inputContent?.md.trim() === '' && inputContent?.html.trim() === '') {
-			toast.error($i18n.t('Cannot create an empty note.'));
-			return;
-		}
-
-		const res = await createNoteHandler(
-			dayjs().locale($i18n.language).format('YYYY-MM-DD'),
-			inputContent?.md,
-			inputContent?.html
-		);
-
-		if (res) {
-			// The draft has become a note; session storage can stop keeping a spare.
-			sessionStorage.removeItem('chat-input');
-			goto(`/notes/${res.id}`);
-		}
-	};
-
 	const isAttachmentDrop = (event: DragEvent) => {
 		if (!(event.target instanceof Element)) return false;
 		const composer = event.target.closest('[data-composer-id]');
@@ -2163,21 +2142,6 @@
 												);
 											}
 										}}
-										uploadOneDriveHandler={async (authorityType) => {
-											try {
-												const fileData = await pickAndDownloadFile(authorityType);
-												if (fileData) {
-													const file = new File([fileData.blob], fileData.name, {
-														type: fileData.blob.type || 'application/octet-stream'
-													});
-													await uploadFileHandler(file);
-												} else {
-													console.log('No file was selected from OneDrive');
-												}
-											} catch (error) {
-												console.error('OneDrive Error:', error);
-											}
-										}}
 										{onUpload}
 										onClose={async () => {
 											await tick();
@@ -2475,7 +2439,7 @@
 
 								<!-- [ECHO-V6-HOOK] Barre Contexte/Session/Identité Google redimensionnable + WebGPU entre les filtres et Écho v6 -->
 								<div class="echo-composer-hud flex flex-1 items-center justify-end gap-1.5 min-w-[136px] mx-0.5">
-									<EchoContextGauge chatId={chatId || history?.currentId || ''} />
+									<EchoContextGauge chatId={chatId || ''} />
 									<EchoEdgeEmbedding />
 								</div>
 
@@ -2483,7 +2447,7 @@
 									<div class="echo-composer-model-pill flex min-w-0 items-center">
 										<ModelSelector
 											bind:this={modelSelector}
-											chatId={chatId || history?.currentId || ''}
+											chatId={chatId || ''}
 											multipleEnabled={multipleModels}
 											bind:selectedModels
 											{onModelSelect}

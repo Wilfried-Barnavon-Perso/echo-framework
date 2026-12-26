@@ -31,6 +31,7 @@ if str(LIBS_DIR) not in sys.path:
     sys.path.insert(0, str(LIBS_DIR))
 
 from _test_isolation import ModuleIsolationGuard  # noqa: E402
+from _test_stubs import load_module_from_path as _shared_load_module_from_path  # noqa: E402
 
 import echo_constants  # noqa: E402
 import echo_core  # noqa: E402
@@ -64,9 +65,6 @@ def _make_i18n_ctx(lang: str) -> dict:
         "js_i18n": {},
         "vendor_asset_tags": lambda *keys: "",
     }
-
-
-from _test_stubs import load_module_from_path as _shared_load_module_from_path  # noqa: E402
 
 
 def _load_module_from_path(name: str, file_path: Path):

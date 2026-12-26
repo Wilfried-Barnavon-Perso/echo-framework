@@ -1,17 +1,9 @@
-<script>
-	import { onMount } from 'svelte';
+<script lang="ts">
 	import { goto } from '$app/navigation';
-	import { config } from '$lib/stores';
+	import { onMount } from 'svelte';
 
-	import Tools from '$lib/components/workspace/Tools.svelte';
-
+	// [ECHO-V6-HOOK] Redirection vers Skills ECHO (vue Tools supprimée)
 	onMount(() => {
-		if (!$config?.features?.enable_tools) {
-			goto('/workspace', { replaceState: true });
-		}
+		goto('/workspace/skills', { replaceState: true });
 	});
 </script>
-
-{#if $config?.features?.enable_tools}
-	<Tools />
-{/if}

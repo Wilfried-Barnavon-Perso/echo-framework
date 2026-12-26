@@ -20,7 +20,6 @@ from open_webui.utils.headers import get_microsoft_entra_id_access_token, includ
 from open_webui.utils.json_codec import JSONCodec
 from open_webui.utils.models import check_model_access, get_all_models
 from open_webui.utils.session_pool import get_session
-from open_webui.utils.voice_avatar import avatar_animation_tools
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -61,7 +60,7 @@ class CallProtocol:
 
     def __init__(self, gestures=()):
         self.gesture_names = {gesture.name for gesture in gestures}
-        self.animation_tools = avatar_animation_tools(gestures) if gestures else []
+        self.animation_tools = []
         self.animation_calls = {}
         self.animation_seen = set()
         self.animation_responses = set()

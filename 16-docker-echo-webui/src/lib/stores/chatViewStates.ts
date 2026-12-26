@@ -53,7 +53,7 @@ let captureActive: (() => void) | undefined;
 function stripObsoleteEchoTabs(panels: PanelTabs): PanelTabs {
 	let cleaned = panels;
 	for (const tab of panels.tabs) {
-		if (tab.kind === 'echo-vault') {
+		if (tab.kind === 'echo-vault' || tab.kind === 'side') {
 			cleaned = removeTab(cleaned, tab.id);
 		}
 	}
@@ -65,8 +65,7 @@ export function serializeChatView(state: ChatViewState): ChatViewState {
 	for (const tab of panels.tabs) {
 		if (
 			tab.untitled ||
-			['voice', 'preview', 'echo-vault'].includes(tab.kind) ||
-			(tab.kind === 'side' && !isSavedChatId(tab.chatId)) ||
+			['voice', 'preview', 'echo-vault', 'side'].includes(tab.kind) ||
 			(tab.kind === 'echo-side-chat' && !tab.sideChatId) ||
 			(tab.kind === 'terminal' && !tab.sessionId)
 		)

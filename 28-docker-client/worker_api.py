@@ -3,7 +3,7 @@
 """
 ================================================================================
 MODULE : ECHO CLIENT WORKER API
-VERSION : 6.68.14.1
+VERSION : 6.68.28.1
 AUTEUR : Wilfried BARNAVON
 DATE MAJ : 2026-12-26
 
@@ -11,11 +11,11 @@ DATE MAJ : 2026-12-26
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.28.1: Purge des sentinelles exec internes via echo_terminal_codec.strip_exec_sentinels() dans TerminalSession.read_clean_text.
 # 6.68.14.1: Verrouillage session.chat_id sur handshake et messages WS type="chat" (garde not session.chat_id).
 # 6.44.1.1: Intégration du codec SSOT echo_terminal_codec (profils auto/posix/cmd/powershell/raw, détection prompt, normalisation PTY \r, /api/ssh/probe shell).
 # 6.44.0.1: Factorisation _build_asyncssh_connect_kwargs et ajout de la route ASGI POST /api/ssh/probe (SFTP + shell PTY).
 # 6.43.14.1: Factorisation _validate_ssh_config, retrait de agent_locked/PATCH lock côté worker et ajout de SftpSessionManager + 9 routes ASGI streaming /api/sftp/* (asyncssh).
-# 6.41.12.1: Extension _TERMINAL_SIGNAL_MAP à 23 touches et support signal_repeat (1..100) sur /api/terminals/<id>/input.
 
 import asyncio
 import errno
@@ -72,6 +72,7 @@ from echo_terminal_codec import (  # noqa: E402
     normalize_pty_input,
     normalize_shell_profile,
     strip_ansi_and_cr,
+    strip_exec_sentinels,
 )
 
 TERMINAL_SESSION_PREFIX_SSH = getattr(_echo_constants, "TERMINAL_SESSION_PREFIX_SSH", "ssht_")
@@ -640,7 +641,7 @@ class TerminalSession:
             raw_bytes = buffered
 
         decoded = raw_bytes.decode("utf-8", errors="replace")
-        cleaned = _strip_ansi_and_cr(decoded)
+        cleaned = strip_exec_sentinels(decoded)
         if cleaned:
             lines = cleaned.splitlines()
             if len(lines) > tail_limit:

@@ -1,6 +1,6 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-<!-- version: 6.64.1.1 -->
+<!-- version: 6.68.22.1 -->
 <!-- Historique: 6.64.1.1: Helpers getInheritedModelId()/getFreeformSuggestions(), filtrage is_template et placeholders i18n par défaut/hérité. -->
 <script lang="ts">
 	import { getContext } from 'svelte';
@@ -19,7 +19,7 @@
 		PantheonMode,
 		PantheonSlotConfig
 	} from '$lib/apis/echo/models_admin';
-	import Spinner from '$lib/components/common/Spinner.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
 
 	import SchemaOptionsForm from './SchemaOptionsForm.svelte';
 
@@ -623,7 +623,7 @@
 											on:click={() => handleRefreshModels(selectedEngine.engine_id, slot.role)}
 										>
 											{#if isDiscovering}
-												<Spinner className="size-3.5" />
+												<EchoSpinner className="size-3.5" />
 											{:else}
 												<span>↻</span>
 											{/if}

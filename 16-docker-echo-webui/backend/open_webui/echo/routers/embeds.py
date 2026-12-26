@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Embeds Router
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.68.21.1
 description: Routeur FastAPI pour les documents HTML d'embeds et leurs assets binaires (/echo/v1/embeds).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Découplage de open_webui.models.chats vers echo_host_store.HostChats.
 # 6.37.0.1: Localisation i18n via resolve_api_lang(request, user) et ajout de request: Request = None sur les routes.  # noqa: E501
 # 6.14.2.1: Création du routeur /echo/v1/embeds (service confiné des embeds HTML et assets binaires par session).
 
@@ -27,16 +28,17 @@ from fastapi.responses import FileResponse, Response
 
 from open_webui.echo.http_utils import get_echo_verified_user, resolve_api_lang
 from open_webui.echo.runtime import ensure_echo_sys_path
-from open_webui.models.chats import Chats
 
 ensure_echo_sys_path()
 try:
+    from echo_host_store import HostChats as Chats  # type: ignore
     from echo_i18n import t  # type: ignore
     from echo_paths import get_echo_embeds_dir, sanitize_echo_id  # type: ignore
 except ImportError:
     local_libs = Path(__file__).resolve().parents[5] / "14-owui-libs"
     if local_libs.is_dir() and str(local_libs) not in sys.path:
         sys.path.insert(0, str(local_libs))
+    from echo_host_store import HostChats as Chats  # type: ignore
     from echo_i18n import t  # type: ignore
     from echo_paths import get_echo_embeds_dir, sanitize_echo_id  # type: ignore
 

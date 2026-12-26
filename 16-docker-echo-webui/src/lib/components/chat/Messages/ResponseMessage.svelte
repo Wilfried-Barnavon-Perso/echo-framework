@@ -1387,7 +1387,7 @@
                 {/if}
 
                 {#if (!readOnly && (!message.user_id || message.user_id === $user?.id)) || (shareMode === "continue" && message.user_id === $user?.id)}
-                  {#if !readOnly && !$temporaryChatEnabled && ($config?.features.enable_message_rating ?? true) && ($user?.role === "admin" || ($user?.permissions?.chat?.rate_response ?? true))}
+                  {#if !readOnly && !$temporaryChatEnabled && ($config?.features.enable_message_rating ?? false) && ($user?.role === "admin" || ($user?.permissions?.chat?.rate_response ?? true))}
                     <Tooltip
                       content={$i18n.t("Good Response")}
                       placement="bottom"

@@ -498,11 +498,7 @@ class TestEchoIncrementalLibsAndSidecars(unittest.TestCase):
 
     def test_compaction_load_active_branch_messages_priority_and_fallback(self) -> None:
         import asyncio
-
-        owui_pkg = types.ModuleType("open_webui")
-        models_pkg = types.ModuleType("open_webui.models")
-        chats_mod = types.ModuleType("open_webui.models.chats")
-        cm_mod = types.ModuleType("open_webui.models.chat_messages")
+        import echo_host_store
 
         class _ChatsPriority:
             @staticmethod
@@ -521,17 +517,9 @@ class TestEchoIncrementalLibsAndSidecars(unittest.TestCase):
                     "m2": {"id": "m2", "role": "assistant", "parentId": "m1", "content": "R1"},
                 }
 
-        chats_mod.Chats = _ChatsPriority
-        cm_mod.ChatMessages = _ChatMessagesPriority
-
-        with mock.patch.dict(
-            sys.modules,
-            {
-                "open_webui": owui_pkg,
-                "open_webui.models": models_pkg,
-                "open_webui.models.chats": chats_mod,
-                "open_webui.models.chat_messages": cm_mod,
-            },
+        with (
+            mock.patch.object(echo_host_store, "HostChats", _ChatsPriority),
+            mock.patch.object(echo_host_store, "HostChatMessages", _ChatMessagesPriority),
         ):
             branch = asyncio.run(self.echo_core.EchoCompactionEngine.load_active_branch_messages("c1"))
             self.assertIsNotNone(branch)
@@ -566,16 +554,9 @@ class TestEchoIncrementalLibsAndSidecars(unittest.TestCase):
             async def get_messages_map_by_chat_id(chat_id: str):
                 return {}
 
-        chats_mod.Chats = _ChatsFallback
-        cm_mod.ChatMessages = _ChatMessagesEmpty
-        with mock.patch.dict(
-            sys.modules,
-            {
-                "open_webui": owui_pkg,
-                "open_webui.models": models_pkg,
-                "open_webui.models.chats": chats_mod,
-                "open_webui.models.chat_messages": cm_mod,
-            },
+        with (
+            mock.patch.object(echo_host_store, "HostChats", _ChatsFallback),
+            mock.patch.object(echo_host_store, "HostChatMessages", _ChatMessagesEmpty),
         ):
             fb_branch = asyncio.run(self.echo_core.EchoCompactionEngine.load_active_branch_messages("c_fb"))
             self.assertIsNotNone(fb_branch)

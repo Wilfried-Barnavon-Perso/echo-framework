@@ -11,7 +11,6 @@
 	import SensitiveInput from './SensitiveInput.svelte';
 	import NativeSelect from './NativeSelect.svelte';
 	import MultiSelect from './MultiSelect.svelte';
-	import MapSelector from './Valves/MapSelector.svelte';
 
 	export let valvesSpec = null;
 	export let valves = {};
@@ -223,29 +222,17 @@
 							{:else if displaySpec.properties[property]?.input?.type === 'map'}
 								<!-- EXPERIMENTAL INPUT TYPE, DO NOT USE IN PRODUCTION -->
 								<div class="flex flex-col items-center gap-1">
-									<MapSelector
-										setViewLocation={((valves[property] ?? '').includes(',') ?? false)
-											? valves[property].split(',')
-											: null}
-										onClick={(value) => {
-											valves[property] = value;
+									<input
+										type="text"
+										class=" w-full rounded-lg py-1 text-left text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30"
+										aria-label={displaySpec.properties[property].title}
+										placeholder={$i18n.t('Enter coordinates (e.g. 51.505, -0.09)')}
+										bind:value={valves[property]}
+										autocomplete="off"
+										on:change={() => {
 											dispatch('change');
 										}}
 									/>
-
-									{#if valves[property]}
-										<input
-											type="text"
-											class=" w-full rounded-lg py-1 text-left text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30"
-											aria-label={displaySpec.properties[property].title}
-											placeholder={$i18n.t('Enter coordinates (e.g. 51.505, -0.09)')}
-											bind:value={valves[property]}
-											autocomplete="off"
-											on:change={() => {
-												dispatch('change');
-											}}
-										/>
-									{/if}
 								</div>
 							{/if}
 						{:else}

@@ -95,10 +95,7 @@
 	const restoreView = async () => {
 		if (disposed || viewRestored || !initialView) return;
 		const view = initialView;
-		if (view.preview?.kind === 'xlsx' && selectedFile === view.selectedFile) {
-			await tick();
-			await commentPreviewRef?.restoreView(view.preview);
-		} else if (view.preview && selectedFile === view.selectedFile) {
+		if (view.preview && selectedFile === view.selectedFile) {
 			diskChanged = view.preview.dirty && fileContent !== view.preview.baseText;
 			await tick();
 			await filePreviewRef?.restoreView(
@@ -334,11 +331,9 @@
 		(selectedFile, effectiveTerminalId, chatId);
 		fileAsk = null;
 	}
-	$: viewerLabel = selectedExcelSheet
-		? `Sheet ${selectedExcelSheet}`
-		: /\.(pdf|docx|pptx)$/i.test(selectedFile ?? '')
-			? `Page ${currentSlide + 1}`
-			: '';
+	$: viewerLabel = /\.(pdf|docx|pptx)$/i.test(selectedFile ?? '')
+		? `Page ${currentSlide + 1}`
+		: '';
 	// Preserve translations for the former save notifications during extraction.
 	// $i18n.t('File saved'); $i18n.t('Failed to save file');
 	const saveFile = async (content: string) => {
@@ -680,8 +675,6 @@
 	let fileVideoUrl: string | null = null;
 	let fileAudioUrl: string | null = null;
 	let filePdfData: ArrayBuffer | null = null;
-	let fileSqliteData: ArrayBuffer | null = null;
-	let fileModelData: ArrayBuffer | null = null;
 	let fileDocxData: ArrayBuffer | null = null;
 	let fileLoading = false;
 	let filePreviewRef: FilePreview;
@@ -758,12 +751,8 @@
 	let documentTargetPage: number | null = null;
 
 	// Office preview state
-	let fileOfficeHtml: string | null = null;
 	let fileOfficeSlides: string[] | null = null;
 	let currentSlide = 0;
-	let excelSheetNames: string[] = [];
-	let selectedExcelSheet = '';
-	let excelWorkbook: import('xlsx').WorkBook | null = null;
 
 	// File preview toolbar state (bound from FilePreview)
 	let showRaw = false;
@@ -903,11 +892,9 @@
 	const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'avif']);
 	const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'ogv', 'avi', 'mkv']);
 	const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'oga', 'flac', 'm4a', 'aac', 'wma', 'opus']);
-	const SQLITE_EXTS = new Set(['db', 'sqlite', 'sqlite3', 'db3']);
 	const isImage = (path: string) => IMAGE_EXTS.has(path.split('.').pop()?.toLowerCase() ?? '');
 	const isVideo = (path: string) => VIDEO_EXTS.has(path.split('.').pop()?.toLowerCase() ?? '');
 	const isAudio = (path: string) => AUDIO_EXTS.has(path.split('.').pop()?.toLowerCase() ?? '');
-	const isSqlite = (path: string) => SQLITE_EXTS.has(path.split('.').pop()?.toLowerCase() ?? '');
 	const isPdf = (path: string) => path.split('.').pop()?.toLowerCase() === 'pdf';
 	const isOffice = (path: string) => OFFICE_EXTS.has(path.split('.').pop()?.toLowerCase() ?? '');
 
@@ -1162,15 +1149,9 @@
 			fileAudioUrl = null;
 		}
 		filePdfData = null;
-		fileSqliteData = null;
-		fileModelData = null;
 		fileDocxData = null;
-		fileOfficeHtml = null;
 		fileOfficeSlides = null;
 		currentSlide = 0;
-		excelSheetNames = [];
-		selectedExcelSheet = '';
-		excelWorkbook = null;
 	};
 
 	// Directory operations
@@ -1322,7 +1303,6 @@
 				? {
 						showRaw,
 						currentSlide,
-						selectedExcelSheet,
 						scroll: viewerRoot?.scrollTop ?? 0
 					}
 				: null;
@@ -1347,7 +1327,6 @@
 		if (supportsComments(filePath)) {
 			if (previousView) {
 				currentSlide = previousView.currentSlide;
-				selectedExcelSheet = previousView.selectedExcelSheet;
 			}
 			fileLoading = false;
 			return;
@@ -1358,14 +1337,8 @@
 			fileVideoUrl: null,
 			fileAudioUrl: null,
 			filePdfData: null,
-			fileSqliteData: null,
-			fileModelData: null,
 			fileDocxData: null,
-			fileOfficeHtml: null,
 			fileOfficeSlides: null,
-			excelWorkbook: null,
-			excelSheetNames: [],
-			selectedExcelSheet: '',
 			currentSlide: 0,
 			fileContent: null
 		} as any;
@@ -1401,22 +1374,6 @@
 				chatId ?? undefined
 			);
 			if (result) next.filePdfData = await result.blob.arrayBuffer();
-		} else if (
-			isSqlite(filePath) ||
-			['glb', 'gltf', 'stl', 'obj', 'ply'].includes(getFileExt(filePath))
-		) {
-			const result = await downloadFileBlob(
-				terminal.url,
-				terminal.key,
-				filePath,
-				chatId ?? undefined
-			);
-			if (result) {
-				const data = await result.blob.arrayBuffer();
-				if (['glb', 'gltf', 'stl', 'obj', 'ply'].includes(getFileExt(filePath)))
-					next.fileModelData = data;
-				else next.fileSqliteData = data;
-			}
 		} else if (isOffice(filePath)) {
 			const ext = getFileExt(filePath);
 			try {
@@ -1439,26 +1396,6 @@
 						if (!result) throw new Error('Preview failed');
 						const arrayBuffer = await result.blob.arrayBuffer();
 						next.fileDocxData = arrayBuffer;
-					}
-				} else if (ext === 'xlsx') {
-					const result = await downloadFileBlob(
-						terminal.url,
-						terminal.key,
-						filePath,
-						chatId ?? undefined
-					);
-					if (result) {
-						const arrayBuffer = await result.blob.arrayBuffer();
-						const { readExcelWorkbook, excelToTable } = await import('$lib/utils/excelToTable');
-						const wb = await readExcelWorkbook(arrayBuffer);
-						next.excelWorkbook = wb;
-						next.excelSheetNames = wb.SheetNames;
-						if (next.excelSheetNames.length > 0) {
-							next.selectedExcelSheet = next.excelSheetNames[0];
-							const result = await excelToTable(wb.Sheets[next.selectedExcelSheet]);
-							const DOMPurify = (await import('dompurify')).default;
-							next.fileOfficeHtml = DOMPurify.sanitize(result.html, { ADD_ATTR: ['target'] });
-						}
 					}
 				} else if (ext === 'pptx') {
 					const preview = await downloadFilePreview(
@@ -1503,14 +1440,8 @@
 		fileVideoUrl = next.fileVideoUrl;
 		fileAudioUrl = next.fileAudioUrl;
 		filePdfData = next.filePdfData;
-		fileSqliteData = next.fileSqliteData;
-		fileModelData = next.fileModelData;
 		fileDocxData = next.fileDocxData;
-		fileOfficeHtml = next.fileOfficeHtml;
 		fileOfficeSlides = next.fileOfficeSlides;
-		excelWorkbook = next.excelWorkbook;
-		excelSheetNames = next.excelSheetNames;
-		selectedExcelSheet = next.selectedExcelSheet;
 		currentSlide = next.currentSlide;
 		fileContent = next.fileContent;
 		fileLoading = false;
@@ -1521,10 +1452,7 @@
 				next.fileVideoUrl,
 				next.fileAudioUrl,
 				next.filePdfData,
-				next.fileSqliteData,
-				next.fileModelData,
 				next.fileDocxData,
-				next.fileOfficeHtml,
 				next.fileOfficeSlides
 			].some(Boolean)
 		) {
@@ -2667,24 +2595,6 @@
 				</button>
 			</Tooltip>
 
-			{#if getFileExt(selectedFile) === 'xlsx' && selectedTerminal}
-				<Tooltip content={$i18n.t('Save')}>
-					<button
-						type="button"
-						class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 disabled:opacity-30 disabled:hover:bg-transparent"
-						on:click={() => commentPreviewRef?.save().catch((error) => toast.error(String(error)))}
-						disabled={saving || !dirty || !selectedFileWritable}
-						aria-label={$i18n.t('Save')}
-					>
-						{#if saving}
-							<Spinner className="size-3.5" />
-						{:else}
-							<Icon name="check" size={11} strokeWidth={1.7} />
-						{/if}
-					</button>
-				</Tooltip>
-			{/if}
-
 			{#if isTextFile}
 				{#if isHtml && showRaw}
 					<Tooltip content={$i18n.t('Save')}>
@@ -2855,23 +2765,16 @@
 								bind:this={commentPreviewRef}
 								bind:dirty
 								bind:saving
-								readOnly={!selectedFileWritable}
-								onSaved={(preview) => {
-									diskChanged = false;
-									onViewChange?.({ ...captureView(), preview, dirty: preview?.dirty ?? false });
-								}}
 								path={selectedFile}
 								baseUrl={selectedTerminal.url}
 								apiKey={selectedTerminal.key}
 								{chatId}
 								targetPage={documentTargetPage}
-								initialSheet={selectedExcelSheet}
 								onReady={() => {
 									openedFile = pendingFile;
 									publishFile();
 								}}
 								bind:currentSlide
-								bind:sheet={selectedExcelSheet}
 							/>
 						{/key}
 					{:else}
@@ -2893,24 +2796,11 @@
 							{fileVideoUrl}
 							{fileAudioUrl}
 							{filePdfData}
-							{fileSqliteData}
-							{fileModelData}
 							{fileDocxData}
 							{fileContent}
-							{fileOfficeHtml}
 							{fileOfficeSlides}
 							targetPage={documentTargetPage}
-							{excelSheetNames}
-							{selectedExcelSheet}
 							searchTarget={fileSearchTarget}
-							onSheetChange={async (sheet) => {
-								if (!excelWorkbook) return;
-								selectedExcelSheet = sheet;
-								const { excelToTable } = await import('$lib/utils/excelToTable');
-								const result = await excelToTable(excelWorkbook.Sheets[sheet]);
-								const DOMPurify = (await import('dompurify')).default;
-								fileOfficeHtml = DOMPurify.sanitize(result.html, { ADD_ATTR: ['target'] });
-							}}
 							baseUrl={previewBaseUrl}
 							apiKey={selectedTerminal?.key ?? ''}
 							overlay={overlay || isDraggingHandle}

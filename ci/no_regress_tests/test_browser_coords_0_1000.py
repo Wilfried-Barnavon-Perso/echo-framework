@@ -15,8 +15,19 @@ OWUI_LIBS = ROOT / "14-owui-libs"
 if str(OWUI_LIBS) not in sys.path:
     sys.path.insert(0, str(OWUI_LIBS))
 
+from _test_isolation import ModuleIsolationGuard  # noqa: E402
 import echo_browser_lib  # noqa: E402
 import echo_prompts  # noqa: E402
+
+_ISOLATION_GUARD = ModuleIsolationGuard()
+
+
+def setUpModule() -> None:
+    _ISOLATION_GUARD.snapshot()
+
+
+def tearDownModule() -> None:
+    _ISOLATION_GUARD.restore()
 
 
 def _load_browser_api_subset() -> dict[str, Any]:

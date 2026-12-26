@@ -17,6 +17,7 @@ LIBS_DIR = REPO_ROOT / "14-owui-libs"
 if str(LIBS_DIR) not in sys.path:
     sys.path.insert(0, str(LIBS_DIR))
 
+from _test_isolation import ModuleIsolationGuard  # noqa: E402
 import echo_browser_lib  # noqa: E402
 import echo_desktop_lib  # noqa: E402
 import echo_gemini_client  # noqa: E402
@@ -28,6 +29,16 @@ from echo_constants import (  # noqa: E402
 from echo_core import prune_inline_media_history, smart_truncate_history  # noqa: E402
 from echo_gemini_client import EchoGeminiClient, FatalAPIError  # noqa: E402
 from echo_subagent_hub import EchoAgentRunner, _append_or_merge_user_turn  # noqa: E402
+
+_ISOLATION_GUARD = ModuleIsolationGuard()
+
+
+def setUpModule() -> None:
+    _ISOLATION_GUARD.snapshot()
+
+
+def tearDownModule() -> None:
+    _ISOLATION_GUARD.restore()
 
 
 class _FakeState:

@@ -4,11 +4,12 @@
 """
 title: ECHO Gemini Vertex AI Auth
 author: Wilfried BARNAVON
-version: 6.66.0.1
+version: 6.68.29.1
 description: Gestion des identifiants OAuth2 Vertex AI (AEAD + engine_kv), validation et rafraîchissement des jetons.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.29.1: Passage du dict interne de _REFRESH_LOCKS en WeakValueDictionary pour éviction automatique GC.
 # 6.66.0.1: Création initiale du moteur Gemini Vertex AI (OAuth2 PKCE/SSH).
 
 import asyncio
@@ -53,9 +54,9 @@ _PROJECT_ID_RE = re.compile(VERTEX_PROJECT_ID_RE)
 _LOCATION_RE = re.compile(VERTEX_LOCATION_RE)
 
 # Verrous OAuth2 indexés par (event_loop, (safe_uid, engine_id)) sans fuite mémoire
-_REFRESH_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, str], asyncio.Lock]]" = (
-    weakref.WeakKeyDictionary()
-)
+_REFRESH_LOCKS: (
+    "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock]]"
+) = weakref.WeakKeyDictionary()
 
 
 def _safe_uid(user_id: str) -> str:
@@ -66,11 +67,12 @@ def _safe_uid(user_id: str) -> str:
 
 
 def _get_refresh_lock(user_id: str, engine_id: str) -> asyncio.Lock:
-    loop_locks = _REFRESH_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    loop_locks = _REFRESH_LOCKS.setdefault(asyncio.get_running_loop(), weakref.WeakValueDictionary())
     key = (_safe_uid(user_id), str(engine_id or ""))
     lock = loop_locks.get(key)
     if lock is None:
-        lock = loop_locks[key] = asyncio.Lock()
+        lock = asyncio.Lock()
+        loop_locks[key] = lock
     return lock
 
 

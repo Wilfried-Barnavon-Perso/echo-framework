@@ -4,11 +4,12 @@
 """
 title: ECHO Terminal Codec
 author: Wilfried BARNAVON
-version: 6.44.5.1
+version: 6.68.28.1
 description: Codec SSOT de normalisation PTY, détection/wrappers de shell et nettoyage de sortie.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.28.1: Ajout du helper SSOT strip_exec_sentinels() agnostique de profil pour purger les sentinelles exec internes lors des appels read.
 # 6.44.5.1: Lookbehind (?<!echo ) sur la sentinelle CMD pour ignorer les titres OSC ConPTY et purge des OSC tronqués en fin de tranche.
 # 6.44.4.1: Préservation des sauts de ligne ConPTY (\x1b[row;1H/E/B) dans strip_ansi_and_cr et durcissement de _clean_cmd_output contre les prompts/sentinelles collés.
 # 6.44.1.1: Création du codec terminal PTY SSOT (signaux, ANSI/CR, \r universel, profils auto/posix/cmd/powershell/raw).
@@ -88,6 +89,18 @@ _WIN_TRAILING_SENTINEL_RE = re.compile(
 _WIN_TRAILING_OSC_RE = re.compile(
     r"(?:\s*PS\s+[^\r\n>]*>\s*(?:>\s*)?)?(?:>\s*)?"
     r"[^\r\n]*(?:777;echo_done;|echo_done;).*$"
+)
+_RAW_OSC_SENTINEL_LINE_RE = re.compile(
+    r"(?m)^\x1b\]777;echo_done;[0-9a-f]{8};-?\d+\x07\r?\n"
+)
+_READ_PS_OSC_SENTINEL_RE = re.compile(
+    r"(?:\s*PS\s+[^\r\n>]*>\s*(?:>\s*)?)?(?:>\s*)?"
+    r"(?:\[Console\]::Out\.Write\([^\r\n]*|(?:[^\s]*777;echo_done;|[^\s]*echo_done;[0-9a-f]{8};)).*$"
+)
+_READ_POSIX_SENTINEL_RE = re.compile(r"^\s*(?:>\s*)?\};\s*__echo_rc=\$\?;.*$")
+_READ_CMD_SENTINEL_RE = re.compile(
+    r"(?:\s*(?:[^\s@<>]+@[^\s@<>]+\s+)?[A-Za-z]:\\[^\r\n>]*>\s*)?"
+    r"(?:(?:call|echo)\s+)*__ECHO_DONE_[0-9a-f]{8}_.*$"
 )
 _CONPTY_LINE_BREAK_RE = re.compile(r"\x1b\[(?:\d+;1[Hf]|\d*E|\d*B)")
 _CMD_SOLO_PROMPT_RE = re.compile(
@@ -488,6 +501,42 @@ def clean_exec_output(
     if prof == "raw":
         return _clean_raw_output(lines, cmd_lines)
     return _clean_posix_output(lines, cmd_lines, token)
+
+
+def strip_exec_sentinels(raw_text: str) -> str:
+    """Purge les sentinelles exec internes (PowerShell/POSIX/CMD) sans altérer les vraies sorties ni les lignes vides."""
+    if not raw_text:
+        return ""
+    # Supprime les lignes OSC 777 brutes avant strip_ansi_and_cr pour éviter la ligne vide fantôme résiduelle.
+    normalized = strip_ansi_and_cr(_RAW_OSC_SENTINEL_LINE_RE.sub("", raw_text))
+    if not normalized:
+        return ""
+    kept: List[str] = []
+    for raw_ln in normalized.splitlines():
+        ln = raw_ln
+        orig_stripped = ln.strip()
+        mutated = False
+        if "$__echo_ec = 0; $global:LASTEXITCODE = 0" in ln or "if ($LASTEXITCODE -is [int]" in ln:
+            ln2 = _WIN_TRAILING_SENTINEL_RE.sub("", ln).rstrip()
+            if ln2 != ln.rstrip():
+                ln = ln2
+                mutated = True
+        if "777;echo_done;" in ln or "echo_done;" in ln:
+            ln2 = _READ_PS_OSC_SENTINEL_RE.sub("", ln).rstrip()
+            if ln2 != ln.rstrip():
+                ln = ln2
+                mutated = True
+        if "}; __echo_rc=$?;" in ln and _READ_POSIX_SENTINEL_RE.match(ln):
+            continue
+        if "__ECHO_DONE_" in ln:
+            ln2 = _READ_CMD_SENTINEL_RE.sub("", ln).rstrip()
+            if ln2 != ln.rstrip():
+                ln = ln2
+                mutated = True
+        if mutated and orig_stripped and not ln.strip():
+            continue
+        kept.append(ln)
+    return "\n".join(kept)
 
 
 def looks_like_prompt_tail(cleaned_text: str) -> bool:

@@ -4,11 +4,12 @@
 """
 title: ECHO V6 Side-Chat Router
 author: Wilfried BARNAVON
-version: 6.68.2.1
+version: 6.68.21.1
 description: Routeur FastAPI pour les Side-Chats éphémères (/echo/v1/side-chat).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Découplage de open_webui.models.tools vers echo_host_store.HostTools.
 # 6.68.2.1: Déstructuration du tuple (owner_uid, safe_uid, chat) retourné par resolve_authorized_chat_owner sur les 7 endpoints.  # noqa: E501
 # 6.65.4.1: Création du routeur FastAPI /echo/v1/side-chat (CRUD, streaming SSE, synthèse et fusion MPSI).
 
@@ -110,7 +111,8 @@ async def _resolve_side_chat_tools(
         return filter_side_chat_tools(cached)
 
     try:
-        from open_webui.models.tools import Tools  # type: ignore
+        ensure_echo_sys_path()
+        from echo_host_store import HostTools as Tools  # type: ignore
         from open_webui.utils.tools import get_tools  # type: ignore
 
         user_tools = await Tools.get_tools(user_id=user.id, active_only=True)

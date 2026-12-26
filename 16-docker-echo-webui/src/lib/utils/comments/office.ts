@@ -1,4 +1,3 @@
-import type { WorkBook } from 'xlsx';
 import type { CommentResult, FileComment } from './types';
 import { OfficePackage, elements, attr, text, presentationSlides, children } from './package';
 
@@ -90,73 +89,6 @@ async function word(pkg: OfficePackage): Promise<CommentResult> {
 	return result(pkg, comments);
 }
 
-export function workbookNotes(workbook: WorkBook): FileComment[] {
-	return workbook.SheetNames.flatMap((sheet) =>
-		Object.entries(workbook.Sheets[sheet]).flatMap(([cell, value]) => {
-			if (cell.startsWith('!') || !value?.c) return [];
-			return value.c.map((c: { t?: string; a?: string; T?: boolean }, index: number) => ({
-				id: `cell:${sheet}:${cell}:${index}`,
-				text: c.t ?? '',
-				author: c.a,
-				parentId: c.T && index ? `cell:${sheet}:${cell}:0` : undefined,
-				location: { kind: 'cell' as const, sheet, cell }
-			}));
-		})
-	);
-}
-
-async function spreadsheet(pkg: OfficePackage, workbook: WorkBook): Promise<CommentResult> {
-	const comments = workbookNotes(workbook);
-	const main = await pkg.main();
-	const doc = await pkg.xml(main);
-	if (!doc) throw new Error('Could not read workbook');
-	const rels = await pkg.relationships(main);
-	const people = new Map<string, string>();
-	for (const rel of rels.filter((r) => /\/(person|persons)$/.test(r.type))) {
-		const peopleDoc = await pkg.xml(rel.path);
-		if (peopleDoc)
-			for (const p of elements(peopleDoc, 'person'))
-				people.set(attr(p, 'id'), attr(p, 'displayName'));
-	}
-	for (const sheet of elements(doc, 'sheet')) {
-		const name = attr(sheet, 'name');
-		const sheetRel = rels.find((r) => r.id === attr(sheet, 'id'));
-		if (!sheetRel) {
-			pkg.warnings.push(`Missing worksheet relationship: ${name}`);
-			continue;
-		}
-		for (const rel of (await pkg.relationships(sheetRel.path)).filter((r) =>
-			/comment/i.test(r.type)
-		)) {
-			const commentDoc = await pkg.xml(rel.path);
-			if (!commentDoc) continue;
-			if (rel.type.endsWith('/threadedComment')) {
-				const threaded = elements(commentDoc, 'threadedComment');
-				const cells = new Set(threaded.map((c) => attr(c, 'ref')).filter(Boolean));
-				for (let i = comments.length - 1; i >= 0; i--) {
-					const loc = comments[i].location;
-					if (loc?.kind === 'cell' && loc.sheet === name && cells.has(loc.cell))
-						comments.splice(i, 1);
-				}
-				for (const c of threaded)
-					comments.push({
-						id: `thread:${attr(c, 'id')}`,
-						parentId: attr(c, 'parentId') ? `thread:${attr(c, 'parentId')}` : undefined,
-						text: elements(c, 'text')[0]?.textContent ?? '',
-						author: people.get(attr(c, 'personId')),
-						date: attr(c, 'dT'),
-						status: status(attr(c, 'done')),
-						location: attr(c, 'ref')
-							? { kind: 'cell', sheet: name, cell: attr(c, 'ref') }
-							: undefined
-					});
-			} else if (!rel.type.endsWith('/comments'))
-				pkg.warnings.push(`Unsupported spreadsheet comment metadata: ${rel.type}`);
-		}
-	}
-	return result(pkg, comments);
-}
-
 async function presentation(pkg: OfficePackage): Promise<CommentResult> {
 	const main = await pkg.main();
 	const authors = new Map<string, string>();
@@ -230,15 +162,10 @@ async function presentation(pkg: OfficePackage): Promise<CommentResult> {
 	return result(pkg, comments);
 }
 
-export async function readOfficeComments(
-	data: ArrayBuffer,
-	ext: string,
-	workbook?: WorkBook
-): Promise<CommentResult> {
-	if (ext === 'xls') return { comments: workbook ? workbookNotes(workbook) : [], warnings: [] };
+export async function readOfficeComments(data: ArrayBuffer, ext: string): Promise<CommentResult> {
+	if (ext === 'xls' || ext === 'xlsx') return { comments: [], warnings: [] };
 	const pkg = await OfficePackage.open(data);
 	if (ext === 'docx') return word(pkg);
 	if (ext === 'pptx') return presentation(pkg);
-	if (ext === 'xlsx' && workbook) return spreadsheet(pkg, workbook);
 	throw new Error('Unsupported document format');
 }

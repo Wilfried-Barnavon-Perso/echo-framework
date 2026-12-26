@@ -26,6 +26,7 @@ if str(LIBS_DIR) not in sys.path:
     sys.path.insert(0, str(LIBS_DIR))
 
 from _test_isolation import ModuleIsolationGuard  # noqa: E402
+from _test_stubs import patch_ephemeral_vault_key as _patch_ephemeral_vault_key  # noqa: E402
 
 from echo_http import FatalAPIError  # noqa: E402
 from engines import EchoEngineRouter, EngineRoleUnavailableError  # noqa: E402
@@ -110,9 +111,6 @@ class _FakeHttpClient:
 
     async def aclose(self) -> None:
         self.closed = True
-
-
-from _test_stubs import patch_ephemeral_vault_key as _patch_ephemeral_vault_key  # noqa: E402
 
 
 class TestOllamaAuthAndSSRF(unittest.IsolatedAsyncioTestCase):

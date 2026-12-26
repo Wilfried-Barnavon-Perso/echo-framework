@@ -1,8 +1,8 @@
-<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 6.61.0.1 -->
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 6.68.22.1 -->
 <script lang="ts">
 	import { getContext, onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import Modal from '$lib/components/common/Modal.svelte';
+	import EchoModal from '$lib/components/echo/ui/EchoModal.svelte';
 	import { getEchoToken } from '$lib/apis/echo';
 	import { copyToClipboard } from '$lib/utils';
 	import {
@@ -353,7 +353,7 @@
 	{/if}
 </section>
 
-<Modal show={createdSecret !== null} size="lg" onRequestClose={closeModal}>
+<EchoModal show={createdSecret !== null} size="lg" onRequestClose={closeModal}>
 	{#if createdSecret}
 		<div class="p-4">
 			<div class="mb-2 flex items-center justify-between">
@@ -472,4 +472,4 @@
 			</div>
 		</div>
 	{/if}
-</Modal>
+</EchoModal>

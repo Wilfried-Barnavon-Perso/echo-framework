@@ -5,8 +5,8 @@
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import { workspaceCounts } from '$lib/stores';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
+	import EchoConfirmDialog from '$lib/components/echo/ui/EchoConfirmDialog.svelte';
 	import {
 		listEchoMetaArtifacts,
 		createEchoMetaArtifact,
@@ -383,7 +383,7 @@
 	<!-- Contenu : Liste ou Chargement -->
 	{#if loading}
 		<div class="flex flex-col items-center justify-center flex-1 py-16">
-			<Spinner className="size-8 text-purple-500" />
+			<EchoSpinner className="size-8 text-purple-500" />
 			<p class="text-sm text-gray-500 dark:text-gray-400 mt-3">{$i18n.t('echo.meta.loading')}</p>
 		</div>
 	{:else if items.length === 0}
@@ -600,7 +600,7 @@
 					disabled={isSaving}
 				>
 					{#if isSaving}
-						<Spinner className="size-4 mr-2" />
+						<EchoSpinner className="size-4 mr-2" />
 						{$i18n.t('echo.meta.saving')}
 					{:else}
 						{$i18n.t('echo.common.save')}
@@ -611,7 +611,7 @@
 	</div>
 {/if}
 
-<ConfirmDialog
+<EchoConfirmDialog
 	bind:show={showDeleteConfirm}
 	title={$i18n.t('echo.common.delete')}
 	message={$i18n.t('echo.meta.delete_confirm', { id: deleteTarget?.memory_id ?? '' })}

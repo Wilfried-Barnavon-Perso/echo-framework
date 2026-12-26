@@ -13,12 +13,10 @@ description: Tests unitaires et d'intégration de echo_pricing, fx_rates_daily e
 
 import contextlib
 import importlib
-import importlib.util
 import os
 import sqlite3
 import sys
 import tempfile
-import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -27,6 +25,8 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+from _test_stubs import load_telemetry_router
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBS_DIR = ROOT / "14-owui-libs"
@@ -62,38 +62,12 @@ def _import_echo_lib(name: str):
 
 def _load_router(module_name: str, router_path: Path):
     """Charge un routeur FastAPI ECHO en isolant strictement les stubs open_webui."""
-    pkg_owui = types.ModuleType("open_webui")
-    pkg_echo = types.ModuleType("open_webui.echo")
-    mod_http = types.ModuleType("open_webui.echo.http_utils")
-    mod_runtime = types.ModuleType("open_webui.echo.runtime")
-
-    mod_http.get_echo_verified_user = lambda: None
-    mod_http.resolve_api_lang = lambda request=None, user=None: "fr"
-
-    def _ensure_echo_sys_path() -> None:
-        libs_str = str(LIBS_DIR)
-        if LIBS_DIR.is_dir() and libs_str not in sys.path:
-            sys.path.insert(0, libs_str)
-
-    mod_runtime.ensure_echo_sys_path = _ensure_echo_sys_path
-
-    stubs = {
-        "open_webui": pkg_owui,
-        "open_webui.echo": pkg_echo,
-        "open_webui.echo.http_utils": mod_http,
-        "open_webui.echo.runtime": mod_runtime,
-    }
-    orig_path = list(sys.path)
-    try:
-        with patch.dict(sys.modules, stubs):
-            spec = importlib.util.spec_from_file_location(module_name, str(router_path))
-            if spec is None or spec.loader is None:
-                raise RuntimeError(f"Impossible de charger {router_path}")
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            return module, mod_http.get_echo_verified_user
-    finally:
-        sys.path[:] = orig_path
+    return load_telemetry_router(
+        module_name,
+        router_path=router_path,
+        restore_sys_path=True,
+        return_user_dep=True,
+    )
 
 
 def _init_webui_kv_db(db_path: str) -> None:

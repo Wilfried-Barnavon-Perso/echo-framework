@@ -1,10 +1,12 @@
 // Copyright (c) 2025-2026 Wilfried BARNAVON
 // SPDX-License-Identifier: Apache-2.0
-// version: 6.62.6.1
+// version: 6.68.27.1
 import { get, writable } from 'svelte/store';
 import { toast } from 'svelte-sonner';
 import i18n from '$lib/i18n';
 import { chatId } from '$lib/stores';
+import { setChatPendingApproval } from '$lib/stores/chatList';
+import { printIsolatedElement } from '$lib/utils/echoPrint';
 import {
 	ECHO_API_BASE_URL,
 	buildEchoWsUrl,
@@ -12,6 +14,7 @@ import {
 	getEchoCognitionSnapshot,
 	getEchoTerminalSshTargets,
 	getEchoToken,
+	postEchoWmRpc,
 	probeEchoSshTarget,
 	registerEchoWmWsTransport,
 	type EchoChatRemotePermissionsState,
@@ -630,6 +633,66 @@ export const echoBrowserLiveFrames = writable<Record<string, any[]>>({});
 export const echoCanvasFrames = writable<Record<string, EchoCanvasFrame[]>>({});
 export const echoCanvasActiveFrame = writable<Record<string, string>>({});
 
+export interface EchoPendingInteraction {
+	id: string;
+	chatId: string;
+	messageId: string;
+	type: string;
+	data: Record<string, any>;
+	deadlineAt: number | null;
+}
+
+export const echoPendingInteractions = writable<Record<string, EchoPendingInteraction[]>>({});
+
+type EchoChatTasksListener = (chatId: string, tasks: any[]) => void;
+const _echoChatTasksListeners = new Set<EchoChatTasksListener>();
+
+export const subscribeEchoChatTasks = (fn: EchoChatTasksListener): (() => void) => {
+	_echoChatTasksListeners.add(fn);
+	return () => {
+		_echoChatTasksListeners.delete(fn);
+	};
+};
+
+const removeEchoPendingInteraction = (interactionId: string, chatId?: string): void => {
+	if (!interactionId) return;
+	echoPendingInteractions.update((all) => {
+		const targetKeys = chatId ? [chatId] : Object.keys(all);
+		let changed = false;
+		const next = { ...all };
+		for (const key of targetKeys) {
+			const list = next[key];
+			if (!Array.isArray(list)) continue;
+			const filtered = list.filter((item) => item.id !== interactionId);
+			if (filtered.length === list.length) continue;
+			changed = true;
+			if (filtered.length === 0) {
+				delete next[key];
+			} else {
+				next[key] = filtered;
+			}
+		}
+		return changed ? next : all;
+	});
+};
+
+export const resolveEchoWmInteraction = async (
+	interactionId: string,
+	result: any
+): Promise<void> => {
+	if (!interactionId) return;
+	removeEchoPendingInteraction(interactionId);
+	try {
+		await postEchoWmRpc(getEchoToken(), {
+			action: 'interaction_response',
+			interaction_id: interactionId,
+			result
+		});
+	} catch (err) {
+		console.warn('[ECHO] Échec envoi interaction_response WM:', err);
+	}
+};
+
 export interface EchoCloneHudState {
 	active: boolean;
 	chatId: string;
@@ -1245,6 +1308,21 @@ const openWmSocket = () => {
 				wmSocketAuthenticated = true;
 				wmReconnectAttempt = 0;
 				registerEchoWmWsTransport(sendWmRpcOverWs);
+				echoCompactionStatus.set({});
+				bumpEchoLlmCatalogVersion();
+				const nowMs = Date.now();
+				echoPendingInteractions.update((all) => {
+					let changed = false;
+					const next: Record<string, EchoPendingInteraction[]> = {};
+					for (const [cid, list] of Object.entries(all)) {
+						const kept = list.filter(
+							(item) => item.deadlineAt === null || item.deadlineAt > nowMs
+						);
+						if (kept.length !== list.length) changed = true;
+						if (kept.length > 0) next[cid] = kept;
+					}
+					return changed ? next : all;
+				});
 				if (activeRefCount > 0 && activeStreamChatId) {
 					scheduleCognitionRefresh(activeStreamChatId, 0);
 				}
@@ -1276,7 +1354,9 @@ const openWmSocket = () => {
 
 			if (data.type === 'echo_context_gauge' && data.payload) {
 				const activeCid = wmGetActiveChatId();
-				if (!data.payload.chat_id || data.payload.chat_id === activeCid) {
+				const payloadCid = String(data.payload.chat_id || '').trim();
+				const cleanActiveCid = String(activeCid || '').trim();
+				if ((payloadCid && payloadCid === cleanActiveCid) || (!payloadCid && !cleanActiveCid)) {
 					echoContextGauge.set(data.payload);
 				}
 			} else if (data.type === 'echo_active_model') {
@@ -1566,6 +1646,85 @@ const openWmSocket = () => {
 						);
 					}
 				}
+			} else if (data.type === 'echo_toast') {
+				const level = String(data.level ?? 'info').toLowerCase();
+				const content = String(data.content ?? '');
+				if (content) {
+					if (level === 'success') toast.success(content);
+					else if (level === 'error') toast.error(content);
+					else if (level === 'warning' || level === 'warn') toast.warning(content);
+					else toast.info(content);
+				}
+			} else if (data.type === 'echo_chat_tasks') {
+				const cid = String(data.chat_id || '');
+				const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+				_echoChatTasksListeners.forEach((fn) => fn(cid, tasks));
+			} else if (data.type === 'echo_chat_pending_approval') {
+				if (data.chat_id) {
+					setChatPendingApproval(
+						String(data.chat_id),
+						Boolean(data.pending_approval),
+						typeof data.active === 'boolean' ? data.active : undefined
+					);
+				}
+			} else if (data.type === 'echo_interaction_request') {
+				const interactionType = String(data.interaction_type || '');
+				const iid = String(data.interaction_id || '');
+				if (interactionType === 'echo:print_message') {
+					const reqCid = String(data.chat_id || '');
+					if (!reqCid || reqCid === wmGetActiveChatId()) {
+						Promise.resolve()
+							.then(() =>
+								printIsolatedElement(
+									String(data.data?.selector || ''),
+									get(i18n).t('echo.lib.ui.print_container_not_found')
+								)
+							)
+							.then(
+								(res) => resolveEchoWmInteraction(iid, res),
+								(err) =>
+									resolveEchoWmInteraction(iid, {
+										success: false,
+										error: err instanceof Error ? err.message : String(err)
+									})
+							);
+					}
+				} else {
+					const cid = String(data.chat_id || wmGetActiveChatId() || '');
+					if (cid && iid) {
+						const remMs =
+							typeof data.data?.remaining_ms === 'number'
+								? data.data.remaining_ms
+								: typeof data.data?.timeout_ms === 'number'
+									? data.data.timeout_ms
+									: typeof data.timeout_ms === 'number'
+										? data.timeout_ms
+										: null;
+						const deadlineAt = remMs && remMs > 0 ? Date.now() + remMs : null;
+						const nextItem: EchoPendingInteraction = {
+							id: iid,
+							chatId: cid,
+							messageId: String(data.message_id || ''),
+							type: interactionType,
+							data: data.data && typeof data.data === 'object' ? data.data : {},
+							deadlineAt
+						};
+						echoPendingInteractions.update((all) => {
+							const list = all[cid] || [];
+							const idx = list.findIndex((item) => item.id === iid);
+							const updated =
+								idx >= 0
+									? list.map((item, i) => (i === idx ? nextItem : item))
+									: [...list, nextItem];
+							return { ...all, [cid]: updated };
+						});
+					}
+				}
+			} else if (data.type === 'echo_interaction_done') {
+				removeEchoPendingInteraction(
+					String(data.interaction_id || ''),
+					data.chat_id ? String(data.chat_id) : undefined
+				);
 			} else if (data.type === 'echo_channel_whisper') {
 				const cid = String(data.channel_id || '');
 				if (cid) {
@@ -1616,6 +1775,7 @@ export const stopEchoWmStream = (): void => {
 	wmReconnectAttempt = 0;
 	_llmCatalogFetchedAt = 0;
 	_llmCatalogInFlight.clear();
+	echoPendingInteractions.set({});
 	closeWmSocket();
 };
 

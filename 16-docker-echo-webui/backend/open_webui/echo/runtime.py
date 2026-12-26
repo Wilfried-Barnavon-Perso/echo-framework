@@ -3,11 +3,12 @@
 """
 title: ECHO V6 Direct Disk Plugin Runtime
 author: Wilfried BARNAVON
-version: 6.18.22.1
+version: 6.68.21.1
 description: Chargeur direct sur disque des Pipes, Filters, Tools, Actions et Events ECHO avec hot-reload st_mtime_ns.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.21.1: Découplage de open_webui.models.tools vers echo_host_store.HostTools.
 # 6.18.22.1: Tolérance des lignes vides et commentaires (# Copyright/SPDX) avant le docstring dans parse_echo_frontmatter.
 # 6.0.0.1: Chargeur direct sur disque des plugins ECHO avec hot-reload st_mtime_ns et stacktraces natives.
 
@@ -216,7 +217,8 @@ async def load_echo_tool_from_disk(
 
     if was_cached and sync_db_specs_on_reload:
         try:
-            from open_webui.models.tools import Tools
+            ensure_echo_sys_path()
+            from echo_host_store import HostTools as Tools  # type: ignore
             from open_webui.utils.tools import get_tool_specs
 
             existing = await Tools.get_tool_by_id(tool_id)

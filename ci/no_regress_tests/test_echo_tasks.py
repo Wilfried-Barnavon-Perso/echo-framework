@@ -22,6 +22,7 @@ LIBS_DIR = REPO_ROOT / "14-owui-libs"
 if str(LIBS_DIR) not in sys.path:
     sys.path.insert(0, str(LIBS_DIR))
 
+from _test_isolation import ModuleIsolationGuard  # noqa: E402
 import echo_codex_git  # noqa: E402
 import echo_constants  # noqa: E402
 import echo_core  # noqa: E402
@@ -31,6 +32,16 @@ import echo_session_clone  # noqa: E402
 import echo_session_gc  # noqa: E402
 import echo_state_manager  # noqa: E402
 import echo_tasks  # noqa: E402
+
+_ISOLATION_GUARD = ModuleIsolationGuard()
+
+
+def setUpModule() -> None:
+    _ISOLATION_GUARD.snapshot()
+
+
+def tearDownModule() -> None:
+    _ISOLATION_GUARD.restore()
 
 
 class _BaseEchoTasksTest(unittest.TestCase):

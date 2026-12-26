@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import sqlite3
@@ -1353,40 +1354,39 @@ class TestQdrantAndSemanticPruning(_UsersRootMixin, unittest.TestCase):
         admin_email = pruning_mod.SYSTEM_ADMIN_EMAIL
 
         def _create_webui_db(db_path: str) -> None:
-            conn = sqlite3.connect(db_path)
-            conn.executescript(
-                """
-                CREATE TABLE user (id TEXT PRIMARY KEY, email TEXT);
-                CREATE TABLE auth (id TEXT PRIMARY KEY);
-                CREATE TABLE access_grant (id TEXT PRIMARY KEY, principal_type TEXT, principal_id TEXT);
-                CREATE TABLE file (id TEXT PRIMARY KEY, user_id TEXT, path TEXT);
-                CREATE TABLE chat (id TEXT PRIMARY KEY, user_id TEXT, meta TEXT);
-                """
-            )
-            conn.execute("INSERT INTO user (id, email) VALUES ('u_admin', ?)", (admin_email,))
-            conn.execute("INSERT INTO user (id, email) VALUES ('u_1', 'u1@example.com')")
-            conn.execute("INSERT INTO auth (id) VALUES ('u_admin'), ('u_1')")
-            # 1. Canal actif + partenaire rattaché actif
-            conn.execute("INSERT INTO chat (id, user_id, meta) VALUES ('c_chan_alive', 'u_1', ?)", (json.dumps({"is_channel": True}),))
-            conn.execute(
-                "INSERT INTO chat (id, user_id, meta) VALUES ('c_partner_alive', 'u_1', ?)",
-                (json.dumps({"is_channel_partner": True, "channel_id": "c_chan_alive"}),),
-            )
-            # 2. Partenaire orphelin (channel_id inexistant)
-            conn.execute(
-                "INSERT INTO chat (id, user_id, meta) VALUES ('c_partner_orphan_missing', 'u_1', ?)",
-                (json.dumps({"is_channel_partner": True, "channel_id": "c_deleted"}),),
-            )
-            # 3. Partenaire orphelin (channel_id NULL)
-            conn.execute(
-                "INSERT INTO chat (id, user_id, meta) VALUES ('c_partner_orphan_null', 'u_1', ?)",
-                (json.dumps({"is_channel_partner": True}),),
-            )
-            # 4. Chat privé normal + chat d'un utilisateur inexistant
-            conn.execute("INSERT INTO chat (id, user_id, meta) VALUES ('c_private', 'u_1', '{}')")
-            conn.execute("INSERT INTO chat (id, user_id, meta) VALUES ('c_orphan_user', 'u_deleted', '{}')")
-            conn.commit()
-            conn.close()
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                conn.executescript(
+                    """
+                    CREATE TABLE user (id TEXT PRIMARY KEY, email TEXT);
+                    CREATE TABLE auth (id TEXT PRIMARY KEY);
+                    CREATE TABLE access_grant (id TEXT PRIMARY KEY, principal_type TEXT, principal_id TEXT);
+                    CREATE TABLE file (id TEXT PRIMARY KEY, user_id TEXT, path TEXT);
+                    CREATE TABLE chat (id TEXT PRIMARY KEY, user_id TEXT, meta TEXT);
+                    """
+                )
+                conn.execute("INSERT INTO user (id, email) VALUES ('u_admin', ?)", (admin_email,))
+                conn.execute("INSERT INTO user (id, email) VALUES ('u_1', 'u1@example.com')")
+                conn.execute("INSERT INTO auth (id) VALUES ('u_admin'), ('u_1')")
+                # 1. Canal actif + partenaire rattaché actif
+                conn.execute("INSERT INTO chat (id, user_id, meta) VALUES ('c_chan_alive', 'u_1', ?)", (json.dumps({"is_channel": True}),))
+                conn.execute(
+                    "INSERT INTO chat (id, user_id, meta) VALUES ('c_partner_alive', 'u_1', ?)",
+                    (json.dumps({"is_channel_partner": True, "channel_id": "c_chan_alive"}),),
+                )
+                # 2. Partenaire orphelin (channel_id inexistant)
+                conn.execute(
+                    "INSERT INTO chat (id, user_id, meta) VALUES ('c_partner_orphan_missing', 'u_1', ?)",
+                    (json.dumps({"is_channel_partner": True, "channel_id": "c_deleted"}),),
+                )
+                # 3. Partenaire orphelin (channel_id NULL)
+                conn.execute(
+                    "INSERT INTO chat (id, user_id, meta) VALUES ('c_partner_orphan_null', 'u_1', ?)",
+                    (json.dumps({"is_channel_partner": True}),),
+                )
+                # 4. Chat privé normal + chat d'un utilisateur inexistant
+                conn.execute("INSERT INTO chat (id, user_id, meta) VALUES ('c_private', 'u_1', '{}')")
+                conn.execute("INSERT INTO chat (id, user_id, meta) VALUES ('c_orphan_user', 'u_deleted', '{}')")
+                conn.commit()
 
         class _FakeSyncResp:
             def __init__(self, status_code: int, data: dict):

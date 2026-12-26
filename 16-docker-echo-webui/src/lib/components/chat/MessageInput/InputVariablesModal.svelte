@@ -8,7 +8,6 @@
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import Modal from '$lib/components/common/Modal.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
-	import MapSelector from '$lib/components/common/Valves/MapSelector.svelte';
 
 	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 
@@ -355,16 +354,6 @@
 												{:else if variables[variable]?.type === 'map'}
 													<!-- EXPERIMENTAL INPUT TYPE, DO NOT USE IN PRODUCTION -->
 													<div class="flex flex-col items-center gap-1">
-														<MapSelector
-															setViewLocation={((variableValues[variable] ?? '').includes(',') ??
-															false)
-																? variableValues[variable].split(',')
-																: null}
-															onClick={(value) => {
-																variableValues[variable] = value;
-															}}
-														/>
-
 														<input
 															type="text"
 															class=" w-full py-1 text-left text-sm dark:text-gray-300 bg-transparent outline-hidden"

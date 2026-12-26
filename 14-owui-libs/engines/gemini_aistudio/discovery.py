@@ -4,11 +4,12 @@
 """
 title: ECHO Gemini AI Studio Discovery
 author: Wilfried BARNAVON
-version: 6.64.1.2
+version: 6.68.29.1
 description: Découverte paginée des modèles AI Studio (/models), cache TTL, construction ModelSpec et suivi d'usage.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.29.1: Ajout du plafond _DISCOVERY_CACHE_MAX_ENTRIES (512) et purge passive TTL via _store_discovery_cache.
 # 6.64.1.2: Exposition thinking_supported depuis /models et prise en compte du cache persistant d'incompatibilité thinking.
 # 6.64.1.1: Création du module autonome de découverte AI Studio, cache TTL et résolution dynamique ModelSpec.
 
@@ -35,12 +36,29 @@ from .auth import build_aistudio_headers, resolve_aistudio_keys
 from .constants import ENGINE_SPEC, GOOGLE_API_BASE_URL
 
 _DISCOVERY_CACHE_TTL_SEC = 300.0
+_DISCOVERY_CACHE_MAX_ENTRIES = 512
 _MAX_DISCOVERY_PAGES = 5
 _IMAGE_MODEL_MARKERS = ("image", "imagen", "nano-banana")
 _EXCLUDED_MODEL_MARKERS = ("embed", "aqa")
 
 _DISCOVERY_LOCK = threading.Lock()
 _DISCOVERY_CACHE: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+
+
+def _store_discovery_cache(
+    cache_key: tuple[str, str],
+    now: float,
+    entries: list[dict[str, Any]],
+) -> None:
+    """Insère une entrée dans _DISCOVERY_CACHE après purge TTL et plafonnement (sous _DISCOVERY_LOCK)."""
+    expired = [k for k, (ts, _) in _DISCOVERY_CACHE.items() if (now - ts) >= _DISCOVERY_CACHE_TTL_SEC]
+    for k in expired:
+        _DISCOVERY_CACHE.pop(k, None)
+    _DISCOVERY_CACHE.pop(cache_key, None)
+    while len(_DISCOVERY_CACHE) >= _DISCOVERY_CACHE_MAX_ENTRIES:
+        oldest_key = min(_DISCOVERY_CACHE.items(), key=lambda item: item[1][0])[0]
+        _DISCOVERY_CACHE.pop(oldest_key, None)
+    _DISCOVERY_CACHE[cache_key] = (now, list(entries))
 
 
 def clear_discovery_cache() -> None:
@@ -224,7 +242,7 @@ async def discover_aistudio_models(
     if not ok:
         return []
     with _DISCOVERY_LOCK:
-        _DISCOVERY_CACHE[(sanitize_echo_id(eff_uid), _key_cache_id(used_key))] = (time.monotonic(), list(entries))
+        _store_discovery_cache((sanitize_echo_id(eff_uid), _key_cache_id(used_key)), time.monotonic(), entries)
 
     db = EngineDbStore(spec, users_root=eff_root)
     results: list[dict[str, Any]] = []

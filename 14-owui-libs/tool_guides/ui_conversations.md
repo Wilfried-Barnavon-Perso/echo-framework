@@ -1,7 +1,7 @@
 ---
 domain_id: ui_conversations
-version: 6.49.4.1
-updated_at: 2026-12-18
+version: 6.68.28.1
+updated_at: 2026-12-26
 name: Conversations de l'Interface Utilisateur, État d'Exécution, Transcripts, Dossiers & Étiquettes
 description: Découverte et filtrage SQL des conversations existantes, inspection de leur état d'exécution temps réel (running, pending_approval, queued, error, idle), lecture paginée et assainie des transcripts (list_ui_chats, read_ui_chat_transcript), inventaire des chats dotés d'un Codex (list_other_chats_ids), exploration des dossiers et étiquettes (list_ui_folders, list_ui_tags), et délégation interactive vers une nouvelle conversation (delegate_to_new_chat).
 tools: [list_ui_chats, read_ui_chat_transcript, list_other_chats_ids, list_ui_folders, list_ui_tags, delegate_to_new_chat]
@@ -21,7 +21,7 @@ keywords: [conversation, conversations, chat, chats, chat_id, transcript, transc
 
 ## 2. DÉCOUVERTE & ÉTAT D'EXÉCUTION DES CONVERSATIONS (`list_ui_chats`)
 - `list_ui_chats(query=None, status="all", folder_id=None, tag=None, include_archived=False, include_current=True, start_date=None, end_date=None, limit=20, offset=0)` :
-  - `query` (`Optional[str]`) : Recherche plein texte SQL sur les titres et contenus de messages (retourne un `snippet` par résultat). Si omis, retourne la liste triée par `updated_at` décroissant.
+  - `query` (`Optional[str]`) : Recherche plein texte SQL sur les titres et contenus de messages (retourne un `snippet` par résultat). La recherche libre découpe sur la ponctuation et les espaces (sous-chaînes insensibles à la casse), tandis que les guillemets doubles (`"..."`, ex. `'"[TEST-UI]"'`) imposent une correspondance littérale exacte insensible à la casse (crochets, tirets et espaces préservés, sans éclatement en jetons). Si omis, retourne la liste triée par `updated_at` décroissant.
   - `status` (`Literal["all", "running", "pending_approval", "queued", "error", "idle"] = "all"`) : `"running"` (génération LLM, Sous-Agent ou automatisation active), `"pending_approval"` (en attente d'approbation d'outil), `"queued"` (automatisation en file d'attente ou minuteur programmé), `"error"` (dernier tour en erreur sans tâche active) ou `"idle"` (au repos) — le détail de l'activité est fourni dans l'objet `runtime`.
   - `folder_id` / `tag` : Filtrent respectivement sur un identifiant de dossier (issu de `list_ui_folders`) ou une étiquette (issue de `list_ui_tags(global_scope=True)`).
   - `include_archived` (`bool = False`) / `include_current` (`bool = True`) : Incluent ou excluent les conversations archivées et la conversation courante (`is_current`).

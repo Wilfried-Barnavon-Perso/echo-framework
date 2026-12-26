@@ -64,8 +64,6 @@ This distribution incorporates or relies upon the following third-party software
 
 - WebAssembly encryption crates (`16-docker-echo-webui/src/lib/encryption/vendor/THIRD_PARTY_LICENSES.txt`,
   including MPL-2.0 dependencies)
-- noVNC (MPL-2.0)
-- Pyodide (MPL-2.0)
 
 - n8n (Sustainable Use License — `26-docker-n8n-worker`)
 - BunkerWeb (AGPL-3.0)
@@ -88,10 +86,8 @@ This distribution incorporates or relies upon the following third-party software
 - Pydub (MIT License)
 - Shiki (MIT License)
 - SvelteKit (MIT License)
-- Three.js (MIT License)
 - Tiptap (MIT License)
 - Xterm.js / @xterm/xterm (MIT License)
-- Yjs (MIT License)
 - github.com/go-ole/go-ole (MIT License — `29-desktop-agent`)
 - github.com/moutend/go-wca (MIT License — `29-desktop-agent`)
 

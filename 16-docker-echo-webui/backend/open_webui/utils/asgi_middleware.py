@@ -33,7 +33,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials
@@ -194,12 +194,21 @@ class AppHTTPMiddleware:
             if text:
                 url_match = re.match(r'https://\S+', text)
                 if url_match:
-                    # Local import: youtube loader pulls heavy deps and is
-                    # only needed when a share-target actually contains a
-                    # YouTube URL.
-                    from open_webui.retrieval.loaders.youtube import _parse_video_id
-
-                    youtube_video_id = _parse_video_id(url_match[0])
+                    parsed_url = urlparse(url_match[0])
+                    youtube_video_id = None
+                    if parsed_url.scheme in {'http', 'https'} and parsed_url.netloc in {
+                        'youtube.com',
+                        'www.youtube.com',
+                        'm.youtube.com',
+                        'youtu.be',
+                    }:
+                        if parsed_url.path.endswith('/watch'):
+                            ids = parse_qs(parsed_url.query).get('v')
+                            candidate = (ids if isinstance(ids, str) else ids[0]) if ids else ''
+                        else:
+                            candidate = parsed_url.path.lstrip('/').split('/')[-1]
+                        if len(candidate) == 11:
+                            youtube_video_id = candidate
                     if youtube_video_id:
                         redirect_params['youtube'] = youtube_video_id
                     else:

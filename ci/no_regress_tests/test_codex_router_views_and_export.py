@@ -792,7 +792,13 @@ class TestCodexDownloadWithCommit(unittest.IsolatedAsyncioTestCase, IsolatedCode
         self.app = FastAPI()
         self.app.include_router(self.router_mod.router, prefix="/echo/v1/codex")
         self.app.dependency_overrides[self.router_mod.get_verified_user] = lambda: self.user
-        self.router_mod.Chats.detach_files_from_chat = mock.AsyncMock(return_value=[])
+        detach_patch = mock.patch.object(
+            self.router_mod.Chats,
+            "detach_files_from_chat",
+            new=mock.AsyncMock(return_value=[]),
+        )
+        detach_patch.start()
+        self.addCleanup(detach_patch.stop)
 
     def tearDown(self) -> None:
         self._stop_isolation()

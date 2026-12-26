@@ -1,9 +1,12 @@
 import asyncio
+import csv
 import errno
 import hashlib
 import logging
 import os
 import uuid
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
@@ -41,13 +44,10 @@ from open_webui.models.files import (
 from open_webui.models.groups import Groups
 from open_webui.models.knowledge import Knowledges
 from open_webui.models.users import Users
-from open_webui.retrieval.vector.async_client import ASYNC_VECTOR_DB_CLIENT
 from open_webui.routers.audio import transcribe
-from open_webui.routers.knowledge import check_knowledge_upload_limits
-from open_webui.routers.retrieval import ProcessFileForm, index_file, process_file
 from open_webui.storage.provider import Storage
 from open_webui.utils.auth import get_admin_user, get_verified_user
-from open_webui.utils.misc import strict_match_mime_type
+from open_webui.utils.misc import calculate_sha256_string, strict_match_mime_type
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -132,6 +132,21 @@ def _media_supported_for_extraction(
     return bool(content_extraction_engine and _matches_configured_mime_type(supported, content_type))
 
 
+async def _store_bypass_file_content(request, file_id: str, content: Optional[str], user, db):
+    text = content or ''
+    await Files.update_file_data_by_id(file_id, {'content': text, 'status': 'completed'}, db=db)
+    await Files.update_file_hash_by_id(file_id, calculate_sha256_string(text), db=db)
+    file_obj = await Files.get_file_by_id(id=file_id, db=db)
+    await publish_event(
+        request,
+        EVENTS.RETRIEVAL_CONTENT_PROCESSED,
+        actor=user,
+        subject_id=file_id,
+        subject_type='file',
+        data={'collection_name': None, 'filename': file_obj.filename if file_obj else ''},
+    )
+
+
 async def process_uploaded_file(
     request,
     file,
@@ -144,13 +159,7 @@ async def process_uploaded_file(
     async def _process_handler(db_session):
         try:
             if file_metadata.get('knowledge_id'):
-                await check_knowledge_upload_limits(
-                    file_metadata['knowledge_id'],
-                    1,
-                    file_size=(file_item.meta or {}).get('size'),
-                    exclude_file_ids=[file_item.id],
-                    db=db_session,
-                )
+                raise HTTPException(status_code=403, detail='Knowledge collections are disabled in ECHO')
             await Files.update_file_data_by_id(file_item.id, {'status': 'processing'}, db=db_session)
             content_type = file.content_type
 
@@ -174,9 +183,10 @@ async def process_uploaded_file(
                     file_metadata,
                     user,
                 )
-                await index_file(
+                await _store_bypass_file_content(
                     request,
-                    ProcessFileForm(file_id=file_item.id, content=result.get('text', '')),
+                    file_item.id,
+                    result.get('text', ''),
                     user=user,
                     db=db_session,
                 )
@@ -199,9 +209,10 @@ async def process_uploaded_file(
                 # configured content extraction engine.
                 if not content_type:
                     log.info('File type %s is not provided, but trying to process anyway', file.content_type)
-                await index_file(
+                await _store_bypass_file_content(
                     request,
-                    ProcessFileForm(file_id=file_item.id),
+                    file_item.id,
+                    '',
                     user=user,
                     db=db_session,
                 )
@@ -251,9 +262,10 @@ async def process_uploaded_file(
                         if not knowledge_file:
                             raise Exception(f'Failed to link file {file_item.id} to knowledge {knowledge_id}')
                         try:
-                            await index_file(
+                            await _store_bypass_file_content(
                                 request,
-                                ProcessFileForm(file_id=file_item.id, collection_name=knowledge_id),
+                                file_item.id,
+                                '',
                                 user=user,
                                 db=db_session,
                             )
@@ -430,16 +442,7 @@ async def upload_file_handler(
 
         knowledge_id = file_metadata.get('knowledge_id')
         if knowledge_id:
-            knowledge = await Knowledges.get_knowledge_by_id(knowledge_id, db=db)
-            if not knowledge or not (
-                knowledge.user_id == user.id
-                or user.role == 'admin'
-                or await AccessGrants.has_access(
-                    user_id=user.id, resource_type='knowledge', resource_id=knowledge_id, permission='write', db=db
-                )
-            ):
-                raise HTTPException(403, ERROR_MESSAGES.ACCESS_PROHIBITED)
-            await check_knowledge_upload_limits(knowledge_id, 1, batch=True, file_size=file.size, db=db)
+            raise HTTPException(status_code=403, detail='Knowledge collections are disabled in ECHO')
 
         # Prefer readable storage names for admins, but fall back if the filesystem rejects it.
         id = str(uuid.uuid4())
@@ -525,11 +528,8 @@ async def upload_file_handler(
             )
 
         if knowledge_id:
-            try:
-                await check_knowledge_upload_limits(knowledge_id, 0, file_size=file_size, db=db)
-            except HTTPException:
-                await asyncio.to_thread(Storage.delete_file, file_path)
-                raise
+            await asyncio.to_thread(Storage.delete_file, file_path)
+            raise HTTPException(status_code=403, detail='Knowledge collections are disabled in ECHO')
 
         # SHA-256 of raw uploaded bytes for incremental sync diffing.
         # If the client pre-computed and sent file_hash, use that.
@@ -717,7 +717,6 @@ async def delete_all_files(
     if result:
         try:
             await asyncio.to_thread(Storage.delete_all_files)
-            await ASYNC_VECTOR_DB_CLIENT.reset()
         except Exception as e:
             log.exception(e)
             log.error('Error deleting files')
@@ -870,9 +869,10 @@ async def update_file_data_content_by_id(
                 detail=ERROR_MESSAGES.FILE_TOO_LARGE(size=f'{max_size} MB'),
             )
         try:
-            await process_file(
+            await _store_bypass_file_content(
                 request,
-                ProcessFileForm(file_id=id, content=form_data.content),
+                id,
+                form_data.content,
                 user=user,
                 db=db,
             )
@@ -884,29 +884,8 @@ async def update_file_data_content_by_id(
                 status_code=500, detail='Failed to process indexed text. Your changes were not fully indexed.'
             ) from e
 
-        # Propagate content change to all knowledge collections referencing
-        # this file.  Without this the old embeddings remain in the knowledge
-        # collection and RAG returns both stale and current data (#20558).
-        knowledges = await Knowledges.get_knowledges_by_file_id(id, db=db)
+        # [ECHO-V6-HOOK] Native OWUI knowledge vector reindexing removed in Hard-Fork Lot 1
         failed_collections = []
-        for knowledge in knowledges:
-            try:
-                old_vectors = await ASYNC_VECTOR_DB_CLIENT.query(collection_name=knowledge.id, filter={'file_id': id})
-                old_vector_ids = old_vectors.ids[0] if old_vectors and old_vectors.ids else []
-
-                # Re-add from the now-updated file-{file_id} collection before
-                # removing old vectors, so a failed reindex keeps the KB usable.
-                await process_file(
-                    request,
-                    ProcessFileForm(file_id=id, collection_name=knowledge.id),
-                    user=user,
-                    db=db,
-                )
-                if old_vector_ids:
-                    await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=knowledge.id, ids=old_vector_ids)
-            except Exception as e:
-                log.warning(f'Failed to update knowledge {knowledge.id} after content change for file {id}: {e}')
-                failed_collections.append(knowledge.id)
 
         await publish_event(
             request,
@@ -1045,6 +1024,169 @@ async def get_html_file_content_by_id(
         )
 
 
+# [ECHO-V6-HOOK]
+_OFFICE_PREVIEW_EXTENSIONS = {'.xlsx', '.xlsm', '.xls', '.csv', '.ods'}
+_OFFICE_PREVIEW_MAX_BYTES = 25 * 1024 * 1024
+_OFFICE_PREVIEW_MAX_CHARS = 250_000
+_OFFICE_PREVIEW_MAX_REPEATED_COLS = 64
+
+
+def _escape_md_cell(value: str) -> str:
+    return value.replace('\r\n', ' ').replace('\n', ' ').replace('\r', ' ').replace('|', '\\|').strip()
+
+
+def _rows_to_gfm_table(rows: list[list[str]]) -> str:
+    if not rows:
+        return ''
+    max_cols = max((len(r) for r in rows), default=0)
+    if max_cols == 0:
+        return ''
+    normalized = [r + [''] * (max_cols - len(r)) for r in rows]
+    header = '| ' + ' | '.join(_escape_md_cell(c) for c in normalized[0]) + ' |'
+    sep = '| ' + ' | '.join('---' for _ in range(max_cols)) + ' |'
+    body = ['| ' + ' | '.join(_escape_md_cell(c) for c in r) + ' |' for r in normalized[1:]]
+    return '\n'.join([header, sep, *body])
+
+
+def _ods_to_markdown(file_path: Path) -> str:
+    table_ns = 'urn:oasis:names:tc:opendocument:xmlns:table:1.0'
+    text_ns = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0'
+    table_tag = f'{{{table_ns}}}table'
+    table_name_attr = f'{{{table_ns}}}name'
+    row_tag = f'{{{table_ns}}}table-row'
+    cell_tag = f'{{{table_ns}}}table-cell'
+    covered_tag = f'{{{table_ns}}}covered-table-cell'
+    repeat_attr = f'{{{table_ns}}}number-columns-repeated'
+    p_tag = f'{{{text_ns}}}p'
+
+    with zipfile.ZipFile(file_path, 'r') as zf:
+        content_xml = zf.read('content.xml')
+
+    root = ET.fromstring(content_xml)
+    sections: list[str] = []
+    for table in root.iter(table_tag):
+        rows: list[list[str]] = []
+        for row in table.findall(row_tag):
+            cells: list[str] = []
+            for child in row:
+                if child.tag not in (cell_tag, covered_tag):
+                    continue
+                if child.tag == cell_tag:
+                    paragraphs = [''.join(p.itertext()) for p in child.findall(p_tag)]
+                    cell_text = ' '.join(p for p in paragraphs if p)
+                else:
+                    cell_text = ''
+                raw_repeat = child.attrib.get(repeat_attr, '1')
+                try:
+                    repeat = max(1, min(int(raw_repeat), _OFFICE_PREVIEW_MAX_REPEATED_COLS))
+                except ValueError:
+                    repeat = 1
+                cells.extend([cell_text] * repeat)
+            while cells and cells[-1] == '':
+                cells.pop()
+            if cells:
+                rows.append(cells)
+        md_table = _rows_to_gfm_table(rows)
+        if md_table:
+            sheet_name = table.attrib.get(table_name_attr, '').strip()
+            sections.append(f'## {sheet_name}\n\n{md_table}' if sheet_name else md_table)
+    return '\n\n'.join(sections)
+
+
+def _csv_to_markdown(file_path: Path) -> str:
+    with open(file_path, 'r', encoding='utf-8-sig', errors='replace', newline='') as f:
+        rows = [row for row in csv.reader(f) if any(cell.strip() for cell in row)]
+    return _rows_to_gfm_table(rows)
+
+
+def _convert_spreadsheet_to_markdown_sync(file_path: Path, ext: str) -> tuple[str, bool]:
+    text = ''
+    if ext == '.ods':
+        try:
+            from markitdown import MarkItDown
+
+            result = MarkItDown().convert(str(file_path))
+            text = (getattr(result, 'text_content', None) or '').strip()
+        except Exception as exc:
+            log.debug('MarkItDown ODS conversion fallback for %s: %s', file_path.name, exc)
+        if not text:
+            text = _ods_to_markdown(file_path)
+    else:
+        try:
+            from markitdown import MarkItDown
+
+            result = MarkItDown().convert(str(file_path))
+            text = (getattr(result, 'text_content', None) or '').strip()
+        except Exception as exc:
+            if ext != '.csv':
+                raise
+            log.debug('MarkItDown CSV conversion fallback for %s: %s', file_path.name, exc)
+        if ext == '.csv' and not text:
+            text = _csv_to_markdown(file_path)
+
+    if len(text) > _OFFICE_PREVIEW_MAX_CHARS:
+        return text[:_OFFICE_PREVIEW_MAX_CHARS], True
+    return text, False
+
+
+@router.get('/{id}/office-preview')
+async def get_file_office_preview_by_id(
+    id: str, user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)
+):
+    file = await Files.get_file_by_id(id, db=db)
+
+    if not file:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=ERROR_MESSAGES.NOT_FOUND,
+        )
+
+    if not (file.user_id == user.id or user.role == 'admin' or await has_access_to_file(id, 'read', user, db=db)):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=ERROR_MESSAGES.NOT_FOUND,
+        )
+
+    if not file.path:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=ERROR_MESSAGES.NOT_FOUND,
+        )
+
+    file_path = Path(await asyncio.to_thread(Storage.get_file, file.path))
+    if not file_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=ERROR_MESSAGES.NOT_FOUND,
+        )
+
+    ext = Path((file.meta.get('name', file.filename) if isinstance(file.meta, dict) else file.filename) or '').suffix.lower()
+    if ext not in _OFFICE_PREVIEW_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail='Unsupported spreadsheet format for preview.',
+        )
+
+    if file_path.stat().st_size > _OFFICE_PREVIEW_MAX_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail='File exceeds maximum preview size.',
+        )
+
+    try:
+        markdown_text, truncated = await asyncio.to_thread(_convert_spreadsheet_to_markdown_sync, file_path, ext)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.exception('Error converting spreadsheet %s for preview: %s', file.id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=ERROR_MESSAGES.DEFAULT('Error previewing spreadsheet file'),
+        )
+
+    return {'markdown': markdown_text, 'truncated': truncated}
+
+
 @router.get('/{id}/content/{file_name}')
 async def get_file_content_by_id(
     id: str, user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)
@@ -1158,18 +1300,11 @@ async def delete_file_by_id(
         )
 
     if file.user_id == user.id or user.role == 'admin' or await has_access_to_file(id, 'write', user, db=db):
-        # Clean up KB associations and embeddings before deleting
+        # Clean up KB associations before deleting (OWUI vector store removed in Hard-Fork Lot 1)
         knowledges = await Knowledges.get_knowledges_by_file_id(id, db=db)
         for knowledge in knowledges:
             # Remove KB-file relationship
             await Knowledges.remove_file_from_knowledge_by_id(knowledge.id, id, db=db)
-            # Clean KB embeddings (same logic as /knowledge/{id}/file/remove)
-            try:
-                await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=knowledge.id, filter={'file_id': id})
-                if file.hash:
-                    await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=knowledge.id, filter={'hash': file.hash})
-            except Exception as e:
-                log.debug('KB embedding cleanup for %s: %s', knowledge.id, e)
 
         linked_chat_ids = await Chats.get_chat_ids_by_file_id(id, db=db)
         result = await Files.delete_file_by_id(id, db=db)
@@ -1183,7 +1318,6 @@ async def delete_file_by_id(
                     linked_chat_ids=linked_chat_ids,
                     storage=Storage,
                 )
-                await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=f'file-{id}')
             except Exception as e:
                 log.exception(e)
                 log.error('Error deleting files')

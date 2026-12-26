@@ -4,16 +4,16 @@
 """
 title: ECHO Gemini AI Studio Driver
 author: Wilfried BARNAVON
-version: 6.65.3.2
+version: 6.68.27.1
 description: Adaptateur autonome AI Studio v1beta (file série prioritaire, usage_ledger, zéro repli CA).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.27.1: Résolution eff_cred_root via options['_cred_users_root'] pour maybe_strip_gemini_thinking.
 # 6.65.3.2: Auto-détection/auto-dégradation thinking via helpers SSOT _gemini_shared et retrait _merge_gen_overrides local.
 # 6.65.3.1: Surcharge format_response_schema() vers normalize_response_schema().
 # 6.64.1.1: Découverte dynamique, build_dynamic_model_spec(), enrichissement cache/pricing, role= sur call()/stream() et extraction usage vers discovery.py.
 # 6.61.3.1: Support cred_user_id/cred_users_root (_admin) et double écriture usage_ledger en mode forced.
-# 6.59.1.1: Retrait du paramètre use_fallback_on_fc des hooks hydrate_*_continuity.
 
 import asyncio
 import dataclasses
@@ -112,7 +112,8 @@ class GeminiAiStudioEngine(BaseEngine):
                 ov["thinking"] = model_spec.thinking
             if ov:
                 target_spec = dataclasses.replace(target_spec, **ov)
-        target_spec = maybe_strip_gemini_thinking(target_spec, db=self._resolve_db(users_root), user_id=cred_uid, discovered_meta=cached)
+        eff_cred_root = (options or {}).get("_cred_users_root") if "_cred_users_root" in (options or {}) else users_root
+        target_spec = maybe_strip_gemini_thinking(target_spec, db=self._resolve_db(eff_cred_root), user_id=cred_uid, discovered_meta=cached)
         return super().resolve_effective_model_spec(
             user_id, target_spec, options, users_root=users_root,
             detected_is_authoritative=in_auth if detected_is_authoritative is None else detected_is_authoritative,

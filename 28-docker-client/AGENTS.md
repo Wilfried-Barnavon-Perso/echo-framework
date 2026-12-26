@@ -12,7 +12,7 @@ Contraintes architecturales :
 
 ## 2. Cartographie des Fichiers et Algorithmes
 
-### `worker_api.py` (v6.68.14.1)
+### `worker_api.py` (v6.68.28.1)
 Serveur hybride ASGI/WSGI (`Starlette` + `WSGIMiddleware(Flask)` via `uvicorn`) exposé sur le port **5000**, consommant les constantes SSOT `echo_constants` et le codec PTY SSOT `echo_terminal_codec` (`v6.44.5.1` : 23 signaux, normalisation `\r` PTY, `detect_shell_profile`, `build_exec_payload`, `clean_exec_output`, `looks_like_prompt_tail`) depuis `/app/echo_libs` (repli relatif `../14-owui-libs` hors conteneur) avec replis locaux `TERMINAL_SESSION_PREFIX_SSH = "ssht_"`, `SSH_PROBE_TIMEOUT_SEC = 15.0` et `SFTP_*`.
 - **Socle SSH Factorisé (`_validate_ssh_config`, `_prepare_ssh_auth`, `_normalize_ssh_private_key`, `_build_asyncssh_connect_kwargs`)** : Valide `host`/`user` (`_SSH_IDENT_RE`), `port` (`1..65535`), certificat requérant `private_key` et présence d'authentification (`private_key` ou `password`), puis prépare `id_key`, `id_key-cert.pub` en `0600` et `UserKnownHostsFile={ssh_tmp_dir}/known_hosts` (`StrictHostKeyChecking=accept-new`) pour les terminaux PTY (`sshpass -e`, `spawn_env["HOME"] = self._ssh_tmp_dir`) et fournit les paramètres factorisés `asyncssh` partagés entre `SftpSession` et le sondage de capacités.
 - **`TerminalSession` & `TerminalSessionManager`** :

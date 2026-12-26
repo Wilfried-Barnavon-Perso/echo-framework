@@ -4,10 +4,10 @@
 	import { getContext, onMount } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
-	import Icon from '$lib/components/chat/FileNav/Icon.svelte';
-	import DropdownSub from '../common/DropdownSub.svelte';
-	import HotkeyHint from '$lib/components/common/HotkeyHint.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import EchoIcon from '$lib/components/echo/ui/EchoIcon.svelte';
+	import EchoDropdownSub from '$lib/components/echo/ui/EchoDropdownSub.svelte';
+	import EchoHotkeyHint from '$lib/components/echo/ui/EchoHotkeyHint.svelte';
+	import EchoTooltip from '$lib/components/echo/ui/EchoTooltip.svelte';
 	import type { EchoSshTargetItem } from '$lib/apis/echo';
 	import {
 		echoDesktopDevices,
@@ -97,14 +97,14 @@
 			class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white/80 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-800 dark:bg-gray-900/70 dark:text-gray-200 dark:hover:bg-gray-800"
 			on:click={() => onCreate({ mode: 'local' })}
 		>
-			<Icon name="terminal" size={14} />
+			<EchoIcon name="terminal" size={14} />
 			<span>{$i18n.t('echo.terminal.local_terminal')}</span>
 		</button>
 		{#if $echoSshTargets.length > 0}
 			{#each $echoSshTargets as targetItem (targetItem.account_id)}
 				{@const caps = targetItem.capabilities}
 				{@const bothUnavailable = caps?.ssh === false && caps?.sftp === false}
-				<Tooltip content={getSshTargetTooltip(targetItem)} className="inline-flex">
+				<EchoTooltip content={getSshTargetTooltip(targetItem)} className="inline-flex">
 					<button
 						type="button"
 						class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition {bothUnavailable
@@ -112,7 +112,7 @@
 							: 'border-amber-500/30 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:border-amber-500/25 dark:bg-amber-950/30 dark:text-amber-200 dark:hover:bg-amber-900/40'}"
 						on:click={() => onCreate(createSshPayload(targetItem))}
 					>
-						<Icon name="terminal" size={14} />
+						<EchoIcon name="terminal" size={14} />
 						<span>SSH · {targetItem.account_id}</span>
 						{#if caps}
 							<span class="inline-flex items-center gap-0.5 ms-0.5">
@@ -125,7 +125,7 @@
 							</span>
 						{/if}
 					</button>
-				</Tooltip>
+				</EchoTooltip>
 			{/each}
 		{:else if onConfigureSsh}
 			<button
@@ -133,7 +133,7 @@
 				class="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-800 transition hover:bg-amber-500/20 dark:border-amber-500/25 dark:bg-amber-950/30 dark:text-amber-200 dark:hover:bg-amber-900/40"
 				on:click={onConfigureSsh}
 			>
-				<Icon name="terminal" size={14} />
+				<EchoIcon name="terminal" size={14} />
 				<span>{$i18n.t('echo.terminal.ssh_terminal_ellipsis')}</span>
 			</button>
 		{/if}
@@ -142,7 +142,7 @@
 		{#each $echoDesktopDevices.filter(
 			(dev) => dev.online && dev.mode !== 'local_only' && !dev.session_locked
 		) as dev (dev.device_id)}
-			<Tooltip content={dev.os_info || `${dev.name} (PowerShell)`} className="inline-flex">
+			<EchoTooltip content={dev.os_info || `${dev.name} (PowerShell)`} className="inline-flex">
 				<button
 					type="button"
 					class="inline-flex items-center gap-1.5 rounded-lg border border-teal-500/30 bg-teal-500/10 px-3 py-1.5 text-xs font-medium text-teal-800 transition hover:bg-teal-500/20 dark:border-teal-500/25 dark:bg-teal-950/30 dark:text-teal-200 dark:hover:bg-teal-900/40"
@@ -154,21 +154,21 @@
 							target: `${dev.name} (PowerShell)`
 						})}
 				>
-					<Icon name="terminal" size={14} />
+					<EchoIcon name="terminal" size={14} />
 					<span>PTY · {dev.name}</span>
 				</button>
-			</Tooltip>
+			</EchoTooltip>
 		{/each}
 	{/if}
 {:else}
 	{#if clickable}
 		<button type="button" on:click={() => onCreate({ mode: 'local' })}>
-			<Icon name="terminal" size={14} />
+			<EchoIcon name="terminal" size={14} />
 			<span class="flex-1 text-start">{$i18n.t('echo.terminal.new_local_terminal')}</span>
-			<HotkeyHint name="newTerminal" className="ms-auto" />
+			<EchoHotkeyHint name="newTerminal" className="ms-auto" />
 		</button>
 	{:else}
-		<Tooltip
+		<EchoTooltip
 			content={disabledReason}
 			placement="left"
 			className="flex w-full [&>button]:flex [&>button]:w-full [&>button]:h-[1.6875rem] [&>button]:items-center [&>button]:gap-2 [&>button]:rounded-xl! [&>button]:px-2! [&>button]:text-[0.8125rem] [&>button_svg]:size-3.5"
@@ -180,23 +180,23 @@
 				class="opacity-45 cursor-not-allowed text-gray-400 dark:text-gray-500"
 				on:click|preventDefault|stopPropagation
 			>
-				<Icon name="terminal" size={14} />
+				<EchoIcon name="terminal" size={14} />
 				<span class="flex-1 text-start">{$i18n.t('echo.terminal.new_local_terminal')}</span>
-				<HotkeyHint name="newTerminal" className="ms-auto" />
+				<EchoHotkeyHint name="newTerminal" className="ms-auto" />
 			</button>
-		</Tooltip>
+		</EchoTooltip>
 	{/if}
 
-	<DropdownSub maxWidth={280}>
+	<EchoDropdownSub maxWidth={280}>
 		<button
 			slot="trigger"
 			type="button"
 			role="menuitem"
 			class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] hover:bg-gray-50/60 dark:hover:bg-gray-800/60"
 		>
-			<Icon name="terminal" size={14} />
+			<EchoIcon name="terminal" size={14} />
 			<span class="flex-1 text-start truncate">{$i18n.t('echo.terminal.ssh_menu_group')}</span>
-			<Icon name="chevron-right" size={13} class="ms-auto text-gray-400" />
+			<EchoIcon name="chevron-right" size={13} class="ms-auto text-gray-400" />
 		</button>
 		{#if $echoSshTargets.length > 0}
 			{#each $echoSshTargets as targetItem (targetItem.account_id)}
@@ -218,7 +218,7 @@
 						onCloseMenu?.();
 					}}
 				>
-					<Icon name="terminal" size={14} />
+					<EchoIcon name="terminal" size={14} />
 					<span class="truncate text-start font-medium">{targetItem.account_id}</span>
 					<span
 						class="text-[11px] text-gray-400 truncate {caps ? 'max-w-20' : 'ms-auto max-w-28'}"
@@ -255,25 +255,25 @@
 					onCloseMenu?.();
 				}}
 			>
-				<Icon name="terminal" size={14} />
+				<EchoIcon name="terminal" size={14} />
 				<span class="flex-1 text-start">{$i18n.t('echo.terminal.configure_ssh_host')}</span>
 				<span class="text-[11px] text-gray-400 ms-auto"
 					>{$i18n.t('echo.terminal.workspace_hint')}</span
 				>
 			</button>
 		{/if}
-	</DropdownSub>
+	</EchoDropdownSub>
 
-	<DropdownSub maxWidth={240}>
+	<EchoDropdownSub maxWidth={240}>
 		<button
 			slot="trigger"
 			type="button"
 			role="menuitem"
 			class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] hover:bg-gray-50/60 dark:hover:bg-gray-800/60"
 		>
-			<Icon name="terminal" size={14} />
+			<EchoIcon name="terminal" size={14} />
 			<span class="flex-1 text-start truncate">{$i18n.t('echo.terminal.pty_menu_group')}</span>
-			<Icon name="chevron-right" size={13} class="ms-auto text-gray-400" />
+			<EchoIcon name="chevron-right" size={13} class="ms-auto text-gray-400" />
 		</button>
 		{#if $echoDesktopDevices.length > 0}
 			{#each $echoDesktopDevices as dev (dev.device_id)}
@@ -351,9 +351,9 @@
 					onCloseMenu?.();
 				}}
 			>
-				<Icon name="settings" size={14} />
+				<EchoIcon name="settings" size={14} />
 				<span class="flex-1 text-start truncate">{$i18n.t('echo.desktop.manage_devices')}</span>
 			</button>
 		{/if}
-	</DropdownSub>
+	</EchoDropdownSub>
 {/if}

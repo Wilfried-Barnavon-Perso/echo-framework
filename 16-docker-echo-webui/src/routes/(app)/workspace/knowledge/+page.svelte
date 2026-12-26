@@ -1,5 +1,9 @@
-<script>
-	import Knowledge from '$lib/components/workspace/Knowledge.svelte';
-</script>
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import { onMount } from 'svelte';
 
-<Knowledge />
+	// [ECHO-V6-HOOK] Redirection vers Skills ECHO (vue Knowledge supprimée)
+	onMount(() => {
+		goto('/workspace/skills', { replaceState: true });
+	});
+</script>

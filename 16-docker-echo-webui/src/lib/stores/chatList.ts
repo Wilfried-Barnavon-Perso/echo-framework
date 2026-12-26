@@ -80,6 +80,20 @@ export const refreshFolderChatLists = async (
 	await Promise.all([...folderRefreshHandlers].map((handler) => handler(folderId, chat)));
 };
 
+type FolderChatActiveHandler = (
+	chatId: string,
+	active: boolean,
+	pendingApproval: boolean
+) => boolean;
+const folderChatActiveHandlers = new Set<FolderChatActiveHandler>();
+
+export const registerFolderChatActiveHandler = (handler: FolderChatActiveHandler) => {
+	folderChatActiveHandlers.add(handler);
+	return () => {
+		folderChatActiveHandlers.delete(handler);
+	};
+};
+
 export const refreshSidebar = async (token: string = '') => {
 	await Promise.all([
 		refreshChatList(token, { refreshPinned: true }),
@@ -133,7 +147,25 @@ export const setChatActive = (
 
 	chatsStore.update((items) => (items ? items.map(updateChat) : items));
 	pinnedChatsStore.update((items) => items.map(updateChat));
+	for (const handler of folderChatActiveHandlers) {
+		handler(chatId, active, pendingApproval);
+	}
 	return found;
+};
+
+export const setChatPendingApproval = (
+	chatId: string,
+	pendingApproval: boolean,
+	activeFromServer?: boolean
+): boolean => {
+	let resolvedActive = pendingApproval || Boolean(activeFromServer);
+	if (!pendingApproval && typeof activeFromServer !== 'boolean') {
+		const current =
+			get(chatsStore)?.find((c) => c.id === chatId) ??
+			get(pinnedChatsStore).find((c) => c.id === chatId);
+		resolvedActive = Boolean(current?.active);
+	}
+	return setChatActive(chatId, resolvedActive, pendingApproval);
 };
 
 export const setChatReadAt = (chatId: string, lastReadAt: number): boolean => {

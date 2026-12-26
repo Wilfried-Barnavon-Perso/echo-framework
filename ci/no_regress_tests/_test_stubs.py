@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
 import secrets
+import sqlite3
 import sys
 import types
 import unittest
@@ -21,17 +23,31 @@ LIBS_DIR = REPO_ROOT / "14-owui-libs"
 BACKEND_DIR = REPO_ROOT / "16-docker-echo-webui" / "backend"
 
 
-def build_sqlalchemy_stubs() -> dict[str, types.ModuleType]:
-    """Construit des stubs légers sqlalchemy lorsque le paquet est absent du venv local."""
-    if importlib.util.find_spec("sqlalchemy") is not None:
+def build_sqlalchemy_stubs(*, force: bool = False) -> dict[str, types.ModuleType]:
+    """Construit des stubs légers sqlalchemy lorsque le paquet est absent (ou si force=True)."""
+    if not force and importlib.util.find_spec("sqlalchemy") is not None:
         return {}
 
+    _noop = lambda *args, **kwargs: None  # noqa: E731
     sa_mod = types.ModuleType("sqlalchemy")
-    sa_mod.JSON = object
-    sa_mod.BigInteger = object
-    sa_mod.Text = object
-    sa_mod.Column = lambda *args, **kwargs: None
-    sa_mod.update = lambda *args, **kwargs: None
+    for _name in (
+        "JSON",
+        "BigInteger",
+        "Boolean",
+        "Column",
+        "Date",
+        "String",
+        "Text",
+        "case",
+        "cast",
+        "delete",
+        "exists",
+        "func",
+        "or_",
+        "select",
+        "update",
+    ):
+        setattr(sa_mod, _name, _noop)
 
     sa_exc = types.ModuleType("sqlalchemy.exc")
     sa_exc.IntegrityError = Exception
@@ -40,11 +56,15 @@ def build_sqlalchemy_stubs() -> dict[str, types.ModuleType]:
     sa_asyncio = types.ModuleType("sqlalchemy.ext.asyncio")
     sa_asyncio.AsyncSession = type("AsyncSession", (), {})
 
+    sa_orm = types.ModuleType("sqlalchemy.orm")
+    sa_orm.declarative_base = lambda: type("Base", (), {})
+
     return {
         "sqlalchemy": sa_mod,
         "sqlalchemy.exc": sa_exc,
         "sqlalchemy.ext": sa_ext,
         "sqlalchemy.ext.asyncio": sa_asyncio,
+        "sqlalchemy.orm": sa_orm,
     }
 
 
@@ -78,6 +98,9 @@ def load_module_with_stubs(
         sys.modules[mod_name] = module
         spec.loader.exec_module(module)
         return module
+    except Exception:
+        sys.modules.pop(mod_name, None)
+        raise
     finally:
         for name in missing:
             sys.modules.pop(name, None)
@@ -88,10 +111,12 @@ def load_module_with_stubs(
 def load_telemetry_router(
     mod_name: str = "echo_telemetry_router_under_test",
     *,
+    router_path: Path | None = None,
     restore_sys_path: bool = False,
-) -> types.ModuleType:
-    """Charge echo/routers/telemetry.py avec stubs open_webui isolés via patch.dict."""
-    router_path = BACKEND_DIR / "open_webui" / "echo" / "routers" / "telemetry.py"
+    return_user_dep: bool = False,
+) -> Any:
+    """Charge un routeur ECHO (par défaut telemetry.py) avec stubs open_webui isolés via patch.dict."""
+    target_path = router_path or (BACKEND_DIR / "open_webui" / "echo" / "routers" / "telemetry.py")
     pkg_owui = types.ModuleType("open_webui")
     pkg_echo = types.ModuleType("open_webui.echo")
     mod_http = types.ModuleType("open_webui.echo.http_utils")
@@ -116,11 +141,13 @@ def load_telemetry_router(
     orig_path = list(sys.path)
     try:
         with mock.patch.dict(sys.modules, stubs):
-            spec = importlib.util.spec_from_file_location(mod_name, str(router_path))
+            spec = importlib.util.spec_from_file_location(mod_name, str(target_path))
             if spec is None or spec.loader is None:
-                raise RuntimeError(f"Impossible de charger {router_path}")
+                raise RuntimeError(f"Impossible de charger {target_path}")
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
+            if return_user_dep:
+                return module, mod_http.get_echo_verified_user
             return module
     finally:
         if restore_sys_path:
@@ -154,9 +181,6 @@ def load_terminals_router_module(
     async def _default_user():
         return types.SimpleNamespace(id="u_default", role="user")
 
-    async def _default_db():
-        yield object()
-
     class _ChatsStub:
         has_chat_access = mock.AsyncMock(return_value=True)
 
@@ -173,11 +197,22 @@ def load_terminals_router_module(
     runtime_stub = types.ModuleType("open_webui.echo.runtime")
     runtime_stub.ensure_echo_sys_path = lambda: None
 
-    db_stub = types.ModuleType("open_webui.internal.db")
-    db_stub.get_async_session = _default_db
+    class _HostRuntimeStub:
+        @staticmethod
+        def get_app():
+            return None
 
-    chats_stub = types.ModuleType("open_webui.models.chats")
-    chats_stub.Chats = _ChatsStub
+        @staticmethod
+        async def has_active_tasks(redis, chat_id):
+            return False
+
+        @staticmethod
+        async def get_pending_socket_interaction_chat_ids(chat_ids):
+            return set()
+
+    host_store_stub = types.ModuleType("echo_host_store")
+    host_store_stub.HostChats = _ChatsStub
+    host_store_stub.HostRuntime = _HostRuntimeStub
 
     return load_module_with_stubs(
         mod_name,
@@ -187,10 +222,7 @@ def load_terminals_router_module(
             "open_webui.echo": types.ModuleType("open_webui.echo"),
             "open_webui.echo.http_utils": http_utils_stub,
             "open_webui.echo.runtime": runtime_stub,
-            "open_webui.internal": types.ModuleType("open_webui.internal"),
-            "open_webui.internal.db": db_stub,
-            "open_webui.models": types.ModuleType("open_webui.models"),
-            "open_webui.models.chats": chats_stub,
+            "echo_host_store": host_store_stub,
         },
     )
 
@@ -400,3 +432,293 @@ def ensure_open_webui_stubs(
     if extra_modules:
         stubs.update(extra_modules)
     sys.modules.update(stubs)
+
+
+def init_host_webui_db(
+    db_path: str | Path,
+    *,
+    include_chat_message_data: bool = True,
+) -> None:
+    """Initialise un webui.db SQLite de test (union complète des schémas Lot 3 & Lot 4).
+
+    Note : Lot 4 teste l'ajout DDL de chat_message.data via ensure_chat_message_data_column()
+    et passe include_chat_message_data=False.
+    """
+    target = Path(db_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    chat_msg_data_col = "    data TEXT,\n" if include_chat_message_data else ""
+    schema_sql = f"""
+CREATE TABLE config (
+    key TEXT PRIMARY KEY,
+    value TEXT,
+    updated_at INTEGER
+);
+CREATE TABLE "user" (
+    id TEXT PRIMARY KEY,
+    email TEXT UNIQUE,
+    username TEXT,
+    role TEXT DEFAULT 'user',
+    name TEXT DEFAULT '',
+    profile_image_url TEXT,
+    timezone TEXT,
+    info TEXT,
+    variables TEXT,
+    settings TEXT,
+    oauth TEXT,
+    gender TEXT,
+    last_active_at INTEGER,
+    updated_at INTEGER,
+    created_at INTEGER
+);
+CREATE TABLE auth (
+    id TEXT PRIMARY KEY,
+    email TEXT UNIQUE,
+    password TEXT,
+    active INTEGER DEFAULT 1,
+    session_stamp TEXT
+);
+CREATE TABLE "group" (
+    id TEXT PRIMARY KEY,
+    name TEXT,
+    parent_id TEXT
+);
+CREATE TABLE group_member (
+    id TEXT PRIMARY KEY,
+    group_id TEXT,
+    user_id TEXT
+);
+CREATE TABLE access_grant (
+    id TEXT PRIMARY KEY,
+    resource_type TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    principal_type TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    permission TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE tag (
+    id TEXT NOT NULL,
+    name TEXT,
+    user_id TEXT NOT NULL,
+    meta TEXT,
+    PRIMARY KEY (id, user_id)
+);
+CREATE TABLE tool (
+    id TEXT PRIMARY KEY,
+    version_id TEXT,
+    user_id TEXT,
+    name TEXT,
+    content TEXT,
+    specs TEXT,
+    meta TEXT,
+    valves TEXT,
+    is_active INTEGER,
+    created_at INTEGER,
+    updated_at INTEGER
+);
+CREATE TABLE tool_history (
+    id TEXT PRIMARY KEY,
+    tool_id TEXT,
+    parent_id TEXT,
+    snapshot TEXT,
+    user_id TEXT,
+    commit_message TEXT,
+    created_at INTEGER
+);
+CREATE TABLE function (
+    id TEXT PRIMARY KEY,
+    version_id TEXT,
+    user_id TEXT,
+    name TEXT,
+    type TEXT,
+    content TEXT,
+    meta TEXT,
+    valves TEXT,
+    is_active INTEGER,
+    is_global INTEGER,
+    created_at INTEGER,
+    updated_at INTEGER
+);
+CREATE TABLE function_history (
+    id TEXT PRIMARY KEY,
+    function_id TEXT,
+    parent_id TEXT,
+    snapshot TEXT,
+    user_id TEXT,
+    commit_message TEXT,
+    created_at INTEGER
+);
+CREATE TABLE model (
+    id TEXT PRIMARY KEY,
+    user_id TEXT,
+    base_model_id TEXT,
+    name TEXT,
+    params TEXT,
+    meta TEXT,
+    version_id TEXT,
+    is_active INTEGER,
+    created_at INTEGER,
+    updated_at INTEGER
+);
+CREATE TABLE model_history (
+    id TEXT PRIMARY KEY,
+    model_id TEXT,
+    parent_id TEXT,
+    snapshot TEXT,
+    user_id TEXT,
+    commit_message TEXT,
+    created_at INTEGER
+);
+CREATE TABLE folder (
+    id TEXT PRIMARY KEY,
+    parent_id TEXT,
+    user_id TEXT,
+    name TEXT,
+    items TEXT,
+    meta TEXT,
+    data TEXT,
+    is_expanded INTEGER DEFAULT 0,
+    created_at INTEGER,
+    updated_at INTEGER
+);
+CREATE TABLE chat (
+    id TEXT PRIMARY KEY,
+    user_id TEXT,
+    title TEXT,
+    chat TEXT,
+    created_at INTEGER,
+    updated_at INTEGER,
+    share_id TEXT,
+    archived INTEGER DEFAULT 0,
+    pinned INTEGER DEFAULT 0,
+    meta TEXT,
+    variables TEXT,
+    folder_id TEXT,
+    tasks TEXT,
+    summary TEXT,
+    current_message_id TEXT,
+    last_read_at INTEGER,
+    timer_at INTEGER
+);
+CREATE TABLE chat_message (
+    id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL,
+    user_id TEXT,
+    role TEXT NOT NULL,
+    parent_id TEXT,
+    content TEXT,
+    output TEXT,
+    model_id TEXT,
+    files TEXT,
+    sources TEXT,
+    embeds TEXT,
+    meta TEXT,
+    done INTEGER,
+    status_history TEXT,
+    error TEXT,
+    usage TEXT,
+    context_summary TEXT,
+{chat_msg_data_col}    created_at INTEGER,
+    updated_at INTEGER
+);
+CREATE TABLE chat_file (
+    chat_id TEXT,
+    file_id TEXT
+);
+CREATE TABLE chat_view_state (
+    chat_id TEXT,
+    user_id TEXT
+);
+CREATE TABLE comment (
+    id TEXT PRIMARY KEY,
+    user_id TEXT,
+    resource_type TEXT,
+    resource_id TEXT
+);
+CREATE TABLE notification (
+    id TEXT PRIMARY KEY,
+    user_id TEXT
+);
+CREATE TABLE shared_chat (
+    id TEXT PRIMARY KEY,
+    chat_id TEXT,
+    user_id TEXT,
+    title TEXT,
+    chat TEXT,
+    created_at INTEGER,
+    updated_at INTEGER
+);
+CREATE TABLE calendar (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    color TEXT,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    data TEXT,
+    meta TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE calendar_event (
+    id TEXT PRIMARY KEY,
+    calendar_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    start_at INTEGER NOT NULL,
+    end_at INTEGER,
+    all_day INTEGER NOT NULL DEFAULT 0,
+    rrule TEXT,
+    color TEXT,
+    location TEXT,
+    data TEXT,
+    meta TEXT,
+    is_cancelled INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE calendar_event_attendee (
+    id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    meta TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE automation (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    folder_id TEXT,
+    name TEXT NOT NULL,
+    data TEXT NOT NULL,
+    meta TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    last_run_at INTEGER,
+    next_run_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE automation_run (
+    id TEXT PRIMARY KEY,
+    automation_id TEXT,
+    chat_id TEXT,
+    status TEXT,
+    error TEXT,
+    created_at INTEGER
+);
+CREATE TABLE file (
+    id TEXT PRIMARY KEY,
+    user_id TEXT,
+    data TEXT,
+    created_at INTEGER,
+    updated_at INTEGER
+);
+CREATE TABLE knowledge_file (
+    knowledge_id TEXT,
+    file_id TEXT
+);
+"""
+    with contextlib.closing(sqlite3.connect(str(target))) as conn:
+        conn.executescript(schema_sql)
+        conn.commit()

@@ -9,7 +9,7 @@ import logging.config
 import alembic.context
 from alembic.runtime.migration import MigrationContext
 from open_webui.env import DATABASE_PASSWORD, DATABASE_SCHEMA, DATABASE_URL, GLOBAL_LOG_LEVEL, LOG_FORMAT
-from open_webui.internal.db import enable_iam_token_auth, extract_ssl_params_from_url, reattach_ssl_params_to_url
+from open_webui.internal.db import extract_ssl_params_from_url, reattach_ssl_params_to_url
 from open_webui.models.auths import Auth
 from open_webui.models.calendar import Calendar, CalendarEvent, CalendarEventAttendee  # noqa: F401
 from open_webui.models.chat_messages import ChatMessage  # noqa: F401
@@ -59,7 +59,10 @@ def _get_engine_connectable():
             raw_db_path = raw_db_path[1:]
 
         def _sqlite_cipher_creator():
-            import sqlcipher3
+            try:
+                import sqlcipher3
+            except ImportError as exc:
+                raise RuntimeError('sqlcipher3 is not installed in ECHO-UI') from exc
 
             cipher_conn = sqlcipher3.connect(raw_db_path, check_same_thread=False)
             cipher_conn.execute(f"PRAGMA key = '{DATABASE_PASSWORD}'")
@@ -76,7 +79,6 @@ def _get_engine_connectable():
 def run_migrations_online() -> None:
     """Execute migrations against a live database connection."""
     live_connectable = _get_engine_connectable()
-    enable_iam_token_auth(live_connectable)
     with live_connectable.connect() as live_connection:
         if DATABASE_SCHEMA and live_connection.dialect.name == 'postgresql':
             inspector = inspect(live_connection)

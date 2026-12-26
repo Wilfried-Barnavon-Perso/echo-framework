@@ -3,16 +3,16 @@
 """
 title: ECHO Memory & RAG Tool
 author: Wilfried BARNAVON
-version: 6.52.9.1
+version: 6.68.20.1
 description: ECHO Toolbox pour gestion RAG (Sessions & Codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.20.1: Découplage total de open_webui.models.chats via echo_host_store.HostChats.
 # 6.52.9.1: Lecture RAG locale partagée par group_id (phx_*) dans search_sessions_context (hors global_search/tag, suppression isolée par sub_sid).
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.49.4.1: Déclaration ECHO_TOOL_PACK='memory' et allègement docstrings/Field (<= 180 / <= 80 car.).
 # 6.49.2.2: Retour de status.results (memory_id, artifact_name, importance, score) dans search_meta_artifacts (modes semantic et chronological).
-# 6.49.2.1: Rend memory_id optionnel en création (auto-préfixage et génération via resolve_meta_memory_id, retour status.memory_id/created), obligatoire en modification/suppression (validate_meta_memory_id_prefixed) et rejet invalid_memory_id pré-embedding.
 
 from typing import Optional, Any, Literal
 from datetime import datetime, timezone
@@ -42,7 +42,7 @@ from echo_http import get_internal_http_client
 from echo_channels import resolve_active_channel_context
 
 try:
-    from open_webui.models.chats import Chats
+    from echo_host_store import HostChats as Chats
 except ImportError:
     Chats = None
 

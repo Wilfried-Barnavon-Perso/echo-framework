@@ -4,9 +4,9 @@
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
-	import Markdown from '$lib/components/chat/Messages/Markdown.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
+	import EchoConfirmDialog from '$lib/components/echo/ui/EchoConfirmDialog.svelte';
+	import { echoHostComponents } from '$lib/stores/echo/hostComponents';
 	import {
 		getEchoToken,
 		getEchoCodexChats,
@@ -2151,7 +2151,7 @@ img, svg { max-width: 100%; height: auto; }
 			class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition shrink-0 bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed"
 		>
 			{#if isExportingWorkspace}
-				<Spinner className="w-3.5 h-3.5 text-sky-500" />
+				<EchoSpinner className="w-3.5 h-3.5 text-sky-500" />
 			{:else}
 				<svg
 					class="w-3.5 h-3.5"
@@ -2268,7 +2268,7 @@ img, svg { max-width: 100%; height: auto; }
 			<div class="flex-1 overflow-y-auto p-1 space-y-0.5">
 				{#if loadingTree}
 					<div class="p-4 flex justify-center">
-						<Spinner className="w-5 h-5 text-sky-500" />
+						<EchoSpinner className="w-5 h-5 text-sky-500" />
 					</div>
 				{:else if treeEntries.length === 0}
 					<div class="p-4 text-center text-xs text-gray-400 space-y-2">
@@ -2532,7 +2532,7 @@ img, svg { max-width: 100%; height: auto; }
 									class="p-1.5 rounded-md text-gray-600 dark:text-gray-300 hover:bg-white dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-white disabled:opacity-40 disabled:pointer-events-none transition"
 								>
 									{#if isUploading}
-										<Spinner className="w-3.5 h-3.5 text-sky-500" />
+										<EchoSpinner className="w-3.5 h-3.5 text-sky-500" />
 									{:else}
 										<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 											<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -2626,7 +2626,7 @@ img, svg { max-width: 100%; height: auto; }
 					</div>
 				{:else if loadingFile}
 					<div class="flex-1 flex items-center justify-center">
-						<Spinner className="w-6 h-6 text-sky-500" />
+						<EchoSpinner className="w-6 h-6 text-sky-500" />
 					</div>
 				{:else}
 					{#if canEdit && currentWsObj.versioned && !fileMeta?.is_binary && viewMode === 'code'}
@@ -2653,7 +2653,7 @@ img, svg { max-width: 100%; height: auto; }
 									{#if previewBlobUrl}
 										<img src={previewBlobUrl} alt={selectedPath} class="max-w-full max-h-full object-contain rounded shadow-lg" />
 									{:else}
-										<Spinner className="w-6 h-6 text-sky-400" />
+										<EchoSpinner className="w-6 h-6 text-sky-400" />
 									{/if}
 								</div>
 							{:else if previewCaps.kind === 'pdf'}
@@ -2662,7 +2662,7 @@ img, svg { max-width: 100%; height: auto; }
 										<iframe bind:this={pdfIframeRef} title={selectedPath} src={previewBlobUrl} class="w-full h-full border-0"></iframe>
 									{:else}
 										<div class="flex-1 flex items-center justify-center">
-											<Spinner className="w-6 h-6 text-sky-400" />
+											<EchoSpinner className="w-6 h-6 text-sky-400" />
 										</div>
 									{/if}
 								</div>
@@ -2672,7 +2672,7 @@ img, svg { max-width: 100%; height: auto; }
 									{#if previewBlobUrl}
 										<audio controls src={previewBlobUrl} class="w-full max-w-md"></audio>
 									{:else}
-										<Spinner className="w-6 h-6 text-sky-400" />
+										<EchoSpinner className="w-6 h-6 text-sky-400" />
 									{/if}
 								</div>
 							{:else if previewCaps.kind === 'video'}
@@ -2681,12 +2681,12 @@ img, svg { max-width: 100%; height: auto; }
 										<!-- svelte-ignore a11y_media_has_caption -->
 										<video controls src={previewBlobUrl} class="max-w-full max-h-full rounded shadow-lg"></video>
 									{:else}
-										<Spinner className="w-6 h-6 text-sky-400" />
+										<EchoSpinner className="w-6 h-6 text-sky-400" />
 									{/if}
 								</div>
 							{:else if previewCaps.kind === 'markdown'}
 								<div bind:this={previewContainerRef} class="flex-1 overflow-y-auto p-4 prose prose-sm dark:prose-invert max-w-none bg-white dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800">
-									<Markdown id={`codex-${selectedPath}`} content={fileContent} readOnlyTasks={!canEdit} />
+									{#if $echoHostComponents.Markdown}<svelte:component this={$echoHostComponents.Markdown} id={`codex-${selectedPath}`} content={fileContent} readOnlyTasks={!canEdit} />{/if}
 								</div>
 							{:else if previewCaps.kind === 'office'}
 								<div class="flex-1 flex flex-col gap-2 min-h-0">
@@ -2721,7 +2721,7 @@ img, svg { max-width: 100%; height: auto; }
 
 									{#if officePreviewLoading}
 										<div class="flex-1 flex flex-col items-center justify-center gap-2 bg-white dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800 text-xs text-gray-500 dark:text-gray-400">
-											<Spinner className="w-5 h-5 text-sky-500" />
+											<EchoSpinner className="w-5 h-5 text-sky-500" />
 											<span>{$i18n.t('echo.codex.office_preview_loading')}</span>
 										</div>
 									{:else if officePreviewError}
@@ -2730,7 +2730,7 @@ img, svg { max-width: 100%; height: auto; }
 										</div>
 									{:else if officePreviewMarkdown}
 										<div bind:this={previewContainerRef} class="flex-1 overflow-y-auto p-4 prose prose-sm dark:prose-invert max-w-none bg-white dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800">
-											<Markdown id={`codex-office-${selectedPath}`} content={officePreviewMarkdown} readOnlyTasks={true} />
+											{#if $echoHostComponents.Markdown}<svelte:component this={$echoHostComponents.Markdown} id={`codex-office-${selectedPath}`} content={officePreviewMarkdown} readOnlyTasks={true} />{/if}
 										</div>
 									{:else}
 										<div class="flex-1 flex items-center justify-center p-4 bg-white dark:bg-gray-950 rounded-lg border border-gray-200 dark:border-gray-800 text-xs text-gray-400">
@@ -3021,7 +3021,7 @@ img, svg { max-width: 100%; height: auto; }
 									class="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-sky-500 hover:bg-sky-600 disabled:opacity-50 text-white text-xs font-semibold transition shrink-0"
 								>
 									{#if isAiEditing}
-										<Spinner className="w-3.5 h-3.5" />
+										<EchoSpinner className="w-3.5 h-3.5" />
 										<span>{$i18n.t('echo.codex.ai_editing')}</span>
 									{:else}
 										<span>✨ {$i18n.t('echo.codex.ai_edit_btn')}</span>
@@ -3100,7 +3100,7 @@ img, svg { max-width: 100%; height: auto; }
 		</div>
 	</div>
 
-	<ConfirmDialog
+	<EchoConfirmDialog
 		bind:show={confirmDialog.show}
 		title={confirmDialog.title}
 		message={confirmDialog.message}
@@ -3122,5 +3122,5 @@ img, svg { max-width: 100%; height: auto; }
 				/>
 			{/if}
 		</div>
-	</ConfirmDialog>
+	</EchoConfirmDialog>
 </div>

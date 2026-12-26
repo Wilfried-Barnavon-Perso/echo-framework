@@ -71,11 +71,7 @@
 						e.stopPropagation();
 						e.preventDefault();
 
-						if (model?.preset || model?.info?.base_model_id) {
-							goto(`/workspace/models/edit?id=${encodeURIComponent(model?.id ?? '')}`);
-						} else {
-							showSettings.set({ tab: 'admin:models', state: { id: model?.id ?? null } });
-						}
+						showSettings.set({ tab: 'admin:models', state: { id: model?.id ?? null } });
 						show = false;
 						onEdit();
 					}}

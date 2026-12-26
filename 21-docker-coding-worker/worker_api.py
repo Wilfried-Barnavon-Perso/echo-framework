@@ -3,7 +3,7 @@
 """
 ================================================================================
 MODULE : ECHO CODE WORKER API
-VERSION : 6.68.14.1
+VERSION : 6.68.28.1
 AUTEUR : Wilfried BARNAVON
 DATE MAJ : 2026-12-26
 
@@ -11,11 +11,11 @@ DATE MAJ : 2026-12-26
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.28.1: Purge des sentinelles exec internes via echo_terminal_codec.strip_exec_sentinels() dans TerminalSession.read_clean_text.
 # 6.68.14.1: Verrouillage session.chat_id sur handshake et messages WS type="chat" (garde not session.chat_id).
 # 6.61.0.1: Installation des dépendances fail-closed (returncode/timeout/stderr -> dependency_install_failed), refus deps .sh, log des échecs callback, retrait montage sandbox-agent-readme.md.
 # 6.55.10.1: Remplacement --unshare-cgroup par --unshare-cgroup-try et ajout filtre cBPF --seccomp <fd> (batch et PTY) pour compatibilité gVisor runsc.
 # 6.55.8.1: Montage lecture seule de /etc/fonts et /var/cache/fontconfig dans _build_base_bwrap_cmd.
-# 6.54.1.1: Middleware EchoTraceASGIMiddleware (traceparent W3C) et logs JSON structurés.
 
 import asyncio
 import errno
@@ -64,6 +64,7 @@ from echo_constants import (  # noqa: E402
     TERMINAL_MAX_READ_LINES as _SSOT_TERMINAL_MAX_READ_LINES,
     TERMINAL_MAX_WAIT_MS,
 )
+from echo_terminal_codec import strip_exec_sentinels  # noqa: E402
 
 try:
     from echo_telemetry import configure_echo_logging, EchoTraceASGIMiddleware  # noqa: E402
@@ -1781,7 +1782,7 @@ class TerminalSession:
             raw_bytes = buffered
 
         decoded = raw_bytes.decode("utf-8", errors="replace")
-        cleaned = _strip_ansi_and_cr(decoded)
+        cleaned = strip_exec_sentinels(decoded)
         if cleaned:
             lines = cleaned.splitlines()
             if len(lines) > tail_limit:

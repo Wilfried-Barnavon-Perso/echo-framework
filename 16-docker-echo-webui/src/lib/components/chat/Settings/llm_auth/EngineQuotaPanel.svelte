@@ -1,6 +1,6 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-<!-- version: 6.63.3.1 -->
+<!-- version: 6.68.27.1 -->
 <script lang="ts">
 	import { getContext, onMount } from 'svelte';
 	import type { Writable } from 'svelte/store';
@@ -59,13 +59,21 @@
 				</div>
 			{/if}
 			<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-				{#if qSrc.quota_5h_fraction !== null && qSrc.quota_5h_fraction !== undefined}
+				{#if qSrc.quota_5h_disabled}
+					<div class="flex flex-col gap-1 rounded-lg bg-white/70 p-2 dark:bg-black/20">
+						<div class="flex items-center justify-between text-[11px]">
+							<span class="text-gray-600 dark:text-gray-300">
+								{$i18n.t('echo.llm_auth.quota_5h_window')}
+							</span>
+							<span class="font-medium text-gray-400">{$i18n.t('Disabled')}</span>
+						</div>
+					</div>
+				{:else if qSrc.quota_5h_fraction !== null && qSrc.quota_5h_fraction !== undefined}
 					{@const pct5h = formatFractionPercent(qSrc.quota_5h_fraction)}
 					<div class="flex flex-col gap-1 rounded-lg bg-white/70 p-2 dark:bg-black/20">
 						<div class="flex items-center justify-between text-[11px]">
 							<span class="text-gray-600 dark:text-gray-300">
 								{$i18n.t('echo.llm_auth.quota_5h_window')}
-								{#if qSrc.quota_5h_disabled}({$i18n.t('Disabled')}){/if}
 							</span>
 							<span class="font-medium tabular-nums">{pct5h}%</span>
 						</div>

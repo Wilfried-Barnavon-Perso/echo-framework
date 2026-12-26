@@ -36,22 +36,15 @@
 	let fileVideoUrl: string | null = null;
 	let fileAudioUrl: string | null = null;
 	let filePdfData: ArrayBuffer | null = null;
-	let fileSqliteData: ArrayBuffer | null = null;
-	let fileModelData: ArrayBuffer | null = null;
 	let fileDocxData: ArrayBuffer | null = null;
 	let fileContent: string | null = null;
-	let fileOfficeHtml: string | null = null;
 	let fileOfficeSlides: string[] | null = null;
 	let currentSlide = 0;
-	let excelSheetNames: string[] = [];
-	let selectedExcelSheet = '';
-	let excelWorkbook: any = null;
 
 	const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'avif']);
 	const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'ogv', 'avi', 'mkv']);
 	const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'oga', 'flac', 'm4a', 'aac', 'wma', 'opus']);
-	const SQLITE_EXTS = new Set(['db', 'sqlite', 'sqlite3', 'db3']);
-	const OFFICE_EXTS = new Set(['docx', 'xlsx', 'xls', 'pptx']);
+	const OFFICE_EXTS = new Set(['docx', 'pptx']);
 
 	$: fileId =
 		item?.source === 'open_webui'
@@ -74,12 +67,7 @@
 			: (terminal?.url ?? '');
 	$: previewClass = isImage(path)
 		? 'h-[22rem]'
-		: isPdf(path) ||
-			  isOffice(path) ||
-			  ['glb', 'gltf', 'stl', 'obj', 'ply'].includes(getExt(path)) ||
-			  getExt(path) === 'html' ||
-			  getExt(path) === 'htm' ||
-			  getExt(path) === 'svg'
+		: isPdf(path) || isOffice(path) || getExt(path) === 'html' || getExt(path) === 'htm' || getExt(path) === 'svg'
 			? 'h-96'
 			: 'h-72';
 	$: if (expanded && !unavailable && path && previewKey !== loadedKey && !loading) {
@@ -90,7 +78,6 @@
 	const isImage = (value: string) => IMAGE_EXTS.has(getExt(value));
 	const isVideo = (value: string) => VIDEO_EXTS.has(getExt(value));
 	const isAudio = (value: string) => AUDIO_EXTS.has(getExt(value));
-	const isSqlite = (value: string) => SQLITE_EXTS.has(getExt(value));
 	const isPdf = (value: string) => getExt(value) === 'pdf';
 	const isOffice = (value: string) => OFFICE_EXTS.has(getExt(value));
 
@@ -121,16 +108,10 @@
 		fileVideoUrl = null;
 		fileAudioUrl = null;
 		filePdfData = null;
-		fileSqliteData = null;
-		fileModelData = null;
 		fileDocxData = null;
 		fileContent = null;
-		fileOfficeHtml = null;
 		fileOfficeSlides = null;
 		currentSlide = 0;
-		excelSheetNames = [];
-		selectedExcelSheet = '';
-		excelWorkbook = null;
 	}
 
 	async function blobForPreview() {
@@ -142,15 +123,6 @@
 		}
 		if (!terminal) return null;
 		return downloadFileBlob(terminal.url, terminal.key, path, chatId || undefined);
-	}
-
-	async function loadExcelSheet(sheet: string) {
-		if (!excelWorkbook) return;
-		selectedExcelSheet = sheet;
-		const { excelToTable } = await import('$lib/utils/excelToTable');
-		const result = await excelToTable(excelWorkbook.Sheets[selectedExcelSheet]);
-		const DOMPurify = (await import('dompurify')).default;
-		fileOfficeHtml = DOMPurify.sanitize(result.html, { ADD_ATTR: ['target'] });
 	}
 
 	async function loadPreview(key: string) {
@@ -168,11 +140,7 @@
 				if (isImage(path)) fileImageUrl = url;
 				else if (isVideo(path)) fileVideoUrl = url;
 				else fileAudioUrl = url;
-			} else if (['glb', 'gltf', 'stl', 'obj', 'ply'].includes(getExt(path))) {
-				const result = await blobForPreview();
-				if (!result) throw new Error(t('Preview failed'));
-				fileModelData = await result.blob.arrayBuffer();
-			} else if (isPdf(path) || isSqlite(path) || isOffice(path)) {
+			} else if (isPdf(path) || isOffice(path)) {
 				const ext = getExt(path);
 
 				if (isPdf(path)) {
@@ -180,11 +148,6 @@
 					if (!result) throw new Error(t('Preview failed'));
 					const arrayBuffer = await result.blob.arrayBuffer();
 					filePdfData = arrayBuffer;
-				} else if (isSqlite(path)) {
-					const result = await blobForPreview();
-					if (!result) throw new Error(t('Preview failed'));
-					const arrayBuffer = await result.blob.arrayBuffer();
-					fileSqliteData = arrayBuffer;
 				} else if (ext === 'docx') {
 					const preview = terminal
 						? await downloadFilePreview(terminal.url, terminal.key, path, chatId || undefined)
@@ -195,16 +158,6 @@
 						const result = await blobForPreview();
 						if (!result) throw new Error(t('Preview failed'));
 						fileDocxData = await result.blob.arrayBuffer();
-					}
-				} else if (ext === 'xlsx' || ext === 'xls') {
-					const result = await blobForPreview();
-					if (!result) throw new Error(t('Preview failed'));
-					const arrayBuffer = await result.blob.arrayBuffer();
-					const { readExcelWorkbook } = await import('$lib/utils/excelToTable');
-					excelWorkbook = await readExcelWorkbook(arrayBuffer);
-					excelSheetNames = excelWorkbook.SheetNames;
-					if (excelSheetNames.length > 0) {
-						await loadExcelSheet(excelSheetNames[0]);
 					}
 				} else if (ext === 'pptx') {
 					const preview = terminal
@@ -322,23 +275,17 @@
 					{fileVideoUrl}
 					{fileAudioUrl}
 					{filePdfData}
-					{fileSqliteData}
-					{fileModelData}
 					{fileDocxData}
 					{fileContent}
 					baseUrl={fileId ? '' : previewBaseUrl}
 					{chatId}
 					apiKey={terminal?.key ?? ''}
-					{fileOfficeHtml}
 					{fileOfficeSlides}
 					{currentSlide}
 					{targetPage}
-					{excelSheetNames}
-					{selectedExcelSheet}
-					onSheetChange={loadExcelSheet}
 					readOnly={true}
 				/>
-				{#if !loading && fileImageUrl === null && fileVideoUrl === null && fileAudioUrl === null && filePdfData === null && fileSqliteData === null && fileModelData === null && fileDocxData === null && fileContent === null && fileOfficeHtml === null && fileOfficeSlides === null}
+				{#if !loading && fileImageUrl === null && fileVideoUrl === null && fileAudioUrl === null && filePdfData === null && fileDocxData === null && fileContent === null && fileOfficeSlides === null}
 					<div
 						class="flex h-full items-center justify-center px-3 text-xs text-gray-500 dark:text-gray-400"
 					>

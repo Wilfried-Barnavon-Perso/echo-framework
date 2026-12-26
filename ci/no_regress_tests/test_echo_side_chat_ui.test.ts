@@ -350,13 +350,15 @@ describe('Static checks on EchoSideChatTab.svelte and ChatTabs.svelte', () => {
 
 	it('EchoSideChatTab.svelte mounts Messages/Modal, drops custom details, uses no native confirm()/prompt() and references echo.side_chat.merge', () => {
 		const src = fs.readFileSync(sideChatTabPath, 'utf-8');
-		expect(src).toContain("import Messages from '$lib/components/chat/Messages.svelte';");
-		expect(src).toContain("import Modal from '$lib/components/common/Modal.svelte';");
-		expect(src).toContain('<Messages');
+		expect(src).toContain("import EchoModal from '$lib/components/echo/ui/EchoModal.svelte';");
+		expect(src).toContain("import { echoHostComponents } from '$lib/stores/echo/hostComponents';");
+		expect(src).toContain('$echoHostComponents.Messages');
 		expect(src).toContain('readOnly={true}');
 		expect(src).toContain('chatId=""');
 		expect(src).toContain('messagesContainerId={containerId}');
-		expect(src).toContain('<Modal');
+		expect(src).toContain('<EchoModal');
+		expect(src).not.toContain('$lib/components/common/');
+		expect(src).not.toContain('$lib/components/chat/Messages.svelte');
 		expect(src).not.toMatch(/<details\b/);
 		expect(src).not.toMatch(/\b(?:window\.)?(?:confirm|prompt)\s*\(/);
 		expect(src).toContain('echo.side_chat.merge');
@@ -372,5 +374,51 @@ describe('Static checks on EchoSideChatTab.svelte and ChatTabs.svelte', () => {
 		expect(src).toContain('deleteSideChat');
 		expect(src).toContain('skippedSideChatDeleteIds');
 		expect(src).not.toMatch(/if\s*\(\s*tab\.kind\?\.\s*startsWith\('echo-'\)\s*\)\s*\{/);
+	});
+
+	it('Zone B cleanup migrates showTabs to echo-side-chat, purges legacy side tabs, orphan shortcuts and placebo side_chat permission', () => {
+		const webuiRoot = path.join(repoRoot, '16-docker-echo-webui', 'src', 'lib');
+		const storesIndex = fs.readFileSync(path.join(webuiRoot, 'stores', 'index.ts'), 'utf-8');
+		const messageInput = fs.readFileSync(
+			path.join(webuiRoot, 'components', 'chat', 'MessageInput.svelte'),
+			'utf-8'
+		);
+		const chatTabs = fs.readFileSync(chatTabsPath, 'utf-8');
+		const chat = fs.readFileSync(path.join(webuiRoot, 'components', 'chat', 'Chat.svelte'), 'utf-8');
+		const chatViewStates = fs.readFileSync(
+			path.join(webuiRoot, 'stores', 'chatViewStates.ts'),
+			'utf-8'
+		);
+		const shortcuts = fs.readFileSync(path.join(webuiRoot, 'shortcuts.ts'), 'utf-8');
+		const permissions = fs.readFileSync(
+			path.join(webuiRoot, 'constants', 'permissions.ts'),
+			'utf-8'
+		);
+		const permissionsView = fs.readFileSync(
+			path.join(webuiRoot, 'components', 'admin', 'Users', 'Groups', 'Permissions.svelte'),
+			'utf-8'
+		);
+
+		expect(storesIndex).toContain("'echo-side-chat'");
+		expect(storesIndex).not.toMatch(/showTabs\s*=\s*writable<[\s\S]*?'side'/);
+		expect(messageInput).toContain("showTabs.set('echo-side-chat')");
+		expect(messageInput).not.toContain("showTabs.set('side')");
+		expect(chatTabs).toContain("$showTabs === 'echo-side-chat'");
+		expect(chatTabs).not.toContain("$showTabs === 'side'");
+		expect(chatTabs).not.toContain("side: 'chat-lines'");
+		expect(chat).toContain("$showTabs === 'echo-side-chat'");
+		expect(chat).not.toContain("$showTabs === 'side'");
+
+		expect(chatViewStates).toContain("tab.kind === 'side'");
+		expect(chatViewStates).toContain("['voice', 'preview', 'echo-vault', 'side'].includes(tab.kind)");
+		expect(chatViewStates).toContain("(tab.kind === 'echo-side-chat' && !tab.sideChatId)");
+
+		for (const content of [shortcuts, chatTabs]) {
+			expect(content).not.toContain('VOICE_NOTE');
+			expect(content).not.toContain('NEW_CHAT_TAB');
+		}
+
+		expect(permissions).not.toContain('side_chat');
+		expect(permissionsView).not.toContain('side_chat');
 	});
 });

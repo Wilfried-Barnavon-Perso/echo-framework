@@ -52,19 +52,6 @@
 				<div
 					class="flex gap-0.5 md:gap-1 scrollbar-none overflow-x-auto w-fit text-center text-sm font-normal bg-transparent pt-1"
 				>
-					<a
-						class="min-w-fit p-1.5 {$page.url.pathname.includes('/home/notes')
-							? ''
-							: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'} transition"
-						href="/playground/notes">{$i18n.t('Notes')}</a
-					>
-
-					<a
-						class="min-w-fit p-1.5 {$page.url.pathname.includes('/playground/calendar')
-							? ''
-							: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'} transition"
-						href="/playground/completions">{$i18n.t('Calendar')}</a
-					>
 				</div>
 			</div>
 		</div>

@@ -17,6 +17,7 @@ from unittest import mock
 
 import _test_isolation  # noqa: F401
 from _test_isolation import ModuleIsolationGuard, REPO_ROOT
+from _test_stubs import load_module_from_path as _shared_load_module_from_path
 
 LIBS_DIR = str(REPO_ROOT / "14-owui-libs")
 if LIBS_DIR not in sys.path:
@@ -65,9 +66,6 @@ def setUpModule() -> None:
 def tearDownModule() -> None:
     invalidate_admin_models_config_cache()
     _ISO_GUARD.restore()
-
-
-from _test_stubs import load_module_from_path as _shared_load_module_from_path  # noqa: E402
 
 
 def _load_module_from_path(name: str, rel_path: str):

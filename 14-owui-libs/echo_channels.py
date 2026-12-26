@@ -4,16 +4,16 @@
 """
 title: ECHO Channels Foundation
 author: Wilfried BARNAVON
-version: 6.65.3.1
+version: 6.68.20.1
 description: Socle SSOT pur des Canaux ECHO Multi-Utilisateurs (constantes, ContextVar, filtrage/garde MPSI, suture silencieuse, digest partenaire et signaux).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.20.1: Suppression de l'import dynamique open_webui.utils.channels (usage direct des helpers stdlib de mentions).
 # 6.65.3.1: Plafond ECHO_CHANNEL_DIGEST_MAX_TOKENS (4096) sur load_channel_public_digest_for_partner, ajout invalidate_channel_session_cache et correction cardinalités.
 # 6.49.4.1: Mise à jour des listes blanches canaux (consult_multimedia_file, manage_skills) et garde MPSI lecture sur echo_partner.
 # 6.47.4.1: Renommage de search_maps en search_show_maps dans ECHO0_ALLOWED_TOOLS et PARTNER_ALLOWED_TOOLS.
 # 6.30.2.2: Bascule Écho #0 en liste blanche stricte ECHO0_ALLOWED_TOOLS (33 outils) avec blocage filtrage tag sur search_sessions_context, et alignement PARTNER_ALLOWED_TOOLS (11 outils lecture seule).
-# 6.30.2.1: Ré-export SSOT ECHO_CHANNEL_THINKING_LEVEL et ECHO_CHANNEL_MAX_OUTPUT_TOKENS depuis echo_constants et suppression des bornes CHANNEL_MIN/MAX_OUTPUT_TOKENS.
 
 import contextvars
 import json
@@ -660,19 +660,13 @@ def parse_channel_message_signals(
 ) -> Dict[str, Any]:
     """
     Analyse déterministe 0-token d'un message de canal :
-    - extraction/remplacement de mentions OWUI (`open_webui.utils.channels` + repli stdlib) ;
+    - extraction/remplacement de mentions via les helpers stdlib locaux ;
     - détection directe `@Écho`, `@Echo`, `@Écho#0`, `<@M:echo_orchestrator...>`, `/slash`, `reply_to` ;
     - filtrage d'acquiescements triviaux et mentions entre humains seuls.
     """
     raw = content or ""
-    try:
-        from open_webui.utils.channels import extract_mentions, replace_mentions  # type: ignore
-
-        raw_mentions = extract_mentions(raw)
-        clean_text = replace_mentions(raw)
-    except Exception:
-        raw_mentions = _fallback_extract_mentions(raw)
-        clean_text = _fallback_replace_mentions(raw)
+    raw_mentions = _fallback_extract_mentions(raw)
+    clean_text = _fallback_replace_mentions(raw)
 
     mentions = _normalize_extracted_mentions(raw_mentions, raw)
 

@@ -4,8 +4,8 @@
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
+	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
+	import EchoConfirmDialog from '$lib/components/echo/ui/EchoConfirmDialog.svelte';
 	import {
 		getEchoVaultSchemas,
 		listEchoVaultSecrets,
@@ -617,7 +617,7 @@
 
 	{#if loading}
 		<div class="flex items-center justify-center h-48">
-			<Spinner className="w-6 h-6 text-amber-500" />
+			<EchoSpinner className="w-6 h-6 text-amber-500" />
 		</div>
 	{:else}
 		<div class="space-y-6 max-w-5xl">
@@ -1163,7 +1163,7 @@
 		</div>
 	{/if}
 
-	<ConfirmDialog
+	<EchoConfirmDialog
 		bind:show={showDeleteConfirm}
 		title={$i18n.t('echo.common.delete')}
 		message={$i18n.t('echo.vault.delete_confirm', {

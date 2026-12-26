@@ -314,14 +314,6 @@
 				>
 			{/if}
 			<div class="ml-auto flex items-center gap-3">
-				{#if $user?.role === 'admin' || $user?.permissions?.workspace?.knowledge}
-					<a
-						href="/workspace/knowledge"
-						target="_blank"
-						rel="noreferrer"
-						class="hover:text-gray-900 dark:hover:text-gray-100">{$i18n.t('Manage')}</a
-					>
-				{/if}
 				<button
 					type="button"
 					class="hover:text-gray-900 dark:hover:text-gray-100"
