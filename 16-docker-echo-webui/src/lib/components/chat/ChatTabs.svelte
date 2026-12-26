@@ -72,6 +72,7 @@
 		type PanelTab
 	} from './ChatTabs/tabs';
 	import {
+		createEchoTerminalConnection,
 		resolveTerminalConnection,
 		terminalRequest,
 		TerminalRequestError,
@@ -313,7 +314,7 @@
 			await loadChatView(owner);
 			if (version !== switchVersion) return;
 			if (!owner.state.selectedTerminalId)
-				owner.state.selectedTerminalId = $selectedTerminalId || 'echo-coding-worker';
+				owner.state.selectedTerminalId = $selectedTerminalId || null;
 			owner.state.panels = setMainChatTab(owner.state.panels, true, title);
 			owner.transient.initialized = true;
 			tabs = owner.state.panels;
@@ -393,61 +394,29 @@
 		dirtyFiles = { ...dirtyFiles };
 	};
 	$: if (mounted && viewReady) captureConnections($terminalServers, $settings, $config, $user);
-	const createEchoWindowsTerminalConnection = (): TerminalConnection => ({
-		selector: 'echo-desktop',
-		baseUrl: `${ECHO_API_BASE_URL}/terminals`,
-		key: getEchoToken(),
-		system: true
-	});
-	const resolveWorkerSelectorForMode = (
-		mode: 'local' | 'ssh' | 'windows',
-		fallbackSelector: string
-	) => (mode === 'windows' ? 'echo-desktop' : mode === 'ssh' ? 'echo-client' : fallbackSelector);
+	const resolveWorkerSelectorForMode = (mode: 'local' | 'ssh' | 'windows') =>
+		mode === 'windows' ? 'echo-desktop' : mode === 'ssh' ? 'echo-client' : 'echo-coding-worker';
 	const resolveConnectionForMode = (
 		mode: 'local' | 'ssh' | 'windows',
-		fallbackConnection: TerminalConnection | null
+		_fallbackConnection?: TerminalConnection | null
 	): { terminalId: string; connection: TerminalConnection } => {
-		if (mode === 'windows') {
-			return {
-				terminalId: 'echo-desktop',
-				connection: createEchoWindowsTerminalConnection()
-			};
-		}
-		if (!fallbackConnection) {
-			throw new Error('Terminal connection unavailable');
-		}
-		const selector = resolveWorkerSelectorForMode(mode, fallbackConnection.selector);
-		if (mode === 'ssh') {
-			const hasClientServer = ($terminalServers ?? []).some((server) => server.id === selector);
-			const resolved = hasClientServer
-				? resolveTerminalConnection(
-						selector,
-						$terminalServers ?? [],
-						directTerminals,
-						localStorage.token ?? ''
-					)
-				: null;
-			return {
-				terminalId: selector,
-				connection: resolved ? { ...resolved } : { ...fallbackConnection }
-			};
-		}
+		const selector = resolveWorkerSelectorForMode(mode);
 		return {
 			terminalId: selector,
-			connection: { ...fallbackConnection }
+			connection: createEchoTerminalConnection(selector)
 		};
 	};
 	const tabConnection = (tab: PanelTab) => {
-		if (
-			tab.kind === 'terminal' &&
-			(tab.terminalMode === 'windows' || tab.terminalId === 'echo-desktop')
-		) {
-			return createEchoWindowsTerminalConnection();
+		if (tab.kind === 'terminal') {
+			const selector =
+				tab.terminalMode === 'windows' || tab.terminalId === 'echo-desktop'
+					? 'echo-desktop'
+					: tab.terminalMode === 'ssh'
+						? 'echo-client'
+						: tab.terminalId || 'echo-coding-worker';
+			return createEchoTerminalConnection(selector);
 		}
-		const selector =
-			tab.kind === 'terminal' && tab.terminalMode === 'ssh'
-				? resolveWorkerSelectorForMode('ssh', tab.terminalId ?? '')
-				: tab.terminalId;
+		const selector = tab.terminalId;
 		return selector && terminalAccessible(selector)
 			? resolveTerminalConnection(
 					selector,
@@ -822,7 +791,7 @@
 					: req.payload?.mode === 'ssh'
 						? 'ssh'
 						: 'local';
-			if (mode === 'windows' || selectedConnection) {
+			{
 				const targetSessionId = req.payload?.sessionId;
 				const existing = targetSessionId
 					? tabs.tabs.find((t) => t.kind === 'terminal' && t.sessionId === targetSessionId)
@@ -1172,11 +1141,8 @@
 			opts && typeof opts === 'object' && 'mode' in opts ? opts : { mode: 'local' as const };
 		const mode: 'local' | 'ssh' | 'windows' =
 			cleanOpts.mode === 'windows' ? 'windows' : cleanOpts.mode === 'ssh' ? 'ssh' : 'local';
-		if (mode === 'windows') {
-			if (terminalNeedsSavedChat || !cleanOpts.accountId) return;
-		} else {
-			if (!terminalEnabled || !selectedConnection) return;
-		}
+		if (terminalNeedsSavedChat) return;
+		if (mode === 'windows' && !cleanOpts.accountId) return;
 		const { terminalId, connection } = resolveConnectionForMode(mode, selectedConnection);
 		let terminalNumber = 1;
 		while (
@@ -1530,14 +1496,8 @@
 				($user?.role === 'admin' || ($user?.permissions?.features?.direct_tool_servers ?? true))))
 	);
 	$: terminalNeedsSavedChat = !isSavedChatId(chatId);
-	$: terminalMenuVisible = !!(
-		($config?.features?.enable_tool_servers &&
-			selectedSystemTerminal &&
-			chatContextAvailable(selectedSystemTerminal)) ||
-		terminalEnabled ||
-		$echoDesktopDevices.length > 0
-	);
-	$: terminalMenuClickable = !!(terminalEnabled && selectedConnection && !terminalNeedsSavedChat);
+	$: terminalMenuVisible = true;
+	$: terminalMenuClickable = !terminalNeedsSavedChat;
 	$: if (!hasMessages) showOverview.set(false);
 	$: showCommentsTab = !!(
 		$config?.features?.enable_comments &&
@@ -2162,8 +2122,12 @@
 		{#each (viewReady ? tabs.tabs : []).filter((tab) => tab.kind !== 'chat') as tab (`${viewEntry?.instanceId}:${tab.id}`)}
 			{@const owner = viewEntry!}
 			{@const connection =
-				mounted && $config && $user && $settings && $terminalServers !== null
-					? tabConnection(tab)
+				mounted && $config && $user && $settings
+					? tab.kind === 'terminal'
+						? tabConnection(tab)
+						: $terminalServers !== null
+							? tabConnection(tab)
+							: null
 					: null}
 			{@const failure = sessionFailures[tab.id]}
 			<div
@@ -2213,6 +2177,7 @@
 						chatId={owner.chatId ?? chatId ?? ''}
 						sideChatId={tab.sideChatId ?? ''}
 						tabId={tab.id}
+						parentModelId={modelId ?? ''}
 						on:created={handleSideChatCreated}
 						on:titleChange={handleSideChatTitleChange}
 						on:closed={handleSideChatClosed}

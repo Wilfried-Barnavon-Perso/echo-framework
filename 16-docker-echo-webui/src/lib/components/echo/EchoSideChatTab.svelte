@@ -5,11 +5,15 @@
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
-	import Markdown from '$lib/components/chat/Messages/Markdown.svelte';
+	import Modal from '$lib/components/common/Modal.svelte';
+	import Messages from '$lib/components/chat/Messages.svelte';
+	import XMark from '$lib/components/icons/XMark.svelte';
+	import { user } from '$lib/stores';
 	import { isSavedChatId } from '$lib/utils/chatId';
 	import { getEchoToken } from '$lib/apis/echo';
 	import { echoActiveModel, getEchoModelBadge } from '$lib/stores/echo';
 	import {
+		buildSideChatHistory,
 		buildVerbatimMergeContent,
 		createSideChat,
 		deleteSideChat,
@@ -17,15 +21,14 @@
 		mergeSideChat,
 		streamSideChatTurn,
 		summarizeSideChat,
-		type SideChatMessage,
-		type SideChatSseEvent
+		type SideChatSseEvent,
+		type UiSideChatMessage
 	} from '$lib/apis/echo/side_chat';
 
 	export let chatId: string = '';
 	export let sideChatId: string = '';
 	export let tabId: string = '';
-
-	type UiSideChatMessage = SideChatMessage & { streaming?: boolean };
+	export let parentModelId: string = '';
 
 	const i18n: Writable<i18nType> = getContext('i18n');
 
@@ -51,17 +54,45 @@
 	let selectedIndices: number[] = [];
 
 	let inputText = '';
+	let textareaEl: HTMLTextAreaElement | null = null;
 	let abortController: AbortController | null = null;
 	let feedContainer: HTMLDivElement | null = null;
+	let autoScroll = true;
+	let clientSeq = 0;
 	let messages: UiSideChatMessage[] = [];
+
+	const nextClientId = (sid: string) => `sc-${sid || 'tmp'}-${++clientSeq}`;
 
 	$: effectiveModel =
 		messages.length === 0 && !streaming && $echoActiveModel ? $echoActiveModel : activeModel;
 	$: activeModelBadge = getEchoModelBadge(effectiveModel);
+	$: activeModelLabel = activeModelBadge
+		? activeModelBadge.labelKey
+			? $i18n.t(activeModelBadge.labelKey)
+			: activeModelBadge.label
+		: '';
+	$: containerId = `echo-side-chat-${tabId || activeSideId || 'feed'}`;
+	$: sideHistory = buildSideChatHistory(messages, {
+		sideId: activeSideId,
+		parentModelId,
+		modelLabel: activeModelLabel
+	});
 
-	const scrollToBottom = async () => {
+	const resizeInput = () => {
+		if (!textareaEl) return;
+		textareaEl.style.height = 'auto';
+		textareaEl.style.height = `${Math.min(textareaEl.scrollHeight, 192)}px`;
+	};
+
+	const handleFeedScroll = () => {
+		if (!feedContainer) return;
+		autoScroll =
+			feedContainer.scrollHeight - feedContainer.scrollTop - feedContainer.clientHeight <= 48;
+	};
+
+	const scrollToBottom = async (force = false) => {
 		await tick();
-		if (feedContainer) {
+		if (feedContainer && (force || autoScroll)) {
 			feedContainer.scrollTop = feedContainer.scrollHeight;
 		}
 	};
@@ -94,8 +125,13 @@
 					activeSideId = detail.meta.side_id;
 					activeModel = detail.meta.active_model ?? '';
 					title = detail.meta.title ?? '';
-					messages = (detail.messages ?? []).map((m) => ({ ...m, streaming: false }));
-					await scrollToBottom();
+					messages = (detail.messages ?? []).map((m) => ({
+						...m,
+						client_id: nextClientId(detail.meta.side_id),
+						streaming: false
+					}));
+					autoScroll = true;
+					await scrollToBottom(true);
 				} catch (err) {
 					const msg = err instanceof Error ? err.message : String(err);
 					if (/404|not found|introuvable/i.test(msg)) {
@@ -239,29 +275,49 @@
 		if (!token) return;
 
 		inputText = '';
-		const maxStep = messages.reduce((acc, m) => Math.max(acc, m.step_index), 0);
-		const userStep = maxStep + 1;
-		const assistantStep = maxStep + 2;
+		if (textareaEl) {
+			textareaEl.style.height = 'auto';
+		}
+		const nextStep =
+			messages.length === 0
+				? 0
+				: messages.reduce((acc, m) => Math.max(acc, m.step_index), -1) + 1;
+		const userStep = nextStep;
+		const assistantStep = nextStep + 1;
+		const nowSec = Math.floor(Date.now() / 1000);
 
 		const userMsg: UiSideChatMessage = {
+			client_id: nextClientId(activeSideId),
 			step_index: userStep,
 			role: 'user',
-			text: trimmed
+			text: trimmed,
+			updated_at: nowSec
 		};
 		const assistantMsg: UiSideChatMessage = {
+			client_id: nextClientId(activeSideId),
 			step_index: assistantStep,
 			role: 'assistant',
 			text: '',
 			thinking: '',
 			tools: [],
+			updated_at: nowSec,
 			streaming: true
 		};
 
 		messages = [...messages, userMsg, assistantMsg];
 		streaming = true;
+		autoScroll = true;
 		const controller = new AbortController();
 		abortController = controller;
-		await scrollToBottom();
+		await scrollToBottom(true);
+
+		let thinkingStartedAt: number | null = null;
+		const flushThinkingDuration = (): number | undefined => {
+			if (thinkingStartedAt === null) return undefined;
+			const duration = Math.max(1, Math.round((Date.now() - thinkingStartedAt) / 1000));
+			thinkingStartedAt = null;
+			return duration;
+		};
 
 		const updateAssistant = (updater: (msg: UiSideChatMessage) => UiSideChatMessage) => {
 			messages = messages.map((m, idx) => (idx === messages.length - 1 ? updater(m) : m));
@@ -281,23 +337,34 @@
 							dispatch('titleChange', { tabId, title: evt.title });
 						}
 					} else if (evt.type === 'thinking') {
+						if (thinkingStartedAt === null) {
+							thinkingStartedAt = Date.now();
+						}
 						updateAssistant((m) => ({
 							...m,
 							thinking: `${m.thinking ?? ''}${evt.delta}`
 						}));
-						void scrollToBottom();
+						void scrollToBottom(false);
 					} else if (evt.type === 'delta') {
+						const duration = flushThinkingDuration();
 						updateAssistant((m) => ({
 							...m,
-							text: `${m.text}${evt.delta}`
+							text: `${m.text}${evt.delta}`,
+							...(duration !== undefined && m.thinking_duration === undefined
+								? { thinking_duration: duration }
+								: {})
 						}));
-						void scrollToBottom();
+						void scrollToBottom(false);
 					} else if (evt.type === 'tool_start') {
+						const duration = flushThinkingDuration();
 						updateAssistant((m) => ({
 							...m,
-							tools: [...(m.tools ?? []), { name: evt.name, args: evt.args, status: 'running' }]
+							tools: [...(m.tools ?? []), { name: evt.name, args: evt.args, status: 'running' }],
+							...(duration !== undefined && m.thinking_duration === undefined
+								? { thinking_duration: duration }
+								: {})
 						}));
-						void scrollToBottom();
+						void scrollToBottom(false);
 					} else if (evt.type === 'tool_done') {
 						updateAssistant((m) => {
 							const tools = [...(m.tools ?? [])];
@@ -313,27 +380,52 @@
 					} else if (evt.type === 'model_switch') {
 						if (evt.model) activeModel = evt.model;
 					} else if (evt.type === 'done') {
+						const duration = flushThinkingDuration();
 						if (evt.active_model) activeModel = evt.active_model;
 						updateAssistant((m) => ({
 							...m,
 							step_index: evt.step_index ?? m.step_index,
-							streaming: false
+							streaming: false,
+							...(duration !== undefined && m.thinking_duration === undefined
+								? { thinking_duration: duration }
+								: {})
 						}));
 					} else if (evt.type === 'error') {
-						toast.error(evt.error || $i18n.t('echo.side_chat.request_error'));
-						updateAssistant((m) => ({ ...m, streaming: false }));
+						const duration = flushThinkingDuration();
+						const errMsg = evt.error || $i18n.t('echo.side_chat.request_error');
+						toast.error(errMsg);
+						updateAssistant((m) => ({
+							...m,
+							...(duration !== undefined && m.thinking_duration === undefined
+								? { thinking_duration: duration }
+								: {}),
+							error: errMsg,
+							streaming: false
+						}));
 					}
 				},
 				controller.signal
 			);
 		} catch (err) {
 			if (!(err instanceof DOMException && err.name === 'AbortError')) {
-				toast.error(
-					err instanceof Error ? err.message : $i18n.t('echo.side_chat.request_error')
-				);
+				const errMsg =
+					err instanceof Error ? err.message : $i18n.t('echo.side_chat.request_error');
+				toast.error(errMsg);
+				updateAssistant((m) => ({
+					...m,
+					error: errMsg,
+					streaming: false
+				}));
 			}
 		} finally {
-			updateAssistant((m) => ({ ...m, streaming: false }));
+			const duration = flushThinkingDuration();
+			updateAssistant((m) => ({
+				...m,
+				streaming: false,
+				...(duration !== undefined && m.thinking_duration === undefined
+					? { thinking_duration: duration }
+					: {})
+			}));
 			streaming = false;
 			if (abortController === controller) {
 				abortController = null;
@@ -389,30 +481,147 @@
 			</div>
 		</div>
 
-		<!-- Merge Drawer -->
-		{#if showMergePanel}
-			<div class="border-b border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-850 p-3 space-y-2.5">
-				<div class="flex items-center justify-between gap-2">
-					<div class="text-xs font-semibold text-gray-800 dark:text-gray-200">
-						{$i18n.t('echo.side_chat.merge_title')}
-					</div>
-					<span class="rounded-full border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-2 py-0.5 text-[11px] text-gray-600 dark:text-gray-300">
-						{mergeMode === 'summary'
-							? $i18n.t('echo.side_chat.merge_mode_summary')
-							: $i18n.t('echo.side_chat.merge_mode_verbatim')}
-					</span>
+		<!-- Message Feed -->
+		<div
+			id={containerId}
+			bind:this={feedContainer}
+			on:scroll={handleFeedScroll}
+			class="flex-1 min-h-0 overflow-y-auto scrollbar-hover"
+		>
+			{#if loading}
+				<div class="flex h-full items-center justify-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+					<Spinner className="size-4" />
+					<span>{$i18n.t('echo.side_chat.loading')}</span>
 				</div>
-				<p class="text-[11px] text-gray-500 dark:text-gray-400">
+			{:else if messages.length === 0}
+				<div class="flex h-full items-center justify-center text-center text-xs text-gray-500 dark:text-gray-400 px-4">
+					{$i18n.t('echo.side_chat.empty_state')}
+				</div>
+			{:else}
+				<Messages
+					className="flex w-full pt-1 pb-0 [&_.pb-18]:!pb-4"
+					chatId=""
+					user={$user}
+					prompt=""
+					readOnly={true}
+					allowDelete={false}
+					selectedModels={parentModelId ? [parentModelId] : []}
+					atSelectedModel={null}
+					history={sideHistory}
+					{autoScroll}
+					messagesContainerId={containerId}
+					sendMessage={() => {}}
+					continueResponse={() => {}}
+					regenerateResponse={() => {}}
+					mergeResponses={() => {}}
+					chatActionHandler={() => {}}
+				/>
+			{/if}
+		</div>
+
+		<!-- Input Bar -->
+		<div class="px-3 pb-3 pt-2 bg-white dark:bg-gray-900">
+			<div class="flex items-end gap-2 rounded-3xl border border-gray-100/50 dark:border-gray-850/50 hover:border-gray-200 focus-within:border-gray-200 hover:dark:border-gray-800 focus-within:dark:border-gray-800 shadow-lg bg-white/5 dark:bg-gray-500/5 backdrop-blur-sm transition px-1.5 py-1.5">
+				<textarea
+					bind:this={textareaEl}
+					bind:value={inputText}
+					on:input={resizeInput}
+					on:keydown={handleKeydown}
+					rows="1"
+					placeholder={$i18n.t('echo.side_chat.placeholder')}
+					disabled={loading || !activeSideId}
+					class="flex-1 max-h-48 overflow-y-auto bg-transparent px-2.5 py-1.5 text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-500 outline-hidden resize-none disabled:opacity-50 scrollbar-hidden"
+				></textarea>
+				{#if streaming}
+					<button
+						type="button"
+						aria-label={$i18n.t('echo.side_chat.stop')}
+						class="shrink-0 bg-white hover:bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-white dark:hover:bg-gray-800 transition rounded-full p-[0.3125rem]"
+						on:click={() => abortController?.abort()}
+					>
+						<svg
+							xmlns="http://www.w3.org/2000/svg"
+							viewBox="0 0 24 24"
+							fill="currentColor"
+							class="size-5"
+						>
+							<path
+								fill-rule="evenodd"
+								d="M2.25 12c0-5.385 4.365-9.75 9.75-9.75s9.75 4.365 9.75 9.75-4.365 9.75-9.75 9.75S2.25 17.385 2.25 12zm6-2.438c0-.724.588-1.312 1.313-1.312h4.874c.725 0 1.313.588 1.313 1.313v4.874c0 .725-.588 1.313-1.313 1.313H9.564a1.312 1.312 0 01-1.313-1.313V9.564z"
+								clip-rule="evenodd"
+							/>
+						</svg>
+					</button>
+				{:else}
+					<button
+						type="button"
+						aria-label={$i18n.t('echo.side_chat.send')}
+						class="shrink-0 {!loading && activeSideId && inputText.trim()
+							? 'bg-black text-white hover:bg-gray-900 dark:bg-white dark:text-black dark:hover:bg-gray-100'
+							: 'text-white bg-gray-200 dark:text-gray-900 dark:bg-gray-700'} transition rounded-full p-[0.3125rem] disabled:cursor-not-allowed"
+						disabled={loading || !activeSideId || !inputText.trim()}
+						on:click={handleSend}
+					>
+						<svg
+							xmlns="http://www.w3.org/2000/svg"
+							viewBox="0 0 16 16"
+							fill="currentColor"
+							class="size-5"
+						>
+							<path
+								fill-rule="evenodd"
+								d="M8 14a.75.75 0 0 1-.75-.75V4.56L4.03 7.78a.75.75 0 0 1-1.06-1.06l4.5-4.5a.75.75 0 0 1 1.06 0l4.5 4.5a.75.75 0 0 1-1.06 1.06L8.75 4.56v8.69A.75.75 0 0 1 8 14Z"
+								clip-rule="evenodd"
+							/>
+						</svg>
+					</button>
+				{/if}
+			</div>
+		</div>
+
+		<!-- Merge Modal -->
+		<Modal
+			bind:show={showMergePanel}
+			size="md"
+			ariaLabel={$i18n.t('echo.side_chat.merge_title')}
+			onRequestClose={() => {
+				if (!merging) showMergePanel = false;
+			}}
+		>
+			<div class="p-4 sm:p-5 space-y-3 text-gray-900 dark:text-gray-100">
+				<div class="flex items-center justify-between gap-2">
+					<div class="flex min-w-0 items-center gap-2">
+						<h3 class="truncate text-sm font-semibold">
+							{$i18n.t('echo.side_chat.merge_title')}
+						</h3>
+						<span class="shrink-0 rounded-full border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-850 px-2 py-0.5 text-[11px] text-gray-600 dark:text-gray-300">
+							{mergeMode === 'summary'
+								? $i18n.t('echo.side_chat.merge_mode_summary')
+								: $i18n.t('echo.side_chat.merge_mode_verbatim')}
+						</span>
+					</div>
+					<button
+						type="button"
+						aria-label={$i18n.t('echo.side_chat.close')}
+						disabled={merging}
+						class="rounded-full p-1 text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100 disabled:opacity-40 transition"
+						on:click={() => (showMergePanel = false)}
+					>
+						<XMark className="size-4" />
+					</button>
+				</div>
+
+				<p class="text-xs text-gray-500 dark:text-gray-400">
 					{$i18n.t('echo.side_chat.merge_hint')}
 				</p>
 
-				<div class="space-y-1">
-					<div class="text-[11px] font-medium text-gray-600 dark:text-gray-300">
+				<div class="space-y-1.5">
+					<div class="text-xs font-medium text-gray-600 dark:text-gray-300">
 						{$i18n.t('echo.side_chat.merge_select_messages')}
 					</div>
-					<div class="max-h-28 overflow-y-auto rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 divide-y divide-gray-100 dark:divide-gray-800">
-						{#each messages.filter((m) => m.text.trim().length > 0) as msg (msg.step_index)}
-							<label class="flex cursor-pointer items-center gap-2 px-2.5 py-1.5 text-xs hover:bg-gray-50 dark:hover:bg-gray-800/60">
+					<div class="max-h-36 overflow-y-auto rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/60 dark:bg-gray-850/60 divide-y divide-gray-100 dark:divide-gray-800">
+						{#each messages.filter((m) => m.text.trim().length > 0) as msg (msg.client_id ?? msg.step_index)}
+							<label class="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs hover:bg-gray-100/80 dark:hover:bg-gray-800/60">
 								<input
 									type="checkbox"
 									checked={selectedIndices.includes(msg.step_index)}
@@ -435,15 +644,15 @@
 				<textarea
 					bind:value={mergeDraft}
 					on:input={() => (mergeEdited = true)}
-					rows="4"
+					rows="5"
 					placeholder={$i18n.t('echo.side_chat.merge_placeholder')}
-					class="w-full resize-y rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-2 text-xs text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-gray-400"
-				/>
+					class="w-full resize-y rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-2.5 text-xs text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-gray-400"
+				></textarea>
 
-				<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex flex-wrap items-center justify-between gap-2 pt-1">
 					<button
 						type="button"
-						class="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-2.5 py-1 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-40 transition"
+						class="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-1.5 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-40 transition"
 						disabled={summarizing || merging}
 						on:click={handleSummarizeBeforeMerge}
 					>
@@ -451,10 +660,10 @@
 							? $i18n.t('echo.side_chat.summarizing')
 							: $i18n.t('echo.side_chat.summarize_before_merge')}
 					</button>
-					<div class="flex items-center gap-1.5">
+					<div class="flex items-center gap-2">
 						<button
 							type="button"
-							class="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-2.5 py-1 text-xs text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition"
+							class="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-1.5 text-xs text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-40 transition"
 							disabled={merging}
 							on:click={() => (showMergePanel = false)}
 						>
@@ -462,7 +671,7 @@
 						</button>
 						<button
 							type="button"
-							class="rounded-lg bg-gray-900 dark:bg-white px-3 py-1 text-xs font-medium text-white dark:text-gray-900 hover:opacity-90 disabled:opacity-40 transition"
+							class="rounded-xl bg-gray-900 dark:bg-white px-3.5 py-1.5 text-xs font-medium text-white dark:text-gray-900 hover:opacity-90 disabled:opacity-40 transition"
 							disabled={merging || !mergeDraft.trim()}
 							on:click={handleConfirmMerge}
 						>
@@ -471,100 +680,6 @@
 					</div>
 				</div>
 			</div>
-		{/if}
-
-		<!-- Message Feed -->
-		<div bind:this={feedContainer} class="flex-1 overflow-y-auto px-3 py-3 space-y-3">
-			{#if loading}
-				<div class="flex h-full items-center justify-center gap-2 text-xs text-gray-500 dark:text-gray-400">
-					<Spinner className="size-4" />
-					<span>{$i18n.t('echo.side_chat.loading')}</span>
-				</div>
-			{:else if messages.length === 0}
-				<div class="flex h-full items-center justify-center text-center text-xs text-gray-500 dark:text-gray-400 px-4">
-					{$i18n.t('echo.side_chat.empty_state')}
-				</div>
-			{:else}
-				{#each messages as msg (msg.step_index)}
-					{#if msg.role === 'user'}
-						<div class="flex justify-end">
-							<div class="max-w-[85%] rounded-2xl bg-gray-100 dark:bg-gray-800 px-3.5 py-2 text-sm whitespace-pre-wrap break-words text-gray-900 dark:text-gray-100">
-								{msg.text}
-							</div>
-						</div>
-					{:else}
-						<div class="flex flex-col gap-1.5 max-w-full">
-							{#if msg.thinking}
-								<details class="rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-850 px-2.5 py-1.5 text-xs text-gray-600 dark:text-gray-400">
-									<summary class="cursor-pointer select-none font-medium">
-										{$i18n.t('echo.side_chat.thinking')}
-									</summary>
-									<div class="mt-1.5 whitespace-pre-wrap break-words font-mono text-[11px]">
-										{msg.thinking}
-									</div>
-								</details>
-							{/if}
-
-							{#if msg.tools && msg.tools.length > 0}
-								<div class="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400">
-									<span>{$i18n.t('echo.side_chat.tools_used')}</span>
-									{#each msg.tools as tool, tIdx (`${msg.step_index}-${tIdx}`)}
-										<span class="rounded border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-850 px-1.5 py-0.5 font-mono">
-											{tool.name}{tool.status ? ` (${tool.status})` : ''}
-										</span>
-									{/each}
-								</div>
-							{/if}
-
-							<div class="prose dark:prose-invert max-w-none text-sm">
-								{#if msg.text}
-									<Markdown
-										id={`side-${activeSideId}-${msg.step_index}`}
-										content={msg.text}
-										done={!msg.streaming}
-									/>
-								{:else if msg.streaming}
-									<div class="flex items-center gap-1.5 py-1 text-xs text-gray-400">
-										<Spinner className="size-3.5" />
-									</div>
-								{/if}
-							</div>
-						</div>
-					{/if}
-				{/each}
-			{/if}
-		</div>
-
-		<!-- Input Bar -->
-		<div class="border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-850 p-2.5">
-			<div class="flex items-end gap-2">
-				<textarea
-					bind:value={inputText}
-					on:keydown={handleKeydown}
-					rows="2"
-					placeholder={$i18n.t('echo.side_chat.placeholder')}
-					disabled={loading || !activeSideId}
-					class="flex-1 resize-none rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-gray-400 disabled:opacity-50"
-				/>
-				{#if streaming}
-					<button
-						type="button"
-						class="shrink-0 rounded-xl bg-red-600 px-3 py-2 text-xs font-medium text-white hover:bg-red-700 transition"
-						on:click={() => abortController?.abort()}
-					>
-						{$i18n.t('echo.side_chat.stop')}
-					</button>
-				{:else}
-					<button
-						type="button"
-						class="shrink-0 rounded-xl bg-gray-900 dark:bg-white px-3 py-2 text-xs font-medium text-white dark:text-gray-900 hover:opacity-90 disabled:opacity-40 transition"
-						disabled={loading || !activeSideId || !inputText.trim()}
-						on:click={handleSend}
-					>
-						{$i18n.t('echo.side_chat.send')}
-					</button>
-				{/if}
-			</div>
-		</div>
+		</Modal>
 	{/if}
 </div>

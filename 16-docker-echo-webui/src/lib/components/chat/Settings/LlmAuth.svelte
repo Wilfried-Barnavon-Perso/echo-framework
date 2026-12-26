@@ -29,6 +29,7 @@
 		PantheonSlotConfig
 	} from '$lib/apis/echo/models_admin';
 	import { chatId } from '$lib/stores';
+	import { copyToClipboard } from '$lib/utils';
 	import {
 		echoContextGauge,
 		echoLlmCatalog,
@@ -111,10 +112,10 @@
 	};
 
 	const copyText = async (text: string, successLabel: string) => {
-		try {
-			await navigator.clipboard.writeText(text);
+		const copied = await copyToClipboard(text);
+		if (copied) {
 			toast.success(successLabel);
-		} catch {
+		} else {
 			toast.error($i18n.t('echo.llm_auth.copy_failed'));
 		}
 	};

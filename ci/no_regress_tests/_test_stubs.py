@@ -160,8 +160,13 @@ def load_terminals_router_module(
     class _ChatsStub:
         has_chat_access = mock.AsyncMock(return_value=True)
 
+    async def _default_ws_auth(websocket, reject_code: int = 1008):
+        _ = (websocket, reject_code)
+        return None
+
     http_utils_stub = types.ModuleType("open_webui.echo.http_utils")
     http_utils_stub.get_echo_verified_user = _default_user
+    http_utils_stub.authenticate_echo_websocket_with_payload = _default_ws_auth
     if api_lang is not None:
         http_utils_stub.resolve_api_lang = lambda req=None, usr=None: api_lang
 

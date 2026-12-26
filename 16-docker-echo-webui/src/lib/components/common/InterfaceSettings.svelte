@@ -193,8 +193,18 @@
 	};
 
 	const toggleResponseAutoCopy = async () => {
-		if (externalSettings) {
+		if (externalSettings || !responseAutoCopy) {
 			saveSettings({ responseAutoCopy: responseAutoCopy });
+			return;
+		}
+
+		if (!navigator.clipboard) {
+			responseAutoCopy = false;
+			toast.error(
+				$i18n.t(
+					'Clipboard write permission denied. Please check your browser settings to grant the necessary access.'
+				)
+			);
 			return;
 		}
 

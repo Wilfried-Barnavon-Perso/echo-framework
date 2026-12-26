@@ -18,7 +18,10 @@ vi.mock('$lib/i18n', () => ({
 import {
 	parseSideChatSseBuffer,
 	buildVerbatimMergeContent,
-	type SideChatMessage
+	buildSideChatOutputItems,
+	buildSideChatHistory,
+	type SideChatMessage,
+	type UiSideChatMessage
 } from '$lib/apis/echo/side_chat';
 
 describe('parseSideChatSseBuffer', () => {
@@ -92,6 +95,238 @@ describe('buildVerbatimMergeContent', () => {
 	});
 });
 
+describe('buildSideChatOutputItems', () => {
+	it('returns empty array for an empty message without thinking or tools', () => {
+		const msg: UiSideChatMessage = {
+			step_index: 1,
+			role: 'assistant',
+			text: '',
+			streaming: true
+		};
+		expect(buildSideChatOutputItems(msg, 'm1')).toEqual([]);
+	});
+
+	it('keeps reasoning in_progress without empty message or duration while streaming alone', () => {
+		const msg: UiSideChatMessage = {
+			step_index: 1,
+			role: 'assistant',
+			text: '',
+			thinking: 'Analyse en cours',
+			thinking_duration: 4,
+			streaming: true
+		};
+		const items = buildSideChatOutputItems(msg, 'm1');
+		expect(items).toEqual([
+			{
+				type: 'reasoning',
+				id: 'm1-reasoning',
+				status: 'in_progress',
+				summary: [{ type: 'summary_text', text: 'Analyse en cours' }]
+			}
+		]);
+		expect(items[0]).not.toHaveProperty('duration');
+	});
+
+	it('closes reasoning with duration as soon as text arrives', () => {
+		const msg: UiSideChatMessage = {
+			step_index: 1,
+			role: 'assistant',
+			text: 'Réponse',
+			thinking: 'Plan',
+			thinking_duration: 3,
+			streaming: true
+		};
+		const items = buildSideChatOutputItems(msg, 'm2');
+		expect(items).toEqual([
+			{
+				type: 'reasoning',
+				id: 'm2-reasoning',
+				status: 'completed',
+				summary: [{ type: 'summary_text', text: 'Plan' }],
+				duration: 3
+			},
+			{
+				type: 'message',
+				id: 'm2-msg',
+				role: 'assistant',
+				status: 'in_progress',
+				content: [{ type: 'output_text', text: 'Réponse' }]
+			}
+		]);
+	});
+
+	it('closes reasoning with duration as soon as a tool call arrives', () => {
+		const msg: UiSideChatMessage = {
+			step_index: 1,
+			role: 'assistant',
+			text: '',
+			thinking: 'Vérification',
+			thinking_duration: 2,
+			tools: [{ name: 'search', args: { q: 'echo' }, status: 'running' }],
+			streaming: true
+		};
+		const items = buildSideChatOutputItems(msg, 'm3');
+		expect(items[0]).toMatchObject({
+			type: 'reasoning',
+			status: 'completed',
+			duration: 2
+		});
+		expect(items[1]).toEqual({
+			type: 'function_call',
+			id: 'm3-tool-0',
+			call_id: 'm3-tool-0',
+			name: 'search',
+			arguments: { q: 'echo' },
+			status: 'completed'
+		});
+		expect(items).toHaveLength(2);
+	});
+
+	it('maps tool states: running/pending/empty-streaming omit output, ok/done emit output, error/failed mark failed without output', () => {
+		const msg: UiSideChatMessage = {
+			step_index: 1,
+			role: 'assistant',
+			text: 'Terminé',
+			streaming: true,
+			tools: [
+				{ name: 't_running', status: 'running' },
+				{ name: 't_pending', status: 'pending' },
+				{ name: 't_empty', status: '' },
+				{ name: 't_ok', status: 'ok' },
+				{ name: 't_done', status: 'done' },
+				{ name: 't_error', status: 'error' },
+				{ name: 't_failed', status: 'failed' }
+			]
+		};
+		const items = buildSideChatOutputItems(msg, 'm4');
+		const calls = items.filter((i) => i.type === 'function_call');
+		const outputs = items.filter((i) => i.type === 'function_call_output');
+
+		expect(calls).toHaveLength(7);
+		expect(calls.find((c) => c.name === 't_error')?.status).toBe('failed');
+		expect(calls.find((c) => c.name === 't_failed')?.status).toBe('failed');
+		expect(calls.find((c) => c.name === 't_running')?.status).toBe('completed');
+		expect(calls.find((c) => c.name === 't_ok')?.status).toBe('completed');
+
+		expect(outputs).toEqual([
+			{
+				type: 'function_call_output',
+				id: 'm4-tool-3-out',
+				call_id: 'm4-tool-3',
+				output: [{ type: 'output_text', text: 'ok' }]
+			},
+			{
+				type: 'function_call_output',
+				id: 'm4-tool-4-out',
+				call_id: 'm4-tool-4',
+				output: [{ type: 'output_text', text: 'done' }]
+			}
+		]);
+		expect(items.at(-1)).toMatchObject({
+			type: 'message',
+			id: 'm4-msg',
+			status: 'in_progress'
+		});
+	});
+});
+
+describe('buildSideChatHistory', () => {
+	it('returns empty history for an empty message list', () => {
+		expect(buildSideChatHistory([])).toEqual({ messages: {}, currentId: null });
+	});
+
+	it('builds linear parentId/childrenIds chain and normalizes roles', () => {
+		const msgs: UiSideChatMessage[] = [
+			{ step_index: 0, role: 'user', text: 'Q1', updated_at: 100 },
+			{ step_index: 1, role: 'model', text: 'R1', updated_at: 105 },
+			{ step_index: 2, role: 'user', text: 'Q2', streaming: false },
+			{ step_index: 3, role: 'assistant', text: 'R2', streaming: true }
+		];
+		const history = buildSideChatHistory(msgs, {
+			sideId: 's1',
+			parentModelId: 'echo-parent',
+			modelLabel: 'Athena'
+		});
+
+		const id0 = 's1-s0-0';
+		const id1 = 's1-s1-1';
+		const id2 = 's1-s2-2';
+		const id3 = 's1-s3-3';
+
+		expect(history.currentId).toBe(id3);
+		expect(history.messages[id0]).toMatchObject({
+			id: id0,
+			parentId: null,
+			childrenIds: [id1],
+			role: 'user',
+			content: 'Q1',
+			timestamp: 100,
+			done: true
+		});
+		expect(history.messages[id1]).toMatchObject({
+			id: id1,
+			parentId: id0,
+			childrenIds: [id2],
+			role: 'assistant',
+			content: 'R1',
+			model: 'echo-parent',
+			modelName: 'Athena',
+			timestamp: 105,
+			done: true
+		});
+		expect(history.messages[id2]).toMatchObject({
+			id: id2,
+			parentId: id1,
+			childrenIds: [id3],
+			role: 'user',
+			timestamp: 0,
+			done: true
+		});
+		expect(history.messages[id3]).toMatchObject({
+			id: id3,
+			parentId: id2,
+			childrenIds: [],
+			role: 'assistant',
+			model: 'echo-parent',
+			modelName: 'Athena',
+			timestamp: 0,
+			done: false
+		});
+	});
+
+	it('keeps client_id invariant when server reindexes step_index', () => {
+		const before = buildSideChatHistory([
+			{ client_id: 'sc-1', step_index: 1, role: 'user', text: 'Hi', updated_at: 42 },
+			{ client_id: 'sc-2', step_index: 2, role: 'assistant', text: 'Yo', updated_at: 43 }
+		]);
+		const after = buildSideChatHistory([
+			{ client_id: 'sc-1', step_index: 0, role: 'user', text: 'Hi', updated_at: 42 },
+			{ client_id: 'sc-2', step_index: 1, role: 'assistant', text: 'Yo', updated_at: 43 }
+		]);
+
+		expect(Object.keys(before.messages)).toEqual(['sc-1', 'sc-2']);
+		expect(Object.keys(after.messages)).toEqual(['sc-1', 'sc-2']);
+		expect(after.currentId).toBe('sc-2');
+		expect(after.messages['sc-1'].childrenIds).toEqual(['sc-2']);
+		expect(after.messages['sc-2'].parentId).toBe('sc-1');
+	});
+
+	it('maps non-empty error to { content } on assistant messages and omits it when empty or absent', () => {
+		const history = buildSideChatHistory(
+			[
+				{ client_id: 'sc-err', step_index: 0, role: 'assistant', text: '', error: 'Boom' },
+				{ client_id: 'sc-empty', step_index: 1, role: 'assistant', text: 'OK', error: '' },
+				{ client_id: 'sc-none', step_index: 2, role: 'assistant', text: 'OK' }
+			],
+			{ sideId: 's1' }
+		);
+
+		expect(history.messages['sc-err'].error).toEqual({ content: 'Boom' });
+		expect(history.messages['sc-empty']).not.toHaveProperty('error');
+		expect(history.messages['sc-none']).not.toHaveProperty('error');
+	});
+});
+
 describe('Static checks on EchoSideChatTab.svelte and ChatTabs.svelte', () => {
 	const repoRoot = path.resolve(__dirname, '..', '..');
 	const sideChatTabPath = path.join(
@@ -113,18 +348,27 @@ describe('Static checks on EchoSideChatTab.svelte and ChatTabs.svelte', () => {
 		'ChatTabs.svelte'
 	);
 
-	it('EchoSideChatTab.svelte uses no native confirm()/prompt() and references echo.side_chat.merge', () => {
+	it('EchoSideChatTab.svelte mounts Messages/Modal, drops custom details, uses no native confirm()/prompt() and references echo.side_chat.merge', () => {
 		const src = fs.readFileSync(sideChatTabPath, 'utf-8');
+		expect(src).toContain("import Messages from '$lib/components/chat/Messages.svelte';");
+		expect(src).toContain("import Modal from '$lib/components/common/Modal.svelte';");
+		expect(src).toContain('<Messages');
+		expect(src).toContain('readOnly={true}');
+		expect(src).toContain('chatId=""');
+		expect(src).toContain('messagesContainerId={containerId}');
+		expect(src).toContain('<Modal');
+		expect(src).not.toMatch(/<details\b/);
 		expect(src).not.toMatch(/\b(?:window\.)?(?:confirm|prompt)\s*\(/);
 		expect(src).toContain('echo.side_chat.merge');
 		expect(src).toContain('getEchoModelBadge');
 		expect(src).toContain('echoActiveModel');
 	});
 
-	it('ChatTabs.svelte wires echo-side-chat without dismissing auto-tabs on close', () => {
+	it('ChatTabs.svelte wires echo-side-chat with parentModelId without dismissing auto-tabs on close', () => {
 		const src = fs.readFileSync(chatTabsPath, 'utf-8');
 		expect(src).toContain('echo-side-chat');
 		expect(src).toContain('EchoSideChatTab');
+		expect(src).toContain('parentModelId');
 		expect(src).toContain('deleteSideChat');
 		expect(src).toContain('skippedSideChatDeleteIds');
 		expect(src).not.toMatch(/if\s*\(\s*tab\.kind\?\.\s*startsWith\('echo-'\)\s*\)\s*\{/);

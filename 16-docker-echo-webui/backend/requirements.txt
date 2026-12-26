@@ -105,7 +105,7 @@ boto3==1.42.62
 # mariadb==1.1.14 should be added if you want to support MariaDB
 # valkey-glide-sync==2.5.2 # optional: install manually if VECTOR_DB=valkey
 
-qdrant-client==1.18.0
+qdrant-client==1.20.0
 
 av==14.0.1 # Caution: Set due to FATAL FIPS SELFTEST FAILURE, see discussion https://github.com/open-webui/open-webui/discussions/15720
 

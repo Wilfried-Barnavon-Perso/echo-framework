@@ -24,6 +24,7 @@ import sys
 import tarfile
 import tempfile
 import tokenize
+import tomllib
 import types
 import unittest
 from unittest import mock
@@ -663,6 +664,119 @@ class TestAdminManagerHardening(unittest.TestCase):
             )
             self.assertNotEqual(res_missing_runsc.returncode, 0, res_missing_runsc.stdout + res_missing_runsc.stderr)
 
+    def test_sandbox_resolv_conf_ssot_sync_and_update(self) -> None:
+        globals_path = REPO_ROOT / "00-echo-scripts" / "echo-globals.sh"
+        install_stack_path = REPO_ROOT / "00-echo-scripts" / "install-stack.sh"
+        sync_path = REPO_ROOT / "00-echo-scripts" / "echo-sync.sh"
+        update_path = REPO_ROOT / "00-echo-scripts" / "echo-update.sh"
+
+        globals_raw = globals_path.read_text(encoding="utf-8")
+        install_stack_raw = install_stack_path.read_text(encoding="utf-8")
+        sync_raw = sync_path.read_text(encoding="utf-8")
+        update_raw = update_path.read_text(encoding="utf-8")
+
+        def _active_lines(text: str) -> str:
+            return "\n".join(
+                line for line in text.splitlines() if not line.lstrip().startswith("#")
+            )
+
+        globals_active = _active_lines(globals_raw)
+        install_stack_active = _active_lines(install_stack_raw)
+        sync_active = _active_lines(sync_raw)
+        update_active = _active_lines(update_raw)
+
+        # SSOT statique : définition unique dans echo-globals.sh + self-healing répertoire
+        self.assertIn("ensure_sandbox_resolv_conf()", globals_active)
+        self.assertIn('[ -d "$target" ]', globals_active)
+        self.assertNotIn("ensure_sandbox_resolv_conf()", install_stack_active)
+        self.assertIn("ensure_sandbox_resolv_conf", install_stack_active)
+
+        # Exclusion lors de la synchro 01-config (rsync + fallback find)
+        self.assertIn('--exclude="/$exclude_name"', sync_active)
+        self.assertIn('! -name "$exclude_name"', sync_active)
+        self.assertIn('sync_resource "$dir" "$ECHO_CONFIG" "sandbox-resolv.conf"', sync_active)
+
+        # Rechargement des globals + appel + gestion d'erreur explicite dans echo-update.sh
+        self.assertIn('source "$GLOBALS_FILE"', update_active)
+        self.assertIn("ensure_sandbox_resolv_conf", update_active)
+        self.assertNotIn("docker restart >/dev/null 2>&1", update_active)
+        self.assertIn("exit 1", update_active)
+        self.assertIn("FAILED_RELOAD", update_active)
+
+        # Validation comportementale Bash
+        bash_candidates = [Path(r"C:\Program Files\Git\bin\bash.exe")]
+        which_bash = shutil.which("bash")
+        if which_bash:
+            bash_candidates.append(Path(which_bash))
+        bash_exe = next((str(p) for p in bash_candidates if p.is_file()), None)
+        if not bash_exe:
+            self.skipTest("Bash executable unavailable for shell behavioral checks.")
+
+        def _extract_fn(source: str, name: str) -> str:
+            match = re.search(rf"^{re.escape(name)}\(\)\s*\{{.*?^\}}", source, re.MULTILINE | re.DOTALL)
+            self.assertIsNotNone(match, f"Missing shell function: {name}")
+            return match.group(0)
+
+        def _run_bash(snippet: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [bash_exe, "-c", snippet],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                check=False,
+            )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            resolv_target = tmp_path / "sandbox-resolv.conf"
+            resolv_target.mkdir()
+            self.assertTrue(resolv_target.is_dir())
+
+            posix_globals = globals_path.as_posix()
+            posix_tmp = tmp_path.as_posix()
+            res_heal = _run_bash(
+                f'set -e\nsource "{posix_globals}"\n'
+                f'ECHO_CONFIG="{posix_tmp}"\n'
+                "ensure_sandbox_resolv_conf\n"
+            )
+            self.assertEqual(res_heal.returncode, 0, res_heal.stdout + res_heal.stderr)
+            self.assertTrue(resolv_target.is_file(), "sandbox-resolv.conf must be healed into a regular file")
+            self.assertFalse(resolv_target.is_symlink())
+            content = resolv_target.read_text(encoding="utf-8")
+            self.assertTrue(content.strip())
+            self.assertIn("options edns0 ndots:0", content)
+            self.assertNotIn("nameserver 127.", content)
+            self.assertNotIn("nameserver ::1", content)
+
+        fn_sync = _extract_fn(sync_raw, "sync_resource")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            src_dir = tmp_path / "src"
+            dest_dir = tmp_path / "dest"
+            src_dir.mkdir()
+            dest_dir.mkdir()
+            (src_dir / "keep.txt").write_text("from-src\n", encoding="utf-8")
+            (dest_dir / "sandbox-resolv.conf").write_text("nameserver 1.1.1.1\n", encoding="utf-8")
+            (dest_dir / "stale.txt").write_text("old\n", encoding="utf-8")
+
+            posix_src = src_dir.as_posix()
+            posix_dest = dest_dir.as_posix()
+            res_sync = _run_bash(
+                f'set -e\n_HEALED_PATHS=""\n{fn_sync}\n'
+                f'sync_resource "{posix_src}" "{posix_dest}" "sandbox-resolv.conf"\n'
+            )
+            self.assertEqual(res_sync.returncode, 0, res_sync.stdout + res_sync.stderr)
+            self.assertTrue((dest_dir / "sandbox-resolv.conf").is_file())
+            self.assertEqual(
+                (dest_dir / "sandbox-resolv.conf").read_text(encoding="utf-8"),
+                "nameserver 1.1.1.1\n",
+            )
+            self.assertTrue((dest_dir / "keep.txt").is_file())
+            self.assertEqual((dest_dir / "keep.txt").read_text(encoding="utf-8"), "from-src\n")
+            self.assertFalse((dest_dir / "stale.txt").exists())
+
 
 class TestDockerSocketProxyL7Policy(unittest.IsolatedAsyncioTestCase):
     @classmethod
@@ -870,7 +984,7 @@ BUNKERWEB_STACK_PATH = REPO_ROOT / "01-config" / "bunkerweb-stack.yml"
 
 
 class TestCryptoHardening(unittest.TestCase):
-    """Verifie le durcissement BunkerWeb (>= 1.6.19) / TLS 1.3 PQC et SSH RSA-3072."""
+    """Verifie le durcissement BunkerWeb (>= 1.6.20) / TLS 1.3 PQC et SSH RSA-3072."""
 
     def test_bunkerweb_stack_images_and_tls_pqc(self):
         with open(BUNKERWEB_STACK_PATH, "r", encoding="utf-8") as f:
@@ -887,7 +1001,7 @@ class TestCryptoHardening(unittest.TestCase):
             self.assertIsNotNone(m_tag, f"{svc_name} doit epingler un tag semver explicite (reçu: {image})")
             tag = m_tag.group(1)
             ver_tuple = tuple(int(p) for p in tag.split("."))
-            self.assertGreaterEqual(ver_tuple, (1, 6, 19), f"{svc_name} doit utiliser BunkerWeb >= 1.6.19 (reçu: {tag})")
+            self.assertGreaterEqual(ver_tuple, (1, 6, 20), f"{svc_name} doit utiliser BunkerWeb >= 1.6.20 (reçu: {tag})")
             seen_tags.add(tag)
             env = svc["environment"]
             self.assertEqual(env.get("SSL_PROTOCOLS"), "TLSv1.3")
@@ -966,6 +1080,47 @@ class TestCryptoHardening(unittest.TestCase):
         args, kwargs = keygen_calls[0]
         self.assertEqual(args, ("ssh-rsa",))
         self.assertEqual(kwargs.get("key_size"), 3072)
+
+    def test_qdrant_server_and_client_alignment(self):
+        """Verifie l'alignement Qdrant serveur (>= v1.20.4) et client (majeur egal, |Δ mineur| <= 1)."""
+        stack_path = REPO_ROOT / "01-config" / "stack-echo.yml"
+        with open(stack_path, "r", encoding="utf-8") as f:
+            stack = yaml.safe_load(f)
+
+        qdrant_image = stack["services"]["echo-qdrant"]["image"]
+        m_srv = re.fullmatch(r"qdrant/qdrant:v(\d+)\.(\d+)\.(\d+)", qdrant_image)
+        self.assertIsNotNone(m_srv, f"Image echo-qdrant invalide ou non epinglee: {qdrant_image}")
+        srv_ver = tuple(int(p) for p in m_srv.groups())
+        self.assertGreaterEqual(srv_ver, (1, 20, 4), f"echo-qdrant doit utiliser >= v1.20.4 (reçu: {qdrant_image})")
+
+        req_path = REPO_ROOT / "16-docker-echo-webui" / "backend" / "requirements.txt"
+        req_matches = re.findall(
+            r"(?m)^qdrant-client==(\d+\.\d+\.\d+)\s*$",
+            req_path.read_text(encoding="utf-8"),
+        )
+        self.assertEqual(len(req_matches), 1, f"Attendu 1 epingle qdrant-client dans requirements.txt (reçu: {req_matches})")
+        req_ver = req_matches[0]
+
+        toml_path = REPO_ROOT / "16-docker-echo-webui" / "pyproject.toml"
+        pyproject = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+        all_deps = pyproject["project"]["optional-dependencies"]["all"]
+        toml_matches = [
+            m.group(1)
+            for dep in all_deps
+            if (m := re.fullmatch(r"qdrant-client==(\d+\.\d+\.\d+)", str(dep).strip()))
+        ]
+        self.assertEqual(len(toml_matches), 1, f"Attendu 1 epingle qdrant-client dans pyproject.toml (reçu: {toml_matches})")
+        toml_ver = toml_matches[0]
+
+        self.assertEqual(req_ver, toml_ver, f"Versions qdrant-client divergentes: requirements={req_ver}, pyproject={toml_ver}")
+        client_major, client_minor, _ = (int(p) for p in req_ver.split("."))
+        server_major, server_minor, _ = srv_ver
+        self.assertEqual(client_major, server_major, f"Majeur incompatible: client={req_ver}, serveur={qdrant_image}")
+        self.assertLessEqual(
+            abs(client_minor - server_minor),
+            1,
+            f"Mineur incompatible (|Δ| > 1): client={req_ver}, serveur={qdrant_image}",
+        )
 
 
 if __name__ == "__main__":

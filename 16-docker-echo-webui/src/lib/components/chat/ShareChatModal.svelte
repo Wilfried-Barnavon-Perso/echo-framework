@@ -216,7 +216,7 @@
 						on:click={async () => {
 							const isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
 
-							if (isSafari) {
+							if (isSafari && navigator.clipboard && typeof ClipboardItem !== 'undefined') {
 								console.log('isSafari');
 
 								const getUrlPromise = async () => {
@@ -239,7 +239,7 @@
 										return false;
 									});
 							} else {
-								copyToClipboard(await shareLocalChat());
+								await copyToClipboard(await shareLocalChat());
 							}
 
 							toast.success($i18n.t('Copied shared chat URL to clipboard!'));

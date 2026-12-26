@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import logging
+import os
+import tempfile
+from pathlib import Path
 
+import aiosqlite
 import black
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from open_webui.config import DATA_DIR, ENABLE_ADMIN_EXPORT
@@ -11,6 +15,7 @@ from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.code_interpreter import execute_code_jupyter
 from open_webui.utils.misc import get_gravatar_url
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 from starlette.responses import FileResponse
 
 log = logging.getLogger(__name__)
@@ -78,13 +83,29 @@ async def download_db(user=Depends(get_admin_user)):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
 
     # Lazy import avoids circular dependency at module load time
-    from open_webui.internal.db import engine
+    from open_webui.internal.db import async_engine
 
-    if engine.name != 'sqlite':
+    if async_engine.name != 'sqlite':
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.DB_NOT_SQLITE)
 
+    fd, raw_backup_path = tempfile.mkstemp(prefix='webui-backup-', suffix='.db')
+    os.close(fd)
+    backup_path = Path(raw_backup_path)
+    try:
+        async with aiosqlite.connect(backup_path) as backup_conn:
+            async with async_engine.connect() as conn:
+                raw_conn = await conn.get_raw_connection()
+                await raw_conn.driver_connection.backup(backup_conn)
+    except BaseException as exc:
+        backup_path.unlink(missing_ok=True)
+        if not isinstance(exc, Exception):
+            raise
+        log.exception('Failed to create SQLite database backup')
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, detail=ERROR_MESSAGES.DEFAULT(exc))
+
     return FileResponse(
-        str(engine.url.database),
+        backup_path,
         media_type='application/octet-stream',
         filename='webui.db',
+        background=BackgroundTask(backup_path.unlink, missing_ok=True),
     )

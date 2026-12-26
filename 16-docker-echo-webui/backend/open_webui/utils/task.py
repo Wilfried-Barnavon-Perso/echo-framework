@@ -315,10 +315,9 @@ async def rag_template(template: str, context: str, query: str):
 
 async def title_generation_template(template: str, messages: list[dict], user: Optional[Any] = None) -> str:
     prompt = get_last_user_message(messages)
+    template = await prompt_template(template, user)
     template = replace_prompt_variable(template, prompt)
     template = replace_messages_variable(template, messages)
-
-    template = await prompt_template(template, user)
 
     return template
 
@@ -349,10 +348,9 @@ async def follow_up_generation_template(
     messages = normalized
 
     prompt = get_last_user_message(messages)
+    template = await prompt_template(template, user)
     template = replace_prompt_variable(template, prompt)
     template = replace_messages_variable(template, messages)
-
-    template = await prompt_template(template, user)
     return template
 
 
@@ -378,25 +376,23 @@ def parse_follow_ups(content: str, max_count: int = 5) -> list[str]:
 
 async def tags_generation_template(template: str, messages: list[dict], user: Optional[Any] = None) -> str:
     prompt = get_last_user_message(messages)
+    template = await prompt_template(template, user)
     template = replace_prompt_variable(template, prompt)
     template = replace_messages_variable(template, messages)
-
-    template = await prompt_template(template, user)
     return template
 
 
 async def image_prompt_generation_template(template: str, messages: list[dict], user: Optional[Any] = None) -> str:
     prompt = get_last_user_message(messages)
+    template = await prompt_template(template, user)
     template = replace_prompt_variable(template, prompt)
     template = replace_messages_variable(template, messages)
-
-    template = await prompt_template(template, user)
     return template
 
 
 async def emoji_generation_template(template: str, prompt: str, user: Optional[Any] = None) -> str:
-    template = replace_prompt_variable(template, prompt)
     template = await prompt_template(template, user)
+    template = replace_prompt_variable(template, prompt)
 
     return template
 
@@ -408,20 +404,18 @@ async def autocomplete_generation_template(
     type: Optional[str] = None,
     user: Optional[Any] = None,
 ) -> str:
+    template = await prompt_template(template, user)
     template = template.replace('{{TYPE}}', type if type else '')
     template = replace_prompt_variable(template, prompt)
     template = replace_messages_variable(template, messages)
-
-    template = await prompt_template(template, user)
     return template
 
 
 async def query_generation_template(template: str, messages: list[dict], user: Optional[Any] = None) -> str:
     prompt = get_last_user_message(messages)
+    template = await prompt_template(template, user)
     template = replace_prompt_variable(template, prompt)
     template = replace_messages_variable(template, messages)
-
-    template = await prompt_template(template, user)
     return template
 
 

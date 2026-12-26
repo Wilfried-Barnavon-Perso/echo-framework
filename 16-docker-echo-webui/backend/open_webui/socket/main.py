@@ -137,7 +137,6 @@ if WEBSOCKET_MANAGER == 'redis':
         serializer=JSONOnlyPacket,
         transports=(['websocket'] if ENABLE_WEBSOCKET_SUPPORT else ['polling']),
         allow_upgrades=ENABLE_WEBSOCKET_SUPPORT,
-        always_connect=True,
         client_manager=redis_manager,
         logger=WEBSOCKET_SERVER_LOGGING,
         ping_interval=WEBSOCKET_SERVER_PING_INTERVAL,
@@ -153,7 +152,6 @@ else:
         serializer=JSONOnlyPacket,
         transports=(['websocket'] if ENABLE_WEBSOCKET_SUPPORT else ['polling']),
         allow_upgrades=ENABLE_WEBSOCKET_SUPPORT,
-        always_connect=True,
         logger=WEBSOCKET_SERVER_LOGGING,
         ping_interval=WEBSOCKET_SERVER_PING_INTERVAL,
         ping_timeout=WEBSOCKET_SERVER_PING_TIMEOUT,
@@ -628,32 +626,46 @@ async def usage(sid, data):
         }
 
 
+async def join_user_channels(sid: str, user_id: str, role: str) -> None:
+    if not await Config.get('channels.enable'):
+        return
+    if role == 'admin' or await has_permission(user_id, 'features.channels', await Config.get('user.permissions')):
+        channels = await Channels.get_channels_by_user_id(user_id)
+        log.debug('channels=%r', channels)
+        for channel in channels:
+            await sio.enter_room(sid, f'channel:{channel.id}')
+
+
 @sio.event
 async def connect(sid, environ, auth):
     user = None
     if auth and 'token' in auth:
-        scope = (environ or {}).get('asgi.scope') or {}
-        fastapi_app = scope.get('app')
-        redis = getattr(getattr(fastapi_app, 'state', None), 'redis', None) or REDIS
-        user = await get_verified_user_by_token(auth['token'], redis)
+        try:
+            scope = (environ or {}).get('asgi.scope') or {}
+            fastapi_app = scope.get('app')
+            redis = getattr(getattr(fastapi_app, 'state', None), 'redis', None) or REDIS
+            user = await get_verified_user_by_token(auth['token'], redis)
 
-        if user:
-            socket_user = {
-                **user.model_dump(
-                    exclude=[
-                        'profile_image_url',
-                        'profile_banner_image_url',
-                        'date_of_birth',
-                        'bio',
-                        'gender',
-                    ]
-                ),
-                'last_seen_at': int(time.time()),
-            }
-            SESSION_POOL[sid] = socket_user
-            await sio.save_session(sid, {'user': socket_user, 'token': auth['token']})
-            LOCAL_AUTHENTICATED_SIDS.add(sid)
-            await sio.enter_room(sid, f'user:{user.id}')
+            if user:
+                socket_user = {
+                    **user.model_dump(
+                        exclude=[
+                            'profile_image_url',
+                            'profile_banner_image_url',
+                            'date_of_birth',
+                            'bio',
+                            'gender',
+                        ]
+                    ),
+                    'last_seen_at': int(time.time()),
+                }
+                SESSION_POOL[sid] = socket_user
+                await sio.save_session(sid, {'user': socket_user, 'token': auth['token']})
+                LOCAL_AUTHENTICATED_SIDS.add(sid)
+                await sio.enter_room(sid, f'user:{user.id}')
+                await join_user_channels(sid, user.id, user.role)
+        except Exception:
+            log.exception('Socket connect failed for %s', sid)
 
 
 @sio.on('user-join')
@@ -688,17 +700,13 @@ async def user_join(sid, data):
         'last_seen_at': int(time.time()),
     }
 
-    SESSION_POOL[sid] = {**(SESSION_POOL.get(sid) or {}), **socket_user}
+    async with SOCKET_EVENT_LOCKS.setdefault(('session', sid), asyncio.Lock()):
+        SESSION_POOL[sid] = {**(SESSION_POOL.get(sid) or {}), **socket_user}
     await sio.save_session(sid, {'user': socket_user, 'token': auth['token']})
     LOCAL_AUTHENTICATED_SIDS.add(sid)
     await sio.enter_room(sid, f'user:{user.id}')
 
-    # Join all the channels only if user has channels permission
-    if user.role == 'admin' or await has_permission(user.id, 'features.channels', await Config.get('user.permissions')):
-        channels = await Channels.get_channels_by_user_id(user.id)
-        log.debug('channels=%r', channels)
-        for channel in channels:
-            await sio.enter_room(sid, f'channel:{channel.id}')
+    await join_user_channels(sid, user.id, user.role)
 
     return {'id': user.id, 'name': user.name}
 
@@ -733,12 +741,13 @@ async def refresh_chat_access(chat_id=None):
                     await sio.leave_room(sid, f'chat:{cid}')
                     chat_ids.add(cid)
                     # Preserve joins/leaves and heartbeats that happened during access checks.
-                    current = SESSION_POOL.get(sid)
-                    if current:
-                        SESSION_POOL[sid] = {
-                            **current,
-                            'chat_ids': [id for id in current.get('chat_ids', []) if id != cid],
-                        }
+                    async with SOCKET_EVENT_LOCKS.setdefault(('session', sid), asyncio.Lock()):
+                        current = SESSION_POOL.get(sid)
+                        if current:
+                            SESSION_POOL[sid] = {
+                                **current,
+                                'chat_ids': [id for id in current.get('chat_ids', []) if id != cid],
+                            }
                 await sio.emit(
                     'events', {'chat_id': cid, 'shared': True, 'data': {'type': 'chat:access', 'data': {}}}, to=sid
                 )
@@ -771,13 +780,10 @@ async def join_channel(sid, data):
     user = await get_verified_user_by_token(auth['token'], redis)
     if not user:
         return
+    if not await user_join(sid, data):
+        return
 
-    # Join all the channels only if user has channels permission
-    if user.role == 'admin' or await has_permission(user.id, 'features.channels', await Config.get('user.permissions')):
-        channels = await Channels.get_channels_by_user_id(user.id)
-        log.debug('channels=%r', channels)
-        for channel in channels:
-            await sio.enter_room(sid, f'channel:{channel.id}')
+    await join_user_channels(sid, user.id, user.role)
 
 
 async def has_notes_access(user_id: str, role: str) -> bool:
@@ -798,6 +804,8 @@ async def join_note(sid, data):
     redis = getattr(getattr(fastapi_app, 'state', None), 'redis', None) or REDIS
     user = await get_verified_user_by_token(auth['token'], redis)
     if not user:
+        return
+    if not await user_join(sid, data):
         return
 
     if not await has_notes_access(user.id, user.role):
@@ -955,6 +963,9 @@ async def chat_events(sid, data):
                 chat_ids.add(chat_id)
             SESSION_POOL[sid] = {**session, 'chat_ids': list(chat_ids)}
             _notify_chat_view_transition(sid, user['id'], chat_id)
+        if event_type == 'join' and not await Chats.has_chat_access(chat_id, reader):
+            await chat_events(sid, {'chat_id': chat_id, 'data': {'type': 'leave'}})
+            return False
         await publish_chat_presence(chat_id)
         return True
 

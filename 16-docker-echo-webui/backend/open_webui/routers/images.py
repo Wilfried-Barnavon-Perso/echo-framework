@@ -30,7 +30,7 @@ from open_webui.internal.db import get_async_session
 from open_webui.models.chats import Chats
 from open_webui.models.config import Config
 from open_webui.retrieval.web.utils import assert_identity_encoding, get_ssrf_safe_session, validate_url
-from open_webui.routers.files import get_file_content_by_id, upload_file_handler
+from open_webui.routers.files import get_file_content_by_id, get_max_file_size_bytes, upload_file_handler
 from open_webui.utils.access_control import has_permission
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.headers import include_user_info_headers
@@ -53,6 +53,7 @@ log = logging.getLogger(__name__)
 # An image can lie as easily as it can illuminate. Let what
 # is generated here be honest about what it shows.
 IMAGE_CACHE_DIR = CACHE_DIR / 'image' / 'generations'
+ECHO_IMAGE_EDIT_FALLBACK_MAX_BYTES = 50 * 1024 * 1024
 IMAGE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 router = APIRouter()
@@ -938,6 +939,9 @@ async def image_edits(
             if data.startswith('data:'):
                 return data
 
+            max_bytes = await get_max_file_size_bytes() or ECHO_IMAGE_EDIT_FALLBACK_MAX_BYTES
+            max_size_label = f'{max_bytes // (1024 * 1024)} MB'
+
             if data.startswith('http://') or data.startswith('https://'):
                 parsed = urlparse(data)
                 # Fetching /api/v1/files/{id}/content over the network would be unauthenticated.
@@ -962,7 +966,22 @@ async def image_edits(
                         r.raise_for_status()
                         assert_identity_encoding(r.headers.getall('Content-Encoding', ()))
 
-                        image_data = base64.b64encode(await r.read()).decode('utf-8')
+                        if r.content_length and r.content_length > max_bytes:
+                            raise HTTPException(
+                                status_code=413,
+                                detail=ERROR_MESSAGES.FILE_TOO_LARGE(size=max_size_label),
+                            )
+
+                        body_bytes = bytearray()
+                        async for chunk in r.content.iter_chunked(64 * 1024):
+                            if len(body_bytes) + len(chunk) > max_bytes:
+                                raise HTTPException(
+                                    status_code=413,
+                                    detail=ERROR_MESSAGES.FILE_TOO_LARGE(size=max_size_label),
+                                )
+                            body_bytes.extend(chunk)
+
+                        image_data = base64.b64encode(body_bytes).decode('utf-8')
                         return f'data:{r.headers["content-type"]};base64,{image_data}'
 
             else:
@@ -975,6 +994,11 @@ async def image_edits(
                 file_response = await get_file_content_by_id(file_id, user)
                 if isinstance(file_response, FileResponse):
                     file_path = file_response.path
+                    if (await asyncio.to_thread(Path(file_path).stat)).st_size > max_bytes:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=ERROR_MESSAGES.FILE_TOO_LARGE(size=max_size_label),
+                        )
 
                     async with aiofiles.open(file_path, 'rb') as f:
                         file_bytes = await f.read()

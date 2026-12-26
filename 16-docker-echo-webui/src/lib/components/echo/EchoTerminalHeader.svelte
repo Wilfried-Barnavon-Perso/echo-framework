@@ -5,6 +5,7 @@
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import { copyToClipboard } from '$lib/utils';
 	import type { EchoRemotePermissions, EchoSshHostCapabilities } from '$lib/apis/echo';
 
 	export let sessionId = '';
@@ -107,8 +108,8 @@
 
 	const copySessionId = async () => {
 		if (!sessionId) return;
-		try {
-			await navigator.clipboard.writeText(sessionId);
+		const ok = await copyToClipboard(sessionId);
+		if (ok) {
 			copied = true;
 			toast.success($i18n.t('echo.terminal.id_copied_toast', { id: sessionId }));
 			if (copiedTimer !== null) {
@@ -118,7 +119,7 @@
 				copied = false;
 				copiedTimer = null;
 			}, 1500);
-		} catch {
+		} else {
 			toast.error($i18n.t('echo.terminal.id_copy_error'));
 		}
 	};

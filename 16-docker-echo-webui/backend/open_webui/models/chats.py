@@ -3184,13 +3184,19 @@ class ChatTable:
             )
             return [str(row[0]) for row in result.all() if row[0]]
 
-    async def get_shared_chat_ids_by_file_id(self, file_id: str, db: AsyncSession | None = None) -> list[str]:
+    async def get_shared_chat_ids_by_file_id(
+        self, file_id: str, owner_id: str, db: AsyncSession | None = None
+    ) -> list[str]:
         """Return file-associated chats with a share link or folder audience."""
         async with get_async_db_context(db) as session:
             result = await session.execute(
                 select(Chat.id)
                 .join(ChatFile, Chat.id == ChatFile.chat_id)
-                .filter(ChatFile.file_id == file_id, or_(Chat.share_id.isnot(None), Chat.folder_id.isnot(None)))
+                .filter(
+                    ChatFile.file_id == file_id,
+                    or_(Chat.share_id.isnot(None), Chat.folder_id.isnot(None)),
+                    or_(Chat.user_id == owner_id, ChatFile.user_id == owner_id),
+                )
             )
             return [row[0] for row in result.all()]
 

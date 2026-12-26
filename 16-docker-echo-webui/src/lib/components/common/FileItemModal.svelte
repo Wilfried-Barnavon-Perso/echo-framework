@@ -59,6 +59,7 @@
 	let pptxSlides: string[] = [];
 	let pptxCurrentSlide = 0;
 	let pptxError = false;
+	let fileContent = '';
 
 	let panzoomRef: PanzoomContainer;
 	const resetImageView = () => {
@@ -200,6 +201,7 @@
 		selectedTab = '';
 		expandedContent = false;
 		docxData = null;
+		fileContent = '';
 		if (item?.type === 'collection') {
 			loading = true;
 
@@ -233,6 +235,11 @@
 			}
 			if (isPptx) {
 				await loadPptxContent();
+			}
+			if ((isMarkdown || isCode) && !item?.file?.data?.content) {
+				fileContent = await getFileContentById(item.id)
+					.then((data) => (data ? new TextDecoder().decode(data) : ''))
+					.catch(() => '');
 			}
 
 			loading = false;
@@ -496,10 +503,10 @@
 								/>
 							</div>
 						{/if}
-					{:else if isCode && item?.file?.data?.content}
+					{:else if isCode && (item?.file?.data?.content || fileContent)}
 						<div class="max-h-[60vh] overflow-scroll scrollbar-hidden text-sm relative">
 							<CodeBlock
-								code={item?.file?.data?.content ?? ''}
+								code={item?.file?.data?.content || fileContent}
 								lang={item?.name?.split('.').pop()}
 								token={null}
 								edit={false}
@@ -507,10 +514,10 @@
 								save={false}
 							/>
 						</div>
-					{:else if isMarkdown && item?.file?.data?.content}
+					{:else if isMarkdown && (item?.file?.data?.content || fileContent)}
 						<div class="max-h-[60vh] overflow-scroll scrollbar-hidden">
 							<MarkdownDocument
-								content={item?.file?.data?.content ?? ''}
+								content={item?.file?.data?.content || fileContent}
 								id="markdown-viewer"
 							/>
 						</div>

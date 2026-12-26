@@ -4,16 +4,16 @@
 """
 title: ECHO Terminals
 author: Wilfried BARNAVON
-version: 6.51.3.1
+version: 6.68.14.1
 description: Bibliothèque partagée d'initialisation de session, validation Vault SSH, client Worker terminal/SSH et synchronisation du registre echo_resources.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.14.1: Ajout de worker_get_terminal (routage SSOT term_/ssht_ avec quote et gestion 404/worker_unreachable).
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.48.0.1: Renommage TERMINAL_LOCKED_PCI_TEMPLATE et alignement des docstrings sur le Protocole de Communication Interne (PCI).
 # 6.44.1.1: Support du profil shell SSH ('shell' auto/posix/cmd/powershell/raw) dans Vault, capacités, probe et ouverture terminal.
 # 6.44.0.1: Ajout du cache et registre des capacités SSH/SFTP (worker_probe_ssh_host, echo_resources) et garde ssh_shell_unsupported.
-# 6.43.14.2: Matrice de droits SSH/SFTP à 2 niveaux (identity.db défaut -> session.db effectif chat), gardes ssh_read/ssh_exec et bascule worker_set_terminal_lock SSH vers session.db.
 
 import asyncio
 import json
@@ -21,6 +21,7 @@ import logging
 import os
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import quote
 
 import httpx
 
@@ -2219,3 +2220,37 @@ async def worker_close_terminal(
         return {"status": "error", "error_code": "worker_unreachable", "session_id": clean_sid, "error": f"Service {worker_label} injoignable : {exc}"}
     except Exception as exc:
         return {"status": "error", "error_code": "worker_error", "session_id": clean_sid, "error": f"Erreur fermeture terminal : {exc}"}
+
+
+async def worker_get_terminal(
+    session_id: str, user_id: str = "", chat_id: str = ""
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Récupère les métadonnées d'une session terminal `term_*` ou `ssht_*` auprès du worker cible."""
+    clean_sid = (session_id or "").strip()
+    if clean_sid.startswith(TERMINAL_SESSION_PREFIX_SSH):
+        mode = "ssh"
+    elif clean_sid.startswith(TERMINAL_SESSION_PREFIX_LOCAL):
+        mode = "local"
+    else:
+        return None, "invalid_prefix"
+    base_url = resolve_terminal_worker_base_url(mode=mode, session_id=clean_sid)
+    url = f"{base_url.rstrip('/')}/api/terminals/{quote(clean_sid, safe='')}"
+    headers: dict[str, str] = {}
+    if user_id:
+        headers["X-User-Id"] = str(user_id)
+    if chat_id:
+        headers["X-Session-Id"] = str(chat_id)
+    try:
+        client = get_internal_http_client()
+        resp = await client.get(url, headers=headers, timeout=5.0)
+    except Exception as exc:
+        logger.warning("worker_get_terminal unreachable (%s): %s", clean_sid, exc)
+        return None, "worker_unreachable"
+    if resp.status_code == 404:
+        return None, "not_found"
+    if resp.status_code >= 500:
+        return None, "worker_unreachable"
+    if resp.status_code != 200:
+        return None, "not_found"
+    data = resp.json()
+    return (data, None) if isinstance(data, dict) else (None, "not_found")

@@ -4,6 +4,7 @@
 	import { toast } from 'svelte-sonner';
 	import Modal from '$lib/components/common/Modal.svelte';
 	import { getEchoToken } from '$lib/apis/echo';
+	import { copyToClipboard } from '$lib/utils';
 	import {
 		createEvalBridgeSession,
 		listEvalBridgeSessions,
@@ -126,10 +127,10 @@
 	};
 
 	const copyValue = async (value: string) => {
-		try {
-			await navigator.clipboard.writeText(value);
+		const copied = await copyToClipboard(value);
+		if (copied) {
 			toast.success($i18n.t('echo.admin.telemetry.bridge_copied'));
-		} catch {
+		} else {
 			toast.error($i18n.t('echo.llm_auth.copy_failed'));
 		}
 	};

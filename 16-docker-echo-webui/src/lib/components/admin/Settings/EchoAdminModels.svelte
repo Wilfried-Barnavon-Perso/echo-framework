@@ -30,6 +30,7 @@
 		PkceFlowState
 	} from '$lib/apis/echo/llm_auth';
 	import { invalidateEchoLlmCatalog } from '$lib/stores/echo';
+	import { copyToClipboard } from '$lib/utils';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -332,10 +333,10 @@
 	};
 
 	const copyText = async (text: string, successLabel: string) => {
-		try {
-			await navigator.clipboard.writeText(text);
+		const copied = await copyToClipboard(text);
+		if (copied) {
 			toast.success(successLabel);
-		} catch {
+		} else {
 			toast.error($i18n.t('echo.llm_auth.copy_failed'));
 		}
 	};

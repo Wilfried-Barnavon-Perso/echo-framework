@@ -46,7 +46,7 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 STREAMING_CONTENT_TYPES = ('application/octet-stream', 'image/', 'application/pdf', 'text/event-stream')
-ADMIN_API_PATHS = ('api/v1/policies', 'api/v1/status', 'api/v1/terminals')
+ADMIN_API_PATHS = ('api/v1/policies', 'api/v1/status', 'api/v1/terminals', 'proxy', 'p')
 # Drop the upstream's server and date: uvicorn adds its own and forwarding both duplicates them.
 STRIPPED_RESPONSE_HEADERS = frozenset(
     ('transfer-encoding', 'connection', 'content-encoding', 'content-length', 'server', 'date')
@@ -167,7 +167,10 @@ async def browser_http(request: Request, server_id: str, sid: str, ticket: str, 
     user, data = await browser_access(server_id, sid, ticket)
     request.state.browser_auth = data['relay']
     request.scope['path_params']['chat_id'] = data.get('chat', '')
-    return await proxy_terminal(server_id, f'browser/view/{sid}/{data["capability"]}/{path}', request, user)
+    page_path = _sanitize_proxy_path(path) if path else ''
+    if page_path is None:
+        raise HTTPException(status_code=400, detail='Invalid path')
+    return await proxy_terminal(server_id, f'browser/view/{sid}/{data["capability"]}/{page_path}', request, user)
 
 
 async def relay_from_browser(ws, upstream):

@@ -252,6 +252,7 @@
 
   let loadingSpeech = false;
   let speakAbort: AbortController | null = null;
+  let getVoicesLoop: ReturnType<typeof setInterval> | undefined;
 
   let showRateComment = false;
 
@@ -288,6 +289,7 @@
   };
 
   const stopAudio = () => {
+    clearInterval(getVoicesLoop);
     speakAbort?.abort();
     speakAbort = null;
 
@@ -323,7 +325,8 @@
 
     if ($config.audio.tts.engine === "") {
       let voices = [];
-      const getVoicesLoop = setInterval(() => {
+      clearInterval(getVoicesLoop);
+      getVoicesLoop = setInterval(() => {
         voices = speechSynthesis.getVoices();
         if (voices.length > 0) {
           clearInterval(getVoicesLoop);
@@ -743,6 +746,7 @@
   });
 
   onDestroy(() => {
+    clearInterval(getVoicesLoop);
     if (buttonsContainerElement) {
       buttonsContainerElement.removeEventListener("wheel", buttonsWheelHandler);
     }

@@ -10,6 +10,7 @@
 	import UserSettingField from '$lib/components/chat/Settings/UserSettingField.svelte';
 	import UserSettingSection from '$lib/components/chat/Settings/UserSettingSection.svelte';
 	import { chatId, workspaceCounts } from '$lib/stores';
+	import { copyToClipboard as writeToClipboard } from '$lib/utils';
 	import {
 		echoDesktopDevices,
 		echoTabOpenRequest,
@@ -112,13 +113,11 @@
 
 	const copyToClipboard = async (value: string | null | undefined, successKey: string) => {
 		if (!value) return;
-		try {
-			await navigator.clipboard.writeText(value);
+		const copied = await writeToClipboard(value);
+		if (copied) {
 			toast.success($i18n.t(successKey));
-		} catch (reason) {
-			toast.error(
-				reason instanceof Error ? reason.message : $i18n.t('echo.api.default_error')
-			);
+		} else {
+			toast.error($i18n.t('echo.api.default_error'));
 		}
 	};
 

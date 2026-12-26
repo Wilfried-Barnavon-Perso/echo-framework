@@ -60,5 +60,45 @@
     "backend/requirements.txt",
     "pyproject.toml",
     "UI_VERSION"
+  ],
+  "security_backports": {
+    "lot": "Lot 1 (2026-12-26)",
+    "upstream_range": "v0.13.5..v0.14.3",
+    "items": [
+      "GHSA-p369-m483-pcw7 (routers/terminals.py browser_http sanitize + débranchement /api/v1/terminals)",
+      "GHSA-2f84-pc75-783h (routers/terminals.py ADMIN_API_PATHS proxy/p)",
+      "GHSA-qr5w-jj54-4mm9 (utils/notifications.py _normalize_target async + asyncio.to_thread)",
+      "GHSA-ph3r-m5hq-vj98 (models/groups.py share=false member_id filter)",
+      "GHSA-p6h7-mqq8-q966 (models/auths.py func.lower(User.email) + Auth.active)",
+      "GHSA-93p5-6qqr-qqm9 (socket/main.py refresh_chat_access lock + post-join has_chat_access)",
+      "GHSA-vv6c-whfg-7c7f (socket/main.py always_connect removed + channels.enable + user_join)",
+      "v0.14.1 anti-laundering shared chat file owner_id (access_control/files.py, models/chats.py)",
+      "v0.14.1 load_url_image chunked 64KiB + 50MiB fallback (routers/files.py, routers/images.py)",
+      "v0.14.1 WAL-safe SQLite backup via aiosqlite.backup (routers/utils.py)",
+      "v0.14.1 folders share_mode guard + get_owner_accessible_folder_files (routers/folders.py)",
+      "v0.14.1 tools profile_image_url validator + _verify_profile_image (models/tools.py, routers/tools.py)",
+      "v0.14.1 users validate_email_format + stop_item_tasks + AccessGrant purge (routers/users.py, models/users.py)",
+      "v0.14.3 template injection fix in 7 async *_generation_template (utils/task.py)",
+      "v0.14.3 CSP meta prepend fix (src/lib/utils/csp.ts)",
+      "v0.14.3 CORS allow_credentials guard (main.py)"
+    ]
+  },
+  "critical_ops_backports": {
+    "lot": "Lot 2 final condensé (2026-12-26)",
+    "upstream_range": "v0.13.3..v0.14.3",
+    "status": "closed",
+    "items": [
+      "#36731/#36716 (FileItemModal.svelte process=false preview Markdown/Code via getFileContentById)",
+      "#36095/#35143/#35237 (utils/middleware.py finish_reason=error streaming/non-streaming + flush_pending_delta_data + break tool loop)",
+      "#33939 (src/lib/utils/index.ts copyWithExecCommand + 10 composants SSOT copyToClipboard + InterfaceSettings.svelte HTTP LAN)",
+      "#35593 (config.py + main.py mallopt + periodic_malloc_trim sous garde glibc)",
+      "#35193/#35771 (+layout.svelte heartbeatInterval + ResponseMessage.svelte getVoicesLoop cleanup)"
+    ]
+  },
+  "cancelled_scope": [
+    "Excel/xlsx (excelToTable.ts, ExcelPreview.svelte, parseCsv)",
+    "Audio pydub -> ffmpeg (routers/audio/__init__.py)",
+    "OpenAPI 30s backoff (utils/tools.py)",
+    "Reste anciens Lots 2/3 et intégralité du Lot 4"
   ]
 }

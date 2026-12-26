@@ -32,7 +32,11 @@ from open_webui.utils.access_control import (
     has_permission,
     validate_access_grants,
 )
-from open_webui.utils.access_control.files import can_read_all_folder_files, get_accessible_folder_files
+from open_webui.utils.access_control.files import (
+    can_read_all_folder_files,
+    get_accessible_folder_files,
+    get_owner_accessible_folder_files,
+)
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -181,6 +185,11 @@ async def create_folder(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
                 )
+            if user.role != 'admin' and (form_data.data or {}).get('share_mode') is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+                )
             if form_data.data and 'files' in form_data.data:
                 owner = await Users.get_user_by_id(parent.user_id, db=db)
                 if not owner:
@@ -296,6 +305,8 @@ async def get_folder_by_id(
     await check_folders_permission(request, user, db=db)
     folder = await Folders.get_folder_by_id_and_user_id(id, user.id, db=db)
     if folder:
+        if folder.data and 'files' in folder.data:
+            folder.data['files'] = await get_owner_accessible_folder_files(folder, db=db)
         grants = await AccessGrants.get_grants_by_resource('folder', id, db=db)
         return FolderResponse(
             **folder.model_dump(),
@@ -306,6 +317,8 @@ async def get_folder_by_id(
     # Check shared access
     folder = await Folders.get_folder_by_id(id, db=db)
     if folder and (user.role == 'admin' or await _has_folder_access(user.id, folder, 'read', db)):
+        if folder.data and 'files' in folder.data:
+            folder.data['files'] = await get_owner_accessible_folder_files(folder, db=db)
         grants = await AccessGrants.get_grants_by_resource('folder', id, db=db)
         return FolderResponse(
             **folder.model_dump(),

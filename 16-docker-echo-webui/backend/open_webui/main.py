@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import ctypes
 import logging
 import mimetypes
 import os
+import platform
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -58,6 +60,8 @@ from open_webui.config import (
     GOOGLE_DRIVE_API_KEY,
     GOOGLE_DRIVE_CLIENT_ID,
     IFRAME_CSP,
+    MALLOC_RELEASE_THRESHOLD,
+    MALLOC_TRIM_INTERVAL,
     OAUTH_PROVIDERS,
     ONEDRIVE_CLIENT_ID_BUSINESS,
     ONEDRIVE_CLIENT_ID_PERSONAL,
@@ -363,6 +367,17 @@ https://github.com/open-webui/open-webui
         print(f'Open WebUI v{VERSION} - building the best AI user interface.\nhttps://github.com/open-webui/open-webui')
 
 
+M_TRIM_THRESHOLD = -1
+M_MMAP_THRESHOLD = -3
+
+
+async def periodic_malloc_trim(libc: ctypes.CDLL):
+    """Return freed memory that glibc still holds to the OS."""
+    while True:
+        await asyncio.sleep(MALLOC_TRIM_INTERVAL)
+        await asyncio.to_thread(libc.malloc_trim, 0)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Store reference to main event loop for sync->async calls (e.g., embedding generation)
@@ -378,6 +393,15 @@ async def lifespan(app: FastAPI):
                 thread_name_prefix=THREAD_POOL_THREAD_NAME_PREFIX,
             )
         )
+
+    if platform.libc_ver()[0] == 'glibc':
+        libc = ctypes.CDLL(None)
+        if MALLOC_RELEASE_THRESHOLD > 0:
+            # glibc's own thresholds grow as it runs and keep freed memory in the process
+            libc.mallopt(M_MMAP_THRESHOLD, MALLOC_RELEASE_THRESHOLD)
+            libc.mallopt(M_TRIM_THRESHOLD, MALLOC_RELEASE_THRESHOLD)
+        if MALLOC_TRIM_INTERVAL > 0:
+            app.state.periodic_malloc_trim = asyncio.create_task(periodic_malloc_trim(libc))
 
     app.state.instance_id = INSTANCE_ID
     start_logger()
@@ -546,6 +570,9 @@ async def lifespan(app: FastAPI):
 
     if hasattr(app.state, 'redis_event_listener'):
         app.state.redis_event_listener.cancel()
+
+    if hasattr(app.state, 'periodic_malloc_trim'):
+        app.state.periodic_malloc_trim.cancel()
 
     app.state.periodic_socket_authentication.cancel()
     app.state.periodic_usage_pool_cleanup.cancel()
@@ -815,7 +842,7 @@ app.add_middleware(AppHTTPMiddleware)
 app.add_middleware(
     BrowserCORSMiddleware,
     allow_origins=CORS_ALLOW_ORIGIN,
-    allow_credentials=True,
+    allow_credentials=CORS_ALLOW_ORIGIN != ['*'],
     allow_methods=['*'],
     allow_headers=['*'],
 )
@@ -912,7 +939,8 @@ app.include_router(functions.router, prefix='/api/v1/functions', tags=['function
 if ENABLE_ADMIN_ANALYTICS:
     app.include_router(analytics.router, prefix='/api/v1/analytics', tags=['analytics'])
 app.include_router(utils.router, prefix='/api/v1/utils', tags=['utils'])
-app.include_router(terminals.router, prefix='/api/v1/terminals', tags=['terminals'])
+# [ECHO-V6-HOOK] Routeur terminaux OWUI désactivé au profit du routeur souverain /echo/v1/terminals
+# app.include_router(terminals.router, prefix='/api/v1/terminals', tags=['terminals'])
 app.include_router(automations.router, prefix='/api/v1/automations', tags=['automations'])
 app.include_router(calendar.router, prefix='/api/v1/calendars', tags=['calendars'])
 

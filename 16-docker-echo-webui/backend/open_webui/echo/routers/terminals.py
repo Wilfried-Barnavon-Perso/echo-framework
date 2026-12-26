@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Terminals Router
 author: Wilfried BARNAVON
-version: 6.55.9.1
+version: 6.68.14.1
 description: Routeur FastAPI souverain pour la gestion des sessions terminales PTY et cibles SSH (/echo/v1/terminals).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.14.1: Souveraineté GET/WS /api/terminals/{session_id} sur wint_*/term_*/ssht_* (double barrière user_id/chat_id, reject_code=4001, handshake reconstruit sans JWT, blocage mutation chat_id).
 # 6.55.9.1: Émission d'audit immuable fail-safe sur ouverture terminal et mutations permissions.
 # 6.44.2.1: Ajout de recursive: bool = False sur SftpDownloadRequest / SftpUploadRequest et propagation vers sftp_download_to_codex / sftp_upload_from_codex.
 # 6.44.0.1: Ajout de POST /ssh-targets/{account_id}/probe et mapping HTTP 409/502/503 des capacités SSH/SFTP.
 # 6.43.15.1: Ajout des routes REST /permissions/defaults, /{chat_id}/permissions (WS echo_remote_permissions) et /{chat_id}/sftp/* (actor=user).
-# 6.42.4.1: Support mode='windows' (device_id), mapping 409/423 et routes souveraines GET + WS /api/terminals/{session_id} pour les consoles PTY wint_* (XTerminal.svelte).
 
 from __future__ import annotations
 
@@ -25,29 +25,30 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Literal, Optional
+from urllib.parse import quote
 
+import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from open_webui.echo.http_utils import get_echo_verified_user
+from open_webui.echo.http_utils import (
+    authenticate_echo_websocket_with_payload,
+    get_echo_verified_user,
+)
 from open_webui.echo.runtime import ensure_echo_sys_path
 from open_webui.internal.db import get_async_session
 from open_webui.models.chats import Chats
 
-try:
-    from open_webui.utils.auth import decode_token  # type: ignore
-except ImportError:
-    decode_token = None  # type: ignore
-
-try:
-    from open_webui.models.users import Users  # type: ignore
-except ImportError:
-    Users = None  # type: ignore
-
 ensure_echo_sys_path()
 try:
-    from echo_constants import TERMINAL_SESSION_PREFIX_WINDOWS  # type: ignore
+    from echo_constants import (  # type: ignore
+        ECHO_CLIENT_WORKER_WS_BASE_URL,
+        ECHO_CODING_WORKER_WS_BASE_URL,
+        TERMINAL_SESSION_PREFIX_LOCAL,
+        TERMINAL_SESSION_PREFIX_SSH,
+        TERMINAL_SESSION_PREFIX_WINDOWS,
+    )
     from echo_desktop_hub import get_desktop_hub  # type: ignore
     from echo_i18n import (  # type: ignore
         ECHO_LOCALE_COOKIE_NAME,
@@ -75,6 +76,7 @@ try:
         set_chat_remote_permissions_sync,
         set_default_remote_permissions_sync,
         worker_close_terminal,
+        worker_get_terminal,
         worker_list_terminals,
         worker_open_terminal,
         worker_probe_ssh_host,
@@ -85,7 +87,13 @@ except ImportError:
     local_libs = Path(__file__).resolve().parents[5] / "14-owui-libs"
     if local_libs.is_dir() and str(local_libs) not in sys.path:
         sys.path.insert(0, str(local_libs))
-    from echo_constants import TERMINAL_SESSION_PREFIX_WINDOWS  # type: ignore
+    from echo_constants import (  # type: ignore
+        ECHO_CLIENT_WORKER_WS_BASE_URL,
+        ECHO_CODING_WORKER_WS_BASE_URL,
+        TERMINAL_SESSION_PREFIX_LOCAL,
+        TERMINAL_SESSION_PREFIX_SSH,
+        TERMINAL_SESSION_PREFIX_WINDOWS,
+    )
     from echo_desktop_hub import get_desktop_hub  # type: ignore
     from echo_i18n import (  # type: ignore
         ECHO_LOCALE_COOKIE_NAME,
@@ -113,6 +121,7 @@ except ImportError:
         set_chat_remote_permissions_sync,
         set_default_remote_permissions_sync,
         worker_close_terminal,
+        worker_get_terminal,
         worker_list_terminals,
         worker_open_terminal,
         worker_probe_ssh_host,
@@ -349,178 +358,264 @@ async def get_windows_terminal_info(
     request: Request = None,
     user=Depends(get_echo_verified_user),
 ) -> dict[str, Any]:
-    """Probe HTTP pour une session PTY Windows (wint_*) consommée par XTerminal.svelte."""
+    """Probe HTTP souveraine pour les sessions PTY Windows (wint_*), locales (term_*) et SSH (ssht_*)."""
     _ = request
     clean_sid = (session_id or "").strip()
-    if not clean_sid.startswith(TERMINAL_SESSION_PREFIX_WINDOWS):
-        raise HTTPException(status_code=404, detail="Terminal session not found")
     raw_uid = str(getattr(user, "id", None) or (user.get("id") if isinstance(user, dict) else "") or "")
     safe_uid = sanitize_echo_id(raw_uid)
-    term = get_desktop_hub().get_terminal(clean_sid)
-    if term is None or term.user_id not in (safe_uid, raw_uid):
-        raise HTTPException(status_code=404, detail="Terminal session not found")
-    return term.to_dict()
+
+    if clean_sid.startswith(TERMINAL_SESSION_PREFIX_WINDOWS):
+        term = get_desktop_hub().get_terminal(clean_sid)
+        if term is None or term.user_id not in (safe_uid, raw_uid):
+            raise HTTPException(status_code=404, detail="Terminal session not found")
+        term_cid = str(getattr(term, "chat_id", "") or "").strip()
+        if term_cid and not await Chats.has_chat_access(term_cid, user, permission="read"):
+            raise HTTPException(status_code=404, detail="Terminal session not found")
+        return term.to_dict()
+
+    if clean_sid.startswith((TERMINAL_SESSION_PREFIX_LOCAL, TERMINAL_SESSION_PREFIX_SSH)):
+        sess, err = await worker_get_terminal(clean_sid, user_id=safe_uid)
+        if err == "worker_unreachable":
+            raise HTTPException(status_code=502, detail="Terminal worker unreachable")
+        if not sess:
+            raise HTTPException(status_code=404, detail="Terminal session not found")
+        sess_uid = str(sess.get("user_id") or "")
+        if sess_uid not in (safe_uid, raw_uid):
+            raise HTTPException(status_code=404, detail="Terminal session not found")
+        sess_cid = str(sess.get("chat_id") or "").strip()
+        if sess_cid and not await Chats.has_chat_access(sess_cid, user, permission="read"):
+            raise HTTPException(status_code=404, detail="Terminal session not found")
+        return sess
+
+    raise HTTPException(status_code=404, detail="Terminal session not found")
 
 
 @router.websocket("/api/terminals/{session_id}")
 async def ws_windows_terminal_endpoint(websocket: WebSocket, session_id: str) -> None:
-    """Pont WebSocket XTerminal.svelte <-> EchoDesktopHub pour les sessions PTY Windows (wint_*)."""
-    await websocket.accept()
+    """Pont WebSocket souverain XTerminal.svelte <-> Hub Windows (wint_*) ou Workers PTY (term_*, ssht_*)."""
+    async def _close_ws(code: int) -> None:
+        try:
+            await websocket.close(code=code)
+        except Exception:
+            pass
+
     clean_sid = (session_id or "").strip()
-
-    try:
-        raw_auth = await asyncio.wait_for(websocket.receive_text(), timeout=10.0)
-        auth_data = json.loads(raw_auth)
-    except Exception:
-        try:
-            await websocket.close(code=4001)
-        except Exception:
-            pass
+    auth_res = await authenticate_echo_websocket_with_payload(websocket, reject_code=4001)
+    if auth_res is None:
         return
+    user, _, auth_data = auth_res
 
-    if not isinstance(auth_data, dict) or auth_data.get("type") != "auth":
-        try:
-            await websocket.close(code=4001)
-        except Exception:
-            pass
-        return
-
-    raw_token = str(auth_data.get("token") or websocket.cookies.get("token") or "").strip().strip('"')
-    if not raw_token:
-        try:
-            await websocket.close(code=4001)
-        except Exception:
-            pass
-        return
-
-    decode_fn = decode_token
-    users_cls = Users
-    if decode_fn is None:
-        try:
-            from open_webui.utils.auth import decode_token as _dt  # type: ignore
-
-            decode_fn = _dt
-        except ImportError:
-            decode_fn = None
-    if users_cls is None:
-        try:
-            from open_webui.models.users import Users as _U  # type: ignore
-
-            users_cls = _U
-        except ImportError:
-            users_cls = None
-
-    decoded = decode_fn(raw_token) if decode_fn is not None else None
-    if not isinstance(decoded, dict) or not decoded.get("id") or users_cls is None:
-        try:
-            await websocket.close(code=4001)
-        except Exception:
-            pass
-        return
-
-    user = await users_cls.get_user_by_id(decoded["id"])
-    if user is None or getattr(user, "role", "user") not in ("user", "admin"):
-        try:
-            await websocket.close(code=4001)
-        except Exception:
-            pass
-        return
-
-    if not clean_sid.startswith(TERMINAL_SESSION_PREFIX_WINDOWS):
-        try:
-            await websocket.close(code=4004)
-        except Exception:
-            pass
-        return
-
-    hub = get_desktop_hub()
-    term = hub.get_terminal(clean_sid)
-    if term is None:
-        try:
-            await websocket.close(code=4004)
-        except Exception:
-            pass
+    if getattr(user, "role", "user") not in ("user", "admin"):
+        await _close_ws(4001)
         return
 
     raw_uid = str(getattr(user, "id", "") or "")
     safe_uid = sanitize_echo_id(raw_uid)
-    if term.user_id not in (safe_uid, raw_uid):
-        try:
-            await websocket.close(code=4003)
-        except Exception:
-            pass
-        return
 
-    sub_id = uuid.uuid4().hex
-    hub.subscribe_terminal_ws(clean_sid, sub_id, websocket)
-    try:
-        await websocket.send_text(json.dumps({"type": "chat", "chat_id": term.chat_id}))
-
-        buffered = bytes(term.buffer)
-        curr_cursor = term.cursor
-        is_trunc = term.truncated
-
-        try:
-            client_cursor = int(auth_data.get("cursor") or 0) if auth_data.get("resume") else 0
-        except (TypeError, ValueError):
-            client_cursor = 0
-
-        if client_cursor > 0 and curr_cursor >= client_cursor:
-            delta = curr_cursor - client_cursor
-            truncated_for_client = delta > len(buffered)
-            to_send = buffered[-delta:] if delta > 0 else b""
-        else:
-            truncated_for_client = is_trunc
-            to_send = buffered
-
-        if to_send:
-            await websocket.send_text(
-                json.dumps({"type": "output", "end": curr_cursor, "truncated": truncated_for_client})
-            )
-            await websocket.send_bytes(to_send)
-
-        if not term.alive:
-            try:
-                await websocket.close(code=1000)
-            except Exception:
-                pass
+    if clean_sid.startswith(TERMINAL_SESSION_PREFIX_WINDOWS):
+        hub = get_desktop_hub()
+        term = hub.get_terminal(clean_sid)
+        if term is None:
+            await _close_ws(4004)
+            return
+        if term.user_id not in (safe_uid, raw_uid):
+            await _close_ws(4003)
+            return
+        if term.chat_id and not await Chats.has_chat_access(term.chat_id, user, permission="write"):
+            await _close_ws(4003)
             return
 
-        while True:
-            msg = await websocket.receive()
-            if msg.get("type") == "websocket.disconnect":
-                break
-            if msg.get("bytes"):
-                await hub.send_terminal_user_bytes(clean_sid, msg["bytes"])
-            elif msg.get("text"):
-                try:
-                    payload = json.loads(msg["text"])
-                except Exception:
-                    continue
-                if not isinstance(payload, dict):
-                    continue
-                p_type = payload.get("type")
-                if p_type == "resize":
+        sub_id = uuid.uuid4().hex
+        hub.subscribe_terminal_ws(clean_sid, sub_id, websocket)
+        try:
+            await websocket.send_text(json.dumps({"type": "chat", "chat_id": term.chat_id}))
+
+            buffered = bytes(term.buffer)
+            curr_cursor = term.cursor
+            is_trunc = term.truncated
+
+            try:
+                client_cursor = int(auth_data.get("cursor") or 0) if auth_data.get("resume") else 0
+            except (TypeError, ValueError):
+                client_cursor = 0
+
+            if client_cursor > 0 and curr_cursor >= client_cursor:
+                delta = curr_cursor - client_cursor
+                truncated_for_client = delta > len(buffered)
+                to_send = buffered[-delta:] if delta > 0 else b""
+            else:
+                truncated_for_client = is_trunc
+                to_send = buffered
+
+            if to_send:
+                await websocket.send_text(
+                    json.dumps({"type": "output", "end": curr_cursor, "truncated": truncated_for_client})
+                )
+                await websocket.send_bytes(to_send)
+
+            if not term.alive:
+                await _close_ws(1000)
+                return
+
+            while True:
+                msg = await websocket.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
+                if msg.get("bytes"):
+                    await hub.send_terminal_user_bytes(clean_sid, msg["bytes"])
+                elif msg.get("text"):
                     try:
-                        cols = int(payload.get("cols", 120))
-                        rows = int(payload.get("rows", 32))
-                    except (TypeError, ValueError):
+                        payload = json.loads(msg["text"])
+                    except Exception:
                         continue
-                    await hub.resize_terminal(clean_sid, cols, rows)
-                elif p_type == "ping":
-                    await websocket.send_text(json.dumps({"type": "pong"}))
-                elif p_type == "chat":
-                    await websocket.send_text(json.dumps({"type": "chat", "chat_id": term.chat_id}))
-                elif p_type == "activity":
-                    term.last_activity_at = time.time()
-                elif p_type in ("ack", "auth"):
-                    pass
-    except (WebSocketDisconnect, asyncio.CancelledError):
-        pass
-    except Exception as exc:
-        log.debug("Windows terminal WS ended (%s): %s", clean_sid, exc)
-    finally:
-        hub.unsubscribe_terminal_ws(clean_sid, sub_id)
+                    if not isinstance(payload, dict):
+                        continue
+                    p_type = payload.get("type")
+                    if p_type == "resize":
+                        try:
+                            cols = int(payload.get("cols", 120))
+                            rows = int(payload.get("rows", 32))
+                        except (TypeError, ValueError):
+                            continue
+                        await hub.resize_terminal(clean_sid, cols, rows)
+                    elif p_type == "ping":
+                        await websocket.send_text(json.dumps({"type": "pong"}))
+                    elif p_type == "chat":
+                        await websocket.send_text(json.dumps({"type": "chat", "chat_id": term.chat_id}))
+                    elif p_type == "activity":
+                        term.last_activity_at = time.time()
+                    elif p_type in ("ack", "auth"):
+                        pass
+        except (WebSocketDisconnect, asyncio.CancelledError):
+            pass
+        except Exception as exc:
+            log.debug("Windows terminal WS ended (%s): %s", clean_sid, exc)
+        finally:
+            hub.unsubscribe_terminal_ws(clean_sid, sub_id)
+        return
+
+    if clean_sid.startswith((TERMINAL_SESSION_PREFIX_LOCAL, TERMINAL_SESSION_PREFIX_SSH)):
+        sess, err = await worker_get_terminal(clean_sid, user_id=safe_uid)
+        if err == "worker_unreachable":
+            await _close_ws(1011)
+            return
+        if not sess:
+            await _close_ws(4004)
+            return
+
+        sess_uid = str(sess.get("user_id") or "")
+        sess_cid = str(sess.get("chat_id") or "").strip()
+        if sess_uid not in (safe_uid, raw_uid):
+            await _close_ws(4003)
+            return
+        if sess_cid and not await Chats.has_chat_access(sess_cid, user, permission="write"):
+            await _close_ws(4003)
+            return
+
+        ws_base = (
+            ECHO_CODING_WORKER_WS_BASE_URL
+            if clean_sid.startswith(TERMINAL_SESSION_PREFIX_LOCAL)
+            else ECHO_CLIENT_WORKER_WS_BASE_URL
+        )
+        ws_url = f"{ws_base.rstrip('/')}/api/terminals/{quote(clean_sid, safe='')}"
+        raw_cursor = auth_data.get("cursor")
+        safe_cursor = (
+            int(raw_cursor)
+            if isinstance(raw_cursor, (int, float)) and not isinstance(raw_cursor, bool)
+            else 0
+        )
+        # Reconstruire init_data côté serveur : ne jamais relayer le JWT ni un chat_id non vérifié
+        safe_init = {
+            "type": "auth",
+            "chat_id": sess_cid,
+            "resume": bool(auth_data.get("resume", False)),
+            "cursor": max(0, safe_cursor),
+        }
+
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=None)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as http_session:
+                async with http_session.ws_connect(ws_url, heartbeat=30.0) as upstream:
+                    await upstream.send_str(json.dumps(safe_init))
+
+                    async def _pump_client_to_upstream() -> None:
+                        nonlocal sess_cid
+                        while True:
+                            msg = await websocket.receive()
+                            if msg.get("type") == "websocket.disconnect":
+                                break
+                            if msg.get("bytes") is not None:
+                                await upstream.send_bytes(msg["bytes"])
+                            elif msg.get("text") is not None:
+                                text = msg["text"]
+                                try:
+                                    payload = json.loads(text)
+                                except (json.JSONDecodeError, TypeError):
+                                    payload = None
+                                if isinstance(payload, dict) and payload.get("type") == "chat":
+                                    if sess_cid:
+                                        if payload.get("chat_id") != sess_cid:
+                                            await websocket.send_text(
+                                                json.dumps({"type": "chat", "chat_id": sess_cid})
+                                            )
+                                            continue
+                                    elif new_cid := str(payload.get("chat_id") or "").strip():
+                                        if not await Chats.has_chat_access(new_cid, user, permission="write"):
+                                            await websocket.send_text(
+                                                json.dumps({"type": "chat", "chat_id": ""})
+                                            )
+                                            continue
+                                        sess_cid = new_cid
+                                await upstream.send_str(text)
+
+                    async def _pump_upstream_to_client() -> None:
+                        async for msg in upstream:
+                            if msg.type == aiohttp.WSMsgType.BINARY:
+                                await websocket.send_bytes(msg.data)
+                            elif msg.type == aiohttp.WSMsgType.TEXT:
+                                await websocket.send_text(msg.data)
+                            elif msg.type in (
+                                aiohttp.WSMsgType.CLOSE,
+                                aiohttp.WSMsgType.CLOSED,
+                                aiohttp.WSMsgType.ERROR,
+                            ):
+                                break
+
+                    task_client = asyncio.create_task(_pump_client_to_upstream())
+                    task_upstream = asyncio.create_task(_pump_upstream_to_client())
+                    try:
+                        _, pending = await asyncio.wait(
+                            [task_client, task_upstream],
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        for t_pending in pending:
+                            t_pending.cancel()
+                        if pending:
+                            await asyncio.gather(*pending, return_exceptions=True)
+                    finally:
+                        for t_all in (task_client, task_upstream):
+                            if not t_all.done():
+                                t_all.cancel()
+                        await asyncio.gather(task_client, task_upstream, return_exceptions=True)
+
+                    if task_upstream.done() or upstream.closed or upstream.close_code is not None:
+                        code = (
+                            1011
+                            if upstream.close_code in (None, 1005, 1006, 1015)
+                            else upstream.close_code
+                        )
+                        await _close_ws(code)
+        except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
+            pass
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            log.debug("Worker terminal WS relay error (%s): %s", clean_sid, exc)
+            await _close_ws(1011)
+        except Exception as exc:
+            log.debug("Worker terminal WS ended (%s): %s", clean_sid, exc)
+            await _close_ws(1011)
+        return
+
+    await _close_ws(4004)
 
 
 @router.get("/permissions/defaults")

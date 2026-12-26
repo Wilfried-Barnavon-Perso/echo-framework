@@ -153,6 +153,7 @@ export type TerminalSkill = {
 	terminal_name?: string;
 };
 
+import { ECHO_API_BASE_URL } from '$lib/apis/echo';
 import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 export type TerminalConnection = {
@@ -172,6 +173,15 @@ export type TerminalProcessOutput = TerminalProcess & {
 	next_offset: number;
 	truncated: boolean;
 };
+
+export const createEchoTerminalConnection = (selector = 'echo-terminals'): TerminalConnection => ({
+	selector,
+	baseUrl: `${ECHO_API_BASE_URL}/terminals`,
+	get key() {
+		return typeof localStorage === 'undefined' ? '' : (localStorage.getItem('token') ?? '');
+	},
+	system: true
+});
 
 export const resolveTerminalConnection = (
 	selector: string | null,
@@ -269,7 +279,8 @@ export type TerminalServer = {
 };
 
 export const getTerminalServers = async (token: string): Promise<TerminalServer[]> => {
-	if (!get(config)?.features?.enable_tool_servers) return [];
+	const features = get(config)?.features as Record<string, unknown> | undefined;
+	if (!features?.enable_tool_servers || !features?.enable_terminal_servers) return [];
 	const res = await fetch(`${WEBUI_API_BASE_URL}/terminals/`, {
 		headers: {
 			Authorization: `Bearer ${token}`

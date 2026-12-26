@@ -19,6 +19,7 @@
 	import ConfirmDialog from '../../common/ConfirmDialog.svelte';
 	import Tooltip from '../../common/Tooltip.svelte';
 	import GitPullRequests from './GitPullRequests.svelte';
+	import { copyToClipboard } from '$lib/utils';
 
 	export let connection: TerminalConnection | null = null;
 	export let directory = '.';
@@ -538,9 +539,8 @@
 													>{/if}
 												<button
 													on:click={async () => {
-														try {
-															await navigator.clipboard.writeText(branch.name);
-														} catch {
+														const copied = await copyToClipboard(branch.name);
+														if (!copied) {
 															error = $i18n.t('Could not copy branch name');
 														}
 													}}><Icon name="copy" size={13} />{$i18n.t('Copy branch name')}</button
@@ -1040,9 +1040,8 @@
 																><Icon name="undo" size={13} />{$i18n.t('Undo last commit')}</button
 															>{/if}<button
 															on:click={async () => {
-																try {
-																	await navigator.clipboard.writeText(commit.hash);
-																} catch {
+																const copied = await copyToClipboard(commit.hash);
+																if (!copied) {
 																	error = $i18n.t('Could not copy commit hash');
 																}
 															}}><Icon name="copy" size={13} />{$i18n.t('Copy commit hash')}</button

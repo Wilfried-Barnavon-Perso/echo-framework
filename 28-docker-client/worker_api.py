@@ -3,19 +3,19 @@
 """
 ================================================================================
 MODULE : ECHO CLIENT WORKER API
-VERSION : 6.44.1.1
+VERSION : 6.68.14.1
 AUTEUR : Wilfried BARNAVON
-DATE MAJ : 2026-12-13
+DATE MAJ : 2026-12-26
 
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.14.1: Verrouillage session.chat_id sur handshake et messages WS type="chat" (garde not session.chat_id).
 # 6.44.1.1: Intégration du codec SSOT echo_terminal_codec (profils auto/posix/cmd/powershell/raw, détection prompt, normalisation PTY \r, /api/ssh/probe shell).
 # 6.44.0.1: Factorisation _build_asyncssh_connect_kwargs et ajout de la route ASGI POST /api/ssh/probe (SFTP + shell PTY).
 # 6.43.14.1: Factorisation _validate_ssh_config, retrait de agent_locked/PATCH lock côté worker et ajout de SftpSessionManager + 9 routes ASGI streaming /api/sftp/* (asyncssh).
 # 6.41.12.1: Extension _TERMINAL_SIGNAL_MAP à 23 touches et support signal_repeat (1..100) sur /api/terminals/<id>/input.
-# 6.29.0.1: Définition de HOME dans le répertoire temporaire de session pour exécution read_only.
 
 import asyncio
 import errno
@@ -1582,7 +1582,7 @@ async def ws_terminal_endpoint(websocket: WebSocket):
         parsed_init = json.loads(init_raw)
         if isinstance(parsed_init, dict):
             init_data = parsed_init
-            if init_data.get("chat_id"):
+            if not session.chat_id and init_data.get("chat_id"):
                 session.chat_id = init_data["chat_id"]
     except Exception:
         pass
@@ -1674,7 +1674,7 @@ async def ws_terminal_endpoint(websocket: WebSocket):
                             await websocket.send_text(json.dumps({"type": "pong"}))
                         elif p_type == "chat":
                             c_id = payload.get("chat_id")
-                            if c_id:
+                            if not session.chat_id and c_id:
                                 session.chat_id = c_id
                             await websocket.send_text(json.dumps({"type": "chat", "chat_id": session.chat_id}))
                         elif p_type == "activity":

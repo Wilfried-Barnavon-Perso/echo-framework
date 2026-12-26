@@ -16,17 +16,20 @@ from open_webui.env import (
     AIOHTTP_CLIENT_TIMEOUT,
     ENABLE_TOOL_SERVERS,
     ENABLE_TOOLS,
+    PROFILE_IMAGE_ALLOWED_MIME_TYPES,
 )
 from open_webui.events import EVENTS, publish_event
 from open_webui.internal.db import get_async_session
 from open_webui.models.access_grants import AccessGrants
 from open_webui.models.config import Config
+from open_webui.models.files import Files
 from open_webui.models.groups import Groups
 from open_webui.models.oauth_sessions import OAuthSessions
 from open_webui.models.tool_history import ToolHistories, tool_diff
 from open_webui.models.tools import (
     ToolAccessResponse,
     ToolForm,
+    ToolMeta,
     ToolModel,
     ToolResponse,
     Tools,
@@ -38,6 +41,7 @@ from open_webui.utils.access_control import (
     has_permission,
     validate_access_grants,
 )
+from open_webui.utils.access_control.files import has_access_to_file
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.mcp.apps import app_csp, ui_resource_uri, verify_app_binding
 from open_webui.utils.mcp.client import tool_visible_to
@@ -68,6 +72,37 @@ async def get_tool_module(request, tool_id, load_from_db=True):
     """
     tool_module, _ = await get_tool_module_from_cache(request, tool_id, load_from_db)
     return tool_module
+
+
+async def _verify_profile_image(meta: ToolMeta, user, db: AsyncSession, previous: ToolMeta | None = None) -> None:
+    url = getattr(meta, 'profile_image_url', None)
+    if not isinstance(url, str) or not url.startswith('/api/v1/files/'):
+        return
+    prev_url = getattr(previous, 'profile_image_url', None) if previous is not None else None
+    if prev_url == url:
+        return
+    file_id = url.removeprefix('/api/v1/files/').split('/', 1)[0]
+    if not file_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=ERROR_MESSAGES.DEFAULT('Invalid image file URL'),
+        )
+    file = await Files.get_file_by_id(file_id, db=db)
+    if not file or (
+        user.role != 'admin'
+        and file.user_id != user.id
+        and not await has_access_to_file(file_id, 'read', user, db=db)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+        )
+    content_type = ((file.meta or {}).get('content_type') or '').split(';', 1)[0].strip().lower()
+    if content_type not in PROFILE_IMAGE_ALLOWED_MIME_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=ERROR_MESSAGES.DEFAULT('Unsupported image content type'),
+        )
 
 
 # Get Tools
@@ -544,6 +579,10 @@ async def create_new_tools(
             )
             form_data.meta.manifest = frontmatter
             form_data.meta.has_user_valves = hasattr(tool_module, 'UserValves')
+            try:
+                await _verify_profile_image(form_data.meta, user, db)
+            except HTTPException:
+                form_data.meta.profile_image_url = None
 
             specs = get_local_tool_specs(tool_module)
             tools = await Tools.insert_new_tool(user.id, form_data, specs, db=db, module=tool_module)
@@ -672,6 +711,8 @@ async def _update_tool(request, id, form_data, user, db, version_id=None):
     allow_code_changes = await can_change_tool_code(user, db)
     if form_data.content != tools.content and not allow_code_changes:
         raise HTTPException(401, ERROR_MESSAGES.UNAUTHORIZED)
+
+    await _verify_profile_image(form_data.meta, user, db, previous=tools.meta)
 
     try:
         if version_id is None:

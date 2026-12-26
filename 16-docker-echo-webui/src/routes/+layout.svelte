@@ -254,6 +254,10 @@
 				}
 			}
 
+			if (heartbeatInterval) {
+				clearInterval(heartbeatInterval);
+			}
+
 			heartbeatInterval = setInterval(
 				() => {
 					if (_socket.connected) {
@@ -1575,6 +1579,10 @@
 	};
 
 	onDestroy(() => {
+		if (heartbeatInterval) {
+			clearInterval(heartbeatInterval);
+			heartbeatInterval = null;
+		}
 		stopTether();
 		bc.close();
 	});

@@ -444,6 +444,61 @@ class TestEchoTerminalsWorkerRoutingAndAggregation(unittest.IsolatedAsyncioTestC
         self.assertEqual(res_down["items"], [])
         self.assertEqual(res_down["count"], 0)
 
+    async def test_worker_get_terminal_routing_and_errors(self) -> None:
+        calls: list[dict] = []
+
+        class _FakeResp:
+            def __init__(self, status_code: int, payload: dict | None = None):
+                self.status_code = status_code
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        class _RoutingClient:
+            async def get(self, url, headers=None, timeout=None):
+                calls.append({"url": url, "headers": headers or {}})
+                if "term_ok" in url:
+                    return _FakeResp(200, {"id": "term_ok", "user_id": "u1", "chat_id": "c1", "alive": True})
+                if "ssht_ok" in url:
+                    return _FakeResp(200, {"id": "ssht_ok", "user_id": "u1", "chat_id": "c1", "alive": True})
+                if "term_404" in url:
+                    return _FakeResp(404, {"detail": "not found"})
+                if "term_500" in url:
+                    return _FakeResp(500, {"detail": "boom"})
+                if "ssht_err" in url:
+                    raise httpx.ConnectError("connection refused")
+                return _FakeResp(404, {})
+
+        with mock.patch.object(echo_terminals, "get_internal_http_client", return_value=_RoutingClient()):
+            data_local, err_local = await echo_terminals.worker_get_terminal("term_ok", user_id="u1", chat_id="c1")
+            self.assertIsNone(err_local)
+            self.assertEqual(data_local["id"], "term_ok")
+            self.assertEqual(calls[-1]["url"], "http://echo-coding-worker:5000/api/terminals/term_ok")
+            self.assertEqual(calls[-1]["headers"], {"X-User-Id": "u1", "X-Session-Id": "c1"})
+
+            data_ssh, err_ssh = await echo_terminals.worker_get_terminal("ssht_ok", user_id="u1")
+            self.assertIsNone(err_ssh)
+            self.assertEqual(data_ssh["id"], "ssht_ok")
+            self.assertEqual(calls[-1]["url"], "http://echo-client:5000/api/terminals/ssht_ok")
+            self.assertEqual(calls[-1]["headers"], {"X-User-Id": "u1"})
+
+            data_bad, err_bad = await echo_terminals.worker_get_terminal("unknown_123", user_id="u1")
+            self.assertIsNone(data_bad)
+            self.assertEqual(err_bad, "invalid_prefix")
+
+            data_404, err_404 = await echo_terminals.worker_get_terminal("term_404", user_id="u1")
+            self.assertIsNone(data_404)
+            self.assertEqual(err_404, "not_found")
+
+            data_500, err_500 = await echo_terminals.worker_get_terminal("term_500", user_id="u1")
+            self.assertIsNone(data_500)
+            self.assertEqual(err_500, "worker_unreachable")
+
+            data_net, err_net = await echo_terminals.worker_get_terminal("ssht_err", user_id="u1")
+            self.assertIsNone(data_net)
+            self.assertEqual(err_net, "worker_unreachable")
+
     def test_reconcile_terminal_db_sync_preserves_unreachable_worker_sessions(self) -> None:
         existing_rows = [
             {

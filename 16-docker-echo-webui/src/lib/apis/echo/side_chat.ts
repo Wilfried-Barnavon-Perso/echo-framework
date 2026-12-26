@@ -6,6 +6,7 @@ import {
 	extractEchoErrorMessage,
 	getEchoAcceptLanguage
 } from '$lib/apis/echo';
+import type { OutputItem } from '$lib/components/chat/Messages/structuredOutput';
 
 export type SideChatMeta = {
 	side_id: string;
@@ -62,6 +63,148 @@ export type SideChatMergeResult = {
 	event_id: string;
 	deleted: boolean;
 };
+
+export type UiSideChatMessage = SideChatMessage & {
+	client_id?: string;
+	streaming?: boolean;
+	thinking_duration?: number;
+	error?: string;
+};
+
+export type SideChatHistoryMessage = {
+	id: string;
+	parentId: string | null;
+	childrenIds: string[];
+	role: 'user' | 'assistant';
+	content: string;
+	output?: OutputItem[];
+	error?: { content: string };
+	model?: string;
+	modelName?: string;
+	timestamp: number;
+	done: boolean;
+};
+
+export type SideChatHistory = {
+	messages: Record<string, SideChatHistoryMessage>;
+	currentId: string | null;
+};
+
+export function buildSideChatOutputItems(msg: UiSideChatMessage, msgId: string): OutputItem[] {
+	const items: OutputItem[] = [];
+	const isStreaming = Boolean(msg.streaming);
+	const hasTools = Boolean(msg.tools && msg.tools.length > 0);
+	const hasText = msg.text.length > 0;
+
+	if (msg.thinking && msg.thinking.length > 0) {
+		// Ne pas clore le reasoning tant que le stream n'a ni outil ni texte.
+		const reasoningDone = !isStreaming || hasTools || hasText;
+		const reasoningItem: OutputItem = {
+			type: 'reasoning',
+			id: `${msgId}-reasoning`,
+			status: reasoningDone ? 'completed' : 'in_progress',
+			summary: [{ type: 'summary_text', text: msg.thinking }]
+		};
+		if (reasoningDone && typeof msg.thinking_duration === 'number') {
+			reasoningItem.duration = msg.thinking_duration;
+		}
+		items.push(reasoningItem);
+	}
+
+	if (hasTools && msg.tools) {
+		for (let idx = 0; idx < msg.tools.length; idx++) {
+			const tool = msg.tools[idx];
+			const callId = `${msgId}-tool-${idx}`;
+			const rawStatus = (tool.status ?? '').toLowerCase();
+			const isRunning =
+				rawStatus === 'running' || rawStatus === 'pending' || (!rawStatus && isStreaming);
+			const isError = rawStatus === 'error' || rawStatus === 'failed';
+
+			items.push({
+				type: 'function_call',
+				id: callId,
+				call_id: callId,
+				name: tool.name,
+				arguments: tool.args ?? '',
+				status: isError ? 'failed' : 'completed'
+			});
+
+			// Sans function_call_output, ToolCallDisplay affiche Executing... + spinner.
+			if (!isRunning && !isError) {
+				items.push({
+					type: 'function_call_output',
+					id: `${callId}-out`,
+					call_id: callId,
+					output: [{ type: 'output_text', text: rawStatus || 'ok' }]
+				});
+			}
+		}
+	}
+
+	// Ne jamais pousser un item message vide en début de stream pour ne pas fermer le reasoning.
+	if (hasText) {
+		items.push({
+			type: 'message',
+			id: `${msgId}-msg`,
+			role: 'assistant',
+			status: isStreaming ? 'in_progress' : 'completed',
+			content: [{ type: 'output_text', text: msg.text }]
+		});
+	}
+
+	return items;
+}
+
+export function buildSideChatHistory(
+	messages: UiSideChatMessage[],
+	options: { sideId?: string; parentModelId?: string; modelLabel?: string } = {}
+): SideChatHistory {
+	const prefix = options.sideId || 'side';
+	const map: Record<string, SideChatHistoryMessage> = {};
+	let prevId: string | null = null;
+
+	for (let i = 0; i < messages.length; i++) {
+		const msg = messages[i];
+		// Identifiant client stable face à la réindexation serveur de step_index.
+		const id = msg.client_id || `${prefix}-s${msg.step_index}-${i}`;
+		const role: 'user' | 'assistant' = msg.role === 'user' ? 'user' : 'assistant';
+		// Timestamp déterministe (sans Date.now()) pour éviter tout churn réactif.
+		const timestamp = msg.updated_at ?? 0;
+
+		if (role === 'user') {
+			map[id] = {
+				id,
+				parentId: prevId,
+				childrenIds: [],
+				role: 'user',
+				content: msg.text,
+				timestamp,
+				done: true
+			};
+		} else {
+			map[id] = {
+				id,
+				parentId: prevId,
+				childrenIds: [],
+				role: 'assistant',
+				content: msg.text,
+				output: buildSideChatOutputItems(msg, id),
+				...(msg.error ? { error: { content: msg.error } } : {}),
+				model: options.parentModelId || msg.model_id || 'echo',
+				modelName: options.modelLabel || msg.model_id || undefined,
+				timestamp,
+				done: !msg.streaming
+			};
+		}
+
+		if (prevId !== null) {
+			map[prevId].childrenIds.push(id);
+		}
+		prevId = id;
+	}
+
+	return { messages: map, currentId: prevId };
+}
 
 export function parseSideChatSseBuffer(buffer: string): {
 	events: SideChatSseEvent[];

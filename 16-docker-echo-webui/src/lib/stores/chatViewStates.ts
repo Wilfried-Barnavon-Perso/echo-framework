@@ -108,7 +108,7 @@ export function chatViewEntry(userId: string, chatId: string | null, temporary =
 		instanceId: uuidv4(),
 		userId,
 		chatId,
-		state: { schemaVersion: 1, selectedTerminalId: 'echo-coding-worker', panels: emptyTabs() },
+		state: { schemaVersion: 1, selectedTerminalId: null, panels: emptyTabs() },
 		drafts: new Map(),
 		transient: {},
 		pending: new Map(),
@@ -137,7 +137,7 @@ export async function loadChatView(entry: Entry) {
 				entry.state = {
 					...result.state,
 					panels: stripObsoleteEchoTabs(result.state.panels),
-					selectedTerminalId: result.state.selectedTerminalId || 'echo-coding-worker'
+					selectedTerminalId: result.state.selectedTerminalId || null
 				};
 			}
 			entry.loaded = true;
@@ -238,15 +238,8 @@ export function createViewSession(
 						terminalTarget: session.target || undefined,
 						agentLocked: session.agent_locked
 					});
-				} else if (
-					tab.kind === 'terminal' &&
-					(tab.terminalMode === 'ssh' || tab.terminalMode === 'windows')
-				) {
-					throw new Error(
-						tab.terminalMode === 'windows'
-							? 'Jeton ECHO ou conversation manquante pour ouvrir une session PTY Windows.'
-							: 'Jeton ECHO ou conversation manquante pour ouvrir une session SSH.'
-					);
+				} else if (tab.kind === 'terminal') {
+					throw new Error('Saved chat required to open a terminal');
 				} else {
 					const session = await terminalRequest<{ id: string }>(
 						connection,

@@ -17,6 +17,7 @@ from unittest import mock
 import httpx
 from fastapi import FastAPI
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 from pydantic import ValidationError
 
 REPO_ROOT = next(p for p in Path(__file__).resolve().parents if (p / "VERSION").is_file())
@@ -596,19 +597,19 @@ class TestEchoTerminalsRouterAndToolWindows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(resp.status_code, 200)
             self.assertEqual(resp.json()["id"], sid)
 
-            resp_404 = await client.get("/echo/v1/terminals/api/terminals/term_not_windows")
+            resp_404 = await client.get("/echo/v1/terminals/api/terminals/unknown_123")
             self.assertEqual(resp_404.status_code, 404)
 
-        users_stub = types.SimpleNamespace(
-            get_user_by_id=mock.AsyncMock(return_value=types.SimpleNamespace(id="user-1", role="user"))
-        )
-        with (
-            mock.patch.object(self.router_mod, "decode_token", return_value={"id": "user-1"}),
-            mock.patch.object(self.router_mod, "Users", users_stub),
-        ):
+        auth_user = types.SimpleNamespace(id="user-1", role="user")
+
+        async def _accept_auth_win(websocket, reject_code=1008):
+            await websocket.accept()
+            return (auth_user, "jwt-ok", {"type": "auth", "chat_id": "chat-1", "resume": True, "cursor": 0})
+
+        auth_mock = mock.AsyncMock(side_effect=_accept_auth_win)
+        with mock.patch.object(self.router_mod, "authenticate_echo_websocket_with_payload", auth_mock):
             with TestClient(app) as tc:
                 with tc.websocket_connect(f"/echo/v1/terminals/api/terminals/{sid}") as ws_cli:
-                    ws_cli.send_text(json.dumps({"type": "auth", "token": "jwt-ok", "chat_id": "chat-1"}))
                     chat_msg = json.loads(ws_cli.receive_text())
                     self.assertEqual(chat_msg, {"type": "chat", "chat_id": "chat-1"})
 
@@ -626,7 +627,221 @@ class TestEchoTerminalsRouterAndToolWindows(unittest.IsolatedAsyncioTestCase):
                     ws_cli.send_text(json.dumps({"type": "ping"}))
                     self.assertEqual(json.loads(ws_cli.receive_text()), {"type": "pong"})
 
+        self.assertTrue(auth_mock.await_count >= 1)
+        self.assertEqual(auth_mock.call_args.kwargs.get("reject_code"), 4001)
         self.assertTrue(any(echo_desktop_hub.unpack_terminal_frame(p)[1] == b"dir\r" for p in ws.sent_binary))
+
+    async def test_router_get_and_websocket_worker_terminals_sovereignty(self) -> None:
+        app = FastAPI()
+        app.include_router(self.router_mod.router, prefix="/echo/v1/terminals")
+        current_user = types.SimpleNamespace(id="user-1", role="user")
+        app.dependency_overrides[self.router_mod.get_echo_verified_user] = lambda: current_user
+
+        async def _fake_db():
+            yield object()
+
+        app.dependency_overrides[self.router_mod.get_async_session] = _fake_db
+
+        # 1. GET souverain pour term_* et ssht_*
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            for sid in ("term_abc", "ssht_xyz"):
+                self.router_mod.Chats.has_chat_access = mock.AsyncMock(return_value=True)
+                with mock.patch.object(
+                    self.router_mod,
+                    "worker_get_terminal",
+                    mock.AsyncMock(return_value=({"id": sid, "user_id": "user-1", "chat_id": "chat-1"}, None)),
+                ):
+                    ok = await client.get(f"/echo/v1/terminals/api/terminals/{sid}")
+                    self.assertEqual(ok.status_code, 200)
+                    self.assertEqual(ok.json()["id"], sid)
+
+                # Anti-IDOR autre utilisateur -> 404
+                with mock.patch.object(
+                    self.router_mod,
+                    "worker_get_terminal",
+                    mock.AsyncMock(return_value=({"id": sid, "user_id": "other-user", "chat_id": "chat-1"}, None)),
+                ):
+                    idor = await client.get(f"/echo/v1/terminals/api/terminals/{sid}")
+                    self.assertEqual(idor.status_code, 404)
+
+                # has_chat_access faux -> 404
+                self.router_mod.Chats.has_chat_access = mock.AsyncMock(return_value=False)
+                with mock.patch.object(
+                    self.router_mod,
+                    "worker_get_terminal",
+                    mock.AsyncMock(return_value=({"id": sid, "user_id": "user-1", "chat_id": "chat-1"}, None)),
+                ):
+                    denied = await client.get(f"/echo/v1/terminals/api/terminals/{sid}")
+                    self.assertEqual(denied.status_code, 404)
+
+                # worker_unreachable -> 502
+                self.router_mod.Chats.has_chat_access = mock.AsyncMock(return_value=True)
+                with mock.patch.object(
+                    self.router_mod,
+                    "worker_get_terminal",
+                    mock.AsyncMock(return_value=(None, "worker_unreachable")),
+                ):
+                    unreach = await client.get(f"/echo/v1/terminals/api/terminals/{sid}")
+                    self.assertEqual(unreach.status_code, 502)
+
+        # 2. WS rejet auth (4001), préfixe inconnu / absent (4004), anti-IDOR / chat refusé (4003), worker down (1011)
+        async def _reject_auth_4001(websocket, reject_code=1008):
+            await websocket.close(code=reject_code)
+            return None
+
+        with TestClient(app) as tc:
+            with mock.patch.object(
+                self.router_mod, "authenticate_echo_websocket_with_payload", side_effect=_reject_auth_4001
+            ):
+                with self.assertRaises(WebSocketDisconnect) as ctx:
+                    with tc.websocket_connect("/echo/v1/terminals/api/terminals/term_abc") as ws_cli:
+                        ws_cli.receive_text()
+                self.assertEqual(ctx.exception.code, 4001)
+                self.assertNotEqual(ctx.exception.code, 1008)
+
+            async def _accept_auth_worker(websocket, reject_code=1008):
+                await websocket.accept()
+                return (
+                    current_user,
+                    "secret-jwt",
+                    {"type": "auth", "token": "secret-jwt", "chat_id": "spoofed-chat", "resume": True, "cursor": 42},
+                )
+
+            auth_ok = mock.AsyncMock(side_effect=_accept_auth_worker)
+            with mock.patch.object(self.router_mod, "authenticate_echo_websocket_with_payload", auth_ok):
+                # Préfixe inconnu -> 4004
+                with self.assertRaises(WebSocketDisconnect) as ctx_prefix:
+                    with tc.websocket_connect("/echo/v1/terminals/api/terminals/unknown_999") as ws_cli:
+                        ws_cli.receive_text()
+                self.assertEqual(ctx_prefix.exception.code, 4004)
+
+                for sid in ("term_abc", "ssht_xyz"):
+                    # Session absente -> 4004
+                    with mock.patch.object(
+                        self.router_mod,
+                        "worker_get_terminal",
+                        mock.AsyncMock(return_value=(None, "not_found")),
+                    ):
+                        with self.assertRaises(WebSocketDisconnect) as ctx_nf:
+                            with tc.websocket_connect(f"/echo/v1/terminals/api/terminals/{sid}") as ws_cli:
+                                ws_cli.receive_text()
+                        self.assertEqual(ctx_nf.exception.code, 4004)
+
+                    # worker_unreachable -> 1011
+                    with mock.patch.object(
+                        self.router_mod,
+                        "worker_get_terminal",
+                        mock.AsyncMock(return_value=(None, "worker_unreachable")),
+                    ):
+                        with self.assertRaises(WebSocketDisconnect) as ctx_down:
+                            with tc.websocket_connect(f"/echo/v1/terminals/api/terminals/{sid}") as ws_cli:
+                                ws_cli.receive_text()
+                        self.assertEqual(ctx_down.exception.code, 1011)
+
+                    # Anti-IDOR autre utilisateur -> 4003
+                    with mock.patch.object(
+                        self.router_mod,
+                        "worker_get_terminal",
+                        mock.AsyncMock(return_value=({"id": sid, "user_id": "other-user", "chat_id": "chat-1"}, None)),
+                    ):
+                        with self.assertRaises(WebSocketDisconnect) as ctx_idor:
+                            with tc.websocket_connect(f"/echo/v1/terminals/api/terminals/{sid}") as ws_cli:
+                                ws_cli.receive_text()
+                        self.assertEqual(ctx_idor.exception.code, 4003)
+
+                    # Chat refusé -> 4003
+                    self.router_mod.Chats.has_chat_access = mock.AsyncMock(return_value=False)
+                    with mock.patch.object(
+                        self.router_mod,
+                        "worker_get_terminal",
+                        mock.AsyncMock(return_value=({"id": sid, "user_id": "user-1", "chat_id": "chat-1"}, None)),
+                    ):
+                        with self.assertRaises(WebSocketDisconnect) as ctx_chat:
+                            with tc.websocket_connect(f"/echo/v1/terminals/api/terminals/{sid}") as ws_cli:
+                                ws_cli.receive_text()
+                        self.assertEqual(ctx_chat.exception.code, 4003)
+
+        # 3. Handshake reconstruit sans JWT (chat_id vérifié, resume/cursor préservés) + blocage mutation type=="chat"
+        sent_to_upstream: list[str] = []
+        ws_msg_type_text = self.router_mod.aiohttp.WSMsgType.TEXT
+
+        class _FakeUpstreamWS:
+            def __init__(self) -> None:
+                self.closed = False
+                self.close_code = 1000
+                self._queue: asyncio.Queue = asyncio.Queue()
+
+            async def send_str(self, data: str) -> None:
+                sent_to_upstream.append(data)
+                try:
+                    parsed = json.loads(data)
+                except (json.JSONDecodeError, TypeError):
+                    parsed = None
+                if isinstance(parsed, dict) and parsed.get("type") == "ping":
+                    await self._queue.put(
+                        types.SimpleNamespace(type=ws_msg_type_text, data=json.dumps({"type": "pong"}))
+                    )
+
+            async def send_bytes(self, data: bytes) -> None:
+                pass
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                item = await self._queue.get()
+                if item is None:
+                    raise StopAsyncIteration
+                return item
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                self.closed = True
+                return False
+
+        class _FakeAiohttpSession:
+            def __init__(self, timeout=None):
+                self.upstream = _FakeUpstreamWS()
+
+            def ws_connect(self, url, heartbeat=30.0):
+                return self.upstream
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+        self.router_mod.Chats.has_chat_access = mock.AsyncMock(return_value=True)
+        with (
+            mock.patch.object(self.router_mod, "authenticate_echo_websocket_with_payload", auth_ok),
+            mock.patch.object(
+                self.router_mod,
+                "worker_get_terminal",
+                mock.AsyncMock(return_value=({"id": "term_abc", "user_id": "user-1", "chat_id": "chat-1"}, None)),
+            ),
+            mock.patch.object(self.router_mod.aiohttp, "ClientSession", _FakeAiohttpSession),
+        ):
+            with TestClient(app) as tc:
+                with tc.websocket_connect("/echo/v1/terminals/api/terminals/term_abc") as ws_cli:
+                    # Tentative de mutation chat_id alors que sess_cid == "chat-1"
+                    ws_cli.send_text(json.dumps({"type": "chat", "chat_id": "evil-chat"}))
+                    resp_chat = json.loads(ws_cli.receive_text())
+                    self.assertEqual(resp_chat, {"type": "chat", "chat_id": "chat-1"})
+                    # Un message légitime doit passer vers l'upstream et revenir via le relais
+                    ws_cli.send_text(json.dumps({"type": "ping"}))
+                    self.assertEqual(json.loads(ws_cli.receive_text()), {"type": "pong"})
+
+        self.assertGreaterEqual(len(sent_to_upstream), 1)
+        init_payload = json.loads(sent_to_upstream[0])
+        self.assertEqual(init_payload, {"type": "auth", "chat_id": "chat-1", "resume": True, "cursor": 42})
+        self.assertNotIn("token", init_payload)
+        self.assertFalse(any("evil-chat" in s for s in sent_to_upstream))
 
     async def test_manage_terminal_windows_auto_select_and_double_lock(self) -> None:
         tools = self.tool_mod.Tools()

@@ -4,12 +4,14 @@
 """
 title: ECHO Side-Chat Engine
 author: Wilfried BARNAVON
-version: 6.68.2.1
+version: 6.68.12.1
 description: Moteur d'exécution des Side-Chats éphémères (streaming multi-moteurs,
     whitelist RO stricte, PCD, synthèse et fusion MPSI).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.12.1: Activation include_thoughts=True dans stream_side_chat_turn() pour exposer les pensées (reasoning) dans le flux SSE Side-Chat.  # noqa: E501
+# 6.68.11.1: Retrait de sealed_engine_id_override dans _resolve_router_binding() afin de laisser EchoEngineRouter appliquer la gouvernance Panthéon v2 multi-moteurs sans court-circuit.  # noqa: E501
 # 6.68.2.1: Contrôle de persistance dans create_side_chat et synchronisation de active_model/model_policy avec le parent tant que le Side-Chat est vide.  # noqa: E501
 # 6.65.4.2: Création du moteur d'exécution Side-Chat éphémère (streaming multi-moteurs, whitelist RO stricte, PCD, synthèse et fusion MPSI) et copie défensive list(contents) par tour.  # noqa: E501
 
@@ -423,14 +425,12 @@ def _resolve_router_binding(
     *,
     chat_id: str,
     users_root: Optional[str],
-    sealed_engine_id: str,
 ) -> tuple[Any, Any, Dict[str, Any]]:
+    """Résout le moteur/modèle via EchoEngineRouter sans court-circuiter Panthéon v2."""
     kwargs: Dict[str, Any] = {
         "chat_id": chat_id,
         "users_root": users_root,
     }
-    if sealed_engine_id:
-        kwargs["sealed_engine_id_override"] = sealed_engine_id
     filtered = _filter_router_kwargs(router.resolve_binding, kwargs)
     return router.resolve_binding(user_id, active_model, **filtered)
 
@@ -475,7 +475,6 @@ async def stream_side_chat_turn(
         cfg = resolve_parent_side_chat_config(sm)
         allowed_models = list(cfg["allowed_models"])
         allow_cognition_adapt = bool(cfg["allow_cognition_adapt"])
-        sealed_engine_id = str(cfg.get("engine_id") or "").strip()
 
         meta_model = (meta or {}).get("active_model")
         active_model = (
@@ -505,7 +504,6 @@ async def stream_side_chat_turn(
             active_model,
             chat_id=chat_id,
             users_root=users_root,
-            sealed_engine_id=sealed_engine_id,
         )
 
         contents: List[Dict[str, Any]] = []
@@ -575,10 +573,9 @@ async def stream_side_chat_turn(
                 active_model,
                 chat_id=chat_id,
                 users_root=users_root,
-                sealed_engine_id=sealed_engine_id,
             )
 
-            gen_cfg = get_generation_config(active_model) or {}
+            gen_cfg = get_generation_config(active_model, include_thoughts=True) or {}
             payload: Dict[str, Any] = {
                 "systemInstruction": {"parts": [{"text": sys_prompt}]},
                 "contents": list(contents),

@@ -82,11 +82,16 @@ class FakeRouter:
         self.engine = engine or FakeEngine()
         self.stream_scripts: list[list[dict]] = []
         self.call_responses: list[dict | str] = []
+        self.binding_calls: list[dict] = []
         self.stream_calls: list[dict] = []
         self.call_invocations: list[dict] = []
 
     def resolve_binding(self, user_id: str, active_model: str, **kwargs):
-        _ = user_id, kwargs
+        self.binding_calls.append({
+            "user_id": user_id,
+            "active_model": active_model,
+            "kwargs": dict(kwargs),
+        })
         return self.engine, SimpleNamespace(id=f"tech-{active_model}"), {}
 
     async def stream(self, user_id: str, active_model: str, payload: dict, **kwargs):
@@ -255,6 +260,10 @@ class TestSideChatRuntime(_SideChatTestMixin, unittest.IsolatedAsyncioTestCase):
 
         types_t1 = [e["type"] for e in events_t1]
         self.assertEqual(types_t1, ["meta", "thinking", "delta", "done"])
+        self.assertIs(
+            router.stream_calls[0]["payload"]["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            True,
+        )
         self.assertEqual(events_t1[0]["title"], "Première question pour auto-titre"[:60])
         self.assertFalse(events_t1[-1]["cancelled"])
 
@@ -702,6 +711,59 @@ class TestSideChatRuntime(_SideChatTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             router.stream_calls[0]["active_model"], "MODEL_APOLLO"
         )
+
+    # 7c. Non-régression : pas de sealed_engine_id_override forcé sur resolve_binding
+    async def test_stream_does_not_force_sealed_engine_id_override(self) -> None:
+        self._init_parent_session(
+            chat_id="chat_no_override",
+            model_policy="AUTO:MODEL_ATHENA",
+            last_model="MODEL_PROMETHEUS",
+            engine_id="ollama-client",
+        )
+        created = echo_side_chat.create_side_chat(
+            "u_test", "chat_no_override", users_root=str(self.users_root)
+        )
+        # Rétrocompatibilité API : engine_id demeure exposé par create_side_chat
+        self.assertEqual(created["engine_id"], "ollama-client")
+        side_id = created["side_id"]
+
+        resolved_engine = FakeEngine(engine_id="gemini-vertex")
+        router = FakeRouter(engine=resolved_engine)
+        router.stream_scripts.append([
+            {
+                "candidates": [{"content": {"parts": [{"text": "OK Vertex"}]}}],
+                "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 3},
+            }
+        ])
+
+        with mock.patch.object(
+            echo_side_chat, "record_telemetry_event", return_value=True
+        ) as mock_telemetry:
+            evts = [
+                e
+                async for e in echo_side_chat.stream_side_chat_turn(
+                    "u_test",
+                    "chat_no_override",
+                    side_id,
+                    "Vérifie le routage multi-moteurs",
+                    router=router,
+                    users_root=str(self.users_root),
+                )
+            ]
+
+        self.assertGreaterEqual(len(router.binding_calls), 2)
+        for call in router.binding_calls:
+            self.assertNotIn("sealed_engine_id_override", call["kwargs"])
+            self.assertEqual(call["kwargs"].get("chat_id"), "chat_no_override")
+            self.assertEqual(call["kwargs"].get("users_root"), str(self.users_root))
+
+        self.assertEqual([e["type"] for e in evts], ["meta", "delta", "done"])
+        self.assertFalse(evts[-1]["cancelled"])
+        self.assertEqual(evts[-1]["active_model"], "MODEL_PROMETHEUS")
+        self.assertEqual(router.stream_calls[0]["active_model"], "MODEL_PROMETHEUS")
+        mock_telemetry.assert_called_once()
+        self.assertEqual(mock_telemetry.call_args.kwargs["engine_id"], "gemini-vertex")
+        self.assertEqual(mock_telemetry.call_args.kwargs["model_id"], "tech-MODEL_PROMETHEUS")
 
 
 class TestSideChatFastApiRouter(_SideChatTestMixin, unittest.TestCase):

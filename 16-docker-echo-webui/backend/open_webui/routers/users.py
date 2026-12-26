@@ -39,6 +39,7 @@ from open_webui.models.access_grants import AccessGrants
 from open_webui.models.knowledge import Knowledges
 from open_webui.models.models import Models
 from open_webui.models.tools import Tools
+from open_webui.tasks import stop_item_tasks
 from open_webui.utils.access_control import fill_missing_permissions, get_permissions, has_permission
 from open_webui.utils.auth import (
     create_api_key,
@@ -49,6 +50,7 @@ from open_webui.utils.auth import (
     validate_password,
 )
 from open_webui.utils.chat_variables import ChatVariablesError, normalize_user_variables, validate_user_variables
+from open_webui.utils.misc import validate_email_format
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1015,6 +1017,11 @@ async def update_user_by_id(
 
     if user:
         if form_data.email is not None and form_data.email.lower() != user.email:
+            if not validate_email_format(form_data.email.lower()):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=ERROR_MESSAGES.INVALID_EMAIL_FORMAT,
+                )
             email_user = await Users.get_user_by_email(form_data.email.lower(), db=db)
             if email_user:
                 raise HTTPException(
@@ -1124,9 +1131,12 @@ async def delete_user_by_id(
         )
 
     if user.id != user_id:
+        chat_ids = await Chats.get_chat_ids_by_user_id(user_id, db=db)
         result = await Auths.delete_auth_by_id(user_id, db=db)
 
         if result:
+            for chat_id in chat_ids:
+                await stop_item_tasks(request.app.state.redis, chat_id)
             await publish_event(
                 request,
                 EVENTS.USER_DELETED,

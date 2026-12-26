@@ -299,6 +299,13 @@ async def _resolve_upload_max_bytes() -> tuple[int, int]:
     return effective_max_mb, effective_max_mb * 1024 * 1024
 
 
+async def get_max_file_size_bytes() -> int | None:
+    max_size = await Config.get('rag.file.max_size')
+    if max_size and int(max_size) > 0:
+        return int(max_size) * 1024 * 1024
+    return None
+
+
 @router.post('/', response_model=FileModelResponse)
 async def upload_file(
     request: Request,

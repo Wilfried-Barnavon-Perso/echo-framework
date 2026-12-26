@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-sync.sh
-# VERSION : 6.48.1.1
+# VERSION : 6.68.13.1
 # AUTEUR : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : 
@@ -12,11 +12,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.13.1: Préservation de sandbox-resolv.conf lors de la synchronisation 01-config (rsync --exclude et fallback).
 # 6.48.1.1: Préparation de $ECHO_ROOT/vendor-assets et pré-synchronisation best-effort via echo_assets.py.
 # 6.38.2.1: Synchronisation du code source 29-desktop-agent vers /opt/ECHO/desktop-agent pour cross-compilation BuildKit.
 # 6.37.0.1: Switched all CLI output and error messages to English.
 # 6.23.0.1: Pré-synchronisation de echo-globals.sh avant migration .secrets/.env, garde d'inode -ef et backfill ensure_echo_secrets sur instance existante.
-# 6.22.1.1: Initialisation unifiée de /opt/ECHO/.secrets/.env et du lien symbolique /opt/ECHO/.env via ensure_echo_env_layout.
 
 # --- 0. INITIALISATION CORE ---
 ECHO_ROOT="/opt/ECHO"
@@ -211,15 +211,23 @@ fi
 _HEALED_PATHS=""
 
 sync_resource() {
-    local src="$1"; local dest="$2"
+    local src="$1"; local dest="$2"; local exclude_name="${3:-}"
     [ -e "$src" ] || return 0
 
     if [ -d "$src" ]; then
         mkdir -p "$dest"
         if command -v rsync >/dev/null 2>&1; then
-            rsync -a --delete "$src/" "$dest/"
+            if [ -n "$exclude_name" ]; then
+                rsync -a --delete --exclude="/$exclude_name" "$src/" "$dest/"
+            else
+                rsync -a --delete "$src/" "$dest/"
+            fi
         else
-            rm -rf "$dest"/*
+            if [ -n "$exclude_name" ]; then
+                find "$dest" -mindepth 1 -maxdepth 1 ! -name "$exclude_name" -exec rm -rf {} +
+            else
+                rm -rf "$dest"/*
+            fi
             cp -rf "$src"/. "$dest"/
         fi
     elif [ -f "$src" ]; then
@@ -250,7 +258,7 @@ for dir in "$SRC_DIR"/*; do
     if [[ "$base" == "00-echo-scripts" ]]; then
         sync_resource "$dir" "$ECHO_SCRIPTS"
     elif [[ "$base" == "01-config" ]]; then
-        sync_resource "$dir" "$ECHO_CONFIG"
+        sync_resource "$dir" "$ECHO_CONFIG" "sandbox-resolv.conf"
     elif [[ "$base" == "_assets" ]]; then
         sync_resource "$dir/images" "$ECHO_ROOT/echo-images"
     elif [[ "$base" == "29-desktop-agent" ]]; then

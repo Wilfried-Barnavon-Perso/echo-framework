@@ -506,6 +506,7 @@ def _load_folders_router():
     ac_files_stub = types.ModuleType('open_webui.utils.access_control.files')
     ac_files_stub.can_read_all_folder_files = mock.AsyncMock(return_value=True)
     ac_files_stub.get_accessible_folder_files = mock.AsyncMock(return_value=[])
+    ac_files_stub.get_owner_accessible_folder_files = mock.AsyncMock(return_value=[])
     ac_folders_stub = types.ModuleType('open_webui.utils.access_control.folders')
     ac_folders_stub.has_folder_access = mock.AsyncMock(return_value=True)
 

@@ -143,7 +143,10 @@ import EchoCloneHud from '$lib/components/echo/EchoCloneHud.svelte';
 		).filter((s: any) => s.enabled || s.url === $selectedTerminalId);
 
 		// Fetch terminal servers the user has access to (for FileNav + terminal_id)
-		const systemTerminals = await getTerminalServers(localStorage.token);
+		const systemTerminals = ($config?.features as Record<string, unknown> | undefined)
+			?.enable_terminal_servers
+			? await getTerminalServers(localStorage.token)
+			: [];
 		const allTerminals = [
 			...(enabledTerminals.length > 0
 				? (

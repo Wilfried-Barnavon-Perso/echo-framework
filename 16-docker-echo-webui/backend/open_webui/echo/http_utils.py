@@ -3,16 +3,16 @@
 """
 title: ECHO V6 HTTP, SSE & WebSocket Utilities
 author: Wilfried BARNAVON
-version: 6.37.0.1
+version: 6.68.14.1
 description: Helpers centralisés pour l'authentification HTTP/WebSocket/SSE et les flux temps réel ECHO.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.68.14.1: Extraction de authenticate_echo_websocket_with_payload(reject_code=1008) ; authenticate_echo_websocket devient wrapper SSOT.  # noqa: E501
 # 6.37.0.1: Ajout du helper SSOT resolve_api_lang et localisation i18n de resolve_authorized_chat_owner(..., request=None).  # noqa: E501
 # 6.35.5.1: Résolution légère du propriétaire via Chats.get_chat_metadata_by_id dans resolve_authorized_chat_owner.
 # 6.29.1.1: Ajout du helper factorisé multi-membres resolve_authorized_chat_owner (owner, AccessGrants echo_channel et contrôle require_owner).  # noqa: E501
 # 6.16.0.1: Ajout de authenticate_echo_websocket (authentification WebSocket First-Message sans JWT en URL, contrôle SSO X-Webui-User et liaison resolve_canonical_user).  # noqa: E501
-# 6.6.9.1: Création du module centralisé d'authentification HTTP/SSE (get_echo_verified_user, get_echo_sse_user) et des réponses StreamingResponse SSE.  # noqa: E501
 
 from __future__ import annotations
 
@@ -90,17 +90,18 @@ def create_echo_sse_response(generator: AsyncIterator[str]) -> StreamingResponse
     )
 
 
-async def authenticate_echo_websocket(
+async def authenticate_echo_websocket_with_payload(
     websocket: WebSocket,
     timeout_sec: float = 10.0,
-) -> tuple[Any, str] | None:
-    """Authentifie une connexion WebSocket ECHO via handshake First-Message sans JWT en URL."""
+    reject_code: int = 1008,
+) -> tuple[Any, str, dict[str, Any]] | None:
+    """Authentifie une connexion WebSocket ECHO via handshake First-Message et retourne aussi le payload auth."""
     async def _reject(reason: str | None = None) -> None:
         with contextlib.suppress(Exception):
             if reason:
-                await websocket.close(code=1008, reason=reason)
+                await websocket.close(code=reject_code, reason=reason)
             else:
-                await websocket.close(code=1008)
+                await websocket.close(code=reject_code)
 
     await websocket.accept()
     try:
@@ -136,7 +137,16 @@ async def authenticate_echo_websocket(
     from open_webui.echo.identity_bridge import resolve_canonical_user
 
     await resolve_canonical_user(websocket, user)
-    return (user, client_id)
+    return (user, client_id, auth_data)
+
+
+async def authenticate_echo_websocket(
+    websocket: WebSocket,
+    timeout_sec: float = 10.0,
+) -> tuple[Any, str] | None:
+    """Authentifie une connexion WebSocket ECHO via handshake First-Message sans JWT en URL."""
+    res = await authenticate_echo_websocket_with_payload(websocket, timeout_sec=timeout_sec, reject_code=1008)
+    return (res[0], res[1]) if res is not None else None
 
 
 def _load_echo_i18n():
