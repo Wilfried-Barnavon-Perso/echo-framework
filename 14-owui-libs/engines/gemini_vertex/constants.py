@@ -4,11 +4,12 @@
 """
 title: ECHO Gemini Vertex AI Constants
 author: Wilfried BARNAVON
-version: 6.66.0.1
+version: 6.69.5.1
 description: Spécification déclarative Google Vertex AI (OAuth2 PKCE/SSH) et constructeurs d'endpoints.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.5.1: Déclaration short_name="Vertex AI" sur ENGINE_SPEC.
 # 6.66.0.1: Création initiale du moteur Gemini Vertex AI (OAuth2 PKCE/SSH).
 
 from typing import Optional
@@ -208,6 +209,7 @@ DEFAULT_ROLE_MODELS: dict[str, str] = {
 ENGINE_SPEC = EngineSpec(
     engine_id=ENGINE_ID,
     label="Google Vertex AI (OAuth2)",
+    short_name="Vertex AI",
     roles=frozenset({ROLE_CHAT, ROLE_DISTILL, ROLE_STT, ROLE_IMAGE_GEN}),
     models=MODELS,
     default_role_models=DEFAULT_ROLE_MODELS,

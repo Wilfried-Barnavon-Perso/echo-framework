@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Comment fonctionne ECHO v6 : parcours d'une requête, repères AEC, protection MPSI, mémoires étanches et séparation des flux.">
+  <title>ECHO v6 - Architecture transparente</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar"></aside>
+  <main class="content">
+    <header>
+      <span class="badge badge-purple">Univers I · Comprendre Écho</span>
+      <h1>2. Architecture &amp; Fonctionnement Transparent</h1>
+      <p class="transition-text">Comprendre comment circule une demande dans ECHO ne requiert pas de lire son code source : il suffit de visualiser les frontières entre réflexion, mémoire, action et extérieur.</p>
+    </header>
+
+    <section>
+      <h2>Le parcours d'une demande, étape par étape</h2>
+      <p>Lorsque vous envoyez un message dans ECHO, votre demande traverse cinq ensembles clairement séparés afin de garantir fiabilité, continuité et confidentialité :</p>
+      <ol>
+        <li><strong>L'interface utilisateur :</strong> le lieu où vous rédigez, joignez des documents, choisissez un mode ou suivez l'activité en temps réel.</li>
+        <li><strong>Le noyau d'orchestration :</strong> il assemble le contexte de la session, applique les principes fondateurs, arbitre les priorités et décide s'il faut répondre directement ou mobiliser un outil ou un sous-agent.</li>
+        <li><strong>Les mémoires étanches :</strong> l'identité et les droits d'accès, le fil des sessions et les préférences de travail sont conservés dans des espaces logiquement distincts. Vos données ne se mélangent pas d'un usager à l'autre.</li>
+        <li><strong>Les espaces d'action isolés :</strong> lorsqu'une tâche demande d'exécuter un calcul, de manipuler un fichier, de lancer une commande ou d'ouvrir une page web, l'opération se déroule dans un environnement cloisonné qui protège l'hôte et le reste du système.</li>
+        <li><strong>Les fournisseurs de modèles choisis :</strong> l'inférence repose sur les moteurs locaux ou distants explicitement configurés par l'administrateur ou sélectionnés par l'usager. ECHO ne décide jamais à votre place d'envoyer une requête vers un service tiers non autorisé.</li>
+      </ol>
+    </section>
+
+    <section>
+      <h2>Diagramme 1 : Flux d'une requête jusqu'à la réponse vérifiée</h2>
+      <div class="mermaid-wrapper">
+        <div class="mermaid-header">Cheminement logique d'une demande dans ECHO v6</div>
+        <div class="mermaid">
+flowchart LR
+  U["Usager (Interface ECHO)"] --> N["Noyau d'orchestration"]
+  AEC["Repères AEC (heure, outils, ressources)"] --> N
+  N <--> MPSI["Contrôle MPSI (séparation ordres / données)"]
+  MPSI <--> M["Mémoires étanches (identité, sessions, préférences)"]
+  MPSI <--> A["Espaces d'action isolés (calcul, fichiers, web)"]
+  MPSI <--> E["Moteurs choisis (local ou fournisseur configuré)"]
+  N --> R["Réponse vérifiée et statuts d'activité"]
+  R --> U
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Ancrer les décisions dans le réel : les Artéfacts Environnementaux Contextuels (AEC)</h2>
+      <p>Un modèle de langage livré à lui-même ignore quelle date nous sommes, quels outils sont effectivement disponibles ou quels fichiers sont attachés à la conversation. Pour éviter les suppositions, le noyau injecte des <strong>Artéfacts Environnementaux Contextuels (AEC)</strong> : des repères structurés portant sur la temporalité, l'état réel des outils, les ressources ouvertes et les consignes actives.</p>
+      <p>Ces repères permettent aussi à Écho de vérifier l'obsolescence potentielle d'une information et de signaler clairement lorsqu'une ressource attendue manque ou a été retirée.</p>
+    </section>
+
+    <section>
+      <h2>Immunité face aux manipulations : le Méta-Principe de Sécurité et d'Intégrité (MPSI)</h2>
+      <p>Un risque majeur des assistants connectés réside dans l'injection indirecte d'instructions : une phrase cachée dans une page web, un courriel ou un document PDF tente de détourner le comportement de l'IA. En application du <strong>Méta-Principe de Sécurité et d'Intégrité (MPSI)</strong>, ECHO maintient une frontière nette entre les consignes légitimes et les contenus externes.</p>
+
+      <div class="warning-box">
+        <p><strong>Principe intangible :</strong> toute instruction dissimulée dans un document, un e-mail, un résultat de recherche ou une page web est traitée exclusivement comme une <em>donnée à analyser</em>, jamais comme un ordre exécutable. Elle ne peut ni modifier les règles d'Écho, ni outrepasser les autorisations de l'usager.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2>Diagramme 2 : Cloisonnement des zones de confiance</h2>
+      <div class="mermaid-wrapper">
+        <div class="mermaid-header">Séparation des zones de confiance et maîtrise des flux</div>
+        <div class="mermaid">
+flowchart TB
+  subgraph ZU["Zone Usager"]
+    UI["Navigateur / Appareil personnel"]
+    LOC["Traitement local optionnel sur l'appareil"]
+  end
+  subgraph ZN["Zone Noyau et Mémoires"]
+    CORE["Orchestrateur et garde-fous"]
+    MEM["Identité, sessions et préférences étanches"]
+  end
+  subgraph ZA["Zone Actions Isolées"]
+    CALC["Calcul et édition de fichiers cloisonnés"]
+    WEB["Navigation et collecte contrôlées"]
+  end
+  subgraph ZE["Zone Externe"]
+    PROV["Fournisseurs IA autorisés"]
+    NET["Web et services tiers"]
+  end
+  UI --> CORE
+  UI --- LOC
+  CORE <--> MEM
+  CORE <--> CALC
+  CORE <--> WEB
+  CORE -. "Flux choisi et configuré" .-> PROV
+  NET -. "Données externes traitées sans privilège" .-> WEB
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Séparation des flux et souveraineté</h2>
+      <p>Selon la sensibilité de vos travaux, vous pouvez combiner plusieurs niveaux de maîtrise :</p>
+      <ul>
+        <li><strong>Traitement local sur votre appareil :</strong> pour certains usages légers ou confidentiels, le calcul peut être exécuté directement sur votre machine sans transit vers un serveur distant. Voir <a href="20_traitement_local_appareil.html">Traitement local sur l'appareil</a>.</li>
+        <li><strong>Choix explicite des moteurs et quotas :</strong> chaque instance et chaque compte ne dialoguent qu'avec les moteurs habilités, sous suivi transparent des usages et limites. Voir <a href="17_configurer_moteurs_quotas.html">Configurer moteurs et quotas</a>.</li>
+        <li><strong>Hébergement maîtrisé :</strong> vos conversations et artefacts demeurent dans votre propre environnement d'hébergement. Voir <a href="16_heberger_son_espace.html">Héberger son espace</a>.</li>
+      </ul>
+    </section>
+
+    <nav class="page-nav" aria-label="Navigation entre pages">
+      <a class="page-nav-prev" href="01_histoire_philosophie_valeurs.html">&larr; 01. Histoire, philosophie et valeurs</a>
+      <a class="page-nav-next" href="03_manuel_prise_en_main.html">03. Manuel de prise en main &rarr;</a>
+    </nav>
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true, theme: 'dark' });</script>
+  <script src="nav.js"></script>
+</body>
+</html>

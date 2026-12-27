@@ -45,7 +45,6 @@ import echo_codex_git  # noqa: E402
 import echo_constants  # noqa: E402
 import echo_db_schema  # noqa: E402
 import echo_desktop_lib  # noqa: E402
-import echo_gemini_client  # noqa: E402
 import echo_ingestion  # noqa: E402
 import echo_paths  # noqa: E402
 import echo_rag  # noqa: E402
@@ -506,6 +505,7 @@ class TestCortexMultiEngineLot3(unittest.IsolatedAsyncioTestCase):
         temp_spec = EngineSpec(
             engine_id="temp-compact-200k",
             label="Temp 200k",
+            short_name="Temp",
             roles=frozenset({ROLE_CHAT, ROLE_DISTILL}),
             models={
                 "temp-m": ModelSpec(
@@ -627,6 +627,18 @@ class _DummyEvents:
     async def status(self, msg: str, done: bool = False, **_kw: Any) -> None:
         self.statuses.append(msg)
 
+    async def major(self, msg: str, **_kw: Any) -> None:
+        self.statuses.append(msg)
+
+    async def running(self, msg: str, **_kw: Any) -> None:
+        self.statuses.append(msg)
+
+    async def error(self, msg: str, **_kw: Any) -> None:
+        self.statuses.append(msg)
+
+    async def clear_running(self) -> None:
+        pass
+
     async def toast(self, msg: str, level: str = "info", **_kw: Any) -> None:
         self.toasts.append((msg, level))
 
@@ -637,16 +649,12 @@ class _DummyEvents:
 class TestLot4MultiEngineToolsAndLibs(unittest.IsolatedAsyncioTestCase):
     """Couverture T1-T9 du Lot 4."""
 
-    # T1 : Partage du buffer Zéro-RAM mémoire entre EchoGeminiClient et codec
+    # T1 : Cycle de vie du buffer Zéro-RAM mémoire dans engines._gemini_shared.codec
     def test_t1_shared_memory_stream_buffer_lifecycle(self) -> None:
-        self.assertIs(
-            echo_gemini_client.EchoGeminiClient._MEM_STREAM_BUFFERS,
-            gemini_codec._MEM_STREAM_BUFFERS,
-        )
         marker = engines.register_memory_stream(b"echo-lot4-bytes")
         self.assertTrue(marker.startswith("___ECHO_STREAM_MEM___"))
         clean_id = marker.replace("___ECHO_STREAM_MEM___", "").replace("___", "")
-        self.assertIn(clean_id, echo_gemini_client.EchoGeminiClient._MEM_STREAM_BUFFERS)
+        self.assertIn(clean_id, gemini_codec._MEM_STREAM_BUFFERS)
         engines.release_memory_stream(marker)
         self.assertNotIn(clean_id, gemini_codec._MEM_STREAM_BUFFERS)
 

@@ -155,7 +155,7 @@ class TestMetaArtifactsSSOTAndGeminiClient(unittest.IsolatedAsyncioTestCase):
         cls._modules_patcher = patch.dict(sys.modules, _build_open_webui_stubs())
         cls._modules_patcher.start()
         cls.echo_constants = importlib.import_module("echo_constants")
-        cls.echo_gemini_client = importlib.import_module("echo_gemini_client")
+        cls.echo_rag = importlib.import_module("echo_rag")
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -244,8 +244,8 @@ class TestMetaArtifactsSSOTAndGeminiClient(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(too_long_err)
 
     async def test_ensure_meta_artifacts_collection_creates_indexes_and_caches(self) -> None:
-        egc = self.echo_gemini_client
-        egc._META_ARTIFACTS_ENSURED_BASES.clear()
+        rag = self.echo_rag
+        rag._META_ARTIFACTS_ENSURED_BASES.clear()
 
         put_calls: list[tuple[str, dict]] = []
         get_calls: list[str] = []
@@ -263,10 +263,10 @@ class TestMetaArtifactsSSOTAndGeminiClient(unittest.IsolatedAsyncioTestCase):
         fake_client = SimpleNamespace(get=AsyncMock(side_effect=_fake_get), put=AsyncMock(side_effect=_fake_put))
         base = "http://mock-qdrant:6333"
 
-        ok, err = await egc.EchoGeminiClient.ensure_meta_artifacts_collection(fake_client, qdrant_base=base)
+        ok, err = await rag.ensure_meta_artifacts_collection(fake_client, qdrant_base=base)
         self.assertTrue(ok)
         self.assertEqual(err, "")
-        self.assertIn(base, egc._META_ARTIFACTS_ENSURED_BASES)
+        self.assertIn(base, rag._META_ARTIFACTS_ENSURED_BASES)
         self.assertEqual(len(get_calls), 1)
         self.assertEqual(len(put_calls), 5)  # 1 collection + 4 index payload
 
@@ -289,15 +289,15 @@ class TestMetaArtifactsSSOTAndGeminiClient(unittest.IsolatedAsyncioTestCase):
         )
 
         # Deuxième appel : cache chaud, zéro appel HTTP
-        ok2, err2 = await egc.EchoGeminiClient.ensure_meta_artifacts_collection(fake_client, qdrant_base=base)
+        ok2, err2 = await rag.ensure_meta_artifacts_collection(fake_client, qdrant_base=base)
         self.assertTrue(ok2)
         self.assertEqual(err2, "")
         self.assertEqual(len(get_calls), 1)
         self.assertEqual(len(put_calls), 5)
 
     async def test_ensure_meta_artifacts_collection_concurrent_cold_start(self) -> None:
-        egc = self.echo_gemini_client
-        egc._META_ARTIFACTS_ENSURED_BASES.clear()
+        rag = self.echo_rag
+        rag._META_ARTIFACTS_ENSURED_BASES.clear()
 
         get_calls: list[str] = []
         put_calls: list[tuple[str, dict]] = []
@@ -318,7 +318,7 @@ class TestMetaArtifactsSSOTAndGeminiClient(unittest.IsolatedAsyncioTestCase):
         base = "http://mock-qdrant-concurrent:6333"
 
         results = await asyncio.gather(
-            *(egc.EchoGeminiClient.ensure_meta_artifacts_collection(fake_client, base) for _ in range(3))
+            *(rag.ensure_meta_artifacts_collection(fake_client, base) for _ in range(3))
         )
 
         self.assertEqual(results, [(True, ""), (True, ""), (True, "")])

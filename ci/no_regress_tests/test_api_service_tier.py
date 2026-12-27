@@ -1,10 +1,14 @@
 # -*- coding: utf-8 -*-
 # Copyright (c) 2025-2026 Wilfried BARNAVON
 # SPDX-License-Identifier: Apache-2.0
-"""Tests unitaires pour la priorité API (serviceTier CA & AI Studio) et Pipe.UserValves.API_PRIORITY."""
+"""Tests unitaires pour la priorité API (serviceTier moteurs Gemini), résilience 503/transport et Pipe.UserValves."""
 
 from __future__ import annotations
 
+import ast
+import asyncio
+from contextlib import asynccontextmanager
+import dataclasses
 import importlib.util
 import inspect
 import os
@@ -24,34 +28,35 @@ if str(LIBS_DIR) not in sys.path:
     sys.path.insert(0, str(LIBS_DIR))
 
 from _test_isolation import ModuleIsolationGuard  # noqa: E402
-
-import echo_constants  # noqa: E402
-import echo_db_schema  # noqa: E402
-import echo_gemini_client  # noqa: E402
-import echo_paths  # noqa: E402
-import echo_state_manager  # noqa: E402
-from engines import EchoEngineRouter  # noqa: E402
-from engines.gemini_aistudio import auth as ai_auth  # noqa: E402
-from echo_constants import (  # noqa: E402
-    AGY_BASE_URLS,
-    API_SERVICE_TIER_SETTING_KEY,
-    AUTH_METHOD_KEY_PRIMARY,
-    AUTH_METHOD_OAUTH2,
-    MODEL_APOLLO,
-    MODEL_IMAGE_GEN,
-    get_api_service_tier_cascade,
-    resolve_api_service_tier,
-)
-from echo_gemini_client import EchoGeminiClient  # noqa: E402
-from echo_state_manager import EchoStateManager  # noqa: E402
-
-_ISOLATION_GUARD = ModuleIsolationGuard()
-
-
 from _test_stubs import (  # noqa: E402
     ensure_open_webui_stubs as _shared_ensure_open_webui_stubs,
     fake_google_key as _fake_google_key,
 )
+
+import echo_constants  # noqa: E402
+import echo_db_schema  # noqa: E402
+import echo_paths  # noqa: E402
+import echo_state_manager  # noqa: E402
+from echo_constants import (  # noqa: E402
+    AGY_BASE_URLS,
+    AUTH_METHOD_KEY_PRIMARY,
+    AUTH_METHOD_OAUTH2,
+    MODEL_APOLLO,
+    MODEL_HEPHAESTUS,
+)
+from echo_state_manager import EchoStateManager  # noqa: E402
+from engines import EchoEngineRouter  # noqa: E402
+from engines._gemini_shared import GeminiNonRetryableAPIError  # noqa: E402
+from engines.engine_db import EngineDbStore  # noqa: E402
+from engines.gemini_aistudio import auth as ai_auth, driver as ai_driver  # noqa: E402
+from engines.gemini_aistudio.constants import ENGINE_SPEC as AISTUDIO_SPEC  # noqa: E402
+from engines.gemini_aistudio.driver import GeminiAiStudioEngine  # noqa: E402
+from engines.gemini_codeassist import driver as ca_driver  # noqa: E402
+from engines.gemini_codeassist.constants import ENGINE_SPEC as CA_SPEC  # noqa: E402
+from engines.gemini_codeassist.driver import GeminiCodeAssistEngine  # noqa: E402
+from engines.gemini_vertex.constants import ENGINE_SPEC as VERTEX_SPEC  # noqa: E402
+
+_ISOLATION_GUARD = ModuleIsolationGuard()
 
 
 def _ensure_open_webui_stubs() -> None:
@@ -87,7 +92,7 @@ class _IsolatedIdentityMixin:
 
     def _enter_isolated_identity(self, user_id: str = "user_tier_test") -> None:
         self._tmp_dir = tempfile.TemporaryDirectory()
-        users_root = str(Path(self._tmp_dir.name) / "users")
+        self._users_root = str(Path(self._tmp_dir.name) / "users")
         self._env_patch = mock.patch.dict(
             os.environ,
             {
@@ -97,7 +102,7 @@ class _IsolatedIdentityMixin:
         )
         self._env_patch.start()
         self._attr_patches = [
-            mock.patch.object(mod, "ECHO_USERS_ROOT", users_root)
+            mock.patch.object(mod, "ECHO_USERS_ROOT", self._users_root)
             for mod in (echo_constants, echo_paths, echo_state_manager, echo_db_schema)
         ]
         for p in self._attr_patches:
@@ -117,33 +122,31 @@ class _IsolatedIdentityMixin:
 
 
 class TestResolveApiServiceTier(unittest.TestCase):
-    """Vérifie le mapping SSOT resolve_api_service_tier pour CA et AI Studio."""
+    """Vérifie les spécifications déclaratives service_tiers de CA, AI Studio et Vertex."""
 
-    def test_standard_empty_none_unknown_return_none(self) -> None:
-        for raw in (None, "", "STANDARD", "UNKNOWN", "flex", "priority"):
-            with self.subTest(raw=raw):
-                self.assertIsNone(resolve_api_service_tier(raw, is_agy=True))
-                self.assertIsNone(resolve_api_service_tier(raw, is_agy=False))
+    def test_engine_specs_declare_expected_tiers_and_cascade(self) -> None:
+        for spec in (CA_SPEC, AISTUDIO_SPEC, VERTEX_SPEC):
+            with self.subTest(engine_id=spec.engine_id):
+                st = spec.service_tiers
+                self.assertIsNotNone(st)
+                self.assertEqual(st.tiers, ("FLEX", "STANDARD", "PRIORITY"))
+                self.assertEqual(st.default_tier, "AUTO")
+                self.assertEqual(st.auto_cascade, ("FLEX", "STANDARD", "PRIORITY"))
+                self.assertEqual(st.escalate_codes, frozenset({503, 504}))
 
-    def test_flex_mapping(self) -> None:
-        self.assertEqual(resolve_api_service_tier("FLEX", is_agy=True), "SERVICE_TIER_FLEX")
-        self.assertEqual(resolve_api_service_tier("FLEX", is_agy=False), "flex")
-
-    def test_auto_mapping(self) -> None:
-        self.assertEqual(resolve_api_service_tier("AUTO", is_agy=True), "SERVICE_TIER_FLEX")
-        self.assertEqual(resolve_api_service_tier("AUTO", is_agy=False), "flex")
-
-    def test_priority_mapping(self) -> None:
-        self.assertEqual(resolve_api_service_tier("PRIORITY", is_agy=True), "SERVICE_TIER_PRIORITY")
-        self.assertEqual(resolve_api_service_tier("PRIORITY", is_agy=False), "priority")
-
-    def test_get_api_service_tier_cascade(self) -> None:
-        for raw in ("AUTO", None, "", "UNKNOWN"):
-            with self.subTest(raw=raw):
-                self.assertEqual(get_api_service_tier_cascade(raw), ("FLEX", "STANDARD", "PRIORITY"))
-        self.assertEqual(get_api_service_tier_cascade("FLEX"), ("FLEX",))
-        self.assertEqual(get_api_service_tier_cascade("STANDARD"), ("STANDARD",))
-        self.assertEqual(get_api_service_tier_cascade("PRIORITY"), ("PRIORITY",))
+    def test_engine_specs_wire_maps(self) -> None:
+        self.assertEqual(
+            CA_SPEC.service_tiers.wire_map,
+            {"FLEX": "SERVICE_TIER_FLEX", "STANDARD": None, "PRIORITY": "SERVICE_TIER_PRIORITY"},
+        )
+        self.assertEqual(
+            AISTUDIO_SPEC.service_tiers.wire_map,
+            {"FLEX": "flex", "STANDARD": None, "PRIORITY": "priority"},
+        )
+        self.assertEqual(
+            VERTEX_SPEC.service_tiers.wire_map,
+            {"FLEX": "flex", "STANDARD": None, "PRIORITY": "priority"},
+        )
 
 
 class TestEchoAuthProvidersUserId(unittest.TestCase, _IsolatedIdentityMixin):
@@ -178,22 +181,13 @@ class TestEchoAuthProvidersUserId(unittest.TestCase, _IsolatedIdentityMixin):
         self.assertFalse(router.has_active_credentials(self.user_id, "gemini-codeassist", users_root=echo_paths.ECHO_USERS_ROOT))
 
 
-class TestPrepareRequestContextServiceTier(unittest.IsolatedAsyncioTestCase, _IsolatedIdentityMixin):
-    """Vérifie l'injection de serviceTier dans _prepare_request_context (CA & AI Studio)."""
+class TestPrepareRequestContextServiceTier(unittest.TestCase, _IsolatedIdentityMixin):
+    """Vérifie l'injection de serviceTier dans _build_envelope, _build_request_body et _prepare_dispatch."""
 
     def setUp(self) -> None:
         self._enter_isolated_identity("user_ctx_tier_test")
-        self._ca_provider = {
-            "type": AUTH_METHOD_OAUTH2,
-            "refresh_token": "1//dummy-refresh",
-            "user_id": self.user_id,
-            "project_id": "proj-dummy-123",
-        }
-        self._ai_provider = {
-            "type": AUTH_METHOD_KEY_PRIMARY,
-            "key": _fake_google_key("Dummy"),
-            "user_id": self.user_id,
-        }
+        self._ca_eng = GeminiCodeAssistEngine()
+        self._ai_eng = GeminiAiStudioEngine()
         self._base_payload = {
             "contents": [{"role": "user", "parts": [{"text": "Bonjour"}]}],
         }
@@ -201,129 +195,56 @@ class TestPrepareRequestContextServiceTier(unittest.IsolatedAsyncioTestCase, _Is
     def tearDown(self) -> None:
         self._exit_isolated_identity()
 
-    async def test_absent_defaults_to_flex_and_standard_omits_service_tier(self) -> None:
-        with mock.patch.object(
-            EchoGeminiClient,
-            "_get_auth_headers",
-            new=mock.AsyncMock(return_value={"Authorization": "Bearer test"}),
+    def test_standard_none_omits_and_flex_priority_inject_service_tier(self) -> None:
+        ca_spec = self._ca_eng._resolve_model_spec(MODEL_APOLLO)
+        ai_spec = self._ai_eng._resolve_model_spec(MODEL_APOLLO)
+
+        # STANDARD (wire_tier=None) -> omission de serviceTier
+        ca_std = self._ca_eng._build_envelope(ca_spec, self._base_payload, chat_id="c1", wire_tier=None, enable_paid_credits=False)
+        ai_std = self._ai_eng._build_request_body(ai_spec, self._base_payload, wire_tier=None)
+        self.assertNotIn("serviceTier", ca_std["request"])
+        self.assertNotIn("serviceTier", ai_std)
+
+        # FLEX
+        ca_flex = self._ca_eng._build_envelope(ca_spec, self._base_payload, chat_id="c1", wire_tier="SERVICE_TIER_FLEX", enable_paid_credits=False)
+        ai_flex = self._ai_eng._build_request_body(ai_spec, self._base_payload, wire_tier="flex")
+        self.assertEqual(ca_flex["request"]["serviceTier"], "SERVICE_TIER_FLEX")
+        self.assertEqual(ai_flex["serviceTier"], "flex")
+
+        # PRIORITY
+        ca_prio = self._ca_eng._build_envelope(ca_spec, self._base_payload, chat_id="c1", wire_tier="SERVICE_TIER_PRIORITY", enable_paid_credits=False)
+        ai_prio = self._ai_eng._build_request_body(ai_spec, self._base_payload, wire_tier="priority")
+        self.assertEqual(ca_prio["request"]["serviceTier"], "SERVICE_TIER_PRIORITY")
+        self.assertEqual(ai_prio["serviceTier"], "priority")
+
+    def test_flex_injects_service_tier_on_model_hephaestus(self) -> None:
+        ca_img_spec = self._ca_eng._resolve_model_spec(MODEL_HEPHAESTUS)
+        ai_img_spec = self._ai_eng._resolve_model_spec(MODEL_HEPHAESTUS)
+
+        ca_img = self._ca_eng._build_envelope(ca_img_spec, self._base_payload, chat_id="c1", wire_tier="SERVICE_TIER_FLEX", enable_paid_credits=False)
+        ai_img = self._ai_eng._build_request_body(ai_img_spec, self._base_payload, wire_tier="flex")
+        self.assertEqual(ca_img["request"]["serviceTier"], "SERVICE_TIER_FLEX")
+        self.assertEqual(ai_img["serviceTier"], "flex")
+
+    def test_prepare_dispatch_service_tier_fallback_and_override_precedence(self) -> None:
+        router = EchoEngineRouter()
+        fake_model_spec = self._ca_eng._resolve_model_spec(MODEL_APOLLO)
+        with (
+            mock.patch.object(
+                router,
+                "resolve_binding",
+                return_value=(self._ca_eng, fake_model_spec, {"service_tier": "PRIORITY"}),
+            ),
+            mock.patch.object(self._ca_eng, "has_active_credentials", return_value=True),
         ):
-            # Absent en base -> repli sur API_SERVICE_TIER_DEFAULT ("AUTO" -> palier initial FLEX)
-            ca_ctx = await EchoGeminiClient._prepare_request_context(
-                self._ca_provider, MODEL_APOLLO, self._base_payload, base_url="https://ca.example/v1internal"
-            )
-            ai_ctx = await EchoGeminiClient._prepare_request_context(
-                self._ai_provider, MODEL_APOLLO, self._base_payload
-            )
-            self.assertEqual(ca_ctx["payload"]["request"].get("serviceTier"), "SERVICE_TIER_FLEX")
-            self.assertEqual(ai_ctx["payload"].get("serviceTier"), "flex")
+            _, _, _, kw_default = router._prepare_dispatch(self.user_id, MODEL_APOLLO, {})
+            self.assertEqual(kw_default["service_tier"], "PRIORITY")
 
-            # Explicitement STANDARD -> omission de serviceTier
-            EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "STANDARD")
-            ca_std = await EchoGeminiClient._prepare_request_context(
-                self._ca_provider, MODEL_APOLLO, self._base_payload, base_url="https://ca.example/v1internal"
-            )
-            ai_std = await EchoGeminiClient._prepare_request_context(
-                self._ai_provider, MODEL_APOLLO, self._base_payload
-            )
-            self.assertNotIn("serviceTier", ca_std["payload"]["request"])
-            self.assertNotIn("serviceTier", ai_std["payload"])
+            _, _, _, kw_flex = router._prepare_dispatch(self.user_id, MODEL_APOLLO, {"service_tier": "FLEX"})
+            self.assertEqual(kw_flex["service_tier"], "FLEX")
 
-    async def test_flex_injects_service_tier_including_image_gen(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "FLEX")
-        with mock.patch.object(
-            EchoGeminiClient,
-            "_get_auth_headers",
-            new=mock.AsyncMock(return_value={"Authorization": "Bearer test"}),
-        ):
-            ca_ctx = await EchoGeminiClient._prepare_request_context(
-                self._ca_provider, MODEL_APOLLO, self._base_payload, base_url="https://ca.example/v1internal"
-            )
-            ca_img = await EchoGeminiClient._prepare_request_context(
-                self._ca_provider, MODEL_IMAGE_GEN, self._base_payload, base_url="https://ca.example/v1internal"
-            )
-            ai_ctx = await EchoGeminiClient._prepare_request_context(
-                self._ai_provider, MODEL_APOLLO, self._base_payload
-            )
-            self.assertEqual(ca_ctx["payload"]["request"].get("serviceTier"), "SERVICE_TIER_FLEX")
-            self.assertEqual(ca_img["payload"]["request"].get("serviceTier"), "SERVICE_TIER_FLEX")
-            self.assertEqual(ai_ctx["payload"].get("serviceTier"), "flex")
-
-    async def test_priority_injects_service_tier(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "PRIORITY")
-        with mock.patch.object(
-            EchoGeminiClient,
-            "_get_auth_headers",
-            new=mock.AsyncMock(return_value={"Authorization": "Bearer test"}),
-        ):
-            ca_ctx = await EchoGeminiClient._prepare_request_context(
-                self._ca_provider, MODEL_APOLLO, self._base_payload, base_url="https://ca.example/v1internal"
-            )
-            ai_ctx = await EchoGeminiClient._prepare_request_context(
-                self._ai_provider, MODEL_APOLLO, self._base_payload
-            )
-            self.assertEqual(ca_ctx["payload"]["request"].get("serviceTier"), "SERVICE_TIER_PRIORITY")
-            self.assertEqual(ai_ctx["payload"].get("serviceTier"), "priority")
-
-    async def test_service_tier_override_precedence(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "PRIORITY")
-        with mock.patch.object(
-            EchoGeminiClient,
-            "_get_auth_headers",
-            new=mock.AsyncMock(return_value={"Authorization": "Bearer test"}),
-        ):
-            ca_flex = await EchoGeminiClient._prepare_request_context(
-                self._ca_provider,
-                MODEL_APOLLO,
-                self._base_payload,
-                base_url="https://ca.example/v1internal",
-                service_tier_override="FLEX",
-            )
-            ai_flex = await EchoGeminiClient._prepare_request_context(
-                self._ai_provider,
-                MODEL_APOLLO,
-                self._base_payload,
-                service_tier_override="FLEX",
-            )
-            self.assertEqual(ca_flex["payload"]["request"].get("serviceTier"), "SERVICE_TIER_FLEX")
-            self.assertEqual(ai_flex["payload"].get("serviceTier"), "flex")
-
-            ca_std = await EchoGeminiClient._prepare_request_context(
-                self._ca_provider,
-                MODEL_APOLLO,
-                self._base_payload,
-                base_url="https://ca.example/v1internal",
-                service_tier_override="STANDARD",
-            )
-            ai_std = await EchoGeminiClient._prepare_request_context(
-                self._ai_provider,
-                MODEL_APOLLO,
-                self._base_payload,
-                service_tier_override="STANDARD",
-            )
-            self.assertNotIn("serviceTier", ca_std["payload"]["request"])
-            self.assertNotIn("serviceTier", ai_std["payload"])
-
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "FLEX")
-        with mock.patch.object(
-            EchoGeminiClient,
-            "_get_auth_headers",
-            new=mock.AsyncMock(return_value={"Authorization": "Bearer test"}),
-        ):
-            ca_prio = await EchoGeminiClient._prepare_request_context(
-                self._ca_provider,
-                MODEL_APOLLO,
-                self._base_payload,
-                base_url="https://ca.example/v1internal",
-                service_tier_override="PRIORITY",
-            )
-            ai_prio = await EchoGeminiClient._prepare_request_context(
-                self._ai_provider,
-                MODEL_APOLLO,
-                self._base_payload,
-                service_tier_override="PRIORITY",
-            )
-            self.assertEqual(ca_prio["payload"]["request"].get("serviceTier"), "SERVICE_TIER_PRIORITY")
-            self.assertEqual(ai_prio["payload"].get("serviceTier"), "priority")
+            _, _, _, kw_std = router._prepare_dispatch(self.user_id, MODEL_APOLLO, {"service_tier": "STANDARD"})
+            self.assertEqual(kw_std["service_tier"], "STANDARD")
 
 
 class TestOrchestratorUserValvesApiPriority(unittest.TestCase):
@@ -390,13 +311,19 @@ class _MockStreamCtx:
         return False
 
 
+@asynccontextmanager
+async def _noop_slot(*args, **kwargs):
+    yield
+
+
 class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _IsolatedIdentityMixin):
-    """Vérifie l'escalade serviceTier en mode AUTO sur HTTP 503 dans call() et stream()."""
+    """Vérifie l'escalade serviceTier AUTO sur 503/transport/timeout, le Zéro-RAM et le Bug P3."""
 
     def setUp(self) -> None:
         self._enter_isolated_identity("user_auto_cascade_test")
         self._ca_provider = {
             "type": AUTH_METHOD_OAUTH2,
+            "token": "tok-dummy",
             "refresh_token": "1//dummy-refresh",
             "user_id": self.user_id,
             "project_id": "proj-dummy-123",
@@ -409,14 +336,29 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         self._base_payload = {
             "contents": [{"role": "user", "parts": [{"text": "Bonjour"}]}],
         }
+        self._ca_headers = {"Authorization": "Bearer test", "User-Agent": echo_constants.ECHO_AGY_USER_AGENT}
 
     def tearDown(self) -> None:
         self._exit_isolated_identity()
 
-    async def test_call_auto_escalates_503_flex_to_standard_to_priority_without_sleep_or_agy_lock(self) -> None:
-        state_mgr = EchoStateManager(user_id=self.user_id)
-        state_mgr.save_setting(API_SERVICE_TIER_SETTING_KEY, "AUTO")
+    def _make_ca_engine(self, *, max_retries: int | None = None) -> GeminiCodeAssistEngine:
+        spec = CA_SPEC
+        if max_retries is not None:
+            spec = dataclasses.replace(CA_SPEC, resilience=dataclasses.replace(CA_SPEC.resilience, max_retries=max_retries))
+        eng = GeminiCodeAssistEngine(spec=spec)
+        eng.scheduler.slot = _noop_slot
+        return eng
 
+    def _make_ai_engine(self, *, max_retries: int | None = None) -> GeminiAiStudioEngine:
+        spec = AISTUDIO_SPEC
+        if max_retries is not None:
+            spec = dataclasses.replace(AISTUDIO_SPEC, resilience=dataclasses.replace(AISTUDIO_SPEC.resilience, max_retries=max_retries))
+        eng = GeminiAiStudioEngine(spec=spec)
+        eng.scheduler.slot = _noop_slot
+        return eng
+
+    async def test_call_auto_escalates_503_flex_to_standard_to_priority_without_sleep_or_agy_lock(self) -> None:
+        eng = self._make_ca_engine()
         responses = [
             _MockHttpxResponse(503, text="overloaded-1"),
             _MockHttpxResponse(503, text="overloaded-2"),
@@ -428,8 +370,8 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         captured_tiers: list[str | None] = []
         has_tier_keys: list[bool] = []
 
-        async def _fake_post(url, json=None, headers=None, timeout=None):
-            req = json["request"]
+        async def _fake_post(url, content=None, headers=None, timeout=None):
+            req = orjson.loads(content)["request"]
             captured_tiers.append(req.get("serviceTier"))
             has_tier_keys.append("serviceTier" in req)
             return responses.pop(0)
@@ -438,16 +380,18 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         fake_client.post = mock.AsyncMock(side_effect=_fake_post)
 
         with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"Authorization": "Bearer test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
-            mock.patch.object(EchoStateManager, "lock_agy_endpoint", wraps=state_mgr.lock_agy_endpoint) as lock_spy,
+            mock.patch.object(ca_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(ca_driver, "build_next_auth_headers", new=mock.AsyncMock(return_value=self._ca_headers)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(EngineDbStore, "lock_endpoint_url", autospec=True, side_effect=EngineDbStore.lock_endpoint_url) as lock_spy,
         ):
-            res = await EchoGeminiClient.call(
+            res = await eng.call(
                 MODEL_APOLLO,
                 self._base_payload,
                 self.user_id,
-                auth_providers=[self._ca_provider],
+                providers=[self._ca_provider],
+                service_tier="AUTO",
+                users_root=self._users_root,
             )
 
         sleep_mock.assert_not_called()
@@ -455,12 +399,9 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         self.assertEqual(captured_tiers, ["SERVICE_TIER_FLEX", None, "SERVICE_TIER_PRIORITY"])
         self.assertEqual(has_tier_keys, [True, False, True])
         self.assertEqual(res["candidates"][0]["content"]["parts"][0]["text"], "ok")
-        self.assertIn(state_mgr.get_setting("agy_locked_url_0"), (None, ""))
-        self.assertEqual(state_mgr.get_setting(API_SERVICE_TIER_SETTING_KEY), "AUTO")
 
     async def test_stream_auto_escalates_503_flex_to_standard_to_priority_ai_studio(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "AUTO")
-
+        eng = self._make_ai_engine()
         sse_chunk = b'data: {"candidates": [{"content": {"parts": [{"text": "stream-ok"}]}}]}\n\n'
         responses = [
             _MockHttpxResponse(503, text="overloaded-1"),
@@ -480,17 +421,18 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         fake_client.stream = mock.Mock(side_effect=_fake_stream)
 
         with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"x-goog-api-key": "test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(ai_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
         ):
             chunks = [
                 c
-                async for c in EchoGeminiClient.stream(
+                async for c in eng.stream(
                     MODEL_APOLLO,
                     self._base_payload,
                     self.user_id,
-                    auth_providers=[self._ai_provider],
+                    providers=[self._ai_provider],
+                    service_tier="AUTO",
+                    users_root=self._users_root,
                 )
             ]
 
@@ -499,24 +441,21 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         self.assertEqual(has_tier_keys, [True, False, True])
         self.assertEqual(chunks, [{"candidates": [{"content": {"parts": [{"text": "stream-ok"}]}}]}])
 
-    async def test_call_auto_exhausts_tiers_then_failover_agy_keeps_priority_then_switches_provider_to_flex(self) -> None:
-        state_mgr = EchoStateManager(user_id=self.user_id)
-        state_mgr.save_setting(API_SERVICE_TIER_SETTING_KEY, "AUTO")
-
+    async def test_call_auto_exhausts_tiers_then_switches_agy_mirror_restarting_at_flex(self) -> None:
+        eng = self._make_ca_engine(max_retries=0)
         responses = [
             _MockHttpxResponse(503, text="prod-flex-503"),
             _MockHttpxResponse(503, text="prod-std-503"),
             _MockHttpxResponse(503, text="prod-prio-503"),
-            _MockHttpxResponse(503, text="daily-prio-503"),
             _MockHttpxResponse(
                 200,
-                json_data={"candidates": [{"content": {"parts": [{"text": "ai-studio-ok"}]}}]},
+                json_data={"response": {"candidates": [{"content": {"parts": [{"text": "daily-flex-ok"}]}}]}},
             ),
         ]
         calls: list[tuple[str, str | None]] = []
 
-        async def _fake_post(url, json=None, headers=None, timeout=None):
-            tier = json["request"].get("serviceTier") if "request" in json else json.get("serviceTier")
+        async def _fake_post(url, content=None, headers=None, timeout=None):
+            tier = orjson.loads(content)["request"].get("serviceTier")
             calls.append((url, tier))
             return responses.pop(0)
 
@@ -524,21 +463,24 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         fake_client.post = mock.AsyncMock(side_effect=_fake_post)
 
         with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"Authorization": "Bearer test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(ca_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(ca_driver, "build_next_auth_headers", new=mock.AsyncMock(return_value=self._ca_headers)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(EngineDbStore, "lock_endpoint_url", autospec=True, side_effect=EngineDbStore.lock_endpoint_url) as lock_spy,
         ):
-            res = await EchoGeminiClient.call(
+            res = await eng.call(
                 MODEL_APOLLO,
                 self._base_payload,
                 self.user_id,
-                auth_providers=[self._ca_provider, self._ai_provider],
-                threshold=0,
-                max_retries=0,
+                providers=[self._ca_provider],
+                service_tier="AUTO",
+                users_root=self._users_root,
             )
 
         sleep_mock.assert_not_called()
-        self.assertEqual(len(calls), 5)
+        self.assertEqual(lock_spy.call_count, 1)
+        self.assertEqual(lock_spy.call_args.args[2], 0)
+        self.assertEqual(len(calls), 4)
         self.assertTrue(calls[0][0].startswith(AGY_BASE_URLS[0]))
         self.assertEqual(calls[0][1], "SERVICE_TIER_FLEX")
         self.assertTrue(calls[1][0].startswith(AGY_BASE_URLS[0]))
@@ -546,14 +488,11 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         self.assertTrue(calls[2][0].startswith(AGY_BASE_URLS[0]))
         self.assertEqual(calls[2][1], "SERVICE_TIER_PRIORITY")
         self.assertTrue(calls[3][0].startswith(AGY_BASE_URLS[1]))
-        self.assertEqual(calls[3][1], "SERVICE_TIER_PRIORITY")
-        self.assertEqual(calls[4][1], "flex")
-        self.assertEqual(res["candidates"][0]["content"]["parts"][0]["text"], "ai-studio-ok")
-        self.assertIsNotNone(state_mgr.get_setting("agy_locked_url_0"))
+        self.assertEqual(calls[3][1], "SERVICE_TIER_FLEX")
+        self.assertEqual(res["candidates"][0]["content"]["parts"][0]["text"], "daily-flex-ok")
 
     async def test_call_fixed_flex_no_tier_escalation_on_503(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "FLEX")
-
+        eng = self._make_ai_engine(max_retries=1)
         responses = [
             _MockHttpxResponse(503, text="flex-503"),
             _MockHttpxResponse(
@@ -563,25 +502,24 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         ]
         captured_tiers: list[str | None] = []
 
-        async def _fake_post(url, json=None, headers=None, timeout=None):
-            captured_tiers.append(json.get("serviceTier"))
+        async def _fake_post(url, content=None, headers=None, timeout=None):
+            captured_tiers.append(orjson.loads(content).get("serviceTier"))
             return responses.pop(0)
 
         fake_client = mock.Mock()
         fake_client.post = mock.AsyncMock(side_effect=_fake_post)
 
         with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"x-goog-api-key": "test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(ai_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
         ):
-            res = await EchoGeminiClient.call(
+            res = await eng.call(
                 MODEL_APOLLO,
                 self._base_payload,
                 self.user_id,
-                auth_providers=[self._ai_provider],
-                threshold=1,
-                max_retries=1,
+                providers=[self._ai_provider],
+                service_tier="FLEX",
+                users_root=self._users_root,
             )
 
         self.assertEqual(captured_tiers, ["flex", "flex"])
@@ -589,8 +527,7 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         self.assertEqual(res["candidates"][0]["content"]["parts"][0]["text"], "flex-retry-ok")
 
     async def test_stream_sse_503_after_thought_escalates_auto_and_resets_processor(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "AUTO")
-
+        eng = self._make_ca_engine()
         sse_thought_1 = (
             b"data: "
             + orjson.dumps({"response": {"candidates": [{"content": {"parts": [{"thought": True, "text": "analyse..."}]}}]}})
@@ -598,7 +535,7 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         )
         sse_503 = (
             b"data: "
-            + orjson.dumps({"error": {"code": 503, "message": "This model is currently experiencing high demand..."}})
+            + orjson.dumps({"error": {"code": 503, "message": "high demand"}})
             + b"\n\n"
         )
         sse_thought_2 = (
@@ -611,7 +548,6 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
             + orjson.dumps({"response": {"candidates": [{"content": {"parts": [{"text": "réponse finale"}]}}]}})
             + b"\n\n"
         )
-
         responses = [
             _MockHttpxResponse(200, chunks=[sse_thought_1, sse_503]),
             _MockHttpxResponse(200, chunks=[sse_thought_2, sse_text_2]),
@@ -619,8 +555,7 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         captured_tiers: list[str | None] = []
 
         def _fake_stream(method, url, content=None, headers=None, timeout=None):
-            body = orjson.loads(content)
-            captured_tiers.append(body["request"].get("serviceTier"))
+            captured_tiers.append(orjson.loads(content)["request"].get("serviceTier"))
             return _MockStreamCtx(responses.pop(0))
 
         fake_client = mock.Mock()
@@ -635,25 +570,24 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
             on_retry_calls += 1
             proc.reset()
 
-        orig_unlock = EchoStateManager.unlock_agy_endpoint
-        orig_lock = EchoStateManager.lock_agy_endpoint
-
         with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"Authorization": "Bearer test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
-            mock.patch.object(EchoStateManager, "unlock_agy_endpoint", autospec=True, side_effect=orig_unlock) as unlock_spy,
-            mock.patch.object(EchoStateManager, "lock_agy_endpoint", autospec=True, side_effect=orig_lock) as lock_spy,
+            mock.patch.object(ca_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(ca_driver, "build_next_auth_headers", new=mock.AsyncMock(return_value=self._ca_headers)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(EngineDbStore, "lock_endpoint_url", autospec=True, side_effect=EngineDbStore.lock_endpoint_url) as lock_spy,
         ):
             emitted = [
                 c
                 async for c in proc.consume(
-                    EchoGeminiClient.stream(
+                    eng.stream(
                         MODEL_APOLLO,
                         self._base_payload,
                         self.user_id,
-                        auth_providers=[self._ca_provider],
+                        providers=[self._ca_provider],
+                        service_tier="AUTO",
+                        users_root=self._users_root,
                         on_retry=_on_retry,
+                        is_committed=lambda: bool(proc.accumulated_text),
                     )
                 )
             ]
@@ -662,14 +596,12 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         lock_spy.assert_not_called()
         self.assertEqual(captured_tiers, ["SERVICE_TIER_FLEX", None])
         self.assertEqual(on_retry_calls, 1)
-        self.assertEqual(unlock_spy.call_count, 2)
         self.assertEqual(proc.accumulated_text, "réponse finale")
         text_outputs = [c for c in emitted if isinstance(c, str)]
-        self.assertFalse(any("Erreur API d'inférence" in t for t in text_outputs))
+        self.assertFalse(any("503" in t for t in text_outputs))
 
     async def test_stream_sse_503_after_committed_text_does_not_retry(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "AUTO")
-
+        eng = self._make_ca_engine()
         sse_text = (
             b"data: "
             + orjson.dumps({"response": {"candidates": [{"content": {"parts": [{"text": "début"}]}}]}})
@@ -684,8 +616,7 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         captured_tiers: list[str | None] = []
 
         def _fake_stream(method, url, content=None, headers=None, timeout=None):
-            body = orjson.loads(content)
-            captured_tiers.append(body["request"].get("serviceTier"))
+            captured_tiers.append(orjson.loads(content)["request"].get("serviceTier"))
             return _MockStreamCtx(responses.pop(0))
 
         fake_client = mock.Mock()
@@ -695,32 +626,30 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         proc = orch_mod.StreamProcessor(mock.Mock(), chat_id="chat-sse-committed", lang="fr")
 
         with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"Authorization": "Bearer test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(ca_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(ca_driver, "build_next_auth_headers", new=mock.AsyncMock(return_value=self._ca_headers)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
         ):
-            emitted = [
-                c
-                async for c in proc.consume(
-                    EchoGeminiClient.stream(
+            with self.assertRaises(GeminiNonRetryableAPIError):
+                async for _ in proc.consume(
+                    eng.stream(
                         MODEL_APOLLO,
                         self._base_payload,
                         self.user_id,
-                        auth_providers=[self._ca_provider],
+                        providers=[self._ca_provider],
+                        service_tier="AUTO",
+                        users_root=self._users_root,
+                        is_committed=lambda: bool(proc.accumulated_text),
                     )
-                )
-            ]
+                ):
+                    pass
 
         sleep_mock.assert_not_called()
-        self.assertEqual(len(captured_tiers), 1)
         self.assertEqual(captured_tiers, ["SERVICE_TIER_FLEX"])
-        text_outputs = [c for c in emitted if isinstance(c, str)]
-        self.assertIn("début", text_outputs)
-        self.assertTrue(any("503" in t for t in text_outputs))
+        self.assertEqual(proc.accumulated_text, "début")
 
     async def test_stream_sse_503_exhausted_raises_without_backoff_loop(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "AUTO")
-
+        ai_eng = self._make_ai_engine(max_retries=0)
         sse_503 = (
             b"data: "
             + orjson.dumps({"error": {"code": 503, "message": "overload"}})
@@ -734,69 +663,32 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         captured_tiers: list[str | None] = []
 
         def _fake_stream(method, url, content=None, headers=None, timeout=None):
-            body = orjson.loads(content)
-            captured_tiers.append(body.get("serviceTier"))
+            captured_tiers.append(orjson.loads(content).get("serviceTier"))
             return _MockStreamCtx(ai_responses.pop(0))
 
         fake_client = mock.Mock()
         fake_client.stream = mock.Mock(side_effect=_fake_stream)
 
         with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"x-goog-api-key": "test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(ai_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
         ):
-            with self.assertRaises(echo_gemini_client._NonRetryableAPIError):
-                async for _ in EchoGeminiClient.stream(
+            with self.assertRaises(GeminiNonRetryableAPIError):
+                async for _ in ai_eng.stream(
                     MODEL_APOLLO,
                     self._base_payload,
                     self.user_id,
-                    auth_providers=[self._ai_provider],
-                    threshold=0,
-                    max_retries=0,
+                    providers=[self._ai_provider],
+                    service_tier="AUTO",
+                    users_root=self._users_root,
                 ):
                     pass
 
         sleep_mock.assert_not_called()
         self.assertEqual(captured_tiers, ["flex", None, "priority"])
 
-        # Sous-cas CA : une trame SSE 503 immédiate sans thought ne doit pas déverrouiller l'endpoint AGY
-        ca_responses = [
-            _MockHttpxResponse(200, chunks=[sse_503]),
-            _MockHttpxResponse(200, chunks=[sse_503]),
-            _MockHttpxResponse(200, chunks=[sse_503]),
-            _MockHttpxResponse(200, chunks=[sse_503]),
-        ]
-
-        def _fake_ca_stream(method, url, content=None, headers=None, timeout=None):
-            return _MockStreamCtx(ca_responses.pop(0))
-
-        fake_ca_client = mock.Mock()
-        fake_ca_client.stream = mock.Mock(side_effect=_fake_ca_stream)
-        orig_unlock = EchoStateManager.unlock_agy_endpoint
-
-        with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_ca_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"Authorization": "Bearer test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()),
-            mock.patch.object(EchoStateManager, "unlock_agy_endpoint", autospec=True, side_effect=orig_unlock) as unlock_spy,
-        ):
-            with self.assertRaises(echo_gemini_client._NonRetryableAPIError):
-                async for _ in EchoGeminiClient.stream(
-                    MODEL_APOLLO,
-                    self._base_payload,
-                    self.user_id,
-                    auth_providers=[self._ca_provider],
-                    threshold=0,
-                    max_retries=0,
-                ):
-                    pass
-
-        unlock_spy.assert_not_called()
-
     async def test_call_http_200_json_error_503_and_504_grpc_status_escalates_auto(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "AUTO")
-
+        eng = self._make_ca_engine()
         responses = [
             _MockHttpxResponse(200, json_data={"error": {"code": 503, "message": "overload"}}),
             _MockHttpxResponse(200, json_data={"error": {"status": "DEADLINE_EXCEEDED", "message": "timeout"}}),
@@ -807,23 +699,25 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         ]
         captured_tiers: list[str | None] = []
 
-        async def _fake_post(url, json=None, headers=None, timeout=None):
-            captured_tiers.append(json["request"].get("serviceTier"))
+        async def _fake_post(url, content=None, headers=None, timeout=None):
+            captured_tiers.append(orjson.loads(content)["request"].get("serviceTier"))
             return responses.pop(0)
 
         fake_client = mock.Mock()
         fake_client.post = mock.AsyncMock(side_effect=_fake_post)
 
         with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"Authorization": "Bearer test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(ca_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(ca_driver, "build_next_auth_headers", new=mock.AsyncMock(return_value=self._ca_headers)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
         ):
-            res = await EchoGeminiClient.call(
+            res = await eng.call(
                 MODEL_APOLLO,
                 self._base_payload,
                 self.user_id,
-                auth_providers=[self._ca_provider],
+                providers=[self._ca_provider],
+                service_tier="AUTO",
+                users_root=self._users_root,
             )
 
         sleep_mock.assert_not_called()
@@ -831,12 +725,11 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         self.assertEqual(res["candidates"][0]["content"]["parts"][0]["text"], "ok-after-json-err")
 
     async def test_call_timeout_on_flex_escalates_tier_before_agy_lock(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "AUTO")
-
+        eng = self._make_ca_engine()
         captured_tiers: list[str | None] = []
 
-        async def _fake_post(url, json=None, headers=None, timeout=None):
-            captured_tiers.append(json["request"].get("serviceTier"))
+        async def _fake_post(url, content=None, headers=None, timeout=None):
+            captured_tiers.append(orjson.loads(content)["request"].get("serviceTier"))
             if len(captured_tiers) == 1:
                 raise httpx.ReadTimeout("timeout")
             return _MockHttpxResponse(
@@ -846,19 +739,20 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
 
         fake_client = mock.Mock()
         fake_client.post = mock.AsyncMock(side_effect=_fake_post)
-        orig_lock = EchoStateManager.lock_agy_endpoint
 
         with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"Authorization": "Bearer test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
-            mock.patch.object(EchoStateManager, "lock_agy_endpoint", autospec=True, side_effect=orig_lock) as lock_spy,
+            mock.patch.object(ca_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(ca_driver, "build_next_auth_headers", new=mock.AsyncMock(return_value=self._ca_headers)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(EngineDbStore, "lock_endpoint_url", autospec=True, side_effect=EngineDbStore.lock_endpoint_url) as lock_spy,
         ):
-            res = await EchoGeminiClient.call(
+            res = await eng.call(
                 MODEL_APOLLO,
                 self._base_payload,
                 self.user_id,
-                auth_providers=[self._ca_provider],
+                providers=[self._ca_provider],
+                service_tier="AUTO",
+                users_root=self._users_root,
             )
 
         sleep_mock.assert_not_called()
@@ -866,33 +760,67 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         self.assertEqual(captured_tiers, ["SERVICE_TIER_FLEX", None])
         self.assertEqual(res["candidates"][0]["content"]["parts"][0]["text"], "ok-after-timeout")
 
-    async def test_call_http_403_single_provider_no_backoff_retries(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "AUTO")
+    async def test_call_connect_error_on_flex_escalates_tier_before_agy_lock(self) -> None:
+        """Contrat C2 : httpx.ConnectError (sous-classe TransportError) escalade avant lock AGY."""
+        eng = self._make_ca_engine()
+        captured_tiers: list[str | None] = []
 
+        async def _fake_post(url, content=None, headers=None, timeout=None):
+            captured_tiers.append(orjson.loads(content)["request"].get("serviceTier"))
+            if len(captured_tiers) == 1:
+                raise httpx.ConnectError("connection refused")
+            return _MockHttpxResponse(
+                200,
+                json_data={"response": {"candidates": [{"content": {"parts": [{"text": "ok-after-connect-err"}]}}]}},
+            )
+
+        fake_client = mock.Mock()
+        fake_client.post = mock.AsyncMock(side_effect=_fake_post)
+
+        with (
+            mock.patch.object(ca_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(ca_driver, "build_next_auth_headers", new=mock.AsyncMock(return_value=self._ca_headers)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(EngineDbStore, "lock_endpoint_url", autospec=True, side_effect=EngineDbStore.lock_endpoint_url) as lock_spy,
+        ):
+            res = await eng.call(
+                MODEL_APOLLO,
+                self._base_payload,
+                self.user_id,
+                providers=[self._ca_provider],
+                service_tier="AUTO",
+                users_root=self._users_root,
+            )
+
+        sleep_mock.assert_not_called()
+        lock_spy.assert_not_called()
+        self.assertEqual(captured_tiers, ["SERVICE_TIER_FLEX", None])
+        self.assertEqual(res["candidates"][0]["content"]["parts"][0]["text"], "ok-after-connect-err")
+
+    async def test_call_http_403_single_provider_no_backoff_retries(self) -> None:
+        eng = self._make_ai_engine(max_retries=2)
         fake_client = mock.Mock()
         fake_client.post = mock.AsyncMock(return_value=_MockHttpxResponse(403, text="forbidden"))
 
         with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"x-goog-api-key": "test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(ai_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
         ):
             with self.assertRaises(httpx.HTTPStatusError):
-                await EchoGeminiClient.call(
+                await eng.call(
                     MODEL_APOLLO,
                     self._base_payload,
                     self.user_id,
-                    auth_providers=[self._ai_provider],
-                    threshold=2,
-                    max_retries=2,
+                    providers=[self._ai_provider],
+                    service_tier="AUTO",
+                    users_root=self._users_root,
                 )
 
         self.assertEqual(fake_client.post.call_count, 1)
         sleep_mock.assert_not_called()
 
     async def test_stream_zero_ram_file_marker_uses_streaming_content_and_escalates_503(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "AUTO")
-
+        eng = self._make_ai_engine()
         sample_file = Path(self._tmp_dir.name) / "zero_ram_sample.bin"
         sample_file.write_bytes(b"hello-zero-ram")
 
@@ -907,7 +835,6 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
                 }
             ]
         }
-
         sse_503 = b"data: " + orjson.dumps({"error": {"code": 503, "message": "overload"}}) + b"\n\n"
         sse_ok = b"data: " + orjson.dumps({"candidates": [{"content": {"parts": [{"text": "zero-ram-ok"}]}}]}) + b"\n\n"
         responses = [
@@ -924,8 +851,7 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
 
             async def __aenter__(self) -> _MockHttpxResponse:
                 raw_bytes = b"".join([chunk async for chunk in self._body_gen])
-                parsed = orjson.loads(raw_bytes)
-                captured_tiers.append(parsed.get("serviceTier"))
+                captured_tiers.append(orjson.loads(raw_bytes).get("serviceTier"))
                 return self._resp
 
             async def __aexit__(self, exc_type, exc, tb) -> bool:
@@ -939,17 +865,18 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         fake_client.stream = mock.Mock(side_effect=_fake_stream)
 
         with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"x-goog-api-key": "test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(ai_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
         ):
             chunks = [
                 c
-                async for c in EchoGeminiClient.stream(
+                async for c in eng.stream(
                     MODEL_APOLLO,
                     payload,
                     self.user_id,
-                    auth_providers=[self._ai_provider],
+                    providers=[self._ai_provider],
+                    service_tier="AUTO",
+                    users_root=self._users_root,
                 )
             ]
 
@@ -959,8 +886,7 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         self.assertEqual(chunks, [{"candidates": [{"content": {"parts": [{"text": "zero-ram-ok"}]}}]}])
 
     async def test_stream_sse_503_after_thought_and_buffered_function_call_escalates_auto_without_tool_leak(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "AUTO")
-
+        eng = self._make_ca_engine()
         sse_thought_1 = (
             b"data: "
             + orjson.dumps({"response": {"candidates": [{"content": {"parts": [{"thought": True, "text": "analyse..."}]}}]}})
@@ -973,7 +899,7 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         )
         sse_503 = (
             b"data: "
-            + orjson.dumps({"error": {"code": 503, "message": "This model is currently experiencing high demand..."}})
+            + orjson.dumps({"error": {"code": 503, "message": "high demand"}})
             + b"\n\n"
         )
         sse_thought_2 = (
@@ -986,7 +912,6 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
             + orjson.dumps({"response": {"candidates": [{"content": {"parts": [{"functionCall": {"name": "delegate_to_agent", "args": {"task": "verify"}}}]}}]}})
             + b"\n\n"
         )
-
         responses = [
             _MockHttpxResponse(200, chunks=[sse_thought_1, sse_fc_1, sse_503]),
             _MockHttpxResponse(200, chunks=[sse_thought_2, sse_fc_2]),
@@ -994,8 +919,7 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         captured_tiers: list[str | None] = []
 
         def _fake_stream(method, url, content=None, headers=None, timeout=None):
-            body = orjson.loads(content)
-            captured_tiers.append(body["request"].get("serviceTier"))
+            captured_tiers.append(orjson.loads(content)["request"].get("serviceTier"))
             return _MockStreamCtx(responses.pop(0))
 
         fake_client = mock.Mock()
@@ -1011,18 +935,20 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
             proc.reset()
 
         with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"Authorization": "Bearer test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(ca_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(ca_driver, "build_next_auth_headers", new=mock.AsyncMock(return_value=self._ca_headers)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
         ):
             emitted = [
                 c
                 async for c in proc.consume(
-                    EchoGeminiClient.stream(
+                    eng.stream(
                         MODEL_APOLLO,
                         self._base_payload,
                         self.user_id,
-                        auth_providers=[self._ca_provider],
+                        providers=[self._ca_provider],
+                        service_tier="AUTO",
+                        users_root=self._users_root,
                         on_retry=_on_retry,
                         is_committed=lambda: bool(proc.accumulated_text),
                     )
@@ -1040,11 +966,11 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         self.assertEqual(len(tool_chunks), 1)
         self.assertEqual(tool_chunks[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"], "delegate_to_agent")
         self.assertEqual([c["name"] for c in proc.accumulated_calls], ["delegate_to_agent"])
-        text_outputs = [c for c in emitted if isinstance(c, str)]
-        self.assertFalse(any("503" in t for t in text_outputs))
 
-    async def test_stream_sse_503_after_committed_text_and_buffered_tool_clears_phantom_calls(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "AUTO")
+    async def test_stream_post_commit_sse_503_and_read_timeout_no_retry_no_pipe_cascade_bug_p3(self) -> None:
+        """Bug P3 : SSE 503 et ReadTimeout post-engagement -> 0 retry driver, garde Pipe anti-cascade et purge calls."""
+        eng = self._make_ca_engine()
+        orch_mod = _load_orchestrator_module()
 
         sse_text = (
             b"data: "
@@ -1062,50 +988,108 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
             + b"\n\n"
         )
 
-        responses = [_MockHttpxResponse(200, chunks=[sse_text, sse_fc, sse_503])]
-        captured_tiers: list[str | None] = []
+        # Sous-cas A : SSE 503 post-engagement
+        proc_503 = orch_mod.StreamProcessor(mock.Mock(), chat_id="chat-p3-sse-503", lang="fr")
+        calls_503: list[str | None] = []
 
-        def _fake_stream(method, url, content=None, headers=None, timeout=None):
-            body = orjson.loads(content)
-            captured_tiers.append(body["request"].get("serviceTier"))
-            return _MockStreamCtx(responses.pop(0))
+        def _fake_stream_503(method, url, content=None, headers=None, timeout=None):
+            calls_503.append(orjson.loads(content)["request"].get("serviceTier"))
+            return _MockStreamCtx(_MockHttpxResponse(200, chunks=[sse_text, sse_fc, sse_503]))
 
-        fake_client = mock.Mock()
-        fake_client.stream = mock.Mock(side_effect=_fake_stream)
-
-        orch_mod = _load_orchestrator_module()
-        proc = orch_mod.StreamProcessor(mock.Mock(), chat_id="chat-sse-committed-fc", lang="fr")
+        fake_client_503 = mock.Mock()
+        fake_client_503.stream = mock.Mock(side_effect=_fake_stream_503)
 
         with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"Authorization": "Bearer test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(ca_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client_503)),
+            mock.patch.object(ca_driver, "build_next_auth_headers", new=mock.AsyncMock(return_value=self._ca_headers)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
         ):
-            emitted = [
-                c
-                async for c in proc.consume(
-                    EchoGeminiClient.stream(
+            with self.assertRaises(GeminiNonRetryableAPIError):
+                async for _ in proc_503.consume(
+                    eng.stream(
                         MODEL_APOLLO,
                         self._base_payload,
                         self.user_id,
-                        auth_providers=[self._ca_provider],
-                        is_committed=lambda: bool(proc.accumulated_text),
+                        providers=[self._ca_provider],
+                        service_tier="AUTO",
+                        users_root=self._users_root,
+                        is_committed=lambda: bool(proc_503.accumulated_text),
                     )
-                )
-            ]
-
+                ):
+                    pass
         sleep_mock.assert_not_called()
-        self.assertEqual(len(captured_tiers), 1)
-        self.assertEqual(captured_tiers, ["SERVICE_TIER_FLEX"])
-        text_outputs = [c for c in emitted if isinstance(c, str)]
-        self.assertIn("début", text_outputs)
-        self.assertTrue(any("503" in t for t in text_outputs))
-        self.assertEqual(proc.accumulated_calls, [])
-        self.assertEqual(proc._pending_tool_deltas, [])
+        self.assertEqual(calls_503, ["SERVICE_TIER_FLEX"])
+        self.assertEqual(proc_503.accumulated_text, "début")
+
+        # Sous-cas B : httpx.ReadTimeout post-engagement
+        class _ReadTimeoutResp(_MockHttpxResponse):
+            async def aiter_bytes(self):
+                yield sse_text
+                yield sse_fc
+                raise httpx.ReadTimeout("stream read timeout")
+
+        proc_to = orch_mod.StreamProcessor(mock.Mock(), chat_id="chat-p3-read-timeout", lang="fr")
+        calls_to: list[str | None] = []
+
+        def _fake_stream_to(method, url, content=None, headers=None, timeout=None):
+            calls_to.append(orjson.loads(content)["request"].get("serviceTier"))
+            return _MockStreamCtx(_ReadTimeoutResp(200))
+
+        fake_client_to = mock.Mock()
+        fake_client_to.stream = mock.Mock(side_effect=_fake_stream_to)
+
+        with (
+            mock.patch.object(ca_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client_to)),
+            mock.patch.object(ca_driver, "build_next_auth_headers", new=mock.AsyncMock(return_value=self._ca_headers)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock_to,
+        ):
+            with self.assertRaises(httpx.ReadTimeout):
+                async for _ in proc_to.consume(
+                    eng.stream(
+                        MODEL_APOLLO,
+                        self._base_payload,
+                        self.user_id,
+                        providers=[self._ca_provider],
+                        service_tier="AUTO",
+                        users_root=self._users_root,
+                        is_committed=lambda: bool(proc_to.accumulated_text),
+                    )
+                ):
+                    pass
+        sleep_mock_to.assert_not_called()
+        self.assertEqual(calls_to, ["SERVICE_TIER_FLEX"])
+        self.assertEqual(proc_to.accumulated_text, "début")
+
+        # Sous-cas C : garde anti-cascade et purge systématique de proc.accumulated_calls dans Pipe.pipe
+        orch_src = (PIPES_DIR / "echo_orchestrator.py").read_text(encoding="utf-8")
+        tree = ast.parse(orch_src)
+        target_handler = None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ExceptHandler) and node.name == "e":
+                seg = ast.get_source_segment(orch_src, node) or ""
+                if "echo.pipe.fatal_api_400" in seg and "echo.pipe.api_critical_error" in seg:
+                    target_handler = node
+                    break
+        self.assertIsNotNone(target_handler)
+
+        handler_src = ast.get_source_segment(orch_src, target_handler) or ""
+        self.assertIn("if is_auto and not proc.accumulated_text and cascade_attempt < max_cascade_attempts:", handler_src)
+
+        break_count = 0
+        for block in ast.walk(target_handler):
+            for field_name in ("body", "orelse"):
+                stmts = getattr(block, field_name, None)
+                if isinstance(stmts, list):
+                    for idx, stmt in enumerate(stmts):
+                        if isinstance(stmt, ast.Break):
+                            break_count += 1
+                            self.assertGreater(idx, 0)
+                            prev_src = ast.get_source_segment(orch_src, stmts[idx - 1]) or ""
+                            self.assertEqual(prev_src.strip(), "proc.accumulated_calls.clear()")
+        self.assertEqual(break_count, 4)
 
     async def test_stream_sse_503_after_filtered_ephemeral_text_still_escalates(self) -> None:
-        EchoStateManager(user_id=self.user_id).save_setting(API_SERVICE_TIER_SETTING_KEY, "AUTO")
-
+        eng = self._make_ca_engine()
         sse_ephemeral = (
             b"data: "
             + orjson.dumps({"response": {"candidates": [{"content": {"parts": [{"text": "<EPHEMERAL_MESSAGE>notice"}]}}]}})
@@ -1121,7 +1105,6 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
             + orjson.dumps({"response": {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}})
             + b"\n\n"
         )
-
         responses = [
             _MockHttpxResponse(200, chunks=[sse_ephemeral, sse_503]),
             _MockHttpxResponse(200, chunks=[sse_ok]),
@@ -1129,31 +1112,32 @@ class TestApiServiceTierAutoCascade503(unittest.IsolatedAsyncioTestCase, _Isolat
         captured_tiers: list[str | None] = []
 
         def _fake_stream(method, url, content=None, headers=None, timeout=None):
-            body = orjson.loads(content)
-            captured_tiers.append(body["request"].get("serviceTier"))
+            captured_tiers.append(orjson.loads(content)["request"].get("serviceTier"))
             return _MockStreamCtx(responses.pop(0))
 
         fake_client = mock.Mock()
         fake_client.stream = mock.Mock(side_effect=_fake_stream)
 
         with (
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_get_auth_headers", new=mock.AsyncMock(return_value={"Authorization": "Bearer test"})),
-            mock.patch.object(echo_gemini_client.asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
+            mock.patch.object(ca_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(ca_driver, "build_next_auth_headers", new=mock.AsyncMock(return_value=self._ca_headers)),
+            mock.patch.object(asyncio, "sleep", new=mock.AsyncMock()) as sleep_mock,
         ):
             chunks = [
                 c
-                async for c in EchoGeminiClient.stream(
+                async for c in eng.stream(
                     MODEL_APOLLO,
                     self._base_payload,
                     self.user_id,
-                    auth_providers=[self._ca_provider],
+                    providers=[self._ca_provider],
+                    service_tier="AUTO",
+                    users_root=self._users_root,
                 )
             ]
 
         sleep_mock.assert_not_called()
         self.assertEqual(captured_tiers, ["SERVICE_TIER_FLEX", None])
-        self.assertEqual(chunks[-1]["response"]["candidates"][0]["content"]["parts"][0]["text"], "ok")
+        self.assertEqual(chunks[-1]["candidates"][0]["content"]["parts"][0]["text"], "ok")
 
 
 if __name__ == "__main__":

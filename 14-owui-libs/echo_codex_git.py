@@ -3,16 +3,16 @@
 """
 title: ECHO Codex Git Engine
 author: Wilfried BARNAVON
-version: 6.33.0.1
+version: 6.69.0.1
 description: Composant système interne : ECHO Codex Git Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.0.1: Consommation du helper SSOT get_codex_transfer_limits dans transfer_codex_entries.
 # 6.33.0.1: Support source_chat_id dans transfer_codex_entries (copie inter-chat, generated/files -> main/sandbox, retrait browserviews).
 # 6.26.13.2: Ajout du moteur pur d'export ZIP streaming à la volée (resolve_codex_export_root, collect_codex_export_entries, iter_codex_zip_stream avec Data Descriptor, Store/Deflate lvl 1, anti-symlink et support ZIP64).
 # 6.26.11.1: Filtrage de get_log(filename=...) sur les seuls commits modifiant réellement le blob du fichier (_file_changed_in_commit).
 # 6.18.1.1: Enrichissement de CodexRepo.detect_language (noms spéciaux Dockerfile/Containerfile/Makefile/CMakeLists/Jenkinsfile/.env, extensions CODEX_LANG_MAP et heuristique contenu shebang/HTML/XML/PHP/JSON/YAML).
-# 6.13.1.1: Support de la résolution et du transfert des clips vidéo browserviews (clip_filename dans metadata).
 # Couche pure, testable, sans dépendance OWUI/LLM/events.
 # desc.
 
@@ -43,12 +43,6 @@ from echo_constants import (
     CODEX_FILES_DOMAIN_NAME,
     CODEX_LANG_MAP,
     CODEX_TRANSFER_CHUNK_BYTES,
-    CODEX_TRANSFER_MAX_FILES_MAIN,
-    CODEX_TRANSFER_MAX_FILE_BYTES_MAIN,
-    CODEX_TRANSFER_MAX_TOTAL_BYTES_MAIN,
-    CODEX_TRANSFER_MAX_FILES_SANDBOX,
-    CODEX_TRANSFER_MAX_FILE_BYTES_SANDBOX,
-    CODEX_TRANSFER_MAX_TOTAL_BYTES_SANDBOX,
     CODEX_TRANSFER_SOURCES,
     CODEX_WORKSPACE_MAIN,
     CODEX_WORKSPACE_SANDBOX,
@@ -58,6 +52,7 @@ from echo_constants import (
     ECHO_SYNC_EXCLUDE_LIST,
     ECHO_USERS_ROOT,
     FILE_INGESTION_STATUS,
+    get_codex_transfer_limits,
     get_codex_workspace_resource_type,
     is_binary_file,
     is_codex_workspace_exportable,
@@ -1660,14 +1655,9 @@ def transfer_codex_entries(
         allow_empty=False,
     )
 
-    if dst_ws == CODEX_WORKSPACE_MAIN:
-        max_files = CODEX_TRANSFER_MAX_FILES_MAIN
-        max_file_bytes = CODEX_TRANSFER_MAX_FILE_BYTES_MAIN
-        max_total_bytes = CODEX_TRANSFER_MAX_TOTAL_BYTES_MAIN
-    else:
-        max_files = CODEX_TRANSFER_MAX_FILES_SANDBOX
-        max_file_bytes = CODEX_TRANSFER_MAX_FILE_BYTES_SANDBOX
-        max_total_bytes = CODEX_TRANSFER_MAX_TOTAL_BYTES_SANDBOX
+    max_files, max_file_bytes, max_total_bytes = get_codex_transfer_limits(
+        dst_ws
+    )
 
     src_st = os.stat(src_abs) if follow_src_links else os.lstat(src_abs)
     if not follow_src_links and stat.S_ISLNK(src_st.st_mode):

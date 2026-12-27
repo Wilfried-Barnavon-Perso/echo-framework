@@ -35,7 +35,6 @@ import echo_db_schema  # noqa: E402
 import echo_paths  # noqa: E402
 import echo_state_manager  # noqa: E402
 from echo_constants import MODEL_APOLLO  # noqa: E402
-from echo_gemini_client import EchoGeminiClient  # noqa: E402
 
 _ISOLATION_GUARD = ModuleIsolationGuard()
 
@@ -506,9 +505,9 @@ class TestOrchestratorReasoningCascadeSeparator(unittest.IsolatedAsyncioTestCase
         turn_iter = iter(sse_turns)
 
         async def _fake_stream(
+            user_id,
             target_model,
             payload,
-            user_id,
             events=None,
             process_callback=None,
             chat_id=None,
@@ -544,7 +543,7 @@ class TestOrchestratorReasoningCascadeSeparator(unittest.IsolatedAsyncioTestCase
                 "has_active_credentials",
                 return_value=True,
             ),
-            mock.patch.object(EchoGeminiClient, "stream", side_effect=_fake_stream),
+            mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", side_effect=_fake_stream),
         ):
             async for item in pipe.pipe(body, __user__=user, __metadata__=metadata):
                 outputs.append(item)

@@ -4,11 +4,13 @@
 """
 title: ECHO Audit KISS/SSOT
 author: Wilfried BARNAVON
-version: 6.68.22.1
+version: 6.69.7.1
 description: Audit AST deterministe KISS/SSOT et gardes frontiere Apache 2.0 (Lots 1..5).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.7.1: Garde LEGACY_CLIENT_FILE_PRESENT, interdiction import echo_gemini_client sur all_files et retrait smoke import legacy.
+# 6.69.6.1: Pass #10 interdisant les appels legacy .status() sur EchoEvents hors echo_events.py.
 # 6.68.22.1: Ajout de la Pass #9 (audit_echo_frontend_apache2_boundary) verrouillant SPDX Apache 2.0 et zéro import hors echo/ sur 75 fichiers souverains Frontend.
 # 6.68.21.1: Ajout de la Pass #8 (audit_echo_backend_orm_boundary) interdisant open_webui.models/internal.db/config et sqlalchemy dans echo/.
 # 6.61.3.1: Gardes KISS/SSOT multi-moteurs et frontiere Apache 2.0 (Pass #7).
@@ -270,6 +272,74 @@ def _collect_imports(py_file: Path) -> set[str]:
     return found
 
 
+def _ast_receiver_name(expr: ast.AST) -> str:
+    """Extrait une chaîne représentative d'un récepteur d'appel AST."""
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute):
+        prefix = _ast_receiver_name(expr.value)
+        return f"{prefix}.{expr.attr}" if prefix else expr.attr
+    if isinstance(expr, ast.Call):
+        return _ast_receiver_name(expr.func)
+    if isinstance(expr, ast.Subscript):
+        return _ast_receiver_name(expr.value)
+    return ""
+
+
+def audit_no_legacy_events_status(repo_root: Path, errors: list[str]) -> int:
+    """Pass #10 : interdit les appels legacy .status() sur EchoEvents hors echo_events.py."""
+    target_dirs = (
+        "10-owui-pipes",
+        "11-owui-filters",
+        "12-owui-tools",
+        "13-owui-actions",
+        "14-owui-libs",
+    )
+    excluded = (repo_root / "14-owui-libs" / "echo_events.py").resolve()
+    scanned = 0
+    for dname in target_dirs:
+        bdir = repo_root / dname
+        if not bdir.is_dir():
+            continue
+        for pyf in sorted(bdir.rglob("*.py")):
+            if "__pycache__" in pyf.relative_to(repo_root).parts:
+                continue
+            if pyf.resolve() == excluded:
+                continue
+            rel_posix = pyf.relative_to(repo_root).as_posix()
+            try:
+                tree = ast.parse(pyf.read_text(encoding="utf-8"), filename=str(pyf))
+            except (OSError, SyntaxError) as exc:
+                errors.append(f"LEGACY_EVENTS_STATUS_PARSE_ERROR: {rel_posix}: {exc}")
+                continue
+            scanned += 1
+            imports_events = False
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    if any("echo_events" in alias.name for alias in node.names):
+                        imports_events = True
+                        break
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ""
+                    if "echo_events" in mod or any(alias.name == "EchoEvents" for alias in node.names):
+                        imports_events = True
+                        break
+            if not imports_events:
+                continue
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "status"
+                ):
+                    recv = _ast_receiver_name(node.func.value)
+                    if "event" in recv.lower():
+                        errors.append(
+                            f"LEGACY_EVENTS_STATUS_FORBIDDEN: {rel_posix}:{node.lineno} ({recv}.status)"
+                        )
+    return scanned
+
+
 def main() -> int:
     errors: list[str] = []
     engine_files = sorted(ENGINES_DIR.rglob("*.py"))
@@ -285,7 +355,6 @@ def main() -> int:
     extra_files = [
         LIBS_DIR / "echo_rag.py",
         LIBS_DIR / "echo_constants.py",
-        LIBS_DIR / "echo_gemini_client.py",
         LIBS_DIR / "echo_crypto.py",
         LIBS_DIR / "echo_db_schema.py",
         LIBS_DIR / "echo_host_store.py",
@@ -355,15 +424,6 @@ def main() -> int:
         *(f.resolve() for f in satellite_files),
         *(f.resolve() for f in tool_files),
     }
-    no_legacy_client_files = {
-        (LIBS_DIR / "echo_audio.py").resolve(),
-        *lot5_files,
-        *(f.resolve() for f in satellite_files),
-        *(f.resolve() for f in tool_files),
-        *(f.resolve() for f in filter_files),
-        *(f.resolve() for f in action_files),
-        *(f.resolve() for f in event_files),
-    }
     no_legacy_model_alias_files = {
         *lot5_files,
         *(f.resolve() for f in satellite_files),
@@ -393,9 +453,11 @@ def main() -> int:
         print("FAIL: aucun fichier trouve dans 14-owui-libs/engines/")
         return 1
 
-    # 0. Extinction definitive du module legacy echo_auth.py
+    # 0. Extinction definitive des modules legacy echo_auth.py et echo_gemini_client.py
     if (LIBS_DIR / "echo_auth.py").exists():
         errors.append("LEGACY_AUTH_FILE_PRESENT: 14-owui-libs/echo_auth.py")
+    if (LIBS_DIR / "echo_gemini_client.py").exists():
+        errors.append("LEGACY_CLIENT_FILE_PRESENT: 14-owui-libs/echo_gemini_client.py")
 
     # 1. py_compile
     for f in all_files:
@@ -485,14 +547,11 @@ def main() -> int:
             for lit in FORBIDDEN_LITERALS_OUTSIDE_CONTINUITY:
                 if lit in code_view:
                     errors.append(f"SSOT_LEAK '{lit}': {rel}")
-        if f.resolve() in no_legacy_client_files:
+        if f.resolve() in no_legacy_auth_files:
             rel = f.relative_to(ROOT)
             for imp in _collect_imports(f):
                 if "echo_gemini_client" in imp:
                     errors.append(f"LEGACY_IMPORT_BREACH: {rel} importe {imp}")
-        if f.resolve() in no_legacy_auth_files:
-            rel = f.relative_to(ROOT)
-            for imp in _collect_imports(f):
                 if "echo_auth" in imp:
                     errors.append(f"LEGACY_AUTH_IMPORT_BREACH: {rel} importe {imp}")
         if f.resolve() in no_legacy_model_alias_files:
@@ -522,7 +581,7 @@ def main() -> int:
     env = os.environ.copy()
     code = (
         f"import sys; sys.path.insert(0, {str(LIBS_DIR)!r}); "
-        "import engines, echo_rag, echo_constants, echo_gemini_client; "
+        "import engines, echo_rag, echo_constants; "
         "import echo_db_schema; assert echo_db_schema.ECHO_DB_SCHEMA_VERSION == 5, echo_db_schema.ECHO_DB_SCHEMA_VERSION; "
         "ids = sorted(s.engine_id for s in engines.list_engine_specs()); "
         "assert ids == ['gemini-aistudio', 'gemini-codeassist', 'gemini-vertex', 'microsoft-edgetts', 'ollama-client', 'openai-compat'], ids; "
@@ -627,10 +686,14 @@ def main() -> int:
         ROOT / "16-docker-echo-webui" / "src", errors
     )
 
+    # 10. Garde protocole EchoEvents : zéro appel legacy .status() hors echo_events.py
+    audited_events_status = audit_no_legacy_events_status(ROOT, errors)
+
     print(
         f"Audited {len(engine_files)} engine files + {len(extra_files)} core files "
         f"+ {len(ui_lot6_files)} UI Lot 6 files + {audited_ui_agnostic} UI agnostic files "
-        f"+ {audited_echo_frontend} sovereign UI Apache 2.0 files."
+        f"+ {audited_echo_frontend} sovereign UI Apache 2.0 files "
+        f"+ {audited_events_status} EchoEvents status files."
     )
     if errors:
         print("AUDIT_FAIL:")

@@ -1,7 +1,7 @@
 ---
 domain_id: visual_and_system_metrics
-version: 6.68.2.1
-updated_at: 2026-12-25
+version: 6.69.3.1
+updated_at: 2026-12-27
 name: Moteur de Rendu Visuel Interactif (ECHO Visual), Génération d'Images & Jauge de Contexte
 description: "Génération et retouche d'images (generate_image, close_image_session), visualisations et schémas interactifs (generate_rich_visualization : 8 moteurs 2D/3D & HTML/JS interactif) et surveillance de la charge du contexte (get_context_load)."
 tools: [generate_rich_visualization, generate_image, close_image_session, get_context_load]
@@ -19,7 +19,7 @@ quickstarts:
 - **Arbitrage Cartes & Applications** :
   - **`search_show_maps`** (`web_search_and_browsing`) : Outil **unique** pour toute cartographie (lieux réels, adresses, horaires, itinéraires `origin`/`destination`/`travel_mode` tracés, ou cartes personnalisées à partir de `markers`/`polylines` GPS).
   - **`generate_rich_visualization(moteur="html")`** : Réserver aux widgets **inline compacts** mono-objectif (au plus une barre de contrôle compacte, sans boîtes scrollables imbriquées ni barres de filtres empilées) 100 % client-side sans réseau dans le fil du message.
-  - **`manage_sandbox` + `echo_monitor`** (`code_and_files`) : Basculer vers l'onglet **`Applications`** dès que l'interface exige plusieurs onglets, recherche + filtres + listes longues, ou un backend Python/Node, dépendances externes, WebSocket ou accès fichiers Codex.
+  - **`manage_sandbox` + `echo_monitor`** (`code_and_files`) : Basculer vers l'onglet **`Applications`** dès que l'interface exige plusieurs onglets, recherche + filtres + listes longues, ou un backend Python/Node/TypeScript/Go, dépendances externes, WebSocket ou accès fichiers Codex.
 - **Interdiction de Redondance Markdown** : Lorsque `generate_rich_visualization` réussit (`"status": "success"`), il est **ABSOLUMENT INTERDIT** de reproduire le diagramme, graphique ou schéma en Markdown dans la réponse (aucun bloc ```` ```mermaid ````, ```` ```svg ````, code source ou schéma ASCII redondant). L'Iframe interactive porte déjà le rendu ; Le Modèle DOIT se limiter à un bref commentaire ou légende.
 - **Spécifications des Paramètres** :
   - `intention` (`str`, requis) : Objectif précis du rendu visuel attendu (ex: `"Comparer l'évolution trimestrielle du CA et de la marge sous forme de graphique mixte barres/lignes"`).

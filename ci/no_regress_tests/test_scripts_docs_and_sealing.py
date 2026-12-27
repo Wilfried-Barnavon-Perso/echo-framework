@@ -324,28 +324,28 @@ printf 'ORIGINS_EXPORTED=1\\n'
             root_posix = _to_shell_path(root)
             deploy_file = root / "echo_deploy_script_version"
 
-            res = _run_bash(f'ECHO_ROOT="{root_posix}" "{echo_version_posix}"')
+            res = _run_bash(f'ECHO_ROOT="{root_posix}" bash "{echo_version_posix}"')
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertNotIn("Script ", res.stdout)
 
             deploy_file.write_text("6.18.12.1\n", encoding="utf-8", newline="\n")
-            res = _run_bash(f'ECHO_ROOT="{root_posix}" "{echo_version_posix}"')
+            res = _run_bash(f'ECHO_ROOT="{root_posix}" bash "{echo_version_posix}"')
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("Hyper-V Script: 6.18.12.1", res.stdout.splitlines())
 
             deploy_file.write_text("linux:6.18.16.1\n", encoding="utf-8", newline="\n")
-            res_txt = _run_bash(f'ECHO_ROOT="{root_posix}" "{echo_version_posix}"')
+            res_txt = _run_bash(f'ECHO_ROOT="{root_posix}" bash "{echo_version_posix}"')
             self.assertEqual(res_txt.returncode, 0, res_txt.stderr)
             self.assertIn("Linux Script: 6.18.16.1", res_txt.stdout.splitlines())
-            res_json = _run_bash(f'ECHO_ROOT="{root_posix}" "{echo_version_posix}" --json')
+            res_json = _run_bash(f'ECHO_ROOT="{root_posix}" bash "{echo_version_posix}" --json')
             self.assertEqual(res_json.returncode, 0, res_json.stderr)
             self.assertEqual(json.loads(res_json.stdout)["deploy_script_version"], "linux:6.18.16.1")
 
             deploy_file.write_text("wsl2:6.18.16.1\n", encoding="utf-8", newline="\n")
-            res_txt = _run_bash(f'ECHO_ROOT="{root_posix}" "{echo_version_posix}"')
+            res_txt = _run_bash(f'ECHO_ROOT="{root_posix}" bash "{echo_version_posix}"')
             self.assertEqual(res_txt.returncode, 0, res_txt.stderr)
             self.assertIn("WSL2 Script: 6.18.16.1", res_txt.stdout.splitlines())
-            res_json = _run_bash(f'ECHO_ROOT="{root_posix}" "{echo_version_posix}" --json')
+            res_json = _run_bash(f'ECHO_ROOT="{root_posix}" bash "{echo_version_posix}" --json')
             self.assertEqual(res_json.returncode, 0, res_json.stderr)
             self.assertEqual(json.loads(res_json.stdout)["deploy_script_version"], "wsl2:6.18.16.1")
 
@@ -740,21 +740,6 @@ STRUCT_TAGS = {
 }
 
 
-PHASE3_DOCS = (
-    "docs/01_fondations.html",
-    "docs/02_manuel_utilisateur.html",
-    "docs/05_hld_architecture.html",
-    "docs/06_communication_gemini.html",
-    "docs/07_hud_ui.html",
-    "docs/08_cerveau_cognitif.html",
-    "docs/12_edition_visuelle.html",
-    "docs/13_memoire_actions.html",
-    "docs/14_agents_automatisation.html",
-    "docs/16_infrastructure_globale.html",
-    "docs/18_annexes.html",
-)
-
-
 class _DomSigParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
@@ -785,34 +770,60 @@ class TestLot7SealingAndDocs(unittest.TestCase):
 
     def test_docs_html_footers_and_dom_parity(self) -> None:
         version_txt = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-        docs_files = sorted((ROOT / "docs").glob("*.html"))
-        self.assertGreaterEqual(len(docs_files), 22)
+        docs_dir = ROOT / "docs"
+        docs_files = sorted(docs_dir.glob("*.html"))
+        self.assertEqual(len(docs_files), 26)
+
+        img_re = re.compile(
+            r"""<img\b[^>]*\bsrc\s*=\s*["']images/([^"'?#]+)""",
+            re.IGNORECASE,
+        )
+        referenced_images: set[str] = set()
+
         for doc_path in docs_files:
             html_txt = doc_path.read_text(encoding="utf-8")
             self.assertIn(f"ECHO Framework - Version {version_txt} -", html_txt, doc_path.name)
+            self.assertNotIn('class="tech-spec"', html_txt, doc_path.name)
+            self.assertNotIn(
+                'id="dossier-ingenierie"', html_txt, doc_path.name
+            )
             parser = _DomSigParser()
             parser.feed(html_txt)
             parser.close()
+            for match in img_re.finditer(html_txt):
+                referenced_images.add(match.group(1))
 
-        for rel in PHASE3_DOCS:
-            try:
-                head_txt = subprocess.check_output(
-                    ["git", "show", f"HEAD:{rel}"],
-                    cwd=str(ROOT),
-                    text=True,
-                    encoding="utf-8",
-                    stderr=subprocess.DEVNULL,
-                )
-            except (FileNotFoundError, subprocess.CalledProcessError) as exc:
-                self.skipTest(f"git show HEAD indisponible pour {rel}: {exc}")
-            cur_txt = (ROOT / rel).read_text(encoding="utf-8")
-            p_head = _DomSigParser()
-            p_head.feed(head_txt)
-            p_head.close()
-            p_cur = _DomSigParser()
-            p_cur.feed(cur_txt)
-            p_cur.close()
-            self.assertEqual(p_cur.sig, p_head.sig, f"DOM structure mismatch in {rel}")
+        nav_txt = (docs_dir / "nav.js").read_text(encoding="utf-8")
+        nav_hrefs = set(
+            re.findall(
+                r"""href\s*[:=]\s*['"]([^'"]+\.html)['"]""",
+                nav_txt,
+            )
+        )
+        if not nav_hrefs:
+            nav_hrefs = set(
+                re.findall(r"""['"]([a-z0-9_]+\.html)['"]""", nav_txt)
+            )
+        doc_names = {p.name for p in docs_files}
+        self.assertEqual(
+            nav_hrefs,
+            doc_names,
+            "docs/nav.js hrefs must match the 26 docs/*.html files",
+        )
+
+        disk_images = {p.name for p in (docs_dir / "images").glob("*.png")}
+        missing = sorted(referenced_images - disk_images)
+        unused = sorted(disk_images - referenced_images)
+        self.assertEqual(
+            missing,
+            [],
+            f"Missing referenced images in docs/images/: {missing}",
+        )
+        self.assertEqual(
+            unused,
+            [],
+            f"Unused PNG images in docs/images/: {unused}",
+        )
 
     def test_engines_agents_and_loc_budget(self) -> None:
         audit_src = (ROOT / "ci" / "audit_kiss_ssot.py").read_text(encoding="utf-8")

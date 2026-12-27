@@ -16,7 +16,6 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 from fastapi import HTTPException
-import ast
 
 ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = next(p for p in Path(__file__).resolve().parents if (p / "VERSION").is_file())
@@ -31,6 +30,7 @@ if str(LIBS_DIR) not in sys.path:
 from _test_stubs import load_telemetry_router as _shared_load_telemetry_router  # noqa: E402
 from _test_isolation import ModuleIsolationGuard  # noqa: E402
 import echo_evals  # noqa: E402
+from engines.helpers import format_model_status_display  # noqa: E402
 from engines.specs import ModelSpec, ROLE_CHAT, ThinkingSpec  # noqa: E402
 
 _ISOLATION_GUARD = ModuleIsolationGuard()
@@ -613,25 +613,8 @@ class TestEchoSemanticEvals(unittest.TestCase):
             self.assertIn("tech_model_id", res_missing["summary"]["error"])
 
 
-def _load_ui_display_fn():
-    src = (REPO_ROOT / "10-owui-pipes" / "echo_orchestrator.py").read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    target_node = None
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "_get_ui_display":
-            target_node = node
-            break
-    if target_node is None:
-        raise AssertionError("_get_ui_display introuvable dans echo_orchestrator.py")
-    target_node.col_offset = 0
-    ast.fix_missing_locations(target_node)
-    mod = ast.Module(body=[target_node], type_ignores=[])
-    fn_src = ast.unparse(mod)
-    return fn_src
-
-
 class TestAiStudioFreeformEvalsAndHud(unittest.TestCase):
-    """Couvre list_eval_eligible_engines() et _get_ui_display() sur gemini-aistudio dynamic_freeform."""
+    """Couvre list_eval_eligible_engines() et format_model_status_display() sur gemini-aistudio dynamic_freeform."""
 
     def test_evals_exposes_real_non_template_models_and_defaults(self) -> None:
         fake_admin_cfg = {
@@ -656,7 +639,7 @@ class TestAiStudioFreeformEvalsAndHud(unittest.TestCase):
         self.assertEqual(ais_item["logical_models"]["MODEL_APOLLO"], "gemini-helium")
 
     def test_hud_get_ui_display_freeform_id_and_auto_thinking(self) -> None:
-        fn_src = _load_ui_display_fn()
+        """Vérifie format_model_status_display() pour un modèle dynamic_freeform avec thinking auto et explicite."""
         free_spec = ModelSpec(
             id="gemini-2.5-custom",
             label="gemini-2.5-custom",
@@ -670,39 +653,34 @@ class TestAiStudioFreeformEvalsAndHud(unittest.TestCase):
         fake_eng = SimpleNamespace(
             spec=SimpleNamespace(
                 engine_id="gemini-aistudio",
+                short_name="AI Studio",
                 model_selection_mode="dynamic_freeform",
                 service_tiers=None,
             )
         )
 
-        def _make_ns(opts: dict):
+        def _format_with_opts(opts: dict) -> str:
             fake_router = SimpleNamespace(
                 resolve_binding=lambda *_a, **_kw: (fake_eng, free_spec, opts)
             )
-            ns = {
-                "router": fake_router,
-                "__user__": {"id": "u_hud"},
-                "chat_id": "c_hud",
-                "turn_user_bindings": {},
-                "turn_admin_cfg": {},
-                "_sealed_override": None,
-                "ECHO_MODELS_REGISTRY": {"MODEL_APOLLO": {"ai_studio_id": "gemini-helium"}},
-                "turn_thinking_boost": False,
-                "chan_ctx": None,
-                "ECHO_CHANNEL_THINKING_LEVEL": "low",
-                "user_valves": SimpleNamespace(THINKING_POLICY="AUTO", _legacy_api_priority=""),
-                "Optional": __import__("typing").Optional,
-            }
-            exec(fn_src, ns)
-            return ns["_get_ui_display"]
+            return format_model_status_display(
+                fake_router,
+                "u_hud",
+                "MODEL_APOLLO",
+                lang="fr",
+                chat_id="c_hud",
+                thinking_policy="AUTO",
+                bindings_override={},
+                admin_config_override={},
+            )
 
-        # Sans thinking_level demandé et default_level="" -> affiche l'ID libre et "auto"
-        disp_auto = _make_ns({})("MODEL_APOLLO")
-        self.assertEqual(disp_auto, "MODEL_APOLLO [gemini-2.5-custom · auto]")
+        # Sans thinking_level demandé et default_level="" -> affiche le short_name, l'ID libre et "auto"
+        disp_auto = _format_with_opts({})
+        self.assertEqual(disp_auto, "Apollon · AI Studio - gemini-2.5-custom - auto")
 
-        # Avec thinking_level explicite -> affiche l'ID libre et le niveau résolu
-        disp_high = _make_ns({"thinking_level": "high"})("MODEL_APOLLO")
-        self.assertEqual(disp_high, "MODEL_APOLLO [gemini-2.5-custom · high]")
+        # Avec thinking_level explicite -> affiche le short_name, l'ID libre et le niveau résolu
+        disp_high = _format_with_opts({"thinking_level": "high"})
+        self.assertEqual(disp_high, "Apollon · AI Studio - gemini-2.5-custom - high")
 
 
 if __name__ == "__main__":

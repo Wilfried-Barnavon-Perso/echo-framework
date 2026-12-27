@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="fr">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Registre d'audit, classification publique, garanties d'étanchéité et domaine de confidentialité du framework ECHO.">
+  <title>ECHO - 23. Registre d'Audit &amp; Confidentialité</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <aside class="sidebar"></aside>
+
+  <main class="content">
+    <h1>23. Registre d'Audit &amp; Confidentialité</h1>
+
+    <p>
+      Ce registre s'adresse aux auditeurs, responsables sécurité et parties prenantes évaluant l'intégrité, la
+      traçabilité et la classification des informations publiées par le framework ECHO. Il consigne les règles de
+      transparence du dépôt public ainsi que l'historique des revues et validations documentaires.
+    </p>
+
+    <h2>1. Classification des Données &amp; Régime de Licence</h2>
+    <div class="note-box">
+      <h4>Niveau de Classification : PUBLIC</h4>
+      <p>
+        ECHO Framework est distribué selon un régime de licence dual : les composants originaux d'ECHO relèvent de la
+        licence <strong>Apache License 2.0</strong> (voir le fichier racine <code>NOTICE</code>), tandis que
+        l'interface web <code>ECHO-UI</code> relève de l'<strong>Open WebUI License</strong> (Clause 4 : plafond de
+        <strong>50 utilisateurs finaux actifs sur 30 jours glissants</strong>).
+      </p>
+      <p>
+        La présente documentation et le code source public ne contiennent aucune donnée personnelle de production (PII).
+        À des fins d'interopérabilité PKCE, le code source inclut uniquement les identifiants OAuth2 publics du client
+        Desktop Google. Aucun secret utilisateur, jeton d'authentification personnel ou clé d'API privée n'est exposé.
+      </p>
+    </div>
+
+    <h2>2. Garanties d'Étanchéité, d'Intégrité &amp; Non-Télémétrie</h2>
+    <ul>
+      <li><strong>Étanchéité stricte par utilisateur :</strong> Les conversations, espaces de travail du Codex, coffres-forts d'identifiants chiffrés (chiffrement authentifié AES-256-GCM lié à l'identité), préférences et mémoires sémantiques sont cloisonnés par compte utilisateur. Aucun partage involontaire inter-comptes n'a lieu en dehors des salons collaboratifs explicitement validés par l'utilisateur.</li>
+      <li><strong>Intégrité cryptographique des journaux d'audit :</strong> Les événements de sécurité et d'administration sont enregistrés localement dans un registre en ajout seul, chaîné par empreinte <strong>HMAC-SHA256</strong> avec scellements périodiques vérifiables. Les métadonnées interdites (mots de passe, clés, jetons et contenus bruts des échanges) sont filtrées avant écriture.</li>
+      <li><strong>Non-télémétrie externe vers l'auteur :</strong> ECHO ne transmet aucune métrique d'usage, aucun diagnostic ni aucune donnée personnelle vers l'auteur ou les mainteneurs du projet. Tout export d'observabilité vers un collecteur externe choisi par l'opérateur est strictement désactivé par défaut.</li>
+    </ul>
+
+    <h2>3. Règles de Transparence du Dépôt Public</h2>
+    <ul>
+      <li>Les identifiants, comptes et mots de passe figurant dans les guides et exemples sont fictifs et invalides sur tout système en production.</li>
+      <li>Les noms de domaine utilisés dans la documentation (tels que <code>ui.votre-domaine.public</code>, <code>am.votre-domaine.public</code>, <code>auth.votre-domaine.public</code> ou <code>my.votre-domaine.public</code>) sont des espaces de noms illustratifs.</li>
+      <li>Les secrets réels, certificats et clés maîtresses sont générés localement sur chaque instance déployée et demeurent confinés à son périmètre réseau souverain.</li>
+      <li>Les captures d'écran de l'interface illustrant la documentation sont vérifiées et floutées lorsque des informations contextuelles risqueraient d'apparaître.</li>
+    </ul>
+
+    <h2>4. Historique des Signatures d'Audit</h2>
+    <table class="audit-table">
+      <thead>
+        <tr>
+          <th>Version &amp; Périmètre de Revue</th>
+          <th>Responsable</th>
+          <th>Date</th>
+          <th>Statut</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Refonte documentaire intégrale en 4 Univers et 26 pages : réorganisation pédagogique et normative, suppression des dossiers techniques masqués, alignement intégral des noms de principes/protocoles et parité du glossaire, des crédits, des CGU/RGPD et du registre AI Act (V6.69.9)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-12-27</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Alignement Delta 6.46.4 &rarr; 6.68.7 : 6 moteurs IA multi-instances et Panthéon v2, séparation logique en 4 espaces de persistance locale (suppression des structures héritées), apartés éphémères Side-Chat et points de contrôle de compaction, arsenal enrichi, confinement noyau renforcé du bac à sable d'exécution et relais filtrant d'administration, observabilité et journalisation d'audit HMAC, 12 scénarios d'évaluation sémantique, interface en 6 langues, architecture à 20 services (12 + 8) et rafraîchissement des captures floutées (V6.68.7)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-12-25</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Alignement Delta 6.36.3 &rarr; 6.46.4 : arsenal documenté, bureau distant Windows (6 modes gradués, arrêt d'urgence), transferts SFTP récursifs et console distante dédiée, localisation en 6 langues, 3 registres de mémoire et Mes Styles, relèvement ponctuel du raisonnement et gestion des priorités API, architecture à 19 services et 14 captures vérifiées (V6.46.4)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-12-14</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Alignement Delta 6.24.6 &rarr; 6.36.2 : canaux collaboratifs ECHO et tiroir de murmure, terminaux locaux et SSH, pare-feu dynamique hôte, chiffrement TLS 1.3 hybride post-quantique, évolutions de persistance des messages, espace de travail Coffre/Archives et réglages unifiés (V6.36.3)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-12-06</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Alignement Delta 6.21.6 &rarr; 6.24.3 : mise à jour du panorama d'outils, fenêtrage et compaction v2, Conseil de Delphes v2, sauvegardes chiffrées authentifiées et relais d'authentification unique (V6.24.4)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-11-26</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Audit &amp; Alignement Post-Évolutions 6.18.23 &rarr; 6.21.2 (V6.21.3)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-11-23</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Revue et Validation Finale (V6.18.20)</strong></td>
+          <td>Wilfried BARNAVON</td>
+          <td>2026-11-22</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Refonte documentaire ECHO v6, synchronisation de référence code/documentation, évolution du schéma de persistance, onglets natifs et captures d'interface (V6.18.20)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-11-22</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Revue et Validation Finale (V5.237.6)</strong></td>
+          <td>Wilfried BARNAVON</td>
+          <td>2026-11-08</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Alignement portail personnel en libre-service, export souverain <code>.tar.xz</code>, redirections d'authentification durcies, pipeline PRAF et isolation des volets interactifs (V5.237.6)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-11-08</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Revue et Validation Finale (V5.226.5)</strong></td>
+          <td>Wilfried BARNAVON</td>
+          <td>2026-10-18</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Audit de Véracité, Harmonisation UX et Simplification du Registre (V5.226.5)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-10-18</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Revue et Validation Finale (V5.226.2)</strong></td>
+          <td>Wilfried BARNAVON</td>
+          <td>2026-10-17</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Alignement Orchestrateur Cognitif, Compactage Contextuel et Registre des Modèles (V5.226.2)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-10-17</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Revue et Validation Finale (V5.223.16)</strong></td>
+          <td>Wilfried BARNAVON</td>
+          <td>2026-10-15</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Alignement Graduation Mémorielle, Consolidation Nocturne et Gouvernance (V5.223.16)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-10-15</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Revue et Validation Finale (V5.223.4)</strong></td>
+          <td>Wilfried BARNAVON</td>
+          <td>2026-10-14</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Alignement Passerelle Vocale Intégrée et Protocoles d'Exécution (V5.223.4)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-10-14</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Revue et Validation Finale (V5.221.57)</strong></td>
+          <td>Wilfried BARNAVON</td>
+          <td>2026-10-14</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Alignement Algorithmique, Expérience Utilisateur et Schémas (V5.221.57)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-10-14</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Audit d'Alignement Documentaire (V5.209.40)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-09-17</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Audit Global et Mise à Niveau Documentaire (V5.203.1)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-09-09</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Revue Systémique et Alignement Code/Documentation (V5.200.60)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-09-01</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Revue et Validation Finale (V5.199.39)</strong></td>
+          <td>Wilfried BARNAVON</td>
+          <td>2026-08-25</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Refonte Documentaire Majeure (V5.199.39)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-08-25</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Revue et Validation Finale (V5.192.55)</strong></td>
+          <td>Wilfried BARNAVON</td>
+          <td>2026-07-25</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Mise à Niveau Documentaire et Mémoire Vectorielle (V5.192.55)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-07-25</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Revue et Validation Finale (V5.190.19)</strong></td>
+          <td>Wilfried BARNAVON</td>
+          <td>2026-07-04</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Audit Global Documentaire (V5.190.19)</strong></td>
+          <td>Agent ECHO</td>
+          <td>2026-07-04</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+        <tr>
+          <td><strong>Revue et Validation Initiale (V5.183.11)</strong></td>
+          <td>Wilfried BARNAVON</td>
+          <td>2026-06-12</td>
+          <td><span class="badge badge-green">Approuvé</span></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <nav class="page-nav">
+      <a class="page-nav-prev" href="22_credits_licences.html">&larr; 22. Crédits &amp; Licences Open-Source</a>
+      <a class="page-nav-next" href="24_mentions_legales_cgu_rgpd.html">24. Mentions Légales, CGU &amp; RGPD &rarr;</a>
+    </nav>
+
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+</body>
+
+</html>

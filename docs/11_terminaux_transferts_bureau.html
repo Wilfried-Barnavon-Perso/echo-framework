@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Consoles locales, SSH et Windows supervisées, droits granulaires par conversation, transferts SFTP continus et bureau distant Windows 11 à 6 niveaux de confidentialité.">
+  <title>ECHO v6 - 11. Consoles, Transferts &amp; Bureau Distant</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar"><!-- Menu généré dynamiquement par nav.js --></aside>
+  <main class="content">
+    <h1>11. Consoles, Transferts &amp; Bureau Distant</h1>
+    <p class="subtitle">Travailler sur vos environnements locaux, vos serveurs et votre poste Windows 11 depuis le même espace, avec des verrous lisibles et réversibles à tout instant.</p>
+
+    <div class="didactic-box">
+      <h4>Observer avant d'autoriser, reprendre la main en un clic</h4>
+      <p>
+        Confier une console système ou un écran à distance à une assistante génère légitimement de la prudence. Dans l'<em>Espace Cognitif Heuristique Opérationnel (ECHO)</em>, l'ouverture d'un accès distant est pensée autour d'un principe simple : par défaut, l'humain voit tout et <strong>Écho</strong> observe seulement ce que vous décidez de lui montrer. Aucune prise de contrôle silencieuse n'est possible.
+      </p>
+    </div>
+
+    <h2>1. Trois familles de consoles supervisées</h2>
+    <p>
+      Depuis le menu <strong>+</strong> de la barre d'onglets (sur une conversation déjà enregistrée), vous accédez aux consoles, au bureau distant, à l'éditeur Codex, au navigateur et aux apartés. Les consoles sont réparties en trois familles strictement séparées afin de réduire tout risque de confusion entre un environnement de test local et une machine de production.
+    </p>
+
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_menu_terminal_sftp.png" alt="Menu plus de la barre d'onglets donnant accès aux consoles locales, SSH, Windows, au bureau distant, à Codex, au navigateur et aux apartés">
+      <figcaption class="doc-caption">Menu <strong>+</strong> de la barre d'onglets : accès unifié aux consoles locales, SSH et Windows, au bureau distant, à Codex, au navigateur en direct et aux apartés.</figcaption>
+    </figure>
+
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Famille de console</th>
+          <th>Ouverture par défaut</th>
+          <th>Périmètre &amp; limites par conversation</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Console locale</strong></td>
+          <td><span class="badge badge-green">Déverrouillée</span></td>
+          <td>Accès en lecture-écriture au bac à sable et en lecture seule aux autres espaces. <strong>2 max</strong>, expiration après <strong>2 heures</strong> d'inactivité.</td>
+        </tr>
+        <tr>
+          <td><strong>Consoles SSH distantes</strong></td>
+          <td><span class="badge badge-orange">Verrouillée (lecture seule)</span></td>
+          <td>Cloisonnement strict : aucun accès aux fichiers locaux ni à Codex. Profils adaptés (POSIX, PowerShell, invité de commandes ou brut). <strong>8 max</strong>, expiration après <strong>30 minutes</strong> d'inactivité.</td>
+        </tr>
+        <tr>
+          <td><strong>Consoles poste Windows (Consoles PTY)</strong></td>
+          <td><span class="badge badge-orange">Verrouillée (lecture seule)</span></td>
+          <td>Console PowerShell distante via l'agent Windows 11, ouverte uniquement si le poste est en ligne et autorisé. <strong>4 max</strong>, expiration après <strong>1 heure</strong> d'inactivité.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <p>
+      Chaque console conserve une mémoire tampon de <strong>256 Ko</strong> ainsi qu'une rétention de <strong>5 minutes</strong> après clôture : même si une commande se termine brusquement, vous disposez du temps nécessaire pour relire les dernières sorties sans stress.
+    </p>
+
+    <h2>2. Droits granulaires par conversation</h2>
+    <p>
+      Les permissions ne suivent pas une logique « tout ou rien ». Depuis le menu <strong>Droits agent pour ce chat</strong>, vous réglez quatre interrupteurs indépendants qui héritent des valeurs par défaut définies dans <strong>Espace de travail &rarr; Coffre &amp; Identité</strong> :
+    </p>
+    <div class="grid-container">
+      <div class="card">
+        <h4>SSH Lecture</h4>
+        <p>Permet à Écho de lire le texte affiché dans une console SSH pour diagnostiquer un message d'erreur ou une configuration.</p>
+      </div>
+      <div class="card">
+        <h4>SSH Exécution</h4>
+        <p>Autorise l'envoi de commandes dans une session SSH ouverte et déverrouillée par vos soins.</p>
+      </div>
+      <div class="card">
+        <h4>SFTP Lecture</h4>
+        <p>Autorise l'exploration des répertoires distants et la récupération de fichiers vers votre espace local.</p>
+      </div>
+      <div class="card">
+        <h4>SFTP Écriture</h4>
+        <p>Autorise le dépôt, la création, le renommage ou la suppression de fichiers sur le serveur distant.</p>
+      </div>
+    </div>
+    <p>
+      Cette séparation applique concrètement le <em>Méta-Principe de Sécurité et d'Intégrité (MPSI)</em> et le <em>Protocole de Rigueur Analytique et Factuelle (PRAF)</em> : demander de l'aide pour interpréter un journal serveur n'oblige jamais à ouvrir un droit d'écriture.
+    </p>
+
+    <h2>3. Transferts continus SFTP sans surcharge cognitive</h2>
+    <p>
+      Directement dans l'onglet d'une console SSH, la bascule <strong>SSH | Split | SFTP</strong> permet d'afficher la ligne de commande, l'explorateur de fichiers ou les deux côte à côte. Vous disposez d'un fil d'Ariane clair, des actions de création, renommage et suppression, ainsi que de l'envoi et de la récupération récursifs de dossiers complets.
+    </p>
+
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_onglet_terminal.png" alt="Onglet console SSH et explorateur SFTP en vue scindée">
+      <figcaption class="doc-caption">Vue scindée <strong>Split</strong> réunissant la console SSH et l'explorateur SFTP dans un même onglet, avec contrôle visuel immédiat.</figcaption>
+    </figure>
+
+    <p>
+      Les transferts s'effectuent directement en flux continu entre votre espace et le serveur distant, <strong>sans jamais faire transiter le contenu des fichiers par le modèle de langage</strong>. Vos données volumineuses restent intactes, confidentielles et n'encombrent pas la mémoire de la conversation (en cohérence avec le <em>Protocole de Gestion du Contexte Unifié (PGCU)</em>).
+    </p>
+
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Destination / opération</th>
+          <th>Plafond par fichier</th>
+          <th>Plafond d'ensemble</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Exploration distante</strong></td>
+          <td>—</td>
+          <td><strong>500 entrées</strong> par affichage</td>
+        </tr>
+        <tr>
+          <td><strong>Vers l'espace principal (<code>Main</code>)</strong></td>
+          <td><strong>50 Mio</strong> par fichier</td>
+          <td><strong>500 fichiers</strong> / <strong>256 Mio</strong> cumulés</td>
+        </tr>
+        <tr>
+          <td><strong>Vers le bac à sable (<code>Sandbox</code>)</strong></td>
+          <td><strong>3 Gio</strong> par fichier</td>
+          <td><strong>500 fichiers</strong> / <strong>3 Gio</strong> cumulés</td>
+        </tr>
+      </tbody>
+    </table>
+    <p>
+      Lors des transferts récursifs, les liens symboliques et les dépôts d'historique interne sont automatiquement ignorés afin d'éviter les boucles infinies et le transfert inutile de fichiers système.
+    </p>
+
+    <h2>4. Bureau distant Windows 11 sous contrôle visuel</h2>
+    <p>
+      L'onglet <strong>Bureau distant</strong> regroupe le téléchargement de l'agent Windows 11, l'appairage sécurisé et la gestion de vos postes enregistrés. Une fois votre ordinateur relié, vous choisissez exclusivement l'un des <strong>6 niveaux progressifs de confidentialité</strong>.
+    </p>
+
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_bureau_distant.png" alt="Onglet Bureau distant permettant le téléchargement de l'agent Windows 11, l'appairage et la gestion des postes">
+      <figcaption class="doc-caption">Onglet <strong>Bureau distant</strong> : appairage de l'agent Windows 11, gestion des postes autorisés et sélection du niveau de confidentialité.</figcaption>
+    </figure>
+
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Niveau</th>
+          <th>Ce que vous voyez / faites</th>
+          <th>Ce qu'Écho peut faire</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><code>Local Only</code></strong> <span class="badge badge-green">Défaut</span></td>
+          <td>Mode local uniquement ; rétabli par défaut à chaque nouvelle connexion.</td>
+          <td>Aucun accès écran, audio, presse-papiers ni commande.</td>
+        </tr>
+        <tr>
+          <td><strong><code>Remote Console</code></strong></td>
+          <td>Console PowerShell distante supervisée.</td>
+          <td>Uniquement ce que vous autorisez dans la console (presse-papiers bloqué).</td>
+        </tr>
+        <tr>
+          <td><strong><code>User View</code></strong></td>
+          <td>Vous observez l'écran de votre poste dans l'interface web.</td>
+          <td>Aucune visibilité ni action sur le bureau.</td>
+        </tr>
+        <tr>
+          <td><strong><code>Agent View</code></strong></td>
+          <td>Vous voyez l'écran en temps réel.</td>
+          <td>Observation visuelle ponctuelle autorisée, sans droit d'action.</td>
+        </tr>
+        <tr>
+          <td><strong><code>User Control</code></strong></td>
+          <td>Vous pilotez clavier et souris depuis le navigateur.</td>
+          <td>Observation possible selon vos droits, sans prise de contrôle motrice.</td>
+        </tr>
+        <tr>
+          <td><strong><code>Agent Control</code></strong></td>
+          <td>Vous supervisez l'écran en direct pendant l'assistance.</td>
+          <td>Actions assistées sur l'interface, révocables instantanément.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="warning-box">
+      <p>
+        <strong>Garde-fous immédiats et physiques :</strong>
+      </p>
+      <ul>
+        <li>Le partage du <strong>Presse-papiers</strong> est désactivé par défaut et reste bloqué en <code>Local Only</code> et <code>Remote Console</code>.</li>
+        <li>Le bouton <strong>Reprendre la main</strong> fait basculer instantanément de <code>Agent Control</code> vers <code>User View</code>.</li>
+        <li>Le raccourci matériel d'urgence <strong><code>Ctrl+Alt+Shift+P</code></strong> directement sur le PC met en pause ou déconnecte la session sur-le-champ.</li>
+        <li>Un <strong>bail exclusif par conversation</strong> empêche deux fils distincts d'interférer sur le même poste ; le transfert vers une autre conversation exige un clic explicite sur <strong>Utiliser ici</strong>.</li>
+        <li>Aucune action clavier ou souris ne peut être exécutée lorsque la session Windows est verrouillée.</li>
+      </ul>
+    </div>
+
+    <p>
+      Pour le confort visuel et l'analyse précise, le flux vidéo fonctionne à <strong>12 ou 24 images par seconde</strong> avec zoom et déplacement fluides, accompagné d'une écoute audio locale séparée. Dans le cadre du <em>Protocole d'Agentivité et de Raisonnement Efficients (PARE)</em> et du <em>Protocole d'Orchestration et d'Exécution (POE)</em>, Écho peut également demander une observation ponctuelle audio/vidéo (de <strong>0,5 à 120 secondes</strong>, plafonnée à <strong>30 Mio</strong>) afin de diagnostiquer un comportement fugace sans monopoliser le flux continu.
+    </p>
+
+    <nav class="page-nav" aria-label="Navigation entre chapitres">
+      <a class="page-nav-prev" href="10_planification_execution.html">&larr; 10. Planifier, Programmer &amp; Applications</a>
+      <a class="page-nav-next" href="12_recherche_navigation_web.html">12. Recherche Vérifiée, Web &amp; Cartographie &rarr;</a>
+    </nav>
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+  <script src="nav.js"></script>
+</body>
+</html>

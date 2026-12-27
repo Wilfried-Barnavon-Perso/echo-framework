@@ -3,14 +3,14 @@
 > Complète [`../AGENTS.md`](../AGENTS.md) et le `AGENTS.md` racine. Toute modification DOIT préserver les invariants ci-dessous.
 
 ## 1. Identité & Rôle
-- **`ENGINE_ID`** : `"ollama-client"` (`label = "Ollama (Réseau)"`).
+- **`ENGINE_ID`** : `"ollama-client"` (`label = "Ollama (Réseau)"`, `short_name = "Ollama"`).
 - **Rôles** : `ROLE_CHAT`, `ROLE_DISTILL`, `ROLE_STT`, `ROLE_TTS` (`media_type="audio/wav"`), `ROLE_IMAGE_GEN` (sélection `model_selection_mode = "dynamic_freeform"`).
 - **Gabarits (5)** : `ollama-chat`, `ollama-distill`, `ollama-stt`, `ollama-tts`, `ollama-image_gen` (`default_role_models = {}`; retrait des 8 options `model_*`, `optional_role_options` et `resolve_ollama_model_tag`).
 - **Bases SQLite** : `uses_user_db = True` (`engine_kv` uniquement : cache `/api/show`), `uses_session_db = False`.
 
 ## 2. Inventaire des Fichiers (6 `.py`, plafond `550` LOC)
 - `__init__.py` (`v6.58.0.1`, 19 LOC) : expose `ENGINE_SPEC` et `ENGINE_CLASS`.
-- `constants.py` (`v6.68.0.1`, 199 LOC) : `ENGINE_SPEC` (`dynamic_freeform`, `max_instances=10`), 5 gabarits `MODELS` (`ollama-tts` déclarant `tts=TtsCapabilitiesSpec(output_mime="audio/wav", voice_mode="freeform", speed=0.5..2.0, supports_voice_refresh=True)`), `default_role_models = {}`, `context_window` / `max_output_tokens` (`scope="model"`), `max_inflight`/`keep_alive` (`scope="engine"`, `voice` retiré de `custom_options`).
+- `constants.py` (`v6.69.5.1`, 200 LOC) : `ENGINE_SPEC` (`short_name="Ollama"`, `dynamic_freeform`, `max_instances=10`), 5 gabarits `MODELS` (`ollama-tts` déclarant `tts=TtsCapabilitiesSpec(output_mime="audio/wav", voice_mode="freeform", speed=0.5..2.0, supports_voice_refresh=True)`), `default_role_models = {}`, `context_window` / `max_output_tokens` (`scope="model"`), `max_inflight`/`keep_alive` (`scope="engine"`, `voice` retiré de `custom_options`).
 - `auth.py` (`v6.63.1.1`, 294 LOC) : `validate_ollama_base_url` (anti-SSRF strict), `resolve_ollama_credentials`, `build_ollama_headers`, sonde `GET /api/tags`, cache `/api/show` (`engine_kv["model_meta:<tag>"]`) — sondes mutualisées sur `echo_http._get_global_client()` avec `follow_redirects=False` et `timeout` explicites.
 - `codec.py` (`v6.65.3.2`, 375 LOC) : conversion bidirectionnelle ECHO ↔ Ollama `/api/chat`, dépliage Pydantic `unwrap_response_schema()` dans `body["format"]`, `options.num_predict` opt-in via `min(maxOutputTokens, requested_max_output)`, streaming NDJSON (`parse_ollama_ndjson_line`), `resolve_ollama_think_value` et double dégradation `degrade_think_meta` (`string → bool → omission`).
 - `media.py` (`v6.63.1.1`, 275 LOC) : `ollama_generate_image` (`POST /api/generate`), `ollama_transcribe_stt` (`POST /v1/audio/transcriptions`), `ollama_synthesize_tts` (`POST /v1/audio/speech` filtrant `*Neural`), `ollama_list_tts_voices` (`POST /api/show`) — appels mutualisés sur `echo_http._get_global_client()` avec `follow_redirects=False` et `timeout` explicites par requête.

@@ -592,17 +592,17 @@ class TestDesktopLot4LibAndDispatcher(unittest.IsolatedAsyncioTestCase):
 
             gemini_calls: List[dict] = []
 
-            async def _fake_gemini_call(**kwargs):
-                gemini_calls.append(kwargs)
+            async def _fake_gemini_call(user_id_arg, target_model, payload, **kwargs):
+                gemini_calls.append({"user_id": user_id_arg, "target_model": target_model, "payload": payload, **kwargs})
                 return {
                     "candidates": [
                         {"content": {"parts": [{"text": "[00:01.0] Bouton cliqué et confirmation sonore entendue."}]}}
                     ]
                 }
 
-            import echo_gemini_client  # noqa: E402
+            from engines import EchoEngineRouter  # noqa: E402
 
-            with mock.patch.object(echo_gemini_client.EchoGeminiClient, "call", side_effect=_fake_gemini_call):
+            with mock.patch.object(EchoEngineRouter, "call", side_effect=_fake_gemini_call):
                 # A. observe_desktop_clip stateless direct
                 direct_obs = await echo_desktop_lib.observe_desktop_clip(
                     user_id=uid,

@@ -1,6 +1,6 @@
 // Copyright (c) 2025-2026 Wilfried BARNAVON
 // SPDX-License-Identifier: Apache-2.0
-// version: 6.68.27.1
+// version: 6.68.32.1
 import { get, writable } from 'svelte/store';
 import { toast } from 'svelte-sonner';
 import i18n from '$lib/i18n';
@@ -546,6 +546,7 @@ export interface EchoTabOpenRequest {
 		file?: string;
 		commitHash?: string;
 		targetChatId?: string;
+		showFileExplorer?: boolean;
 		sessionId?: string;
 		deviceId?: string;
 		frameIndex?: number;
@@ -613,6 +614,7 @@ export const echoCodexTarget = writable<{
 	file?: string;
 	commitHash?: string;
 	targetChatId?: string;
+	showFileExplorer?: boolean;
 } | null>(null);
 export interface EchoCodexDetachedFileEvent {
 	chatId: string;

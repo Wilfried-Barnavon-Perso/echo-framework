@@ -3,39 +3,20 @@
 """
 title: ECHO Protocol Adapter
 author: Wilfried BARNAVON
-version: 6.65.3.1
+version: 6.69.7.1
 description: Couche de traduction parametres ECHO -> format API Gemini. Deux backends : AI Studio (cle API) et Code Assist v1internal (OAuth2). Fonctions pures -- aucun appel reseau, aucun etat. Point de modification unique pour adapter les requetes CA.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.7.1: Purge CA_EXCLUDED_GEN_CONF_FIELDS, normalize_generation_config, get_ca_model_id et build_ca_generation_config.
 # 6.65.3.1: Simplification KISS de ChannelSentinelOutput (reason optionnel) et ChannelPartnerWhisperOutput (rationale/proposed_public_message optionnels).
 # 6.64.0.2: Suppression de l'import inutilisé get_generation_config.
 # 6.50.4.1: Suppression du champ short_name de VisualCriticOutput (radical désormais imposé par filename_no_ext).
 # 6.45.3.1: Suppression du schéma obsolète RagDistillOutput.
-# 6.43.14.1: Remontée top-level de ECHO_MODELS_REGISTRY.
 
 import copy
 from typing import Any, Dict, List, Literal, Optional, Type, Union
 from pydantic import BaseModel, Field
-
-from echo_constants import ECHO_MODELS_REGISTRY
-
-# Champs de generationConfig exclus du payload Code Assist v1internal.
-# Seul endroit a modifier si un champ doit etre exclu.
-#
-# Actuellement vide : tous les champs generationConfig passent integralement vers CA.
-#
-# thinkingConfig : PAS exclu.
-#   echo_orchestrator.py construit : {includeThoughts: True, thinkingLevel: THINKING_LEVEL_*}.
-#   includeThoughts=True est requis pour que CA retourne des parts "thought=True" lisibles.
-#   Sans ce champ, CA retourne uniquement le thoughtSignature opaque -- pensees invisibles.
-#   thinkingLevel depuis constantes ECHO (THINKING_LEVEL_PROMETHEUS/APOLLO/ZEPHYR) -- redondant
-#   avec le nom du modele (*-agent=HIGH) mais inoffensif (diag D/D-bis/D-ter : 200).
-#
-# response_mime_type : PAS exclu.
-#   Accepte sur CA (diag section 11, 200 sur tous modeles).
-#   Utilise par call_distillation(is_json=True).
-CA_EXCLUDED_GEN_CONF_FIELDS: frozenset = frozenset()
 
 GEMINI_SUPPORTED_SCHEMA_KEYS: frozenset = frozenset({
     "type",
@@ -195,80 +176,6 @@ def normalize_response_schema(schema: Union[Type[BaseModel], dict, None]) -> Opt
         return cleaned
 
     return _resolve_node(root)
-
-
-def normalize_generation_config(raw_gen_conf: dict) -> dict:
-    """
-    Normalise generationConfig pour Gemini (AI Studio et Code Assist) :
-    - response_mime_type -> responseMimeType
-    - response_schema / responseSchema -> responseSchema normalisé + responseMimeType="application/json"
-    """
-    if not isinstance(raw_gen_conf, dict):
-        return {}
-
-    conf = copy.deepcopy(raw_gen_conf)
-
-    # 1. Normalisation mime type
-    mime = conf.pop("response_mime_type", None)
-    if mime and "responseMimeType" not in conf:
-        conf["responseMimeType"] = mime
-
-    # 2. Normalisation responseSchema
-    schema = conf.pop("response_schema", None)
-    if schema is None:
-        schema = conf.pop("responseSchema", None)
-
-    if schema is not None:
-        normalized_schema = normalize_response_schema(schema)
-        if normalized_schema:
-            conf["responseSchema"] = normalized_schema
-            conf["responseMimeType"] = "application/json"
-
-    return conf
-
-
-def get_ca_model_id(echo_model: str) -> str:
-    """
-    Traduit un nom abstrait ECHO vers l'ID interne Code Assist.
-    """
-    config = ECHO_MODELS_REGISTRY.get(echo_model)
-    return config["ca_model_id"] if config else ECHO_MODELS_REGISTRY.get("MODEL_ZEPHYR", {}).get("ca_model_id", "gemini-3.5-flash-lite")
-
-
-def build_ca_generation_config(raw_gen_conf: dict) -> dict:
-    """
-    Normalise generationConfig pour le backend Code Assist (v1internal).
-
-    Transformations :
-      1. Normalisation responseSchema et responseMimeType via normalize_generation_config.
-      2. Exclusion des champs CA_EXCLUDED_GEN_CONF_FIELDS (actuellement vide).
-      3. Cap maxOutputTokens a MAX_TOKENS_DEFAULT (65536 universel).
-
-    thinkingConfig : passe integralement.
-      includeThoughts=True est pose par echo_orchestrator pour rendre les pensees visibles
-      dans le stream (<think>...</think> gere par echo_orchestrator.process()).
-      thinkingLevel herite des constantes ECHO (THINKING_LEVEL_PROMETHEUS/APOLLO/ZEPHYR).
-
-    topP, temperature, response_mime_type : conserves.
-    response_mime_type accepte sur CA (diag section 11, 200 sur tous modeles).
-
-    Args:
-        raw_gen_conf : generationConfig brut du payload OWUI
-
-    Returns:
-        dict : generationConfig normalise pour Code Assist
-    """
-    # 1. Normalisation responseSchema / responseMimeType
-    normalized = normalize_generation_config(raw_gen_conf)
-
-    # 2. Exclusion des champs redondants / incompatibles
-    gen = {k: v for k, v in normalized.items() if k not in CA_EXCLUDED_GEN_CONF_FIELDS}
-
-    # 3. Cap universel maxOutputTokens (65536)
-    if "maxOutputTokens" in gen:
-        gen["maxOutputTokens"] = min(gen["maxOutputTokens"], 65536)
-
-    return gen
 
 
 class ChannelSentinelOutput(BaseModel):

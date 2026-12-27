@@ -61,7 +61,13 @@ def _load_code_executor_tool():
     wm_stub.get_window_manager = lambda: mock.MagicMock()
 
     events_stub = types.ModuleType("echo_events")
-    events_stub.EchoEvents = lambda *a, **kw: types.SimpleNamespace(status=mock.AsyncMock())
+    events_stub.EchoEvents = lambda *a, **kw: types.SimpleNamespace(
+        status=mock.AsyncMock(),
+        running=mock.AsyncMock(),
+        error=mock.AsyncMock(),
+        major=mock.AsyncMock(),
+        clear_running=mock.AsyncMock(),
+    )
 
     return _load_module_with_stubs(
         mod_name,

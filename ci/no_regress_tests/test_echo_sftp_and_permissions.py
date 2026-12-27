@@ -900,6 +900,50 @@ class TestWorkerApiSftpAsgi(unittest.IsolatedAsyncioTestCase):
             for s in pruned_idle:
                 await s.close()
 
+    async def test_client_worker_upload_rebuffers_small_stream_chunks(
+        self,
+    ) -> None:
+        chunk_unit = 200
+        chunk_count = 20
+        expected = bytes(range(256))[:chunk_unit] * chunk_count
+        write_sizes: list[int] = []
+        orig_write = _FakeRemoteWriteFile.write
+
+        async def _spy_write(wf_self, data: bytes) -> int:
+            write_sizes.append(len(data))
+            return await orig_write(wf_self, data)
+
+        async def _stream_gen():
+            for idx in range(chunk_count):
+                start = idx * chunk_unit
+                yield expected[start:start + chunk_unit]
+
+        async with self._client() as ac:
+            sid = (await self._connect(ac)).json()["id"]
+            with (
+                mock.patch.object(
+                    self.worker_api, "SFTP_CHUNK_BYTES", 1024
+                ),
+                mock.patch.object(
+                    _FakeRemoteWriteFile, "write", _spy_write
+                ),
+            ):
+                resp = await ac.put(
+                    f"/api/sftp/{sid}/upload",
+                    params={
+                        "path": "/home/ubuntu/rebuf.bin",
+                        "overwrite": "true",
+                    },
+                    content=_stream_gen(),
+                    headers=self._headers(),
+                )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["size"], len(expected))
+        self.assertEqual(write_sizes, [1024, 1024, 1024, 928])
+        self.assertEqual(
+            self.fs.files["/home/ubuntu/rebuf.bin"]["data"], expected
+        )
+
 
 class TestEchoSftpIntegration(
     _UsersIsolationMixin, unittest.IsolatedAsyncioTestCase
@@ -1043,7 +1087,10 @@ class TestEchoSftpIntegration(
             echo_paths.get_echo_session_path("u1", "c1", "codex"), "main"
         )
 
-        with mock.patch.object(echo_sftp, "SFTP_MAX_MAIN_FILE_BYTES", 128):
+        with mock.patch.dict(
+            echo_constants.CODEX_TRANSFER_LIMITS["main"],
+            {"max_file_bytes": 128},
+        ):
             res = await echo_sftp.sftp_download_to_codex(
                 user_id="u1",
                 chat_id="c1",
@@ -1418,8 +1465,9 @@ class TestEchoSftpIntegration(
         for idx in range(3):
             self.fs.add_file(f"/home/ubuntu/many/f{idx}.txt", b"data")
 
-        with mock.patch.object(
-            echo_sftp, "CODEX_TRANSFER_MAX_FILES_SANDBOX", 2
+        with mock.patch.dict(
+            echo_constants.CODEX_TRANSFER_LIMITS["sandbox"],
+            {"max_files": 2},
         ):
             res_lim = await echo_sftp.sftp_download_to_codex(
                 user_id="u1",
@@ -1667,6 +1715,48 @@ class TestEchoSftpIntegration(
         self.assertEqual(r_conflict["status"], "error")
         self.assertEqual(r_conflict["http_status"], 409)
         self.assertEqual(r_conflict["error_code"], "path_conflict")
+
+    def test_codex_transfer_limits_ssot(self) -> None:
+        self.assertEqual(
+            echo_constants.get_codex_transfer_limits("main"),
+            (500, 50 * 1024 * 1024, 256 * 1024 * 1024),
+        )
+        self.assertEqual(
+            echo_constants.get_codex_transfer_limits("sandbox"),
+            (500, 3 * 1024 ** 3, 3 * 1024 ** 3),
+        )
+        self.assertEqual(echo_constants.SFTP_CHUNK_BYTES, 262144)
+
+    async def test_sftp_upload_single_file_enforces_workspace_max_file_bytes(
+        self,
+    ) -> None:
+        echo_terminals.ensure_echo_session_environment("u1", "c1")
+        echo_terminals.set_chat_remote_permissions_sync(
+            "u1", "c1", {"sftp_rw": True}
+        )
+        main_dir = os.path.join(
+            echo_paths.get_echo_session_path("u1", "c1", "codex"), "main"
+        )
+        with open(os.path.join(main_dir, "too_big_up.bin"), "wb") as f:
+            f.write(b"B" * 256)
+
+        with mock.patch.dict(
+            echo_constants.CODEX_TRANSFER_LIMITS["main"],
+            {"max_file_bytes": 128},
+        ):
+            res = await echo_sftp.sftp_upload_from_codex(
+                user_id="u1",
+                chat_id="c1",
+                account_id="prod-vps",
+                workspace="main",
+                local_path="too_big_up.bin",
+                remote_path="/home/ubuntu/too_big_up.bin",
+                recursive=False,
+            )
+        self.assertEqual(res["status"], "error")
+        self.assertEqual(res["error_code"], "file_too_large")
+        self.assertEqual(res["http_status"], 413)
+        self.assertNotIn("/home/ubuntu/too_big_up.bin", self.fs.files)
 
 
 class TestSshHostCapabilitiesProbe(

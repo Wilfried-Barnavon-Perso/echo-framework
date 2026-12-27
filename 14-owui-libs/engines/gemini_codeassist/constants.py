@@ -4,16 +4,16 @@
 """
 title: ECHO Gemini Code Assist Constants
 author: Wilfried BARNAVON
-version: 6.64.0.1
+version: 6.69.5.1
 description: Spécification déclarative et constantes protocolaires Antigravity/Code Assist (OAuth2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.5.1: Déclaration short_name="Code Assist" sur ENGINE_SPEC.
 # 6.64.0.1: Alignement max_output_tokens=65536 et activation de make_max_output_tokens_option().
 # 6.63.2.1: Retrait des suffixes (High)/(Medium) sur les libellés UI des modèles Code Assist.
 # 6.61.3.1: Marquage de l'option enable_paid_credits en scope="engine".
 # 6.58.0.1: Activation de l'option custom context_window via make_context_window_option().
-# 6.52.11.1: Ajout provider_name='Google' sur AuthSchemaSpec.
 
 from echo_constants import (
     AGY_BASE_URLS,
@@ -176,6 +176,7 @@ DEFAULT_ROLE_MODELS: dict[str, str] = {
 ENGINE_SPEC = EngineSpec(
     engine_id=ENGINE_ID,
     label="Gemini Code Assist (OAuth2)",
+    short_name="Code Assist",
     roles=frozenset({ROLE_CHAT, ROLE_DISTILL, ROLE_STT, ROLE_IMAGE_GEN}),
     models=MODELS,
     default_role_models=DEFAULT_ROLE_MODELS,

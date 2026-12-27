@@ -677,7 +677,12 @@ class TestIngestionMultimodalLimit(unittest.IsolatedAsyncioTestCase):
             fh.write(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom")
 
         pipeline = echo_ingestion.EchoIngestionPipeline()
-        events = types.SimpleNamespace(status=mock.AsyncMock())
+        events = types.SimpleNamespace(
+            running=mock.AsyncMock(),
+            major=mock.AsyncMock(),
+            error=mock.AsyncMock(),
+            clear_running=mock.AsyncMock(),
+        )
         file_obj = {
             "id": file_id,
             "name": filename,
@@ -713,7 +718,7 @@ class TestIngestionMultimodalLimit(unittest.IsolatedAsyncioTestCase):
             "fr",
             filename=filename,
         )
-        events.status.assert_awaited_with(expected_msg, False)
+        events.running.assert_awaited_with(expected_msg)
         self.assertIn(filename, expected_msg)
 
     async def test_medium_video_within_limit_uses_smart_context(self) -> None:
@@ -726,7 +731,12 @@ class TestIngestionMultimodalLimit(unittest.IsolatedAsyncioTestCase):
             fh.write(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom")
 
         pipeline = echo_ingestion.EchoIngestionPipeline()
-        events = types.SimpleNamespace(status=mock.AsyncMock())
+        events = types.SimpleNamespace(
+            running=mock.AsyncMock(),
+            major=mock.AsyncMock(),
+            error=mock.AsyncMock(),
+            clear_running=mock.AsyncMock(),
+        )
         file_obj = {
             "id": file_id,
             "name": filename,
@@ -774,7 +784,12 @@ class TestIngestionMultimodalLimit(unittest.IsolatedAsyncioTestCase):
             fh.write("ligne test\n")
 
         pipeline = echo_ingestion.EchoIngestionPipeline()
-        events = types.SimpleNamespace(status=mock.AsyncMock())
+        events = types.SimpleNamespace(
+            running=mock.AsyncMock(),
+            major=mock.AsyncMock(),
+            error=mock.AsyncMock(),
+            clear_running=mock.AsyncMock(),
+        )
         file_obj = {
             "id": file_id,
             "name": filename,

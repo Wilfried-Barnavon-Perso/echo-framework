@@ -593,7 +593,13 @@ class TestUctpEradicationAsync(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(
             any(
-                e.get("type") == "status" and e.get("data", {}).get("done") is True
+                e.get("type") == "status" and e.get("data", {}).get("kind") == "running"
+                for e in emitted
+            )
+        )
+        self.assertTrue(
+            any(
+                e.get("type") == "status" and e.get("data", {}).get("kind") == "running_clear"
                 for e in emitted
             )
         )
@@ -613,6 +619,12 @@ class TestUctpEradicationAsync(unittest.IsolatedAsyncioTestCase):
             __metadata__=meta,
             __event_emitter__=emitter_err,
             __event_call__=caller_fail,
+        )
+        self.assertTrue(
+            any(
+                e.get("type") == "status" and e.get("data", {}).get("kind") == "error"
+                for e in emitted_err
+            )
         )
         self.assertTrue(
             any(
@@ -638,6 +650,12 @@ class TestUctpEradicationAsync(unittest.IsolatedAsyncioTestCase):
             __metadata__=meta,
             __event_emitter__=emitter_none,
             __event_call__=caller_none,
+        )
+        self.assertTrue(
+            any(
+                e.get("type") == "status" and e.get("data", {}).get("kind") == "error"
+                for e in emitted_none
+            )
         )
         self.assertTrue(
             any(

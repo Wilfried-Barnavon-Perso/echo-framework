@@ -204,6 +204,7 @@ class TestEngineMultiInstancesRouters(unittest.IsolatedAsyncioTestCase):
         self._path_patches = [
             mock.patch.object(echo_paths, "ECHO_DATA_DIR", str(self.data_dir), create=True),
             mock.patch.object(echo_paths, "ECHO_USERS_ROOT", str(self.users_root), create=True),
+            mock.patch.object(echo_paths, "ECHO_SYSTEM_ENGINES_ROOT", str(self.data_dir / "system"), create=True),
             mock.patch("engines.engine_db.ECHO_USERS_ROOT", str(self.users_root)),
         ]
         for p in self._path_patches:

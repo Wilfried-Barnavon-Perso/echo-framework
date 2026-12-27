@@ -4,11 +4,12 @@
 """
 title: ECHO Engine Instances
 author: Wilfried BARNAVON
-version: 6.64.1.1
+version: 6.69.5.1
 description: Résolution, normalisation, allocation et migration des instances multiples déclaratives de moteurs IA.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.5.1: Dérivation systématique de short_name ('<short_name> #<k>') dans build_derived_engine_spec().
 # 6.64.1.1: Repli default_role_models dans _migrate_legacy_user_bindings() pour dynamic_freeform (héritage legacy AI Studio).
 # 6.64.0.1: Ajout de MAX_OUTPUT_TOKENS_OPTION_KEY dans _MODEL_SCOPED_EXTRAS.
 # 6.63.3.1: Création du module de gestion des instances multiples déclaratives (max_instances, parsing, normalisation et helpers de liaisons).
@@ -94,7 +95,13 @@ def build_derived_engine_spec(base_spec: EngineSpec, instance_index: int) -> Eng
     if instance_index == 1:
         return base_spec
     if 2 <= instance_index <= int(base_spec.max_instances):
-        return dataclasses.replace(base_spec, engine_id=f"{base_spec.engine_id}-{instance_index}", label=f"{base_spec.label} #{instance_index}", max_instances=1)
+        return dataclasses.replace(
+            base_spec,
+            engine_id=f"{base_spec.engine_id}-{instance_index}",
+            label=f"{base_spec.label} #{instance_index}",
+            short_name=f"{base_spec.short_name} #{instance_index}",
+            max_instances=1,
+        )
     raise ValueError(f"Index d'instance invalide ({instance_index}) pour '{base_spec.engine_id}'.")
 
 

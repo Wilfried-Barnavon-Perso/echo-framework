@@ -3,17 +3,17 @@
 """
 title: Print / PDF
 author: Wilfried BARNAVON
-version: 6.68.21.2
+version: 6.69.6.1
 description: Outil d'exportation du message courant vers un document PDF formaté pour l'impression.
 icon_url: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9ImN1cnJlbnRDb2xvciIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik0xNCAySDZhMiAyIDAgMCAwLTIgMnYxNmEyIDIgMCAwIDAgMiAyaDEyYTIgMiAwIDAgMCAyLTJWOHoiLz48cG9seWxpbmUgcG9pbnRzPSIxNCAyIDE0IDggMjAgOCIvPjxsaW5lIHgxPSIxMiIgeTE9IjEyIiB4Mj0iMTIiIHkyPSIxOCIvPjxwb2x5bGluZSBwb2ludHM9IjkgMTUgMTIgMTggMTUgMTUiLz48L3N2Zz4=
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.68.21.2: Ajout # noqa: E402 sur l'import echo_window_manager.
 # 6.68.21.1: Prise en compte des abonnés SSE EchoWindowManager pour autoriser echo:print_message sans __event_call__.
 # 6.62.6.1: Remplacement de call_execute + EchoUI.get_print_isolation_js par l'appel typé echo:print_message.
 # 6.37.0.1: Internationalisation echo_i18n des statuts, toasts et appel EchoUI.get_print_isolation_js.
-# 6.35.1.1: Masquage UI de Valves.priority via json_schema_extra={"hidden": True}.
 
 import re
 import sys
@@ -89,48 +89,48 @@ class Action:
             )
             return None
 
-        await events.status(
+        await events.running(
             echo_i18n.t("echo.action.pdf.opening_dialog", lang),
-            False,
         )
-        await events.toast(
-            echo_i18n.t("echo.action.pdf.dialog_hint", lang),
-            "info",
-        )
-
-        result = await events.call(
-            "echo:print_message",
-            {"selector": f"#message-{safe_msg_id}"},
-        )
-
-        if not isinstance(result, dict):
-            logger.error(f"[PRINT-PDF] Résultat JS non reçu : {result!r}")
-            await events.status(
-                echo_i18n.t("echo.action.pdf.no_result", lang), True
-            )
+        try:
             await events.toast(
-                echo_i18n.t("echo.action.pdf.js_no_result_toast", lang),
-                "error",
+                echo_i18n.t("echo.action.pdf.dialog_hint", lang),
+                "info",
             )
-            return None
 
-        if result.get("success"):
-            await events.status(
-                echo_i18n.t("echo.action.pdf.completed", lang), True
+            result = await events.call(
+                "echo:print_message",
+                {"selector": f"#message-{safe_msg_id}"},
             )
-        else:
-            error_msg = result.get(
-                "error", echo_i18n.t("echo.action.pdf.unknown_error", lang)
-            )
-            logger.error(f"[PRINT-PDF] Échec : {error_msg}")
-            await events.status(
-                echo_i18n.t("echo.action.pdf.failed", lang), True
-            )
-            await events.toast(
-                echo_i18n.t(
-                    "echo.action.pdf.error_toast", lang, error=error_msg
-                ),
-                "error",
-            )
+
+            if not isinstance(result, dict):
+                logger.error(f"[PRINT-PDF] Résultat JS non reçu : {result!r}")
+                await events.error(
+                    echo_i18n.t("echo.action.pdf.no_result", lang)
+                )
+                await events.toast(
+                    echo_i18n.t("echo.action.pdf.js_no_result_toast", lang),
+                    "error",
+                )
+                return None
+
+            if result.get("success"):
+                await events.clear_running()
+            else:
+                error_msg = result.get(
+                    "error", echo_i18n.t("echo.action.pdf.unknown_error", lang)
+                )
+                logger.error(f"[PRINT-PDF] Échec : {error_msg}")
+                await events.error(
+                    echo_i18n.t("echo.action.pdf.failed", lang)
+                )
+                await events.toast(
+                    echo_i18n.t(
+                        "echo.action.pdf.error_toast", lang, error=error_msg
+                    ),
+                    "error",
+                )
+        finally:
+            await events.clear_running()
 
         return None

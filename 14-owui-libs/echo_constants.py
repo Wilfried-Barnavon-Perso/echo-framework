@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.67.6.1
+version: 6.69.7.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.7.1: Purge bloc orphelin API_SERVICE_TIER_* / ECHO_API_PROVIDER_SWITCH_CODES et commentaire EngineResilienceRunner.
+# 6.69.4.1: Relèvement SSOT de ECHO_CANVAS_READY_TIMEOUT_SEC (8.0s -> 15.0s) pour la compilation Go à froid sous gVisor.
+# 6.69.3.1: Enrichissement description et keywords de ECHO_TOOL_PACKS["code_exec"] (runtimes Python/JS/TS/Go/Bash, apps web/GUI onglet Applications, echo_monitor).
+# 6.69.0.1: Factorisation SSOT CODEX_TRANSFER_LIMITS + get_codex_transfer_limits (main 500/50Mio/256Mio, sandbox 500/3Gio/3Gio), SFTP_CHUNK_BYTES=256Kio, ECHO_MAX_TOOL_TEXT_OUTPUT_CHARS=192Kio et ECHO_CODEX_MAX_READ_*=1024/64Kio.
 # 6.67.6.1: Mise à jour de ECHO_AUDIO_DEFAULT_TTS_VOICE vers en-US-AvaMultilingualNeural.
-# 6.67.1.1: Réduction ECHO_HTTP_KEEPALIVE_EXPIRY 300s -> 45s (< idle close H2 Google GFE).
-# 6.65.4.1: Ajout constantes autonomes Side-Chat éphémère (SIDE_CHAT_ID_PREFIX, SIDE_CHAT_META_PREFIX, ECHO_SIDE_CHAT_TTL_SEC, ECHO_SIDE_CHAT_MAX_TOOL_ROUNDS, ECHO_SIDE_CHAT_ALLOWED_TOOLS).
-# 6.65.3.1: Ajout de ECHO_CHANNEL_DIGEST_MAX_TOKENS = 4096 pour plafonner le digest public des canaux.
-# 6.64.0.1: Retrait du défaut global maxOutputTokens=65535 dans ECHO_MODELS_REGISTRY (hors MODEL_HERMES=8192) et commentaire 65 536.
 
 import os
 import re
@@ -153,8 +153,8 @@ ECHO_BASE_DATA_DIR = "/app/backend/data"
 # Fixé à 100 pour couvrir largement les usages simultanés sans saturer la RAM.
 ECHO_TOOLS_CACHE_MAX_SIZE = 100
 
-# 131 Ko (~32K tokens) : Limite anti-OOM, utilisé par api_client et injecté dynamiquement au worker_api
-ECHO_MAX_TOOL_TEXT_OUTPUT_CHARS = 131072
+# 192 Kio (~48K tokens) : Limite anti-OOM de sortie synchrone Sandbox (code_executor_tool / coding-worker)
+ECHO_MAX_TOOL_TEXT_OUTPUT_CHARS = 196608
 
 # HIÉRARCHIE ECHO SOUVERAINE (Standardisé)
 ECHO_USERS_ROOT = f"{ECHO_BASE_DATA_DIR}/users"
@@ -322,41 +322,9 @@ GOOGLE_AI_STUDIO_WEB_URL = "https://aistudio.google.com/app/apikey"
 GOOGLE_API_KEY_REGEX     = r"(?:AIza|AQ\.)[0-9A-Za-z_-]{35,}"
 GOOGLE_API_KEY_PATTERN   = GOOGLE_API_KEY_REGEX
 
-# --- PRIORITÉ API (serviceTier Code Assist v1internal & AI Studio v1beta) ---
-API_SERVICE_TIER_DEFAULT = "AUTO"
-API_SERVICE_TIER_SETTING_KEY = "api_service_tier"
-API_SERVICE_TIER_LITERAL = Literal["AUTO", "FLEX", "STANDARD", "PRIORITY"]
-API_SERVICE_TIER_AUTO_CASCADE = ("FLEX", "STANDARD", "PRIORITY")
-ECHO_API_SERVICE_TIERS = {
-    "FLEX":     ("SERVICE_TIER_FLEX", "flex"),
-    "PRIORITY": ("SERVICE_TIER_PRIORITY", "priority"),
-}
-
-
-def get_api_service_tier_cascade(tier: Optional[str]) -> tuple[str, ...]:
-    """Retourne la séquence ordonnée des paliers serviceTier à tenter pour un mode donné."""
-    normalized = tier or API_SERVICE_TIER_DEFAULT
-    if normalized == "AUTO":
-        return API_SERVICE_TIER_AUTO_CASCADE
-    if normalized in ("FLEX", "STANDARD", "PRIORITY"):
-        return (normalized,)
-    return API_SERVICE_TIER_AUTO_CASCADE if API_SERVICE_TIER_DEFAULT == "AUTO" else (API_SERVICE_TIER_DEFAULT,)
-
-
-def resolve_api_service_tier(tier: Optional[str], *, is_agy: bool) -> Optional[str]:
-    """Retourne la valeur protocolaire serviceTier (CA ou AI Studio), ou None pour STANDARD.
-
-    En mode AUTO, résout le palier initial (API_SERVICE_TIER_AUTO_CASCADE[0], soit FLEX).
-    """
-    effective_tier = API_SERVICE_TIER_AUTO_CASCADE[0] if tier == "AUTO" else (tier or "")
-    pair = ECHO_API_SERVICE_TIERS.get(effective_tier)
-    return (pair[0] if is_agy else pair[1]) if pair else None
-
-
-# --- CODES D'ERREUR API & STATUTS gRPC (SSOT _RetryController / SSE / JSON) ---
+# --- CODES D'ERREUR API & STATUTS gRPC (SSOT EngineResilienceRunner / SSE / JSON) ---
 ECHO_API_TIER_ESCALATION_CODES = frozenset({503, 504})
 ECHO_API_RETRYABLE_STATUS_CODES = frozenset({408, 420, 429, 500, 502, 503, 504})
-ECHO_API_PROVIDER_SWITCH_CODES = frozenset({401, 403, 404})
 ECHO_API_FATAL_STATUS_CODES = frozenset({400})
 ECHO_GOOGLE_RPC_STATUS_TO_HTTP: dict[str, int] = {
     "INVALID_ARGUMENT":   400,
@@ -424,8 +392,8 @@ ECHO_SERIAL_PIPE_STARVATION_SEC = 30.0  # Seuil (s) de promotion FIFO anti-famin
 ECHO_TOOL_OUTPUT_PREVIEW_CHARS = 32768  # Seuil d'aperçu inline Head+Tail (~10k tokens) avant délestage dans tools_output/
 ECHO_COGNITIVE_OUTPUT_PREVIEW_CHARS = 524288  # Seuil inline étendu (512 Ko / ~160k tokens) pour les livrables de distillation cognitive et sous-agents
 ECHO_SUBAGENT_MAX_TOOL_RESPONSE_CHARS = ECHO_TOOL_OUTPUT_PREVIEW_CHARS
-ECHO_CODEX_MAX_READ_LINES = 800    # Nombre maximum de lignes retournées par appel read_codex / read_tool_output
-ECHO_CODEX_MAX_READ_BYTES = 46080  # Volume maximum (45 Ko) retourné par appel read_codex / read_tool_output
+ECHO_CODEX_MAX_READ_LINES = 1024   # Nombre maximum de lignes retournées par appel read_codex / read_tool_output
+ECHO_CODEX_MAX_READ_BYTES = 65536  # Volume maximum (64 Kio) retourné par appel read_codex / read_tool_output
 
 # Registres déclaratifs SSOT des régimes de troncature par outil (@echo_tool & StandardToolDispatcher)
 ECHO_PAGINATED_READER_TOOLS: frozenset = frozenset({
@@ -553,8 +521,9 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
     },
     "code_exec": {
         "description": (
-            "Exécution sandbox isolée, terminaux interactifs "
-            "(local/SSH/Windows PTY) et transferts SFTP."
+            "Exécution sandbox isolée (Python/JS/TS/Go/Bash, apps web/GUI "
+            "onglet Applications), terminaux interactifs (local/SSH/Windows PTY) "
+            "et transferts SFTP."
         ),
         "guides": ["code_and_files"],
         "keywords": [
@@ -570,6 +539,22 @@ ECHO_TOOL_PACKS: dict[str, dict] = {
             "scp",
             "windows_pty",
             "sandbox",
+            "python",
+            "node",
+            "typescript",
+            "golang",
+            "go",
+            "gui",
+            "ihm",
+            "interface_graphique",
+            "application_web",
+            "applications",
+            "webapp",
+            "serveur_web",
+            "client_serveur",
+            "echo_monitor",
+            "echomonitor",
+            "expose_app",
         ],
     },
     "browser": {
@@ -2268,12 +2253,33 @@ CODEX_SANDBOX_INTERNAL_NAMES: frozenset[str] = frozenset({".tmp"})
 CODEX_MAX_PATH_DEPTH: int = 16
 CODEX_LIST_MAX_ENTRIES: int = 200
 CODEX_TRANSFER_CHUNK_BYTES: int = 1024 * 1024
-CODEX_TRANSFER_MAX_FILES_MAIN: int = 200
-CODEX_TRANSFER_MAX_FILE_BYTES_MAIN: int = 25 * 1024 * 1024
-CODEX_TRANSFER_MAX_TOTAL_BYTES_MAIN: int = 100 * 1024 * 1024
-CODEX_TRANSFER_MAX_FILES_SANDBOX: int = 500
-CODEX_TRANSFER_MAX_FILE_BYTES_SANDBOX: int = 512 * 1024 * 1024
-CODEX_TRANSFER_MAX_TOTAL_BYTES_SANDBOX: int = 1024 * 1024 * 1024
+CODEX_TRANSFER_LIMITS: dict[str, dict[str, int]] = {
+    CODEX_WORKSPACE_MAIN: {
+        "max_files": 500,
+        "max_file_bytes": 50 * 1024 * 1024,          # 50 Mio (Git/Dulwich en RAM)
+        "max_total_bytes": 256 * 1024 * 1024,        # 256 Mio
+    },
+    CODEX_WORKSPACE_SANDBOX: {
+        "max_files": 500,
+        "max_file_bytes": 3 * 1024 * 1024 * 1024,    # 3 Gio (streaming O(1))
+        "max_total_bytes": 3 * 1024 * 1024 * 1024,   # 3 Gio
+    },
+}
+
+
+def get_codex_transfer_limits(workspace: str) -> tuple[int, int, int]:
+    """Retourne (max_files, max_file_bytes, max_total_bytes) pour un workspace Codex."""
+    ws = (workspace or "").strip()
+    limits = (
+        CODEX_TRANSFER_LIMITS.get(ws)
+        or CODEX_TRANSFER_LIMITS[CODEX_WORKSPACE_SANDBOX]
+    )
+    return (
+        limits["max_files"],
+        limits["max_file_bytes"],
+        limits["max_total_bytes"],
+    )
+
 
 # Export ZIP streaming Codex
 CODEX_EXPORT_TICKET_TTL_SEC: int = 60
@@ -2307,7 +2313,7 @@ SANDBOX_MAX_CONCURRENT_JOBS_GLOBAL = 8
 SANDBOX_FINISHED_JOBS_MAX_PER_CHAT = 20
 SANDBOX_FINISHED_JOBS_TTL_SEC = 900
 SANDBOX_LISTEN_MAX_WAIT_SEC = 60
-ECHO_CANVAS_READY_TIMEOUT_SEC = 8.0
+ECHO_CANVAS_READY_TIMEOUT_SEC = 15.0
 ECHO_CANVAS_IDLE_TTL_SEC = 1800.0
 ECHO_CANVAS_MAX_LIFETIME_SEC = 14400.0
 TERMINAL_DEFAULT_EXEC_TIMEOUT_SEC = 900
@@ -2343,11 +2349,9 @@ SFTP_SESSION_PREFIX = "sftp_"
 SFTP_IDLE_TTL_SEC = 1800.0
 SFTP_MAX_PER_CHAT = 8
 SFTP_MAX_GLOBAL = 64
-SFTP_CHUNK_BYTES = 65536
+SFTP_CHUNK_BYTES = 262144
 SFTP_OP_TIMEOUT_SEC = 30.0
 SFTP_TRANSFER_TIMEOUT_SEC = 600.0
-SFTP_MAX_MAIN_FILE_BYTES = CODEX_TRANSFER_MAX_FILE_BYTES_MAIN
-SFTP_MAX_SANDBOX_FILE_BYTES = CODEX_TRANSFER_MAX_FILE_BYTES_SANDBOX
 SFTP_LIST_MAX_ENTRIES = 500
 SSH_HOST_CAPABILITIES_SETTING_KEY = "ssh_host_capabilities"
 SSH_PROBE_TIMEOUT_SEC = 15.0

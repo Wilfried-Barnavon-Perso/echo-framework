@@ -846,7 +846,11 @@
 					workspace: req.payload?.workspace,
 					file: req.payload?.file,
 					commitHash: req.payload?.commitHash,
-					targetChatId: req.payload?.targetChatId
+					targetChatId: req.payload?.targetChatId,
+					showFileExplorer:
+						typeof req.payload?.showFileExplorer === 'boolean'
+							? req.payload.showFileExplorer
+							: undefined
 				});
 			}
 			if (req.kind === 'echo-browser' && chatId) {

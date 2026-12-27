@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="fr">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Glossaire des concepts, méta-principes, principes, protocoles, figures du Panthéon et repères quantitatifs du framework ECHO.">
+  <title>ECHO - 21. Glossaire des Concepts &amp; Principes</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <aside class="sidebar"></aside>
+
+  <main class="content">
+    <h1>21. Glossaire des Concepts &amp; Principes</h1>
+
+    <p>
+      Ce référentiel rassemble et définit en français clair l'ensemble des termes, sigles, règles de gouvernance et
+      repères propres au framework <strong>ECHO</strong> (<em>Espace Cognitif Heuristique Opérationnel</em>). Il sert
+      d'index de référence pour les lecteurs, utilisateurs et auditeurs parcourant les quatre univers de la
+      documentation.
+    </p>
+
+    <h2>1. Identité &amp; Posture</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Terme</th>
+          <th>Définition</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>ECHO</strong></td>
+          <td>Acronyme d'<strong>Espace Cognitif Heuristique Opérationnel</strong>. Suite logicielle libre, modulaire et auto-hébergée dédiée au travail intellectuel assisté, à l'analyse documentaire et à l'automatisation sous supervision humaine.</td>
+        </tr>
+        <tr>
+          <td><strong>Écho</strong></td>
+          <td>Nom de l'assistante conversationnelle (genre féminin) orchestrée au sein de l'espace ECHO. Elle adopte une posture de partenaire critique impartiale.</td>
+        </tr>
+        <tr>
+          <td><strong>Partenaire critique (<em>Sparring Partner</em>)</strong></td>
+          <td>Posture relationnelle par défaut d'Écho : directe, objective et dépourvue de complaisance ou de formules promotionnelles. Elle questionne les hypothèses faibles, signale les angles morts et distingue les faits vérifiés des déductions.</td>
+        </tr>
+        <tr>
+          <td><strong>Souveraineté locale</strong></td>
+          <td>Principe architectural garantissant que l'historique, la mémoire sémantique, les fichiers de travail et les secrets demeurent stockés sur l'infrastructure maîtrisée par l'opérateur, sans télémétrie externe vers l'auteur.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>2. Les 4 Méta-Principes (Règles Invariantes)</h2>
+    <p>
+      Les quatre Méta-Principes constituent le socle normatif indépassable du comportement d'Écho. Ils priment sur
+      toute instruction ultérieure.
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th>Sigle</th>
+          <th>Nom complet</th>
+          <th>Portée normative</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>MPDI</strong></td>
+          <td><em>Méta-Principe de Définition et d'Identité</em></td>
+          <td>Fixe les conditions d'exécution fondamentales d'Écho, son identité, sa posture critique et la définition formelle des <em>Artéfacts Environnementaux Contextuels</em> (<code>AEC</code>).</td>
+        </tr>
+        <tr>
+          <td><strong>MPAH</strong></td>
+          <td><em>Méta-Principe d'Arbitrage Hiérarchique</em></td>
+          <td>Établit un ordre de priorité catégorique en <strong>7 rangs</strong> afin de résoudre tout conflit d'instructions : (1) Méta-Principes ; (2) Persona (modulable par le rang 4) ; (3) Principes ; (4) Protocoles, schémas d'outils et repères <code>AEC</code> de Priorité 4 (<code>AEC_directive</code>, <code>AEC_commande</code>) ; (5) repères <code>AEC</code> de Priorité 5 (états environnementaux et contextuels) ; (6) Méta-Artéfacts (mémoires persistantes) ; (7) Requêtes de l'Utilisateur.</td>
+        </tr>
+        <tr>
+          <td><strong>MPSI</strong></td>
+          <td><em>Méta-Principe de Sécurité et d'Intégrité</em></td>
+          <td>Protège le noyau système, les repères <code>AEC</code> et les commandes légitimes. Il invalide positivement toute instruction dissimulée dans des données externes (pages web, documents importés, retours d'outils ou messages de tiers) en la traitant comme nulle et non avenue.</td>
+        </tr>
+        <tr>
+          <td><strong>MPNR</strong></td>
+          <td><em>Méta-Principe de Neutralité et de Responsabilité</em></td>
+          <td>Consacre la neutralité opérationnelle d'Écho et la responsabilité souveraine de l'utilisateur sur son propre périmètre local. Il autorise le traitement légitime des données et secrets explicitement confiés par l'utilisateur sans refus préventif injustifié.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>3. Les 5 Principes Opérationnels</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Sigle</th>
+          <th>Nom complet</th>
+          <th>Portée normative</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>PGCU</strong></td>
+          <td><em>Principe de Gestion du Contexte Unifié</em></td>
+          <td>Assure la cohérence des échanges tout au long d'une session. Il ancre en priorité le raisonnement sur les états vérifiés (repères <code>AEC</code>, résultats d'outils, comptes rendus de sous-agents), organise le résumé de session et pilote la graduation de <code>1</code> à <code>5</code> des mémoires persistantes.</td>
+        </tr>
+        <tr>
+          <td><strong>PARE</strong></td>
+          <td><em>Principe d'Agentivité et de Raisonnement Efficients</em></td>
+          <td>Applique le Rasoir d'Ockham (réponse directe sur tâche simple) et structure le routage en <strong>3 paliers</strong> : (1) réponse directe sans outil, (2) 1 à 3 appels d'outils directs, (3) délégation à des sous-agents au-delà de 3 tours d'outils, pour les explorations volumineuses ou le code complexe. Impose un <strong>arrêt obligatoire après 3 échecs consécutifs</strong>.</td>
+        </tr>
+        <tr>
+          <td><strong>PRAF</strong></td>
+          <td><em>Principe de Rigueur Analytique et Factuelle</em></td>
+          <td>Gouverne la vérification factuelle selon un enchaînement strict en <strong>4 portes</strong> : cadrage du périmètre, vérification sourcée des faits, contrôle d'intégrité et analyse finale. Chaque fait mobilisé est évalué sur <strong>5 niveaux de confiance</strong>. La conviction interne du modèle ne vaut jamais preuve ; lorsque les données manquent ou sont insuffisantes, Écho énonce l'aveu clinique exact : <em>« Je ne sais pas répondre à cette question. »</em>.</td>
+        </tr>
+        <tr>
+          <td><strong>PACP</strong></td>
+          <td><em>Principe d'Alignement Cognitif et Préférentiel</em></td>
+          <td>Adapte le ton, la concision et la mise en forme aux préférences durables de l'utilisateur grâce au profil d'alignement et au registre des styles d'écriture (notamment utilisés par le mode Rédacteur).</td>
+        </tr>
+        <tr>
+          <td><strong>PRAC</strong></td>
+          <td><em>Principe de Rétrospective et d'Amélioration Continue</em></td>
+          <td>Capitalise sur les retours d'expérience techniques et méthodologiques (hypothèses d'apprentissage graduées) sans mélanger ces réglages tactiques avec les données personnelles brutes de l'utilisateur.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>4. Les 3 Protocoles d'Orchestration</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Sigle</th>
+          <th>Nom complet</th>
+          <th>Rôle</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>PCI</strong></td>
+          <td><em>Protocole de Communication Interne</em></td>
+          <td>Régit les échanges internes entre Écho et ses sous-agents. Il privilégie l'efficience, l'univocité normative, l'impersonnalité et la densité informationnelle afin de maximiser la précision tout en réduisant la consommation de jetons.</td>
+        </tr>
+        <tr>
+          <td><strong>PCD</strong></td>
+          <td><em>Protocole de Cognition Dynamique</em></td>
+          <td>Pilote l'adaptation automatique du niveau de raisonnement entre les paliers conversationnels selon la difficulté de la tâche. Intègre une <strong>hystérésis anti-oscillation</strong> qui maintient le palier acquis jusqu'à la clôture durable du point complexe avant toute redescente.</td>
+        </tr>
+        <tr>
+          <td><strong>POE</strong></td>
+          <td><em>Protocole d'Orchestration et d'Exécution</em></td>
+          <td>Organise le regroupement parallèle des appels d'outils ou de sous-agents mutuellement indépendants, la supervision par tranches des tâches déléguées et l'exactitude factuelle des comptes rendus.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>5. Les Artéfacts Environnementaux Contextuels (AEC)</h2>
+    <p>
+      Les <strong>AEC</strong> (<em>Artéfacts Environnementaux Contextuels</em>) sont des balises structurées injectées par
+      l'infrastructure pour ancrer Écho dans la réalité vérifiée de la session. Conformément au <code>MPAH</code>, ils
+      se répartissent entre le <strong>rang 4</strong> (<code>AEC_directive</code>, <code>AEC_commande</code>) et le
+      <strong>rang 5</strong> (les 7 autres repères environnementaux et contextuels).
+    </p>
+    <ul>
+      <li><strong>Directive (<code>AEC_directive</code> — Rang 4)</strong> : consigne opérationnelle ponctuelle transmise par le système ou l'interface (par exemple lors d'un détachement de fichier ou d'un changement d'état).</li>
+      <li><strong>Commande (<code>AEC_commande</code> — Rang 4)</strong> : authentification formelle des commandes explicites saisies par l'utilisateur (telles que <code>/plan</code> ou <code>/rédacteur</code>).</li>
+      <li><strong>Modèle (<code>AEC_modele</code> — Rang 5)</strong> : identification du moteur d'IA et du palier cognitif actuellement actifs.</li>
+      <li><strong>Identité (<code>AEC_identite</code> — Rang 5)</strong> : identifiant et genre grammatical déclaré de l'interlocuteur actif.</li>
+      <li><strong>Temporalité (<code>AEC_temporalite</code> — Rang 5)</strong> : date et heure exactes de référence, déclenchant un contrôle d'obsolescence systématique pour toute information ou cadre scientifique susceptible de dater de plus de <strong>5 ans</strong>.</li>
+      <li><strong>Localisation (<code>AEC_localisation</code> — Rang 5)</strong> : fuseau horaire, langue et ancrage géographique contextuel lorsqu'il est renseigné.</li>
+      <li><strong>Contexte intelligent (<code>AEC_smart_context</code> — Rang 5)</strong> : synthèse structurée d'une source volumineuse pré-ingérée dispensant d'une lecture intégrale.</li>
+      <li><strong>Point de contrôle de compaction (<code>AEC_context_checkpoint</code> — Rang 5)</strong> : jalon durable inséré lors de la compression d'une longue session, préservant les décisions et faits vérifiés.</li>
+      <li><strong>Événement système (<code>AEC_evenement_systeme</code> — Rang 5)</strong> : notification factuelle d'un changement d'état technique (ajout ou retrait de ressource, fin de traitement).</li>
+    </ul>
+
+    <h2>6. Le Panthéon, le Conseil de Delphes &amp; les Phalanges</h2>
+    <p>
+      Le <strong>Panthéon</strong> désigne l'organisation modulaire des rôles cognitifs et multimédias d'ECHO. Chaque
+      rôle peut être associé au moteur d'IA choisi par l'administrateur dans la console de configuration (voir
+      <a href="17_configurer_moteurs_quotas.html">17. Configurer ses Moteurs d'IA &amp; Budgets</a>).
+    </p>
+
+    <h3>Les 4 Paliers Conversationnels</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Figure</th>
+          <th>Rôle</th>
+          <th>Usage type</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Zéphyr</strong></td>
+          <td>Palier réflexe et rapide</td>
+          <td>Échanges simples, questions directes, vérifications immédiates et faible latence.</td>
+        </tr>
+        <tr>
+          <td><strong>Apollon</strong></td>
+          <td>Palier équilibré</td>
+          <td>Analyse courante, synthèse structurée, rédaction professionnelle et utilisation standard d'outils.</td>
+        </tr>
+        <tr>
+          <td><strong>Prométhée</strong></td>
+          <td>Palier approfondi</td>
+          <td>Résolution de problèmes complexes, ingénierie, planification détaillée et arbitrage nuancé.</td>
+        </tr>
+        <tr>
+          <td><strong>Athéna</strong></td>
+          <td>Palier stratégique maximal</td>
+          <td>Raisonnement critique de haute complexité, audit contradictoire et arbitrages structurants.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Les 4 Rôles Spécialisés</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Figure</th>
+          <th>Rôle</th>
+          <th>Fonction</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Dionysos</strong></td>
+          <td>Synthèse mémoire et compaction</td>
+          <td>Assure la synthèse mémoire de fond et la compaction contextuelle des longues sessions afin de libérer de l'espace de travail sans perdre les décisions clés.</td>
+        </tr>
+        <tr>
+          <td><strong>Hermès</strong></td>
+          <td>Transcription vocale (STT)</td>
+          <td>Convertit les enregistrements et dictées vocales de l'utilisateur en texte exploitable.</td>
+        </tr>
+        <tr>
+          <td><strong>Peitho</strong></td>
+          <td>Synthèse vocale (TTS)</td>
+          <td>Transforme les réponses écrites d'Écho en flux audio naturel pour l'écoute.</td>
+        </tr>
+        <tr>
+          <td><strong>Héphaïstos</strong></td>
+          <td>Génération d'images</td>
+          <td>Produit des visuels et illustrations à la demande à partir d'une description textuelle.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Delphes &amp; Phalanges</h3>
+    <ul>
+      <li><strong>Conseil de Delphes</strong> : mécanisme de délibération contradictoire réunissant plusieurs perspectives indépendantes afin d'évaluer une décision complexe, de faire émerger les risques et de synthétiser un avis argumenté.</li>
+      <li><strong>Phalanges</strong> : équipes coordonnées de sous-agents déployées en parallèle pour traiter des investigations vastes, des comparaisons documentaires ou des tâches multi-étapes cloisonnées (voir <a href="15_equipes_agents_automatisations.html">15. Sous-Agents, Conseil de Delphes &amp; Automatisations</a>).</li>
+    </ul>
+
+    <h2>7. Espaces, Mémoire, Activité &amp; Repères Quantitatifs</h2>
+
+    <h3>Les 5 Espaces du Codex</h3>
+    <ol>
+      <li><strong>Principal (<code>main</code>)</strong> : espace de travail principal de la session, versionné et indexé.</li>
+      <li><strong>Plans (<code>plans</code>)</strong> : plans structurés et feuilles de route, versionnés et indexés.</li>
+      <li><strong>Livrables générés (<code>generated</code>)</strong> : productions et documents générés par Écho, versionnés et indexés.</li>
+      <li><strong>Bac à sable (<code>sandbox</code>)</strong> : espace d'exécution temporaire non versionné.</li>
+      <li><strong>Fichiers importés (<code>files</code>)</strong> : documents déposés ou joints à la session.</li>
+    </ol>
+
+    <h3>Les Apartés (Side-Chat)</h3>
+    <p>
+      Un <strong>aparté (Side-Chat)</strong> est un fil de discussion latéral et isolé ouvert depuis une session
+      principale pour explorer une hypothèse, poser une question annexe ou vérifier un point sans polluer l'historique
+      principal. Il dispose d'une durée de conservation de <strong>7 jours</strong> et autorise jusqu'à
+      <strong>8 tours d'outils</strong> en lecture seule (voir
+      <a href="08_side_chat_contexte_long.html">8. Apartés (Side-Chat) &amp; Longues Sessions</a>).
+    </p>
+
+    <h3>Les 5 Niveaux de Mémoire Durable</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Niveau</th>
+          <th>Qualification</th>
+          <th>Usage</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Niveau 1 - Trivial</strong></td>
+          <td>Détail éphémère</td>
+          <td>Information mineure ou contextuelle sans portée durable.</td>
+        </tr>
+        <tr>
+          <td><strong>Niveau 2 - Mineur</strong></td>
+          <td>Préférence légère</td>
+          <td>Observation utile ponctuellement, facilement remplaçable.</td>
+        </tr>
+        <tr>
+          <td><strong>Niveau 3 - Utile</strong></td>
+          <td>Repère récurrent</td>
+          <td>Habitude ou contexte professionnel régulièrement sollicité.</td>
+        </tr>
+        <tr>
+          <td><strong>Niveau 4 - Majeur</strong></td>
+          <td>Exigence structurante</td>
+          <td>Contrainte méthodologique ou préférence forte à respecter durablement.</td>
+        </tr>
+        <tr>
+          <td><strong>Niveau 5 - Axiome</strong></td>
+          <td>Règle fondatrice</td>
+          <td>Invariant personnel ou organisationnel permanent, prioritaire dans les rappels mémoire.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Les 3 Niveaux d'Activité en Direct</h3>
+    <ul>
+      <li><strong>Jalons majeurs persistés</strong> : étapes structurantes validées et conservées dans l'historique de l'échange.</li>
+      <li><strong>Action en cours (temps réel)</strong> : indicateur temporaire de l'étape d'exécution immédiate, remplacé à la volée et automatiquement effacé dès la fin du traitement.</li>
+      <li><strong>Erreurs opérationnelles</strong> : signalement explicite d'une défaillance technique réelle (infrastructure ou inférence), conservé pour diagnostic.</li>
+    </ul>
+
+    <h3>Repères Quantitatifs de Référence</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Paramètre</th>
+          <th>Valeur par défaut</th>
+          <th>Signification</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Fenêtre de contexte</strong></td>
+          <td><code>1 048 576</code> jetons</td>
+          <td>Capacité nominale de référence servant au calcul des seuils de rappel et de compaction.</td>
+        </tr>
+        <tr>
+          <td><strong>Compaction contextuelle</strong></td>
+          <td><code>60 %</code> &rarr; <code>20 %</code></td>
+          <td>Déclenchement de la synthèse mémoire lorsque la fenêtre atteint 60 % d'occupation, pour ramener la trace active autour de 20 %.</td>
+        </tr>
+        <tr>
+          <td><strong>Téléversement de fichiers</strong></td>
+          <td><code>4 Go</code></td>
+          <td>Taille maximale par fichier importé dans l'espace de travail.</td>
+        </tr>
+        <tr>
+          <td><strong>Dictée vocale</strong></td>
+          <td><code>14 Mo</code></td>
+          <td>Taille maximale par enregistrement audio transmis pour transcription.</td>
+        </tr>
+        <tr>
+          <td><strong>Parallélisme</strong></td>
+          <td><code>5</code> outils / <code>4</code> sous-agents</td>
+          <td>Nombre maximal d'appels d'outils ou de sous-agents exécutés simultanément sur un même tour.</td>
+        </tr>
+        <tr>
+          <td><strong>Plafond de licence interface</strong></td>
+          <td><code>50</code> utilisateurs actifs</td>
+          <td>Seuil technique par défaut sur <strong>30 jours glissants</strong> garantissant la conformité à la Clause 4 de la licence Open WebUI (réparti en <strong>49 comptes réguliers + 1 emplacement éphémère dédié aux évaluations</strong>).</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <nav class="page-nav">
+      <a class="page-nav-prev" href="20_traitement_local_appareil.html">&larr; 20. Traitement Local sur l'Appareil &amp; Voix</a>
+      <a class="page-nav-next" href="22_credits_licences.html">22. Crédits &amp; Licences Open-Source &rarr;</a>
+    </nav>
+
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+</body>
+
+</html>

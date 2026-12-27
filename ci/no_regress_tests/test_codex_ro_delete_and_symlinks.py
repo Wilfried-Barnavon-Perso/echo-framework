@@ -35,7 +35,6 @@ import echo_aec  # noqa: E402
 import echo_codex_git  # noqa: E402
 import echo_constants  # noqa: E402
 import echo_db_schema  # noqa: E402
-import echo_gemini_client  # noqa: E402
 import echo_rag  # noqa: E402
 import echo_ingestion  # noqa: E402
 import echo_paths  # noqa: E402
@@ -365,8 +364,8 @@ class TestQdrantAndVaultSync(unittest.TestCase):
 
     def test_delete_file_rag_points_sync_chat_id_filter(self) -> None:
         fake_resp = types.SimpleNamespace(status_code=200)
-        with mock.patch.object(echo_gemini_client.httpx, "post", return_value=fake_resp) as m_post:
-            ok_with = echo_gemini_client.EchoGeminiClient.delete_file_rag_points_sync(
+        with mock.patch.object(echo_rag.httpx, "post", return_value=fake_resp) as m_post:
+            ok_with = echo_rag.delete_file_rag_points_sync(
                 "u1", "f1", qdrant_base="http://qdrant:6333", chat_id="c1"
             )
             self.assertTrue(ok_with)
@@ -376,7 +375,7 @@ class TestQdrantAndVaultSync(unittest.TestCase):
             self.assertIn({"key": "chat_id", "match": {"value": "c1"}}, must_with)
 
             m_post.reset_mock()
-            ok_without = echo_gemini_client.EchoGeminiClient.delete_file_rag_points_sync(
+            ok_without = echo_rag.delete_file_rag_points_sync(
                 "u1", "f1", qdrant_base="http://qdrant:6333"
             )
             self.assertTrue(ok_without)

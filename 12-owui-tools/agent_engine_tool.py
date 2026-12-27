@@ -3,16 +3,16 @@
 """
 title: ECHO Agent Engine
 author: ECHO Framework
-version: 6.51.3.1
+version: 6.69.6.1
 description: Composant système interne : ECHO Agent Engine (Délégation par tranches supervisées & Contrôleur unifié).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.49.4.1: Déclaration ECHO_TOOL_PACK='agent_engine' et allègement des docstrings @echo_tool (<= 180 car.).
 # 6.37.0.1: Internationalisation echo_i18n des statuts delegate_to_agent.
 # 6.33.1.1: Adoption de ECHO_MODEL_THINKING_LITERAL (couples MODEL_*:level) pour target_model_key dans delegate_to_agent et control_subagents avec renvoi vers tool_advisor.
-# 6.31.0.1: Ajout error_code="missing_context" dans wrap_tool_output de delegate_to_agent.
 
 import sys
 from typing import Any, List, Literal, Optional
@@ -144,7 +144,7 @@ class Tools:
                     meta_vars=(__metadata__ or {}).get("variables"),
                 )
                 state = EchoStateManager(user_id=user_id, chat_id=chat_id)
-                await events.status(
+                await events.running(
                     echo_i18n.t("echo.tool.agent.distilling_context", lang)
                 )
                 distillate = await _distill_main_context(state, chat_id, user_id)

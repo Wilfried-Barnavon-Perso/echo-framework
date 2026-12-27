@@ -43,7 +43,8 @@ import echo_state_manager  # noqa: E402
 import echo_subagent_hub  # noqa: E402
 from _test_isolation import ModuleIsolationGuard  # noqa: E402
 from _test_stubs import ensure_open_webui_stubs as _shared_ensure_open_webui_stubs  # noqa: E402
-from echo_gemini_client import EchoGeminiClient, PromptBlockedError, describe_empty_llm_response  # noqa: E402
+from engines import EchoEngineRouter, describe_empty_llm_response  # noqa: E402
+from engines._gemini_shared import GeminiPromptBlockedError  # noqa: E402
 from echo_state_manager import EchoStateManager  # noqa: E402
 from echo_subagent_hub import (  # noqa: E402
     EchoSubagentController,
@@ -326,7 +327,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
 
             call_idx = 0
 
-            async def _fake_cascade(*, payload, **kwargs):
+            async def _fake_cascade(_user_id, _target_model_key, payload, **kwargs):
                 nonlocal call_idx
                 call_idx += 1
                 decls = []
@@ -357,7 +358,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
                     None,
                 )
 
-            with mock.patch.object(EchoGeminiClient, "call_cascade", side_effect=_fake_cascade):
+            with mock.patch.object(EchoEngineRouter, "call_cascade", side_effect=_fake_cascade):
                 res = await EchoSubagentController.run_or_resume(
                     user_id=self.user_id,
                     chat_id=chat_id,
@@ -390,7 +391,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
             state = EchoStateManager(user_id=self.user_id, chat_id=chat_id)
             engine_tools = agent_engine_mod.Tools()
 
-            async def _fake_simple_cascade(*, payload, **kwargs):
+            async def _fake_simple_cascade(_user_id, _target_model_key, payload, **kwargs):
                 return (
                     {"candidates": [{"content": {"role": "model", "parts": [{"text": "OK."}]}}]},
                     "MODEL_APOLLO",
@@ -398,7 +399,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
                 )
 
             # 5a. Cohorte légère via delegate_to_agent(..., cohort_id="audit")
-            with mock.patch.object(EchoGeminiClient, "call_cascade", side_effect=_fake_simple_cascade):
+            with mock.patch.object(EchoEngineRouter, "call_cascade", side_effect=_fake_simple_cascade):
                 res_cohort = await engine_tools.delegate_to_agent(
                     task="Audit initial",
                     sub_sid="cap_alpha",
@@ -479,7 +480,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
 
             wake_call_idx = 0
 
-            async def _wake_cascade(*, payload, **kwargs):
+            async def _wake_cascade(_user_id, _target_model_key, payload, **kwargs):
                 nonlocal wake_call_idx
                 wake_call_idx += 1
                 if wake_call_idx == 1:
@@ -520,7 +521,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
                 )
 
             try:
-                with mock.patch.object(EchoGeminiClient, "call_cascade", side_effect=_wake_cascade):
+                with mock.patch.object(EchoEngineRouter, "call_cascade", side_effect=_wake_cascade):
                     res_wake = await asyncio.wait_for(
                         EchoSubagentController.run_or_resume(
                             user_id=self.user_id,
@@ -560,7 +561,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
             )
             hf_idx = 0
 
-            async def _handoff_cascade(*, payload, **kwargs):
+            async def _handoff_cascade(_user_id, _target_model_key, payload, **kwargs):
                 nonlocal hf_idx
                 hf_idx += 1
                 if hf_idx == 1:
@@ -586,7 +587,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
                     None,
                 )
 
-            with mock.patch.object(EchoGeminiClient, "call_cascade", side_effect=_handoff_cascade):
+            with mock.patch.object(EchoEngineRouter, "call_cascade", side_effect=_handoff_cascade):
                 res_hf = await EchoSubagentController.run_or_resume(
                     user_id=self.user_id,
                     chat_id=chat_id,
@@ -696,7 +697,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
                 # 6c. tool_advisor ne bloque pas les outils ouverts au sous-agent
                 adv_payloads: list[dict] = []
 
-                async def _adv_cascade(*, payload, **kwargs):
+                async def _adv_cascade(*, target_model_key="MODEL_APOLLO", payload=None, **kwargs):
                     adv_payloads.append(copy.deepcopy(payload))
                     return (
                         {"candidates": [{"content": {"role": "model", "parts": [{"text": "Conseil OK"}]}}]},
@@ -705,7 +706,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
                     )
 
                 gen_tools = generalist_mod.Tools()
-                with mock.patch.object(EchoGeminiClient, "call_cascade", side_effect=_adv_cascade):
+                with mock.patch.object(generalist_mod, "dispatch_tool_cascade", side_effect=_adv_cascade):
                     await gen_tools.tool_advisor(
                         objective="Utiliser ask_data_broker et delegate_to_n8n_grapher",
                         target_tools="ask_data_broker,delegate_to_n8n_grapher",
@@ -743,7 +744,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
             orch_tools = agent_orch_mod.Tools()
             captured_calls: list[dict] = []
 
-            async def _council_cascade(*, payload, target_model_key, **kwargs):
+            async def _council_cascade(_user_id, target_model_key, payload, **kwargs):
                 sys_txt = (payload.get("systemInstruction") or {}).get("parts", [{}])[0].get("text", "")
                 contents = copy.deepcopy(payload.get("contents") or [])
                 captured_calls.append({
@@ -788,7 +789,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
                     None,
                 )
 
-            with mock.patch.object(EchoGeminiClient, "call_cascade", side_effect=_council_cascade):
+            with mock.patch.object(EchoEngineRouter, "call_cascade", side_effect=_council_cascade):
                 out_s1 = await orch_tools.consult_council(
                     question="Architecture Zero-Trust ?",
                     participants=["expert_sec", "expert_perf"],
@@ -856,7 +857,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
             orch_tools = agent_orch_mod.Tools()
             expert_rounds_seen = 0
 
-            async def _unanimous_cascade(*, payload, target_model_key, **kwargs):
+            async def _unanimous_cascade(_user_id, target_model_key, payload, **kwargs):
                 nonlocal expert_rounds_seen
                 sys_txt = (payload.get("systemInstruction") or {}).get("parts", [{}])[0].get("text", "")
                 last_txt = "".join(
@@ -879,7 +880,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
                     None,
                 )
 
-            with mock.patch.object(EchoGeminiClient, "call_cascade", side_effect=_unanimous_cascade):
+            with mock.patch.object(EchoEngineRouter, "call_cascade", side_effect=_unanimous_cascade):
                 out = await orch_tools.consult_council(
                     question="Choix consensus ?",
                     participants=["exp_a", "exp_b"],
@@ -902,7 +903,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(long_sid), echo_constants.ECHO_MAX_SUBAGENT_SID_LEN)
         self.assertEqual(validate_or_create_sub_sid(long_sid), long_sid)
 
-        async def _direct_cascade(*, payload, target_model_key, **kwargs):
+        async def _direct_cascade(_user_id, target_model_key, payload, **kwargs):
             return (
                 {"candidates": [{"content": {"role": "model", "parts": [{"text": "Réponse finale directe."}]}}]},
                 target_model_key,
@@ -911,7 +912,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
 
         with _IsolatedEchoEnv():
             chat_id = "c_long_phx_sid"
-            with mock.patch.object(EchoGeminiClient, "call_cascade", side_effect=_direct_cascade):
+            with mock.patch.object(EchoEngineRouter, "call_cascade", side_effect=_direct_cascade):
                 await agent_orch_mod.Tools().consult_phalanx(
                     objective="Mission",
                     phalanx_id="test-c-depth3-hierarchy",
@@ -934,7 +935,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
                 "Analyse des risques et gouvernance.",
                 "Analyser les risques.",
             )
-            with mock.patch.object(EchoGeminiClient, "call_cascade", side_effect=_direct_cascade):
+            with mock.patch.object(EchoEngineRouter, "call_cascade", side_effect=_direct_cascade):
                 await agent_orch_mod.Tools().consult_council(
                     question="Test multi",
                     participants=["expert_gouvernance_risques"],
@@ -973,14 +974,14 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
                 },
             )
 
-            async def _ok_cascade(*, payload, target_model_key, **kwargs):
+            async def _ok_cascade(_user_id, target_model_key, payload, **kwargs):
                 return (
                     {"candidates": [{"content": {"role": "model", "parts": [{"text": "Étape exécutée."}]}}]},
                     target_model_key,
                     None,
                 )
 
-            with mock.patch.object(EchoGeminiClient, "call_cascade", side_effect=_ok_cascade):
+            with mock.patch.object(EchoEngineRouter, "call_cascade", side_effect=_ok_cascade):
                 await EchoSubagentController.run_or_resume(
                     user_id=self.user_id,
                     chat_id=chat_id,
@@ -1103,7 +1104,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
             )
             captured_sys: list[str] = []
 
-            async def _advisor_cascade(*, payload, target_model_key, **kwargs):
+            async def _advisor_cascade(*, target_model_key="MODEL_APOLLO", payload=None, **kwargs):
                 sys_txt = (payload.get("systemInstruction") or {}).get("parts", [{}])[0].get("text", "")
                 captured_sys.append(sys_txt)
                 return (
@@ -1121,7 +1122,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
                 "sub_tools_names": ["read_codex", "tool_advisor"],
             })
             try:
-                with mock.patch.object(EchoGeminiClient, "call_cascade", side_effect=_advisor_cascade):
+                with mock.patch.object(generalist_mod, "dispatch_tool_cascade", side_effect=_advisor_cascade):
                     await generalist_mod.Tools().tool_advisor(
                         objective="Lire un script dans codex sandbox",
                         target_tools="read_codex,manage_sandbox",
@@ -1181,37 +1182,46 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
 
     async def test_12_call_cascade_falls_back_on_prompt_blocked_and_raises_if_all_blocked(self):
         with _IsolatedEchoEnv():
-            err = PromptBlockedError(
+            err = GeminiPromptBlockedError(
                 "OTHER",
                 "Requête bloquée par les filtres de l'API d'inférence (Motif : OTHER).",
             )
             ok_data = {"candidates": [{"content": {"role": "model", "parts": [{"text": "OK_ZEPHYR_FALLBACK"}]}}]}
+            router = EchoEngineRouter()
+
+            def _make_dispatch(call_mock):
+                eng = mock.MagicMock()
+                eng.spec.engine_id = "gemini-codeassist"
+                eng.call = call_mock
+                spec = mock.MagicMock()
+                spec.id = "gemini-test"
+                return lambda *_a, **_kw: (eng, spec, {}, {})
 
             # 1. Faux positif isolé sur MODEL_APOLLO -> repli automatique sur MODEL_ZEPHYR
+            mock_call = mock.AsyncMock(side_effect=[err, ok_data])
             with mock.patch.object(
-                EchoGeminiClient, "call", new=mock.AsyncMock(side_effect=[err, ok_data])
-            ) as mock_call:
-                data, model_used, reason = await EchoGeminiClient.call_cascade(
-                    target_model_key="MODEL_APOLLO",
-                    payload={"contents": [{"role": "user", "parts": [{"text": "test"}]}]},
-                    user_id=self.user_id,
-                    metadata={"_echo_cognitive_policy": "AUTO:MODEL_ATHENA"},
+                router, "_prepare_dispatch", side_effect=_make_dispatch(mock_call)
+            ):
+                data, model_used, eng_id = await router.call_cascade(
+                    self.user_id,
+                    "MODEL_APOLLO",
+                    {"contents": [{"role": "user", "parts": [{"text": "test"}]}]},
                 )
                 self.assertEqual(mock_call.call_count, 2)
                 self.assertEqual(model_used, "MODEL_ZEPHYR")
-                self.assertIn("blocked", reason or "")
+                self.assertEqual(eng_id, "gemini-codeassist")
                 self.assertEqual(data["candidates"][0]["content"]["parts"][0]["text"], "OK_ZEPHYR_FALLBACK")
 
-            # 2. Tous les paliers bloquent -> relève PromptBlockedError à la fin
+            # 2. Tous les paliers bloquent -> relève GeminiPromptBlockedError à la fin
+            mock_call_all = mock.AsyncMock(side_effect=err)
             with mock.patch.object(
-                EchoGeminiClient, "call", new=mock.AsyncMock(side_effect=err)
-            ) as mock_call_all:
-                with self.assertRaises(PromptBlockedError):
-                    await EchoGeminiClient.call_cascade(
-                        target_model_key="MODEL_APOLLO",
-                        payload={"contents": [{"role": "user", "parts": [{"text": "test"}]}]},
-                        user_id=self.user_id,
-                        metadata={"_echo_cognitive_policy": "AUTO:MODEL_ATHENA"},
+                router, "_prepare_dispatch", side_effect=_make_dispatch(mock_call_all)
+            ):
+                with self.assertRaises(GeminiPromptBlockedError):
+                    await router.call_cascade(
+                        self.user_id,
+                        "MODEL_APOLLO",
+                        {"contents": [{"role": "user", "parts": [{"text": "test"}]}]},
                     )
                 self.assertEqual(mock_call_all.call_count, 2)
 
@@ -1220,12 +1230,12 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
             chat_id = "c_prompt_block_rollback"
             sid = "cap_rollback"
             sid_err = "cap_err_close"
-            err = PromptBlockedError(
+            err = GeminiPromptBlockedError(
                 "OTHER",
                 "Requête bloquée par les filtres de l'API d'inférence (Motif : OTHER).",
             )
             with mock.patch.object(
-                EchoGeminiClient, "call_cascade", new=mock.AsyncMock(side_effect=err)
+                EchoEngineRouter, "call_cascade", new=mock.AsyncMock(side_effect=err)
             ):
                 res1 = await EchoSubagentController.run_or_resume(
                     user_id=self.user_id,
@@ -1272,7 +1282,7 @@ class TestSubagentArchitecture(unittest.IsolatedAsyncioTestCase):
                 None,
             )
             with mock.patch.object(
-                EchoGeminiClient, "call_cascade", new=mock.AsyncMock(return_value=ok_resp)
+                EchoEngineRouter, "call_cascade", new=mock.AsyncMock(return_value=ok_resp)
             ):
                 await EchoSubagentController.run_or_resume(
                     user_id=self.user_id,

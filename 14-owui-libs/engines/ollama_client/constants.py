@@ -4,16 +4,16 @@
 """
 title: ECHO Ollama Client Constants
 author: Wilfried BARNAVON
-version: 6.68.0.1
+version: 6.69.5.1
 description: Spécification déclarative et constantes du moteur distant Ollama (/api/chat, médias optionnels).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.5.1: Déclaration short_name="Ollama" sur ENGINE_SPEC.
 # 6.68.0.1: Activation supports_voice_refresh=True sur ollama-tts.
 # 6.67.6.1: Déclaration TtsCapabilitiesSpec (freeform, audio/wav) sur ollama-tts et retrait de voice de custom_options.
 # 6.64.1.2: Remplacement de 'minimal' par 'none' dans OLLAMA_THINKING_SPEC.mapping.
 # 6.64.1.1: Marquage is_template=True sur les 5 gabarits ModelSpec.
-# 6.64.0.1: Activation de l'option modèle max_output_tokens via make_max_output_tokens_option().
 
 from ..specs import (
     AuthFieldSpec,
@@ -124,6 +124,7 @@ DEFAULT_ROLE_MODELS: dict[str, str] = {}
 ENGINE_SPEC = EngineSpec(
     engine_id=ENGINE_ID,
     label="Ollama (Réseau)",
+    short_name="Ollama",
     roles=frozenset({ROLE_CHAT, ROLE_DISTILL, ROLE_STT, ROLE_TTS, ROLE_IMAGE_GEN}),
     models=MODELS,
     default_role_models=DEFAULT_ROLE_MODELS,

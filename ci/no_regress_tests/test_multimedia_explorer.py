@@ -31,7 +31,7 @@ from echo_constants import (  # noqa: E402
     ECHO_VIDEO_MIN_FPS,
     ECHO_VIDEO_SKIP_NOREF_MAX_FPS,
 )
-from echo_gemini_client import EchoGeminiClient  # noqa: E402
+from engines._gemini_shared.codec import normalize_contents_for_gemini  # noqa: E402
 from echo_prompts import (  # noqa: E402
     SYS_EXPLORE_SENSORY,
     SYS_EXPLORE_SENSORY_AUDIO,
@@ -359,7 +359,7 @@ class TestMultimediaToolsEndToEnd(unittest.IsolatedAsyncioTestCase):
         part = captured_payloads[0]["contents"][0]["parts"][1]
         self.assertEqual(part.get("videoMetadata"), {"fps": 5.0})
 
-        normalized = EchoGeminiClient._normalize_contents_for_api(captured_payloads[0]["contents"])
+        normalized = normalize_contents_for_gemini(captured_payloads[0]["contents"])
         norm_part = normalized[0]["parts"][1]
         self.assertIn("inlineData", norm_part)
         self.assertEqual(norm_part.get("videoMetadata"), {"fps": 5.0})
@@ -526,7 +526,7 @@ class TestMultimediaToolsEndToEnd(unittest.IsolatedAsyncioTestCase):
             )
 
         with mock.patch.object(self.tools, "_resolve_extended_file_path", side_effect=self._resolve_path_side_effect):
-            with mock.patch.object(EchoGeminiClient, "call_cascade", side_effect=_fake_cascade):
+            with mock.patch.object(explorer_mod, "dispatch_tool_cascade", side_effect=_fake_cascade):
                 res_sensory = await self.tools.consult_multimedia_file(
                     file_id="img",
                     __metadata__={"chat_id": "chat-123"},
@@ -555,8 +555,8 @@ class TestMultimediaToolsEndToEnd(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(self.tools, "_resolve_extended_file_path", side_effect=self._resolve_path_side_effect):
             for bad_data in bad_responses:
                 with mock.patch.object(
-                    EchoGeminiClient,
-                    "call_cascade",
+                    explorer_mod,
+                    "dispatch_tool_cascade",
                     return_value=(bad_data, "MODEL_APOLLO", "STOP"),
                 ):
                     res_sensory = await self.tools.consult_multimedia_file(file_id="img")

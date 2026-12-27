@@ -1,350 +1,160 @@
 <!DOCTYPE html>
 <html lang="fr">
-
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description"
-    content="Planification stratégique, exécution de scripts en sandbox isolée, applications web temps réel, terminaux SSH/SFTP/Windows PTY, Bureau distant souverain, calendrier et automatisations dans ECHO v6.">
-  <title>ECHO v6 - 10. Planification &amp; Exécution</title>
+  <meta name="description" content="Planification formelle avec /plan, exécution isolée en 5 langages, applications web interactives, calendrier personnel et automatisations ciblées dans ECHO.">
+  <title>ECHO v6 - 10. Planifier, Programmer &amp; Applications</title>
   <link rel="stylesheet" href="style.css">
 </head>
-
 <body>
   <aside class="sidebar"><!-- Menu généré dynamiquement par nav.js --></aside>
-
-  <main>
-    <h1>10. Planification &amp; Exécution</h1>
+  <main class="content">
+    <h1>10. Planifier, Programmer &amp; Applications</h1>
+    <p class="subtitle">Passer d'une intention complexe à un résultat vérifié : planifier avant d'agir, exécuter en environnement isolé, lancer une application interactive et programmer vos récurrences.</p>
 
     <div class="didactic-box">
-      <h4>Passer de l'intention à l'exécution contrôlée</h4>
+      <h4>Réduire la charge mentale des projets en plusieurs étapes</h4>
       <p>
-        Lorsque vous confiez à ECHO un projet structuré, une analyse de données nécessitant du calcul réel, une
-        application interactive ou une tâche récurrente, quatre mécanismes prennent le relais : la planification
-        stratégique validée, la zone d'exécution isolée (Sandbox), l'agenda intégré et les automatisations programmées.
+        Lorsque vous confiez un chantier important à une IA, la principale source de stress vient de l'impression de perdre le fil : que va-t-elle modifier, où en est-elle et quand s'arrêtera-t-elle ? Dans l'<em>Espace Cognitif Heuristique Opérationnel (ECHO)</em>, l'assistante <strong>Écho</strong> sépare nettement la phase de réflexion de la phase d'exécution. Vous validez la feuille de route avant tout changement concret, puis vous suivez l'avancement en un coup d'œil.
       </p>
     </div>
 
-    <h2>1. Planification stratégique et suivi des tâches</h2>
-
+    <h2>1. Planification structurée avec <code>/plan</code></h2>
     <p>
-      Pour les chantiers en plusieurs étapes, ECHO sépare la réflexion stratégique de l'exécution concrète. Un plan est
-      d'abord rédigé dans un espace dédié (<strong>plans</strong>), soumis à votre lecture, puis exécuté étape par étape
-      avec pointage en temps réel d'une liste de tâches associée.
+      La commande <strong><code>/plan</code></strong> demande à Écho de rédiger une feuille de route formelle et structurée <strong>sans rien exécuter</strong> tant que vous n'avez pas donné votre accord. Ce temps d'arrêt volontaire vous permet de corriger un objectif, de retirer une étape superflue ou d'ajouter une contrainte avant que des ressources ne soient engagées.
+    </p>
+    <p>
+      Chaque plan est conservé de façon versionnée dans l'espace <strong>Plans [LECTURE SEULE]</strong> afin que vous puissiez consulter les décisions passées sans risquer de les altérer accidentellement. Un plan traverse des états explicites : <em>proposé</em>, <em>en exécution</em>, <em>terminé</em>, <em>partiel</em>, <em>échoué</em> ou <em>abandonné</em>. La profondeur de découpage en sous-tâches est réglable de <strong>1 à 5 niveaux</strong> (avec <strong>3 niveaux</strong> par défaut pour préserver la lisibilité).
     </p>
 
-    <table>
+    <div class="note-box">
+      <p>
+        <strong>Suivi visuel immédiat :</strong> dès qu'un plan ou une série de tâches est actif, une barre de progression unifiée apparaît au-dessus de la zone de saisie. Elle agrège automatiquement l'état de l'ensemble de vos sous-tâches selon <strong>5 statuts</strong> clairs : <em>en attente</em>, <em>en cours</em>, <em>terminée</em>, <em>échouée</em> et <em>annulée</em>.
+      </p>
+    </div>
+
+    <p>
+      Cette discipline s'inscrit dans le <em>Protocole d'Agentivité et de Raisonnement Efficients (PARE)</em> et le <em>Protocole d'Orchestration et d'Exécution (POE)</em> : chaque étape annoncée correspond à une action traçable, et le compte-rendu final reflète strictement ce qui a été exécuté et vérifié.
+    </p>
+
+    <h2>2. Conception, vérification et exécution multi-langages isolée</h2>
+    <p>
+      Pour vérifier un calcul, transformer un jeu de données, tester un algorithme ou produire un utilitaire autonome, Écho dispose d'un espace d'exécution isolé de votre système principal. Vous bénéficiez d'une vérification concrète plutôt que d'une simple suggestion de code non testée, dans le respect du <em>Protocole de Rigueur Analytique et Factuelle (PRAF)</em>.
+    </p>
+    <p>
+      <strong>Cinq familles de langages</strong> sont prises en charge nativement : <strong>Python, JavaScript, TypeScript, Go et scripts système</strong>. En Go, Écho peut également générer des exécutables autonomes destinés à Windows, Linux et macOS afin de faciliter le partage d'un petit outil interne.
+    </p>
+
+    <table class="data-table">
       <thead>
         <tr>
-          <th>Étape du cycle</th>
-          <th>Comportement dans ECHO-UI</th>
-          <th>Effet pour l'utilisateur</th>
+          <th>Garde-fou d'exécution</th>
+          <th>Limite appliquée</th>
+          <th>Intérêt pratique</th>
         </tr>
       </thead>
       <tbody>
         <tr>
-          <td><strong>1. Proposition</strong></td>
-          <td>Rédaction de la stratégie et de la liste de tâches initiale dans l'espace <code>plans</code>.</td>
-          <td>Vous examinez la feuille de route complète avant qu'aucune modification de fond ne démarre.</td>
+          <td><strong>Processus simultanés par session</strong></td>
+          <td><span class="badge badge-blue">4 max</span></td>
+          <td>Permet de tester un client et un serveur en parallèle sans bloquer la conversation.</td>
         </tr>
         <tr>
-          <td><strong>2. Audit &amp; Ajustement</strong></td>
-          <td>Relecture critique préalable et révision de la stratégie tant que le plan est en attente.</td>
-          <td>Détection des oublis, dépendances ou contraintes manquantes avant le lancement.</td>
+          <td><strong>Processus simultanés sur l'instance</strong></td>
+          <td><span class="badge badge-purple">8 max</span></td>
+          <td>Préserve la réactivité globale de l'environnement même lors d'une utilisation intensive.</td>
         </tr>
         <tr>
-          <td><strong>3. Approbation &amp; Lancement</strong></td>
-          <td>Boîte de confirmation interactive pour autoriser le passage en exécution.</td>
-          <td>Verrouillage de la stratégie approuvée ; aucune dérive silencieuse en cours de route.</td>
+          <td><strong>Durée d'exécution par commande</strong></td>
+          <td><span class="badge badge-orange">15 min (max 1 h)</span></td>
+          <td>Évite qu'un programme bloqué ne mobilise des ressources indéfiniment.</td>
         </tr>
         <tr>
-          <td><strong>4. Pointage &amp; Clôture</strong></td>
-          <td>Mise à jour continue des cases à cocher puis rédaction d'une synthèse finale datée.</td>
-          <td>Traçabilité exacte de ce qui a réussi, échoué, été ignoré ou abandonné.</td>
+          <td><strong>Bibliothèques applicatives</strong></td>
+          <td><span class="badge badge-green">Sans droit administrateur</span></td>
+          <td>Autorise l'installation de dépendances dans le périmètre isolé sans exposer le système hôte.</td>
         </tr>
       </tbody>
     </table>
 
-    <div class="note-box">
-      <h4>Suivi léger vs Plan stratégique</h4>
-      <p>
-        Pour une demande courante de quelques étapes au sein d'un même tour, l'assistant affiche une simple liste de
-        contrôle visuelle dans la conversation. Le planificateur complet est réservé aux projets durables devant
-        survivre à plusieurs tours et conserver un historique versionné.
-      </p>
-    </div>
+    <h2>3. Applications web interactives dans l'interface</h2>
+    <p>
+      Plutôt que de vous laisser assembler un prototype à la main ou ouvrir une série d'outils externes, Écho peut lancer une application web interactive — qu'il s'agisse d'une interface statique ou d'une véritable application client-serveur écrite en Python, JavaScript, TypeScript ou Go — directement dans l'onglet natif <strong>Applications</strong>.
+    </p>
 
-    <h2>2. Zone d'exécution sécurisée, Applications, Terminaux &amp; Bureau distant</h2>
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_onglet_applications.png" alt="Onglet Applications exécutant un estimateur dynamique de VRAM pour modèles de langage">
+      <figcaption class="doc-caption">Onglet <strong>Applications</strong> : exécution directe d'un outil interactif (ici un estimateur dynamique de mémoire vidéo) dans le volet latéral, avec contrôle d'état et rechargement.</figcaption>
+    </figure>
 
     <p>
-      L'assistant dispose d'un environnement d'exécution cloisonné capable d'exécuter des scripts Python, JavaScript et
-      Bash, d'installer des bibliothèques à la volée et de lire (sans pouvoir les altérer) vos fichiers déposés,
-      documents Codex ou captures de navigation. Il peut également interagir avec vos serveurs distants et vos postes
-      Windows appairés sous votre contrôle direct.
+      Un bandeau de supervision discret affiche la pastille d'état <strong>Actif</strong>, le bouton d'action <strong>Arrêter</strong>, l'icône de rechargement et la croix de fermeture. La durée de vie est encadrée pour ne pas laisser tourner un service oublié :
     </p>
+    <ul>
+      <li><strong>Mise en veille automatique</strong> après <strong>30 minutes</strong> d'inactivité (le délai est renouvelé à chaque interaction).</li>
+      <li><strong>Plafond absolu</strong> de <strong>4 heures</strong> d'exécution continue.</li>
+      <li><strong>Isolation du stockage</strong> : le stockage navigateur de l'application reste éphémère et cloisonné ; toute persistance durable est enregistrée uniquement dans le bac à sable côté serveur, conformément au <em>Méta-Principe de Sécurité et d'Intégrité (MPSI)</em>.</li>
+    </ul>
+
+    <h2>4. Calendrier personnel &amp; automatisations ciblées</h2>
+    <p>
+      Les tâches récurrentes et les échéances méritent un espace dédié plutôt que d'être dispersées dans le fil d'une conversation. L'interface réunit donc une vue <strong>Calendrier</strong> et un gestionnaire d'<strong>Automatisations</strong> reliés au même contexte de travail.
+    </p>
+
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_calendrier.png" alt="Vue Calendrier mensuel affichant le calendrier personnel et les tâches planifiées">
+      <figcaption class="doc-caption">Vue <strong>Calendrier</strong> mensuel : regroupement des événements personnels, des échéances et des tâches planifiées au même endroit.</figcaption>
+    </figure>
+
+    <h3>Gestion claire du calendrier</h3>
+    <p>
+      Vous pouvez créer et suivre des événements ponctuels ou sur la journée entière, ajouter un lieu, programmer des rappels en minutes et bénéficier d'un contrôle chronologique automatique qui signale toute incohérence entre l'heure de début et l'heure de fin.
+    </p>
+
+    <h3>Automatisations récurrentes et livraison ciblée</h3>
+    <p>
+      Les automatisations s'appuient sur des règles de récurrence standardisées (format iCalendar) alignées sur votre fuseau horaire : rythme quotidien, jours ouvrés, cadence horaire ou exécution unique à une date et une heure précises. Lors de la création, vous choisissez exactement l'endroit où le résultat doit être déposé pour ne pas polluer vos échanges en cours.
+    </p>
+
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_automatisations_cibles.png" alt="Modale de création d'une automatisation récurrente avec sélection de la destination de livraison">
+      <figcaption class="doc-caption">Modale de création d'une automatisation : réglage de la cadence et sélection explicite de la destination de livraison.</figcaption>
+    </figure>
 
     <div class="grid-container">
       <div class="card">
-        <h3>Scripts &amp; Traitements batch</h3>
-        <p>
-          Calculs scientifiques, conversion de fichiers volumineux, génération de PDF, nettoyage de données CSV ou tests
-          automatisés. Les livrables validés peuvent ensuite être promus vers votre espace principal du Codex.
-        </p>
+        <h4>Nouvelle conversation</h4>
+        <p>Chaque exécution crée un fil neuf et propre, pratique pour archiver des synthèses ou des rapports indépendants.</p>
       </div>
       <div class="card">
-        <h3>Onglet Applications en direct</h3>
-        <p>
-          L'assistant peut afficher dans l'onglet <strong>Applications</strong> soit une vue HTML statique (tableau de
-          bord, rapport interactif), soit une véritable application web client-serveur dotée d'API et de mises à jour en
-          temps réel, accessible uniquement pendant votre session.
-        </p>
+        <h4>Discussion dédiée</h4>
+        <p>Toutes les exécutions successives alimentent un même fil réservé, utile pour un journal de veille continu.</p>
       </div>
       <div class="card">
-        <h3>Terminaux (Local, SSH &amp; Windows) &amp; SFTP</h3>
-        <p>
-          Dès qu'une conversation est enregistrée, le menu <code>+</code> ouvre des sessions locales, des terminaux SSH
-          dotés d'une bascule <strong>SSH | Split | SFTP</strong> (explorateur et transferts récursifs de fichiers sans
-          saturer la conversation) ou des consoles PowerShell sur poste Windows appairé, avec droits granulaires
-          (<code>SSH R/X</code>, <code>SFTP RO/RW</code>) et verrou d'interaction.
-        </p>
+        <h4>Discussion existante</h4>
+        <p>Le résultat vient s'inscrire dans un fil de travail déjà ouvert afin de prolonger un suivi en cours.</p>
       </div>
       <div class="card">
-        <h3>Bureau distant Windows (6 modes)</h3>
-        <p>
-          Depuis <strong>Espace de travail &rarr; Bureau distant</strong> ou l'onglet dédié, vous connectez un agent
-          Windows 11 et choisissez l'un des <strong>6 modes</strong> (<em>Local Only</em> par défaut, <em>Remote
-            Console</em>, <em>User View</em>, <em>Agent View</em>, <em>User Control</em>, <em>Agent Control</em>). Le
-          partage du presse-papiers est désactivé par défaut et le raccourci <code>Ctrl+Alt+Shift+P</code> coupe
-          immédiatement toute session distante.
-        </p>
+        <h4>Canal collaboratif</h4>
+        <p>Le responsable d'un canal peut y acheminer le compte-rendu d'une automatisation pour le partager directement avec son équipe.</p>
       </div>
     </div>
-
-    <figure class="doc-figure">
-      <img src="images/v6_onglet_applications.png"
-        alt="Onglet Applications affichant l'application interactive Estimateur dynamique de VRAM pour LLM avec état Actif et bouton Arrêter"
-        class="doc-screenshot">
-      <p class="doc-caption">Onglet <strong>Applications</strong> : exécution en direct de l'application web interactive
-        <em>Estimateur dynamique de VRAM pour LLM</em> (statut <code>Actif</code> et contrôle d'arrêt immédiat).</p>
-    </figure>
-
-    <figure class="doc-figure">
-      <img src="images/v6_menu_terminal_sftp.png"
-        alt="Menu de création du panneau latéral proposant Console locale, Consoles SSH, Consoles PTY et Bureaux distants"
-        class="doc-screenshot">
-      <p class="doc-caption">Menu unifié <code>+</code> du panneau latéral permettant d'ouvrir une <em>Console
-          locale</em>, des <em>Consoles SSH</em>, des <em>Consoles PTY</em> Windows ou un onglet <em>Bureaux
-          distants</em>.</p>
-    </figure>
-
-    <figure class="doc-figure">
-      <img src="images/v6_onglet_terminal.png"
-        alt="Onglet Terminal SSH en vue partagée Split affichant la console Windows à gauche, l'explorateur SFTP à droite et la pastille SSH R/X SFTP RW"
-        class="doc-screenshot">
-      <p class="doc-caption">Onglet <strong>Terminal</strong> en mode <code>Split</code> (<code>SSH | Split | SFTP</code>) :
-        console distante à gauche, explorateur de fichiers SFTP avec transferts récursifs vers/depuis le Codex à droite,
-        et indicateur de droits <code>SSH R/X &middot; SFTP RW</code>.</p>
-    </figure>
-
-    <figure class="doc-figure">
-      <img src="images/v6_bureau_distant.png"
-        alt="Espace de travail Bureau distant montrant le téléchargement de l'agent Windows 11, l'appairage et la barre de sélection des 6 modes"
-        class="doc-screenshot">
-      <p class="doc-caption"><strong>Espace de travail &rarr; Bureau distant</strong> : distribution de l'agent Windows
-        11, appairage par code éphémère, sélection parmi les <strong>6 modes</strong> d'accès et interrupteur
-        <strong>Presse-papiers</strong>.</p>
-    </figure>
-
-    <div class="warning-box">
-      <h4>Règle de confidentialité pour les accès distants</h4>
-      <p>
-        Ne collez jamais un mot de passe ou une clé privée SSH dans la zone de saisie d'une conversation. Enregistrez
-        vos accès dans <strong>Espace de travail &rarr; Coffre &amp; Identité</strong> : l'assistant ne voit que le nom
-        de l'alias et sa
-        description, jamais le secret déchiffré.
-      </p>
-    </div>
-
-    <h2>3. Agenda et Automatisations planifiées</h2>
 
     <p>
-      ECHO intègre directement un <strong>Calendrier</strong> et un gestionnaire d'<strong>Automatisations</strong>
-      accessibles depuis la barre latérale gauche. L'assistant peut consulter vos disponibilités, créer ou modifier des
-      rendez-vous avec rappels, et programmer des missions autonomes récurrentes (quotidiennes, hebdomadaires, horaires
-      ou ponctuelles).
+      Dans le même menu de sélection, l'entrée <strong>Dossier</strong> permet de classer optionnellement la conversation générée dans un dossier dédié de l'espace de travail.
     </p>
-
-    <figure class="doc-figure">
-      <img src="images/v6_calendrier.png" alt="Interface du calendrier intégré ECHO-UI" class="doc-screenshot">
-      <p class="doc-caption">Vue de l'agenda intégré accessible depuis la barre latérale gauche d'ECHO-UI.</p>
-    </figure>
 
     <p>
-      Lors de la création d'une automatisation (ou depuis le menu contextuel <code>...</code> d'une conversation ou d'un
-      canal), un menu de destination à 5 entrées permet de cibler l'un des <strong>quatre modes de destination</strong>
-      suivants :
+      Pour éviter l'empilement de notifications si une machine redémarre ou si une tâche précédente prend du retard, les déclenchements concurrents sont automatiquement fusionnés sur une fenêtre allant jusqu'à <strong>3 heures</strong>. Ainsi, au retour, vous découvrez une synthèse consolidée plutôt qu'une avalanche de messages redondants, en accord avec le <em>Protocole de Gestion du Contexte Unifié (PGCU)</em> et le <em>Protocole de Cognition Dynamique (PCD)</em>.
     </p>
 
-    <ul>
-      <li><strong>Nouvelle conversation</strong> (avec classement optionnel dans un <strong>Dossier</strong> cible) :
-        crée un fil distinct à chaque exécution.</li>
-      <li><strong>Discussion dédiée</strong> (avec <strong>Dossier</strong> optionnel) : crée une conversation unique au
-        premier déclenchement puis y regroupe tous les passages suivants.</li>
-      <li><strong>Discussion existante</strong> : ajoute les comptes rendus périodiques à la suite d'une conversation
-        déjà ouverte.</li>
-      <li><strong>Canal ECHO</strong> : publie automatiquement les résultats directement dans le canal collaboratif
-        sélectionné.</li>
-    </ul>
-
-    <figure class="doc-figure">
-      <img src="images/v6_automatisations_cibles.png"
-        alt="Modale de création d'automatisation affichant le menu de destination à 5 choix : Nouvelle conversation, Discussion dédiée, Dossier, Discussion existante et Canal"
-        class="doc-screenshot">
-      <p class="doc-caption">Configuration d'une automatisation planifiée : menu de ciblage proposant <em>Nouvelle
-          conversation</em>, <em>Discussion dédiée</em>, <em>Dossier</em>, <em>Discussion existante</em> et
-        <em>Canal</em>.</p>
-    </figure>
-
-    <details class="tech-spec" id="dossier-ingenierie">
-      <summary>Dossier d'Ingénierie : Planificateur Git, Sandbox gVisor/Bubblewrap, Terminaux &amp; SFTP, Bureau Distant &amp;
-        Automatisations RRULE</summary>
-
-      <h3>1. Planification Stratégique (<code>strategic_planner.py</code> v6.51.3.1 &amp; <code>echo_tasks.py</code>
-        v6.40.1.2)</h3>
-      <ul>
-        <li><strong>Surface d'outils (2 méthodes)</strong> : <code>consult_plan</code> (actions <code>read</code> et
-          <code>analyze</code> sur <code>MODEL_PROMETHEUS</code>, <code>override_thinking="high"</code>) et
-          <code>manage_plan</code> (actions <code>build</code> sur <code>MODEL_PROMETHEUS</code> /
-          <code>override_thinking="high"</code>, <code>update</code>, <code>process</code>, <code>close</code>
-          déterministe zéro-LLM, <code>delete</code>). Le pointage
-          tactique des tâches (plans et checklists UI) est unifié en mode déterministe zéro-LLM dans
-          <code>manage_tasks</code> (<code>generalist_tools.py</code> v6.54.1.1) via <code>echo_tasks.py</code>.</li>
-        <li><strong>Stockage, Projection UI &amp; Concurrence</strong> : Génère deux fichiers couplés dans le workspace Git dédié
-          <code>CODEX_WORKSPACE_PLANS</code> (<code>"plans"</code>) : <code>{plan_id}_{slug}.md</code> (avec suffixe
-          UUID anti-collision) et <code>tasks_{plan_id}_{slug}.md</code>, indexés dans <code>echo_resources</code>
-          (<code>storage_path="codex/plans/{filename}"</code>) sous le verrou asynchrone partagé
-          <code>get_codex_lock(user_id, chat_id)</code>. <code>echo_tasks.py</code> assure la projection temps réel de
-          l'arbre n-aire dans <code>chat.tasks</code> (<code>TaskList.svelte</code> via Socket.IO
-          <code>chat:message:tasks</code>) lors de l'exécution et sa purge automatique à <code>manage_plan(action="close")</code> ou
-          <code>manage_plan(action="delete")</code>.</li>
-        <li><strong>Machine à états &amp; Gatekeepers</strong> : Transitions autorisées <code>proposed</code> &rarr;
-          <code>executing</code> (uniquement via <code>manage_plan(action="process")</code> ; bloqué en contexte headless/automatisation
-          si <code>user_already_validated=False</code> via <code>get_headless_block_reason</code>) et
-          <code>executing</code> &rarr; <code>success | partial | failed | abandoned</code> (ou <code>proposed</code>
-          &rarr; <code>abandoned</code>) uniquement via <code>manage_plan(action="close")</code> avec écriture idempotente de
-          <code>## Synthèse d'exécution</code>. Codification tactique stricte des tâches : <code>[ ]</code>,
-          <code>[/]</code>, <code>[x]</code>, <code>[!]</code>, <code>[-]</code>.</li>
-      </ul>
-
-      <h3>2. Sandbox d'Exécution gVisor/Bubblewrap, Terminaux PTY, SFTP &amp; Bureau Distant (<code>code_executor_tool.py</code> v6.61.1.1 &amp;
-        <code>desktop_engine_tool.py</code> v6.49.4.1)</h3>
-      <ul>
-        <li><strong>Confinement gVisor <code>runsc</code> strict &amp; Bubblewrap (<code>21-docker-coding-worker/worker_api.py</code> v6.61.0.1)</strong> :
-          Conteneur exécuté sous <code>runtime: runsc</code> strict (fail-closed sans fallback <code>runc</code> dans
-          <code>stack-echo.yml</code> v6.65.1.1, avec <code>sandbox-resolv.conf</code> et <code>extra_hosts</code> pour
-          contourner l'inaccessibilité de <code>127.0.0.11</code> sous gVisor), complété en interne par
-          <strong>Bubblewrap</strong> (<code>bwrap</code> avec <code>--unshare-cgroup-try</code> et filtre cBPF
-          <code>--seccomp &lt;fd&gt;</code> compatibles gVisor <code>runsc</code>). Exécution ASGI/WSGI hybride
-          (Starlette + Flask + <code>uvicorn</code> sur port <code>5000</code>, Python 3.14, Node.js 22.x LTS, Bash
-          avec pré-validation <code>bash -n</code>). Isolation par namespaces
-          (<code>(mnt_ns, pid_ns)</code> dédiés par <code>(user_id, chat_id)</code> avec reaper <code>PID 1</code> et
-          <code>--cap-drop ALL</code>, <code>--unshare-user --uid 65534 --gid 65534</code>, <code>--unshare-ipc</code>,
-          <code>--unshare-uts</code>, <code>--die-with-parent</code>), <code>/sandbox</code>
-          en RW, montages RO stricts de <code>/main</code>, <code>/plans</code>, <code>/generated</code>,
-          <code>/files</code>, <code>/browserviews</code>, <code>/etc/fonts</code> et <code>/echo_libs_sandbox</code>,
-          et dépendances dynamiques fail-closed
-          <code>pip</code>/<code>npm</code> dans <code>/.deps</code> sous verrou <code>_get_session_deps_lock</code>.
-        </li>
-        <li><strong>Quotas, Isolation &amp; Contrôle</strong> : Isolation des jobs par <code>(uid, cid, sub_sid)</code>
-          via <code>ECHO_SUBAGENT_CONTEXT</code> ; maximum <strong>4 jobs par chat</strong> et <strong>8 jobs
-            globaux</strong> sur le Worker. Modes <code>background=False</code> (synchrone, <code>timeout_sec</code> max
-          <code>3600s</code>, garde pré-vol bloquant <code>echo_monitor.expose_app()</code>) et
-          <code>background=True</code> (<code>GET /wait_ready</code> jusqu'à
-          <code>ECHO_CANVAS_READY_TIMEOUT_SEC = 8.0s</code>, <code>idle_ttl_sec = 1800s</code>,
-          <code>max_lifetime_sec = 14400s</code>). Pilotage incrémental via
-          <code>manage_sandbox(action="exec"|"status"|"listen"|"kill")</code>.</li>
-        <li><strong>Bus IPC <code>CanvasRunHub</code> &amp; <code>echo_monitor</code> (v6.17.4.1)</strong> : Serveur
-          Socket Unix <code>AF_UNIX</code> (<code>/tmp/echo_ipc/{safe_rid}/ipc.sock</code> monté sur
-          <code>/run/echo_ipc.sock</code>) avec framing binaire
-          <code>[uint32 BE meta_len][uint32 BE bin_len][UTF-8 JSON meta][raw bin]</code>. Pattern A
-          <code>echo_monitor.display()</code> (mode <code>srcdoc</code>) vs Pattern B
-          <code>echo_monitor.expose_app()</code> (écoute sur <code>/run/echo_app/http.sock</code> ou port TCP éphémère
-          vérifié par <code>_verify_job_owns_tcp_port</code>, proxy interne <code>/app_proxy/{run_id}</code> +
-          <code>/ws/app/{run_id}</code>). Relais vers <code>EchoCanvasTab.svelte</code> via webhook HMAC
-          <code>POST /echo/v1/wm/internal/sandbox_event</code> et proxy HTTP/WS sans cookie SSO par capability ticket
-          HMAC <code>/echo/v1/wm/app/{ticket}</code> (<code>routers/wm.py</code> v6.65.3.1, avec shim HTML et polyfill
-          RAM <code>localStorage</code>/<code>sessionStorage</code> face à l'origine nulle).</li>
-        <li><strong>Terminaux PTY (Local <code>term_*</code>, SSH <code>ssht_*</code>, Windows <code>wint_*</code>)</strong> :
-          <code>manage_terminal</code> (actions <code>exec</code>, <code>open</code>, <code>list</code>,
-          <code>read</code>, <code>write</code>, <code>close</code>) opère exclusivement dans des sessions PTY
-          persistantes et visibles dans <code>EchoTerminalHeader.svelte</code> / <code>XTerminal.svelte</code>
-          (<code>routers/terminals.py</code> v6.55.9.1). Les terminaux locaux (<code>term_*</code>, TTL
-          <code>7200s</code>) tournent dans <code>21-docker-coding-worker</code> sous <code>gVisor runsc</code> + <code>bwrap</code> ; les
-          terminaux SSH (<code>ssht_*</code>, TTL <code>1800s</code>) résident dans le conteneur isolé sans volumes
-          <code>28-docker-client/worker_api.py</code> (v6.44.1.1, rootfs RO, clé privée <code>0600</code>,
-          certificat OpenSSH, <code>sshpass</code> depuis Identity Vault et sonde <code>POST /api/ssh/probe</code>) ;
-          les consoles PTY PowerShell Windows (<code>wint_*</code>, TTL <code>3600s</code>) transitent par le canal
-          binaire <code>0x04</code> (ConPTY + Job Object) de <code>29-desktop-agent</code> (v6.49.1.1). Codec PTY
-          SSOT <code>echo_terminal_codec.py</code> (v6.44.5.1 : 23 signaux, normalisation <code>\r</code>, profils
-          <code>auto</code>/<code>posix</code>/<code>cmd</code>/<code>powershell</code>/<code>raw</code>, sentinelle
-          OSC 777), tampon circulaire de <strong><code>262 144</code> octets</strong> (<code>TERMINAL_MAX_BUFFER_BYTES</code>,
-          <code>echo_constants.py</code> v6.67.6.1), quotas de <code>2</code> locaux / <code>8</code> SSH /
-          <code>4</code> Windows PTY par chat (<code>64</code> global) et verrou <code>agent_locked</code> (rejet HTTP
-          <code>423 Locked</code> en lecture seule).</li>
-        <li><strong>Explorateur &amp; Transferts SFTP (<code>manage_sftp</code> &amp; <code>echo_sftp.py</code>
-            v6.52.9.2)</strong> : Client streaming <code>asyncssh</code> sur <code>28-docker-client</code> (9 routes
-          ASGI <code>/api/sftp/*</code>) et interface <code>EchoSftpBrowser.svelte</code> (mode
-          <code>SSH | Split | SFTP</code>), supportant <code>list</code> (plafonné à <code>500</code> entrées),
-          <code>stat</code>, <code>mkdir</code>, <code>rename</code>, <code>delete</code> et transferts directs
-          <code>download</code>/<code>upload</code> (unitaires et <code>recursive=True</code>) entre hôte distant et
-          Codex (<code>main</code> : <code>25 Mo</code>/fichier, <code>200</code> fichiers, <code>100 Mo</code> total ;
-          <code>sandbox</code> : <code>512 Mo</code>/fichier, <code>500</code> fichiers, <code>1 Go</code> total) sous
-          droits granulaires par chat (<code>ssh_read</code>, <code>ssh_exec</code>, <code>sftp_ro</code>,
-          <code>sftp_rw</code>) sans transiter par le contexte LLM.</li>
-        <li><strong>ECHO Remote Desktop (<code>desktop_engine_tool.py</code> v6.49.4.1, <code>routers/desktop.py</code>
-            v6.42.4.1 &amp; <code>29-desktop-agent</code> v6.49.1.1)</strong> : Agent Windows 11 Go <code>1.26.0</code>
-          (<code>CGO_ENABLED=0</code>, <code>ffmpeg</code> embarqué, installation dual-scope User/System, identité
-          scellée par DPAPI), tunnel sortant <code>WSS /echo/v1/desktop/agent/connect</code> à 4 canaux binaires
-          (<code>0x01</code> vidéo H.264 <code>ddagrab</code>/GDI/JPEG, <code>0x02</code> audio WASAPI Opus,
-          <code>0x03</code> clips fMP4 RAM max <code>30 MiB</code>, <code>0x04</code> ConPTY PowerShell), matrice stricte
-          à <strong>6 modes</strong> (<code>local_only</code> imposé à chaque connexion, <code>remote_console</code>,
-          <code>user_view</code>, <code>agent_view</code>, <code>user_control</code>, <code>agent_control</code>), bail
-          exclusif <code>bound_chat_id</code>, verrou <code>clipboard_enabled=False</code> par défaut et kill-switch
-          global <code>Ctrl+Alt+Shift+P</code>.</li>
-      </ul>
-
-      <h3>3. Agenda &amp; Automatisations CRON (<code>generalist_tools.py</code> v6.54.1.1)</h3>
-      <ul>
-        <li><strong>Calendrier UI</strong> : Outil unifié <code>manage_ui_calendar</code> (actions <code>list</code>,
-          <code>read</code>, <code>create</code>, <code>update</code>, <code>delete</code>) opérant directement sur la
-          table <code>calendar</code> de <code>webui.db</code> avec dates ISO 8601 alignées sur
-          <code>AEC_temporalite</code>.</li>
-        <li><strong>Automatisations RRULE (4 modes backend / 5 entrées UI)</strong> : Outil unifié
-          <code>manage_ui_automations</code> (actions <code>list</code>, <code>read</code>, <code>create</code>,
-          <code>update</code>, <code>toggle</code>, <code>delete</code>) imposant la syntaxe iCalendar RFC 5545
-          (clause <code>DTSTART:YYYYMMDDTHHMMSS</code> requise avec <code>COUNT</code>), forçant le modèle cible sur
-          <code>OWUI_ORCHESTRATOR_MODEL</code> (<code>echo_orchestrator</code>). Le modèle de données
-          (<code>models/automations.py</code>) et la modale UI (<code>AutomationModal.svelte</code> /
-          <code>DestinationDropdown.svelte</code> à 5 entrées incluant le sélecteur de <code>Dossier</code>) exposent
-          <strong>4 modes de destination</strong> : <code>chat</code> (<code>new_chat</code> dans
-          <code>manage_ui_automations</code>, avec <code>folder_id</code> optionnel), <code>persistent_chat</code>
-          (avec <code>folder_id</code> optionnel), <code>existing_chat</code> (<code>target_chat_id="current"</code> ou
-          UUID) et <code>channel</code> (publication directe dans un Canal ECHO), avec file d'attente anti-chevauchement
-          (coalescing) plafonnée à <code>ECHO_AUTOMATION_QUEUE_MAX_WAIT_SEC = 10800s</code> (3 heures).</li>
-      </ul>
-    </details>
-
-    <div class="transition-text">
-      <a href="09_arsenal_outils.html">&larr; 9. L'Arsenal des Outils</a>
-      &nbsp;&nbsp;
-      <a href="25_terminaux_sftp_bureau.html">10b. Terminaux, SFTP &amp; Bureau Distant &rarr;</a>
-    </div>
-
-    <footer>ECHO Framework - Version 6.68.30 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0
-    </footer>
+    <nav class="page-nav" aria-label="Navigation entre chapitres">
+      <a class="page-nav-prev" href="09_panorama_capacites.html">&larr; 9. Panorama des Capacités &amp; Permissions</a>
+      <a class="page-nav-next" href="11_terminaux_transferts_bureau.html">11. Consoles, Transferts &amp; Bureau Distant &rarr;</a>
+    </nav>
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
-
   <script src="nav.js"></script>
 </body>
-
 </html>

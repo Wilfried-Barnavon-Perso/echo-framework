@@ -4,16 +4,16 @@
 """
 title: ECHO Gemini AI Studio Constants
 author: Wilfried BARNAVON
-version: 6.64.1.1
+version: 6.69.5.1
 description: Spécification déclarative Gemini AI Studio (v1beta).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.5.1: Déclaration short_name="AI Studio" sur ENGINE_SPEC.
 # 6.64.1.1: Passage en dynamic_freeform avec _FREEFORM_THINKING_SPEC (default_level=''), 2 gabarits is_template=True et 5 modèles statiques conservés.
 # 6.64.0.1: Alignement max_output_tokens=65536 et activation de make_max_output_tokens_option().
 # 6.58.0.1: Activation de l'option custom context_window via make_context_window_option().
 # 6.56.1.1: Retrait des tarifs statiques PricingSpec (source unique models.dev via echo_pricing).
-# 6.52.7.1: Retrait du parametre mort priority_lanes de ConcurrencySpec.
 
 from echo_constants import (
     ECHO_AISTUDIO_API_CLIENT,
@@ -202,6 +202,7 @@ DEFAULT_ROLE_MODELS: dict[str, str] = {
 ENGINE_SPEC = EngineSpec(
     engine_id=ENGINE_ID,
     label="Gemini AI Studio (API Key)",
+    short_name="AI Studio",
     roles=frozenset({ROLE_CHAT, ROLE_DISTILL, ROLE_STT, ROLE_IMAGE_GEN}),
     models=MODELS,
     default_role_models=DEFAULT_ROLE_MODELS,

@@ -3,16 +3,16 @@
 """
 title: ECHO Agent Orchestration
 author: ECHO Framework
-version: 6.57.1.1
+version: 6.69.6.1
 description: Composant système interne : ECHO Agent Orchestration.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.49.4.1: Consolidation Skill Management dans manage_skills, activation à la demande pack 'orchestration' et allègement docstrings/Field.
 # 6.48.0.1: Alignement de la spécification forge_skill sur le Protocole de Communication Interne (PCI).
-# 6.37.0.1: Internationalisation echo_i18n des statuts et confirmations utilisateur.
 
 import sys
 import orjson
@@ -29,6 +29,7 @@ from echo_protocol import SkillRouterOutput
 from echo_events import EchoEvents
 import echo_i18n
 from engines import dispatch_tool_cascade
+from engines.helpers import format_logical_model_label
 from echo_state_manager import EchoStateManager
 from echo_subagent_hub import EchoSubagentController, get_subagent_system_prompt, save_subagent_meta
 from echo_constants import (
@@ -320,7 +321,7 @@ class Tools:
 
         system_prompt = SYS_ORCHESTRATOR_SKILL_ROUTER.format(catalog_json=catalog_json)
 
-        await events.status(
+        await events.running(
             echo_i18n.t("echo.tool.orchestration.searching_skill", lang)
         )
 
@@ -424,13 +425,12 @@ class Tools:
         msg_md = f"{confirm_intro}\n\n{fence}\n{content}\n{fence}"
 
         if __event_emitter__:
-            await events.status(
+            await events.running(
                 echo_i18n.t(
                     "echo.tool.orchestration.awaiting_skill_delete",
                     lang,
                     skill_id=skill_id,
-                ),
-                done=False,
+                )
             )
 
         user_confirmed = await events.confirm(
@@ -447,41 +447,24 @@ class Tools:
             async with get_user_skill_lock(user_id):
                 success = await asyncio.to_thread(delete_skill, user_id, skill_id)
             if success:
-                if __event_emitter__:
-                    await events.status(
-                        echo_i18n.t(
-                            "echo.tool.orchestration.skill_deleted",
-                            lang,
-                            skill_id=skill_id,
-                        ),
-                        done=True,
-                    )
                 return wrap_tool_output(
                     text=f"Le skill '{skill_id}' a été supprimé.",
                     status={"status": "success", "skill_id": skill_id},
                 )
             else:
                 if __event_emitter__:
-                    await events.status(
+                    await events.error(
                         echo_i18n.t(
                             "echo.tool.orchestration.skill_delete_error",
                             lang,
                             skill_id=skill_id,
-                        ),
-                        done=True,
+                        )
                     )
                 return wrap_tool_output(
                     text=f"❌ Impossible de supprimer le skill '{skill_id}'.",
                     status={"status": "error", "error_code": "delete_failed", "skill_id": skill_id},
                 )
         else:
-            if __event_emitter__:
-                await events.status(
-                    echo_i18n.t(
-                        "echo.tool.orchestration.skill_delete_cancelled", lang
-                    ),
-                    done=True,
-                )
             return wrap_tool_output(
                 text="L'utilisateur a refusé ou délai expiré.",
                 status={"status": "cancelled", "error_code": "user_cancelled", "skill_id": skill_id},
@@ -674,7 +657,7 @@ class Tools:
             meta_vars=(__metadata__ or {}).get("variables"),
         )
 
-        await events.status(
+        await events.major(
             echo_i18n.t(
                 "echo.tool.orchestration.council_convened",
                 lang,
@@ -717,7 +700,7 @@ class Tools:
             members = "\n".join(f"- {p['alias']} : {p['name']}" for p in roster)
 
             for round_num in range(1, effective_rounds + 1):
-                await events.status(
+                await events.running(
                     echo_i18n.t(
                         "echo.tool.orchestration.council_round",
                         lang,
@@ -880,20 +863,10 @@ class Tools:
                         for p in roster
                     )
                 ):
-                    await events.status(
-                        echo_i18n.t(
-                            "echo.tool.orchestration.council_stabilized",
-                            lang,
-                            cid=cid,
-                            session=session_num,
-                            round_num=round_num,
-                            total_rounds=effective_rounds,
-                        )
-                    )
                     break
 
             # ── Phase 3 : Synthèse finale ──
-            await events.status(
+            await events.running(
                 echo_i18n.t(
                     "echo.tool.orchestration.council_synthesizing", lang
                 )
@@ -948,10 +921,6 @@ class Tools:
                 council_state_mgr.save_session_setting(state_key, state_payload)
 
         roster_summary = ", ".join(f"{p['alias']} ({p['name']})" for p in roster)
-        await events.status(
-            echo_i18n.t("echo.tool.orchestration.council_finished", lang),
-            done=True,
-        )
         is_synth_err = str(synthesis_text).strip().startswith("❌")
         synth_status = (
             {"status": "error", "error_code": "synthesis_failed", "council_id": cid}
@@ -1015,12 +984,12 @@ class Tools:
             user_id=None if user_id == "system" else user_id,
             meta_vars=(__metadata__ or {}).get("variables"),
         )
-        await events.status(
+        await events.major(
             echo_i18n.t(
                 "echo.tool.orchestration.phalanx_deploying",
                 lang,
                 group_id=group_id,
-                model=strategist_model,
+                model=format_logical_model_label(strategist_model, lang),
             )
         )
         res = await EchoSubagentController.run_or_resume(

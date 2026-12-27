@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ECHO - 16. Héberger &amp; Entretenir son Espace Écho</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar"></aside>
+
+  <main class="content">
+    <h1>16. Héberger &amp; Entretenir son Espace Écho</h1>
+    <p>
+      <strong>ECHO</strong> (<em>Espace Cognitif Heuristique Opérationnel</em>) est conçu pour être installé et administré sur votre propre matériel, chez vous ou sur un serveur dédié. Ce guide présente de manière directe les trois voies d'installation officielles, la mise en ligne sécurisée optionnelle, les commandes d'entretien courant et les bonnes pratiques de sauvegarde.
+    </p>
+
+    <div class="note-box">
+      <h4>Langue des assistants d'installation</h4>
+      <p>
+        Les messages d'état, confirmations et invites affichés dans le terminal par les scripts d'installation et d'entretien sont rédigés en anglais technique. Les commandes ci-dessous sont prêtes à copier telles quelles.
+      </p>
+    </div>
+
+    <h2>1. Choisir sa voie d'installation</h2>
+    <p>
+      Trois méthodes sont prises en charge afin de s'adapter à votre environnement quotidien, sans dépendre d'un hébergeur tiers.
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Environnement</th>
+          <th>Point d'entrée</th>
+          <th>Ressources recommandées</th>
+          <th>Usage conseillé</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Windows 11 Pro (Hyper-V)</strong></td>
+          <td><code>.\install-hyperv.ps1</code></td>
+          <td>8 Go de mémoire vive dédiés, 4 cœurs virtuels, 60 Go de disque dynamique</td>
+          <td>Poste personnel ou bureau souhaitant une machine virtuelle Ubuntu 26.04.1 entièrement isolée</td>
+        </tr>
+        <tr>
+          <td><strong>Linux natif (Ubuntu / Debian)</strong></td>
+          <td><code>install-linux.sh</code></td>
+          <td>8 Go de mémoire vive recommandés, 10 Go disque minimum (20 Go recommandés)</td>
+          <td>Serveur dédié, mini-PC domestique ou station de travail Linux</td>
+        </tr>
+        <tr>
+          <td><strong>Windows avec WSL2</strong></td>
+          <td><code>install-wsl2.sh</code></td>
+          <td>8 Go de mémoire vive recommandés, 10 Go disque minimum (20 Go recommandés)</td>
+          <td>Poste Windows sans Hyper-V complet, via Ubuntu 22.04+ ou Debian sous WSL2 autonome</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Voie A : Windows 11 Pro avec Hyper-V</h3>
+    <p>
+      Le script PowerShell prépare automatiquement une machine virtuelle dédiée sous <strong>Ubuntu 26.04.1</strong>, alloue <strong>8 Go de mémoire vive fixe</strong> et <strong>4 cœurs virtuels</strong>, crée un <strong>disque virtuel dynamique de 60 Go</strong> et configure un réseau interne isolé. Lancez PowerShell en tant qu'administrateur dans le dossier du projet, puis exécutez :
+    </p>
+    <div class="code-header">PowerShell (Administrateur)</div>
+    <pre><code>.\install-hyperv.ps1</code></pre>
+    <p>
+      L'installeur déploie l'environnement, applique le pare-feu local et affiche à la fin l'adresse d'accès ainsi que les identifiants initiaux d'administration.
+    </p>
+
+    <h3>Voie B : Linux natif (Ubuntu ou Debian)</h3>
+    <p>
+      Sur une machine Ubuntu ou Debian déjà opérationnelle, une commande unique installe les composants nécessaires de façon non destructive, vérifie la mémoire et l'espace disque disponibles (au moins 10 Go libres, 20 Go recommandés), puis démarre les services :
+    </p>
+    <div class="code-header">Terminal Linux</div>
+    <pre><code>curl -fsSL https://raw.githubusercontent.com/Wilfried-Barnavon-Perso/echo-framework/main/install-linux.sh | sudo bash</code></pre>
+    <p>
+      Pour déployer la branche de développement plutôt que la version stable, ajoutez l'option <code>--branch dev</code> :
+    </p>
+    <div class="code-header">Terminal Linux (branche dev)</div>
+    <pre><code>curl -fsSL https://raw.githubusercontent.com/Wilfried-Barnavon-Perso/echo-framework/dev/install-linux.sh | sudo bash -s -- --branch dev</code></pre>
+
+    <h3>Voie C : Windows avec WSL2</h3>
+    <p>
+      Si vous utilisez une distribution Ubuntu 22.04+ ou Debian sous WSL2, exécutez <code>install-wsl2.sh</code> à l'intérieur du terminal Linux WSL2. L'installation est native et autonome : elle ne requiert pas Docker Desktop et contrôle l'espace disque ainsi que la mémoire totale disponible (mémoire vive et fichier d'échange).
+    </p>
+    <div class="code-header">Terminal WSL2 (Ubuntu / Debian)</div>
+    <pre><code>curl -fsSL https://raw.githubusercontent.com/Wilfried-Barnavon-Perso/echo-framework/main/install-wsl2.sh | sudo bash</code></pre>
+
+    <h2>2. Exposition publique sécurisée (optionnelle)</h2>
+    <p>
+      Par défaut, votre espace Écho reste accessible localement. Si vous possédez un nom de domaine et souhaitez y accéder depuis l'extérieur avec un chiffrement moderne, vous pouvez activer la passerelle sécurisée intégrée (BunkerWeb).
+    </p>
+    <div class="code-header">Activer ou désactiver l'exposition HTTPS</div>
+    <pre><code>sudo enable-bunkerweb
+sudo disable-bunkerweb</code></pre>
+    <p>
+      Une fois activée, cette passerelle organise l'accès autour de quatre sous-domaines distincts :
+    </p>
+    <ul>
+      <li><code>auth.&lt;votre-domaine&gt;</code> : portail d'authentification unique et de vérification de session.</li>
+      <li><code>am.&lt;votre-domaine&gt;</code> : portail d'administration réservé à la gestion technique et à la gouvernance de l'espace.</li>
+      <li><code>my.&lt;votre-domaine&gt;</code> : portail personnel de gestion de vos données, sessions et préférences.</li>
+      <li><code>ui.&lt;votre-domaine&gt;</code> : interface principale de dialogue avec Écho.</li>
+    </ul>
+    <p>
+      Les connexions publiques sont protégées par le protocole <strong>TLS 1.3</strong> moderne (incluant des courbes cryptographiques hybrides résistantes à l'ère post-quantique), la limitation de débit contre les abus et le pare-feu local activé automatiquement.
+    </p>
+
+    <h2>3. Entretien courant et commandes utiles</h2>
+    <p>
+      Une fois installé, votre espace dispose de raccourcis en ligne de commande pour le suivi quotidien, les mises à jour et le diagnostic.
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Commande</th>
+          <th>Rôle</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>echo-ps</code></td>
+          <td>Affiche l'état en direct de tous les services de votre espace.</td>
+        </tr>
+        <tr>
+          <td><code>echo-logs</code></td>
+          <td>Consulte les journaux techniques récents pour diagnostiquer un incident.</td>
+        </tr>
+        <tr>
+          <td><code>echo-version</code></td>
+          <td>Indique la version actuellement installée sur votre machine.</td>
+        </tr>
+        <tr>
+          <td><code>echo-show-admin</code></td>
+          <td>Rappelle les informations d'accès au portail d'administration local.</td>
+        </tr>
+        <tr>
+          <td><code>echo-sync</code></td>
+          <td>Synchronise la configuration locale et vérifie la cohérence des secrets.</td>
+        </tr>
+        <tr>
+          <td><code>echo-update</code> (<code>echo-update.sh</code>)</td>
+          <td>Applique les mises à jour courantes (correctifs et évolutions mineures) et redémarre proprement les services.</td>
+        </tr>
+        <tr>
+          <td><code>echo-upgrade</code> (<code>echo-upgrade.sh</code>)</td>
+          <td>Effectue une mise à niveau applicative majeure après arrêt gracieux des services actifs.</td>
+        </tr>
+        <tr>
+          <td><code>echo-os-upgrade</code></td>
+          <td>Met à jour les paquets de sécurité du système d'exploitation hôte.</td>
+        </tr>
+        <tr>
+          <td><code>echo-clean</code></td>
+          <td>Libère l'espace disque occupé par les anciens résidus temporaires.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="warning-box">
+      <h4>Réinitialisation complète protégée : <code>echo-rebuild</code></h4>
+      <p>
+        La commande <code>echo-rebuild</code> remet entièrement l'installation à zéro en supprimant les données et les clés locales. Pour éviter toute fausse manipulation, elle exige une double confirmation écrite explicite <strong>en anglais</strong> : saisir d'abord <code>CONFIRM</code>, puis <code>DESTROY</code>. Effectuez systématiquement une sauvegarde externe avant de l'utiliser.
+      </p>
+    </div>
+
+    <h2>4. Sauvegardes chiffrées et protection du disque</h2>
+    <p>
+      Votre souveraineté repose aussi sur la résilience matérielle. En complément de l'export personnel de chaque compte (présenté dans <a href="19_donnees_appareils_compte.html">19. Données, appareils &amp; compte</a>), deux mesures sont recommandées au niveau de la machine hôte :
+    </p>
+    <ul>
+      <li><strong>Chiffrement du disque hôte</strong> : activez BitLocker (Windows) ou LUKS (Linux) afin que les données restent illisibles en cas de vol ou de perte du matériel physique.</li>
+      <li><strong>Sauvegardes chiffrées externes</strong> : planifiez des copies régulières chiffrées vers un support indépendant ou un stockage distant maîtrisé (serveur <strong>SFTP</strong> personnel ou cible cloud chiffrée via <strong>Rclone</strong>).</li>
+    </ul>
+
+    <div class="didactic-box">
+      <h4>Bonne pratique de continuité</h4>
+      <p>
+        Vérifiez périodiquement la validité d'une sauvegarde en restaurant une archive dans un répertoire de test isolé. Une sauvegarde non testée ne constitue pas une garantie de reprise.
+      </p>
+    </div>
+
+    <nav class="page-nav">
+      <a class="page-nav-prev" href="15_equipes_agents_automatisations.html">
+        <span>&larr; Précédent</span>
+        <span>15. Sous-Agents, Conseil de Delphes &amp; Automatisations</span>
+      </a>
+      <a class="page-nav-next" href="17_configurer_moteurs_quotas.html">
+        <span>Suivant &rarr;</span>
+        <span>17. Configurer ses Moteurs d'IA &amp; Budgets</span>
+      </a>
+    </nav>
+
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+</body>
+</html>

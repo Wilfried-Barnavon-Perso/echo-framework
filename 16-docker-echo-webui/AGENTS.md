@@ -37,7 +37,7 @@ La base de code de ce composant est verrouillée sur une version amont d'Open We
 Le conteneur bâti depuis ce composant s'insère au cœur de l'architecture multi-services d'ECHO V6. Les contrats d'interface suivants sont des invariants stricts :
 
 1. **Réseau & Service :**
-   - Nom de service : `echo-webui` (identité UI `ECHO-UI`, version front disjointe `UI_VERSION` `6.68.29.2`, lecteur SSOT `scripts/build-info.js::resolveUiVersion()` partagé par `svelte.config.js` et `vite.config.ts` ; **règle impérative** : toute modification sous `16-docker-echo-webui/` DOIT incrémenter `UI_VERSION` et aligner `Dockerfile` `LABEL version`).
+   - Nom de service : `echo-webui` (identité UI `ECHO-UI`, version front disjointe `UI_VERSION` `6.69.5.1`, lecteur SSOT `scripts/build-info.js::resolveUiVersion()` partagé par `svelte.config.js` et `vite.config.ts` ; **règle impérative** : toute modification sous `16-docker-echo-webui/` DOIT incrémenter `UI_VERSION` et aligner `Dockerfile` `LABEL version`).
    - Assignation réseau interne : `172.28.0.100:8080` (réseau `echo-net`).
 2. **Persistance des Données :**
    - Montage du volume persistant : `echo-webui-data:/app/backend/data`.
@@ -177,6 +177,9 @@ Vingt-neuf points d'ancrage minimaux et isolés sont insérés dans le code amon
 - **Backend (`14-owui-libs/`, `11-owui-filters/`, `routers/`)** : suppression du fallback global de `EchoWindowManager.broadcast()`, extension de `_PRIVATE_OWNER_GAUGE_KEYS`, passage de `deploy_context_gauge` à `send_to_user()` avec `binding_mode`, helpers SSOT `EchoUI._resolve_effective_model_key` / `strip_forced_admin_identity` / `merge_gauge_snapshot_into_context_stats`, prise en charge complète du mode `forced` dans `resolve_engine_gauge_snapshot`, `schedule_engine_quota_refresh_background`, `routers/llm_auth.py` et pilotes `gemini_aistudio`/`gemini_vertex`, recalcul de `delta` sur `max_tokens` dans `get_chat_snapshot(..., gauge_override=...)`, compaction alignée sur le dernier modèle actif avec push `echo_context_gauge` post-compaction.
 - **Frontend (`ECHO-UI`)** : retrait de `history?.currentId` comme `chatId` dans `MessageInput.svelte`, hydratation `refreshEchoLlmCatalog()` au démarrage (`(app)/+layout.svelte`), purge `echoCompactionStatus` + garde stricte `chat_id` dans `stores/echo/index.ts`, correction race `isRefreshing` / reset stats stales / cohérence `pct` vs `maxTokens` / tri `ledgerByModelEntries` / gardes `null` et anneau neutre dans `EchoContextGauge.svelte`, synchronisation `echoEffectiveBindings` et refresh jauge après mutations dans `LlmAuth.svelte` et `EchoAdminModels.svelte`, branche dédiée `quota_5h_disabled` dans `EngineQuotaPanel.svelte`.
 - **Validation** : `125/125` tests Python `unittest`, `ci/audit_kiss_ssot.py` (`AUDIT_KISS_SSOT_PASS`), Vitest `10/10` (`66/66` tests), `svelte-check` à `0` erreur/warning sur les fichiers souverains modifiés, et alignement `UI_VERSION` / `Dockerfile` `LABEL version="6.68.25.2"`.
+
+### 4.11 Protocole de Statut UI à 3 Clés (`v6.69.5.1`)
+- **Backend (`socket/main.py`, `utils/middleware.py`) & Frontend (`Chat.svelte`, `ResponseMessage.svelte`, `StatusHistory.svelte`)** : filtrage DB des statuts éphémères `running` / `running_clear` dans `backend/open_webui/socket/main.py` (diffusion WebSocket live inchangée) ; émission `running_clear` en bloc `finally` best-effort dans `backend/open_webui/utils/middleware.py` (`asyncio.gather` du lot d'outils et `resume_tool_calls`) ; rendu 3 clés (`major` → `error` en ambre → `running` live bleu pulsant), slot unique remplacé in-place (`Chat.svelte`), garde `messageDone` (`ResponseMessage.svelte`), et en-tête sans doublon `echo.status.activity_header` (`StatusHistory.svelte`) ; alignement `UI_VERSION` et `Dockerfile` `LABEL version` sur `6.69.5.1`.
 
 ---
 

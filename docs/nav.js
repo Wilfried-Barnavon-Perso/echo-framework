@@ -1,5 +1,5 @@
 /**
- * ECHO Documentation - nav.js v6.68.4.1
+ * ECHO Documentation - nav.js v6.69.8.1
  * Génération sidebar + TOC dynamique imbriqué.
  * Aucun style inline - pilotage exclusif par classes CSS (style.css).
  */
@@ -36,40 +36,49 @@ document.addEventListener('DOMContentLoaded', () => {
     const currentPage = window.location.pathname.split('/').pop() || 'index.html';
     const navItems = [
   {
-    title: "Pôle I - Cortex Cognitif",
+    title: "Univers I — Comprendre Écho",
     items: [
       { text: "Accueil", href: "index.html" },
-      { text: "1. Fondations & Philosophie", href: "01_fondations.html" },
-      { text: "2. Manuel Utilisateur", href: "02_manuel_utilisateur.html" },
-      { text: "3. Exemples de Prompts", href: "03_exemples_prompts.html" },
-      { text: "4. Tutoriel Pratique", href: "04_tutoriel_pratique.html" },
-      { text: "5. High-Level Design (HLD)", href: "05_hld_architecture.html" },
-      { text: "6. Moteurs IA, Routage & Quotas", href: "06_communication_gemini.html" },
-      { text: "7. Écosystème HUD & UI", href: "07_hud_ui.html" },
-      { text: "8. La Cognition", href: "08_cerveau_cognitif.html" },
-      { text: "8b. Side-Chat & Contexte Long", href: "24_side_chat_contexte.html" },
-      { text: "9. L'Arsenal des Outils", href: "09_arsenal_outils.html" },
-      { text: "10. Planification & Exécution", href: "10_planification_execution.html" },
-      { text: "10b. Terminaux, SFTP & Bureau Distant", href: "25_terminaux_sftp_bureau.html" },
-      { text: "11. Recherche & Navigation", href: "11_recherche_navigation.html" },
-      { text: "12. Édition & Visuel", href: "12_edition_visuelle.html" },
-      { text: "13. Mémoire & Actions", href: "13_memoire_actions.html" },
-      { text: "14. Agents & Automatisation", href: "14_agents_automatisation.html" }
+      { text: "1. Histoire, Philosophie & Valeurs", href: "01_histoire_philosophie_valeurs.html" },
+      { text: "2. Architecture & Fonctionnement Transparent", href: "02_architecture_transparente.html" }
     ]
   },
   {
-    title: "Pôle II - Topologie d'Infrastructure",
+    title: "Univers II — Dialoguer & Réfléchir",
     items: [
-      { text: "15. Déploiement & Infra", href: "15_deploiement.html" },
-      { text: "16. Périphériques & Infra", href: "16_infrastructure_globale.html" },
-      { text: "16b. Gouvernance, Audit & Évaluations", href: "26_gouvernance_observabilite_evals.html" },
-      { text: "17. Inférence Locale (Edge)", href: "17_edge_inference.html" },
-      { text: "18. Annexes Techniques", href: "18_annexes.html" },
-      { text: "19. Crédits", href: "19_credits.html" },
-      { text: "20. Registre d'Audit", href: "20_registre_audit.html" },
-      { text: "21. Mentions Légales & CGU", href: "21_mentions_legales.html" },
-      { text: "22. HOWTO : Créer un moteur IA", href: "22_howto_engines.html" },
-      { text: "23. Registre des Risques (AI Act)", href: "23_registre_risques.html" }
+      { text: "3. Prise en Main & Premiers Échanges", href: "03_manuel_prise_en_main.html" },
+      { text: "4. Psychologie du Dialogue, Modes & Commandes", href: "04_art_du_dialogue_prompts.html" },
+      { text: "5. Parcours Guidé en Situation Réelle", href: "05_parcours_guide.html" },
+      { text: "6. L'Espace de Travail & les Volets Interactifs", href: "06_espace_visuel_hud.html" },
+      { text: "7. Modes de Pensée, Panthéon & Véracité", href: "07_cognition_paliers.html" },
+      { text: "8. Apartés (Side-Chat) & Longues Sessions", href: "08_side_chat_contexte_long.html" }
+    ]
+  },
+  {
+    title: "Univers III — Agir & Créer",
+    items: [
+      { text: "9. Panorama des Capacités & Permissions", href: "09_panorama_capacites.html" },
+      { text: "10. Planifier, Programmer & Applications", href: "10_planification_execution.html" },
+      { text: "11. Consoles, Transferts & Bureau Distant", href: "11_terminaux_transferts_bureau.html" },
+      { text: "12. Recherche Vérifiée, Web & Cartographie", href: "12_recherche_navigation_web.html" },
+      { text: "13. Studio Visuel, Imagerie & Éditeur Codex", href: "13_studio_visuel_codex.html" },
+      { text: "14. Mémoire Durable, Documents & Styles", href: "14_memoire_styles_ecriture.html" },
+      { text: "15. Sous-Agents, Conseil de Delphes & Automatisations", href: "15_equipes_agents_automatisations.html" }
+    ]
+  },
+  {
+    title: "Univers IV — Gouverner & Cadre Normatif",
+    items: [
+      { text: "16. Héberger & Entretenir son Espace Écho", href: "16_heberger_son_espace.html" },
+      { text: "17. Configurer ses Moteurs d'IA & Budgets", href: "17_configurer_moteurs_quotas.html" },
+      { text: "18. Gouvernance ISO 42001 & Évaluations", href: "18_gouvernance_qualite_audit.html" },
+      { text: "19. Mes Données, Appareils & Portail Personnel", href: "19_donnees_appareils_compte.html" },
+      { text: "20. Traitement Local sur l'Appareil & Voix", href: "20_traitement_local_appareil.html" },
+      { text: "21. Glossaire des Concepts & Principes", href: "21_glossaire_concepts.html" },
+      { text: "22. Crédits & Licences Open-Source", href: "22_credits_licences.html" },
+      { text: "23. Registre d'Audit & Confidentialité", href: "23_registre_audit_confidentialite.html" },
+      { text: "24. Mentions Légales, CGU & RGPD", href: "24_mentions_legales_cgu_rgpd.html" },
+      { text: "25. Registre des Risques (AI Act / ISO 42001)", href: "25_registre_risques_ai_act.html" }
     ]
   }
 ];

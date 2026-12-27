@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Découvrir l'espace de travail en écran partagé d'Écho : barre d'onglets, volets contextuels, salons collaboratifs avec tiroir privé Whisper et menu d'accès rapide.">
+  <title>ECHO v6 - 6. L'Espace de Travail &amp; les Volets Interactifs</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar"></aside>
+  <main class="content">
+    <header>
+      <span class="badge badge-blue">Univers II · Dialoguer &amp; Réfléchir</span>
+      <h1>6. L'Espace de Travail &amp; les Volets Interactifs</h1>
+    </header>
+    <p class="transition-text">L'interface d'<strong>Écho</strong> ne vous enferme pas dans un simple fil de discussion vertical. Elle fonctionne comme un bureau unifié où la conversation demeure visible à gauche pendant que vos outils d'action, de lecture et de vérification s'ouvrent dans un volet dédié à droite.</p>
+
+    <h2>Travailler en écran partagé (vue split)</h2>
+    <p>Lorsque vous ouvrez un outil ou consultez une production d'Écho, l'écran se divise automatiquement en deux zones complémentaires : la conversation reste ancrée à gauche pour conserver le raisonnement, tandis que le volet droit affiche l'onglet actif — navigateur web, sous-agents, éditeur Codex, applications, consoles ou aparté.</p>
+
+    <figure class="doc-figure">
+      <img src="images/v6_split_onglets_hud.png" alt="Interface en écran partagé montrant la conversation à gauche et le volet Sous-Agents et Outils à droite" class="doc-screenshot">
+      <figcaption class="doc-caption">Vue en écran partagé : vous comparez un tableau synthétique à gauche tout en inspectant le détail des 15 appels d'outils exécutés par l'orchestrateur et les sous-agents dans le volet droit.</figcaption>
+    </figure>
+
+    <div class="grid-container">
+      <div class="card">
+        <h4>Barre d'onglets supérieure</h4>
+        <p>Chaque volet ouvert apparaît sous forme d'onglet en haut de l'écran. Vous basculez d'un outil à l'autre en un clic, sans recharger la page ni interrompre une génération en cours.</p>
+      </div>
+      <div class="card">
+        <h4>Volets contextuels</h4>
+        <p>Les volets s'ouvrent automatiquement lorsque l'action le justifie (par exemple lors d'une recherche web interactive ou de l'ouverture d'un fichier dans Codex) et se referment proprement une fois la vérification terminée.</p>
+      </div>
+      <div class="card">
+        <h4>Zéro perte de fil</h4>
+        <p>La zone de saisie reste accessible en permanence au bas du volet gauche. Vous pouvez réagir immédiatement à ce que vous observez à droite et ajuster la consigne sans copier-coller.</p>
+      </div>
+    </div>
+
+    <h2>Aperçu des volets disponibles</h2>
+    <ul>
+      <li><strong>Navigateur Web</strong> : visualisation en direct des pages consultées, captures et actions de navigation (voir <a href="12_recherche_navigation_web.html">12. Recherche Vérifiée, Web &amp; Cartographie</a>).</li>
+      <li><strong>Sous-Agents &amp; Outils</strong> : suivi des délégations, des Tables Rondes et du journal des appels d'outils regroupés par session, orchestrateur ou sous-agent.</li>
+      <li><strong>Codex &amp; Fichiers</strong> : explorateur de projet, édition, comparaison des révisions et export d'archives (voir <a href="13_studio_visuel_codex.html">13. Studio Visuel, Imagerie &amp; Éditeur Codex</a>).</li>
+      <li><strong>Applications</strong> : exécution interactive des simulateurs et mini-outils autonomes conçus avec Écho (voir <a href="10_planification_execution.html">10. Planifier, Programmer &amp; Applications</a>).</li>
+      <li><strong>Consoles, Transferts &amp; Bureaux distants</strong> : accès unifié aux sessions techniques et aux transferts sécurisés (voir <a href="11_terminaux_transferts_bureau.html">11. Consoles, Transferts &amp; Bureau Distant</a>).</li>
+      <li><strong>Side-Chat (Aparté)</strong> : fil parallèle temporaire pour explorer une piste sans encombrer la discussion principale (voir <a href="08_side_chat_contexte_long.html">8. Apartés (Side-Chat) &amp; Longues Sessions</a>).</li>
+    </ul>
+
+    <h2>Salons collaboratifs et dialogues privés (Whisper)</h2>
+    <p>Dans les espaces à plusieurs participants, les <strong>Canaux</strong> permettent de réfléchir collectivement dans un même fil. Pour vérifier une idée, reformuler un argument ou poser une question sensible sans exposer votre brouillon au groupe, chaque participant dispose d'un tiroir de <strong>dialogue privé (Whisper)</strong> avec son propre relais d'Écho.</p>
+
+    <figure class="doc-figure">
+      <img src="images/v6_canaux_whisper.png" alt="Salon collaboratif avec les participants affichés en haut et un tiroir de dialogue privé invisible aux autres membres" class="doc-screenshot">
+      <figcaption class="doc-caption">Salon collaboratif et tiroir Whisper : la mention « Invisible aux autres membres » rappelle le cloisonnement strict de l'échange privé. Le bouton « Réponds pour moi » permet de préparer une proposition de message avant envoi dans le canal commun.</figcaption>
+    </figure>
+
+    <div class="didactic-box">
+      <strong>Un accompagnement discret en réunion :</strong> le tiroir Whisper vous permet de tester un contre-argument, d'obtenir un rappel factuel ou de rédiger une synthèse claire avant de décider vous-même ce qui sera partagé dans le canal visible par tous.
+    </div>
+
+    <h2>Menu d'accès rapide (bouton <code>+</code>)</h2>
+    <p>La barre d'onglets intègre un bouton <strong>+</strong> qui rassemble l'ensemble des accès directs de votre environnement. Depuis ce menu unique, vous ouvrez instantanément une console locale, une connexion SSH, une session PTY, un bureau distant ou l'un des volets de travail quotidiens.</p>
+
+    <figure class="doc-figure">
+      <img src="images/v6_menu_terminal_sftp.png" alt="Menu déroulant ouvert depuis le bouton plus de la barre d'onglets présentant les accès aux consoles, bureaux distants, sous-agents, Codex, navigateur, applications et Side-Chat" class="doc-screenshot">
+      <figcaption class="doc-caption">Menu rapide de la barre d'onglets : les accès aux environnements distants et locaux côtoient les outils de réflexion et de création (Sous-Agents &amp; Outils, Codex &amp; Fichiers, Navigateur Web, Applications et Side-Chat).</figcaption>
+    </figure>
+
+    <div class="note-box">
+      <strong>Aller plus loin :</strong> pour apprendre à configurer vos connexions distantes et vos transferts sécurisés, consultez <a href="11_terminaux_transferts_bureau.html">11. Consoles, Transferts &amp; Bureau Distant</a>. Pour maîtriser la gestion de fichiers et les révisions assistées, reportez-vous à <a href="13_studio_visuel_codex.html">13. Studio Visuel, Imagerie &amp; Éditeur Codex</a>.
+    </div>
+
+    <nav class="page-nav" aria-label="Navigation entre pages">
+      <a href="05_parcours_guide.html" class="page-nav-prev">← 5. Parcours Guidé en Situation Réelle</a>
+      <a href="07_cognition_paliers.html" class="page-nav-next">7. Modes de Pensée, Panthéon &amp; Véracité →</a>
+    </nav>
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+  <script src="nav.js"></script>
+</body>
+</html>

@@ -926,12 +926,16 @@ class TestE2EMcpAndN8nFunctional(unittest.IsolatedAsyncioTestCase):
 
         real_path_cls = Path
 
+        tmpdir_posix = str(self.tmpdir).replace("\\", "/").rstrip("/")
+
         def _safe_n8n_path(raw: Any, *parts: Any) -> Path:
             s = str(raw).replace("\\", "/")
             if s == "/home/node/.n8n-files" or s.startswith("/home/node/.n8n-files/"):
                 rel = s[len("/home/node/.n8n-files"):].lstrip("/")
                 base = n8n_files_root / rel if rel else n8n_files_root
                 return base.joinpath(*parts) if parts else base
+            if s == tmpdir_posix or s.startswith(f"{tmpdir_posix}/"):
+                return real_path_cls(raw, *parts)
             if s == "/tmp" or s.startswith("/tmp/"):
                 rel = s[len("/tmp"):].lstrip("/")
                 base = n8n_tmp_root / rel if rel else n8n_tmp_root

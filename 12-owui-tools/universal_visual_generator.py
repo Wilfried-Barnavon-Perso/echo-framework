@@ -3,16 +3,16 @@
 """
 title: ECHO Visual Engine
 author: Wilfried BARNAVON
-version: 6.63.3.1
+version: 6.69.6.1
 description: Composant système interne : ECHO Visual Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.63.3.1: Prise en charge des instances dérivées multi-instances lors de la résolution du moteur visuel.
 # 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
 # 6.52.5.1: Preflight unifie resolve_binding(MODEL_HEPHAESTUS) avec arret immediat model_not_configured sur EngineRoleUnavailableError.
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
-# 6.51.0.1: Conversion PNG mémoire via _ensure_png dans _load_reference_images pour les formats raster hors IMAGE_GEN_INPUT_MIMES (refus explicite si non convertible).
 
 import asyncio
 import io
@@ -219,7 +219,7 @@ class Tools:
           status={"status": "error", "error_code": "headless_forbidden"},
       )
 
-    await events.status(echo_i18n.t("echo.tool.visual.orchestrating", lang, engine=moteur or "Auto"))
+    await events.running(echo_i18n.t("echo.tool.visual.orchestrating", lang, engine=moteur or "Auto"))
 
     moteurs_json = ["echarts", "science"]
     all_engines = ["html", "bio", "svg", "chem", "science", "echarts", "markmap", "mermaid"]
@@ -262,7 +262,7 @@ class Tools:
             )
         system_prompt = SYS_VISUAL_GENERATE.format(directive_moteur=directive_moteur)
 
-        await events.status(
+        await events.running(
             echo_i18n.t(
                 "echo.tool.visual.generating_try",
                 lang,
@@ -337,7 +337,7 @@ class Tools:
           try:
             orjson.loads(payload)
           except Exception as e:
-            await events.status(echo_i18n.t("echo.tool.visual.syntax_feedback", lang, engine=final_moteur))
+            await events.running(echo_i18n.t("echo.tool.visual.syntax_feedback", lang, engine=final_moteur))
             repair_prompt = (
                 "<feedback>\n"
                 f"Le payload généré pour le moteur '{final_moteur}' a échoué à la validation.\n"
@@ -398,7 +398,7 @@ class Tools:
         )
 
         # Rendu incognito Zéro-Disque & Contrôle Qualité Multimodal (F'')
-        await events.status(
+        await events.running(
             echo_i18n.t(
                 "echo.tool.visual.quality_control",
                 lang,
@@ -495,7 +495,6 @@ class Tools:
           if candidates_history[-1]["verdict"] == "APPROVED"
           else max(candidates_history, key=lambda c: (c.get("score", 0), c.get("try_idx", 0)))
       )
-      await events.status(echo_i18n.t("echo.tool.visual.deploying_ui", lang), done=True)
 
       if best_cand["verdict"] != "APPROVED" and best_cand["score"] <= 3:
         return wrap_tool_output(
@@ -596,7 +595,7 @@ class Tools:
     user_parts: List[Dict[str, Any]] = []
     total = len(targets)
     for idx, target in enumerate(targets, 1):
-      await events.status(
+      await events.running(
           echo_i18n.t("echo.tool.visual.loading_ref_image", lang, sid=sid, idx=idx, total=total, target=target)
       )
       loaded_in = await load_image_as_base64(
@@ -606,8 +605,8 @@ class Tools:
           disallow_svg=True,
       )
       if not loaded_in.get("ok"):
-        await events.status(
-            echo_i18n.t("echo.tool.visual.loading_ref_image_failed", lang, target=target), done=True
+        await events.error(
+            echo_i18n.t("echo.tool.visual.loading_ref_image_failed", lang, target=target)
         )
         return [], [], (
             f"❌ Impossible de charger l'image de référence `{target}` ({idx}/{total}) : "
@@ -805,7 +804,7 @@ class Tools:
 
     try:
       for try_idx in range(1, GEN_IMG_MAX_TRIES + 1):
-        await events.status(
+        await events.running(
             echo_i18n.t(
                 "echo.tool.visual.generating_image",
                 lang,
@@ -901,7 +900,7 @@ class Tools:
 
         # Contrôle qualité visuel (F'') optionnel
         if review:
-          await events.status(
+          await events.running(
               echo_i18n.t(
                   "echo.tool.visual.image_quality_control",
                   lang,
@@ -1030,7 +1029,7 @@ class Tools:
           last_commit_msg = restore_msg
 
       # Indexation dans echo_resources (1 entrée unique par sub_sid dans workspace generated)
-      await events.status(echo_i18n.t("echo.tool.visual.indexing_image", lang, sid=sid, path=rel_path))
+      await events.running(echo_i18n.t("echo.tool.visual.indexing_image", lang, sid=sid, path=rel_path))
       state_mgr.save_resource(
           id=sid,
           name=rel_path,
@@ -1082,8 +1081,6 @@ class Tools:
           gallery=gallery_items if len(gallery_items) > 1 else None,
           lang=lang,
       )
-
-      await events.status(echo_i18n.t("echo.tool.visual.image_generated", lang, sid=sid, path=rel_path), done=True)
 
       urns_list = primary["codex_urn"]
       sources_line = ""
@@ -1155,7 +1152,7 @@ class Tools:
 
     except Exception as e:
       final_img_status = "error"
-      await events.status(echo_i18n.t("echo.tool.visual.image_failed", lang, sid=sid), done=True)
+      await events.error(echo_i18n.t("echo.tool.visual.image_failed", lang, sid=sid))
       return wrap_tool_output(
           text=f"❌ Erreur lors de la génération d'image (`{sid}`) : {str(e)}",
           status={"status": "error", "sub_sid": sid},
@@ -1181,15 +1178,8 @@ class Tools:
           status={"status": "error", "error_code": "headless_forbidden"},
       )
 
-    events = EchoEvents(__event_emitter__)
     user_id = (__user__ or {}).get("id", "system")
     chat_id = (__metadata__ or {}).get("chat_id")
-    lang = echo_i18n.resolve_backend_lang(
-      user_id=user_id if user_id != "system" else None,
-      meta_vars=(__metadata__ or {}).get("variables")
-      if isinstance(__metadata__, dict)
-      else None,
-    )
     if not chat_id:
       return wrap_tool_output(
           text="❌ Contexte de session (`chat_id`) manquant.",
@@ -1214,7 +1204,6 @@ class Tools:
       )
 
     purged_meta = await close_subagent_session(state_mgr, user_id, chat_id, clean_sid)
-    await events.status(echo_i18n.t("echo.tool.visual.image_session_archived", lang, sid=clean_sid), done=True)
     return wrap_tool_output(
         text=f"🗄️ Session d'imagerie `{clean_sid}` close et archivée en lecture seule (rétention 24h).",
         status={

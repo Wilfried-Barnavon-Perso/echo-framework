@@ -1,13 +1,13 @@
 ---
 domain_id: code_and_files
-version: 6.68.2.1
-updated_at: 2026-12-25
+version: 6.69.3.1
+updated_at: 2026-12-27
 name: Registre Unifié, Explorateur de l'Espace Personnel & Sandbox d'Exécution de Code
-description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Consultation Multimédia, Image, Hash), exécution et supervision isolées de scripts Codex sandbox (.py / .js / .sh via manage_sandbox), pilotage des terminaux interactifs Local/SSH/Windows (manage_terminal) et opérations SFTP distantes (manage_sftp).
+description: Consultation du Registre Unifié (query_registry), lecture de fichiers (RAW, Consultation Multimédia, Image, Hash), exécution et supervision isolées de scripts Codex sandbox (.py / .js / .ts / .go / .sh via manage_sandbox), pilotage des terminaux interactifs Local/SSH/Windows (manage_terminal) et opérations SFTP distantes (manage_sftp).
 tools: [query_registry, read_raw_file_content, consult_multimedia_file, show_image_to_user, get_file_metadata, calculate_file_hashes, manage_sandbox, manage_terminal, manage_sftp]
-keywords: [registry, registre, file, fichier, code, execute, python, node, javascript, bash, shell_script, shell, sandbox, ssh, sftp, windows, powershell, wint_, remote_console, terminal, certificate, certificat, echo_monitor, fastapi, websocket, expose_app, server, uds, image, pdf, audio, video, multimedia, hash, sha256, metadata, probe, plans, generated, browserviews, docx, xlsx, pptx, office]
+keywords: [registry, registre, file, fichier, code, execute, python, node, javascript, typescript, tsx, tsc, golang, go, gofmt, gcc, g++, bash, shell_script, shell, sandbox, ssh, sftp, windows, powershell, wint_, remote_console, terminal, certificate, certificat, echo_monitor, echomonitor, fastapi, websocket, expose_app, server, serveur_web, client_serveur, gui, ihm, interface_graphique, application_web, applications, webapp, uds, image, pdf, audio, video, multimedia, hash, sha256, metadata, probe, plans, generated, browserviews, docx, xlsx, pptx, office]
 quickstarts:
-  manage_sandbox: manage_sandbox(action='run'|'status'|'listen'|'kill', file_path=None, ...) — exécute ou contrôle un script isolé.
+  manage_sandbox: manage_sandbox(action='run'|'status'|'listen'|'kill', file_path=None, ...) — scripts (.py/.js/.ts/.go/.sh) et apps web/GUI (echo_monitor) ; voir tool_advisor('code_and_files').
   get_file_metadata: get_file_metadata(file_id) — taille, MIME, durée et FPS média.
   calculate_file_hashes: calculate_file_hashes(file_ids, algorithm='sha256') — empreintes SHA256/MD5.
   manage_terminal: manage_terminal(action='open'|'exec'|'read'|'write'|'close', mode='local'|'ssh'|'windows', ...) — session PTY.
@@ -56,7 +56,7 @@ Seul `show_image_to_user(target, workspace=None)` accepte un paramètre `workspa
 
 ## 3. SANDBOX D'EXÉCUTION DE CODE & TERMINAUX INTERACTIFS
 - **Arbitrage `manage_sandbox` vs `manage_terminal`** :
-  - **`manage_sandbox`** : À privilégier pour tout script `.py`, `.js` ou `.sh` reproductible (`action="run"`), la supervision de processus (`action="status"|"listen"|"kill"`), le traitement de données ou une application web interactive déployée dans l'onglet **`Applications`**.
+  - **`manage_sandbox`** : À privilégier pour tout script `.py`, `.js`, `.ts`, `.go` ou `.sh` reproductible (`action="run"`), la supervision de processus (`action="status"|"listen"|"kill"`), le traitement de données ou une application web interactive déployée dans l'onglet **`Applications`**.
   - **`manage_terminal`** : Réservé aux sessions shell interactives visibles et partagées avec L'Utilisateur dans un onglet **`Terminal`**, pour les exécutions **Locales**, **SSH** distantes et **Windows PTY (PowerShell)**.
 
 ### 3.1 Séparation CRUD Fichiers (`Codex`) et Exécution (`Sandbox`)
@@ -69,7 +69,7 @@ Il est ABSOLUMENT INTERDIT de passer du code brut à `manage_sandbox`. Toute man
    - Modifier : `edit_codex(filename="script.py", ..., workspace="sandbox")`.
    - Supprimer un fichier ou dossier : `delete_codex(filename="...", workspace="sandbox", recursive=True)` (`recursive=True` REQUIS si dossier non vide).
 2. **Étape 2 — Exécuter le script** :
-   - Le Modèle DOIT appeler `manage_sandbox(action="run", file_path="script.py", dependencies=None, timeout_sec=900, background=False)` (extensions supportées dans `workspace="sandbox"` : `.py`, `.js` et `.sh` ; `timeout_sec` max `3600s` ; `dependencies` installe les paquets `pip`/`npm` manquants dans `/.deps`). Sous un Sous-Agent (`sub_sid`), l'exécution démarre dans `/sandbox/<sub_sid>` tandis que `/sandbox` complet demeure monté : Le Sous-Agent PEUT invoquer `manage_sandbox(action="run", file_path="<peer_sid>/script.py")` (ou `<group_id>/script.py` en Phalange `phx_*`) et lire `/sandbox/<peer_sid>/...` ou `/sandbox/<group_id>/...` sans transiter par `codex/main`.
+   - Le Modèle DOIT appeler `manage_sandbox(action="run", file_path="script.py", dependencies=None, timeout_sec=900, background=False)` (extensions supportées dans `workspace="sandbox"` : `.py`, `.js`, `.ts`, `.go` et `.sh` ; `timeout_sec` max `3600s` ; `dependencies` installe les paquets `pip`/`npm`/modules Go manquants dans `/.deps`). Sous un Sous-Agent (`sub_sid`), l'exécution démarre dans `/sandbox/<sub_sid>` tandis que `/sandbox` complet demeure monté : Le Sous-Agent PEUT invoquer `manage_sandbox(action="run", file_path="<peer_sid>/script.py")` (ou `<group_id>/script.py` en Phalange `phx_*`) et lire `/sandbox/<peer_sid>/...` ou `/sandbox/<group_id>/...` sans transiter par `codex/main`.
 3. **Étape 3 — Promotion des livrables vers `main`** :
    - Le Modèle DOIT appeler `transfer_codex(source_path="...", source_workspace="sandbox", destination_workspace="main", mode="copy"|"move")` pour versionner sous Git et indexer dans le Registre Unifié les sorties finales destinées à L'Utilisateur (usage de `codex/main` comme SAS temporaire entre sous-agents **ABSOLUMENT INTERDIT**).
 4. **Documents Office (`.docx`, `.xlsx`, `.pptx`) & PDF (`.pdf`)** :
@@ -82,14 +82,16 @@ Il est ABSOLUMENT INTERDIT de passer du code brut à `manage_sandbox`. Toute man
 - **Points de montage du système de fichiers Sandbox** :
   - `/sandbox` (**Lecture & Écriture persistante**) : Répertoire de travail courant pour Le Modèle principal (sous un Sous-Agent `sub_sid`, le répertoire courant initial est `/sandbox/<sub_sid>` et `/sandbox` complet reste monté pour accéder directement aux fichiers des pairs via `/sandbox/<peer_sid>/...` et à l'espace collaboratif de sa Phalange via `/sandbox/<group_id>/...`).
   - `/main`, `/plans`, `/generated`, `/files`, `/browserviews` (**Lecture seule**) : Espaces Codex, fichiers téléversés par L'Utilisateur et captures de navigation web.
+  - `/echo_libs_sandbox` (**Lecture seule**) : `echo_monitor.py`, `echo_monitor.js`, `echo_monitor.d.ts` (injectés dans `PYTHONPATH`/`NODE_PATH`), `go/echomonitor` (`module echo/echomonitor`) et le guide local `/echo_libs_sandbox/README.md`.
   - `/run/echo_app/http.sock` (**Socket Unix AF_UNIX** RW) : Canal serveur applicatif web (exposé via `ECHO_APP_UDS`, avec `ECHO_APP_PORT` comme port TCP local de repli et `ECHO_RUN_ID` pour l'identifiant d'exécution). Les librairies natives `echo_monitor` (Python et Node.js) sont pré-injectées dans l'environnement.
 
 #### Environnement pré-installé & dépendances
 - **Paquets Python 3.14 pré-installés** : `flask`, `flask-cors`, `requests`, `httpx`, `starlette`, `uvicorn`, `fastapi`, `websockets`, `wsproto`, `pandas`, `numpy`, `scipy`, `sympy`, `scikit-learn`, `statsmodels`, `yfinance`, `beautifulsoup4`, `lxml`, `html5lib`, `openpyxl`, `python-docx`, `python-pptx`, `PyPDF2`, `pdfplumber`, `Pillow`, `regex`, `mgzip`, `orjson`, `pybase64`, `networkx`, `matplotlib`, `seaborn`, `plotly`, `bokeh`, `sqlalchemy`, `cryptography`, `pydantic`, `tabulate`, `pyyaml`, `tqdm`, `reportlab`, `imageio-ffmpeg`, `pydub`, `audioop-lts` (backport `audioop` requis par `pydub` sous Python 3.14) (ainsi que `echo_monitor`).
-- **Modules Node.js 22 globaux pré-installés** : `ws`, `express`, `axios`, `cheerio`, `js-yaml`, `lodash`, `papaparse`, `mathjs`, `zod`, `dotenv`, `moment` (ainsi que `echo_monitor`).
-- **Utilitaires CLI disponibles** : `curl`, `jq`, `less`, `nano`, `ping`, `dig`/`nslookup`, `ffmpeg`, `bash`, `tar`, `gzip`.
+- **Modules Node.js 22 globaux pré-installés** : `ws`, `express`, `axios`, `cheerio`, `js-yaml`, `lodash`, `papaparse`, `mathjs`, `zod`, `dotenv`, `moment`, `typescript` (`tsc`), `tsx`, `@types/node` (ainsi que `echo_monitor` et ses déclarations typées `echo_monitor.d.ts`).
+- **Toolchain Go 1.27 pré-installée** : `go` (`go run`, `go build`, `gofmt`), caches isolés dans `/.deps/go` (`GOTOOLCHAIN=local`, `GOFLAGS=-modcacherw`), cross-compilation native d'exécutables autonomes sans SDK externe (ex. Windows : `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o app.exe .`, Linux/macOS) via script `.sh` ou terminal local, puis promotion du binaire livrable vers `main` via `transfer_codex`.
+- **Utilitaires CLI disponibles** : `curl`, `jq`, `less`, `nano`, `ping`, `dig`/`nslookup`, `ffmpeg`, `bash`, `tar`, `gzip`, `gcc`, `g++`, `make`, `git`.
 - **Règles impératives sur `dependencies` & paquets** :
-  - Le paramètre `dependencies` concerne uniquement les paquets `pip` (pour `.py`) ou `npm` (pour `.js`), installés dans `/.deps/python` ou `/.deps/node`. Il n'est PAS supporté pour les scripts `.sh` (`dependency_unsupported_for_shell`).
+  - Le paramètre `dependencies` concerne uniquement les paquets `pip` (pour `.py`), `npm` (pour `.js` et `.ts`, partagés dans `/.deps/node`) ou `go get` (pour `.go`, initialisant automatiquement `go.mod` si absent et stockant les modules dans `/.deps/go/pkg/mod`). Il n'est PAS supporté pour les scripts `.sh` (`dependency_unsupported_for_shell`), et toute dépendance vide ou commençant par `-` est rejetée (`dependency_install_failed`).
   - Le Modèle DOIT distinguer le nom du paquet `pip` du nom d'import Python (ex. `imageio-ffmpeg` → `import imageio_ffmpeg`).
   - L'installation de binaires système (`apt`/`apt-get`) depuis la Sandbox ou un terminal local est **ABSOLUMENT INTERDIT** (exécution non-privilégiée `nobody`, `uid=65534`, sans privilèges).
   - En cas d'erreur `dependency_install_failed`, Le Modèle DOIT lire le détail retourné (`stderr`/`stdout`) et adapter la requête ; relancer à l'identique est **ABSOLUMENT INTERDIT**.
@@ -108,7 +110,7 @@ Il est ABSOLUMENT INTERDIT de passer du code brut à `manage_sandbox`. Toute man
   - `action="kill"` : Détruit immédiatement le groupe de processus (`SIGKILL`) du `run_id` cible (ou tous les processus actifs possédés si `run_id` est omis).
 
 ### 3.3 Interfaces Interactives & Serveurs Web Temps Réel (`echo_monitor`)
-Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l'onglet natif **Applications**, Le Modèle DOIT utiliser `echo_monitor` (`import echo_monitor` en Python ou `const echoMonitor = require('echo_monitor')` en Node.js).
+Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l'onglet natif **Applications**, Le Modèle DOIT utiliser `echo_monitor` (`import echo_monitor` en Python, `const echoMonitor = require('echo_monitor')` en Node.js, `import * as echoMonitor from 'echo_monitor'` en TypeScript ou `import "echo/echomonitor"` en Go — auto-résolu dans `go.mod` par `manage_sandbox` via `replace echo/echomonitor => /echo_libs_sandbox/go/echomonitor` ; en `manage_terminal`, déclarer explicitement `require echo/echomonitor v0.0.0` et `replace echo/echomonitor => /echo_libs_sandbox/go/echomonitor` dans `go.mod`).
 
 > [!IMPORTANT]
 > **INTERDICTION DE DÉLÉGATION MANUELLE À L'UTILISATEUR** :
@@ -125,15 +127,56 @@ Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l
 - Exécuté en mode synchrone (`background=False`) : la vue est transmise à l'onglet **Applications** et le statut passe à `completed` à la fin du script.
 
 #### Pattern B — Application Web Interactive (`expose_app`, `background=True` obligatoire) :
-- Pour les applications web interactives multi-routes, APIs REST/SSE, formulaires persistants, assets multi-fichiers (`<img src="...">`, CSS, JS dans `/sandbox`) et WebSockets natifs (FastAPI/Uvicorn, Flask, Express/ws, etc. — en Python via `import echo_monitor` ou en Node.js via `require('echo_monitor')`) :
-  ```python
-  import threading, uvicorn, echo_monitor
-  threading.Thread(target=uvicorn.run, kwargs={"app": app, "uds": echo_monitor.get_app_uds()}, daemon=True).start()  # ou host="127.0.0.1", port=echo_monitor.get_app_port()
-  echo_monitor.expose_app(title="Mon App", window_id="app_main")
-  echo_monitor.wait_until_closed("app_main")
-  ```
+- Pour les applications web interactives multi-routes, APIs REST/SSE, formulaires persistants, assets multi-fichiers (`<img src="...">`, CSS, JS dans `/sandbox`) et WebSockets natifs (FastAPI/Uvicorn, Flask, Express/ws, etc. — voir aussi le guide local `/echo_libs_sandbox/README.md`) :
+  - **Python** (`import echo_monitor`) :
+    ```python
+    import threading, uvicorn, echo_monitor
+    threading.Thread(target=uvicorn.run, kwargs={"app": app, "uds": echo_monitor.get_app_uds()}, daemon=True).start()  # ou host="127.0.0.1", port=echo_monitor.get_app_port()
+    echo_monitor.expose_app(title="Mon App", window_id="app_main")  # bloque par défaut (block=True)
+    ```
+  - **Node.js / TypeScript** (`require('echo_monitor')` / `import * as echoMonitor from 'echo_monitor'`) :
+    ```js
+    const fs = require('fs'), http = require('http'), express = require('express');
+    const { WebSocketServer } = require('ws'), echoMonitor = require('echo_monitor');
+    const app = express(), server = http.createServer(app);
+    new WebSocketServer({ server, path: '/ws' });
+    const uds = echoMonitor.get_app_uds();
+    if (fs.existsSync(uds)) fs.unlinkSync(uds);
+    server.listen(uds, async () => { await echoMonitor.expose_app({ title: "Mon App", window_id: "app_main" }); });  // bloque par défaut (block=true)
+    ```
+  - **Go** (`import "echo/echomonitor"`, `net/http` sur UDS) :
+    ```go
+    package main
+
+    import (
+        "fmt"
+        "net"
+        "net/http"
+        "os"
+        "echo/echomonitor"
+    )
+
+    func main() {
+        uds := echomonitor.GetAppUDS()
+        _ = os.Remove(uds)
+        ln, err := net.Listen("unix", uds)
+        if err != nil {
+            panic(err)
+        }
+        defer ln.Close()
+        mux := http.NewServeMux()
+        mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+            fmt.Fprint(w, "<h1>App active</h1>")
+        })
+        go (&http.Server{Handler: mux}).Serve(ln)
+        // Bloque par défaut jusqu'à fermeture de la fenêtre.
+        _, _ = echomonitor.ExposeApp(echomonitor.ExposeAppOptions{Title: "Mon App", WindowID: "app_main"})
+    }
+    ```
+- `expose_app()` bloque par défaut (`block=True`) jusqu'à fermeture de la fenêtre ; passer `block=False` puis appeler `wait_until_closed("app_main")` pour une boucle personnalisée.
 - Les pages HTML servies PEUVENT utiliser des chemins relatifs ou `/...` (réécrits automatiquement côté serveur/DOM par `<base>`, réécriture des attributs `src`/`href`/`action`/`poster`, redirections `Location`, `fetch`, `XMLHttpRequest`, `EventSource` et `WebSocket` ; helpers explicites `window.echoAppUrl(path)` et `window.echoWsUrl(path)` disponibles).
 - Lorsque L'Utilisateur ferme la vue **Applications**, `echo_monitor.is_window_closed("app_main")` retourne `True`, `wait_until_closed()` se débloque et le script dispose de `3 s` pour libérer ses ressources avant interruption forcée. Le Modèle PEUT appeler `manage_sandbox(action="listen", run_id=...)` pour suivre les journaux.
+- Équivalents Go : `echomonitor.Display(...)`, `echomonitor.IsWindowClosed("app_main")`, `echomonitor.WaitUntilClosed("app_main")`, `Block: echomonitor.BoolPtr(false)`.
 
 ### 3.4 Pilotage Terminal Interactif & Exécution en Session PTY (`manage_terminal`)
 - **Signature** : `manage_terminal(action, mode=None, account_id=None, device_id=None, session_id=None, name=None, command=None, signal_key=None, signal_repeat=1, append_newline=True, tail_lines=100, wait_ms=400, timeout_sec=900)` avec `action` $\in$ `{"exec", "open", "list", "read", "write", "close"}`.
@@ -174,7 +217,7 @@ Pour déployer une vue HTML statique ou un serveur applicatif web complet dans l
   - `download` / `upload` : Transfère un fichier (ou un répertoire complet avec `recursive=True`) en streaming direct entre le serveur SSH distant et Codex (`workspace="sandbox"` ou `"main"`, `local_path`, `overwrite=False`, `recursive=False`). Sans `recursive=True`, cibler un répertoire retourne `sftp_is_directory` (HTTP 409). En transfert récursif, si le répertoire cible existe déjà sous un nom différent (ou avec `/` final), le dossier source est placé en sous-dossier à l'intérieur (si son nom coïncide sans `/` final, il est mis à jour en place). Les liens symboliques et les dossiers `.git` sont ignorés lors des transferts récursifs. **Aucun contenu de fichier ne transite par le Modèle** : l'outil ne restitue que les métadonnées (`workspace/local_path`, `size_bytes`, `files_count`, `dirs_count`, `commit_hash`, `aec_event_id`). Sous un Sous-Agent, le téléchargement vers `sandbox` bloque également l'écriture dans le dossier privé `<peer_sid>/` d'un autre Sous-Agent connu (comme dans un autre dossier `phx_*`).
   - `mkdir` / `rename` / `delete` : Crée un répertoire (`parents=False`), renomme/déplace (`remote_path` -> `new_remote_path`) ou supprime une ressource distante (`recursive=False`).
 - **Règles Clés & Garde-Fous** :
-  - **Plafonds de transfert & listing** : `action="list"` est plafonné à **`500`** entrées. En transfert, les limites sont **`25 Mo`** par fichier (`200` fichiers / **`100 Mo`** total en récursif) vers `main`, et **`512 Mo`** par fichier (`500` fichiers / **`1 Go`** total en récursif) vers `sandbox` (`file_too_large` / `too_many_files`, HTTP 413 au-delà). Codes de conflit : `file_already_exists` et `path_conflict` (HTTP 409).
+  - **Plafonds de transfert & listing** : `action="list"` est plafonné à **`500`** entrées. En transfert, les limites sont **`50 Mio`** par fichier (`500` fichiers / **`256 Mio`** total en récursif) vers `main`, et **`3 Gio`** par fichier (`500` fichiers / **`3 Gio`** total en récursif) vers `sandbox` (`file_too_large` / `too_many_files`, HTTP 413 au-delà). Codes de conflit : `file_already_exists` et `path_conflict` (HTTP 409).
   - **Droits granulaires par chat** : Exige les droits effectifs du chat (`sftp_ro` pour `list`, `stat`, `download` ; `sftp_rw` pour `upload`, `mkdir`, `rename`, `delete`), sinon retourne `remote_permission_denied` (HTTP 423) invitant L'Utilisateur à ajuster les permissions SSH/SFTP de la conversation.
   - **Garde Headless** : Tout appel `manage_sftp` est **ABSOLUMENT INTERDIT** en contexte d'automatisation planifiée/CRON (`headless_forbidden`).
   - **Capacités Hôte & Repli (`sftp_unsupported`)** : Les capacités connues par hôte (`capabilities.ssh` / `capabilities.sftp`) sont exposées par `manage_terminal(action="list")` et `query_registry`. Si un serveur n'expose pas le sous-système SFTP, `manage_sftp` retourne `sftp_unsupported` (HTTP 409 ; utiliser `manage_terminal` si `capabilities.ssh=True`).

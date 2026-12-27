@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1
 # Copyright (c) 2025-2026 Wilfried BARNAVON
 # SPDX-License-Identifier: Apache-2.0
+FROM golang:1.27 AS go-toolchain
+
 FROM python:3.14
 
 WORKDIR /app
@@ -11,11 +13,16 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y curl bubblewrap jq less nano iputils-ping dnsutils ffmpeg && \
     curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && \
     apt-get install -y nodejs && \
-    npm install -g ws express axios cheerio js-yaml lodash papaparse mathjs zod dotenv moment && \
+    npm install -g ws express axios cheerio js-yaml lodash papaparse mathjs zod dotenv moment typescript tsx esbuild @types/node && \
     rm -rf /var/lib/apt/lists/*
 
 # Configurer le NODE_PATH global
 ENV NODE_PATH=/usr/lib/node_modules
+
+# Toolchain Go 1.27 officielle (multi-arch amd64/arm64, cross-compilation native)
+COPY --from=go-toolchain /usr/local/go /usr/local/go
+ENV PATH="/usr/local/go/bin:${PATH}"
+ENV GOTOOLCHAIN=local
 
 # Installation des packages Python
 COPY requirements.txt .
@@ -29,8 +36,8 @@ ENV TZ=UTC
 ENV PYTHONUNBUFFERED=1
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="6.61.0.1"
-LABEL description="ECHO Python Worker (Data Science & Logic)"
+LABEL version="6.69.4.1"
+LABEL description="ECHO Coding Worker (Python, Node.js/TypeScript, Go & Bash)"
 
 EXPOSE 5000
 

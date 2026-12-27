@@ -5,10 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import io
 import sys
+import types
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -20,15 +19,21 @@ if str(LIBS_DIR) not in sys.path:
 from _test_isolation import ModuleIsolationGuard  # noqa: E402
 import echo_browser_lib  # noqa: E402
 import echo_desktop_lib  # noqa: E402
-import echo_gemini_client  # noqa: E402
+import echo_subagent_hub  # noqa: E402
 from echo_constants import (  # noqa: E402
     DESKTOP_PRUNE_KEEP_TAIL_MESSAGES,
     ECHO_SUBAGENT_PRUNE_KEEP_TAIL_MESSAGES,
     MODEL_ATHENA,
 )
 from echo_core import prune_inline_media_history, smart_truncate_history  # noqa: E402
-from echo_gemini_client import EchoGeminiClient, FatalAPIError  # noqa: E402
+from echo_http import FatalAPIError  # noqa: E402
 from echo_subagent_hub import EchoAgentRunner, _append_or_merge_user_turn  # noqa: E402
+from engines import EchoEngineRouter  # noqa: E402
+from engines._gemini_shared import GeminiPromptBlockedError  # noqa: E402
+from engines.gemini_aistudio import driver as aistudio_driver  # noqa: E402
+from engines.gemini_aistudio.driver import GeminiAiStudioEngine  # noqa: E402
+from engines.gemini_codeassist import driver as ca_driver  # noqa: E402
+from engines.gemini_codeassist.driver import GeminiCodeAssistEngine  # noqa: E402
 
 _ISOLATION_GUARD = ModuleIsolationGuard()
 
@@ -332,15 +337,15 @@ class TestRunSlicePreLLMPruning(unittest.TestCase):
 
         captured_contents = []
 
-        async def _fake_call_cascade(**kwargs):
-            captured_contents.append(copy.deepcopy(kwargs["payload"]["contents"]))
+        async def _fake_call_cascade(user_id, start_model_key, payload, **kwargs):
+            captured_contents.append(copy.deepcopy(payload["contents"]))
             return (
                 {"candidates": [{"content": {"parts": [{"text": "Synthèse finale."}]}}]},
                 MODEL_ATHENA,
-                None,
+                "gemini-codeassist",
             )
 
-        with mock.patch.object(EchoGeminiClient, "call_cascade", side_effect=_fake_call_cascade):
+        with mock.patch.object(EchoEngineRouter, "call_cascade", side_effect=_fake_call_cascade):
             res = asyncio.run(
                 EchoAgentRunner.run_slice(
                     sid="sid_prune",
@@ -378,39 +383,89 @@ class TestRunSlicePreLLMPruning(unittest.TestCase):
 
 class TestCallCascadeFatalAPIError(unittest.TestCase):
     def test_call_cascade_aborts_immediately_on_fatal_api_error(self):
-        fake_state = _FakeState()
-        with (
-            mock.patch.object(echo_gemini_client, "EchoStateManager", return_value=fake_state),
-            mock.patch.object(echo_gemini_client, "clamp_model", return_value=MODEL_ATHENA),
-            mock.patch.object(
-                EchoGeminiClient,
-                "call",
-                new=mock.AsyncMock(side_effect=FatalAPIError("Erreur 400 (Bad Request) - Test")),
-            ) as mocked_call,
-        ):
+        fake_engine = types.SimpleNamespace(
+            spec=types.SimpleNamespace(engine_id="gemini-codeassist"),
+            call=mock.AsyncMock(side_effect=FatalAPIError("Erreur 400 (Bad Request) - Test")),
+        )
+
+        def _fake_prepare(user_id, cand_key, call_kw):
+            return fake_engine, types.SimpleNamespace(id=cand_key), None, {}
+
+        with mock.patch.object(EchoEngineRouter, "_prepare_dispatch", side_effect=_fake_prepare):
             with self.assertRaises(FatalAPIError):
                 asyncio.run(
-                    EchoGeminiClient.call_cascade(
-                        target_model_key=MODEL_ATHENA,
-                        payload={"contents": [{"role": "user", "parts": [{"text": "ping"}]}]},
-                        user_id="user_1",
+                    EchoEngineRouter().call_cascade(
+                        "user_1",
+                        MODEL_ATHENA,
+                        {"contents": [{"role": "user", "parts": [{"text": "ping"}]}]},
                         lang="fr",
                     )
                 )
-            self.assertEqual(mocked_call.await_count, 1)
+            self.assertEqual(fake_engine.call.await_count, 1)
 
-    def test_call_and_stream_log_http_400_details(self):
-        class _FakeStateMgr:
-            def get_agy_endpoint(self):
-                return 0, "https://example.invalid"
+    def test_call_cascade_cascades_on_prompt_blocked_error(self):
+        calls = []
 
-        fake_resp = mock.MagicMock()
-        fake_resp.status_code = 400
-        fake_resp.headers = {}
-        fake_resp.text = '{"error":"invalid_argument_call"}'
+        async def _fake_call(model_id, payload, user_id, **kwargs):
+            calls.append(model_id)
+            if len(calls) == 1:
+                raise GeminiPromptBlockedError("SAFETY", "Prompt bloqué", "raw safety")
+            return {"candidates": [{"content": {"parts": [{"text": "fallback ok"}]}}]}
 
-        fake_client = mock.MagicMock()
-        fake_client.post = mock.AsyncMock(return_value=fake_resp)
+        fake_engine = types.SimpleNamespace(
+            spec=types.SimpleNamespace(engine_id="gemini-codeassist"),
+            call=mock.AsyncMock(side_effect=_fake_call),
+        )
+
+        def _fake_prepare(user_id, cand_key, call_kw):
+            return fake_engine, types.SimpleNamespace(id=cand_key), None, {}
+
+        with mock.patch.object(EchoEngineRouter, "_prepare_dispatch", side_effect=_fake_prepare):
+            res, model_used, eng_id = asyncio.run(
+                EchoEngineRouter().call_cascade(
+                    "user_1",
+                    MODEL_ATHENA,
+                    {"contents": [{"role": "user", "parts": [{"text": "ping"}]}]},
+                    lang="fr",
+                )
+            )
+        self.assertEqual(res["candidates"][0]["content"]["parts"][0]["text"], "fallback ok")
+        self.assertNotEqual(model_used, MODEL_ATHENA)
+        self.assertEqual(eng_id, "gemini-codeassist")
+        self.assertEqual(len(calls), 2)
+
+    def test_dispatch_subagent_cascade_propagates_gemini_prompt_blocked_error(self):
+        fake_engine = types.SimpleNamespace(
+            spec=types.SimpleNamespace(engine_id="gemini-codeassist"),
+            call=mock.AsyncMock(
+                side_effect=GeminiPromptBlockedError("SAFETY", "Prompt bloqué", "raw safety")
+            ),
+        )
+
+        def _fake_prepare(user_id, cand_key, call_kw):
+            return fake_engine, types.SimpleNamespace(id=cand_key), None, {}
+
+        with mock.patch.object(EchoEngineRouter, "_prepare_dispatch", side_effect=_fake_prepare):
+            with self.assertRaises(GeminiPromptBlockedError) as ctx:
+                asyncio.run(
+                    echo_subagent_hub._dispatch_subagent_cascade(
+                        "user_1",
+                        "chat_1",
+                        MODEL_ATHENA,
+                        {"contents": [{"role": "user", "parts": [{"text": "ping"}]}]},
+                        lang="fr",
+                    )
+                )
+        self.assertEqual(ctx.exception.block_reason, "SAFETY")
+        self.assertEqual(ctx.exception.summary, "Prompt bloqué")
+        self.assertEqual(ctx.exception.raw_message, "raw safety")
+        self.assertGreaterEqual(fake_engine.call.await_count, 2)
+
+    def test_drivers_raise_fatal_api_error_on_http_400(self):
+        fake_call_resp = mock.MagicMock()
+        fake_call_resp.status_code = 400
+        fake_call_resp.headers = {}
+        fake_call_resp.text = '{"error":"invalid_argument_call"}'
 
         fake_stream_resp = mock.MagicMock()
         fake_stream_resp.status_code = 400
@@ -424,53 +479,66 @@ class TestCallCascadeFatalAPIError(unittest.TestCase):
             async def __aexit__(self, exc_type, exc, tb):
                 return False
 
-        fake_client.stream = mock.MagicMock(return_value=_FakeStreamCtx())
+        fake_client = mock.MagicMock()
 
-        req_ctx = {"url": "https://example.invalid/v1:generateContent", "payload": {}, "headers": {}}
-        providers = [{"type": "api_key"}]
-
-        buf_call = io.StringIO()
+        # GeminiCodeAssistEngine call() & stream()
+        ca_eng = GeminiCodeAssistEngine()
+        ca_db = mock.MagicMock()
+        ca_db.pick_unlocked_endpoint_url.return_value = 0
         with (
-            mock.patch.object(echo_gemini_client, "EchoStateManager", return_value=_FakeStateMgr()),
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_prepare_request_context", new=mock.AsyncMock(return_value=req_ctx)),
-            redirect_stdout(buf_call),
+            mock.patch.object(ca_eng, "_resolve_db", return_value=ca_db),
+            mock.patch.object(ca_eng, "_resolve_paid_credits", return_value=False),
+            mock.patch.object(ca_driver, "resolve_oauth_providers", return_value=[{"token": "tok"}]),
+            mock.patch.object(ca_driver, "build_next_auth_headers", new=mock.AsyncMock(return_value={"Authorization": "Bearer tok"})),
+            mock.patch.object(ca_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(ca_driver, "_send_json_or_zero_ram", new=mock.AsyncMock(return_value=fake_call_resp)),
         ):
-            with self.assertRaises(FatalAPIError):
-                asyncio.run(
-                    EchoGeminiClient.call(
-                        target_model=MODEL_ATHENA,
-                        payload={"contents": []},
-                        user_id="user_1",
-                        auth_providers=providers,
-                        lang="fr",
-                    )
-                )
-        self.assertIn("[ECHO-HTTP] Erreur 400 (Bad Request)", buf_call.getvalue())
-        self.assertIn("invalid_argument_call", buf_call.getvalue())
+            with self.assertRaisesRegex(FatalAPIError, "invalid_argument_call"):
+                asyncio.run(ca_eng.call(MODEL_ATHENA, {"contents": []}, "user_1", lang="fr"))
 
-        buf_stream = io.StringIO()
-
-        async def _consume_stream():
-            async for _ in EchoGeminiClient.stream(
-                target_model=MODEL_ATHENA,
-                payload={"contents": []},
-                user_id="user_1",
-                auth_providers=providers,
-                lang="fr",
-            ):
+        async def _consume_ca_stream():
+            async for _ in ca_eng.stream(MODEL_ATHENA, {"contents": []}, "user_1", lang="fr"):
                 pass
 
         with (
-            mock.patch.object(echo_gemini_client, "EchoStateManager", return_value=_FakeStateMgr()),
-            mock.patch.object(echo_gemini_client, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
-            mock.patch.object(EchoGeminiClient, "_prepare_request_context", new=mock.AsyncMock(return_value=req_ctx)),
-            redirect_stdout(buf_stream),
+            mock.patch.object(ca_eng, "_resolve_db", return_value=ca_db),
+            mock.patch.object(ca_eng, "_resolve_paid_credits", return_value=False),
+            mock.patch.object(ca_driver, "resolve_oauth_providers", return_value=[{"token": "tok"}]),
+            mock.patch.object(ca_driver, "build_next_auth_headers", new=mock.AsyncMock(return_value={"Authorization": "Bearer tok"})),
+            mock.patch.object(ca_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(ca_driver, "_open_stream_ctx", return_value=_FakeStreamCtx()),
         ):
-            with self.assertRaises(FatalAPIError):
-                asyncio.run(_consume_stream())
-        self.assertIn("[ECHO-HTTP] Erreur 400 Stream (Bad Request)", buf_stream.getvalue())
-        self.assertIn("invalid_argument_stream", buf_stream.getvalue())
+            with self.assertRaisesRegex(FatalAPIError, "invalid_argument_stream"):
+                asyncio.run(_consume_ca_stream())
+
+        # GeminiAiStudioEngine call() & stream()
+        ai_eng = GeminiAiStudioEngine()
+        ai_db = mock.MagicMock()
+        with (
+            mock.patch.object(ai_eng, "_resolve_db", return_value=ai_db),
+            mock.patch.object(aistudio_driver, "resolve_aistudio_keys", return_value=["AIzaFakeKey"]),
+            mock.patch.object(aistudio_driver, "get_cached_aistudio_model_meta", return_value=None),
+            mock.patch.object(aistudio_driver, "maybe_strip_gemini_thinking", side_effect=lambda spec, **kw: spec),
+            mock.patch.object(aistudio_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(aistudio_driver, "_send_json_or_zero_ram", new=mock.AsyncMock(return_value=fake_call_resp)),
+        ):
+            with self.assertRaisesRegex(FatalAPIError, "invalid_argument_call"):
+                asyncio.run(ai_eng.call(MODEL_ATHENA, {"contents": []}, "user_1", lang="fr"))
+
+        async def _consume_ai_stream():
+            async for _ in ai_eng.stream(MODEL_ATHENA, {"contents": []}, "user_1", lang="fr"):
+                pass
+
+        with (
+            mock.patch.object(ai_eng, "_resolve_db", return_value=ai_db),
+            mock.patch.object(aistudio_driver, "resolve_aistudio_keys", return_value=["AIzaFakeKey"]),
+            mock.patch.object(aistudio_driver, "get_cached_aistudio_model_meta", return_value=None),
+            mock.patch.object(aistudio_driver, "maybe_strip_gemini_thinking", side_effect=lambda spec, **kw: spec),
+            mock.patch.object(aistudio_driver, "_get_global_client", new=mock.AsyncMock(return_value=fake_client)),
+            mock.patch.object(aistudio_driver, "_open_stream_ctx", return_value=_FakeStreamCtx()),
+        ):
+            with self.assertRaisesRegex(FatalAPIError, "invalid_argument_stream"):
+                asyncio.run(_consume_ai_stream())
 
 
 if __name__ == "__main__":

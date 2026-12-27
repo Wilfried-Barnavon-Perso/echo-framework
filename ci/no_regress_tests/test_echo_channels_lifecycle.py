@@ -47,7 +47,6 @@ def tearDownModule() -> None:
 
 import echo_channels  # noqa: E402
 import echo_constants  # noqa: E402
-import echo_gemini_client  # noqa: E402
 import echo_paths  # noqa: E402
 import echo_prompts  # noqa: E402
 import echo_protocol  # noqa: E402
@@ -1569,8 +1568,8 @@ class TestEchoChannelsLot3EndToEnd(unittest.TestCase):
                     return {}
 
                 with mock.patch.object(
-                    echo_gemini_client.EchoGeminiClient,
-                    "call_distillation",
+                    self.mods.service,
+                    "dispatch_distillation",
                     side_effect=_fake_call_distillation,
                 ):
                     await self.mods.service.post_human_channel_message(
@@ -1579,8 +1578,16 @@ class TestEchoChannelsLot3EndToEnd(unittest.TestCase):
                         channel_cid,
                         content="Quel mécanisme garantit l'idempotence de nos workers ?",
                     )
-                    # Attendre l'expiration du debounce réel
-                    await asyncio.sleep(0.18)
+                    # Attendre l'expiration du debounce réel et la publication du whisper (marge runner CI)
+                    deadline = asyncio.get_running_loop().time() + 2.0
+                    while (
+                        len(completion_calls) < 2
+                        or not any(
+                            isinstance(e, dict) and e.get("type") == "echo_channel_whisper"
+                            for e in q_marie._queue
+                        )
+                    ) and asyncio.get_running_loop().time() < deadline:
+                        await asyncio.sleep(0.05)
 
                 # Vérifier appels Sentinelle Écho #0 + Sentinelle Zéphyr Écho #2 + Rédaction via CHAT_COMPLETION_HANDLER
                 self.assertEqual(len(distillation_calls), 2)
@@ -1636,8 +1643,8 @@ class TestEchoChannelsLot3EndToEnd(unittest.TestCase):
             # Publication 0-LLM : interact_with_partner_echo(action="publish")
             completion_calls.clear()
             with mock.patch.object(
-                echo_gemini_client.EchoGeminiClient,
-                "call_distillation",
+                self.mods.service,
+                "dispatch_distillation",
                 side_effect=AssertionError("Aucun appel LLM autorisé lors de publish"),
             ):
                 pub_res = await self.mods.service.interact_with_partner_echo(
@@ -1997,8 +2004,8 @@ class TestEchoChannelsLot3EndToEnd(unittest.TestCase):
                 mock.patch.object(self.mods.service, "CHANNEL_DEBOUNCE_SEC", 0.05),
                 mock.patch.object(self.mods.service, "CHANNEL_MAX_DEBOUNCE_WAIT_SEC", 0.3),
                 mock.patch.object(
-                    echo_gemini_client.EchoGeminiClient,
-                    "call_distillation",
+                    self.mods.service,
+                    "dispatch_distillation",
                     new=mock.AsyncMock(return_value={"speak": True, "reason": "ok"}),
                 ),
             ):

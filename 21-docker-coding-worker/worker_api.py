@@ -3,19 +3,19 @@
 """
 ================================================================================
 MODULE : ECHO CODE WORKER API
-VERSION : 6.68.28.1
+VERSION : 6.69.5.1
 AUTEUR : Wilfried BARNAVON
-DATE MAJ : 2026-12-26
+DATE MAJ : 2026-12-27
 
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 6.68.28.1: Purge des sentinelles exec internes via echo_terminal_codec.strip_exec_sentinels() dans TerminalSession.read_clean_text.
-# 6.68.14.1: Verrouillage session.chat_id sur handshake et messages WS type="chat" (garde not session.chat_id).
-# 6.61.0.1: Installation des dépendances fail-closed (returncode/timeout/stderr -> dependency_install_failed), refus deps .sh, log des échecs callback, retrait montage sandbox-agent-readme.md.
-# 6.55.10.1: Remplacement --unshare-cgroup par --unshare-cgroup-try et ajout filtre cBPF --seccomp <fd> (batch et PTY) pour compatibilité gVisor runsc.
-# 6.55.8.1: Montage lecture seule de /etc/fonts et /var/cache/fontconfig dans _build_base_bwrap_cmd.
+# 6.69.5.1: Correction du flag CLI esbuild (--loader:.ts=ts) pour le pré-linting des fichiers .ts sur disque.
+# 6.69.4.1: Pré-linter .ts migré vers esbuild CLI (compat TypeScript 7), PYTHONPATH/NODE_PATH mutualisés pour .sh et défaut /wait_ready aligné sur ECHO_CANVAS_READY_TIMEOUT_SEC.
+# 6.69.1.1: Résolution auto go.mod/replace pour le module Go sandbox echo/echomonitor et symlink /echo_libs_sandbox.
+# 6.69.0.1: Alignement du défaut max_output_length de /execute sur ECHO_MAX_TOOL_TEXT_OUTPUT_CHARS.
+# 6.68.33.1: Support TypeScript (.ts via tsx) et Go (.go via go -C run), garde anti-flag dependencies et env Go isolé dans /.deps/go.
 
 import asyncio
 import errno
@@ -25,6 +25,7 @@ import logging.config
 import orjson
 import os
 import platform
+import posixpath
 import queue
 import re
 import shutil
@@ -48,6 +49,8 @@ for _echo_libs_candidate in ("/app/echo_libs", str(Path(__file__).resolve().pare
 from echo_constants import (  # noqa: E402
     ECHO_CANVAS_IDLE_TTL_SEC,
     ECHO_CANVAS_MAX_LIFETIME_SEC,
+    ECHO_CANVAS_READY_TIMEOUT_SEC,
+    ECHO_MAX_TOOL_TEXT_OUTPUT_CHARS,
     SANDBOX_FINISHED_JOBS_MAX_PER_CHAT,
     SANDBOX_FINISHED_JOBS_TTL_SEC,
     SANDBOX_MAX_CONCURRENT_JOBS_GLOBAL,
@@ -1196,6 +1199,151 @@ def _build_base_bwrap_cmd(
     return cmd
 
 
+_SANDBOX_EXTRA_BINS = "/.deps/python/bin:/.deps/node/.bin:/.deps/node/node_modules/.bin:/.deps/go/bin"
+
+
+def _relax_tree_permissions(root_path: str) -> None:
+    """Ouvre les droits (0o777 dossiers, 0o666/0o777 fichiers) pour interop worker/bwrap/webui."""
+    if not root_path or not os.path.exists(root_path):
+        return
+    try:
+        if os.path.isdir(root_path) and not os.path.islink(root_path):
+            os.chmod(root_path, 0o777)
+        for cur_root, dirs, files in os.walk(root_path):
+            for d in dirs:
+                dp = os.path.join(cur_root, d)
+                if not os.path.islink(dp):
+                    try:
+                        os.chmod(dp, 0o777)
+                    except OSError:
+                        pass
+            for fn in files:
+                fp = os.path.join(cur_root, fn)
+                if not os.path.islink(fp):
+                    try:
+                        st_mode = os.stat(fp).st_mode
+                        os.chmod(fp, 0o777 if (st_mode & 0o111) else 0o666)
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+
+
+def _prepare_go_deps_dirs(deps_dir: str | None) -> dict[str, str]:
+    """Prépare l'arborescence Go dans deps_dir (ou /tmp/.go) et retourne les variables d'env Go."""
+    if deps_dir:
+        for sub in ("go", "go/pkg/mod", "go/cache", "go/bin"):
+            p = os.path.join(deps_dir, *sub.split("/"))
+            os.makedirs(p, exist_ok=True)
+            try:
+                os.chmod(p, 0o777)
+            except OSError:
+                pass
+        bwrap_go_root = "/.deps/go"
+    else:
+        bwrap_go_root = "/tmp/.go"
+    return {
+        "GOPATH": bwrap_go_root,
+        "GOMODCACHE": f"{bwrap_go_root}/pkg/mod",
+        "GOCACHE": f"{bwrap_go_root}/cache",
+        "GOTOOLCHAIN": "local",
+        "GOFLAGS": "-modcacherw",
+    }
+
+
+def _build_go_bwrap_setenv(deps_dir: str | None) -> list[str]:
+    """Retourne la séquence --setenv Go pour bwrap (batch et PTY)."""
+    go_env = _prepare_go_deps_dirs(deps_dir)
+    args: list[str] = []
+    for k, v in go_env.items():
+        args.extend(["--setenv", k, v])
+    return args
+
+
+def _find_go_mod_in_lineage(target_dir: str, sandbox_root: str) -> str | None:
+    """Retourne le chemin du fichier go.mod trouvé entre target_dir et sandbox_root inclus."""
+    cur = os.path.abspath(target_dir)
+    root = os.path.abspath(sandbox_root)
+    while True:
+        candidate = os.path.join(cur, "go.mod")
+        if os.path.isfile(candidate):
+            return candidate
+        if cur == root or not cur.startswith(root + os.sep):
+            return None
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def _has_go_mod_in_lineage(target_dir: str, sandbox_root: str) -> bool:
+    """Vérifie si un fichier go.mod existe entre target_dir et sandbox_root inclus."""
+    return _find_go_mod_in_lineage(target_dir, sandbox_root) is not None
+
+
+_GO_ECHO_MONITOR_MODULE = "echo/echomonitor"
+_GO_ECHO_MONITOR_SANDBOX_DIR = "/echo_libs_sandbox/go/echomonitor"
+_GO_ECHO_MONITOR_IMPORT_RE = re.compile(r'["`]echo/echomonitor["`]')
+
+
+def _script_imports_go_echomonitor(abs_file_path: str) -> bool:
+    """Détecte si un script Go importe le module local echo/echomonitor hors commentaires."""
+    try:
+        with open(abs_file_path, "r", encoding="utf-8", errors="replace") as f:
+            content = f.read()
+    except OSError:
+        return False
+    stripped = re.sub(r"/\*.*?\*/", "", content, flags=re.S)
+    stripped = re.sub(r"(?m)//.*$", "", stripped)
+    return _GO_ECHO_MONITOR_IMPORT_RE.search(stripped) is not None
+
+
+def _ensure_go_echomonitor_mod(file_dir: str, sandbox_dir: str) -> None:
+    """Prépare le symlink /echo_libs_sandbox et le require/replace go.mod pour echo/echomonitor."""
+    # Côté conteneur hôte, /app/echo_libs_sandbox doit aussi être visible sur /echo_libs_sandbox pour go get.
+    if os.path.isdir("/app/echo_libs_sandbox") and not os.path.exists("/echo_libs_sandbox"):
+        try:
+            os.symlink("/app/echo_libs_sandbox", "/echo_libs_sandbox")
+        except OSError:
+            pass
+
+    existing = _find_go_mod_in_lineage(file_dir, sandbox_dir)
+    if existing is None:
+        mod_path = os.path.join(file_dir, "go.mod")
+        content = (
+            "module sandbox\n\n"
+            "go 1.26\n\n"
+            f"require {_GO_ECHO_MONITOR_MODULE} v0.0.0\n\n"
+            f"replace {_GO_ECHO_MONITOR_MODULE} => {_GO_ECHO_MONITOR_SANDBOX_DIR}\n"
+        )
+        with open(mod_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(content)
+        try:
+            os.chmod(mod_path, 0o666)
+        except OSError:
+            pass
+        return
+
+    with open(existing, "r", encoding="utf-8", errors="replace") as f:
+        content = f.read()
+    if re.search(r"(?m)^\s*replace\s+echo/echomonitor\b", content):
+        return
+
+    missing_lines: list[str] = []
+    if not re.search(r"\becho/echomonitor\b", content):
+        missing_lines.append(f"require {_GO_ECHO_MONITOR_MODULE} v0.0.0")
+    missing_lines.append(f"replace {_GO_ECHO_MONITOR_MODULE} => {_GO_ECHO_MONITOR_SANDBOX_DIR}")
+
+    base = content.rstrip("\r\n")
+    updated = (f"{base}\n\n" if base else "") + "\n".join(missing_lines) + "\n"
+    with open(existing, "w", encoding="utf-8", newline="\n") as f:
+        f.write(updated)
+    try:
+        os.chmod(existing, 0o666)
+    except OSError:
+        pass
+
+
 def _build_interactive_bwrap_cmd(
     safe_uid: str,
     safe_cid: str,
@@ -1229,7 +1377,7 @@ def _build_interactive_bwrap_cmd(
     python_paths = ["/echo_libs_sandbox"] + (["/.deps/python"] if deps_dir else [])
     node_paths = (["/.deps/node/node_modules"] if deps_dir else []) + ["/echo_libs_sandbox", "/usr/lib/node_modules"]
     default_path = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
-    extra_bins = "/.deps/python/bin:/.deps/node/.bin"
+    extra_bins = _SANDBOX_EXTRA_BINS
 
     cmd.extend([
         "--setenv", "TERM", "xterm-256color",
@@ -1239,6 +1387,7 @@ def _build_interactive_bwrap_cmd(
         "--setenv", "NODE_PATH", ":".join(node_paths),
         "--setenv", "ECHO_SESSION_USER", safe_uid,
         "--setenv", "ECHO_SESSION_CHAT", safe_cid,
+        *_build_go_bwrap_setenv(deps_dir),
     ])
 
     shell_bin = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
@@ -1280,24 +1429,36 @@ def _start_sandbox_job(
 
     is_python = file_path.endswith(".py")
     is_node = file_path.endswith(".js")
+    is_ts = file_path.endswith(".ts")
+    is_go = file_path.endswith(".go")
     is_shell = file_path.endswith(".sh")
-    if not (is_python or is_node or is_shell):
-        return None, {"status": "error", "error": "Extension non supportée. Seuls .py, .js et .sh sont acceptés."}
+    if not (is_python or is_node or is_ts or is_go or is_shell):
+        return None, {"status": "error", "error": "Extension non supportée. Seuls .py, .js, .ts, .go et .sh sont acceptés."}
 
     if is_python:
         lint_cmd = ["python", "-m", "py_compile", abs_file_path]
     elif is_node:
         lint_cmd = ["node", "-c", abs_file_path]
+    elif is_ts:
+        lint_cmd = ["esbuild", "--loader:.ts=ts", "--log-level=error", abs_file_path]
+    elif is_go:
+        lint_cmd = ["gofmt", "-e", abs_file_path]
     else:
         lint_cmd = ["/bin/bash", "-n", abs_file_path]
 
     try:
-        lint_proc = subprocess.run(lint_cmd, capture_output=True, text=True, timeout=10)
+        if is_go or is_ts:
+            lint_proc = subprocess.run(lint_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=10)
+        else:
+            lint_proc = subprocess.run(lint_cmd, capture_output=True, text=True, timeout=10)
         if lint_proc.returncode != 0:
-            err_out = lint_proc.stderr if lint_proc.stderr else lint_proc.stdout
+            err_out = lint_proc.stderr or lint_proc.stdout or f"Code retour {lint_proc.returncode}"
             return None, {"status": "error", "error": f"Erreur de syntaxe (Pre-execution Linting) :\n{err_out}"}
     except subprocess.TimeoutExpired:
         return None, {"status": "error", "error": "Timeout lors de la vérification syntaxique."}
+
+    if is_go and _script_imports_go_echomonitor(abs_file_path):
+        _ensure_go_echomonitor_mod(os.path.dirname(abs_file_path), sandbox_dir)
 
     if dependencies and deps_dir:
         if is_shell:
@@ -1306,6 +1467,41 @@ def _start_sandbox_job(
                 "error_code": "dependency_unsupported_for_shell",
                 "error": "L'installation automatique de `dependencies` n'est pas supportée pour les scripts `.sh`.",
             }
+        # Refuse les flags ou entrées vides pour bloquer toute injection d'option CLI
+        for dep in dependencies:
+            if not isinstance(dep, str) or not dep.strip() or dep.strip().startswith("-"):
+                return None, {
+                    "status": "error",
+                    "error_code": "dependency_install_failed",
+                    "error": f"Dépendance invalide refusée : {dep!r}",
+                }
+
+        def _run_dep_cmd(cmd: list[str], **kwargs: Any) -> dict[str, Any] | None:
+            try:
+                dep_proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=DEPS_INSTALL_TIMEOUT_SEC,
+                    **kwargs,
+                )
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                tail = str(exc)[-1500:]
+                return {
+                    "status": "error",
+                    "error_code": "dependency_install_failed",
+                    "error": f"Échec d'installation des dépendances {dependencies} :\n{tail}",
+                }
+            if dep_proc.returncode != 0:
+                raw_out = dep_proc.stderr if dep_proc.stderr else (dep_proc.stdout or f"Code retour {dep_proc.returncode}")
+                tail = raw_out[-1500:]
+                return {
+                    "status": "error",
+                    "error_code": "dependency_install_failed",
+                    "error": f"Échec d'installation des dépendances {dependencies} :\n{tail}",
+                }
+            return None
+
         with _get_session_deps_lock(safe_uid, safe_cid):
             if is_python:
                 python_deps_dir = os.path.join(deps_dir, "python")
@@ -1315,39 +1511,52 @@ def _start_sandbox_job(
                     "python", "-m", "pip", "install",
                     "--no-input", "--disable-pip-version-check", "--upgrade",
                     "--target", python_deps_dir,
+                    "--",
                 ] + dependencies
-            else:
+                dep_err = _run_dep_cmd(install_cmd)
+                if dep_err is not None:
+                    return None, dep_err
+            elif is_node or is_ts:
                 node_deps_dir = os.path.join(deps_dir, "node")
                 os.makedirs(node_deps_dir, exist_ok=True)
                 os.chmod(node_deps_dir, 0o777)
                 install_cmd = [
                     "npm", "install", "--no-audit", "--no-fund",
                     "--prefix", node_deps_dir,
+                    "--",
                 ] + dependencies
-
-            try:
-                dep_proc = subprocess.run(
-                    install_cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=DEPS_INSTALL_TIMEOUT_SEC,
-                )
-            except (subprocess.TimeoutExpired, OSError) as exc:
-                tail = str(exc)[-1500:]
-                return None, {
-                    "status": "error",
-                    "error_code": "dependency_install_failed",
-                    "error": f"Échec d'installation des dépendances {dependencies} :\n{tail}",
+                dep_err = _run_dep_cmd(install_cmd)
+                if dep_err is not None:
+                    return None, dep_err
+            elif is_go:
+                _prepare_go_deps_dirs(deps_dir)
+                host_go_root = os.path.join(deps_dir, "go")
+                go_host_env = {
+                    **os.environ,
+                    "GOPATH": host_go_root,
+                    "GOMODCACHE": os.path.join(host_go_root, "pkg", "mod"),
+                    "GOCACHE": os.path.join(host_go_root, "cache"),
+                    "GOTOOLCHAIN": "local",
+                    "GOFLAGS": "-modcacherw",
                 }
-
-            if dep_proc.returncode != 0:
-                raw_out = dep_proc.stderr if dep_proc.stderr else (dep_proc.stdout or f"Code retour {dep_proc.returncode}")
-                tail = raw_out[-1500:]
-                return None, {
-                    "status": "error",
-                    "error_code": "dependency_install_failed",
-                    "error": f"Échec d'installation des dépendances {dependencies} :\n{tail}",
-                }
+                file_dir = os.path.dirname(abs_file_path)
+                try:
+                    if not _has_go_mod_in_lineage(file_dir, sandbox_dir):
+                        dep_err = _run_dep_cmd(["go", "mod", "init", "sandbox"], cwd=file_dir, env=go_host_env)
+                        if dep_err is not None:
+                            return None, dep_err
+                    dep_err = _run_dep_cmd(["go", "get", "--"] + dependencies, cwd=file_dir, env=go_host_env)
+                    if dep_err is not None:
+                        return None, dep_err
+                finally:
+                    _relax_tree_permissions(host_go_root)
+                    for mod_name in ("go.mod", "go.sum"):
+                        mod_path = os.path.join(file_dir, mod_name)
+                        if os.path.isfile(mod_path) and not os.path.islink(mod_path):
+                            try:
+                                os.chmod(mod_path, 0o666)
+                            except OSError:
+                                pass
 
     hub = CanvasRunHub(
         run_id,
@@ -1383,24 +1592,41 @@ def _start_sandbox_job(
                 "--bind", hub.app_sock_dir, "/run/echo_app",
             ])
         default_path = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
-        extra_bins = "/.deps/python/bin:/.deps/node/.bin"
+        extra_bins = _SANDBOX_EXTRA_BINS
+        python_paths = ["/echo_libs_sandbox"] + (["/.deps/python"] if deps_dir else [])
+        node_paths = (
+            (["/.deps/node/node_modules"] if deps_dir else []) + ["/echo_libs_sandbox", "/usr/lib/node_modules"]
+        )
         bwrap_cmd.extend([
             "--setenv", "PYTHONUNBUFFERED", "1",
             "--setenv", "PATH", f"{extra_bins}:{default_path}",
+            "--setenv", "PYTHONPATH", ":".join(python_paths),
+            "--setenv", "NODE_PATH", ":".join(node_paths),
             "--setenv", "ECHO_RUN_ID", str(run_id),
             "--setenv", "ECHO_IPC_SOCK", hub.sandbox_sock_env,
             "--setenv", "ECHO_APP_UDS", "/run/echo_app/http.sock",
             "--setenv", "ECHO_APP_PORT", str(hub.allocated_port),
+            *_build_go_bwrap_setenv(deps_dir),
         ])
 
         if is_python:
-            python_paths = ["/echo_libs_sandbox"] + (["/.deps/python"] if deps_dir else [])
-            bwrap_cmd.extend(["--setenv", "PYTHONPATH", ":".join(python_paths), "python", f"/sandbox/{file_path}"])
-        elif is_node:
-            node_paths = (
-                (["/.deps/node/node_modules"] if deps_dir else []) + ["/echo_libs_sandbox", "/usr/lib/node_modules"]
-            )
-            bwrap_cmd.extend(["--setenv", "NODE_PATH", ":".join(node_paths), "node", f"/sandbox/{file_path}"])
+            bwrap_cmd.extend(["python", f"/sandbox/{file_path}"])
+        elif is_node or is_ts:
+            bwrap_cmd.extend([
+                "tsx" if is_ts else "node",
+                f"/sandbox/{file_path}",
+            ])
+        elif is_go:
+            rel_norm = file_path.replace("\\", "/").lstrip("/")
+            rel_dir = posixpath.dirname(rel_norm)
+            target_go_dir = f"/sandbox/{rel_dir}" if rel_dir else "/sandbox"
+            base_name = posixpath.basename(rel_norm)
+            has_mod = _has_go_mod_in_lineage(os.path.dirname(abs_file_path), sandbox_dir)
+            go_cmd = ["go", "-C", target_go_dir, "run"]
+            if has_mod:
+                go_cmd.append("-mod=mod")
+            go_cmd.append(f"./{base_name}")
+            bwrap_cmd.extend(go_cmd)
         else:
             bwrap_cmd.extend(["/bin/bash", f"/sandbox/{file_path}"])
 
@@ -2010,7 +2236,9 @@ def execute_code():
     dependencies = data.get('dependencies') or []
     callback_token = str(data.get("callback_token") or "").strip()
     timeout = int(data.get('timeout', 30))
-    max_output_length = int(data.get('max_output_length', 131072))
+    max_output_length = int(
+        data.get('max_output_length', ECHO_MAX_TOOL_TEXT_OUTPUT_CHARS)
+    )
     background = bool(data.get('background', False))
     try:
         idle_ttl_sec = float(data.get('idle_ttl_sec', DEFAULT_BG_IDLE_TTL_SEC))
@@ -2170,9 +2398,15 @@ def wait_ready():
     safe_cid = _sanitize_id(request.args.get('chat_id'), default="")
     safe_rid = _sanitize_id(request.args.get('run_id'), default="")
     try:
-        wait_sec = max(0.0, min(float(request.args.get('timeout', 8.0)), 15.0))
+        wait_sec = max(
+            0.0,
+            min(
+                float(request.args.get('timeout', ECHO_CANVAS_READY_TIMEOUT_SEC)),
+                max(15.0, ECHO_CANVAS_READY_TIMEOUT_SEC),
+            ),
+        )
     except (TypeError, ValueError):
-        wait_sec = 8.0
+        wait_sec = ECHO_CANVAS_READY_TIMEOUT_SEC
 
     job = _lookup_job(safe_uid, safe_cid, safe_rid) if safe_rid else None
 

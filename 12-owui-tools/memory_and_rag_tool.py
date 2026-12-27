@@ -3,16 +3,16 @@
 """
 title: ECHO Memory & RAG Tool
 author: Wilfried BARNAVON
-version: 6.68.20.1
+version: 6.69.6.1
 description: ECHO Toolbox pour gestion RAG (Sessions & Codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.68.20.1: Découplage total de open_webui.models.chats via echo_host_store.HostChats.
 # 6.52.9.1: Lecture RAG locale partagée par group_id (phx_*) dans search_sessions_context (hors global_search/tag, suppression isolée par sub_sid).
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.49.4.1: Déclaration ECHO_TOOL_PACK='memory' et allègement docstrings/Field (<= 180 / <= 80 car.).
-# 6.49.2.2: Retour de status.results (memory_id, artifact_name, importance, score) dans search_meta_artifacts (modes semantic et chronological).
 
 from typing import Optional, Any, Literal
 from datetime import datetime, timezone
@@ -52,25 +52,19 @@ logger = logging.getLogger("ECHO-MEMORY-TOOL")
 
 
 class _StatusScope:
-    """Garantit la clôture done=True du dernier statut UI actif en sortie anticipée ou erreur."""
+    """Garantit l'effacement du statut running en sortie de portée."""
 
     def __init__(self, events: EchoEvents):
         self._events = events
-        self._active_text: Optional[str] = None
 
     async def step(self, text: str) -> None:
-        self._active_text = text
-        await self._events.status(text, done=False)
+        await self._events.running(text)
 
-    async def done(self, text: str) -> None:
-        self._active_text = None
-        await self._events.status(text, done=True)
+    async def error(self, text: str) -> None:
+        await self._events.error(text)
 
     async def aclose(self) -> None:
-        if self._active_text is not None:
-            text = self._active_text
-            self._active_text = None
-            await self._events.status(text, done=True)
+        await self._events.clear_running()
 
 
 ECHO_TOOL_PACK = "memory"
@@ -333,7 +327,6 @@ class Tools:
                 imp_label = MEMORY_IMPORTANCE_LABELS.get(imp_val, str(imp_val))
                 if self.valves.DEBUG_MODE:
                     print(f"[ECHO-MEMORY] ✅ save_memory : {clean_memory_id} inséré avec succès. (Tags: {final_tags}, Imp: {imp_val} - {imp_label})", flush=True)
-                await st.done(echo_i18n.t("echo.tool.memory.index_done", lang))
                 return wrap_tool_output(
                     text=(
                         f"✅ Souvenir `{clean_memory_id}` enregistré dans la base vectorielle "
@@ -448,7 +441,6 @@ class Tools:
                     candidates = resp.json().get("result", [])
 
                     if not candidates:
-                        await st.done(echo_i18n.t("echo.tool.memory.search_done", lang))
                         return wrap_tool_output(text="Aucun souvenir trouvé.", status={"status": "success", "results": []})
 
                     # --- RERANKING PAR IMPORTANCE ---
@@ -466,7 +458,6 @@ class Tools:
                     if not reranked:
                         if self.valves.DEBUG_MODE:
                             print(f"[ECHO-MEMORY] search_memory : Aucun souvenir pour '{clean_query}' après reranking (seuil {self.valves.SCORE_THRESHOLD}).", flush=True)
-                        await st.done(echo_i18n.t("echo.tool.memory.search_done", lang))
                         return wrap_tool_output(
                             text="Aucun souvenir pertinent après reranking.",
                             status={"status": "success", "results": []})
@@ -496,7 +487,6 @@ class Tools:
                             f"  > {p.get('summary', '')}\n\n"
                         )
 
-                    await st.done(echo_i18n.t("echo.tool.memory.search_done", lang))
                     return wrap_tool_output(
                         text=md,
                         status={"status": "success", "mode": "semantic", "count": len(reranked), "results": results},
@@ -524,7 +514,6 @@ class Tools:
 
                     points = resp.json().get("result", {}).get("points", [])
                     if not points:
-                        await st.done(echo_i18n.t("echo.tool.memory.global_read_done", lang))
                         return wrap_tool_output(
                             text="La base vectorielle des souvenirs est actuellement vide pour ce contexte.",
                             status={"status": "success", "mode": "chronological", "results": []},
@@ -563,7 +552,6 @@ class Tools:
                             f"  > {pay.get('summary', '')}\n\n"
                         )
 
-                    await st.done(echo_i18n.t("echo.tool.memory.global_read_done", lang))
                     return wrap_tool_output(
                         text=md,
                         status={"status": "success", "mode": "chronological", "count": len(points), "results": results},
@@ -632,7 +620,6 @@ class Tools:
                         text=f"❌ Erreur Qdrant : {resp.text}",
                         status={"status": "error", "error_code": "qdrant_error"},
                     )
-                await st.done(echo_i18n.t("echo.tool.memory.delete_done", lang))
                 if self.valves.DEBUG_MODE:
                     print(f"[ECHO-MEMORY] ✅ forget_memory : {clean_memory_id} supprimé avec succès.", flush=True)
                 return wrap_tool_output(
@@ -693,7 +680,6 @@ class Tools:
                         text=f"❌ Échec indexation Mémoire Vectorisée de Session ({source_id}) : {err}",
                         status={"status": "error", "error_code": "index_failed", "source_id": source_id},
                     )
-                await st.done(echo_i18n.t("echo.tool.memory.index_done", lang))
                 return wrap_tool_output(
                     text=f"✅ `{source_id}` indexé dans la Mémoire Vectorisée de Session ({nb_points} fragments).",
                     status={"status": "success", "source_id": source_id, "vectors": nb_points})
@@ -777,7 +763,6 @@ class Tools:
                         status={"status": "error", "error_code": "qdrant_error"},
                     )
 
-                await st.done(echo_i18n.t("echo.tool.memory.source_deleted", lang, source_id=source_id))
                 return wrap_tool_output(
                     text=f"Source purgée avec succès ({count} vecteurs supprimés).",
                     status={"status": "success", "source_id": source_id, "deleted_count": count},
@@ -1024,7 +1009,7 @@ class Tools:
 
             # --- MODE 1 : INVENTAIRE DES SOURCES ---
             if mode == "inventory":
-                await events.status(echo_i18n.t("echo.tool.memory.rag_inventory", lang, scope=scope))
+                await events.running(echo_i18n.t("echo.tool.memory.rag_inventory", lang, scope=scope))
                 max_pages = 16 if (global_search or matching_chat_ids is not None) else None
                 pts, truncated, err = await self._scroll_session_headers(
                     client, COLLECTION_SESSION_RAG, must_filters,
@@ -1038,7 +1023,6 @@ class Tools:
                         status={"status": "error", "error_code": "qdrant_error"},
                     )
                 if not pts:
-                    await events.status(echo_i18n.t("echo.tool.memory.rag_inventory_done", lang), done=True)
                     return wrap_tool_output(text="Aucune ressource indexée trouvée.", status={"status": "success", "results": []})
 
                 sources: dict = {}
@@ -1103,7 +1087,6 @@ class Tools:
                             f"  - Plus récent [{max_str}] : _{_preview(data['newest_id'])}_\n"
                         )
                 md += f"\n**Tags détectés :** `{', '.join(sorted(tags_set))}`"
-                await events.status(echo_i18n.t("echo.tool.memory.rag_inventory_done", lang), done=True)
                 return wrap_tool_output(
                     text=md,
                     status={"status": "success", "mode": "inventory", "sources_count": len(sources)},
@@ -1112,7 +1095,7 @@ class Tools:
             # --- MODE 2 : LECTURE CHRONOLOGIQUE ---
             if mode == "chronological":
                 effective_order = sort_order or "newest_first"
-                await events.status(echo_i18n.t("echo.tool.memory.rag_chronological", lang, scope=scope, order=effective_order))
+                await events.running(echo_i18n.t("echo.tool.memory.rag_chronological", lang, scope=scope, order=effective_order))
                 max_pages = 16 if (global_search or matching_chat_ids is not None) else None
                 pts, truncated, err = await self._scroll_session_headers(
                     client, COLLECTION_SESSION_RAG, must_filters,
@@ -1126,7 +1109,6 @@ class Tools:
                         status={"status": "error", "error_code": "qdrant_error"},
                     )
                 if not pts:
-                    await events.status(echo_i18n.t("echo.tool.memory.rag_chronological_done", lang), done=True)
                     return wrap_tool_output(text="Aucune information trouvée.", status={"status": "success", "results": []})
 
                 if effective_order == "oldest_first":
@@ -1162,7 +1144,6 @@ class Tools:
                     src = pay.get("source_id", "Inconnu")
                     ts_str = self._format_rag_ts(pay.get("timestamp"))
                     md += f"**Source `{src}` [{ts_str}]**\n> {pay.get('text', '')}\n\n"
-                await events.status(echo_i18n.t("echo.tool.memory.rag_chronological_done", lang), done=True)
                 return wrap_tool_output(
                     text=md,
                     status={"status": "success", "mode": "chronological", "count": len(selected)},
@@ -1170,7 +1151,7 @@ class Tools:
 
             # --- MODE 3 : RECHERCHE SÉMANTIQUE ---
             effective_order = sort_order or "cosine_desc"
-            await events.status(echo_i18n.t("echo.tool.memory.rag_session_search", lang, scope=scope))
+            await events.running(echo_i18n.t("echo.tool.memory.rag_session_search", lang, scope=scope))
             vector = await echo_rag.generate_embedding(query, "query", __user__, __metadata__)
             if not vector:
                 return wrap_tool_output(
@@ -1217,7 +1198,6 @@ class Tools:
                 ts_str = self._format_rag_ts(pay.get("timestamp"))
                 md += f"**Source `{src}` (Score: {r.get('score', 0.0):.2f} | {ts_str})**\n> {pay.get('text', '')}\n\n"
 
-            await events.status(echo_i18n.t("echo.tool.memory.rag_search_done", lang), done=True)
             return wrap_tool_output(
                 text=md,
                 status={"status": "success", "mode": "semantic", "count": len(selected)},

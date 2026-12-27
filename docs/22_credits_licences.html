@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="fr">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Crédits, attributions tierces et régime de licences dual du framework ECHO.">
+  <title>ECHO - 22. Crédits &amp; Licences Open-Source</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <aside class="sidebar"></aside>
+
+  <main class="content">
+    <h1>22. Crédits &amp; Licences Open-Source</h1>
+
+    <p>
+      ECHO Framework est une architecture d'orchestration qui s'appuie sur le travail de la communauté Open Source et
+      des équipes de recherche publiant sous licences libres ou permissives. Les attributions légales complètes et le
+      périmètre dual des licences sont centralisés dans les fichiers racine <code>NOTICE</code> et
+      <code>CREDITS.md</code>.
+    </p>
+
+    <div class="note-box">
+      <h4>Omissions Involontaires</h4>
+      <p>
+        <em>« Et à tous les projets, petits ou grands, qui auraient pu être omis par inadvertance : merci. »</em>
+      </p>
+    </div>
+
+    <h2>1. Régime de Licence Dual</h2>
+    <p>
+      La distribution d'ECHO Framework relève de deux licences complémentaires, définies dans le fichier
+      <code>NOTICE</code> :
+    </p>
+    <ul>
+      <li><strong>Composants originaux d'ECHO Framework :</strong> Copyright 2025-2026 Wilfried BARNAVON. Distribués sous licence <strong>Apache License 2.0</strong> (voir le fichier racine <code>LICENSE</code>). Conformément à la <strong>Section 4(d)</strong> de l'Apache License 2.0, toute redistribution ou œuvre dérivée doit conserver une copie lisible du fichier d'attribution <code>NOTICE</code>.</li>
+      <li><strong>Interface web <code>ECHO-UI</code> :</strong> œuvre dérivée d'<strong>Open WebUI v0.13.2</strong> (Copyright &copy; 2023- Open WebUI Inc., créé par Timothy Jaeryang Baek), régie par l'<strong>Open WebUI License</strong> (<code>16-docker-echo-webui/LICENSE</code> et <code>16-docker-echo-webui/LICENSE_HISTORY</code>).</li>
+    </ul>
+
+    <div class="warning-box">
+      <h4>Conformité Open WebUI License — Clause 4</h4>
+      <p>
+        Conformément à la Clause 4 de l'Open WebUI License, l'adaptation de marque <code>ECHO-UI</code> est réservée
+        aux déploiements ne dépassant pas <strong>50 utilisateurs finaux actifs sur toute période glissante de 30 jours</strong>.
+        Un plafond technique par défaut à 50 comptes est appliqué afin de préserver cette conformité. Toute suppression
+        ou élévation de ce seuil tout en conservant la marque <code>ECHO-UI</code> requiert l'accord écrit préalable ou
+        une licence Enterprise auprès d'Open WebUI Inc., ou de rétablir la marque originale Open WebUI.
+      </p>
+    </div>
+
+    <h2>2. Les Fondations (Tier 1)</h2>
+    <p>Ces projets forment l'ossature structurelle du framework ECHO.</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Projet</th>
+          <th>Rôle dans ECHO</th>
+          <th>Licence</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><a href="https://github.com/open-webui/open-webui" target="_blank" rel="noopener">Open WebUI</a></strong> (v0.13.2)</td>
+          <td>Socle hôte et interface web initiale dont est dérivée <code>ECHO-UI</code>.</td>
+          <td><span class="badge badge-orange">Open WebUI License (Clause 4)</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://ai.google.dev/" target="_blank" rel="noopener">Google Gemini</a></strong></td>
+          <td>Modèles de raisonnement pilotés via Google AI Studio, Code Assist et Google Vertex AI (OAuth2), complétés par des moteurs locaux Ollama et des passerelles compatibles OpenAI.</td>
+          <td><span class="badge badge-blue">Conditions API Google</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://qdrant.tech/" target="_blank" rel="noopener">Qdrant</a></strong></td>
+          <td>Moteur vectoriel assurant la mémoire sémantique à long terme et la recherche contextuelle.</td>
+          <td><span class="badge badge-blue">Apache 2.0</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://www.sqlite.org/" target="_blank" rel="noopener">SQLite</a></strong></td>
+          <td>Moteur relationnel embarqué assurant la persistance locale structurée.</td>
+          <td><span class="badge badge-green">Public Domain</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://www.docker.com/" target="_blank" rel="noopener">Docker</a> &amp; <a href="https://docs.docker.com/compose/" target="_blank" rel="noopener">Docker Compose</a></strong></td>
+          <td>Infrastructure de conteneurisation assurant l'isolation, la portabilité et l'auto-hébergement.</td>
+          <td><span class="badge badge-blue">Apache 2.0</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://gvisor.dev/" target="_blank" rel="noopener">gVisor</a></strong></td>
+          <td>Bac à sable noyau en espace utilisateur renforçant l'isolation du worker d'exécution de code.</td>
+          <td><span class="badge badge-blue">Apache 2.0</span></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>3. Composants Périphériques &amp; Environnements d'Exécution (Tier 2)</h2>
+    <p><em>Classés par ordre alphabétique, en parité avec <code>CREDITS.md</code> et <code>NOTICE</code>.</em></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Projet</th>
+          <th>Usage principal</th>
+          <th>Licence</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><a href="https://apscheduler.readthedocs.io/" target="_blank" rel="noopener">APScheduler</a></strong></td>
+          <td>Planificateur de tâches Python pour les automatisations récurrentes et déclencheurs de fond.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://github.com/ronf/asyncssh" target="_blank" rel="noopener">asyncssh</a></strong></td>
+          <td>Implémentation asynchrone des protocoles SSH2 et SFTP pour les consoles et transferts distants.</td>
+          <td><span class="badge badge-blue">EPL-2.0 / GPL-2.0-or-later</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://github.com/AbstractUmbra/audioop" target="_blank" rel="noopener">audioop-lts</a></strong></td>
+          <td>Rétroportage du module Python <code>audioop</code> pour le traitement des flux audio.</td>
+          <td><span class="badge badge-blue">PSF-2.0</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://getbootstrap.com/" target="_blank" rel="noopener">Bootstrap 5.3</a></strong></td>
+          <td>Framework CSS/JS utilisé par les consoles d'administration et le portail personnel.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://github.com/containers/bubblewrap" target="_blank" rel="noopener">Bubblewrap</a></strong></td>
+          <td>Outil Linux non privilégié de cloisonnement pour l'exécution de scripts utilisateur.</td>
+          <td><span class="badge badge-blue">LGPL-2.0-or-later</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://github.com/bunkerity/bunkerweb" target="_blank" rel="noopener">BunkerWeb</a> / ModSecurity</strong></td>
+          <td>Pare-feu applicatif web (WAF) et proxy inverse optionnel protégeant le trafic entrant.</td>
+          <td><span class="badge badge-orange">AGPL-3.0</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://codemirror.net/" target="_blank" rel="noopener">CodeMirror 6</a></strong></td>
+          <td>Éditeur de code modulaire intégré aux volets d'édition du Codex.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://www.dulwich.io/" target="_blank" rel="noopener">Dulwich</a></strong></td>
+          <td>Implémentation Git en pur Python assurant l'historisation des fichiers de travail.</td>
+          <td><span class="badge badge-blue">GPL-2.0-or-later / Apache 2.0</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://github.com/rany2/edge-tts" target="_blank" rel="noopener">edge-tts</a></strong></td>
+          <td>Client asynchrone de synthèse vocale neuronale multilingue Microsoft Edge Read-Aloud.</td>
+          <td><span class="badge badge-blue">LGPL-3.0</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://fastapi.tiangolo.com/" target="_blank" rel="noopener">FastAPI</a> &amp; <a href="https://www.uvicorn.org/" target="_blank" rel="noopener">Uvicorn</a></strong></td>
+          <td>Framework web asynchrone et serveur ASGI pour les services applicatifs d'ECHO.</td>
+          <td><span class="badge badge-purple">MIT / BSD-3-Clause</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://github.com/jlowin/fastmcp" target="_blank" rel="noopener">FastMCP</a> &amp; <a href="https://github.com/astral-sh/uv" target="_blank" rel="noopener">uv</a></strong></td>
+          <td>Framework serveur MCP Python et gestionnaire rapide d'environnements et paquets.</td>
+          <td><span class="badge badge-blue">Apache 2.0 / MIT</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://ffmpeg.org/" target="_blank" rel="noopener">FFmpeg</a></strong></td>
+          <td>Traitement, encodage et décodage multimédia audio/vidéo (y compris dans l'agent bureau Windows).</td>
+          <td><span class="badge badge-blue">GPL / LGPL</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://flask.palletsprojects.com/" target="_blank" rel="noopener">Flask</a></strong></td>
+          <td>Framework web léger utilisé par les portails d'authentification, d'administration et utilisateur.</td>
+          <td><span class="badge badge-blue">BSD-3-Clause</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://go.dev/" target="_blank" rel="noopener">Go (1.26.0)</a></strong></td>
+          <td>Langage et chaîne de compilation utilisés pour l'agent de bureau distant Windows.</td>
+          <td><span class="badge badge-blue">BSD-3-Clause</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://www.python-httpx.org/" target="_blank" rel="noopener">httpx</a></strong></td>
+          <td>Client HTTP/2 asynchrone pour les appels réseau internes et externes.</td>
+          <td><span class="badge badge-blue">BSD-3-Clause</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://github.com/ggerganov/llama.cpp" target="_blank" rel="noopener">llama.cpp</a></strong></td>
+          <td>Moteur d'inférence C/C++ exécutant le modèle d'indexation local en repli sur processeur.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://mariadb.org/" target="_blank" rel="noopener">MariaDB</a></strong></td>
+          <td>Système de gestion de base de données relationnelle pour les services d'infrastructure WAF.</td>
+          <td><span class="badge badge-orange">GPL-2.0</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://github.com/microsoft/markitdown" target="_blank" rel="noopener">MarkItDown</a></strong></td>
+          <td>Conversion de documents bureautiques (Word, Excel, PowerPoint) en Markdown structuré.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://huggingface.co/microsoft/Harrier-OSS-v1-0.6B" target="_blank" rel="noopener">Microsoft / Harrier-OSS</a></strong></td>
+          <td>Modèle multilingue de vectorisation sémantique exécuté localement ou sur WebGPU dans le navigateur.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://modelcontextprotocol.io/" target="_blank" rel="noopener">Model Context Protocol (MCP)</a></strong></td>
+          <td>Standard ouvert adopté pour l'interopérabilité des connecteurs et services externes.</td>
+          <td><span class="badge badge-blue">Open Standard</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://n8n.io/" target="_blank" rel="noopener">n8n</a></strong></td>
+          <td>Moteur d'automatisation de flux de travail exécuté localement en mode headless.</td>
+          <td><span class="badge badge-orange">Sustainable Use License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://onnxruntime.ai/" target="_blank" rel="noopener">ONNX Runtime</a></strong></td>
+          <td>Moteur d'inférence multi-plateforme propulsant la vectorisation locale WebGPU/WASM dans le navigateur.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://www.paramiko.org/" target="_blank" rel="noopener">Paramiko</a></strong></td>
+          <td>Implémentation Python du protocole SSH2 pour les tunnels sécurisés et l'administration distante.</td>
+          <td><span class="badge badge-blue">LGPL-2.1-or-later</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://playwright.dev/" target="_blank" rel="noopener">Playwright</a></strong></td>
+          <td>Framework d'automatisation de navigateur (Chromium headless) pour la navigation web assistée.</td>
+          <td><span class="badge badge-blue">Apache 2.0</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://github.com/jiaaro/pydub" target="_blank" rel="noopener">Pydub</a></strong></td>
+          <td>Manipulation et normalisation des tampons audio dans le pont vocal.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://github.com/searxng/searxng" target="_blank" rel="noopener">SearXNG</a></strong></td>
+          <td>Méta-moteur de recherche auto-hébergé préservant la confidentialité des requêtes web.</td>
+          <td><span class="badge badge-orange">AGPL-3.0</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://svelte.dev/" target="_blank" rel="noopener">SvelteKit</a></strong></td>
+          <td>Framework frontend réactif utilisé pour l'interface <code>ECHO-UI</code> et ses volets interactifs.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://github.com/jdecked/twemoji" target="_blank" rel="noopener">Twemoji</a></strong></td>
+          <td>Bibliothèque d'icônes emoji open-source pour un rendu graphique standardisé.</td>
+          <td><span class="badge badge-blue">CC-BY 4.0</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://xtermjs.org/" target="_blank" rel="noopener">Xterm.js (<code>@xterm/xterm</code>)</a></strong></td>
+          <td>Émulateur de terminal interactif intégré pour les consoles locales, SSH et Windows ConPTY.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>4. Visualisations Riches &amp; Éditeurs Interactifs (Tier 3)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Projet</th>
+          <th>Usage principal</th>
+          <th>Licence</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><a href="https://echarts.apache.org/" target="_blank" rel="noopener">Apache ECharts</a></strong></td>
+          <td>Graphiques interactifs déclaratifs au sein des vues visuelles enrichies.</td>
+          <td><span class="badge badge-blue">Apache 2.0</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://www.chartjs.org/" target="_blank" rel="noopener">Chart.js</a></strong></td>
+          <td>Visualisations de données légères sur toile HTML5.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://katex.org/" target="_blank" rel="noopener">KaTeX</a></strong></td>
+          <td>Rendu rapide des formules mathématiques LaTeX.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://maplibre.org/" target="_blank" rel="noopener">MapLibre GL</a> &amp; <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a></strong></td>
+          <td>Rendu cartographique vectoriel libre et tuiles ouvertes pour les vues géographiques interactives.</td>
+          <td><span class="badge badge-blue">BSD-3-Clause / ODbL</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://mermaid.js.org/" target="_blank" rel="noopener">Mermaid</a></strong></td>
+          <td>Génération de diagrammes et organigrammes à partir de syntaxe textuelle.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://shiki.style/" target="_blank" rel="noopener">Shiki</a></strong></td>
+          <td>Coloration syntaxique fondée sur les grammaires TextMate.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://tiptap.dev/" target="_blank" rel="noopener">Tiptap</a></strong></td>
+          <td>Cadre d'éditeur de texte enrichi sans interface imposée.</td>
+          <td><span class="badge badge-purple">MIT License</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://vega.github.io/vega-lite/" target="_blank" rel="noopener">Vega-Lite</a></strong></td>
+          <td>Grammaire de graphiques interactifs pour visualisations statistiques déclaratives.</td>
+          <td><span class="badge badge-blue">BSD-3-Clause</span></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>5. Dépendances Go de l'Agent Bureau Windows &amp; Chiffrement WebAssembly</h2>
+    <ul>
+      <li><strong><a href="https://github.com/go-ole/go-ole" target="_blank" rel="noopener">github.com/go-ole/go-ole</a></strong> : liaisons Go pour COM/OLE sous Windows. <span class="badge badge-purple">MIT License</span></li>
+      <li><strong><a href="https://github.com/gorilla/websocket" target="_blank" rel="noopener">github.com/gorilla/websocket</a></strong> : implémentation WebSocket pour les flux temps réel de l'agent bureau distant. <span class="badge badge-blue">BSD-2-Clause</span></li>
+      <li><strong><a href="https://github.com/moutend/go-wca" target="_blank" rel="noopener">github.com/moutend/go-wca</a></strong> : liaisons Go pour l'API audio Windows Core Audio (WASAPI). <span class="badge badge-purple">MIT License</span></li>
+      <li><strong><a href="https://pkg.go.dev/golang.org/x/sys" target="_blank" rel="noopener">golang.org/x/sys</a></strong> : primitives système bas niveau (appels Win32, ConPTY). <span class="badge badge-blue">BSD-3-Clause</span></li>
+      <li><strong>Bibliothèques de chiffrement WebAssembly</strong> : dépendances embarquées côté client documentées dans <code>16-docker-echo-webui/src/lib/encryption/vendor/THIRD_PARTY_LICENSES.txt</code> (incluant des composants sous licence <span class="badge badge-orange">MPL-2.0</span>).</li>
+    </ul>
+
+    <nav class="page-nav">
+      <a class="page-nav-prev" href="21_glossaire_concepts.html">&larr; 21. Glossaire des Concepts &amp; Principes</a>
+      <a class="page-nav-next" href="23_registre_audit_confidentialite.html">23. Registre d'Audit &amp; Confidentialité &rarr;</a>
+    </nav>
+
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+</body>
+
+</html>

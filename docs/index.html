@@ -1,154 +1,124 @@
 <!DOCTYPE html>
 <html lang="fr">
-
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Documentation officielle d'ECHO Framework v6 : espace cognitif souverain, manuel utilisateur, architecture et outils.">
-  <title>ECHO v6 - Accueil</title>
+  <meta name="description" content="ECHO v6 : Espace Cognitif Heuristique Opérationnel. Documentation complète d'un espace de travail souverain, rigoureux et conçu pour la continuité.">
+  <title>ECHO v6 - Accueil et présentation</title>
   <link rel="stylesheet" href="style.css">
 </head>
-
 <body>
-  <aside class="sidebar"><!-- Menu généré dynamiquement par nav.js --></aside>
+  <aside class="sidebar"></aside>
+  <main class="content">
+    <header>
+      <span class="badge badge-blue">Version 6</span>
+      <h1>ECHO — Espace Cognitif Heuristique Opérationnel</h1>
+      <p class="transition-text">Un espace de travail conçu pour penser avec exigence, conserver le fil de ses projets et agir dans un cadre maîtrisé, sans céder ses données ni son esprit critique.</p>
+    </header>
 
-  <main>
-    <h1>ECHO Framework v6</h1>
+    <section>
+      <h2>Ce qui change face à un chatbot classique</h2>
+      <p>La plupart des assistants conversationnels se limitent à un champ de texte passif : ils valident poliment les hypothèses de l'usager, oublient le contexte d'une session à l'autre et présentent des conjectures avec le même aplomb que des faits vérifiés. Face à l'usager, l'assistante d'ECHO s'appelle <strong>Écho</strong>. Elle est conçue comme une <em>Sparring Partner</em> rationnelle, directe et incisive, dépourvue de flatterie comme de simulacre affectif.</p>
 
-    <p>
-      <strong>ECHO</strong> (<em>Espace Cognitif Heuristique Opérationnel</em>) est une plateforme d'assistance
-      cognitive auto-hébergée conçue pour exécuter des tâches complexes dans un environnement privé et vérifiable.
-      Contrairement à un simple agent conversationnel, ECHO associe le raisonnement de 6 moteurs IA multi-fournisseurs
-      (Gemini Code Assist, AI Studio, Vertex AI, Ollama, OpenAI-compat et Edge TTS) à des espaces
-      d'action persistants : un éditeur de documents et de code avec historique et export, un navigateur web autonome
-      observable en direct, des apartés Side-Chat fusionnables à la demande, des consoles locales, SSH ou Windows avec
-      transfert de fichiers SFTP, un accès au bureau distant sous contrôle gradué, un coffre de connecteurs chiffré,
-      une mémoire à long terme et un bac à sable d'exécution isolé. L'interface et les messages système sont
-      disponibles nativement en 6 langues.
-    </p>
-
-    <div class="didactic-box">
-      <h4>À quoi sert ECHO au quotidien ?</h4>
-      <p>
-        Lorsque vous travaillez avec un assistant classique, vos échanges restent figés dans une bulle de texte :
-        impossible de suivre ce que l'assistant consulte sur le web, difficile de modifier un document sans tout
-        régénérer, et risqué de lui confier des accès ou des fichiers volumineux. ECHO résout ce problème en vous
-        donnant un poste de travail complet où vous voyez ce que l'assistant fait, où vos préférences et vos fichiers
-        restent sous votre contrôle, et où chaque fait annoncé est soumis à une vérification rigoureuse.
-      </p>
-    </div>
+      <div class="grid-container">
+        <article class="card">
+          <h3>Aucune complaisance</h3>
+          <p>Écho ne cherche pas à plaire : elle examine les arguments, signale les angles morts et contredit une hypothèse fragile lorsque les faits l'exigent.</p>
+        </article>
+        <article class="card">
+          <h3>Continuité de mémoire</h3>
+          <p>Vos préférences, vos styles d'écriture et la synthèse de vos travaux s'inscrivent dans une mémoire durable et consultable, sans ressaisir le contexte à chaque échange.</p>
+        </article>
+        <article class="card">
+          <h3>Rigueur sourcée</h3>
+          <p>Les faits mobilisés sont distingués des déductions propres au modèle. Lorsque les éléments manquent ou demeurent incertains, Écho le formule explicitement.</p>
+        </article>
+        <article class="card">
+          <h3>Exécution isolée</h3>
+          <p>Lorsque l'analyse exige de calculer, naviguer, éditer des fichiers ou coordonner plusieurs tâches, les actions s'opèrent dans des espaces cloisonnés et contrôlés.</p>
+        </article>
+        <article class="card">
+          <h3>Souveraineté des données</h3>
+          <p>ECHO s'héberge sur l'infrastructure de votre choix, fonctionne avec les moteurs locaux ou distants que vous sélectionnez et laisse vos échanges sous votre contrôle.</p>
+        </article>
+      </div>
+    </section>
 
     <figure class="doc-figure">
-      <img src="images/v6_accueil_compositeur.png" alt="Interface d'accueil ECHO-UI v6.68.2.1 montrant la barre latérale avec Espace de travail et Canaux, ainsi que le compositeur avec bouton Compaction, jauge de contexte, badge WebGPU et pilule Écho" class="doc-screenshot">
-      <figcaption class="doc-caption">
-        L'interface ECHO-UI (<code>v6.68.2.1</code>) : navigation latérale (<em>Espace de travail</em>, <em>Canaux</em>, <em>Dossiers</em>, <em>Conversations</em>) et barre de saisie regroupant les Vannes, l'indicateur d'outils, le bouton de compaction contextuelle, la jauge de contexte, le badge <code>WebGPU</code> et la pilule unifiée <strong>Écho</strong>.
-      </figcaption>
+      <img src="images/v6_accueil_compositeur.png" alt="Interface d'accueil d'ECHO v6 avec le compositeur central et la navigation latérale" class="doc-screenshot">
+      <figcaption class="doc-caption">Écran d'accueil d'ECHO v6 : le compositeur central, les canaux de discussion et l'accès direct aux outils de travail.</figcaption>
     </figure>
 
-    <h2>1. Les Quatre Capacités Fondamentales</h2>
+    <section>
+      <h2>Explorer la documentation en 4 Univers</h2>
+      <p>Ce manuel est organisé en quatre parcours complémentaires, de la compréhension des fondements jusqu'à l'administration et la conformité.</p>
 
-    <div class="grid-container">
-      <div class="card">
-        <h3>Souveraineté &amp; Contrôle</h3>
-        <p>
-          Vos conversations, fichiers, clés d'accès et souvenirs sont hébergés sur votre propre infrastructure. Un
-          portail personnel dédié permet à tout moment de consulter votre empreinte, de révoquer vos sessions ou
-          d'exporter l'intégralité de vos données.
-        </p>
+      <div class="grid-container">
+        <article class="card">
+          <span class="badge badge-purple">Univers I — Comprendre Écho</span>
+          <h3>Chapitres 01 à 02</h3>
+          <p>Comprendre pourquoi ECHO existe, sa philosophie critique, ses garde-fous hiérarchiques et le parcours réel d'une requête.</p>
+          <ul>
+            <li><a href="01_histoire_philosophie_valeurs.html">1. Histoire, Philosophie &amp; Valeurs</a></li>
+            <li><a href="02_architecture_transparente.html">2. Architecture &amp; Fonctionnement Transparent</a></li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <span class="badge badge-blue">Univers II — Dialoguer &amp; Réfléchir</span>
+          <h3>Chapitres 03 à 08</h3>
+          <p>S'approprier le compositeur, les commandes slash, l'interface visuelle, le pilotage des paliers cognitifs et la gestion des contextes longs.</p>
+          <ul>
+            <li><a href="03_manuel_prise_en_main.html">3. Prise en Main &amp; Premiers Échanges</a></li>
+            <li><a href="04_art_du_dialogue_prompts.html">4. Psychologie du Dialogue, Modes &amp; Commandes</a></li>
+            <li><a href="05_parcours_guide.html">5. Parcours Guidé en Situation Réelle</a></li>
+            <li><a href="06_espace_visuel_hud.html">6. L'Espace de Travail &amp; les Volets Interactifs</a></li>
+            <li><a href="07_cognition_paliers.html">7. Modes de Pensée, Panthéon &amp; Véracité</a></li>
+            <li><a href="08_side_chat_contexte_long.html">8. Apartés (Side-Chat) &amp; Longues Sessions</a></li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <span class="badge badge-green">Univers III — Agir &amp; Créer</span>
+          <h3>Chapitres 09 à 15</h3>
+          <p>Passer de la réflexion à l'action : planification, terminaux, recherche web, studio visuel et Codex, mémoire personnelle et équipes d'agents.</p>
+          <ul>
+            <li><a href="09_panorama_capacites.html">9. Panorama des Capacités &amp; Permissions</a></li>
+            <li><a href="10_planification_execution.html">10. Planifier, Programmer &amp; Applications</a></li>
+            <li><a href="11_terminaux_transferts_bureau.html">11. Consoles, Transferts &amp; Bureau Distant</a></li>
+            <li><a href="12_recherche_navigation_web.html">12. Recherche Vérifiée, Web &amp; Cartographie</a></li>
+            <li><a href="13_studio_visuel_codex.html">13. Studio Visuel, Imagerie &amp; Éditeur Codex</a></li>
+            <li><a href="14_memoire_styles_ecriture.html">14. Mémoire Durable, Documents &amp; Styles</a></li>
+            <li><a href="15_equipes_agents_automatisations.html">15. Sous-Agents, Conseil de Delphes &amp; Automatisations</a></li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <span class="badge badge-orange">Univers IV — Gouverner &amp; Cadre Normatif</span>
+          <h3>Chapitres 16 à 25</h3>
+          <p>Héberger son instance, configurer moteurs et quotas, auditer la qualité, protéger ses données, exécuter en local et consulter les registres réglementaires.</p>
+          <ul>
+            <li><a href="16_heberger_son_espace.html">16. Héberger &amp; Entretenir son Espace Écho</a></li>
+            <li><a href="17_configurer_moteurs_quotas.html">17. Configurer ses Moteurs d'IA &amp; Budgets</a></li>
+            <li><a href="18_gouvernance_qualite_audit.html">18. Gouvernance ISO 42001 &amp; Évaluations</a></li>
+            <li><a href="19_donnees_appareils_compte.html">19. Mes Données, Appareils &amp; Portail Personnel</a></li>
+            <li><a href="20_traitement_local_appareil.html">20. Traitement Local sur l'Appareil &amp; Voix</a></li>
+            <li><a href="21_glossaire_concepts.html">21. Glossaire des Concepts &amp; Principes</a></li>
+          </ul>
+        </article>
       </div>
-
-      <div class="card">
-        <h3>Cognition Adaptative</h3>
-        <p>
-          Vous échangez avec un interlocuteur unique, <strong>Écho</strong>, dont le moteur ajuste automatiquement sa
-          profondeur de réflexion sur quatre paliers (Zéphyr, Apollon, Prométhée, Athéna) selon la difficulté réelle de
-          votre demande.
-        </p>
-      </div>
-
-      <div class="card">
-        <h3>Espaces d'Action Intégrés</h3>
-        <p>
-          Sept onglets latéraux Echo natifs plus le terminal accompagnent chaque discussion via un menu <code>+</code> à
-          9 entrées : suivi des sous-agents, éditeur Codex avec historique et export, navigateur web en direct avec
-          ralenti vidéo, applications interactives, aparté <strong>Side-Chat</strong> avec fusion contrôlée, consoles
-          (Local, SSH et Windows avec explorateur SFTP intégré) et <strong>Bureau distant</strong> sous contrôle
-          utilisateur gradué. L'<em>Espace de travail</em> centralise en parallèle vos compétences, votre mémoire en 3
-          registres, vos modèles de requêtes, votre coffre chiffré, vos postes appairés et vos archives.
-        </p>
-      </div>
-
-      <div class="card">
-        <h3>Rigueur &amp; Transparence</h3>
-        <p>
-          Écho distingue explicitement les faits vérifiés de ses propres déductions. Si les preuves manquent ou se
-          contredisent, elle le déclare clairement au lieu d'improviser une réponse plausible mais inexacte.
-        </p>
-      </div>
-    </div>
-
-    <h2>2. Comment Parcourir Cette Documentation</h2>
-
-    <p>
-      Chaque chapitre de cette documentation suit une structure en deux niveaux : un <strong>tronc utilisateur</strong>
-      centré sur l'usage concret et la compréhension des mécanismes, suivi en bas de page d'un
-      <strong>Dossier d'Ingénierie</strong> dépliable réservé aux détails d'implémentation.
-    </p>
-
-    <table>
-      <thead>
-        <tr>
-          <th>Votre besoin</th>
-          <th>Chapitres recommandés</th>
-          <th>Objectif</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td><strong>Découvrir et bien utiliser ECHO</strong></td>
-          <td><a href="01_fondations.html">1. Fondations</a>, <a href="02_manuel_utilisateur.html">2. Manuel Utilisateur</a></td>
-          <td>Comprendre le comportement d'Écho, les écrans, les onglets et les commandes <code>/</code>.</td>
-        </tr>
-        <tr>
-          <td><strong>Formuler de meilleures demandes</strong></td>
-          <td><a href="03_exemples_prompts.html">3. Exemples de Prompts</a>, <a href="04_tutoriel_pratique.html">4. Tutoriel Pratique</a></td>
-          <td>Réutiliser des modèles prêts à l'emploi et suivre un cas complet de bout en bout.</td>
-        </tr>
-        <tr>
-          <td><strong>Comprendre la mécanique interne</strong></td>
-          <td><a href="05_hld_architecture.html">5. Architecture HLD</a>, <a href="06_communication_gemini.html">6. Moteurs IA, Routage &amp; Quotas</a>, <a href="07_hud_ui.html">7. HUD &amp; UI</a>, <a href="08_cerveau_cognitif.html">8. La Cognition</a></td>
-          <td>Maîtriser les 6 moteurs multi-instances, le Panthéon, les quotas et coûts multi-devises, la compaction, le Side-Chat (8b) et les paliers cognitifs.</td>
-        </tr>
-        <tr>
-          <td><strong>Explorer les outils et l'infrastructure</strong></td>
-          <td><a href="09_arsenal_outils.html">9. L'Arsenal des Outils</a> à <a href="17_edge_inference.html">17. Inférence Distante</a></td>
-          <td>Approfondir la planification, les terminaux SFTP et bureau distant (10b), le navigateur, le Codex, la mémoire et le déploiement.</td>
-        </tr>
-        <tr>
-          <td><strong>Gouvernance, conformité et extensibilité</strong></td>
-          <td><a href="20_registre_audit.html">20. Registre d'Audit</a>, <a href="21_mentions_legales.html">21. Mentions Légales</a>, <a href="22_howto_engines.html">22. HOWTO Moteurs</a>, <a href="23_registre_risques.html">23. Registre des Risques</a></td>
-          <td>Consulter l'audit, le cadre légal RGPD/AI Act, le registre des risques et l'ajout de moteurs IA.</td>
-        </tr>
-      </tbody>
-    </table>
+    </section>
 
     <div class="note-box">
-      <h4>Repère de lecture</h4>
-      <p>
-        Pour une prise en main immédiate, lisez les chapitres 1 à 4 dans l'ordre. Les chapitres suivants peuvent être
-        consultés à la carte selon vos usages (gestion des quotas, rédaction, programmation ou administration).
-      </p>
+      <p><strong>Repères de transparence et de conformité :</strong> l'Univers IV inclut également les documents de référence relatifs aux <a href="22_credits_licences.html">crédits et licences</a>, au <a href="23_registre_audit_confidentialite.html">registre d'audit et de confidentialité</a>, aux <a href="24_mentions_legales_cgu_rgpd.html">mentions légales, CGU et RGPD</a> ainsi qu'au <a href="25_registre_risques_ai_act.html">registre des risques AI Act</a>.</p>
     </div>
 
-    <div class="transition-text">
-      Prochaine étape :
-      <a href="01_fondations.html">1. Fondations &amp; Philosophie &rarr;</a>
-    </div>
-
-    <footer>ECHO Framework - Version 6.68.30 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <nav class="page-nav" aria-label="Navigation entre pages">
+      <span class="page-nav-prev"></span>
+      <a class="page-nav-next" href="01_histoire_philosophie_valeurs.html">01. Histoire, philosophie et valeurs &rarr;</a>
+    </nav>
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
-
   <script src="nav.js"></script>
 </body>
-
 </html>

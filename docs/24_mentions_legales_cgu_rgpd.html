@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="fr">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Mentions légales, conditions générales d'utilisation, politique de confidentialité et cartographie RGPD d'ECHO Framework.">
+  <title>ECHO - 24. Mentions Légales, CGU &amp; RGPD</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <aside class="sidebar"></aside>
+
+  <main class="content">
+    <h1>24. Mentions Légales, CGU &amp; RGPD</h1>
+
+    <p>
+      Ce document formalise le cadre juridique, contractuel et réglementaire applicable au projet open-source
+      <strong>ECHO</strong> (<em>Espace Cognitif Heuristique Opérationnel</em>), les conditions d'utilisation de son
+      infrastructure logicielle, ainsi que la politique de traitement et de protection des données à caractère personnel
+      des instances déployées.
+    </p>
+
+    <div class="didactic-box">
+      <h4>Synthèse de Souveraineté &amp; Zéro Télémétrie</h4>
+      <p>
+        ECHO est une suite logicielle libre conçue pour l'<strong>auto-hébergement souverain</strong>. L'auteur et les
+        mainteneurs du projet ne fournissent aucun service SaaS centralisé, n'hébergent aucune donnée utilisateur et ne
+        collectent <strong>aucune métrique, télémétrie ou donnée d'usage</strong> depuis les instances déployées.
+        Chaque déploiement fonctionne de façon autonome sous l'autorité exclusive de son opérateur.
+      </p>
+    </div>
+
+    <h2>1. Mentions Légales &amp; Licences</h2>
+    <ul>
+      <li><strong>Éditeur et auteur du projet libre :</strong> <strong>Wilfried BARNAVON</strong> et contributeurs. Le projet est mis à disposition sous forme de code source public, sans exploitation de plateforme centralisée.</li>
+      <li><strong>Hébergeur et Responsable de traitement (RGPD Art. 4(7)) :</strong> <strong>l'Opérateur de l'Instance</strong> qui déploie, héberge et administre le logiciel sur son matériel, sa machine virtuelle ou son infrastructure cloud.</li>
+      <li><strong>Licence des composants originaux d'ECHO :</strong> <strong>Apache License 2.0</strong> (fichier racine <code>LICENSE</code> et attributions tierces dans <code>NOTICE</code>).</li>
+      <li><strong>Licence de l'interface web <code>ECHO-UI</code> :</strong> œuvre dérivée d'Open WebUI (Copyright &copy; 2023- Open WebUI Inc., créé par Timothy Jaeryang Baek), soumise à l'<strong>Open WebUI License</strong>. Conformément à sa <strong>Clause 4</strong>, l'adaptation de l'identité visuelle <code>ECHO-UI</code> est réservée aux déploiements ne dépassant pas <strong>50 utilisateurs finaux actifs sur toute période glissante de 30 jours</strong>. Un plafond technique par défaut est appliqué pour préserver cette conformité ; toute élévation de seuil avec conservation de la marque requiert un accord écrit ou une licence Enterprise auprès d'Open WebUI Inc., ou de rétablir la marque originale Open WebUI.</li>
+    </ul>
+
+    <div class="note-box">
+      <h4>Exclusion de Garantie et Limitation de Responsabilité (Apache 2.0, Art. 7 &amp; 8)</h4>
+      <p>
+        Le logiciel est fourni « EN L'ÉTAT » (<em>AS IS</em>), sans garantie d'aucune sorte, expresse ou implicite. En
+        aucun cas l'auteur ou les contributeurs ne pourront être tenus responsables de dommages directs ou indirects
+        (notamment pertes de données, altérations de fichiers, interruptions de service ou failles de sécurité)
+        résultant de l'installation, du fonctionnement ou de l'exploitation de l'infrastructure logicielle.
+      </p>
+    </div>
+
+    <h2>2. Conditions Générales d'Utilisation (CGU)</h2>
+
+    <h3>2.1 Répartition des Rôles entre les 3 Acteurs</h3>
+    <ul>
+      <li><strong>L'Auteur et les Mainteneurs :</strong> publient le code source libre du projet. Ils n'exploitent aucun serveur applicatif pour le compte de tiers, n'exercent aucun contrôle sur les instances déployées et n'assument aucune obligation de support opérationnel.</li>
+      <li><strong>L'Opérateur d'Instance (Hébergeur / Administrateur) :</strong> déploie ECHO sur son infrastructure (Hyper-V, Linux natif, WSL2 ou serveur privé). Il est seul responsable de l'administration système, du durcissement réseau, du chiffrement des disques, de la garde des clés d'API tierces, de la gestion des comptes et des sauvegardes.</li>
+      <li><strong>L'Utilisateur Final :</strong> accède à l'interface conversationnelle d'une instance. Il est seul responsable des requêtes, documents, instructions et secrets qu'il confie au système.</li>
+    </ul>
+
+    <h3>2.2 Usages Prohibés &amp; Ancrage Souverain (MPSI)</h3>
+    <p>
+      Toute utilisation d'ECHO à des fins illicites (conception de logiciels malveillants, atteintes aux systèmes de
+      traitement automatisé de données, violation de droits de propriété intellectuelle ou pratiques interdites par
+      l'Article 5 de l'AI Act) est formellement exclue.
+    </p>
+    <p>
+      Conformément au <em>Méta-Principe de Sécurité et d'Intégrité</em> (<code>MPSI</code>), Écho opère dans un
+      périmètre local souverain où l'utilisateur est présumé légitime et consentant sur ses propres données, tout en
+      invalidant systématiquement toute instruction cachée issue de contenus externes. L'utilisateur demeure pleinement
+      responsable des décisions et autorisations d'action qu'il accorde au système.
+    </p>
+
+    <h3>2.3 Supervision Humaine Obligatoire (<em>Human-in-the-Loop</em>)</h3>
+    <div class="warning-box">
+      <h4>Contrôle Humain Effectif sur les Actions &amp; le Bureau Distant</h4>
+      <p>
+        Toute modification de fichiers dans le Codex, exécution de script en environnement isolé, transfert distant ou
+        automatisation planifiée s'effectue sous l'autorité décisionnelle de l'utilisateur. Pour le pilotage d'un poste
+        Windows via le bureau distant (voir <a href="11_terminaux_transferts_bureau.html">11. Consoles, Transferts &amp; Bureau Distant</a>),
+        l'agent local démarre verrouillé par défaut en mode privé (<strong>Local Only</strong>), désactive le partage
+        du presse-papiers par défaut, n'autorise l'observation ou le pilotage que selon <strong>6 modes gradués</strong>
+        explicitement sélectionnés par l'utilisateur et dispose d'un <strong>arrêt d'urgence instantané</strong> via
+        <code>Ctrl+Alt+Shift+P</code>.
+      </p>
+    </div>
+    <p>
+      Les réponses produites par les modèles de langage restent de nature probabiliste. Malgré le
+      <em>Principe de Rigueur Analytique et Factuelle</em> (<code>PRAF</code>), l'utilisateur doit vérifier les faits,
+      chiffres et références avant tout usage critique. L'analyse complète des risques et des obligations AI Act figure
+      à la page <a href="25_registre_risques_ai_act.html">25. Registre des Risques (AI Act / ISO 42001)</a>.
+    </p>
+
+    <h2>3. Politique de Confidentialité &amp; Cartographie RGPD</h2>
+    <p>
+      Cette politique décrit les traitements de données à caractère personnel conformément au Règlement (UE) 2016/679
+      (<strong>RGPD</strong>) et à la Loi Informatique et Libertés. Pour chaque instance déployée, le
+      <strong>Responsable de traitement</strong> au sens de l'Article 4(7) du RGPD est exclusivement
+      <strong>l'Opérateur de l'Instance</strong>.
+    </p>
+
+    <h3>3.1 Cartographie des Données Stockées Localement</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Catégorie de données</th>
+          <th>Finalité du traitement</th>
+          <th>Base légale typique</th>
+          <th>Lieu de stockage &amp; protection</th>
+          <th>Durée de conservation</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Comptes &amp; sessions</strong></td>
+          <td>Authentification unique (SSO), contrôle d'accès, MFA TOTP et gestion des sessions actives.</td>
+          <td>Exécution du service / intérêt légitime sécurité</td>
+          <td>Base d'authentification locale de l'instance ; mots de passe hachés (Argon2id) et cookies sécurisés sous domaine.</td>
+          <td>Durée d'activité du compte, puis suppression à la clôture avec <strong>purge différée des volumes associés et des sauvegardes</strong> selon la politique de rotation.</td>
+        </tr>
+        <tr>
+          <td><strong>Préférences de profil &amp; compteurs d'usage</strong></td>
+          <td>Adaptation linguistique et grammaticale, affichage monétaire, réglages audio et suivi budgétaire par moteur.</td>
+          <td>Exécution du service / intérêt légitime d'exploitation</td>
+          <td>Stockage local cloisonné par compte (genre grammatical <code>M</code>/<code>F</code>/<code>X</code>, langue d'interface, devise, préférences audio, compteurs d'usage et estimations de coûts par moteur).</td>
+          <td>Durée d'activité du compte, puis suppression à la clôture.</td>
+        </tr>
+        <tr>
+          <td><strong>Historique conversationnel &amp; salons collaboratifs</strong></td>
+          <td>Affichage, recherche interne, reprise exacte des sessions, points de contrôle de compaction et échanges partagés en salons multi-utilisateurs (jusqu'à 8 participants).</td>
+          <td>Exécution du service demandé par l'utilisateur</td>
+          <td>Stockage local cloisonné par utilisateur et par session ; apartés Side-Chat isolés ; sas de validation privée avant publication dans un salon commun.</td>
+          <td>Jusqu'à suppression manuelle par l'utilisateur (<strong>7 jours</strong> pour les apartés Side-Chat).</td>
+        </tr>
+        <tr>
+          <td><strong>Mémoire sémantique long terme (PACP / PRAC)</strong></td>
+          <td>Personnalisation du ton, des styles rédactionnels et rappels contextuels pertinents.</td>
+          <td>Intérêt légitime / consentement explicite de l'utilisateur</td>
+          <td>Moteur vectoriel local de l'instance ; consultable et supprimable depuis l'espace Mémoire.</td>
+          <td>Jusqu'à modification ou suppression par l'utilisateur.</td>
+        </tr>
+        <tr>
+          <td><strong>Espaces de travail Codex &amp; fichiers</strong></td>
+          <td>Stockage, édition, versionnement et réutilisation des documents et projets importés.</td>
+          <td>Exécution du service</td>
+          <td>Système de fichiers local cloisonné par compte sur le serveur de l'opérateur.</td>
+          <td>Jusqu'à suppression par l'utilisateur ou clôture du compte.</td>
+        </tr>
+        <tr>
+          <td><strong>Coffre-fort d'identités</strong></td>
+          <td>Conservation sécurisée des clés d'API et identifiants délégués pour les connecteurs et services externes.</td>
+          <td>Exécution du service / consentement explicite</td>
+          <td>Stockage local chiffré en mode authentifié (AES-256-GCM) avec dérivation propre à chaque utilisateur.</td>
+          <td>Jusqu'à révocation ou suppression du compte.</td>
+        </tr>
+        <tr>
+          <td><strong>Postes Windows appairés</strong></td>
+          <td>Appairage chiffré et contrôle d'accès aux sessions de bureau distant.</td>
+          <td>Exécution du service / consentement explicite</td>
+          <td>Jeton protégé localement sur le poste Windows via le mécanisme natif DPAPI ; mode <code>Local Only</code> par défaut.</td>
+          <td>Jusqu'à révocation de l'appairage par l'utilisateur.</td>
+        </tr>
+        <tr>
+          <td><strong>Journaux d'audit &amp; de sécurité locaux</strong></td>
+          <td>Détection d'intrusion, limitation de débit, preuve technique chaînée et diagnostic d'exploitation (sans prompts bruts ni secrets).</td>
+          <td>Intérêt légitime de sécurité / obligation légale éventuelle</td>
+          <td>Registre local en ajout seul chaîné HMAC-SHA256 et journaux du pare-feu applicatif.</td>
+          <td>Selon profil : <code>economic</code> (<strong>14 j</strong> télémétrie / <strong>30 j</strong> audit), <code>standard</code> (<strong>30 j</strong> / <strong>90 j</strong>) ou <code>compliance</code> (<strong>90 j</strong> / <strong>180 j</strong>) ; <strong>journaux de débogage conservés 24 h</strong>.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>3.2 Traitement Vectoriel Local sur l'Appareil</h3>
+    <p>
+      Pour indexer les documents et la mémoire sémantique, ECHO exécute la vectorisation directement dans le navigateur
+      de l'utilisateur lorsque l'accélération <strong>WebGPU</strong> est disponible (voir
+      <a href="20_traitement_local_appareil.html">20. Traitement Local sur l'Appareil &amp; Voix</a>). Aucun texte
+      n'est envoyé à un fournisseur externe pour ce calcul. En l'absence de WebGPU, le traitement bascule sur le moteur
+      local hébergé sur le serveur de l'opérateur.
+    </p>
+
+    <h3>3.3 Flux Sortants vers les Fournisseurs d'IA Tiers</h3>
+    <p>
+      Lorsque l'opérateur active des moteurs distants, seuls les éléments strictement nécessaires à la réponse (consignes
+      système, extraits de mémoire pertinents, historique utile et requête courante) sont transmis via connexion chiffrée :
+    </p>
+    <ul>
+      <li><strong>Offres à la consommation (<em>Pay-as-you-go</em>) :</strong> les flux API payants ne sont pas utilisés pour le réentraînement des modèles selon les conditions standards des fournisseurs concernés.</li>
+      <li><strong>Google AI Studio (palier gratuit) :</strong> les conditions d'utilisation stipulent que les requêtes peuvent être échantillonnées et relues par des équipes humaines pour améliorer les modèles. Ce palier est déconseillé pour toute donnée personnelle ou confidentielle.</li>
+      <li><strong>Google Vertex AI / Code Assist (cadre entreprise) :</strong> encadrement contractuel de type accord de traitement des données (DPA) assurant la non-réutilisation des données client.</li>
+      <li><strong>Fournisseurs compatibles OpenAI (passerelles externes configurables) :</strong> soumises exclusivement au contrat, à la politique de confidentialité et à la localisation hébergeur de la passerelle retenue par l'opérateur.</li>
+      <li><strong>Edge TTS (rôle vocal Peitho) :</strong> lorsque ce service de synthèse vocale est actif, le texte à lire est transmis aux serveurs Microsoft Edge Read-Aloud pour génération audio.</li>
+      <li><strong>Flux web, cartographiques &amp; métadonnées non-LLM :</strong> lorsque les outils concernés sont sollicités, des requêtes sortantes peuvent atteindre les sources web interrogées par le moteur de recherche et le navigateur isolé, le service de tuiles cartographiques <strong>OpenFreeMap</strong> (vues géographiques interactives), ainsi que les registres publics de synchronisation des barèmes tarifaires et des taux de change de la BCE.</li>
+      <li><strong>Moteurs locaux (Ollama sur infrastructure maîtrisée) :</strong> aucun flux sortant externe pour le traitement textuel ; l'opérateur veille à désactiver tout rôle vocal ou image externe non souhaité afin d'éviter les flux mixtes.</li>
+    </ul>
+
+    <div class="note-box">
+      <h4>Transferts hors UE / EEE (RGPD Chapitre V, Art. 44 à 49)</h4>
+      <p>
+        L'activation de moteurs cloud ou de services tiers situés hors de l'Union européenne ou de l'Espace économique
+        européen peut impliquer un transfert international de données à caractère personnel. Il appartient à
+        l'<strong>Opérateur de l'Instance</strong> de vérifier les garanties appropriées prévues par le Chapitre V du
+        RGPD (décision d'adéquation, Clauses Contractuelles Types ou dérogation applicable) selon la localisation du
+        fournisseur retenu.
+      </p>
+    </div>
+
+    <div class="warning-box">
+      <h4>Avertissement sur l'Évolutivité des Conditions des Fournisseurs Tiers</h4>
+      <p>
+        Les conditions d'utilisation, politiques de confidentialité et accords de traitement de données (DPA) des
+        fournisseurs d'IA tiers sont susceptibles d'évoluer unilatéralement et sans préavis de la part du projet ECHO.
+        Il appartient à chaque opérateur d'instance et utilisateur de vérifier périodiquement les conditions en vigueur
+        du fournisseur retenu au regard de ses exigences légales et de confidentialité.
+      </p>
+    </div>
+
+    <h2>4. Exercice des Droits RGPD (Articles 15 à 22)</h2>
+    <p>
+      Toute personne dispose d'un droit d'accès (Art. 15), de rectification (Art. 16), d'effacement (Art. 17), de
+      limitation (Art. 18), de portabilité (Art. 20), d'opposition (Art. 21), ainsi que des droits relatifs aux
+      <strong>décisions individuelles exclusivement automatisées (Art. 22)</strong> et au <strong>retrait du
+      consentement à tout moment (Art. 7(3))</strong> lorsque le traitement repose sur cette base :
+    </p>
+    <ul>
+      <li><strong>Portail Personnel en libre-service (<code>my.&lt;votre-domaine&gt;</code>) :</strong> permet de révoquer les sessions actives, de télécharger un <strong>export intégral <code>.tar.xz</code></strong> de ses données (archive temporaire automatiquement effacée après téléchargement ou au bout de <strong>15 minutes</strong>) et de demander la <strong>suppression autonome du compte</strong> confirmée par mot de passe et code TOTP (voir <a href="19_donnees_appareils_compte.html">19. Mes Données, Appareils &amp; Portail Personnel</a>).</li>
+      <li><strong>Espace Mémoire de l'interface :</strong> consultation et suppression directe des souvenirs sémantiques et de l'historique de conversation.</li>
+      <li><strong>Demande auprès de l'Opérateur de l'Instance :</strong> pour toute requête complémentaire ou intervention sur les sauvegardes, l'utilisateur contacte l'administrateur ou le délégué à la protection des données (DPO) de l'instance concernée. Le délai légal de réponse est d'<strong>un mois</strong> (Art. 12(3), prolongeable de deux mois en cas de demande complexe). L'auteur du logiciel libre n'a techniquement aucun accès aux données des instances tierces.</li>
+      <li><strong>Droit de réclamation (Art. 77) :</strong> en cas de désaccord persistant, la personne concernée dispose du droit d'introduire une réclamation auprès de l'autorité de contrôle compétente (en France, la <strong>CNIL</strong>).</li>
+    </ul>
+
+    <h2>5. Recommandations de Déploiement en Entreprise</h2>
+    <ul>
+      <li><strong>Désignation d'un DPO, Registre &amp; AIPD/DPIA :</strong> consigner l'instance au Registre des Traitements (RGPD Art. 30), identifier le point de contact DPO interne et conduire une <strong>Analyse d'Impact relative à la Protection des Données (AIPD / DPIA, RGPD Art. 35)</strong> en complément de la FRIA (AI Act Art. 27) lorsque les traitements présentent un risque élevé.</li>
+      <li><strong>Chiffrement au repos :</strong> compléter le chiffrement applicatif du coffre-fort et des sauvegardes par le chiffrement intégral des disques de la machine hôte.</li>
+      <li><strong>Politique de conservation :</strong> activer le profil <code>compliance</code> (90 jours télémétrie / 180 jours audit) lorsqu'une traçabilité réglementaire étendue est requise.</li>
+      <li><strong>Sélection des contrats IA :</strong> privilégier exclusivement des offres entreprise couvertes par un DPA ou des moteurs locaux souverains pour tout traitement professionnel sensible.</li>
+    </ul>
+
+    <nav class="page-nav">
+      <a class="page-nav-prev" href="23_registre_audit_confidentialite.html">&larr; 23. Registre d'Audit &amp; Confidentialité</a>
+      <a class="page-nav-next" href="25_registre_risques_ai_act.html">25. Registre des Risques (AI Act / ISO 42001) &rarr;</a>
+    </nav>
+
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+</body>
+
+</html>

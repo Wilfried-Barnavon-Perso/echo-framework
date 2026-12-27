@@ -4,16 +4,16 @@
 """
 title: ECHO OpenAI Compatible Constants
 author: Wilfried BARNAVON
-version: 6.67.6.1
+version: 6.69.5.1
 description: Spécification déclarative et constantes du moteur distant compatible OpenAI (/chat/completions, médias optionnels).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.5.1: Déclaration short_name="Compat OpenAI" sur ENGINE_SPEC.
 # 6.67.6.1: Déclaration TtsCapabilitiesSpec (enum, audio/wav) sur openai-tts, OPENAI_STANDARD_TTS_VOICE_SPECS trié féminines d'abord et retrait de voice de custom_options.
 # 6.64.1.2: Remplacement de 'minimal' par 'none' dans OPENAI_THINKING_SPEC.mapping.
 # 6.64.1.1: Marquage is_template=True sur les 5 gabarits ModelSpec.
 # 6.64.0.1: Activation de l'option modèle max_output_tokens via make_max_output_tokens_option().
-# 6.63.3.1: Activation multi-instances déclarative (max_instances=10) sur ENGINE_SPEC.
 
 from ..specs import (
     AuthFieldSpec,
@@ -139,6 +139,7 @@ DEFAULT_ROLE_MODELS: dict[str, str] = {}
 ENGINE_SPEC = EngineSpec(
     engine_id=ENGINE_ID,
     label="OpenAI Compatible",
+    short_name="Compat OpenAI",
     roles=frozenset({ROLE_CHAT, ROLE_DISTILL, ROLE_STT, ROLE_TTS, ROLE_IMAGE_GEN}),
     models=MODELS,
     default_role_models=DEFAULT_ROLE_MODELS,

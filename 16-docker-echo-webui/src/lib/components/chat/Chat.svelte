@@ -1632,10 +1632,15 @@
 
 				queueMicrotask(() => bridge?.update());
 				if (type === 'status') {
-					if (message?.statusHistory) {
-						message.statusHistory.push(data);
+					const prev = Array.isArray(message?.statusHistory) ? message.statusHistory : [];
+					if (data?.kind === 'running_clear') {
+						message.statusHistory = prev.filter((s: any) => s?.kind !== 'running');
+					} else if (data?.kind === 'running') {
+						const next = prev.filter((s: any) => s?.kind !== 'running');
+						next.push(data);
+						message.statusHistory = next;
 					} else {
-						message.statusHistory = [data];
+						message.statusHistory = [...prev, data];
 					}
 				} else if (type === 'chat:active') {
 					if (!data?.active) {

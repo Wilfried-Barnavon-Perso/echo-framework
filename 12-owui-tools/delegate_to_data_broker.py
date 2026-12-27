@@ -3,16 +3,16 @@
 """
 title: ECHO Delegate to Data Broker
 author: ECHO
-version: 6.49.4.1
+version: 6.69.6.1
 description: Délégation de collecte de données externes structurées au Data Broker autonome.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.49.4.1: Déclaration ECHO_TOOL_PACK='data_broker', @echo_tool(on_demand=True) et allègement Field(description).
 # 6.37.0.1: Internationalisation echo_i18n des statuts ask_data_broker.
 # 6.31.0.1: Généralisation wrap_tool_output (-> dict) et error_code PAS dans ask_data_broker.
 # 6.23.0.1: Ajout de sub_sid, cohort_id, allowed_tools et propagation hiérarchique (parent_sid, group_id, depth+1) dans ask_data_broker.
-# 6.11.0.1: Exposition de upload_file_to_drive dans la liste allowed du Data Broker.
 from pydantic import BaseModel, Field
 from typing import Any, List, Optional
 import sys
@@ -114,7 +114,7 @@ class Tools:
             user_id=None if user_id == "system" else user_id,
             meta_vars=(__metadata__ or {}).get("variables"),
         )
-        await events.status(
+        await events.running(
             echo_i18n.t("echo.tool.data_broker.collecting", lang)
         )
 
@@ -146,21 +146,12 @@ class Tools:
                 else "success"
             )
             if r_st == "error":
-                await events.status(
-                    echo_i18n.t("echo.tool.data_broker.failed", lang),
-                    done=True,
+                await events.error(
+                    echo_i18n.t("echo.tool.data_broker.failed", lang)
                 )
                 return result
             if r_st == "checkpoint":
-                await events.status(
-                    echo_i18n.t("echo.tool.data_broker.checkpoint", lang),
-                    done=True,
-                )
                 return result
-            await events.status(
-                echo_i18n.t("echo.tool.data_broker.completed", lang),
-                done=True,
-            )
             if isinstance(result, dict) and "text" in result:
                 result["text"] = f"Rapport du Data Broker :\n{result['text']}"
                 return result

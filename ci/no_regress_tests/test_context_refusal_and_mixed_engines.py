@@ -62,6 +62,7 @@ def _make_fake_engine(engine_id: str, label: str, quota_mode: str, max_input: in
     spec = EngineSpec(
         engine_id=engine_id,
         label=label,
+        short_name=label,
         roles=frozenset({ROLE_CHAT}),
         quota_mode=quota_mode,
         models={
@@ -287,7 +288,7 @@ class TestRefusalTruncationAndMixedEngines(unittest.IsolatedAsyncioTestCase):
                 "has_active_credentials",
                 return_value=True,
             ), mock.patch.object(
-                mod.EchoGeminiClient,
+                mod.EchoEngineRouter,
                 "stream",
                 side_effect=AssertionError("LLM ne doit jamais être appelé"),
             ) as spy_stream, mock.patch.object(
@@ -376,7 +377,7 @@ class TestRefusalTruncationAndMixedEngines(unittest.IsolatedAsyncioTestCase):
                 "has_active_credentials",
                 return_value=True,
             ), mock.patch.object(
-                mod.EchoGeminiClient,
+                mod.EchoEngineRouter,
                 "stream",
                 side_effect=AssertionError("LLM ne doit jamais être appelé"),
             ) as spy_stream:
@@ -438,7 +439,7 @@ class TestRefusalTruncationAndMixedEngines(unittest.IsolatedAsyncioTestCase):
             captured_payloads: List[dict] = []
             call_count = 0
 
-            async def _fake_stream(target_model: str, payload: dict, **kw: Any):
+            async def _fake_stream(user_id: str, target_model: str, payload: dict, **kw: Any):
                 nonlocal call_count
                 call_count += 1
                 captured_payloads.append((target_model, payload))
@@ -488,7 +489,7 @@ class TestRefusalTruncationAndMixedEngines(unittest.IsolatedAsyncioTestCase):
                 "has_active_credentials",
                 return_value=True,
             ), mock.patch.object(
-                mod.EchoGeminiClient,
+                mod.EchoEngineRouter,
                 "stream",
                 side_effect=_fake_stream,
             ):
@@ -577,7 +578,7 @@ class TestRefusalTruncationAndMixedEngines(unittest.IsolatedAsyncioTestCase):
                     sealed_overrides.append(kw["sealed_engine_id_override"])
                 return z_eng, z_spec, {}
 
-            async def _ok_stream(**kw: Any):
+            async def _ok_stream(*_a: Any, **kw: Any):
                 yield {"candidates": [{"content": {"parts": [{"text": "hi"}]}, "finishReason": "STOP"}]}
 
             pipe = mod.Pipe()
@@ -597,7 +598,7 @@ class TestRefusalTruncationAndMixedEngines(unittest.IsolatedAsyncioTestCase):
                 echo_state_manager.EchoStateManager,
                 "set_session_engine_id",
             ) as spy_pipe_lock, mock.patch.object(
-                mod.EchoGeminiClient,
+                mod.EchoEngineRouter,
                 "stream",
                 side_effect=_ok_stream,
             ):
@@ -708,7 +709,7 @@ class TestUserPantheonCrossEngine(unittest.IsolatedAsyncioTestCase):
                 gem_eng = engines.get_engine("gemini-codeassist")
                 stream_calls: List[str] = []
 
-                async def _fake_stream(target_model: str, payload: dict, **kw: Any):
+                async def _fake_stream(user_id: str, target_model: str, payload: dict, **kw: Any):
                     stream_calls.append(target_model)
                     if len(stream_calls) == 1:
                         yield {
@@ -751,7 +752,11 @@ class TestUserPantheonCrossEngine(unittest.IsolatedAsyncioTestCase):
                     "extract_stream_turn_continuity",
                     wraps=gem_eng.extract_stream_turn_continuity,
                 ) as spy_gem_cont, mock.patch.object(
-                    mod.EchoGeminiClient,
+                    mod.EchoEngineRouter,
+                    "has_active_credentials",
+                    return_value=True,
+                ), mock.patch.object(
+                    mod.EchoEngineRouter,
                     "stream",
                     side_effect=_fake_stream,
                 ):
@@ -793,7 +798,7 @@ class TestUserPantheonCrossEngine(unittest.IsolatedAsyncioTestCase):
             }
             captured_payloads: List[tuple] = []
 
-            async def _fake_stream(target_model: str, payload: dict, **kw: Any):
+            async def _fake_stream(user_id: str, target_model: str, payload: dict, **kw: Any):
                 captured_payloads.append((target_model, payload))
                 if len(captured_payloads) == 1:
                     yield {
@@ -834,7 +839,11 @@ class TestUserPantheonCrossEngine(unittest.IsolatedAsyncioTestCase):
             ), mock.patch.object(
                 mod, "load_admin_models_config", return_value=admin_cfg
             ), mock.patch.object(
-                mod.EchoGeminiClient,
+                mod.EchoEngineRouter,
+                "has_active_credentials",
+                return_value=True,
+            ), mock.patch.object(
+                mod.EchoEngineRouter,
                 "stream",
                 side_effect=_fake_stream,
             ):

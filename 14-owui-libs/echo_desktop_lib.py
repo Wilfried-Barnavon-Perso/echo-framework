@@ -4,16 +4,16 @@
 """
 title: ECHO Desktop Lib
 author: ECHO Framework
-version: 6.54.0.1
+version: 6.69.5.1
 description: Composant système interne : ECHO Desktop Lib (observateur & pilote Bureau Distant B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.5.1: Migration vers le protocole 3 clés EchoEvents (running) et suppression de la capture post-action.
 # 6.54.0.1: Retrait du transport doublon emit_execute echo:open-tab et de l'import orjson inutilisé dans open_desktop_ui_tab (send_to_user conservé).
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.42.4.1: Gestion 6e mode remote_console (desktop_remote_console), outil desktop_clipboard_read, filtrage clipboard_enabled dans DesktopToolDispatcher et i18n desktop_clipboard_disabled.
 # 6.41.12.1: Exposition session_locked, support repeat (1..50) sur desktop_press_key, garde caret/ANSI use_press_key sur desktop_type_text et mapping/abort desktop_session_locked.
-# 6.41.8.1: Passage de la capture post-action en opt-in sur paramètre return_screenshot=False par défaut (filtré hors RPC Go) et bascule _last_was_inspect conditionnelle.
 
 import asyncio
 import base64
@@ -1001,13 +1001,12 @@ class DesktopToolDispatcher:
 
         if self.events:
             dev_lbl = self.device_name or self.device_id or self.sid
-            await self.events.status(
+            await self.events.running(
                 self._status_text(
                     "echo.lib.desktop.capturing_screen",
                     f"🖥️ [{dev_lbl}] Capture d'écran du bureau...",
                     device_name=dev_lbl,
-                ),
-                done=False,
+                )
             )
 
         hub = get_desktop_hub()
@@ -1236,13 +1235,12 @@ class DesktopToolDispatcher:
                 except (TypeError, ValueError):
                     start_params["monitor_id"] = coupled_mon
             if self.events:
-                await self.events.status(
+                await self.events.running(
                     self._status_text(
                         "echo.lib.desktop.observing_clip",
                         f"🎬 [{dev_lbl}] Enregistrement d'observation ({coupled_fps:g} fps)...",
                         device_name=dev_lbl,
-                    ),
-                    done=False,
+                    )
                 )
             try:
                 rec_start_res = await hub.send_rpc(
@@ -1344,7 +1342,7 @@ class DesktopToolDispatcher:
                             action=fn_name,
                             device_name=dev_lbl,
                         )
-                    await self.events.status(st_msg, done=False)
+                    await self.events.running(st_msg)
 
                 _resp: Dict[str, Any] = {}
                 try:
@@ -1522,13 +1520,12 @@ class DesktopToolDispatcher:
                     clip_bytes: Optional[bytes] = None
                     try:
                         if self.events:
-                            await self.events.status(
+                            await self.events.running(
                                 self._status_text(
                                     "echo.lib.desktop.observing_clip",
                                     f"🎞️ [{dev_lbl}] Analyse du clip d'observation...",
                                     device_name=dev_lbl,
-                                ),
-                                done=False,
+                                )
                             )
                         recording_started = False
                         stop_res = await hub.send_rpc(
@@ -1774,15 +1771,6 @@ class DesktopToolDispatcher:
             and abort_reason is None
         ):
             try:
-                if self.events:
-                    await self.events.status(
-                        self._status_text(
-                            "echo.lib.desktop.capturing_screen",
-                            f"🖥️ [{dev_lbl}] Capture d'écran post-action...",
-                            device_name=dev_lbl,
-                        ),
-                        done=False,
-                    )
                 post_res = await hub.send_rpc(
                     self.user_id,
                     self.device_id,

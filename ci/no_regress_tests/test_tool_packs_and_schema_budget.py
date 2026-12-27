@@ -863,6 +863,39 @@ class TestToolSchemaBudget(unittest.TestCase):
         )
         self.assertNotIn("n8n", [r["pack_id"] for r in rec_excluded])
 
+        rec_gui_sandbox = EchoToolGuidesManager.resolve_pack_recommendations(
+            objective="Application graphique GUI client-serveur Python Node Go en sandbox",
+            tools_dict=tools_dict,
+        )
+        self.assertTrue(rec_gui_sandbox)
+        self.assertEqual(rec_gui_sandbox[0]["pack_id"], "code_exec")
+
+        rec_gui_no_sandbox = EchoToolGuidesManager.resolve_pack_recommendations(
+            objective="Serveur web client-serveur GUI dans l'onglet Applications",
+            tools_dict=tools_dict,
+        )
+        self.assertTrue(rec_gui_no_sandbox)
+        self.assertEqual(rec_gui_no_sandbox[0]["pack_id"], "code_exec")
+
+        resolved_gui = EchoToolGuidesManager.resolve_guides(
+            objective="Application web GUI client-serveur en Go",
+            exclude_auto_domains=None,
+        )
+        self.assertIn('domain_id="code_and_files"', resolved_gui)
+
+        import echo_constants
+        self.assertIn(
+            "Applications",
+            echo_constants.ECHO_TOOL_PACKS["code_exec"]["description"],
+        )
+        manage_sandbox_doc = tools_dict["manage_sandbox"]["callable"].__doc__ or ""
+        self.assertIn("tool_advisor", manage_sandbox_doc)
+        self.assertIn("echo_monitor", manage_sandbox_doc)
+        self.assertIn(
+            "tool_advisor",
+            EchoToolGuidesManager.get_tool_quickstart("manage_sandbox"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

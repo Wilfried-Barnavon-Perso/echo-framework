@@ -3,16 +3,16 @@
 """
 title: ECHO Navigation Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.57.1.1
+version: 6.69.6.1
 description: Composant système interne : ECHO Navigation Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
 # 6.54.0.1: Retrait du transport doublon emit_execute echo:open-tab dans open_browser_ui.
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.50.1.1: Suppression de DEFAULT_VISION_GRID_STEP et de la UserValve VISION_GRID_STEP (protocole navigateur 0..1000 sans grille).
-# 6.49.4.1: Déclaration ECHO_TOOL_PACK='browser' et activation à la demande des outils navigateur.
 
 import os
 import time
@@ -94,7 +94,7 @@ async def _verify_engine_status(
             if echo_i18n is not None
             else "🌐 Initializing browser engine..."
         )
-        await events.status(init_msg, done=False)
+        await events.running(init_msg)
         eff_locale, eff_tz = ("en-US", "UTC")
         if resolve_user_locale_tz is not None:
             try:
@@ -228,14 +228,14 @@ class Tools:
         browser = EchoBrowserLib(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, chat_id=chat_id)
         nav_res: Any = None
         try:
-            await events.status(
+            await events.running(
                 echo_i18n.t("echo.tool.navigation.navigating_to", lang, url=url)
                 if echo_i18n is not None
                 else f"🌐 Navigating to {url}..."
             )
             nav_res = await browser.action_browser_control(command="navigate", value=url)
             
-            await events.status(
+            await events.running(
                 echo_i18n.t("echo.tool.navigation.extracting_markdown", lang)
                 if echo_i18n is not None
                 else "🧠 Semantic Markdown extraction..."
@@ -255,7 +255,7 @@ class Tools:
 
         mem_marker = register_memory_stream(markdown_text.encode("utf-8"))
         try:
-            await events.status(
+            await events.running(
                 echo_i18n.t("echo.tool.navigation.subagent_analyzing", lang)
                 if echo_i18n is not None
                 else "🧠 Subagent analyzing..."
@@ -333,14 +333,14 @@ class Tools:
         browser = EchoBrowserLib(self.valves.HTTP_TIMEOUT, ephem_session_id, uid, chat_id=chat_id)
         nav_res: Any = None
         try:
-            await events.status(
+            await events.running(
                 echo_i18n.t("echo.tool.navigation.navigating_to", lang, url=url)
                 if echo_i18n is not None
                 else f"🌐 Navigating to {url}..."
             )
             nav_res = await browser.action_browser_control(command="navigate", value=url)
             
-            await events.status(
+            await events.running(
                 echo_i18n.t("echo.tool.navigation.extracting_markdown", lang)
                 if echo_i18n is not None
                 else "🧠 Semantic extraction (Markdown)..."
@@ -386,15 +386,6 @@ class Tools:
             id=file_id, name=filename, resource_type='codex',
             status=FILE_INGESTION_STATUS['PENDING_INGESTION'], mime='text/markdown',
             storage_path=filepath
-        )
-        
-        await events.status(
-            echo_i18n.t(
-                "echo.tool.navigation.archive_saved", lang, filename=filename
-            )
-            if echo_i18n is not None
-            else f"✅ Archive {filename} saved.",
-            done=True,
         )
         return wrap_tool_output(
             text=(

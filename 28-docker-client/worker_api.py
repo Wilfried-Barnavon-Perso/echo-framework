@@ -3,19 +3,19 @@
 """
 ================================================================================
 MODULE : ECHO CLIENT WORKER API
-VERSION : 6.68.28.1
+VERSION : 6.69.0.1
 AUTEUR : Wilfried BARNAVON
-DATE MAJ : 2026-12-26
+DATE MAJ : 2026-12-27
 
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.0.1: Rebuffering du flux PUT /api/sftp/{sftp_sid}/upload par blocs de SFTP_CHUNK_BYTES (256 Kio).
 # 6.68.28.1: Purge des sentinelles exec internes via echo_terminal_codec.strip_exec_sentinels() dans TerminalSession.read_clean_text.
 # 6.68.14.1: Verrouillage session.chat_id sur handshake et messages WS type="chat" (garde not session.chat_id).
 # 6.44.1.1: Intégration du codec SSOT echo_terminal_codec (profils auto/posix/cmd/powershell/raw, détection prompt, normalisation PTY \r, /api/ssh/probe shell).
 # 6.44.0.1: Factorisation _build_asyncssh_connect_kwargs et ajout de la route ASGI POST /api/ssh/probe (SFTP + shell PTY).
-# 6.43.14.1: Factorisation _validate_ssh_config, retrait de agent_locked/PATCH lock côté worker et ajout de SftpSessionManager + 9 routes ASGI streaming /api/sftp/* (asyncssh).
 
 import asyncio
 import errno
@@ -144,7 +144,7 @@ SFTP_MAX_GLOBAL = int(
         getattr(_echo_constants, "SFTP_MAX_GLOBAL", 64),
     )
 )
-SFTP_CHUNK_BYTES = int(getattr(_echo_constants, "SFTP_CHUNK_BYTES", 65536))
+SFTP_CHUNK_BYTES = int(getattr(_echo_constants, "SFTP_CHUNK_BYTES", 262144))
 SFTP_OP_TIMEOUT_SEC = float(
     getattr(_echo_constants, "SFTP_OP_TIMEOUT_SEC", 30.0)
 )
@@ -2427,13 +2427,26 @@ async def api_sftp_upload(request: Request) -> JSONResponse:
             session._sftp.open(remote_path, "wb"), timeout=SFTP_OP_TIMEOUT_SEC
         )
         try:
+            buf = bytearray()
             async for chunk in request.stream():
                 if not chunk:
                     continue
+                buf.extend(chunk)
+                while len(buf) >= SFTP_CHUNK_BYTES:
+                    block = bytes(buf[:SFTP_CHUNK_BYTES])
+                    del buf[:SFTP_CHUNK_BYTES]
+                    await asyncio.wait_for(
+                        wf.write(block), timeout=SFTP_OP_TIMEOUT_SEC
+                    )
+                    total_bytes += len(block)
+                    session.last_activity_at = time.time()
+            if buf:
+                block = bytes(buf)
+                buf.clear()
                 await asyncio.wait_for(
-                    wf.write(chunk), timeout=SFTP_OP_TIMEOUT_SEC
+                    wf.write(block), timeout=SFTP_OP_TIMEOUT_SEC
                 )
-                total_bytes += len(chunk)
+                total_bytes += len(block)
                 session.last_activity_at = time.time()
         finally:
             close_res = wf.close()

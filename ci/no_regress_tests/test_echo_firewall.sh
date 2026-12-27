@@ -125,7 +125,7 @@ assert_order() {
 }
 
 echo "=== 1. Dry-run --mode=edge ==="
-RULES_EDGE=$("$TARGET_SCRIPT" --print-rules --mode=edge)
+RULES_EDGE=$(bash "$TARGET_SCRIPT" --print-rules --mode=edge)
 
 assert_contains "$RULES_EDGE" "*filter" "edge: entete *filter"
 assert_contains "$RULES_EDGE" "COMMIT" "edge: pied COMMIT"
@@ -140,7 +140,7 @@ assert_contains "$RULES_EDGE" "-A ECHO-DOCKER -d 169.254.0.0/16 -j DROP" "edge: 
 assert_order "$RULES_EDGE" "8020:8024 -j ACCEPT" "-A ECHO-DOCKER ! -i br-+ -o br-+ -j DROP" "edge: ACCEPT 8020:8024 avant DROP externe"
 
 echo "=== 2. Dry-run --mode=standard ==="
-RULES_STD=$("$TARGET_SCRIPT" --print-rules --mode=standard)
+RULES_STD=$(bash "$TARGET_SCRIPT" --print-rules --mode=standard)
 
 assert_contains "$RULES_STD" "-A ECHO-DOCKER ! -i br-+ -d 10.20.40.100 -p tcp --dport 8080 -j ACCEPT" "standard: echo-webui 8080"
 assert_contains "$RULES_STD" "-A ECHO-DOCKER ! -i br-+ -d 10.20.40.100 -p tcp --dport 8020:8024 -j ACCEPT" "standard: echo-webui MCP 8020:8024"
@@ -202,7 +202,7 @@ assert_contains "$RULES_STD" "-A ECHO-INPUT -j DROP" "ECHO-INPUT: DROP final"
 assert_order "$RULES_STD" "-A ECHO-INPUT ! -i br-+ -p udp --dport 68 -j ACCEPT" "-A ECHO-INPUT -j DROP" "ECHO-INPUT: DHCP avant DROP final"
 
 echo "=== 5. CLI --help, erreurs d'arguments et verification root ==="
-if "$TARGET_SCRIPT" --help >/dev/null 2>&1; then
+if bash "$TARGET_SCRIPT" --help >/dev/null 2>&1; then
     echo "[PASS] --help retourne 0"
     PASS_COUNT=$((PASS_COUNT + 1))
 else
@@ -211,7 +211,7 @@ else
 fi
 
 set +e
-err_arg=$("$TARGET_SCRIPT" --unknown-flag 2>&1)
+err_arg=$(bash "$TARGET_SCRIPT" --unknown-flag 2>&1)
 rc_arg=$?
 set -e
 if [ "$rc_arg" -ne 0 ]; then
@@ -223,7 +223,7 @@ else
 fi
 
 set +e
-err_mode=$("$TARGET_SCRIPT" start --mode=edge 2>&1)
+err_mode=$(bash "$TARGET_SCRIPT" start --mode=edge 2>&1)
 rc_mode=$?
 set -e
 if [ "$rc_mode" -ne 0 ]; then
@@ -235,7 +235,7 @@ else
 fi
 
 set +e
-err_root=$("$TARGET_SCRIPT" start 2>&1)
+err_root=$(bash "$TARGET_SCRIPT" start 2>&1)
 rc_root=$?
 set -e
 if [ "$rc_root" -ne 0 ] && grep -Fq "Root execution required" <<< "$err_root"; then
@@ -255,7 +255,7 @@ assert_contains "$UNIT_BLOCK" "ExecStart=/opt/ECHO/echo-scripts/echo-firewall.sh
 assert_contains "$UNIT_BLOCK" "ExecStop=/opt/ECHO/echo-scripts/echo-firewall.sh stop" "systemd: ExecStop"
 
 echo "=== 7. Fallback IP invalide (docker inspect --type=container) ==="
-RULES_INVALID_IP=$(MOCK_ECHO_CLIENT_IP="invalid IP" "$TARGET_SCRIPT" --print-rules --mode=edge)
+RULES_INVALID_IP=$(MOCK_ECHO_CLIENT_IP="invalid IP" bash "$TARGET_SCRIPT" --print-rules --mode=edge)
 assert_contains "$RULES_INVALID_IP" "-A ECHO-DOCKER -i br-echo-client -s 10.20.60.100 -d 10.20.60.28 -p tcp --dport 5000 -j ACCEPT" "invalid IP: fallback vers 10.20.60.28"
 assert_not_contains "$RULES_INVALID_IP" "invalid IP" "invalid IP: jamais present dans les regles"
 

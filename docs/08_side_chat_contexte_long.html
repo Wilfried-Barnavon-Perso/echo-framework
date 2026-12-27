@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Maîtriser les apartés Side-Chat, la fusion sélective en mode verbatim ou résumé, le suivi des quotas en temps réel et le Principe de Gestion du Contexte Unifié (PGCU) pour les longues sessions.">
+  <title>ECHO v6 - 8. Apartés (Side-Chat) &amp; Longues Sessions</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar"></aside>
+  <main class="content">
+    <header>
+      <span class="badge badge-blue">Univers II · Dialoguer &amp; Réfléchir</span>
+      <h1>8. Apartés (Side-Chat) &amp; Longues Sessions</h1>
+    </header>
+    <p class="transition-text">Sur un sujet complexe, deux phénomènes dégradent rapidement la qualité d'un échange : les digressions qui saturent le fil principal et la perte de repères lorsque la conversation s'allonge. <strong>Écho</strong> répond à ces deux problèmes par les <strong>apartés (Side-Chat)</strong> et le <em>Principe de Gestion du Contexte Unifié (PGCU)</em>.</p>
+
+    <h2>Apartés (Side-Chat) : explorer sans polluer le fil principal</h2>
+    <p>Un aparté ouvre une conversation parallèle dans le volet droit, adossée au contexte de votre discussion principale en lecture seule. Vous pouvez y vérifier un terme technique, tester une hypothèse risquée ou demander un rappel rapide sans alourdir l'historique principal.</p>
+
+    <div class="grid-container">
+      <div class="card">
+        <h4>Lecture seule sécurisée</h4>
+        <p>L'aparté voit la conversation principale pour rester pertinent, mais vos questions exploratoires n'y modifient aucune décision tant que vous n'avez pas choisi de les rapatrier.</p>
+      </div>
+      <div class="card">
+        <h4>Rétention automatique de 7 jours</h4>
+        <p>Les apartés non fusionnés sont conçus comme des brouillons temporaires. Ils sont conservés pendant 7 jours avant d'être purgés automatiquement pour garder votre espace clair.</p>
+      </div>
+    </div>
+
+    <h2>Fusion sélective contrôlée : verbatim ou résumé</h2>
+    <p>Lorsque l'exploration aboutit à un éclairage utile, vous cliquez sur <strong>Fusionner</strong> dans l'en-tête de l'aparté. Une fenêtre de validation vous permet alors de sélectionner exactement les messages à conserver et de choisir le format d'intégration avant confirmation :</p>
+    <ul>
+      <li><strong>Mode verbatim :</strong> les messages cochés sont rapatriés tels quels dans la conversation principale comme apport exploratoire non normatif.</li>
+      <li><strong>Mode synthèse (résumé) :</strong> le bouton <strong>Résumer avant fusion</strong> condense l'échange en une synthèse compacte afin d'économiser votre fenêtre de contexte.</li>
+      <li><strong>Validation explicite :</strong> rien n'est inscrit dans le fil principal tant que vous n'avez pas cliqué sur <strong>Confirmer la fusion</strong>. Une fois fusionné, l'aparté est automatiquement refermé et nettoyé.</li>
+    </ul>
+
+    <div class="zoom-grid">
+      <figure class="figure-zoom">
+        <span class="zoom-badge">En contexte</span>
+        <img src="images/v6_side_chat_fusion.png" alt="Interface en écran partagé avec la conversation principale à gauche et la fenêtre de fusion d'un aparté Side-Chat à droite">
+        <figcaption>Fusion d'un aparté à côté du fil principal : vous vérifiez la cohérence de votre sélection avant de l'intégrer au raisonnement global.</figcaption>
+      </figure>
+      <figure class="figure-zoom">
+        <span class="zoom-badge">Zoom interface</span>
+        <img src="images/v6_zoom_bouton_side_chat.png" alt="Zoom sur la modale de fusion Side-Chat montrant les cases à cocher, le badge Mode verbatim, le bouton Résumer avant fusion et Confirmer la fusion">
+        <figcaption>Gros plan sur les contrôles de fusion : cases de sélection par message, indicateur de mode, bouton <strong>Résumer avant fusion</strong>, annulation et confirmation explicite.</figcaption>
+      </figure>
+    </div>
+
+    <h2>Longues sessions &amp; Principe de Gestion du Contexte Unifié (PGCU)</h2>
+    <p>Pour préserver la cohérence d'un travail qui s'étale sur des dizaines d'échanges, le <em>Principe de Gestion du Contexte Unifié (PGCU)</em> articule trois garde-fous complémentaires : la visibilité en temps réel de la charge, la création de jalons de synthèse et la graduation de la mémoire utile.</p>
+
+    <h3>1. Suivi transparent du contexte et des quotas</h3>
+    <p>La jauge placée dans la barre de saisie affiche en permanence le volume de contexte consommé. Un clic sur cette jauge ouvre un panneau récapitulatif détaillant la part de cache réutilisé, le prompt actif, la génération, l'évolution du tour, le moteur authentifié ainsi que vos quotas restants sur une fenêtre glissante de <strong>5 heures</strong> et à l'échelle <strong>hebdomadaire</strong>.</p>
+
+    <figure class="doc-figure">
+      <img src="images/v6_jauge_quotas_popover.png" alt="Panneau contextuel ouvert depuis la jauge affichant la répartition des tokens, le cache, le moteur actif et les quotas sur 5 heures et hebdomadaires" class="doc-screenshot">
+      <figcaption class="doc-caption">Panneau de transparence contextuelle : répartition entre cache, prompt actif et génération, identification du moteur actif et suivi des quotas sur 5 h et 7 jours.</figcaption>
+    </figure>
+
+    <h3>2. Jalons de synthèse automatiques (points de contrôle)</h3>
+    <p>Lorsque la conversation approche d'une charge élevée, Écho crée un jalon de synthèse structuré (<em>point de contrôle contextuel</em>). Ce jalon préserve les décisions validées, les faits vérifiés, les préférences actives et les tâches en cours afin de repartir sur une base allégée sans amnésie ni perte de cap sur les sessions très longues.</p>
+
+    <h3>3. Rappels cognitifs gradués et échelle mémorielle en 5 niveaux</h3>
+    <p>Afin d'éviter la dérive d'attention dans les longues conversations, Écho déclenche des rappels cognitifs gradués selon la charge contextuelle consommée (et du nombre d'appels d'outils). Parallèlement, toute information destinée à être retenue durablement est classée selon une graduation stricte en <strong>5 niveaux</strong> :</p>
+
+    <ul class="value-pills">
+      <li class="value-pill">1 · Trivial</li>
+      <li class="value-pill">2 · Mineur</li>
+      <li class="value-pill">3 · Utile</li>
+      <li class="value-pill">4 · Majeur</li>
+      <li class="value-pill">5 · Axiome</li>
+    </ul>
+
+    <div class="didactic-box">
+      <strong>À retenir :</strong> les détails passagers restent confinés à la session en cours, tandis que vos règles durables ne remontent qu'après confirmation répétée ou consigne explicite. Pour gérer la mémoire à long terme et vos styles de rédaction, consultez <a href="14_memoire_styles_ecriture.html">14. Mémoire Durable, Documents &amp; Styles</a>.
+    </div>
+
+    <nav class="page-nav" aria-label="Navigation entre pages">
+      <a href="07_cognition_paliers.html" class="page-nav-prev">← 7. Modes de Pensée, Panthéon &amp; Véracité</a>
+      <a href="09_panorama_capacites.html" class="page-nav-next">9. Panorama des Capacités &amp; Permissions →</a>
+    </nav>
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+  <script src="nav.js"></script>
+</body>
+</html>

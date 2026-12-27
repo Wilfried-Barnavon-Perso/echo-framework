@@ -4,16 +4,16 @@
 title: ECHO New Context Filter
 author: Wilfried BARNAVON
 author_url: https://github.com/Wilfried-Barnavon-Perso
-version: 6.67.0.1
+version: 6.69.5.1
 description: Composant système interne : ECHO New Context Filter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.5.1: Migration vers le protocole 3 clés EchoEvents (major/running/error/clear_running) et synthèse unique files_ready.
 # 6.67.0.1: Garde None-safe (meta.get("user_message") or {}) dans inlet() pour les tours autonomes Écho #0 et Partenaires Écho #k.
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.51.2.1: Extraction des commandes sérialisées </CMD:id|label> en toute position via extract_serialized_slash_commands (repli extract_leading_slash_commands sur canal) et nettoyage via clean_serialized_slash_commands.
 # 6.49.0.1: Propagation systématique de source_id sur AEC_evenement_systeme et réhydratation des fichiers INDEXED dans files_already_processed.
-# 6.43.14.1: Remontée top-level des imports echo_* et timezone (alias dt_timezone).
 
 
 from pydantic import BaseModel, Field
@@ -85,6 +85,7 @@ class Filter:
         self.valves = self.Valves()
 
     async def inlet(self, body: dict, __user__: Optional[dict] = None, __metadata__: Optional[Dict] = None, __event_emitter__: Optional[Any] = None) -> dict:
+        events = None
         try:
             events = EchoEvents(__event_emitter__)
 
@@ -197,13 +198,12 @@ class Filter:
                     user_id=user_id if user_id and user_id != "system" else None,
                     meta_vars=meta.get("variables") if isinstance(meta, dict) else None,
                 )
-                await events.status(
+                await events.running(
                     echo_i18n.t(
                         "echo.filter.context.routing_files",
                         lang,
                         count=len(files_to_process),
-                    ),
-                    False,
+                    )
                 )
 
                 # Instanciation du Pipeline Externe
@@ -236,17 +236,25 @@ class Filter:
                         file_name = files_to_process[i].get('name', 'inconnu')
                         print(f"[ECHO-FILTER] !! Pipeline exception for {file_name}: {err_msg}", flush=True)
                         if events:
-                            await events.status(
+                            await events.error(
                                 echo_i18n.t(
                                     "echo.filter.context.pipeline_crash",
                                     lang,
                                     filename=file_name,
-                                ),
-                                False,
+                                )
                             )
                         results_to_seal.append({"status": "error", "name": file_name, "error": f"Crash Pipeline: {err_msg}"})
                     else:
                         results_to_seal.append(res)
+
+                ok_count = sum(
+                    1 for r in results_to_seal
+                    if isinstance(r, dict) and r.get("status") == "success"
+                )
+                if ok_count > 0 and events:
+                    await events.major(
+                        echo_i18n.t("echo.filter.context.files_ready", lang, count=ok_count)
+                    )
 
             results = list(results_to_seal)
 
@@ -764,6 +772,12 @@ class Filter:
         except Exception as e:
             print(f"[ECHO-FILTER] ❌ CRITICAL ERROR: {e}", flush=True)
             return body
+        finally:
+            if events:
+                try:
+                    await events.clear_running()
+                except Exception:
+                    pass
 
     async def outlet(self, body: dict, __user__: Optional[dict] = None) -> dict:
         uid = (__user__ or {}).get("id") if isinstance(__user__, dict) else None

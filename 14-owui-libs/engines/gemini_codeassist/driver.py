@@ -4,16 +4,16 @@
 """
 title: ECHO Gemini Code Assist Driver
 author: Wilfried BARNAVON
-version: 6.65.3.1
+version: 6.69.7.1
 description: Adaptateur autonome v1internal (OAuth2) sans aucun repli vers AI Studio.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.7.1: Résilience transport pré-engagement (httpx.TransportError, asyncio.TimeoutError) via decide_timeout.
 # 6.65.3.1: Surcharge format_response_schema() vers normalize_response_schema().
 # 6.61.3.1: Support cred_user_id/cred_users_root (_admin) sur call/stream/transcribe_stt/get_quota_snapshot et déport helpers vers auth.py.
 # 6.59.1.1: Retrait du paramètre use_fallback_on_fc des hooks hydrate_*_continuity.
 # 6.52.11.1: Auto-Heal unlock_endpoint_url() sur HTTP 200 et délégations auth BaseEngine.
-# 6.52.9.1: Retry 401 unique hors slot parallel(4) dans call()/stream() sans mutation provider et log diag_hdr sur abort.
 
 import asyncio
 import hashlib
@@ -217,11 +217,11 @@ class GeminiCodeAssistEngine(BaseEngine):
                 url = f"{AGY_BASE_URLS[runner.url_idx]}:generateContent"
                 try:
                     resp = await _send_json_or_zero_ram(client, url, headers, envelope, timeout)
-                except httpx.TimeoutException:
+                except (httpx.TransportError, asyncio.TimeoutError) as exc:
                     action, wait_sec = runner.decide_timeout()
                     if action == "abort":
                         raise
-                    log_ca_retry("Call", "Timeout", action, wait_sec, AGY_BASE_URLS[runner.url_idx])
+                    log_ca_retry("Call", exc.__class__.__name__, action, wait_sec, AGY_BASE_URLS[runner.url_idx])
                 else:
                     if resp.status_code == 200:
                         data = resp.json()
@@ -382,12 +382,12 @@ class GeminiCodeAssistEngine(BaseEngine):
                                 yield event.get("response", event)
                             if not should_retry and refresh_401 is None:
                                 return
-                except httpx.TimeoutException:
+                except (httpx.TransportError, asyncio.TimeoutError) as exc:
                     committed = bool(is_committed()) if callable(is_committed) else has_output
                     action, wait_sec = runner.decide_timeout(is_committed=committed)
                     if action == "abort":
                         raise
-                    log_ca_retry("Stream", "Timeout", action, wait_sec, AGY_BASE_URLS[runner.url_idx])
+                    log_ca_retry("Stream", exc.__class__.__name__, action, wait_sec, AGY_BASE_URLS[runner.url_idx])
                     should_retry = True
             if refresh_401 is not None:
                 failed_tok, reason, err_resp, err_msg = refresh_401

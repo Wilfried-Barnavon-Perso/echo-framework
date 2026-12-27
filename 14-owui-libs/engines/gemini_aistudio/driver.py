@@ -4,16 +4,16 @@
 """
 title: ECHO Gemini AI Studio Driver
 author: Wilfried BARNAVON
-version: 6.68.27.1
+version: 6.69.7.1
 description: Adaptateur autonome AI Studio v1beta (file série prioritaire, usage_ledger, zéro repli CA).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.7.1: Résilience transport pré-engagement (httpx.TransportError, asyncio.TimeoutError) via decide_timeout.
 # 6.68.27.1: Résolution eff_cred_root via options['_cred_users_root'] pour maybe_strip_gemini_thinking.
 # 6.65.3.2: Auto-détection/auto-dégradation thinking via helpers SSOT _gemini_shared et retrait _merge_gen_overrides local.
 # 6.65.3.1: Surcharge format_response_schema() vers normalize_response_schema().
 # 6.64.1.1: Découverte dynamique, build_dynamic_model_spec(), enrichissement cache/pricing, role= sur call()/stream() et extraction usage vers discovery.py.
-# 6.61.3.1: Support cred_user_id/cred_users_root (_admin) et double écriture usage_ledger en mode forced.
 
 import asyncio
 import dataclasses
@@ -220,7 +220,7 @@ class GeminiAiStudioEngine(BaseEngine):
                 )
                 try:
                     resp = await _send_json_or_zero_ram(client, url, headers, body, timeout)
-                except httpx.TimeoutException:
+                except (httpx.TransportError, asyncio.TimeoutError):
                     action, wait_sec = runner.decide_timeout()
                     if action == "abort":
                         raise
@@ -369,7 +369,7 @@ class GeminiAiStudioEngine(BaseEngine):
                                     yield event
                                 if not should_retry:
                                     return
-                    except httpx.TimeoutException:
+                    except (httpx.TransportError, asyncio.TimeoutError):
                         committed = bool(is_committed()) if callable(is_committed) else has_output
                         action, wait_sec = runner.decide_timeout(is_committed=committed)
                         if action == "abort":

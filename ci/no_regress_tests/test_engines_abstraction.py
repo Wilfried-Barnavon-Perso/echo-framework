@@ -27,9 +27,7 @@ from _test_isolation import ModuleIsolationGuard  # noqa: E402
 
 import echo_audio  # noqa: E402
 import echo_constants  # noqa: E402
-import echo_gemini_client  # noqa: E402
 import echo_rag  # noqa: E402
-from echo_gemini_client import EchoGeminiClient  # noqa: E402
 from engines import (  # noqa: E402
     EchoEngineRouter,
     apply_admin_overrides_to_engine_dict,
@@ -632,31 +630,8 @@ class TestEchoRagDelegation(unittest.IsolatedAsyncioTestCase):
     """Délégation d'embeddings et partage de cache Qdrant avec echo_rag."""
 
     async def test_rag_shared_state_delegation_and_empty_input(self) -> None:
-        self.assertIs(echo_gemini_client._SESSION_RAG_ENSURED_BASES, echo_rag._SESSION_RAG_ENSURED_BASES)
-        self.assertIs(echo_gemini_client._META_ARTIFACTS_ENSURED_BASES, echo_rag._META_ARTIFACTS_ENSURED_BASES)
-
         self.assertEqual(await echo_rag.generate_embedding("", "query", {"id": "u1"}, {}), [])
         self.assertEqual(await echo_rag.generate_embedding("   \n\t ", "document", {"id": "u1"}, {}), [])
-
-        fake_vec = [0.1, 0.2, 0.3]
-        with mock.patch("echo_rag.generate_embedding", new=mock.AsyncMock(return_value=fake_vec)) as mocked:
-            res = await EchoGeminiClient.generate_embedding(
-                "hello world",
-                "query",
-                {"id": "u1"},
-                {"chat_id": "c1"},
-                title="doc.txt",
-                max_retries=2,
-            )
-            self.assertEqual(res, fake_vec)
-            mocked.assert_awaited_once_with(
-                "hello world",
-                "query",
-                {"id": "u1"},
-                {"chat_id": "c1"},
-                title="doc.txt",
-                max_retries=2,
-            )
 
 
 class TestPantheonAndEngineRouter(unittest.TestCase):

@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.68.27.1
+version: 6.69.7.1
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.7.1: Retrait hook mock EchoGeminiClient dans call_distillation, routage direct EchoEngineRouter.call.
 # 6.68.27.1: Résolution modèle effective compaction, broadcast_to_chat et émission privée echo_context_gauge post-compaction.
 # 6.68.20.1: Découplage total de open_webui.models.{chats,chat_messages} via echo_host_store dans EchoCompactionEngine.
 # 6.64.0.1: Alignement GEMINI_MAX_OUTPUT_TOKENS=65536 et adaptation du prompt de compaction selon eff_max_out sans mutation.
 # 6.61.3.1: Helper SSOT compute_context_thresholds() et ancrage usable_budget dans EchoCompactionEngine.
-# 6.61.2.1: Factorisation SSOT de build_adapt_cognition_decl (Orchestrateur et Sous-Agents).
 import ast
 import os
 import re
@@ -3164,11 +3164,9 @@ class EchoCompactionEngine:
         1. Découpe past_messages en tours et calcule le pivot selon la répartition (ex: 63% compressé / 37% gardé de 20%).
         2. Sérialise les tours de HEAD sans aucune troncature et avec leurs AEC.
         3. Résout le modèle le plus haut disponible par clamping et cascade descendante.
-        4. Appelle EchoGeminiClient.call_distillation en surchargeant le thinking à "low" pour Prometheus et en préservant le thinking nominal en cascade.
+        4. Distille via EchoEngineRouter.call (LANE_BACKGROUND) en surchargeant le thinking à "low" pour Prometheus et en préservant le thinking nominal en cascade.
         5. Scelle <artifact id="AEC_context_checkpoint"> dans echo_settings['context_checkpoint'].
         """
-        from unittest.mock import Mock
-        from echo_gemini_client import EchoGeminiClient
         from engines import EchoEngineRouter
         from engines.specs import LANE_BACKGROUND
 
@@ -3291,7 +3289,6 @@ class EchoCompactionEngine:
             summary_md = ""
             model_used = None
             router = EchoEngineRouter()
-            use_legacy_mock = isinstance(EchoGeminiClient.call_distillation, Mock)
             distill_payload = {
                 "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
                 "systemInstruction": {"parts": [{"text": SYS_COMPACTION_DISTILL}]},
@@ -3308,60 +3305,47 @@ class EchoCompactionEngine:
                 )
                 try:
                     thinking_override = ECHO_THINKING_LIGHT_TASK if cand_model in ("MODEL_PROMETHEUS", "MODEL_ATHENA") else None
-                    if use_legacy_mock:
-                        res = await EchoGeminiClient.call_distillation(
-                            prompt=user_prompt,
-                            __user__={"id": user_id},
-                            __metadata__={**(metadata or {}), "chat_id": chat_id},
-                            is_json=False,
-                            max_tokens=api_max_output_tokens,
-                            target_model=cand_model,
-                            system_instruction=SYS_COMPACTION_DISTILL,
-                            timeout=240,
-                            override_thinking=thinking_override,
+                    _, m_spec, _ = router.resolve_binding(user_id, cand_model, chat_id=chat_id)
+                    eff_max_out = (
+                        min(api_max_output_tokens, m_spec.max_output_tokens)
+                        if m_spec.max_output_tokens
+                        else api_max_output_tokens
+                    )
+                    cand_payload = distill_payload
+                    if eff_max_out != api_max_output_tokens:
+                        src_text = distill_payload["contents"][0]["parts"][0]["text"]
+                        patched_text = src_text.replace(
+                            f"(capacité de sortie maximale : {api_max_output_tokens} tokens)",
+                            f"(capacité de sortie maximale : {eff_max_out} tokens)",
+                            1,
+                        )
+                        cand_payload = {
+                            **distill_payload,
+                            "contents": [{"role": "user", "parts": [{"text": patched_text}]}],
+                        }
+                    raw_resp = await router.call(
+                        user_id,
+                        cand_model,
+                        cand_payload,
+                        chat_id=chat_id,
+                        lane=LANE_BACKGROUND,
+                        timeout=240,
+                        requested_thinking=thinking_override,
+                        requested_max_output=eff_max_out,
+                        include_thoughts=False,
+                    )
+                    if isinstance(raw_resp, str):
+                        res = raw_resp
+                    elif isinstance(raw_resp, dict):
+                        cands = raw_resp.get("candidates") or []
+                        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+                        res = "".join(
+                            str(p.get("text") or "")
+                            for p in parts
+                            if isinstance(p, dict) and not p.get("thought")
                         )
                     else:
-                        _, m_spec, _ = router.resolve_binding(user_id, cand_model, chat_id=chat_id)
-                        eff_max_out = (
-                            min(api_max_output_tokens, m_spec.max_output_tokens)
-                            if m_spec.max_output_tokens
-                            else api_max_output_tokens
-                        )
-                        cand_payload = distill_payload
-                        if eff_max_out != api_max_output_tokens:
-                            src_text = distill_payload["contents"][0]["parts"][0]["text"]
-                            patched_text = src_text.replace(
-                                f"(capacité de sortie maximale : {api_max_output_tokens} tokens)",
-                                f"(capacité de sortie maximale : {eff_max_out} tokens)",
-                                1,
-                            )
-                            cand_payload = {
-                                **distill_payload,
-                                "contents": [{"role": "user", "parts": [{"text": patched_text}]}],
-                            }
-                        raw_resp = await router.call(
-                            user_id,
-                            cand_model,
-                            cand_payload,
-                            chat_id=chat_id,
-                            lane=LANE_BACKGROUND,
-                            timeout=240,
-                            requested_thinking=thinking_override,
-                            requested_max_output=eff_max_out,
-                            include_thoughts=False,
-                        )
-                        if isinstance(raw_resp, str):
-                            res = raw_resp
-                        elif isinstance(raw_resp, dict):
-                            cands = raw_resp.get("candidates") or []
-                            parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
-                            res = "".join(
-                                str(p.get("text") or "")
-                                for p in parts
-                                if isinstance(p, dict) and not p.get("thought")
-                            )
-                        else:
-                            res = ""
+                        res = ""
                     if res and str(res).strip():
                         summary_md = str(res).strip()
                         model_used = cand_model

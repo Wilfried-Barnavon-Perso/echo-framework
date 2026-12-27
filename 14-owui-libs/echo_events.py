@@ -4,16 +4,17 @@
 """
 title: ECHO Echo Events
 author: Wilfried BARNAVON
-version: 6.68.21.1
+version: 6.69.5.1
 description: Gestionnaire des événements WebSocket et UI natifs (statuts, toasts et interactions typées).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.5.1: Protocole de statut UI à 3 clés (major, running, error, clear_running) et normalisation des descriptions (_normalize_status_description).
 # 6.68.21.1: Routage souverain de toast() et call() vers EchoWindowManager (SSE + RPC) avec repli hôte.
 # 6.62.6.1: Éradication finale du protocole UCTP et de l'exécution JS distante (emit_execute, call_execute, _wrap_wm_js, _build_uctp_frames).
 # 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
 # 6.54.0.1: Suppression des méthodes orphelines wait_hud_action, resolve_live_session et trigger_action.
-# 6.31.0.1: Injection systématique de timeout_ms SSOT borné (10s..600s, défaut 300s) dans EchoEvents.confirm et EchoEvents.input.
+import re
 from typing import Any, Optional
 from echo_constants import (
     ECHO_INTERACTION_DEFAULT_TIMEOUT_SEC,
@@ -30,6 +31,18 @@ try:
 except ImportError:
     extract_closure_context = None
     get_window_manager = None
+
+_MULTI_DOTS_RE = re.compile(r"\.{4,}")
+_MULTI_SPACE_RE = re.compile(r" {2,}")
+
+
+def _normalize_status_description(description: str) -> str:
+    """Normalise une description de statut (ellipses >=4 points et espaces multiples)."""
+    text = str(description or "").strip()
+    if not text:
+        return ""
+    text = _MULTI_DOTS_RE.sub("...", text)
+    return _MULTI_SPACE_RE.sub(" ", text)
 
 
 def _is_host_runtime_registered() -> bool:
@@ -69,8 +82,41 @@ class EchoEvents:
             except Exception as e:
                 print(f"[EchoEvents] Emit Error: {e}")
 
-    async def status(self, description: str, done: bool = False, hidden: bool = False):
-        await self.emit("status", {"description": description, "done": done, "hidden": hidden})
+    async def status(
+        self,
+        description: str,
+        done: bool = False,
+        hidden: bool = False,
+        kind: Optional[str] = None,
+    ):
+        payload: dict[str, Any] = {
+            "description": _normalize_status_description(description),
+            "done": done,
+            "hidden": hidden,
+        }
+        if kind is not None:
+            payload["kind"] = kind
+        await self.emit("status", payload)
+
+    async def major(self, description: str):
+        await self.status(description, done=True, hidden=False, kind="major")
+
+    async def running(self, description: str):
+        await self.status(description, done=False, hidden=False, kind="running")
+
+    async def error(self, description: str):
+        await self.status(description, done=True, hidden=False, kind="error")
+
+    async def clear_running(self):
+        await self.emit(
+            "status",
+            {
+                "description": "",
+                "done": True,
+                "hidden": False,
+                "kind": "running_clear",
+            },
+        )
 
     async def toast(self, content: str, level: str = "info", title: str = "ECHO"):
         if self.user_id and get_window_manager is not None:

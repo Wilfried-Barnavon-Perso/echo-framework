@@ -275,7 +275,6 @@ class TestContextualToolsIntegration(_SandboxTempMixin, unittest.TestCase):
         import echo_constants
         import echo_core
         import echo_events
-        import echo_gemini_client
 
         tools = _orch_mod.Tools()
         user = {"id": "u1"}
@@ -329,8 +328,8 @@ class TestContextualToolsIntegration(_SandboxTempMixin, unittest.TestCase):
             ]
         }
         with mock.patch.object(
-            echo_gemini_client.EchoGeminiClient,
-            "call_cascade",
+            _orch_mod,
+            "dispatch_tool_cascade",
             new=mock.AsyncMock(
                 return_value=(fake_search_resp, "MODEL_APOLLO", "ok")
             ),
@@ -455,7 +454,6 @@ class TestContextualToolsIntegration(_SandboxTempMixin, unittest.TestCase):
 
     def test_02_consult_and_manage_plan_contextual(self) -> None:
         import echo_constants
-        import echo_gemini_client
 
         self.assertIn("manage_plan", echo_constants.DELEGATE_AGENT_BLACKLIST)
         self.assertNotIn(
@@ -491,8 +489,8 @@ class TestContextualToolsIntegration(_SandboxTempMixin, unittest.TestCase):
         }
 
         with mock.patch.object(
-            echo_gemini_client.EchoGeminiClient,
-            "call_cascade",
+            _planner_mod,
+            "dispatch_tool_cascade",
             new=mock.AsyncMock(
                 return_value=(fake_build, "MODEL_PROMETHEUS", "ok")
             ),
@@ -537,8 +535,8 @@ class TestContextualToolsIntegration(_SandboxTempMixin, unittest.TestCase):
             ]
         }
         with mock.patch.object(
-            echo_gemini_client.EchoGeminiClient,
-            "call_cascade",
+            _planner_mod,
+            "dispatch_tool_cascade",
             new=mock.AsyncMock(
                 return_value=(fake_upd, "MODEL_APOLLO", None)
             ),
@@ -563,8 +561,8 @@ class TestContextualToolsIntegration(_SandboxTempMixin, unittest.TestCase):
             ]
         }
         with mock.patch.object(
-            echo_gemini_client.EchoGeminiClient,
-            "call_cascade",
+            _planner_mod,
+            "dispatch_tool_cascade",
             new=mock.AsyncMock(
                 return_value=(fake_analyze, "MODEL_PROMETHEUS", "ok")
             ),
@@ -1074,7 +1072,6 @@ class TestContextualToolsIntegration(_SandboxTempMixin, unittest.TestCase):
     def test_06_activate_tool_packs_and_tool_advisor_cycle(self) -> None:
         import echo_constants
         import echo_core
-        import echo_gemini_client
         import echo_subagent_hub
         from echo_state_manager import EchoStateManager
 
@@ -1215,8 +1212,8 @@ class TestContextualToolsIntegration(_SandboxTempMixin, unittest.TestCase):
                 echo_subagent_hub, "get_chat_tools", return_value=tools_dict
             ),
             mock.patch.object(
-                echo_gemini_client.EchoGeminiClient,
-                "call_cascade",
+                _gen_mod,
+                "dispatch_tool_cascade",
                 new=_fake_advisor_llm,
             ),
         ):

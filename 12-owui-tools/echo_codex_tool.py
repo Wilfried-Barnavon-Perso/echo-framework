@@ -3,16 +3,16 @@
 """
 title: ECHO Codex Editor
 author: Wilfried BARNAVON
-version: 6.54.0.2
+version: 6.69.6.1
 description: Permet au modèle de manipuler un espace virtuel (Codex) avec versioning Git invisible et accès natif à Python/Bash sécurisés.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
+# 6.68.32.1: Ajout du paramètre optionnel show_file_explorer (défaut False) sur open_codex_ui (payload showFileExplorer et status show_file_explorer).
 # 6.54.0.2: Propagation paresseuse de known_sub_sids vers scope_subagent_sandbox_path en écriture (create/edit/delete/mkdir/transfer) et capture ValueError dans transfer_codex.
 # 6.54.0.1: Retrait du transport doublon emit_execute echo:open-tab et de l'import local orjson dans open_codex_ui.
 # 6.52.9.1: Propagation de group_id depuis ECHO_SUBAGENT_CONTEXT vers scope_subagent_sandbox_path (_scope_sandbox_path et transfer_codex).
-# 6.51.3.2: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
-# 6.50.2.1: Passage des 13 outils Codex à la demande (@echo_tool(on_demand=True)).
 
 # ECHO CONFIG NAME : ECHO Codex
 
@@ -383,11 +383,10 @@ class Tools:
                 user_id=None if uid in ("system", "anonymous") else uid,
                 meta_vars=(__metadata__ or {}).get("variables"),
             )
-            await events.status(
+            await events.running(
                 echo_i18n.t(
                     "echo.tool.codex.creating", ui_lang, filename=safe_file
-                ),
-                done=False,
+                )
             )
 
             lang = language or CodexRepo.detect_language(safe_file)
@@ -397,14 +396,6 @@ class Tools:
             try:
                 commit_hash = await asyncio.to_thread(repo.commit_file, safe_file, content, msg)
             except CodexPathConflictError as e:
-                await events.status(
-                    echo_i18n.t(
-                        "echo.tool.codex.path_conflict",
-                        ui_lang,
-                        filename=safe_file,
-                    ),
-                    done=True,
-                )
                 return wrap_tool_output(
                     text=f"❌ {e}",
                     status={"status": "error", "error_code": "path_conflict", "filename": safe_file, "workspace": workspace},
@@ -412,16 +403,6 @@ class Tools:
             await self._update_registry(state, safe_file, lang, line_count, commit_hash, msg, workspace)
 
         urn_ref = f"[{safe_file}](codex:current:{workspace}/{safe_file})"
-        await events.status(
-            echo_i18n.t(
-                "echo.tool.codex.created",
-                ui_lang,
-                filename=safe_file,
-                lines=line_count,
-                commit=commit_hash[:7],
-            ),
-            done=True,
-        )
         return wrap_tool_output(
             text=f"Fichier `{safe_file}` créé avec succès dans l'espace `{workspace}`.\n- Langage : {lang}\n- Lignes : {line_count}\n- Commit : `{commit_hash[:12]}`\n- URN : {urn_ref}",
             status={
@@ -504,14 +485,6 @@ class Tools:
                 try:
                     commit_hash = await asyncio.to_thread(repo.commit_file, safe_file, new_content, msg)
                 except CodexPathConflictError as e:
-                    await events.status(
-                        echo_i18n.t(
-                            "echo.tool.codex.path_conflict",
-                            ui_lang,
-                            filename=safe_file,
-                        ),
-                        done=True,
-                    )
                     return wrap_tool_output(
                         text=f"❌ {e}",
                         status={"status": "error", "error_code": "path_conflict", "filename": safe_file, "workspace": workspace},
@@ -519,15 +492,6 @@ class Tools:
                 await self._update_registry(state, safe_file, lang, line_count, commit_hash, msg, workspace)
 
             urn_ref = f"[{safe_file}](codex:current:{workspace}/{safe_file})"
-            await events.status(
-                echo_i18n.t(
-                    "echo.tool.codex.modified",
-                    ui_lang,
-                    filename=safe_file,
-                    commit=commit_hash[:7],
-                ),
-                done=True,
-            )
             return wrap_tool_output(
                 text=f"Fichier `{safe_file}` modifié avec succès dans l'espace `{workspace}`.\n- Lignes : {line_count}\n- Commit : `{commit_hash[:12]}`\n- URN : {urn_ref}",
                 status={
@@ -549,13 +513,12 @@ class Tools:
                     status={"status": "error", "error_code": "binary_edit_not_supported", "filename": safe_file}
                 )
 
-            await events.status(
+            await events.running(
                 echo_i18n.t(
                     "echo.tool.codex.assisted_editing",
                     ui_lang,
                     filename=safe_file,
-                ),
-                done=False,
+                )
             )
 
             content = existing["content"]
@@ -609,9 +572,8 @@ class Tools:
             )
 
             if not data:
-                await events.status(
-                    echo_i18n.t("echo.tool.codex.edit_no_model", ui_lang),
-                    done=True,
+                await events.error(
+                    echo_i18n.t("echo.tool.codex.edit_no_model", ui_lang)
                 )
                 return wrap_tool_output(
                     text="❌ Échec : aucun modèle disponible pour l'édition.",
@@ -627,13 +589,12 @@ class Tools:
 
             modified, is_truncated, finish_reason = extract_llm_response_text(data, strip_fences=True)
             if is_truncated:
-                await events.status(
+                await events.error(
                     echo_i18n.t(
                         "echo.tool.codex.edit_truncated",
                         ui_lang,
                         finish_reason=finish_reason,
-                    ),
-                    done=True,
+                    )
                 )
                 return wrap_tool_output(
                     text=(
@@ -648,9 +609,8 @@ class Tools:
                     },
                 )
             if not modified:
-                await events.status(
-                    echo_i18n.t("echo.tool.codex.edit_empty_output", ui_lang),
-                    done=True,
+                await events.error(
+                    echo_i18n.t("echo.tool.codex.edit_empty_output", ui_lang)
                 )
                 return wrap_tool_output(
                     text="❌ L'agent éditeur n'a pas retourné de contenu exploitable.",
@@ -666,11 +626,10 @@ class Tools:
             if b64_slots:
                 modified, corrupted_slots = rehydrate_inline_base64_blobs(modified, b64_slots)
                 if corrupted_slots:
-                    await events.status(
+                    await events.error(
                         echo_i18n.t(
                             "echo.tool.codex.edit_corrupted_b64", ui_lang
-                        ),
-                        done=True,
+                        )
                     )
                     return wrap_tool_output(
                         text=(
@@ -690,10 +649,6 @@ class Tools:
             async with get_codex_lock(uid, cid):
                 current_doc = await asyncio.to_thread(repo.read_file, safe_file)
                 if current_doc and hashlib.sha256(current_doc.get("content", "").encode("utf-8")).hexdigest() != original_sha:
-                    await events.status(
-                        echo_i18n.t("echo.tool.codex.edit_occ_conflict", ui_lang),
-                        done=True,
-                    )
                     return wrap_tool_output(
                         text=f"❌ Conflit d'édition concurrente (OCC) : Le fichier `{safe_file}` a été modifié pendant l'édition assistée. Le Modèle DOIT relire le fichier avant de réappliquer les modifications.",
                         status={"status": "error", "error_code": "concurrent_modification_conflict", "filename": safe_file}
@@ -701,14 +656,6 @@ class Tools:
                 try:
                     commit_hash = await asyncio.to_thread(repo.commit_file, safe_file, modified, msg)
                 except CodexPathConflictError as e:
-                    await events.status(
-                        echo_i18n.t(
-                            "echo.tool.codex.path_conflict",
-                            ui_lang,
-                            filename=safe_file,
-                        ),
-                        done=True,
-                    )
                     return wrap_tool_output(
                         text=f"❌ {e}",
                         status={"status": "error", "error_code": "path_conflict", "filename": safe_file, "workspace": workspace},
@@ -716,14 +663,6 @@ class Tools:
                 await self._update_registry(state, safe_file, lang, line_count, commit_hash, msg, workspace)
 
             urn_ref = f"[{safe_file}](codex:current:{workspace}/{safe_file})"
-            await events.status(
-                echo_i18n.t(
-                    "echo.tool.codex.assisted_edit_done",
-                    ui_lang,
-                    commit=commit_hash[:7],
-                ),
-                done=True,
-            )
             return wrap_tool_output(
                 text=f"Fichier `{safe_file}` modifié par agent éditeur dans l'espace `{workspace}`.\n- Instructions : {instructions}\n- Lignes : {line_count}\n- Commit : `{commit_hash[:12]}`\n- URN : {urn_ref}",
                 model_requested=self.user_valves.CODEX_EDIT_MODEL,
@@ -763,7 +702,6 @@ class Tools:
         __event_call__: Any = None,
     ) -> dict:
         """Supprime un fichier ou un dossier du Codex (`main` ou `sandbox`, avec `recursive=True` requis si dossier non vide)."""
-        events = EchoEvents(__event_emitter__, __event_call__)
         uid, cid, repo, state, _ = self._get_context(__user__, __metadata__, workspace)
         if not repo:
             return wrap_tool_output(
@@ -824,19 +762,6 @@ class Tools:
             )
 
         target_type = "directory" if is_dir else "file"
-        ui_lang = echo_i18n.resolve_backend_lang(
-            user_id=None if uid in ("system", "anonymous") else uid,
-            meta_vars=(__metadata__ or {}).get("variables"),
-        )
-        await events.status(
-            echo_i18n.t(
-                "echo.tool.codex.deleted",
-                ui_lang,
-                target=safe_target,
-                commit=commit_hash[:7],
-            ),
-            done=True,
-        )
         return wrap_tool_output(
             text=f"Cible `{safe_target}` ({target_type}) supprimée avec succès de l'espace `{workspace}` ({len(paths_to_rm)} fichier(s)).\n- Commit : `{commit_hash[:12]}`",
             status={
@@ -985,7 +910,6 @@ class Tools:
         __event_call__: Any = None,
     ) -> dict:
         """Restaure un fichier du Codex à une version antérieure à partir de son `commit_hash` (`workspace='main'`)."""
-        events = EchoEvents(__event_emitter__, __event_call__)
         uid, cid, repo, state, _ = self._get_context(__user__, __metadata__, workspace)
         if not repo:
             return wrap_tool_output(
@@ -1048,19 +972,6 @@ class Tools:
             await self._update_registry(state, safe_file, lang, line_count, new_commit_hash, msg, workspace)
 
         urn_ref = f"[{safe_file}](codex:current:{workspace}/{safe_file})"
-        ui_lang = echo_i18n.resolve_backend_lang(
-            user_id=None if uid in ("system", "anonymous") else uid,
-            meta_vars=(__metadata__ or {}).get("variables"),
-        )
-        await events.status(
-            echo_i18n.t(
-                "echo.tool.codex.restored",
-                ui_lang,
-                filename=safe_file,
-                commit=commit_hash[:7],
-            ),
-            done=True,
-        )
         return wrap_tool_output(
             text=f"Fichier `{safe_file}` restauré avec succès depuis `{commit_hash[:7]}` dans l'espace `{workspace}`.\n- Nouveau Commit : `{new_commit_hash[:12]}`\n- URN : {urn_ref}",
             status={
@@ -1199,14 +1110,13 @@ class Tools:
             user_id=None if uid in ("system", "anonymous") else uid,
             meta_vars=(__metadata__ or {}).get("variables"),
         )
-        await events.status(
+        await events.running(
             echo_i18n.t(
                 "echo.tool.codex.summarizing",
                 ui_lang,
                 filename=filename,
                 lines=result["total_lines"],
-            ),
-            done=False,
+            )
         )
 
         sum_model = "MODEL_APOLLO"
@@ -1231,13 +1141,12 @@ class Tools:
             override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
         )
         if not data:
-            await events.status(
+            await events.error(
                 echo_i18n.t(
                     "echo.tool.codex.summarize_failed",
                     ui_lang,
                     filename=filename,
-                ),
-                done=True,
+                )
             )
             return wrap_tool_output(
                 text=f"❌ Échec synthèse : {err}",
@@ -1252,12 +1161,6 @@ class Tools:
             )
 
         summary = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-        await events.status(
-            echo_i18n.t(
-                "echo.tool.codex.summarize_done", ui_lang, filename=filename
-            ),
-            done=True,
-        )
         return wrap_tool_output(
             text=f"## Synthèse — {filename} ({lang}, {result['total_lines']} lignes)\n\n{summary}",
             model_requested=sum_model,
@@ -1434,6 +1337,7 @@ class Tools:
         commit_hash: str = None,
         workspace: CODEX_WORKSPACE_LITERAL = CODEX_DEFAULT_WORKSPACE,
         target_chat_id: Optional[str] = None,
+        show_file_explorer: bool = False,
         __user__: dict = None,
         __metadata__: dict = None,
         __messages__: list = [],
@@ -1442,7 +1346,6 @@ class Tools:
         __event_call__: Any = None,
     ) -> dict:
         """Ouvre le HUD Codex dans l'interface Utilisateur pour inspecter ou éditer un fichier du chat courant ou d'un chat distant."""
-        events = EchoEvents(__event_emitter__, __event_call__)
 
         # Support défensif : inversion workspace / commit_hash si appelé positionnellement ("file.py", "sandbox")
         eff_ws = workspace
@@ -1468,6 +1371,7 @@ class Tools:
             "workspace": eff_ws,
             "targetChatId": effective_cid,
             "commitHash": eff_commit or "",
+            "showFileExplorer": bool(show_file_explorer),
         }
         wm = get_window_manager()
         await wm.open_tab(uid, session_cid, "echo-codex", tab_payload)
@@ -1475,16 +1379,6 @@ class Tools:
         remote_badge = f" 🔒 [Lecture Seule - Chat `{effective_cid}`]" if is_remote else ""
         urn_scope = effective_cid if is_remote else "current"
         urn_ref = f"[{safe_file}](codex:{urn_scope}:{eff_ws}/{safe_file})"
-        ui_lang = echo_i18n.resolve_backend_lang(
-            user_id=None if uid in ("system", "anonymous") else uid,
-            meta_vars=(__metadata__ or {}).get("variables"),
-        )
-        await events.status(
-            echo_i18n.t(
-                "echo.tool.codex.open_ui_requested", ui_lang, filename=safe_file
-            ),
-            done=True,
-        )
 
         return wrap_tool_output(
             text=f"✅ Requête d'ouverture visuelle transmise pour `{safe_file}` dans l'espace `{eff_ws}`{remote_badge}.\n- URN : {urn_ref}",
@@ -1496,6 +1390,7 @@ class Tools:
                 "commit_hash": eff_commit,
                 "is_remote": is_remote,
                 "target_chat_id": effective_cid if is_remote else None,
+                "show_file_explorer": bool(show_file_explorer),
             }
         )
 
@@ -1568,7 +1463,6 @@ class Tools:
         __event_call__: Any = None,
     ) -> dict:
         """Déplace ou renomme un fichier ou un dossier à l'intérieur d'un même espace Codex (`main` ou `sandbox`)."""
-        events = EchoEvents(__event_emitter__, __event_call__)
         uid, cid, repo, state, _ = self._get_context(__user__, __metadata__, workspace)
         if not repo:
             return wrap_tool_output(
@@ -1646,16 +1540,6 @@ class Tools:
         target_type = mv_res["target_type"]
         commit_hash = mv_res["commit_hash"]
         moved_count = len(mv_res["moved_pairs"])
-        ui_lang = echo_i18n.resolve_backend_lang(
-            user_id=None if uid in ("system", "anonymous") else uid,
-            meta_vars=(__metadata__ or {}).get("variables"),
-        )
-        await events.status(
-            echo_i18n.t(
-                "echo.tool.codex.moved", ui_lang, old_path=old_p, new_path=new_p
-            ),
-            done=True,
-        )
 
         text_lines = [
             f"{'Fichier' if target_type == 'file' else 'Dossier'} déplacé avec succès dans l'espace `{workspace}`.",
@@ -1697,7 +1581,6 @@ class Tools:
         __event_call__: Any = None,
     ) -> dict:
         """Copie ou déplace un fichier ou dossier vers `main` ou `sandbox` depuis un workspace local ou d'un autre chat."""
-        events = EchoEvents(__event_emitter__, __event_call__)
         uid = __user__.get("id", "anonymous") if __user__ else "anonymous"
         cid = (__metadata__ or {}).get("chat_id")
         if not cid:
@@ -1870,20 +1753,6 @@ class Tools:
         skipped_entries = tr.get("skipped_entries") or []
         dst_p = tr["destination_path"]
         commit_hash = tr["commit_hash"]
-        ui_lang = echo_i18n.resolve_backend_lang(
-            user_id=None if uid in ("system", "anonymous") else uid,
-            meta_vars=(__metadata__ or {}).get("variables"),
-        )
-        await events.status(
-            echo_i18n.t(
-                "echo.tool.codex.transferred",
-                ui_lang,
-                src=f"{src_prefix}{src_ws}",
-                dst=dst_ws,
-                count=len(transferred_files),
-            ),
-            done=True,
-        )
 
         text_lines = [
             (

@@ -3,16 +3,16 @@
 """
 title: ECHO Maps
 author: Wilfried BARNAVON
-version: 6.52.6.1
+version: 6.69.6.1
 description: Composant système interne : ECHO Maps.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.52.6.1: Ajout avoid/route_preference/waypoints (max 10, ext_url Google api=1 max 9), multi-legs Valhalla, repli HTTP 400 OSRM et échantillonnage Haversine.
 # 6.52.2.1: Waypoints (+to:) pour aligner Google Maps Embed sur Valhalla/OSRM (hors transit) et sélection alternates=2 la plus rapide/courte.
 # 6.52.1.1: Ajout de UserValves.MAP_RENDERER ('google_embed' par défaut via EchoUI.map_viewer, 'maplibre' en option) pour lieux et itinéraires.
 # 6.52.0.1: Remplacement de gemini_maps_grounding.py par echo_maps_tool.py 100% souverain (SearXNG map, Photon/Nominatim, Overpass par ID, Valhalla/OSRM, Transitous, MapLibre).
-# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 
 import asyncio
 import base64
@@ -1313,7 +1313,6 @@ class Tools:
                 pt0 = valid_polylines[0]["points"][0]
                 ext_url = f"https://www.google.com/maps/search/?api=1&query={pt0[0]},{pt0[1]}"
 
-            await events.status(echo_i18n.t("echo.tool.maps.ready", lang), done=True)
             summary_text = (
                 "Carte interactive personnalisée générée "
                 f"({len(valid_markers)} marqueur(s), {len(valid_polylines)} polyligne(s))."
@@ -1391,7 +1390,7 @@ class Tools:
                     clean_query
                     or f"Itinéraire de {clean_origin} à {clean_dest} ({travel_mode})"
                 )
-                await events.status(
+                await events.running(
                     echo_i18n.t("echo.tool.maps.exploring", lang, query=effective_query)
                 )
                 ext_url = (
@@ -1680,8 +1679,6 @@ class Tools:
                 text_lines.append(f"\n[Ouvrir l'itinéraire dans Google Maps]({ext_url})")
                 full_text = "\n".join(text_lines)
 
-                await events.status(echo_i18n.t("echo.tool.maps.ready", lang), done=True)
-
                 if print_map and not suppress_ui:
                     resolved_title = title or f"{clean_origin} -> {clean_dest}"
                     if map_renderer == "maplibre":
@@ -1714,7 +1711,7 @@ class Tools:
                 return wrap_tool_output(text=full_text, status=status_dict)
 
             # 4. Mode Lieu (query seul)
-            await events.status(
+            await events.running(
                 echo_i18n.t("echo.tool.maps.exploring", lang, query=clean_query)
             )
             places = await self._search_places(
@@ -1783,8 +1780,6 @@ class Tools:
                 "results_count": len(places),
                 "providers": providers,
             }
-
-            await events.status(echo_i18n.t("echo.tool.maps.ready", lang), done=True)
 
             if print_map and not suppress_ui:
                 resolved_title = title or echo_i18n.t(

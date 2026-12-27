@@ -4,16 +4,16 @@
 ECHO Ingestion Pipeline
 Gestion unifiée, asynchrone et Zéro-RAM de l'ingestion des fichiers (CAS 1, 2, 3, 4).
 Factorisé à partir de new_context_filter.py pour permettre le traitement en arrière-plan.
-version: 6.65.2.1
+version: 6.69.5.1
 description: Composant du système ECHO : Echo Ingestion.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.5.1: Migration des statuts vers le protocole 3 clés EchoEvents (running/error).
 # 6.65.2.1: Mutualisation des 3 clients HTTP Qdrant sur echo_http.get_internal_http_client() (timeout=60.0 par requête).
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.49.4.1: Alignement du message système post-vectorisation sur consult_multimedia_file.
 # 6.49.0.1: Court-circuit CAS 3 vers INDEXED au-delà de ECHO_MULTIMODAL_MAX_BYTES (30 MiB) avec statut i18n dédié et propagation source_id.
-# 6.43.14.1: Remontée top-level des imports zipfile, copy, ECHO_MODELS_REGISTRY et EchoAEC.
 
 import os
 import asyncio
@@ -206,13 +206,12 @@ class EchoIngestionPipeline:
 
                 from markitdown import MarkItDown
                 if events:
-                    await events.status(
+                    await events.running(
                         echo_i18n.t(
                             "echo.lib.ingestion.office_converting",
                             eff_lang,
                             filename=filename,
-                        ),
-                        False,
+                        )
                     )
                 md_converter = MarkItDown()
                 loop = asyncio.get_event_loop()
@@ -253,14 +252,13 @@ class EchoIngestionPipeline:
                 if not image_files: return []
 
                 if events:
-                    await events.status(
+                    await events.running(
                         echo_i18n.t(
                             "echo.lib.ingestion.ooxml_describing_images",
                             eff_lang,
                             count=len(image_files),
                             filename=filename,
-                        ),
-                        False,
+                        )
                     )
                 u_ctx = {"id": user_id}
                 m_ctx = {"chat_id": chat_id}
@@ -404,13 +402,12 @@ class EchoIngestionPipeline:
         m_ctx = {"chat_id": chat_id}
 
         if events:
-            await events.status(
+            await events.running(
                 echo_i18n.t(
                     "echo.lib.ingestion.vectorizing",
                     eff_lang,
                     filename=filename,
-                ),
-                False,
+                )
             )
         splitter = AgnosticStreamingSplitter(filename, file_id, user_id, chat_id, u_ctx, m_ctx)
         
@@ -440,13 +437,12 @@ class EchoIngestionPipeline:
         else:
             # Flux Multimédia : Pipeline B64 injecté
             if events:
-                await events.status(
+                await events.running(
                     echo_i18n.t(
                         "echo.lib.ingestion.multimodal_analyzing",
                         eff_lang,
                         filename=filename,
-                    ),
-                    False,
+                    )
                 )
             extraction_prompt = SYS_INGEST_EXTRACT
             payload = {
@@ -480,13 +476,12 @@ class EchoIngestionPipeline:
                 
         if not brief_summary:
             if events:
-                await events.status(
+                await events.running(
                     echo_i18n.t(
                         "echo.lib.ingestion.smart_context_summarizing",
                         eff_lang,
                         filename=filename,
-                    ),
-                    False,
+                    )
                 )
             search_query = "Introduction, résumé exécutif, objectif principal, description technique complète."
             query_vector = await echo_rag.generate_embedding(search_query, "query", u_ctx, m_ctx)
@@ -575,13 +570,12 @@ class EchoIngestionPipeline:
         except Exception as e:
             logger.error(f"!! Erreur d'accès/déplacement pour {filename}: {e}")
             if events:
-                await events.status(
+                await events.error(
                     echo_i18n.t(
                         "echo.lib.ingestion.io_error",
                         eff_lang,
                         filename=filename,
-                    ),
-                    False,
+                    )
                 )
             return {"status": "error", "fid": file_id, "name": filename, "error": f"Erreur I/O: {str(e)}"}
 
@@ -633,26 +627,24 @@ class EchoIngestionPipeline:
                 }
             except Exception as e:
                 if events:
-                    await events.status(
+                    await events.error(
                         echo_i18n.t(
                             "echo.lib.ingestion.extract_error",
                             eff_lang,
                             filename=filename,
-                        ),
-                        False,
+                        )
                     )
                 return {"status": "error", "fid": file_id, "name": filename, "error": str(e)}
 
         if is_supported and any(x in mime for x in ["image/", "audio/", "video/", "application/pdf"]) and size < MAX_DIRECT_MMEDIA_INJECT_SIZE:
             try:
                 if events:
-                    await events.status(
+                    await events.running(
                         echo_i18n.t(
                             "echo.lib.ingestion.encapsulating",
                             eff_lang,
                             filename=filename,
-                        ),
-                        False,
+                        )
                     )
                 def read_b64():
                     with open(path, "rb") as f: return base64.b64encode(f.read()).decode("utf-8")
@@ -664,13 +656,12 @@ class EchoIngestionPipeline:
                 }
             except Exception as e:
                 if events:
-                    await events.status(
+                    await events.error(
                         echo_i18n.t(
                             "echo.lib.ingestion.binary_error",
                             eff_lang,
                             filename=filename,
-                        ),
-                        False,
+                        )
                     )
                 return {"status": "error", "fid": file_id, "name": filename, "mime": mime, "error": f"Erreur binaire : {str(e)}"}
 
@@ -683,13 +674,12 @@ class EchoIngestionPipeline:
                     "court-circuit Smart Context → statut INDEXED (exploration segmentée à la demande)."
                 )
                 if events:
-                    await events.status(
+                    await events.running(
                         echo_i18n.t(
                             "echo.lib.ingestion.indexed_large_media",
                             eff_lang,
                             filename=filename,
-                        ),
-                        False,
+                        )
                     )
             else:
                 try:

@@ -31,6 +31,54 @@ WORKER_DIR = REPO_ROOT / "21-docker-coding-worker"
 CLIENT_WORKER_DIR = REPO_ROOT / "28-docker-client"
 
 _ISOLATION_GUARD = ModuleIsolationGuard()
+_GO_DEPS_TMPDIR: tempfile.TemporaryDirectory | None = None
+_PTY_DETACH_LOCK = threading.Lock()
+_REAL_OS_CLOSE = os.close
+
+
+def _ensure_go_deps_tmpdir() -> str:
+    global _GO_DEPS_TMPDIR
+    if _GO_DEPS_TMPDIR is None:
+        _GO_DEPS_TMPDIR = tempfile.TemporaryDirectory(prefix="echo_test_go_deps_")
+    return _GO_DEPS_TMPDIR.name
+
+
+def _redirect_app_path(path: str | None) -> str | None:
+    if isinstance(path, str):
+        norm = path.replace("\\", "/")
+        if norm.startswith("/app/"):
+            rel = norm[len("/app/"):].lstrip("/")
+            return os.path.join(_ensure_go_deps_tmpdir(), rel)
+    return path
+
+
+def _detach_os_pty(session_self) -> None:
+    with _PTY_DETACH_LOCK:
+        if isinstance(getattr(session_self, "proc", None), _FakePopen):
+            master_fd = getattr(session_self, "master_fd", None)
+            if master_fd is not None:
+                try:
+                    os.close(master_fd)
+                except OSError:
+                    pass
+                session_self.master_fd = None
+
+
+def _wrap_terminal_session_for_fake_popen(module) -> None:
+    cls = module.TerminalSession
+    orig_reader_loop = cls._reader_loop
+    orig_write_input = cls.write_input
+
+    def _wrapped_reader_loop(session_self, *args, **kwargs):
+        _detach_os_pty(session_self)
+        return orig_reader_loop(session_self, *args, **kwargs)
+
+    def _wrapped_write_input(session_self, *args, **kwargs):
+        _detach_os_pty(session_self)
+        return orig_write_input(session_self, *args, **kwargs)
+
+    cls._reader_loop = _wrapped_reader_loop
+    cls.write_input = _wrapped_write_input
 
 
 def setUpModule() -> None:
@@ -38,6 +86,10 @@ def setUpModule() -> None:
 
 
 def tearDownModule() -> None:
+    global _GO_DEPS_TMPDIR
+    if _GO_DEPS_TMPDIR is not None:
+        _GO_DEPS_TMPDIR.cleanup()
+        _GO_DEPS_TMPDIR = None
     _ISOLATION_GUARD.restore()
 
 
@@ -53,6 +105,24 @@ def _load_worker_api():
     module = importlib.util.module_from_spec(spec)
     sys.modules[mod_name] = module
     spec.loader.exec_module(module)
+    _orig_prepare_go_deps = module._prepare_go_deps_dirs
+
+    def _safe_prepare_go_deps(deps_dir: str | None) -> dict[str, str]:
+        return _orig_prepare_go_deps(_redirect_app_path(deps_dir))
+
+    module._prepare_go_deps_dirs = _safe_prepare_go_deps
+
+    _orig_start_sandbox_job = module._start_sandbox_job
+
+    def _safe_start_sandbox_job(*args, **kwargs):
+        if len(args) > 8:
+            args = (*args[:8], _redirect_app_path(args[8]), *args[9:])
+        elif "deps_dir" in kwargs:
+            kwargs["deps_dir"] = _redirect_app_path(kwargs["deps_dir"])
+        return _orig_start_sandbox_job(*args, **kwargs)
+
+    module._start_sandbox_job = _safe_start_sandbox_job
+    _wrap_terminal_session_for_fake_popen(module)
     return module
 
 
@@ -66,6 +136,7 @@ def _load_client_worker_api():
     module = importlib.util.module_from_spec(spec)
     sys.modules[mod_name] = module
     spec.loader.exec_module(module)
+    _wrap_terminal_session_for_fake_popen(module)
     return module
 
 
@@ -115,7 +186,7 @@ class _FakePopen:
         if not self._w_closed:
             self._w_closed = True
             try:
-                os.close(self._w_fd)
+                _REAL_OS_CLOSE(self._w_fd)
             except OSError:
                 pass
         if not self._stdout_closed:
@@ -1917,6 +1988,516 @@ class TestBwrapSeccompAndCgroupTry(unittest.TestCase):
                     mode="local",
                 )
         close_err_mock.assert_any_call(88)
+
+    def _make_fake_popen_recorder(self, popen_calls: list[tuple[list[str], dict]]):
+        def fake_popen(cmd, **kwargs):
+            popen_calls.append((list(cmd), dict(kwargs)))
+            proc_mock = mock.Mock()
+            proc_mock.pid = 8899
+            proc_mock.stdout = io.StringIO("")
+            proc_mock.stderr = io.StringIO("")
+            proc_mock.poll.return_value = 0
+            proc_mock.wait.return_value = 0
+            return proc_mock
+        return fake_popen
+
+    def _cleanup_job(self, uid: str, cid: str, run_id: str) -> None:
+        with self.worker_api._JOBS_LOCK:
+            self.worker_api._JOBS_REGISTRY.pop(f"{uid}:{cid}:{run_id}", None)
+
+    def test_start_sandbox_job_rejects_unsupported_ext_and_flag_dependencies(self):
+        bad_path = os.path.join(self.sandbox_root, "bad.rb")
+        with open(bad_path, "w", encoding="utf-8") as f:
+            f.write("puts 'hi'\n")
+
+        job, resp = self.worker_api._start_sandbox_job(
+            safe_uid="u_ext",
+            safe_cid="c_ext",
+            run_id="run_bad_ext",
+            file_path="bad.rb",
+            dependencies=[],
+            sandbox_dir=self.sandbox_root,
+            files_dir=None,
+            global_files_dir=None,
+            deps_dir=None,
+            timeout_sec=10,
+            max_output_length=4096,
+        )
+        self.assertIsNone(job)
+        self.assertEqual(resp["status"], "error")
+        self.assertIn(".py, .js, .ts, .go et .sh", resp["error"])
+
+        ok_go_path = os.path.join(self.sandbox_root, "ok.go")
+        with open(ok_go_path, "w", encoding="utf-8") as f:
+            f.write("package main\nfunc main() {}\n")
+
+        run_calls: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            run_calls.append(list(cmd))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        deps_dir = os.path.join(self.sandbox_root, "_deps")
+        with mock.patch.object(self.worker_api.subprocess, "run", side_effect=fake_run):
+            job, resp = self.worker_api._start_sandbox_job(
+                safe_uid="u_ext",
+                safe_cid="c_ext",
+                run_id="run_bad_flag",
+                file_path="ok.go",
+                dependencies=["-toolexec=/bin/sh"],
+                sandbox_dir=self.sandbox_root,
+                files_dir=None,
+                global_files_dir=None,
+                deps_dir=deps_dir,
+                timeout_sec=10,
+                max_output_length=4096,
+            )
+
+        self.assertIsNone(job)
+        self.assertEqual(resp["status"], "error")
+        self.assertEqual(resp["error_code"], "dependency_install_failed")
+        self.assertEqual(len(run_calls), 1)
+        self.assertEqual(run_calls[0][0], "gofmt")
+
+    def test_start_sandbox_job_typescript_lint_deps_and_tsx_bwrap(self):
+        ts_path = os.path.join(self.sandbox_root, "app.ts")
+        with open(ts_path, "w", encoding="utf-8") as f:
+            f.write("const x: number = 1; console.log(x);\n")
+
+        deps_dir = os.path.join(self.sandbox_root, "_deps_ts")
+        run_calls: list[tuple[list[str], dict]] = []
+        popen_calls: list[tuple[list[str], dict]] = []
+
+        def fake_run(cmd, **kwargs):
+            run_calls.append((list(cmd), dict(kwargs)))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        mgr = self.worker_api.CHAT_PID_NS_MANAGER
+        uid, cid, run_id = "u_ts", "c_ts", "run_ts_ok"
+        try:
+            with (
+                mock.patch.object(self.worker_api, "_open_bwrap_seccomp_fd", return_value=None),
+                mock.patch.object(mgr, "acquire", return_value=None),
+                mock.patch.object(self.worker_api.shutil, "which", return_value="/usr/bin/bwrap"),
+                mock.patch.object(self.worker_api.subprocess, "run", side_effect=fake_run),
+                mock.patch.object(
+                    self.worker_api.subprocess,
+                    "Popen",
+                    side_effect=self._make_fake_popen_recorder(popen_calls),
+                ),
+            ):
+                job, err = self.worker_api._start_sandbox_job(
+                    safe_uid=uid,
+                    safe_cid=cid,
+                    run_id=run_id,
+                    file_path="app.ts",
+                    dependencies=["zod"],
+                    sandbox_dir=self.sandbox_root,
+                    files_dir=None,
+                    global_files_dir=None,
+                    deps_dir=deps_dir,
+                    timeout_sec=10,
+                    max_output_length=4096,
+                )
+                self.assertIsNone(err)
+                self.assertIsNotNone(job)
+                job["done_event"].wait(timeout=2.0)
+        finally:
+            self._cleanup_job(uid, cid, run_id)
+
+        self.assertEqual(len(run_calls), 2)
+        lint_cmd, lint_kwargs = run_calls[0]
+        install_cmd, _ = run_calls[1]
+        self.assertEqual(
+            lint_cmd,
+            ["esbuild", "--loader:.ts=ts", "--log-level=error", os.path.abspath(ts_path)],
+        )
+        self.assertEqual(lint_kwargs.get("stdout"), self.worker_api.subprocess.DEVNULL)
+        self.assertEqual(lint_kwargs.get("stderr"), self.worker_api.subprocess.PIPE)
+        expected_node_deps = os.path.join(deps_dir, "node")
+        self.assertEqual(
+            install_cmd,
+            ["npm", "install", "--no-audit", "--no-fund", "--prefix", expected_node_deps, "--", "zod"],
+        )
+
+        self.assertEqual(len(popen_calls), 1)
+        launch_cmd, _ = popen_calls[0]
+        self.assertIn("NODE_PATH", launch_cmd)
+        node_path_idx = launch_cmd.index("NODE_PATH")
+        self.assertEqual(launch_cmd[node_path_idx - 1], "--setenv")
+        path_idx = launch_cmd.index("PATH")
+        self.assertEqual(launch_cmd[path_idx - 1], "--setenv")
+        self.assertIn(self.worker_api._SANDBOX_EXTRA_BINS, launch_cmd[path_idx + 1])
+        self.assertEqual(launch_cmd[-2:], ["tsx", "/sandbox/app.ts"])
+
+    def test_start_sandbox_job_golang_subdir_gomod_deps_and_bwrap(self):
+        cli_dir = os.path.join(self.sandbox_root, "cli")
+        os.makedirs(cli_dir, exist_ok=True)
+        main_go = os.path.join(cli_dir, "main.go")
+        abs_main_go = os.path.abspath(main_go)
+        abs_cli_dir = os.path.dirname(abs_main_go)
+        with open(main_go, "w", encoding="utf-8") as f:
+            f.write("package main\nfunc main() {}\n")
+
+        mgr = self.worker_api.CHAT_PID_NS_MANAGER
+        deps_dir = os.path.join(self.sandbox_root, "_deps_go")
+
+        def _invoke(run_id: str, dependencies: list[str], target_deps_dir: str | None):
+            run_calls: list[tuple[list[str], dict]] = []
+            popen_calls: list[tuple[list[str], dict]] = []
+
+            def fake_run(cmd, **kwargs):
+                run_calls.append((list(cmd), dict(kwargs)))
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            uid, cid = "u_go", "c_go"
+            try:
+                with (
+                    mock.patch.object(self.worker_api, "_open_bwrap_seccomp_fd", return_value=None),
+                    mock.patch.object(mgr, "acquire", return_value=None),
+                    mock.patch.object(self.worker_api.shutil, "which", return_value="/usr/bin/bwrap"),
+                    mock.patch.object(self.worker_api.subprocess, "run", side_effect=fake_run),
+                    mock.patch.object(
+                        self.worker_api.subprocess,
+                        "Popen",
+                        side_effect=self._make_fake_popen_recorder(popen_calls),
+                    ),
+                ):
+                    job, err = self.worker_api._start_sandbox_job(
+                        safe_uid=uid,
+                        safe_cid=cid,
+                        run_id=run_id,
+                        file_path="cli/main.go",
+                        dependencies=dependencies,
+                        sandbox_dir=self.sandbox_root,
+                        files_dir=None,
+                        global_files_dir=None,
+                        deps_dir=target_deps_dir,
+                        timeout_sec=10,
+                        max_output_length=4096,
+                    )
+                    self.assertIsNone(err)
+                    self.assertIsNotNone(job)
+                    job["done_event"].wait(timeout=2.0)
+            finally:
+                self._cleanup_job(uid, cid, run_id)
+            return run_calls, popen_calls
+
+        # (a) Sans dependencies ni go.mod
+        run_calls_a, popen_calls_a = _invoke("run_go_a", [], None)
+        self.assertEqual(len(run_calls_a), 1)
+        lint_cmd_a, lint_kwargs_a = run_calls_a[0]
+        self.assertEqual(lint_cmd_a, ["gofmt", "-e", abs_main_go])
+        self.assertEqual(lint_kwargs_a.get("stdout"), self.worker_api.subprocess.DEVNULL)
+        self.assertEqual(popen_calls_a[0][0][-5:], ["go", "-C", "/sandbox/cli", "run", "./main.go"])
+
+        # (b) Avec dependencies et deps_dir (pas de go.mod préexistant)
+        dep_pkg = "github.com/fatih/color@v1.18.0"
+        run_calls_b, _ = _invoke("run_go_b", [dep_pkg], deps_dir)
+        self.assertEqual(len(run_calls_b), 3)
+        init_cmd, init_kwargs = run_calls_b[1]
+        get_cmd, get_kwargs = run_calls_b[2]
+        self.assertEqual(init_cmd, ["go", "mod", "init", "sandbox"])
+        self.assertEqual(get_cmd, ["go", "get", "--", dep_pkg])
+        for kw in (init_kwargs, get_kwargs):
+            self.assertEqual(kw.get("cwd"), abs_cli_dir)
+            self.assertEqual(kw["env"].get("GOFLAGS"), "-modcacherw")
+            self.assertEqual(kw["env"].get("GOTOOLCHAIN"), "local")
+
+        # (c) Avec cli/go.mod présent et sans dependencies
+        with open(os.path.join(cli_dir, "go.mod"), "w", encoding="utf-8") as f:
+            f.write("module sandbox\n\ngo 1.27\n")
+        _, popen_calls_c = _invoke("run_go_c", [], None)
+        self.assertEqual(popen_calls_c[0][0][-6:], ["go", "-C", "/sandbox/cli", "run", "-mod=mod", "./main.go"])
+
+    def test_interactive_bwrap_cmd_injects_go_env_and_extra_bins(self):
+        deps_dir = os.path.join(self.sandbox_root, "_deps_pty")
+        cmd = self.worker_api._build_interactive_bwrap_cmd(
+            "u1",
+            "c1",
+            self.sandbox_root,
+            deps_dir=deps_dir,
+        )
+
+        def _assert_setenv(key: str, value: str) -> None:
+            for i in range(len(cmd) - 2):
+                if cmd[i] == "--setenv" and cmd[i + 1] == key and cmd[i + 2] == value:
+                    return
+            self.fail(f"Paire --setenv {key} {value} introuvable dans {cmd}")
+
+        _assert_setenv("GOPATH", "/.deps/go")
+        _assert_setenv("GOMODCACHE", "/.deps/go/pkg/mod")
+        _assert_setenv("GOCACHE", "/.deps/go/cache")
+        _assert_setenv("GOTOOLCHAIN", "local")
+        _assert_setenv("GOFLAGS", "-modcacherw")
+
+        path_idx = next(i for i in range(len(cmd) - 2) if cmd[i] == "--setenv" and cmd[i + 1] == "PATH")
+        path_val = cmd[path_idx + 2]
+        self.assertIn("/.deps/go/bin", path_val)
+        self.assertIn("/.deps/node/node_modules/.bin", path_val)
+
+    def test_start_sandbox_job_golang_echomonitor_auto_gomod(self):
+        mgr = self.worker_api.CHAT_PID_NS_MANAGER
+
+        def _invoke(rel_path: str, run_id: str):
+            run_calls: list[tuple[list[str], dict]] = []
+            popen_calls: list[tuple[list[str], dict]] = []
+
+            def fake_run(cmd, **kwargs):
+                run_calls.append((list(cmd), dict(kwargs)))
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            uid, cid = "u_go_mon", "c_go_mon"
+            try:
+                with (
+                    mock.patch.object(self.worker_api, "_open_bwrap_seccomp_fd", return_value=None),
+                    mock.patch.object(mgr, "acquire", return_value=None),
+                    mock.patch.object(self.worker_api.shutil, "which", return_value="/usr/bin/bwrap"),
+                    mock.patch.object(self.worker_api.subprocess, "run", side_effect=fake_run),
+                    mock.patch.object(
+                        self.worker_api.subprocess,
+                        "Popen",
+                        side_effect=self._make_fake_popen_recorder(popen_calls),
+                    ),
+                ):
+                    job, err = self.worker_api._start_sandbox_job(
+                        safe_uid=uid,
+                        safe_cid=cid,
+                        run_id=run_id,
+                        file_path=rel_path,
+                        dependencies=[],
+                        sandbox_dir=self.sandbox_root,
+                        files_dir=None,
+                        global_files_dir=None,
+                        deps_dir=None,
+                        timeout_sec=10,
+                        max_output_length=4096,
+                    )
+                    self.assertIsNone(err)
+                    self.assertIsNotNone(job)
+                    job["done_event"].wait(timeout=2.0)
+            finally:
+                self._cleanup_job(uid, cid, run_id)
+            return run_calls, popen_calls
+
+        # (a) Import réel sans go.mod -> création auto go.mod + -mod=mod
+        dir_a = os.path.join(self.sandbox_root, "go_mon_a")
+        os.makedirs(dir_a, exist_ok=True)
+        with open(os.path.join(dir_a, "main.go"), "w", encoding="utf-8", newline="\n") as f:
+            f.write('package main\n\nimport "echo/echomonitor"\n\nfunc main() { _ = echomonitor.GetAppPort() }\n')
+        _, popen_a = _invoke("go_mon_a/main.go", "run_go_mon_a")
+        mod_a = Path(dir_a) / "go.mod"
+        self.assertTrue(mod_a.is_file())
+        content_a = mod_a.read_text(encoding="utf-8")
+        self.assertIn("go 1.26", content_a)
+        self.assertIn("require echo/echomonitor v0.0.0", content_a)
+        self.assertIn("replace echo/echomonitor => /echo_libs_sandbox/go/echomonitor", content_a)
+        self.assertEqual(popen_a[0][0][-6:], ["go", "-C", "/sandbox/go_mon_a", "run", "-mod=mod", "./main.go"])
+
+        # (b) go.mod existant sans replace -> complété sans écraser module myapp + idempotent
+        dir_b = os.path.join(self.sandbox_root, "go_mon_b")
+        os.makedirs(dir_b, exist_ok=True)
+        with open(os.path.join(dir_b, "main.go"), "w", encoding="utf-8", newline="\n") as f:
+            f.write('package main\n\nimport "echo/echomonitor"\n\nfunc main() { _ = echomonitor.GetAppUDS() }\n')
+        mod_b = Path(dir_b) / "go.mod"
+        mod_b.write_text("module myapp\n\ngo 1.26\n", encoding="utf-8")
+        _invoke("go_mon_b/main.go", "run_go_mon_b1")
+        _invoke("go_mon_b/main.go", "run_go_mon_b2")
+        content_b = mod_b.read_text(encoding="utf-8")
+        self.assertIn("module myapp", content_b)
+        self.assertIn("require echo/echomonitor v0.0.0", content_b)
+        self.assertEqual(content_b.count("replace echo/echomonitor"), 1)
+
+        # (c) Import uniquement en commentaire -> aucun go.mod créé
+        dir_c = os.path.join(self.sandbox_root, "go_mon_c")
+        os.makedirs(dir_c, exist_ok=True)
+        with open(os.path.join(dir_c, "main.go"), "w", encoding="utf-8", newline="\n") as f:
+            f.write('package main\n// import "echo/echomonitor"\nfunc main() {}\n')
+        _invoke("go_mon_c/main.go", "run_go_mon_c")
+        self.assertFalse((Path(dir_c) / "go.mod").exists())
+
+    def test_inspect_sandbox_script_detects_go_expose_app(self):
+        mod_name = "echo_test_code_executor_tool"
+        if mod_name in sys.modules:
+            tool_mod = sys.modules[mod_name]
+        else:
+            libs_dir = str(REPO_ROOT / "14-owui-libs")
+            added_path = libs_dir not in sys.path
+            if added_path:
+                sys.path.insert(0, libs_dir)
+            wm_stub = types.ModuleType("echo_window_manager")
+            wm_stub.get_window_manager = lambda: mock.MagicMock()
+            events_stub = types.ModuleType("echo_events")
+            events_stub.EchoEvents = lambda *a, **kw: types.SimpleNamespace(status=mock.AsyncMock())
+            saved = sys.modules.get("echo_window_manager"), sys.modules.get("echo_events")
+            sys.modules["echo_window_manager"] = wm_stub
+            sys.modules["echo_events"] = events_stub
+            try:
+                spec = importlib.util.spec_from_file_location(
+                    mod_name,
+                    REPO_ROOT / "12-owui-tools" / "code_executor_tool.py",
+                )
+                assert spec and spec.loader
+                tool_mod = importlib.util.module_from_spec(spec)
+                sys.modules[mod_name] = tool_mod
+                spec.loader.exec_module(tool_mod)
+            finally:
+                for name, orig in zip(("echo_window_manager", "echo_events"), saved):
+                    if orig is None:
+                        sys.modules.pop(name, None)
+                    else:
+                        sys.modules[name] = orig
+                if added_path and libs_dir in sys.path:
+                    sys.path.remove(libs_dir)
+
+        with tempfile.TemporaryDirectory(prefix="echo_inspect_go_") as tmpdir:
+            (Path(tmpdir) / "expose.go").write_text(
+                'package main\nimport "echo/echomonitor"\nfunc main() { echomonitor.ExposeApp() }\n',
+                encoding="utf-8",
+            )
+            (Path(tmpdir) / "display.go").write_text(
+                'package main\nimport "echo/echomonitor"\nfunc main() { echomonitor.Display("<p>ok</p>") }\n',
+                encoding="utf-8",
+            )
+            (Path(tmpdir) / "commented.go").write_text(
+                'package main\n// echomonitor.ExposeApp()\n/* echomonitor.ExposeApp() */\nfunc main() {}\n',
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(tool_mod, "_get_sandbox_dir", return_value=tmpdir),
+                mock.patch.object(tool_mod, "_resolve_sandbox_file_path", side_effect=lambda u, c, s, p: p),
+            ):
+                self.assertEqual(tool_mod._inspect_sandbox_script("u", "c", "expose.go"), (True, True))
+                self.assertEqual(tool_mod._inspect_sandbox_script("u", "c", "display.go"), (True, False))
+                self.assertEqual(tool_mod._inspect_sandbox_script("u", "c", "commented.go"), (False, False))
+
+    def test_go_echomonitor_module_files_present_and_complete(self):
+        mod_dir = REPO_ROOT / "21-docker-coding-worker" / "echo_libs_sandbox" / "go" / "echomonitor"
+        go_mod = mod_dir / "go.mod"
+        go_src = mod_dir / "echomonitor.go"
+        self.assertTrue(go_mod.is_file())
+        self.assertTrue(go_src.is_file())
+
+        go_mod_text = go_mod.read_text(encoding="utf-8")
+        self.assertIn("module echo/echomonitor", go_mod_text)
+        self.assertIn("go 1.26", go_mod_text)
+
+        go_src_text = go_src.read_text(encoding="utf-8")
+        self.assertIn("package echomonitor", go_src_text)
+        for signature in (
+            "func Display(",
+            "func ExposeApp(",
+            "func GetAppUDS(",
+            "func GetAppPort(",
+            "func WaitUntilClosed(",
+            "func IsWindowClosed(",
+            "func SendIPCFrame(",
+        ):
+            self.assertIn(signature, go_src_text)
+
+    def test_start_sandbox_job_shell_inherits_pythonpath_and_nodepath(self):
+        sh_path = os.path.join(self.sandbox_root, "run.sh")
+        with open(sh_path, "w", encoding="utf-8") as f:
+            f.write("echo ok\n")
+
+        deps_dir = os.path.join(self.sandbox_root, "_deps_sh")
+        run_calls: list[tuple[list[str], dict]] = []
+        popen_calls: list[tuple[list[str], dict]] = []
+
+        def fake_run(cmd, **kwargs):
+            run_calls.append((list(cmd), dict(kwargs)))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        mgr = self.worker_api.CHAT_PID_NS_MANAGER
+        uid, cid, run_id = "u_sh", "c_sh", "run_sh_ok"
+        try:
+            with (
+                mock.patch.object(self.worker_api, "_open_bwrap_seccomp_fd", return_value=None),
+                mock.patch.object(mgr, "acquire", return_value=None),
+                mock.patch.object(self.worker_api.shutil, "which", return_value="/usr/bin/bwrap"),
+                mock.patch.object(self.worker_api.subprocess, "run", side_effect=fake_run),
+                mock.patch.object(
+                    self.worker_api.subprocess,
+                    "Popen",
+                    side_effect=self._make_fake_popen_recorder(popen_calls),
+                ),
+            ):
+                job, err = self.worker_api._start_sandbox_job(
+                    safe_uid=uid,
+                    safe_cid=cid,
+                    run_id=run_id,
+                    file_path="run.sh",
+                    dependencies=[],
+                    sandbox_dir=self.sandbox_root,
+                    files_dir=None,
+                    global_files_dir=None,
+                    deps_dir=deps_dir,
+                    timeout_sec=10,
+                    max_output_length=4096,
+                )
+                self.assertIsNone(err)
+                self.assertIsNotNone(job)
+                job["done_event"].wait(timeout=2.0)
+        finally:
+            self._cleanup_job(uid, cid, run_id)
+
+        self.assertEqual(len(run_calls), 1)
+        lint_cmd, _ = run_calls[0]
+        self.assertEqual(lint_cmd, ["/bin/bash", "-n", os.path.abspath(sh_path)])
+
+        self.assertEqual(len(popen_calls), 1)
+        launch_cmd, _ = popen_calls[0]
+        py_idx = launch_cmd.index("PYTHONPATH")
+        self.assertEqual(launch_cmd[py_idx - 1], "--setenv")
+        py_val = launch_cmd[py_idx + 1]
+        self.assertIn("/echo_libs_sandbox", py_val)
+        self.assertIn("/.deps/python", py_val)
+
+        node_idx = launch_cmd.index("NODE_PATH")
+        self.assertEqual(launch_cmd[node_idx - 1], "--setenv")
+        node_val = launch_cmd[node_idx + 1]
+        self.assertIn("/echo_libs_sandbox", node_val)
+        self.assertIn("/.deps/node/node_modules", node_val)
+        self.assertEqual(launch_cmd[-2:], ["/bin/bash", "/sandbox/run.sh"])
+
+    def test_canvas_ready_timeout_ssot_and_wait_ready_default(self):
+        import echo_constants
+
+        self.assertEqual(echo_constants.ECHO_CANVAS_READY_TIMEOUT_SEC, 15.0)
+        self.assertEqual(self.worker_api.ECHO_CANVAS_READY_TIMEOUT_SEC, 15.0)
+
+        uid, cid, run_id = "u_wr", "c_wr", "run_wr_1"
+        spy_event = mock.Mock()
+        spy_event.wait.return_value = False
+        fake_hub = mock.Mock()
+        fake_hub.ready_or_display_event = spy_event
+        fake_hub.get_frames_list.return_value = []
+        fake_job = {
+            "user_id": uid,
+            "chat_id": cid,
+            "state": "running",
+            "exit_code": None,
+            "lock": threading.Lock(),
+            "canvas_hub": fake_hub,
+        }
+
+        client = self.worker_api.app.test_client()
+        try:
+            with self.worker_api._JOBS_LOCK:
+                self.worker_api._JOBS_REGISTRY[f"{uid}:{cid}:{run_id}"] = fake_job
+
+            cases = [
+                (f"/wait_ready?user_id={uid}&chat_id={cid}&run_id={run_id}", 15.0),
+                (f"/wait_ready?user_id={uid}&chat_id={cid}&run_id={run_id}&timeout=invalide", 15.0),
+                (f"/wait_ready?user_id={uid}&chat_id={cid}&run_id={run_id}&timeout=3.0", 3.0),
+            ]
+            for url, expected_timeout in cases:
+                spy_event.wait.reset_mock()
+                resp = client.get(url)
+                self.assertEqual(resp.status_code, 200)
+                spy_event.wait.assert_called_once_with(timeout=expected_timeout)
+        finally:
+            self._cleanup_job(uid, cid, run_id)
 
 
 if __name__ == "__main__":

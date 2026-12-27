@@ -3,16 +3,16 @@
 """
 title: ECHO Explorateur de l'Espace Personnel
 author: Wilfried BARNAVON
-version: 6.61.1.1
+version: 6.69.6.1
 description: Composant système interne : ECHO Explorateur de l'Espace Personnel.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.61.1.1: Support explicite du MIME natif audio/m4a dans _get_ffmpeg_muxer_and_mime.
 # 6.61.0.1: Priorisation de l'extension réelle dans _get_ffmpeg_muxer_and_mime (fix .m4a/.aac/.flac/.ogg/.opus/.webm), capture stderr FFmpeg, logs warning et remontée multimodal_analysis_error.
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.49.4.1: Consolidation multimédia dans consult_multimedia_file, pack 'files' à la demande et allègement docstrings.
-# 6.40.0.1: Retrait des pensées transmises (include_thoughts=False), détection stricte réponse vide/bloquée, prompts MIME dédiés et marqueurs PDF.
 
 import io
 import os
@@ -151,7 +151,7 @@ class Tools:
             user_id=None if uid in ("system", "anonymous") else uid,
             meta_vars=(__metadata__ or {}).get("variables"),
         )
-        await events.status(
+        await events.running(
             echo_i18n.t("echo.tool.explorer.reading_file", lang, filename=safe_name)
         )
 
@@ -225,9 +225,6 @@ class Tools:
                     new_offset = f.tell()
                 res_text = f"--- CONTENU HEXADECIMAL ---\n\n{content}"
 
-            await events.status(
-                echo_i18n.t("echo.tool.explorer.read_done", lang), done=True
-            )
             return wrap_tool_output(
                 text=res_text,
                 status={"status": "success", "new_offset": str(new_offset), "total_size": str(size)},
@@ -1259,7 +1256,7 @@ class Tools:
                 if mode == "sensory"
                 else echo_i18n.t("echo.tool.explorer.probe_preparing", lang, filename=safe_name)
             )
-            await events.status(init_hb, False)
+            await events.running(init_hb)
 
             last_status_msg: Optional[str] = None
 
@@ -1267,7 +1264,7 @@ class Tools:
                 nonlocal last_status_msg
                 if msg != last_status_msg:
                     last_status_msg = msg
-                    await events.status(msg, False)
+                    await events.running(msg)
 
             def _launch_segment_task(
                 cur_idx: int,
@@ -1506,7 +1503,7 @@ class Tools:
                     await asyncio.gather(*segment_tasks, return_exceptions=True)
 
             if first_error:
-                await events.status(status_err, True)
+                await events.error(status_err)
                 return wrap_tool_output(
                     text=f"{prefix_err} : {first_error}",
                     status={"status": "error", "error_code": "multimodal_analysis_error"},
@@ -1529,9 +1526,8 @@ class Tools:
                     "Aucun segment exploitable pour %s (mime=%s, start=%s, end=%s, launched=%d, completed=%d)",
                     safe_name, mime, start_sec, end_sec, launched_count, completed_count,
                 )
-                await events.status(
+                await events.error(
                     echo_i18n.t("echo.tool.explorer.no_usable_segments", lang),
-                    True,
                 )
                 return wrap_tool_output(
                     text="❌ Aucun segment exploitable n'a pu être extrait du fichier.",
@@ -1611,13 +1607,6 @@ class Tools:
             if param_warnings:
                 final_text = "> ℹ️ " + " | ".join(param_warnings) + "\n\n" + final_text
 
-            done_msg = (
-                echo_i18n.t("echo.tool.explorer.sensory_done", lang)
-                if mode == "sensory"
-                else echo_i18n.t("echo.tool.explorer.probe_done", lang)
-            )
-            await events.status(done_msg, True)
-
             status_meta: Dict[str, Any] = {"status": "success", "segments": len(segment_outputs)}
             if duration is not None:
                 status_meta["duration_sec"] = round(duration, 3)
@@ -1643,7 +1632,7 @@ class Tools:
                 reason=last_reason,
             )
         except Exception as e:
-            await events.status(status_err, True)
+            await events.error(status_err)
             return wrap_tool_output(
                 text=f"{prefix_err} : {str(e)}",
                 status={"status": "error", "error_code": "multimodal_exception"},
@@ -1728,7 +1717,7 @@ class Tools:
         try:
             max_bytes = int(self.valves.MAX_MULTIMODAL_SIZE_KB) * 1024
             if is_url:
-                await events.status(
+                await events.running(
                     echo_i18n.t("echo.tool.explorer.fetching_remote_image", lang)
                 )
             loaded = await load_image_as_base64(
@@ -1757,12 +1746,6 @@ class Tools:
                         lang,
                         filename=fname,
                     )
-                    await events.status(
-                        echo_i18n.t(
-                            "echo.tool.explorer.remote_image_embedded", lang
-                        ),
-                        done=True,
-                    )
                     return (
                         EchoUI.image_viewer(
                             viewer_src,
@@ -1786,10 +1769,6 @@ class Tools:
                     lang,
                     filename=fname,
                 )
-                await events.status(
-                    echo_i18n.t("echo.tool.explorer.image_displayed", lang),
-                    done=True,
-                )
                 return (
                     EchoUI.image_viewer(
                         viewer_src,
@@ -1811,9 +1790,8 @@ class Tools:
 
             err_code = loaded.get("error_code", "")
             if err_code == "ssrf_blocked":
-                await events.status(
+                await events.error(
                     echo_i18n.t("echo.tool.explorer.url_ssrf_blocked", lang),
-                    done=True,
                 )
                 return wrap_tool_output(
                     text=(
@@ -1823,20 +1801,12 @@ class Tools:
                     status={"status": "error", "error_code": "ssrf_blocked"},
                 )
             if err_code == "too_large":
-                await events.status(
-                    echo_i18n.t("echo.tool.explorer.image_too_large", lang),
-                    done=True,
-                )
                 return wrap_tool_output(
                     text=f"❌ L'image dépasse la limite autorisée ({self.valves.MAX_MULTIMODAL_SIZE_KB} Ko).",
                     status={"status": "error", "error_code": "too_large"},
                 )
             if err_code == "invalid_mime" and is_url:
                 content_type = loaded.get("content_type", "")
-                await events.status(
-                    echo_i18n.t("echo.tool.explorer.invalid_image_url", lang),
-                    done=True,
-                )
                 return wrap_tool_output(
                     text=(
                         f"❌ Ressource distante rejetée : type MIME détecté `{content_type or 'inconnu'}` "
@@ -1846,8 +1816,8 @@ class Tools:
                     status={"status": "error", "error_code": "invalid_mime"},
                 )
             if err_code == "http_404":
-                await events.status(
-                    echo_i18n.t("echo.tool.explorer.image_404", lang), done=True
+                await events.error(
+                    echo_i18n.t("echo.tool.explorer.image_404", lang)
                 )
                 return wrap_tool_output(
                     text=(
@@ -1864,14 +1834,6 @@ class Tools:
                 )
                 http_status = loaded.get("http_status")
                 if http_status:
-                    await events.status(
-                        echo_i18n.t(
-                            "echo.tool.explorer.remote_restricted_iframe",
-                            lang,
-                            status=http_status,
-                        ),
-                        done=True,
-                    )
                     msg_txt = (
                         f"⚠️ Requête serveur filtrée par l'hôte distant (HTTP {http_status}) : "
                         f"l'image `{fname}` est montée en lien direct dans l'Iframe du navigateur de "
@@ -1880,12 +1842,6 @@ class Tools:
                         "redondante dans sa réponse."
                     )
                 else:
-                    await events.status(
-                        echo_i18n.t(
-                            "echo.tool.explorer.remote_timeout_iframe", lang
-                        ),
-                        done=True,
-                    )
                     msg_txt = (
                         f"⚠️ Délai de téléchargement serveur expiré : l'image `{fname}` est montée en "
                         "lien direct dans l'Iframe du navigateur de L'Utilisateur. L'affichage visuel "

@@ -41,7 +41,7 @@ from echo_constants import (  # noqa: E402
 import echo_core  # noqa: E402
 from echo_core import EchoCompactionEngine  # noqa: E402
 from echo_db_schema import DB_KIND_SESSION, ensure_db  # noqa: E402
-import echo_gemini_client  # noqa: E402
+from engines import EchoEngineRouter  # noqa: E402
 import echo_paths  # noqa: E402
 from echo_prompts import CONTEXT_COMPACTION_ACK_MESSAGE  # noqa: E402
 from echo_state_manager import EchoStateManager  # noqa: E402
@@ -535,6 +535,19 @@ class TestCompactionFunctionalSQLite(unittest.IsolatedAsyncioTestCase):
                 db_path = os.path.join(tmpdir, user_id, "chats", chat_id, "session.db")
                 ensure_db(db_path, DB_KIND_SESSION)
 
+                async def _fake_router_call(_self, user_id_arg, cand_model, cand_payload, **kwargs):
+                    out = distillation_side_effect(
+                        user_id=user_id_arg,
+                        target_model=cand_model,
+                        payload=cand_payload,
+                        **kwargs,
+                    )
+                    if asyncio.iscoroutine(out):
+                        out = await out
+                    if isinstance(out, str):
+                        return {"candidates": [{"content": {"parts": [{"text": out}]}}]}
+                    return out
+
                 with (
                     mock.patch.object(echo_paths, "ECHO_USERS_ROOT", tmpdir),
                     mock.patch.object(echo_paths, "get_echo_db_path", return_value=db_path),
@@ -545,9 +558,14 @@ class TestCompactionFunctionalSQLite(unittest.IsolatedAsyncioTestCase):
                         new=mock.AsyncMock(return_value=branch),
                     ),
                     mock.patch.object(
-                        echo_gemini_client.EchoGeminiClient,
-                        "call_distillation",
-                        new=mock.AsyncMock(side_effect=distillation_side_effect),
+                        EchoEngineRouter,
+                        "resolve_binding",
+                        return_value=(object(), SimpleNamespace(max_output_tokens=65536), {}),
+                    ),
+                    mock.patch.object(
+                        EchoEngineRouter,
+                        "call",
+                        new=_fake_router_call,
                     ),
                 ):
                     sm = EchoStateManager(user_id=user_id, chat_id=chat_id)

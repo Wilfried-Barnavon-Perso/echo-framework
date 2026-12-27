@@ -27,7 +27,7 @@ if str(LIBS_DIR) not in sys.path:
 
 from _codex_test_helpers import IsolatedCodexTestMixin, REPO_ROOT, cleanup_loaded_modules, ensure_libs_sys_path, load_codex_router_module, load_echo_storage_module, load_module_with_stubs  # noqa: E402
 import echo_db_schema  # noqa: E402
-import echo_gemini_client  # noqa: E402
+from engines._gemini_shared import codec as gemini_codec  # noqa: E402
 import echo_paths  # noqa: E402
 import echo_state_manager  # noqa: E402
 from _test_isolation import ModuleIsolationGuard  # noqa: E402
@@ -359,11 +359,11 @@ class TestNavigationEngineAnalyzeWebPageMemoryStream(
             echo_paths.get_echo_db_path(self.uid, self.cid),
             echo_db_schema.DB_KIND_SESSION,
         )
-        echo_gemini_client.EchoGeminiClient._MEM_STREAM_BUFFERS.clear()
+        gemini_codec._MEM_STREAM_BUFFERS.clear()
         self.tools = self.nav_mod.Tools()
 
     def tearDown(self) -> None:
-        echo_gemini_client.EchoGeminiClient._MEM_STREAM_BUFFERS.clear()
+        gemini_codec._MEM_STREAM_BUFFERS.clear()
         self._stop_isolation()
 
     def _build_fake_browser_cls(self):
@@ -390,7 +390,7 @@ class TestNavigationEngineAnalyzeWebPageMemoryStream(
             parts = kwargs["payload"]["contents"][0]["parts"]
             inline_data = parts[1]["inlineData"]["data"]
             captured_inline.append(inline_data)
-            self.assertEqual(len(echo_gemini_client.EchoGeminiClient._MEM_STREAM_BUFFERS), 1)
+            self.assertEqual(len(gemini_codec._MEM_STREAM_BUFFERS), 1)
             return (
                 {"candidates": [{"content": {"parts": [{"text": "Synthèse OK"}]}}]},
                 "MODEL_APOLLO",
@@ -418,7 +418,7 @@ class TestNavigationEngineAnalyzeWebPageMemoryStream(
         self.assertIn("Synthèse OK", str(res))
         self.assertEqual(len(captured_inline), 1)
         self.assertTrue(captured_inline[0].startswith("___ECHO_STREAM_MEM___"))
-        self.assertEqual(len(echo_gemini_client.EchoGeminiClient._MEM_STREAM_BUFFERS), 0)
+        self.assertEqual(len(gemini_codec._MEM_STREAM_BUFFERS), 0)
         if os.path.isdir(files_dir):
             self.assertEqual(
                 [n for n in os.listdir(files_dir) if n.startswith("tmp_stream_")],
@@ -429,7 +429,7 @@ class TestNavigationEngineAnalyzeWebPageMemoryStream(
         files_dir = echo_paths.get_echo_session_path(self.uid, self.cid, "files")
 
         async def _failing_cascade(**kwargs):
-            self.assertEqual(len(echo_gemini_client.EchoGeminiClient._MEM_STREAM_BUFFERS), 1)
+            self.assertEqual(len(gemini_codec._MEM_STREAM_BUFFERS), 1)
             raise RuntimeError("boom")
 
         async def _noop_emitter(evt):
@@ -451,7 +451,7 @@ class TestNavigationEngineAnalyzeWebPageMemoryStream(
                     __event_emitter__=_noop_emitter,
                 )
 
-        self.assertEqual(len(echo_gemini_client.EchoGeminiClient._MEM_STREAM_BUFFERS), 0)
+        self.assertEqual(len(gemini_codec._MEM_STREAM_BUFFERS), 0)
         if os.path.isdir(files_dir):
             self.assertEqual(
                 [n for n in os.listdir(files_dir) if n.startswith("tmp_stream_")],
@@ -617,7 +617,7 @@ class TestCodexHardening(unittest.IsolatedAsyncioTestCase):
         return CodexRepo(self.uid, self.cid, workspace)
 
     def test_paginate_giant_single_line_utf8(self) -> None:
-        """Une ligne unique > 46080 octets est tronquée en UTF-8 Head+Tail et la pagination avance."""
+        """Une ligne unique > ECHO_CODEX_MAX_READ_BYTES (65536 octets) est tronquée en UTF-8 Head+Tail et la pagination avance."""
         giant_payload = "é" * 5000 + "A" * 1213312
         lines = [f"ligne_{i}" for i in range(1, 306)] + [giant_payload] + [
             f"ligne_{i}" for i in range(307, 312)
@@ -857,6 +857,58 @@ class TestCodexHardening(unittest.IsolatedAsyncioTestCase):
             )
         finally:
             echo_constants.ECHO_SUBAGENT_CONTEXT.reset(token)
+
+
+class TestOpenCodexUiExplorerFlag(unittest.IsolatedAsyncioTestCase):
+    async def _invoke_open_codex_ui(self, **kwargs):
+        tools = echo_codex_tool.Tools()
+        wm = mock.Mock()
+        wm.open_tab = mock.AsyncMock()
+        events = mock.Mock()
+        events.running = mock.AsyncMock()
+        events.error = mock.AsyncMock()
+        resolved_ctx = {
+            "session_cid": "chat-1",
+            "effective_cid": "chat-1",
+            "is_remote": False,
+            "safe_file": "doc.md",
+        }
+        with (
+            mock.patch.object(
+                tools,
+                "_resolve_and_verify_file",
+                new=mock.AsyncMock(return_value=(resolved_ctx, None)),
+            ),
+            mock.patch.object(
+                echo_codex_tool, "get_window_manager", return_value=wm
+            ),
+            mock.patch.object(
+                echo_codex_tool, "EchoEvents", return_value=events
+            ),
+        ):
+            res = await tools.open_codex_ui(
+                filename="doc.md",
+                __user__={"id": "user-1"},
+                __metadata__={"chat_id": "chat-1"},
+                **kwargs,
+            )
+        return res, wm
+
+    async def test_open_codex_ui_defaults_to_hidden_explorer(self):
+        res, wm = await self._invoke_open_codex_ui()
+        wm.open_tab.assert_awaited_once()
+        _uid, _cid, kind, payload = wm.open_tab.call_args.args
+        self.assertEqual(kind, "echo-codex")
+        self.assertIs(payload["showFileExplorer"], False)
+        self.assertIs(res["status"]["show_file_explorer"], False)
+
+    async def test_open_codex_ui_explicit_show_file_explorer_true(self):
+        res, wm = await self._invoke_open_codex_ui(show_file_explorer=True)
+        wm.open_tab.assert_awaited_once()
+        _uid, _cid, kind, payload = wm.open_tab.call_args.args
+        self.assertEqual(kind, "echo-codex")
+        self.assertIs(payload["showFileExplorer"], True)
+        self.assertIs(res["status"]["show_file_explorer"], True)
 
 
 if __name__ == "__main__":

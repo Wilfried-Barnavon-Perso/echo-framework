@@ -231,8 +231,13 @@
   ];
   $: hasVisibleStatus =
     (model?.info?.meta?.capabilities?.status_updates ?? true) &&
-    statusEntries.length > 0 &&
-    !(statusEntries.at(-1)?.hidden ?? false);
+    statusEntries.some(
+      (s: any) =>
+        s &&
+        s.kind !== 'running_clear' &&
+        s.hidden !== true &&
+        !(message?.done && s.kind === 'running')
+    );
   $: visibleResponseContent =
     getOutputText(message.output) || removeAllDetails(message.content ?? "");
   $: hasResponseContent = Boolean(
@@ -810,7 +815,10 @@
         <div class="chat-{message.role} w-full min-w-full">
           <div>
             {#if model?.info?.meta?.capabilities?.status_updates ?? true}
-              <StatusHistory statusHistory={message?.statusHistory} />
+              <StatusHistory
+                statusHistory={message?.statusHistory}
+                messageDone={Boolean(message?.done)}
+              />
             {/if}
 
             {#if message?.files && message.files?.filter( (f) => ["image", "file"].includes(f.type), ).length > 0}

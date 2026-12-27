@@ -3,16 +3,16 @@
 """
 title: ECHO Browser Lib
 author: ECHO Framework
-version: 6.50.1.1
+version: 6.69.5.1
 description: Composant système interne : ECHO Browser Lib.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.5.1: Migration vers le protocole 3 clés EchoEvents (running) et suppression de extracting_dom.
 # 6.50.1.1: Passage schéma/actions vision en 0..1000 sans grille (suppression vision_grid/vision_grid_step et double highlight, zoom_out explicite, correction bug cx/cy et écrasement du message de zoom, conservation de is_zooming sur hover).
 # 6.43.14.1: Mutualisation des requêtes browser-worker via get_internal_http_client() (suppression de _get_browser_client).
 # 6.38.1.2: Délégation de l'élagage inlineData dans prune_browser_heavy_context à echo_core.prune_inline_media_history (avec garde-fou parts non vide).
 # 6.38.1.1: Repli dégradé passé en anglais ('en') lorsque echo_i18n est indisponible.
-# 6.37.0.2: Internationalisation echo_i18n des statuts BrowserToolDispatcher.
 
 import asyncio
 import json
@@ -938,7 +938,7 @@ class BrowserToolDispatcher:
                     if echo_i18n is not None
                     else "🌐 Initializing browser engine..."
                 )
-                await self.events.status(msg, done=False)
+                await self.events.running(msg)
             eff_locale, eff_tz = _resolve_browser_locale_tz(self.user_id)
             start_res = await req_to_browser(
                 self.http_timeout,
@@ -976,21 +976,10 @@ class BrowserToolDispatcher:
                     if echo_i18n is not None
                     else f"🌐 Navigating to {start_url}..."
                 )
-                await self.events.status(msg, done=False)
+                await self.events.running(msg)
             nav_res = await self.browser.action_browser_control(
                 command="navigate", value=start_url
             )
-        if self.events:
-            msg = (
-                echo_i18n.t(
-                    "echo.lib.browser.extracting_dom",
-                    self.lang,
-                    sid=self.sid,
-                )
-                if echo_i18n is not None
-                else f"📸 [{self.sid}] Extracting DOM map..."
-            )
-            await self.events.status(msg, done=False)
         res_view = await self.browser.highlight()
         if isinstance(res_view, dict) and isinstance(nav_res, dict):
             if nav_res.get("status") == "error":
@@ -1123,7 +1112,7 @@ class BrowserToolDispatcher:
                         if echo_i18n is not None
                         else f"🖱️ [{self.sid}] {fn_name}({fn_args})"
                     )
-                    await self.events.status(msg, done=False)
+                    await self.events.running(msg)
 
                 _resp: dict = {"status": "error", "message": "Outil inconnu."}
                 is_err = False

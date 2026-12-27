@@ -3,24 +3,23 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.68.20.1
+version: 6.69.7.2
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.7.2: Garde post-engagement not proc.accumulated_text, purge accumulated_calls avant break d'erreur et retrait hook mock EchoGeminiClient.
+# 6.69.5.1: Migration vers le protocole 3 clés EchoEvents (major/error/clear_running) et délégation du format modèle SSOT à engines.helpers.format_model_status_display / format_logical_model_label.
 # 6.68.20.1: Découplage total de open_webui.* via echo_host_store (HostChats, HostTags) dans le contexte tags_generation.
 # 6.65.3.1: Fast-Track agnostique sans normalize_response_schema prématuré, garde Auto-Continue/boost en canal, élagage pré-refus canal et publication turn_status.
 # 6.64.1.1: Garde HUD _get_ui_display model_selection_mode == 'static' et affichage thinking 'auto' si default_level vide.
-# 6.64.0.1: Garde Auto-Continue limitée à max_output_tokens=0 (Auto) et diagnostic troncature <thought>/toolCallTruncated.
-# 6.62.4.2: Panthéon v2 utilisateur (has_user_pantheon), sonde initiale résiliente, _is_model_available + garde adapt_cognition, current_engine dynamique intra-tour, _get_ui_display protégé.
 
 
 # ==============================================================================
 # SECTION 0 : IMPORTS & CONFIGURATION
 # ==============================================================================
 import sys
-import inspect
 import secrets
 import re
 import time
@@ -53,7 +52,7 @@ from echo_core import (
     filter_tools_by_active_packs,
     build_adapt_cognition_decl,
 )
-from echo_gemini_client import EchoGeminiClient, describe_empty_llm_response
+from engines import describe_empty_llm_response
 from echo_http import FatalAPIError
 from echo_logger import DebugLogger
 from echo_constants import (
@@ -82,7 +81,11 @@ from echo_channels import (
     filter_tools_for_channel,
 )
 from engines import EchoEngineRouter, get_engine, load_admin_models_config
-from engines.helpers import is_admin_pantheon_explicit
+from engines.helpers import (
+    format_logical_model_label,
+    format_model_status_display,
+    is_admin_pantheon_explicit,
+)
 from engines.specs import ContextWindowExceededError, EngineRoleUnavailableError, LANE_BACKGROUND, LANE_INTERACTIVE
 
 
@@ -97,8 +100,6 @@ try:
 except ImportError as e:
     missing_module = e.name or "inconnu"
     raise ImportError(f"❌ Module critique manquant : '{missing_module}'. ECHO exige httpx, orjson, pybase64 et h2 (HTTP/2).") from e
-
-_ORIG_GEMINI_STREAM = EchoGeminiClient.stream
 
 # ==============================================================================
 # SECTION 4 : USER DATA MANAGER (PROXY)
@@ -458,16 +459,6 @@ class Orchestrator:
                                     "tier": current_tier
                                 })
                                 self.user_data_manager.save_session_setting(setting_key, str(current_tier))
-
-                                if events:
-                                    await events.status(
-                                        echo_i18n.t(
-                                            "echo.pipe.model_alignment_status",
-                                            eff_lang,
-                                            reminder_id=reminder["id"],
-                                        ),
-                                        done=True,
-                                    )
 
             if sys_events_to_inject:
                 aec_text = EchoAEC.render_system_events(sys_events=sys_events_to_inject)
@@ -1513,7 +1504,6 @@ class Pipe:
             for _cand_pk in (user_valves.COGNITIVE_MODEL, "MODEL_APOLLO", "MODEL_ZEPHYR", "MODEL_PROMETHEUS", "MODEL_ATHENA"):
                 if _cand_pk and _cand_pk in ECHO_MODELS_REGISTRY and _cand_pk not in _chat_probes:
                     _chat_probes.append(_cand_pk)
-            _is_stream_mocked = EchoGeminiClient.stream is not _ORIG_GEMINI_STREAM
             active_engine = None
             _has_init_cred = False
             _last_resolve_err: Optional[EngineRoleUnavailableError] = None
@@ -1531,20 +1521,18 @@ class Pipe:
                     continue
                 if active_engine is None:
                     active_engine = _eng
-                    if _is_stream_mocked:
-                        break
                 if router.has_active_credentials(__user__["id"], logical_model_key=_pk, chat_id=chat_id):
                     active_engine = _eng
                     _has_init_cred = True
                     break
             if active_engine is None:
                 raise (_last_resolve_err or EngineRoleUnavailableError("MODEL_APOLLO", "chat"))
-            if not _is_stream_mocked and not _has_init_cred:
+            if not _has_init_cred:
                 turn_status = "error"
                 yield echo_i18n.t("echo.pipe.auth_required", lang)
                 return
 
-            if chat_id and chat_id not in ("_new", "stateless_bypass") and not _is_stream_mocked and not is_pantheon_v2:
+            if chat_id and chat_id not in ("_new", "stateless_bypass") and not is_pantheon_v2:
                 try:
                     orch.user_data_manager.state_manager.set_session_engine_id(
                         active_engine.spec.engine_id, only_if_unset=True
@@ -1579,47 +1567,22 @@ class Pipe:
                 if not _found_model:
                     last_model = MODEL_ZEPHYR  # Fallback sécurisé pour les orphelins
 
-            def _get_ui_display(model_key: str, is_fallback: bool = False, boost: Optional[bool] = None) -> str:
-                try:
-                    eng, m_spec, opts = router.resolve_binding(
-                        __user__["id"],
-                        model_key,
-                        chat_id=chat_id,
-                        bindings_override=turn_user_bindings,
-                        admin_config_override=turn_admin_cfg,
-                        sealed_engine_id_override=_sealed_override,
-                    )
-                    disp_id = (
-                        (ECHO_MODELS_REGISTRY.get(model_key, {}).get("ai_studio_id") or m_spec.id)
-                        if eng.spec.engine_id.startswith("gemini-") and eng.spec.model_selection_mode == "static"
-                        else m_spec.id
-                    )
-                    eff_boost = turn_thinking_boost if boost is None else bool(boost)
-                    is_channel_turn = bool(chan_ctx)
-                    if m_spec.thinking is not None:
-                        req_lvl = (
-                            ECHO_CHANNEL_THINKING_LEVEL
-                            if is_channel_turn
-                            else (str(opts.get("thinking_level") or "").strip() or None)
-                        )
-                        if not req_lvl and not (m_spec.thinking.default_level or "").strip():
-                            eff_thinking = "auto"
-                        else:
-                            eff_thinking = m_spec.thinking._choose_level(
-                                requested_level=req_lvl,
-                                policy=(None if is_channel_turn else user_valves.THINKING_POLICY),
-                                boost=(eff_boost and not is_channel_turn),
-                                is_fallback_cascade=is_fallback,
-                            )
-                    else:
-                        eff_thinking = "none"
-                    if eng.spec.service_tiers is not None:
-                        raw_prio = user_valves._legacy_api_priority or opts.get("service_tier") or eng.spec.service_tiers.default_tier
-                        eff_priority = str(raw_prio).strip().lower()
-                        return f"{model_key} [{disp_id} · {eff_thinking} - {eff_priority}]"
-                    return f"{model_key} [{disp_id} · {eff_thinking}]"
-                except Exception:
-                    return model_key
+            def _fmt_model(model_key: str, is_fallback: bool = False, boost: Optional[bool] = None) -> str:
+                return format_model_status_display(
+                    router,
+                    __user__["id"],
+                    model_key,
+                    lang=lang,
+                    chat_id=chat_id,
+                    thinking_policy=(None if bool(chan_ctx) else user_valves.THINKING_POLICY),
+                    boost=(turn_thinking_boost if boost is None else bool(boost)),
+                    is_fallback=is_fallback,
+                    is_channel_turn=bool(chan_ctx),
+                    api_priority_override=(user_valves._legacy_api_priority or None),
+                    bindings_override=turn_user_bindings,
+                    admin_config_override=turn_admin_cfg,
+                    sealed_engine_id_override=_sealed_override,
+                )
 
             def _filter_models_by_capacity(
                 candidates: List[str],
@@ -1697,19 +1660,19 @@ class Pipe:
                         target_model = _fitting_init[0]
 
                 if last_model and last_model != "aucun":
-                    await events.status(
+                    await events.major(
                         echo_i18n.t(
                             "echo.pipe.resuming_context",
                             lang,
-                            display=_get_ui_display(target_model),
+                            display=_fmt_model(target_model),
                         )
                     )
                 else:
-                    await events.status(
+                    await events.major(
                         echo_i18n.t(
                             "echo.pipe.initializing_session",
                             lang,
-                            display=_get_ui_display(target_model),
+                            display=_fmt_model(target_model),
                         )
                     )
                 # Enregistrement du Verrou de Tour pour les sous-tours d'outils subséquents
@@ -1721,11 +1684,11 @@ class Pipe:
                 origine_model = last_model if last_model else "aucun"
                 orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", origine_model)
                 orch.user_data_manager.state_manager.save_session_setting("turn_thinking_boost", "0")
-                await events.status(
+                await events.major(
                     echo_i18n.t(
                         "echo.pipe.model_fixed",
                         lang,
-                        display=_get_ui_display(target_model),
+                        display=_fmt_model(target_model),
                     )
                 )
 
@@ -1809,13 +1772,11 @@ class Pipe:
                         admin_config_override=turn_admin_cfg,
                         sealed_engine_id_override=_sealed_override,
                     )
-                    if not _is_stream_mocked:
-                        return bool(
-                            router.has_active_credentials(
-                                __user__["id"], logical_model_key=m_key, chat_id=chat_id
-                            )
+                    return bool(
+                        router.has_active_credentials(
+                            __user__["id"], logical_model_key=m_key, chat_id=chat_id
                         )
-                    return True
+                    )
                 except Exception:
                     return False
 
@@ -2092,47 +2053,22 @@ class Pipe:
                     needs_reasoning_sep = reasoning_open_in_stream
 
                 is_channel_turn = bool(chan_ctx)
-                if _is_stream_mocked:
-                    stream_kwargs: Dict[str, Any] = {
-                        "target_model": target_model,
-                        "payload": payload,
-                        "user_id": __user__["id"],
-                        "events": events,
-                        "chat_id": chat_id,
-                        "enable_paid_credits": bool(user_valves._legacy_paid_credits),
-                    }
-                    try:
-                        stream_sig = inspect.signature(EchoGeminiClient.stream)
-                        has_var_kw = any(
-                            p.kind == inspect.Parameter.VAR_KEYWORD
-                            for p in stream_sig.parameters.values()
-                        )
-                        if "lang" in stream_sig.parameters or has_var_kw:
-                            stream_kwargs["lang"] = lang
-                        if "on_retry" in stream_sig.parameters or has_var_kw:
-                            stream_kwargs["on_retry"] = _on_stream_retry
-                        if "is_committed" in stream_sig.parameters or has_var_kw:
-                            stream_kwargs["is_committed"] = lambda: bool(proc.accumulated_text)
-                    except (TypeError, ValueError):
-                        pass
-                    stream_iter = EchoGeminiClient.stream(**stream_kwargs)
-                else:
-                    stream_iter = router.stream(
-                        __user__["id"],
-                        target_model,
-                        payload,
-                        chat_id=chat_id,
-                        lane=LANE_INTERACTIVE,
-                        service_tier=user_valves._legacy_api_priority,
-                        requested_thinking=(ECHO_CHANNEL_THINKING_LEVEL if is_channel_turn else None),
-                        thinking_policy=(None if is_channel_turn else user_valves.THINKING_POLICY),
-                        turn_boost=(turn_thinking_boost and not is_channel_turn),
-                        is_fallback=is_fallback_cascade,
-                        requested_max_output=(ECHO_CHANNEL_MAX_OUTPUT_TOKENS if is_channel_turn else None),
-                        lang=lang,
-                        on_retry=_on_stream_retry,
-                        is_committed=lambda: bool(proc.accumulated_text),
-                    )
+                stream_iter = router.stream(
+                    __user__["id"],
+                    target_model,
+                    payload,
+                    chat_id=chat_id,
+                    lane=LANE_INTERACTIVE,
+                    service_tier=user_valves._legacy_api_priority,
+                    requested_thinking=(ECHO_CHANNEL_THINKING_LEVEL if is_channel_turn else None),
+                    thinking_policy=(None if is_channel_turn else user_valves.THINKING_POLICY),
+                    turn_boost=(turn_thinking_boost and not is_channel_turn),
+                    is_fallback=is_fallback_cascade,
+                    requested_max_output=(ECHO_CHANNEL_MAX_OUTPUT_TOKENS if is_channel_turn else None),
+                    lang=lang,
+                    on_retry=_on_stream_retry,
+                    is_committed=lambda: bool(proc.accumulated_text),
+                )
 
                 try:
                     # Appel au client factorisé (Agnostique)
@@ -2186,15 +2122,17 @@ class Pipe:
                         yield echo_i18n.t(
                             "echo.pipe.fatal_api_400", lang, error=str(e)
                         )
+                        proc.accumulated_calls.clear()
                         break
                     if isinstance(e, httpx.HTTPStatusError) and e.response is not None and e.response.status_code in (401, 403):
                         turn_status = "error"
                         yield echo_i18n.t(
                             "echo.pipe.auth_api_error", lang, error=str(e)
                         )
+                        proc.accumulated_calls.clear()
                         break
                     # GESTION DES ÉCHECS TECHNIQUES — CASCADE DESCENDANTE
-                    if is_auto and cascade_attempt < max_cascade_attempts:
+                    if is_auto and not proc.accumulated_text and cascade_attempt < max_cascade_attempts:
                         cascade_order = get_descending_cascade(target_model, include_start=False)
                         if cascade_order:
                             prev_model = target_model
@@ -2221,12 +2159,12 @@ class Pipe:
                             except Exception:
                                 pass
 
-                            await events.status(
+                            await events.major(
                                 echo_i18n.t(
                                     "echo.pipe.cascade_status",
                                     lang,
-                                    prev_model=prev_model,
-                                    target_model=target_model,
+                                    prev_model=format_logical_model_label(prev_model, lang),
+                                    target_model=_fmt_model(target_model, is_fallback=True),
                                 )
                             )
                             await events.toast(
@@ -2262,6 +2200,7 @@ class Pipe:
                                 time_str=time_str,
                                 error=str(e),
                             )
+                            proc.accumulated_calls.clear()
                             break
                         continue
                     else:
@@ -2269,6 +2208,7 @@ class Pipe:
                         yield echo_i18n.t(
                             "echo.pipe.api_critical_error", lang, error=str(e)
                         )
+                        proc.accumulated_calls.clear()
                         break
 
                 # --- [NOUVEAU] ACCUMULATION DES TOKENS (SOUVERAINETÉ) ---
@@ -2361,13 +2301,6 @@ class Pipe:
                             continue
 
                         if not is_auto and new_target != target_model:
-                            await events.status(
-                                echo_i18n.t(
-                                    "echo.pipe.transfer_refused_manual",
-                                    lang,
-                                    model=new_target,
-                                )
-                            )
                             _append_ncl_error(
                                 "manual_mode_locked",
                                 f"Mode MANUAL actif sur {target_model} : changement de modèle refusé.",
@@ -2378,14 +2311,6 @@ class Pipe:
 
                         # Vérification des droits (Valve)
                         if new_target not in allowed_for_policy:
-                            await events.status(
-                                echo_i18n.t(
-                                    "echo.pipe.transfer_refused_ceiling",
-                                    lang,
-                                    model=new_target,
-                                    ceiling=selected_model,
-                                )
-                            )
                             _append_ncl_error(
                                 "model_unavailable_policy",
                                 f"Transfert vers {target_req} refusé. Le Modèle DOIT traiter la requête avec {target_model}.",
@@ -2421,13 +2346,6 @@ class Pipe:
                         )
                         is_manual_downscale = bool(turn_thinking_boost and not new_boost)
                         if is_boost_at_max:
-                            await events.status(
-                                echo_i18n.t(
-                                    "echo.pipe.self_transfer_cancelled",
-                                    lang,
-                                    model=effective_target_req,
-                                )
-                            )
                             _append_ncl_error(
                                 "boost_at_max",
                                 f"ERREUR : {target_model} fonctionne déjà à son effort de réflexion maximal. Le Modèle DOIT spécifier un target_model supérieur ou poursuivre sa tâche.",
@@ -2435,19 +2353,6 @@ class Pipe:
                                 warning="Effort déjà maximal",
                             )
                             continue
-                        await events.status(
-                            echo_i18n.t(
-                                "echo.pipe.downscale_refused",
-                                lang,
-                                model=target_model,
-                            )
-                            if is_manual_downscale
-                            else echo_i18n.t(
-                                "echo.pipe.self_transfer_cancelled",
-                                lang,
-                                model=effective_target_req,
-                            )
-                        )
                         err_msg = (
                             f"ERREUR : Le retour au niveau nominal sur {target_model} est automatique au tour Utilisateur suivant. Le Modèle DOIT poursuivre sa tâche sans appeler `{ECHO_COGNITIVE_TOOL_NAME}`."
                             if is_manual_downscale else
@@ -2463,19 +2368,19 @@ class Pipe:
 
                     is_same_model = (new_target == target_model)
                     if is_same_model:
-                        await events.status(
+                        await events.major(
                             echo_i18n.t(
                                 "echo.pipe.instant_boost_thinking",
                                 lang,
-                                display=_get_ui_display(new_target, boost=new_boost),
+                                display=_fmt_model(new_target, boost=new_boost),
                             )
                         )
                     else:
-                        await events.status(
+                        await events.major(
                             echo_i18n.t(
                                 "echo.pipe.cognitive_transfer",
                                 lang,
-                                display=_get_ui_display(new_target, boost=new_boost),
+                                display=_fmt_model(new_target, boost=new_boost),
                             )
                         )
 
@@ -2629,14 +2534,6 @@ class Pipe:
                     )
 
                     if lowest_tier_guard_strikes == 1:
-                        await events.status(
-                            echo_i18n.t(
-                                "echo.pipe.model_alignment_status",
-                                lang,
-                                reminder_id="pcd_escalation",
-                            ),
-                            done=True,
-                        )
                         user_resp_parts = []
                         for c in proc.accumulated_calls:
                             user_resp_parts.extend(unbox_tool_output(
@@ -2671,11 +2568,11 @@ class Pipe:
                     # Strike >= 2 (récidive) : Transition synthétique vers le premier palier supérieur disponible
                     new_target = menu_escalade[0]
                     prev_target = target_model
-                    await events.status(
+                    await events.major(
                         echo_i18n.t(
                             "echo.pipe.cognitive_transfer",
                             lang,
-                            display=_get_ui_display(new_target, boost=turn_thinking_boost),
+                            display=_fmt_model(new_target, boost=turn_thinking_boost),
                         )
                     )
                     orch._mutate_context_identity(context, new_target, prev_target)
@@ -2771,7 +2668,7 @@ class Pipe:
                         if proc.is_generating_tool or proc.tool_call_truncated:
                             # Cas 1 : L'interruption a eu lieu durant la structuration JSON d'un appel de fonction.
                             # Le payload partiel est rejeté par le StreamProcessor. On injecte une directive punitive pour forcer la concision.
-                            await events.status(
+                            await events.error(
                                 echo_i18n.t(
                                     "echo.pipe.tool_truncated_status", lang
                                 )
@@ -2788,7 +2685,7 @@ class Pipe:
                         else:
                             # Cas 2 : L'interruption a eu lieu sur du texte brut.
                             # Le texte existant a déjà été indexé. On injecte une directive de continuation pure.
-                            await events.status(
+                            await events.error(
                                 echo_i18n.t(
                                     "echo.pipe.auto_continue_status", lang
                                 )
@@ -2997,6 +2894,10 @@ class Pipe:
                 pass
             yield ""
         finally:
+            try:
+                await events.clear_running()
+            except Exception:
+                pass
             final_turn_status = turn_status if (turn_completed and turn_status == "ok") else "error"
             if isinstance(caller_chan_ctx, dict):
                 caller_chan_ctx["turn_status"] = final_turn_status

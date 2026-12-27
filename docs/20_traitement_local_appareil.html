@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ECHO - 20. Traitement Local sur l'Appareil &amp; Voix</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar"></aside>
+
+  <main class="content">
+    <h1>20. Traitement Local sur l'Appareil &amp; Voix</h1>
+    <p>
+      Pour allier confidentialité et réactivité, ECHO peut exécuter une partie des calculs d'indexation documentaire directement dans votre navigateur grâce à l'accélération matérielle <strong>WebGPU</strong> de votre carte graphique, et s'appuyer sur des modèles locaux pour le dialogue ou la voix.
+    </p>
+
+    <h2>1. Indexation sémantique locale dans le navigateur</h2>
+    <p>
+      Lorsque vous ajoutez des documents à votre base de connaissances, le texte doit être converti en empreintes mathématiques (vecteurs) pour permettre la recherche par le sens. Avec le mode local activé sur ordinateur compatible, cette opération s'effectue directement dans la mémoire vidéo de votre navigateur grâce au modèle <strong>Harrier-OSS 0.6B</strong> au format <strong>ONNX</strong> (précision <code>fp16</code> ou <code>fp32</code> selon votre carte graphique, vecteurs de <strong>1 024 dimensions</strong>).
+    </p>
+    <ul>
+      <li><strong>Confidentialité renforcée</strong> : le texte brut des extraits est transformé localement sur votre poste ; seuls les vecteurs numériques résultants sont transmis au serveur pour l'indexation.</li>
+      <li><strong>Charge serveur allégée</strong> : votre ordinateur participe au calcul, ce qui améliore la réactivité lors de l'import de lots volumineux.</li>
+      <li><strong>Conditions d'activation</strong> : l'accélération locale requiert un contexte sécurisé (<code>HTTPS</code> ou <code>localhost</code>) et une mémoire vidéo (VRAM) minimale de <strong>128 Mo</strong>.</li>
+      <li><strong>Repli automatique transparent</strong> : si votre navigateur ou votre matériel ne permet pas l'accélération WebGPU, le calcul bascule automatiquement sur votre serveur local hôte avec exactement le même modèle mathématique, sans différence de pertinence.</li>
+    </ul>
+
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_webgpu_edge.png" alt="Indicateur d'état du traitement local WebGPU dans l'interface ECHO">
+      <figcaption class="doc-caption">Suivi visuel de l'accélération locale WebGPU et de l'état de chargement du modèle d'indexation directement dans l'interface.</figcaption>
+    </figure>
+
+    <h2>2. Lire les états du badge en direct</h2>
+    <p>
+      Un badge discret vous informe en temps réel de l'état du moteur local sur votre navigateur :
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th>État affiché</th>
+          <th>Signification</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="badge">En attente</span></td>
+          <td>Moteur local en veille, prêt à être initialisé lors de la première sollicitation documentaire.</td>
+        </tr>
+        <tr>
+          <td><span class="badge badge-blue">Sonde matérielle WebGPU...</span></td>
+          <td>Vérification des capacités WebGPU et de la précision prise en charge par votre carte graphique.</td>
+        </tr>
+        <tr>
+          <td><span class="badge badge-purple">Téléchargement ONNX</span></td>
+          <td>Récupération initiale et mise en cache locale des poids du modèle dans le navigateur.</td>
+        </tr>
+        <tr>
+          <td><span class="badge badge-green">Prêt (VRAM fp16/fp32)</span></td>
+          <td>Le modèle est chargé en mémoire locale et disponible pour vectoriser vos documents.</td>
+        </tr>
+        <tr>
+          <td><span class="badge badge-orange">Vectorisation en cours...</span></td>
+          <td>Calcul actif des empreintes sémantiques sur votre carte graphique.</td>
+        </tr>
+        <tr>
+          <td><span class="badge">Indisponible</span></td>
+          <td>Matériel non compatible ou contexte mobile : le serveur local hôte prend automatiquement le relais.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="didactic-box">
+      <h4>Préservation de la batterie sur mobile</h4>
+      <p>
+        Sur smartphone et tablette, l'accélération WebGPU pour l'indexation est automatiquement désactivée afin d'éviter la surchauffe et l'épuisement rapide de la batterie. La recherche sémantique reste pleinement fonctionnelle grâce au repli transparent vers votre serveur hôte.
+      </p>
+    </div>
+
+    <h2>3. Modèles et voix locaux complémentaires</h2>
+    <p>
+      Au-delà du navigateur, vous pouvez exécuter l'ensemble de la chaîne cognitive sur votre propre matériel en combinant :
+    </p>
+    <ul>
+      <li><strong>Ollama local</strong> : exécution de modèles de langage ouverts sur votre carte graphique ou votre processeur, sans envoi de requêtes vers un fournisseur cloud.</li>
+      <li><strong>Transcription et synthèse vocale locales</strong> : lorsque vos rôles spécialisés vocaux sont reliés à des services locaux auto-hébergés, l'audio de vos dictées et la lecture des réponses restent entièrement dans votre réseau privé.</li>
+    </ul>
+
+    <nav class="page-nav">
+      <a class="page-nav-prev" href="19_donnees_appareils_compte.html">
+        <span>&larr; Précédent</span>
+        <span>19. Mes Données, Appareils &amp; Portail Personnel</span>
+      </a>
+      <a class="page-nav-next" href="21_glossaire_concepts.html">
+        <span>Suivant &rarr;</span>
+        <span>21. Glossaire des Concepts &amp; Principes</span>
+      </a>
+    </nav>
+
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+</body>
+</html>

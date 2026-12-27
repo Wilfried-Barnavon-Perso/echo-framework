@@ -36,6 +36,8 @@ from engines import (  # noqa: E402
     allocate_next_instance_id,
     apply_admin_overrides_to_engine_dict,
     discover_engines,
+    format_logical_model_label,
+    format_model_status_display,
     get_engine,
     get_engine_spec,
     invalidate_admin_models_config_cache,
@@ -46,7 +48,7 @@ from engines import (  # noqa: E402
     sanitize_instance_display_name,
 )
 from engines.engine_db import get_user_engine_db_path  # noqa: E402
-from engines.specs import EngineSpec  # noqa: E402
+from engines.specs import EngineSpec, ModelSpec, ROLE_CHAT, ServiceTierSpec, ThinkingSpec  # noqa: E402
 
 _BASE_ENGINES = {
     "gemini-codeassist",
@@ -86,6 +88,8 @@ class TestDiscoveryAndSchema(unittest.TestCase):
             self.assertEqual(discovered[single_eid].max_instances, 1)
         for eid, spec in discovered.items():
             pub = spec.to_public_dict()
+            self.assertIn("short_name", pub, eid)
+            self.assertEqual(pub["short_name"], spec.short_name)
             self.assertIn("max_instances", pub, eid)
             self.assertEqual(pub["max_instances"], spec.max_instances)
 
@@ -102,6 +106,7 @@ class TestLazyResolutionAndIsolation(unittest.TestCase):
                 spec = get_engine_spec(eid)
                 self.assertEqual(spec.engine_id, eid)
                 self.assertEqual(spec.label, f"{base_specs[base_id].label} #{idx}")
+                self.assertEqual(spec.short_name, f"{base_specs[base_id].short_name} #{idx}")
                 self.assertEqual(spec.max_instances, 1)
                 drv = get_engine(eid)
                 self.assertEqual(drv.spec.engine_id, eid)
@@ -150,6 +155,7 @@ class TestLazyResolutionAndIsolation(unittest.TestCase):
             updated_spec = EngineSpec(
                 engine_id=orig_spec.engine_id,
                 label="OpenAI Compat Updated",
+                short_name="Compat OpenAI Upd",
                 roles=orig_spec.roles,
                 models=orig_spec.models,
                 default_role_models=orig_spec.default_role_models,
@@ -171,6 +177,7 @@ class TestLazyResolutionAndIsolation(unittest.TestCase):
             new_drv2 = get_engine("openai-compat-2")
             self.assertIsNot(new_drv2, cached_drv2)
             self.assertEqual(new_drv2.spec.label, "OpenAI Compat Updated #2")
+            self.assertEqual(new_drv2.spec.short_name, "Compat OpenAI Upd #2")
         finally:
             register_engine(orig_spec, orig_cls)
 
@@ -477,6 +484,105 @@ class TestBackendConsumers(unittest.TestCase):
         self.assertEqual(resolve_mock.call_count, 2)
         fake_sm.get_thread_history.assert_called_once_with("dlg_img_1234", engine_id="gemini-codeassist")
         self.assertIsInstance(res, dict)
+
+
+class TestEngineShortNameAndStatusDisplay(unittest.TestCase):
+    """Bloc 7 : short_name canonique, rejet vide, format_logical_model_label & format_model_status_display."""
+
+    def test_canonical_short_names_and_non_empty_validation(self) -> None:
+        expected = {
+            "gemini-vertex": "Vertex AI",
+            "gemini-codeassist": "Code Assist",
+            "gemini-aistudio": "AI Studio",
+            "ollama-client": "Ollama",
+            "openai-compat": "Compat OpenAI",
+            "microsoft-edgetts": "Edge TTS",
+        }
+        discovered = discover_engines(force=True)
+        for eid, short_name in expected.items():
+            self.assertEqual(discovered[eid].short_name, short_name)
+        for bad_short_name in ("", "   "):
+            with self.assertRaises(ValueError):
+                EngineSpec(
+                    engine_id="invalid-short-name",
+                    label="Invalid Short Name",
+                    short_name=bad_short_name,
+                    roles=frozenset({ROLE_CHAT}),
+                    models={},
+                    default_role_models={},
+                )
+
+    def test_format_logical_model_label(self) -> None:
+        self.assertEqual(format_logical_model_label("MODEL_ZEPHYR:high", "fr"), "Zéphyr")
+        self.assertEqual(format_logical_model_label("MODEL_UNKNOWN_KEY", "fr"), "MODEL_UNKNOWN_KEY")
+
+    def test_format_model_status_display_variants(self) -> None:
+        thinking = ThinkingSpec(mode="levels", mapping={"low": "LOW", "high": "HIGH"}, default_level="high")
+        tiers = ServiceTierSpec(
+            tiers=("standard", "flex"),
+            default_tier="standard",
+            auto_cascade=("standard",),
+            wire_map={"standard": "STANDARD", "flex": "FLEX"},
+        )
+
+        vertex_spec = EngineSpec(
+            engine_id="gemini-vertex",
+            label="Google Vertex AI (OAuth2)",
+            short_name="Vertex AI",
+            roles=frozenset({ROLE_CHAT}),
+            models={},
+            default_role_models={},
+            service_tiers=tiers,
+            model_selection_mode="dynamic_freeform",
+        )
+        vertex_model = ModelSpec(id="gemini-3.8-flash", label="Gemini 3.8 Flash", roles=frozenset({ROLE_CHAT}), thinking=thinking)
+        router_a = SimpleNamespace(
+            resolve_binding=lambda *a, **kw: (
+                SimpleNamespace(spec=vertex_spec),
+                vertex_model,
+                {"thinking_level": "high", "service_tier": "standard"},
+            )
+        )
+        self.assertEqual(
+            format_model_status_display(router_a, "u1", "MODEL_ZEPHYR:high", lang="fr"),
+            "Zéphyr · Vertex AI - gemini-3.8-flash - high - standard",
+        )
+
+        compat_spec = EngineSpec(
+            engine_id="openai-compat-2",
+            label="OpenAI Compatible #2",
+            short_name="Compat OpenAI #2",
+            roles=frozenset({ROLE_CHAT}),
+            models={},
+            default_role_models={},
+        )
+        compat_model = ModelSpec(id="gpt-5.4", label="GPT-5.4", roles=frozenset({ROLE_CHAT}), thinking=thinking)
+        router_b = SimpleNamespace(resolve_binding=lambda *a, **kw: (SimpleNamespace(spec=compat_spec), compat_model, {"thinking_level": "high"}))
+        self.assertEqual(
+            format_model_status_display(router_b, "u1", "MODEL_PROMETHEUS", lang="fr"),
+            "Prométhée · Compat OpenAI #2 - gpt-5.4 - high",
+        )
+
+        ollama_spec = EngineSpec(
+            engine_id="ollama-client",
+            label="Ollama (Réseau)",
+            short_name="Ollama",
+            roles=frozenset({ROLE_CHAT}),
+            models={},
+            default_role_models={},
+        )
+        ollama_model = ModelSpec(id="llama3.3", label="Llama 3.3", roles=frozenset({ROLE_CHAT}), thinking=None)
+        router_c = SimpleNamespace(resolve_binding=lambda *a, **kw: (SimpleNamespace(spec=ollama_spec), ollama_model, {}))
+        self.assertEqual(
+            format_model_status_display(router_c, "u1", "MODEL_ZEPHYR", lang="fr"),
+            "Zéphyr · Ollama - llama3.3",
+        )
+
+        def _raise_binding(*_args, **_kwargs):
+            raise RuntimeError("binding_failed")
+
+        router_d = SimpleNamespace(resolve_binding=_raise_binding)
+        self.assertEqual(format_model_status_display(router_d, "u1", "MODEL_ZEPHYR", lang="fr"), "Zéphyr")
 
 
 if __name__ == "__main__":

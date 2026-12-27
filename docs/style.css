@@ -1,5 +1,5 @@
 /* =============================================================================
-   ECHO Framework Documentation - style.css v6.37.0.1
+   ECHO Framework Documentation - style.css v6.69.8.1
    Séparation stricte structure/présentation. Aucun style inline dans les HTML.
    ============================================================================= */
 
@@ -789,3 +789,206 @@ iframe.goog-te-banner-frame { display: none !important; opacity: 0 !important; v
 .goog-te-gadget { display: none !important; }
 body > .skiptranslate { display: none !important; } /* Cible la nouvelle bannière Google */
 .VIpgJd-ZVi9od-aZ2wEe-wOHMyf, .VIpgJd-ZVi9od-aZ2wEe-wOHMyf-ti6hGc { display: none !important; }
+
+/* =============================================================================
+   COMPOSANTS PÉDAGOGIQUES & NAVIGATION (ZOOMS, PARCOURS, PRINCIPES, PAGE-NAV)
+   ============================================================================= */
+
+/* Grille de zooms d'interface (anti-upscaling : hauteur auto, max-width 100%) */
+.zoom-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 1.25rem;
+  margin: 1.5rem 0 2rem;
+}
+
+.figure-zoom {
+  position: relative;
+  margin: 0;
+  padding: 0.875rem;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.figure-zoom:hover {
+  border-color: rgba(56, 189, 248, 0.45);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+.figure-zoom img {
+  display: block;
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  margin: 0 auto;
+  border-radius: 6px;
+  border: 1px solid var(--border-light);
+}
+.figure-zoom figcaption {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.zoom-badge {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: var(--accent-color);
+  background: var(--accent-dark);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+/* Parcours visuel numéroté (Intention -> Action d'Écho -> Résultat) */
+.journey-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 1rem;
+  margin: 1.5rem 0 2rem;
+}
+
+.journey-step {
+  background: rgba(26, 31, 38, 0.68);
+  border: 1px solid var(--border-color);
+  border-top: 3px solid var(--accent-color);
+  border-radius: 10px;
+  padding: 1.15rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.journey-step-num {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--accent-color);
+  background: var(--accent-glow);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  flex-shrink: 0;
+}
+
+.journey-step h4 {
+  margin: 0.2rem 0 0;
+  color: var(--text-bright);
+  font-size: 0.98rem;
+}
+.journey-step p {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--text-color);
+}
+
+/* Cartes de principes & pastilles de valeurs humaines */
+.principle-card {
+  background: linear-gradient(135deg, rgba(26, 31, 38, 0.78), rgba(15, 23, 42, 0.65));
+  border: 1px solid var(--border-color);
+  border-left: 4px solid var(--accent-color);
+  border-radius: 0 10px 10px 0;
+  padding: 1.25rem 1.5rem;
+  margin: 1.25rem 0;
+}
+.principle-card h3,
+.principle-card h4 {
+  margin-top: 0;
+  margin-bottom: 0.5rem;
+  padding-bottom: 0;
+  border-bottom: none;
+  color: var(--accent-color);
+}
+.principle-card p:last-child {
+  margin-bottom: 0;
+}
+
+.value-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1rem 0 1.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.value-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.35rem 0.85rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-bright);
+  background: var(--accent-dark);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+/* Navigation bas de page Précédent / Suivant */
+.page-nav {
+  display: flex;
+  justify-content: space-between;
+  align-items: stretch;
+  gap: 1rem;
+  margin: 3rem 0 1rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--border-color);
+}
+
+.page-nav-prev,
+.page-nav-next {
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.2rem;
+  padding: 0.85rem 1.2rem;
+  border-radius: 10px;
+  background: rgba(26, 31, 38, 0.65);
+  border: 1px solid var(--border-color);
+  color: var(--text-bright);
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-decoration: none;
+  max-width: 48%;
+  transition: border-color 0.18s, background 0.18s, color 0.18s;
+}
+.page-nav-prev:hover,
+.page-nav-next:hover {
+  border-color: var(--accent-color);
+  background: var(--accent-dark);
+  color: var(--accent-color);
+  text-decoration: none;
+}
+.page-nav-prev { margin-right: auto; text-align: left; }
+.page-nav-next { margin-left: auto; text-align: right; }
+
+@media (max-width: 640px) {
+  .zoom-grid,
+  .journey-steps {
+    grid-template-columns: 1fr;
+  }
+  .page-nav {
+    flex-direction: column;
+  }
+  .page-nav-prev,
+  .page-nav-next {
+    max-width: 100%;
+    margin-left: 0;
+    margin-right: 0;
+    text-align: left;
+  }
+}

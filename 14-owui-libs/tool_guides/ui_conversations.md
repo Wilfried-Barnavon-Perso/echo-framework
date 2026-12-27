@@ -1,7 +1,7 @@
 ---
 domain_id: ui_conversations
-version: 6.68.28.1
-updated_at: 2026-12-26
+version: 6.69.0.1
+updated_at: 2026-12-27
 name: Conversations de l'Interface Utilisateur, État d'Exécution, Transcripts, Dossiers & Étiquettes
 description: Découverte et filtrage SQL des conversations existantes, inspection de leur état d'exécution temps réel (running, pending_approval, queued, error, idle), lecture paginée et assainie des transcripts (list_ui_chats, read_ui_chat_transcript), inventaire des chats dotés d'un Codex (list_other_chats_ids), exploration des dossiers et étiquettes (list_ui_folders, list_ui_tags), et délégation interactive vers une nouvelle conversation (delegate_to_new_chat).
 tools: [list_ui_chats, read_ui_chat_transcript, list_other_chats_ids, list_ui_folders, list_ui_tags, delegate_to_new_chat]
@@ -38,7 +38,7 @@ keywords: [conversation, conversations, chat, chats, chat_id, transcript, transc
   - `order` (`Literal["newest_first", "oldest_first"] = "newest_first"`) : Par défaut, retourne les échanges les plus récents en premier (`offset=0` cible la fin de la conversation). Utiliser `"oldest_first"` pour lire séquentiellement depuis le début.
   - `search_pattern` (`Optional[str]`) : Expression régulière insensible à la casse filtrant les messages pertinents avant pagination tout en conservant leur `index` chronologique d'origine.
   - **Hygiène du contexte** : Par défaut, `include_reasoning=False` omet les blocs de pensée (`<details type="reasoning">`, `<think>`) et `include_tool_calls=False` condense les appels d'outils en marqueurs compacts `[Outil: <nom>]` (les URI binaires Base64 sont systématiquement purgées et les pièces jointes résumées en `{id, name}`). Le Modèle NE DOIT activer `include_reasoning=True` ou `include_tool_calls=True` que sur besoin d'audit explicite.
-  - **Pagination & Délestage** : Plafonne chaque page à `limit` (`1..50`) et `46 080` octets UTF-8 (`has_more`, `next_offset`). Dès que le payload JSON de la page dépasse `32 768` caractères (message unitaire volumineux ou cumul de messages sur la page), le délestage standard vers `tools_output/` (`read_tool_output`) s'applique automatiquement.
+  - **Pagination & Délestage** : Plafonne chaque page à `limit` (`1..50`) et `65 536` octets UTF-8 (`has_more`, `next_offset`). Dès que le payload JSON de la page dépasse `32 768` caractères (message unitaire volumineux ou cumul de messages sur la page), le délestage standard vers `tools_output/` (`read_tool_output`) s'applique automatiquement.
 
 ---
 

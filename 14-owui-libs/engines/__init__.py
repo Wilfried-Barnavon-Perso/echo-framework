@@ -4,16 +4,16 @@
 """
 title: ECHO Engines Registry & Router
 author: Wilfried BARNAVON
-version: 6.67.6.1
+version: 6.69.7.1
 description: Registre d'auto-découverte des moteurs IA et routeur façade EchoEngineRouter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.7.1: Ordre except GeminiPromptBlockedError avant FatalAPIError dans call_cascade (Bug P1).
+# 6.69.5.1: Ré-export des helpers SSOT format_logical_model_label() et format_model_status_display().
 # 6.67.6.1: Ajout de synthesize_tts_stream() (TtsAudioStream) et normalisation/tri sort_tts_voices() dans list_tts_voices().
 # 6.67.5.1: Retrait du faux positive has_eval_override sur CHAT_ENGINE dans bindings_override (mode forced respecté).
 # 6.67.0.1: Repli automatique ROLE_DISTILL -> MODEL_ZEPHYR dans _prepare_dispatch() si le moteur résolu n'a pas d'identifiants actifs.
-# 6.65.3.1: Repli ROLE_DISTILL -> MODEL_ZEPHYR en mode forced et délégation engine.format_response_schema() dans _prepare_dispatch().
-# 6.64.1.1: Cascade resolve_binding() (moteur < admin < user / moteur < admin), filtre is_template et repli ROLE_DISTILL dynamique.
 
 import importlib
 import inspect
@@ -470,10 +470,10 @@ class EchoEngineRouter:
                 continue
             except ContextWindowExceededError as exc:
                 ctx_exc = last_exc = exc
-            except FatalAPIError:
-                raise
             except GeminiPromptBlockedError as exc:
                 blocked_exc = last_exc = exc
+            except FatalAPIError:
+                raise
             except Exception as exc:
                 had_other_err = True
                 last_exc = exc
@@ -524,7 +524,8 @@ class EchoEngineRouter:
 from .helpers import (  # noqa: E402, F401
     _ADMIN_CFG_CACHE, ADMIN_MODELS_CONFIG_KEY, apply_admin_overrides_to_engine_dict,
     apply_admin_overrides_to_model_spec, describe_empty_llm_response, dispatch_distillation,
-    dispatch_engine_call, dispatch_tool_cascade, invalidate_admin_models_config_cache,
+    dispatch_engine_call, dispatch_tool_cascade, format_logical_model_label,
+    format_model_status_display, invalidate_admin_models_config_cache,
     is_admin_pantheon_explicit, load_admin_models_config, normalize_admin_models_config,
     register_memory_stream, release_memory_stream,
 )
@@ -533,16 +534,14 @@ _load_admin_models_config = load_admin_models_config
 
 __all__ = [
     "ADMIN_MODELS_CONFIG_KEY", "ENGINE_INSTANCES_SETTINGS_KEY", "EchoEngineRouter",
-    "EngineRoleUnavailableError", "MAX_INSTANCE_DISPLAY_NAME_LEN",
-    "allocate_next_instance_id", "apply_admin_overrides_to_engine_dict",
-    "apply_admin_overrides_to_model_spec", "build_derived_engine_spec",
-    "build_scope_specs_map", "describe_empty_llm_response", "discover_engines",
-    "dispatch_distillation", "dispatch_engine_call", "dispatch_tool_cascade",
-    "get_all_continuity_part_keys", "get_engine", "get_engine_spec",
-    "invalidate_admin_models_config_cache", "is_engine_enabled", "is_known_engine_id",
-    "list_engine_specs", "list_engines", "load_admin_models_config",
-    "normalize_admin_models_config", "normalize_engine_instances_map",
-    "parse_instance_id", "register_engine", "register_memory_stream",
-    "release_memory_stream", "resolve_base_engine_id",
-    "resolve_instance_display_name", "sanitize_instance_display_name",
+    "EngineRoleUnavailableError", "MAX_INSTANCE_DISPLAY_NAME_LEN", "allocate_next_instance_id",
+    "apply_admin_overrides_to_engine_dict", "apply_admin_overrides_to_model_spec",
+    "build_derived_engine_spec", "build_scope_specs_map", "describe_empty_llm_response",
+    "discover_engines", "dispatch_distillation", "dispatch_engine_call", "dispatch_tool_cascade",
+    "format_logical_model_label", "format_model_status_display", "get_all_continuity_part_keys",
+    "get_engine", "get_engine_spec", "invalidate_admin_models_config_cache", "is_engine_enabled",
+    "is_known_engine_id", "list_engine_specs", "list_engines", "load_admin_models_config",
+    "normalize_admin_models_config", "normalize_engine_instances_map", "parse_instance_id",
+    "register_engine", "register_memory_stream", "release_memory_stream",
+    "resolve_base_engine_id", "resolve_instance_display_name", "sanitize_instance_display_name",
 ]

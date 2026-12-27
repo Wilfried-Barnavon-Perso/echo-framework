@@ -3,16 +3,16 @@
 """
 title: ECHO Generalist Tools
 author: Antigravity
-version: 6.68.28.1
+version: 6.69.6.1
 description: Composant système interne : ECHO Generalist Tools.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
+# 6.69.0.1: Alignement de la docstring read_tool_output sur le plafond 1024 lignes / 64 Kio.
 # 6.68.28.1: Précision de la docstring list_ui_chats (recherche libre ou expression exacte "...") sous le budget de schéma.
 # 6.68.20.1: Découplage total de open_webui.* via echo_host_store (alias conservés pour les tests).
 # 6.54.1.1: Typage strict Literal["text", "confirm"] du paramètre input_type de ask_user_input.
-# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
-# 6.50.3.1: Clarification de la docstring de tool_advisor pour expliciter la découverte des packs via activate_tool_packs.
 
 # ECHO CONFIG NAME : ECHO Generalist Tools
 
@@ -217,7 +217,7 @@ class Tools:
         if sec_val > max_t:
             sec_val = max_t
 
-        await events.status(echo_i18n.t("echo.tool.generalist.timer_started", lang, seconds=sec_val))
+        await events.running(echo_i18n.t("echo.tool.generalist.timer_started", lang, seconds=sec_val))
 
         # 2. Diffusion vers le HUD natif Svelte via le bus Window Manager
         wm = get_window_manager() if get_window_manager is not None else None
@@ -231,7 +231,6 @@ class Tools:
             if wm is not None:
                 await wm.broadcast_wait_timer(uid, cid, 0, active=False)
 
-        await events.status(echo_i18n.t("echo.tool.generalist.timer_done", lang), done=True)
         return wrap_tool_output(
             text=f"Le timer de {sec_val} secondes est terminé avec succès.",
             status={"status": "success", "seconds": seconds},
@@ -356,7 +355,7 @@ class Tools:
 
         timeout_sec = max(10, min(int(timeout_seconds or 300), 600))
         events = EchoEvents(__event_emitter__, __event_call__)
-        await events.status(echo_i18n.t("echo.tool.generalist.awaiting_user_input", lang, timeout=timeout_sec))
+        await events.running(echo_i18n.t("echo.tool.generalist.awaiting_user_input", lang, timeout=timeout_sec))
 
         response = await events.call(
             "request:user_input",
@@ -368,7 +367,6 @@ class Tools:
         )
 
         if not isinstance(response, dict) or response.get("status") != "answered":
-            await events.status(echo_i18n.t("echo.tool.generalist.user_input_cancelled", lang), done=True)
             return wrap_tool_output(
                 text=json.dumps(
                     {
@@ -395,8 +393,6 @@ class Tools:
                     extracted_map[qid] = ans.get("text", "")
                 else:
                     extracted_map[qid] = ans.get("label", "")
-
-        await events.status(echo_i18n.t("echo.tool.generalist.user_input_received", lang), done=True)
 
         if questions:
             return wrap_tool_output(
@@ -1527,29 +1523,10 @@ class Tools:
             )
             return persisted_st, echo_tasks.summarize_tasks(persisted_st), False
 
-        async def _emit_light_status(desc: str) -> None:
-            if __event_emitter__:
-                await EchoEvents(__event_emitter__).status(desc, done=True)
-
-        lang = echo_i18n.resolve_backend_lang(
-            user_id=user_id if user_id != "system" else None,
-            meta_vars=(__metadata__ or {}).get("variables")
-            if isinstance(__metadata__, dict)
-            else None,
-        )
-
         if action == "read":
             items, eff_meta = await _load_current()
             summary = echo_tasks.summarize_tasks(items)
             formatted = echo_tasks.format_tasks_for_llm(items, plan_meta=eff_meta)
-            await _emit_light_status(
-                echo_i18n.t(
-                    "echo.tool.tasks.read",
-                    lang,
-                    completed=summary["completed"],
-                    total=summary["leaves_total"],
-                )
-            )
             return wrap_tool_output(
                 text=formatted,
                 status={
@@ -1580,7 +1557,6 @@ class Tools:
                 chat_id, [], event_emitter=__event_emitter__, user_id=user_id
             )
             summary = echo_tasks.summarize_tasks([])
-            await _emit_light_status(echo_i18n.t("echo.tool.tasks.cleared", lang))
             return wrap_tool_output(
                 text="Checklist standalone effacée.",
                 status={
@@ -1622,13 +1598,6 @@ class Tools:
             )
             if auto_purged:
                 formatted += "\n\n(Toutes les tâches étant terminales, la checklist UI a été purgée automatiquement.)"
-            await _emit_light_status(
-                echo_i18n.t(
-                    "echo.tool.tasks.created",
-                    lang,
-                    total=summary["leaves_total"],
-                )
-            )
             return wrap_tool_output(
                 text=formatted,
                 status={
@@ -1676,14 +1645,6 @@ class Tools:
             formatted = echo_tasks.format_tasks_for_llm(persisted, plan_meta=eff_meta)
             if auto_purged:
                 formatted += "\n\n(Toutes les tâches étant terminales, la checklist UI a été purgée automatiquement.)"
-            await _emit_light_status(
-                echo_i18n.t(
-                    "echo.tool.tasks.updated",
-                    lang,
-                    completed=summary["completed"],
-                    total=summary["leaves_total"],
-                )
-            )
             return wrap_tool_output(
                 text=formatted,
                 status={
@@ -1723,15 +1684,6 @@ class Tools:
                 updated_items, eff_meta, f"Add tasks {eff_plan_id}"
             )
             formatted = echo_tasks.format_tasks_for_llm(persisted, plan_meta=eff_meta)
-            await _emit_light_status(
-                echo_i18n.t(
-                    "echo.tool.tasks.added",
-                    lang,
-                    count=len(added_ids),
-                    completed=summary["completed"],
-                    total=summary["leaves_total"],
-                )
-            )
             return wrap_tool_output(
                 text=formatted,
                 status={
@@ -1779,9 +1731,6 @@ class Tools:
             "Checklist standalone mise à jour et purgée (aucune tâche active restante)."
             if auto_purged
             else echo_tasks.format_tasks_for_llm(persisted, plan_meta=eff_meta)
-        )
-        await _emit_light_status(
-            echo_i18n.t("echo.tool.tasks.removed", lang, count=len(removed_ids))
         )
         return wrap_tool_output(
             text=formatted,
@@ -1834,7 +1783,7 @@ class Tools:
             else None,
         )
         events = EchoEvents(__event_emitter__, __event_call__)
-        await events.status(echo_i18n.t("echo.tool.generalist.advisor_analyzing", lang))
+        await events.running(echo_i18n.t("echo.tool.generalist.advisor_analyzing", lang))
 
         # Introspection Dynamique : Extraction sécurisée du registre unifié
         from echo_subagent_hub import compute_subagent_excluded_tools, get_chat_tools
@@ -2056,7 +2005,7 @@ class Tools:
                 if model_used:
                     last_model_used = model_used
                 if not response:
-                    await events.status(echo_i18n.t("echo.tool.generalist.advisor_cascade_exhausted", lang), done=True)
+                    await events.error(echo_i18n.t("echo.tool.generalist.advisor_cascade_exhausted", lang))
                     return wrap_tool_output(
                         text=(
                             "Erreur lors de la délégation au Conseiller Outils : "
@@ -2086,7 +2035,7 @@ class Tools:
                             req_targets = fc_args.get("targets", [])
                             if isinstance(req_targets, str):
                                 req_targets = [req_targets]
-                            await events.status(echo_i18n.t("echo.tool.generalist.advisor_reading_guide", lang, targets=", ".join(req_targets)))
+                            await events.running(echo_i18n.t("echo.tool.generalist.advisor_reading_guide", lang, targets=", ".join(req_targets)))
                             guide_content = EchoToolGuidesManager.format_guides_for_targets(req_targets)
                             fn_resp = {
                                 "name": fc_name,
@@ -2113,7 +2062,7 @@ class Tools:
 
             if not text_result.strip():
                 diag = describe_empty_llm_response(last_response, lang=lang)
-                await events.status(echo_i18n.t("echo.tool.generalist.advisor_empty_response", lang), done=True)
+                await events.error(echo_i18n.t("echo.tool.generalist.advisor_empty_response", lang))
                 return wrap_tool_output(
                     text=f"Erreur lors de la délégation au Conseiller Outils : {diag['summary']}",
                     status={
@@ -2126,7 +2075,6 @@ class Tools:
                     model_used=last_model_used,
                 )
 
-            await events.status(echo_i18n.t("echo.tool.generalist.advisor_ready", lang), done=True)
             final_text = f"Recommandation du Conseiller Outils :\n\n{text_result}"
             advisor_status = {"status": "success"}
             if not is_subagent and pack_recs:
@@ -2146,7 +2094,7 @@ class Tools:
                 model_used=last_model_used,
             )
         except Exception as e:
-            await events.status(echo_i18n.t("echo.tool.generalist.advisor_error", lang), done=True)
+            await events.error(echo_i18n.t("echo.tool.generalist.advisor_error", lang))
             return wrap_tool_output(
                 text=f"Erreur lors de la délégation au Conseiller Outils : {str(e)}",
                 status={"status": "error", "error_code": "advisor_exception", "message": str(e)},
@@ -2168,7 +2116,7 @@ class Tools:
         __user__: dict = {},
         __metadata__: dict = {},
     ) -> dict:
-        """Lit une plage de lignes (jusqu'à 800 lignes / 45 Ko) ou recherche un motif regex (`search_pattern`) dans une sortie d'outil délestée (`output_id`) du domaine `tools_output`."""
+        """Lit une plage de lignes (jusqu'à 1024 lignes / 64 Kio) ou recherche un motif regex (`search_pattern`) dans une sortie d'outil délestée (`output_id`) du domaine `tools_output`."""
         uid = (__user__ or {}).get("id")
         cid = (__metadata__ or {}).get("chat_id")
         if not uid or not cid:

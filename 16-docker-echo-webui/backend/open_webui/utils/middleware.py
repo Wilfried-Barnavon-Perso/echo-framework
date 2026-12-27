@@ -3140,6 +3140,22 @@ async def resume_tool_calls(request, form_data, user, model, metadata, message) 
                 )
             )
             raise
+        finally:
+            if event_emitter:
+                try:
+                    await event_emitter(
+                        {
+                            'type': 'status',
+                            'data': {
+                                'description': '',
+                                'done': True,
+                                'hidden': False,
+                                'kind': 'running_clear',
+                            },
+                        }
+                    )
+                except Exception:
+                    pass
         if event_emitter:
             await event_emitter({'type': 'chat:completion', 'data': {'done': False, 'output': output}})
         pending = pending_tool_calls(output)
@@ -5710,9 +5726,26 @@ async def streaming_chat_response_handler(response, ctx):
                                     skip_approval_check=is_auto_saved,
                                 )
 
-                        gathered_results = await asyncio.gather(
-                            *(_run_bounded_tool(tc) for tc in ready_calls)
-                        )
+                        try:
+                            gathered_results = await asyncio.gather(
+                                *(_run_bounded_tool(tc) for tc in ready_calls)
+                            )
+                        finally:
+                            if event_emitter:
+                                try:
+                                    await event_emitter(
+                                        {
+                                            'type': 'status',
+                                            'data': {
+                                                'description': '',
+                                                'done': True,
+                                                'hidden': False,
+                                                'kind': 'running_clear',
+                                            },
+                                        }
+                                    )
+                                except Exception:
+                                    pass
                         for tc, res in zip(ready_calls, gathered_results):
                             tool_results[tc['call_id']] = res
 

@@ -98,7 +98,7 @@ from echo_constants import (  # noqa: E402
     resolve_thinking_level,
 )
 from echo_core import clamp_model, convert_owui_tools  # noqa: E402
-from echo_gemini_client import EchoGeminiClient  # noqa: E402
+from engines import EchoEngineRouter, dispatch_tool_cascade  # noqa: E402
 from echo_state_manager import EchoStateManager  # noqa: E402
 from echo_subagent_hub import (  # noqa: E402
     EchoAgentRunner,
@@ -411,21 +411,21 @@ class TestCascadeAndSubagentThinking(unittest.IsolatedAsyncioTestCase):
             # 1. Clamping MODEL_PROMETHEUS (nominal medium) -> MODEL_ZEPHYR (nominal high) : pas de fuite "medium"
             captured: List[Dict[str, Any]] = []
 
-            async def _fake_call(target_model, payload, **kwargs):
+            async def _fake_call(user_id, target_model, payload, **kwargs):
                 captured.append(
                     {
                         "target_model": target_model,
-                        "thinking": payload["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+                        "requested_thinking": kwargs.get("requested_thinking"),
                     }
                 )
                 return ok_resp
 
-            with mock.patch.object(EchoGeminiClient, "call", side_effect=_fake_call):
+            with mock.patch.object(EchoEngineRouter, "call", side_effect=_fake_call):
                 payload_nominal = {
                     "contents": [{"role": "user", "parts": [{"text": "ping"}]}],
                     "generationConfig": get_generation_config(MODEL_PROMETHEUS),
                 }
-                _, used, reason = await EchoGeminiClient.call_cascade(
+                _, used, reason = await dispatch_tool_cascade(
                     target_model_key=MODEL_PROMETHEUS,
                     payload=payload_nominal,
                     user_id="u_cascade",
@@ -433,11 +433,11 @@ class TestCascadeAndSubagentThinking(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(used, MODEL_ZEPHYR)
                 self.assertIn("policy", reason or "")
-                self.assertEqual(captured[-1]["thinking"], "high")
+                self.assertIsNone(captured[-1]["requested_thinking"])
 
                 # 2. Préservation de override_thinking explicite ("low") malgré le clamping
                 payload_plain = {"contents": [{"role": "user", "parts": [{"text": "ping"}]}]}
-                await EchoGeminiClient.call_cascade(
+                await dispatch_tool_cascade(
                     target_model_key=MODEL_PROMETHEUS,
                     payload=payload_plain,
                     user_id="u_cascade",
@@ -445,21 +445,21 @@ class TestCascadeAndSubagentThinking(unittest.IsolatedAsyncioTestCase):
                     override_thinking="low",
                 )
                 self.assertEqual(captured[-1]["target_model"], MODEL_ZEPHYR)
-                self.assertEqual(captured[-1]["thinking"], "low")
+                self.assertEqual(captured[-1]["requested_thinking"], "low")
 
                 # 3. Préservation d'une surcharge intentionnelle dans payload["generationConfig"]
                 payload_custom = {
                     "contents": [{"role": "user", "parts": [{"text": "ping"}]}],
                     "generationConfig": get_generation_config(MODEL_PROMETHEUS, override_thinking="low"),
                 }
-                await EchoGeminiClient.call_cascade(
+                await dispatch_tool_cascade(
                     target_model_key=MODEL_PROMETHEUS,
                     payload=payload_custom,
                     user_id="u_cascade",
                     metadata={"_echo_model_policy": "AUTO:MODEL_ZEPHYR"},
                 )
                 self.assertEqual(captured[-1]["target_model"], MODEL_ZEPHYR)
-                self.assertEqual(captured[-1]["thinking"], "low")
+                self.assertEqual(captured[-1]["requested_thinking"], "low")
 
     async def test_07_subagent_thinking_lifecycle_deliver_run_resume_and_reset(self) -> None:
         with _IsolatedEchoEnv():
@@ -472,20 +472,20 @@ class TestCascadeAndSubagentThinking(unittest.IsolatedAsyncioTestCase):
 
             cascade_calls: List[Dict[str, Any]] = []
 
-            async def _fake_call_cascade(**kwargs):
+            async def _fake_call_cascade(_user_id, target_model_key, _payload, **kwargs):
                 cascade_calls.append(
                     {
-                        "target_model_key": kwargs.get("target_model_key"),
-                        "override_thinking": kwargs.get("override_thinking"),
+                        "target_model_key": target_model_key,
+                        "override_thinking": kwargs.get("requested_thinking"),
                     }
                 )
                 return (
                     {"candidates": [{"content": {"role": "model", "parts": [{"text": "Réponse OK"}]}}]},
-                    kwargs.get("target_model_key"),
-                    None,
+                    target_model_key,
+                    "gemini-codeassist",
                 )
 
-            with mock.patch.object(EchoGeminiClient, "call_cascade", side_effect=_fake_call_cascade):
+            with mock.patch.object(EchoEngineRouter, "call_cascade", side_effect=_fake_call_cascade):
                 # 1. Création / run_or_resume avec MODEL_APOLLO:low
                 res1 = await EchoSubagentController.run_or_resume(
                     sub_sid=sid,
@@ -645,7 +645,7 @@ class TestOrchestratorThinkingPolicyAndUiDisplay(unittest.TestCase):
             chat_id = "c_orch_ui"
             statuses: List[str] = []
 
-            async def _fake_stream(target_model, payload, user_id, events=None, process_callback=None, chat_id=None, enable_paid_credits=False, **_kwargs):
+            async def _fake_stream(_self, user_id, target_model, payload, **_kwargs):
                 yield {
                     "candidates": [{"content": {"parts": [{"text": "OK UI"}]}, "finishReason": "STOP"}],
                     "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5, "totalTokenCount": 15},
@@ -687,7 +687,7 @@ class TestOrchestratorThinkingPolicyAndUiDisplay(unittest.TestCase):
                     "has_active_credentials",
                     return_value=True,
                 ),
-                mock.patch.object(self.orch_mod.EchoGeminiClient, "stream", new=_fake_stream),
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_fake_stream),
                 mock.patch.object(
                     self.orch_mod.EchoCompactionEngine,
                     "load_active_branch_messages",
@@ -701,11 +701,11 @@ class TestOrchestratorThinkingPolicyAndUiDisplay(unittest.TestCase):
                 s_priority = asyncio.run(_run_with_policy("BOOST", "PRIORITY"))
 
             self.assertTrue(
-                any("MODEL_ATHENA [gemini-4-carbon · medium - flex]" in s for s in s_auto),
+                any("Athena · Code Assist - gemini-4-carbon - medium - flex" in s for s in s_auto),
                 f"Statut AUTO attendu absent dans {s_auto}",
             )
             self.assertTrue(
-                any("MODEL_ATHENA [gemini-4-carbon · medium - flex]" in s for s in s_default),
+                any("Athena · Code Assist - gemini-4-carbon - medium - flex" in s for s in s_default),
                 f"Statut attendu absent dans {s_default}",
             )
             self.assertFalse(
@@ -713,7 +713,7 @@ class TestOrchestratorThinkingPolicyAndUiDisplay(unittest.TestCase):
                 f"ca_model_id ne doit pas apparaître dans {s_default}",
             )
             self.assertTrue(
-                any("MODEL_ATHENA [gemini-4-carbon · high - flex]" in s for s in s_max),
+                any("Athena · Code Assist - gemini-4-carbon - high - flex" in s for s in s_max),
                 f"Statut MAX attendu absent dans {s_max}",
             )
             self.assertFalse(
@@ -721,11 +721,11 @@ class TestOrchestratorThinkingPolicyAndUiDisplay(unittest.TestCase):
                 f"ca_model_id ne doit pas apparaître dans {s_max}",
             )
             self.assertTrue(
-                any("MODEL_ATHENA [gemini-4-carbon · medium - standard]" in s for s in s_standard),
+                any("Athena · Code Assist - gemini-4-carbon - medium - standard" in s for s in s_standard),
                 f"Statut STANDARD attendu absent dans {s_standard}",
             )
             self.assertTrue(
-                any("MODEL_ATHENA [gemini-4-carbon · high - priority]" in s for s in s_priority),
+                any("Athena · Code Assist - gemini-4-carbon - high - priority" in s for s in s_priority),
                 f"Statut PRIORITY attendu absent dans {s_priority}",
             )
 
@@ -957,7 +957,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
             pipe = self.orch_mod.Pipe()
             captured_payloads: List[dict] = []
 
-            async def _fake_stream(target_model, payload, user_id, events=None, process_callback=None, chat_id=None, enable_paid_credits=False, **_kwargs):
+            async def _fake_stream(_self, user_id, target_model, payload, **_kwargs):
                 captured_payloads.append(copy.deepcopy(payload))
                 yield self._make_sse_event([{"text": "OK"}])
 
@@ -1001,7 +1001,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                     "has_active_credentials",
                     return_value=True,
                 ),
-                mock.patch.object(self.orch_mod.EchoGeminiClient, "stream", new=_fake_stream),
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_fake_stream),
                 mock.patch.object(
                     self.orch_mod.EchoCompactionEngine,
                     "load_active_branch_messages",
@@ -1105,7 +1105,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                 [{"text": "Réponse Tour 2"}],
             ]
 
-            async def _fake_stream(target_model, payload, user_id, events=None, process_callback=None, chat_id=None, enable_paid_credits=False, **_kwargs):
+            async def _fake_stream(_self, user_id, target_model, payload, **_kwargs):
                 captured_payloads.append(copy.deepcopy(payload))
                 parts = scripted_parts.pop(0)
                 yield self._make_sse_event(parts)
@@ -1198,7 +1198,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                     "has_active_credentials",
                     return_value=True,
                 ),
-                mock.patch.object(self.orch_mod.EchoGeminiClient, "stream", new=_fake_stream),
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_fake_stream),
                 mock.patch.object(
                     self.orch_mod.EchoCompactionEngine,
                     "load_active_branch_messages",
@@ -1237,7 +1237,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
             self.assertTrue(
                 any(
                     "🚀 Instant Boost Thinking" in s
-                    and "MODEL_APOLLO [gemini-helium · xhigh - auto]" in s
+                    and "Apollo · Code Assist - gemini-helium - xhigh - auto" in s
                     for s in statuses
                 ),
                 f"Statut Boost attendu absent dans {statuses}",
@@ -1287,7 +1287,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                 [{"text": "Terminé sur Prométhée"}],
             ]
 
-            async def _stream_a(target_model, payload, user_id, events=None, process_callback=None, chat_id=None, enable_paid_credits=False, **_kwargs):
+            async def _stream_a(_self, user_id, target_model, payload, **_kwargs):
                 payloads_a.append(copy.deepcopy(payload))
                 yield self._make_sse_event(parts_a.pop(0))
 
@@ -1303,7 +1303,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                     "has_active_credentials",
                     return_value=True,
                 ),
-                mock.patch.object(self.orch_mod.EchoGeminiClient, "stream", new=_stream_a),
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_stream_a),
                 mock.patch.object(
                     self.orch_mod.EchoCompactionEngine,
                     "load_active_branch_messages",
@@ -1354,7 +1354,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                 [{"text": "Reprise après refus double boost"}],
             ]
 
-            async def _stream_b(target_model, payload, user_id, events=None, process_callback=None, chat_id=None, enable_paid_credits=False, **_kwargs):
+            async def _stream_b(_self, user_id, target_model, payload, **_kwargs):
                 payloads_b.append(copy.deepcopy(payload))
                 yield self._make_sse_event(parts_b.pop(0))
 
@@ -1369,7 +1369,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                     "has_active_credentials",
                     return_value=True,
                 ),
-                mock.patch.object(self.orch_mod.EchoGeminiClient, "stream", new=_stream_b),
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_stream_b),
                 mock.patch.object(
                     self.orch_mod.EchoCompactionEngine,
                     "load_active_branch_messages",
@@ -1419,7 +1419,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                 [{"text": "Reprise après refus politique DEFAULT"}],
             ]
 
-            async def _stream_c(target_model, payload, user_id, events=None, process_callback=None, chat_id=None, enable_paid_credits=False, **_kwargs):
+            async def _stream_c(_self, user_id, target_model, payload, **_kwargs):
                 payloads_c.append(copy.deepcopy(payload))
                 yield self._make_sse_event(parts_c.pop(0))
 
@@ -1435,7 +1435,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                     "has_active_credentials",
                     return_value=True,
                 ),
-                mock.patch.object(self.orch_mod.EchoGeminiClient, "stream", new=_stream_c),
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_stream_c),
                 mock.patch.object(
                     self.orch_mod.EchoCompactionEngine,
                     "load_active_branch_messages",
@@ -1493,7 +1493,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                 [{"text": "Maintenu en boost"}],
             ]
 
-            async def _stream_d(target_model, payload, user_id, events=None, process_callback=None, chat_id=None, enable_paid_credits=False, **_kwargs):
+            async def _stream_d(_self, user_id, target_model, payload, **_kwargs):
                 payloads_d.append(copy.deepcopy(payload))
                 yield self._make_sse_event(parts_d.pop(0))
 
@@ -1508,7 +1508,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                     "has_active_credentials",
                     return_value=True,
                 ),
-                mock.patch.object(self.orch_mod.EchoGeminiClient, "stream", new=_stream_d),
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_stream_d),
                 mock.patch.object(
                     self.orch_mod.EchoCompactionEngine,
                     "load_active_branch_messages",
@@ -1565,7 +1565,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                 [{"text": "Réponse Prométhée boosté"}],
             ]
 
-            async def _fake_stream(target_model, payload, user_id, events=None, process_callback=None, chat_id=None, enable_paid_credits=False, **_kwargs):
+            async def _fake_stream(_self, user_id, target_model, payload, **_kwargs):
                 payloads.append(copy.deepcopy(payload))
                 yield self._make_sse_event(parts_seq.pop(0))
 
@@ -1584,7 +1584,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                     "has_active_credentials",
                     return_value=True,
                 ),
-                mock.patch.object(self.orch_mod.EchoGeminiClient, "stream", new=_fake_stream),
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_fake_stream),
                 mock.patch.object(
                     self.orch_mod.EchoCompactionEngine,
                     "load_active_branch_messages",
@@ -1624,7 +1624,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                 payloads: List[dict] = []
                 parts_seq = list(script)
 
-                async def _fake_stream(target_model, payload, user_id, events=None, process_callback=None, chat_id=None, enable_paid_credits=False, **_kwargs):
+                async def _fake_stream(_self, user_id, target_model, payload, **_kwargs):
                     payloads.append(copy.deepcopy(payload))
                     yield self._make_sse_event(parts_seq.pop(0))
 
@@ -1638,7 +1638,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                         "has_active_credentials",
                         return_value=True,
                     ),
-                    mock.patch.object(self.orch_mod.EchoGeminiClient, "stream", new=_fake_stream),
+                    mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_fake_stream),
                     mock.patch.object(
                         self.orch_mod.EchoCompactionEngine,
                         "load_active_branch_messages",

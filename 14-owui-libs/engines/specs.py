@@ -4,16 +4,16 @@
 """
 title: ECHO Engine Specs
 author: Wilfried BARNAVON
-version: 6.67.6.1
+version: 6.69.5.1
 description: Contrats déclaratifs immuables décrivant les moteurs IA, modèles, tarifs, concurrence et résilience.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.5.1: Ajout du champ obligatoire short_name sur EngineSpec (validation non-vide et exposition dans to_public_dict()).
 # 6.67.6.1: Ré-export des schémas TTS normalisés et ajout de ModelSpec.tts (TtsCapabilitiesSpec).
 # 6.64.1.2: Ajout niveau canonique 'none', clamp des niveaux actifs hors 'none', plancher actif dans CUT et court-circuit 'none'.
 # 6.64.1.1: Ajout ModelSpec.is_template (exposé dans to_public_dict()) et ThinkingSpec.default_level='' avec garde _choose_level().
 # 6.64.0.1: Ajout MAX_OUTPUT_TOKENS_* et make_max_output_tokens_option() (0 = auto, role chat/distill).
-# 6.63.3.1: Ajout du champ max_instances (défaut 1) sur EngineSpec et exposition dans to_public_dict().
 
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional
@@ -490,6 +490,7 @@ class EngineSpec:
 
     engine_id: str
     label: str
+    short_name: str
     roles: frozenset[str]
     models: dict[str, ModelSpec]
     default_role_models: dict[str, str]
@@ -506,10 +507,15 @@ class EngineSpec:
     model_selection_mode: Literal["static", "dynamic_freeform"] = "static"
     max_instances: int = 1
 
+    def __post_init__(self) -> None:
+        if not str(self.short_name or "").strip():
+            raise ValueError(f"EngineSpec.short_name obligatoire manquant pour '{self.engine_id}'.")
+
     def to_public_dict(self) -> dict[str, Any]:
         return {
             "engine_id": self.engine_id,
             "label": self.label,
+            "short_name": self.short_name,
             "roles": sorted(self.roles),
             "models": {mid: m.to_public_dict() for mid, m in self.models.items()},
             "default_role_models": dict(self.default_role_models),

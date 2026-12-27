@@ -4,16 +4,16 @@
 """
 title: ECHO Microsoft Edge TTS Constants
 author: Wilfried BARNAVON
-version: 6.68.0.1
+version: 6.69.5.1
 description: Constantes et spécification déclarative du moteur Microsoft Edge TTS.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.5.1: Déclaration short_name="Edge TTS" sur ENGINE_SPEC.
 # 6.68.0.1: Déclaration refresh voix, paliers TTL (1h/6h/12h/24h/7j/Manuel) et cooldown 5s sur edge-tts.
 # 6.67.6.1: Bascule sur en-US-AvaMultilingualNeural, fallback voices GA, LEGACY_VOICE_FALLBACK_MAP, TtsCapabilitiesSpec sur ModelSpec et retrait de voice/pitch de custom_options.
 # 6.62.5.1: Libellés humains choice_labels sur l'option voice.
 # 6.51.3.2: Déclaration des options modèle voice et pitch (scope="model", roles=(ROLE_TTS,)) dans ENGINE_SPEC.
-# 6.51.3.1: Création des constantes et de l'EngineSpec pour microsoft-edgetts.
 
 from typing import Any
 
@@ -71,6 +71,7 @@ EDGE_TTS_VOICES: tuple[dict[str, Any], ...] = tuple(v.to_public_dict() for v in 
 ENGINE_SPEC = EngineSpec(
     engine_id=ENGINE_ID,
     label="Microsoft Edge TTS",
+    short_name="Edge TTS",
     roles=frozenset({ROLE_TTS}),
     models={
         "edge-tts": ModelSpec(

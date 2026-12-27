@@ -31,11 +31,11 @@ for _p in (str(LIBS_DIR), str(PIPES_DIR)):
 from _test_isolation import ModuleIsolationGuard  # noqa: E402
 import echo_constants  # noqa: E402
 import echo_db_schema  # noqa: E402
-import echo_gemini_client  # noqa: E402
 import echo_paths  # noqa: E402
 import echo_state_manager  # noqa: E402
 from engines import get_engine_spec  # noqa: E402
 import engines.engine_db as engine_db  # noqa: E402
+from engines.gemini_aistudio import auth as aistudio_auth  # noqa: E402
 from engines.gemini_codeassist import auth as ca_auth  # noqa: E402
 from engines.gemini_codeassist import quota as ca_quota  # noqa: E402
 
@@ -502,49 +502,33 @@ class TestAgyHeadersAndDiagConstants(unittest.TestCase):
         }
         expected_mixed = " [trace_id=tr-123 | sherlog=https://sherlog/abc]"
         self.assertEqual(echo_constants.format_google_diag_headers(mixed_headers), expected_mixed)
-        self.assertEqual(echo_gemini_client.EchoGeminiClient._format_google_diag_headers(mixed_headers), expected_mixed)
 
         trace_only = {"X-CloudAICompanion-Trace-ID": "tr-only"}
         self.assertEqual(echo_constants.format_google_diag_headers(trace_only), " [trace_id=tr-only]")
-        self.assertEqual(
-            echo_gemini_client.EchoGeminiClient._format_google_diag_headers(trace_only),
-            " [trace_id=tr-only]",
-        )
 
         sherlog_only = {"X-GOOG-SHERLOG-LINK": "https://sherlog/only"}
         self.assertEqual(echo_constants.format_google_diag_headers(sherlog_only), " [sherlog=https://sherlog/only]")
-        self.assertEqual(
-            echo_gemini_client.EchoGeminiClient._format_google_diag_headers(sherlog_only),
-            " [sherlog=https://sherlog/only]",
-        )
 
         for empty in ({}, None):
             self.assertEqual(echo_constants.format_google_diag_headers(empty), "")
-            self.assertEqual(echo_gemini_client.EchoGeminiClient._format_google_diag_headers(empty), "")
 
 
 class TestGeminiClientAuthHeaders(unittest.IsolatedAsyncioTestCase):
-    """Vérifie l'isolation stricte des en-têtes dans EchoGeminiClient._get_auth_headers."""
+    """Vérifie l'isolation stricte des en-têtes dans build_ca_headers et build_aistudio_headers."""
 
     async def test_oauth2_personal_consumer_headers(self):
-        headers = await echo_gemini_client.EchoGeminiClient._get_auth_headers(
-            {"type": echo_constants.AUTH_METHOD_OAUTH2, "token": "tok-1"},
-            is_agy=True,
-        )
+        headers = ca_auth.build_ca_headers("tok-1")
         self.assertEqual(headers["Authorization"], "Bearer tok-1")
         self.assertEqual(headers["User-Agent"], echo_constants.ECHO_AGY_USER_AGENT)
+        self.assertEqual(headers["Content-Type"], "application/json")
         self.assertNotIn("x-goog-user-project", headers)
         self.assertNotIn("x-goog-api-key", headers)
 
     async def test_oauth2_business_paygo_headers(self):
-        headers = await echo_gemini_client.EchoGeminiClient._get_auth_headers(
-            {
-                "type": echo_constants.AUTH_METHOD_OAUTH2,
-                "token": "tok-biz",
-                "auth_mode": "business_agent_platform_paygo",
-                "project_id": "proj-42",
-            },
-            is_agy=True,
+        headers = ca_auth.build_ca_headers(
+            "tok-biz",
+            project_id="proj-42",
+            auth_mode="business_agent_platform_paygo",
         )
         self.assertEqual(headers["Authorization"], "Bearer tok-biz")
         self.assertEqual(headers["User-Agent"], echo_constants.ECHO_AGY_USER_AGENT)
@@ -552,9 +536,7 @@ class TestGeminiClientAuthHeaders(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("x-goog-api-key", headers)
 
     async def test_ai_studio_api_key_headers(self):
-        headers = await echo_gemini_client.EchoGeminiClient._get_auth_headers(
-            {"type": echo_constants.AUTH_METHOD_KEY_PRIMARY, "key": "AIzaTestKey"},
-        )
+        headers = aistudio_auth.build_aistudio_headers("AIzaTestKey")
         self.assertEqual(headers["x-goog-api-key"], "AIzaTestKey")
         self.assertEqual(headers["User-Agent"], echo_constants.ECHO_AISTUDIO_API_CLIENT)
         self.assertEqual(headers["x-goog-api-client"], echo_constants.ECHO_AISTUDIO_API_CLIENT)

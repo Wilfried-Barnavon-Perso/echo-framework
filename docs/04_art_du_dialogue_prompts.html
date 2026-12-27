@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Dialoguer efficacement avec Écho : posture de Sparring Partner, 3 modes spécialisés, 9 commandes slash officielles et exemples concrets.">
+  <title>ECHO v6 - L'art du dialogue et les commandes</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar"></aside>
+  <main class="content">
+    <header>
+      <span class="badge badge-blue">Univers II · Dialoguer &amp; Réfléchir</span>
+      <h1>4. Psychologie du Dialogue, Modes &amp; Commandes</h1>
+      <p class="transition-text">Écho n'est pas conçue pour acquiescer par politesse. Comprendre sa posture et manier ses commandes slash permet de transformer un simple échange en véritable travail d'analyse.</p>
+    </header>
+
+    <section>
+      <h2>Psychologie de l'interaction avec une Sparring Partner</h2>
+      <p>Lors des premiers échanges, la franchise directe d'Écho peut surprendre les usagers habitués aux assistants excessivement élogieux. Elle évite les formules de validation réflexe (« Excellente question ! », « Vous avez tout à fait raison ») et concentre sa réponse sur la solidité des arguments, les hypothèses implicites et les angles morts.</p>
+      <p>Pour tirer le meilleur parti de ce dialogue constructif, trois éléments suffisent dans la plupart des demandes :</p>
+      <ul>
+        <li><strong>Le contexte réel :</strong> ce qui existe déjà, le public concerné ou les faits dont vous disposez.</li>
+        <li><strong>La contrainte déterminante :</strong> temps, budget, format attendu, niveau d'incertitude ou règle à respecter.</li>
+        <li><strong>Le critère de réussite :</strong> ce qui vous permettra de juger si la réponse est réellement exploitable.</li>
+      </ul>
+
+      <figure class="doc-figure">
+        <img src="images/v6_sparring_partner_veracite.png" alt="Illustration d'un dialogue contradictoire et rigoureux avec Écho" class="doc-screenshot">
+        <figcaption class="doc-caption">Écho privilégie la confrontation constructive des idées et la qualification explicite de ce qui est vérifié ou incertain.</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2>Les trois modes spécialisés de la Persona</h2>
+      <p>Au-delà de son mode par défaut, Écho propose trois postures spécialisées, activables par commande slash, combinables entre elles et réinitialisables à tout moment via <code>/persona</code> :</p>
+
+      <div class="grid-container">
+        <article class="card">
+          <span class="badge badge-blue">/rédacteur</span>
+          <h3>Mode Rédacteur</h3>
+          <p>Cadrage préalable de la cible et de l'objectif, respect de vos <em>Styles d'Écriture</em> personnels mémorisés et production de textes directement exploitables sans remplissage.</p>
+        </article>
+        <article class="card">
+          <span class="badge badge-purple">/coach</span>
+          <h3>Mode Coach</h3>
+          <p>Démarche structurée en trois temps : <strong>Diagnostic (Quoi)</strong>, <strong>Déconstruction causale (Pourquoi)</strong> puis <strong>Plan d'action (Comment)</strong>. Une confrontation exigeante et constructive orientée passage à l'acte.</p>
+        </article>
+        <article class="card">
+          <span class="badge badge-green">/prof</span>
+          <h3>Mode Prof</h3>
+          <p>Pédagogie active fondée sur une structuration progressive, des analogies ciblées et la vérification concrète de la maîtrise avant de passer à l'étape suivante.</p>
+        </article>
+      </div>
+    </section>
+
+    <section>
+      <h2>Les neuf commandes slash officielles</h2>
+      <p>Les commandes slash pilotent explicitement la posture d'Écho, l'état de la session ou la méthode d'exécution. Le tableau ci-dessous recense les <strong>9 commandes officielles</strong> reconnues par le noyau :</p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Commande</th>
+            <th>Alias reconnus</th>
+            <th>Rôle</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>/help</code></td>
+            <td><code>/aide</code></td>
+            <td>Affiche l'aide sur les commandes disponibles et leur usage.</td>
+          </tr>
+          <tr>
+            <td><code>/résumé</code></td>
+            <td><code>/resume</code>, <code>/summary</code></td>
+            <td>Consolide ou met à jour la synthèse structurée de la session.</td>
+          </tr>
+          <tr>
+            <td><code>/rédacteur</code></td>
+            <td><code>/redacteur</code>, <code>/writer</code></td>
+            <td>Active le mode Rédacteur (cadrage cible/objectif et styles personnels).</td>
+          </tr>
+          <tr>
+            <td><code>/coach</code></td>
+            <td>—</td>
+            <td>Active le mode Coach (Quoi &rarr; Pourquoi &rarr; Comment).</td>
+          </tr>
+          <tr>
+            <td><code>/prof</code></td>
+            <td><code>/teacher</code></td>
+            <td>Active le mode Prof (pédagogie active et vérification de maîtrise).</td>
+          </tr>
+          <tr>
+            <td><code>/persona</code></td>
+            <td>—</td>
+            <td>Désactive les modes spécialisés ou composés actifs et rétablit le comportement natif d'Écho (la consultation de l'état des modes relève de <code>/status</code>).</td>
+          </tr>
+          <tr>
+            <td><code>/status</code></td>
+            <td><code>/statut</code></td>
+            <td>Présente l'état courant de la session, des modes et du contexte.</td>
+          </tr>
+          <tr>
+            <td><code>/plan</code></td>
+            <td>—</td>
+            <td>Impose la rédaction d'un plan structuré avant toute exécution d'action.</td>
+          </tr>
+          <tr>
+            <td><code>/goal</code></td>
+            <td>—</td>
+            <td>Lance une exécution autonome continue jusqu'à validation empirique de l'objectif : Écho supervise la tâche et délègue l'exécution et les tests à des sous-agents, sans interaction requise.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="note-box">
+        <p><strong>Précision importante :</strong> seules ces 9 commandes certifiées déclenchent un comportement dédié. Toute autre commande non certifiée saisie en texte brut est traitée comme du texte ordinaire.</p>
+      </div>
+
+      <figure class="doc-figure">
+        <img src="images/v6_commandes_slash.png" alt="Sélection des commandes slash officielles dans le compositeur d'ECHO v6" class="doc-screenshot">
+        <figcaption class="doc-caption">Le menu déroulant du compositeur propose les commandes officielles pour éviter les fautes de saisie.</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2>Exemples concrets : Avant / Après</h2>
+
+      <article class="card">
+        <h3>Cas 1 — Demande vague vs demande cadrée</h3>
+        <p><strong>Avant :</strong> « Fais-moi un texte sur notre nouveau produit. »</p>
+        <p><strong>Après :</strong> « <code>/rédacteur</code> Rédige une note de présentation d'une page pour des responsables opérationnels pressés. Contrainte : pas de jargon commercial, 3 faits concrets maximum. Critère : qu'un lecteur décide en 60 secondes s'il souhaite un essai. »</p>
+      </article>
+
+      <article class="card">
+        <h3>Cas 2 — Validation complaisante attendue vs contre-analyse factuelle</h3>
+        <p><strong>Avant :</strong> « Dis-moi pourquoi mon idée de lancement dès lundi est géniale. »</p>
+        <p><strong>Après :</strong> « Je prévois de lancer lundi malgré un support client encore non formé. Challenge cette décision : quels sont les trois risques majeurs, leurs probabilités plausibles et les conditions minimales pour tenir la date sans dégrader la confiance ? »</p>
+      </article>
+
+      <article class="card">
+        <h3>Cas 3 — Agir dans la précipitation vs utiliser <code>/plan</code></h3>
+        <p><strong>Avant :</strong> « Réorganise toute la structure de mes dossiers de projet maintenant. »</p>
+        <p><strong>Après :</strong> « <code>/plan</code> Analyse l'arborescence jointe et propose un plan de réorganisation réversible en étapes. N'exécute aucune modification avant ma validation explicite. »</p>
+      </article>
+    </section>
+
+    <nav class="page-nav" aria-label="Navigation entre pages">
+      <a class="page-nav-prev" href="03_manuel_prise_en_main.html">&larr; 03. Manuel de prise en main</a>
+      <a class="page-nav-next" href="05_parcours_guide.html">05. Parcours guidé &rarr;</a>
+    </nav>
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+  <script src="nav.js"></script>
+</body>
+</html>

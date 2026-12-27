@@ -4,16 +4,16 @@
 """
 title: ECHO SFTP Manager
 author: Wilfried BARNAVON
-version: 6.52.9.2
+version: 6.69.0.1
 description: Client SFTP serveur pour opérations distantes et transferts Codex.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.0.1: Branchement sur get_codex_transfer_limits et contrôle atomique max_file_bytes (413 file_too_large) en upload SFTP fichier unique.
 # 6.52.9.2: Propagation paresseuse de known_sub_sids vers scope_subagent_sandbox_path en écriture SFTP et capture ValueError dans le try existant.
 # 6.52.9.1: Propagation de group_id dans _sftp_download_directory_to_codex, sftp_download_to_codex et sftp_upload_from_codex vers scope_subagent_sandbox_path.
 # 6.44.3.1: Résolution unifiée du dossier cible en download/upload récursif (création sous-dossier si cible existante de nom différent, conflit 409 si fichier).
 # 6.44.2.1: Support récursif (fichiers et répertoires) download/upload SFTP avec factorisation streaming, limites par workspace et commit Dulwich groupé.
-# 6.44.0.1: Vérification des capacités hôte (sftp_unsupported) et synchronisation des capacités vers echo_resources à l'ouverture SFTP.
 
 import asyncio
 import os
@@ -32,18 +32,13 @@ from echo_codex_git import (
     sync_codex_registry_save,
 )
 from echo_constants import (
-    CODEX_TRANSFER_MAX_FILES_MAIN,
-    CODEX_TRANSFER_MAX_FILES_SANDBOX,
-    CODEX_TRANSFER_MAX_TOTAL_BYTES_MAIN,
-    CODEX_TRANSFER_MAX_TOTAL_BYTES_SANDBOX,
     ECHO_CLIENT_WORKER_BASE_URL,
     ECHO_CODEX_WORKSPACES,
     SFTP_CHUNK_BYTES,
     SFTP_LIST_MAX_ENTRIES,
-    SFTP_MAX_MAIN_FILE_BYTES,
-    SFTP_MAX_SANDBOX_FILE_BYTES,
     SFTP_OP_TIMEOUT_SEC,
     SFTP_TRANSFER_TIMEOUT_SEC,
+    get_codex_transfer_limits,
     is_codex_workspace_generic_writable,
 )
 from echo_http import get_internal_http_client
@@ -91,17 +86,7 @@ def _load_known_sub_sids_for_sftp_write(
 
 def _get_sftp_workspace_limits(ws: str) -> tuple[int, int, int]:
     """Retourne (max_files, max_file_bytes, max_total_bytes) du workspace."""
-    if ws == "main":
-        return (
-            CODEX_TRANSFER_MAX_FILES_MAIN,
-            SFTP_MAX_MAIN_FILE_BYTES,
-            CODEX_TRANSFER_MAX_TOTAL_BYTES_MAIN,
-        )
-    return (
-        CODEX_TRANSFER_MAX_FILES_SANDBOX,
-        SFTP_MAX_SANDBOX_FILE_BYTES,
-        CODEX_TRANSFER_MAX_TOTAL_BYTES_SANDBOX,
-    )
+    return get_codex_transfer_limits(ws)
 
 
 def _translate_worker_error(
@@ -788,6 +773,7 @@ async def _stream_upload_single_file(
     safe_rel: str,
     final_remote: str,
     overwrite: bool = False,
+    max_file_bytes: Optional[int] = None,
     lang: Optional[str] = None,
 ) -> tuple[bool, int, str, str, str, Optional[Dict[str, Any]]]:
     """Streame un fichier local Codex vers une cible distante SFTP."""
@@ -858,6 +844,28 @@ async def _stream_upload_single_file(
                     "error_code": "io_error",
                     "http_status": 500,
                     "error": f"Erreur ouverture fichier local : {exc}",
+                },
+            )
+
+        if max_file_bytes is not None and fst.st_size > max_file_bytes:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            return (
+                False,
+                0,
+                acc,
+                target,
+                final_remote,
+                {
+                    "status": "error",
+                    "error_code": "file_too_large",
+                    "http_status": 413,
+                    "error": (
+                        f"Fichier '{safe_rel}' trop volumineux "
+                        f"(> {max_file_bytes} octets)."
+                    ),
                 },
             )
 
@@ -1787,6 +1795,7 @@ async def _sftp_upload_directory_from_codex(
                 f_rel,
                 remote_f,
                 overwrite=overwrite,
+                max_file_bytes=max_file_bytes,
                 lang=lang,
             )
         )
@@ -1934,6 +1943,7 @@ async def sftp_upload_from_codex(
             "error": "❌ Chemin distant SFTP requis.",
         }
 
+    _, max_file_bytes, _ = _get_sftp_workspace_limits(ws)
     client = get_internal_http_client()
     ok, size_val, acc, target, remote_final, err = (
         await _stream_upload_single_file(
@@ -1945,6 +1955,7 @@ async def sftp_upload_from_codex(
             safe_rel,
             final_remote,
             overwrite=overwrite,
+            max_file_bytes=max_file_bytes,
             lang=lang,
         )
     )

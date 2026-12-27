@@ -1,6 +1,6 @@
 ---
-version: 6.66.0.2
-updated_at: 2026-12-25
+version: 6.69.5.1
+updated_at: 2026-12-27
 title: HOWTO — Créer un nouveau moteur dans 14-owui-libs/engines
 ---
 
@@ -62,6 +62,7 @@ Légende des statuts :
 | :--- | :--- | :--- | :--- | :--- |
 | `engine_id` | `str` | **Obligatoire** | Identifiant unique (`^[a-z0-9][a-z0-9_-]{1,48}$`), clé de DB `engine-<id>.db` et de config. | **Câblé** |
 | `label` | `str` | **Obligatoire** | Libellé lisible affiché dans l'admin et le sélecteur. | **Câblé** |
+| `short_name` | `str` | **Obligatoire** | Nom court non vide affiché systématiquement dans les statuts Cortex (validé dans `__post_init__`, exposé dans `to_public_dict()`, dérivé en `"<short_name> #<k>"` par `build_derived_engine_spec()`). | **Câblé** (`specs.py`, `instances.py`, `helpers.format_model_status_display`) |
 | `roles` | `frozenset[str]` | **Obligatoire** | Sous-ensemble de `ROLE_CHAT`, `ROLE_DISTILL`, `ROLE_STT`, `ROLE_TTS`, `ROLE_IMAGE_GEN`. | **Câblé** (`ROLE_IMAGE_GEN` implémentée optionnellement via `.media` sur `ollama-client` / `openai-compat`) |
 | `models` | `dict[str, ModelSpec]` | **Obligatoire** | Catalogue des modèles techniques exposés par le moteur (clé = `model.id`). | **Câblé** |
 | `default_role_models` | `dict[str, str]` | **Obligatoire** | Associe chaque clé logique (`MODEL_ATHENA`, `MODEL_PROMETHEUS`, `MODEL_APOLLO`, `MODEL_ZEPHYR`, `MODEL_DIONYSOS`, `MODEL_HERMES`, `MODEL_PEITHO`, `MODEL_HEPHAESTUS`) à une clé de `models`. | **Câblé** |
@@ -281,6 +282,7 @@ MY_TTS_VOICES: tuple[TtsVoiceSpec, ...] = (
 ENGINE_SPEC = EngineSpec(
     engine_id=ENGINE_ID,
     label="My TTS",
+    short_name="My TTS",
     roles=frozenset({ROLE_TTS}),
     models={
         "my-tts-v1": ModelSpec(
@@ -421,6 +423,7 @@ DEFAULT_ROLE_MODELS: dict[str, str] = {
 ENGINE_SPEC = EngineSpec(
     engine_id=ENGINE_ID,
     label="Custom REST LLM",
+    short_name="Custom REST",
     roles=frozenset({ROLE_CHAT, ROLE_DISTILL}),
     models=MODELS,
     default_role_models=DEFAULT_ROLE_MODELS,
@@ -732,6 +735,7 @@ DEFAULT_ROLE_MODELS: dict[str, str] = {
 ENGINE_SPEC = EngineSpec(
     engine_id=ENGINE_ID,
     label="OpenAI Compatible",
+    short_name="Compat OpenAI",
     roles=frozenset({ROLE_CHAT, ROLE_DISTILL}),
     models=MODELS,
     default_role_models=DEFAULT_ROLE_MODELS,

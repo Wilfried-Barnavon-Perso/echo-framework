@@ -62,7 +62,13 @@ def _load_code_executor_tool():
         broadcast_terminal_state=mock.AsyncMock(),
     )
     events_stub = types.ModuleType("echo_events")
-    events_stub.EchoEvents = lambda *a, **kw: types.SimpleNamespace(status=mock.AsyncMock())
+    events_stub.EchoEvents = lambda *a, **kw: types.SimpleNamespace(
+        status=mock.AsyncMock(),
+        running=mock.AsyncMock(),
+        error=mock.AsyncMock(),
+        major=mock.AsyncMock(),
+        clear_running=mock.AsyncMock(),
+    )
     return _load_module_with_stubs(
         "echo_test_lot2_code_executor_tool",
         TOOLS_DIR / "code_executor_tool.py",

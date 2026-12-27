@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Mémoire biomimétique graduée de 1 à 5, étanchéité PACP et PRAC, styles d'écriture, ingestion de grands documents et continuité de session dans ECHO Framework.">
+  <title>ECHO v6 - 14. Mémoire Durable, Documents &amp; Styles</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar"><!-- Menu généré dynamiquement par nav.js --></aside>
+  <main class="content">
+    <h1>14. Mémoire Durable, Documents &amp; Styles</h1>
+
+    <div class="didactic-box">
+      <p><strong>Se souvenir avec discernement plutôt que tout accumuler.</strong> Une assistante qui oublie tout oblige à répéter sans cesse les mêmes consignes. À l'inverse, une assistante qui transforme chaque remarque passagère en règle rigide finit par déformer vos intentions. ECHO — l'<em>Espace Cognitif Heuristique Opérationnel</em> — organise la mémoire durable comme un outil lisible, gradué et entièrement contrôlable par l'usager.</p>
+    </div>
+
+    <p>Trois mécanismes complémentaires garantissent cette continuité : la <strong>graduation de la mémoire de 1 à 5</strong>, l'<strong>étanchéité stricte</strong> entre vos préférences personnelles et les apprentissages techniques d'Écho, et la <strong>gestion progressive des grands documents</strong> au sein de chaque conversation.</p>
+
+    <h2>1. Mémoire biomimétique graduée de <code>1</code> à <code>5</code></h2>
+
+    <p>Au fil des échanges, Écho ne place pas toutes les informations sur le même plan. Chaque fiche de mémoire reçoit un degré de confiance et de portée visible directement dans l'interface. Ce mécanisme permet à la fois de capter une habitude naissante et de distinguer une préférence ponctuelle d'une règle absolue.</p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Degré</th>
+          <th>Qualification affichée</th>
+          <th>Signification</th>
+          <th>Effet sur le comportement d'Écho</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="badge badge-blue">1</span></td>
+          <td><strong><code>1 - Isolé</code></strong></td>
+          <td>Observation initiale ponctuelle</td>
+          <td>Fait ou souhait encore isolé, pris en compte avec prudence sans généralisation excessive.</td>
+        </tr>
+        <tr>
+          <td><span class="badge badge-blue">2</span></td>
+          <td><strong><code>2 - Occasionnel</code></strong></td>
+          <td>Seconde occurrence confirmée</td>
+          <td>Application renforcée lorsque le contexte se rapproche de la situation déjà rencontrée.</td>
+        </tr>
+        <tr>
+          <td><span class="badge badge-purple">3</span></td>
+          <td><strong><code>3 - Utile</code></strong></td>
+          <td>Habitude récurrente ciblée</td>
+          <td>Application systématique dans le domaine précis concerné par la fiche.</td>
+        </tr>
+        <tr>
+          <td><span class="badge badge-orange">4</span></td>
+          <td><strong><code>4 - Majeur</code></strong></td>
+          <td>Préférence récurrente à large portée</td>
+          <td>Application systématique transverse sur l'ensemble des échanges pertinents.</td>
+        </tr>
+        <tr>
+          <td><span class="badge badge-green">5</span></td>
+          <td><strong><code>5 - Règle absolue</code></strong></td>
+          <td>Injonction ou validation explicite de l'usager</td>
+          <td>Axiome comportemental impératif, prioritaire dans l'accompagnement quotidien.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="note-box">
+      <p><strong>Protection des acquis :</strong> la consolidation automatique ne rétrograde jamais un élément déjà validé. Seul l'usager peut éditer le contenu, abaisser le degré ou supprimer une fiche depuis <strong><code>Espace de travail &rarr; Mémoire</code></strong>.</p>
+    </div>
+
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_workspace_memoire.png" alt="Espace de travail Mémoire et Préférences affichant les filtres par catégorie et les badges de graduation de 1 à 5">
+      <figcaption class="doc-caption">Vue d'ensemble de l'espace Mémoire : les fiches sont filtrables par catégorie et chacune affiche clairement son degré de consolidation de <code>1</code> à <code>5</code>.</figcaption>
+    </figure>
+
+    <div class="zoom-grid">
+      <figure class="figure-zoom">
+        <span class="zoom-badge">Zoom</span>
+        <img src="images/v6_zoom_memoire_graduation.png" alt="Zoom sur deux fiches Mémoire graduées 5 - Règle absolue et 4 - Majeur avec étiquettes et actions">
+        <figcaption>Détail de deux fiches graduées <code>5 - Règle absolue</code> et <code>4 - Majeur</code>, accompagnées de leurs étiquettes de domaine, des actions <code>Éditer</code> et <code>Supprimer</code>, ainsi que du bouton d'action rapide <strong><code>&#9733; Règle absolue</code></strong> sur la fiche <code>4 - Majeur</code> permettant de promouvoir directement une préférence au degré maximal.</figcaption>
+      </figure>
+    </div>
+
+    <h2>2. Étanchéité stricte entre préférences usager et apprentissages techniques</h2>
+
+    <p>Pour éviter toute confusion entre ce qui vous appartient et ce qui relève de la mécanique interne de l'assistante, ECHO sépare rigoureusement la mémoire en deux protocoles autonomes : le <strong>Protocole d'Alignement Comportemental et Préférences (PACP)</strong> et le <strong>Protocole de Réflexion et d'Apprentissage Continu (PRAC)</strong>.</p>
+
+    <div class="grid-container">
+      <div class="principle-card">
+        <h3><code>PACP</code> — <code>Mes Préférences</code></h3>
+        <p>Ce registre (<em>Profil d'Alignement</em>) rassemble vos repères durables : posture souhaitée, contexte métier, niveau de détail privilégié. Il est conçu pour personnaliser la relation sur le long terme, et n'accueille <strong>jamais de secrets ni d'états temporaires</strong> liés à une tâche unique.</p>
+      </div>
+      <div class="principle-card">
+        <h3><code>PACP</code> — <code>Mes Styles</code></h3>
+        <p>Ce registre (<em>Styles d'Écriture</em>) regroupe des fiches stylistiques classées par destinataire ou par registre (courrier formel, note technique, synthèse exécutive), enrichies de courts extraits authentiques. Il n'est activé <strong>que dans le mode <code>/rédacteur</code></strong>, afin de ne jamais dénaturer la voix directe d'Écho dans les échanges courants.</p>
+      </div>
+      <div class="principle-card">
+        <h3><code>PRAC</code> — <code>Apprentissages</code></h3>
+        <p>Cet onglet est réservé à la mémoire opératoire interne d'Écho : tactiques d'utilisation des outils, contournements vérifiés et calibrage technique. La frontière est <strong>strictement étanche</strong> : aucune donnée personnelle ni information propre à l'usager n'y est enregistrée.</p>
+      </div>
+    </div>
+
+    <p>En pratique, cette séparation offre une garantie simple : lorsque vous corrigez une habitude rédactionnelle, vous savez qu'elle s'applique à vos livrables en mode <code>/rédacteur</code> sans altérer l'esprit critique d'Écho. Lorsque vous consultez l'onglet <code>Apprentissages</code>, vous visualisez uniquement la progression opératoire du cadre technique.</p>
+
+    <h2>3. Ingestion et lecture des grands documents</h2>
+
+    <p>Travailler sur un dossier volumineux ne doit ni saturer l'échange ni forcer l'usager à découper manuellement ses fichiers. Les pièces jointes ajoutées par glisser-déposer ou copier-coller peuvent atteindre <strong>4 Go</strong> et sont traitées en flux continu à faible empreinte mémoire.</p>
+
+    <div class="journey-steps">
+      <div class="journey-step">
+        <span class="journey-step-num">1</span>
+        <h4>Injection directe des contenus courts</h4>
+        <p>Les textes légers (jusqu'à <strong>32 Ko</strong>) et les médias compacts (jusqu'à <strong>1 Mo</strong>) sont injectés directement dans le fil pour une lecture immédiate et intégrale.</p>
+      </div>
+      <div class="journey-step">
+        <span class="journey-step-num">2</span>
+        <h4>Indexation progressive des grands volumes</h4>
+        <p>Au-delà de ces seuils, le document est découpé progressivement en blocs indexés pour la recherche sémantique, puis accompagné d'une synthèse structurée qui oriente la suite de l'échange.</p>
+      </div>
+      <div class="journey-step">
+        <span class="journey-step-num">3</span>
+        <h4>3 modes de consultation en session</h4>
+        <p>Écho peut mobiliser l'<strong>inventaire des sources disponibles</strong>, la <strong>lecture chronologique suivie</strong> d'un passage précis, ou la <strong>recherche par proximité sémantique</strong> (limitée à la branche active par défaut, ou étendue à d'autres conversations et étiquettes lorsque vous le demandez).</p>
+      </div>
+    </div>
+
+    <div class="warning-box">
+      <p><strong>Gestion sobre des sources :</strong> chaque document attaché demeure listé dans l'espace <code>Files</code> de la conversation. Si une pièce jointe n'est plus utile pour la suite du travail, détachez-la pour concentrer l'attention sur les sources actives.</p>
+    </div>
+
+    <h2>4. Résumé de session et continuité du contexte</h2>
+
+    <p>Les échanges longs finissent naturellement par accumuler des pistes explorées, des arbitrages intermédiaires et des résultats volumineux. Le <strong>Protocole de Gestion du Contexte Unifié (PGCU)</strong> veille à préserver l'essentiel sans perdre les décisions actées :</p>
+
+    <ul>
+      <li><strong>Commande <code>/résumé</code></strong> : génère une synthèse structurée de l'échange en cours (objectifs, faits vérifiés, décisions prises et points ouverts).</li>
+      <li><strong>Compaction de contexte</strong> : déclenchée automatiquement dès <strong>60 %</strong> de charge contextuelle pour éviter la dégradation de précision sur les très longues sessions, et disponible manuellement dès <strong>20 %</strong> via la commande <strong><code>/compact</code></strong>.</li>
+      <li><strong>Actions du menu contextuel de conversation</strong> : depuis le menu associé à un fil, vous pouvez planifier une automatisation, partager l'échange, le télécharger (formats <strong>JSON</strong>, texte brut ou <strong>PDF</strong>), le cloner pour tester une hypothèse parallèle, ou choisir <strong><code>Poursuivre dans un nouveau chat</code></strong> afin de repartir sur un contexte frais tout en conservant le fil de continuité.</li>
+    </ul>
+
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_menu_conversation_resume.png" alt="Menu contextuel d'une conversation proposant automatisation, partage, téléchargement, clonage et poursuite dans un nouveau fil">
+      <figcaption class="doc-caption">Menu contextuel d'une conversation : planification, partage, export, clonage et reprise propre dans un nouveau fil de discussion.</figcaption>
+    </figure>
+
+    <nav class="page-nav" aria-label="Navigation entre chapitres">
+      <a class="page-nav-prev" href="13_studio_visuel_codex.html">&larr; 13. Studio Visuel, Imagerie &amp; Éditeur Codex</a>
+      <a class="page-nav-next" href="15_equipes_agents_automatisations.html">15. Sous-Agents, Conseil de Delphes &amp; Automatisations &rarr;</a>
+    </nav>
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+  <script src="nav.js"></script>
+</body>
+</html>

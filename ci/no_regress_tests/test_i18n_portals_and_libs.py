@@ -35,10 +35,10 @@ from _test_stubs import load_module_from_path as _shared_load_module_from_path  
 
 import echo_constants  # noqa: E402
 import echo_core  # noqa: E402
-import echo_gemini_client  # noqa: E402
 import echo_i18n  # noqa: E402
 import echo_pkce_server  # noqa: E402
 import echo_ui  # noqa: E402
+import engines  # noqa: E402
 from engines.helpers import format_quota_reset_time  # noqa: E402
 
 _ISOLATION_GUARD = ModuleIsolationGuard()
@@ -650,12 +650,12 @@ class TestBackendAndLibsI18n(unittest.TestCase):
             )
 
     def test_describe_empty_llm_response_localized(self) -> None:
-        res_en = echo_gemini_client.describe_empty_llm_response(None, lang="en")
+        res_en = engines.describe_empty_llm_response(None, lang="en")
         self.assertEqual(
             res_en["summary"],
             echo_i18n.t("echo.lib.gemini.empty_response", "en"),
         )
-        res_es = echo_gemini_client.describe_empty_llm_response(None, lang="es")
+        res_es = engines.describe_empty_llm_response(None, lang="es")
         self.assertEqual(
             res_es["summary"],
             echo_i18n.t("echo.lib.gemini.empty_response", "es"),

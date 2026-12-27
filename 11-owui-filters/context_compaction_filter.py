@@ -3,17 +3,17 @@
 """
 title: ECHO Context Compaction Filter
 author: Wilfried BARNAVON
-version: 6.51.3.1
+version: 6.69.5.1
 description: Composant système interne : Compaction contextuelle automatique in-place sur seuil.
 icon_url: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNMTIgMjJ2LTYiLz48cGF0aCBkPSJNMTIgOFYyIi8+PHBhdGggZD0iTTQgMTJIMiIvPjxwYXRoIGQ9Ik0xMCAxMkg4Ii8+PHBhdGggZD0iTTE2IDEyaC0yIi8+PHBhdGggZD0iTTIyIDEyaC0yIi8+PHBhdGggZD0ibTE1IDE5LTMtMy0zIDMiLz48cGF0aCBkPSJtMTUgNS0zIDMtMy0zIi8+PC9zdmc+
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.5.1: Migration vers le protocole 3 clés EchoEvents (major/running/error/clear_running) et format modèle SSOT format_logical_model_label.
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.51.2.1: Déclenchement manuel via balise </CMD:compact|compact> contournant ENABLE_AUTO_COMPACTION avec seuils SSOT (COMPACTION_TARGET_CONTEXT_PCT, strict_above=True) et statut compact_below_threshold.
 # 6.44.6.1: Délégation du chargement de branche, recalcul post-suppression et contrôle de seuil à EchoCompactionEngine.prepare_compaction_context.
 # 6.37.0.1: Internationalisation echo_i18n des statuts de compaction contextuelle.
-# 6.35.1.1: Masquage UI de Valves.priority via json_schema_extra={"hidden": True}.
 
 import sys
 import logging
@@ -34,6 +34,7 @@ from echo_constants import (
 )
 from echo_core import EchoCompactionEngine, clamp_model, has_serialized_compact_command
 from echo_events import EchoEvents
+from engines.helpers import format_logical_model_label
 import echo_i18n
 
 logger = logging.getLogger("ECHO_COMPACTION_FILTER")
@@ -136,9 +137,8 @@ class Filter:
                     pct=pct_display,
                     threshold=threshold_display,
                 )
-                await events.status(
-                    echo_i18n.t("echo.filter.compaction.postponed", lang, reason=reason),
-                    done=True,
+                await events.error(
+                    echo_i18n.t("echo.filter.compaction.postponed", lang, reason=reason)
                 )
             return body
 
@@ -156,14 +156,13 @@ class Filter:
         pct_display = round((current_tokens / max_ctx) * 100, 1)
         target_model_hint = clamp_model("MODEL_PROMETHEUS", __metadata__, user_id=user_id)
         try:
-            await events.status(
+            await events.running(
                 echo_i18n.t(
                     "echo.filter.compaction.running",
                     lang,
                     pct=pct_display,
-                    model=target_model_hint,
-                ),
-                done=False,
+                    model=format_logical_model_label(target_model_hint, lang),
+                )
             )
             result = await EchoCompactionEngine.execute_compaction(
                 user_id=user_id,
@@ -180,15 +179,14 @@ class Filter:
                 lang=lang,
             )
             if result.get("ok"):
-                await events.status(
+                await events.major(
                     echo_i18n.t(
                         "echo.filter.compaction.done",
                         lang,
                         count=result["compaction_count"],
                         compacted_turns=result["compacted_turns"],
                         keep_recent_turns=result["keep_recent_turns"],
-                    ),
-                    done=True,
+                    )
                 )
             else:
                 reason = result.get(
@@ -196,18 +194,22 @@ class Filter:
                     echo_i18n.t("echo.filter.compaction.unknown_reason", lang),
                 )
                 logger.info(f"ECHO Compaction ignorée ({chat_id}): {reason}")
-                await events.status(
-                    echo_i18n.t(
-                        "echo.filter.compaction.postponed", lang, reason=reason
-                    ),
-                    done=True,
-                )
+                if manual_compact:
+                    await events.error(
+                        echo_i18n.t(
+                            "echo.filter.compaction.postponed", lang, reason=reason
+                        )
+                    )
         except Exception as e:
             logger.error(f"ECHO Compaction erreur ({chat_id}): {e}")
-            await events.status(
-                echo_i18n.t("echo.filter.compaction.failed", lang, error=e),
-                done=True,
+            await events.error(
+                echo_i18n.t("echo.filter.compaction.failed", lang, error=e)
             )
+        finally:
+            try:
+                await events.clear_running()
+            except Exception:
+                pass
 
         return body
 

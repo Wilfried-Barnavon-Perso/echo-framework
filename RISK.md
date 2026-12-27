@@ -1,8 +1,8 @@
 # ECHO Framework — AI Act Risk Register
 
-**Document Version:** `6.68.7`
+**Document Version:** `6.69.9`
 **Regulatory Reference:** Regulation (EU) 2024/1689 (EU Artificial Intelligence Act)
-**Scope:** ECHO Framework core components, workers, desktop agent, and integration contracts (`v6.68.7`).
+**Scope:** ECHO Framework core components, workers, desktop agent, and integration contracts (`v6.69.9`).
 
 This register provides a factual, technical inventory of known risks, architectural root causes, implemented mitigations, residual exposures, and operator responsibilities for deployments of the ECHO Framework. It is not legal advice and does not substitute for a deployer-specific conformity assessment or legal review.
 
@@ -11,7 +11,7 @@ This register provides a factual, technical inventory of known risks, architectu
 ## 1. Scope, Version & EU AI Act Qualification
 
 ### 1.1 Software Version & Dual Licensing
-This risk register applies strictly to **ECHO Framework `v6.68.7`**, distributed under a dual-licensing regime:
+This risk register applies strictly to **ECHO Framework `v6.69.9`**, distributed under a dual-licensing regime:
 - **ECHO Framework components:** **Apache License 2.0** (`LICENSE`).
 - **Derived web interface (`16-docker-echo-webui/`):** **Open WebUI License** (includes a default cap of **50 users** unless separately licensed by Open WebUI).
 
@@ -43,7 +43,7 @@ Without a dedicated legal conformity assessment (and, where prohibited, under **
 
 ## 3. Structured Risk Register (`R-01` to `R-16`)
 
-*Note: All mitigations listed below reflect mechanisms implemented in ECHO Framework `v6.68.7`. "Operator" denotes the entity hosting and administering the instance.*
+*Note: All mitigations listed below reflect mechanisms implemented in ECHO Framework `v6.69.9`. "Operator" denotes the entity hosting and administering the instance.*
 
 ### Domain 1 — Cognitive, Epistemic & Model Drift
 
@@ -100,7 +100,7 @@ Without a dedicated legal conformity assessment (and, where prohibited, under **
 
 ## 4. Operator Deployment Checklist (Enterprise / FRIA Readiness)
 
-Before placing ECHO Framework `v6.68.7` into production in a regulated or enterprise environment, operators should verify the following 8 items:
+Before placing ECHO Framework `v6.69.9` into production in a regulated or enterprise environment, operators should verify the following 8 items:
 
 1. **Engine & Tier Selection:** Select an enterprise Cloud tier covered by an executed DPA (never use AI Studio Free Tier for confidential data) or deploy the local/private `ollama-client` / `openai-compat` engines over TLS. Explicitly disable unused cloud TTS, STT, or image-generation roles to prevent unintended mixed-role egress.
 2. **Observability Retention & Archiving:** Set the `echo_telemetry.py` retention profile to `compliance` (**90 days** telemetry / **180 days** audit, **2048 MB** cap), verify `ECHO_AUDIT_HMAC_KEY`, and schedule periodic off-host archiving of signed JSONL audit exports.
@@ -117,6 +117,6 @@ Before placing ECHO Framework `v6.68.7` into production in a regulated or enterp
 
 - [`LICENSE`](LICENSE) — Apache License 2.0 text for ECHO Framework components.
 - [`NOTICE`](NOTICE) — Third-party attributions and dual-licensing boundaries (`16-docker-echo-webui/` Open WebUI License).
-- [`docs/21_mentions_legales.html`](docs/21_mentions_legales.html) — Legal notices and licensing summary (French interactive documentation).
-- [`docs/23_registre_risques.html`](docs/23_registre_risques.html) — Interactive HTML view of the AI Act Risk Register (`v6.68.7`).
-- [`docs/20_registre_audit.html`](docs/20_registre_audit.html) — Framework audit register and historical record.
+- [`docs/24_mentions_legales_cgu_rgpd.html`](docs/24_mentions_legales_cgu_rgpd.html) — Legal notices and licensing summary (French interactive documentation).
+- [`docs/25_registre_risques_ai_act.html`](docs/25_registre_risques_ai_act.html) — Interactive HTML view of the AI Act Risk Register (`v6.69.9`).
+- [`docs/23_registre_audit_confidentialite.html`](docs/23_registre_audit_confidentialite.html) — Framework audit register and historical record.

@@ -764,7 +764,7 @@ class TestBrowserWorkerAndCallers(unittest.IsolatedAsyncioTestCase):
                     return {"status": "success"}
 
                 fake_events = mock.MagicMock()
-                fake_events.status = mock.AsyncMock(return_value=None)
+                fake_events.running = mock.AsyncMock(return_value=None)
                 with mock.patch.object(
                     nav_mod, "req_to_browser", side_effect=_fake_req_nav
                 ):

@@ -158,7 +158,7 @@ def _inline_json_schema_refs(node: Any, defs: dict) -> Any:
 
 
 def _clean_gemini_schema_exact(schema: dict) -> dict:
-    """Reproduit exactement `clean_gemini_schema` de `echo_gemini_client.py`."""
+    """Reproduit exactement `clean_gemini_schema` (schéma Gemini compatible `EchoEngineRouter`)."""
     if not isinstance(schema, dict):
         return schema
     for k in [key for key in list(schema.keys()) if key not in GEMINI_ALLOWED_SCHEMA_KEYS]:
@@ -1868,6 +1868,7 @@ class TestN8NOrchestratorE2E(unittest.IsolatedAsyncioTestCase):
 
         try:
             with (
+                mock.patch.object(n8n_api_mod.os, "killpg", side_effect=PermissionError("mock"), create=True),
                 mock.patch.object(n8n_api_mod, "_unpublish_and_delete_workflow", mock_unpublish),
                 mock.patch.object(n8n_api_mod, "get_or_create_n8n_api_key", mock_api_key),
             ):

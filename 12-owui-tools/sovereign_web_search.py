@@ -3,16 +3,16 @@
 """
 title: ECHO Sovereign Web Search
 author: Wilfried BARNAVON
-version: 6.49.4.1
+version: 6.69.6.1
 description: Composant système interne : ECHO Sovereign Web Search.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.49.4.1: Déclaration ECHO_TOOL_PACK='web_search' et allègement docstring/Field de delegate_deep_research.
 # 6.47.4.1: Renommage de search_maps en search_show_maps dans default_allowed de delegate_deep_research.
 # 6.38.1.1: Repli dégradé de resolve_backend_lang passé en anglais ('en').
 # 6.37.0.2: Internationalisation i18n (echo_i18n) des statuts utilisateur web search et deep research.
-# 6.37.0.1: Résolution dynamique de la langue par défaut dans search_web via echo_i18n (fr-FR/en-US/es-ES/de-DE/it-IT/pt-PT/all).
 
 import httpx
 import sys
@@ -195,7 +195,7 @@ class Tools:
         uid = raw_uid if raw_uid and raw_uid != "system" else None
         meta_vars = (__metadata__ or {}).get("variables") if isinstance(__metadata__, dict) else None
         lang = resolve_backend_lang(user_id=uid, meta_vars=meta_vars)
-        await events.status(t("echo.tool.web_search.instant_answer", lang, query=query))
+        await events.running(t("echo.tool.web_search.instant_answer", lang, query=query))
         
         url = f"https://api.duckduckgo.com/?q={query}&format=json&no_html=1&skip_disambig=1"
         headers = {"User-Agent": ECHO_USER_AGENT}
@@ -249,7 +249,7 @@ class Tools:
         uid = raw_uid if raw_uid and raw_uid != "system" else None
         meta_vars = (__metadata__ or {}).get("variables") if isinstance(__metadata__, dict) else None
         lang = resolve_backend_lang(user_id=uid, meta_vars=meta_vars)
-        await events.status(t("echo.tool.web_search.searxng_search", lang, query=query))
+        await events.running(t("echo.tool.web_search.searxng_search", lang, query=query))
 
         if not language:
             user_locale, _ = resolve_user_locale_tz(uid, meta_vars)
@@ -302,13 +302,11 @@ class Tools:
                         if is_sub_agent
                         else "⚠️ Aucun résultat trouvé pour cette requête."
                     )
-                    await events.status(t("echo.tool.web_search.no_result", lang), done=True)
                     return wrap_tool_output(
                         text=base_msg + err_note,
                         status={"status": "warning", "reason": "no_result"},
                     )
 
-                await events.status(t("echo.tool.web_search.done", lang), done=True)
                 return wrap_tool_output(text=output, status={"status": "success"})
         except Exception as e:
             return wrap_tool_output(
@@ -341,7 +339,7 @@ class Tools:
         meta_vars = (__metadata__ or {}).get("variables") if isinstance(__metadata__, dict) else None
         lang = resolve_backend_lang(user_id=user_id if user_id != "system" else None, meta_vars=meta_vars)
         
-        await events.status(t("echo.tool.web_search.deep_research_init", lang, query=query))
+        await events.running(t("echo.tool.web_search.deep_research_init", lang, query=query))
         
         sid = validate_or_create_sub_sid(sub_sid=sub_sid, prefix="thread_deepresearch")
 
@@ -377,7 +375,7 @@ class Tools:
         # Injection du flag de suppression d'UI pour maps et flag d'agent de recherche
         child_metadata = {**(__metadata__ or {}), "_echo_suppress_map_ui": True, "_is_deep_research_agent": True}
         
-        await events.status(t("echo.tool.web_search.deep_research_exploring", lang))
+        await events.running(t("echo.tool.web_search.deep_research_exploring", lang))
         
         # Injection de la contrainte de moteurs de recherche dans la tâche
         augmented_query = query
@@ -421,12 +419,10 @@ class Tools:
             else "success"
         )
         if r_st == "error":
-            await events.status(t("echo.tool.web_search.deep_research_failed", lang), done=True)
+            await events.error(t("echo.tool.web_search.deep_research_failed", lang))
             return result
         if r_st == "checkpoint":
-            await events.status(t("echo.tool.web_search.deep_research_checkpoint", lang), done=True)
             return result
-        await events.status(t("echo.tool.web_search.deep_research_done", lang), done=True)
         if isinstance(result, dict):
             return result
         return wrap_tool_output(text=str(result), status={"status": "success", "sub_sid": sid})

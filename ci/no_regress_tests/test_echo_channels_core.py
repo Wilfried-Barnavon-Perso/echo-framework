@@ -638,8 +638,8 @@ class TestChannelsCortexIntegration(_UsersRootMixin, unittest.TestCase):
 
         captured_payloads: List[Dict[str, Any]] = []
 
-        async def _fake_stream(target_model, payload, user_id, events=None, process_callback=None, chat_id=None, enable_paid_credits=False, **_kwargs):
-            captured_payloads.append({"target_model": target_model, "payload": payload})
+        async def _fake_stream(_self, user_id, target_model, payload, **kwargs):
+            captured_payloads.append({"target_model": target_model, "payload": payload, "kwargs": kwargs})
             if len(captured_payloads) == 1:
                 raise RuntimeError("HTTP 429 rate limited")
             yield self._make_sse_event("Réponse canal OK", prompt_tokens=100, output_tokens=20)
@@ -687,7 +687,7 @@ class TestChannelsCortexIntegration(_UsersRootMixin, unittest.TestCase):
 
         with (
             mock.patch.object(self.orch_mod.EchoEngineRouter, "has_active_credentials", return_value=True),
-            mock.patch.object(self.orch_mod.EchoGeminiClient, "stream", new=_fake_stream),
+            mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_fake_stream),
             mock.patch.object(self.orch_mod.EchoCompactionEngine, "load_active_branch_messages", new=mock.AsyncMock(return_value=None)),
         ):
             chunks = asyncio.run(_run_pipe())
@@ -697,18 +697,21 @@ class TestChannelsCortexIntegration(_UsersRootMixin, unittest.TestCase):
 
         # Tentative 1 : config canal medium / 16384, héritage UserValves et filtrage liste blanche Écho #0
         p1 = captured_payloads[0]["payload"]
-        self.assertEqual(p1["generationConfig"]["thinkingConfig"]["thinkingLevel"], "medium")
-        self.assertEqual(p1["generationConfig"]["maxOutputTokens"], 16384)
+        kw1 = captured_payloads[0]["kwargs"]
+        self.assertEqual(kw1["requested_thinking"], "medium")
+        self.assertEqual(kw1["requested_max_output"], 16384)
+        self.assertFalse(kw1["is_fallback"])
         tool_names_p1 = {d["name"] for d in p1["tools"][0]["functionDeclarations"]}
         self.assertNotIn("list_ui_chats", tool_names_p1)
         self.assertNotIn("search_meta_artifacts", tool_names_p1)
         self.assertIn("search_web", tool_names_p1)
         self.assertIn("search_sessions_context", tool_names_p1)
 
-        # Tentative 2 : après 429 (is_fallback_cascade=True), thinkingLevel forcé à "high", maxOutputTokens conservé à 16384
-        p2 = captured_payloads[1]["payload"]
-        self.assertEqual(p2["generationConfig"]["thinkingConfig"]["thinkingLevel"], "high")
-        self.assertEqual(p2["generationConfig"]["maxOutputTokens"], 16384)
+        # Tentative 2 : après 429 (is_fallback=True), max_output conservé à 16384
+        kw2 = captured_payloads[1]["kwargs"]
+        self.assertTrue(kw2["is_fallback"])
+        self.assertEqual(kw2["requested_thinking"], "medium")
+        self.assertEqual(kw2["requested_max_output"], 16384)
 
         # Vérifier que identity.db n'a pas été écrasé par model_policy du canal
         self.assertEqual(sm_id.get_setting("model_policy"), "MANUAL:MODEL_ZEPHYR")
@@ -724,7 +727,7 @@ class TestChannelsCortexIntegration(_UsersRootMixin, unittest.TestCase):
         uid = "u_priv"
         cid = "chat_priv_1"
 
-        async def _fake_stream(target_model, payload, user_id, events=None, process_callback=None, chat_id=None, enable_paid_credits=False, **_kwargs):
+        async def _fake_stream(_self, user_id, target_model, payload, **_kwargs):
             yield self._make_sse_event("OK privé")
 
         body = {
@@ -763,7 +766,7 @@ class TestChannelsCortexIntegration(_UsersRootMixin, unittest.TestCase):
 
         with (
             mock.patch.object(self.orch_mod.EchoEngineRouter, "has_active_credentials", return_value=True),
-            mock.patch.object(self.orch_mod.EchoGeminiClient, "stream", new=_fake_stream),
+            mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_fake_stream),
             mock.patch.object(self.orch_mod.EchoCompactionEngine, "load_active_branch_messages", new=mock.AsyncMock(return_value=None)),
         ):
             chunks = asyncio.run(_run_pipe())
@@ -1058,7 +1061,7 @@ class TestChannelsCortexIntegration(_UsersRootMixin, unittest.TestCase):
         ]
         sm.save_message_shadow(message_id="u_tool_1", chat_id=cid, role="user", parts=witness_parts, updated_at=1000)
 
-        async def _fake_stream(target_model, payload, user_id, events=None, process_callback=None, chat_id=None, enable_paid_credits=False, **_kwargs):
+        async def _fake_stream(_self, user_id, target_model, payload, **_kwargs):
             yield self._make_sse_event("Synthèse outil OK")
 
         pipe = self.orch_mod.Pipe()
@@ -1088,7 +1091,7 @@ class TestChannelsCortexIntegration(_UsersRootMixin, unittest.TestCase):
 
         with (
             mock.patch.object(self.orch_mod.EchoEngineRouter, "has_active_credentials", return_value=True),
-            mock.patch.object(self.orch_mod.EchoGeminiClient, "stream", new=_fake_stream),
+            mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_fake_stream),
             mock.patch.object(self.orch_mod.EchoCompactionEngine, "load_active_branch_messages", new=mock.AsyncMock(return_value=None)),
         ):
             chunks = asyncio.run(_run_tool_pipe())

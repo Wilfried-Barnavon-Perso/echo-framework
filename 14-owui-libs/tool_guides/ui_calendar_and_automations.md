@@ -1,7 +1,7 @@
 ---
 domain_id: ui_calendar_and_automations
-version: 6.55.3.1
-updated_at: 2026-12-21
+version: 6.69.0.1
+updated_at: 2026-12-27
 name: Agenda de l'Interface Utilisateur, Automatisations CRON (RRULE), Saisie Interactive, Tâches UI & Lecture des Sorties Délestées
 description: Gestion complète du calendrier de l'Interface Utilisateur (manage_ui_calendar), programmation de tâches de fond CRON (manage_ui_automations, syntaxe RRULE iCalendar), ask_user_input, wait_timer, gestion unifiée des tâches et checklists UI (manage_tasks), activation dynamique de packs d'outils (activate_tool_packs) et exploitation paginée/purge des sorties d'outils délestées (read_tool_output, delete_tool_output).
 tools: [manage_ui_calendar, manage_ui_automations, ask_user_input, wait_timer, manage_tasks, activate_tool_packs, read_tool_output, delete_tool_output]
@@ -82,7 +82,7 @@ L'argument `rrule` dans `action="create"` et `action="update"` **DOIT IMPÉRATIV
 - Lorsqu'un outil retourne `truncated: true` accompagné d'un `output_id` (sortie volumineuse délestée dans `tools_output/{output_id}.txt` avec `omitted_lines_range`), Le Modèle exploite le contenu intégral via `read_tool_output` puis nettoie via `delete_tool_output`. Si la requête de L'Utilisateur exige une restitution exhaustive ou un verbatim, il est **ABSOLUMENT INTERDIT** de synthétiser l'aperçu partiel sans paginer toutes les lignes omises.
 - **Accessibilité Sous-Agent** : `read_tool_output` et `delete_tool_output` restent toujours disponibles aux Sous-Agents même lorsque `allowed_tools` est restreint.
 - `read_tool_output(output_id, start_line=1, end_line=None, search_pattern=None)` :
-  - Lit une fenêtre bornée (au plus **`800` lignes** et **`45 Ko`** / `46 080` octets par appel, parcours total illimité) d'une sortie délestée identifiée par `output_id`. Les fenêtres PEUVENT être lues séquentiellement via `has_more` / `next_start_line` ou **en parallèle (jusqu'à 5 appels par tour)** lorsque `omitted_lines_range` est connu.
+  - Lit une fenêtre bornée (au plus **`1024` lignes** et **`64 Kio`** / `65 536` octets par appel, parcours total illimité) d'une sortie délestée identifiée par `output_id`. Les fenêtres PEUVENT être lues séquentiellement via `has_more` / `next_start_line` ou **en parallèle (jusqu'à 5 appels par tour)** lorsque `omitted_lines_range` est connu.
   - Si `search_pattern` (expression régulière) est fourni, extrait uniquement les lignes correspondantes avec `±2` lignes de contexte et les numéros de lignes exacts avant toute lecture ciblée.
 - `delete_tool_output(output_id)` :
   - Supprime un fichier `tools_output/{output_id}.txt` spécifique après exploitation, ou purge l'intégralité du répertoire `tools_output/` de la session courante si `output_id="all"` ou `"*"`.

@@ -144,13 +144,10 @@ class TestLowestTierToolGuard(unittest.TestCase):
                     statuses.append(desc)
 
         async def _fake_stream(
+            _self,
+            user_id,
             target_model,
             payload,
-            user_id,
-            events=None,
-            process_callback=None,
-            chat_id=None,
-            enable_paid_credits=False,
             **_kwargs,
         ):
             payloads.append(copy.deepcopy(payload))
@@ -177,7 +174,7 @@ class TestLowestTierToolGuard(unittest.TestCase):
                 "has_active_credentials",
                 return_value=True,
             ),
-            mock.patch.object(self.orch_mod.EchoGeminiClient, "stream", new=_fake_stream),
+            mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_fake_stream),
             mock.patch.object(
                 self.orch_mod.EchoCompactionEngine,
                 "load_active_branch_messages",

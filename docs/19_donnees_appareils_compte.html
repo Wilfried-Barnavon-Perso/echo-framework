@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ECHO - 19. Mes Données, Appareils &amp; Portail Personnel</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar"></aside>
+
+  <main class="content">
+    <h1>19. Mes Données, Appareils &amp; Portail Personnel</h1>
+    <p>
+      Votre <strong>Portail Personnel</strong> (<code>my.&lt;votre-domaine&gt;</code>, par exemple <code>my.votre-domaine.public</code>) centralise la maîtrise de votre compte : suivi exact du volume de données conservées, export portable, suppression définitive autonome, gestion de vos sessions et pilotage des appareils appairés.
+    </p>
+
+    <h2>1. Maîtrise de vos données et export souverain</h2>
+    <p>
+      Depuis l'onglet consacré aux données personnelles, vous visualisez et contrôlez votre empreinte numérique sans passer par un administrateur :
+    </p>
+    <ul>
+      <li><strong>Empreinte de stockage en direct</strong> : répartition précise de l'espace utilisé par vos conversations, vos espaces de travail et votre mémoire vectorielle.</li>
+      <li><strong>Export souverain intégral</strong> : génération à la demande d'une archive compressée portable au format <code>.tar.xz</code> contenant l'ensemble de vos données. Par hygiène de confidentialité, l'archive temporaire est automatiquement supprimée dès le téléchargement terminé ou au bout de <strong>15 minutes</strong>.</li>
+      <li><strong>Suppression autonome du compte</strong> : effacement définitif protégé par une double validation stricte (saisie de votre <strong>mot de passe</strong> et d'un <strong>code temporaire TOTP</strong>) accompagnée d'une confirmation écrite explicite. Par mesure de sécurité, l'auto-suppression est bloquée pour le dernier administrateur humain ainsi que pour les comptes techniques internes.</li>
+    </ul>
+
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_user_manager_donnees.png" alt="Portail personnel : empreinte de stockage, export .tar.xz et suppression du compte">
+      <figcaption class="doc-caption">Portail Personnel : vue en direct de l'espace occupé, lancement d'un export portable et contrôle de suppression définitive.</figcaption>
+    </figure>
+
+    <h2>2. Sécurité du compte et sessions actives</h2>
+    <p>
+      L'accès à votre espace Écho s'appuie sur un dispositif d'authentification unifié pensé pour protéger les données sensibles contre les intrusions :
+    </p>
+    <ul>
+      <li><strong>Authentification unique (SSO)</strong> : une seule ouverture de session sécurisée relie l'interface de dialogue et le portail personnel.</li>
+      <li><strong>Double facteur TOTP</strong> : validation par application d'authentification mobile pour renforcer la protection du mot de passe.</li>
+      <li><strong>Appareils de confiance et révocation instantanée</strong> : consultez la liste des sessions actives et déconnectez à distance tout appareil oublié ou suspect.</li>
+      <li><strong>Protection anti-force brute</strong> : temporisation et blocage automatique en cas de tentatives répétées de connexion erronées.</li>
+    </ul>
+
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_user_manager_connexions.png" alt="Gestion des sessions SSO actives, des appareils de confiance et du double facteur TOTP">
+      <figcaption class="doc-caption">Suivi des connexions actives, gestion des appareils autorisés et paramètres de double authentification.</figcaption>
+    </figure>
+
+    <h2>3. Gestion des postes Windows appairés</h2>
+    <p>
+      Lorsque vous associez un poste Windows à Écho via le compagnon de bureau, le contrôle reste gradué et réversible à tout instant :
+    </p>
+    <ul>
+      <li><strong>6 modes d'autorisation gradués</strong> : vous choisissez le niveau d'accès accordé à Écho, de la consultation seule jusqu'à l'assistance interactive complète.</li>
+      <li><strong>Démarrage sécurisé par défaut</strong> : chaque session commence en mode <strong>Local Only</strong>, sans exposition distante involontaire.</li>
+      <li><strong>Protection du presse-papiers</strong> : le partage du presse-papiers est <strong>désactivé par défaut</strong> afin d'éviter la transmission accidentelle de mots de passe ou d'informations copiées.</li>
+      <li><strong>Arrêt d'urgence immédiat</strong> : le raccourci clavier <code>Ctrl+Alt+Shift+P</code> suspend instantanément toute action sur le poste.</li>
+    </ul>
+
+    <h2>4. Préférences personnelles : audio, langue et devise</h2>
+    <p>
+      Vos préférences d'interface sont attachées à votre compte et vous suivent sur tous vos navigateurs autorisés :
+    </p>
+    <ul>
+      <li><strong>Réglages audio</strong> : choix de la voix de synthèse, réglage de la vitesse de lecture et de la tonalité, et dictée vocale directe (enregistrements jusqu'à <strong>14 Mo</strong>).</li>
+      <li><strong>Langue d'interface</strong> : l'application est disponible dans les <strong>6 langues officielles</strong> : français (<code>fr</code>), anglais (<code>en</code>), espagnol (<code>es</code>), allemand (<code>de</code>), italien (<code>it</code>) et portugais (<code>pt</code>).</li>
+      <li><strong>Devise d'affichage des coûts</strong> : sélectionnez la devise utilisée dans les jauges de suivi budgétaire (<code>USD</code>, <code>EUR</code>, <code>GBP</code>, <code>JPY</code> ou <code>CNY</code>).</li>
+    </ul>
+
+    <div class="zoom-grid">
+      <figure class="figure-zoom">
+        <span class="zoom-badge">Voix &amp; dictée</span>
+        <img src="images/v6_reglages_audio.png" alt="Réglages audio : voix de synthèse, vitesse, tonalité et dictée vocale">
+        <figcaption>Personnalisation de la lecture vocale (voix, vitesse, tonalité) et de la saisie audio jusqu'à 14 Mo.</figcaption>
+      </figure>
+      <figure class="figure-zoom">
+        <span class="zoom-badge">Langue &amp; devise</span>
+        <img src="images/v6_reglages_langue.png" alt="Réglages de la langue d'interface parmi 6 langues et de la devise d'affichage">
+        <figcaption>Sélection de la langue parmi les 6 packs officiels et de la devise d'affichage des estimations budgétaires.</figcaption>
+      </figure>
+    </div>
+
+    <div class="note-box">
+      <h4>Droits et cadre juridique</h4>
+      <p>
+        Les modalités d'exercice de vos droits, les conditions d'utilisation et les engagements de confidentialité sont détaillés dans <a href="24_mentions_legales_cgu_rgpd.html">24. Mentions légales, CGU &amp; RGPD</a>.
+      </p>
+    </div>
+
+    <nav class="page-nav">
+      <a class="page-nav-prev" href="18_gouvernance_qualite_audit.html">
+        <span>&larr; Précédent</span>
+        <span>18. Gouvernance ISO 42001 &amp; Évaluations</span>
+      </a>
+      <a class="page-nav-next" href="20_traitement_local_appareil.html">
+        <span>Suivant &rarr;</span>
+        <span>20. Traitement Local sur l'Appareil &amp; Voix</span>
+      </a>
+    </nav>
+
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+</body>
+</html>

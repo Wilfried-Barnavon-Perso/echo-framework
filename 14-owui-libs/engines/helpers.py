@@ -4,16 +4,16 @@
 """
 title: ECHO Engines Dispatch Helpers
 author: Wilfried BARNAVON
-version: 6.67.0.1
-description: Helpers de dispatch multi-moteurs, diagnostic agnostique et compatibilité mocks legacy.
+version: 6.69.7.1
+description: Helpers de dispatch multi-moteurs et diagnostic agnostique.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.7.1: Retrait passerelle mock legacy _get_mocked_legacy_method / EchoGeminiClient.
+# 6.69.5.2: Migration vers le protocole 3 clés EchoEvents (running/error) et libellés modèles SSOT format_logical_model_label.
+# 6.69.5.1: Ajout des helpers SSOT format_logical_model_label() et format_model_status_display() (short_name obligatoire).
 # 6.67.0.1: Nettoyage des fences Markdown JSON et journalisation logging.warning dans dispatch_distillation().
 # 6.64.0.1: Passage de dispatch_distillation(max_tokens: Optional[int] = None) (65536 sur mocks legacy).
-# 6.63.3.1: Extraction de la gestion de configuration admin vers engines/admin_config.py et support multi-instances.
-# 6.62.5.1: Application de default_thinking_level admin sur les ModelSpec résolus.
-# 6.62.3.1: Promotion governance_mode global (forced/per_user) et harmonisation uniforme de pantheon[slot].mode + migration legacy.
 
 import asyncio
 import copy
@@ -21,14 +21,14 @@ from datetime import datetime, timezone
 import logging
 import orjson
 from typing import Any, Optional
-from unittest.mock import Mock
 
 import httpx
 from pydantic import BaseModel
 
 import echo_i18n
 from echo_constants import (
-    ECHO_LLM_CALL_TIMEOUT, ECHO_QUOTA_RESET_IMMINENT_LABEL,
+    ECHO_CHANNEL_THINKING_LEVEL, ECHO_LLM_CALL_TIMEOUT, ECHO_LOGICAL_MODELS,
+    ECHO_MODELS_REGISTRY, ECHO_QUOTA_RESET_IMMINENT_LABEL,
     ECHO_QUOTA_RESET_IMMINENT_THRESHOLD_SEC,
 )
 from ._gemini_shared.codec import describe_empty_gemini_response, register_memory_stream, release_memory_stream
@@ -44,26 +44,7 @@ from .specs import (
     LANE_BACKGROUND, LANE_SUBAGENT,
 )
 
-_LEGACY_ORIG: dict[str, Any] = {}
-_ORIG_KEYS = ("_ORIG_GEMINI_CALL", "_ORIG_GEMINI_CALL_CASCADE", "_ORIG_GEMINI_CALL_DISTILLATION", "_ORIG_GEMINI_STREAM")
 logger = logging.getLogger("echo.engines")
-
-
-def _get_mocked_legacy_method(attr_name: str, orig_dict_key: str) -> Optional[Any]:
-    """Détecte paresseusement un mock/patch sur EchoGeminiClient.<attr_name>."""
-    try:
-        from echo_gemini_client import EchoGeminiClient
-    except Exception:
-        return None
-    cur_fn = getattr(EchoGeminiClient, attr_name, None)
-    if cur_fn is None:
-        return None
-    if orig_dict_key not in _LEGACY_ORIG and not isinstance(cur_fn, Mock) and getattr(cur_fn, "__module__", "") == "echo_gemini_client":
-        _LEGACY_ORIG[orig_dict_key] = cur_fn
-    orig = _LEGACY_ORIG.get(orig_dict_key)
-    if isinstance(cur_fn, Mock) or getattr(cur_fn, "__module__", "") != "echo_gemini_client" or (orig is not None and cur_fn is not orig):
-        return cur_fn
-    return None
 
 
 def describe_empty_llm_response(data: Any, lang: Optional[str] = None) -> dict[str, Any]:
@@ -91,13 +72,7 @@ async def dispatch_engine_call(
     events: Any = None, lang: Optional[str] = None, gen_config_override: Optional[dict[str, Any]] = None,
     bindings_override: Optional[dict[str, dict]] = None, **kwargs: Any,
 ) -> Any:
-    """Exécute un appel LLM unifié via EchoEngineRouter ou mock legacy EchoGeminiClient.call."""
-    mocked = _get_mocked_legacy_method("call", "_ORIG_GEMINI_CALL")
-    if mocked is not None:
-        return await mocked(
-            target_model=logical_model_key, payload=payload, user_id=user_id, events=events,
-            timeout=timeout, chat_id=chat_id, lang=lang, gen_config_override=gen_config_override,
-        )
+    """Exécute un appel LLM unifié via EchoEngineRouter."""
     from . import EchoEngineRouter
     return await EchoEngineRouter().call(
         user_id, logical_model_key, payload, chat_id=chat_id, lane=lane, timeout=timeout,
@@ -114,13 +89,6 @@ async def dispatch_tool_cascade(
 ) -> tuple[Optional[dict[str, Any]], Optional[str], Optional[str]]:
     """Exécute un appel outil avec cascade descendante, clamping et gestion de blocage prompt."""
     _ = legacy_ignored
-    mocked = _get_mocked_legacy_method("call_cascade", "_ORIG_GEMINI_CALL_CASCADE")
-    if mocked is not None:
-        return await mocked(
-            target_model_key=target_model_key, payload=payload, user_id=user_id, metadata=metadata,
-            events=events, timeout=timeout, chat_id=chat_id, include_thoughts=include_thoughts,
-            response_schema=response_schema, override_thinking=override_thinking, lang=lang,
-        )
 
     from echo_constants import ECHO_MODELS_REGISTRY, get_descending_cascade, parse_model_thinking_spec
     from echo_core import clamp_model
@@ -135,8 +103,6 @@ async def dispatch_tool_cascade(
     reason: Optional[str] = None
     if clamped_key != clean_target:
         reason = f"{clean_target} unavailable (policy)"
-        if events:
-            await events.status(echo_i18n.t("echo.lib.gemini.pipe_policy_clamped", eff_lang, target=clean_target, clamped=clamped_key), done=False)
 
     caller_gen_cfg = payload.get("generationConfig") if isinstance(payload.get("generationConfig"), dict) else {}
     t_cfg = caller_gen_cfg.get("thinkingConfig")
@@ -166,19 +132,19 @@ async def dispatch_tool_cascade(
             if model_key != clamped_key:
                 reason = f"{clamped_key} blocked (inference filter fallback)" if last_blocked_err is not None else f"{clamped_key} unavailable (API error)"
                 if events:
-                    await events.status(echo_i18n.t("echo.lib.gemini.cascade_fallback_status", eff_lang, clamped=clamped_key, model=model_key), done=False)
+                    await events.running(echo_i18n.t("echo.lib.gemini.cascade_fallback_status", eff_lang, clamped=format_logical_model_label(clamped_key, eff_lang), model=format_logical_model_label(model_key, eff_lang)))
             return data, model_key, reason
         except EngineRoleUnavailableError:
             continue
         except ContextWindowExceededError as cwe:
             last_ctx_err = cwe
             if events and model_key != cascade[-1]:
-                await events.status(echo_i18n.t("echo.lib.gemini.model_error_fallback_status", eff_lang, model=model_key, err_msg=str(cwe)[:60]), done=False)
+                await events.running(echo_i18n.t("echo.lib.gemini.model_error_fallback_status", eff_lang, model=format_logical_model_label(model_key, eff_lang), err_msg=str(cwe)[:60]))
             continue
         except GeminiPromptBlockedError as pbe:
             last_blocked_err = pbe
             if events and model_key != cascade[-1]:
-                await events.status(echo_i18n.t("echo.lib.gemini.model_blocked_fallback", eff_lang, model=model_key, reason=pbe.block_reason), done=False)
+                await events.running(echo_i18n.t("echo.lib.gemini.model_blocked_fallback", eff_lang, model=format_logical_model_label(model_key, eff_lang), reason=pbe.block_reason))
             continue
         except FatalAPIError:
             raise
@@ -187,7 +153,7 @@ async def dispatch_tool_cascade(
             err_msg = "Allocated time elapsed (Timeout)" if isinstance(exc, (httpx.TimeoutException, asyncio.TimeoutError)) else (str(exc)[:60] or exc.__class__.__name__)
             if events:
                 await events.toast(echo_i18n.t("echo.lib.gemini.model_unavailable_toast", eff_lang, model=model_key), "warning")
-                await events.status(echo_i18n.t("echo.lib.gemini.model_error_fallback_status", eff_lang, model=model_key, err_msg=err_msg), done=False)
+                await events.running(echo_i18n.t("echo.lib.gemini.model_error_fallback_status", eff_lang, model=format_logical_model_label(model_key, eff_lang), err_msg=err_msg))
             continue
 
     if last_blocked_err is not None:
@@ -196,7 +162,7 @@ async def dispatch_tool_cascade(
         raise last_ctx_err
     if events:
         await events.toast(echo_i18n.t("echo.lib.gemini.cascade_exhausted_toast", eff_lang), "error")
-        await events.status(echo_i18n.t("echo.lib.gemini.cascade_exhausted_status", eff_lang, clamped=clamped_key), done=True)
+        await events.error(echo_i18n.t("echo.lib.gemini.cascade_exhausted_status", eff_lang, clamped=format_logical_model_label(clamped_key, eff_lang)))
     return None, None, f"{clamped_key} unavailable (cascade exhausted)"
 
 
@@ -217,15 +183,7 @@ async def dispatch_distillation(
     target_model: Optional[str] = None, system_instruction: Optional[str] = None, timeout: float = 120,
     response_schema: Any = None, override_thinking: Optional[str] = None, lane: int = LANE_BACKGROUND,
 ) -> Any:
-    """Exécute une distillation structurée ou textuelle via EchoEngineRouter ou mock legacy."""
-    mocked = _get_mocked_legacy_method("call_distillation", "_ORIG_GEMINI_CALL_DISTILLATION")
-    if mocked is not None:
-        return await mocked(
-            prompt=prompt, __user__=__user__, __metadata__=__metadata__, is_json=is_json, parts=parts,
-            max_tokens=(65536 if max_tokens is None else max_tokens), target_model=target_model,
-            system_instruction=system_instruction,
-            timeout=timeout, response_schema=response_schema, override_thinking=override_thinking,
-        )
+    """Exécute une distillation structurée ou textuelle via EchoEngineRouter."""
 
     from echo_constants import MODEL_DIONYSOS
     from echo_core import split_thought_process
@@ -286,9 +244,86 @@ def format_quota_reset_time(raw_iso: str, remaining_fraction: Optional[float] = 
         return raw_iso
 
 
+def format_logical_model_label(model_key: str, lang: Optional[str] = None) -> str:
+    """Résout le nom Panthéon localisé d'une clé logique MODEL_* (sans préfixe technique)."""
+    base_key = str(model_key or "").split(":", 1)[0].strip()
+    meta = ECHO_LOGICAL_MODELS.get(base_key)
+    if isinstance(meta, dict):
+        i18n_key = str(meta.get("label_i18n") or "").strip()
+        if i18n_key:
+            translated = echo_i18n.t(i18n_key, lang)
+            if translated and translated != i18n_key:
+                return translated
+        fallback_lbl = str(meta.get("label") or "").strip()
+        if fallback_lbl:
+            return fallback_lbl
+    return base_key or str(model_key or "")
+
+
+def format_model_status_display(
+    router: Any,
+    user_id: str,
+    model_key: str,
+    *,
+    lang: Optional[str] = None,
+    chat_id: Optional[str] = None,
+    thinking_policy: Optional[str] = None,
+    boost: bool = False,
+    is_fallback: bool = False,
+    is_channel_turn: bool = False,
+    api_priority_override: Optional[str] = None,
+    bindings_override: Optional[dict[str, Any]] = None,
+    admin_config_override: Optional[dict[str, Any]] = None,
+    sealed_engine_id_override: Optional[str] = None,
+) -> str:
+    """Formate l'identité complète '<Palier> · <short_name> - <modèle> [- <thinking>] [- <prio>]'."""
+    base_key = str(model_key or "").split(":", 1)[0].strip()
+    pantheon_lbl = format_logical_model_label(base_key, lang)
+    if router is None or not user_id or not base_key:
+        return pantheon_lbl
+    try:
+        eng, m_spec, opts = router.resolve_binding(
+            user_id,
+            base_key,
+            chat_id=chat_id,
+            bindings_override=bindings_override,
+            admin_config_override=admin_config_override,
+            sealed_engine_id_override=sealed_engine_id_override,
+        )
+        disp_id = (
+            (ECHO_MODELS_REGISTRY.get(base_key, {}).get("ai_studio_id") or m_spec.id)
+            if eng.spec.engine_id.startswith("gemini-") and eng.spec.model_selection_mode == "static"
+            else m_spec.id
+        )
+        parts: list[str] = [eng.spec.short_name, disp_id]
+        if m_spec.thinking is not None:
+            req_lvl = (
+                ECHO_CHANNEL_THINKING_LEVEL
+                if is_channel_turn
+                else (str((opts or {}).get("thinking_level") or "").strip() or None)
+            )
+            if not req_lvl and not (m_spec.thinking.default_level or "").strip():
+                eff_thinking = "auto"
+            else:
+                eff_thinking = m_spec.thinking._choose_level(
+                    requested_level=req_lvl,
+                    policy=(None if is_channel_turn else thinking_policy),
+                    boost=(bool(boost) and not is_channel_turn),
+                    is_fallback_cascade=is_fallback,
+                )
+            parts.append(eff_thinking)
+        if eng.spec.service_tiers is not None:
+            raw_prio = api_priority_override or (opts or {}).get("service_tier") or eng.spec.service_tiers.default_tier
+            parts.append(str(raw_prio).strip().lower())
+        return f"{pantheon_lbl} · {' - '.join(parts)}"
+    except Exception:
+        return pantheon_lbl
+
+
 __all__ = [
     "ADMIN_MODELS_CONFIG_KEY", "apply_admin_overrides_to_engine_dict", "apply_admin_overrides_to_model_spec",
     "describe_empty_llm_response", "dispatch_distillation", "dispatch_engine_call", "dispatch_tool_cascade",
-    "format_quota_reset_time", "invalidate_admin_models_config_cache", "load_admin_models_config",
+    "format_logical_model_label", "format_model_status_display", "format_quota_reset_time",
+    "invalidate_admin_models_config_cache", "load_admin_models_config",
     "normalize_admin_models_config", "register_memory_stream", "release_memory_stream",
 ]

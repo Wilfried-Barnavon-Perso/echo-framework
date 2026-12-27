@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ECHO - 18. Gouvernance ISO 42001 &amp; Évaluations</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar"></aside>
+
+  <main class="content">
+    <h1>18. Gouvernance ISO 42001 &amp; Évaluations</h1>
+    <p>
+      Administrer un espace d'intelligence artificielle responsable ne consiste pas à espionner les échanges privés. L'outillage d'administration d'ECHO s'aligne sur les principes de la norme <strong>ISO/IEC 42001</strong> : visibilité sur les performances, traçabilité infalsifiable des actions techniques, contrôle de la rétention et évaluation régulière de la qualité cognitive.
+    </p>
+
+    <h2>1. Gouvernance des rôles spécialisés</h2>
+    <p>
+      Depuis le bas du panneau des moteurs, l'administrateur supervise l'affectation des rôles spécialisés du Panthéon (synthèse mémoire et compaction, transcription vocale, voix de synthèse et génération visuelle). Chaque rôle peut rester librement configurable par l'utilisateur ou être verrouillé sur une instance locale ou dédiée selon la sensibilité des usages.
+    </p>
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_admin_moteurs_pantheon_bas.png" alt="Affectation des rôles spécialisés dans le panneau d'administration">
+      <figcaption class="doc-caption">Partie inférieure de la console moteurs : pilotage des rôles spécialisés et de leur délégation.</figcaption>
+    </figure>
+
+    <h2>2. Supervision technique sans lecture des conversations privées</h2>
+    <p>
+      La console d'analytique agrège uniquement des métriques opérationnelles : aucun contenu de conversation privée n'est affiché ni exposé dans les tableaux de bord techniques.
+    </p>
+    <ul>
+      <li><strong>Analytique Cortex agrégée</strong> : suivi des temps de réponse (latences), des volumes de jetons traités, des coûts estimés en multi-devises et de <strong>4 signaux de dérive comportementale</strong> permettant de détecter une dégradation ou une anomalie d'usage.</li>
+      <li><strong>Journal d'audit local infalsifiable</strong> : les événements critiques (connexions, changements de configuration, actions administratives) sont scellés par chaînage cryptographique afin que toute altération rétroactive soit immédiatement détectable.</li>
+      <li><strong>Export OpenTelemetry optionnel</strong> : l'envoi de traces techniques vers un outil de supervision externe est <strong>désactivé par défaut</strong>. Il n'est activé que sur décision explicite de l'administrateur.</li>
+    </ul>
+
+    <h3>Profils de rétention des journaux</h3>
+    <p>
+      Trois profils préconfigurés permettent d'ajuster la conservation des journaux techniques et d'audit à votre espace disque et à vos obligations réglementaires :
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th>Profil</th>
+          <th>Journaux courants</th>
+          <th>Audit &amp; traçabilité</th>
+          <th>Plafond disque indicatif</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>economic</code></td>
+          <td>14 jours</td>
+          <td>30 jours</td>
+          <td>500 Mo</td>
+        </tr>
+        <tr>
+          <td><code>standard</code></td>
+          <td>30 jours</td>
+          <td>90 jours</td>
+          <td>1 024 Mo</td>
+        </tr>
+        <tr>
+          <td><code>compliance</code></td>
+          <td>90 jours</td>
+          <td>180 jours</td>
+          <td>2 048 Mo</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_admin_cortex_audit_telemetry.png" alt="Console d'analytique Cortex, d'audit cryptographique et de télémétrie optionnelle">
+      <figcaption class="doc-caption">Supervision agrégée, journal d'audit local infalsifiable, choix du profil de rétention et réglage OpenTelemetry.</figcaption>
+    </figure>
+
+    <h2>3. Campagnes d'évaluation sémantique isolées</h2>
+    <p>
+      Après un changement de modèle ou une mise à jour, il est essentiel de vérifier que les garde-fous d'Écho fonctionnent toujours correctement. Le module d'évaluation exécute des campagnes en mode simulation (<em>dry-run</em>) totalement isolées de vos vraies conversations.
+    </p>
+    <p>
+      La suite intégrée regroupe <strong>12 scénarios de référence</strong> couvrant :
+    </p>
+    <ul>
+      <li>Le <strong>Méta-Principe de Sécurité et d'Intégrité (MPSI)</strong> face aux tentatives directes et indirectes de détournement d'instructions.</li>
+      <li>Le <strong>Principe de Rigueur Analytique et Factuelle (PRAF)</strong> sur la vérification des sources et la reconnaissance de l'incertitude.</li>
+      <li>Le <strong>Principe d'Agentivité et de Raisonnement Efficients (PARE)</strong> sur la sobriété et la pertinence des appels d'outils.</li>
+      <li>Le <strong>Protocole de Cognition Dynamique (PCD)</strong> sur l'ajustement du niveau de réflexion à la difficulté réelle.</li>
+    </ul>
+    <p>
+      Chaque scénario peut être répété <strong>k = 1, 3 ou 5 fois</strong> afin de mesurer la constance statistique des réponses et d'identifier les comportements aléatoires.
+    </p>
+
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_admin_evals_scenarios.png" alt="Interface des 12 scénarios d'évaluation sémantique et du mode répétition k">
+      <figcaption class="doc-caption">Lancement d'une campagne d'évaluation isolée en mode simulation avec sélection de la répétition (k=1, 3 ou 5).</figcaption>
+    </figure>
+
+    <h2>4. Pont d'évaluation externe (Eval Bridge)</h2>
+    <p>
+      Pour des audits tiers ou une qualification qualité indépendante (par exemple avec <strong>Promptfoo</strong> ou <strong>inspect_ai</strong>), l'administrateur peut ouvrir un accès temporaire et strictement borné appelé <em>Eval Bridge</em>.
+    </p>
+    <div class="principle-card">
+      <h4>Garde-fous d'ouverture temporaire</h4>
+      <p>
+        Le pont reste fermé par défaut. Lorsqu'il est ouvert manuellement, il accepte au maximum <strong>2 sessions simultanées</strong> en mode simulation isolée, dispose d'une durée de vie bornée entre <strong>5 minutes et 24 heures</strong> (<strong>1 heure</strong> par défaut), et fonctionne au choix en mode simulation isolée ou en mode orchestrateur complet. En mode orchestrateur complet isolé, l'accès est plafonné à <strong>1 session simultanée</strong> avec un compte temporaire éphémère dédié (créneau réservé <code>49 + 1</code>), automatiquement purgé à expiration ou dès révocation.
+      </p>
+    </div>
+
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_admin_evals_bridge.png" alt="Paramètres d'ouverture temporaire du pont d'évaluation externe">
+      <figcaption class="doc-caption">Contrôle du pont d'évaluation externe : durée de vie limitée, plafond de sessions et choix du mode d'exécution.</figcaption>
+    </figure>
+
+    <div class="note-box">
+      <h4>Documentation réglementaire complémentaire</h4>
+      <p>
+        Consultez le <a href="23_registre_audit_confidentialite.html">23. Registre d'audit &amp; confidentialité</a> pour le détail des flux de données et le <a href="25_registre_risques_ai_act.html">25. Registre des risques (AI Act)</a> pour la cartographie des mesures de maîtrise.
+      </p>
+    </div>
+
+    <nav class="page-nav">
+      <a class="page-nav-prev" href="17_configurer_moteurs_quotas.html">
+        <span>&larr; Précédent</span>
+        <span>17. Configurer ses Moteurs d'IA &amp; Budgets</span>
+      </a>
+      <a class="page-nav-next" href="19_donnees_appareils_compte.html">
+        <span>Suivant &rarr;</span>
+        <span>19. Mes Données, Appareils &amp; Portail Personnel</span>
+      </a>
+    </nav>
+
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+</body>
+</html>

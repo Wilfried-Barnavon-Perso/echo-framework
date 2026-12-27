@@ -4,16 +4,16 @@
 """
 title: ECHO Remote Desktop Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.49.4.1
+version: 6.69.6.1
 description: Composant système interne : ECHO Remote Desktop Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.49.4.1: Déclaration ECHO_TOOL_PACK='desktop', @echo_tool(on_demand=True) et allègement des docstrings @echo_tool (<= 180 car.).
 # 6.42.4.1: Exposition clipboard_enabled dans list_desktop_devices et documentation de la matrice à 6 modes (ajout remote_console).
 # 6.41.12.1: Exposition session_locked dans list_desktop_devices et toast warning + avertissement LLM dans observe_desktop si session verrouillée.
 # 6.41.0.1: Retrait encodeur_ui/active_encoder/audio_active de list_desktop_devices, ajout bound_to_this_chat/other et propagation chat_id.
-# 6.39.6.2: Ajout outil direct observe_desktop (i18n echo.tool.desktop.*), correctif user_id/chat_id/lang delegate_desktop_agent et 5 modes.
 
 import sys
 from typing import Any, Literal, Optional
@@ -195,7 +195,7 @@ class Tools:
             )
             if st_msg == "echo.tool.desktop.observing":
                 st_msg = f"🎬 Observation audiovisuelle du bureau distant ({dev_label})..."
-            await events.status(st_msg, done=False)
+            await events.running(st_msg)
 
         res = await observe_desktop_clip(
             user_id=uid,
@@ -209,18 +209,10 @@ class Tools:
             chat_id=chat_id,
             lang=lang,
         )
-        if __event_emitter__:
+        if __event_emitter__ and not res.get("ok"):
             events = EchoEvents(__event_emitter__, None, user_id=uid, chat_id=chat_id)
-            key = (
-                "echo.tool.desktop.observed"
-                if res.get("ok")
-                else "echo.tool.desktop.observe_failed"
-            )
-            fallback_done = (
-                f"🎬 Observation terminée ({dev_label})."
-                if res.get("ok")
-                else f"⚠️ Échec de l'observation ({dev_label})."
-            )
+            key = "echo.tool.desktop.observe_failed"
+            fallback_done = f"⚠️ Échec de l'observation ({dev_label})."
             done_msg = (
                 echo_i18n.t(key, lang, device_name=dev_label)
                 if echo_i18n is not None
@@ -228,7 +220,7 @@ class Tools:
             )
             if done_msg == key:
                 done_msg = fallback_done
-            await events.status(done_msg, done=True)
+            await events.error(done_msg)
 
         if not res.get("ok"):
             return wrap_tool_output(
@@ -313,8 +305,6 @@ class Tools:
         )
         if opened_msg == "echo.tool.desktop.opened_ui":
             opened_msg = f"🖥️ Onglet Bureau distant ouvert ({dev_label})."
-        if __event_emitter__:
-            await events.status(opened_msg, done=True)
 
         return wrap_tool_output(
             text=f"✅ {opened_msg}",
@@ -372,7 +362,7 @@ class Tools:
             )
             if conn_msg == "echo.tool.desktop.connecting":
                 conn_msg = f"🖥️ Connexion au bureau distant ({dev_hint})..."
-            await events.status(conn_msg, done=False)
+            await events.running(conn_msg)
 
         dispatcher = DesktopToolDispatcher(
             sid=sid,

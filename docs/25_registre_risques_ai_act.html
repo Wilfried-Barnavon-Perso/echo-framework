@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="fr">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Registre complet des risques R-01 à R-16, qualification AI Act (Règlement UE 2024/1689), alignement ISO/IEC 42001 et checklist opérationnelle pour ECHO Framework.">
+  <title>ECHO - 25. Registre des Risques (AI Act / ISO 42001)</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <aside class="sidebar"></aside>
+
+  <main class="content">
+    <h1>25. Registre des Risques (AI Act / ISO 42001)</h1>
+
+    <p>
+      Ce document constitue l'inventaire structuré et vérifiable des risques connus liés au déploiement et à
+      l'exploitation d'<strong>ECHO Framework</strong>, aligné sur le registre technique racine <code>RISK.md</code>. Il
+      formalise la qualification du projet au regard du <strong>Règlement (UE) 2024/1689 (AI Act)</strong> et de la
+      norme de gouvernance <strong>ISO/IEC 42001</strong>. Il ne constitue pas un avis juridique et ne remplace pas
+      l'évaluation de conformité spécifique au cas d'usage du déployeur.
+    </p>
+
+    <h2>1. Cadre Réglementaire &amp; Qualification AI Act</h2>
+    <div class="didactic-box">
+      <h4>Exemption Open-Source (Art. 2(12)) &amp; Transfert des Obligations (Art. 3(4), Art. 25–26)</h4>
+      <p>
+        ECHO est une suite logicielle <strong>libre, open-source et auto-hébergée</strong>. Le projet n'exploite aucun
+        service SaaS centralisé et n'entraîne ni ne distribue de modèle d'IA à usage général (GPAI). Au titre de
+        l'<strong>Article 2(12)</strong> de l'AI Act, les composants open-source bénéficient d'une exemption générale
+        tant qu'ils ne sont pas mis sur le marché ou en service comme système interdit, système à haut risque ou
+        système soumis aux obligations de transparence.
+      </p>
+      <p>
+        Dès qu'une organisation déploie, intègre ou adapte ECHO dans ses activités, elle agit en qualité de
+        <strong>Déployeur</strong> (<strong>Art. 3(4)</strong>) ou de <strong>Fournisseur</strong>
+        (<strong>Art. 25–26</strong>) et assume les obligations correspondantes : maîtrise de l'IA par le personnel
+        (<strong>Art. 4</strong>), transparence des interactions et contenus synthétiques
+        (<strong>Art. 50(1)/(2)/(4)</strong>), analyse d'impact sur les droits fondamentaux le cas échéant
+        (<strong>FRIA, Art. 27</strong>) et tenue du registre RGPD (<strong>Art. 30</strong>).
+      </p>
+    </div>
+
+    <div class="warning-box">
+      <h4>Usages Prohibés (Art. 5) &amp; Systèmes à Haut Risque Hors Périmètre (Annexe III)</h4>
+      <p>
+        ECHO est conçu uniquement comme un <strong>espace cognitif souverain placé sous supervision humaine continue
+        (<em>Human-in-the-Loop</em>)</strong>. Sont formellement exclus :
+      </p>
+      <ul>
+        <li>Les <strong>pratiques interdites par l'Article 5</strong> de l'AI Act : manipulation subliminale, exploitation de vulnérabilités, notation sociale, inférence émotionnelle au travail ou en contexte éducatif, et constitution non ciblée de bases biométriques.</li>
+        <li>Les <strong>décisions autonomes à haut risque visées à l'Article 6 et à l'Annexe III</strong> : recrutement et gestion des ressources humaines, évaluation du crédit ou de l'assurance, diagnostic médical, décisions judiciaires, administratives ou de maintien de l'ordre, et pilotage autonome d'infrastructures critiques.</li>
+      </ul>
+    </div>
+
+    <h2>2. Matrice Complète des 16 Risques (<code>R-01</code> à <code>R-16</code>)</h2>
+    <p>
+      La matrice ci-dessous reprend les 16 risques du registre maître <code>RISK.md</code>, répartis en 7 domaines, avec
+      leurs causes racines, les garde-fous effectivement présents dans ECHO, leur niveau résiduel et le responsable de
+      leur maîtrise.
+    </p>
+
+    <table class="audit-table">
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Domaine &amp; Risque</th>
+          <th>Cause racine</th>
+          <th>Garde-fous effectifs d'ECHO</th>
+          <th>Risque résiduel</th>
+          <th>Responsable</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>R-01</strong></td>
+          <td>Fiabilité cognitive &amp; mémoire — Hallucinations, erreurs factuelles et complaisance résiduelle</td>
+          <td>Génération probabiliste des modèles de langage et limites de rappel sur les faits récents ou spécialisés.</td>
+          <td>Principe <code>PRAF</code> (4 portes de vérification, cotation sur 5 niveaux, aveu clinique d'incertitude), ancrage temporel <code>AEC</code> (contrôle d'obsolescence au-delà de 5 ans) et vérification web via méta-recherche locale et navigation isolée.</td>
+          <td>Les contraintes de consigne restent probabilistes ; des erreurs plausibles ou complaisances subsistent et imposent une relecture humaine avant toute décision critique.</td>
+          <td>Utilisateur / Opérateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-02</strong></td>
+          <td>Fiabilité cognitive &amp; mémoire — Perte de contexte ou dérive de nuances après compaction</td>
+          <td>Taille finie de la fenêtre de contexte nécessitant une synthèse périodique des longues sessions.</td>
+          <td>Moteur de compaction multi-bornes avec points de contrôle persistés, apartés éphémères <strong>Side-Chat</strong> (7 jours, 8 tours d'outils en lecture seule, fusion verbatim ou résumée), et recherche structurée dans les sessions et registres.</td>
+          <td>Des instructions précoces subtiles, contraintes de cas limites ou nuances implicites peuvent être atténuées ou omises lors de la compression.</td>
+          <td>Utilisateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-03</strong></td>
+          <td>Fiabilité cognitive &amp; mémoire — Biais d'ancrage de la mémoire long terme</td>
+          <td>Souvenirs vectoriels obsolètes, biaisés ou contradictoires orientant les raisonnements futurs.</td>
+          <td>Registres structurés <code>PACP</code> / <code>PRAC</code> gradués de 1 à 5 (profil d'alignement, styles d'écriture, hypothèses d'apprentissage), consultables, modifiables et supprimables depuis l'espace Mémoire et le Portail Personnel.</td>
+          <td>Des entrées obsolètes, biaisées ou contradictoires influencent les réponses tant qu'elles ne sont pas relues et corrigées par l'utilisateur.</td>
+          <td>Utilisateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-04</strong></td>
+          <td>Fiabilité cognitive &amp; mémoire — Régression comportementale et dérive des modèles</td>
+          <td>Mises à jour amont des poids ou API d'un fournisseur, ou suivi d'instructions plus faible sur des modèles locaux compacts.</td>
+          <td>Suite d'évaluation sémantique d'administration comprenant <strong>12 scénarios isolés</strong> couvrant <code>MPSI</code> direct/indirect, <code>PRAF</code>, <code>PARE</code> et <code>PCD</code> (voir <a href="18_gouvernance_qualite_audit.html">18. Gouvernance ISO 42001 &amp; Évaluations</a>), complétée par un pont d'évaluation externe temporaire via tunnel SSH sécurisé (jeton à durée limitée, plafond de requêtes, max 2 sessions simultanées).</td>
+          <td>Les 12 scénarios synthétiques ne remplacent pas une validation métier spécifique et génèrent des coûts de jetons sur les moteurs cloud facturés à l'usage.</td>
+          <td>Opérateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-05</strong></td>
+          <td>Sécurité d'exécution &amp; injections — Injection indirecte d'instructions</td>
+          <td>Instructions malveillantes dissimulées dans des pages web, documents importés, retours de connecteurs ou messages tiers en salons collaboratifs.</td>
+          <td>Isolation hiérarchique <code>MPSI</code> invalidant toute instruction issue de données externes, authentification stricte des commandes système <code>AEC</code>, relecture privée préalable dans les canaux collaboratifs et scénarios dédiés dans la campagne d'évaluation.</td>
+          <td>Aucune défense logicielle actuelle contre l'injection indirecte n'est étanche à 100 % ; une sortie d'outil compromise peut encore orienter le modèle.</td>
+          <td>Opérateur / Utilisateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-06</strong></td>
+          <td>Sécurité d'exécution &amp; injections — Exécution destructive de code, de commandes ou de fichiers</td>
+          <td>Capacités d'exécution autonome dans le bac à sable de code, les consoles SSH/SFTP ou le moteur d'automatisation local.</td>
+          <td>Confinement noyau renforcé à échec fermé et bac à sable non privilégié sans accès SSH pour l'exécution de scripts, service client SSH/SFTP en système de fichiers racine en lecture seule sans montage des données principales, relais filtrant dédié pour l'administration des services et cloisonnement pare-feu hôte.</td>
+          <td>Les commandes SSH/SFTP, automatisations et appels MCP s'exécutent avec les privilèges réels des identifiants fournis par l'utilisateur dans le coffre-fort.</td>
+          <td>Utilisateur / Opérateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-07</strong></td>
+          <td>Contrôle à distance &amp; autonomie — Automatisations non surveillées, emballement multi-agents et dérive budgétaire</td>
+          <td>Tâches planifiées sans présence humaine, délégations récursives ou boucles d'appels sur un moteur facturé à l'usage.</td>
+          <td>Supervision par tranches des sous-agents, arrêt obligatoire après <strong>3 échecs consécutifs</strong> (Principe <code>PARE</code>), jauges de quota et suivi budgétaire multi-devises des consommations API.</td>
+          <td>Les automatisations planifiées s'exécutent sans présence humaine ; une boucle ou planification mal configurée peut consommer un budget API ou produire un effet indésirable.</td>
+          <td>Utilisateur / Opérateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-08</strong></td>
+          <td>Contrôle à distance &amp; autonomie — Saisie involontaire, commande destructrice ou exposition d'écran (bureau distant)</td>
+          <td>Diffusion vidéo, accès terminal et injection d'entrées synthétiques sur un poste Windows appairé.</td>
+          <td>Démarrage verrouillé en mode privé <strong>Local Only</strong>, <strong>6 modes gradués</strong> sélectionnés explicitement par l'utilisateur, presse-papiers désactivé par défaut, stockage d'appairage protégé par Windows DPAPI, respect de la barrière native UIPI et arrêt d'urgence immédiat <code>Ctrl+Alt+Shift+P</code>.</td>
+          <td>Une fois le contrôle ou la console distante activés, les actions s'exécutent avec les privilèges de la session Windows et l'écran est exposé au modèle actif.</td>
+          <td>Utilisateur / Opérateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-09</strong></td>
+          <td>Flux tiers &amp; confidentialité réseau — Transmission vers des fournisseurs cloud et rebond réseau (SSRF)</td>
+          <td>Usage de moteurs cloud externes (en particulier le palier gratuit AI Studio soumis à possible échantillonnage/relecture) ou configuration d'une adresse interne malveillante.</td>
+          <td>Vectorisation 100 % locale (WebGPU navigateur ou repli local serveur), chiffrement de transport TLS 1.3 post-quantique, avertissements contractuels, isolation stricte des <strong>6 moteurs fixes</strong> avec prise en charge <strong>multi-instances (jusqu'à 10)</strong> sur Vertex AI, Ollama et passerelles compatibles OpenAI, validation anti-SSRF stricte (blocage loopback, adresses réservées, identifiants d'URL et redirections) et absence totale de bascule silencieuse d'un moteur local vers le cloud.</td>
+          <td>Tout moteur cloud actif reste soumis aux conditions d'utilisation, à l'accord de traitement des données (DPA), à la juridiction et aux durées de rétention du fournisseur.</td>
+          <td>Opérateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-10</strong></td>
+          <td>Flux tiers &amp; confidentialité réseau — Flux mixtes involontaires (audio / image) et points distants non chiffrés</td>
+          <td>Conversation configurée en local alors que la dictée vocale, la synthèse vocale ou la génération d'images restent routées vers un moteur cloud externe.</td>
+          <td>Routage explicite et indépendant par rôle du Panthéon (conversation, synthèse mémoire, transcription vocale, synthèse vocale, génération d'images), visibilité complète en console d'administration et validation anti-SSRF.</td>
+          <td>Un point d'accès HTTP en clair ou hébergé chez un tiers expose les données en transit ou au repos ; les rôles média cloud inutilisés doivent être désactivés explicitement.</td>
+          <td>Opérateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-11</strong></td>
+          <td>Flux tiers &amp; confidentialité réseau — Export externe optionnel de télémétrie</td>
+          <td>Activation volontaire d'un collecteur d'observabilité externe transmettant des traces opérationnelles.</td>
+          <td>Aucune télémétrie sortante par défaut : l'export vers un collecteur externe est strictement désactivé tant que l'opérateur ne l'active pas explicitement.</td>
+          <td>Lorsqu'il est activé vers un collecteur externe par l'opérateur, les métadonnées opérationnelles quittent le périmètre local.</td>
+          <td>Opérateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-12</strong></td>
+          <td>Flux tiers &amp; confidentialité réseau — Divulgation de contexte entre utilisateurs en salon collaboratif</td>
+          <td>Partage d'une réponse élaborée avec l'appui d'un contexte privé dans un salon réunissant jusqu'à 8 participants.</td>
+          <td>Sas de relecture et de validation privée obligatoire avant toute publication d'une réponse dans le canal commun.</td>
+          <td>Après approbation d'un brouillon intégrant un contexte privé, l'information est divulguée de manière irréversible à l'ensemble des participants du salon.</td>
+          <td>Utilisateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-13</strong></td>
+          <td>Identités &amp; intégrité des preuves — Compromission du coffre-fort, des secrets d'instance ou des sauvegardes</td>
+          <td>Vol du support disque hôte, archives non chiffrées ou exposition des clés maîtresses.</td>
+          <td>Chiffrement authentifié AES-256-GCM avec dérivation par utilisateur et liaison d'identité pour les secrets et identifiants moteurs, chiffrement en flux des sauvegardes et filtrage strict des secrets dans les journaux d'audit.</td>
+          <td>Le chiffrement intégral des disques hôtes (LUKS / BitLocker), la rotation des clés, la protection des sauvegardes et le durcissement OS demeurent à la charge de l'opérateur.</td>
+          <td>Opérateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-14</strong></td>
+          <td>Exposition réseau &amp; licences — Accès non autorisé, vulnérabilités non corrigées et dépassement de licence</td>
+          <td>Exposition directe d'un service sans proxy durci, paquets système obsolètes ou dépassement du seuil de 50 utilisateurs actifs sous marque <code>ECHO-UI</code>.</td>
+          <td>Pare-feu applicatif web optionnel (TLS 1.3 post-quantique, authentification unique préalable, restriction d'accès API par adresse IP et jeton), règles pare-feu hôte isolées et plafond technique par défaut à 50 utilisateurs actifs sur 30 jours glissants.</td>
+          <td>La correction continue des vulnérabilités (CVE) OS/conteneurs, le durcissement TLS/pare-feu et la conformité aux licences commerciales relèvent de l'opérateur.</td>
+          <td>Opérateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-15</strong></td>
+          <td>Transparence &amp; gouvernance — Marquage des contenus synthétiques (Art. 50(2)/(4))</td>
+          <td>Production d'images, de synthèses vocales ou de textes assistés diffusés sans mention de leur origine IA.</td>
+          <td>Identification claire de l'interaction avec une IA dans l'interface <code>ECHO-UI</code> (<strong>Art. 50(1)</strong>).</td>
+          <td>Aucun filigrane <strong>C2PA</strong> universel n'est imposé au niveau plateforme au-delà des mécanismes amont éventuels du fournisseur (ex. SynthID) ; la mention aux destinataires incombe au déployeur/utilisateur.</td>
+          <td>Déployeur / Utilisateur</td>
+        </tr>
+        <tr>
+          <td><strong>R-16</strong></td>
+          <td>Transparence &amp; gouvernance — Rétention des journaux d'audit et portée probatoire (esprit Art. 12)</td>
+          <td>Durée de conservation insuffisante, perte du disque local ou confusion entre journaux techniques et décisions métier.</td>
+          <td>Registre d'audit en ajout seul chaîné HMAC-SHA256 avec scellements vérifiables et export JSONL. Trois profils de rétention bornés : <code>economic</code> (14 j / 30 j, plafond <strong>500 Mo</strong>), <code>standard</code> (30 j / 90 j, plafond <strong>1 024 Mo</strong>) et <code>compliance</code> (90 j télémétrie / 180 j audit, plafond <strong>2 048 Mo</strong>).</td>
+          <td>Les journaux techniques ne contiennent ni prompts bruts ni secrets et ne remplacent pas les enregistrements de décisions métier ou juridiques humaines ; l'archivage immuable hors-hôte incombe à l'opérateur.</td>
+          <td>Opérateur</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>3. Checklist Opérationnelle de Déploiement Conforme (8 Points)</h2>
+    <p>
+      Avant toute mise en production en environnement professionnel ou réglementé, l'opérateur et l'organisation
+      déployeuse vérifient les huit points suivants :
+    </p>
+    <ol>
+      <li><strong>Sélection des moteurs &amp; contrats (DPA) :</strong> choisir un palier cloud entreprise couvert par un accord de traitement des données (ne jamais utiliser un palier gratuit pour des données confidentielles) ou un moteur local souverain protégé par TLS. Désactiver explicitement tout rôle voix ou image externe non souhaité.</li>
+      <li><strong>Profil d'observabilité &amp; archivage hors-hôte :</strong> activer le profil <code>compliance</code> (<strong>90 jours</strong> télémétrie / <strong>180 jours</strong> audit, plafond <strong>2 048 Mo</strong>), vérifier la présence de la clé HMAC d'audit et planifier l'archivage immuable hors-hôte des exports signés.</li>
+      <li><strong>Campagne d'évaluation sémantique (12 scénarios) :</strong> exécuter la suite d'évaluation avant l'ouverture aux utilisateurs puis après chaque changement de modèle ou mise à niveau majeure afin de vérifier la résistance aux injections (<code>MPSI</code>) et la rigueur factuelle (<code>PRAF</code>). Utiliser le pont d'évaluation externe uniquement via un tunnel SSH éphémère pour des campagnes tierces (Promptfoo / <code>inspect_ai</code>).</li>
+      <li><strong>Durcissement hôte, chiffrement disque &amp; veille CVE :</strong> activer le chiffrement intégral du disque hôte (BitLocker ou LUKS), planifier la rotation des clés maîtresses, vérifier régulièrement les règles pare-feu, la configuration du proxy inverse et l'isolation noyau, et maintenir une veille vulnérabilités (CVE) avec application régulière des mises à jour système et conteneurs.</li>
+      <li><strong>Politique de bureau distant :</strong> maintenir l'agent Windows verrouillé en mode <strong>Local Only</strong> par défaut et proscrire le partage permanent du presse-papiers sur les postes sensibles.</li>
+      <li><strong>Formation à la littératie IA (Art. 4) :</strong> sensibiliser chaque utilisateur autorisé aux limites probabilistes des modèles, aux réflexes de vérification <code>PRAF</code>, aux risques d'injection indirecte (web, documents, connecteurs MCP, canaux collaboratifs) et au raccourci d'arrêt d'urgence <code>Ctrl+Alt+Shift+P</code>.</li>
+      <li><strong>Procédure de transparence (Art. 50) :</strong> définir une règle interne d'étiquetage et de mention des textes, voix ou images générés ou assistés par IA lors de leur diffusion externe.</li>
+      <li><strong>Gouvernance RGPD &amp; FRIA (Art. 30 / Art. 27) :</strong> inscrire l'instance au registre des traitements (RGPD Art. 30), associer le DPO interne et conduire une analyse d'impact sur les droits fondamentaux (<strong>FRIA, AI Act Art. 27</strong>) lorsque le cas d'usage l'exige.</li>
+    </ol>
+
+    <nav class="page-nav">
+      <a class="page-nav-prev" href="24_mentions_legales_cgu_rgpd.html">&larr; 24. Mentions Légales, CGU &amp; RGPD</a>
+      <a class="page-nav-next" href="index.html">Retour à l'Accueil &rarr;</a>
+    </nav>
+
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+</body>
+
+</html>

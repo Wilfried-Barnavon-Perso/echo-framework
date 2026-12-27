@@ -4,9 +4,12 @@
 """
 title: Tests anti-régression Gouvernance Panthéon Unifiée v2
 author: Wilfried BARNAVON
-version: 6.61.3.3
+version: 6.69.7.1
 description: Suite unitaire isolée couvrant forced vs per_user strict, _admin, scheduler partagé, double écriture usage_ledger, context_window, discover_models, migration v1->v2 et cascades.
 """
+# Règle : Conserver uniquement les 5 dernières versions dans l'historique.
+# Historique des versions :
+# 6.69.7.1: Migration mocks EchoGeminiClient vers EchoEngineRouter.
 
 from __future__ import annotations
 
@@ -911,7 +914,7 @@ class TestLot2MaxOutputRouterAndAutoContinueGuard(unittest.IsolatedAsyncioTestCa
                     mock.patch.object(orch_mod, "load_admin_models_config", return_value=admin_cfg),
                     mock.patch.object(orch_mod, "is_admin_pantheon_explicit", return_value=True),
                     mock.patch.object(orch_mod.EchoEngineRouter, "has_active_credentials", return_value=True),
-                    mock.patch.object(orch_mod.EchoGeminiClient, "stream", new=_fake_stream),
+                    mock.patch.object(orch_mod.EchoEngineRouter, "stream", new=_fake_stream),
                     mock.patch.object(orch_mod.EchoCompactionEngine, "load_active_branch_messages", new=mock.AsyncMock(return_value=None)),
                 ):
                     chunks = [

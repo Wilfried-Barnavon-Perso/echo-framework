@@ -181,6 +181,7 @@ class TestEngineAuthEncapsulation(unittest.IsolatedAsyncioTestCase):
         spec = EngineSpec(
             engine_id="dummy-auth-engine",
             label="Dummy",
+            short_name="Dummy",
             roles=frozenset({ROLE_CHAT}),
             models={},
             default_role_models={},
@@ -495,6 +496,7 @@ def _make_chat_only_spec(engine_id: str = "chat-only") -> EngineSpec:
     return EngineSpec(
         engine_id=engine_id,
         label="Chat Only",
+        short_name="ChatOnly",
         roles=frozenset({ROLE_CHAT}),
         models={
             "chat-fast": ModelSpec(id="chat-fast", label="Chat Fast", roles=frozenset({ROLE_CHAT})),
@@ -507,6 +509,7 @@ def _make_chat_and_distill_spec(engine_id: str = "chat-distill") -> EngineSpec:
     return EngineSpec(
         engine_id=engine_id,
         label="Chat & Distill",
+        short_name="ChatDistill",
         roles=frozenset({ROLE_CHAT, ROLE_DISTILL}),
         models={
             "chat-fast": ModelSpec(id="chat-fast", label="Chat Fast", roles=frozenset({ROLE_CHAT})),
@@ -524,6 +527,7 @@ def _make_full_spec(engine_id: str = "full-eng") -> EngineSpec:
     return EngineSpec(
         engine_id=engine_id,
         label="Full Engine",
+        short_name="FullEng",
         roles=frozenset({ROLE_CHAT, ROLE_DISTILL, ROLE_IMAGE_GEN, ROLE_STT, ROLE_TTS}),
         models={
             "chat-fast": ModelSpec(id="chat-fast", label="Chat Fast", roles=frozenset({ROLE_CHAT})),

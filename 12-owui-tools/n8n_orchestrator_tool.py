@@ -3,16 +3,16 @@
 """
 title: ECHO N8N Orchestrator
 author: ECHO
-version: 6.57.1.1
+version: 6.69.6.1
 description: Outil agentique de cycle de vie et d'exécution N8N (Phase 2 & 3). Refactorisation institutionnelle et N8N Grapher.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
 # 6.49.4.1: Déclaration ECHO_TOOL_PACK='n8n' et activation à la demande @echo_tool(on_demand=True).
 # 6.43.14.1: Bascule des appels internes echo-n8n-worker sur get_internal_http_client() (appels externes api.n8n.io inchangés).
 # 6.37.0.1: Internationalisation echo_i18n des statuts delegate_to_n8n_grapher.
-# 6.31.0.1: Généralisation wrap_tool_output (-> dict) sur les 5 outils N8N.
 
 import sys
 import asyncio
@@ -934,7 +934,7 @@ class Tools:
             user_id=None if user_id == "system" else user_id,
             meta_vars=(__metadata__ or {}).get("variables"),
         )
-        await events.status(
+        await events.running(
             echo_i18n.t("echo.tool.n8n.designing_graph", lang)
         )
 
@@ -973,21 +973,12 @@ class Tools:
                 else "success"
             )
             if r_st == "error":
-                await events.status(
+                await events.error(
                     echo_i18n.t("echo.tool.n8n.generation_failed", lang),
-                    done=True,
                 )
                 return result
             if r_st == "checkpoint":
-                await events.status(
-                    echo_i18n.t("echo.tool.n8n.checkpoint", lang),
-                    done=True,
-                )
                 return result
-            await events.status(
-                echo_i18n.t("echo.tool.n8n.completed", lang),
-                done=True,
-            )
             if isinstance(result, dict) and "text" in result:
                 result["text"] = f"Rapport N8N Grapher :\n{result['text']}"
                 return result

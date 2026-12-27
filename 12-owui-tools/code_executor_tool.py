@@ -3,16 +3,16 @@
 """
 title: ECHO Code Executor
 author: Wilfried BARNAVON
-version: 6.61.1.1
-description: Composant système interne : ECHO Code Executor (Python, Node.js, Bash & Terminaux Local/SSH/Windows).
+version: 6.69.6.1
+description: Composant système interne : ECHO Code Executor (Python, Node.js/TypeScript, Go, Bash & Terminaux Local/SSH/Windows).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
+# 6.69.3.1: Enrichissement de la docstring manage_sandbox (Python/JS/TS/Go/Bash, apps web/GUI via echo_monitor, renvoi tool_advisor('code_and_files')).
+# 6.69.1.1: Extension de la garde pré-vol _inspect_sandbox_script au module Go echo/echomonitor (ExposeApp).
+# 6.68.33.1: Extension de manage_sandbox aux scripts TypeScript (.ts) et Go (.go) (docstrings et icônes runtime).
 # 6.61.1.1: Propagation de error_code du worker (dependency_install_failed, dependency_unsupported_for_shell) dans le status.
-# 6.52.9.1: Propagation de group_id depuis ECHO_SUBAGENT_CONTEXT vers _resolve_sandbox_file_path et les transferts SFTP Codex.
-# 6.50.2.1: Passage de manage_sandbox à la demande (@echo_tool(on_demand=True)) pour alignement sur le pack codex.
-# 6.49.4.1: Consolidation Sandbox dans manage_sandbox, pack 'code_exec' à la demande (manage_terminal, manage_sftp) et allègement docstrings.
-# 6.44.4.1: Correction du message de retour manage_terminal(action='open') selon l'état réel agent_locked (verrouillée vs déverrouillée).
 
 # ECHO CONFIG NAME : ECHO Code Sandbox
 
@@ -219,9 +219,15 @@ def _inspect_sandbox_script(uid: str, cid: str, file_path: str) -> tuple[bool, b
             return (False, False)
         with open(target_path, "r", encoding="utf-8", errors="replace") as f:
             content = f.read()
-        stripped = re.sub(r"(?m)(?:#|//).*$", "", content)
-        calls_daemon = ("expose_app(" in stripped)
-        return ("echo_monitor" in stripped, calls_daemon)
+        stripped = re.sub(r"/\*.*?\*/", "", content, flags=re.S)
+        stripped = re.sub(r"(?m)(?:#|//).*$", "", stripped)
+        calls_daemon = ("expose_app(" in stripped) or ("ExposeApp(" in stripped)
+        uses_monitor = (
+            ("echo_monitor" in stripped)
+            or ("echo/echomonitor" in stripped)
+            or ("echomonitor." in stripped)
+        )
+        return (uses_monitor, calls_daemon)
     except Exception:
         return (False, False)
 
@@ -248,7 +254,7 @@ class Tools:
         __event_call__: Any = None,
         __metadata__: Optional[dict] = None,
     ) -> dict:
-        """Exécute un script isolé (`run`) ou contrôle/écoute/interrompt (`status`, `listen`, `kill`) un processus Sandbox."""
+        """Exécute un script isolé (Python/JS/TS/Go/Bash, apps web/GUI via echo_monitor) ou pilote (status/listen/kill) un processus Sandbox ; consulter tool_advisor('code_and_files')."""
         if action == "run":
             if not file_path or not str(file_path).strip():
                 return wrap_tool_output(
@@ -478,7 +484,7 @@ class Tools:
         __event_call__: Any = None,
         __metadata__: Optional[dict] = None,
     ) -> dict:
-        """Exécute un script Python (.py), Node.js (.js) ou Bash (.sh) isolé dans le workspace `sandbox` du Codex en mode synchrone (`background=False`) ou serveur détaché (`background=True`)."""
+        """Exécute un script Python (.py), Node.js (.js), TypeScript (.ts), Go (.go) ou Bash (.sh) isolé dans le workspace `sandbox` du Codex en mode synchrone (`background=False`) ou serveur détaché (`background=True`)."""
         dependencies = dependencies or []
         uid, cid, sub_sid = _resolve_sandbox_identity(__user__, __metadata__)
         group_id = str((ECHO_SUBAGENT_CONTEXT.get() or {}).get("group_id") or "")
@@ -496,15 +502,6 @@ class Tools:
 
         if timeout_sec > ECHO_MAX_CODE_EXECUTION_TIMEOUT:
             err_msg = f"timeout_sec ({timeout_sec}s) dépasse la limite autorisée ({ECHO_MAX_CODE_EXECUTION_TIMEOUT}s)."
-            await events.status(
-                echo_i18n.t(
-                    "echo.tool.code_executor.timeout_exceeded_status",
-                    ui_lang,
-                    timeout=timeout_sec,
-                    limit=ECHO_MAX_CODE_EXECUTION_TIMEOUT,
-                ),
-                done=True,
-            )
             return wrap_tool_output(
                 text=f"❌ {err_msg}",
                 status={"status": "error", "error_code": "timeout_exceeded"},
@@ -519,7 +516,7 @@ class Tools:
         if not background and calls_daemon:
             return wrap_tool_output(
                 text=(
-                    f"❌ Blocage prévenu : le script '{file_path}' invoque echo_monitor.expose_app() "
+                    f"❌ Blocage prévenu : le script '{file_path}' invoque echo_monitor.expose_app() / echomonitor.ExposeApp() "
                     "(serveur persistant). L'exécution synchrone (background=False) est interdite "
                     "pour un serveur afin de ne pas bloquer la session. "
                     f"Rappeler manage_sandbox(action='run', file_path='{file_path}', background=True)."
@@ -531,9 +528,16 @@ class Tools:
         run_id = f"run_{uuid.uuid4().hex[:8]}"
         wm = get_window_manager()
         wm.set_sandbox_run_owner(uid, cid, run_id, sub_sid)
-        ext = file_path.split(".")[-1]
-        runtime_icon = "🐍" if ext == "py" else "📦" if ext == "js" else "🐚" if ext == "sh" else "⚙️"
-        await events.status(
+        ext = file_path.rsplit(".", 1)[-1].lower() if "." in file_path else ""
+        runtime_icon = (
+            "🐍" if ext == "py"
+            else "📦" if ext == "js"
+            else "📘" if ext == "ts"
+            else "🐹" if ext == "go"
+            else "🐚" if ext == "sh"
+            else "⚙️"
+        )
+        await events.running(
             echo_i18n.t(
                 "echo.tool.code_executor.executing_background",
                 ui_lang,
@@ -599,13 +603,12 @@ class Tools:
             if response.status_code != 200:
                 wm.pop_sandbox_run_owner(uid, cid, run_id)
                 err_msg = f"Erreur Worker (HTTP {response.status_code})"
-                await events.status(
+                await events.error(
                     echo_i18n.t(
                         "echo.tool.code_executor.worker_http_error",
                         ui_lang,
                         status_code=response.status_code,
-                    ),
-                    done=True,
+                    )
                 )
                 return wrap_tool_output(
                     text=f"❌ {err_msg}",
@@ -687,13 +690,6 @@ class Tools:
                     wm.clear_sandbox_stream_offsets(uid, cid, run_id)
 
                     if job_state == "completed" and rc_val in (0, None):
-                        await events.status(
-                            echo_i18n.t(
-                                "echo.tool.code_executor.execution_done",
-                                ui_lang,
-                            ),
-                            done=True,
-                        )
                         return wrap_tool_output(
                             text=stdout_chunk or init_out,
                             status={
@@ -706,13 +702,12 @@ class Tools:
                             },
                         )
 
-                    await events.status(
+                    await events.error(
                         echo_i18n.t(
                             "echo.tool.code_executor.startup_failed",
                             ui_lang,
                             run_id=run_id,
-                        ),
-                        done=True,
+                        )
                     )
                     err_parts = [
                         f"❌ Échec du processus Sandbox au démarrage (`run_id`: `{run_id}`, "
@@ -736,14 +731,6 @@ class Tools:
                 ready_wids = [str(w) for w in (wdata.get("ready_windows") or []) if w]
                 wids_list = frame_wids or ready_wids
                 ui_ready = bool(wdata.get("ui_ready", worker_res.get("ui_ready", False)))
-                await events.status(
-                    echo_i18n.t(
-                        "echo.tool.code_executor.background_active",
-                        ui_lang,
-                        run_id=run_id,
-                    ),
-                    done=True,
-                )
                 msg = (
                     f"Processus Sandbox démarré en arrière-plan (`run_id`: `{run_id}`, `pid`: `{worker_res.get('pid')}`).\n"
                     f"Utiliser `manage_sandbox(action='listen'|'status'|'kill', run_id='{run_id}')` pour superviser."
@@ -816,10 +803,6 @@ class Tools:
             if worker_res.get("error_code"):
                 echo_status["error_code"] = worker_res["error_code"]
 
-            await events.status(
-                echo_i18n.t("echo.tool.code_executor.execution_done", ui_lang),
-                done=True,
-            )
             return wrap_tool_output(text=text_out, status=echo_status)
         except Exception as e:
             wm.pop_sandbox_run_owner(uid, cid, run_id)
@@ -1004,7 +987,7 @@ class Tools:
                 else:
                     opened_auto = True
                     msg_id = str((__metadata__ or {}).get("message_id") or "").strip() or None
-                    await events.status(
+                    await events.running(
                         echo_i18n.t(
                             "echo.tool.code_executor.terminal_auto_opening",
                             ui_lang,
@@ -1022,13 +1005,12 @@ class Tools:
                     )
                     if open_res.get("status") != "success":
                         err_msg = open_res.get("error") or "Erreur ouverture terminal."
-                        await events.status(
+                        await events.error(
                             open_res.get("error")
                             or echo_i18n.t(
                                 "echo.tool.code_executor.terminal_open_error",
                                 ui_lang,
-                            ),
-                            done=True,
+                            )
                         )
                         open_err: dict[str, Any] = {"status": "error", "error": err_msg}
                         if open_res.get("error_code"):
@@ -1049,13 +1031,6 @@ class Tools:
                     if opened_auto
                     else lock_msg
                 )
-                await events.status(
-                    echo_i18n.t(
-                        "echo.tool.code_executor.terminal_readonly_locked",
-                        ui_lang,
-                    ),
-                    done=True,
-                )
                 return wrap_tool_output(
                     text=out_msg,
                     status={
@@ -1071,7 +1046,7 @@ class Tools:
                     },
                 )
 
-            await events.status(
+            await events.running(
                 echo_i18n.t(
                     "echo.tool.code_executor.terminal_executing",
                     ui_lang,
@@ -1082,13 +1057,6 @@ class Tools:
             exec_res = await worker_exec_in_terminal(uid, cid, sess["id"], clean_cmd, timeout_sec=timeout_sec)
             if exec_res.get("error_code") == "terminal_locked":
                 lock_msg = format_terminal_locked_message(sess.get("name") or sess["id"], sess["id"])
-                await events.status(
-                    echo_i18n.t(
-                        "echo.tool.code_executor.terminal_readonly_locked",
-                        ui_lang,
-                    ),
-                    done=True,
-                )
                 return wrap_tool_output(
                     text=lock_msg,
                     status={
@@ -1116,14 +1084,13 @@ class Tools:
                     if (out_text and err_text)
                     else (out_text or err_text or f"❌ Échec d'exécution (code {err_exit_code}).")
                 )
-                await events.status(
+                await events.error(
                     echo_i18n.t(
                         "echo.tool.code_executor.terminal_exec_failed",
                         ui_lang,
                         name=sess["name"],
                         exit_code=err_exit_code,
-                    ),
-                    done=True,
+                    )
                 )
                 err_status = {
                     "status": "error",
@@ -1143,14 +1110,6 @@ class Tools:
                     status=err_status,
                 )
 
-            await events.status(
-                echo_i18n.t(
-                    "echo.tool.code_executor.terminal_exec_done",
-                    ui_lang,
-                    name=sess["name"],
-                ),
-                done=True,
-            )
             ok_status = {
                 "status": "success",
                 "session_id": sess["id"],
@@ -1215,7 +1174,7 @@ class Tools:
                 target_acc = resolved_dev or ""
 
             msg_id = str((__metadata__ or {}).get("message_id") or "").strip() or None
-            await events.status(
+            await events.running(
                 echo_i18n.t(
                     "echo.tool.code_executor.terminal_opening",
                     ui_lang,
@@ -1233,12 +1192,11 @@ class Tools:
             )
             if open_res.get("status") != "success":
                 err_msg = open_res.get("error") or "Erreur ouverture terminal."
-                await events.status(
+                await events.error(
                     open_res.get("error")
                     or echo_i18n.t(
                         "echo.tool.code_executor.terminal_open_error", ui_lang
-                    ),
-                    done=True,
+                    )
                 )
                 open_err = {"status": "error", "error": err_msg}
                 if open_res.get("error_code"):
@@ -1268,14 +1226,6 @@ class Tools:
                     f"🖥️ Session terminale locale '{sess['name']}' (`{sess['id']}`) "
                     f"ouverte sur `{sess.get('target') or 'local:/sandbox'}` (🔓 déverrouillée)."
                 )
-            await events.status(
-                echo_i18n.t(
-                    "echo.tool.code_executor.terminal_opened",
-                    ui_lang,
-                    name=sess["name"],
-                ),
-                done=True,
-            )
             return wrap_tool_output(text=msg_text, status={"status": "success", "session": sess})
 
         if action == "list":
@@ -1549,7 +1499,14 @@ class Tools:
             user_id=None if uid == "system" else uid,
             meta_vars=(__metadata__ or {}).get("variables"),
         )
-        await events.status(f"SFTP ({action}) sur '{clean_acc}'...")
+        await events.running(
+            echo_i18n.t(
+                "echo.tool.code_executor.sftp_running",
+                ui_lang,
+                action=action,
+                account=clean_acc,
+            )
+        )
 
         if action == "list":
             res = await sftp_list(
@@ -1561,7 +1518,15 @@ class Tools:
                 lang=ui_lang,
             )
             if res.get("status") == "error":
-                await events.status(res.get("error") or "❌ Échec listing SFTP.", done=True)
+                await events.error(
+                    res.get("error")
+                    or echo_i18n.t(
+                        "echo.tool.code_executor.sftp_error",
+                        ui_lang,
+                        action=action,
+                        account=clean_acc,
+                    )
+                )
                 return wrap_tool_output(text=res.get("error") or "❌ Erreur listing SFTP.", status=res)
 
             entries = res.get("entries") or []
@@ -1590,7 +1555,6 @@ class Tools:
             if not truncated and len(entries) <= 100:
                 status_out["entries"] = entries
 
-            await events.status(f"✅ SFTP (list) terminé sur '{clean_acc}'.", done=True)
             return wrap_tool_output(text="\n".join(lines), status=status_out)
 
         if action == "stat":
@@ -1603,7 +1567,15 @@ class Tools:
                 lang=ui_lang,
             )
             if res.get("status") == "error":
-                await events.status(res.get("error") or "❌ Échec stat SFTP.", done=True)
+                await events.error(
+                    res.get("error")
+                    or echo_i18n.t(
+                        "echo.tool.code_executor.sftp_error",
+                        ui_lang,
+                        action=action,
+                        account=clean_acc,
+                    )
+                )
                 return wrap_tool_output(text=res.get("error") or "❌ Erreur stat SFTP.", status=res)
 
             kind_label = "Dossier" if res.get("is_dir") else ("Lien" if res.get("is_link") else "Fichier")
@@ -1613,7 +1585,6 @@ class Tools:
                 f"📄 {res.get('path') or remote_path}\n"
                 f"Type: {kind_label} | Taille: {size_label} | Permissions: {res.get('permissions')}"
             )
-            await events.status(f"✅ SFTP (stat) terminé sur '{clean_acc}'.", done=True)
             return wrap_tool_output(text=text_out, status=res)
 
         if action == "download":
@@ -1632,7 +1603,15 @@ class Tools:
                 group_id=group_id,
             )
             if res.get("status") == "error":
-                await events.status(res.get("error") or "❌ Échec téléchargement SFTP.", done=True)
+                await events.error(
+                    res.get("error")
+                    or echo_i18n.t(
+                        "echo.tool.code_executor.sftp_error",
+                        ui_lang,
+                        action=action,
+                        account=clean_acc,
+                    )
+                )
                 return wrap_tool_output(text=res.get("error") or "❌ Erreur téléchargement SFTP.", status=res)
 
             ws_out = res.get("workspace") or workspace
@@ -1684,7 +1663,6 @@ class Tools:
             if aec_event_id:
                 summary_parts.append(f"Événement AEC: `{aec_event_id}`")
 
-            await events.status(f"✅ SFTP (download) terminé : {ws_out}/{local_out}.", done=True)
             return wrap_tool_output(
                 text=" ".join(summary_parts),
                 status=dl_status,
@@ -1707,7 +1685,15 @@ class Tools:
                 group_id=group_id,
             )
             if res.get("status") == "error":
-                await events.status(res.get("error") or "❌ Échec téléversement SFTP.", done=True)
+                await events.error(
+                    res.get("error")
+                    or echo_i18n.t(
+                        "echo.tool.code_executor.sftp_error",
+                        ui_lang,
+                        action=action,
+                        account=clean_acc,
+                    )
+                )
                 return wrap_tool_output(text=res.get("error") or "❌ Erreur téléversement SFTP.", status=res)
 
             ws_out = res.get("workspace") or workspace
@@ -1747,7 +1733,6 @@ class Tools:
                 )
             else:
                 text_out = f"⬆️ Téléversé `{ws_out}/{local_out}` vers `{remote_out}` ({size_out} o)."
-            await events.status(f"✅ SFTP (upload) terminé : {remote_out}.", done=True)
             return wrap_tool_output(
                 text=text_out,
                 status=up_status,
@@ -1764,10 +1749,17 @@ class Tools:
                 lang=ui_lang,
             )
             if res.get("status") == "error":
-                await events.status(res.get("error") or "❌ Échec mkdir SFTP.", done=True)
+                await events.error(
+                    res.get("error")
+                    or echo_i18n.t(
+                        "echo.tool.code_executor.sftp_error",
+                        ui_lang,
+                        action=action,
+                        account=clean_acc,
+                    )
+                )
                 return wrap_tool_output(text=res.get("error") or "❌ Erreur mkdir SFTP.", status=res)
 
-            await events.status(f"✅ Répertoire SFTP créé : {res.get('path') or remote_path}.", done=True)
             return wrap_tool_output(
                 text=f"📁 Répertoire distant créé : `{res.get('path') or remote_path}`.",
                 status=res,
@@ -1784,12 +1776,19 @@ class Tools:
                 lang=ui_lang,
             )
             if res.get("status") == "error":
-                await events.status(res.get("error") or "❌ Échec rename SFTP.", done=True)
+                await events.error(
+                    res.get("error")
+                    or echo_i18n.t(
+                        "echo.tool.code_executor.sftp_error",
+                        ui_lang,
+                        action=action,
+                        account=clean_acc,
+                    )
+                )
                 return wrap_tool_output(text=res.get("error") or "❌ Erreur rename SFTP.", status=res)
 
             old_out = res.get("old_path") or remote_path
             new_out = res.get("new_path") or new_remote_path
-            await events.status(f"✅ Renommé SFTP : {old_out} -> {new_out}.", done=True)
             return wrap_tool_output(
                 text=f"✏️ Ressource distante déplacée : `{old_out}` -> `{new_out}`.",
                 status=res,
@@ -1806,16 +1805,22 @@ class Tools:
                 lang=ui_lang,
             )
             if res.get("status") == "error":
-                await events.status(res.get("error") or "❌ Échec suppression SFTP.", done=True)
+                await events.error(
+                    res.get("error")
+                    or echo_i18n.t(
+                        "echo.tool.code_executor.sftp_error",
+                        ui_lang,
+                        action=action,
+                        account=clean_acc,
+                    )
+                )
                 return wrap_tool_output(text=res.get("error") or "❌ Erreur suppression SFTP.", status=res)
 
-            await events.status(f"✅ Ressource SFTP supprimée : {res.get('path') or remote_path}.", done=True)
             return wrap_tool_output(
                 text=f"🗑️ Ressource distante supprimée : `{res.get('path') or remote_path}`.",
                 status=res,
             )
 
-        await events.status(f"❌ Action SFTP invalide : '{action}'.", done=True)
         return wrap_tool_output(
             text=f"❌ Action SFTP invalide : '{action}'.",
             status={"status": "error", "error_code": "invalid_arguments"},

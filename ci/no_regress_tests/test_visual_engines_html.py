@@ -46,10 +46,12 @@ import echo_ui  # noqa: E402
 from echo_visuals import VisualEngine  # noqa: E402
 import echo_maps_tool as emt  # noqa: E402
 import echo_db_schema  # noqa: E402
-import echo_gemini_client  # noqa: E402
 import echo_migrations  # noqa: E402
 import echo_protocol  # noqa: E402
 import echo_state_manager  # noqa: E402
+from engines._gemini_shared.codec import merge_gemini_gen_overrides  # noqa: E402
+from engines.gemini_aistudio.driver import GeminiAiStudioEngine  # noqa: E402
+from engines.gemini_codeassist.driver import GeminiCodeAssistEngine  # noqa: E402
 
 _ISOLATION_GUARD = ModuleIsolationGuard()
 
@@ -641,26 +643,44 @@ class TestImageGenNanoBanana3(unittest.TestCase):
                 "responseModalities": ["TEXT", "IMAGE"],
                 "imageConfig": {
                     "aspectRatio": "16:9",
-                    "imageSize": "4K",
+                    "imageSize": "1K",
                     "background": "TRANSPARENT",
                 },
             },
         }
-        req_ctx = asyncio.run(
-            echo_gemini_client.EchoGeminiClient._prepare_request_context(
-                provider={"type": "google_api_key", "key": "k"},
-                target_model="MODEL_IMAGE_GEN",
-                payload=payload,
-                method="generateContent",
-                gen_config_override={"imageConfig": {"aspectRatio": "1:1"}},
-                service_tier_override="AUTO",
-            )
-        )
-        self.assertIsNotNone(req_ctx)
-        img_cfg = req_ctx["payload"]["generationConfig"]["imageConfig"]
+        override = {"imageConfig": {"aspectRatio": "1:1"}}
+        merged = merge_gemini_gen_overrides(payload["generationConfig"], override)
         self.assertEqual(
-            img_cfg,
-            {"aspectRatio": "1:1", "imageSize": "4K", "background": "TRANSPARENT"},
+            merged["imageConfig"],
+            {"aspectRatio": "1:1", "imageSize": "1K", "background": "TRANSPARENT"},
+        )
+
+        aistudio_eng = GeminiAiStudioEngine()
+        aistudio_spec = aistudio_eng._resolve_model_spec(echo_constants.MODEL_HEPHAESTUS)
+        aistudio_body = aistudio_eng._build_request_body(
+            aistudio_spec,
+            payload,
+            wire_tier=None,
+            gen_config_override=override,
+        )
+        self.assertEqual(
+            aistudio_body["generationConfig"]["imageConfig"],
+            {"aspectRatio": "1:1", "imageSize": "1K", "background": "TRANSPARENT"},
+        )
+
+        ca_eng = GeminiCodeAssistEngine()
+        ca_spec = ca_eng._resolve_model_spec(echo_constants.MODEL_HEPHAESTUS)
+        ca_env = ca_eng._build_envelope(
+            ca_spec,
+            payload,
+            chat_id="c1",
+            wire_tier=None,
+            enable_paid_credits=False,
+            gen_config_override=override,
+        )
+        self.assertEqual(
+            ca_env["request"]["generationConfig"]["imageConfig"],
+            {"aspectRatio": "1:1", "imageSize": "1K", "background": "TRANSPARENT"},
         )
 
     def test_sanitize_image_stem(self) -> None:
@@ -695,6 +715,18 @@ class TestImageGenNanoBanana3(unittest.TestCase):
 
         class _StubEvents:
             async def status(self, *args: Any, **kwargs: Any) -> None:
+                return None
+
+            async def running(self, *args: Any, **kwargs: Any) -> None:
+                return None
+
+            async def error(self, *args: Any, **kwargs: Any) -> None:
+                return None
+
+            async def major(self, *args: Any, **kwargs: Any) -> None:
+                return None
+
+            async def clear_running(self, *args: Any, **kwargs: Any) -> None:
                 return None
 
         buf_gif = io.BytesIO()

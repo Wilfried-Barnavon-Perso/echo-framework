@@ -525,6 +525,12 @@ class TestClientWorkerTerminalCodecIntegration(unittest.TestCase):
         popens: list[_FakePtyPopen] = []
 
         def fake_spawn(session_self, cmd, use_pty, slave_fd=None, env=None):
+            if session_self.master_fd is not None:
+                try:
+                    os.close(session_self.master_fd)
+                except OSError:
+                    pass
+                session_self.master_fd = None
             session_self.is_pty = True
             p = _FakePtyPopen(initial_bytes=b"ubuntu@srv:~$ ")
             popens.append(p)
@@ -561,6 +567,12 @@ class TestClientWorkerTerminalCodecIntegration(unittest.TestCase):
 
     def test_exec_cmd_and_raw_profiles(self) -> None:
         def fake_spawn(session_self, cmd, use_pty, slave_fd=None, env=None):
+            if session_self.master_fd is not None:
+                try:
+                    os.close(session_self.master_fd)
+                except OSError:
+                    pass
+                session_self.master_fd = None
             session_self.is_pty = True
             shell_cfg = session_self.ssh_config.get("shell")
             if shell_cfg == "raw":

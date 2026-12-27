@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Tests unitaires et d'intégration pour la persistance des interactions Socket.IO (v6.31.0)."""
+"""Tests unitaires et d'intégration pour la persistance des interactions Socket.IO et le protocole de statut UI à 3 clés (EchoEvents)."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import copy
 import importlib.util
@@ -31,7 +32,11 @@ if str(LIBS_DIR) not in sys.path:
 
 from _test_isolation import ModuleIsolationGuard  # noqa: E402
 import echo_constants  # noqa: E402
+import echo_events  # noqa: E402
 from echo_events import EchoEvents  # noqa: E402
+
+SOCKET_MAIN_PATH = BACKEND_DIR / "open_webui" / "socket" / "main.py"
+MIDDLEWARE_PATH = BACKEND_DIR / "open_webui" / "utils" / "middleware.py"
 
 _ISOLATION_GUARD = ModuleIsolationGuard()
 _TMP_DATA_DIR: str | None = None
@@ -745,6 +750,273 @@ class TestSocketInteractionsPersistence(unittest.IsolatedAsyncioTestCase):
         pane_slice = chat_src[pane_start:tabs_start]
         self.assertGreaterEqual(pane_slice.count("scopedToContainer={true}"), 3)
         self.assertGreaterEqual(pane_slice.count("closeOnOutsideClick={false}"), 3)
+
+
+def _dict_has_running_clear_kind(node: ast.AST) -> bool:
+    """Verifie qu'un noeud AST dict contient 'kind': 'running_clear'."""
+    if not isinstance(node, ast.Dict):
+        return False
+    for key, val in zip(node.keys, node.values):
+        if (
+            isinstance(key, ast.Constant)
+            and key.value == "kind"
+            and isinstance(val, ast.Constant)
+            and val.value == "running_clear"
+        ):
+            return True
+    return False
+
+
+def _subtree_emits_running_clear(nodes: list[ast.stmt]) -> bool:
+    """Detecte une emission event_emitter status kind=running_clear."""
+    for stmt in nodes:
+        for node in ast.walk(stmt):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not (isinstance(func, ast.Name) and func.id == "event_emitter"):
+                continue
+            if not node.args or not isinstance(node.args[0], ast.Dict):
+                continue
+            outer = node.args[0]
+            has_status_type = False
+            data_node = None
+            for k, v in zip(outer.keys, outer.values):
+                if isinstance(k, ast.Constant) and k.value == "type":
+                    has_status_type = (
+                        isinstance(v, ast.Constant) and v.value == "status"
+                    )
+                elif isinstance(k, ast.Constant) and k.value == "data":
+                    data_node = v
+            if (
+                has_status_type
+                and data_node is not None
+                and _dict_has_running_clear_kind(data_node)
+            ):
+                return True
+    return False
+
+
+def _is_chats_add_status_call(node: ast.AST) -> bool:
+    """Detecte un appel a Chats.add_message_status_to_chat_by_id_and_..."""
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr == "add_message_status_to_chat_by_id_and_message_id"
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "Chats"
+    )
+
+
+class TestEchoEventsStatusProtocol(unittest.TestCase):
+    """Couvre EchoEvents (3 cles), normalisation, persistence et finally."""
+
+    def _collect_events(self, coro_factory):
+        captured = []
+
+        async def _emitter(payload):
+            captured.append(payload)
+
+        async def _runner():
+            events = echo_events.EchoEvents(emitter=_emitter)
+            await coro_factory(events)
+
+        asyncio.run(_runner())
+        return captured
+
+    def test_major_running_error_clear_running(self) -> None:
+        async def _run(events):
+            await events.major("Etape   majeure....")
+            await events.running("Traitement   en cours......")
+            await events.error("Echec   reseau....")
+            await events.clear_running()
+
+        emitted = self._collect_events(_run)
+        self.assertEqual(len(emitted), 4)
+        self.assertEqual(
+            emitted[0],
+            {
+                "type": "status",
+                "data": {
+                    "description": "Etape majeure...",
+                    "done": True,
+                    "hidden": False,
+                    "kind": "major",
+                },
+            },
+        )
+        self.assertEqual(
+            emitted[1],
+            {
+                "type": "status",
+                "data": {
+                    "description": "Traitement en cours...",
+                    "done": False,
+                    "hidden": False,
+                    "kind": "running",
+                },
+            },
+        )
+        self.assertEqual(
+            emitted[2],
+            {
+                "type": "status",
+                "data": {
+                    "description": "Echec reseau...",
+                    "done": True,
+                    "hidden": False,
+                    "kind": "error",
+                },
+            },
+        )
+        self.assertEqual(
+            emitted[3],
+            {
+                "type": "status",
+                "data": {
+                    "description": "",
+                    "done": True,
+                    "hidden": False,
+                    "kind": "running_clear",
+                },
+            },
+        )
+
+    def test_status_backward_compatibility(self) -> None:
+        async def _run(events):
+            await events.status("Message   legacy....")
+            await events.status("Avec kind", done=True, kind="major")
+
+        emitted = self._collect_events(_run)
+        self.assertEqual(len(emitted), 2)
+        self.assertEqual(emitted[0]["type"], "status")
+        self.assertNotIn("kind", emitted[0]["data"])
+        self.assertEqual(
+            emitted[0]["data"]["description"], "Message legacy..."
+        )
+        self.assertEqual(emitted[1]["data"].get("kind"), "major")
+
+    def test_normalize_status_description(self) -> None:
+        norm = echo_events._normalize_status_description
+        self.assertEqual(norm("Test...."), "Test...")
+        self.assertEqual(norm("Test......"), "Test...")
+        self.assertEqual(norm("🚀  Démarrage   rapide"), "🚀 Démarrage rapide")
+        self.assertEqual(norm("Déjà propre..."), "Déjà propre...")
+        self.assertEqual(norm(""), "")
+        self.assertEqual(norm("   "), "")
+
+    def test_socket_main_skips_persisting_running_statuses(self) -> None:
+        tree = ast.parse(SOCKET_MAIN_PATH.read_text(encoding="utf-8"))
+        status_if = None
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.If):
+                continue
+            test = node.test
+            if (
+                isinstance(test, ast.Compare)
+                and isinstance(test.left, ast.Name)
+                and test.left.id == "event_type"
+                and len(test.ops) == 1
+                and isinstance(test.ops[0], ast.Eq)
+                and len(test.comparators) == 1
+                and isinstance(test.comparators[0], ast.Constant)
+                and test.comparators[0].value == "status"
+            ):
+                status_if = node
+                break
+
+        self.assertIsNotNone(
+            status_if, "Branche if event_type == 'status' absente"
+        )
+        assert status_if is not None
+
+        guard_if = None
+        for stmt in status_if.body:
+            if isinstance(stmt, ast.If):
+                guard_if = stmt
+                break
+        self.assertIsNotNone(
+            guard_if, "Garde anti-persistance running absente"
+        )
+        assert guard_if is not None
+
+        cmp_node = guard_if.test
+        self.assertIsInstance(cmp_node, ast.Compare)
+        assert isinstance(cmp_node, ast.Compare)
+        self.assertIsInstance(cmp_node.ops[0], ast.NotIn)
+        excluded_node = cmp_node.comparators[0]
+        self.assertIsInstance(excluded_node, (ast.Tuple, ast.List, ast.Set))
+        excluded = {
+            elt.value
+            for elt in excluded_node.elts
+            if isinstance(elt, ast.Constant)
+        }
+        self.assertEqual(excluded, {"running", "running_clear"})
+
+        has_persist_call = any(
+            _is_chats_add_status_call(n)
+            for stmt in guard_if.body
+            for n in ast.walk(stmt)
+        )
+        self.assertTrue(
+            has_persist_call,
+            "Chats.add_message_status_to_chat_by_id_and_message_id absent",
+        )
+
+        # Verifie qu'aucun appel non garde ne subsiste en dehors du guard_if
+        for stmt in status_if.body:
+            if stmt is guard_if:
+                continue
+            self.assertFalse(
+                any(_is_chats_add_status_call(n) for n in ast.walk(stmt))
+            )
+
+    def test_middleware_emits_running_clear_in_finally_blocks(self) -> None:
+        tree = ast.parse(MIDDLEWARE_PATH.read_text(encoding="utf-8"))
+
+        resume_fn = next(
+            (
+                n
+                for n in ast.walk(tree)
+                if isinstance(n, ast.AsyncFunctionDef)
+                and n.name == "resume_tool_calls"
+            ),
+            None,
+        )
+        self.assertIsNotNone(resume_fn, "resume_tool_calls introuvable")
+        assert resume_fn is not None
+        resume_has_finally_clear = any(
+            isinstance(n, ast.Try)
+            and _subtree_emits_running_clear(n.finalbody)
+            for n in ast.walk(resume_fn)
+        )
+        self.assertTrue(
+            resume_has_finally_clear,
+            "finally running_clear absent dans resume_tool_calls",
+        )
+
+        gather_has_finally_clear = False
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Try):
+                continue
+            calls_gather = any(
+                isinstance(c, ast.Call)
+                and isinstance(c.func, ast.Attribute)
+                and c.func.attr == "gather"
+                and isinstance(c.func.value, ast.Name)
+                and c.func.value.id == "asyncio"
+                for stmt in n.body
+                for c in ast.walk(stmt)
+            )
+            if calls_gather and _subtree_emits_running_clear(n.finalbody):
+                gather_has_finally_clear = True
+                break
+        self.assertTrue(
+            gather_has_finally_clear,
+            "finally running_clear absent autour de asyncio.gather",
+        )
 
 
 if __name__ == "__main__":

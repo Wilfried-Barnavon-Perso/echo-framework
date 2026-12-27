@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ECHO - 17. Configurer ses Moteurs d'IA &amp; Budgets</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar"></aside>
+
+  <main class="content">
+    <h1>17. Configurer ses Moteurs d'IA &amp; Budgets</h1>
+    <p>
+      Votre espace Écho ne vous enferme chez aucun fournisseur d'intelligence artificielle. Vous reliez les moteurs cloud ou locaux de votre choix, répartissez les rôles selon la difficulté des tâches et suivez votre consommation en temps réel dans votre devise de référence.
+    </p>
+
+    <h2>1. Les 6 moteurs intégrés</h2>
+    <p>
+      Six connecteurs natifs permettent de combiner des services distants, des abonnements existants et des modèles exécutés localement :
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Moteur</th>
+          <th>Authentification</th>
+          <th>Instances</th>
+          <th>Usage principal</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Google Code Assist</strong></td>
+          <td>Connexion OAuth2</td>
+          <td>Compte personnel ou professionnel</td>
+          <td>Modèles Gemini pour le dialogue, l'analyse et le code</td>
+        </tr>
+        <tr>
+          <td><strong>Google AI Studio</strong></td>
+          <td>Clé d'API</td>
+          <td>Profil dédié</td>
+          <td>Accès direct aux modèles Gemini à l'usage (attention : le palier gratuit peut impliquer une relecture humaine ; voir <a href="24_mentions_legales_cgu_rgpd.html">24. Mentions légales, CGU &amp; RGPD</a> et <a href="25_registre_risques_ai_act.html">25. Registre des risques (AI Act)</a>)</td>
+        </tr>
+        <tr>
+          <td><strong>Google Vertex AI</strong></td>
+          <td>Identifiants sécurisés de projet cloud</td>
+          <td>Jusqu'à <strong>10 instances</strong></td>
+          <td>Déploiements professionnels et quotas dédiés</td>
+        </tr>
+        <tr>
+          <td><strong>Ollama local</strong></td>
+          <td>Aucune clé (serveur local ou réseau privé)</td>
+          <td>Jusqu'à <strong>10 instances</strong></td>
+          <td>Modèles ouverts exécutés sur votre propre matériel</td>
+        </tr>
+        <tr>
+          <td><strong>Fournisseurs compatibles OpenAI</strong></td>
+          <td>Clé d'API et URL personnalisée</td>
+          <td>Jusqu'à <strong>10 instances</strong></td>
+          <td>Services tiers ou passerelles privées au format standard</td>
+        </tr>
+        <tr>
+          <td><strong>Edge TTS</strong></td>
+          <td>Aucune clé requise</td>
+          <td>Service intégré</td>
+          <td>Synthèse vocale naturelle pour la lecture audio des réponses (transmet le texte à lire aux serveurs Microsoft Edge Read-Aloud)</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <figure class="doc-figure">
+      <img class="doc-screenshot" src="images/v6_parametres_llm_auth.png" alt="Paramètres de connexion et d'authentification des moteurs d'intelligence artificielle">
+      <figcaption class="doc-caption">Écran de liaison des fournisseurs d'IA : chaque utilisateur peut raccorder ses propres accès lorsque l'administrateur l'autorise.</figcaption>
+    </figure>
+
+    <h2>2. Gouvernance du Panthéon : paliers et rôles spécialisés</h2>
+    <p>
+      Pour garantir des réponses proportionnées sans gaspiller vos quotas, l'interface d'administration associe vos moteurs aux quatre paliers conversationnels et aux quatre rôles spécialisés d'Écho :
+    </p>
+    <ul>
+      <li><strong>Mode « Par utilisateur »</strong> : chaque membre connecte ses propres comptes et choisit ses associations de modèles dans ses paramètres.</li>
+      <li><strong>Mode « Forcé »</strong> : l'administrateur impose un moteur et un modèle communs pour un palier ou un rôle précis (pratique pour une équipe ou une politique interne de confidentialité).</li>
+    </ul>
+
+    <div class="grid-container">
+      <div class="card">
+        <h3>4 paliers conversationnels</h3>
+        <ul>
+          <li><strong>Zéphyr</strong> : échanges rapides et tâches réflexes.</li>
+          <li><strong>Apollon</strong> : travail courant, rédaction et synthèse.</li>
+          <li><strong>Prométhée</strong> : raisonnement approfondi et code complexe.</li>
+          <li><strong>Athéna</strong> : arbitrage critique et analyses à fort enjeu.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>4 rôles spécialisés</h3>
+        <ul>
+          <li><strong>Dionysos</strong> : synthèse mémoire et compaction contextuelle des longues conversations.</li>
+          <li><strong>Hermès</strong> : transcription vocale (parole vers texte).</li>
+          <li><strong>Peitho</strong> : synthèse vocale (texte vers parole).</li>
+          <li><strong>Héphaïstos</strong> : génération et traitement d'images.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="zoom-grid">
+      <figure class="figure-zoom">
+        <span class="zoom-badge">Vue administration</span>
+        <img src="images/v6_admin_moteurs_pantheon.png" alt="Configuration globale des moteurs et des paliers du Panthéon">
+        <figcaption>Panneau d'administration : sélection du mode de gouvernance et liaison des paliers conversationnels.</figcaption>
+      </figure>
+      <figure class="figure-zoom">
+        <span class="zoom-badge">Zoom réglage</span>
+        <img src="images/v6_zoom_liaison_moteurs.png" alt="Zoom sur les contrôles de liaison d'un moteur vers un palier">
+        <figcaption>Détail de l'association d'une instance moteur à un palier avec contrôle explicite de la délégation.</figcaption>
+      </figure>
+    </div>
+
+    <h2>3. Continuité de session et 5 vannes cognitives</h2>
+    <p>
+      Dès qu'une conversation démarre, elle est <strong>verrouillée sur son moteur d'origine</strong>. Aucune bascule silencieuse vers un autre fournisseur n'est effectuée en cours de fil : cela garantit la cohérence du raisonnement, le respect de vos choix de confidentialité et l'absence de transfert imprévu de données.
+    </p>
+    <p>
+      Pour ajuster finement le comportement d'Écho selon le contexte, cinq réglages — appelés <em>vannes cognitives</em> — encadrent le <strong>Protocole de Cognition Dynamique (PCD)</strong> :
+    </p>
+    <ol>
+      <li><strong>Mode cognitif</strong> : <code>AUTO</code> (Écho adapte son palier selon la complexité) ou <code>MANUAL</code> (vous fixez le palier).</li>
+      <li><strong>Modèle cible</strong> : choix explicite du palier ou du modèle lorsque le mode manuel est actif.</li>
+      <li><strong>Politique de réflexion</strong> : réglage de la profondeur d'analyse parmi <code>AUTO</code>, <code>DEFAULT</code>, <code>CUT</code>, <code>BOOST</code> ou <code>MAX</code>.</li>
+      <li><strong>Cascades max</strong> : nombre maximal de transitions automatiques vers un palier inférieur en cas d'indisponibilité temporaire sur le même moteur.</li>
+      <li><strong>Relances auto max</strong> : nombre maximal de tentatives automatiques en cas d'erreur passagère réseau ou de limite momentanée.</li>
+    </ol>
+
+    <h2>4. Suivi des quotas et maîtrise budgétaire</h2>
+    <p>
+      La barre d'état affiche en continu la charge mémoire de la conversation et l'état de vos quotas disponibles, afin d'éviter toute coupure inattendue en plein travail.
+    </p>
+    <ul>
+      <li><strong>Jauge de saturation contextuelle</strong> : la fenêtre de contexte atteint <strong>1 048 576 jetons</strong>. Lorsque la conversation atteint <strong>60 %</strong> de cette capacité, une compaction contextuelle automatique la ramène vers <strong>20 %</strong> en préservant l'essentiel des décisions et des faits acquis.</li>
+      <li><strong>Quotas glissants 5 heures et hebdomadaires</strong> : pour les fournisseurs exposant des fenêtres de consommation, le panneau affiche le reste disponible et l'échéance de remise à zéro.</li>
+      <li><strong>Rafraîchissement maîtrisé</strong> : un double-clic sur la jauge actualise immédiatement les compteurs, avec une protection anti-sollicitation de <strong>60 secondes</strong> entre deux requêtes.</li>
+      <li><strong>Conversion multi-devises</strong> : les coûts estimés sont affichés dans la devise choisie (<code>USD</code>, <code>EUR</code>, <code>GBP</code>, <code>JPY</code> ou <code>CNY</code>) sur la base des taux de référence de la Banque centrale européenne (BCE).</li>
+    </ul>
+
+    <div class="zoom-grid">
+      <figure class="figure-zoom">
+        <span class="zoom-badge">Suivi en direct</span>
+        <img src="images/v6_jauge_quotas_popover.png" alt="Panneau déroulant des quotas et de la consommation">
+        <figcaption>Panneau détaillé accessible d'un clic depuis l'interface de dialogue : quotas 5 h, hebdomadaires et estimation budgétaire.</figcaption>
+      </figure>
+      <figure class="figure-zoom">
+        <span class="zoom-badge">Zoom indicateurs</span>
+        <img src="images/v6_zoom_jauge_contexte_quotas.png" alt="Zoom sur la jauge de contexte et les indicateurs de quotas">
+        <figcaption>Lecture rapide de l'occupation de la fenêtre contextuelle (jusqu'à 1 048 576 jetons) et de l'état des limites.</figcaption>
+      </figure>
+    </div>
+
+    <nav class="page-nav">
+      <a class="page-nav-prev" href="16_heberger_son_espace.html">
+        <span>&larr; Précédent</span>
+        <span>16. Héberger &amp; Entretenir son Espace Écho</span>
+      </a>
+      <a class="page-nav-next" href="18_gouvernance_qualite_audit.html">
+        <span>Suivant &rarr;</span>
+        <span>18. Gouvernance ISO 42001 &amp; Évaluations</span>
+      </a>
+    </nav>
+
+    <footer>ECHO Framework - Version 6.69.9 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+  </main>
+
+  <script src="nav.js"></script>
+</body>
+</html>

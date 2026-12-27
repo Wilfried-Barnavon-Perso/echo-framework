@@ -678,7 +678,7 @@
 		}
 	};
 
-	const selectFile = async (path: string, forceCodeMode = false) => {
+	const selectFile = async (path: string, forceCodeMode = false, preserveExplorer = false) => {
 		if (!path) return;
 		const seq = ++fileLoadSeq;
 		selectedPath = path;
@@ -690,7 +690,7 @@
 		resetAiState();
 		revokePreviewBlob();
 		resetOfficePreview();
-		if (splitWidth > 0 && splitWidth < 480) {
+		if (!preserveExplorer && splitWidth > 0 && splitWidth < 480) {
 			showTreePanel = false;
 		}
 		const token = getEchoToken();
@@ -1961,6 +1961,9 @@ img, svg { max-width: 100%; height: auto; }
 	$: aiDiffLines = aiPendingContent !== null ? computeLineDiff(fileContent, aiPendingContent) : [];
 
 	const applyCodexTarget = (target: NonNullable<typeof $echoCodexTarget>) => {
+		if (typeof target.showFileExplorer === 'boolean') {
+			showTreePanel = target.showFileExplorer;
+		}
 		if (target.targetChatId && target.targetChatId !== chatId) {
 			crossReadChatId = target.targetChatId;
 		} else {
@@ -1979,7 +1982,7 @@ img, svg { max-width: 100%; height: auto; }
 				!target.workspace && !targetFile && Boolean(crossReadChatId)
 			);
 			if (targetFile) {
-				await selectFile(targetFile);
+				await selectFile(targetFile, false, target.showFileExplorer === true);
 				const wsObj = workspaces.find((w) => w.id === selectedWorkspace);
 				if (target.commitHash && wsObj?.versioned) {
 					const token = getEchoToken();

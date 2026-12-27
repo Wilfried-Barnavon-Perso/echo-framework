@@ -1,6 +1,6 @@
 <RULE[Mise à Jour Documentaire (ECHO Framework)]>
 1. **Vérité Absolue du Code** : Le code source est la SEULE source de vérité. Si la documentation contredit le code, la documentation est fausse. N'inventez jamais de concepts architecturaux (ex: fenêtres glissantes) non vérifiables dans l'état actuel du code.
-2. **Intégrité Structurelle HTML** : Lors de la mise à jour des fichiers docs/*.html, il est STRICTEMENT INTERDIT de modifier, casser ou altérer la structure du DOM, les classes CSS, ou les identifiants. Seul le texte contenu dans les balises doit être amendé.
+2. **Intégrité Structurelle & Charte Documentaire (`docs/AGENTS.md`)** : Toute intervention sur `docs/*.html` DOIT respecter intégralement la Charte `docs/AGENTS.md` (`v6.69.8.1`) : interdiction stricte de `<details class="tech-spec">` / `dossier-ingenierie`, maintien de l'intégrité structurelle de la norme à 26 pages en 4 Univers, et parité stricte `docs/nav.js` et `docs/images/` (`UNUSED = []`, `MISSING = []`).
 3. **Directive SNT (Zéro Marketing)** : Le ratio Signal/Bruit doit être maximal. Purgez tout adjectif promotionnel, superlatif ou formulation évasive. Adoptez un ton impersonnel, direct, académique et strictement technique. *(Exception : Le fichier `README.md` est exempté de cette règle et doit conserver un ton impactant, vitrine et "marketing").*
 </RULE[Mise à Jour Documentaire (ECHO Framework)]>
 
@@ -36,3 +36,12 @@ Avant tout `git push` vers `dev` ou `main`, les contrôles CI définis dans `ci/
 2. **Alignement SSOT** : `scripts/build-info.js::resolveUiVersion()` est le lecteur unique partagé par `svelte.config.js` (`/_app/version.json`) et `vite.config.ts` (`APP_VERSION`), tandis que `backend/open_webui/env.py` lit `UI_VERSION` pour `/api/version`. `LABEL version="A.B.C.X"` dans `16-docker-echo-webui/Dockerfile` et la référence `UI_VERSION` dans `16-docker-echo-webui/AGENTS.md` **DOIVENT** être maintenus strictement alignés sur `UI_VERSION` (contrôlé par `test_ui_version_and_dockerfile_aligned` dans `ci/no_regress_tests/test_visual_engines_html.py`).
 3. **Finalité** : Ce bump est indispensable pour invalider les caches du Service Worker (`echo-immutable-${version}`, `echo-static-${version}`) et déclencher le rechargement automatique du client (`+layout.svelte`).
 </RULE[Version UI & Rechargement Client (ECHO-UI)]>
+
+<RULE[Politique des Messages de Statut UI (EchoEvents)]>
+1. **Format Modèle SSOT** : Tout message de statut UI mentionnant un modèle DOIT passer par `engines.helpers.format_model_status_display` (ou `format_logical_model_label` pour un palier seul) en utilisant `EngineSpec.short_name` obligatoire (incluant `#N` sur les multi-instances). Format normatif : `<Palier> · <short_name> - <modèle> [- <thinking>] [- <prio>]`.
+2. **Protocole Strict à 3 Clés (`EchoEvents`)** : Tous les statuts backend passent exclusivement par `14-owui-libs/echo_events.py` avec les 3 clés sémantiques :
+   - `events.major(msg)` : jalon durable cumulé et persisté en SQLite (`done=True`, `kind="major"`, sans `...`).
+   - `events.running(msg)` : étape en cours temps réel (slot unique WebSocket, **non persisté en SQLite**, remplacé à la volée, auto-effacé via `events.clear_running()` en `finally` de filtre, de lot d'outils et de Pipe).
+   - `events.error(msg)` : erreur opérationnelle réelle (infra/inférence) cumulée, persistée et affichée sous les `major` dans `StatusHistory.svelte`.
+3. **Interdictions** : Appel brut `events.status(...)` hors compatibilité interne, messages de clôture `"xxx terminé."`, plomberie cognitive interne, gardes de validation d'arguments destinées au LLM, et ellipses à 4+ points (`....`).
+</RULE[Politique des Messages de Statut UI (EchoEvents)]>
