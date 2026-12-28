@@ -1119,6 +1119,7 @@ print(json.dumps({
                 {
                     "ECHO_VENDOR_ASSETS_DIR": str(self.mirror_dir),
                     "ECHO_ASSETS_MODE": "local_first",
+                    "AUTH_DB_PATH": str(auth_db),
                     "TEST_AUTH_DB": str(auth_db),
                     "TEST_TMP": str(tmp_root),
                     "TEST_EMPTY_MIRROR": str(empty_dir),
@@ -1353,6 +1354,7 @@ console.log(JSON.stringify({{
                     {
                         "ECHO_VENDOR_ASSETS_DIR": empty_tmp,
                         "ECHO_ASSETS_MODE": "local_only",
+                        "AUTH_DB_PATH": str(Path(portal_tmp) / "auth.db"),
                         "TEST_AUTH_DB": str(Path(portal_tmp) / "auth.db"),
                         "TEST_TMP": portal_tmp,
                     }
@@ -1446,6 +1448,7 @@ console.log(JSON.stringify({{
                     {
                         "ECHO_VENDOR_ASSETS_DIR": empty_tmp,
                         "ECHO_ASSETS_MODE": "local_first",
+                        "AUTH_DB_PATH": str(Path(auth_tmp) / "auth.db"),
                         "TEST_AUTH_DB": str(Path(auth_tmp) / "auth.db"),
                     }
                 )

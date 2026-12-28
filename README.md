@@ -98,7 +98,7 @@ ECHO supports **6 multi-instance engines** configured from the UI and routed dyn
 
 ## 🖼️ Visual Showcase
 
-<!-- TODO: Add 60s demo GIF / video (Window Manager, Quotas HUD, Delphi Council) -->
+https://github.com/user-attachments/assets/83fe2c78-9928-48d8-acb6-d12088a78724
 
 <div align="center">
   <table>

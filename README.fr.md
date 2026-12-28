@@ -98,7 +98,7 @@ ECHO prend en charge **6 moteurs multi-instances** configurables depuis l'interf
 
 ## 🖼️ Aperçu Visuel
 
-<!-- TODO: Ajouter un GIF / vidéo de démo de 60 s (Window Manager, HUD Quotas, Conseil Delphi) -->
+https://github.com/user-attachments/assets/83fe2c78-9928-48d8-acb6-d12088a78724
 
 <div align="center">
   <table>

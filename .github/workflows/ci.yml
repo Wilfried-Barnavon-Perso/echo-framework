@@ -167,4 +167,4 @@ jobs:
         run: pip install -r ci/requirements-ci.txt
 
       - name: Run Vendor Assets CDN E2E
-        run: python -m unittest ci/no_regress_tests/test_functional_e2e_office_and_vendor_assets.py -v
+        run: python -m unittest discover -s ci/no_regress_tests -p "test_functional_e2e_office_and_vendor_assets.py" -v
