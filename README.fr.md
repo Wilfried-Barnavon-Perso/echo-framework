@@ -98,7 +98,15 @@ ECHO prend en charge **6 moteurs multi-instances** configurables depuis l'interf
 
 ## 🖼️ Aperçu Visuel
 
-https://github.com/user-attachments/assets/83fe2c78-9928-48d8-acb6-d12088a78724
+<div align="center">
+  <a href="_assets/videos/echo_demo_square_1080x1080_fr.mp4">
+    <img src="_assets/videos/echo_demo_teaser_15s_square_fr.gif" alt="ECHO Framework — Démo 75s (cliquer pour voir avec audio)" width="460">
+  </a>
+  <br>
+  <sub><b>▶ <a href="_assets/videos/echo_demo_square_1080x1080_fr.mp4">Voir la démo complète FR avec audio (75s, 9,2 Mo)</a></b> • <a href="_assets/videos/echo_demo_square_1080x1080.mp4">Version EN (67s, 8,3 Mo)</a></sub>
+</div>
+
+<br>
 
 <div align="center">
   <table>
