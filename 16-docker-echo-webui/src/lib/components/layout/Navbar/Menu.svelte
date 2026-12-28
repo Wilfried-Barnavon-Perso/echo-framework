@@ -7,7 +7,10 @@
 	const { saveAs } = fileSaver;
 
 	import { copyToClipboard, createMessagesList } from '$lib/utils';
-	import { getOutputText } from '$lib/components/chat/Messages/structuredOutput';
+	import {
+		computeMenuWidthWithMargin,
+		formatMessagesAsText
+	} from '$lib/utils/echo/chatExportText';
 
 	import {
 		showTabs,
@@ -64,15 +67,27 @@
 	let showFullMessages = false;
 	let show = false;
 
-	const getChatAsText = async () => {
-		const history = chat.chat.history;
-		const messages = createMessagesList(history, history.currentId);
-		const chatText = messages.reduce((a, message, i, arr) => {
-			const content = getOutputText(message.output) || message.content || '';
-			return `${a}### ${message.role.toUpperCase()}\n${content}\n\n`;
-		}, '');
+	const resolveFullChat = async () => {
+		if (!chat?.id || chat.id.startsWith('local') || $temporaryChatEnabled) {
+			return chat;
+		}
+		try {
+			const fullChat = await getChatById(localStorage.token, chat.id);
+			return fullChat ?? chat;
+		} catch (e) {
+			console.error(e);
+			return chat;
+		}
+	};
 
-		return chatText.trim();
+	const getChatAsText = async () => {
+		const targetChat = await resolveFullChat();
+		const history = targetChat?.chat?.history;
+		if (!history) {
+			return '';
+		}
+		const messages = createMessagesList(history, history.currentId);
+		return formatMessagesAsText(messages);
 	};
 
 	const downloadTxt = async () => {
@@ -303,6 +318,44 @@
 			saveAs(blob, `chat-export-${Date.now()}.json`);
 		}
 	};
+
+	function fitMenuWidthToOptions(node: HTMLElement) {
+		let rafId: number | null = null;
+		let disposed = false;
+
+		const measure = () => {
+			if (disposed) return;
+			const menuEl = node.querySelector<HTMLElement>('.app-dropdown-menu');
+			if (!menuEl) return;
+
+			menuEl.style.width = 'max-content';
+			menuEl.style.minWidth = '0px';
+			menuEl.style.maxWidth = 'none';
+
+			const naturalWidth = menuEl.getBoundingClientRect().width;
+			const targetWidth = computeMenuWidthWithMargin(naturalWidth, window.innerWidth, 1.1);
+			if (targetWidth > 0) {
+				menuEl.style.width = `${targetWidth}px`;
+				menuEl.style.maxWidth = 'calc(100vw - 2rem)';
+			} else {
+				menuEl.style.width = '';
+				menuEl.style.maxWidth = '';
+			}
+			menuEl.style.minWidth = '';
+		};
+
+		queueMicrotask(measure);
+		rafId = requestAnimationFrame(measure);
+
+		return {
+			destroy() {
+				disposed = true;
+				if (rafId !== null) {
+					cancelAnimationFrame(rafId);
+				}
+			}
+		};
+	}
 </script>
 
 {#if showFullMessages}
@@ -339,8 +392,8 @@
 >
 	<slot />
 
-	<div slot="content">
-		<DropdownMenu className="select-none min-w-[12.5rem] transition">
+	<div slot="content" use:fitMenuWidthToOptions>
+		<DropdownMenu className="select-none transition [&>button]:whitespace-nowrap [&>a]:whitespace-nowrap">
 			<!-- <DropdownMenu.Item draggable="false"
 				class="flex gap-2 items-center h-[1.6875rem] px-2 text-[0.8125rem] font-normal  cursor-pointer dark:hover:bg-gray-800 rounded-xl"
 				on:click={async () => {
@@ -467,7 +520,7 @@
 					<button
 						slot="trigger"
 						draggable="false"
-						class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] cursor-pointer select-none hover:bg-gray-50/40 dark:hover:bg-gray-800/40"
+						class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] whitespace-nowrap cursor-pointer select-none hover:bg-gray-50/40 dark:hover:bg-gray-800/40"
 					>
 						<Download className="size-3.5" strokeWidth="1.5" />
 
@@ -547,7 +600,7 @@
 						<button
 							slot="trigger"
 							draggable="false"
-							class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] cursor-pointer select-none hover:bg-gray-50/40 dark:hover:bg-gray-800/40"
+							class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] whitespace-nowrap cursor-pointer select-none hover:bg-gray-50/40 dark:hover:bg-gray-800/40"
 						>
 							<Folder className="size-3.5" strokeWidth="1.5" />
 
@@ -605,7 +658,11 @@
 					<hr class="border-gray-50/30 dark:border-gray-800/30 mx-1 my-0.5" />
 
 					<!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
-					<div class="flex max-h-28 overflow-y-auto px-2 py-1" on:click={(e) => e.preventDefault()}>
+					<div
+						data-echo-menu-tags="true"
+						class="flex w-0 min-w-full max-h-28 overflow-y-auto overflow-x-hidden whitespace-normal px-2 py-1 [&_button]:max-w-full"
+						on:click={(e) => e.preventDefault()}
+					>
 						<Tags chatId={chat.id} />
 					</div>
 				{/if}

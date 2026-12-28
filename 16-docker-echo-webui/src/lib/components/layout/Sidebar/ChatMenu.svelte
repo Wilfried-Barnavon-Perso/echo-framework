@@ -21,8 +21,9 @@
 	import { resumeChatInNewSession, type ResumeChatResponse } from '$lib/apis/echo/chat_actions';
 	import { chats, config, folders, settings, theme, user, visibleControls } from '$lib/stores';
 	import { refreshSidebar } from '$lib/stores/chatList';
-	import { createMessagesList } from '$lib/utils';
-	import { getOutputText } from '$lib/components/chat/Messages/structuredOutput';
+	import { copyToClipboard, createMessagesList } from '$lib/utils';
+	import { formatMessagesAsText } from '$lib/utils/echo/chatExportText';
+	import ClipboardIcon from '$lib/components/icons/Clipboard.svelte';
 	import ArchiveBoxIcon from '$lib/components/icons/ArchiveBox.svelte';
 	import CopyIcon from './icons/Copy.svelte';
 	import DownloadIcon from './icons/Download.svelte';
@@ -80,14 +81,28 @@
 	};
 
 	const getChatAsText = async (chat) => {
-		const history = chat.chat.history;
+		const history = chat?.chat?.history;
+		if (!history) {
+			return '';
+		}
 		const messages = createMessagesList(history, history.currentId);
-		const chatText = messages.reduce((a, message, i, arr) => {
-			const content = getOutputText(message.output) || message.content || '';
-			return `${a}### ${message.role.toUpperCase()}\n${content}\n\n`;
-		}, '');
+		return formatMessagesAsText(messages);
+	};
 
-		return chatText.trim();
+	const copyChat = async () => {
+		const targetChat = await getChatById(localStorage.token, chatId);
+		if (!targetChat) {
+			return;
+		}
+
+		const chatText = await getChatAsText(targetChat);
+		const res = await copyToClipboard(chatText).catch((e) => {
+			console.error(e);
+		});
+
+		if (res) {
+			toast.success($i18n.t('Copied to clipboard'));
+		}
 	};
 
 	const downloadTxt = async () => {
@@ -490,6 +505,20 @@
 				<EditPencilIcon className="size-3.5" strokeWidth="1.5" />
 				<div class="flex items-center">{$i18n.t('Rename')}</div>
 			</button>
+
+			{#if $user?.role === 'admin' || ($user.permissions?.chat?.export ?? true)}
+				<button
+					role="menuitem"
+					draggable="false"
+					class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
+					on:click={() => {
+						void copyChat();
+					}}
+				>
+					<ClipboardIcon className="size-3.5" strokeWidth="1.5" />
+					<div class="flex items-center">{$i18n.t('Copy')}</div>
+				</button>
+			{/if}
 
 			{#if !readonly}
 				<button

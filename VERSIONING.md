@@ -115,6 +115,6 @@ During any code intervention, the agent must rigorously execute this 3-step sequ
    * **Global Version Increment (`VERSION`)**: Increment the `VERSION` file synthesizing this new stack release:
      * **Patch (`A.B.C+1`)**: bug fixes, debugging, refactoring, optimizations, or component tweaks.
      * **Minor (`A.B+1.0`)**: major new features or structural architectural evolutions.
-   * **Global Documentation Synchronization**: Propagate the new global version (`A.B.C+1` or `A.B+1.0`) to `README.md` (title and badge), `README.fr.md` (title and badge), the root `AGENTS.md` footer (`Version de Stack Actuelle :` / `ECHO Framework - Version ...`), and the footers of the 24 `docs/*.html` files.
+   * **Global Documentation Synchronization**: Propagate the new global version (`A.B.C+1` or `A.B+1.0`) to `README.md` (title and badge), `README.fr.md` (title and badge), the root `AGENTS.md` footer (`Version de Stack Actuelle :` / `ECHO Framework - Version ...`), and the footers of all `docs/*.html` files (regardless of count).
 
 *Reference document for the ECHO Architecture team.*

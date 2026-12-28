@@ -4,16 +4,16 @@
 """
 title: ECHO Subagent Hub
 author: Wilfried BARNAVON
-version: 6.69.7.2
+version: 6.69.11.1
 description: Contrôleur exécutif unifié des sous-agents, tranches supervisées, ToolDispatcher et file FIFO hybride.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.11.1: Émission du jalon major à l'invocation d'un sous-agent niveau 1 et option suppress_invoke_major.
 # 6.69.7.2: Correction GeminiPromptBlockedError.block_reason (Bug P2) et retrait hook mock EchoGeminiClient / _LegacyPromptBlockedError.
 # 6.69.5.1: Migration vers le protocole 3 clés EchoEvents (running/error/clear_running).
 # 6.61.2.1: Délégation de build_subagent_cognitive_level_decl vers echo_core.build_adapt_cognition_decl.
 # 6.56.1.1: Injection fail-safe de cost_usd PAYG dans la télémétrie subagent_slice via echo_pricing.
-# 6.54.1.1: Instrumentation télémétrie sous-agents (engine_id, usageMetadata, subagent_slice).
 
 from __future__ import annotations
 
@@ -3352,6 +3352,7 @@ class EchoSubagentController:
         __event_emitter__: Any = None,
         __event_call__: Any = None,
         lang: Optional[str] = None,
+        suppress_invoke_major: bool = False,
     ) -> dict:
         from echo_aec import EchoAEC
         from echo_core import clamp_model, wrap_tool_output
@@ -3613,6 +3614,47 @@ class EchoSubagentController:
                 save_subagent_system_prompt(state, sid, final_system)
 
         eff_role_name = eff_role_name or sid
+        if (
+            events
+            and not suppress_invoke_major
+            and eff_engine not in ("council", "council_synthesis")
+            and eff_depth == 1
+            and eff_parent_sid is None
+        ):
+            try:
+                from engines import EchoEngineRouter
+                from engines.helpers import format_model_status_display
+
+                model_display = format_model_status_display(
+                    EchoEngineRouter(),
+                    user_id,
+                    current_model_key,
+                    lang=eff_lang,
+                    chat_id=chat_id,
+                    thinking_level_override=eff_thinking_level,
+                )
+            except Exception:
+                from engines.helpers import format_logical_model_label
+
+                model_display = format_logical_model_label(
+                    current_model_key, eff_lang
+                )
+            if eff_role_name and eff_role_name != sid:
+                invoke_msg = echo_i18n.t(
+                    "echo.lib.subagent.invoked_with_role",
+                    eff_lang,
+                    sid=sid,
+                    role=eff_role_name,
+                    display=model_display,
+                )
+            else:
+                invoke_msg = echo_i18n.t(
+                    "echo.lib.subagent.invoked",
+                    eff_lang,
+                    sid=sid,
+                    display=model_display,
+                )
+            await events.major(invoke_msg)
         effective_task = (
             task if task is not None else (directive if directive is not None else "")
         ).strip()

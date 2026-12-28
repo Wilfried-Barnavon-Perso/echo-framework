@@ -345,6 +345,7 @@ class TestAstCountAndSchemas(unittest.TestCase):
             "self._resolve_and_verify_file",
             "self._wrap_mcp_error",
             "self._execute_multimodal_analysis",
+            "self._delete_session_context_source_impl",
             "EchoSubagentController.run_or_resume",
             "EchoSubagentController.execute_control_action",
         }

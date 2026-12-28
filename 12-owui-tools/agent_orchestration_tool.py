@@ -3,16 +3,16 @@
 """
 title: ECHO Agent Orchestration
 author: ECHO Framework
-version: 6.69.6.1
+version: 6.69.11.1
 description: Composant système interne : ECHO Agent Orchestration.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.11.1: Passage de suppress_invoke_major=True au lancement du Stratège dans consult_phalanx.
 # 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.49.4.1: Consolidation Skill Management dans manage_skills, activation à la demande pack 'orchestration' et allègement docstrings/Field.
-# 6.48.0.1: Alignement de la spécification forge_skill sur le Protocole de Communication Interne (PCI).
 
 import sys
 import orjson
@@ -1015,6 +1015,7 @@ class Tools:
             __metadata__=__metadata__,
             __event_emitter__=__event_emitter__,
             __event_call__=__event_call__,
+            suppress_invoke_major=True,
         )
 
         if (

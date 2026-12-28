@@ -3,16 +3,16 @@
 """
 title: ECHO Memory & RAG Tool
 author: Wilfried BARNAVON
-version: 6.69.6.1
+version: 6.69.11.1
 description: ECHO Toolbox pour gestion RAG (Sessions & Codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.11.1: Émission de jalons major sur les 4 mutations mémoire/RAG et purge silencieuse interne dans save_session_context.
 # 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.68.20.1: Découplage total de open_webui.models.chats via echo_host_store.HostChats.
 # 6.52.9.1: Lecture RAG locale partagée par group_id (phx_*) dans search_sessions_context (hors global_search/tag, suppression isolée par sub_sid).
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
-# 6.49.4.1: Déclaration ECHO_TOOL_PACK='memory' et allègement docstrings/Field (<= 180 / <= 80 car.).
 
 from typing import Optional, Any, Literal
 from datetime import datetime, timezone
@@ -59,6 +59,9 @@ class _StatusScope:
 
     async def step(self, text: str) -> None:
         await self._events.running(text)
+
+    async def major(self, text: str) -> None:
+        await self._events.major(text)
 
     async def error(self, text: str) -> None:
         await self._events.error(text)
@@ -327,6 +330,14 @@ class Tools:
                 imp_label = MEMORY_IMPORTANCE_LABELS.get(imp_val, str(imp_val))
                 if self.valves.DEBUG_MODE:
                     print(f"[ECHO-MEMORY] ✅ save_memory : {clean_memory_id} inséré avec succès. (Tags: {final_tags}, Imp: {imp_val} - {imp_label})", flush=True)
+                await st.major(
+                    echo_i18n.t(
+                        "echo.tool.memory.meta_artifact_saved",
+                        lang,
+                        artifact=artifact_name,
+                        memory_id=clean_memory_id,
+                    )
+                )
                 return wrap_tool_output(
                     text=(
                         f"✅ Souvenir `{clean_memory_id}` enregistré dans la base vectorielle "
@@ -622,6 +633,13 @@ class Tools:
                     )
                 if self.valves.DEBUG_MODE:
                     print(f"[ECHO-MEMORY] ✅ forget_memory : {clean_memory_id} supprimé avec succès.", flush=True)
+                await st.major(
+                    echo_i18n.t(
+                        "echo.tool.memory.memory_deleted",
+                        lang,
+                        memory_id=clean_memory_id,
+                    )
+                )
                 return wrap_tool_output(
                     text=f"✅ Souvenir `{clean_memory_id}` supprimé avec succès.",
                     status={"status": "success", "memory_id": clean_memory_id},
@@ -662,7 +680,14 @@ class Tools:
         async with contextlib.aclosing(_StatusScope(events)) as st:
             # PURGE PRÉVENTIVE DES VECTEURS FANTÔMES (Data Leak)
             await st.step(echo_i18n.t("echo.tool.memory.cleaning_source", lang, source_id=source_id))
-            await self.delete_session_context_source(source_id, __user__, __metadata__, __event_emitter__, __event_call__)
+            await self._delete_session_context_source_impl(
+                source_id,
+                __user__,
+                __metadata__,
+                __event_emitter__,
+                __event_call__,
+                emit_major=False,
+            )
 
             await st.step(echo_i18n.t("echo.tool.memory.indexing_source", lang, source_id=source_id))
 
@@ -680,6 +705,14 @@ class Tools:
                         text=f"❌ Échec indexation Mémoire Vectorisée de Session ({source_id}) : {err}",
                         status={"status": "error", "error_code": "index_failed", "source_id": source_id},
                     )
+                await st.major(
+                    echo_i18n.t(
+                        "echo.tool.memory.source_indexed",
+                        lang,
+                        source_id=source_id,
+                        count=nb_points,
+                    )
+                )
                 return wrap_tool_output(
                     text=f"✅ `{source_id}` indexé dans la Mémoire Vectorisée de Session ({nb_points} fragments).",
                     status={"status": "success", "source_id": source_id, "vectors": nb_points})
@@ -689,16 +722,15 @@ class Tools:
                     status={"status": "error", "error_code": "internal_error"},
                 )
 
-    @echo_tool(on_demand=False)
-    async def delete_session_context_source(
+    async def _delete_session_context_source_impl(
         self,
         source_id: str,
         __user__: Optional[dict] = None,
         __metadata__: Optional[dict] = None,
         __event_emitter__: Optional[Any] = None,
-        __event_call__: Optional[Any] = None
+        __event_call__: Optional[Any] = None,
+        emit_major: bool = True,
     ) -> dict:
-        """Supprime tous les vecteurs associés à `source_id` dans la Mémoire Vectorielle de la session active."""
         events = EchoEvents(__event_emitter__, __event_call__)
         if not __user__ or not __user__.get("id") or not __metadata__:
             return wrap_tool_output(
@@ -763,6 +795,15 @@ class Tools:
                         status={"status": "error", "error_code": "qdrant_error"},
                     )
 
+                if emit_major:
+                    await st.major(
+                        echo_i18n.t(
+                            "echo.tool.memory.source_deleted",
+                            lang,
+                            source_id=source_id,
+                            count=count,
+                        )
+                    )
                 return wrap_tool_output(
                     text=f"Source purgée avec succès ({count} vecteurs supprimés).",
                     status={"status": "success", "source_id": source_id, "deleted_count": count},
@@ -773,6 +814,25 @@ class Tools:
                     text=f"Erreur lors de la suppression : {str(e)}",
                     status={"status": "error", "error_code": "internal_error"},
                 )
+
+    @echo_tool(on_demand=False)
+    async def delete_session_context_source(
+        self,
+        source_id: str,
+        __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
+        __event_emitter__: Optional[Any] = None,
+        __event_call__: Optional[Any] = None
+    ) -> dict:
+        """Supprime tous les vecteurs associés à `source_id` dans la Mémoire Vectorielle de la session active."""
+        return await self._delete_session_context_source_impl(
+            source_id=source_id,
+            __user__=__user__,
+            __metadata__=__metadata__,
+            __event_emitter__=__event_emitter__,
+            __event_call__=__event_call__,
+            emit_major=True,
+        )
 
     @echo_tool(on_demand=False)
     async def search_sessions_context(

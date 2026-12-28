@@ -37,7 +37,7 @@ La base de code de ce composant est verrouillée sur une version amont d'Open We
 Le conteneur bâti depuis ce composant s'insère au cœur de l'architecture multi-services d'ECHO V6. Les contrats d'interface suivants sont des invariants stricts :
 
 1. **Réseau & Service :**
-   - Nom de service : `echo-webui` (identité UI `ECHO-UI`, version front disjointe `UI_VERSION` `6.69.5.1`, lecteur SSOT `scripts/build-info.js::resolveUiVersion()` partagé par `svelte.config.js` et `vite.config.ts` ; **règle impérative** : toute modification sous `16-docker-echo-webui/` DOIT incrémenter `UI_VERSION` et aligner `Dockerfile` `LABEL version`).
+   - Nom de service : `echo-webui` (identité UI `ECHO-UI`, version front disjointe `UI_VERSION` `6.69.11.1`, lecteur SSOT `scripts/build-info.js::resolveUiVersion()` partagé par `svelte.config.js` et `vite.config.ts` ; **règle impérative** : toute modification sous `16-docker-echo-webui/` DOIT incrémenter `UI_VERSION` et aligner `Dockerfile` `LABEL version`).
    - Assignation réseau interne : `172.28.0.100:8080` (réseau `echo-net`).
 2. **Persistance des Données :**
    - Montage du volume persistant : `echo-webui-data:/app/backend/data`.
@@ -180,6 +180,11 @@ Vingt-neuf points d'ancrage minimaux et isolés sont insérés dans le code amon
 
 ### 4.11 Protocole de Statut UI à 3 Clés (`v6.69.5.1`)
 - **Backend (`socket/main.py`, `utils/middleware.py`) & Frontend (`Chat.svelte`, `ResponseMessage.svelte`, `StatusHistory.svelte`)** : filtrage DB des statuts éphémères `running` / `running_clear` dans `backend/open_webui/socket/main.py` (diffusion WebSocket live inchangée) ; émission `running_clear` en bloc `finally` best-effort dans `backend/open_webui/utils/middleware.py` (`asyncio.gather` du lot d'outils et `resume_tool_calls`) ; rendu 3 clés (`major` → `error` en ambre → `running` live bleu pulsant), slot unique remplacé in-place (`Chat.svelte`), garde `messageDone` (`ResponseMessage.svelte`), et en-tête sans doublon `echo.status.activity_header` (`StatusHistory.svelte`) ; alignement `UI_VERSION` et `Dockerfile` `LABEL version` sur `6.69.5.1`.
+
+### 4.12 Export / Copie Texte avec Outils & Dimensionnement Menu Onglet (`v6.69.11.1`)
+- **Helper SSOT Zone A (`src/lib/utils/echo/chatExportText.ts`, Apache 2.0, 0 import, 0 DOM)** : formate les messages dans l'ordre chronologique avec les appels d'outils (`function_call` + `function_call_output`, `open_webui:code_interpreter`, `web_search_call`, `file_search_call`, et fallback legacy `<details type="tool_calls">`), en JSON indenté dès que valide, sans `reasoning`, sans outils `hidden: true` terminés et avec masquage systématique des blobs (`[blob omitted]` pour `input_image`, `image_generation_call`, data-URI base64 et clés binaires >= 64 car.) ; expose aussi `computeMenuWidthWithMargin(naturalWidth, viewportWidth, 1.1)`.
+- **Menus (`Navbar/Menu.svelte`, `Sidebar/ChatMenu.svelte`)** : bouton **Copier** ajouté dans le menu latéral `ChatMenu.svelte` (garde permission `export`), rechargement complet non fenêtré (`getChatById`) dans `Menu.svelte` pour éviter la troncature `<!-- echo-lazy -->`, et dimensionnement du menu onglet à `+10 %` de l'option la plus large hors tags (`w-0 min-w-full` sur le conteneur `<Tags>` + action `fitMenuWidthToOptions`).
+- **Validation** : `ci/no_regress_tests/test_echo_chat_export_text.test.ts` (`9/9`), Vitest complet (`11/11`, `76/76` tests), `audit_kiss_ssot.py` (`AUDIT_KISS_SSOT_PASS`), `test_hard_fork_lot5_echo_ui_apache2.py` (`7/7`), `test_i18n_parity.py` (`10/10`), alignement `UI_VERSION` / `Dockerfile` `LABEL version="6.69.11.1"`.
 
 ---
 

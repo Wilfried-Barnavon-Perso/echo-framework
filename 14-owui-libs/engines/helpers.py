@@ -4,16 +4,16 @@
 """
 title: ECHO Engines Dispatch Helpers
 author: Wilfried BARNAVON
-version: 6.69.7.1
+version: 6.69.11.1
 description: Helpers de dispatch multi-moteurs et diagnostic agnostique.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.11.1: Ajout de thinking_level_override dans format_model_status_display pour afficher le niveau de thinking explicite.
 # 6.69.7.1: Retrait passerelle mock legacy _get_mocked_legacy_method / EchoGeminiClient.
 # 6.69.5.2: Migration vers le protocole 3 clés EchoEvents (running/error) et libellés modèles SSOT format_logical_model_label.
 # 6.69.5.1: Ajout des helpers SSOT format_logical_model_label() et format_model_status_display() (short_name obligatoire).
 # 6.67.0.1: Nettoyage des fences Markdown JSON et journalisation logging.warning dans dispatch_distillation().
-# 6.64.0.1: Passage de dispatch_distillation(max_tokens: Optional[int] = None) (65536 sur mocks legacy).
 
 import asyncio
 import copy
@@ -268,6 +268,7 @@ def format_model_status_display(
     lang: Optional[str] = None,
     chat_id: Optional[str] = None,
     thinking_policy: Optional[str] = None,
+    thinking_level_override: Optional[str] = None,
     boost: bool = False,
     is_fallback: bool = False,
     is_channel_turn: bool = False,
@@ -300,7 +301,11 @@ def format_model_status_display(
             req_lvl = (
                 ECHO_CHANNEL_THINKING_LEVEL
                 if is_channel_turn
-                else (str((opts or {}).get("thinking_level") or "").strip() or None)
+                else (
+                    str(thinking_level_override or "").strip()
+                    or str((opts or {}).get("thinking_level") or "").strip()
+                    or None
+                )
             )
             if not req_lvl and not (m_spec.thinking.default_level or "").strip():
                 eff_thinking = "auto"
