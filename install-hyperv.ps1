@@ -3,7 +3,7 @@
 # ==============================================================================
 # SCRIPT DE DÉPLOIEMENT : ARCHITECTURE "ECHO V6 INFRASTRUCTURE"
 # ==============================================================================
-# VERSION : 6.59.3.1
+# VERSION : 6.69.13.1
 # DATE    : 2026-12-07
 # AUTHOR         : Wilfried BARNAVON
 # ==============================================================================
@@ -31,17 +31,17 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.13.1: Switched default branch to dev_v7 and static VM IP to 192.168.118.101/24 for parallel V7 worktree testing.
 # 6.59.3.1: Removed duplicated cloud-init runsc install (centralized fail-closed in install-stack.sh) and enforced pipefail around install-stack.sh | tee.
 # 6.55.10.1: Added gVisor official APT repository and non-blocking runsc installation in cloud-init.
 # 6.37.0.1: Added configurable $KeyboardLayout/$VmLocale/$VmTimezone cloud-init variables and switched CLI prompts/logs to English.
 # 6.18.12.1: Bascule de l'IP statique VM ($STATIC_IP_CIDR) de 192.168.118.101/24 vers 192.168.118.100/24.
-# 6.18.11.1: Bascule de la branche par défaut de dev_v6 vers dev.
 
 # --- CONFIGURATION RESEAU INTERNE & DNAT (HYPER-V) ---
 $SwitchName = "ECHO-Internal"
 $INTERNAL_SUBNET = "192.168.118.0/24"
 $GATEWAY_IP = "192.168.118.254"
-$STATIC_IP_CIDR = "192.168.118.100/24"
+$STATIC_IP_CIDR = "192.168.118.101/24"
 $VM_IP = $STATIC_IP_CIDR.Split('/')[0]
 $DNS_SERVERS = "[86.54.11.100, 1.1.1.1, 8.8.8.8]"
 $NAT_NAME = "ECHO-NAT"
@@ -58,7 +58,7 @@ $VHDSize = 60GB
 $RAMStartup = 8192MB
 
 # --- CONFIGURATION BRANCHE ---
-$BRANCHE = "dev"
+$BRANCHE = "dev_v7"
 #$BRANCHE = "main"
 
 # --- LOCALE, KEYBOARD & TIMEZONE (CLOUD-INIT) ---
@@ -290,7 +290,7 @@ function Show-EchoAccessSummary {
 }
 
 # --- 1. INITIALISATION & VERSIONING ---
-$SCRIPT_VERSION = "6.59.3.1"
+$SCRIPT_VERSION = "6.69.13.1"
 $ScriptDir = $PSScriptRoot
 Set-Location -Path $ScriptDir
 $VersionFile = "$ScriptDir\VERSION"
