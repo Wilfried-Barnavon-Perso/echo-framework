@@ -4,40 +4,37 @@
 """
 title: ECHO Gemini Vertex AI Driver
 author: Wilfried BARNAVON
-version: 6.69.7.1
+version: 6.69.16.1
 description: Adaptateur Google Vertex AI v1 (OAuth2 PKCE/SSH multi-instances, en-tête tier, usage_ledger).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.16.1: Héritage GeminiBaseEngine, délégation transport Zéro-RAM, _resolve_dynamic_effective_model_spec et BaseEngine.get_quota_snapshot().
+# 6.69.15.1: Paramètre resolved_model_spec sur call()/stream() et dégradation thinking en 2 étapes avec discovered_meta.
 # 6.69.7.1: Résilience transport pré-engagement (httpx.TransportError, asyncio.TimeoutError) via decide_timeout.
 # 6.68.27.1: Résolution eff_cred_root via options['_cred_users_root'] pour maybe_strip_gemini_thinking.
 # 6.66.0.2: Auto-détection/auto-dégradation thinking via helpers SSOT _gemini_shared et retrait _merge_gen_overrides local.
-# 6.66.0.1: Création initiale du moteur Gemini Vertex AI (OAuth2 PKCE/SSH).
 
 import asyncio
-import dataclasses
-from typing import Any, AsyncIterator, Callable, Optional
+from typing import Any, AsyncIterator, Callable, Optional, Union
 
 import httpx
 
-from echo_constants import MODEL_DIONYSOS, MODEL_HEPHAESTUS, MODEL_HERMES, build_httpx_timeout, format_google_diag_headers
+from echo_constants import format_google_diag_headers
 from echo_http import _get_global_client
 
 from .._gemini_shared import (
-    GeminiNonRetryableAPIError, GeminiPromptBlockedError, build_gemini_generation_config, clean_gemini_tools,
-    describe_empty_gemini_response, extract_and_strip_assistant_shadow_signatures, extract_and_strip_parts_signatures,
-    extract_gemini_api_error, extract_gemini_retry_delay, extract_stream_continuity, gemini_default_safety_settings,
-    has_irreversible_gemini_output, iter_gemini_sse_events, maybe_strip_gemini_thinking, merge_gemini_gen_overrides,
-    normalize_contents_for_gemini, normalize_response_schema, prepare_zero_ram_payload, register_memory_stream,
-    rehydrate_assistant_shadow_signatures, rehydrate_parts_signatures, release_memory_stream, try_degrade_gemini_thinking,
+    GeminiBaseEngine, GeminiNonRetryableAPIError, GeminiPromptBlockedError, build_gemini_generation_config,
+    clean_gemini_tools, describe_empty_gemini_response, extract_gemini_api_error, extract_gemini_retry_delay,
+    gemini_default_safety_settings, has_irreversible_gemini_output, iter_gemini_sse_events,
+    maybe_strip_gemini_thinking, merge_gemini_gen_overrides, normalize_contents_for_gemini,
+    open_gemini_stream_ctx as _open_stream_ctx,
+    send_gemini_json_or_zero_ram as _send_json_or_zero_ram,
+    try_degrade_gemini_thinking,
 )
-from ..base import BaseEngine
-from ..engine_db import EngineDbStore
+from .._gemini_shared import register_memory_stream, release_memory_stream  # noqa: F401
 from ..runtime import EngineResilienceRunner
-from ..specs import (
-    EngineSpec, LANE_INTERACTIVE, LANE_SUBAGENT, ModelSpec,
-    ROLE_CHAT, ROLE_DISTILL, ROLE_IMAGE_GEN, ROLE_STT,
-)
+from ..specs import EngineSpec, LANE_SUBAGENT, ModelSpec
 from .auth import (
     build_vertex_headers, ensure_vertex_access_token, has_active_vertex_credentials,
     try_refresh_vertex_401, validate_vertex_fields,
@@ -53,42 +50,12 @@ from .oauth_flow import (
     save_vertex_credentials, start_vertex_oauth_flow,
 )
 
-_DEFAULT_LOGICAL_ROLES = {MODEL_HEPHAESTUS: ROLE_IMAGE_GEN, MODEL_HERMES: ROLE_STT, MODEL_DIONYSOS: ROLE_DISTILL}
 
-
-async def _send_json_or_zero_ram(
-    client: httpx.AsyncClient, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
-) -> httpx.Response:
-    headers.setdefault("Content-Type", "application/json")
-    stream_content, content_length, raw_bytes = prepare_zero_ram_payload(body)
-    if stream_content is not None:
-        if content_length:
-            headers["Content-Length"] = content_length
-        req = client.build_request("POST", url, headers=headers, content=stream_content, timeout=build_httpx_timeout(timeout))
-        return await client.send(req)
-    return await client.post(url, content=raw_bytes, headers=headers, timeout=build_httpx_timeout(timeout))
-
-
-def _open_stream_ctx(
-    client: httpx.AsyncClient, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
-) -> Any:
-    headers.setdefault("Content-Type", "application/json")
-    stream_content, content_length, raw_bytes = prepare_zero_ram_payload(body)
-    if stream_content is not None:
-        if content_length:
-            headers["Content-Length"] = content_length
-        return client.stream("POST", url, headers=headers, content=stream_content, timeout=build_httpx_timeout(timeout))
-    return client.stream("POST", url, headers=headers, content=raw_bytes, timeout=build_httpx_timeout(timeout))
-
-
-class GeminiVertexEngine(BaseEngine):
+class GeminiVertexEngine(GeminiBaseEngine):
     """Moteur Google Vertex AI v1 (OAuth2 PKCE/SSH, multi-instances, tier via en-tête HTTP)."""
 
     def __init__(self, spec: EngineSpec = ENGINE_SPEC) -> None:
         super().__init__(spec)
-
-    def _resolve_db(self, users_root: Optional[str] = None) -> EngineDbStore:
-        return EngineDbStore(self.spec, users_root=users_root) if users_root else self.db
 
     @staticmethod
     def _normalize_vertex_contents(raw_contents: Any) -> list[dict[str, Any]]:
@@ -125,43 +92,13 @@ class GeminiVertexEngine(BaseEngine):
         users_root: Optional[str] = None, detected_is_authoritative: Optional[bool] = None,
         output_detected_is_authoritative: Optional[bool] = None,
     ) -> ModelSpec:
-        target_spec, in_auth, out_auth = model_spec, True, True
-        known = self.spec.models.get(model_spec.id)
-        cred_uid, cached = (options or {}).get("_cred_user_id") or user_id, None
-        if known is None or known.is_template:
-            eff_role = ROLE_IMAGE_GEN if ROLE_IMAGE_GEN in model_spec.roles else next(iter(model_spec.roles), ROLE_CHAT)
-            cached = get_cached_vertex_model_meta(cred_uid, self.spec.engine_id, model_spec.id)
-            base_spec, _, _ = build_vertex_model_spec(self.spec, model_spec.id, eff_role)
-            target_spec, in_auth, out_auth = build_vertex_model_spec(self.spec, model_spec.id, eff_role, discovered_meta=cached)
-            ov: dict[str, Any] = {}
-            if model_spec.max_input_tokens != base_spec.max_input_tokens:
-                ov["max_input_tokens"], in_auth = model_spec.max_input_tokens, True
-            if model_spec.max_output_tokens != base_spec.max_output_tokens:
-                ov["max_output_tokens"], out_auth = model_spec.max_output_tokens, True
-            if model_spec.label != base_spec.label:
-                ov["label"] = model_spec.label
-            if model_spec.thinking != base_spec.thinking:
-                ov["thinking"] = model_spec.thinking
-            if ov:
-                target_spec = dataclasses.replace(target_spec, **ov)
-        eff_cred_root = (options or {}).get("_cred_users_root") if "_cred_users_root" in (options or {}) else users_root
-        target_spec = maybe_strip_gemini_thinking(target_spec, db=self._resolve_db(eff_cred_root), user_id=cred_uid, discovered_meta=cached)
-        return super().resolve_effective_model_spec(
-            user_id, target_spec, options, users_root=users_root,
-            detected_is_authoritative=in_auth if detected_is_authoritative is None else detected_is_authoritative,
-            output_detected_is_authoritative=out_auth if output_detected_is_authoritative is None else output_detected_is_authoritative,
+        return self._resolve_dynamic_effective_model_spec(
+            user_id, model_spec, options,
+            build_spec_fn=build_vertex_model_spec,
+            get_cached_meta_fn=lambda uid, mid: get_cached_vertex_model_meta(uid, self.spec.engine_id, mid),
+            users_root=users_root, detected_is_authoritative=detected_is_authoritative,
+            output_detected_is_authoritative=output_detected_is_authoritative,
         )
-
-    def _resolve_model_spec(self, target_model: str, role: Optional[str] = None) -> ModelSpec:
-        if target_model in self.spec.default_role_models:
-            mapped_id = self.spec.default_role_models[target_model]
-            eff_role = role or _DEFAULT_LOGICAL_ROLES.get(target_model, ROLE_CHAT)
-        else:
-            mapped_id = (target_model or "").strip()
-            eff_role = role or ROLE_CHAT
-        if not mapped_id:
-            raise ValueError(f"Modèle inconnu pour {self.spec.engine_id} : {target_model!r}")
-        return self.build_dynamic_model_spec(mapped_id, eff_role)
 
     def _build_request_body(
         self, model_spec: ModelSpec, payload: dict[str, Any],
@@ -200,10 +137,11 @@ class GeminiVertexEngine(BaseEngine):
         lang: Optional[str] = None, http_client: Optional[httpx.AsyncClient] = None,
         users_root: Optional[str] = None, cred_user_id: Optional[str] = None,
         cred_users_root: Optional[str] = None, role: Optional[str] = None,
+        resolved_model_spec: Optional[ModelSpec] = None,
     ) -> dict[str, Any]:
         """Exécute un appel Vertex AI v1:generateContent avec refresh 401 unique hors slot."""
         _ = (providers, credentials, options)
-        model_spec = self._resolve_model_spec(target_model, role=role)
+        model_spec = resolved_model_spec or self._resolve_model_spec(target_model, role=role)
         eff_uid = cred_user_id or user_id
         eff_root = cred_users_root if cred_users_root is not None else users_root
         auth_db = self._resolve_db(eff_root)
@@ -223,7 +161,8 @@ class GeminiVertexEngine(BaseEngine):
         }
         disc_meta = get_cached_vertex_model_meta(eff_uid, self.spec.engine_id, model_spec.id)
         model_spec = maybe_strip_gemini_thinking(model_spec, db=auth_db, user_id=eff_uid, discovered_meta=disc_meta)
-        did_refresh_401, think_degraded = False, False
+        did_refresh_401 = False
+        think_degraded: Union[bool, int] = 0
 
         while True:
             wait_sec, need_refresh_401, failed_err = 0.0, False, None
@@ -245,7 +184,7 @@ class GeminiVertexEngine(BaseEngine):
                         if api_err:
                             err_code, err_msg, err_raw = api_err
                             if err_code == 400:
-                                model_spec, think_degraded = try_degrade_gemini_thinking(model_spec, body, err_raw, db=auth_db, user_id=eff_uid, already_degraded=think_degraded, label="Erreur 400 Vertex AI")
+                                model_spec, think_degraded = try_degrade_gemini_thinking(model_spec, body, err_raw, db=auth_db, user_id=eff_uid, already_degraded=think_degraded, label="Erreur 400 Vertex AI", discovered_meta=disc_meta)
                                 continue
                             if err_code == 401 and not did_refresh_401:
                                 need_refresh_401, failed_err = True, GeminiNonRetryableAPIError(f"Erreur API (401): {err_msg}")
@@ -267,7 +206,7 @@ class GeminiVertexEngine(BaseEngine):
                                         raise GeminiPromptBlockedError(diag["reason"], diag["summary"], diag["raw_message"])
                             return data
                     elif resp.status_code == 400:
-                        model_spec, think_degraded = try_degrade_gemini_thinking(model_spec, body, resp.text, db=auth_db, user_id=eff_uid, already_degraded=think_degraded, label="Erreur 400 Vertex AI")
+                        model_spec, think_degraded = try_degrade_gemini_thinking(model_spec, body, resp.text, db=auth_db, user_id=eff_uid, already_degraded=think_degraded, label="Erreur 400 Vertex AI", discovered_meta=disc_meta)
                         continue
                     elif resp.status_code == 401 and not did_refresh_401:
                         need_refresh_401, failed_err = True, resp
@@ -306,10 +245,11 @@ class GeminiVertexEngine(BaseEngine):
         lang: Optional[str] = None, http_client: Optional[httpx.AsyncClient] = None,
         users_root: Optional[str] = None, cred_user_id: Optional[str] = None,
         cred_users_root: Optional[str] = None, role: Optional[str] = None,
+        resolved_model_spec: Optional[ModelSpec] = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Diffuse les trames SSE v1:streamGenerateContent?alt=sse (refresh 401 unique hors slot)."""
         _ = (providers, credentials, options, lang)
-        model_spec = self._resolve_model_spec(target_model, role=role)
+        model_spec = resolved_model_spec or self._resolve_model_spec(target_model, role=role)
         eff_uid = cred_user_id or user_id
         eff_root = cred_users_root if cred_users_root is not None else users_root
         auth_db = self._resolve_db(eff_root)
@@ -329,7 +269,8 @@ class GeminiVertexEngine(BaseEngine):
         }
         disc_meta = get_cached_vertex_model_meta(eff_uid, self.spec.engine_id, model_spec.id)
         model_spec = maybe_strip_gemini_thinking(model_spec, db=auth_db, user_id=eff_uid, discovered_meta=disc_meta)
-        has_output, did_refresh_401, think_degraded, last_usage = False, False, False, None
+        has_output, did_refresh_401, last_usage = False, False, None
+        think_degraded: Union[bool, int] = 0
 
         try:
             while True:
@@ -345,7 +286,7 @@ class GeminiVertexEngine(BaseEngine):
                                 err_body = (await resp.aread()).decode("utf-8", errors="replace")
                                 committed = bool(is_committed()) if callable(is_committed) else has_output
                                 if resp.status_code == 400:
-                                    model_spec, think_degraded = try_degrade_gemini_thinking(model_spec, body, err_body, db=auth_db, user_id=eff_uid, already_degraded=think_degraded, label="Erreur 400 Vertex AI", committed=committed)
+                                    model_spec, think_degraded = try_degrade_gemini_thinking(model_spec, body, err_body, db=auth_db, user_id=eff_uid, already_degraded=think_degraded, label="Erreur 400 Vertex AI", committed=committed, discovered_meta=disc_meta)
                                     should_retry = True
                                 elif resp.status_code == 401 and not committed and not did_refresh_401:
                                     need_refresh_401, failed_err = True, resp
@@ -365,7 +306,7 @@ class GeminiVertexEngine(BaseEngine):
                                         err_code, err_msg, err_raw = api_err
                                         committed = bool(is_committed()) if callable(is_committed) else has_output
                                         if err_code == 400:
-                                            model_spec, think_degraded = try_degrade_gemini_thinking(model_spec, body, err_raw, db=auth_db, user_id=eff_uid, already_degraded=think_degraded, label="Erreur 400 SSE Vertex AI", committed=committed)
+                                            model_spec, think_degraded = try_degrade_gemini_thinking(model_spec, body, err_raw, db=auth_db, user_id=eff_uid, already_degraded=think_degraded, label="Erreur 400 SSE Vertex AI", committed=committed, discovered_meta=disc_meta)
                                             should_retry = True
                                             break
                                         if err_code == 401 and not committed and not did_refresh_401:
@@ -421,32 +362,6 @@ class GeminiVertexEngine(BaseEngine):
                     users_root=users_root, cred_user_id=eff_uid, cred_users_root=eff_root,
                 )
 
-    async def transcribe_stt(
-        self, audio_bytes: bytes, mime_type: str, prompt: str, user_id: str, *,
-        target_model: str = MODEL_HERMES, providers: Optional[list[dict[str, Any]]] = None,
-        credentials: Optional[dict[str, Any]] = None, lang: Optional[str] = None,
-        users_root: Optional[str] = None, cred_user_id: Optional[str] = None,
-        cred_users_root: Optional[str] = None,
-    ) -> str:
-        """Transcrit un flux audio via MODEL_HERMES (Zéro-RAM, thinking minimal)."""
-        marker = register_memory_stream(audio_bytes)
-        try:
-            payload = {"contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": mime_type, "data": marker}}, {"text": prompt}]}]}
-            data = await self.call(
-                target_model, payload, user_id, providers=providers, credentials=credentials,
-                lane=LANE_INTERACTIVE, requested_thinking="minimal", lang=lang, users_root=users_root,
-                cred_user_id=cred_user_id, cred_users_root=cred_users_root, role=ROLE_STT,
-            )
-            cands = data.get("candidates") or []
-            parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
-            return "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought"))
-        finally:
-            release_memory_stream(marker)
-
-    async def get_quota_snapshot(self, user_id: str, *, users_root: Optional[str] = None) -> dict[str, Any]:
-        """Retourne le résumé cumulé usage_ledger (jetons et coût estimé en USD)."""
-        return self.get_cached_quota_snapshot(user_id, users_root=users_root) or {"mode": "usage_ledger", "totals": {}, "by_model": {}}
-
     def has_active_credentials(self, user_id: str, users_root: Optional[str] = None) -> bool:
         return has_active_vertex_credentials(user_id, self.spec.engine_id, users_root=users_root)
 
@@ -479,27 +394,3 @@ class GeminiVertexEngine(BaseEngine):
 
     async def cancel_auth_flow(self, user_id: str) -> dict[str, Any]:
         return await cancel_vertex_oauth_flow(user_id, self.spec.engine_id)
-
-    def extract_stream_turn_continuity(self, raw_stream_parts: list[dict[str, Any]]) -> dict[str, Any]:
-        return extract_stream_continuity(raw_stream_parts)
-
-    def strip_turn_continuity(self, parts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        return extract_and_strip_parts_signatures(parts)
-
-    def hydrate_turn_continuity(self, clean_parts: list[dict[str, Any]], state: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
-        return rehydrate_parts_signatures(clean_parts, state)
-
-    def strip_thread_step_continuity(self, parts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        return extract_and_strip_parts_signatures(parts)
-
-    def hydrate_thread_step_continuity(self, clean_parts: list[dict[str, Any]], state: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
-        return rehydrate_parts_signatures(clean_parts, state)
-
-    def strip_assistant_shadow_continuity(self, shadow_msgs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        return extract_and_strip_assistant_shadow_signatures(shadow_msgs)
-
-    def hydrate_assistant_shadow_continuity(self, clean_msgs: list[dict[str, Any]], state: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
-        return rehydrate_assistant_shadow_signatures(clean_msgs, state)
-
-    def format_response_schema(self, schema: Any) -> Any:
-        return normalize_response_schema(schema)

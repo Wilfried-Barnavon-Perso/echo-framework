@@ -261,9 +261,10 @@ class TestSideChatRuntime(_SideChatTestMixin, unittest.IsolatedAsyncioTestCase):
         types_t1 = [e["type"] for e in events_t1]
         self.assertEqual(types_t1, ["meta", "thinking", "delta", "done"])
         self.assertIs(
-            router.stream_calls[0]["payload"]["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            router.stream_calls[0]["kwargs"]["include_thoughts"],
             True,
         )
+        self.assertNotIn("generationConfig", router.stream_calls[0]["payload"])
         self.assertEqual(events_t1[0]["title"], "Première question pour auto-titre"[:60])
         self.assertFalse(events_t1[-1]["cancelled"])
 
@@ -499,6 +500,85 @@ class TestSideChatRuntime(_SideChatTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("tools", router_manual.stream_calls[0]["payload"])
         fr_manual = router_manual.stream_calls[1]["payload"]["contents"][-1]["parts"]
         self.assertEqual(fr_manual[0]["functionResponse"]["response"]["error"], "cognition_adapt_disabled")
+
+    async def test_adapt_cognition_excludes_active_and_normalizes(self) -> None:
+        self._init_parent_session(
+            chat_id="chat_pcd_norm",
+            model_policy="AUTO:MODEL_ATHENA",
+            last_model="MODEL_ZEPHYR",
+        )
+        side_id = echo_side_chat.create_side_chat(
+            "u_test", "chat_pcd_norm", users_root=str(self.users_root)
+        )["side_id"]
+
+        router = FakeRouter()
+        router.stream_scripts.append([
+            {
+                "candidates": [{
+                    "content": {
+                        "parts": [{
+                            "functionCall": {
+                                "name": "adapt_cognition",
+                                "args": {"target_model": "MODEL_ATHENA:high", "transition_plan": "Escalade"},
+                            }
+                        }]
+                    }
+                }]
+            }
+        ])
+        router.stream_scripts.append([
+            {
+                "candidates": [{
+                    "content": {
+                        "parts": [{
+                            "functionCall": {
+                                "name": "adapt_cognition",
+                                "args": {"target_model": "MODEL_ATHENA", "transition_plan": "Redondant"},
+                            }
+                        }]
+                    }
+                }]
+            }
+        ])
+        router.stream_scripts.append([
+            {"candidates": [{"content": {"parts": [{"text": "OK Athena"}]}}]}
+        ])
+
+        events = []
+        async for evt in echo_side_chat.stream_side_chat_turn(
+            "u_test",
+            "chat_pcd_norm",
+            side_id,
+            "Test normalisation",
+            router=router,
+            users_root=str(self.users_root),
+        ):
+            events.append(evt)
+
+        decls_0 = {
+            d["name"]: d
+            for d in router.stream_calls[0]["payload"]["tools"][0]["functionDeclarations"]
+        }
+        enum_0 = decls_0["adapt_cognition"]["parameters"]["properties"]["target_model"]["enum"]
+        self.assertNotIn("MODEL_ZEPHYR", enum_0)
+        self.assertIn("MODEL_ATHENA", enum_0)
+
+        decls_1 = {
+            d["name"]: d
+            for d in router.stream_calls[1]["payload"]["tools"][0]["functionDeclarations"]
+        }
+        enum_1 = decls_1["adapt_cognition"]["parameters"]["properties"]["target_model"]["enum"]
+        self.assertNotIn("MODEL_ATHENA", enum_1)
+        self.assertIn("MODEL_ZEPHYR", enum_1)
+
+        switch_evts = [e for e in events if e["type"] == "model_switch"]
+        self.assertEqual(len(switch_evts), 1)
+        self.assertEqual(switch_evts[0]["previous_model"], "MODEL_ZEPHYR")
+        self.assertEqual(switch_evts[0]["model"], "MODEL_ATHENA")
+
+        fr_2 = router.stream_calls[2]["payload"]["contents"][-1]["parts"]
+        self.assertEqual(fr_2[0]["functionResponse"]["response"]["status"], "error")
+        self.assertEqual(fr_2[0]["functionResponse"]["response"]["error"], "already_at_target")
 
     # 5. Concurrence & annulation
     async def test_concurrency_busy_and_cancel(self) -> None:

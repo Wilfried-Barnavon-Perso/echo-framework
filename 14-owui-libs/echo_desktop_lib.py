@@ -4,16 +4,16 @@
 """
 title: ECHO Desktop Lib
 author: ECHO Framework
-version: 6.69.5.1
+version: 6.69.17.1
 description: Composant système interne : ECHO Desktop Lib (observateur & pilote Bureau Distant B2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.1: Suppression de l'import get_generation_config et de la clé generationConfig du payload.
 # 6.69.5.1: Migration vers le protocole 3 clés EchoEvents (running) et suppression de la capture post-action.
 # 6.54.0.1: Retrait du transport doublon emit_execute echo:open-tab et de l'import orjson inutilisé dans open_desktop_ui_tab (send_to_user conservé).
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.42.4.1: Gestion 6e mode remote_console (desktop_remote_console), outil desktop_clipboard_read, filtrage clipboard_enabled dans DesktopToolDispatcher et i18n desktop_clipboard_disabled.
-# 6.41.12.1: Exposition session_locked, support repeat (1..50) sur desktop_press_key, garde caret/ANSI use_press_key sur desktop_type_text et mapping/abort desktop_session_locked.
 
 import asyncio
 import base64
@@ -43,7 +43,6 @@ from echo_constants import (
     ECHO_VIDEO_DEFAULT_FPS,
     ECHO_VIDEO_MAX_FPS,
     ECHO_VIDEO_MIN_FPS,
-    get_generation_config,
     normalize_desktop_mode,
 )
 from echo_core import prune_inline_media_history
@@ -482,7 +481,6 @@ async def observe_desktop_clip(
                     ],
                 }
             ],
-            "generationConfig": get_generation_config(eff_model),
         }
 
         from engines import describe_empty_llm_response, dispatch_engine_call

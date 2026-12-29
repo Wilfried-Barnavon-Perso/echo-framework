@@ -1,7 +1,7 @@
 ---
 domain_id: echo_ui_guide
-version: 6.68.2.2
-updated_at: 2026-12-25
+version: 6.69.17.1
+updated_at: 2026-12-29
 name: Guide de l'Interface Utilisateur ECHO-UI (Navigation, Canaux, Vannes, Onglets & Réglages)
 description: Parcours pas-à-pas dans l'interface ECHO-UI (barre latérale, canaux multi-utilisateurs, Vannes, filtres, commandes slash, onglets latéraux, Espace de travail, Coffre, Réglages, Modèles IA et Panneau d'administration (Moteurs et Modèles, Cortex & Audit)) pour guider directement L'Utilisateur.
 tools: []
@@ -133,7 +133,7 @@ Pour afficher le chat et un outil côte à côte, glisser un onglet vers un bord
       5. **`OpenAI Compatible`** : **`URL de base de l'API OpenAI-compatible`**, **`Clé API Bearer (optionnelle)`**, **`Requêtes simultanées max`**, suivi PAYG, découverte libre (`↻`).
       6. **`Microsoft Edge TTS`** : **`Aucune authentification requise`**, **`Quota illimité / local`**.
     - **Multi-instances (jusqu'à 10)** sur **`Ollama (Réseau)`**, **`OpenAI Compatible`** et **`Google Vertex AI (OAuth2)`** : compteur `N/10`, **`+`** (`Ajouter une instance`), **`Renommer`**, **`Supprimer l'instance`** (hors `#1`) — gérable par l'utilisateur en mode **`Par utilisateur`** (par l'administrateur en mode **`Forcé`**).
-    - **`Mes Affectations du Panthéon & Options Moteur`** : tableau unifié en 2 sections (**`Pyramide conversationnelle`** : `Zéphyr`, `Apollon`, `Prométhée`, `Athéna` ; **`Rôles spécialisés`** : `Dionysos`, `Hermès`, `Héphaïstos`, `Peitho`, option **`Aucun / Désactivé`**), champ libre + **`↻ Actualiser les modèles`** pour les moteurs dynamiques, **`Réinitialiser`** par slot, **`Paramètres ▾`** (badges `Contexte` / `Sortie max` / `Modalités` / `Tarif`, **`Fenêtre de contexte max (tokens, 0 = auto)`**, **`Jetons de sortie max (tokens, 0 = auto)`**, **`Niveau de raisonnement`** dont `Désactivé` sur Ollama/OpenAI Compatible, **`Niveau de service`** `Automatique` / `Flexible` / `Standard` / `Prioritaire`), et **`Enregistrer les affectations`**.
+    - **`Mes Affectations du Panthéon & Options Moteur`** : tableau unifié en 2 sections (**`Pyramide conversationnelle`** : `Zéphyr`, `Apollon`, `Prométhée`, `Athéna` ; **`Rôles spécialisés`** : `Dionysos`, `Hermès`, `Héphaïstos`, `Peitho`, option **`Aucun / Désactivé`**), champ libre + **`↻ Actualiser les modèles`** pour les moteurs dynamiques, **`Réinitialiser`** par slot, **`Paramètres ▾`** (badges `Contexte` / `Sortie max` / `Modalités` / `Tarif`, **`Fenêtre de contexte max (tokens, 0 = auto)`**, **`Jetons de sortie max (tokens, 0 = auto)`**, **`Niveau de raisonnement`** (incluant `Auto / Par défaut` sur les modèles libres et `Désactivé` sur Ollama/OpenAI Compatible), **`Niveau de service`** `Automatique` / `Flexible` / `Standard` / `Prioritaire`), et **`Enregistrer les affectations`**.
     - **`Zone sensible`** *(masquée en mode **`Forcé`**)* : bouton **`Réinitialiser l'authentification LLM`**.
 - **`Panneau d'administration`** *(administrateurs uniquement — Menu utilisateur → **`Panneau d'administration`**)* :
   - Onglets hauts : **`Utilisateurs`** (lecture seule), **`Fonctions`** (code en lecture seule, bouton **`Vannes`** par fonction), **`Réglages`**.

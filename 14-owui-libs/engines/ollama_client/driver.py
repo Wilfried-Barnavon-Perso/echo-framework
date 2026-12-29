@@ -4,16 +4,16 @@
 """
 title: ECHO Ollama Client Driver
 author: Wilfried BARNAVON
-version: 6.64.0.1
+version: 6.69.16.1
 description: Adaptateur autonome pour serveur Ollama distant (/api/chat NDJSON, validation SSRF, cache /api/show, médias optionnels).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.16.1: Réutilisation SSOT de parse_positive_int() et BaseEngine._resolve_db() (suppression des helpers locaux).
+# 6.69.15.1: Application de apply_ollama_thinking_meta() (découverte/résolution) et paramètre resolved_model_spec sur call()/stream().
 # 6.64.0.1: Plafonnement de max_output_tokens par cached_ctx et propagation de requested_max_output.
 # 6.63.1.1: Revalidation SSRF runtime async dans discover_models/_prepare_request/validate/save et passage engine_id=self.spec.engine_id.
 # 6.62.5.1: discover_models(role) retourne des entrées ModelSpec complètes.
-# 6.61.3.1: discover_models(), build_dynamic_model_spec(), cred_user_id/cred_users_root (_admin), contexte non bridé sans /api/show et factorisation codec_kw.
-# 6.59.4.1: Branchement des rôles optionnels STT, TTS, voix et génération d'image via .media.
 
 import asyncio
 import dataclasses
@@ -25,7 +25,7 @@ import orjson
 from echo_constants import build_httpx_timeout
 from echo_http import FatalAPIError, _get_global_client
 
-from ..base import BaseEngine, mask_secret
+from ..base import BaseEngine, mask_secret, parse_positive_int
 from ..engine_db import EngineDbStore
 from ..runtime import EngineResilienceRunner
 from ..specs import (
@@ -49,6 +49,7 @@ from .auth import (
     save_model_meta,
 )
 from .codec import (
+    apply_ollama_thinking_meta,
     degrade_think_meta,
     echo_payload_to_ollama_body,
     ollama_response_to_echo,
@@ -69,16 +70,6 @@ from .media import (
 )
 
 
-def _parse_positive_int(raw: Any) -> Optional[int]:
-    if raw is None or isinstance(raw, bool):
-        return None
-    try:
-        val = int(str(raw).strip()) if isinstance(raw, str) else int(raw)
-    except (TypeError, ValueError):
-        return None
-    return val if val > 0 else None
-
-
 def _is_think_error(status_code: int, err_text: str) -> bool:
     return status_code == 400 and "think" in (err_text or "").lower()
 
@@ -88,9 +79,6 @@ class OllamaClientEngine(BaseEngine):
 
     def __init__(self, spec: EngineSpec = ENGINE_SPEC) -> None:
         super().__init__(spec)
-
-    def _resolve_db(self, users_root: Optional[str] = None) -> EngineDbStore:
-        return EngineDbStore(self.spec, users_root=users_root) if users_root else self.db
 
     def _resolve_model_spec(self, target_model: str, role: str = ROLE_CHAT) -> ModelSpec:
         tid = str(target_model or "").strip()
@@ -117,14 +105,21 @@ class OllamaClientEngine(BaseEngine):
             return []
         clean_role = str(role or "").strip()
         if clean_role:
-            return [self.build_dynamic_model_spec(t, clean_role).to_public_dict() for t in tags]
+            db = self._resolve_db(users_root)
+            return [
+                apply_ollama_thinking_meta(
+                    self.build_dynamic_model_spec(t, clean_role),
+                    get_cached_model_meta(db, user_id, t, allow_stale=True),
+                ).to_public_dict()
+                for t in tags
+            ]
         roles = sorted(self.spec.roles)
         return [{"id": t, "label": t, "roles": list(roles)} for t in tags]
 
     @staticmethod
     def _resolve_concurrency_override(options: Optional[dict[str, Any]]) -> ConcurrencySpec:
         raw = options.get("max_inflight") if isinstance(options, dict) else None
-        parsed = _parse_positive_int(raw)
+        parsed = parse_positive_int(raw)
         if parsed is None or parsed <= 1:
             return ConcurrencySpec(mode="serial_pipe", max_inflight=1, min_spacing_ms=0)
         return ConcurrencySpec(mode="parallel", max_inflight=min(parsed, MAX_INFLIGHT_CAP), min_spacing_ms=0)
@@ -224,18 +219,15 @@ class OllamaClientEngine(BaseEngine):
         eff_cred_root = opts.get("_cred_users_root") if "_cred_users_root" in opts else users_root
         tag = str(model_spec.id or "").strip()
 
-        cached_ctx = 0
+        cached_ctx, meta = 0, None
         if tag and tag not in self.spec.models:
             meta = get_cached_model_meta(self._resolve_db(eff_cred_root), eff_cred_uid, tag, allow_stale=True)
             if isinstance(meta, dict) and isinstance(meta.get("context_length"), int):
                 cached_ctx = max(0, meta["context_length"])
 
-        if cached_ctx > 0:
-            base_spec = dataclasses.replace(model_spec, max_input_tokens=cached_ctx)
-            is_auth = True if detected_is_authoritative is None else bool(detected_is_authoritative)
-        else:
-            base_spec = model_spec
-            is_auth = False if detected_is_authoritative is None else bool(detected_is_authoritative)
+        base_spec = dataclasses.replace(model_spec, max_input_tokens=cached_ctx) if cached_ctx > 0 else model_spec
+        base_spec = apply_ollama_thinking_meta(base_spec, meta)
+        is_auth = (cached_ctx > 0) if detected_is_authoritative is None else bool(detected_is_authoritative)
 
         resolved = super().resolve_effective_model_spec(
             user_id,
@@ -258,7 +250,7 @@ class OllamaClientEngine(BaseEngine):
         cached_ctx = 0
         if isinstance(model_meta, dict) and isinstance(model_meta.get("context_length"), int):
             cached_ctx = max(0, model_meta["context_length"])
-        req = _parse_positive_int(options.get(CONTEXT_WINDOW_OPTION_KEY) if isinstance(options, dict) else None)
+        req = parse_positive_int(options.get(CONTEXT_WINDOW_OPTION_KEY) if isinstance(options, dict) else None)
         if req is not None:
             clamped = max(CONTEXT_WINDOW_MIN_TOKENS, req)
             return min(clamped, cached_ctx) if cached_ctx > 0 else clamped
@@ -280,10 +272,11 @@ class OllamaClientEngine(BaseEngine):
         role: str = ROLE_CHAT,
         cred_user_id: Optional[str] = None,
         cred_users_root: Optional[str] = None,
+        resolved_model_spec: Optional[ModelSpec] = None,
     ) -> tuple[ModelSpec, str, str, str, ConcurrencySpec, EngineDbStore, str, Optional[dict[str, Any]]]:
         eff_cred_uid = cred_user_id or user_id
         eff_cred_root = cred_users_root if cred_users_root is not None else users_root
-        model_spec = self._resolve_model_spec(target_model, role=role)
+        model_spec = resolved_model_spec or self._resolve_model_spec(target_model, role=role)
         base_url, api_key = resolve_ollama_credentials(eff_cred_uid, users_root=eff_cred_root, engine_id=self.spec.engine_id)
         if not base_url:
             raise FatalAPIError("URL du serveur Ollama non configurée.")
@@ -311,6 +304,7 @@ class OllamaClientEngine(BaseEngine):
         lane: int = LANE_SUBAGENT, timeout: float = OLLAMA_COLD_START_TIMEOUT_SEC,
         users_root: Optional[str] = None, cred_user_id: Optional[str] = None,
         cred_users_root: Optional[str] = None, role: Optional[str] = None,
+        resolved_model_spec: Optional[ModelSpec] = None,
         on_retry: Optional[Callable[[int, float, str], Any]] = None, **kwargs: Any,
     ) -> dict[str, Any]:
         _ = kwargs
@@ -329,6 +323,7 @@ class OllamaClientEngine(BaseEngine):
         model_spec, base_url, api_key, model_tag, conc, db, meta_uid, model_meta = await self._prepare_request(
             target_model, user_id, options, users_root,
             role=role or ROLE_CHAT, cred_user_id=eff_cred_uid, cred_users_root=eff_cred_root,
+            resolved_model_spec=resolved_model_spec,
         )
         eff_num_ctx = self._effective_num_ctx_for_request(model_spec, options, model_meta)
         codec_kw = dict(
@@ -395,6 +390,7 @@ class OllamaClientEngine(BaseEngine):
         lane: int = LANE_SUBAGENT, timeout: float = OLLAMA_COLD_START_TIMEOUT_SEC,
         users_root: Optional[str] = None, cred_user_id: Optional[str] = None,
         cred_users_root: Optional[str] = None, role: Optional[str] = None,
+        resolved_model_spec: Optional[ModelSpec] = None,
         on_retry: Optional[Callable[[int, float, str], Any]] = None, **kwargs: Any,
     ) -> AsyncIterator[dict[str, Any]]:
         _ = kwargs
@@ -403,6 +399,7 @@ class OllamaClientEngine(BaseEngine):
         model_spec, base_url, api_key, model_tag, conc, db, meta_uid, model_meta = await self._prepare_request(
             target_model, user_id, options, users_root,
             role=role or ROLE_CHAT, cred_user_id=eff_cred_uid, cred_users_root=eff_cred_root,
+            resolved_model_spec=resolved_model_spec,
         )
         eff_num_ctx = self._effective_num_ctx_for_request(model_spec, options, model_meta)
         codec_kw = dict(

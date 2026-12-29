@@ -1661,6 +1661,146 @@ class TestThinkingSpecNoneContract(unittest.TestCase):
             self.assertEqual(none_spec._choose_level(policy=pol, boost=boost, is_fallback_cascade=fb), "none")
         self.assertFalse(none_spec.can_auto_boost())
 
+    def test_thinking_spec_choose_effective_level_and_auto_boost(self) -> None:
+        levels = ["minimal", "low", "medium", "high", "xhigh"]
+        auto_spec = ThinkingSpec(mode="levels", mapping={k: k for k in levels}, default_level="")
+        self.assertIsNone(auto_spec.choose_effective_level())
+        self.assertIsNone(auto_spec.choose_effective_level(policy="AUTO", boost=False))
+        self.assertEqual(auto_spec.choose_effective_level(policy="AUTO", boost=True), "high")
+        self.assertEqual(auto_spec.choose_effective_level(policy="CUT"), "low")
+        self.assertEqual(auto_spec.choose_effective_level(policy="MAX"), "xhigh")
+        self.assertEqual(auto_spec.choose_effective_level(is_fallback_cascade=True), "high")
+        self.assertTrue(auto_spec.can_auto_boost())
+
+        high_cap_spec = ThinkingSpec(
+            mode="levels",
+            mapping={"low": "low", "medium": "medium", "high": "high"},
+            default_level="high",
+        )
+        self.assertFalse(high_cap_spec.can_auto_boost())
+
+        none_spec = ThinkingSpec(
+            mode="levels",
+            mapping={"none": "none", "low": "low", "medium": "medium", "high": "high"},
+            default_level="none",
+        )
+        for pol, boost, fb in (
+            ("AUTO", False, False), ("AUTO", True, False), ("CUT", False, False),
+            ("BOOST", False, False), ("MAX", False, False), ("AUTO", False, True),
+        ):
+            self.assertEqual(none_spec.choose_effective_level(policy=pol, boost=boost, is_fallback_cascade=fb), "none")
+        self.assertFalse(none_spec.can_auto_boost())
+
+        ai_template = get_engine_spec("gemini-aistudio").models["gemini-aistudio-chat"]
+        cfg = build_gemini_generation_config(
+            ai_template,
+            include_thoughts=True,
+            extra_overrides={"thinkingConfig": {"thinkingLevel": "low"}},
+        )
+        self.assertEqual(cfg.get("thinkingConfig"), {"includeThoughts": True})
+
+
+class TestEnginesLot1FactorizationAndThinkingFacade(unittest.TestCase):
+    """Tests Lot 1 : can_boost_thinking, clamp thinking_level, resolve_effective_thinking_label et fix disp_id."""
+
+    def test_router_can_boost_thinking(self) -> None:
+        from engines.specs import EngineSpec, ModelSpec, ROLE_CHAT
+
+        router = EchoEngineRouter()
+        dummy_spec = EngineSpec(
+            engine_id="dummy-boost", label="Dummy", short_name="Dummy",
+            roles=frozenset({ROLE_CHAT}), models={}, default_role_models={},
+        )
+        dummy_eng = SimpleNamespace(spec=dummy_spec)
+
+        def _make_model(levels: list[str], default_lvl: str) -> ModelSpec:
+            return ModelSpec(
+                id="m1",
+                label="M1",
+                roles=frozenset({ROLE_CHAT}),
+                thinking=ThinkingSpec(mode="levels", mapping={k: k for k in levels}, default_level=default_lvl),
+            )
+
+        cases = (
+            (_make_model(["low", "medium", "high"], "medium"), True),
+            (_make_model(["low", "medium", "high"], "high"), False),
+            (_make_model(["minimal", "low", "medium", "high", "xhigh"], "xhigh"), False),
+            (_make_model(["none", "low", "medium", "high"], "none"), False),
+            (ModelSpec(id="m_no_t", label="NoT", roles=frozenset({ROLE_CHAT}), thinking=None), False),
+        )
+        for m_spec, expected in cases:
+            with mock.patch.object(router, "resolve_binding", return_value=(dummy_eng, m_spec, {})):
+                self.assertEqual(router.can_boost_thinking("u1", "MODEL_APOLLO"), expected)
+
+    def test_base_resolve_effective_model_spec_clamps_removed_thinking_level(self) -> None:
+        from engines.base import BaseEngine
+        from engines.specs import EngineSpec, ModelSpec, ROLE_CHAT
+
+        eng = BaseEngine(EngineSpec(
+            engine_id="dummy-clamp", label="Dummy", short_name="Dummy",
+            roles=frozenset({ROLE_CHAT}), models={}, default_role_models={},
+        ))
+        sup = ["low", "high"]
+        restricted = ThinkingSpec(mode="levels", mapping={k: k for k in sup}, default_level="low")
+        m_spec = ModelSpec(id="m1", label="M1", roles=frozenset({ROLE_CHAT}), thinking=restricted)
+
+        eff_min = eng.resolve_effective_model_spec("u1", m_spec, {"thinking_level": "minimal"})
+        self.assertEqual(eff_min.thinking.default_level, restricted._clamp_to_supported("minimal", sup))
+
+        eff_med = eng.resolve_effective_model_spec("u1", m_spec, {"thinking_level": "medium"})
+        self.assertEqual(eff_med.thinking.default_level, restricted._clamp_to_supported("medium", sup))
+
+    def test_resolve_effective_thinking_label(self) -> None:
+        from engines import resolve_effective_thinking_label
+        from engines.specs import EngineSpec, ModelSpec, ROLE_CHAT
+
+        router = EchoEngineRouter()
+        dummy_spec = EngineSpec(
+            engine_id="dummy-lbl", label="Dummy", short_name="Dummy",
+            roles=frozenset({ROLE_CHAT}), models={}, default_role_models={},
+        )
+        dummy_eng = SimpleNamespace(spec=dummy_spec)
+        auto_model = ModelSpec(
+            id="m1",
+            label="M1",
+            roles=frozenset({ROLE_CHAT}),
+            thinking=ThinkingSpec(
+                mode="levels",
+                mapping={k: k for k in ("minimal", "low", "medium", "high", "xhigh")},
+                default_level="",
+            ),
+        )
+        no_think_model = ModelSpec(id="m2", label="M2", roles=frozenset({ROLE_CHAT}), thinking=None)
+
+        with mock.patch.object(router, "resolve_binding", return_value=(dummy_eng, auto_model, {})):
+            self.assertEqual(resolve_effective_thinking_label(router, "u1", "MODEL_APOLLO"), "auto")
+            self.assertEqual(
+                resolve_effective_thinking_label(router, "u1", "MODEL_APOLLO", thinking_level_override="low"),
+                "low",
+            )
+            self.assertEqual(
+                resolve_effective_thinking_label(router, "u1", "MODEL_APOLLO", thinking_policy="AUTO", boost=True),
+                "high",
+            )
+            self.assertEqual(
+                resolve_effective_thinking_label(router, "u1", "MODEL_APOLLO", is_fallback=True),
+                "high",
+            )
+
+        with mock.patch.object(router, "resolve_binding", return_value=(dummy_eng, no_think_model, {})):
+            self.assertEqual(resolve_effective_thinking_label(router, "u1", "MODEL_APOLLO"), "")
+
+    def test_format_model_status_display_codeassist_pantheon_override(self) -> None:
+        from engines import format_model_status_display
+
+        router = EchoEngineRouter()
+        ca_eng = get_engine("gemini-codeassist")
+        carbon_spec = ca_eng.spec.models["gemini-4-carbon-high"]
+        with mock.patch.object(router, "resolve_binding", return_value=(ca_eng, carbon_spec, {})):
+            display = format_model_status_display(router, "u1", "MODEL_ZEPHYR")
+        self.assertIn("gemini-4-carbon", display)
+        self.assertNotIn("gemini-3.5-flash-lite", display)
+
 
 if __name__ == "__main__":
     unittest.main()

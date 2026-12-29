@@ -3,16 +3,16 @@
 """
 title: ECHO Codex Editor
 author: Wilfried BARNAVON
-version: 6.69.6.1
+version: 6.69.17.1
 description: Permet au modèle de manipuler un espace virtuel (Codex) avec versioning Git invisible et accès natif à Python/Bash sécurisés.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.1: Retrait de get_generation_config (conservation exclusive de maxOutputTokens: 8192 dans summarize_codex).
 # 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.68.32.1: Ajout du paramètre optionnel show_file_explorer (défaut False) sur open_codex_ui (payload showFileExplorer et status show_file_explorer).
 # 6.54.0.2: Propagation paresseuse de known_sub_sids vers scope_subagent_sandbox_path en écriture (create/edit/delete/mkdir/transfer) et capture ValueError dans transfer_codex.
 # 6.54.0.1: Retrait du transport doublon emit_execute echo:open-tab et de l'import local orjson dans open_codex_ui.
-# 6.52.9.1: Propagation de group_id depuis ECHO_SUBAGENT_CONTEXT vers scope_subagent_sandbox_path (_scope_sandbox_path et transfer_codex).
 
 # ECHO CONFIG NAME : ECHO Codex
 
@@ -55,7 +55,6 @@ from echo_constants import (
     ECHO_CODEX_WORKSPACES,
     ECHO_SUBAGENT_CONTEXT,
     ECHO_THINKING_TOOL_SPECIALIST,
-    get_generation_config,
     is_codex_workspace_generic_writable,
     is_codex_workspace_indexed,
     is_codex_workspace_versioned,
@@ -553,7 +552,6 @@ class Tools:
             edit_model = self.user_valves.CODEX_EDIT_MODEL or "MODEL_APOLLO"
             payload = {
                 "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                "generationConfig": get_generation_config(edit_model),
                 "systemInstruction": {
                     "parts": [{"text": SYS_CODEX_EDIT.format(filename=safe_file, language=lang)}]
                 },
@@ -1123,10 +1121,7 @@ class Tools:
         payload = {
             "contents": [{"role": "user", "parts": [{"text": result["content"]}]}],
             "systemInstruction": {"parts": [{"text": SYS_CODEX_SUMMARIZE.format(filename=filename, language=lang)}]},
-            "generationConfig": {
-                **get_generation_config(sum_model, override_thinking=ECHO_THINKING_TOOL_SPECIALIST),
-                "maxOutputTokens": 8192,
-            },
+            "generationConfig": {"maxOutputTokens": 8192},
         }
 
         data, model_used, err = await dispatch_tool_cascade(

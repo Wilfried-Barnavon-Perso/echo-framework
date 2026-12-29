@@ -3,16 +3,16 @@
 """
 title: ECHO Generalist Tools
 author: Antigravity
-version: 6.69.6.1
+version: 6.69.17.1
 description: Composant système interne : ECHO Generalist Tools.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.1: Retrait de l'import get_generation_config et de la clé generationConfig du payload tool_advisor.
+# 6.69.13.1: Support DIP HostRuntime et EchoWindowManager dans delegate_to_new_chat pour exécution depuis Side-Chat.
 # 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.69.0.1: Alignement de la docstring read_tool_output sur le plafond 1024 lignes / 64 Kio.
 # 6.68.28.1: Précision de la docstring list_ui_chats (recherche libre ou expression exacte "...") sous le budget de schéma.
-# 6.68.20.1: Découplage total de open_webui.* via echo_host_store (alias conservés pour les tests).
-# 6.54.1.1: Typage strict Literal["text", "confirm"] du paramètre input_type de ask_user_input.
 
 # ECHO CONFIG NAME : ECHO Generalist Tools
 
@@ -67,7 +67,6 @@ from echo_constants import (
     ECHO_TOOL_PACKS,
     ECHO_TURN_CONTEXT,
     ECHO_USERS_ROOT,
-    get_generation_config,
     get_headless_block_reason,
     MODEL_ENUM_REFERENCE,
     OWUI_ORCHESTRATOR_MODEL,
@@ -100,6 +99,7 @@ from echo_host_store import (
     HostChats as Chats,
     HostFolderForm as FolderForm,
     HostFolders as Folders,
+    HostRuntime,
     HostTags as Tags,
     _get_user_tz,
     _ns_to_dt,
@@ -1289,13 +1289,20 @@ class Tools:
                 error_code="invalid_arguments",
             )
 
-        if __event_call__ is None:
+        has_wm_session = bool(
+            get_window_manager is not None
+            and (
+                get_window_manager().has_user_subscribers(uid)
+                or HostRuntime.is_registered()
+            )
+        )
+        if __event_call__ is None and not has_wm_session:
             return self._ui_tool_error(
                 "Session navigateur interactive indisponible (__event_call__ manquant).",
                 error_code="no_browser_session",
             )
 
-        app = getattr(__request__, "app", None)
+        app = getattr(__request__, "app", None) or HostRuntime.get_app()
         if app is None:
             return self._ui_tool_error(
                 "Contexte applicatif (__request__.app) indisponible.",
@@ -1985,7 +1992,6 @@ class Tools:
             for turn_idx in range(2):
                 payload = {
                     "contents": contents,
-                    "generationConfig": get_generation_config("MODEL_APOLLO", override_thinking=ECHO_THINKING_TOOL_SPECIALIST),
                     "systemInstruction": {"role": "system", "parts": [{"text": system_prompt}]},
                     "tools": internal_tools,
                 }

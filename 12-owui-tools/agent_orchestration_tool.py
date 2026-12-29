@@ -3,16 +3,16 @@
 """
 title: ECHO Agent Orchestration
 author: ECHO Framework
-version: 6.69.11.1
+version: 6.69.17.1
 description: Composant système interne : ECHO Agent Orchestration.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.1: Retrait de l'import get_generation_config et de la clé generationConfig du payload.
 # 6.69.11.1: Passage de suppress_invoke_major=True au lancement du Stratège dans consult_phalanx.
 # 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
-# 6.49.4.1: Consolidation Skill Management dans manage_skills, activation à la demande pack 'orchestration' et allègement docstrings/Field.
 
 import sys
 import orjson
@@ -49,7 +49,6 @@ from echo_constants import (
     ECHO_PHALANX_ID_MAX_LEN,
     ECHO_THINKING_DEEP_SYNTHESIS,
     ECHO_THINKING_TOOL_SPECIALIST,
-    get_generation_config,
     get_headless_block_reason,
 )
 from echo_skills import get_all_skills, get_skill_content, save_skill, parse_skill_metadata, delete_skill
@@ -330,9 +329,6 @@ class Tools:
             payload={
                 "contents": [{"role": "user", "parts": [{"text": f"Besoin : {need_description}"}]}],
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
-                "generationConfig": get_generation_config(
-                    "MODEL_APOLLO", override_thinking=ECHO_THINKING_TOOL_SPECIALIST
-                ),
             },
             user_id=user_id,
             metadata=(__metadata__ or {}),

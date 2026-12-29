@@ -4,16 +4,16 @@
 """
 title: ECHO Gemini Code Assist Driver
 author: Wilfried BARNAVON
-version: 6.69.7.1
+version: 6.69.16.1
 description: Adaptateur autonome v1internal (OAuth2) sans aucun repli vers AI Studio.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.16.1: Héritage GeminiBaseEngine, délégation transport Zéro-RAM et réutilisation merge_gemini_gen_overrides().
+# 6.69.15.1: Paramètre resolved_model_spec sur call() et stream().
 # 6.69.7.1: Résilience transport pré-engagement (httpx.TransportError, asyncio.TimeoutError) via decide_timeout.
 # 6.65.3.1: Surcharge format_response_schema() vers normalize_response_schema().
 # 6.61.3.1: Support cred_user_id/cred_users_root (_admin) sur call/stream/transcribe_stt/get_quota_snapshot et déport helpers vers auth.py.
-# 6.59.1.1: Retrait du paramètre use_fallback_on_fc des hooks hydrate_*_continuity.
-# 6.52.11.1: Auto-Heal unlock_endpoint_url() sur HTTP 200 et délégations auth BaseEngine.
 
 import asyncio
 import hashlib
@@ -22,22 +22,21 @@ from typing import Any, AsyncIterator, Callable, Optional
 
 import httpx
 
-from echo_constants import MODEL_HERMES, build_httpx_timeout, format_google_diag_headers
+from echo_constants import format_google_diag_headers
 from echo_http import FatalAPIError, _get_global_client
 
 from .._gemini_shared import (
-    GeminiNonRetryableAPIError, GeminiPromptBlockedError, build_gemini_generation_config,
-    clean_gemini_tools, describe_empty_gemini_response, extract_and_strip_assistant_shadow_signatures,
-    extract_and_strip_parts_signatures, extract_gemini_api_error, extract_gemini_retry_delay,
-    extract_stream_continuity, gemini_default_safety_settings, has_irreversible_gemini_output,
-    iter_gemini_sse_events, normalize_contents_for_gemini, normalize_response_schema, prepare_zero_ram_payload,
-    register_memory_stream, rehydrate_assistant_shadow_signatures, rehydrate_parts_signatures,
-    release_memory_stream,
+    GeminiBaseEngine, GeminiNonRetryableAPIError, GeminiPromptBlockedError, build_gemini_generation_config,
+    clean_gemini_tools, describe_empty_gemini_response, extract_gemini_api_error, extract_gemini_retry_delay,
+    gemini_default_safety_settings, has_irreversible_gemini_output, iter_gemini_sse_events,
+    merge_gemini_gen_overrides, normalize_contents_for_gemini,
+    open_gemini_stream_ctx as _open_stream_ctx,
+    send_gemini_json_or_zero_ram as _send_json_or_zero_ram,
 )
-from ..base import BaseEngine
+from .._gemini_shared import register_memory_stream, release_memory_stream  # noqa: F401
 from ..engine_db import EngineDbStore
 from ..runtime import EngineResilienceRunner
-from ..specs import EngineSpec, LANE_INTERACTIVE, LANE_SUBAGENT, ModelSpec
+from ..specs import EngineSpec, LANE_SUBAGENT, ModelSpec
 from .auth import (
     KV_ENABLE_PAID_CREDITS, build_next_auth_headers, fetch_quota_snapshot,
     get_quota_cache, log_ca_retry, resolve_oauth_providers, try_refresh_oauth_401,
@@ -53,58 +52,11 @@ from .oauth_flow import (
 )
 
 
-def _merge_gen_overrides(base: Any, override: Any) -> dict[str, Any]:
-    merged = dict(base or {})
-    if isinstance(override, dict):
-        base_img = merged.get("imageConfig")
-        for key, value in override.items():
-            if key == "imageConfig" and isinstance(value, dict) and isinstance(base_img, dict):
-                merged["imageConfig"] = {**base_img, **value}
-            else:
-                merged[key] = value
-    return merged
-
-
-async def _send_json_or_zero_ram(
-    client: httpx.AsyncClient, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
-) -> httpx.Response:
-    stream_content, content_length, raw_bytes = prepare_zero_ram_payload(body)
-    if stream_content is not None:
-        if content_length:
-            headers["Content-Length"] = content_length
-        req = client.build_request("POST", url, headers=headers, content=stream_content, timeout=build_httpx_timeout(timeout))
-        return await client.send(req)
-    headers.setdefault("Content-Type", "application/json")
-    return await client.post(url, content=raw_bytes, headers=headers, timeout=build_httpx_timeout(timeout))
-
-
-def _open_stream_ctx(
-    client: httpx.AsyncClient, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
-) -> Any:
-    stream_content, content_length, raw_bytes = prepare_zero_ram_payload(body)
-    if stream_content is not None:
-        if content_length:
-            headers["Content-Length"] = content_length
-        return client.stream("POST", url, headers=headers, content=stream_content, timeout=build_httpx_timeout(timeout))
-    headers.setdefault("Content-Type", "application/json")
-    return client.stream("POST", url, headers=headers, content=raw_bytes, timeout=build_httpx_timeout(timeout))
-
-
-class GeminiCodeAssistEngine(BaseEngine):
+class GeminiCodeAssistEngine(GeminiBaseEngine):
     """Moteur Gemini Code Assist (OAuth2 v1internal) avec résilience multi-miroirs."""
 
     def __init__(self, spec: EngineSpec = ENGINE_SPEC) -> None:
         super().__init__(spec)
-
-    def _resolve_model_spec(self, target_model: str) -> ModelSpec:
-        mapped_id = self.spec.default_role_models.get(target_model, target_model)
-        model_spec = self.spec.models.get(mapped_id)
-        if model_spec is None:
-            raise ValueError(f"Modèle inconnu pour {self.spec.engine_id} : {target_model!r}")
-        return model_spec
-
-    def _resolve_db(self, users_root: Optional[str] = None) -> EngineDbStore:
-        return EngineDbStore(self.spec, users_root=users_root) if users_root else self.db
 
     def _resolve_paid_credits(
         self, user_id: str, options: Optional[dict[str, Any]], db: Optional[EngineDbStore] = None
@@ -137,7 +89,7 @@ class GeminiCodeAssistEngine(BaseEngine):
         wire_tier: Optional[str], enable_paid_credits: bool,
         gen_config_override: Optional[dict[str, Any]] = None, gen_kwargs: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
-        extra = _merge_gen_overrides(payload.get("generationConfig"), gen_config_override)
+        extra = merge_gemini_gen_overrides(payload.get("generationConfig"), gen_config_override)
         gen_conf = build_gemini_generation_config(model_spec, extra_overrides=extra, **(gen_kwargs or {}))
         contents = normalize_contents_for_gemini(payload.get("contents", []))
         tools = clean_gemini_tools(payload.get("tools")) if "tools" in payload else None
@@ -180,10 +132,10 @@ class GeminiCodeAssistEngine(BaseEngine):
         requested_max_output: Optional[int] = None, response_schema: Any = None,
         is_json: bool = False, lang: Optional[str] = None, http_client: Optional[httpx.AsyncClient] = None,
         users_root: Optional[str] = None, cred_user_id: Optional[str] = None,
-        cred_users_root: Optional[str] = None,
+        cred_users_root: Optional[str] = None, resolved_model_spec: Optional[ModelSpec] = None,
     ) -> dict[str, Any]:
         """Exécute un appel non-stream v1internal via ordonnanceur et résilience multi-miroirs."""
-        model_spec = self._resolve_model_spec(target_model)
+        model_spec = resolved_model_spec or self._resolve_model_spec(target_model)
         eff_uid = cred_user_id or user_id
         eff_root = cred_users_root if cred_users_root is not None else users_root
         db = self._resolve_db(eff_root)
@@ -294,10 +246,11 @@ class GeminiCodeAssistEngine(BaseEngine):
         on_retry: Optional[Callable[[], None]] = None, lang: Optional[str] = None,
         http_client: Optional[httpx.AsyncClient] = None, users_root: Optional[str] = None,
         cred_user_id: Optional[str] = None, cred_users_root: Optional[str] = None,
+        resolved_model_spec: Optional[ModelSpec] = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Diffuse les trames SSE v1internal déballées avec reprise pré-engagement uniquement."""
         _ = lang
-        model_spec = self._resolve_model_spec(target_model)
+        model_spec = resolved_model_spec or self._resolve_model_spec(target_model)
         eff_uid = cred_user_id or user_id
         eff_root = cred_users_root if cred_users_root is not None else users_root
         db = self._resolve_db(eff_root)
@@ -414,27 +367,6 @@ class GeminiCodeAssistEngine(BaseEngine):
                 continue
             return
 
-    async def transcribe_stt(
-        self, audio_bytes: bytes, mime_type: str, prompt: str, user_id: str,
-        *, target_model: str = MODEL_HERMES, providers: Optional[list[dict[str, Any]]] = None,
-        chat_id: Optional[str] = None, lang: Optional[str] = None, users_root: Optional[str] = None,
-        cred_user_id: Optional[str] = None, cred_users_root: Optional[str] = None,
-    ) -> str:
-        """Transcrit un flux audio via MODEL_HERMES (Zéro-RAM, thinking minimal)."""
-        marker = register_memory_stream(audio_bytes)
-        try:
-            payload = {"contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": mime_type, "data": marker}}, {"text": prompt}]}]}
-            data = await self.call(
-                target_model, payload, user_id, providers=providers, chat_id=chat_id,
-                lane=LANE_INTERACTIVE, requested_thinking="minimal", lang=lang, users_root=users_root,
-                cred_user_id=cred_user_id, cred_users_root=cred_users_root,
-            )
-            cands = data.get("candidates") or []
-            parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
-            return "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought"))
-        finally:
-            release_memory_stream(marker)
-
     async def get_quota_snapshot(
         self, user_id: str, *, providers: Optional[list[dict[str, Any]]] = None,
         force_refresh: bool = False, http_client: Optional[httpx.AsyncClient] = None,
@@ -483,35 +415,3 @@ class GeminiCodeAssistEngine(BaseEngine):
 
     def get_cached_quota_snapshot(self, user_id: str, users_root: Optional[str] = None) -> Optional[dict[str, Any]]:
         return get_quota_cache(self._resolve_db(users_root), user_id)
-
-    def extract_stream_turn_continuity(self, raw_stream_parts: list[dict[str, Any]]) -> dict[str, Any]:
-        return extract_stream_continuity(raw_stream_parts)
-
-    def strip_turn_continuity(self, parts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        return extract_and_strip_parts_signatures(parts)
-
-    def hydrate_turn_continuity(
-        self, clean_parts: list[dict[str, Any]], state: Optional[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        return rehydrate_parts_signatures(clean_parts, state)
-
-    def strip_thread_step_continuity(self, parts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        return extract_and_strip_parts_signatures(parts)
-
-    def hydrate_thread_step_continuity(
-        self, clean_parts: list[dict[str, Any]], state: Optional[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        return rehydrate_parts_signatures(clean_parts, state)
-
-    def strip_assistant_shadow_continuity(
-        self, shadow_msgs: list[dict[str, Any]]
-    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        return extract_and_strip_assistant_shadow_signatures(shadow_msgs)
-
-    def hydrate_assistant_shadow_continuity(
-        self, clean_msgs: list[dict[str, Any]], state: Optional[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        return rehydrate_assistant_shadow_signatures(clean_msgs, state)
-
-    def format_response_schema(self, schema: Any) -> Any:
-        return normalize_response_schema(schema)

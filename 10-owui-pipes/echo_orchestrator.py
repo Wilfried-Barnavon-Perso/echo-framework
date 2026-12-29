@@ -3,17 +3,17 @@
 """
 title: Écho
 author: Wilfried BARNAVON
-version: 6.69.7.2
+version: 6.69.17.1
 requirements: asyncssh
 description: ECHO - Orchestrateur
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.1: Suppression get_generation_config/can_auto_boost_thinking et generationConfig du payload, délégation _can_boost_model à router.can_boost_thinking, télémétrie PAYG/thinking_level via resolve_effective_thinking_label et purge fuite THINKING_POLICY.
+# 6.69.15.1: Résolution thinkingConfig via current_model_spec.thinking.choose_effective_level() et include_thoughts=True sur router.stream().
+# 6.69.13.1: Alignement multi-moteurs _can_boost_model, disjoncteur MAX_CASCADE_ATTEMPTS cache-safe/shadow-safe, garde Auto-Continue + sauts de ligne AEC et déduplication télémétrie/annulations.
 # 6.69.7.2: Garde post-engagement not proc.accumulated_text, purge accumulated_calls avant break d'erreur et retrait hook mock EchoGeminiClient.
 # 6.69.5.1: Migration vers le protocole 3 clés EchoEvents (major/error/clear_running) et délégation du format modèle SSOT à engines.helpers.format_model_status_display / format_logical_model_label.
-# 6.68.20.1: Découplage total de open_webui.* via echo_host_store (HostChats, HostTags) dans le contexte tags_generation.
-# 6.65.3.1: Fast-Track agnostique sans normalize_response_schema prématuré, garde Auto-Continue/boost en canal, élagage pré-refus canal et publication turn_status.
-# 6.64.1.1: Garde HUD _get_ui_display model_selection_mode == 'static' et affichage thinking 'auto' si default_level vide.
 
 
 # ==============================================================================
@@ -60,11 +60,11 @@ from echo_constants import (
     get_allowed_models, parse_model_policy,
     FILE_INGESTION_STATUS,
     ECHO_MAX_CONTEXT_SIZE,
-    ECHO_MODELS_REGISTRY, get_model_identity, get_generation_config,
+    ECHO_LOGICAL_MODELS,
+    ECHO_MODELS_REGISTRY, get_model_identity,
     get_descending_cascade, ECHO_ENDPOINT_LOCK_TIMEOUT_MIN,
     ECHO_THINKING_LIGHT_TASK,
     ECHO_THINKING_POLICY_DEFAULT, ECHO_THINKING_POLICY_LITERAL,
-    can_auto_boost_thinking,
     AEC_REMINDERS,
     ECHO_TURN_CONTEXT,
     ECHO_CHANNEL_THINKING_LEVEL, ECHO_CHANNEL_MAX_OUTPUT_TOKENS,
@@ -85,6 +85,7 @@ from engines.helpers import (
     format_logical_model_label,
     format_model_status_display,
     is_admin_pantheon_explicit,
+    resolve_effective_thinking_label,
 )
 from engines.specs import ContextWindowExceededError, EngineRoleUnavailableError, LANE_BACKGROUND, LANE_INTERACTIVE
 
@@ -1495,7 +1496,7 @@ class Pipe:
             turn_admin_cfg = load_admin_models_config()
             turn_user_bindings = orch.user_data_manager.state_manager.get_user_model_bindings()
             has_user_pantheon = isinstance(turn_user_bindings, dict) and any(
-                k in ECHO_MODELS_REGISTRY and isinstance(v, dict) and str(v.get("engine_id") or v.get("engine") or "").strip()
+                k in ECHO_LOGICAL_MODELS and isinstance(v, dict) and str(v.get("engine_id") or v.get("engine") or "").strip()
                 for k, v in turn_user_bindings.items()
             )
             is_pantheon_v2 = is_admin_pantheon_explicit() or has_user_pantheon
@@ -1559,11 +1560,10 @@ class Pipe:
                             _found_model = True
                             break
                 if not _found_model:
-                    for logical_key, config in ECHO_MODELS_REGISTRY.items():
-                        if last_model in [config.get("ai_studio_id"), config.get("ca_model_id")]:
-                            last_model = logical_key
-                            _found_model = True
-                            break
+                    resolved_id = get_model_identity(last_model)
+                    if resolved_id != "UNKNOWN":
+                        last_model = resolved_id
+                        _found_model = True
                 if not _found_model:
                     last_model = MODEL_ZEPHYR  # Fallback sécurisé pour les orphelins
 
@@ -1780,12 +1780,104 @@ class Pipe:
                 except Exception:
                     return False
 
+            def _can_boost_model(m_key: str) -> bool:
+                try:
+                    return bool(
+                        router.can_boost_thinking(
+                            __user__["id"],
+                            m_key,
+                            chat_id=chat_id,
+                            bindings_override=turn_user_bindings,
+                            admin_config_override=turn_admin_cfg,
+                            sealed_engine_id_override=_sealed_override,
+                        )
+                    )
+                except Exception:
+                    return False
+
+            def _record_cascade_telemetry(
+                model_key: str,
+                *,
+                boost: bool = False,
+                is_fallback: bool = False,
+                thinking_level: Optional[str] = None,
+            ) -> None:
+                try:
+                    from echo_telemetry import record_telemetry_event
+                    eid = current_engine_id
+                    mid = model_key or ""
+                    try:
+                        ne, n_spec, _ = router.resolve_binding(
+                            __user__["id"],
+                            model_key,
+                            chat_id=chat_id,
+                            bindings_override=turn_user_bindings,
+                            admin_config_override=turn_admin_cfg,
+                            sealed_engine_id_override=_sealed_override,
+                        )
+                        eid = ne.spec.engine_id
+                        if n_spec is not None and getattr(n_spec, "id", None):
+                            mid = n_spec.id
+                    except Exception:
+                        pass
+                    eff_tl = thinking_level
+                    if eff_tl is None:
+                        eff_tl = resolve_effective_thinking_label(
+                            router,
+                            __user__["id"],
+                            model_key,
+                            chat_id=chat_id,
+                            thinking_policy=(None if chan_ctx else user_valves.THINKING_POLICY),
+                            boost=(boost and not bool(chan_ctx)),
+                            is_fallback=is_fallback,
+                            is_channel_turn=bool(chan_ctx),
+                            bindings_override=turn_user_bindings,
+                            admin_config_override=turn_admin_cfg,
+                            sealed_engine_id_override=_sealed_override,
+                        )
+                    record_telemetry_event(
+                        kind="cognitive_cascade",
+                        engine_id=eid or "",
+                        model_id=mid,
+                        thinking_level=eff_tl,
+                        chat_id=chat_id or "",
+                        user_id=(__user__ or {}).get("id", ""),
+                        trace_id=turn_trace_id,
+                        span_id=turn_span_id,
+                        status="ok",
+                    )
+                except Exception:
+                    pass
+
+            def _build_cancelled_calls_parts(
+                calls: List[Dict[str, Any]],
+                *,
+                model_id: str,
+                model_origin: str,
+            ) -> List[Dict[str, Any]]:
+                parts: List[Dict[str, Any]] = []
+                for c in calls:
+                    parts.extend(unbox_tool_output(
+                        c["name"],
+                        wrap_tool_output(
+                            text="Exécution annulée (Adaptation cognitive prioritaire). Le Modèle DOIT relancer cet outil.",
+                            status={"status": "error", "error_code": "cognitive_transition_priority"},
+                            skip_truncation=True,
+                        ),
+                        model_id=model_id,
+                        model_origin=model_origin,
+                        call_id=c.get("id"),
+                    ))
+                return parts
+
+            current_model_spec: Any = None
             while cascade_attempt < max_cascade_attempts:
                 cascade_attempt += 1
                 needs_reasoning_sep = reasoning_open_in_stream
                 current_binding_opts: Dict[str, Any] = {}
+                current_model_spec = None
                 try:
-                    _iter_eng, _, _iter_opts = router.resolve_binding(
+                    _iter_eng, _iter_mspec, _iter_opts = router.resolve_binding(
                         __user__["id"],
                         target_model,
                         chat_id=chat_id,
@@ -1795,6 +1887,7 @@ class Pipe:
                     )
                     current_engine = _iter_eng
                     current_engine_id = _iter_eng.spec.engine_id
+                    current_model_spec = _iter_mspec
                     if isinstance(_iter_opts, dict):
                         current_binding_opts = _iter_opts
                 except Exception:
@@ -1830,17 +1923,6 @@ class Pipe:
                 sys_instr_raw = load_assembled_system_prompt(fallback_raw=sys_instr_raw)
                 resolved_sys = resolve_placeholders(sys_instr_raw, target_model, orch.model_origin)
                 sys_instr = {"parts": [{"text": resolved_sys}]}
-
-                gen_config = get_generation_config(
-                    target_model,
-                    override_thinking=ECHO_CHANNEL_THINKING_LEVEL if chan_ctx else None,
-                    is_fallback_cascade=is_fallback_cascade,
-                    include_thoughts=True,
-                    thinking_policy=None if chan_ctx else user_valves.THINKING_POLICY,
-                    turn_thinking_boost=(turn_thinking_boost and not bool(chan_ctx)),
-                )
-                if chan_ctx:
-                    gen_config["maxOutputTokens"] = ECHO_CHANNEL_MAX_OUTPUT_TOKENS
 
                 _tools_dict_for_packs = (
                     __tools__
@@ -1887,22 +1969,6 @@ class Pipe:
                     )
                     if is_auto else []
                 )
-                def _can_boost_model(m_key: str) -> bool:
-                    try:
-                        _, m_sp, _ = router.resolve_binding(
-                            __user__["id"],
-                            m_key,
-                            chat_id=chat_id,
-                            bindings_override=turn_user_bindings,
-                            admin_config_override=turn_admin_cfg,
-                            sealed_engine_id_override=_sealed_override,
-                        )
-                        if m_sp.thinking is not None:
-                            return m_sp.thinking.can_auto_boost()
-                    except Exception:
-                        pass
-                    return can_auto_boost_thinking(m_key)
-
                 can_boost_current = is_thinking_auto and _can_boost_model(target_identity)
                 can_boost_target = is_thinking_auto and any(
                     _can_boost_model(m) for m in menu_escalade
@@ -1921,21 +1987,8 @@ class Pipe:
 
                 # 2. Vérification finale pré-vol du budget EXACT (AVANT drainage des directives AEC)
                 real_overhead = estimate_token_size(sys_instr) + estimate_token_size(tools)
-                preflight_max_tokens = ECHO_MAX_CONTEXT_SIZE
-                preflight_model_id = target_model
-                try:
-                    _, _pf_spec, _ = router.resolve_binding(
-                        __user__["id"],
-                        target_model,
-                        chat_id=chat_id,
-                        bindings_override=turn_user_bindings,
-                        admin_config_override=turn_admin_cfg,
-                        sealed_engine_id_override=_sealed_override,
-                    )
-                    preflight_max_tokens = _pf_spec.max_input_tokens or ECHO_MAX_CONTEXT_SIZE
-                    preflight_model_id = _pf_spec.id or target_model
-                except Exception:
-                    pass
+                preflight_max_tokens = (current_model_spec.max_input_tokens if current_model_spec else None) or ECHO_MAX_CONTEXT_SIZE
+                preflight_model_id = (current_model_spec.id if current_model_spec else None) or target_model
                 _ckpt_prefix_len = int(body.get("_echo_ckpt_prefix_len") or 0)
                 try:
                     await _enforce_context_budget(
@@ -2016,7 +2069,6 @@ class Pipe:
                 payload = {
                     "contents": context,
                     "systemInstruction": sys_instr,
-                    "generationConfig": gen_config
                 }
 
                 if tools:
@@ -2064,6 +2116,7 @@ class Pipe:
                     thinking_policy=(None if is_channel_turn else user_valves.THINKING_POLICY),
                     turn_boost=(turn_thinking_boost and not is_channel_turn),
                     is_fallback=is_fallback_cascade,
+                    include_thoughts=True,
                     requested_max_output=(ECHO_CHANNEL_MAX_OUTPUT_TOKENS if is_channel_turn else None),
                     lang=lang,
                     on_retry=_on_stream_retry,
@@ -2139,25 +2192,11 @@ class Pipe:
                             target_model = cascade_order[0]
                             failed_models_this_turn.add(prev_model)
                             is_fallback_cascade = True
-                            try:
-                                from echo_telemetry import record_telemetry_event
-                                record_telemetry_event(
-                                    kind="cognitive_cascade",
-                                    engine_id=current_engine_id or "",
-                                    model_id=target_model or "",
-                                    thinking_level=(
-                                        ECHO_CHANNEL_THINKING_LEVEL
-                                        if chan_ctx
-                                        else ("boost" if turn_thinking_boost else str(user_valves.THINKING_POLICY or ""))
-                                    ),
-                                    chat_id=chat_id or "",
-                                    user_id=(__user__ or {}).get("id", ""),
-                                    trace_id=turn_trace_id,
-                                    span_id=turn_span_id,
-                                    status="ok",
-                                )
-                            except Exception:
-                                pass
+                            _record_cascade_telemetry(
+                                target_model,
+                                boost=turn_thinking_boost,
+                                is_fallback=True,
+                            )
 
                             await events.major(
                                 echo_i18n.t(
@@ -2227,6 +2266,31 @@ class Pipe:
 
                 # --- [NOUVEAU] GESTION DE LA CASCADE ---
                 if (is_auto or is_thinking_auto) and proc.escalation_requested:
+                    if cascade_attempt >= max_cascade_attempts:
+                        proc.accumulated_calls.clear()
+                        stream_cont = current_engine.extract_stream_turn_continuity(proc.raw_stream_parts)
+                        if proc.accumulated_text and proc.accumulated_text.strip():
+                            final_parts = current_engine.hydrate_turn_continuity(
+                                [{"text": proc.accumulated_text}], stream_cont
+                            )
+                        else:
+                            await events.error(
+                                echo_i18n.t(
+                                    "echo.pipe.cognitive_cascade_limit_status",
+                                    lang,
+                                    max_attempts=max_cascade_attempts,
+                                )
+                            )
+                            limit_txt = echo_i18n.t(
+                                "echo.pipe.cognitive_cascade_limit_yield",
+                                lang,
+                                max_attempts=max_cascade_attempts,
+                            )
+                            yield limit_txt
+                            final_parts = [{"text": limit_txt}]
+                        cascade_history.append({"role": "model", "parts": final_parts})
+                        break
+
                     req = proc.escalation_requested
                     target_req = req.get("target_model")
                     raw_thinking = req.get("thinking")
@@ -2279,7 +2343,7 @@ class Pipe:
                     if thinking_req == "boost" and not is_thinking_auto:
                         _append_ncl_error(
                             "boost_unavailable",
-                            f"Boost Thinking indisponible (politique active : {user_valves.THINKING_POLICY}). Le Modèle DOIT traiter la requête avec {target_model}.",
+                            f"Boost Thinking indisponible sur cette session. Le Modèle DOIT traiter la requête avec {target_model}.",
                         )
                         continue
 
@@ -2338,33 +2402,39 @@ class Pipe:
                             )
                             continue
 
-                    new_boost = bool(thinking_req == "boost" and is_thinking_auto and can_auto_boost_thinking(new_target))
+                    new_boost = bool(thinking_req == "boost" and is_thinking_auto and _can_boost_model(new_target))
 
-                    if new_target == target_model and (new_boost == turn_thinking_boost or not new_boost):
-                        is_boost_at_max = bool(
-                            thinking_req == "boost" and not can_auto_boost_thinking(target_model)
-                        )
-                        is_manual_downscale = bool(turn_thinking_boost and not new_boost)
-                        if is_boost_at_max:
+                    if new_target == target_model:
+                        if thinking_req == "boost" and not _can_boost_model(target_model):
                             _append_ncl_error(
                                 "boost_at_max",
-                                f"ERREUR : {target_model} fonctionne déjà à son effort de réflexion maximal. Le Modèle DOIT spécifier un target_model supérieur ou poursuivre sa tâche.",
+                                (
+                                    f"ERREUR : {target_model} fonctionne déjà à son effort de réflexion maximal. "
+                                    "Le Modèle DOIT spécifier un target_model supérieur ou poursuivre sa tâche."
+                                ),
                                 model_requested=effective_target_req,
                                 warning="Effort déjà maximal",
                             )
                             continue
-                        err_msg = (
-                            f"ERREUR : Le retour au niveau nominal sur {target_model} est automatique au tour Utilisateur suivant. Le Modèle DOIT poursuivre sa tâche sans appeler `{ECHO_COGNITIVE_TOOL_NAME}`."
-                            if is_manual_downscale else
-                            f"ERREUR : Le système est déjà sur {target_model} au même niveau d'effort. Le Modèle DOIT poursuivre sa tâche."
-                        )
-                        _append_ncl_error(
-                            "manual_downscale_forbidden" if is_manual_downscale else "already_at_target",
-                            err_msg,
-                            model_requested=effective_target_req,
-                            warning="Déjà au niveau demandé",
-                        )
-                        continue
+                        if turn_thinking_boost and not new_boost:
+                            _append_ncl_error(
+                                "manual_downscale_forbidden",
+                                (
+                                    f"ERREUR : Le retour au niveau nominal sur {target_model} est automatique au tour "
+                                    f"Utilisateur suivant. Le Modèle DOIT poursuivre sa tâche sans appeler `{ECHO_COGNITIVE_TOOL_NAME}`."
+                                ),
+                                model_requested=effective_target_req,
+                                warning="Déjà au niveau demandé",
+                            )
+                            continue
+                        if new_boost == turn_thinking_boost:
+                            _append_ncl_error(
+                                "already_at_target",
+                                f"ERREUR : Le système est déjà sur {target_model} au même niveau d'effort. Le Modèle DOIT poursuivre sa tâche.",
+                                model_requested=effective_target_req,
+                                warning="Déjà au niveau demandé",
+                            )
+                            continue
 
                     is_same_model = (new_target == target_model)
                     if is_same_model:
@@ -2455,18 +2525,11 @@ class Pipe:
 
                     # Annulation formelle des appels parallèles orphelins pour préserver le schéma strict
                     if proc.accumulated_calls:
-                        for c in proc.accumulated_calls:
-                            user_resp_parts.extend(unbox_tool_output(
-                                c["name"],
-                                wrap_tool_output(
-                                    text="Exécution annulée (Adaptation cognitive prioritaire). Le Modèle DOIT relancer cet outil.",
-                                    status={"status": "error", "error_code": "cognitive_transition_priority"},
-                                    skip_truncation=True,
-                                ),
-                                model_id=new_target,
-                                model_origin=target_model,
-                                call_id=c.get("id"),
-                            ))
+                        user_resp_parts.extend(_build_cancelled_calls_parts(
+                            proc.accumulated_calls,
+                            model_id=new_target,
+                            model_origin=target_model,
+                        ))
 
                     user_msg = {"role": "user", "parts": user_resp_parts}
                     cascade_history.append(user_msg)
@@ -2480,32 +2543,11 @@ class Pipe:
                     is_fallback_cascade = False
                     turn_thinking_boost = new_boost
                     orch.user_data_manager.state_manager.save_session_setting("turn_thinking_boost", "1" if new_boost else "0")
-                    try:
-                        from echo_telemetry import record_telemetry_event
-                        _next_eid = current_engine_id
-                        try:
-                            _ne, _, _ = router.resolve_binding(
-                                __user__["id"], new_target, chat_id=chat_id,
-                                bindings_override=turn_user_bindings,
-                                admin_config_override=turn_admin_cfg,
-                                sealed_engine_id_override=_sealed_override,
-                            )
-                            _next_eid = _ne.spec.engine_id
-                        except Exception:
-                            pass
-                        record_telemetry_event(
-                            kind="cognitive_cascade",
-                            engine_id=_next_eid or "",
-                            model_id=new_target or "",
-                            thinking_level="boost" if new_boost else str(user_valves.THINKING_POLICY or ""),
-                            chat_id=chat_id or "",
-                            user_id=(__user__ or {}).get("id", ""),
-                            trace_id=turn_trace_id,
-                            span_id=turn_span_id,
-                            status="ok",
-                        )
-                    except Exception:
-                        pass
+                    _record_cascade_telemetry(
+                        new_target,
+                        boost=new_boost,
+                        is_fallback=False,
+                    )
                     continue
                 elif proc.disallowed_tool_calls and menu_escalade:
                     lowest_tier_guard_strikes += 1
@@ -2578,19 +2620,11 @@ class Pipe:
                     orch._mutate_context_identity(context, new_target, prev_target)
                     orch.user_data_manager.state_manager.save_session_setting("turn_origin_model", prev_target)
 
-                    user_resp_parts = []
-                    for c in proc.accumulated_calls:
-                        user_resp_parts.extend(unbox_tool_output(
-                            c["name"],
-                            wrap_tool_output(
-                                text="Exécution annulée (Adaptation cognitive prioritaire). Le Modèle DOIT relancer cet outil.",
-                                status={"status": "error", "error_code": "cognitive_transition_priority"},
-                                skip_truncation=True,
-                            ),
-                            model_id=new_target,
-                            model_origin=prev_target,
-                            call_id=c.get("id"),
-                        ))
+                    user_resp_parts = _build_cancelled_calls_parts(
+                        proc.accumulated_calls,
+                        model_id=new_target,
+                        model_origin=prev_target,
+                    )
                     aec_synth = (
                         f"Escalade cognitive automatique effectuée de {prev_target} vers {new_target} "
                         f"(application du PCD suite à l'appel d'outils hors périmètre réflexe : {blocked_names}). "
@@ -2610,32 +2644,11 @@ class Pipe:
                     orch.user_data_manager.save_session_setting("last_model_id", target_model)
                     applied_model = new_target
                     is_fallback_cascade = False
-                    try:
-                        from echo_telemetry import record_telemetry_event
-                        _next_eid = current_engine_id
-                        try:
-                            _ne, _, _ = router.resolve_binding(
-                                __user__["id"], new_target, chat_id=chat_id,
-                                bindings_override=turn_user_bindings,
-                                admin_config_override=turn_admin_cfg,
-                                sealed_engine_id_override=_sealed_override,
-                            )
-                            _next_eid = _ne.spec.engine_id
-                        except Exception:
-                            pass
-                        record_telemetry_event(
-                            kind="cognitive_cascade",
-                            engine_id=_next_eid or "",
-                            model_id=new_target or "",
-                            thinking_level="boost" if turn_thinking_boost else str(user_valves.THINKING_POLICY or ""),
-                            chat_id=chat_id or "",
-                            user_id=(__user__ or {}).get("id", ""),
-                            trace_id=turn_trace_id,
-                            span_id=turn_span_id,
-                            status="ok",
-                        )
-                    except Exception:
-                        pass
+                    _record_cascade_telemetry(
+                        new_target,
+                        boost=turn_thinking_boost,
+                        is_fallback=False,
+                    )
                     continue
                 else:
                     # [NOUVEAU] INDEXATION FINALE (SUTURE)
@@ -2663,6 +2676,7 @@ class Pipe:
                         and is_auto_max_output
                         and model_parts
                         and auto_continue_attempts < max_auto_continue
+                        and cascade_attempt < max_cascade_attempts
                     ):
                         auto_continue_attempts += 1
                         if proc.is_generating_tool or proc.tool_call_truncated:
@@ -2680,7 +2694,7 @@ class Pipe:
                                 "warning",
                             )
                             texte_outil = "Erreur : L'appel d'outil précédent a échoué car les arguments étaient trop volumineux (limite MAX_TOKENS atteinte). Le Modèle DOIT relancer l'outil avec des paramètres strictement plus concis ou expliquer la situation."
-                            xml_outil = f'<artifact id="AEC_directive" source="Système">\\n{texte_outil}\\n</artifact>'
+                            xml_outil = f'<artifact id="AEC_directive" source="Système">\n{texte_outil}\n</artifact>'
                             user_resp_parts = [{"text": xml_outil}]
                         else:
                             # Cas 2 : L'interruption a eu lieu sur du texte brut.
@@ -2697,7 +2711,7 @@ class Pipe:
                                 "info",
                             )
                             texte_gene = "Erreur : La génération a été interrompue car la limite de tokens (MAX_TOKENS) a été atteinte. Le Modèle DOIT poursuivre la génération du texte à partir du point de troncature exact, sans introduction."
-                            xml_gene = f'<artifact id="AEC_directive" source="Système">\\n{texte_gene}\\n</artifact>'
+                            xml_gene = f'<artifact id="AEC_directive" source="Système">\n{texte_gene}\n</artifact>'
                             user_resp_parts = [{"text": xml_gene}]
 
                         # Suture sémantique de l'événement système pour maintenir l'invariant cognitif bit-perfect
@@ -2856,12 +2870,17 @@ class Pipe:
                 cached_tok = int(cumulative_usage_stats.get("cachedContentTokenCount", 0) or 0)
                 out_tok = int(cumulative_usage_stats.get("candidatesTokenCount", 0) or 0)
                 reas_tok = int(cumulative_usage_stats.get("thoughtsTokenCount", 0) or 0)
+                _tech_mid = (
+                    current_model_spec.id
+                    if current_model_spec and getattr(current_model_spec, "id", None)
+                    else None
+                ) or applied_model or target_model or ""
                 turn_cost_usd = 0.0
                 try:
                     from echo_pricing import compute_payg_cost_usd
                     turn_cost_usd = compute_payg_cost_usd(
                         current_engine_id or "",
-                        applied_model or target_model or "",
+                        _tech_mid,
                         input_tokens=in_tok,
                         cached_tokens=cached_tok,
                         output_tokens=out_tok,
@@ -2872,11 +2891,19 @@ class Pipe:
                 record_telemetry_event(
                     kind="llm_turn",
                     engine_id=current_engine_id or "",
-                    model_id=applied_model or target_model or "",
-                    thinking_level=(
-                        ECHO_CHANNEL_THINKING_LEVEL
-                        if chan_ctx
-                        else ("boost" if turn_thinking_boost else str(user_valves.THINKING_POLICY or ""))
+                    model_id=_tech_mid,
+                    thinking_level=resolve_effective_thinking_label(
+                        router,
+                        __user__["id"],
+                        target_model,
+                        chat_id=chat_id,
+                        thinking_policy=(None if chan_ctx else user_valves.THINKING_POLICY),
+                        boost=(turn_thinking_boost and not bool(chan_ctx)),
+                        is_fallback=is_fallback_cascade,
+                        is_channel_turn=bool(chan_ctx),
+                        bindings_override=turn_user_bindings,
+                        admin_config_override=turn_admin_cfg,
+                        sealed_engine_id_override=_sealed_override,
                     ),
                     chat_id=chat_id or "",
                     user_id=(__user__ or {}).get("id", ""),

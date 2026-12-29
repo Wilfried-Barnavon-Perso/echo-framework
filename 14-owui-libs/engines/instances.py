@@ -4,11 +4,12 @@
 """
 title: ECHO Engine Instances
 author: Wilfried BARNAVON
-version: 6.69.5.1
+version: 6.69.15.1
 description: Résolution, normalisation, allocation et migration des instances multiples déclaratives de moteurs IA.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.15.1: Ajout de filter_inherited_admin_slot_params() (exclut scope='model' en per_user si modèle différent, conserve service_tier).
 # 6.69.5.1: Dérivation systématique de short_name ('<short_name> #<k>') dans build_derived_engine_spec().
 # 6.64.1.1: Repli default_role_models dans _migrate_legacy_user_bindings() pour dynamic_freeform (héritage legacy AI Studio).
 # 6.64.0.1: Ajout de MAX_OUTPUT_TOKENS_OPTION_KEY dans _MODEL_SCOPED_EXTRAS.
@@ -222,6 +223,23 @@ def _split_options_by_scope(spec: EngineSpec, opts: dict[str, Any]) -> tuple[dic
             continue
         (mod_opts if k in model_keys else eng_opts)[k] = v
     return eng_opts, mod_opts
+
+
+def filter_inherited_admin_slot_params(
+    spec: EngineSpec, admin_slot: dict[str, Any], engine_id: str, user_model_id: str,
+) -> dict[str, Any]:
+    """Filtre les paramètres admin hérités en per_user (retire scope='model' si le modèle diverge, conserve service_tier)."""
+    if admin_slot.get("engine_id") != engine_id or not isinstance(admin_slot.get("params"), dict):
+        return {}
+    admin_mid = str(admin_slot.get("model_id") or "").strip()
+    u_mid = str(user_model_id or "").strip()
+    params = admin_slot["params"]
+    if u_mid and u_mid != admin_mid:
+        eng_opts, _ = _split_options_by_scope(spec, params)
+        if "service_tier" in params:
+            eng_opts["service_tier"] = params["service_tier"]
+        return eng_opts
+    return dict(params)
 
 
 def _migrate_legacy_user_bindings(

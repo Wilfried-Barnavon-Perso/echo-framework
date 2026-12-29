@@ -3,16 +3,16 @@
 """
 title: ECHO Explorateur de l'Espace Personnel
 author: Wilfried BARNAVON
-version: 6.69.6.1
+version: 6.69.17.1
 description: Composant système interne : ECHO Explorateur de l'Espace Personnel.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.1: Retrait de l'import get_generation_config et des clés generationConfig des payloads.
 # 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.61.1.1: Support explicite du MIME natif audio/m4a dans _get_ffmpeg_muxer_and_mime.
 # 6.61.0.1: Priorisation de l'extension réelle dans _get_ffmpeg_muxer_and_mime (fix .m4a/.aac/.flac/.ogg/.opus/.webm), capture stderr FFmpeg, logs warning et remontée multimodal_analysis_error.
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
-# 6.49.4.1: Consolidation multimédia dans consult_multimedia_file, pack 'files' à la demande et allègement docstrings.
 
 import io
 import os
@@ -55,7 +55,6 @@ from echo_constants import (  # noqa: E402
     ECHO_VIDEO_MAX_FPS,
     ECHO_VIDEO_MIN_FPS,
     ECHO_VIDEO_SKIP_NOREF_MAX_FPS,
-    get_generation_config,
     get_gemini_mime,
     is_text_mime,
 )
@@ -1303,7 +1302,6 @@ class Tools:
                                     ],
                                 }
                             ],
-                            "generationConfig": get_generation_config("MODEL_APOLLO", override_thinking=ECHO_THINKING_TOOL_SPECIALIST),
                             "systemInstruction": {"parts": [{"text": system_prompt}]},
                         }
                         meta_copy = dict(__metadata__) if isinstance(__metadata__, dict) else __metadata__
@@ -1572,7 +1570,6 @@ class Tools:
                     )
                     reduce_payload = {
                         "contents": [{"role": "user", "parts": [{"text": reduce_prompt}]}],
-                        "generationConfig": get_generation_config("MODEL_APOLLO", override_thinking=ECHO_THINKING_TOOL_SPECIALIST),
                         "systemInstruction": {"parts": [{"text": SYS_EXPLORER_PROBE}]},
                     }
                     await _emit_progress(

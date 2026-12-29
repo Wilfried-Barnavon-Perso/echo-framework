@@ -745,13 +745,10 @@ class TestOllamaMaxOutputTokens(unittest.TestCase):
     """Tests Lot 1 : max_output_tokens Ollama (num_predict opt-in et plafond cached_ctx)."""
 
     def test_ui_zero_does_not_emit_num_predict(self) -> None:
-        from echo_constants import get_generation_config
-
         engine = OllamaClientEngine()
         spec = engine.build_dynamic_model_spec("qwen3:8b", "chat")
         payload = {
             "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
-            "generationConfig": get_generation_config("MODEL_APOLLO"),
         }
         body, _ = echo_payload_to_ollama_body("qwen3:8b", spec, payload)
         self.assertNotIn("num_predict", body.get("options", {}))

@@ -4,16 +4,16 @@
 """
 title: ECHO Engines Registry & Router
 author: Wilfried BARNAVON
-version: 6.69.7.1
+version: 6.69.16.1
 description: Registre d'auto-découverte des moteurs IA et routeur façade EchoEngineRouter.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.16.1: Ajout EchoEngineRouter.can_boost_thinking(), délégation call_cascade() vers helpers et export resolve_effective_thinking_label.
+# 6.69.15.1: Héritage filtré admin_slot.params via filter_inherited_admin_slot_params() et passage resolved_model_spec dans _prepare_dispatch().
 # 6.69.7.1: Ordre except GeminiPromptBlockedError avant FatalAPIError dans call_cascade (Bug P1).
 # 6.69.5.1: Ré-export des helpers SSOT format_logical_model_label() et format_model_status_display().
 # 6.67.6.1: Ajout de synthesize_tts_stream() (TtsAudioStream) et normalisation/tri sort_tts_voices() dans list_tts_voices().
-# 6.67.5.1: Retrait du faux positive has_eval_override sur CHAT_ENGINE dans bindings_override (mode forced respecté).
-# 6.67.0.1: Repli automatique ROLE_DISTILL -> MODEL_ZEPHYR dans _prepare_dispatch() si le moteur résolu n'a pas d'identifiants actifs.
 
 import importlib
 import inspect
@@ -29,14 +29,14 @@ from .instances import (  # noqa: F401
     _LEGACY_ROLE_OPT_KEYS, _LOGICAL_KEY_TO_ROLE, _MODEL_SCOPED_EXTRAS,
     _extract_entry, _migrate_legacy_user_bindings, _read_engine_options,
     _read_session_engine_id, _split_options_by_scope,
-    allocate_next_instance_id, build_derived_engine_spec, build_scope_specs_map,
+    allocate_next_instance_id, build_derived_engine_spec, build_scope_specs_map, filter_inherited_admin_slot_params,
     is_engine_enabled, is_known_engine_id, normalize_engine_instances_map,
     parse_instance_id, resolve_base_engine_id, resolve_instance_display_name,
     sanitize_instance_display_name,
 )
 from .specs import (
     ROLE_CHAT, ROLE_DISTILL, ROLE_TTS,
-    ContextWindowExceededError, EngineRoleUnavailableError, EngineSpec, ModelSpec,
+    EngineRoleUnavailableError, EngineSpec, ModelSpec,
 )
 from .tts_specs import TtsAudioStream, sort_tts_voices
 
@@ -264,8 +264,7 @@ class EchoEngineRouter:
         else:
             u_eng_opts, _ = _split_options_by_scope(engine.spec, _read_engine_options(raw_user_bindings, engine_id))
             options.update(u_eng_opts)
-            if admin_slot.get("engine_id") == engine_id and isinstance(admin_slot.get("params"), dict):
-                options.update(admin_slot["params"])
+            options.update(filter_inherited_admin_slot_params(engine.spec, admin_slot, engine_id, model_id))
             options.update(user_params)
 
         if mode == "forced" and not has_eval_override:
@@ -344,6 +343,23 @@ class EchoEngineRouter:
         """Retourne (max_input_tokens, max_output_tokens) pour une clé logique."""
         _, model_spec, _ = self.resolve_binding(user_id, logical_model_key, **kwargs)
         return model_spec.max_input_tokens, model_spec.max_output_tokens
+
+    def can_boost_thinking(
+        self, user_id: str, logical_model_key: str, *,
+        chat_id: Optional[str] = None, bindings_override: Optional[dict[str, Any]] = None,
+        admin_config_override: Optional[dict[str, Any]] = None, users_root: Optional[str] = None,
+        sealed_engine_id_override: Optional[str] = None,
+    ) -> bool:
+        """Indique si le modèle effectif du slot peut monter d'effort en politique AUTO + boost."""
+        try:
+            _, eff_spec, _ = self.resolve_binding(
+                user_id, logical_model_key, chat_id=chat_id, bindings_override=bindings_override,
+                admin_config_override=admin_config_override, users_root=users_root,
+                sealed_engine_id_override=sealed_engine_id_override,
+            )
+            return bool(eff_spec.thinking is not None and eff_spec.thinking.can_auto_boost())
+        except Exception:
+            return False
 
     def resolve_capability_engine(
         self,
@@ -427,7 +443,7 @@ class EchoEngineRouter:
             kwargs["response_schema"] = engine.format_response_schema(kwargs["response_schema"])
         cand_kw = {
             **kwargs, "chat_id": chat_id, "options": options, "users_root": users_root,
-            "cred_user_id": cred_user_id, "cred_users_root": cred_users_root, "role": target_role,
+            "cred_user_id": cred_user_id, "cred_users_root": cred_users_root, "role": target_role, "resolved_model_spec": model_spec,
         }
         return engine, model_spec, options, cand_kw
 
@@ -448,42 +464,7 @@ class EchoEngineRouter:
     async def call_cascade(
         self, user_id: str, start_model_key: str, payload: dict[str, Any], **kwargs: Any
     ) -> tuple[dict[str, Any], str, str]:
-        from echo_constants import get_descending_cascade
-        from echo_http import FatalAPIError
-        from ._gemini_shared import GeminiPromptBlockedError
-
-        cascade = get_descending_cascade(start_model_key, include_start=True) or [start_model_key]
-        blocked_exc: Optional[Exception] = None
-        ctx_exc: Optional[Exception] = None
-        last_exc: Optional[Exception] = None
-        had_other_err = False
-        for idx, cand_key in enumerate(cascade):
-            call_kw = dict(kwargs)
-            if idx > 0:
-                call_kw["is_fallback"] = True
-                call_kw.pop("requested_thinking", None)
-            try:
-                engine, model_spec, _, cand_kw = self._prepare_dispatch(user_id, cand_key, call_kw)
-                res = await engine.call(model_spec.id, payload, user_id, **_filter_callable_kwargs(engine.call, cand_kw))
-                return res, cand_key, engine.spec.engine_id
-            except EngineRoleUnavailableError:
-                continue
-            except ContextWindowExceededError as exc:
-                ctx_exc = last_exc = exc
-            except GeminiPromptBlockedError as exc:
-                blocked_exc = last_exc = exc
-            except FatalAPIError:
-                raise
-            except Exception as exc:
-                had_other_err = True
-                last_exc = exc
-        if blocked_exc is not None:
-            raise blocked_exc
-        if ctx_exc is not None and not had_other_err:
-            raise ctx_exc
-        if last_exc is not None:
-            raise last_exc
-        raise RuntimeError(f"Cascade vide pour {start_model_key}")
+        return await execute_router_call_cascade(self, user_id, start_model_key, payload, kwargs)
 
     async def transcribe_stt(self, user_id: str, audio_bytes: bytes, mime_type: str, prompt: str, *, logical_model_key: str = "MODEL_HERMES", **kwargs: Any) -> str:
         engine, model_spec, _, cand_kw = self._prepare_dispatch(user_id, logical_model_key, kwargs)
@@ -524,10 +505,10 @@ class EchoEngineRouter:
 from .helpers import (  # noqa: E402, F401
     _ADMIN_CFG_CACHE, ADMIN_MODELS_CONFIG_KEY, apply_admin_overrides_to_engine_dict,
     apply_admin_overrides_to_model_spec, describe_empty_llm_response, dispatch_distillation,
-    dispatch_engine_call, dispatch_tool_cascade, format_logical_model_label,
-    format_model_status_display, invalidate_admin_models_config_cache,
+    dispatch_engine_call, dispatch_tool_cascade, execute_router_call_cascade,
+    format_logical_model_label, format_model_status_display, invalidate_admin_models_config_cache,
     is_admin_pantheon_explicit, load_admin_models_config, normalize_admin_models_config,
-    register_memory_stream, release_memory_stream,
+    register_memory_stream, release_memory_stream, resolve_effective_thinking_label,
 )
 
 _load_admin_models_config = load_admin_models_config
@@ -543,5 +524,6 @@ __all__ = [
     "is_known_engine_id", "list_engine_specs", "list_engines", "load_admin_models_config",
     "normalize_admin_models_config", "normalize_engine_instances_map", "parse_instance_id",
     "register_engine", "register_memory_stream", "release_memory_stream",
-    "resolve_base_engine_id", "resolve_instance_display_name", "sanitize_instance_display_name",
+    "resolve_base_engine_id", "resolve_effective_thinking_label", "resolve_instance_display_name",
+    "sanitize_instance_display_name",
 ]

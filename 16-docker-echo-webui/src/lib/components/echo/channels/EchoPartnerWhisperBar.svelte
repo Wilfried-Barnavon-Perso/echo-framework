@@ -5,7 +5,8 @@
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
-	import { echoHostComponents } from '$lib/stores/echo/hostComponents';
+	import { echoHostComponents, type EchoHostRichTextInputHandle } from '$lib/stores/echo/hostComponents';
+	import { mobile, settings } from '$lib/stores';
 	import { getEchoToken } from '$lib/apis/echo';
 	import {
 		getEchoPartnerState,
@@ -34,6 +35,7 @@
 
 	let drawerOpen = false;
 	let replyInput = '';
+	let drawerInputEl: EchoHostRichTextInputHandle | null = null;
 	let drawerFeedEl: HTMLDivElement | null = null;
 
 	const REASONING_DETAILS_RE = /<details[^>]*type=["']reasoning["'][^>]*>[\s\S]*?<\/details>/gi;
@@ -236,6 +238,7 @@
 		};
 		partnerMessages = [...partnerMessages, optimisticUserMsg];
 		replyInput = '';
+		drawerInputEl?.setText('');
 		replyBusy = true;
 		await scrollDrawerToBottom();
 
@@ -271,6 +274,7 @@
 		if (!token) return;
 		const hintText = replyInput.trim();
 		replyInput = '';
+		drawerInputEl?.setText('');
 		draftBusy = true;
 		try {
 			const res = await interactEchoPartner(token, normalizedChatId, {
@@ -285,10 +289,27 @@
 			}
 			await loadPartnerState(normalizedChatId);
 		} catch (err: any) {
-			if (!replyInput) replyInput = hintText;
+			if (!replyInput) {
+				replyInput = hintText;
+				drawerInputEl?.setText(hintText);
+			}
 			toast.error(err?.message || $i18n.t('echo.channels.partner_draft_error'));
 		} finally {
 			draftBusy = false;
+		}
+	};
+
+	const handleDrawerRichKeydown = (e: CustomEvent<{ event: KeyboardEvent }>) => {
+		const ev = e?.detail?.event;
+		if (!ev || ev.isComposing) return;
+		const isEnter = ev.key === 'Enter' || ev.keyCode === 13;
+		if (!isEnter) return;
+		const shouldSend = ($settings?.ctrlEnterToSend ?? false)
+			? (ev.ctrlKey || ev.metaKey) && !ev.shiftKey
+			: !ev.shiftKey;
+		if (shouldSend) {
+			ev.preventDefault();
+			void handleSendPrivateReply();
 		}
 	};
 
@@ -340,15 +361,19 @@
 						<div
 							class="rounded-xl bg-white/80 dark:bg-gray-900/70 border border-amber-500/20 px-3 py-2 text-xs text-gray-800 dark:text-gray-100 mb-2"
 						>
-							{#if $echoHostComponents.Markdown}
-								<svelte:component
-									this={$echoHostComponents.Markdown}
-									id={activeWhisper.id}
-									content={activeWhisper.proposed_message}
-									done={true}
-									allowHtml={false}
-									allowRemoteContent={false}
-								/>
+							{#if ($settings?.renderMarkdownInAssistantMessages ?? true) && $echoHostComponents.Markdown}
+								<div class="markdown-prose">
+									<svelte:component
+										this={$echoHostComponents.Markdown}
+										id={activeWhisper.id}
+										content={activeWhisper.proposed_message}
+										done={true}
+										allowHtml={false}
+										allowRemoteContent={false}
+									/>
+								</div>
+							{:else}
+								<div class="whitespace-pre-wrap">{activeWhisper.proposed_message}</div>
 							{/if}
 						</div>
 					{/if}
@@ -478,27 +503,46 @@
 									<div class="flex {isUserMsg ? 'justify-end' : 'justify-start'}">
 										<div
 											class="max-w-[85%] rounded-xl px-3 py-2 {isUserMsg
-												? 'bg-indigo-600 text-white whitespace-pre-wrap'
+												? 'bg-indigo-600 text-white'
 												: 'bg-white dark:bg-gray-850 border border-gray-200 dark:border-gray-800 text-gray-800 dark:text-gray-100'}"
 										>
 											<div class="text-[10px] font-semibold opacity-75 mb-0.5">
 												{isUserMsg ? $i18n.t('echo.channels.sender_you') : `Écho #${echoNumber}`}
 											</div>
 											{#if isUserMsg}
-												<div class="whitespace-pre-wrap">{msg.content}</div>
+												{#if ($settings?.renderMarkdownInUserMessages ?? true) && $echoHostComponents.Markdown}
+													<div class="markdown-prose prose-invert">
+														<svelte:component
+															this={$echoHostComponents.Markdown}
+															id={`${msg.id}-user`}
+															content={msg.content}
+															done={true}
+															allowHtml={false}
+															allowRemoteContent={false}
+														/>
+													</div>
+												{:else}
+													<div class="whitespace-pre-wrap">{msg.content}</div>
+												{/if}
 											{:else}
-												{#if $echoHostComponents.Markdown}
-													<svelte:component
-														this={$echoHostComponents.Markdown}
-														id={msg.id}
-														content={extractVisibleAssistantText(msg) ||
-															(msg.error
-																? $i18n.t('echo.channels.partner_gen_error')
-																: $i18n.t('echo.channels.partner_no_response'))}
-														done={true}
-														allowHtml={false}
-														allowRemoteContent={false}
-													/>
+												{@const assistantText =
+													extractVisibleAssistantText(msg) ||
+													(msg.error
+														? $i18n.t('echo.channels.partner_gen_error')
+														: $i18n.t('echo.channels.partner_no_response'))}
+												{#if ($settings?.renderMarkdownInAssistantMessages ?? true) && $echoHostComponents.Markdown}
+													<div class="markdown-prose">
+														<svelte:component
+															this={$echoHostComponents.Markdown}
+															id={msg.id}
+															content={assistantText}
+															done={true}
+															allowHtml={false}
+															allowRemoteContent={false}
+														/>
+													</div>
+												{:else}
+													<div class="whitespace-pre-wrap">{assistantText}</div>
 												{/if}
 											{/if}
 										</div>
@@ -515,16 +559,44 @@
 					</div>
 
 					<form
-						class="flex flex-wrap sm:flex-nowrap items-center gap-1.5 p-2 border-t border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900"
+						class="flex flex-wrap sm:flex-nowrap items-end gap-1.5 p-2 border-t border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900"
 						on:submit|preventDefault={handleSendPrivateReply}
 					>
-						<input
-							type="text"
-							bind:value={replyInput}
-							placeholder={$i18n.t('echo.channels.drawer_input_placeholder', { num: echoNumber })}
-							class="min-w-0 flex-1 basis-full sm:basis-auto px-3 py-1.5 max-md:text-base max-md:py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-850 text-xs text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500/50"
-							disabled={replyBusy || draftBusy}
-						/>
+						{#if $echoHostComponents.RichTextInput}
+							<div
+								class="min-w-0 flex-1 basis-full sm:basis-auto max-h-28 overflow-y-auto px-3 py-1.5 max-md:text-base max-md:py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-850 text-xs text-gray-900 dark:text-gray-100 focus-within:ring-1 focus-within:ring-indigo-500/50 scrollbar-hidden"
+							>
+								{#key $settings?.richTextInput ?? true}
+									{#key $settings?.showFormattingToolbar ?? false}
+										<svelte:component
+											this={$echoHostComponents.RichTextInput}
+											bind:this={drawerInputEl}
+											id={`echo-partner-drawer-input-${normalizedChatId}`}
+											editable={!replyBusy && !draftBusy}
+											value={replyInput}
+											onChange={(content: { md?: string }) => {
+												replyInput = content?.md ?? '';
+											}}
+											richText={$settings?.richTextInput ?? true}
+											messageInput={true}
+											showFormattingToolbar={$settings?.showFormattingToolbar ?? false}
+											floatingMenuPlacement="top-start"
+											shiftEnter={!($settings?.ctrlEnterToSend ?? false) && !$mobile}
+											placeholder={$i18n.t('echo.channels.drawer_input_placeholder', { num: echoNumber })}
+											on:keydown={handleDrawerRichKeydown}
+										/>
+									{/key}
+								{/key}
+							</div>
+						{:else}
+							<input
+								type="text"
+								bind:value={replyInput}
+								placeholder={$i18n.t('echo.channels.drawer_input_placeholder', { num: echoNumber })}
+								class="min-w-0 flex-1 basis-full sm:basis-auto px-3 py-1.5 max-md:text-base max-md:py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-850 text-xs text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500/50"
+								disabled={replyBusy || draftBusy}
+							/>
+						{/if}
 						<button
 							type="submit"
 							class="inline-flex items-center justify-center shrink-0 whitespace-nowrap flex-1 sm:flex-none px-3 py-1.5 max-md:py-2 max-md:min-h-9 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold disabled:opacity-50 transition"

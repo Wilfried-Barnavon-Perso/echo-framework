@@ -14,7 +14,7 @@
 - `auth.py` (`v6.67.2.1`, 550 LOC) : lecture/écriture AEAD dans `identity.db::engine_credentials`, `fetch_google_user_info`, `provision_google_account` (retry 1x `httpx.ProtocolError`, extraction `ineligibleTiers`/`validationUrl` filtrée `https://`, court-circuit immédiat `VALIDATION_REQUIRED` + `action_url`, boucle re-POST `:onboardUser` sans `name` et passage miroir suivant), `log_ca_retry`, `build_next_auth_headers`, `try_refresh_oauth_401` (sans repli `auth_data`).
 - `oauth_flow.py` (`v6.67.1.1`, 514 LOC) : flux OAuth2 `pkce_ssh` éphémère en mémoire (consomme `echo_ssh_tunnel.py` et `echo_pkce_server.py`), persistance AEAD directe, propagation `diag_out` (`reason_message`, `action_url` `https://`, `action_label`) vers `entry["last_result"]`, zéro `oauth_refresh_token` dans `engine_kv`.
 - `quota.py` (`v6.52.11.2`, 314 LOC) : rafraîchissement et cache des quotas `windows_5h_weekly` (`:loadCodeAssist`, `:retrieveUserQuotaSummary`, fallback `:fetchAvailableModels`), formatage via `engines.helpers.format_quota_reset_time`.
-- `driver.py` (`v6.69.7.1`, 517 LOC) : `GeminiCodeAssistEngine(BaseEngine)`, surcharge `format_response_schema()` (`normalize_response_schema`), support `(cred_user_id, cred_users_root)` (`_admin`) sur `call`/`stream`/`transcribe_stt`/`get_quota_snapshot` (continuité de session conservée sur `user_id` réel), surcharge `get_cached_quota_snapshot`.
+- `driver.py` (`v6.69.16.1`, 417 LOC) : `GeminiCodeAssistEngine(GeminiBaseEngine)` (transport Zéro-RAM, `_resolve_model_spec`, `transcribe_stt`, 7 hooks continuité et `format_response_schema` factorisés dans `../_gemini_shared/base.py`, `merge_gemini_gen_overrides()` réutilisé), paramètre `resolved_model_spec` sur `call()`/`stream()`, support `(cred_user_id, cred_users_root)` (`_admin`) sur `call`/`stream`/`transcribe_stt`/`get_quota_snapshot` (continuité de session conservée sur `user_id` réel), `get_quota_snapshot` et `get_cached_quota_snapshot` conservés (`windows_5h_weekly`).
 
 ## 3. Authentification, Concurrence & Continuité
 - **Authentification** : `AuthSchemaSpec(mode="pkce_ssh", fields=(), provider_name="Google")`.
@@ -26,5 +26,5 @@
 
 ## 4. Invariants d'Isolation
 - **Interdit d'importer** : `gemini_aistudio`, `ollama_client`, `openai_compat`, `echo_auth`.
-- **Budget LOC** : `driver.py` est à `517/550` LOC — tout ajout logique substantiel DOIT être déporté hors de `driver.py` ou factorisé dans `_gemini_shared/`.
+- **Budget LOC** : `<= 550` LOC par fichier (`driver.py` à `417/550`).
 - **Zéro repli inter-moteurs** : aucune bascule silencieuse vers `gemini-aistudio` ni un autre moteur.

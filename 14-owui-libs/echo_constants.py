@@ -3,21 +3,20 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.69.7.1
+version: 6.69.17.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.1: Suppression des helpers legacy resolve_thinking_level/can_auto_boost_thinking/get_generation_config, de import copy et des clés generationConfig/supported_thinking_levels (hierarchy: None) de ECHO_MODELS_REGISTRY.
+# 6.69.13.2: Ajout de delegate_to_new_chat dans ECHO_SIDE_CHAT_ALLOWED_TOOLS.
 # 6.69.7.1: Purge bloc orphelin API_SERVICE_TIER_* / ECHO_API_PROVIDER_SWITCH_CODES et commentaire EngineResilienceRunner.
 # 6.69.4.1: Relèvement SSOT de ECHO_CANVAS_READY_TIMEOUT_SEC (8.0s -> 15.0s) pour la compilation Go à froid sous gVisor.
 # 6.69.3.1: Enrichissement description et keywords de ECHO_TOOL_PACKS["code_exec"] (runtimes Python/JS/TS/Go/Bash, apps web/GUI onglet Applications, echo_monitor).
-# 6.69.0.1: Factorisation SSOT CODEX_TRANSFER_LIMITS + get_codex_transfer_limits (main 500/50Mio/256Mio, sandbox 500/3Gio/3Gio), SFTP_CHUNK_BYTES=256Kio, ECHO_MAX_TOOL_TEXT_OUTPUT_CHARS=192Kio et ECHO_CODEX_MAX_READ_*=1024/64Kio.
-# 6.67.6.1: Mise à jour de ECHO_AUDIO_DEFAULT_TTS_VOICE vers en-US-AvaMultilingualNeural.
 
 import os
 import re
 import json
-import copy
 import uuid
 import unicodedata
 import contextvars
@@ -870,7 +869,7 @@ ECHO_LOWEST_TIER_ALLOWED_TOOLS: frozenset = frozenset({
     ECHO_COGNITIVE_TOOL_NAME,
 })
 
-# Whitelist SSOT autonome des outils lecture-seule autorisés en Side-Chat éphémère
+# Whitelist SSOT autonome des outils autorisés en Side-Chat éphémère
 # (indépendante de ECHO_LOWEST_TIER_ALLOWED_TOOLS ; adapt_cognition injecté dynamiquement en mode AUTO).
 SIDE_CHAT_ID_PREFIX: str = "side_"
 SIDE_CHAT_META_PREFIX: str = "side_meta:"
@@ -882,6 +881,8 @@ ECHO_SIDE_CHAT_ALLOWED_TOOLS: frozenset = frozenset({
     "list_ui_chats",
     "query_registry",
     "consult_plan",
+    # Délégation interactive vers une nouvelle conversation (soumise à confirmation utilisateur)
+    "delegate_to_new_chat",
     # Mémoire vectorielle & Web (lecture seule)
     "search_sessions_context",
     "search_meta_artifacts",
@@ -907,18 +908,12 @@ ECHO_MODELS_REGISTRY = {
         "ca_model_id":  "gemini-4-carbon-high",
         "hierarchy": 3,
         "supported_thinking_levels": ("low", "medium", "high"),
-        "generationConfig": {
-            "thinkingConfig": {"thinkingLevel": "medium"}
-        }
     },
     "MODEL_PROMETHEUS": {
         "ai_studio_id": "gemini-4-neon",
         "ca_model_id":  "gemini-4-neon-medium",
         "hierarchy": 2,
         "supported_thinking_levels": ("low", "medium", "high", "xhigh"),
-        "generationConfig": {
-            "thinkingConfig": {"thinkingLevel": "medium"}
-        }
     },
     # "minimal" exclu (API AI Studio uniquement, absent d'Antigravity/Code Assist).
     # temperature/topP/topK omis : ignorés ou rejetés (400) sur gemini-helium.
@@ -927,76 +922,39 @@ ECHO_MODELS_REGISTRY = {
         "ca_model_id":  "gemini-helium-high",
         "hierarchy": 1,
         "supported_thinking_levels": ("low", "medium", "high", "xhigh"),
-        "generationConfig": {
-            "thinkingConfig": {"thinkingLevel": "high"}
-        }
     },
     "MODEL_ZEPHYR": {
         "ai_studio_id": "gemini-3.5-flash-lite",
         "ca_model_id":  "gemini-3.5-flash-lite",
         "hierarchy": 0,
         "supported_thinking_levels": ("minimal", "low", "medium", "high"),
-        "generationConfig": {
-            "thinkingConfig": {"thinkingLevel": "high"}
-        }
     },
     "MODEL_DISTILLATION": {
         "ai_studio_id": "gemini-3.5-flash-lite",
         "ca_model_id":  "gemini-3.5-flash-lite",
         "hierarchy": None,
-        "supported_thinking_levels": ("minimal", "low", "medium", "high"),
-        "generationConfig": {
-            "thinkingConfig": {"thinkingLevel": "low"}
-        }
     },
     "MODEL_IMAGE_GEN": {
         "ai_studio_id": "gemini-nano-banana-3",
         "ca_model_id":  "gemini-nano-banana-3",
         "hierarchy": None,
         "request_type": "image_gen",
-        "supported_thinking_levels": ("minimal", "medium", "high"),
-        "generationConfig": {
-            "responseModalities": ["TEXT", "IMAGE"],
-            "thinkingConfig": {"thinkingLevel": "medium"},
-            "imageConfig": {
-                "aspectRatio": "1:1",
-                "imageSize": "1K"
-            }
-        }
     },
     "MODEL_DIONYSOS": {
         "ai_studio_id": "gemini-3.5-flash-lite",
         "ca_model_id":  "gemini-3.5-flash-lite",
         "hierarchy": None,
-        "supported_thinking_levels": ("minimal", "low", "medium", "high"),
-        "generationConfig": {
-            "thinkingConfig": {"thinkingLevel": "low"}
-        }
     },
     "MODEL_HERMES": {
         "ai_studio_id": "gemini-3.5-flash-lite",
         "ca_model_id":  "gemini-3.5-flash-lite",
         "hierarchy": None,
-        "supported_thinking_levels": ("minimal", "low", "medium", "high"),
-        "generationConfig": {
-            "maxOutputTokens": 8192,
-            "thinkingConfig": {"thinkingLevel": "minimal"}
-        }
     },
     "MODEL_HEPHAESTUS": {
         "ai_studio_id": "gemini-nano-banana-3",
         "ca_model_id":  "gemini-nano-banana-3",
         "hierarchy": None,
         "request_type": "image_gen",
-        "supported_thinking_levels": ("minimal", "medium", "high"),
-        "generationConfig": {
-            "responseModalities": ["TEXT", "IMAGE"],
-            "thinkingConfig": {"thinkingLevel": "medium"},
-            "imageConfig": {
-                "aspectRatio": "1:1",
-                "imageSize": "1K"
-            }
-        }
     }
 }
 
@@ -1296,82 +1254,6 @@ def get_model_identity(model_str: str) -> str:
         if candidate in (v.get("ai_studio_id"), v.get("ca_model_id")):
             return k
     return "UNKNOWN"
-
-
-def resolve_thinking_level(
-    model_key: str = "MODEL_ZEPHYR",
-    override_thinking: Optional[str] = None,
-    thinking_policy: Optional[str] = None,
-    is_fallback_cascade: bool = False,
-    turn_thinking_boost: bool = False,
-) -> Optional[str]:
-    """Résout le thinkingLevel effectif selon le SSOT, la politique utilisateur et les cascades."""
-    registry = globals().get("ECHO_MODELS_REGISTRY", {})
-    cfg = registry.get(model_key, registry.get("MODEL_ZEPHYR", {}))
-    t_cfg = cfg.get("generationConfig", {}).get("thinkingConfig")
-    if not isinstance(t_cfg, dict):
-        return None
-    default_level = t_cfg.get("thinkingLevel")
-    supported = tuple(cfg.get("supported_thinking_levels") or ())
-    lvl = (override_thinking or default_level or "").strip().lower() or default_level
-    if supported and lvl not in supported:
-        lvl = default_level if default_level in supported else supported[0]
-    if supported and thinking_policy:
-        pol = str(thinking_policy).strip().upper()
-        idx = supported.index(lvl)
-        if pol == "AUTO":
-            if turn_thinking_boost:
-                # Boost ponctuel +1 cran sur le tour courant
-                lvl = supported[min(len(supported) - 1, idx + 1)]
-        elif pol == "CUT":
-            lvl = supported[max(0, idx - 1)]
-        elif pol == "BOOST":
-            lvl = supported[min(len(supported) - 1, idx + 1)]
-        elif pol == "MAX":
-            lvl = supported[-1]
-    if is_fallback_cascade:
-        if supported and "high" in supported:
-            lvl = supported[max(supported.index(lvl), supported.index("high"))]
-        else:
-            lvl = "high"
-    return lvl
-
-
-def can_auto_boost_thinking(model_key: str) -> bool:
-    """Retourne True si le modèle peut monter d'un cran en politique AUTO."""
-    base = resolve_thinking_level(model_key, thinking_policy="AUTO", turn_thinking_boost=False)
-    boosted = resolve_thinking_level(model_key, thinking_policy="AUTO", turn_thinking_boost=True)
-    return bool(base and boosted and boosted != base)
-
-
-def get_generation_config(
-    model_key: str = "MODEL_ZEPHYR",
-    override_thinking: Optional[str] = None,
-    is_fallback_cascade: bool = False,
-    include_thoughts: Optional[bool] = None,
-    thinking_policy: Optional[str] = None,
-    turn_thinking_boost: bool = False,
-) -> dict:
-    """
-    Extrait le generationConfig depuis le SSOT.
-    Résout dynamiquement le thinkingLevel via resolve_thinking_level (surcharge, politique, cascade).
-    """
-    # Récupération sécurisée du dictionnaire global
-    registry = globals().get("ECHO_MODELS_REGISTRY", {})
-    base_gen = copy.deepcopy(registry.get(model_key, registry.get("MODEL_ZEPHYR", {})).get("generationConfig", {}))
-    if "thinkingConfig" in base_gen:
-        lvl = resolve_thinking_level(
-            model_key=model_key,
-            override_thinking=override_thinking,
-            thinking_policy=thinking_policy,
-            is_fallback_cascade=is_fallback_cascade,
-            turn_thinking_boost=turn_thinking_boost,
-        )
-        if lvl is not None:
-            base_gen["thinkingConfig"]["thinkingLevel"] = lvl
-        if include_thoughts is not None:
-            base_gen["thinkingConfig"]["includeThoughts"] = include_thoughts
-    return base_gen
 
 
 def get_descending_cascade(start_model_key: str, include_start: bool = False) -> list:

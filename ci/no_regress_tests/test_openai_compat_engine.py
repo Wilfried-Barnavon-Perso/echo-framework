@@ -650,8 +650,6 @@ class TestOpenAICompatMaxOutputTokensAndTruncation(unittest.TestCase):
         self.assertEqual(all_priced["openai/gpt-4.1"]["max_output_tokens"], 32768)
 
     def test_ui_zero_does_not_emit_max_tokens_even_with_models_dev_cache(self) -> None:
-        from echo_constants import get_generation_config
-
         engine = OpenAICompatEngine()
         fake_cfg = {
             "models_dev_cache": {
@@ -678,7 +676,6 @@ class TestOpenAICompatMaxOutputTokensAndTruncation(unittest.TestCase):
 
         payload = {
             "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
-            "generationConfig": get_generation_config("MODEL_APOLLO"),
         }
         body_auto, _ = echo_payload_to_openai_body("gpt-4.1", payload, eff_zero)
         self.assertNotIn("max_tokens", body_auto)

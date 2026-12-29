@@ -4,11 +4,12 @@
 """
 title: ECHO Gemini AI Studio Discovery
 author: Wilfried BARNAVON
-version: 6.68.29.1
+version: 6.69.15.1
 description: Découverte paginée des modèles AI Studio (/models), cache TTL, construction ModelSpec et suivi d'usage.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.15.1: Utilisation de maybe_strip_gemini_thinking() pour appliquer l'élagage unsupported_levels à la découverte.
 # 6.68.29.1: Ajout du plafond _DISCOVERY_CACHE_MAX_ENTRIES (512) et purge passive TTL via _store_discovery_cache.
 # 6.64.1.2: Exposition thinking_supported depuis /models et prise en compte du cache persistant d'incompatibilité thinking.
 # 6.64.1.1: Création du module autonome de découverte AI Studio, cache TTL et résolution dynamique ModelSpec.
@@ -26,7 +27,7 @@ from echo_constants import build_httpx_timeout
 from echo_http import _get_global_client
 from echo_paths import sanitize_echo_id
 
-from .._gemini_shared import load_gemini_model_thinking_supported, normalize_gemini_usage
+from .._gemini_shared import maybe_strip_gemini_thinking, normalize_gemini_usage
 from ..engine_db import EngineDbStore
 from ..specs import (
     EngineRoleUnavailableError, EngineSpec, ModelSpec,
@@ -251,12 +252,9 @@ async def discover_aistudio_models(
         if role and role not in entry_roles:
             continue
         eff_role = role or (ROLE_IMAGE_GEN if ROLE_IMAGE_GEN in entry_roles else next(iter(sorted(entry_roles)), ROLE_CHAT))
-        eff_meta = (
-            {**entry, "thinking_supported": False}
-            if load_gemini_model_thinking_supported(db, eff_uid, entry["id"]) is False
-            else entry
-        )
-        pub = build_aistudio_model_spec(spec, entry["id"], eff_role, discovered_meta=eff_meta)[0].to_public_dict()
+        spec_item = build_aistudio_model_spec(spec, entry["id"], eff_role, discovered_meta=entry)[0]
+        spec_item = maybe_strip_gemini_thinking(spec_item, db=db, user_id=eff_uid, discovered_meta=entry)
+        pub = spec_item.to_public_dict()
         if role is None:
             pub["roles"] = sorted(entry_roles)
         results.append(pub)

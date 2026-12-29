@@ -4,21 +4,23 @@
 """
 title: ECHO Ollama Client Codec
 author: Wilfried BARNAVON
-version: 6.65.3.2
+version: 6.69.16.1
 description: Conversion bidirectionnelle entre le format interne ECHO et le protocole natif Ollama /api/chat.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.16.1: Réutilisation SSOT de convert_declarations_to_openai_tools() depuis ..base (suppression de _convert_tools local).
+# 6.69.15.1: Ajout apply_ollama_thinking_meta() et utilisation de ThinkingSpec.choose_effective_level().
 # 6.65.3.2: Séparation stricte de 'none' et des niveaux actifs (hors clamp vers 'none') dans resolve_ollama_think_value().
 # 6.65.3.1: Support direct des contrats Pydantic via unwrap_response_schema dans echo_payload_to_ollama_body().
 # 6.64.0.1: Emission opt-in de options.num_predict via min(maxOutputTokens, requested_max_output).
-# 6.58.0.1: Création codec bidirectionnel ECHO <-> Ollama /api/chat, streaming NDJSON et dégradation think.
 
+import dataclasses
 from typing import Any, Optional
 
 import orjson
 
-from ..base import unwrap_response_schema
+from ..base import convert_declarations_to_openai_tools, unwrap_response_schema
 from ..specs import ModelSpec, UsageReport
 
 _CANONICAL_THINK_ORDER: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "max", "xhigh")
@@ -27,6 +29,18 @@ _DONE_REASON_MAP: dict[str, str] = {
     "stop": "STOP",
     "length": "MAX_TOKENS",
 }
+
+
+def apply_ollama_thinking_meta(model_spec: ModelSpec, meta: Optional[dict[str, Any]]) -> ModelSpec:
+    """Retire thinking du ModelSpec si les métadonnées Ollama indiquent son absence de support."""
+    if model_spec.thinking is None or not isinstance(meta, dict):
+        return model_spec
+    vals, caps = meta.get("thinking_values"), meta.get("capabilities")
+    if (isinstance(vals, list) and not any(v not in (False, "none", "") for v in vals)) or (
+        isinstance(caps, list) and "thinking" not in caps and not vals
+    ):
+        return dataclasses.replace(model_spec, thinking=None)
+    return model_spec
 
 
 def resolve_ollama_think_value(level: Optional[str], meta: Optional[dict[str, Any]]) -> tuple[bool, Any]:
@@ -112,28 +126,6 @@ def _flush_turn_message(
     texts.clear()
     images.clear()
     tool_calls.clear()
-
-
-def _convert_tools(raw_tools: Any) -> list[dict[str, Any]]:
-    converted: list[dict[str, Any]] = []
-    if not isinstance(raw_tools, list):
-        return converted
-    for entry in raw_tools:
-        if not isinstance(entry, dict):
-            continue
-        decls = entry.get("functionDeclarations")
-        if not isinstance(decls, list):
-            continue
-        for decl in decls:
-            if not isinstance(decl, dict) or not decl.get("name"):
-                continue
-            fn_obj: dict[str, Any] = {"name": str(decl["name"])}
-            if decl.get("description") is not None:
-                fn_obj["description"] = str(decl["description"])
-            if isinstance(decl.get("parameters"), dict):
-                fn_obj["parameters"] = decl["parameters"]
-            converted.append({"type": "function", "function": fn_obj})
-    return converted
 
 
 def _build_ollama_options(
@@ -249,7 +241,7 @@ def echo_payload_to_ollama_body(
         "stream": bool(stream),
     }
 
-    ollama_tools = _convert_tools(payload.get("tools"))
+    ollama_tools = convert_declarations_to_openai_tools(payload.get("tools"))
     if ollama_tools:
         body["tools"] = ollama_tools
 
@@ -270,7 +262,7 @@ def echo_payload_to_ollama_body(
 
     sent_think: Optional[Any] = None
     if model_spec.thinking is not None:
-        level = model_spec.thinking._choose_level(
+        level = model_spec.thinking.choose_effective_level(
             requested_level=requested_thinking,
             policy=thinking_policy,
             boost=turn_boost,

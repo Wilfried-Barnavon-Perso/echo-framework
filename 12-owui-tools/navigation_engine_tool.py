@@ -3,16 +3,16 @@
 """
 title: ECHO Navigation Engine
 author: Wilfried BARNAVON & ECHO Team
-version: 6.69.6.1
+version: 6.69.17.1
 description: Composant système interne : ECHO Navigation Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.1: Retrait de l'import get_generation_config et de la clé generationConfig du payload analyze_web_page.
 # 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
 # 6.54.0.1: Retrait du transport doublon emit_execute echo:open-tab dans open_browser_ui.
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
-# 6.50.1.1: Suppression de DEFAULT_VISION_GRID_STEP et de la UserValve VISION_GRID_STEP (protocole navigateur 0..1000 sans grille).
 
 import os
 import time
@@ -50,7 +50,6 @@ from echo_constants import (
     ECHO_SUBAGENT_CHECKPOINT_TIMEOUT_SEC,
     ECHO_SUBAGENT_CONTEXT,
     ECHO_THINKING_TOOL_SPECIALIST,
-    get_generation_config,
 )
 from echo_subagent_hub import (
     EchoSubagentController,
@@ -274,9 +273,6 @@ class Tools:
                     {"inlineData": {"mimeType": "text/plain", "data": mem_marker}},
                 ]}],
                 "systemInstruction": {"parts": [{"text": SYS_NAV_BROWSER}]},
-                "generationConfig": get_generation_config(
-                    analyse_model, override_thinking=ECHO_THINKING_TOOL_SPECIALIST
-                ),
             }
 
             data, model_used, _ = await dispatch_tool_cascade(

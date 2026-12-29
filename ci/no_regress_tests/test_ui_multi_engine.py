@@ -3,15 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 Suite de tests hors-production pour le Lot 6 — Frontend SvelteKit Multi-Moteurs Schema-Driven.
-version: 6.63.3.1
+version: 6.69.15.1
 
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# - 6.69.15.1 : Contrats PantheonBindingsTable (thinking in dynMeta, reset thinking_level au changement de modèle, isolation héritage adminSlot.params et libellé Auto explicite).
 # - 6.63.3.1 : Contrats multi-instances UI (EnginePublicSpec, wrappers API user/admin, EchoAdminModels, LlmAuth, EngineCard) et callbacks credentials unifiés.
 # - 6.61.3.2 : Contrats EngineCard (accordéon, header-actions), tri alphabétique moteurs/slots, filtrage o.roles, getSlotDisplayName, ordre llm_auth/audio et Audio voice_moved_hint.
 # - 6.61.3.1 : Mise à jour contrats UI Panthéon v2 (SchemaOptionsForm, PantheonBindingsTable, EngineCard isAdminScope, jauge temps réel, zéro littéral moteur).
 # - 6.55.0.1 : Mise à jour de VALID_TABS pour intégrer l'onglet observability (Cortex & Audit) dans Settings.svelte.
-# - 6.52.11.1 : Contrats TypeScript/Svelte Settings/llm_auth/*, retrait shims morts et parité clés echo.llm_auth.oauth_*.
 """
 
 from __future__ import annotations
@@ -334,6 +334,11 @@ class TestLot6UserSettings(unittest.TestCase):
             "echo.engines.modalities.",
             "inheritAdminParams",
             "delete nextParams.thinking_level",
+            "'thinking' in dynMeta ? dynMeta.thinking : templateMeta.thinking",
+            "hasDistinctUserModel",
+            "k === 'thinking_level' || k === 'context_window' || k === 'max_output_tokens'",
+            "modelChanged",
+            "modelMeta?.thinking?.default_level || 'auto'",
             "_196px",
             "_112px",
         ):

@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Core
 author: Wilfried BARNAVON
-version: 6.69.7.1
+version: 6.69.17.1
 description: Fonctions cognitives et utilitaires pures.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.1: resolve_model_policy (_echo_model_policy/echo_model_policy, fallback SQLite, défaut AUTO:MODEL_ATHENA) et formulation binaire agnostique dans build_adapt_cognition_decl.
+# 6.69.13.1: Clarification de build_adapt_cognition_decl (reset boost au nominal sur changement de moteur sans thinking='boost', combo target_model+boost en un appel et portée tour courant).
 # 6.69.7.1: Retrait hook mock EchoGeminiClient dans call_distillation, routage direct EchoEngineRouter.call.
 # 6.68.27.1: Résolution modèle effective compaction, broadcast_to_chat et émission privée echo_context_gauge post-compaction.
 # 6.68.20.1: Découplage total de open_webui.models.{chats,chat_messages} via echo_host_store dans EchoCompactionEngine.
-# 6.64.0.1: Alignement GEMINI_MAX_OUTPUT_TOKENS=65536 et adaptation du prompt de compaction selon eff_max_out sans mutation.
-# 6.61.3.1: Helper SSOT compute_context_thresholds() et ancrage usable_budget dans EchoCompactionEngine.
 import ast
 import os
 import re
@@ -1701,7 +1701,7 @@ def resolve_model_policy(metadata: dict, user_id: str = None) -> tuple:
     - mode "fixed" + plafond = modèle forcé
     - mode "auto" + plafond = choix libre jusqu'au plafond
     """
-    selection = (metadata or {}).get("_echo_model_policy")
+    selection = (metadata or {}).get("_echo_model_policy") or (metadata or {}).get("echo_model_policy")
 
     # Fallback SQLite (echo_settings) si absent de metadata
     if not selection and user_id:
@@ -1711,7 +1711,7 @@ def resolve_model_policy(metadata: dict, user_id: str = None) -> tuple:
         except Exception:
             pass
 
-    mode_norm, model_key = parse_model_policy(selection or "AUTO:MODEL_APOLLO")
+    mode_norm, model_key = parse_model_policy(selection or "AUTO:MODEL_ATHENA")
     if mode_norm == "MANUAL":
         return ("fixed", model_key)
     return ("auto", model_key)
@@ -2017,18 +2017,25 @@ def build_adapt_cognition_decl(
         if eff_boost_cur:
             desc_ncl += (
                 "\n2) Mode d'adaptation : Le Modèle DOIT renseigner `target_model` (changement de moteur) "
-                "et/ou `thinking='boost'` (surcroît ponctuel d'effort +1 cran)."
-                "\n3) Portée de `thinking='boost'` : Actif exclusivement jusqu'à la fin du tour Utilisateur courant "
+                "et/ou `thinking='boost'` (surcroît ponctuel d'effort de réflexion sur le tour courant). "
+                "La combinaison `target_model` + `thinking='boost'` est autorisée en un seul appel lorsque la tâche "
+                "exige d'emblée un palier supérieur et un effort accru. "
+                "Un changement de moteur sans `thinking='boost'` réinitialise l'effort au niveau nominal du moteur "
+                "cible (annulant tout boost précédent)."
+                "\n3) Portée de `thinking='boost'` : Actif exclusivement sur le tour Utilisateur courant "
                 "(sous-tours d'outils inclus), avec retour automatique à l'effort nominal au tour Utilisateur suivant. "
-                "Il est ABSOLUMENT INTERDIT d'appeler `adapt_cognition` pour redescendre l'effort sur le même moteur."
+                "Il est ABSOLUMENT INTERDIT d'appeler `adapt_cognition` sur le même moteur pour redescendre l'effort."
             )
         elif eff_boost_tgt:
             desc_ncl += (
-                "\n2) Mode d'adaptation : Le moteur actif fonctionne déjà à son effort maximal ; "
-                "Le Modèle DOIT renseigner `target_model` et PEUT combiner `thinking='boost'` "
-                "(surcroît ponctuel d'effort +1 cran appliqué au moteur cible pour le tour Utilisateur courant)."
-                "\n3) Portée de `thinking='boost'` : Actif exclusivement jusqu'à la fin du tour Utilisateur courant "
-                "(sous-tours d'outils inclus), avec retour automatique à l'effort nominal au tour Utilisateur suivant."
+                "\n2) Mode d'adaptation : le moteur actif ne dispose pas d'option de boost supplémentaire ; "
+                "le Modèle DOIT renseigner `target_model` et PEUT combiner `thinking='boost'` en un seul appel "
+                "lorsque la tâche exige d'emblée un palier supérieur et un effort accru. "
+                "Un changement de moteur sans `thinking='boost'` applique l'effort nominal du moteur cible "
+                "(annulant tout boost précédent)."
+                "\n3) Portée de `thinking='boost'` : Actif exclusivement sur le tour Utilisateur courant "
+                "(sous-tours d'outils inclus), avec retour automatique à l'effort nominal au tour Utilisateur suivant. "
+                "Il est ABSOLUMENT INTERDIT d'appeler `adapt_cognition` sur le même moteur pour redescendre l'effort."
             )
     else:
         desc_ncl = (
@@ -2055,9 +2062,11 @@ def build_adapt_cognition_decl(
             "type": "string",
             "enum": ["default", "boost"] if menu_escalade else ["boost"],
             "description": (
-                "Effort de réflexion pour le tour Utilisateur courant uniquement "
-                "('default' = effort nominal ; 'boost' = +1 cran d'effort, coût et latence accrus, "
-                "réservé aux délibérations denses, larges ou critiques)."
+                "Effort de réflexion pour le tour Utilisateur courant uniquement (sous-tours d'outils inclus) : "
+                "'default' = effort nominal du moteur cible (annule tout boost précédent lors d'un changement de "
+                "moteur) ; 'boost' = surcroît ponctuel d'effort de réflexion sur le tour courant (coût et latence "
+                "accrus, combinable avec `target_model` en un seul appel). Retour automatique au nominal au tour "
+                "Utilisateur suivant ; interdit sur le même moteur pour redescendre l'effort."
             ),
         }
     props_ncl["transition_plan"] = {

@@ -3,11 +3,11 @@
 <div align="center">
   <img src="docs/logo-echo-full.png" alt="ECHO Framework Logo" width="350">
 
-  # 🧠 ECHO Framework v6.69.13
+  # 🧠 ECHO Framework v6.69.18
 
   **Self-Hosted, Multi-Engine Agentic AI Workspace on Top of Open WebUI**
 
-  [![Version](https://img.shields.io/badge/version-6.69.13-8b5cf6.svg)](https://github.com/Wilfried-Barnavon-Perso/echo-framework/releases/latest)
+  [![Version](https://img.shields.io/badge/version-6.69.18-8b5cf6.svg)](https://github.com/Wilfried-Barnavon-Perso/echo-framework/releases/latest)
   [![Open WebUI](https://img.shields.io/badge/Powered%20by-Open%20WebUI-4CAF50.svg)](#)
   [![Engines](https://img.shields.io/badge/Engines-Ollama%20%7C%20OpenAI--Compat%20%7C%20Gemini-0ea5e9.svg)](#supported-engines)
   [![Docs](https://img.shields.io/badge/Docs-docs.echo--ai.eu-6366f1.svg)](https://docs.echo-ai.eu)

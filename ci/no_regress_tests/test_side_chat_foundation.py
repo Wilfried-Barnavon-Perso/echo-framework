@@ -101,6 +101,7 @@ class TestSideChatFoundation(unittest.TestCase):
             "list_ui_chats",
             "query_registry",
             "consult_plan",
+            "delegate_to_new_chat",
             "search_sessions_context",
             "search_meta_artifacts",
             "search_web",
@@ -152,6 +153,8 @@ class TestSideChatFoundation(unittest.TestCase):
         self.assertIn(echo_prompts.ECHO_FOUNDATION_KERNEL, p1)
         self.assertIn("chat_abc_123", p1)
         self.assertIn("read_ui_chat_transcript", p1)
+        self.assertIn("delegate_to_new_chat", p1)
+        self.assertIn("search_meta_artifacts", p1)
         self.assertNotIn("adapt_cognition", p1)
 
         p_pcd = echo_prompts.build_side_chat_system_prompt(

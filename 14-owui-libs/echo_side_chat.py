@@ -4,16 +4,17 @@
 """
 title: ECHO Side-Chat Engine
 author: Wilfried BARNAVON
-version: 6.68.12.1
+version: 6.69.17.2
 description: Moteur d'exécution des Side-Chats éphémères (streaming multi-moteurs,
     whitelist RO stricte, PCD, synthèse et fusion MPSI).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.2: Retrait get_generation_config/generationConfig, résolution binding au-delà du round 0, garde has_active_credentials sur adapt_cognition et thinking_level (avec users_root) dans side_chat_turn.
+# 6.69.15.1: Résolution thinkingConfig via model_spec.thinking.choose_effective_level() et include_thoughts=True dans stream_kw.
+# 6.69.13.1: Exclusion du modèle actif dans adapt_cognition (recalcul uniquement sur model_switch), normalisation get_model_identity et refus already_at_target / model_unavailable_policy.  # noqa: E501
 # 6.68.12.1: Activation include_thoughts=True dans stream_side_chat_turn() pour exposer les pensées (reasoning) dans le flux SSE Side-Chat.  # noqa: E501
 # 6.68.11.1: Retrait de sealed_engine_id_override dans _resolve_router_binding() afin de laisser EchoEngineRouter appliquer la gouvernance Panthéon v2 multi-moteurs sans court-circuit.  # noqa: E501
-# 6.68.2.1: Contrôle de persistance dans create_side_chat et synchronisation de active_model/model_policy avec le parent tant que le Side-Chat est vide.  # noqa: E501
-# 6.65.4.2: Création du moteur d'exécution Side-Chat éphémère (streaming multi-moteurs, whitelist RO stricte, PCD, synthèse et fusion MPSI) et copie défensive list(contents) par tour.  # noqa: E501
 
 import asyncio
 import inspect
@@ -33,7 +34,7 @@ from echo_constants import (
     MODEL_ZEPHYR,
     SIDE_CHAT_ID_PREFIX,
     get_allowed_models,
-    get_generation_config,
+    get_model_identity,
     parse_model_policy,
 )
 from echo_core import build_adapt_cognition_decl
@@ -43,6 +44,7 @@ from echo_state_manager import EchoStateManager
 from echo_subagent_hub import build_function_declarations
 from echo_telemetry import record_telemetry_event
 from engines import EchoEngineRouter
+from engines.helpers import resolve_effective_thinking_label
 from engines.specs import LANE_INTERACTIVE
 
 SIDE_CHAT_ID_RE = re.compile(r"^side_[a-f0-9]{8,24}$")
@@ -304,6 +306,7 @@ def build_side_chat_tool_declarations(
     *,
     allow_cognition_adapt: bool,
     allowed_models: List[str],
+    active_model: Optional[str] = None,
 ) -> List[dict]:
     """Construit les déclarations Gemini autorisées avec double barrière whitelist."""
     decls = build_function_declarations(
@@ -314,10 +317,13 @@ def build_side_chat_tool_declarations(
         d for d in decls
         if isinstance(d, dict) and d.get("name") in ECHO_SIDE_CHAT_ALLOWED_TOOLS
     ]
-    if allow_cognition_adapt and len(allowed_models) > 1:
-        cog_decl = build_adapt_cognition_decl(allowed_models, include_thinking=False)
-        if cog_decl:
-            decls.append(cog_decl)
+    if allow_cognition_adapt:
+        cur_id = get_model_identity(active_model) if active_model else ""
+        menu = [m for m in allowed_models if m != cur_id] if cur_id else list(allowed_models)
+        if menu and len(allowed_models) > 1:
+            cog_decl = build_adapt_cognition_decl(menu, include_thinking=False)
+            if cog_decl:
+                decls.append(cog_decl)
     return decls
 
 
@@ -496,6 +502,7 @@ async def stream_side_chat_turn(
             filtered_tools,
             allow_cognition_adapt=allow_cognition_adapt,
             allowed_models=allowed_models,
+            active_model=active_model,
         )
 
         engine, model_spec, _ = _resolve_router_binding(
@@ -567,19 +574,18 @@ async def stream_side_chat_turn(
                 }
                 return
 
-            engine, model_spec, _ = _resolve_router_binding(
-                eff_router,
-                user_id,
-                active_model,
-                chat_id=chat_id,
-                users_root=users_root,
-            )
+            if _round > 0:
+                engine, model_spec, _ = _resolve_router_binding(
+                    eff_router,
+                    user_id,
+                    active_model,
+                    chat_id=chat_id,
+                    users_root=users_root,
+                )
 
-            gen_cfg = get_generation_config(active_model, include_thoughts=True) or {}
             payload: Dict[str, Any] = {
                 "systemInstruction": {"parts": [{"text": sys_prompt}]},
                 "contents": list(contents),
-                "generationConfig": dict(gen_cfg) if isinstance(gen_cfg, dict) else {},
             }
             if decls:
                 payload["tools"] = [{"functionDeclarations": decls}]
@@ -591,6 +597,7 @@ async def stream_side_chat_turn(
                     "lane": LANE_INTERACTIVE,
                     "lang": lang,
                     "users_root": users_root,
+                    "include_thoughts": True,
                 },
             )
             stream_iter = eff_router.stream(user_id, active_model, payload, **stream_kw)
@@ -684,6 +691,13 @@ async def stream_side_chat_turn(
                         kind="side_chat_turn",
                         engine_id=engine.spec.engine_id,
                         model_id=model_spec.id,
+                        thinking_level=resolve_effective_thinking_label(
+                            eff_router,
+                            user_id,
+                            active_model,
+                            chat_id=chat_id,
+                            users_root=users_root,
+                        ),
                         chat_id=chat_id,
                         sub_sid=clean_id,
                         user_id=user_id,
@@ -716,31 +730,7 @@ async def stream_side_chat_turn(
                     tc_name = str(tc.get("name") or "")
                     tc_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
                     if tc_name == ECHO_COGNITIVE_TOOL_NAME:
-                        target = str(
-                            tc_args.get("target_model") or tc_args.get("model") or ""
-                        ).strip()
-                        if allow_cognition_adapt and target in allowed_models:
-                            prev = active_model
-                            active_model = target
-                            meta_obj["active_model"] = active_model
-                            meta_obj["updated_at"] = int(time.time())
-                            sm.save_side_chat_meta(clean_id, meta_obj)
-                            yield {
-                                "type": "model_switch",
-                                "previous_model": prev,
-                                "model": active_model,
-                            }
-                            fr_parts.append({
-                                "functionResponse": {
-                                    "name": tc_name,
-                                    "response": {
-                                        "status": "ok",
-                                        "previous_model": prev,
-                                        "active_model": active_model,
-                                    },
-                                }
-                            })
-                        else:
+                        if not allow_cognition_adapt:
                             fr_parts.append({
                                 "functionResponse": {
                                     "name": tc_name,
@@ -750,6 +740,83 @@ async def stream_side_chat_turn(
                                     },
                                 }
                             })
+                        else:
+                            raw_target = str(
+                                tc_args.get("target_model") or tc_args.get("model") or ""
+                            ).strip()
+                            target = get_model_identity(raw_target)
+                            if target == get_model_identity(active_model):
+                                fr_parts.append({
+                                    "functionResponse": {
+                                        "name": tc_name,
+                                        "response": {
+                                            "status": "error",
+                                            "error": "already_at_target",
+                                        },
+                                    }
+                                })
+                            elif target in allowed_models:
+                                _cred_ok = True
+                                if hasattr(eff_router, "has_active_credentials"):
+                                    _cred_kw = _filter_router_kwargs(
+                                        eff_router.has_active_credentials,
+                                        {
+                                            "logical_model_key": target,
+                                            "chat_id": chat_id,
+                                            "users_root": users_root,
+                                        },
+                                    )
+                                    try:
+                                        _cred_ok = bool(eff_router.has_active_credentials(user_id, **_cred_kw))
+                                    except Exception:
+                                        _cred_ok = False
+                                if not _cred_ok:
+                                    fr_parts.append({
+                                        "functionResponse": {
+                                            "name": tc_name,
+                                            "response": {
+                                                "status": "error",
+                                                "error": "model_unavailable",
+                                            },
+                                        }
+                                    })
+                                else:
+                                    prev = active_model
+                                    active_model = target
+                                    meta_obj["active_model"] = active_model
+                                    meta_obj["updated_at"] = int(time.time())
+                                    sm.save_side_chat_meta(clean_id, meta_obj)
+                                    decls = build_side_chat_tool_declarations(
+                                        filtered_tools,
+                                        allow_cognition_adapt=allow_cognition_adapt,
+                                        allowed_models=allowed_models,
+                                        active_model=active_model,
+                                    )
+                                    yield {
+                                        "type": "model_switch",
+                                        "previous_model": prev,
+                                        "model": active_model,
+                                    }
+                                    fr_parts.append({
+                                        "functionResponse": {
+                                            "name": tc_name,
+                                            "response": {
+                                                "status": "ok",
+                                                "previous_model": prev,
+                                                "active_model": active_model,
+                                            },
+                                        }
+                                    })
+                            else:
+                                fr_parts.append({
+                                    "functionResponse": {
+                                        "name": tc_name,
+                                        "response": {
+                                            "status": "error",
+                                            "error": "model_unavailable_policy",
+                                        },
+                                    }
+                                })
                     else:
                         fr_parts.append({
                             "functionResponse": {

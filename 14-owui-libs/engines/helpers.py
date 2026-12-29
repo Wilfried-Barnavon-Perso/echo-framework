@@ -4,16 +4,16 @@
 """
 title: ECHO Engines Dispatch Helpers
 author: Wilfried BARNAVON
-version: 6.69.11.1
+version: 6.69.17.2
 description: Helpers de dispatch multi-moteurs et diagnostic agnostique.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.2: Retrait extraction legacy ECHO_MODELS_REGISTRY/caller_thinking dans dispatch_tool_cascade et ajout du kwarg optionnel users_root (omis si None) sur resolve_effective_thinking_label.
+# 6.69.16.1: Déport execute_router_call_cascade(), ajout resolve_effective_thinking_label() et fix disp_id via strip_effort_suffix(m_spec.id).
+# 6.69.15.1: Alignement format_model_status_display() sur choose_effective_level() et retrait generationConfig résiduel dans dispatch_tool_cascade().
 # 6.69.11.1: Ajout de thinking_level_override dans format_model_status_display pour afficher le niveau de thinking explicite.
 # 6.69.7.1: Retrait passerelle mock legacy _get_mocked_legacy_method / EchoGeminiClient.
-# 6.69.5.2: Migration vers le protocole 3 clés EchoEvents (running/error) et libellés modèles SSOT format_logical_model_label.
-# 6.69.5.1: Ajout des helpers SSOT format_logical_model_label() et format_model_status_display() (short_name obligatoire).
-# 6.67.0.1: Nettoyage des fences Markdown JSON et journalisation logging.warning dans dispatch_distillation().
 
 import asyncio
 import copy
@@ -28,8 +28,7 @@ from pydantic import BaseModel
 import echo_i18n
 from echo_constants import (
     ECHO_CHANNEL_THINKING_LEVEL, ECHO_LLM_CALL_TIMEOUT, ECHO_LOGICAL_MODELS,
-    ECHO_MODELS_REGISTRY, ECHO_QUOTA_RESET_IMMINENT_LABEL,
-    ECHO_QUOTA_RESET_IMMINENT_THRESHOLD_SEC,
+    ECHO_QUOTA_RESET_IMMINENT_LABEL, ECHO_QUOTA_RESET_IMMINENT_THRESHOLD_SEC,
 )
 from ._gemini_shared.codec import describe_empty_gemini_response, register_memory_stream, release_memory_stream
 from .admin_config import (  # noqa: F401
@@ -80,6 +79,49 @@ async def dispatch_engine_call(
     )
 
 
+async def execute_router_call_cascade(
+    router: Any, user_id: str, start_model_key: str, payload: dict[str, Any], kwargs: dict[str, Any],
+) -> tuple[dict[str, Any], str, str]:
+    """Exécute EchoEngineRouter.call_cascade avec repli descendant et ordre strict d'exceptions."""
+    from echo_constants import get_descending_cascade
+    from echo_http import FatalAPIError
+    from ._gemini_shared import GeminiPromptBlockedError
+    from . import _filter_callable_kwargs
+
+    cascade = get_descending_cascade(start_model_key, include_start=True) or [start_model_key]
+    blocked_exc: Optional[Exception] = None
+    ctx_exc: Optional[Exception] = None
+    last_exc: Optional[Exception] = None
+    had_other_err = False
+    for idx, cand_key in enumerate(cascade):
+        call_kw = dict(kwargs)
+        if idx > 0:
+            call_kw["is_fallback"] = True
+            call_kw.pop("requested_thinking", None)
+        try:
+            engine, model_spec, _, cand_kw = router._prepare_dispatch(user_id, cand_key, call_kw)
+            res = await engine.call(model_spec.id, payload, user_id, **_filter_callable_kwargs(engine.call, cand_kw))
+            return res, cand_key, engine.spec.engine_id
+        except EngineRoleUnavailableError:
+            continue
+        except ContextWindowExceededError as exc:
+            ctx_exc = last_exc = exc
+        except GeminiPromptBlockedError as exc:
+            blocked_exc = last_exc = exc
+        except FatalAPIError:
+            raise
+        except Exception as exc:
+            had_other_err = True
+            last_exc = exc
+    if blocked_exc is not None:
+        raise blocked_exc
+    if ctx_exc is not None and not had_other_err:
+        raise ctx_exc
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError(f"Cascade vide pour {start_model_key}")
+
+
 async def dispatch_tool_cascade(
     *, target_model_key: str, payload: dict[str, Any], user_id: str,
     metadata: Optional[dict[str, Any]] = None, events: Any = None, timeout: float = ECHO_LLM_CALL_TIMEOUT,
@@ -90,7 +132,7 @@ async def dispatch_tool_cascade(
     """Exécute un appel outil avec cascade descendante, clamping et gestion de blocage prompt."""
     _ = legacy_ignored
 
-    from echo_constants import ECHO_MODELS_REGISTRY, get_descending_cascade, parse_model_thinking_spec
+    from echo_constants import get_descending_cascade, parse_model_thinking_spec
     from echo_core import clamp_model
     from echo_http import FatalAPIError
     from ._gemini_shared import GeminiPromptBlockedError
@@ -105,14 +147,8 @@ async def dispatch_tool_cascade(
         reason = f"{clean_target} unavailable (policy)"
 
     caller_gen_cfg = payload.get("generationConfig") if isinstance(payload.get("generationConfig"), dict) else {}
-    t_cfg = caller_gen_cfg.get("thinkingConfig")
-    caller_thinking = t_cfg.get("thinkingLevel") if isinstance(t_cfg, dict) else None
-    eff_override_thinking = override_thinking
-    if not eff_override_thinking and caller_thinking:
-        reg_t = ((ECHO_MODELS_REGISTRY.get(clean_target, {}).get("generationConfig") or {}).get("thinkingConfig") or {}).get("thinkingLevel")
-        if caller_thinking != reg_t:
-            eff_override_thinking = caller_thinking
     extra_gen_keys = {k: copy.deepcopy(v) for k, v in caller_gen_cfg.items() if k not in ("temperature", "topP", "topK", "thinkingConfig")}
+    clean_payload = {k: v for k, v in payload.items() if k != "generationConfig"}
 
     cascade = get_descending_cascade(clamped_key, include_start=True) or [clamped_key]
     router = EchoEngineRouter()
@@ -121,10 +157,10 @@ async def dispatch_tool_cascade(
     had_other_err = False
     for idx, model_key in enumerate(cascade):
         is_fb = idx > 0
-        req_thinking = None if is_fb else eff_override_thinking
+        req_thinking = None if is_fb else override_thinking
         try:
             data = await router.call(
-                user_id, model_key, payload, chat_id=chat_id, lane=lane, timeout=timeout,
+                user_id, model_key, clean_payload, chat_id=chat_id, lane=lane, timeout=timeout,
                 requested_thinking=req_thinking, is_fallback=is_fb, include_thoughts=include_thoughts,
                 response_schema=response_schema, is_json=bool(response_schema is not None),
                 gen_config_override=extra_gen_keys or None, lang=eff_lang,
@@ -260,6 +296,82 @@ def format_logical_model_label(model_key: str, lang: Optional[str] = None) -> st
     return base_key or str(model_key or "")
 
 
+def _compute_thinking_label_from_spec(
+    m_spec: Any,
+    opts: Optional[dict[str, Any]],
+    *,
+    thinking_policy: Optional[str] = None,
+    thinking_level_override: Optional[str] = None,
+    boost: bool = False,
+    is_fallback: bool = False,
+    is_channel_turn: bool = False,
+) -> str:
+    if getattr(m_spec, "thinking", None) is None:
+        return ""
+    req_lvl = (
+        ECHO_CHANNEL_THINKING_LEVEL
+        if is_channel_turn
+        else (
+            str(thinking_level_override or "").strip()
+            or str((opts or {}).get("thinking_level") or "").strip()
+            or None
+        )
+    )
+    chosen = m_spec.thinking.choose_effective_level(
+        requested_level=req_lvl,
+        policy=(None if is_channel_turn else thinking_policy),
+        boost=(bool(boost) and not is_channel_turn),
+        is_fallback_cascade=is_fallback,
+    )
+    return chosen if chosen is not None else "auto"
+
+
+def resolve_effective_thinking_label(
+    router: Any,
+    user_id: str,
+    model_key: str,
+    *,
+    chat_id: Optional[str] = None,
+    thinking_policy: Optional[str] = None,
+    thinking_level_override: Optional[str] = None,
+    boost: bool = False,
+    is_fallback: bool = False,
+    is_channel_turn: bool = False,
+    bindings_override: Optional[dict[str, Any]] = None,
+    admin_config_override: Optional[dict[str, Any]] = None,
+    sealed_engine_id_override: Optional[str] = None,
+    users_root: Optional[str] = None,
+) -> str:
+    """Résout le libellé canonique du thinking effectif ('auto', 'none', 'minimal'..'xhigh', ou '' si absent)."""
+    base_key, inline_lvl = (str(model_key or "").split(":", 1) + [""])[:2]
+    base_key = base_key.strip()
+    if router is None or not user_id or not base_key:
+        return ""
+    try:
+        rb_kw: dict[str, Any] = {"chat_id": chat_id}
+        if bindings_override is not None:
+            rb_kw["bindings_override"] = bindings_override
+        if admin_config_override is not None:
+            rb_kw["admin_config_override"] = admin_config_override
+        if sealed_engine_id_override is not None:
+            rb_kw["sealed_engine_id_override"] = sealed_engine_id_override
+        if users_root is not None:
+            rb_kw["users_root"] = users_root
+        _, m_spec, opts = router.resolve_binding(user_id, base_key, **rb_kw)
+        eff_override = str(thinking_level_override or inline_lvl or "").strip() or None
+        return _compute_thinking_label_from_spec(
+            m_spec,
+            opts,
+            thinking_policy=thinking_policy,
+            thinking_level_override=eff_override,
+            boost=boost,
+            is_fallback=is_fallback,
+            is_channel_turn=is_channel_turn,
+        )
+    except Exception:
+        return ""
+
+
 def format_model_status_display(
     router: Any,
     user_id: str,
@@ -291,32 +403,25 @@ def format_model_status_display(
             admin_config_override=admin_config_override,
             sealed_engine_id_override=sealed_engine_id_override,
         )
+        from echo_pricing import strip_effort_suffix
+
         disp_id = (
-            (ECHO_MODELS_REGISTRY.get(base_key, {}).get("ai_studio_id") or m_spec.id)
+            strip_effort_suffix(m_spec.id)
             if eng.spec.engine_id.startswith("gemini-") and eng.spec.model_selection_mode == "static"
             else m_spec.id
         )
         parts: list[str] = [eng.spec.short_name, disp_id]
-        if m_spec.thinking is not None:
-            req_lvl = (
-                ECHO_CHANNEL_THINKING_LEVEL
-                if is_channel_turn
-                else (
-                    str(thinking_level_override or "").strip()
-                    or str((opts or {}).get("thinking_level") or "").strip()
-                    or None
-                )
-            )
-            if not req_lvl and not (m_spec.thinking.default_level or "").strip():
-                eff_thinking = "auto"
-            else:
-                eff_thinking = m_spec.thinking._choose_level(
-                    requested_level=req_lvl,
-                    policy=(None if is_channel_turn else thinking_policy),
-                    boost=(bool(boost) and not is_channel_turn),
-                    is_fallback_cascade=is_fallback,
-                )
-            parts.append(eff_thinking)
+        t_lbl = _compute_thinking_label_from_spec(
+            m_spec,
+            opts,
+            thinking_policy=thinking_policy,
+            thinking_level_override=thinking_level_override,
+            boost=boost,
+            is_fallback=is_fallback,
+            is_channel_turn=is_channel_turn,
+        )
+        if t_lbl:
+            parts.append(t_lbl)
         if eng.spec.service_tiers is not None:
             raw_prio = api_priority_override or (opts or {}).get("service_tier") or eng.spec.service_tiers.default_tier
             parts.append(str(raw_prio).strip().lower())
@@ -328,7 +433,8 @@ def format_model_status_display(
 __all__ = [
     "ADMIN_MODELS_CONFIG_KEY", "apply_admin_overrides_to_engine_dict", "apply_admin_overrides_to_model_spec",
     "describe_empty_llm_response", "dispatch_distillation", "dispatch_engine_call", "dispatch_tool_cascade",
-    "format_logical_model_label", "format_model_status_display", "format_quota_reset_time",
-    "invalidate_admin_models_config_cache", "load_admin_models_config",
+    "execute_router_call_cascade", "format_logical_model_label", "format_model_status_display",
+    "format_quota_reset_time", "invalidate_admin_models_config_cache", "load_admin_models_config",
     "normalize_admin_models_config", "register_memory_stream", "release_memory_stream",
+    "resolve_effective_thinking_label",
 ]

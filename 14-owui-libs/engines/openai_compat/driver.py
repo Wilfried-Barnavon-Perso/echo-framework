@@ -4,16 +4,16 @@
 """
 title: ECHO OpenAI Compatible Driver
 author: Wilfried BARNAVON
-version: 6.65.3.2
+version: 6.69.16.1
 description: Adaptateur autonome pour API compatible OpenAI (/chat/completions SSE, médias optionnels, PAYG usage_ledger).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.16.1: Réutilisation SSOT de parse_positive_int(), BaseEngine._resolve_db() et BaseEngine.get_quota_snapshot() (usage_ledger).
+# 6.69.15.1: Application de apply_openai_reasoning_meta() (découverte/résolution) et paramètre resolved_model_spec sur call()/stream().
 # 6.65.3.2: Passage de sent_reasoning à degrade_reasoning_meta() pour isoler le rejet de 'none'.
 # 6.65.3.1: Surcharge format_response_schema() vers format_openai_response_schema().
 # 6.64.0.1: Enrichissement models.dev dans build_dynamic_model_spec(), output_detected_is_authoritative=False et requested_max_output.
-# 6.63.1.1: Revalidation SSRF runtime async dans discover_models/_prepare_request/validate/save et passage engine_id=self.spec.engine_id.
-# 6.62.5.1: discover_models(role) retourne des entrées ModelSpec complètes.
 
 import asyncio
 import dataclasses
@@ -25,36 +25,20 @@ import orjson
 from echo_constants import build_httpx_timeout
 from echo_http import FatalAPIError, _get_global_client
 
-from ..base import BaseEngine, mask_secret
+from ..base import BaseEngine, mask_secret, parse_positive_int
 from ..engine_db import EngineDbStore
 from ..runtime import EngineResilienceRunner
-from ..specs import (
-    ConcurrencySpec,
-    EngineSpec,
-    LANE_SUBAGENT,
-    ModelSpec,
-    ROLE_CHAT,
-    ROLE_DISTILL,
-    ROLE_IMAGE_GEN,
-    UsageReport,
-)
+from ..specs import ConcurrencySpec, EngineSpec, LANE_SUBAGENT, ModelSpec, ROLE_CHAT, ROLE_DISTILL, ROLE_IMAGE_GEN, UsageReport
 from .auth import (
     async_validate_openai_base_url, build_openai_endpoint, build_openai_headers, get_cached_model_meta, has_crlf,
     probe_openai_models, resolve_openai_credentials, save_model_meta,
 )
-from .codec import OpenAIStreamParser, degrade_reasoning_meta, echo_payload_to_openai_body, format_openai_response_schema, openai_response_to_echo
+from .codec import (
+    OpenAIStreamParser, apply_openai_reasoning_meta, degrade_reasoning_meta,
+    echo_payload_to_openai_body, format_openai_response_schema, openai_response_to_echo,
+)
 from .constants import DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_INFLIGHT, ENGINE_SPEC, MAX_INFLIGHT_CAP, OPENAI_DEFAULT_TIMEOUT_SEC
 from .media import openai_generate_image, openai_list_tts_voices, openai_synthesize_tts, openai_transcribe_stt
-
-
-def _parse_positive_int(raw: Any) -> Optional[int]:
-    if raw is None or isinstance(raw, bool):
-        return None
-    try:
-        val = int(str(raw).strip()) if isinstance(raw, str) else int(raw)
-    except (TypeError, ValueError):
-        return None
-    return val if val > 0 else None
 
 
 def _is_reasoning_error(status_code: int, err_text: str) -> bool:
@@ -67,9 +51,6 @@ class OpenAICompatEngine(BaseEngine):
 
     def __init__(self, spec: EngineSpec = ENGINE_SPEC) -> None:
         super().__init__(spec)
-
-    def _resolve_db(self, users_root: Optional[str] = None) -> EngineDbStore:
-        return EngineDbStore(self.spec, users_root=users_root) if users_root else self.db
 
     def _resolve_model_spec(self, target_model: str, role: str = ROLE_CHAT) -> ModelSpec:
         tid = str(target_model or "").strip()
@@ -115,14 +96,21 @@ class OpenAICompatEngine(BaseEngine):
             return []
         clean_role = str(role or "").strip()
         if clean_role:
-            return [self.build_dynamic_model_spec(mid, clean_role).to_public_dict() for mid in ids]
+            db = self._resolve_db(users_root)
+            return [
+                apply_openai_reasoning_meta(
+                    self.build_dynamic_model_spec(mid, clean_role),
+                    get_cached_model_meta(db, user_id, mid, allow_stale=True),
+                ).to_public_dict()
+                for mid in ids
+            ]
         roles = sorted(self.spec.roles)
         return [{"id": mid, "label": mid, "roles": list(roles)} for mid in ids]
 
     @staticmethod
     def _resolve_concurrency_override(options: Optional[dict[str, Any]]) -> ConcurrencySpec:
         raw = options.get("max_inflight") if isinstance(options, dict) else None
-        parsed = _parse_positive_int(raw)
+        parsed = parse_positive_int(raw)
         if parsed is None:
             return ConcurrencySpec(mode="parallel", max_inflight=DEFAULT_MAX_INFLIGHT, min_spacing_ms=0)
         if parsed <= 1:
@@ -212,29 +200,26 @@ class OpenAICompatEngine(BaseEngine):
         output_detected_is_authoritative: Optional[bool] = None,
     ) -> ModelSpec:
         opts = options if isinstance(options, dict) else {}
-        _ = (opts.get("_cred_user_id"), opts.get("_cred_users_root"))
+        eff_cred_uid, eff_cred_root = str(opts.get("_cred_user_id") or user_id), (opts.get("_cred_users_root") if "_cred_users_root" in opts else users_root)
         model_tag = str(model_spec.id or "").strip()
 
-        detected_ctx: Optional[int] = None
-        detected_out: Optional[int] = None
+        detected_ctx, detected_out = None, None
         if model_tag and model_tag not in self.spec.models:
             try:
                 from echo_pricing import resolve_model_context_window, resolve_model_max_output_tokens
-
-                detected_ctx = resolve_model_context_window(model_tag)
-                detected_out = resolve_model_max_output_tokens(model_tag)
+                detected_ctx, detected_out = resolve_model_context_window(model_tag), resolve_model_max_output_tokens(model_tag)
             except Exception:
                 detected_ctx, detected_out = None, None
 
         if isinstance(detected_ctx, int) and not isinstance(detected_ctx, bool) and detected_ctx > 0:
-            base_spec = dataclasses.replace(model_spec, max_input_tokens=detected_ctx)
-            is_auth = True if detected_is_authoritative is None else bool(detected_is_authoritative)
+            base_spec, is_auth = dataclasses.replace(model_spec, max_input_tokens=detected_ctx), (True if detected_is_authoritative is None else bool(detected_is_authoritative))
         else:
-            base_spec = dataclasses.replace(model_spec, max_input_tokens=model_spec.max_input_tokens or DEFAULT_CONTEXT_WINDOW)
-            is_auth = False if detected_is_authoritative is None else bool(detected_is_authoritative)
+            base_spec, is_auth = dataclasses.replace(model_spec, max_input_tokens=model_spec.max_input_tokens or DEFAULT_CONTEXT_WINDOW), (False if detected_is_authoritative is None else bool(detected_is_authoritative))
 
         if base_spec.max_output_tokens is None and isinstance(detected_out, int) and not isinstance(detected_out, bool) and detected_out > 0:
             base_spec = dataclasses.replace(base_spec, max_output_tokens=detected_out)
+        if model_tag and model_tag not in self.spec.models:
+            base_spec = apply_openai_reasoning_meta(base_spec, get_cached_model_meta(self._resolve_db(eff_cred_root), eff_cred_uid, model_tag, allow_stale=True))
 
         out_auth = False if output_detected_is_authoritative is None else bool(output_detected_is_authoritative)
         return super().resolve_effective_model_spec(
@@ -268,10 +253,10 @@ class OpenAICompatEngine(BaseEngine):
         self, target_model: str, user_id: str,
         options: Optional[dict[str, Any]], users_root: Optional[str], *,
         role: str = ROLE_CHAT, cred_user_id: Optional[str] = None, cred_users_root: Optional[str] = None,
+        resolved_model_spec: Optional[ModelSpec] = None,
     ) -> tuple[ModelSpec, str, str, str, ConcurrencySpec, EngineDbStore, str, dict[str, Any]]:
-        eff_cred_uid = cred_user_id or user_id
-        eff_cred_root = cred_users_root if cred_users_root is not None else users_root
-        model_spec = self._resolve_model_spec(target_model, role=role)
+        eff_cred_uid, eff_cred_root = cred_user_id or user_id, cred_users_root if cred_users_root is not None else users_root
+        model_spec = resolved_model_spec or self._resolve_model_spec(target_model, role=role)
         base_url, api_key = resolve_openai_credentials(eff_cred_uid, users_root=eff_cred_root, engine_id=self.spec.engine_id)
         if not base_url:
             raise FatalAPIError("URL de base de l'API OpenAI compatible non configurée.")
@@ -297,7 +282,7 @@ class OpenAICompatEngine(BaseEngine):
         lane: int = LANE_SUBAGENT, timeout: float = OPENAI_DEFAULT_TIMEOUT_SEC,
         users_root: Optional[str] = None,
         cred_user_id: Optional[str] = None, cred_users_root: Optional[str] = None,
-        role: Optional[str] = None,
+        role: Optional[str] = None, resolved_model_spec: Optional[ModelSpec] = None,
         on_retry: Optional[Callable[[int, float, str], Any]] = None, **kwargs: Any,
     ) -> dict[str, Any]:
         _ = kwargs
@@ -314,6 +299,7 @@ class OpenAICompatEngine(BaseEngine):
         model_spec, base_url, api_key, model_tag, conc, db, meta_uid, model_meta = await self._prepare_request(
             target_model, user_id, options, users_root,
             role=role or ROLE_CHAT, cred_user_id=eff_cred_uid, cred_users_root=eff_cred_root,
+            resolved_model_spec=resolved_model_spec,
         )
         codec_kw = dict(
             requested_max_output=requested_max_output,
@@ -385,7 +371,7 @@ class OpenAICompatEngine(BaseEngine):
         lane: int = LANE_SUBAGENT, timeout: float = OPENAI_DEFAULT_TIMEOUT_SEC,
         users_root: Optional[str] = None,
         cred_user_id: Optional[str] = None, cred_users_root: Optional[str] = None,
-        role: Optional[str] = None,
+        role: Optional[str] = None, resolved_model_spec: Optional[ModelSpec] = None,
         on_retry: Optional[Callable[[int, float, str], Any]] = None, **kwargs: Any,
     ) -> AsyncIterator[dict[str, Any]]:
         _ = kwargs
@@ -394,6 +380,7 @@ class OpenAICompatEngine(BaseEngine):
         model_spec, base_url, api_key, model_tag, conc, db, meta_uid, model_meta = await self._prepare_request(
             target_model, user_id, options, users_root,
             role=role or ROLE_CHAT, cred_user_id=eff_cred_uid, cred_users_root=eff_cred_root,
+            resolved_model_spec=resolved_model_spec,
         )
         codec_kw = dict(
             requested_max_output=requested_max_output,
@@ -530,18 +517,6 @@ class OpenAICompatEngine(BaseEngine):
     ) -> list[dict[str, str]]:
         _ = (user_id, model_id, options, users_root, cred_user_id, cred_users_root)
         return openai_list_tts_voices()
-
-    async def get_quota_snapshot(self, user_id: str, *, users_root: Optional[str] = None) -> dict[str, Any]:
-        """Retourne le résumé cumulé usage_ledger (jetons et coût estimé en USD)."""
-        by_model = self._resolve_db(users_root).get_usage_summary(user_id)
-        totals = {"input_tokens": 0, "cached_tokens": 0, "output_tokens": 0, "estimated_cost_usd": 0.0, "requests_count": 0}
-        for row in by_model.values():
-            totals["input_tokens"] += int(row.get("input_tokens") or 0)
-            totals["cached_tokens"] += int(row.get("cached_tokens") or 0)
-            totals["output_tokens"] += int(row.get("output_tokens") or 0)
-            totals["estimated_cost_usd"] += float(row.get("estimated_cost_usd") or 0.0)
-            totals["requests_count"] += int(row.get("requests_count") or 0)
-        return {"mode": "usage_ledger", "totals": totals, "by_model": by_model}
 
     def format_response_schema(self, schema: Any) -> Any:
         return format_openai_response_schema(schema)

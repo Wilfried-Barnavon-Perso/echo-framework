@@ -1,6 +1,6 @@
 ---
-version: 6.69.5.1
-updated_at: 2026-12-27
+version: 6.69.16.1
+updated_at: 2026-12-29
 title: HOWTO — Créer un nouveau moteur dans 14-owui-libs/engines
 ---
 
@@ -106,14 +106,16 @@ Légende des statuts :
 | `default_level` | `str` | Optionnel (`""`) | Niveau nominal si non spécifié. Si `""` et aucun `thinking_level` explicite (modèle libre), `thinkingConfig` est omis de la requête et l'UI affiche `"auto"` ; les modèles non-template conservent une validation stricte. |
 | `streams_thoughts` | `bool` | Optionnel (`True`) | Indique si les pensées sont streamées. |
 
-Comportement de `resolve(requested_level, policy, boost, is_fallback_cascade)` :
+Comportement de `choose_effective_level(requested_level, policy, boost, is_fallback_cascade)` et `resolve(...)` :
+- Mode **Auto** (`default_level=""` et aucun `requested_level` explicite) : `choose_effective_level()` retourne `None` au repos (omission de `thinkingConfig` sauf `includeThoughts` explicite, laissant le moteur choisir dynamiquement). Sous politique active (`"CUT"`, `"BOOST"`, `"MAX"`, `"AUTO"` + `boost=True` ou `is_fallback_cascade=True`), le pivot `"medium"` est utilisé avant d'appliquer l'ajustement.
+- `_choose_level(...)` est conservé pour compatibilité interne et retourne toujours une chaîne canonique (plus bas niveau actif si `default_level=""`).
 - Clamp vers le niveau supporté le plus proche (inférieur en cas d'égalité, hors `"none"` pour tout niveau actif).
-- Plancher actif dans `"CUT"` (ne descend jamais sur `"none"` si un niveau actif existe) ; `default_level=""` sélectionne le plus bas niveau actif.
+- Plancher actif dans `"CUT"` (ne descend jamais sur `"none"` si un niveau actif existe).
 - Court-circuit immédiat si le niveau résolu est `"none"` (aucune politique `"AUTO"`/`boost`, `"CUT"`, `"BOOST"`, `"MAX"` ni `is_fallback_cascade` ne le réactive, et `can_auto_boost()` renvoie `False`).
 - Politiques : `"AUTO"` (`+1` cran si `boost=True`), `"CUT"` (`-1`), `"BOOST"` (`+1`), `"MAX"` (dernier niveau), `"DEFAULT"` (inchangé).
 - Si `is_fallback_cascade=True` : plancher forcé sur `"high"` (ou dernier niveau supporté).
 
-> **Capacités thinking & auto-dégradation** : sur `ollama-client`, `"none"` est isolé des niveaux actifs (omission propre si non supporté, jamais de clamp actif vers `"none"`). Sur `openai-compat`, un rejet HTTP 400 de `"none"` est isolé dans `unsupported_efforts` sans désactiver `reasoning_supported`. Sur `gemini-aistudio` / `gemini-vertex`, `discovery.py` lit `raw.get("thinking")` (AI Studio) et le cache persistant `engine_kv` (`model_meta:<id>.thinking_supported=False` sérialisé en JSON via `orjson`), alimenté par l'auto-dégradation unique HTTP 400 thinking avant sortie irréversible dans `_gemini_shared/codec.py`.
+> **Capacités thinking & auto-dégradation** : sur `ollama-client`, `"none"` est isolé des niveaux actifs (omission propre si non supporté, jamais de clamp actif vers `"none"`). Sur `openai-compat`, un rejet HTTP 400 de `"none"` est isolé dans `unsupported_efforts` sans désactiver `reasoning_supported`. Sur `gemini-aistudio` / `gemini-vertex`, la logique vit dans `_gemini_shared/thinking.py` (`THINKING_META_VERSION = 2`) : un HTTP 400 rejetant un niveau précis (ou un bord `"minimal"`/`"xhigh"` sur modèle `thinking_supported=True`) élague d'abord ce niveau dans `engine_kv` (`model_meta:<id>.unsupported_levels`) puis retire `thinking` seulement en 2e étape (`thinking_supported=False`, `thinking_meta_v=2`). Les anciennes entrées v1 sans `thinking_meta_v` sont ignorées (auto-heal).
 
 ### 2.4 `AuthSchemaSpec` & `AuthFieldSpec` (`specs.py:269-304`)
 
@@ -204,7 +206,11 @@ Répartition normative (vérifiée par `ci/audit_kiss_ssot.py`) :
 Ne jamais stocker de secret en clair ou de jeton de rafraîchissement (`oauth_refresh_token`) dans `engine_kv` (`engine_kv` sert aux états opérationnels : caches quota, curseurs, verrous `endpoint_lock:{idx}`). **Interdictions absolues** : recréer `echo_auth.py`, importer `echo_auth`, utiliser la table obsolète `identity.db::auth_data` (supprimée en Schéma v5 par `14-owui-libs/migrations/013_drop_legacy_auth_data.py`), ou commiter tout littéral secret synthétique (`AIza...`, `GOCSPX-...`, `ya29....`) dans un `.py` versionné (construire les fausses clés de test dynamiquement au runtime). Pour la canonisation des bases existantes : migrations idempotentes `012_canonicalize_engine_credentials.py` puis `013_drop_legacy_auth_data.py` (`dry_run=True` par défaut, roundtrip AEAD vérifié avant `DROP TABLE auth_data` et `PRAGMA user_version = 5`).
 
 ### Étape 3 — Créer `driver.py`
-Hériter de `BaseEngine` et implémenter uniquement les méthodes correspondant aux rôles déclarés :
+Hériter de `BaseEngine` (ou de `_gemini_shared.GeminiBaseEngine` pour les moteurs Gemini, qui factorise `_resolve_model_spec`, `_resolve_dynamic_effective_model_spec`, `transcribe_stt` Zéro-RAM, les 7 hooks `*_continuity` et `format_response_schema`) et implémenter uniquement les méthodes correspondant aux rôles déclarés :
+
+> **Helpers mutualisés (`base.py` / `BaseEngine`)** : `parse_positive_int(raw)` (parsing entier strictement positif), `convert_declarations_to_openai_tools(raw_tools)` (conversion `functionDeclarations` → `tools=[{type:'function', function:...}]`), `BaseEngine._resolve_db(users_root)` (isolation `EngineDbStore` pour tests) et `BaseEngine.get_quota_snapshot()` natif lorsque `quota_mode == "usage_ledger"` (inutile de les redéfinir dans les pilotes `usage_ledger`).
+
+> **Contrat d'entrée agnostique (`payload` & kwargs normalisés)** : `call()` et `stream()` reçoivent un `payload` agnostique **sans `generationConfig` Gemini** (`contents`, `systemInstruction`, `tools`, `toolConfig`, `safetySettings`). `EchoEngineRouter._prepare_dispatch()` transmet les kwargs normalisés suivants (filtrés automatiquement via `_filter_callable_kwargs` selon la signature de chaque pilote) : `requested_thinking`, `thinking_policy`, `turn_boost`, `is_fallback`, `include_thoughts`, `requested_max_output`, `response_schema`, `is_json`, `service_tier`, `resolved_model_spec`, `cred_user_id`, `cred_users_root`.
 
 | Rôle | Méthodes à implémenter | Contrat de sortie |
 | :--- | :--- | :--- |
@@ -484,7 +490,6 @@ from echo_constants import build_httpx_timeout
 from echo_http import FatalAPIError, _get_global_client
 
 from ..base import BaseEngine
-from ..engine_db import EngineDbStore
 from ..runtime import EngineResilienceRunner
 from ..specs import EngineSpec, LANE_SUBAGENT, ModelSpec, UsageReport
 from .auth import resolve_bearer_credentials
@@ -501,9 +506,6 @@ class CustomRestLlmEngine(BaseEngine):
         if spec is None:
             raise ValueError(f"Modèle inconnu pour {self.spec.engine_id} : {target_model!r}")
         return spec
-
-    def _resolve_db(self, users_root: Optional[str] = None) -> EngineDbStore:
-        return EngineDbStore(self.spec, users_root=users_root) if users_root else self.db
 
     def _to_provider_body(self, model_spec: ModelSpec, payload: dict[str, Any], options: Optional[dict[str, Any]]) -> dict[str, Any]:
         # À adapter au format du fournisseur cible
@@ -533,11 +535,29 @@ class CustomRestLlmEngine(BaseEngine):
         lane: int = LANE_SUBAGENT,
         timeout: float = 120.0,
         options: Optional[dict[str, Any]] = None,
+        requested_thinking: Optional[str] = None,
+        thinking_policy: Optional[str] = None,
+        turn_boost: bool = False,
+        is_fallback: bool = False,
+        include_thoughts: bool = False,
+        requested_max_output: Optional[int] = None,
+        response_schema: Any = None,
+        is_json: bool = False,
+        service_tier: Optional[str] = None,
+        resolved_model_spec: Optional[ModelSpec] = None,
+        cred_user_id: Optional[str] = None,
+        cred_users_root: Optional[str] = None,
         http_client: Optional[httpx.AsyncClient] = None,
         users_root: Optional[str] = None,
     ) -> dict[str, Any]:
-        model_spec = self._resolve_model_spec(target_model)
-        base_url, api_key = resolve_bearer_credentials(user_id, credentials=credentials, users_root=users_root)
+        _ = (
+            requested_thinking, thinking_policy, turn_boost, is_fallback, include_thoughts,
+            requested_max_output, response_schema, is_json, service_tier,
+        )
+        eff_cred_uid = cred_user_id or user_id
+        eff_cred_root = cred_users_root if cred_users_root is not None else users_root
+        model_spec = resolved_model_spec or self._resolve_model_spec(target_model)
+        base_url, api_key = resolve_bearer_credentials(eff_cred_uid, credentials=credentials, users_root=eff_cred_root)
         if not api_key:
             raise RuntimeError(f"Clé API manquante pour {self.spec.engine_id}.")
 
@@ -581,13 +601,31 @@ class CustomRestLlmEngine(BaseEngine):
         lane: int = LANE_SUBAGENT,
         timeout: float = 180.0,
         options: Optional[dict[str, Any]] = None,
+        requested_thinking: Optional[str] = None,
+        thinking_policy: Optional[str] = None,
+        turn_boost: bool = False,
+        is_fallback: bool = False,
+        include_thoughts: bool = False,
+        requested_max_output: Optional[int] = None,
+        response_schema: Any = None,
+        is_json: bool = False,
+        service_tier: Optional[str] = None,
+        resolved_model_spec: Optional[ModelSpec] = None,
+        cred_user_id: Optional[str] = None,
+        cred_users_root: Optional[str] = None,
         is_committed: Optional[Callable[[], bool]] = None,
         on_retry: Optional[Callable[[], None]] = None,
         http_client: Optional[httpx.AsyncClient] = None,
         users_root: Optional[str] = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        model_spec = self._resolve_model_spec(target_model)
-        base_url, api_key = resolve_bearer_credentials(user_id, credentials=credentials, users_root=users_root)
+        _ = (
+            requested_thinking, thinking_policy, turn_boost, is_fallback, include_thoughts,
+            requested_max_output, response_schema, is_json, service_tier,
+        )
+        eff_cred_uid = cred_user_id or user_id
+        eff_cred_root = cred_users_root if cred_users_root is not None else users_root
+        model_spec = resolved_model_spec or self._resolve_model_spec(target_model)
+        base_url, api_key = resolve_bearer_credentials(eff_cred_uid, credentials=credentials, users_root=eff_cred_root)
         if not api_key:
             raise RuntimeError(f"Clé API manquante pour {self.spec.engine_id}.")
 
@@ -639,17 +677,6 @@ class CustomRestLlmEngine(BaseEngine):
             finally:
                 if last_usage is not None:
                     db.record_usage(user_id, model_spec.id, last_usage, model_spec.pricing)
-
-    async def get_quota_snapshot(self, user_id: str, *, users_root: Optional[str] = None) -> dict[str, Any]:
-        by_model = self._resolve_db(users_root).get_usage_summary(user_id)
-        totals = {"input_tokens": 0, "cached_tokens": 0, "output_tokens": 0, "estimated_cost_usd": 0.0, "requests_count": 0}
-        for row in by_model.values():
-            totals["input_tokens"] += int(row.get("input_tokens") or 0)
-            totals["cached_tokens"] += int(row.get("cached_tokens") or 0)
-            totals["output_tokens"] += int(row.get("output_tokens") or 0)
-            totals["estimated_cost_usd"] += float(row.get("estimated_cost_usd") or 0.0)
-            totals["requests_count"] += int(row.get("requests_count") or 0)
-        return {"mode": "usage_ledger", "totals": totals, "by_model": by_model}
 
     async def validate_credentials(self, credentials: dict[str, Any]) -> tuple[bool, str]:
         key = str(credentials.get("api_key") or "").strip()
@@ -759,6 +786,7 @@ ENGINE_SPEC = EngineSpec(
 import orjson
 from typing import Any, Optional
 
+from ..base import convert_declarations_to_openai_tools
 from ..specs import ModelSpec, UsageReport
 
 
@@ -769,8 +797,12 @@ def echo_payload_to_openai_body(
     stream: bool = False,
     requested_thinking: Optional[str] = None,
     thinking_policy: Optional[str] = None,
+    turn_boost: bool = False,
+    is_fallback: bool = False,
+    include_thoughts: bool = False,
     is_json: bool = False,
 ) -> dict[str, Any]:
+    _ = include_thoughts
     messages: list[dict[str, Any]] = []
 
     sys_inst = payload.get("systemInstruction") or {}
@@ -810,6 +842,9 @@ def echo_payload_to_openai_body(
             messages.append(msg)
 
     body: dict[str, Any] = {"model": model_spec.id, "messages": messages, "stream": stream}
+    tools = convert_declarations_to_openai_tools(payload.get("tools"))
+    if tools:
+        body["tools"] = tools
     if model_spec.max_output_tokens is not None:
         body["max_completion_tokens"] = model_spec.max_output_tokens
     if stream:
@@ -817,10 +852,14 @@ def echo_payload_to_openai_body(
     if is_json:
         body["response_format"] = {"type": "json_object"}
     if model_spec.thinking is not None:
-        body["reasoning_effort"] = model_spec.thinking.resolve(
+        eff_level = model_spec.thinking.choose_effective_level(
             requested_level=requested_thinking,
             policy=thinking_policy,
+            boost=turn_boost,
+            is_fallback_cascade=is_fallback,
         )
+        if eff_level is not None:
+            body["reasoning_effort"] = eff_level
     return body
 
 
@@ -871,7 +910,7 @@ def openai_response_to_echo(raw: dict[str, Any]) -> tuple[dict[str, Any], UsageR
 | `custom_options` & `service_tiers` UI | Rendus dynamiquement via `SchemaOptionsForm.svelte` (`scope="engine"` sur `EngineCard.svelte`, `scope="model"` filtré par `roles` sur `PantheonBindingsTable.svelte`). | `OptionSpec` supporte `min_value`/`max_value`/`step`, `description_i18n`, `choice_labels` et `low_value_warning_*`. |
 | `dispatch_distillation` | `helpers.py:219-225` parse `candidates[0].content.parts` (hors `thought=True`). | Tout moteur `ROLE_DISTILL` doit retourner cette structure ECHO. |
 | `generate_image` | Absente de `BaseEngine` ; implémentée optionnellement via `.media` sur `ollama-client` et `openai-compat` (`getattr`). | Déclarer la méthode directement sur votre pilote si vous exposez `ROLE_IMAGE_GEN`. |
-| `resolve_effective_model_spec` & `ENGINE_OPTIONS:<id>` | Les options utilisateur des moteurs chat sont stockées sous `ENGINE_OPTIONS:<engine_id>` (`ENGINE_OPTIONS_KEY_PREFIX`) avec rétrocompatibilité `CHAT_ENGINE.options`. `BaseEngine.resolve_effective_model_spec()` applique le plafond `context_window` (`0` = auto, minimum `8192`), le plafond `max_output_tokens` (`0` = auto, minimum `256`) et le paramètre `output_detected_is_authoritative` (ex. `False` sur `openai-compat`, clamp par `cached_ctx` GGUF sur `ollama-client`). | Surcharger cette méthode (comme `ollama-client` via `engine_kv["model_meta:<tag>"]`) si le moteur découvre dynamiquement la fenêtre de contexte. |
+| `resolve_effective_model_spec` & `ENGINE_OPTIONS:<id>` | Les options utilisateur des moteurs chat sont stockées sous `ENGINE_OPTIONS:<engine_id>` (`ENGINE_OPTIONS_KEY_PREFIX`) avec rétrocompatibilité `CHAT_ENGINE.options`. `BaseEngine.resolve_effective_model_spec()` applique le plafond `context_window` (`0` = auto, minimum `8192`), le plafond `max_output_tokens` (`0` = auto, minimum `256`), le clamp de `options["thinking_level"]` via `ThinkingSpec._clamp_to_supported()` et le paramètre `output_detected_is_authoritative` (ex. `False` sur `openai-compat`, clamp par `cached_ctx` GGUF sur `ollama-client`). | Surcharger cette méthode (comme `ollama-client` et `openai-compat` via `engine_kv["model_meta:<tag>"]`, ou `_gemini_shared.GeminiBaseEngine` via `maybe_strip_gemini_thinking`) pour **toujours** appliquer l'état thinking persisté en `engine_kv` — `router.can_boost_thinking()` et `resolve_effective_thinking_label()` consomment ce résultat. |
 | Surcharges admin runtime | `default_thinking_level` est appliqué dans `helpers.py` (`apply_admin_overrides_to_model_spec` et `apply_admin_overrides_to_engine_dict`). La surcharge `pricing` reste ignorée au profit de `models.dev`. | Ne pas compter sur la surcharge admin `pricing` pour modifier le tarif de `record_usage()`. |
 | Fallback `chat_eid` | `engines/__init__.py` résout `default_chat_engine` puis privilégie `gemini-codeassist` et le premier moteur chat actif ayant des credentials. | Un nouveau moteur chat doit être explicitement sélectionné par l'utilisateur (ou configuré). |
 | Surcharge UI d'auth par moteur | `Settings/llm_auth/registry.ts` fournit `ENGINE_AUTH_OVERRIDES` (prioritaire sur `AUTH_MODE_COMPONENTS`). | Enregistrer ici un composant Svelte dédié uniquement si aucun des 3 modes génériques (`pkce_ssh`, `secret_slots`, `endpoint_bearer`) ne convient. |
@@ -891,5 +930,5 @@ def openai_response_to_echo(raw: dict[str, Any]) -> tuple[dict[str, Any], UsageR
 - [ ] Si `uses_session_db=True` : `COMMIT` sur `engine-<id>.db` précède `session.db`.
 - [ ] Contrat auth `BaseEngine` implémenté (`has_active_credentials`, `get_auth_status`, `validate_credentials -> tuple[bool, str]`, `save_credentials`, `delete_credentials`, et `start_auth_flow`/`cancel_auth_flow` si flux OAuth).
 - [ ] `ci/audit_kiss_ssot.py` et `ci/no_regress_tests/test_engines_abstraction.py` mis à jour si le moteur est intégré au dépôt.
-- [ ] `HOWTO.md` (et `docs/22_howto_engines.html` sans altérer le DOM) mis à jour si le contrat `specs.py` / `BaseEngine` ou le câblage UI a évolué.
+- [ ] `HOWTO.md` mis à jour si le contrat `specs.py` / `BaseEngine` ou le câblage UI a évolué.
 - [ ] `audit_kiss_ssot.py`, `test_engines_abstraction.py`, `test_ui_multi_engine.py` et `test_i18n_parity.py` passent au vert en `.venv`.

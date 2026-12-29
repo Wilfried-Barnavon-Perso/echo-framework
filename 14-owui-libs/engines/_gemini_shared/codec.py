@@ -4,25 +4,23 @@
 """
 title: ECHO Gemini Shared Codec
 author: Wilfried BARNAVON
-version: 6.64.1.3
+version: 6.69.16.1
 description: Streaming Zéro-RAM, parseur SSE, extraction d'erreurs, normalisation contenu/usage/generationConfig Gemini.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.16.1: Retrait des ré-exports morts .thinking et centralisation send_gemini_json_or_zero_ram() / open_gemini_stream_ctx().
+# 6.69.15.1: Extraction helpers thinking vers .thinking, Auto pur dans build_gemini_generation_config() et retrait override thinkingLevel.
 # 6.64.1.3: Sérialisation JSON orjson explicite dans load_gemini_model_thinking_supported() et persist_gemini_thinking_unsupported().
 # 6.64.1.2: Helpers SSOT auto-détection/auto-dégradation thinking Gemini, merge generationConfig et garde resolved is None.
 # 6.64.1.1: Omission de thinkingConfig dans build_gemini_generation_config() si requested_level et default_level sont vides.
-# 6.64.0.1: Calcul maxOutputTokens via min(requested_max_output, override_max_out, model_spec.max_output_tokens).
-# 6.59.1.1: Garde-fou sortant ensure_model_parts_continuity() sur messages model/assistant dans normalize_contents_for_gemini().
 
 import asyncio
 import codecs
 import copy
-import dataclasses
 import orjson
 import os
 import re
-import time
 import uuid
 from typing import Any, AsyncGenerator, Optional, Type, Union
 
@@ -38,6 +36,7 @@ from echo_constants import (
     ECHO_GOOGLE_RPC_STATUS_TO_HTTP,
     ECHO_RETRY_SERVER_MAX_WAIT_SEC,
     ECHO_SAFETY_SETTINGS,
+    build_httpx_timeout,
 )
 from echo_http import FatalAPIError
 import echo_i18n
@@ -155,6 +154,33 @@ def prepare_zero_ram_content(
     """Wrapper rétrocompatible retournant uniquement (generator, content_length)."""
     gen, cl, _ = prepare_zero_ram_payload(payload)
     return gen, cl
+
+
+async def send_gemini_json_or_zero_ram(
+    client: httpx.AsyncClient, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
+) -> httpx.Response:
+    """Envoie une requête POST Gemini en streaming Zéro-RAM si un marqueur binaire est présent."""
+    headers.setdefault("Content-Type", "application/json")
+    stream_content, content_length, raw_bytes = prepare_zero_ram_payload(body)
+    if stream_content is not None:
+        if content_length:
+            headers["Content-Length"] = content_length
+        req = client.build_request("POST", url, headers=headers, content=stream_content, timeout=build_httpx_timeout(timeout))
+        return await client.send(req)
+    return await client.post(url, content=raw_bytes, headers=headers, timeout=build_httpx_timeout(timeout))
+
+
+def open_gemini_stream_ctx(
+    client: httpx.AsyncClient, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
+) -> Any:
+    """Ouvre un contexte client.stream POST Gemini compatible Zéro-RAM."""
+    headers.setdefault("Content-Type", "application/json")
+    stream_content, content_length, raw_bytes = prepare_zero_ram_payload(body)
+    if stream_content is not None:
+        if content_length:
+            headers["Content-Length"] = content_length
+        return client.stream("POST", url, headers=headers, content=stream_content, timeout=build_httpx_timeout(timeout))
+    return client.stream("POST", url, headers=headers, content=raw_bytes, timeout=build_httpx_timeout(timeout))
 
 
 async def iter_gemini_sse_events(response: httpx.Response) -> AsyncGenerator[dict[str, Any], None]:
@@ -398,27 +424,28 @@ def build_gemini_generation_config(
         cfg["responseModalities"] = list(role_modalities)
 
     if model_spec.thinking is not None:
-        req_lvl = requested_thinking if requested_thinking is not None else (
-            override_thinking.get("thinkingLevel") if isinstance(override_thinking, dict) else None
+        clean_req = str(requested_thinking).strip() if requested_thinking is not None else ""
+        chosen = model_spec.thinking.choose_effective_level(
+            requested_level=(clean_req or None),
+            policy=thinking_policy,
+            boost=turn_boost,
+            is_fallback_cascade=is_fallback,
         )
-        clean_req = str(req_lvl).strip() if req_lvl is not None else ""
-        has_default = bool((model_spec.thinking.default_level or "").strip())
-        if clean_req or has_default:
-            resolved = model_spec.thinking.resolve(
-                requested_level=(clean_req or None),
-                policy=thinking_policy,
-                boost=turn_boost,
-                is_fallback_cascade=is_fallback,
+        eff_inc = (
+            bool(include_thoughts)
+            if include_thoughts is not None
+            else (bool(override_thinking["includeThoughts"]) if isinstance(override_thinking, dict) and "includeThoughts" in override_thinking else None)
+        )
+        if chosen is not None:
+            resolved = model_spec.thinking.mapping[chosen]
+            t_cfg: dict[str, Any] = (
+                {"thinkingLevel": resolved} if model_spec.thinking.mode == "levels" else {"thinkingBudget": resolved}
             )
-            if resolved is not None:
-                t_cfg: dict[str, Any] = (
-                    {"thinkingLevel": resolved} if model_spec.thinking.mode == "levels" else {"thinkingBudget": resolved}
-                )
-                if include_thoughts is not None:
-                    t_cfg["includeThoughts"] = bool(include_thoughts)
-                elif isinstance(override_thinking, dict) and "includeThoughts" in override_thinking:
-                    t_cfg["includeThoughts"] = bool(override_thinking["includeThoughts"])
-                cfg["thinkingConfig"] = t_cfg
+            if eff_inc is not None:
+                t_cfg["includeThoughts"] = eff_inc
+            cfg["thinkingConfig"] = t_cfg
+        elif eff_inc is not None:
+            cfg["thinkingConfig"] = {"includeThoughts": eff_inc}
 
     base_img = model_spec.role_params.get("default_image_config")
     if isinstance(base_img, dict) or isinstance(override_img, dict):
@@ -440,13 +467,6 @@ def build_gemini_generation_config(
     return cfg
 
 
-_GEMINI_THINKING_ERR_MARKERS = (
-    "not supported", "unsupported", "invalid",
-    "thinkinglevel", "thinking_level", "thinkingconfig", "thinking_config",
-    "thinkingbudget", "thinking_budget",
-)
-
-
 def merge_gemini_gen_overrides(base: Any, override: Any) -> dict[str, Any]:
     """Fusionne generationConfig en préservant les sous-clés de imageConfig."""
     merged = dict(base or {})
@@ -458,85 +478,3 @@ def merge_gemini_gen_overrides(base: Any, override: Any) -> dict[str, Any]:
             else:
                 merged[key] = value
     return merged
-
-
-def is_gemini_thinking_error(status_code: int, err_text: str) -> bool:
-    """Retourne True si l'erreur HTTP 400 concerne le support ou la validité de thinking."""
-    if status_code != 400:
-        return False
-    low = (err_text or "").lower()
-    return "thinking" in low and any(marker in low for marker in _GEMINI_THINKING_ERR_MARKERS)
-
-
-def load_gemini_model_thinking_supported(db: Any, user_id: str, model_id: str) -> Optional[bool]:
-    """Lit model_meta:<model_id>.thinking_supported en engine_kv si stocké en booléen."""
-    if db is None or not user_id or not model_id:
-        return None
-    try:
-        raw = db.get_kv(user_id, f"model_meta:{model_id}")
-        val = orjson.loads(raw) if isinstance(raw, (str, bytes)) and raw else raw
-    except Exception:
-        return None
-    if isinstance(val, dict) and isinstance(val.get("thinking_supported"), bool):
-        return val["thinking_supported"]
-    return None
-
-
-def persist_gemini_thinking_unsupported(db: Any, user_id: str, model_id: str) -> None:
-    """Persiste thinking_supported=False dans model_meta:<model_id> (fusion non destructive)."""
-    if db is None or not user_id or not model_id:
-        return
-    key = f"model_meta:{model_id}"
-    try:
-        raw = db.get_kv(user_id, key)
-        try:
-            existing = orjson.loads(raw) if isinstance(raw, (str, bytes)) and raw else raw
-        except Exception:
-            existing = None
-        merged = dict(existing) if isinstance(existing, dict) else {}
-        merged["thinking_supported"] = False
-        merged["updated_at"] = time.time()
-        db.set_kv(user_id, key, orjson.dumps(merged).decode("utf-8"))
-    except Exception:
-        pass
-
-
-def maybe_strip_gemini_thinking(
-    model_spec: ModelSpec,
-    *,
-    db: Any = None,
-    user_id: str = "",
-    discovered_meta: Optional[dict[str, Any]] = None,
-) -> ModelSpec:
-    """Retire thinking du ModelSpec si la découverte ou engine_kv indique thinking_supported=False."""
-    if model_spec.thinking is None:
-        return model_spec
-    if isinstance(discovered_meta, dict) and discovered_meta.get("thinking_supported") is False:
-        return dataclasses.replace(model_spec, thinking=None)
-    if db is not None and user_id and load_gemini_model_thinking_supported(db, user_id, model_spec.id) is False:
-        return dataclasses.replace(model_spec, thinking=None)
-    return model_spec
-
-
-def try_degrade_gemini_thinking(
-    model_spec: ModelSpec,
-    body: dict[str, Any],
-    err_text: str,
-    *,
-    db: Any,
-    user_id: str,
-    already_degraded: bool,
-    label: str,
-    committed: bool = False,
-) -> tuple[ModelSpec, bool]:
-    """Retire thinking et persiste l'incompatibilité sur HTTP 400 éligible, sinon lève FatalAPIError."""
-    if (
-        not already_degraded
-        and not committed
-        and model_spec.thinking is not None
-        and "thinkingConfig" in (body.get("generationConfig") or {})
-        and is_gemini_thinking_error(400, err_text)
-    ):
-        persist_gemini_thinking_unsupported(db, user_id, model_spec.id)
-        return dataclasses.replace(model_spec, thinking=None), True
-    raise FatalAPIError(f"{label}: {err_text}")

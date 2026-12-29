@@ -23,12 +23,14 @@ import EchoHostMarkdown from '$lib/components/chat/Messages/Markdown.svelte';
 import EchoHostMessages from '$lib/components/chat/Messages.svelte';
 import EchoHostNativeDesktop from '$lib/components/chat/ChatTabs/NativeDesktop.svelte';
 import EchoHostAutomationModal from '$lib/components/AutomationModal.svelte';
+import EchoHostRichTextInput from '$lib/components/common/RichTextInput.svelte';
 
 registerEchoHostComponents({
 	Markdown: EchoHostMarkdown,
 	Messages: EchoHostMessages,
 	NativeDesktop: EchoHostNativeDesktop,
-	AutomationModal: EchoHostAutomationModal
+	AutomationModal: EchoHostAutomationModal,
+	RichTextInput: EchoHostRichTextInput
 });
 
 	import { goto } from '$app/navigation';

@@ -3,16 +3,16 @@
 """
 title: ECHO Strategic Planner
 author: ECHO Framework
-version: 6.69.6.1
+version: 6.69.17.1
 description: Composant système interne : ECHO Strategic Planner.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.1: Retrait de l'import get_generation_config et des clés generationConfig des payloads.
 # 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 # 6.49.4.1: Consolidation en 2 outils (consult_plan, manage_plan) et déclaration ECHO_TOOL_PACK='plans'.
 # 6.40.1.1: Suppression du suivi tactique LLM dédié et raccordement de build_plan/process_plan/close_plan/delete_plan au moteur unifié echo_tasks (projection/purge UI et garde executing).
-# 6.38.1.1: Passage de meta_vars (__metadata__['variables']) dans resolve_backend_lang.
 
 import sys
 import uuid
@@ -43,7 +43,6 @@ from echo_constants import (
     ECHO_THINKING_DEEP_SYNTHESIS,
     PLANNER_MODEL_BUILD,
     PLANNER_MODEL_UPDATE,
-    get_generation_config,
     get_headless_block_reason,
 )
 
@@ -371,7 +370,6 @@ class Tools:
 
         payload = {
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": get_generation_config(PLANNER_MODEL_BUILD, override_thinking=ECHO_THINKING_DEEP_SYNTHESIS),
             "systemInstruction": {"parts": [{"text": system_prompt}]},
         }
 
@@ -585,7 +583,6 @@ class Tools:
 
         payload = {
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": get_generation_config(PLANNER_MODEL_UPDATE),
             "systemInstruction": {"parts": [{"text": SYS_PLANNER_UPDATE}]},
         }
 
@@ -1098,7 +1095,6 @@ Le plan `{plan_id}` est officiellement EN COURS D'EXÉCUTION.
 
         payload = {
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": get_generation_config(PLANNER_MODEL_BUILD, override_thinking=ECHO_THINKING_DEEP_SYNTHESIS),
             "systemInstruction": {"parts": [{"text": SYS_PLANNER_ANALYZE}]},
         }
 

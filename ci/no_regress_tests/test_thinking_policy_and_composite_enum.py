@@ -7,6 +7,7 @@ import asyncio
 import copy
 import importlib.util
 import inspect
+import json
 from contextlib import closing
 import sqlite3
 import sys
@@ -91,14 +92,11 @@ from echo_constants import (  # noqa: E402
     MODEL_IMAGE_GEN,
     MODEL_PROMETHEUS,
     MODEL_ZEPHYR,
-    can_auto_boost_thinking,
-    get_generation_config,
     get_model_identity,
     parse_model_thinking_spec,
-    resolve_thinking_level,
 )
 from echo_core import clamp_model, convert_owui_tools  # noqa: E402
-from engines import EchoEngineRouter, dispatch_tool_cascade  # noqa: E402
+from engines import EchoEngineRouter, dispatch_tool_cascade, get_engine_spec  # noqa: E402
 from echo_state_manager import EchoStateManager  # noqa: E402
 from echo_subagent_hub import (  # noqa: E402
     EchoAgentRunner,
@@ -138,20 +136,8 @@ class TestThinkingRegistryAndResolution(unittest.TestCase):
     """Contrats 1 à 5 : Registre SSOT, Enum composite, Résolution thinking, Tools et Clamp."""
 
     def test_01_models_registry_defaults_and_supported_levels(self) -> None:
-        expected_defaults = {
-            MODEL_ATHENA: "medium",
-            MODEL_PROMETHEUS: "medium",
-            MODEL_APOLLO: "high",
-            MODEL_ZEPHYR: "high",
-            MODEL_DISTILLATION: "low",
-        }
-        for model_key, expected_lvl in expected_defaults.items():
-            cfg = ECHO_MODELS_REGISTRY[model_key]
-            self.assertEqual(
-                cfg["generationConfig"]["thinkingConfig"]["thinkingLevel"],
-                expected_lvl,
-                f"Défaut nominal inattendu pour {model_key}",
-            )
+        for model_key in (MODEL_ATHENA, MODEL_PROMETHEUS, MODEL_APOLLO, MODEL_ZEPHYR, MODEL_DISTILLATION):
+            self.assertNotIn("generationConfig", ECHO_MODELS_REGISTRY[model_key])
 
         self.assertEqual(
             ECHO_MODELS_REGISTRY[MODEL_ATHENA]["supported_thinking_levels"],
@@ -162,19 +148,13 @@ class TestThinkingRegistryAndResolution(unittest.TestCase):
                 ECHO_MODELS_REGISTRY[model_key]["supported_thinking_levels"],
                 ("low", "medium", "high", "xhigh"),
             )
-        for model_key in (MODEL_ZEPHYR, MODEL_DISTILLATION):
-            self.assertEqual(
-                ECHO_MODELS_REGISTRY[model_key]["supported_thinking_levels"],
-                ("minimal", "low", "medium", "high"),
-            )
         self.assertEqual(
-            ECHO_MODELS_REGISTRY[MODEL_IMAGE_GEN]["supported_thinking_levels"],
-            ("minimal", "medium", "high"),
+            ECHO_MODELS_REGISTRY[MODEL_ZEPHYR]["supported_thinking_levels"],
+            ("minimal", "low", "medium", "high"),
         )
-        self.assertEqual(
-            ECHO_MODELS_REGISTRY[MODEL_IMAGE_GEN]["generationConfig"]["thinkingConfig"]["thinkingLevel"],
-            "medium",
-        )
+        self.assertNotIn("supported_thinking_levels", ECHO_MODELS_REGISTRY[MODEL_DISTILLATION])
+        self.assertNotIn("supported_thinking_levels", ECHO_MODELS_REGISTRY[MODEL_IMAGE_GEN])
+        self.assertNotIn("generationConfig", ECHO_MODELS_REGISTRY[MODEL_IMAGE_GEN])
 
     def test_02_composite_enum_set_and_literal(self) -> None:
         expected_enum = (
@@ -219,7 +199,14 @@ class TestThinkingRegistryAndResolution(unittest.TestCase):
         self.assertEqual(get_model_identity(""), "UNKNOWN")
         self.assertEqual(get_model_identity(None), "UNKNOWN")
 
-    def test_04_resolve_thinking_level_and_get_generation_config_matrix(self) -> None:
+    def test_04_thinking_spec_choose_effective_level_and_boost_matrix(self) -> None:
+        ca_spec = get_engine_spec("gemini-codeassist")
+        ai_spec = get_engine_spec("gemini-aistudio")
+
+        def _t_spec(model_key: str):
+            mid = ca_spec.default_role_models[model_key]
+            return ca_spec.models[mid].thinking
+
         expected_matrix = {
             MODEL_ZEPHYR: {"AUTO": "high", "DEFAULT": "high", "CUT": "medium", "BOOST": "high", "MAX": "high"},
             MODEL_APOLLO: {"AUTO": "high", "DEFAULT": "high", "CUT": "medium", "BOOST": "xhigh", "MAX": "xhigh"},
@@ -231,47 +218,43 @@ class TestThinkingRegistryAndResolution(unittest.TestCase):
         self.assertEqual(get_args(ECHO_THINKING_POLICY_LITERAL), ("AUTO", "DEFAULT", "CUT", "BOOST", "MAX"))
 
         for model_key, pol_map in expected_matrix.items():
+            t_spec = _t_spec(model_key)
             for policy, expected_lvl in pol_map.items():
-                resolved = resolve_thinking_level(model_key, thinking_policy=policy)
-                self.assertEqual(resolved, expected_lvl, f"resolve({model_key}, {policy})")
-                gen_cfg = get_generation_config(model_key, thinking_policy=policy)
-                self.assertEqual(gen_cfg["thinkingConfig"]["thinkingLevel"], expected_lvl)
-                self.assertNotIn("maxOutputTokens", gen_cfg)
+                resolved = t_spec.choose_effective_level(policy=policy)
+                self.assertEqual(resolved, expected_lvl, f"choose_effective_level({model_key}, {policy})")
 
         # Priorité is_fallback_cascade=True : plancher "high" sous CUT/DEFAULT, préservation "xhigh" sous MAX (APOLLO/PROMETHEUS)
         self.assertEqual(
-            resolve_thinking_level(MODEL_APOLLO, thinking_policy="CUT", is_fallback_cascade=True),
+            _t_spec(MODEL_APOLLO).choose_effective_level(policy="CUT", is_fallback_cascade=True),
             "high",
         )
         self.assertEqual(
-            resolve_thinking_level(MODEL_APOLLO, thinking_policy="DEFAULT", is_fallback_cascade=True),
+            _t_spec(MODEL_APOLLO).choose_effective_level(policy="DEFAULT", is_fallback_cascade=True),
             "high",
         )
         self.assertEqual(
-            resolve_thinking_level(MODEL_ZEPHYR, thinking_policy="CUT", is_fallback_cascade=True),
+            _t_spec(MODEL_ZEPHYR).choose_effective_level(policy="CUT", is_fallback_cascade=True),
             "high",
         )
         self.assertEqual(
-            resolve_thinking_level(MODEL_APOLLO, thinking_policy="MAX", is_fallback_cascade=True),
+            _t_spec(MODEL_APOLLO).choose_effective_level(policy="MAX", is_fallback_cascade=True),
             "xhigh",
         )
-        # MODEL_ATHENA ne supporte pas xhigh : repli sur nominal "medium", ou "high" en fallback_cascade
+        # MODEL_ATHENA ne supporte pas xhigh : clamp vers le niveau supporté le plus proche ("high")
         self.assertEqual(
-            resolve_thinking_level(MODEL_ATHENA, override_thinking="xhigh"),
-            "medium",
-        )
-        self.assertEqual(
-            resolve_thinking_level(MODEL_ATHENA, override_thinking="xhigh", is_fallback_cascade=True),
+            _t_spec(MODEL_ATHENA).choose_effective_level(requested_level="xhigh"),
             "high",
         )
         self.assertEqual(
-            get_generation_config(MODEL_PROMETHEUS, thinking_policy="MAX", is_fallback_cascade=True)[
-                "thinkingConfig"
-            ]["thinkingLevel"],
+            _t_spec(MODEL_ATHENA).choose_effective_level(requested_level="xhigh", is_fallback_cascade=True),
+            "high",
+        )
+        self.assertEqual(
+            _t_spec(MODEL_PROMETHEUS).choose_effective_level(policy="MAX", is_fallback_cascade=True),
             "xhigh",
         )
 
-        # Politique AUTO avec turn_thinking_boost=False vs True (+1 cran sans plafond high)
+        # Politique AUTO avec boost=False vs True (+1 cran sans plafond high)
         expected_auto_boost = {
             MODEL_ZEPHYR: ("high", "high"),
             MODEL_APOLLO: ("high", "xhigh"),
@@ -279,42 +262,27 @@ class TestThinkingRegistryAndResolution(unittest.TestCase):
             MODEL_ATHENA: ("medium", "high"),
         }
         for model_key, (lvl_off, lvl_on) in expected_auto_boost.items():
-            self.assertEqual(
-                resolve_thinking_level(model_key, thinking_policy="AUTO", turn_thinking_boost=False),
-                lvl_off,
-            )
-            self.assertEqual(
-                resolve_thinking_level(model_key, thinking_policy="AUTO", turn_thinking_boost=True),
-                lvl_on,
-            )
-            self.assertEqual(
-                get_generation_config(model_key, thinking_policy="AUTO", turn_thinking_boost=True)[
-                    "thinkingConfig"
-                ]["thinkingLevel"],
-                lvl_on,
-            )
+            t_spec = _t_spec(model_key)
+            self.assertEqual(t_spec.choose_effective_level(policy="AUTO", boost=False), lvl_off)
+            self.assertEqual(t_spec.choose_effective_level(policy="AUTO", boost=True), lvl_on)
 
-        # can_auto_boost_thinking
-        self.assertFalse(can_auto_boost_thinking(MODEL_ZEPHYR))
-        self.assertTrue(can_auto_boost_thinking(MODEL_APOLLO))
-        self.assertTrue(can_auto_boost_thinking(MODEL_PROMETHEUS))
-        self.assertTrue(can_auto_boost_thinking(MODEL_ATHENA))
-        self.assertTrue(can_auto_boost_thinking(MODEL_IMAGE_GEN))
+        # can_auto_boost sur ThinkingSpec
+        self.assertFalse(_t_spec(MODEL_ZEPHYR).can_auto_boost())
+        self.assertTrue(_t_spec(MODEL_APOLLO).can_auto_boost())
+        self.assertTrue(_t_spec(MODEL_PROMETHEUS).can_auto_boost())
+        self.assertTrue(_t_spec(MODEL_ATHENA).can_auto_boost())
+        self.assertTrue(ai_spec.models["gemini-nano-banana-3"].thinking.can_auto_boost())
 
-        # Repli sur default_level si override incompatible
-        self.assertEqual(resolve_thinking_level(MODEL_ZEPHYR, override_thinking="xhigh"), "high")
-        self.assertEqual(resolve_thinking_level(MODEL_APOLLO, override_thinking="minimal"), "high")
+        # Clamp vers le niveau supporté le plus proche si requested_level incompatible
+        self.assertEqual(_t_spec(MODEL_ZEPHYR).choose_effective_level(requested_level="xhigh"), "high")
+        self.assertEqual(_t_spec(MODEL_APOLLO).choose_effective_level(requested_level="minimal"), "low")
         self.assertEqual(
-            resolve_thinking_level(MODEL_APOLLO, override_thinking="minimal", thinking_policy="CUT"),
-            "medium",
+            _t_spec(MODEL_APOLLO).choose_effective_level(requested_level="minimal", policy="CUT"),
+            "low",
         )
 
-        # MODEL_IMAGE_GEN : thinkingConfig par défaut à medium
-        self.assertEqual(resolve_thinking_level(MODEL_IMAGE_GEN), "medium")
-        self.assertEqual(
-            get_generation_config(MODEL_IMAGE_GEN)["thinkingConfig"]["thinkingLevel"],
-            "medium",
-        )
+        # gemini-nano-banana-3 : thinking par défaut à medium
+        self.assertEqual(ai_spec.models["gemini-nano-banana-3"].thinking.choose_effective_level(), "medium")
 
     def test_05_convert_owui_tools_and_clamp_model(self) -> None:
         tools_spec = [
@@ -423,7 +391,6 @@ class TestCascadeAndSubagentThinking(unittest.IsolatedAsyncioTestCase):
             with mock.patch.object(EchoEngineRouter, "call", side_effect=_fake_call):
                 payload_nominal = {
                     "contents": [{"role": "user", "parts": [{"text": "ping"}]}],
-                    "generationConfig": get_generation_config(MODEL_PROMETHEUS),
                 }
                 _, used, reason = await dispatch_tool_cascade(
                     target_model_key=MODEL_PROMETHEUS,
@@ -447,16 +414,16 @@ class TestCascadeAndSubagentThinking(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(captured[-1]["target_model"], MODEL_ZEPHYR)
                 self.assertEqual(captured[-1]["requested_thinking"], "low")
 
-                # 3. Préservation d'une surcharge intentionnelle dans payload["generationConfig"]
+                # 3. Override explicite via kwarg override_thinking sans generationConfig legacy
                 payload_custom = {
                     "contents": [{"role": "user", "parts": [{"text": "ping"}]}],
-                    "generationConfig": get_generation_config(MODEL_PROMETHEUS, override_thinking="low"),
                 }
                 await dispatch_tool_cascade(
                     target_model_key=MODEL_PROMETHEUS,
                     payload=payload_custom,
                     user_id="u_cascade",
                     metadata={"_echo_model_policy": "AUTO:MODEL_ZEPHYR"},
+                    override_thinking="low",
                 )
                 self.assertEqual(captured[-1]["target_model"], MODEL_ZEPHYR)
                 self.assertEqual(captured[-1]["requested_thinking"], "low")
@@ -1077,6 +1044,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
             sm.save_session_setting("last_model_id", MODEL_APOLLO)
 
             captured_payloads: List[dict] = []
+            captured_kwargs: List[dict] = []
             statuses: List[str] = []
             scripted_parts: List[List[dict]] = [
                 # Tour 1, appel 1 : boost intra-modèle sans target_model
@@ -1107,6 +1075,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
 
             async def _fake_stream(_self, user_id, target_model, payload, **_kwargs):
                 captured_payloads.append(copy.deepcopy(payload))
+                captured_kwargs.append(dict(_kwargs))
                 parts = scripted_parts.pop(0)
                 yield self._make_sse_event(parts)
 
@@ -1214,10 +1183,15 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                 asyncio.run(_run_lifecycle())
 
             self.assertEqual(len(captured_payloads), 4)
-            # Tour 1 appel 1 : nominal high
-            self.assertEqual(captured_payloads[0]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "high")
-            # Tour 1 appel 2 : boosté à xhigh, schéma tools strictement immuable (cache préservé)
-            self.assertEqual(captured_payloads[1]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "xhigh")
+            for _pl, _kw in zip(captured_payloads, captured_kwargs):
+                self.assertNotIn("generationConfig", _pl)
+                self.assertIs(_kw.get("include_thoughts"), True)
+                self.assertEqual(_kw.get("thinking_policy"), "AUTO")
+                self.assertIs(_kw.get("is_fallback"), False)
+            # Tour 1 appel 1 : nominal (turn_boost=False)
+            self.assertIs(captured_kwargs[0].get("turn_boost"), False)
+            # Tour 1 appel 2 : boosté (turn_boost=True), schéma tools strictement immuable (cache préservé)
+            self.assertIs(captured_kwargs[1].get("turn_boost"), True)
             self.assertEqual(captured_payloads[1]["tools"], captured_payloads[0]["tools"])
             fr_success = [
                 p["functionResponse"]["response"]
@@ -1243,11 +1217,11 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                 f"Statut Boost attendu absent dans {statuses}",
             )
             mutate_spy.assert_not_called()
-            # Tour 1 sous-tour d'outil : persistance du boost xhigh et schéma tools immuable
-            self.assertEqual(captured_payloads[2]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "xhigh")
+            # Tour 1 sous-tour d'outil : persistance du boost (turn_boost=True) et schéma tools immuable
+            self.assertIs(captured_kwargs[2].get("turn_boost"), True)
             self.assertEqual(captured_payloads[2]["tools"], captured_payloads[0]["tools"])
-            # Tour 2 : retour automatique au nominal high et schéma tools identique
-            self.assertEqual(captured_payloads[3]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "high")
+            # Tour 2 : retour automatique au nominal (turn_boost=False) et schéma tools identique
+            self.assertIs(captured_kwargs[3].get("turn_boost"), False)
             self.assertEqual(captured_payloads[3]["tools"], captured_payloads[0]["tools"])
             ncl_turn2 = self._find_ncl_tool(captured_payloads[3])
             self.assertIsNotNone(ncl_turn2)
@@ -1265,6 +1239,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
             chat_a = "c_guard_a"
             EchoStateManager(user_id, chat_a).save_session_setting("last_model_id", MODEL_APOLLO)
             payloads_a: List[dict] = []
+            kwargs_a: List[dict] = []
             parts_a: List[List[dict]] = [
                 [
                     {
@@ -1289,6 +1264,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
 
             async def _stream_a(_self, user_id, target_model, payload, **_kwargs):
                 payloads_a.append(copy.deepcopy(payload))
+                kwargs_a.append(dict(_kwargs))
                 yield self._make_sse_event(parts_a.pop(0))
 
             uv_auto = pipe.UserValves(COGNITIVE_MODE="AUTO", COGNITIVE_MODEL=MODEL_ATHENA, THINKING_POLICY="AUTO")
@@ -1324,8 +1300,12 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                 asyncio.run(_run_a())
 
             self.assertEqual(len(payloads_a), 3)
-            self.assertEqual(payloads_a[1]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "xhigh")
-            self.assertEqual(payloads_a[2]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "medium")
+            self.assertNotIn("generationConfig", payloads_a[1])
+            self.assertNotIn("generationConfig", payloads_a[2])
+            self.assertIs(kwargs_a[1].get("turn_boost"), True)
+            self.assertIs(kwargs_a[2].get("turn_boost"), False)
+            self.assertIs(kwargs_a[1].get("include_thoughts"), True)
+            self.assertIs(kwargs_a[2].get("include_thoughts"), True)
             self.assertEqual(EchoStateManager(user_id, chat_a).get_session_setting("turn_thinking_boost"), "0")
 
             # Cas B : Refus d'un double boost redondant
@@ -1471,6 +1451,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
             chat_d = "c_guard_d"
             EchoStateManager(user_id, chat_d).save_session_setting("last_model_id", MODEL_APOLLO)
             payloads_d: List[dict] = []
+            kwargs_d: List[dict] = []
             parts_d: List[List[dict]] = [
                 [
                     {
@@ -1495,6 +1476,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
 
             async def _stream_d(_self, user_id, target_model, payload, **_kwargs):
                 payloads_d.append(copy.deepcopy(payload))
+                kwargs_d.append(dict(_kwargs))
                 yield self._make_sse_event(parts_d.pop(0))
 
             body_d = {
@@ -1539,7 +1521,9 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                     for r in fr_d
                 )
             )
-            self.assertEqual(payloads_d[2]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "xhigh")
+            self.assertNotIn("generationConfig", payloads_d[2])
+            self.assertIs(kwargs_d[2].get("turn_boost"), True)
+            self.assertIs(kwargs_d[2].get("include_thoughts"), True)
 
     def test_15b_model_escalation_with_boost_combo(self) -> None:
         with _IsolatedEchoEnv():
@@ -1548,6 +1532,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
             chat_id = "c_boost_combo"
             EchoStateManager(user_id, chat_id).save_session_setting("last_model_id", MODEL_APOLLO)
             payloads: List[dict] = []
+            kwargs_combo: List[dict] = []
             parts_seq: List[List[dict]] = [
                 [
                     {
@@ -1567,6 +1552,7 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
 
             async def _fake_stream(_self, user_id, target_model, payload, **_kwargs):
                 payloads.append(copy.deepcopy(payload))
+                kwargs_combo.append(dict(_kwargs))
                 yield self._make_sse_event(parts_seq.pop(0))
 
             async def _noop_emitter(_ev: dict) -> None:
@@ -1605,8 +1591,12 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                 asyncio.run(_run_combo())
 
             self.assertEqual(len(payloads), 2)
-            self.assertEqual(payloads[0]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "high")
-            self.assertEqual(payloads[1]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "high")
+            self.assertNotIn("generationConfig", payloads[0])
+            self.assertNotIn("generationConfig", payloads[1])
+            self.assertIs(kwargs_combo[0].get("turn_boost"), False)
+            self.assertIs(kwargs_combo[1].get("turn_boost"), True)
+            self.assertIs(kwargs_combo[0].get("include_thoughts"), True)
+            self.assertIs(kwargs_combo[1].get("include_thoughts"), True)
             self.assertEqual(EchoStateManager(user_id, chat_id).get_session_setting("turn_thinking_boost"), "1")
 
     def test_15c_zephyr_boost_guards_and_escalate_with_boost(self) -> None:
@@ -1618,7 +1608,13 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
             async def _noop_emitter(_ev: dict) -> None:
                 return None
 
-            async def _run_script(chat_id: str, msg_id: str, script: List[List[dict]], initial_model: Optional[str] = None) -> List[dict]:
+            async def _run_script(
+                chat_id: str,
+                msg_id: str,
+                script: List[List[dict]],
+                initial_model: Optional[str] = None,
+                kwargs_out: Optional[List[dict]] = None,
+            ) -> List[dict]:
                 if initial_model:
                     EchoStateManager(user_id, chat_id).save_session_setting("last_model_id", initial_model)
                 payloads: List[dict] = []
@@ -1626,6 +1622,8 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
 
                 async def _fake_stream(_self, user_id, target_model, payload, **_kwargs):
                     payloads.append(copy.deepcopy(payload))
+                    if kwargs_out is not None:
+                        kwargs_out.append(dict(_kwargs))
                     yield self._make_sse_event(parts_seq.pop(0))
 
                 body = {
@@ -1687,8 +1685,9 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                 f"Erreur boost_at_max attendue absente dans {fr_1}",
             )
 
-            # Cas 2 : MODEL_ZEPHYR escalade vers MODEL_PROMETHEUS avec thinking="boost" -> high + turn_thinking_boost="1"
+            # Cas 2 : MODEL_ZEPHYR escalade vers MODEL_PROMETHEUS avec thinking="boost" -> turn_boost=True + turn_thinking_boost="1"
             chat_2 = "c_zeph_2"
+            kwargs_2: List[dict] = []
             payloads_2 = asyncio.run(_run_script(
                 chat_2,
                 "u_z2",
@@ -1709,13 +1708,17 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                     [{"text": "OK Prométhée"}],
                 ],
                 initial_model=MODEL_ZEPHYR,
+                kwargs_out=kwargs_2,
             ))
             self.assertEqual(len(payloads_2), 2)
-            self.assertEqual(payloads_2[1]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "high")
+            self.assertNotIn("generationConfig", payloads_2[1])
+            self.assertIs(kwargs_2[1].get("turn_boost"), True)
+            self.assertIs(kwargs_2[1].get("include_thoughts"), True)
             self.assertEqual(EchoStateManager(user_id, chat_2).get_session_setting("turn_thinking_boost"), "1")
 
-            # Cas 3 : MODEL_APOLLO redescend vers MODEL_ZEPHYR avec thinking="boost" -> high (nominal Zephyr) + turn_thinking_boost="0" + message sans effet
+            # Cas 3 : MODEL_APOLLO redescend vers MODEL_ZEPHYR avec thinking="boost" -> turn_boost=False + turn_thinking_boost="0" + message sans effet
             chat_3 = "c_zeph_3"
+            kwargs_3: List[dict] = []
             payloads_3 = asyncio.run(_run_script(
                 chat_3,
                 "u_z3",
@@ -1736,9 +1739,12 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
                     [{"text": "OK Zephyr final"}],
                 ],
                 initial_model=MODEL_APOLLO,
+                kwargs_out=kwargs_3,
             ))
             self.assertEqual(len(payloads_3), 2)
-            self.assertEqual(payloads_3[1]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "high")
+            self.assertNotIn("generationConfig", payloads_3[1])
+            self.assertIs(kwargs_3[1].get("turn_boost"), False)
+            self.assertIs(kwargs_3[1].get("include_thoughts"), True)
             self.assertEqual(EchoStateManager(user_id, chat_3).get_session_setting("turn_thinking_boost"), "0")
             fr_3 = [p["functionResponse"]["response"] for p in payloads_3[1]["contents"][-1]["parts"] if "functionResponse" in p]
             self.assertTrue(
@@ -1813,6 +1819,298 @@ class TestOrchestratorThinkingBoostAndSessionClone(unittest.TestCase):
             self.assertNotIn("turn_origin_model", fork_rows)
             self.assertNotIn("turn_thinking_boost", fork_rows)
             self.assertEqual(fork_rows.get("custom_pref"), "keep_fork")
+
+    def test_17_zephyr_boostable_multimotor_succeeds(self) -> None:
+        from engines.specs import ModelSpec, ThinkingSpec
+
+        with _IsolatedEchoEnv():
+            pipe = self.orch_mod.Pipe()
+            user_id = "u_zephyr_boostable"
+            chat_id = "c_zephyr_boostable"
+            uv_auto = pipe.UserValves(
+                COGNITIVE_MODE="AUTO",
+                COGNITIVE_MODEL=MODEL_ATHENA,
+                THINKING_POLICY="AUTO",
+            )
+            zephyr_boostable = ModelSpec(
+                id="gemini-test-zephyr",
+                label="Zephyr Boostable",
+                roles=frozenset({"chat"}),
+                thinking=ThinkingSpec(
+                    mode="effort",
+                    mapping={"low": "low", "medium": "medium", "high": "high"},
+                    default_level="medium",
+                ),
+            )
+            orig_resolve = self.orch_mod.EchoEngineRouter.resolve_binding
+
+            def _patched_resolve(router_self, uid, model_key, **kwargs):
+                eng, m_sp, sealed = orig_resolve(router_self, uid, model_key, **kwargs)
+                if model_key == MODEL_ZEPHYR:
+                    return eng, zephyr_boostable, sealed
+                return eng, m_sp, sealed
+
+            payloads: List[dict] = []
+            parts_seq: List[List[dict]] = [
+                [
+                    {
+                        "functionCall": {
+                            "name": "adapt_cognition",
+                            "args": {
+                                "thinking": "boost",
+                                "transition_plan": "Boost Zephyr",
+                            },
+                        },
+                        "thoughtSignature": "sig-zb-1",
+                    }
+                ],
+                [{"text": "OK Zephyr boosté"}],
+            ]
+
+            async def _fake_stream(_self, uid, target_model, payload, **_kwargs):
+                payloads.append(copy.deepcopy(payload))
+                yield self._make_sse_event(parts_seq.pop(0))
+
+            async def _noop_emitter(_ev: dict) -> None:
+                return None
+
+            body = {
+                "messages": [{"id": "u_zb", "role": "user", "content": "Test Zephyr boostable"}],
+                "metadata": {"chat_id": chat_id, "_echo_user_msg_id": "u_zb", "_echo_user_msg_updated_at": 1000},
+            }
+
+            with (
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "resolve_binding", new=_patched_resolve),
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "has_active_credentials", return_value=True),
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_fake_stream),
+                mock.patch.object(
+                    self.orch_mod.EchoCompactionEngine,
+                    "load_active_branch_messages",
+                    new=mock.AsyncMock(return_value=None),
+                ),
+            ):
+                async def _run() -> None:
+                    async for _ in pipe.pipe(
+                        body=body,
+                        __user__={"id": user_id, "valves": uv_auto},
+                        __metadata__=dict(body["metadata"]),
+                        __event_emitter__=_noop_emitter,
+                        __chat_id__=chat_id,
+                        __message_id__="a_zb",
+                    ):
+                        pass
+
+                asyncio.run(_run())
+
+            self.assertEqual(len(payloads), 2)
+            ncl_0 = self._find_ncl_tool(payloads[0])
+            self.assertIsNotNone(ncl_0)
+            self.assertIn("thinking", ncl_0["parameters"]["properties"])
+            self.assertIn("boost", ncl_0["parameters"]["properties"]["thinking"]["enum"])
+            fr_1 = [
+                p["functionResponse"]["response"]
+                for p in payloads[1]["contents"][-1]["parts"]
+                if "functionResponse" in p
+            ]
+            self.assertTrue(
+                any(
+                    r.get("status") == "success" and r.get("thinking") == "boost"
+                    for r in fr_1
+                ),
+                f"Succès boost attendu absent dans {fr_1}",
+            )
+            self.assertFalse(any(r.get("error_code") == "boost_at_max" for r in fr_1))
+            self.assertEqual(EchoStateManager(user_id, chat_id).get_session_setting("turn_thinking_boost"), "1")
+
+    def test_18_non_reasoner_model_no_thinking_exposure_and_boost_rejected(self) -> None:
+        from engines.specs import ModelSpec
+
+        with _IsolatedEchoEnv():
+            pipe = self.orch_mod.Pipe()
+            user_id = "u_non_reasoner"
+            chat_id = "c_non_reasoner"
+            uv_manual = pipe.UserValves(
+                COGNITIVE_MODE="MANUAL",
+                COGNITIVE_MODEL=MODEL_APOLLO,
+                THINKING_POLICY="AUTO",
+            )
+            apollo_non_reasoner = ModelSpec(
+                id="non-reasoner-apollo",
+                label="Apollo Non-Reasoner",
+                roles=frozenset({"chat"}),
+                thinking=None,
+            )
+            orig_resolve = self.orch_mod.EchoEngineRouter.resolve_binding
+
+            def _patched_resolve(router_self, uid, model_key, **kwargs):
+                eng, m_sp, sealed = orig_resolve(router_self, uid, model_key, **kwargs)
+                if model_key == MODEL_APOLLO:
+                    return eng, apollo_non_reasoner, sealed
+                return eng, m_sp, sealed
+
+            payloads: List[dict] = []
+            parts_seq: List[List[dict]] = [
+                [
+                    {
+                        "functionCall": {
+                            "name": "adapt_cognition",
+                            "args": {
+                                "thinking": "boost",
+                                "transition_plan": "Appel forgé boost",
+                            },
+                        },
+                        "thoughtSignature": "sig-nr-1",
+                    }
+                ],
+                [{"text": "OK sans boost"}],
+            ]
+
+            async def _fake_stream(_self, uid, target_model, payload, **_kwargs):
+                payloads.append(copy.deepcopy(payload))
+                yield self._make_sse_event(parts_seq.pop(0))
+
+            async def _noop_emitter(_ev: dict) -> None:
+                return None
+
+            body = {
+                "messages": [{"id": "u_nr", "role": "user", "content": "Test non-raisonneur"}],
+                "metadata": {"chat_id": chat_id, "_echo_user_msg_id": "u_nr", "_echo_user_msg_updated_at": 1000},
+            }
+
+            with (
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "resolve_binding", new=_patched_resolve),
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "has_active_credentials", return_value=True),
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_fake_stream),
+                mock.patch.object(
+                    self.orch_mod.EchoCompactionEngine,
+                    "load_active_branch_messages",
+                    new=mock.AsyncMock(return_value=None),
+                ),
+            ):
+                async def _run() -> None:
+                    async for _ in pipe.pipe(
+                        body=body,
+                        __user__={"id": user_id, "valves": uv_manual},
+                        __metadata__=dict(body["metadata"]),
+                        __event_emitter__=_noop_emitter,
+                        __chat_id__=chat_id,
+                        __message_id__="a_nr",
+                    ):
+                        pass
+
+                asyncio.run(_run())
+
+            self.assertEqual(len(payloads), 2)
+            self.assertIsNone(self._find_ncl_tool(payloads[0]))
+            fr_1 = [
+                p["functionResponse"]["response"]
+                for p in payloads[1]["contents"][-1]["parts"]
+                if "functionResponse" in p
+            ]
+            self.assertTrue(
+                any(
+                    r.get("status") == "error" and r.get("error_code") == "boost_at_max"
+                    for r in fr_1
+                ),
+                f"Erreur boost_at_max attendue absente dans {fr_1}",
+            )
+
+    def test_19_max_cascade_attempts_breaker_cache_and_shadow_safe(self) -> None:
+        with _IsolatedEchoEnv():
+            pipe = self.orch_mod.Pipe()
+            user_id = "u_cascade_limit"
+            chat_id = "c_cascade_limit"
+            uv_limit = pipe.UserValves(
+                COGNITIVE_MODE="AUTO",
+                COGNITIVE_MODEL=MODEL_ATHENA,
+                THINKING_POLICY="AUTO",
+                MAX_CASCADE_ATTEMPTS=3,
+            )
+            payloads: List[dict] = []
+            parts_seq: List[List[dict]] = [
+                [
+                    {
+                        "functionCall": {
+                            "name": "adapt_cognition",
+                            "args": {"target_model": MODEL_APOLLO, "transition_plan": "Étape 1"},
+                        },
+                        "thoughtSignature": "sig-lim-1",
+                    }
+                ],
+                [
+                    {
+                        "functionCall": {
+                            "name": "adapt_cognition",
+                            "args": {"target_model": MODEL_PROMETHEUS, "transition_plan": "Étape 2"},
+                        },
+                        "thoughtSignature": "sig-lim-2",
+                    }
+                ],
+                [
+                    {
+                        "functionCall": {
+                            "name": "adapt_cognition",
+                            "args": {"target_model": MODEL_ATHENA, "transition_plan": "Étape 3"},
+                        },
+                        "thoughtSignature": "sig-lim-3",
+                    }
+                ],
+            ]
+
+            async def _fake_stream(_self, uid, target_model, payload, **_kwargs):
+                payloads.append(copy.deepcopy(payload))
+                yield self._make_sse_event(parts_seq.pop(0))
+
+            async def _noop_emitter(_ev: dict) -> None:
+                return None
+
+            body = {
+                "messages": [{"id": "u_lim", "role": "user", "content": "Test plafond cascade"}],
+                "metadata": {"chat_id": chat_id, "_echo_user_msg_id": "u_lim", "_echo_user_msg_updated_at": 1000},
+            }
+            yielded_chunks: List[str] = []
+
+            with (
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "has_active_credentials", return_value=True),
+                mock.patch.object(self.orch_mod.EchoEngineRouter, "stream", new=_fake_stream),
+                mock.patch.object(
+                    self.orch_mod.EchoCompactionEngine,
+                    "load_active_branch_messages",
+                    new=mock.AsyncMock(return_value=None),
+                ),
+            ):
+                async def _run() -> None:
+                    async for chunk in pipe.pipe(
+                        body=body,
+                        __user__={"id": user_id, "valves": uv_limit},
+                        __metadata__=dict(body["metadata"]),
+                        __event_emitter__=_noop_emitter,
+                        __chat_id__=chat_id,
+                        __message_id__="a_lim",
+                    ):
+                        if isinstance(chunk, str):
+                            yielded_chunks.append(chunk)
+
+                asyncio.run(_run())
+
+            self.assertEqual(len(payloads), 3)
+            self.assertIsNotNone(self._find_ncl_tool(payloads[-1]))
+            joined = "".join(yielded_chunks).strip()
+            self.assertTrue(len(joined) > 0)
+
+            db_path = echo_paths.get_echo_session_path(user_id, chat_id, "db")
+            with closing(sqlite3.connect(db_path)) as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT role, full_parts_json FROM message_shadows WHERE message_id = ?",
+                    ("a_lim",),
+                )
+                row = cur.fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row[0], "assistant")
+            shadow_msgs = json.loads(row[1])
+            self.assertTrue(shadow_msgs)
+            self.assertEqual(shadow_msgs[-1]["role"], "model")
 
 
 if __name__ == "__main__":

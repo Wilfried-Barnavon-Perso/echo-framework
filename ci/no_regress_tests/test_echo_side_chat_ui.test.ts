@@ -422,3 +422,77 @@ describe('Static checks on EchoSideChatTab.svelte and ChatTabs.svelte', () => {
 		expect(permissionsView).not.toContain('side_chat');
 	});
 });
+
+describe('DIP RichTextInput & Markdown parity contract checks', () => {
+	const repoRoot = path.resolve(__dirname, '..', '..');
+	const hostComponentsPath = path.join(
+		repoRoot,
+		'16-docker-echo-webui',
+		'src',
+		'lib',
+		'stores',
+		'echo',
+		'hostComponents.ts'
+	);
+	const appLayoutPath = path.join(
+		repoRoot,
+		'16-docker-echo-webui',
+		'src',
+		'routes',
+		'(app)',
+		'+layout.svelte'
+	);
+	const sideChatTabPath = path.join(
+		repoRoot,
+		'16-docker-echo-webui',
+		'src',
+		'lib',
+		'components',
+		'echo',
+		'EchoSideChatTab.svelte'
+	);
+	const whisperBarPath = path.join(
+		repoRoot,
+		'16-docker-echo-webui',
+		'src',
+		'lib',
+		'components',
+		'echo',
+		'channels',
+		'EchoPartnerWhisperBar.svelte'
+	);
+
+	it('hostComponents.ts exposes EchoHostRichTextInputHandle and RichTextInput, and +layout.svelte registers RichTextInput', () => {
+		const hostSrc = fs.readFileSync(hostComponentsPath, 'utf-8');
+		const layoutSrc = fs.readFileSync(appLayoutPath, 'utf-8');
+
+		expect(hostSrc).toContain('export interface EchoHostRichTextInputHandle');
+		expect(hostSrc).toContain('RichTextInput:');
+		expect(hostSrc).toContain('RichTextInput: null');
+		expect(layoutSrc).toContain('RichTextInput: EchoHostRichTextInput');
+	});
+
+	it('EchoSideChatTab.svelte integrates $echoHostComponents.RichTextInput honoring editor and send settings', () => {
+		const src = fs.readFileSync(sideChatTabPath, 'utf-8');
+
+		expect(src).toContain('$echoHostComponents.RichTextInput');
+		expect(src).toContain('$settings?.richTextInput');
+		expect(src).toContain('$settings?.showFormattingToolbar');
+		expect(src).toContain('$settings?.ctrlEnterToSend');
+		expect(src).toContain("setText('')");
+	});
+
+	it('EchoPartnerWhisperBar.svelte integrates Markdown settings, RichTextInput, and keeps strict HTML/remote content sanitization', () => {
+		const src = fs.readFileSync(whisperBarPath, 'utf-8');
+
+		expect(src).toContain('markdown-prose');
+		expect(src).toContain('prose-invert');
+		expect(src).toContain('$settings?.renderMarkdownInUserMessages');
+		expect(src).toContain('$settings?.renderMarkdownInAssistantMessages');
+		expect(src).toContain('$echoHostComponents.RichTextInput');
+		expect(src).toContain('allowHtml={false}');
+		expect(src).toContain('allowRemoteContent={false}');
+		expect(src).not.toContain('allowHtml={true}');
+		expect(src).not.toContain('allowRemoteContent={true}');
+	});
+});

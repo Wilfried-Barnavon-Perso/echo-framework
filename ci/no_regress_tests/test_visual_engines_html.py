@@ -618,14 +618,15 @@ class TestImageGenNanoBanana3(unittest.TestCase):
     """Vérifie la migration gemini-nano-banana-3, les helpers image, les threads et la migration 010."""
 
     def test_constants_nano_banana_3(self) -> None:
+        from engines import get_engine_spec
+
         cfg = echo_constants.ECHO_MODELS_REGISTRY["MODEL_IMAGE_GEN"]
         self.assertEqual(cfg["ai_studio_id"], "gemini-nano-banana-3")
         self.assertEqual(cfg["ca_model_id"], "gemini-nano-banana-3")
-        self.assertNotIn("maxOutputTokens", cfg["generationConfig"])
-        gen_cfg = echo_constants.get_generation_config("MODEL_IMAGE_GEN")
-        self.assertNotIn("temperature", gen_cfg)
-        self.assertNotIn("maxOutputTokens", gen_cfg)
-        self.assertEqual(gen_cfg["thinkingConfig"]["thinkingLevel"], "medium")
+        self.assertNotIn("generationConfig", cfg)
+        ai_spec = get_engine_spec("gemini-aistudio").models["gemini-nano-banana-3"]
+        self.assertIsNone(ai_spec.max_output_tokens)
+        self.assertEqual(ai_spec.thinking.default_level, "medium")
         self.assertEqual(len(echo_constants.IMAGE_GEN_VALID_RATIOS), 14)
         self.assertEqual(
             set(echo_constants.IMAGE_GEN_INPUT_MIMES),

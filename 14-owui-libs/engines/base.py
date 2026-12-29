@@ -4,16 +4,16 @@
 """
 title: ECHO Engine Base
 author: Wilfried BARNAVON
-version: 6.67.6.1
+version: 6.69.16.1
 description: Classe socle mince pour les adaptateurs de moteurs IA.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.16.1: Factorisation parse_positive_int(), convert_declarations_to_openai_tools(), _resolve_db(), get_quota_snapshot() usage_ledger et clamp thinking_level.
+# 6.69.15.1: Normalisation .lower() de options['thinking_level'] dans resolve_effective_model_spec().
 # 6.67.6.1: Ajout de BaseEngine.get_tts_capabilities() retournant ModelSpec.tts ou fallback role_params.
 # 6.65.3.1: Ajout unwrap_response_schema() et contrat polymorphique BaseEngine.format_response_schema().
 # 6.64.1.1: Filtre not is_template dans discover_models()/build_dynamic_model_spec() et garde ROLE_IMAGE_GEN sur max_output_tokens.
-# 6.64.0.1: Plafond max_output_tokens et output_detected_is_authoritative dans resolve_effective_model_spec().
-# 6.63.1.1: Application de options['thinking_level'] sur model_spec.thinking.default_level dans resolve_effective_model_spec() sans court-circuit sur context_window.
 
 import copy
 import dataclasses
@@ -46,6 +46,40 @@ def mask_secret(raw: str) -> str:
     if not s:
         return ""
     return f"{s[:4]}••••{s[-4:]}" if len(s) >= 10 else "••••"
+
+
+def parse_positive_int(raw: Any) -> Optional[int]:
+    """Parse un entier strictement positif (rejette booléens, <= 0 et chaînes invalides)."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = int(str(raw).strip()) if isinstance(raw, str) else int(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if val > 0 else None
+
+
+def convert_declarations_to_openai_tools(raw_tools: Any) -> list[dict[str, Any]]:
+    """Convertit les functionDeclarations ECHO au format standard tools=[{type:'function', function:...}]."""
+    converted: list[dict[str, Any]] = []
+    if not isinstance(raw_tools, list):
+        return converted
+    for entry in raw_tools:
+        if not isinstance(entry, dict):
+            continue
+        decls = entry.get("functionDeclarations")
+        if not isinstance(decls, list):
+            continue
+        for decl in decls:
+            if not isinstance(decl, dict) or not decl.get("name"):
+                continue
+            fn_obj: dict[str, Any] = {"name": str(decl["name"])}
+            if decl.get("description") is not None:
+                fn_obj["description"] = str(decl["description"])
+            if isinstance(decl.get("parameters"), dict):
+                fn_obj["parameters"] = decl["parameters"]
+            converted.append({"type": "function", "function": fn_obj})
+    return converted
 
 
 def unwrap_response_schema(schema: Any) -> Optional[dict[str, Any]]:
@@ -92,6 +126,9 @@ class BaseEngine:
         self.db: EngineDbStore = EngineDbStore(spec)
         self.scheduler: EngineScheduler = get_global_scheduler()
 
+    def _resolve_db(self, users_root: Optional[str] = None) -> EngineDbStore:
+        return EngineDbStore(self.spec, users_root=users_root) if users_root else self.db
+
     async def call(self, *args: Any, **kwargs: Any) -> Any:
         raise NotImplementedError(f"{self.spec.engine_id} ne supporte pas call().")
 
@@ -134,7 +171,10 @@ class BaseEngine:
             pitch=pitch,
         )
 
-    async def get_quota_snapshot(self, *args: Any, **kwargs: Any) -> Any:
+    async def get_quota_snapshot(self, user_id: str = "", *args: Any, users_root: Optional[str] = None, **kwargs: Any) -> Any:
+        _ = (args, kwargs)
+        if self.spec.quota_mode == "usage_ledger":
+            return self.get_cached_quota_snapshot(user_id, users_root=users_root) or {"mode": "usage_ledger", "totals": {}, "by_model": {}}
         raise NotImplementedError(f"{self.spec.engine_id} ne supporte pas get_quota_snapshot().")
 
     async def discover_models(
@@ -185,41 +225,34 @@ class BaseEngine:
         _ = (user_id, users_root)
         spec = model_spec
         if isinstance(options, dict):
-            raw = options.get(CONTEXT_WINDOW_OPTION_KEY)
-            if raw is not None and not isinstance(raw, bool):
-                try:
-                    requested = int(str(raw).strip()) if isinstance(raw, str) else int(raw)
-                except (TypeError, ValueError):
-                    requested = 0
-                if requested > 0:
-                    eff = max(CONTEXT_WINDOW_MIN_TOKENS, requested)
-                    authoritative = (
-                        self.spec.model_selection_mode == "static"
-                        if detected_is_authoritative is None
-                        else bool(detected_is_authoritative)
-                    )
-                    if authoritative and isinstance(spec.max_input_tokens, int) and spec.max_input_tokens > 0:
-                        eff = min(eff, spec.max_input_tokens)
-                    spec = dataclasses.replace(spec, max_input_tokens=eff)
-            raw_out = options.get(MAX_OUTPUT_TOKENS_OPTION_KEY)
-            if raw_out is not None and not isinstance(raw_out, bool):
-                try:
-                    req_out = int(str(raw_out).strip()) if isinstance(raw_out, str) else int(raw_out)
-                except (TypeError, ValueError):
-                    req_out = 0
-                if req_out > 0 and not (spec.max_output_tokens is None and (self.spec.model_selection_mode == "static" or ROLE_IMAGE_GEN in spec.roles)):
-                    eff_out = max(MAX_OUTPUT_TOKENS_MIN, req_out)
-                    out_auth = (
-                        self.spec.model_selection_mode == "static"
-                        if output_detected_is_authoritative is None
-                        else bool(output_detected_is_authoritative)
-                    )
-                    if out_auth and isinstance(spec.max_output_tokens, int) and spec.max_output_tokens > 0:
-                        eff_out = min(eff_out, spec.max_output_tokens)
-                    spec = dataclasses.replace(spec, max_output_tokens=eff_out)
-            tl = str(options.get("thinking_level") or "").strip()
-            if tl and spec.thinking is not None and tl in spec.thinking.mapping:
-                spec = dataclasses.replace(spec, thinking=dataclasses.replace(spec.thinking, default_level=tl))
+            requested = parse_positive_int(options.get(CONTEXT_WINDOW_OPTION_KEY))
+            if requested is not None:
+                eff = max(CONTEXT_WINDOW_MIN_TOKENS, requested)
+                authoritative = (
+                    self.spec.model_selection_mode == "static"
+                    if detected_is_authoritative is None
+                    else bool(detected_is_authoritative)
+                )
+                if authoritative and isinstance(spec.max_input_tokens, int) and spec.max_input_tokens > 0:
+                    eff = min(eff, spec.max_input_tokens)
+                spec = dataclasses.replace(spec, max_input_tokens=eff)
+            req_out = parse_positive_int(options.get(MAX_OUTPUT_TOKENS_OPTION_KEY))
+            if req_out is not None and not (spec.max_output_tokens is None and (self.spec.model_selection_mode == "static" or ROLE_IMAGE_GEN in spec.roles)):
+                eff_out = max(MAX_OUTPUT_TOKENS_MIN, req_out)
+                out_auth = (
+                    self.spec.model_selection_mode == "static"
+                    if output_detected_is_authoritative is None
+                    else bool(output_detected_is_authoritative)
+                )
+                if out_auth and isinstance(spec.max_output_tokens, int) and spec.max_output_tokens > 0:
+                    eff_out = min(eff_out, spec.max_output_tokens)
+                spec = dataclasses.replace(spec, max_output_tokens=eff_out)
+            tl = str(options.get("thinking_level") or "").strip().lower()
+            if tl and spec.thinking is not None:
+                sup = spec.thinking._supported_levels()
+                if sup:
+                    clamped_tl = tl if tl in spec.thinking.mapping else spec.thinking._clamp_to_supported(tl, sup)
+                    spec = dataclasses.replace(spec, thinking=dataclasses.replace(spec.thinking, default_level=clamped_tl))
         return spec
 
     def is_role_configured(
@@ -375,11 +408,7 @@ class BaseEngine:
     def get_cached_quota_snapshot(self, user_id: str, users_root: Optional[str] = None) -> Optional[dict[str, Any]]:
         if self.spec.quota_mode != "usage_ledger" or not self.spec.uses_user_db:
             return None
-        resolve_fn = getattr(self, "_resolve_db", None)
-        if callable(resolve_fn):
-            store = resolve_fn(users_root)
-        else:
-            store = EngineDbStore(self.spec, users_root=users_root) if users_root else self.db
+        store = self._resolve_db(users_root)
         by_model = store.get_usage_summary(user_id)
         totals = {
             "input_tokens": 0,

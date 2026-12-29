@@ -1,7 +1,7 @@
 ---
 domain_id: ui_conversations
-version: 6.69.0.1
-updated_at: 2026-12-27
+version: 6.69.13.1
+updated_at: 2026-12-29
 name: Conversations de l'Interface Utilisateur, État d'Exécution, Transcripts, Dossiers & Étiquettes
 description: Découverte et filtrage SQL des conversations existantes, inspection de leur état d'exécution temps réel (running, pending_approval, queued, error, idle), lecture paginée et assainie des transcripts (list_ui_chats, read_ui_chat_transcript), inventaire des chats dotés d'un Codex (list_other_chats_ids), exploration des dossiers et étiquettes (list_ui_folders, list_ui_tags), et délégation interactive vers une nouvelle conversation (delegate_to_new_chat).
 tools: [list_ui_chats, read_ui_chat_transcript, list_other_chats_ids, list_ui_folders, list_ui_tags, delegate_to_new_chat]
@@ -14,7 +14,7 @@ keywords: [conversation, conversations, chat, chats, chat_id, transcript, transc
 - **`list_ui_chats` + `read_ui_chat_transcript` (`ui_conversations`)** : **REQUIS** pour lister ou rechercher par mots-clés exacts les conversations existantes, vérifier leur état d'exécution temps réel (`running`, `pending_approval`, `queued`, `error`, `idle`), identifier un `chat_id` cible (notamment pour `manage_ui_automations(action="create", ..., target_mode="existing_chat")` ou `list_codex(target_chat_id=...)`), ou lire de façon paginée le transcript exact de la branche active (y compris les messages récents non encore vectorisés et le flux en cours de génération).
 - **`search_sessions_context` (`memory_and_rag`)** : **REQUIS** pour la recherche sémantique inter-sessions par proximité vectorielle (`global_search=True`) et l'exploitation des documents ingérés (`AEC_smart_context`).
 - **`list_other_chats_ids()` (`ui_conversations` / `generalist`)** : Inventorie exclusivement les autres conversations de L'Utilisateur disposant déjà de fichiers dans un espace Codex (`main`, `plans`, `generated`, `sandbox`), en retournant `chat_id`, titre et compteurs de fichiers (prérequis d'exploration inter-chats Codex via `list_codex` / `read_codex` / `transfer_codex`).
-- **Accessibilité** : Les 4 outils de lecture seule (`list_ui_chats`, `read_ui_chat_transcript`, `list_ui_folders`, `list_ui_tags`) sont accessibles au Modèle principal comme aux Sous-Agents headless. À l'inverse, `delegate_to_new_chat` est **strictement réservé à l'Orchestrateur interactif** (bloqué en sous-agent, canal et automatisation).
+- **Accessibilité** : Les 4 outils de lecture seule (`list_ui_chats`, `read_ui_chat_transcript`, `list_ui_folders`, `list_ui_tags`) sont accessibles au Modèle principal comme aux Sous-Agents headless. À l'inverse, `delegate_to_new_chat` est **strictement réservé à l'Orchestrateur interactif et aux apartés Side-Chat** (bloqué en sous-agent, canal et automatisation).
 - **Guidage UI** : L'Utilisateur peut consulter ou restaurer ses conversations archivées dans **`Espace de travail → Archives`** (ou **`Réglages → Contrôles des données → Conversations archivées → Ouvrir`**), et alléger une longue session saturée via **`...` → `Poursuivre dans un nouveau chat`**.
 
 ---
@@ -59,7 +59,7 @@ keywords: [conversation, conversations, chat, chats, chat_id, transcript, transc
 
 ## 6. DÉLÉGATION INTERACTIVE VERS UNE NOUVELLE CONVERSATION (`delegate_to_new_chat`)
 - `delegate_to_new_chat(title, prompt, recommended_model=None, folder_name=None)` :
-  - **Prérequis interactif** : Réservé exclusivement à l'Orchestrateur principal doté d'une session navigateur active. Déclenche systématiquement une **modale de confirmation avec compte à rebours** exposant le titre, le modèle conseillé éventuel, le dossier cible et un aperçu du prompt initial. En cas de refus ou d'expiration, retourne `{"status": "cancelled"}` sans créer de conversation.
+  - **Prérequis interactif** : Réservé exclusivement à l'Orchestrateur principal et aux apartés Side-Chat dotés d'une session navigateur active. Déclenche systématiquement une **modale de confirmation avec compte à rebours** exposant le titre, le modèle conseillé éventuel, le dossier cible et un aperçu du prompt initial. En cas de refus ou d'expiration, retourne `{"status": "cancelled"}` sans créer de conversation.
   - `title` (`str`, **REQUIS**) : Titre définitif de la conversation fixé dès la création (tronqué à 120 caractères), affiché dans la modale de confirmation et conservé sans réécriture automatique.
   - `prompt` (`str`, **REQUIS**) : Prompt complet du premier tour envoyé dans la nouvelle conversation.
   - `recommended_model` (`Optional[Literal["MODEL_ZEPHYR", "MODEL_APOLLO", "MODEL_PROMETHEUS", "MODEL_ATHENA"]] = None`) : Attend un **modèle nu sans `:level`**. Lorsque défini, ajoute à la fin du prompt la consigne `"Il est préférable de passer sur le modèle {recommended_model} si disponible."`.

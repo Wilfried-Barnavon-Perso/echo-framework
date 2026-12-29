@@ -7,8 +7,9 @@
 	import EchoSpinner from '$lib/components/echo/ui/EchoSpinner.svelte';
 	import EchoModal from '$lib/components/echo/ui/EchoModal.svelte';
 	import { echoHostComponents } from '$lib/stores/echo/hostComponents';
+	import type { EchoHostRichTextInputHandle } from '$lib/stores/echo/hostComponents';
 	import EchoIcon from '$lib/components/echo/ui/EchoIcon.svelte';
-	import { user } from '$lib/stores';
+	import { mobile, settings, user } from '$lib/stores';
 	import { isSavedChatId } from '$lib/utils/chatId';
 	import { getEchoToken } from '$lib/apis/echo';
 	import { echoActiveModel, getEchoModelBadge } from '$lib/stores/echo';
@@ -55,6 +56,7 @@
 
 	let inputText = '';
 	let textareaEl: HTMLTextAreaElement | null = null;
+	let richInputEl: EchoHostRichTextInputHandle | null = null;
 	let abortController: AbortController | null = null;
 	let feedContainer: HTMLDivElement | null = null;
 	let autoScroll = true;
@@ -275,6 +277,7 @@
 		if (!token) return;
 
 		inputText = '';
+		richInputEl?.setText('');
 		if (textareaEl) {
 			textareaEl.style.height = 'auto';
 		}
@@ -433,9 +436,27 @@
 		}
 	};
 
+	const isSendKeyEvent = (ev: KeyboardEvent): boolean => {
+		if (ev.isComposing) return false;
+		const isEnter = ev.key === 'Enter' || ev.keyCode === 13;
+		if (!isEnter) return false;
+		return ($settings?.ctrlEnterToSend ?? false)
+			? (ev.ctrlKey || ev.metaKey) && !ev.shiftKey
+			: !ev.shiftKey;
+	};
+
 	const handleKeydown = (e: KeyboardEvent) => {
-		if (e.key === 'Enter' && !e.shiftKey) {
+		if (isSendKeyEvent(e)) {
 			e.preventDefault();
+			void handleSend();
+		}
+	};
+
+	const handleRichKeydown = (e: CustomEvent<{ event: KeyboardEvent }>) => {
+		const ev = e?.detail?.event;
+		if (!ev) return;
+		if (isSendKeyEvent(ev)) {
+			ev.preventDefault();
 			void handleSend();
 		}
 	};
@@ -525,16 +546,44 @@
 		<!-- Input Bar -->
 		<div class="px-3 pb-3 pt-2 bg-white dark:bg-gray-900">
 			<div class="flex items-end gap-2 rounded-3xl border border-gray-100/50 dark:border-gray-850/50 hover:border-gray-200 focus-within:border-gray-200 hover:dark:border-gray-800 focus-within:dark:border-gray-800 shadow-lg bg-white/5 dark:bg-gray-500/5 backdrop-blur-sm transition px-1.5 py-1.5">
-				<textarea
-					bind:this={textareaEl}
-					bind:value={inputText}
-					on:input={resizeInput}
-					on:keydown={handleKeydown}
-					rows="1"
-					placeholder={$i18n.t('echo.side_chat.placeholder')}
-					disabled={loading || !activeSideId}
-					class="flex-1 max-h-48 overflow-y-auto bg-transparent px-2.5 py-1.5 text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-500 outline-hidden resize-none disabled:opacity-50 scrollbar-hidden"
-				></textarea>
+				{#if $echoHostComponents.RichTextInput}
+					<div
+						class="flex-1 min-w-0 max-h-48 overflow-y-auto px-2.5 py-1.5 text-sm text-gray-900 dark:text-gray-100 scrollbar-hidden"
+					>
+						{#key $settings?.richTextInput ?? true}
+							{#key $settings?.showFormattingToolbar ?? false}
+								<svelte:component
+									this={$echoHostComponents.RichTextInput}
+									bind:this={richInputEl}
+									id={`${containerId}-input`}
+									editable={!loading && Boolean(activeSideId)}
+									value={inputText}
+									onChange={(content: { md?: string }) => {
+										inputText = content?.md ?? '';
+									}}
+									richText={$settings?.richTextInput ?? true}
+									messageInput={true}
+									showFormattingToolbar={$settings?.showFormattingToolbar ?? false}
+									floatingMenuPlacement="top-start"
+									shiftEnter={!($settings?.ctrlEnterToSend ?? false) && !$mobile}
+									placeholder={$i18n.t('echo.side_chat.placeholder')}
+									on:keydown={handleRichKeydown}
+								/>
+							{/key}
+						{/key}
+					</div>
+				{:else}
+					<textarea
+						bind:this={textareaEl}
+						bind:value={inputText}
+						on:input={resizeInput}
+						on:keydown={handleKeydown}
+						rows="1"
+						placeholder={$i18n.t('echo.side_chat.placeholder')}
+						disabled={loading || !activeSideId}
+						class="flex-1 max-h-48 overflow-y-auto bg-transparent px-2.5 py-1.5 text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-500 outline-hidden resize-none disabled:opacity-50 scrollbar-hidden"
+					></textarea>
+				{/if}
 				{#if streaming}
 					<button
 						type="button"

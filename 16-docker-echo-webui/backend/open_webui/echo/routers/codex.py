@@ -3,16 +3,16 @@
 """
 title: ECHO V6 Codex Router
 author: Wilfried BARNAVON
-version: 6.68.21.1
+version: 6.69.17.1
 description: Routeur FastAPI pour dépôts Codex et conteneurs de session (/echo/v1/codex).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.1: Retrait de get_generation_config et generationConfig dans ai-edit, bascule ECHO_MODELS_REGISTRY vers ECHO_LOGICAL_MODELS.
 # 6.68.21.1: Découplage de open_webui.models.chats vers echo_host_store (HostChats, is_channel_chat).
 # 6.51.3.3: Edition assistee Codex routee via engines.dispatch_tool_cascade.
 # 6.48.1.2: Marquage binaire forcé des fichiers OOXML (même vides) dans _read_files_entry_sync et résolution d'extension Office prioritaire dans preview_codex_office_file.  # noqa: E501
 # 6.48.1.1: Support MIME OOXML (SSOT CONVERTIBLE_OFFICE_EXTENSIONS) et endpoint GET /{chat_id}/office-preview via MarkItDown.  # noqa: E501
-# 6.45.1.1: Résolution du nom propre Files depuis session.db::echo_resources, filtrage des artefacts internes, tri chronologique décroissant, et nom propre dans /file et /download.  # noqa: E501
 
 from __future__ import annotations
 
@@ -72,8 +72,7 @@ try:
         CONVERTIBLE_OFFICE_EXTENSIONS,
         ECHO_CODEX_EDIT_TIMEOUT,
         ECHO_CODEX_WORKSPACES,
-        ECHO_MODELS_REGISTRY,
-        get_generation_config,
+        ECHO_LOGICAL_MODELS,
         is_codex_domain_user_deletable,
         is_codex_workspace_exportable,
         is_codex_workspace_generic_writable,
@@ -128,8 +127,7 @@ except ImportError:
         CONVERTIBLE_OFFICE_EXTENSIONS,
         ECHO_CODEX_EDIT_TIMEOUT,
         ECHO_CODEX_WORKSPACES,
-        ECHO_MODELS_REGISTRY,
-        get_generation_config,
+        ECHO_LOGICAL_MODELS,
         is_codex_domain_user_deletable,
         is_codex_workspace_exportable,
         is_codex_workspace_generic_writable,
@@ -1932,7 +1930,7 @@ async def ai_edit_codex_file(
         )
 
     target_model = (payload.model or "MODEL_APOLLO").strip() or "MODEL_APOLLO"
-    if target_model not in _ALLOWED_AI_EDIT_MODELS or target_model not in ECHO_MODELS_REGISTRY:
+    if target_model not in _ALLOWED_AI_EDIT_MODELS or target_model not in ECHO_LOGICAL_MODELS:
         raise HTTPException(
             status_code=400,
             detail=t("echo.be.codex.unauthorized_ai_model", ui_lang, model=target_model),
@@ -1947,7 +1945,6 @@ async def ai_edit_codex_file(
 
     payload_llm = {
         "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-        "generationConfig": get_generation_config(target_model, override_thinking="medium"),
         "systemInstruction": {
             "parts": [{"text": SYS_CODEX_EDIT.format(filename=clean_path, language=lang)}]
         },

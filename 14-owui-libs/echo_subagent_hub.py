@@ -4,16 +4,16 @@
 """
 title: ECHO Subagent Hub
 author: Wilfried BARNAVON
-version: 6.69.11.1
+version: 6.69.17.1
 description: Contrôleur exécutif unifié des sous-agents, tranches supervisées, ToolDispatcher et file FIFO hybride.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.1: Délégation model_policy à resolve_model_policy, retrait des 4 get_generation_config/generationConfig, propagation requested_max_output/is_fallback et télémétrie subagent_slice via resolve_effective_thinking_label.
+# 6.69.13.1: Suppression du second bloc redondant adapt_cognition dans _invoke_single_tool.
 # 6.69.11.1: Émission du jalon major à l'invocation d'un sous-agent niveau 1 et option suppress_invoke_major.
 # 6.69.7.2: Correction GeminiPromptBlockedError.block_reason (Bug P2) et retrait hook mock EchoGeminiClient / _LegacyPromptBlockedError.
 # 6.69.5.1: Migration vers le protocole 3 clés EchoEvents (running/error/clear_running).
-# 6.61.2.1: Délégation de build_subagent_cognitive_level_decl vers echo_core.build_adapt_cognition_decl.
-# 6.56.1.1: Injection fail-safe de cost_usd PAYG dans la télémétrie subagent_slice via echo_pricing.
 
 from __future__ import annotations
 
@@ -65,9 +65,7 @@ from echo_constants import (
     SUBAGENT_SYS_PREFIX,
     build_subagent_system_appendix,
     get_allowed_models,
-    get_generation_config,
     get_model_identity,
-    parse_model_policy,
     parse_model_thinking_spec,
 )
 import echo_constants as _echo_constants
@@ -83,7 +81,7 @@ from echo_browser_lib import (  # noqa: F401
     get_global_browser_semaphore,
     prune_browser_heavy_context,
 )
-from echo_core import build_adapt_cognition_decl, split_thought_process
+from echo_core import build_adapt_cognition_decl, resolve_model_policy, split_thought_process
 from echo_desktop_lib import DesktopToolDispatcher, format_desktop_context_summary
 import echo_i18n
 from echo_protocol import HandoffSpec
@@ -1063,21 +1061,10 @@ def build_subagent_cognitive_level_decl(
     current_model_key: str, metadata: Optional[dict], user_id: str = ""
 ) -> Optional[dict]:
     """Construit la déclaration Gemini `adapt_cognition` si la politique cognitive l'autorise."""
-    policy = (
-        (metadata or {}).get("_echo_model_policy")
-        or (metadata or {}).get("echo_model_policy")
-    )
-    if not policy and user_id:
-        try:
-            from echo_state_manager import EchoStateManager
-
-            policy = EchoStateManager(user_id=user_id).get_setting("model_policy")
-        except Exception:
-            policy = None
-    policy = policy or "AUTO"
-    mode, _ = parse_model_policy(policy)
-    if mode != "AUTO":
+    mode_pol, cap_key = resolve_model_policy(metadata, user_id)
+    if mode_pol != "auto":
         return None
+    policy = f"AUTO:{cap_key}"
     allowed = get_allowed_models(policy)
     cur_identity = get_model_identity(current_model_key)
     menu = [m for m in allowed if m != cur_identity]
@@ -1671,20 +1658,11 @@ class StandardToolDispatcher:
         if fn_name == ECHO_COGNITIVE_TOOL_NAME and callable_fn is None:
             target_req = (fn_args or {}).get("target_model")
             plan_md = (fn_args or {}).get("transition_plan", "Exécution du relais.")
-            policy = (
-                (self._metadata or {}).get("_echo_model_policy")
-                or (self._metadata or {}).get("echo_model_policy")
-            )
-            if not policy and self.user_id:
-                try:
-                    policy = self.state.get_setting("model_policy")
-                except Exception:
-                    policy = None
-            policy = policy or "AUTO"
-            mode, _ = parse_model_policy(policy)
+            mode_pol, cap_key = resolve_model_policy(self._metadata, self.user_id)
+            policy = f"{'MANUAL' if mode_pol == 'fixed' else 'AUTO'}:{cap_key}"
             allowed = get_allowed_models(policy)
             new_target = get_model_identity(str(target_req or ""))
-            if mode != "AUTO" or not target_req or new_target not in allowed:
+            if mode_pol != "auto" or not target_req or new_target not in allowed:
                 result = {
                     "status": "error",
                     "message": (
@@ -1789,14 +1767,6 @@ class StandardToolDispatcher:
             except Exception as e:
                 result = {"status": "error", "message": str(e)}
                 is_err = True
-
-        if fn_name == ECHO_COGNITIVE_TOOL_NAME and not is_err:
-            new_lvl = (fn_args or {}).get("target_model")
-            if new_lvl:
-                escalated_model = clamp_model(
-                    str(new_lvl), self._metadata or {}, self.user_id
-                )
-                self.current_model_key = escalated_model
 
         if isinstance(result, dict):
             _resp = dict(result)
@@ -1989,6 +1959,8 @@ async def _dispatch_subagent_cascade(
     override_thinking: Optional[str] = None,
     include_thoughts: bool = False,
     response_schema: Any = None,
+    requested_max_output: Optional[int] = None,
+    is_fallback: bool = False,
     timeout: float = ECHO_LLM_CALL_TIMEOUT,
     lang: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
@@ -2003,6 +1975,10 @@ async def _dispatch_subagent_cascade(
     if response_schema is not None:
         extra_kw["response_schema"] = response_schema
         extra_kw["is_json"] = True
+    if requested_max_output is not None:
+        extra_kw["requested_max_output"] = requested_max_output
+    if is_fallback:
+        extra_kw["is_fallback"] = True
     res, model_used, _eng_id = await EchoEngineRouter().call_cascade(
         user_id,
         target_model_key,
@@ -2327,14 +2303,8 @@ class EchoAgentRunner:
                     dispatcher.get_thinking_override(is_slice_exhausted, last_fn_name)
                     or current_thinking_level
                 )
-                gen_cfg = get_generation_config(
-                    current_model_key,
-                    override_thinking=override_think,
-                    is_fallback_cascade=is_cascaded_fallback,
-                )
                 payload: dict = {
                     "contents": history,
-                    "generationConfig": gen_cfg,
                 }
                 if final_system:
                     payload["systemInstruction"] = {
@@ -2382,6 +2352,7 @@ class EchoAgentRunner:
                         payload,
                         override_thinking=override_think,
                         include_thoughts=False,
+                        is_fallback=is_cascaded_fallback,
                         timeout=ECHO_LLM_CALL_TIMEOUT,
                         lang=eff_lang,
                         metadata=__metadata__,
@@ -2705,11 +2676,6 @@ class EchoAgentRunner:
                                 {"role": "model", "parts": raw_parts},
                                 {"role": "user", "parts": cancel_parts},
                             ],
-                            "generationConfig": get_generation_config(
-                                current_model_key,
-                                override_thinking=current_thinking_level,
-                                is_fallback_cascade=is_cascaded_fallback,
-                            ),
                         }
                         if final_system:
                             rec_payload["systemInstruction"] = {
@@ -2731,6 +2697,7 @@ class EchoAgentRunner:
                                     rec_payload,
                                     override_thinking=current_thinking_level,
                                     include_thoughts=False,
+                                    is_fallback=is_cascaded_fallback,
                                     timeout=ECHO_LLM_CALL_TIMEOUT,
                                     metadata=__metadata__,
                                     events=events,
@@ -3137,6 +3104,21 @@ class EchoAgentRunner:
                 ECHO_TURN_CONTEXT.reset(sub_ctx_token)
             try:
                 from echo_telemetry import record_telemetry_event
+                from engines import EchoEngineRouter
+                from engines.helpers import resolve_effective_thinking_label
+
+                _sub_router = EchoEngineRouter()
+                _tech_model_id = current_model_key or ""
+                try:
+                    _, _m_spec, _ = _sub_router.resolve_binding(
+                        user_id,
+                        current_model_key,
+                        chat_id=chat_id,
+                    )
+                    if _m_spec is not None and getattr(_m_spec, "id", None):
+                        _tech_model_id = _m_spec.id
+                except Exception:
+                    pass
 
                 slice_cost_usd = 0.0
                 try:
@@ -3144,7 +3126,7 @@ class EchoAgentRunner:
 
                     slice_cost_usd = compute_payg_cost_usd(
                         last_engine_id or "",
-                        current_model_key or "",
+                        _tech_model_id,
                         input_tokens=slice_usage["input"],
                         cached_tokens=slice_usage["cached"],
                         output_tokens=slice_usage["output"],
@@ -3153,11 +3135,20 @@ class EchoAgentRunner:
                 except Exception:
                     pass
 
+                _eff_thinking_label = resolve_effective_thinking_label(
+                    _sub_router,
+                    user_id,
+                    current_model_key,
+                    chat_id=chat_id,
+                    thinking_level_override=override_think,
+                    is_fallback=is_cascaded_fallback,
+                )
+
                 record_telemetry_event(
                     kind="subagent_slice",
                     engine_id=last_engine_id,
-                    model_id=current_model_key or "",
-                    thinking_level=str(override_think or ""),
+                    model_id=_tech_model_id,
+                    thinking_level=_eff_thinking_label,
                     chat_id=chat_id or "",
                     sub_sid=sid,
                     user_id=user_id or "",
@@ -4816,16 +4807,10 @@ class EchoSubagentController:
                         "contents": [
                             {"role": "user", "parts": [{"text": distill_prompt}]}
                         ],
-                        "generationConfig": {
-                            **get_generation_config(
-                                "MODEL_APOLLO",
-                                override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
-                            ),
-                            "maxOutputTokens": 8192,
-                        },
                     },
                     override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
                     include_thoughts=False,
+                    requested_max_output=8192,
                     metadata=__metadata__,
                     events=events,
                     threshold=key_switch_threshold,
@@ -5061,13 +5046,8 @@ class EchoSubagentController:
             else [{"role": "user", "parts": [{"text": user_prompt}]}]
         )
 
-        gen_cfg = {
-            **get_generation_config(eff_target_model, override_thinking=eff_override_thinking),
-            "maxOutputTokens": max_output_tokens,
-        }
         payload: Dict[str, Any] = {
             "contents": contents_payload,
-            "generationConfig": gen_cfg,
         }
         if system_prompt:
             payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
@@ -5083,6 +5063,7 @@ class EchoSubagentController:
                 override_thinking=eff_override_thinking,
                 include_thoughts=False,
                 response_schema=response_schema,
+                requested_max_output=max_output_tokens,
                 timeout=timeout,
                 lang=eff_lang,
                 metadata=(metadata or {}),

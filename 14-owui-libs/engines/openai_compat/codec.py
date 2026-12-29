@@ -4,21 +4,23 @@
 """
 title: ECHO OpenAI Compatible Codec
 author: Wilfried BARNAVON
-version: 6.65.3.2
+version: 6.69.16.1
 description: Conversion bidirectionnelle entre le format interne ECHO et le protocole OpenAI Chat Completions (SSE inclus).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.16.1: Réutilisation SSOT de convert_declarations_to_openai_tools() depuis ..base (suppression de _convert_tools local).
+# 6.69.15.1: Ajout apply_openai_reasoning_meta() et utilisation de ThinkingSpec.choose_effective_level().
 # 6.65.3.2: Support distinct 'none' dans _REASONING_EFFORT_MAP et isolation unsupported_efforts dans degrade_reasoning_meta().
 # 6.65.3.1: Ajout format_openai_response_schema() (dépliage Pydantic + additionalProperties: false sur objets).
 # 6.64.0.1: Emission opt-in max_tokens via min(maxOutputTokens, requested_max_output) et garde toolCallTruncated sur MAX_TOKENS.
-# 6.59.5.1: Création codec bidirectionnel ECHO <-> /chat/completions SSE (OpenAIStreamParser, tool_calls FIFO, reasoning_effort, UsageReport).
 
+import dataclasses
 from typing import Any, Optional
 
 import orjson
 
-from ..base import unwrap_response_schema
+from ..base import convert_declarations_to_openai_tools, unwrap_response_schema
 from ..specs import ModelSpec, UsageReport
 
 _REASONING_EFFORT_MAP: dict[str, str] = {
@@ -36,6 +38,24 @@ _FINISH_REASON_MAP: dict[str, str] = {
     "tool_calls": "STOP",
     "content_filter": "SAFETY",
 }
+
+
+def apply_openai_reasoning_meta(model_spec: ModelSpec, meta: Optional[dict[str, Any]]) -> ModelSpec:
+    """Applique reasoning_supported/unsupported_efforts au ModelSpec (retrait ou élagage de 'none')."""
+    if model_spec.thinking is None or not isinstance(meta, dict):
+        return model_spec
+    if meta.get("reasoning_supported") is False:
+        return dataclasses.replace(model_spec, thinking=None)
+    if "none" in (meta.get("unsupported_efforts") or ()) and "none" in model_spec.thinking.mapping:
+        new_map = {k: v for k, v in model_spec.thinking.mapping.items() if k != "none"}
+        if not new_map:
+            return dataclasses.replace(model_spec, thinking=None)
+        new_t = dataclasses.replace(model_spec.thinking, mapping=new_map)
+        if (new_t.default_level or "").strip().lower() == "none":
+            sup = new_t._supported_levels()
+            new_t = dataclasses.replace(new_t, default_level=new_t._clamp_to_supported("medium", sup) if sup else "")
+        return dataclasses.replace(model_spec, thinking=new_t)
+    return model_spec
 
 
 def resolve_openai_reasoning_effort(level: Optional[str], meta: Optional[dict[str, Any]]) -> Optional[str]:
@@ -100,28 +120,6 @@ def _try_parse_json_args(raw_args: Any) -> tuple[Optional[dict[str, Any]], bool]
 def _parse_json_args(raw_args: Any) -> dict[str, Any]:
     parsed, ok = _try_parse_json_args(raw_args)
     return parsed if ok and parsed is not None else {}
-
-
-def _convert_tools(raw_tools: Any) -> list[dict[str, Any]]:
-    converted: list[dict[str, Any]] = []
-    if not isinstance(raw_tools, list):
-        return converted
-    for entry in raw_tools:
-        if not isinstance(entry, dict):
-            continue
-        decls = entry.get("functionDeclarations")
-        if not isinstance(decls, list):
-            continue
-        for decl in decls:
-            if not isinstance(decl, dict) or not decl.get("name"):
-                continue
-            fn_obj: dict[str, Any] = {"name": str(decl["name"])}
-            if decl.get("description") is not None:
-                fn_obj["description"] = str(decl["description"])
-            if isinstance(decl.get("parameters"), dict):
-                fn_obj["parameters"] = decl["parameters"]
-            converted.append({"type": "function", "function": fn_obj})
-    return converted
 
 
 def _flush_turn_message(
@@ -312,7 +310,7 @@ def echo_payload_to_openai_body(
         "messages": messages,
     }
 
-    tools = _convert_tools(payload.get("tools"))
+    tools = convert_declarations_to_openai_tools(payload.get("tools"))
     if tools:
         body["tools"] = tools
 
@@ -329,7 +327,7 @@ def echo_payload_to_openai_body(
 
     sent_reasoning_effort: Optional[str] = None
     if model_spec.thinking is not None:
-        level = model_spec.thinking._choose_level(
+        level = model_spec.thinking.choose_effective_level(
             requested_level=requested_thinking,
             policy=thinking_policy,
             boost=turn_boost,

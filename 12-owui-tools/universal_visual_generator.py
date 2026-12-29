@@ -3,16 +3,16 @@
 """
 title: ECHO Visual Engine
 author: Wilfried BARNAVON
-version: 6.69.6.1
+version: 6.69.17.1
 description: Composant système interne : ECHO Visual Engine.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.17.1: Retrait de get_generation_config, passage explicite override_thinking=ECHO_THINKING_TOOL_SPECIALIST sur les 2 appels dispatch_tool_cascade (conservation responseMimeType JSON).
 # 6.69.6.1: Migration vers le protocole 3 clés EchoEvents (major/running/error).
 # 6.63.3.1: Prise en charge des instances dérivées multi-instances lors de la résolution du moteur visuel.
 # 6.57.1.1: Normalisation import orjson explicite (suppression alias std_json/json).
 # 6.52.5.1: Preflight unifie resolve_binding(MODEL_HEPHAESTUS) avec arret immediat model_not_configured sur EngineRoleUnavailableError.
-# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 
 import asyncio
 import io
@@ -65,7 +65,6 @@ from echo_constants import (
     IMAGE_GEN_VALID_RATIOS,
     MODEL_APOLLO,
     MODEL_HEPHAESTUS,
-    get_generation_config,
 )
 from echo_prompts import (
     SYS_VISUAL_GENERATE,
@@ -136,7 +135,6 @@ class Tools:
   ) -> Dict[str, Any]:
     """Exécute l'évaluation multimodale (MODEL_APOLLO) sur une image en mémoire vive et retourne le verdict structuré."""
     resolved_chat_id = chat_id or (metadata or {}).get("chat_id")
-    critic_conf = get_generation_config(MODEL_APOLLO, override_thinking=override_thinking)
     critic_payload = {
         "contents": [
             {
@@ -148,7 +146,6 @@ class Tools:
             }
         ],
         "systemInstruction": {"parts": [{"text": critic_sys}]},
-        "generationConfig": critic_conf,
     }
     verdict = "APPROVED"
     score = 8
@@ -276,7 +273,6 @@ class Tools:
             payload={
                 "contents": contents,
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
-                "generationConfig": get_generation_config(MODEL_APOLLO, override_thinking=ECHO_THINKING_TOOL_SPECIALIST),
             },
             user_id=user_id,
             metadata=__metadata__,
@@ -284,6 +280,7 @@ class Tools:
             timeout=self.valves.GENERATOR_TIMEOUT,
             chat_id=chat_id,
             include_thoughts=False,
+            override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
             lang=lang,
         )
         if not data:
@@ -354,7 +351,7 @@ class Tools:
                 payload={
                     "contents": [{"role": "user", "parts": [{"text": repair_prompt}]}],
                     "systemInstruction": {"parts": [{"text": SYS_VISUAL_REPAIR}]},
-                    "generationConfig": {**get_generation_config(MODEL_APOLLO, override_thinking=ECHO_THINKING_TOOL_SPECIALIST), "responseMimeType": "application/json"},
+                    "generationConfig": {"responseMimeType": "application/json"},
                 },
                 user_id=user_id,
                 metadata=__metadata__,
@@ -363,6 +360,7 @@ class Tools:
                 chat_id=chat_id,
                 include_thoughts=False,
                 response_schema=None,
+                override_thinking=ECHO_THINKING_TOOL_SPECIALIST,
                 lang=lang,
             )
             if payload_fixed_data:

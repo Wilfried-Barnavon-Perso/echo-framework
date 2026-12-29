@@ -1,7 +1,7 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-<!-- version: 6.68.22.1 -->
-<!-- Historique: 6.64.1.1: Helpers getInheritedModelId()/getFreeformSuggestions(), filtrage is_template et placeholders i18n par défaut/hérité. -->
+<!-- version: 6.69.15.1 -->
+<!-- Historique: 6.69.15.1: Isolation héritage adminSlot.params par modèle, préservation thinking:null, reset thinking_level au changement de modèle et libellé Auto explicite. | 6.64.1.1: Helpers getInheritedModelId()/getFreeformSuggestions(), filtrage is_template et placeholders i18n par défaut/hérité. -->
 <script lang="ts">
 	import { getContext } from 'svelte';
 	import type { Writable } from 'svelte/store';
@@ -197,12 +197,31 @@
 			);
 		}
 
+		const adminModelId = String(adminSlot?.model_id ?? '');
+		const userExplicitModelId = String(
+			userOverride?.model_id ?? userOverride?.tech_model_id ?? ''
+		).trim();
+		const hasDistinctUserModel =
+			Boolean(userExplicitModelId) && userExplicitModelId !== adminModelId;
+		const inheritedAdminParams: Record<string, any> = {};
+		if (inheritAdminParams && adminSlot?.params) {
+			for (const [k, v] of Object.entries(adminSlot.params)) {
+				if (
+					hasDistinctUserModel &&
+					(k === 'thinking_level' || k === 'context_window' || k === 'max_output_tokens')
+				) {
+					continue;
+				}
+				inheritedAdminParams[k] = v;
+			}
+		}
+
 		return {
 			mode: currentGovernanceMode,
 			engine_id: effectiveEngineId,
 			model_id: effectiveModelId,
 			params: {
-				...(inheritAdminParams ? adminSlot?.params ?? {} : {}),
+				...inheritedAdminParams,
 				...(userOverride?.params ?? userOverride?.options ?? {})
 			}
 		};
@@ -277,7 +296,7 @@
 			return {
 				...templateMeta,
 				...dynMeta,
-				thinking: dynMeta.thinking ?? templateMeta.thinking,
+				thinking: 'thinking' in dynMeta ? dynMeta.thinking : templateMeta.thinking,
 				max_input_tokens: dynMeta.max_input_tokens ?? templateMeta.max_input_tokens,
 				max_output_tokens: dynMeta.max_output_tokens ?? templateMeta.max_output_tokens,
 				modalities: dynMeta.modalities ?? templateMeta.modalities
@@ -406,10 +425,12 @@
 		);
 		const nextLevels = getThinkingLevels(nextMeta);
 		const nextParams: Record<string, any> = { ...(current.params ?? {}) };
+		const modelChanged = String(newModelId ?? '') !== String(current.model_id ?? '');
 		if (
-			nextParams.thinking_level !== undefined &&
-			nextParams.thinking_level !== '' &&
-			(nextLevels.length === 0 || !nextLevels.includes(String(nextParams.thinking_level)))
+			modelChanged ||
+			(nextParams.thinking_level !== undefined &&
+				nextParams.thinking_level !== '' &&
+				(nextLevels.length === 0 || !nextLevels.includes(String(nextParams.thinking_level))))
 		) {
 			delete nextParams.thinking_level;
 		}
@@ -756,9 +777,7 @@
 															handleParamChange(slot.key, 'thinking_level', e.currentTarget.value)}
 													>
 														<option value="">
-															{modelMeta?.thinking?.default_level
-																? `${$i18n.t('echo.pantheon.default_option')} (${formatThinkingLevel($i18n.t, String(modelMeta.thinking.default_level))})`
-																: $i18n.t('echo.pantheon.default_option')}
+															{`${$i18n.t('echo.pantheon.default_option')} (${formatThinkingLevel($i18n.t, String(modelMeta?.thinking?.default_level || 'auto'))})`}
 														</option>
 														{#each thinkingLevels as lvl (lvl)}
 															<option value={lvl}>{formatThinkingLevel($i18n.t, lvl)}</option>

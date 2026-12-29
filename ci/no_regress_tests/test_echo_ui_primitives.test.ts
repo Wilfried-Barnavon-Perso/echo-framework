@@ -103,18 +103,20 @@ describe('echoHostComponents DIP registry', () => {
 			Markdown: null,
 			Messages: null,
 			NativeDesktop: null,
-			AutomationModal: null
+			AutomationModal: null,
+			RichTextInput: null
 		});
 	};
 
 	afterEach(resetRegistry);
 
-	it('starts with null for all 4 slots', () => {
+	it('starts with null for all 5 slots', () => {
 		expect(getEchoHostComponents()).toEqual({
 			Markdown: null,
 			Messages: null,
 			NativeDesktop: null,
-			AutomationModal: null
+			AutomationModal: null,
+			RichTextInput: null
 		});
 	});
 
@@ -132,7 +134,8 @@ describe('echoHostComponents DIP registry', () => {
 			Markdown: fakeMarkdown,
 			Messages: null,
 			NativeDesktop: null,
-			AutomationModal: null
+			AutomationModal: null,
+			RichTextInput: null
 		});
 
 		registerEchoHostComponents({ Messages: fakeMessages });
@@ -144,7 +147,8 @@ describe('echoHostComponents DIP registry', () => {
 			Markdown: fakeMarkdown,
 			Messages: fakeMessages,
 			NativeDesktop: fakeDesktop,
-			AutomationModal: fakeModal
+			AutomationModal: fakeModal,
+			RichTextInput: null
 		});
 		expect(snapshots.length).toBeGreaterThanOrEqual(4);
 

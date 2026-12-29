@@ -1129,6 +1129,77 @@ class TestDelegateToNewChat(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("MODEL_ATHENA", form_data["messages"][0]["content"])
 
+    async def test_delegate_to_new_chat_dip_without_request_or_event_call(self) -> None:
+        import asyncio
+
+        tools = generalist_mod.Tools()
+        handler_calls: List[Any] = []
+        app, deps, emitted, _, inserted_chats = self._make_fake_deps(
+            handler_calls=handler_calls
+        )
+        fake_wm = mock.Mock()
+
+        # 1. Rejet no_browser_session hors __event_call__, sans abonné WM ni HostRuntime enregistré
+        fake_wm.has_user_subscribers.return_value = False
+        with (
+            mock.patch.object(generalist_mod, "get_window_manager", return_value=fake_wm),
+            mock.patch.object(generalist_mod.HostRuntime, "is_registered", return_value=False),
+            mock.patch.object(generalist_mod.HostRuntime, "get_app", return_value=None),
+        ):
+            res_no_browser = await tools.delegate_to_new_chat(
+                title="Sujet",
+                prompt="Prompt test",
+                __request__=None,
+                __user__={"id": "u1"},
+                __metadata__={"chat_id": "c-parent"},
+                __event_call__=None,
+            )
+        self.assertEqual(res_no_browser["status"]["error_code"], "no_browser_session")
+
+        # 2. Rejet missing_request_context avec session WM active mais HostRuntime.get_app() vide
+        fake_wm.has_user_subscribers.return_value = True
+        with (
+            mock.patch.object(generalist_mod, "get_window_manager", return_value=fake_wm),
+            mock.patch.object(generalist_mod.HostRuntime, "is_registered", return_value=False),
+            mock.patch.object(generalist_mod.HostRuntime, "get_app", return_value=None),
+        ):
+            res_no_app = await tools.delegate_to_new_chat(
+                title="Sujet",
+                prompt="Prompt test",
+                __request__=None,
+                __user__={"id": "u1"},
+                __metadata__={"chat_id": "c-parent"},
+                __event_call__=None,
+            )
+        self.assertEqual(res_no_app["status"]["error_code"], "missing_request_context")
+
+        # 3. Succès nominal DIP depuis Side-Chat (__request__=None, __event_call__=None)
+        fake_wm.has_user_subscribers.return_value = False
+        with (
+            mock.patch.object(generalist_mod, "get_window_manager", return_value=fake_wm),
+            mock.patch.object(generalist_mod.HostRuntime, "is_registered", return_value=True),
+            mock.patch.object(generalist_mod.HostRuntime, "get_app", return_value=app),
+            mock.patch.object(echo_chats, "_load_owui_launch_deps", return_value=deps),
+            mock.patch.object(
+                generalist_mod.EchoEvents, "confirm", new=mock.AsyncMock(return_value=True)
+            ),
+        ):
+            out = await tools.delegate_to_new_chat(
+                title="Side-Chat DIP",
+                prompt="Poursuivre dans une nouvelle conversation.",
+                __request__=None,
+                __user__={"id": "u1"},
+                __metadata__={"chat_id": "c-parent"},
+                __event_call__=None,
+            )
+
+        if echo_chats._ACTIVE_DELEGATED_TASKS:
+            await asyncio.gather(*list(echo_chats._ACTIVE_DELEGATED_TASKS))
+
+        self.assertEqual(out["status"]["status"], "success")
+        self.assertEqual(len(inserted_chats), 1)
+        self.assertEqual(len(handler_calls), 1)
+
     async def test_create_and_launch_delegated_chat_respects_ui_settings(self) -> None:
         import asyncio
 

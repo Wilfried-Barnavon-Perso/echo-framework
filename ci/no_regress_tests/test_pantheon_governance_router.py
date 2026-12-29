@@ -4,11 +4,13 @@
 """
 title: Tests anti-régression Gouvernance Panthéon Unifiée v2
 author: Wilfried BARNAVON
-version: 6.69.7.1
+version: 6.69.15.2
 description: Suite unitaire isolée couvrant forced vs per_user strict, _admin, scheduler partagé, double écriture usage_ledger, context_window, discover_models, migration v1->v2 et cascades.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 6.69.15.2: Tests Lot 2 (héritage filtré admin_slot.params, absence double boost / Auto dans format_model_status_display, strip generationConfig dispatch_tool_cascade).
+# 6.69.15.1: Ajout test_aistudio_http_400_granular_level_prune_and_v1_auto_heal (élagage niveau v2 et auto-heal v1).
 # 6.69.7.1: Migration mocks EchoGeminiClient vers EchoEngineRouter.
 
 from __future__ import annotations
@@ -1321,6 +1323,208 @@ class TestGeminiAiStudioFreeformCascade(unittest.IsolatedAsyncioTestCase):
                 discovered = await discover_aistudio_models(ais.spec, "u_deg", users_root=tmp)
             self.assertEqual(len(discovered), 1)
             self.assertIsNone(discovered[0]["thinking"])
+
+    async def test_aistudio_http_400_granular_level_prune_and_v1_auto_heal(self) -> None:
+        from engines._gemini_shared import (
+            THINKING_META_VERSION,
+            load_gemini_model_thinking_supported,
+            load_gemini_unsupported_thinking_levels,
+        )
+        from engines.gemini_aistudio import discovery as a_disc
+
+        class _BodySpyClient:
+            def __init__(self, responses: list[httpx.Response]) -> None:
+                self._responses = list(responses)
+                self.calls: list[dict] = []
+
+            async def post(self, url: str, content=None, headers=None, follow_redirects=False, timeout=None) -> httpx.Response:
+                self.calls.append({"url": url, "body": orjson.loads(content) if content else {}})
+                return self._responses.pop(0)
+
+            def build_request(self, method: str, url: str, headers=None, content=None, timeout=None) -> dict:
+                return {"method": method, "url": url, "headers": dict(headers or {}), "content": content}
+
+            async def send(self, req: dict) -> httpx.Response:
+                raw = req.get("content")
+                data = raw if isinstance(raw, (bytes, bytearray)) else b""
+                self.calls.append({"url": req["url"], "body": orjson.loads(data) if data else {}})
+                return self._responses.pop(0)
+
+        ais = GeminiAiStudioEngine()
+        a_disc.clear_discovery_cache()
+        self.addCleanup(a_disc.clear_discovery_cache)
+
+        err_xhigh = httpx.Response(400, content=orjson.dumps({
+            "error": {"code": 400, "message": "Thinking level xhigh is not supported for this model.", "status": "INVALID_ARGUMENT"},
+        }))
+        err_high = httpx.Response(400, content=orjson.dumps({
+            "error": {"code": 400, "message": "Thinking level high is not supported.", "status": "INVALID_ARGUMENT"},
+        }))
+        ok_1 = httpx.Response(200, content=orjson.dumps({"candidates": [{"content": {"parts": [{"text": "ok-1"}]}}]}))
+        ok_2 = httpx.Response(200, content=orjson.dumps({"candidates": [{"content": {"parts": [{"text": "ok-2"}]}}]}))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = EngineDbStore(ais.spec, users_root=tmp)
+            # 1. Entrée v1 legacy (sans thinking_meta_v) ignorée -> auto-heal
+            db.set_kv("u_prune", "model_meta:gemini-3.8-flash", orjson.dumps({"thinking_supported": False}).decode("utf-8"))
+            self.assertIsNone(load_gemini_model_thinking_supported(db, "u_prune", "gemini-3.8-flash"))
+
+            # 2. HTTP 400 rejetant xhigh -> élague xhigh, retry en high, conserve thinking_supported
+            with a_disc._DISCOVERY_LOCK:
+                a_disc._store_discovery_cache(
+                    ("u_prune", "k1"),
+                    a_disc.time.monotonic(),
+                    [{"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash", "roles": frozenset({"chat", "distill", "stt"}), "thinking_supported": True}],
+                )
+            spy_1 = _BodySpyClient([err_xhigh, ok_1])
+            with (
+                mock.patch("engines.gemini_aistudio.driver.resolve_aistudio_keys", return_value=["fake-key-prune"]),
+                mock.patch("engines.gemini_aistudio.driver._get_global_client", new=mock.AsyncMock(return_value=spy_1)),
+            ):
+                r1 = await ais.call(
+                    "gemini-3.8-flash",
+                    {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]},
+                    "u_prune", requested_thinking="xhigh", users_root=tmp,
+                )
+            self.assertEqual(r1["candidates"][0]["content"]["parts"][0]["text"], "ok-1")
+            self.assertEqual(spy_1.calls[0]["body"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "xhigh")
+            self.assertEqual(spy_1.calls[1]["body"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "high")
+            self.assertEqual(load_gemini_unsupported_thinking_levels(db, "u_prune", "gemini-3.8-flash"), frozenset({"xhigh"}))
+            self.assertIsNone(load_gemini_model_thinking_supported(db, "u_prune", "gemini-3.8-flash"))
+
+            probed = [{"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash", "roles": frozenset({"chat", "distill", "stt"}), "thinking_supported": True}]
+            with (
+                mock.patch("engines.gemini_aistudio.discovery.resolve_aistudio_keys", return_value=["fake-key-prune"]),
+                mock.patch("engines.gemini_aistudio.discovery.probe_aistudio_models", new=mock.AsyncMock(return_value=(True, "", probed))),
+            ):
+                discovered = await a_disc.discover_aistudio_models(ais.spec, "u_prune", users_root=tmp)
+            self.assertEqual(len(discovered), 1)
+            self.assertIsNotNone(discovered[0]["thinking"])
+            self.assertNotIn("xhigh", discovered[0]["thinking"]["supported_levels"])
+
+            # 3. Second rejet en cascade (step 0 -> step 1 -> step 2) -> persiste thinking_supported=False (v2)
+            spy_2 = _BodySpyClient([err_xhigh, err_high, ok_2])
+            with (
+                mock.patch("engines.gemini_aistudio.driver.resolve_aistudio_keys", return_value=["fake-key-prune"]),
+                mock.patch("engines.gemini_aistudio.driver._get_global_client", new=mock.AsyncMock(return_value=spy_2)),
+            ):
+                r2 = await ais.call(
+                    "gemini-3.8-flash-2",
+                    {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]},
+                    "u_prune", requested_thinking="xhigh", users_root=tmp,
+                )
+            self.assertEqual(r2["candidates"][0]["content"]["parts"][0]["text"], "ok-2")
+            self.assertEqual(spy_2.calls[0]["body"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "xhigh")
+            self.assertEqual(spy_2.calls[1]["body"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "high")
+            self.assertNotIn("thinkingConfig", spy_2.calls[2]["body"]["generationConfig"])
+            self.assertIs(load_gemini_model_thinking_supported(db, "u_prune", "gemini-3.8-flash-2"), False)
+            raw_meta = orjson.loads(db.get_kv("u_prune", "model_meta:gemini-3.8-flash-2"))
+            self.assertEqual(raw_meta.get("thinking_meta_v"), THINKING_META_VERSION)
+
+    async def test_lot2_inherited_admin_params_no_double_boost_and_cascade_strip(self) -> None:
+        from engines._gemini_shared import build_gemini_generation_config
+        from engines.helpers import format_model_status_display
+
+        router = EchoEngineRouter()
+        admin_cfg = _base_v2_config(
+            governance_mode="per_user",
+            MODEL_APOLLO={
+                "mode": "per_user",
+                "engine_id": "gemini-aistudio",
+                "model_id": "gemini-4-carbon",
+                "params": {
+                    "thinking_level": "low",
+                    "context_window": 65536,
+                    "max_output_tokens": 4096,
+                    "service_tier": "PRIORITY",
+                },
+            },
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1a. Utilisateur per_user avec model_id différent -> scope="model" retirés, service_tier conservé
+            user_diff = {
+                "MODEL_APOLLO": {
+                    "engine_id": "gemini-aistudio",
+                    "model_id": "gemini-helium",
+                    "options": {},
+                }
+            }
+            _, spec_diff, opts_diff = router.resolve_binding(
+                "u_inh", "MODEL_APOLLO", bindings_override=user_diff, admin_config_override=admin_cfg, users_root=tmp
+            )
+            self.assertNotIn("thinking_level", opts_diff)
+            self.assertNotIn("context_window", opts_diff)
+            self.assertNotIn("max_output_tokens", opts_diff)
+            self.assertEqual(opts_diff.get("service_tier"), "PRIORITY")
+            self.assertEqual(spec_diff.thinking.default_level, "high")
+
+            # 1b. Même model_id -> héritage complet préservé
+            user_same = {
+                "MODEL_APOLLO": {
+                    "engine_id": "gemini-aistudio",
+                    "model_id": "gemini-4-carbon",
+                    "options": {},
+                }
+            }
+            _, spec_same, opts_same = router.resolve_binding(
+                "u_inh", "MODEL_APOLLO", bindings_override=user_same, admin_config_override=admin_cfg, users_root=tmp
+            )
+            self.assertEqual(opts_same.get("thinking_level"), "low")
+            self.assertEqual(opts_same.get("context_window"), 65536)
+            self.assertEqual(opts_same.get("max_output_tokens"), 4096)
+            self.assertEqual(opts_same.get("service_tier"), "PRIORITY")
+            self.assertEqual(spec_same.thinking.default_level, "low")
+
+            # 2. Absence de double boost (payload thinkingConfig ignoré) + Auto -> "auto" au repos / "high" sous boost
+            free_bindings = {
+                "MODEL_APOLLO": {
+                    "engine_id": "gemini-aistudio",
+                    "model_id": "gemini-custom-auto",
+                    "options": {},
+                }
+            }
+            disp_rest = format_model_status_display(
+                router, "u_inh", "MODEL_APOLLO", bindings_override=free_bindings, admin_config_override=admin_cfg
+            )
+            disp_boost = format_model_status_display(
+                router, "u_inh", "MODEL_APOLLO", bindings_override=free_bindings, admin_config_override=admin_cfg,
+                thinking_policy="AUTO", boost=True,
+            )
+            self.assertIn(" - auto - ", disp_rest)
+            self.assertIn(" - high - ", disp_boost)
+
+            carbon_spec = get_engine_spec("gemini-aistudio").models["gemini-4-carbon"]
+            cfg_no_double = build_gemini_generation_config(
+                carbon_spec,
+                thinking_policy="BOOST",
+                extra_overrides={"thinkingConfig": {"thinkingLevel": "low"}},
+            )
+            self.assertEqual(cfg_no_double["thinkingConfig"]["thinkingLevel"], "high")
+
+        # 3. dispatch_tool_cascade strip generationConfig du payload transmis tout en gardant override_thinking
+        captured: list[dict] = []
+
+        async def _spy_call(_self, _uid, model_key, payload, **kw):
+            captured.append({"model_key": model_key, "payload": payload, **kw})
+            return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+
+        with (
+            mock.patch("echo_core.clamp_model", return_value="MODEL_APOLLO"),
+            mock.patch.object(EchoEngineRouter, "call", new=_spy_call),
+        ):
+            await dispatch_tool_cascade(
+                target_model_key="MODEL_APOLLO",
+                payload={
+                    "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+                    "generationConfig": {"thinkingConfig": {"thinkingLevel": "low"}, "maxOutputTokens": 1024},
+                },
+                user_id="u_inh",
+                override_thinking="medium",
+            )
+        self.assertEqual(len(captured), 1)
+        self.assertNotIn("generationConfig", captured[0]["payload"])
+        self.assertEqual(captured[0]["requested_thinking"], "medium")
+        self.assertEqual(captured[0]["gen_config_override"], {"maxOutputTokens": 1024})
 
 
 if __name__ == "__main__":
