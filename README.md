@@ -98,12 +98,10 @@ ECHO supports **6 multi-instance engines** configured from the UI and routed dyn
 
 ## 🖼️ Visual Showcase
 
+https://github.com/user-attachments/assets/c2cfb492-94fe-4e92-9a9f-b7465123b0f5
+
 <div align="center">
-  <a href="_assets/videos/echo_demo_square_1080x1080.mp4">
-    <img src="_assets/videos/echo_demo_teaser_15s_square.gif" alt="ECHO Framework — 67s Demo (click to watch with audio)" width="460">
-  </a>
-  <br>
-  <sub><b>▶ <a href="_assets/videos/echo_demo_square_1080x1080.mp4">Watch full EN demo with audio (67s, 8.3 MB)</a></b> • <a href="_assets/videos/echo_demo_square_1080x1080_fr.mp4">Version FR (75s, 9.2 MB)</a></sub>
+  <sub><b>🎬 Full EN demo (67s, 1080×1080)</b> • <a href="README.fr.md#%EF%B8%8F-aperçu-visuel">Version FR (75s)</a> • <a href="https://github.com/Wilfried-Barnavon-Perso/echo-framework/releases/download/v6.69.13/echo_demo_square_1080x1080.mp4">Download MP4</a></sub>
 </div>
 
 <br>
