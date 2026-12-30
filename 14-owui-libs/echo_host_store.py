@@ -4,16 +4,16 @@
 """
 title: ECHO Host Store & Runtime Bridge
 author: Wilfried BARNAVON
-version: 6.68.28.1
+version: 7.0.0.1
 description: Façade SQLite WAL souveraine (Apache 2.0) sur webui.db et registre DIP des callbacks runtime hôtes.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Lot V7-01 — DDL souverain webui.db (ensure_webui_db_schema 29 tables, PRAGMAs WAL harmonisés + UDF like Unicode, migrations ALTER TABLE + backfill timer_at, 4 index ix_file_*, sans destruction des tables V6 héritées).
 # 6.68.28.1: Durcissement _row_to_user (cas limites Pydantic v2) et support des expressions exactes entre guillemets "..." dans HostChats (search + snippets).
 # 6.68.21.2: Tolérance aux valeurs vides/nulles/non-positives de automations.max_count et automations.min_interval dans create_automation/update_automation (_parse_positive_int).
 # 6.68.21.1: Enrichissement souverain (Config, Users/Auths, AccessGrants, Tools/Functions/Models, PK chat_message, Chats ACL/atomique, DDL, Runtime).
 # 6.68.20.2: Correction @staticmethod sur HostTags._ensure_tags_exist_conn et HostTags._delete_orphan_tags_for_user_conn (+ closing immédiat dans open_webui_db).
-# 6.68.20.1: Création de la façade SQLite WAL souveraine Apache 2.0 sur webui.db et du registre DIP HostRuntime (découplage 0 import open_webui dans 10..15).
 
 from __future__ import annotations
 
@@ -142,33 +142,207 @@ def resolve_webui_db_path() -> str:
     return _DEFAULT_WEBUI_DB_PATH
 
 
+_DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 30000
+_DEFAULT_SQLITE_SYNCHRONOUS = "NORMAL"
+_DEFAULT_SQLITE_TEMP_STORE = "MEMORY"
+_DEFAULT_SQLITE_CACHE_SIZE = -65536
+_DEFAULT_SQLITE_MMAP_SIZE = 268435456
+_DEFAULT_SQLITE_JOURNAL_SIZE_LIMIT = 67108864
+_VALID_SQLITE_SYNCHRONOUS = frozenset({"OFF", "NORMAL", "FULL", "EXTRA", "0", "1", "2", "3"})
+_VALID_SQLITE_TEMP_STORE = frozenset({"DEFAULT", "FILE", "MEMORY", "0", "1", "2"})
+
+
+def _resolve_sqlite_wal_enabled() -> bool:
+    """Indique si le mode journal WAL est activé via DATABASE_ENABLE_SQLITE_WAL."""
+    raw = os.environ.get("DATABASE_ENABLE_SQLITE_WAL")
+    if raw is None:
+        return True
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _resolve_sqlite_pragma_int(
+    env_name: str,
+    default: int,
+    *,
+    min_value: Optional[int] = None,
+) -> Optional[int]:
+    """Résout un PRAGMA entier (absent -> défaut, vide -> None, invalide -> défaut)."""
+    raw = os.environ.get(env_name)
+    if raw is None:
+        return default
+    stripped = raw.strip()
+    if stripped == "":
+        return None
+    try:
+        value = int(stripped)
+    except ValueError:
+        return default
+    if min_value is not None and value < min_value:
+        return default
+    return value
+
+
+def _resolve_sqlite_pragma_enum(
+    env_name: str,
+    default: str,
+    allowed: frozenset[str],
+) -> Optional[str]:
+    """Résout un PRAGMA énuméré par liste blanche (absent -> défaut, vide -> None, invalide -> défaut)."""
+    raw = os.environ.get(env_name)
+    if raw is None:
+        return default
+    stripped = raw.strip()
+    if stripped == "":
+        return None
+    candidate = stripped.upper()
+    if candidate in allowed:
+        return candidate
+    return default
+
+
+def _register_sqlite_unicode_like(conn: sqlite3.Connection) -> None:
+    """Enregistre une UDF SQLite LIKE insensible à la casse Unicode avec garde anti-ReDoS."""
+    compiled_patterns: dict[tuple[str, Optional[str]], Optional[re.Pattern[str]]] = {}
+
+    def _compile_like(pattern_lower: str, escape_char: Optional[str]) -> Optional[re.Pattern[str]]:
+        # Découpage autour de '%' pour utiliser des groupes atomiques non-backtrackants.
+        segments: list[list[str]] = [[]]
+        i = 0
+        length = len(pattern_lower)
+        while i < length:
+            ch = pattern_lower[i]
+            if escape_char is not None and ch == escape_char:
+                i += 1
+                if i >= length:
+                    return None
+                segments[-1].append(re.escape(pattern_lower[i]))
+            elif ch == "%":
+                if segments[-1] or len(segments) == 1:
+                    segments.append([])
+            elif ch == "_":
+                segments[-1].append(".")
+            else:
+                segments[-1].append(re.escape(ch))
+            i += 1
+
+        if len(segments) == 1:
+            regex_str = "".join(segments[0])
+        else:
+            head = "".join(segments[0])
+            tail = "".join(segments[-1])
+            parts = [head]
+            for seg in segments[1:-1]:
+                if seg:
+                    parts.append(f"(?>.*?{''.join(seg)})")
+            parts.append(f".*{tail}" if tail else ".*")
+            regex_str = "".join(parts)
+        return re.compile(regex_str, re.DOTALL)
+
+    def _unicode_like(
+        pattern: Optional[str],
+        value: Optional[str],
+        escape: Optional[str] = None,
+    ) -> Optional[bool]:
+        if pattern is None or value is None:
+            return None
+        escape_lower: Optional[str] = None
+        if escape is not None:
+            esc = str(escape).lower()
+            if len(esc) != 1:
+                raise sqlite3.OperationalError("ESCAPE expression must be a single character")
+            escape_lower = esc
+        key = (str(pattern).lower(), escape_lower)
+        if key not in compiled_patterns:
+            if len(compiled_patterns) >= 512:
+                compiled_patterns.clear()
+            compiled_patterns[key] = _compile_like(key[0], key[1])
+        compiled = compiled_patterns[key]
+        if compiled is None:
+            return False
+        return compiled.fullmatch(str(value).lower()) is not None
+
+    conn.create_function("like", 2, _unicode_like, deterministic=True)
+    conn.create_function("like", 3, _unicode_like, deterministic=True)
+
+
 @contextmanager
 def open_webui_db(
     *,
     readonly: bool = False,
-    timeout: float = 5.0,
+    timeout: Optional[float] = None,
     db_path: Optional[str] = None,
 ) -> Iterator[sqlite3.Connection]:
     """Ouvre webui.db en SQLite WAL (lecture/écriture) ou URI read-only strict."""
     target_path = db_path or resolve_webui_db_path()
+    busy_timeout_ms = _resolve_sqlite_pragma_int(
+        "DATABASE_SQLITE_PRAGMA_BUSY_TIMEOUT",
+        _DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
+        min_value=0,
+    )
+    effective_timeout = (
+        float(timeout)
+        if timeout is not None
+        else max(5.0, float(busy_timeout_ms or 0) / 1000.0)
+    )
     if readonly:
         if not os.path.isfile(target_path):
             raise FileNotFoundError(target_path)
         uri = f"file:{Path(target_path).resolve().as_posix()}?mode=ro"
-        conn = sqlite3.connect(uri, uri=True, timeout=timeout)
+        conn = sqlite3.connect(uri, uri=True, timeout=effective_timeout)
         with closing(conn):
             conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA busy_timeout = 5000")
+            _register_sqlite_unicode_like(conn)
+            if busy_timeout_ms is not None:
+                conn.execute(f"PRAGMA busy_timeout = {busy_timeout_ms}")
             yield conn
     else:
         os.makedirs(os.path.dirname(os.path.abspath(target_path)), exist_ok=True)
-        conn = sqlite3.connect(target_path, timeout=timeout)
+        conn = sqlite3.connect(target_path, timeout=effective_timeout)
         with closing(conn):
             conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA busy_timeout = 5000")
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.execute("PRAGMA synchronous = NORMAL")
+            _register_sqlite_unicode_like(conn)
+            if busy_timeout_ms is not None:
+                conn.execute(f"PRAGMA busy_timeout = {busy_timeout_ms}")
+            conn.execute(
+                "PRAGMA journal_mode = WAL"
+                if _resolve_sqlite_wal_enabled()
+                else "PRAGMA journal_mode = DELETE"
+            )
+            synchronous = _resolve_sqlite_pragma_enum(
+                "DATABASE_SQLITE_PRAGMA_SYNCHRONOUS",
+                _DEFAULT_SQLITE_SYNCHRONOUS,
+                _VALID_SQLITE_SYNCHRONOUS,
+            )
+            if synchronous is not None:
+                conn.execute(f"PRAGMA synchronous = {synchronous}")
             conn.execute("PRAGMA foreign_keys = ON")
+            temp_store = _resolve_sqlite_pragma_enum(
+                "DATABASE_SQLITE_PRAGMA_TEMP_STORE",
+                _DEFAULT_SQLITE_TEMP_STORE,
+                _VALID_SQLITE_TEMP_STORE,
+            )
+            if temp_store is not None:
+                conn.execute(f"PRAGMA temp_store = {temp_store}")
+            cache_size = _resolve_sqlite_pragma_int(
+                "DATABASE_SQLITE_PRAGMA_CACHE_SIZE",
+                _DEFAULT_SQLITE_CACHE_SIZE,
+            )
+            if cache_size is not None:
+                conn.execute(f"PRAGMA cache_size = {cache_size}")
+            mmap_size = _resolve_sqlite_pragma_int(
+                "DATABASE_SQLITE_PRAGMA_MMAP_SIZE",
+                _DEFAULT_SQLITE_MMAP_SIZE,
+                min_value=0,
+            )
+            if mmap_size is not None:
+                conn.execute(f"PRAGMA mmap_size = {mmap_size}")
+            journal_size_limit = _resolve_sqlite_pragma_int(
+                "DATABASE_SQLITE_PRAGMA_JOURNAL_SIZE_LIMIT",
+                _DEFAULT_SQLITE_JOURNAL_SIZE_LIMIT,
+                min_value=0,
+            )
+            if journal_size_limit is not None:
+                conn.execute(f"PRAGMA journal_size_limit = {journal_size_limit}")
             yield conn
 
 
@@ -4527,10 +4701,931 @@ class HostChats:
 # Maintenance DDL SQLite
 # =============================================================================
 
+_WEBUI_FILE_INDEX_DDLS: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS ix_file_created_at_id ON file (created_at DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_file_user_id_created_at_id ON file (user_id, created_at DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_file_updated_at_id ON file (updated_at DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_file_user_id_updated_at_id ON file (user_id, updated_at DESC, id DESC)",
+)
+
+# Ordre strict respectant les clés étrangères (chat et file avant chat_message, chat_file, shared_chat).
+# Les colonnes d'altération excluent UNIQUE / PRIMARY KEY et portent un DEFAULT sur chaque NOT NULL.
+_WEBUI_TABLE_SPECS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "config",
+        """CREATE TABLE IF NOT EXISTS config (
+            key TEXT PRIMARY KEY NOT NULL,
+            value TEXT NOT NULL,
+            updated_at INTEGER
+        )""",
+        (
+            ("value", "TEXT NOT NULL DEFAULT '{}'"),
+            ("updated_at", "INTEGER"),
+        ),
+    ),
+    (
+        "user",
+        """CREATE TABLE IF NOT EXISTS "user" (
+            id TEXT PRIMARY KEY NOT NULL,
+            email TEXT UNIQUE,
+            username TEXT,
+            role TEXT DEFAULT 'pending',
+            name TEXT NOT NULL DEFAULT '',
+            profile_image_url TEXT,
+            profile_banner_image_url TEXT,
+            bio TEXT,
+            gender TEXT,
+            date_of_birth TEXT,
+            timezone TEXT,
+            presence_state TEXT,
+            status_emoji TEXT,
+            status_message TEXT,
+            status_expires_at INTEGER,
+            info TEXT,
+            variables TEXT,
+            settings TEXT,
+            oauth TEXT,
+            scim TEXT,
+            last_active_at INTEGER,
+            updated_at INTEGER,
+            created_at INTEGER
+        )""",
+        (
+            ("email", "TEXT"),
+            ("username", "TEXT"),
+            ("role", "TEXT DEFAULT 'pending'"),
+            ("name", "TEXT NOT NULL DEFAULT ''"),
+            ("profile_image_url", "TEXT"),
+            ("profile_banner_image_url", "TEXT"),
+            ("bio", "TEXT"),
+            ("gender", "TEXT"),
+            ("date_of_birth", "TEXT"),
+            ("timezone", "TEXT"),
+            ("presence_state", "TEXT"),
+            ("status_emoji", "TEXT"),
+            ("status_message", "TEXT"),
+            ("status_expires_at", "INTEGER"),
+            ("info", "TEXT"),
+            ("variables", "TEXT"),
+            ("settings", "TEXT"),
+            ("oauth", "TEXT"),
+            ("scim", "TEXT"),
+            ("last_active_at", "INTEGER"),
+            ("updated_at", "INTEGER"),
+            ("created_at", "INTEGER"),
+        ),
+    ),
+    (
+        "auth",
+        """CREATE TABLE IF NOT EXISTS auth (
+            id TEXT PRIMARY KEY NOT NULL,
+            email TEXT,
+            password TEXT,
+            active INTEGER DEFAULT 1,
+            mfa TEXT,
+            session_stamp TEXT
+        )""",
+        (
+            ("email", "TEXT"),
+            ("password", "TEXT"),
+            ("active", "INTEGER DEFAULT 1"),
+            ("mfa", "TEXT"),
+            ("session_stamp", "TEXT"),
+        ),
+    ),
+    (
+        "auth_session",
+        """CREATE TABLE IF NOT EXISTS auth_session (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT,
+            refresh_token_id TEXT,
+            data TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL
+        )""",
+        (
+            ("user_id", "TEXT"),
+            ("refresh_token_id", "TEXT"),
+            ("data", "TEXT NOT NULL DEFAULT '{}'"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("expires_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "oauth_session",
+        """CREATE TABLE IF NOT EXISTS oauth_session (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            token TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )""",
+        (
+            ("user_id", "TEXT NOT NULL DEFAULT ''"),
+            ("provider", "TEXT NOT NULL DEFAULT ''"),
+            ("token", "TEXT NOT NULL DEFAULT '{}'"),
+            ("expires_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "api_key",
+        """CREATE TABLE IF NOT EXISTS api_key (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT NOT NULL,
+            key TEXT NOT NULL UNIQUE,
+            data TEXT,
+            expires_at INTEGER,
+            last_used_at INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )""",
+        (
+            ("user_id", "TEXT NOT NULL DEFAULT ''"),
+            ("key", "TEXT NOT NULL DEFAULT ''"),
+            ("data", "TEXT"),
+            ("expires_at", "INTEGER"),
+            ("last_used_at", "INTEGER"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "access_grant",
+        """CREATE TABLE IF NOT EXISTS access_grant (
+            id TEXT PRIMARY KEY NOT NULL,
+            resource_type TEXT NOT NULL,
+            resource_id TEXT NOT NULL,
+            principal_type TEXT NOT NULL,
+            principal_id TEXT NOT NULL,
+            permission TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            CONSTRAINT uq_access_grant_grant UNIQUE(resource_type, resource_id, principal_type, principal_id, permission)
+        )""",
+        (
+            ("resource_type", "TEXT NOT NULL DEFAULT ''"),
+            ("resource_id", "TEXT NOT NULL DEFAULT ''"),
+            ("principal_type", "TEXT NOT NULL DEFAULT ''"),
+            ("principal_id", "TEXT NOT NULL DEFAULT ''"),
+            ("permission", "TEXT NOT NULL DEFAULT ''"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "chat",
+        """CREATE TABLE IF NOT EXISTS chat (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT,
+            title TEXT,
+            chat TEXT,
+            created_at INTEGER,
+            updated_at INTEGER,
+            share_id TEXT UNIQUE,
+            archived INTEGER DEFAULT 0,
+            pinned INTEGER DEFAULT 0,
+            meta TEXT DEFAULT '{}',
+            variables TEXT,
+            folder_id TEXT,
+            tasks TEXT,
+            summary TEXT,
+            current_message_id TEXT,
+            last_read_at INTEGER,
+            timer_at INTEGER
+        )""",
+        (
+            ("user_id", "TEXT"),
+            ("title", "TEXT"),
+            ("chat", "TEXT"),
+            ("created_at", "INTEGER"),
+            ("updated_at", "INTEGER"),
+            ("share_id", "TEXT"),
+            ("archived", "INTEGER DEFAULT 0"),
+            ("pinned", "INTEGER DEFAULT 0"),
+            ("meta", "TEXT DEFAULT '{}'"),
+            ("variables", "TEXT"),
+            ("folder_id", "TEXT"),
+            ("tasks", "TEXT"),
+            ("summary", "TEXT"),
+            ("current_message_id", "TEXT"),
+            ("last_read_at", "INTEGER"),
+            ("timer_at", "INTEGER"),
+        ),
+    ),
+    (
+        "file",
+        """CREATE TABLE IF NOT EXISTS file (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT,
+            hash TEXT,
+            filename TEXT,
+            path TEXT,
+            data TEXT,
+            meta TEXT,
+            created_at INTEGER,
+            updated_at INTEGER
+        )""",
+        (
+            ("user_id", "TEXT"),
+            ("hash", "TEXT"),
+            ("filename", "TEXT"),
+            ("path", "TEXT"),
+            ("data", "TEXT"),
+            ("meta", "TEXT"),
+            ("created_at", "INTEGER"),
+            ("updated_at", "INTEGER"),
+        ),
+    ),
+    (
+        "chat_message",
+        """CREATE TABLE IF NOT EXISTS chat_message (
+            id TEXT PRIMARY KEY NOT NULL,
+            chat_id TEXT NOT NULL REFERENCES chat(id) ON DELETE CASCADE,
+            user_id TEXT,
+            role TEXT NOT NULL,
+            parent_id TEXT,
+            content TEXT,
+            output TEXT,
+            model_id TEXT,
+            files TEXT,
+            sources TEXT,
+            embeds TEXT,
+            meta TEXT,
+            done INTEGER,
+            status_history TEXT,
+            error TEXT,
+            usage TEXT,
+            context_summary TEXT,
+            data TEXT,
+            created_at INTEGER,
+            updated_at INTEGER
+        )""",
+        (
+            ("chat_id", "TEXT NOT NULL DEFAULT ''"),
+            ("user_id", "TEXT"),
+            ("role", "TEXT NOT NULL DEFAULT ''"),
+            ("parent_id", "TEXT"),
+            ("content", "TEXT"),
+            ("output", "TEXT"),
+            ("model_id", "TEXT"),
+            ("files", "TEXT"),
+            ("sources", "TEXT"),
+            ("embeds", "TEXT"),
+            ("meta", "TEXT"),
+            ("done", "INTEGER"),
+            ("status_history", "TEXT"),
+            ("error", "TEXT"),
+            ("usage", "TEXT"),
+            ("context_summary", "TEXT"),
+            ("data", "TEXT"),
+            ("created_at", "INTEGER"),
+            ("updated_at", "INTEGER"),
+        ),
+    ),
+    (
+        "chat_file",
+        """CREATE TABLE IF NOT EXISTS chat_file (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT NOT NULL,
+            chat_id TEXT NOT NULL REFERENCES chat(id) ON DELETE CASCADE,
+            message_id TEXT,
+            file_id TEXT NOT NULL REFERENCES file(id) ON DELETE CASCADE,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            CONSTRAINT uq_chat_file_chat_file UNIQUE(chat_id, file_id)
+        )""",
+        (
+            ("user_id", "TEXT NOT NULL DEFAULT ''"),
+            ("chat_id", "TEXT NOT NULL DEFAULT ''"),
+            ("message_id", "TEXT"),
+            ("file_id", "TEXT NOT NULL DEFAULT ''"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "chat_view_state",
+        """CREATE TABLE IF NOT EXISTS chat_view_state (
+            user_id TEXT NOT NULL,
+            chat_id TEXT NOT NULL,
+            state TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (user_id, chat_id)
+        )""",
+        (
+            ("state", "TEXT NOT NULL DEFAULT '{}'"),
+            ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "shared_chat",
+        """CREATE TABLE IF NOT EXISTS shared_chat (
+            id TEXT PRIMARY KEY NOT NULL,
+            chat_id TEXT NOT NULL REFERENCES chat(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL,
+            title TEXT,
+            chat TEXT,
+            created_at INTEGER,
+            updated_at INTEGER
+        )""",
+        (
+            ("chat_id", "TEXT NOT NULL DEFAULT ''"),
+            ("user_id", "TEXT NOT NULL DEFAULT ''"),
+            ("title", "TEXT"),
+            ("chat", "TEXT"),
+            ("created_at", "INTEGER"),
+            ("updated_at", "INTEGER"),
+        ),
+    ),
+    (
+        "folder",
+        """CREATE TABLE IF NOT EXISTS folder (
+            id TEXT PRIMARY KEY NOT NULL,
+            parent_id TEXT,
+            user_id TEXT,
+            name TEXT,
+            items TEXT,
+            meta TEXT,
+            data TEXT,
+            is_expanded INTEGER DEFAULT 0,
+            created_at INTEGER,
+            updated_at INTEGER
+        )""",
+        (
+            ("parent_id", "TEXT"),
+            ("user_id", "TEXT"),
+            ("name", "TEXT"),
+            ("items", "TEXT"),
+            ("meta", "TEXT"),
+            ("data", "TEXT"),
+            ("is_expanded", "INTEGER DEFAULT 0"),
+            ("created_at", "INTEGER"),
+            ("updated_at", "INTEGER"),
+        ),
+    ),
+    (
+        "tag",
+        """CREATE TABLE IF NOT EXISTS tag (
+            id TEXT NOT NULL,
+            name TEXT,
+            user_id TEXT NOT NULL,
+            meta TEXT,
+            PRIMARY KEY (id, user_id)
+        )""",
+        (
+            ("name", "TEXT"),
+            ("meta", "TEXT"),
+        ),
+    ),
+    (
+        "model",
+        """CREATE TABLE IF NOT EXISTS model (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT,
+            base_model_id TEXT,
+            name TEXT,
+            params TEXT,
+            meta TEXT,
+            version_id TEXT,
+            is_active INTEGER DEFAULT 1,
+            updated_at INTEGER,
+            created_at INTEGER
+        )""",
+        (
+            ("user_id", "TEXT"),
+            ("base_model_id", "TEXT"),
+            ("name", "TEXT"),
+            ("params", "TEXT"),
+            ("meta", "TEXT"),
+            ("version_id", "TEXT"),
+            ("is_active", "INTEGER DEFAULT 1"),
+            ("updated_at", "INTEGER"),
+            ("created_at", "INTEGER"),
+        ),
+    ),
+    (
+        "model_history",
+        """CREATE TABLE IF NOT EXISTS model_history (
+            id TEXT PRIMARY KEY NOT NULL,
+            model_id TEXT NOT NULL,
+            parent_id TEXT,
+            snapshot TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            commit_message TEXT,
+            created_at INTEGER NOT NULL
+        )""",
+        (
+            ("model_id", "TEXT NOT NULL DEFAULT ''"),
+            ("parent_id", "TEXT"),
+            ("snapshot", "TEXT NOT NULL DEFAULT '{}'"),
+            ("user_id", "TEXT NOT NULL DEFAULT ''"),
+            ("commit_message", "TEXT"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "function",
+        """CREATE TABLE IF NOT EXISTS function (
+            id TEXT PRIMARY KEY NOT NULL,
+            version_id TEXT,
+            user_id TEXT,
+            name TEXT NOT NULL,
+            type TEXT NOT NULL,
+            content TEXT,
+            meta TEXT,
+            valves TEXT,
+            is_active INTEGER DEFAULT 0,
+            is_global INTEGER,
+            updated_at INTEGER,
+            created_at INTEGER
+        )""",
+        (
+            ("version_id", "TEXT"),
+            ("user_id", "TEXT"),
+            ("name", "TEXT NOT NULL DEFAULT ''"),
+            ("type", "TEXT NOT NULL DEFAULT ''"),
+            ("content", "TEXT"),
+            ("meta", "TEXT"),
+            ("valves", "TEXT"),
+            ("is_active", "INTEGER DEFAULT 0"),
+            ("is_global", "INTEGER"),
+            ("updated_at", "INTEGER"),
+            ("created_at", "INTEGER"),
+        ),
+    ),
+    (
+        "function_history",
+        """CREATE TABLE IF NOT EXISTS function_history (
+            id TEXT PRIMARY KEY NOT NULL,
+            function_id TEXT NOT NULL,
+            parent_id TEXT,
+            snapshot TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            commit_message TEXT,
+            created_at INTEGER NOT NULL
+        )""",
+        (
+            ("function_id", "TEXT NOT NULL DEFAULT ''"),
+            ("parent_id", "TEXT"),
+            ("snapshot", "TEXT NOT NULL DEFAULT '{}'"),
+            ("user_id", "TEXT NOT NULL DEFAULT ''"),
+            ("commit_message", "TEXT"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "tool",
+        """CREATE TABLE IF NOT EXISTS tool (
+            id TEXT PRIMARY KEY NOT NULL,
+            version_id TEXT,
+            user_id TEXT,
+            name TEXT,
+            content TEXT,
+            specs TEXT,
+            meta TEXT,
+            valves TEXT,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            updated_at INTEGER NOT NULL,
+            created_at INTEGER
+        )""",
+        (
+            ("version_id", "TEXT"),
+            ("user_id", "TEXT"),
+            ("name", "TEXT"),
+            ("content", "TEXT"),
+            ("specs", "TEXT"),
+            ("meta", "TEXT"),
+            ("valves", "TEXT"),
+            ("is_active", "INTEGER NOT NULL DEFAULT 1"),
+            ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("created_at", "INTEGER"),
+        ),
+    ),
+    (
+        "tool_history",
+        """CREATE TABLE IF NOT EXISTS tool_history (
+            id TEXT PRIMARY KEY NOT NULL,
+            tool_id TEXT NOT NULL,
+            parent_id TEXT,
+            snapshot TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            commit_message TEXT,
+            created_at INTEGER NOT NULL
+        )""",
+        (
+            ("tool_id", "TEXT NOT NULL DEFAULT ''"),
+            ("parent_id", "TEXT"),
+            ("snapshot", "TEXT NOT NULL DEFAULT '{}'"),
+            ("user_id", "TEXT NOT NULL DEFAULT ''"),
+            ("commit_message", "TEXT"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "prompt",
+        """CREATE TABLE IF NOT EXISTS prompt (
+            id TEXT PRIMARY KEY NOT NULL,
+            command TEXT UNIQUE,
+            user_id TEXT,
+            name TEXT,
+            content TEXT,
+            data TEXT,
+            meta TEXT,
+            tags TEXT,
+            is_active INTEGER DEFAULT 1,
+            version_id TEXT,
+            created_at INTEGER,
+            updated_at INTEGER
+        )""",
+        (
+            ("command", "TEXT"),
+            ("user_id", "TEXT"),
+            ("name", "TEXT"),
+            ("content", "TEXT"),
+            ("data", "TEXT"),
+            ("meta", "TEXT"),
+            ("tags", "TEXT"),
+            ("is_active", "INTEGER DEFAULT 1"),
+            ("version_id", "TEXT"),
+            ("created_at", "INTEGER"),
+            ("updated_at", "INTEGER"),
+        ),
+    ),
+    (
+        "prompt_history",
+        """CREATE TABLE IF NOT EXISTS prompt_history (
+            id TEXT PRIMARY KEY NOT NULL,
+            prompt_id TEXT NOT NULL,
+            parent_id TEXT,
+            snapshot TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            commit_message TEXT,
+            created_at INTEGER NOT NULL
+        )""",
+        (
+            ("prompt_id", "TEXT NOT NULL DEFAULT ''"),
+            ("parent_id", "TEXT"),
+            ("snapshot", "TEXT NOT NULL DEFAULT '{}'"),
+            ("user_id", "TEXT NOT NULL DEFAULT ''"),
+            ("commit_message", "TEXT"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "notification",
+        """CREATE TABLE IF NOT EXISTS notification (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            event_key TEXT NOT NULL,
+            actor_type TEXT NOT NULL CHECK(actor_type IN ('user', 'system')),
+            actor_id TEXT,
+            resource_type TEXT,
+            resource_id TEXT,
+            object_type TEXT,
+            object_id TEXT,
+            data TEXT NOT NULL,
+            seen_at INTEGER,
+            read_at INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            CONSTRAINT uq_notification_occurrence UNIQUE(user_id, event_key),
+            CONSTRAINT ck_notification_resource CHECK((resource_type IS NULL) = (resource_id IS NULL)),
+            CONSTRAINT ck_notification_object CHECK((object_type IS NULL) = (object_id IS NULL))
+        )""",
+        (
+            ("user_id", "TEXT NOT NULL DEFAULT ''"),
+            ("event_type", "TEXT NOT NULL DEFAULT ''"),
+            ("event_key", "TEXT NOT NULL DEFAULT ''"),
+            ("actor_type", "TEXT NOT NULL DEFAULT 'system'"),
+            ("actor_id", "TEXT"),
+            ("resource_type", "TEXT"),
+            ("resource_id", "TEXT"),
+            ("object_type", "TEXT"),
+            ("object_id", "TEXT"),
+            ("data", "TEXT NOT NULL DEFAULT '{}'"),
+            ("seen_at", "INTEGER"),
+            ("read_at", "INTEGER"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "automation",
+        """CREATE TABLE IF NOT EXISTS automation (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT NOT NULL,
+            folder_id TEXT,
+            name TEXT NOT NULL,
+            data TEXT NOT NULL,
+            meta TEXT,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            last_run_at INTEGER,
+            next_run_at INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )""",
+        (
+            ("user_id", "TEXT NOT NULL DEFAULT ''"),
+            ("folder_id", "TEXT"),
+            ("name", "TEXT NOT NULL DEFAULT ''"),
+            ("data", "TEXT NOT NULL DEFAULT '{}'"),
+            ("meta", "TEXT"),
+            ("is_active", "INTEGER NOT NULL DEFAULT 1"),
+            ("last_run_at", "INTEGER"),
+            ("next_run_at", "INTEGER"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "automation_run",
+        """CREATE TABLE IF NOT EXISTS automation_run (
+            id TEXT PRIMARY KEY NOT NULL,
+            automation_id TEXT NOT NULL,
+            chat_id TEXT,
+            status TEXT NOT NULL,
+            error TEXT,
+            created_at INTEGER NOT NULL
+        )""",
+        (
+            ("automation_id", "TEXT NOT NULL DEFAULT ''"),
+            ("chat_id", "TEXT"),
+            ("status", "TEXT NOT NULL DEFAULT ''"),
+            ("error", "TEXT"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "calendar",
+        """CREATE TABLE IF NOT EXISTS calendar (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            color TEXT,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            data TEXT,
+            meta TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )""",
+        (
+            ("user_id", "TEXT NOT NULL DEFAULT ''"),
+            ("name", "TEXT NOT NULL DEFAULT ''"),
+            ("color", "TEXT"),
+            ("is_default", "INTEGER NOT NULL DEFAULT 0"),
+            ("data", "TEXT"),
+            ("meta", "TEXT"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "calendar_event",
+        """CREATE TABLE IF NOT EXISTS calendar_event (
+            id TEXT PRIMARY KEY NOT NULL,
+            calendar_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT,
+            start_at INTEGER NOT NULL,
+            end_at INTEGER,
+            all_day INTEGER NOT NULL DEFAULT 0,
+            rrule TEXT,
+            color TEXT,
+            location TEXT,
+            data TEXT,
+            meta TEXT,
+            is_cancelled INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )""",
+        (
+            ("calendar_id", "TEXT NOT NULL DEFAULT ''"),
+            ("user_id", "TEXT NOT NULL DEFAULT ''"),
+            ("title", "TEXT NOT NULL DEFAULT ''"),
+            ("description", "TEXT"),
+            ("start_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("end_at", "INTEGER"),
+            ("all_day", "INTEGER NOT NULL DEFAULT 0"),
+            ("rrule", "TEXT"),
+            ("color", "TEXT"),
+            ("location", "TEXT"),
+            ("data", "TEXT"),
+            ("meta", "TEXT"),
+            ("is_cancelled", "INTEGER NOT NULL DEFAULT 0"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+    (
+        "calendar_event_attendee",
+        """CREATE TABLE IF NOT EXISTS calendar_event_attendee (
+            id TEXT PRIMARY KEY NOT NULL,
+            event_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            meta TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            CONSTRAINT uq_event_attendee UNIQUE(event_id, user_id)
+        )""",
+        (
+            ("event_id", "TEXT NOT NULL DEFAULT ''"),
+            ("user_id", "TEXT NOT NULL DEFAULT ''"),
+            ("status", "TEXT NOT NULL DEFAULT 'pending'"),
+            ("meta", "TEXT"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    ),
+)
+
+_WEBUI_INDEX_DDLS: tuple[str, ...] = (
+    # auth_session
+    "CREATE INDEX IF NOT EXISTS idx_auth_session_user ON auth_session (user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_auth_session_expires ON auth_session (expires_at)",
+    # oauth_session
+    "CREATE INDEX IF NOT EXISTS idx_oauth_session_user_id ON oauth_session (user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_oauth_session_expires_at ON oauth_session (expires_at)",
+    "CREATE INDEX IF NOT EXISTS idx_oauth_session_user_provider ON oauth_session (user_id, provider)",
+    # access_grant
+    "CREATE INDEX IF NOT EXISTS idx_access_grant_resource ON access_grant (resource_type, resource_id)",
+    "CREATE INDEX IF NOT EXISTS idx_access_grant_principal ON access_grant (principal_type, principal_id)",
+    # chat
+    "CREATE INDEX IF NOT EXISTS ix_chat_user_id ON chat (user_id)",
+    "CREATE INDEX IF NOT EXISTS ix_chat_created_at ON chat (created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_chat_updated_at ON chat (updated_at)",
+    "CREATE INDEX IF NOT EXISTS folder_id_idx ON chat (folder_id)",
+    "CREATE INDEX IF NOT EXISTS user_id_pinned_idx ON chat (user_id, pinned)",
+    "CREATE INDEX IF NOT EXISTS user_id_archived_idx ON chat (user_id, archived)",
+    "CREATE INDEX IF NOT EXISTS updated_at_user_id_idx ON chat (updated_at, user_id)",
+    "CREATE INDEX IF NOT EXISTS folder_id_user_id_idx ON chat (folder_id, user_id)",
+    "CREATE INDEX IF NOT EXISTS user_id_updated_at_id_idx ON chat (user_id, updated_at DESC, id)",
+    "CREATE INDEX IF NOT EXISTS timer_at_idx ON chat (timer_at) WHERE timer_at IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS user_id_timer_at_idx ON chat (user_id, timer_at) WHERE timer_at IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS user_id_folder_unread_idx ON chat (user_id, folder_id, archived, updated_at, last_read_at, id)",
+    # chat_message
+    "CREATE INDEX IF NOT EXISTS ix_chat_message_chat_id ON chat_message (chat_id)",
+    "CREATE INDEX IF NOT EXISTS ix_chat_message_user_id ON chat_message (user_id)",
+    "CREATE INDEX IF NOT EXISTS ix_chat_message_model_id ON chat_message (model_id)",
+    "CREATE INDEX IF NOT EXISTS ix_chat_message_created_at ON chat_message (created_at)",
+    "CREATE INDEX IF NOT EXISTS chat_message_chat_parent_idx ON chat_message (chat_id, parent_id)",
+    "CREATE INDEX IF NOT EXISTS chat_message_model_created_idx ON chat_message (model_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS chat_message_user_created_idx ON chat_message (user_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS chat_message_chat_role_done_idx ON chat_message (chat_id, role, done)",
+    # chat_view_state
+    "CREATE INDEX IF NOT EXISTS ix_chat_view_state_chat_id ON chat_view_state (chat_id)",
+    # tag
+    "CREATE INDEX IF NOT EXISTS ix_tag_name ON tag (name)",
+    "CREATE INDEX IF NOT EXISTS user_id_idx ON tag (user_id)",
+    # file (les 4 index composites vivent dans _WEBUI_FILE_INDEX_DDLS)
+    "CREATE INDEX IF NOT EXISTS ix_file_user_id ON file (user_id)",
+    "CREATE INDEX IF NOT EXISTS ix_file_created_at ON file (created_at)",
+    # model_history
+    "CREATE INDEX IF NOT EXISTS ix_model_history_model_id ON model_history (model_id)",
+    # function
+    "CREATE INDEX IF NOT EXISTS ix_function_user_id ON function (user_id)",
+    "CREATE INDEX IF NOT EXISTS is_global_idx ON function (is_global)",
+    # function_history
+    "CREATE INDEX IF NOT EXISTS ix_function_history_function_id ON function_history (function_id)",
+    # tool
+    "CREATE INDEX IF NOT EXISTS ix_tool_user_id ON tool (user_id)",
+    "CREATE INDEX IF NOT EXISTS ix_tool_created_at ON tool (created_at)",
+    # tool_history
+    "CREATE INDEX IF NOT EXISTS ix_tool_history_tool_id ON tool_history (tool_id)",
+    # prompt
+    "CREATE INDEX IF NOT EXISTS ix_prompt_command ON prompt (command)",
+    "CREATE INDEX IF NOT EXISTS ix_prompt_user_id ON prompt (user_id)",
+    # prompt_history
+    "CREATE INDEX IF NOT EXISTS ix_prompt_history_prompt_id ON prompt_history (prompt_id)",
+    # notification
+    "CREATE INDEX IF NOT EXISTS ix_notification_user_created ON notification (user_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_notification_unseen ON notification (user_id, seen_at) WHERE seen_at IS NULL",
+    "CREATE INDEX IF NOT EXISTS ix_notification_resource ON notification (resource_type, resource_id)",
+    "CREATE INDEX IF NOT EXISTS ix_notification_object ON notification (object_type, object_id)",
+    # automation
+    "CREATE INDEX IF NOT EXISTS ix_automation_next_run ON automation (is_active, next_run_at)",
+    "CREATE INDEX IF NOT EXISTS ix_automation_user_folder ON automation (user_id, folder_id)",
+    # automation_run
+    "CREATE INDEX IF NOT EXISTS ix_automation_run_automation_id ON automation_run (automation_id)",
+    "CREATE INDEX IF NOT EXISTS ix_automation_run_aid_created ON automation_run (automation_id, created_at DESC)",
+    # calendar
+    "CREATE INDEX IF NOT EXISTS ix_calendar_user ON calendar (user_id)",
+    # calendar_event
+    "CREATE INDEX IF NOT EXISTS ix_calendar_event_calendar ON calendar_event (calendar_id)",
+    "CREATE INDEX IF NOT EXISTS ix_calendar_event_user_date ON calendar_event (user_id, start_at)",
+    # calendar_event_attendee
+    "CREATE INDEX IF NOT EXISTS ix_calendar_event_attendee_user ON calendar_event_attendee (user_id)",
+)
+
 
 def is_sqlite_webui_db_available() -> bool:
     """Indique si webui.db existe sur disque et est accessible en SQLite."""
     return os.path.isfile(resolve_webui_db_path())
+
+
+def ensure_webui_db_schema(db_path: Optional[str] = None) -> dict[str, int]:
+    """Initialise et migre de façon idempotente et atomique le schéma souverain webui.db (29 tables)."""
+    tables_created = 0
+    columns_added = 0
+    timer_at_backfilled = 0
+    indexes_created = 0
+
+    with open_webui_db(readonly=False, db_path=db_path) as conn:
+        conn.isolation_level = None
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing_tables = {
+                str(r["name"])
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            existing_indexes_before = {
+                str(r["name"])
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index'"
+                ).fetchall()
+            }
+
+            for table_name, create_sql, alter_cols in _WEBUI_TABLE_SPECS:
+                if table_name not in existing_tables:
+                    conn.execute(create_sql)
+                    existing_tables.add(table_name)
+                    tables_created += 1
+                else:
+                    present_cols = _table_columns(conn, table_name)
+                    for col_name, col_def in alter_cols:
+                        if col_name not in present_cols:
+                            conn.execute(
+                                f'ALTER TABLE "{table_name}" ADD COLUMN "{col_name}" {col_def}'
+                            )
+                            present_cols.add(col_name)
+                            columns_added += 1
+
+            # Backfill chat.timer_at depuis meta JSON (équivalent migration d4c1a8e37b62).
+            cur = conn.execute(
+                "UPDATE chat "
+                "SET timer_at = CAST(json_extract(meta, '$.timer_at') AS INTEGER) "
+                "WHERE timer_at IS NULL "
+                "AND meta IS NOT NULL "
+                "AND json_valid(meta) "
+                "AND json_extract(meta, '$.type') = 'timer' "
+                "AND json_extract(meta, '$.status') = 'pending' "
+                "AND json_extract(meta, '$.timer_at') IS NOT NULL"
+            )
+            timer_at_backfilled = int(cur.rowcount or 0)
+
+            # Garde anti-doublons avant création de l'index unique insensible à la casse sur user.email.
+            dup_rows = conn.execute(
+                'SELECT lower(email) AS norm_email, COUNT(*) AS cnt '
+                'FROM "user" '
+                "WHERE email IS NOT NULL "
+                "GROUP BY lower(email) "
+                "HAVING COUNT(*) > 1 "
+                "LIMIT 5"
+            ).fetchall()
+            if dup_rows:
+                details = ", ".join(f"{r['norm_email']} ({r['cnt']})" for r in dup_rows)
+                raise ValueError(
+                    f'Doublons insensibles à la casse détectés dans "user".email : {details}'
+                )
+
+            conn.execute(
+                'CREATE UNIQUE INDEX IF NOT EXISTS uq_user_email_lower '
+                'ON "user"(lower(email)) WHERE email IS NOT NULL'
+            )
+
+            for ddl in _WEBUI_INDEX_DDLS:
+                conn.execute(ddl)
+            for ddl in _WEBUI_FILE_INDEX_DDLS:
+                conn.execute(ddl)
+
+            existing_indexes_after = {
+                str(r["name"])
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index'"
+                ).fetchall()
+            }
+            indexes_created = len(existing_indexes_after - existing_indexes_before)
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+
+    return {
+        "tables_total": len(_WEBUI_TABLE_SPECS),
+        "tables_created": tables_created,
+        "columns_added": columns_added,
+        "indexes_created": indexes_created,
+        "timer_at_backfilled": timer_at_backfilled,
+    }
 
 
 def ensure_chat_message_data_column() -> bool:
