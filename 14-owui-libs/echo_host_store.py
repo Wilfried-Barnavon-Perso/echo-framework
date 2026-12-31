@@ -4,16 +4,16 @@
 """
 title: ECHO Host Store & Runtime Bridge
 author: Wilfried BARNAVON
-version: 7.0.0.5
+version: 7.0.0.6
 description: Façade SQLite WAL souveraine (Apache 2.0) sur webui.db et registre DIP des callbacks runtime hôtes.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.6: Lot V7-10 (fix(v7-contract)) — Ajout de la fonction publique backup_webui_db(dest_path, db_path=None) pour GET /api/v1/utils/db/download sans import sqlite3 dans echo_server/.
 # 7.0.0.5: Lot V7-08b — Import SSOT NS_PER_SECOND depuis echo_constants, alignement HostRuntime.link_existing_file_to_chat sur EchoStorageProvider (orig_name, mime, message_id) et façades sync publiques get_user_by_email_sync / get_chat_metadata_by_id_sync.
 # 7.0.0.4: Lot V7-03 — Compléments Clean Room HostCalendars/HostCalendarEvents/HostCalendarEventAttendees, HostAutomations (+5 méthodes scheduler)/HostAutomationRuns, HostFolders (13 méthodes), HostChatMessages (CRUD), HostChats (restore_lazy_message_fields, EBKP1, insert_chat_files, search_workspace), HostModels/HostFunctions/HostTools (Fernet valves, user_valves, history) et HostRuntime.link_existing_file_to_chat.
 # 7.0.0.3: Lot V7-02 — Nouveaux DAOs Clean Room (HostApiKeys, HostAuthSessions, HostOAuthSessions Fernet, HostFiles 20 méthodes, HostChatViews + élagage legacy, HostSharedChats, HostPrompts + prompt_history, HostNotifications curseur ns/channel.*) et compléments HostConfig/HostUsers (cascade défensive multi-schémas)/HostAuths (Argon2+bcrypt, CWE-208, MFA CAS)/HostAccessGrants.
 # 7.0.0.1: Lot V7-01 — DDL souverain webui.db (ensure_webui_db_schema 29 tables, PRAGMAs WAL harmonisés + UDF like Unicode, migrations ALTER TABLE + backfill timer_at, 4 index ix_file_*, sans destruction des tables V6 héritées).
-# 6.68.28.1: Durcissement _row_to_user (cas limites Pydantic v2) et support des expressions exactes entre guillemets "..." dans HostChats (search + snippets).
 
 from __future__ import annotations
 
@@ -9512,6 +9512,19 @@ _WEBUI_INDEX_DDLS: tuple[str, ...] = (
 def is_sqlite_webui_db_available() -> bool:
     """Indique si webui.db existe sur disque et est accessible en SQLite."""
     return os.path.isfile(resolve_webui_db_path())
+
+
+def backup_webui_db(dest_path: str, db_path: Optional[str] = None) -> str:
+    """Crée un snapshot cohérent à chaud de webui.db vers dest_path via sqlite3.Connection.backup."""
+    import contextlib
+
+    target_dir = os.path.dirname(os.path.abspath(dest_path))
+    if target_dir:
+        os.makedirs(target_dir, exist_ok=True)
+    with open_webui_db(readonly=True, db_path=db_path) as src_conn:
+        with contextlib.closing(sqlite3.connect(dest_path, timeout=30.0)) as dst_conn:
+            src_conn.backup(dst_conn)
+    return dest_path
 
 
 def ensure_webui_db_schema(db_path: Optional[str] = None) -> dict[str, int]:

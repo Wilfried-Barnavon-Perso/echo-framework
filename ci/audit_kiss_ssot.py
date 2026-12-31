@@ -4,16 +4,16 @@
 """
 title: ECHO Audit KISS/SSOT
 author: Wilfried BARNAVON
-version: 7.0.0.6
-description: Audit AST deterministe KISS/SSOT et gardes frontiere Apache 2.0 (Lots 1..5 + V7-08b + V7-09).
+version: 7.0.0.7
+description: Audit AST deterministe KISS/SSOT et gardes frontiere Apache 2.0 (Lots 1..5 + V7-08b..V7-10).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.7: Lot V7-10 (fix(v7-contract)) — Exemption nominative _V7_LAYER_SQLITE3_TRANSPLANTED_ECHO_EXEMPT pour echo/chat_windowing.py et echo/routers/telemetry.py (bases SQLite RO non-webui.db).
 # 7.0.0.6: Lot V7-09 (Option A) — Plafonds nominatifs anti-croissance _V7_LOC_TRANSPLANTED_ECHO_BUDGETS dans audit_v7_modularity_loc_budget pour les 6 fichiers souverains V6 transplantés > 900 L.
 # 7.0.0.5: Lot V7-08b — Inclusion echo_paths.py dans extra_files et ajout des 5 gardes AST V7 (#11 étagement 3->2->1->0, #12 encapsulation inter-modules, #13 budget LOC, #14 anti-bloat DEFAULT_*, #15 parité doc 7.0.0.X).
 # 7.0.0.4: Lot V7-08 — Inclusion de 14-owui-libs/echo_scheduler.py dans extra_files.
 # 7.0.0.3: Lot V7-07 — Inclusion de 14-owui-libs/echo_turn_engine.py dans extra_files.
-# 7.0.0.2: Lot V7-05 — Inclusion de 14-owui-libs/echo_tool_specs.py dans extra_files.
 
 from __future__ import annotations
 
@@ -50,6 +50,10 @@ _V7_ECHO_MODULE_PREFIXES = ("echo_", "engines", "echo_server")
 _V7_DEFAULT_CONST_EXEMPT_FILES = frozenset({"echo_host_store.py", "echo_constants.py"})
 # Pont audio legacy V6 (v6.68.20.1) hébergeant APIRouter jusqu'à son découplage en V7-10.
 _V7_LAYER_APIROUTER_LEGACY_EXEMPT = frozenset({"echo_audio.py"})
+# Fichiers souverains V6 transplantés lisant exclusivement session.db / audit.db / engine-*.db en RO (jamais webui.db).
+_V7_LAYER_SQLITE3_TRANSPLANTED_ECHO_EXEMPT = frozenset(
+    {"echo/chat_windowing.py", "echo/routers/telemetry.py"}
+)
 FORBIDDEN_LITERALS_OUTSIDE_CONTINUITY = (
     "thoughtSignature",
     "context_engineering_is_the_way_to_go",
@@ -467,6 +471,8 @@ def audit_v7_layered_architecture(repo_root: Path, errors: list[str]) -> int:
             if "__pycache__" in pyf.parts:
                 continue
             rel = pyf.relative_to(repo_root).as_posix()
+            rel_server = pyf.relative_to(echo_server_dir).as_posix()
+            sqlite3_exempt = rel_server in _V7_LAYER_SQLITE3_TRANSPLANTED_ECHO_EXEMPT
             try:
                 tree = ast.parse(pyf.read_text(encoding="utf-8"), filename=str(pyf))
             except (OSError, SyntaxError) as exc:
@@ -476,11 +482,11 @@ def audit_v7_layered_architecture(repo_root: Path, errors: list[str]) -> int:
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
-                        if alias.name == "sqlite3" or alias.name.startswith("sqlite3."):
+                        if not sqlite3_exempt and (alias.name == "sqlite3" or alias.name.startswith("sqlite3.")):
                             errors.append(f"V7_LAYER_SERVER_SQLITE3_FORBIDDEN: {rel}:{node.lineno}")
                 elif isinstance(node, ast.ImportFrom):
                     mod = node.module or ""
-                    if mod == "sqlite3" or mod.startswith("sqlite3."):
+                    if not sqlite3_exempt and (mod == "sqlite3" or mod.startswith("sqlite3.")):
                         errors.append(f"V7_LAYER_SERVER_SQLITE3_FORBIDDEN: {rel}:{node.lineno}")
                     if any(alias.name == "open_webui_db" for alias in node.names):
                         errors.append(f"V7_LAYER_SERVER_OPEN_WEBUI_DB_FORBIDDEN: {rel}:{node.lineno}")
