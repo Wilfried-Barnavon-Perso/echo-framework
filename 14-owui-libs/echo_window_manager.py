@@ -4,32 +4,34 @@
 """
 title: ECHO Window Manager
 author: Wilfried BARNAVON
-version: 6.68.27.1
+version: 7.0.0.1
 description: Gestionnaire de fenêtres et d'exécutions JS agnostique, multi-chats et multi-navigateurs.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Lot V7-06 (SD2.3) — Bus WS protocol_version 2, 10 trames streaming V7, 4 RPC chat_*, request:elicitation résumable, clamp 10s..600s, chats temporaires isolés et retrait sqlite3 RO direct.
 # 6.68.27.1: Garde isolation broadcast(), gauge_override, fusion SSOT et max_context_size dans get_chat_snapshot().
 # 6.68.24.1: Préservation de l'état active (HostRuntime.has_active_tasks) lors des notifications echo_chat_pending_approval.
 # 6.68.21.1: Interactions utilisateur souveraines (toast, chat_tasks, pending_approval, interaction_request/response, replay).
 # 6.62.6.1: Suppression du code mort UCTP/JS (register_exec, _broadcast_execute, emit_js, call_js, rpc_result, _pending_calls, _recent_execs).
-# 6.51.3.1: Consolidation multi-moteurs EchoEngineRouter, schema SQLite v4 et hygiene KISS/SSOT.
 
 import asyncio
 import base64
-from contextlib import closing
 from dataclasses import dataclass
 import hashlib
 import hmac
+import inspect
 import json
 import os
 import secrets
-import sqlite3
 import time
-from typing import Any, Dict, Iterable, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from echo_constants import (
     ECHO_BASE_DATA_DIR,
+    ECHO_INTERACTION_DEFAULT_TIMEOUT_SEC,
+    ECHO_INTERACTION_MAX_TIMEOUT_SEC,
+    ECHO_INTERACTION_MIN_TIMEOUT_SEC,
     ECHO_MAX_CONTEXT_SIZE,
     ECHO_USERS_ROOT,
     get_model_identity,
@@ -39,14 +41,97 @@ try:
 except ImportError:
     ECHO_CODING_WORKER_URL = "http://echo-coding-worker:5000/execute"
     ECHO_CODING_WORKER_BASE_URL = "http://echo-coding-worker:5000"
-from echo_host_store import HostRuntime
+from echo_host_store import HostChats, HostRuntime, HostUsers
 from echo_http import get_internal_http_client
 from echo_paths import sanitize_echo_id
 from echo_state_manager import EchoStateManager
 
+# Attribut dynamique de compatibilité lu par echo_host_store.resolve_webui_db_path() (aucun appel sqlite3 ici).
 _OWUI_DB_PATH = os.path.join(ECHO_BASE_DATA_DIR, "webui.db")
 _EMAIL_TO_UID_CACHE: Dict[str, str] = {}
-_RESUMABLE_INTERACTION_TYPES = frozenset({"confirmation", "input", "request:user_input"})
+
+ECHO_WM_PROTOCOL_VERSION = 2
+ECHO_WM_CLIENT_QUEUE_MAXSIZE = 256
+ECHO_WM_PING_INTERVAL_SEC = 20
+ECHO_WM_INTERACTION_DEFAULT_TIMEOUT_MS = ECHO_INTERACTION_DEFAULT_TIMEOUT_SEC * 1000
+ECHO_WM_INTERACTION_MIN_TIMEOUT_MS = ECHO_INTERACTION_MIN_TIMEOUT_SEC * 1000
+ECHO_WM_INTERACTION_MAX_TIMEOUT_MS = ECHO_INTERACTION_MAX_TIMEOUT_SEC * 1000
+ECHO_WM_INTERACTION_REPLAY_MIN_MS = 1000
+ECHO_WM_TEMP_CHAT_TTL_SEC = 86400
+ECHO_WM_TEMP_CHAT_MAX_ENTRIES = 1024
+ECHO_WM_TEMP_CHAT_PREFIXES: Tuple[str, ...] = ("temporary:", "local:")
+ECHO_WM_SAVED_CHAT_EXCLUDED_PREFIXES: Tuple[str, ...] = ("temporary:", "local:", "channel:")
+ECHO_WM_APP_TICKET_DEFAULT_TTL_SEC = 14400
+ECHO_WM_REVOKED_RUNS_MAX_ENTRIES = 5000
+ECHO_WM_SANDBOX_OWNERS_MAX_ENTRIES = 1000
+ECHO_WM_SANDBOX_OFFSETS_MAX_ENTRIES = 1000
+ECHO_WM_CHAT_OWNER_CACHE_MAX_ENTRIES = 256
+ECHO_WM_TURN_SEQ_MAX_ENTRIES = 2048
+
+ECHO_WM_TURN_DELTA_KINDS: frozenset[str] = frozenset({"text", "output", "replace", "completion"})
+ECHO_WM_TURN_STATUS_KINDS: frozenset[str] = frozenset({"major", "running", "running_clear", "error"})
+ECHO_WM_TURN_STATUS_KIND_ALIASES: Dict[str, str] = {"clear_running": "running_clear"}
+ECHO_WM_TURN_META_SUBTYPES: frozenset[str] = frozenset({
+    "files",
+    "embeds",
+    "source",
+    "citation",
+    "code_execution",
+    "voice",
+    "follow_ups",
+    "title",
+    "tags",
+    "outlet",
+    "messages",
+    "list",
+    "reload",
+    "error",
+    "cancel",
+})
+ECHO_WM_V7_EVENT_TYPES: frozenset[str] = frozenset({
+    "echo_turn_delta",
+    "echo_turn_status",
+    "echo_turn_meta",
+    "echo_chat_active",
+    "echo_channel_message",
+    "echo_channel_typing",
+    "echo_chat_presence",
+    "echo_notifications_changed",
+    "echo_access_updated",
+    "echo_calendar_alert",
+})
+ECHO_WM_PROTECTED_CONTROL_TYPES: frozenset[str] = frozenset({
+    "wm_connected",
+    "rpc_ack",
+    "echo_turn_meta",
+    "echo_turn_status",
+    "echo_interaction_request",
+    "echo_interaction_done",
+    "echo_chat_active",
+    "echo_chat_pending_approval",
+})
+ECHO_WM_V7_RPC_ACTIONS: frozenset[str] = frozenset({
+    "chat_join",
+    "chat_leave",
+    "chat_typing",
+    "chat_read",
+})
+_RESUMABLE_INTERACTION_TYPES = frozenset({
+    "confirmation",
+    "input",
+    "request:user_input",
+    "request:elicitation",
+})
+
+
+def build_wm_connected_event(client_id: str, user_id: str) -> Dict[str, Any]:
+    """Construit la trame inaugurale wm_connected (contrat protocol_version 2)."""
+    return {
+        "type": "wm_connected",
+        "client_id": str(client_id or ""),
+        "user_id": str(user_id or ""),
+        "protocol_version": ECHO_WM_PROTOCOL_VERSION,
+    }
 
 
 @dataclass
@@ -90,28 +175,27 @@ def extract_closure_context(fn: Any) -> Dict[str, str]:
 
 
 def _resolve_user_id_by_email(email: str) -> Optional[str]:
-    """Résout un email (ex: X-Webui-User) en UUID utilisateur Open WebUI via webui.db en lecture seule."""
+    """Résout un email (ex: X-Webui-User) en UUID utilisateur via HostUsers."""
     clean_email = (email or "").strip().lower()
     if not clean_email or "@" not in clean_email:
         return None
     cached = _EMAIL_TO_UID_CACHE.get(clean_email)
     if cached:
         return cached
-    if os.path.isfile(_OWUI_DB_PATH):
-        try:
-            with closing(sqlite3.connect(f"file:{_OWUI_DB_PATH}?mode=ro", uri=True, timeout=2.0)) as conn:
-                row = conn.execute("SELECT id FROM user WHERE lower(email) = ?", (clean_email,)).fetchone()
-                if row and row[0]:
-                    uid = str(row[0])
-                    _EMAIL_TO_UID_CACHE[clean_email] = uid
-                    return uid
-        except Exception:
-            pass
+    try:
+        user_rec = HostUsers._get_user_by_email_sync(clean_email)
+        uid_val = getattr(user_rec, "id", None) if user_rec is not None else None
+        if uid_val:
+            uid = str(uid_val)
+            _EMAIL_TO_UID_CACHE[clean_email] = uid
+            return uid
+    except Exception:
+        pass
     return None
 
 
 def _find_existing_chat_owner(chat_id: str) -> Optional[str]:
-    """Recherche l'identifiant utilisateur possédant déjà la session.db de ce chat_id sur disque ou dans webui.db."""
+    """Recherche l'identifiant utilisateur possédant déjà la session.db sur disque ou via HostChats."""
     safe_cid = sanitize_echo_id(chat_id)
     if not safe_cid or safe_cid == "default":
         return None
@@ -124,14 +208,13 @@ def _find_existing_chat_owner(chat_id: str) -> Optional[str]:
                     return d
     except Exception:
         pass
-    if os.path.isfile(_OWUI_DB_PATH):
-        try:
-            with closing(sqlite3.connect(f"file:{_OWUI_DB_PATH}?mode=ro", uri=True, timeout=2.0)) as conn:
-                row = conn.execute("SELECT user_id FROM chat WHERE id = ?", (chat_id,)).fetchone()
-                if row and row[0]:
-                    return str(row[0])
-        except Exception:
-            pass
+    try:
+        chat_rec = HostChats._get_chat_metadata_by_id_sync(chat_id)
+        owner_val = getattr(chat_rec, "user_id", None) if chat_rec is not None else None
+        if owner_val:
+            return str(owner_val)
+    except Exception:
+        pass
     return None
 
 
@@ -155,6 +238,15 @@ class EchoWindowManager:
         self._sandbox_stream_offsets: Dict[str, Tuple[int, int]] = {}
         self._revoked_app_runs: Set[str] = set()
         self._pending_interactions: Dict[str, _PendingInteraction] = {}
+        # Registres V7 : séquences streaming, présence salles, chats temporaires et hooks découplés
+        self._turn_seq_counters: Dict[Tuple[str, str], int] = {}
+        self._client_chat_rooms: Dict[Tuple[str, str], Set[str]] = {}
+        self._chat_room_clients: Dict[str, Dict[Tuple[str, str], Dict[str, str]]] = {}
+        self._user_display_names: Dict[str, str] = {}
+        self._temporary_chats: Dict[str, Dict[str, Any]] = {}
+        self._live_streams_provider: Optional[Callable[[str], Any]] = None
+        self._typing_notifier: Optional[Callable[[str, str, bool], Any]] = None
+        self._folder_unread_provider: Optional[Callable[[str], Any]] = None
         raw_secret = (
             os.environ.get("WEBUI_SECRET_KEY")
             or os.environ.get("ECHO_VAULT_ENCRYPTION_KEY")
@@ -162,13 +254,17 @@ class EchoWindowManager:
         )
         self._app_ticket_secret: bytes = hashlib.sha256(str(raw_secret).encode("utf-8")).digest()
 
+    def build_connected_event(self, user_id: str, client_id: str) -> Dict[str, Any]:
+        """Retourne la trame inaugurale wm_connected (protocol_version 2)."""
+        return build_wm_connected_event(client_id, user_id)
+
     def issue_app_capability_ticket(
         self,
         user_id: str,
         chat_id: str,
         run_id: str,
         window_id: str = "default",
-        ttl_sec: int = 14400,
+        ttl_sec: int = ECHO_WM_APP_TICKET_DEFAULT_TTL_SEC,
     ) -> str:
         """Émet un capability ticket HMAC-SHA256 sans cookie pour /echo/v1/wm/app/{ticket}."""
         owner_uid = self._resolve_owner_uid(user_id, chat_id) if chat_id else (user_id or "system")
@@ -232,7 +328,7 @@ class EchoWindowManager:
         rid = str(run_id or "")
         if not rid:
             return
-        if len(self._revoked_app_runs) >= 5000:
+        if len(self._revoked_app_runs) >= ECHO_WM_REVOKED_RUNS_MAX_ENTRIES:
             self._revoked_app_runs.pop()
         self._revoked_app_runs.add(rid)
 
@@ -304,7 +400,185 @@ class EchoWindowManager:
     @staticmethod
     def _is_saved_cid(chat_id: str) -> bool:
         cid = str(chat_id or "")
-        return bool(cid) and not cid.startswith(("temporary:", "local:", "channel:"))
+        return bool(cid) and not cid.startswith(ECHO_WM_SAVED_CHAT_EXCLUDED_PREFIXES)
+
+    @staticmethod
+    def is_temporary_chat_id(chat_id: str) -> bool:
+        """Indique si chat_id désigne un chat éphémère/local isolé par client_id."""
+        return str(chat_id or "").startswith(ECHO_WM_TEMP_CHAT_PREFIXES)
+
+    @staticmethod
+    def _is_evictable_text_delta(event: Any) -> bool:
+        """Vrai uniquement pour un delta texte streaming non terminal éligible à l'éviction."""
+        return (
+            isinstance(event, dict)
+            and event.get("type") == "echo_turn_delta"
+            and event.get("delta_kind") == "text"
+            and not bool(event.get("done"))
+        )
+
+    @staticmethod
+    def _is_protected_control_event(event: Any) -> bool:
+        """Vrai pour les trames de contrôle à préserver face aux deltas texte."""
+        return isinstance(event, dict) and event.get("type") in ECHO_WM_PROTECTED_CONTROL_TYPES
+
+    @staticmethod
+    def _enqueue_event_to_queue(q: asyncio.Queue, event: Dict[str, Any]) -> bool:
+        """Enfile un événement avec éviction FIFO sélective (deltas texte avant contrôle)."""
+        try:
+            if not q.full():
+                q.put_nowait(event)
+                return True
+            dq = getattr(q, "_queue", None)
+            if dq is not None:
+                # 1. Sacrifier le plus ancien delta texte non terminal présent dans la file.
+                for idx, item in enumerate(dq):
+                    if EchoWindowManager._is_evictable_text_delta(item):
+                        del dq[idx]
+                        q.put_nowait(event)
+                        return True
+                # 2. Aucun delta texte évictable : ne jamais sacrifier une trame protégée pour un delta texte.
+                if EchoWindowManager._is_evictable_text_delta(event):
+                    return False
+                # 3. Sacrifier le plus ancien événement non protégé.
+                for idx, item in enumerate(dq):
+                    if not EchoWindowManager._is_protected_control_event(item):
+                        del dq[idx]
+                        q.put_nowait(event)
+                        return True
+            elif EchoWindowManager._is_evictable_text_delta(event):
+                return False
+            # 4. Dernier recours : éviction FIFO brute (file 100 % protégée, nouvel événement non-delta-texte).
+            try:
+                q.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+            q.put_nowait(event)
+            return True
+        except Exception:
+            return False
+
+    def _prune_expired_temporary_chats(self, now_mono: Optional[float] = None) -> int:
+        """Purge les chats temporaires expirés du registre mémoire."""
+        now = time.monotonic() if now_mono is None else now_mono
+        expired = [
+            cid for cid, entry in self._temporary_chats.items()
+            if entry.get("expires_at_mono", 0.0) <= now
+        ]
+        for cid in expired:
+            self._temporary_chats.pop(cid, None)
+        return len(expired)
+
+    def register_temporary_chat(
+        self,
+        user_id: str,
+        client_id: str,
+        chat_id: Optional[str] = None,
+        data: Optional[Dict[str, Any]] = None,
+        ttl_sec: int = ECHO_WM_TEMP_CHAT_TTL_SEC,
+    ) -> Dict[str, Any]:
+        """Enregistre un chat temporaire isolé par (user_id, client_id) avec TTL mémoire."""
+        now_mono = time.monotonic()
+        self._prune_expired_temporary_chats(now_mono)
+        clean_uid = str(user_id or "").strip()
+        clean_client_id = str(client_id or "").strip()
+        cid = str(chat_id or "").strip()
+        if not cid:
+            cid = f"temporary:{clean_client_id}:{secrets.token_hex(12)}"
+        if cid not in self._temporary_chats and len(self._temporary_chats) >= ECHO_WM_TEMP_CHAT_MAX_ENTRIES:
+            self._temporary_chats.pop(next(iter(self._temporary_chats)), None)
+        entry: Dict[str, Any] = {
+            "chat_id": cid,
+            "user_id": clean_uid,
+            "client_id": clean_client_id,
+            "data": dict(data or {}),
+            "created_at_mono": now_mono,
+            "expires_at_mono": now_mono + max(1, int(ttl_sec)),
+        }
+        self._temporary_chats[cid] = entry
+        return dict(entry)
+
+    def get_temporary_chat(
+        self,
+        chat_id: str,
+        user_id: str = "",
+        client_id: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Retourne une copie du chat temporaire si actif et autorisé pour (user_id, client_id)."""
+        self._prune_expired_temporary_chats()
+        cid = str(chat_id or "").strip()
+        entry = self._temporary_chats.get(cid)
+        if entry is None:
+            return None
+        clean_uid = str(user_id or "").strip()
+        clean_client_id = str(client_id or "").strip()
+        if clean_uid and entry.get("user_id") != clean_uid:
+            return None
+        if clean_client_id and entry.get("client_id") != clean_client_id:
+            return None
+        return dict(entry)
+
+    def get_temporary_chat_client_id(self, chat_id: str) -> Optional[str]:
+        """Résout le client_id propriétaire d'un chat temporaire (registre ou préfixe temporary:<cid>:...)."""
+        self._prune_expired_temporary_chats()
+        cid = str(chat_id or "").strip()
+        entry = self._temporary_chats.get(cid)
+        if entry is not None:
+            return str(entry.get("client_id") or "") or None
+        if cid.startswith("temporary:"):
+            parts = cid.split(":", 2)
+            if len(parts) == 3 and parts[1].strip():
+                return parts[1].strip()
+        return None
+
+    def delete_temporary_chat(self, chat_id: str) -> bool:
+        """Supprime immédiatement un chat temporaire du registre mémoire."""
+        return self._temporary_chats.pop(str(chat_id or "").strip(), None) is not None
+
+    def next_turn_seq(self, chat_id: str, message_id: str) -> int:
+        """Retourne le prochain numéro de séquence monotone (1, 2, ...) pour (chat_id, message_id)."""
+        key = (str(chat_id or ""), str(message_id or ""))
+        if key not in self._turn_seq_counters and len(self._turn_seq_counters) >= ECHO_WM_TURN_SEQ_MAX_ENTRIES:
+            self._turn_seq_counters.pop(next(iter(self._turn_seq_counters)), None)
+        nxt = self._turn_seq_counters.get(key, 0) + 1
+        self._turn_seq_counters[key] = nxt
+        return nxt
+
+    def reset_turn_seq(self, chat_id: str, message_id: str = "") -> None:
+        """Réinitialise le compteur de séquence d'un message ou de tout un chat."""
+        cid = str(chat_id or "")
+        if message_id:
+            self._turn_seq_counters.pop((cid, str(message_id)), None)
+            return
+        for key in [k for k in list(self._turn_seq_counters.keys()) if k[0] == cid]:
+            self._turn_seq_counters.pop(key, None)
+
+    def set_live_streams_provider(self, provider: Optional[Callable[[str], Any]]) -> None:
+        """Enregistre le hook découplé fournissant les flux actifs d'un chat pour chat_join."""
+        self._live_streams_provider = provider
+
+    def set_typing_notifier(self, notifier: Optional[Callable[[str, str, bool], Any]]) -> None:
+        """Enregistre le hook découplé notifiant un état typing (sync ou async)."""
+        self._typing_notifier = notifier
+
+    def set_folder_unread_provider(self, provider: Optional[Callable[[str], Any]]) -> None:
+        """Enregistre le hook découplé calculant les compteurs non-lus par dossier pour chat_read."""
+        self._folder_unread_provider = provider
+
+    def get_chat_participants(self, chat_id: str) -> List[Dict[str, str]]:
+        """Retourne les participants présents dans une salle de chat (dédupliqués et triés par id)."""
+        cid = str(chat_id or "").strip()
+        room = self._chat_room_clients.get(cid)
+        if not room:
+            return []
+        by_uid: Dict[str, str] = {}
+        for (uid, _), info in room.items():
+            if not uid:
+                continue
+            name = str((info or {}).get("name") or self._user_display_names.get(uid) or uid)
+            if uid not in by_uid or (by_uid[uid] == uid and name != uid):
+                by_uid[uid] = name
+        return [{"id": uid, "name": by_uid[uid]} for uid in sorted(by_uid.keys())]
 
     async def send_toast(
         self,
@@ -367,21 +641,29 @@ class EchoWindowManager:
         }
         await self.broadcast_to_chat(user_id, chat_id, event)
 
-    def replay_pending_interactions_for_client(self, user_id: str, client_id: str) -> int:
-        """Rejoue les interactions résumables en attente dans la queue SSE d'un client reconnecté."""
+    def replay_pending_interactions_for_client(
+        self,
+        user_id: str,
+        client_id: str,
+        chat_id: Optional[str] = None,
+    ) -> int:
+        """Rejoue les interactions résumables en attente dans la queue d'un client reconnecté."""
         uid = str(user_id or "").strip()
         if not uid:
             return 0
         sub_map = self._subscribers.get(uid)
         if not sub_map or client_id not in sub_map:
             return 0
+        clean_cid = str(chat_id or "").strip()
         q = sub_map[client_id]
         now_mono = time.monotonic()
         replayed = 0
         for entry in list(self._pending_interactions.values()):
             if entry.user_id != uid or not entry.resumable or entry.future.done():
                 continue
-            remaining_ms = max(1000, int((entry.deadline_mono - now_mono) * 1000))
+            if clean_cid and entry.chat_id != clean_cid:
+                continue
+            remaining_ms = max(ECHO_WM_INTERACTION_REPLAY_MIN_MS, int((entry.deadline_mono - now_mono) * 1000))
             payload_data = dict(entry.data)
             payload_data["timeout_ms"] = remaining_ms
             event = {
@@ -395,16 +677,8 @@ class EchoWindowManager:
                 "resumable": entry.resumable,
                 "replayed": True,
             }
-            try:
-                if q.full():
-                    try:
-                        q.get_nowait()
-                    except asyncio.QueueEmpty:
-                        pass
-                q.put_nowait(event)
+            if self._enqueue_event_to_queue(q, event):
                 replayed += 1
-            except Exception:
-                pass
         return replayed
 
     async def request_user_interaction(
@@ -414,17 +688,23 @@ class EchoWindowManager:
         data: Optional[Dict[str, Any]] = None,
         chat_id: str = "",
         message_id: str = "",
-        timeout_ms: int = 300000,
+        timeout_ms: int = ECHO_WM_INTERACTION_DEFAULT_TIMEOUT_MS,
     ) -> Any:
-        """Sollicite une interaction utilisateur typée via SSE + RPC interaction_response."""
+        """Sollicite une interaction utilisateur typée via WS/SSE + RPC interaction_response."""
         uid = str(user_id or "").strip()
         if not uid:
             return {"error": "Missing user_id"}
         loop = asyncio.get_running_loop()
-        clamped_ms = max(1000, min(int(timeout_ms or 300000), 600000))
+        raw_ms = ECHO_WM_INTERACTION_DEFAULT_TIMEOUT_MS if timeout_ms is None else int(timeout_ms)
+        if raw_ms <= 0:
+            raw_ms = ECHO_WM_INTERACTION_DEFAULT_TIMEOUT_MS
+        clamped_ms = max(
+            ECHO_WM_INTERACTION_MIN_TIMEOUT_MS,
+            min(raw_ms, ECHO_WM_INTERACTION_MAX_TIMEOUT_MS),
+        )
         interaction_id = secrets.token_hex(16)
         payload_data = dict(data) if isinstance(data, dict) else {}
-        payload_data.setdefault("timeout_ms", clamped_ms)
+        payload_data["timeout_ms"] = clamped_ms
         resumable = event_type in _RESUMABLE_INTERACTION_TYPES
         fut: asyncio.Future = loop.create_future()
         entry = _PendingInteraction(
@@ -486,7 +766,7 @@ class EchoWindowManager:
         uid = user_id or "system"
         if uid not in self._subscribers:
             self._subscribers[uid] = {}
-        q: asyncio.Queue = asyncio.Queue(maxsize=256)
+        q: asyncio.Queue = asyncio.Queue(maxsize=ECHO_WM_CLIENT_QUEUE_MAXSIZE)
         self._subscribers[uid][client_id] = q
         return q
 
@@ -496,6 +776,24 @@ class EchoWindowManager:
             self._subscribers[uid].pop(client_id, None)
             if not self._subscribers[uid]:
                 self._subscribers.pop(uid, None)
+        client_key = (uid, client_id)
+        joined_rooms = self._client_chat_rooms.pop(client_key, set())
+        affected_cids: List[str] = []
+        for cid in joined_rooms:
+            room = self._chat_room_clients.get(cid)
+            if room is not None:
+                room.pop(client_key, None)
+                if not room:
+                    self._chat_room_clients.pop(cid, None)
+            if self._chat_room_clients.get(cid) or self.get_channel_members(cid):
+                affected_cids.append(cid)
+        if affected_cids:
+            try:
+                loop = asyncio.get_running_loop()
+                for cid in affected_cids:
+                    loop.create_task(self.emit_chat_presence(uid, cid))
+            except RuntimeError:
+                pass
 
     def _enqueue_to_sub_map(
         self,
@@ -503,22 +801,33 @@ class EchoWindowManager:
         event: Dict[str, Any],
         exclude_client_id: str = "",
     ) -> int:
-        """Pousse un événement dans une map {client_id: Queue} avec éviction FIFO si pleine."""
+        """Pousse un événement dans une map {client_id: Queue} avec éviction FIFO sélective."""
         delivered = 0
         for cid, q in list(sub_map.items()):
             if exclude_client_id and cid == exclude_client_id:
                 continue
-            try:
-                if q.full():
-                    try:
-                        q.get_nowait()
-                    except asyncio.QueueEmpty:
-                        pass
-                q.put_nowait(event)
+            if self._enqueue_event_to_queue(q, event):
                 delivered += 1
-            except Exception:
-                pass
         return delivered
+
+    async def send_to_client(
+        self,
+        target_user_id: str,
+        target_client_id: str,
+        event: Dict[str, Any],
+    ) -> int:
+        """Envoie un événement strictement vers un unique client (user_id, client_id)."""
+        uid = str(target_user_id or "").strip()
+        cid = str(target_client_id or "").strip()
+        if not uid or not cid:
+            return 0
+        sub_map = self._subscribers.get(uid)
+        if not sub_map:
+            return 0
+        q = sub_map.get(cid)
+        if q is None:
+            return 0
+        return 1 if self._enqueue_event_to_queue(q, event) else 0
 
     def set_channel_members(self, chat_id: str, member_uids: Optional[Set[str]]) -> None:
         """Met à jour ou purge en mémoire (O(1), zéro SQLite) les membres actifs d'un canal."""
@@ -560,8 +869,20 @@ class EchoWindowManager:
         chat_id: str,
         event: Dict[str, Any],
         exclude_client_id: str = "",
+        target_client_id: str = "",
     ) -> int:
-        """Diffuse un événement vers {owner_uid} | membres du canal (sans fallback global)."""
+        """Diffuse un événement vers un client ciblé, un chat temporaire isolé ou {owner_uid} | membres canal."""
+        clean_target_cid = str(target_client_id or "").strip()
+        if clean_target_cid:
+            if exclude_client_id and exclude_client_id == clean_target_cid:
+                return 0
+            return await self.send_to_client(owner_uid, clean_target_cid, event)
+        if chat_id and self.is_temporary_chat_id(chat_id):
+            scoped_cid = self.get_temporary_chat_client_id(chat_id)
+            if scoped_cid:
+                if exclude_client_id and exclude_client_id == scoped_cid:
+                    return 0
+                return await self.send_to_client(owner_uid, scoped_cid, event)
         targets: Set[str] = set()
         clean_owner = str(owner_uid or "").strip()
         if clean_owner:
@@ -578,6 +899,270 @@ class EchoWindowManager:
                     sub_map, event, exclude_client_id=exclude_client_id
                 )
         return delivered
+
+    async def emit_turn_delta(
+        self,
+        user_id: str,
+        chat_id: str,
+        message_id: str,
+        *,
+        delta_kind: str = "text",
+        content: Optional[str] = None,
+        choices: Optional[List[Any]] = None,
+        output: Optional[List[Any]] = None,
+        usage: Optional[Dict[str, Any]] = None,
+        selected_model_id: Optional[str] = None,
+        sources: Optional[List[Any]] = None,
+        done: bool = False,
+        finish_reason: Optional[str] = None,
+        error: Optional[Dict[str, Any]] = None,
+        seq: Optional[int] = None,
+        target_client_id: str = "",
+    ) -> int:
+        """Émet une trame typée echo_turn_delta avec séquence monotone."""
+        if delta_kind not in ECHO_WM_TURN_DELTA_KINDS:
+            raise ValueError(f"Unsupported delta_kind: {delta_kind!r}")
+        seq_val = int(seq) if seq is not None else self.next_turn_seq(chat_id, message_id)
+        event: Dict[str, Any] = {
+            "type": "echo_turn_delta",
+            "chat_id": str(chat_id or ""),
+            "message_id": str(message_id or ""),
+            "seq": seq_val,
+            "delta_kind": delta_kind,
+            "done": bool(done),
+        }
+        if content is not None:
+            event["content"] = content
+        if choices is not None:
+            event["choices"] = choices
+        if output is not None:
+            event["output"] = output
+        if usage is not None:
+            event["usage"] = usage
+        if selected_model_id is not None:
+            event["selected_model_id"] = selected_model_id
+        if sources is not None:
+            event["sources"] = sources
+        if finish_reason is not None:
+            event["finish_reason"] = finish_reason
+        if error is not None:
+            event["error"] = error
+        return await self.broadcast_to_chat(user_id, chat_id, event, target_client_id=target_client_id)
+
+    async def emit_turn_status(
+        self,
+        user_id: str,
+        chat_id: str,
+        message_id: str,
+        *,
+        description: str = "",
+        done: bool = False,
+        hidden: bool = False,
+        kind: str = "running",
+        seq: Optional[int] = None,
+        target_client_id: str = "",
+    ) -> int:
+        """Émet une trame typée echo_turn_status normalisée (major/running/running_clear/error)."""
+        norm_kind = ECHO_WM_TURN_STATUS_KIND_ALIASES.get(kind, kind)
+        if norm_kind not in ECHO_WM_TURN_STATUS_KINDS:
+            raise ValueError(f"Unsupported turn status kind: {kind!r}")
+        seq_val = int(seq) if seq is not None else self.next_turn_seq(chat_id, message_id)
+        event: Dict[str, Any] = {
+            "type": "echo_turn_status",
+            "chat_id": str(chat_id or ""),
+            "message_id": str(message_id or ""),
+            "seq": seq_val,
+            "status": {
+                "description": str(description or ""),
+                "done": bool(done),
+                "hidden": bool(hidden),
+                "kind": norm_kind,
+            },
+        }
+        return await self.broadcast_to_chat(user_id, chat_id, event, target_client_id=target_client_id)
+
+    async def emit_turn_meta(
+        self,
+        user_id: str,
+        chat_id: str,
+        sub_type: str,
+        data: Optional[Dict[str, Any]] = None,
+        *,
+        message_id: Optional[str] = None,
+        scope: Optional[str] = None,
+        target_client_id: str = "",
+    ) -> int:
+        """Émet une trame typée echo_turn_meta (portée utilisateur ou salle de chat)."""
+        if sub_type not in ECHO_WM_TURN_META_SUBTYPES:
+            raise ValueError(f"Unsupported turn meta sub_type: {sub_type!r}")
+        event: Dict[str, Any] = {
+            "type": "echo_turn_meta",
+            "chat_id": str(chat_id or ""),
+            "sub_type": sub_type,
+            "data": dict(data) if isinstance(data, dict) else {},
+        }
+        if message_id:
+            event["message_id"] = str(message_id)
+        if scope == "user" or (scope is None and sub_type == "list"):
+            return await self.send_to_user(user_id, event)
+        return await self.broadcast_to_chat(user_id, chat_id, event, target_client_id=target_client_id)
+
+    async def emit_chat_active(
+        self,
+        user_id: str,
+        chat_id: str,
+        *,
+        active: bool,
+        pending_approval: bool = False,
+        message_id: Optional[str] = None,
+        task_ids: Optional[List[str]] = None,
+        folder_id: Optional[str] = None,
+        include_folder_id: bool = False,
+    ) -> int:
+        """Émet l'état d'activité d'un chat (active / pending_approval)."""
+        event: Dict[str, Any] = {
+            "type": "echo_chat_active",
+            "chat_id": str(chat_id or ""),
+            "active": bool(active),
+            "pending_approval": bool(pending_approval),
+        }
+        if message_id:
+            event["message_id"] = str(message_id)
+        if task_ids is not None:
+            event["task_ids"] = list(task_ids)
+        if folder_id is not None or include_folder_id:
+            event["folder_id"] = folder_id
+        return await self.broadcast_to_chat(user_id, chat_id, event)
+
+    async def emit_channel_message(
+        self,
+        user_id: str,
+        chat_id: str,
+        message_id: str,
+        messages: Dict[str, Any],
+        *,
+        current_id: Optional[str] = None,
+        author_user_id: Optional[str] = None,
+    ) -> int:
+        """Diffuse un message de canal partagé echo_channel_message."""
+        event: Dict[str, Any] = {
+            "type": "echo_channel_message",
+            "chat_id": str(chat_id or ""),
+            "message_id": str(message_id or ""),
+            "user_id": str(author_user_id or user_id or ""),
+            "currentId": str(current_id or message_id or ""),
+            "messages": dict(messages or {}),
+        }
+        return await self.broadcast_to_chat(user_id, chat_id, event)
+
+    async def emit_channel_typing(
+        self,
+        owner_uid: str,
+        chat_id: str,
+        typing_user_id: str,
+        typing: bool,
+        *,
+        user_name: str = "",
+        exclude_client_id: str = "",
+    ) -> int:
+        """Diffuse l'état de saisie echo_channel_typing aux membres du chat et de la salle."""
+        clean_typing_uid = str(typing_user_id or "")
+        name = user_name or self._user_display_names.get(clean_typing_uid) or clean_typing_uid
+        event: Dict[str, Any] = {
+            "type": "echo_channel_typing",
+            "chat_id": str(chat_id or ""),
+            "user": {"id": clean_typing_uid, "name": str(name)},
+            "typing": bool(typing),
+        }
+        delivered = await self.broadcast_to_chat(
+            owner_uid, chat_id, event, exclude_client_id=exclude_client_id
+        )
+        if not self.is_temporary_chat_id(chat_id):
+            base_targets: Set[str] = set()
+            clean_owner = str(owner_uid or "").strip()
+            if clean_owner:
+                base_targets.add(clean_owner)
+            if chat_id:
+                base_targets |= self.get_channel_members(chat_id)
+            extra_uids = {
+                uid for (uid, _) in self._chat_room_clients.get(str(chat_id or ""), {}).keys()
+                if uid and uid not in base_targets
+            }
+            for uid in extra_uids:
+                sub_map = self._subscribers.get(uid)
+                if sub_map:
+                    delivered += self._enqueue_to_sub_map(
+                        sub_map, event, exclude_client_id=exclude_client_id
+                    )
+        return delivered
+
+    async def emit_chat_presence(
+        self,
+        owner_uid: str,
+        chat_id: str,
+        participants: Optional[List[Dict[str, str]]] = None,
+    ) -> int:
+        """Diffuse la liste des participants présents echo_chat_presence sans doublon d'envoi."""
+        cid = str(chat_id or "")
+        plist = list(participants) if participants is not None else self.get_chat_participants(cid)
+        event: Dict[str, Any] = {
+            "type": "echo_chat_presence",
+            "chat_id": cid,
+            "participants": plist,
+        }
+        targets: Set[str] = set()
+        clean_owner = str(owner_uid or "").strip()
+        if clean_owner:
+            targets.add(clean_owner)
+        if cid:
+            targets |= self.get_channel_members(cid)
+            for (uid, _) in self._chat_room_clients.get(cid, {}).keys():
+                if uid:
+                    targets.add(uid)
+        delivered = 0
+        for uid in targets:
+            sub_map = self._subscribers.get(uid)
+            if sub_map:
+                delivered += self._enqueue_to_sub_map(sub_map, event)
+        return delivered
+
+    async def emit_notifications_changed(self, user_id: str) -> int:
+        """Notifie un utilisateur d'un changement dans ses notifications."""
+        return await self.send_to_user(user_id, {"type": "echo_notifications_changed"})
+
+    async def emit_access_updated(self, user_id: str = "") -> int:
+        """Notifie un utilisateur (ou tous) d'une mise à jour des droits d'accès."""
+        event = {"type": "echo_access_updated"}
+        if str(user_id or "").strip():
+            return await self.send_to_user(user_id, event)
+        return await self.broadcast("", event)
+
+    async def emit_calendar_alert(
+        self,
+        user_id: str,
+        *,
+        event_id: str,
+        title: str,
+        start_at: int,
+        minutes_until: int,
+        calendar_id: str,
+        description: str = "",
+        location: str = "",
+    ) -> int:
+        """Notifie un utilisateur d'une alerte calendrier imminente."""
+        return await self.send_to_user(
+            user_id,
+            {
+                "type": "echo_calendar_alert",
+                "event_id": str(event_id or ""),
+                "title": str(title or ""),
+                "description": str(description or ""),
+                "start_at": int(start_at),
+                "minutes_until": int(minutes_until),
+                "calendar_id": str(calendar_id or ""),
+                "location": str(location or ""),
+            },
+        )
 
     async def broadcast(self, user_id: str, event: Dict[str, Any], exclude_client_id: str = "") -> int:
         """Diffuse un événement SSE à tous les navigateurs connectés de l'utilisateur."""
@@ -718,7 +1303,7 @@ class EchoWindowManager:
         if not owner_uid:
             owner_uid = _find_existing_chat_owner(chat_id) or ""
             if owner_uid:
-                if len(self._chat_owner_cache) > 256:
+                if len(self._chat_owner_cache) > ECHO_WM_CHAT_OWNER_CACHE_MAX_ENTRIES:
                     self._chat_owner_cache.pop(next(iter(self._chat_owner_cache)), None)
                 self._chat_owner_cache[safe_cid] = owner_uid
         target_uids: Set[str] = set()
@@ -844,9 +1429,9 @@ class EchoWindowManager:
             pass
 
     def set_sandbox_run_owner(self, uid: str, cid: str, run_id: str, sub_sid: str) -> None:
-        """Enregistre le propriétaire sub_sid d'un run_id Sandbox (FIFO borné à 1000 entrées)."""
+        """Enregistre le propriétaire sub_sid d'un run_id Sandbox (FIFO borné)."""
         key = f"{uid}:{cid}:{run_id}"
-        while len(self._sandbox_run_owners) >= 1000:
+        while len(self._sandbox_run_owners) >= ECHO_WM_SANDBOX_OWNERS_MAX_ENTRIES:
             self._sandbox_run_owners.pop(next(iter(self._sandbox_run_owners)))
         self._sandbox_run_owners[key] = sub_sid
 
@@ -872,7 +1457,7 @@ class EchoWindowManager:
     def set_sandbox_stream_offsets(self, uid: str, cid: str, run_id: str, out_off: int, err_off: int) -> None:
         """Mémorise les offsets (stdout_offset, stderr_offset) pour manage_sandbox(action='listen')."""
         key = f"{uid}:{cid}:{run_id}"
-        while len(self._sandbox_stream_offsets) >= 1000:
+        while len(self._sandbox_stream_offsets) >= ECHO_WM_SANDBOX_OFFSETS_MAX_ENTRIES:
             self._sandbox_stream_offsets.pop(next(iter(self._sandbox_stream_offsets)))
         self._sandbox_stream_offsets[key] = (int(out_off), int(err_off))
 
@@ -1272,6 +1857,21 @@ class EchoWindowManager:
             {"type": "echo_active_model", "chat_id": chat_id, "model_key": normalized},
         )
 
+    async def _get_live_streams_for_chat(self, chat_id: str) -> List[Any]:
+        """Récupère les flux de réponses en cours d'un chat via provider découplé ou HostRuntime."""
+        try:
+            if self._live_streams_provider is not None:
+                res = self._live_streams_provider(chat_id)
+                if inspect.isawaitable(res):
+                    res = await res
+            else:
+                app = HostRuntime.get_app()
+                redis = getattr(getattr(app, "state", None), "redis", None) if app is not None else None
+                res = await HostRuntime.get_response_streams_by_chat_id(redis, chat_id)
+            return list(res) if isinstance(res, (list, tuple)) else []
+        except Exception:
+            return []
+
     async def handle_rpc(self, user_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Traite les retours RPC, le cycle de vie DOM des fenêtres et la synchronisation KV."""
         action = payload.get("action") or ""
@@ -1364,6 +1964,168 @@ class EchoWindowManager:
                 run_id=target_rid,
             )
             return {"status": "ok", "run_id": target_rid}
+
+        if action == "chat_join":
+            if not chat_id:
+                return {"status": "error", "error": "missing chat_id"}
+            uid = str(user_id or "").strip()
+            client_id = str(payload.get("client_id") or "").strip()
+            user_name = str(payload.get("user_name") or "").strip()
+            if self.is_temporary_chat_id(chat_id):
+                self._prune_expired_temporary_chats()
+                temp_entry = self._temporary_chats.get(chat_id)
+                if temp_entry is not None and (
+                    temp_entry.get("user_id") != uid
+                    or (client_id and temp_entry.get("client_id") != client_id)
+                ):
+                    return {"status": "forbidden", "chat_id": chat_id}
+                if chat_id.startswith("temporary:"):
+                    scoped_cid = self.get_temporary_chat_client_id(chat_id)
+                    if scoped_cid and client_id and scoped_cid != client_id:
+                        return {"status": "forbidden", "chat_id": chat_id}
+            if user_name and uid:
+                self._user_display_names[uid] = user_name
+            resolved_name = user_name or self._user_display_names.get(uid) or uid
+            client_key = (uid, client_id)
+            self._client_chat_rooms.setdefault(client_key, set()).add(chat_id)
+            self._chat_room_clients.setdefault(chat_id, {})[client_key] = {
+                "id": uid,
+                "name": resolved_name,
+            }
+            replayed = (
+                self.replay_pending_interactions_for_client(uid, client_id, chat_id=chat_id)
+                if client_id
+                else 0
+            )
+            live_streams = await self._get_live_streams_for_chat(chat_id)
+            owner_uid = (
+                self._resolve_owner_uid(uid, chat_id)
+                if not self.is_temporary_chat_id(chat_id)
+                else uid
+            )
+            await self.emit_chat_presence(owner_uid, chat_id)
+            return {
+                "status": "ok",
+                "chat_id": chat_id,
+                "participants": self.get_chat_participants(chat_id),
+                "replayed_interactions": replayed,
+                "live_streams": live_streams,
+            }
+
+        if action == "chat_leave":
+            if not chat_id:
+                return {"status": "error", "error": "missing chat_id"}
+            uid = str(user_id or "").strip()
+            client_id = str(payload.get("client_id") or "").strip()
+            room = self._chat_room_clients.get(chat_id)
+            if client_id:
+                client_key = (uid, client_id)
+                rooms = self._client_chat_rooms.get(client_key)
+                if rooms is not None:
+                    rooms.discard(chat_id)
+                    if not rooms:
+                        self._client_chat_rooms.pop(client_key, None)
+                if room is not None:
+                    room.pop(client_key, None)
+                    if not room:
+                        self._chat_room_clients.pop(chat_id, None)
+            elif room is not None:
+                for client_key in [k for k in list(room.keys()) if k[0] == uid]:
+                    room.pop(client_key, None)
+                    rooms = self._client_chat_rooms.get(client_key)
+                    if rooms is not None:
+                        rooms.discard(chat_id)
+                        if not rooms:
+                            self._client_chat_rooms.pop(client_key, None)
+                if not room:
+                    self._chat_room_clients.pop(chat_id, None)
+            owner_uid = (
+                self._resolve_owner_uid(uid, chat_id)
+                if not self.is_temporary_chat_id(chat_id)
+                else uid
+            )
+            await self.emit_chat_presence(owner_uid, chat_id)
+            return {
+                "status": "ok",
+                "chat_id": chat_id,
+                "participants": self.get_chat_participants(chat_id),
+            }
+
+        if action == "chat_typing":
+            if not chat_id:
+                return {"status": "error", "error": "missing chat_id"}
+            uid = str(user_id or "").strip()
+            typing = bool(payload.get("typing", False))
+            client_id = str(payload.get("client_id") or "").strip()
+            user_name = str(payload.get("user_name") or "").strip()
+            if user_name and uid:
+                self._user_display_names[uid] = user_name
+            if self._typing_notifier is not None:
+                try:
+                    res = self._typing_notifier(chat_id, uid, typing)
+                    if inspect.isawaitable(res):
+                        await res
+                except Exception:
+                    pass
+            owner_uid = (
+                self._resolve_owner_uid(uid, chat_id)
+                if not self.is_temporary_chat_id(chat_id)
+                else uid
+            )
+            await self.emit_channel_typing(
+                owner_uid,
+                chat_id,
+                uid,
+                typing,
+                user_name=user_name,
+                exclude_client_id=client_id,
+            )
+            return {"status": "ok", "chat_id": chat_id, "typing": typing}
+
+        if action == "chat_read":
+            if not chat_id:
+                return {"status": "error", "error": "missing chat_id"}
+            uid = str(user_id or "").strip()
+            raw_ts = payload.get("last_read_at")
+            ts = int(raw_ts) if raw_ts is not None else int(time.time())
+            updated = False
+            if not self.is_temporary_chat_id(chat_id):
+                try:
+                    updated = bool(
+                        await HostChats.update_chat_last_read_at(chat_id, uid, last_read_at=ts)
+                    )
+                except Exception:
+                    updated = False
+            if isinstance(payload.get("folder_unread_counts"), dict):
+                folder_unread_counts: Dict[str, Any] = dict(payload["folder_unread_counts"])
+            elif self._folder_unread_provider is not None:
+                try:
+                    res = self._folder_unread_provider(uid)
+                    if inspect.isawaitable(res):
+                        res = await res
+                    folder_unread_counts = dict(res) if isinstance(res, dict) else {}
+                except Exception:
+                    folder_unread_counts = {}
+            else:
+                folder_unread_counts = {}
+            await self.emit_turn_meta(
+                uid,
+                chat_id,
+                "list",
+                {
+                    "chat_id": chat_id,
+                    "last_read_at": ts,
+                    "folder_unread_counts": folder_unread_counts,
+                },
+                scope="user",
+            )
+            return {
+                "status": "ok",
+                "chat_id": chat_id,
+                "last_read_at": ts,
+                "updated": updated,
+                "folder_unread_counts": folder_unread_counts,
+            }
 
         return {"status": "ignored"}
 
