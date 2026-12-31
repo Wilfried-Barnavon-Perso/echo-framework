@@ -4,16 +4,16 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - SEMANTIC PRUNING & GC
-VERSION : 6.61.0.1
+VERSION : 7.0.0.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Injection de l'en-tête X-Echo-Sso-Secret lors de l'appel admin signin sous ECHO_DOMAIN.
 # 6.61.0.1: Ajout de prune_orphaned_eval_temp_users (GC orphelins eval_tmp_*).
 # 6.57.3.1: Ajout de prune_orphaned_eval_chat_dirs pour nettoyer les répertoires orphelins localeval_*.
 # 6.56.1.1: Unification VACUUM/checkpoint via compact_sqlite_db, intégration d'auth_audit.db en étape D/rapport et déduplication exhaustive étape 3.
 # 6.54.1.1: Step D unifié : rollups/élagage telemetry.db, scellement/purge audit.db, purge debug_logs et VACUUM urgence disque.
-# 6.51.3.1: Elagage semantique compatible SQLite v4 et bases engine-*.db.
 import datetime
 import html
 import json
@@ -675,6 +675,9 @@ def _run_semantic_pruning(silent=False, lang: str | None = None):
         extra_headers = {}
         if get_instance_secret("ECHO_DOMAIN"):
             extra_headers["X-Webui-User"] = SYSTEM_ADMIN_EMAIL
+            sso_secret = get_instance_secret("ECHO_SSO_SECRET")
+            if sso_secret:
+                extra_headers["X-Echo-Sso-Secret"] = sso_secret
             
         r_signin = httpx.post(f"{owui_url}/api/v1/auths/signin", json={
             "email": SYSTEM_ADMIN_EMAIL,

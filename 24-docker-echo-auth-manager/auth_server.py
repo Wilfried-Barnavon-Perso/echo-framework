@@ -3,18 +3,18 @@
 """
 ================================================================================
 MODULE : ECHO AUTH MANAGER
-VERSION : 6.61.0.1
+VERSION : 7.0.0.1
 AUTEUR : Wilfried BARNAVON & ECHO Team
 DATE MAJ : 2026-12-22
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: MAX_ECHO_USERS configurable via ECHO_MAX_USERS (défaut 0 = illimité, V7) et court-circuit _is_within_user_cap.
 # 6.61.0.1: Passage de MAX_ECHO_USERS à 49 (réservation 1 slot éphémère eval_tmp_*, Clause 4 <= 50).
 # 6.54.1.1: Middleware W3C traceparent et journalisation d'audit immuable des événements SSO/authentification.
 # 6.48.1.2: Support GET/HEAD sur /vendor-assets/{asset_path:path} et blocage strict HTTP 404 sans redirection CDN en mode local_only.
 # 6.48.1.1: Route same-origin GET /vendor-assets/{asset_path:path} et injection vendor_inter_font_css (Inter WOFF2 local avec repli Google Fonts).
-# 6.43.14.1: Remontée top-level des imports asyncio et urllib.parse.quote.
 import asyncio
 from contextlib import contextmanager
 import hashlib
@@ -93,9 +93,8 @@ LANG_LABELS = {
 # ==============================================================================
 DB_PATH = os.environ.get("AUTH_DB_PATH", "/data/auth.db")
 ECHO_SSO_SECRET = os.environ.get("ECHO_SSO_SECRET", "").strip()
-# Plafond technique par défaut : 49 comptes réguliers + 1 slot réservé pour eval_tmp_*
-# (conformité Open WebUI License Clause 4 : total absolu strictement <= 50 utilisateurs)
-MAX_ECHO_USERS = 49
+# Plafond optionnel de comptes utilisateurs (0 ou < 0 = illimité, défaut V7)
+MAX_ECHO_USERS = int(os.environ.get("ECHO_MAX_USERS", "0"))
 SECRET_KEY = os.environ.get("AUTH_SECRET_KEY", secrets.token_hex(32))
 # Récupération du domaine parent pour le cookie SSO (ex: votre-domaine.public)
 ECHO_DOMAIN = os.environ.get("ECHO_DOMAIN", "localhost")
@@ -235,6 +234,8 @@ def _open_auth_db(readonly: bool = False, timeout: float = 10.0):
 
 def _is_within_user_cap(email: str) -> bool:
     """Vérifie que l'email appartient aux MAX_ECHO_USERS premiers comptes."""
+    if MAX_ECHO_USERS <= 0:
+        return True
     clean_email = (email or "").strip()
     if not clean_email:
         return False

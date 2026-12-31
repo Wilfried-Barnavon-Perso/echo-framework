@@ -573,6 +573,22 @@ def _extract_top_level_int_constants(path: Path, names: set[str]) -> dict[str, i
     return found
 
 
+def _eval_top_level_env_int(path: Path, name: str, env: dict[str, str]) -> int:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == name:
+                    expr = ast.Expression(body=node.value)
+                    ast.fix_missing_locations(expr)
+                    return eval(
+                        compile(expr, str(path), "eval"),
+                        {"__builtins__": {"int": int}},
+                        {"os": types.SimpleNamespace(environ=env)},
+                    )
+    raise AssertionError(f"Constante introuvable: {name} dans {path}")
+
+
 class TestEchoEvalBridgeOrchestrator(unittest.TestCase):
     """Tests unitaires Lot 2 : mode orchestrator, 49+1<=50, AEAD, teardown, GC."""
 
@@ -603,11 +619,50 @@ class TestEchoEvalBridgeOrchestrator(unittest.TestCase):
         self.assertEqual(auths_consts.get("ECHO_MAX_REGULAR_USERS"), 49)
         self.assertEqual(auths_consts.get("ECHO_MAX_USERS"), 50)
 
-        auth_srv_consts = _extract_top_level_int_constants(AUTH_SERVER_PATH, {"MAX_ECHO_USERS"})
-        self.assertEqual(auth_srv_consts.get("MAX_ECHO_USERS"), 49)
+        # V7 : auth_server.py et core/config.py lisent ECHO_MAX_USERS (défaut 0 = illimité)
+        for cfg_path in (AUTH_SERVER_PATH, ADMIN_CONFIG_PATH):
+            self.assertEqual(_eval_top_level_env_int(cfg_path, "MAX_ECHO_USERS", {}), 0)
+            self.assertEqual(
+                _eval_top_level_env_int(cfg_path, "MAX_ECHO_USERS", {"ECHO_MAX_USERS": "25"}),
+                25,
+            )
 
-        admin_cfg_consts = _extract_top_level_int_constants(ADMIN_CONFIG_PATH, {"MAX_ECHO_USERS"})
-        self.assertEqual(admin_cfg_consts.get("MAX_ECHO_USERS"), 49)
+        # Vérification isolée de _is_within_user_cap (auth_server.py)
+        auth_srv_tree = ast.parse(AUTH_SERVER_PATH.read_text(encoding="utf-8"), filename=str(AUTH_SERVER_PATH))
+        cap_fn_nodes = [
+            n for n in auth_srv_tree.body if isinstance(n, ast.FunctionDef) and n.name == "_is_within_user_cap"
+        ]
+        self.assertEqual(len(cap_fn_nodes), 1)
+        cap_mod = ast.Module(body=cap_fn_nodes, type_ignores=[])
+        ast.fix_missing_locations(cap_mod)
+
+        def _forbid_db(readonly: bool = True):
+            raise AssertionError("DB ne doit pas être ouverte si MAX_ECHO_USERS <= 0")
+
+        for unlimited_cap in (0, -1):
+            cap_ns: dict[str, object] = {"MAX_ECHO_USERS": unlimited_cap, "_open_auth_db": _forbid_db}
+            exec(compile(cap_mod, str(AUTH_SERVER_PATH), "exec"), cap_ns)
+            self.assertTrue(cap_ns["_is_within_user_cap"]("anyone@example.com"))
+
+        mem_conn = sqlite3.connect(":memory:")
+        try:
+            mem_conn.execute("CREATE TABLE users (email TEXT)")
+            mem_conn.executemany(
+                "INSERT INTO users (email) VALUES (?)",
+                [("u1@example.com",), ("u2@example.com",), ("u3@example.com",)],
+            )
+
+            @contextlib.contextmanager
+            def _open_mem_db(readonly: bool = True):
+                yield mem_conn
+
+            cap_ns_limited: dict[str, object] = {"MAX_ECHO_USERS": 2, "_open_auth_db": _open_mem_db}
+            exec(compile(cap_mod, str(AUTH_SERVER_PATH), "exec"), cap_ns_limited)
+            self.assertTrue(cap_ns_limited["_is_within_user_cap"]("u1@example.com"))
+            self.assertTrue(cap_ns_limited["_is_within_user_cap"]("u2@example.com"))
+            self.assertFalse(cap_ns_limited["_is_within_user_cap"]("u3@example.com"))
+        finally:
+            mem_conn.close()
 
         # Compilation & exécution isolée des fonctions _count_regular_echo_users / _ensure_echo_user_cap
         tree = ast.parse(AUTHS_PATH.read_text(encoding="utf-8"), filename=str(AUTHS_PATH))

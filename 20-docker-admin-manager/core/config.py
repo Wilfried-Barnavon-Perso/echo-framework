@@ -4,16 +4,16 @@
 r"""
 # ================================================================================
 # MODULE : ECHO ADMIN MANAGER SERVER
-# VERSION : 6.61.0.1
+# VERSION : 7.0.0.1
 # ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: MAX_ECHO_USERS configurable via ECHO_MAX_USERS (défaut 0 = illimité, V7).
 # 6.61.0.1: Passage de MAX_ECHO_USERS à 49 (réservation 1 slot éphémère eval_tmp_*, Clause 4 <= 50).
 # 6.56.1.1: Constantes SSOT AUTH_DATA_DIR, AUTH_DB_PATH, AUTH_AUDIT_DB_PATH et alignement de AUTH_SETTINGS_PATH.
 # 6.54.1.1: Configuration SSOT rétention observabilité/audit et seuils disque.
 # 6.48.1.2: Import et exposition avec repli de get_assets_mode depuis echo_assets.
-# 6.48.1.1: Import echo_assets et exposition du helper vendor_asset_tags() (préfixe same-origin /vendor-assets) dans inject_i18n_context().
 
 import hashlib
 import os
@@ -370,8 +370,7 @@ DEFAULT_AUTH_SETTINGS = {
     "unenrolled_lockout_min": 10
 }
 
-# Plafond technique par défaut : 49 comptes réguliers + 1 slot réservé pour eval_tmp_*
-# (conformité Open WebUI License Clause 4 : total absolu strictement <= 50 utilisateurs)
-MAX_ECHO_USERS = 49
+# Plafond optionnel de comptes utilisateurs (0 ou < 0 = illimité, défaut V7)
+MAX_ECHO_USERS = int(os.environ.get("ECHO_MAX_USERS", "0"))
 
 MAINT_HISTORY_FILE = os.path.join(OWUI_DATA_ROOT, "maintenance_history.json")

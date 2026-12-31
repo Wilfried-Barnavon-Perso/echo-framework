@@ -2,18 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # ECHO SECURE EDGE (BunkerWeb v1.6+ Autoconf)
-# VERSION : 6.68.9.1
+# VERSION : 7.0.0.1
 # ==============================================================================
 # ==============================================================================
 # Architecture Robuste (MariaDB Backend, Shared Config via Anchors)
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Injection ECHO_MAX_USERS (défaut 0 = illimité, V7) sur echo-auth-manager.
 # 6.68.9.1: Mise à jour images BunkerWeb 1.6.19 -> 1.6.20 (correctifs sécurité NGINX 1.30.9 TLS 1.3 et Alpine sqlite-libs 3.54.1-r0).
 # 6.56.1.1: Restriction API_WHITELIST_IP (bw-universe + echo-admin-manager .20/32) et ajout API_TOKEN (${BW_API_TOKEN:-}).
 # 6.54.1.1: Rotation logs unifiée x-echo-logging (8 services) et injection ECHO_AUDIT_HMAC_KEY sur echo-auth-manager.
 # 6.48.1.1: Montage :ro /opt/ECHO/vendor-assets et variables ECHO_ASSETS_MODE/ECHO_VENDOR_ASSETS_DIR sur echo-auth-manager et echo-user-manager.
-# 6.41.10.1: Suppression des labels com.centurylinklabs.watchtower.enable et de la référence IPAM watchtower.
 
 # ==============================================================================
 # 🗺️ DOMAIN-DRIVEN IPAM (PLAN D'ADRESSAGE IP STATIQUE)
@@ -239,6 +239,7 @@ services:
       - TZ=${TZ:-UTC}
       - ECHO_DOMAIN=${ECHO_DOMAIN:-localhost}
       - ECHO_SSO_SECRET=${ECHO_SSO_SECRET}
+      - ECHO_MAX_USERS=${ECHO_MAX_USERS:-0}
       - ECHO_AUTH_ENCRYPTION_KEY=${ECHO_AUTH_ENCRYPTION_KEY:-}
       - AUTH_DB_PATH=/app/auth-data/auth.db
       - ECHO_ASSETS_MODE=${ECHO_ASSETS_MODE:-local_first}

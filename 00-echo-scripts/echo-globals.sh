@@ -3,17 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-globals.sh
-# VERSION : 6.68.23.1
+# VERSION : 7.0.0.1
 # AUTEUR : Wilfried BARNAVON
 # ROLE : Centralisation des constantes de chemins pour le framework ECHO
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Backfill ECHO_MAX_USERS="0" dans ensure_echo_secrets() (défaut illimité V7).
 # 6.68.23.1: Alignement ECHO_DOCKER_WORKER et ECHO_DOCKER_BROWSER sur docker-coding-worker et docker-browser-worker.
 # 6.68.13.1: Factorisation SSOT de ensure_sandbox_resolv_conf() avec auto-réparation si répertoire.
 # 6.56.1.1: Ajout ECHO_DOCKER_SOCKET_PROXY, ECHO_NET_AM_DOCKER_PREFIX ("10.20.70") et secret BW_API_TOKEN (64 chars).
 # 6.54.1.1: Ajout ECHO_AUDIT_HMAC_KEY et backfill OTEL_EXPORTER_OTLP_ENDPOINT / ECHO_LOG_FORMAT.
-# 6.37.0.1: Switched all CLI log and error messages to English.
 
 # Racine principale du framework
 export ECHO_ROOT="/opt/ECHO"
@@ -134,6 +134,9 @@ ensure_echo_secrets() {
     fi
     if ! grep -qE '^ECHO_LOG_FORMAT=' "$target_env" 2>/dev/null; then
         echo 'ECHO_LOG_FORMAT="json"' >> "$target_env"
+    fi
+    if ! grep -qE '^ECHO_MAX_USERS=' "$target_env" 2>/dev/null; then
+        echo 'ECHO_MAX_USERS="0"' >> "$target_env"
     fi
 }
 

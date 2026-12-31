@@ -4,16 +4,16 @@
 """
 ================================================================================
 MODULE : ECHO ADMIN MANAGER - FLASK ROUTES
-VERSION : 6.65.1.1
+VERSION : 7.0.0.1
 ================================================================================
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Désactivation du plafond utilisateurs quand MAX_ECHO_USERS <= 0 (_get_auth_user_quota, /action/auth/import).
 # 6.65.1.1: Verrou MAINTENANCE_STATE, attente HTTP echo-auth-manager, ECHO_AUDIT_HMAC_KEY, update_system_schedules et journalisation sur /action/restore.
 # 6.57.2.1: Formatage lisible de la durée restante (exp/ttl) et affichage "permanent" dans bunkerweb_list_bans.
 # 6.56.1.2: Migration de bunkerweb_action et bunkerweb_list_bans vers l'API HTTP interne BunkerWeb (Bearer BW_API_TOKEN), retrait total d'exec_run.
 # 6.56.1.1: Agrégation d'auth_audit.db dans /api/observability/{status,verify-audit,export-audit} (paramètre ?source=all|audit|auth_audit).
-# 6.55.1.1: Restauration atomique in-process de .secrets/.env (retrait containers.run et env_b64 en argv) et validation ipaddress/exit_code dans bunkerweb_action.
 import concurrent.futures
 import configparser
 from contextlib import closing
@@ -1383,7 +1383,8 @@ def _get_auth_user_quota(conn) -> tuple[int, int, bool]:
     """Retourne (count, max_users, reached) pour la table users SSO."""
     row = conn.execute("SELECT COUNT(*) FROM users").fetchone()
     count = int(row[0]) if row else 0
-    return count, MAX_ECHO_USERS, count >= MAX_ECHO_USERS
+    reached = MAX_ECHO_USERS > 0 and count >= MAX_ECHO_USERS
+    return count, MAX_ECHO_USERS, reached
 
 
 @app.route('/api/auth/quota', methods=['GET'])
@@ -1536,7 +1537,7 @@ def auth_import_users():
                             (name, email, name),
                         )
                     already_exist += 1
-                elif current_count >= max_users:
+                elif max_users > 0 and current_count >= max_users:
                     skipped_quota += 1
                 else:
                     pass_hash = argon2.hash("ECHO_IMPORTED_PENDING_RESET")

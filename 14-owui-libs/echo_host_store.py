@@ -4,16 +4,16 @@
 """
 title: ECHO Host Store & Runtime Bridge
 author: Wilfried BARNAVON
-version: 7.0.0.3
+version: 7.0.0.4
 description: Façade SQLite WAL souveraine (Apache 2.0) sur webui.db et registre DIP des callbacks runtime hôtes.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.4: Lot V7-03 — Compléments Clean Room HostCalendars/HostCalendarEvents/HostCalendarEventAttendees, HostAutomations (+5 méthodes scheduler)/HostAutomationRuns, HostFolders (13 méthodes), HostChatMessages (CRUD), HostChats (restore_lazy_message_fields, EBKP1, insert_chat_files, search_workspace), HostModels/HostFunctions/HostTools (Fernet valves, user_valves, history) et HostRuntime.link_existing_file_to_chat.
 # 7.0.0.3: Lot V7-02 — Nouveaux DAOs Clean Room (HostApiKeys, HostAuthSessions, HostOAuthSessions Fernet, HostFiles 20 méthodes, HostChatViews + élagage legacy, HostSharedChats, HostPrompts + prompt_history, HostNotifications curseur ns/channel.*) et compléments HostConfig/HostUsers (cascade défensive multi-schémas)/HostAuths (Argon2+bcrypt, CWE-208, MFA CAS)/HostAccessGrants.
 # 7.0.0.1: Lot V7-01 — DDL souverain webui.db (ensure_webui_db_schema 29 tables, PRAGMAs WAL harmonisés + UDF like Unicode, migrations ALTER TABLE + backfill timer_at, 4 index ix_file_*, sans destruction des tables V6 héritées).
 # 6.68.28.1: Durcissement _row_to_user (cas limites Pydantic v2) et support des expressions exactes entre guillemets "..." dans HostChats (search + snippets).
 # 6.68.21.2: Tolérance aux valeurs vides/nulles/non-positives de automations.max_count et automations.min_interval dans create_automation/update_automation (_parse_positive_int).
-# 6.68.21.1: Enrichissement souverain (Config, Users/Auths, AccessGrants, Tools/Functions/Models, PK chat_message, Chats ACL/atomique, DDL, Runtime).
 
 from __future__ import annotations
 
@@ -714,6 +714,32 @@ class HostRuntime:
             meta = info.get("meta") if isinstance(info, dict) else {}
             return dict(meta) if isinstance(meta, dict) else {}
         return {}
+
+    @classmethod
+    async def link_existing_file_to_chat(
+        cls,
+        *,
+        user_id: str,
+        chat_id: str,
+        file_id: str,
+        file_path: str,
+        filename: str = "",
+        meta: Optional[dict[str, Any]] = None,
+    ) -> Optional[str]:
+        cb = cls._callbacks.get("link_existing_file_to_chat")
+        if cb is None:
+            return None
+        res = cb(
+            user_id=user_id,
+            chat_id=chat_id,
+            file_id=file_id,
+            file_path=file_path,
+            filename=filename,
+            meta=meta,
+        )
+        if inspect.isawaitable(res):
+            res = await res
+        return str(res) if res is not None else None
 
 
 def register_host_runtime(
@@ -3045,18 +3071,208 @@ class HostToolForm:
         }
 
 
-def _row_to_tool(conn: sqlite3.Connection, row: sqlite3.Row) -> HostRecord:
+def _build_valve_fernet_instance() -> Optional[Any]:
+    if _Fernet is None:
+        return None
+    key_str = os.environ.get("WEBUI_SECRET_KEY", "t0p-s3cr3t")
+    if len(key_str) != 44:
+        key_bytes = base64.urlsafe_b64encode(hashlib.sha256(key_str.encode("utf-8")).digest())
+        return _Fernet(key_bytes)
+    try:
+        return _Fernet(key_str.encode("utf-8"))
+    except ValueError:
+        key_bytes = base64.urlsafe_b64encode(hashlib.sha256(key_str.encode("utf-8")).digest())
+        return _Fernet(key_bytes)
+
+
+def _is_valve_encryption_enabled() -> bool:
+    return os.environ.get("ENABLE_VALVE_ENCRYPTION", "true").strip().lower() in ("1", "true", "yes", "on")
+
+
+def encrypt_valves(valves: dict[str, Any]) -> Any:
+    """Chiffre un dict de valves en jeton Fernet brut (sans préfixe enc:), si actif et disponible."""
+    if not isinstance(valves, dict):
+        return valves
+    if not _is_valve_encryption_enabled():
+        return valves
+    fernet = _build_valve_fernet_instance()
+    if fernet is None:
+        return valves
+    payload = json.dumps(valves, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return fernet.encrypt(payload).decode("utf-8")
+
+
+def decrypt_valves(raw: Any) -> dict[str, Any]:
+    """Déchiffre un jeton Fernet (brut ou JSONifié) ou désérialise un dict JSON clair."""
+    if raw is None or raw == "":
+        return {}
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", errors="replace")
+    if not isinstance(raw, str):
+        return {}
+    stripped = raw.strip()
+    if not stripped:
+        return {}
+    if stripped.startswith("{"):
+        try:
+            parsed = json.loads(stripped)
+            return dict(parsed) if isinstance(parsed, dict) else {}
+        except (json.JSONDecodeError, ValueError):
+            return {}
+    if stripped.startswith('"'):
+        try:
+            unwrapped = json.loads(stripped)
+            if isinstance(unwrapped, (str, dict)):
+                return decrypt_valves(unwrapped)
+        except (json.JSONDecodeError, ValueError):
+            return {}
+        return {}
+    fernet = _build_valve_fernet_instance()
+    if fernet is None:
+        return {}
+    try:
+        decrypted = fernet.decrypt(stripped.encode("utf-8")).decode("utf-8")
+        parsed = json.loads(decrypted)
+        return dict(parsed) if isinstance(parsed, dict) else {}
+    except (_FernetInvalidToken, json.JSONDecodeError, ValueError):
+        return {}
+
+
+def _encode_valves_for_db(valves: Any) -> Optional[str]:
+    if valves is None:
+        return None
+    if isinstance(valves, dict):
+        enc = encrypt_valves(valves)
+        return enc if isinstance(enc, str) else _json_dumps(enc)
+    if isinstance(valves, str):
+        return valves
+    return _json_dumps(valves)
+
+
+def _get_user_valves_sync(namespace: str, item_id: str, user_id: str) -> dict[str, Any]:
+    if not namespace or not item_id or not user_id:
+        return {}
+    try:
+        with open_webui_db(readonly=True) as conn:
+            if not _table_exists(conn, "user"):
+                return {}
+            row = conn.execute('SELECT settings FROM "user" WHERE id = ? LIMIT 1', (user_id,)).fetchone()
+            if row is None:
+                return {}
+            settings = _json_loads(row["settings"], {})
+            if not isinstance(settings, dict):
+                return {}
+            ns_data = settings.get(namespace)
+            if not isinstance(ns_data, dict):
+                return {}
+            valves_map = ns_data.get("valves")
+            if not isinstance(valves_map, dict):
+                return {}
+            return decrypt_valves(valves_map.get(item_id))
+    except FileNotFoundError:
+        return {}
+
+
+def _update_user_valves_sync(namespace: str, item_id: str, user_id: str, valves: dict[str, Any]) -> dict[str, Any]:
+    clean_valves = dict(valves or {}) if isinstance(valves, dict) else {}
+    if not namespace or not item_id or not user_id:
+        return clean_valves
+    now = int(time.time())
+    with open_webui_db(readonly=False) as conn:
+        if not _table_exists(conn, "user"):
+            return clean_valves
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute('SELECT settings FROM "user" WHERE id = ? LIMIT 1', (user_id,)).fetchone()
+            if row is None:
+                conn.rollback()
+                return clean_valves
+            settings = _json_loads(row["settings"], {})
+            if not isinstance(settings, dict):
+                settings = {}
+            ns_data = settings.get(namespace)
+            if not isinstance(ns_data, dict):
+                ns_data = {}
+                settings[namespace] = ns_data
+            valves_map = ns_data.get("valves")
+            if not isinstance(valves_map, dict):
+                valves_map = {}
+                ns_data["valves"] = valves_map
+            valves_map[item_id] = encrypt_valves(clean_valves)
+            conn.execute(
+                'UPDATE "user" SET settings = ?, updated_at = ? WHERE id = ?',
+                (_json_dumps(settings), now, user_id),
+            )
+            conn.commit()
+            return clean_valves
+        except Exception:
+            conn.rollback()
+            raise
+
+
+def _diff_snapshot_dicts(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    b = before if isinstance(before, dict) else {}
+    a = after if isinstance(after, dict) else {}
+    all_keys = sorted(set(b.keys()) | set(a.keys()))
+    added: list[str] = []
+    removed: list[str] = []
+    changed: dict[str, dict[str, Any]] = {}
+    unified_diffs: dict[str, str] = {}
+    for k in all_keys:
+        if k not in b:
+            added.append(k)
+        elif k not in a:
+            removed.append(k)
+        elif b[k] != a[k]:
+            bv, av = b[k], a[k]
+            changed[k] = {"before": bv, "after": av}
+            if isinstance(bv, str) and isinstance(av, str):
+                unified_diffs[k] = "".join(
+                    difflib.unified_diff(
+                        bv.splitlines(keepends=True),
+                        av.splitlines(keepends=True),
+                        fromfile=f"before/{k}",
+                        tofile=f"after/{k}",
+                    )
+                )
+    return {
+        "added": added,
+        "removed": removed,
+        "changed": changed,
+        "unified_diffs": unified_diffs,
+    }
+
+
+def _row_to_history_entry(row: sqlite3.Row, fk_col: str) -> HostRecord:
+    keys = set(row.keys())
+    data: dict[str, Any] = {
+        "id": str(row["id"]),
+        fk_col: row[fk_col] if fk_col in keys else None,
+        "parent_id": row["parent_id"] if "parent_id" in keys else None,
+        "snapshot": _json_loads(row["snapshot"], {}) if "snapshot" in keys else {},
+        "user_id": row["user_id"] if "user_id" in keys else "",
+        "commit_message": row["commit_message"] if "commit_message" in keys else None,
+        "created_at": int(row["created_at"] or 0) if "created_at" in keys else 0,
+    }
+    return HostRecord(**data)
+
+
+def _row_to_tool(conn: sqlite3.Connection, row: sqlite3.Row, defer_content: bool = False) -> HostRecord:
     keys = set(row.keys())
     tid = str(row["id"])
+    raw_valves = row["valves"] if "valves" in keys else None
+    valves = decrypt_valves(raw_valves) if raw_valves is not None else None
     return HostRecord(
         id=tid,
         version_id=row["version_id"] if "version_id" in keys else None,
         user_id=row["user_id"] if "user_id" in keys else "",
         name=row["name"] if "name" in keys else "",
-        content=row["content"] if "content" in keys else "",
+        content="" if defer_content else (row["content"] if "content" in keys else ""),
         specs=_json_loads(row["specs"], []) if "specs" in keys else [],
         meta=_json_loads(row["meta"], {}) if "meta" in keys else {},
-        valves=_json_loads(row["valves"], None) if "valves" in keys else None,
+        valves=valves,
         is_active=_to_bool(row["is_active"], True) if "is_active" in keys else True,
         access_grants=_get_grants_for_resource_conn(conn, "tool", tid),
         created_at=int(row["created_at"] or 0) if "created_at" in keys else 0,
@@ -3083,23 +3299,54 @@ class HostTools:
         return await asyncio.to_thread(cls._get_tool_by_id_sync, tool_id)
 
     @staticmethod
+    def _get_tools_by_ids_sync(tool_ids: list[str]) -> dict[str, HostRecord]:
+        clean_ids = list(dict.fromkeys(str(tid) for tid in (tool_ids or []) if tid))
+        if not clean_ids:
+            return {}
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "tool"):
+                    return {}
+                out: dict[str, HostRecord] = {}
+                for start in range(0, len(clean_ids), 500):
+                    chunk = clean_ids[start : start + 500]
+                    ph = ", ".join("?" for _ in chunk)
+                    rows = conn.execute(f"SELECT * FROM tool WHERE id IN ({ph})", chunk).fetchall()
+                    for r in rows:
+                        rec = _row_to_tool(conn, r)
+                        out[str(rec.id)] = rec
+                return out
+        except FileNotFoundError:
+            return {}
+
+    @classmethod
+    async def get_tools_by_ids(cls, tool_ids: list[str]) -> dict[str, HostRecord]:
+        return await asyncio.to_thread(cls._get_tools_by_ids_sync, tool_ids)
+
+    @staticmethod
     def _get_tools_sync(
         user_id: Optional[str] = None,
         active_only: bool = False,
         permission: str = "read",
+        defer_content: bool = False,
     ) -> list[HostRecord]:
         try:
             with open_webui_db(readonly=True) as conn:
                 if not _table_exists(conn, "tool"):
                     return []
                 cols = _table_columns(conn, "tool")
-                sql = "SELECT * FROM tool"
+                if defer_content:
+                    proj = [c for c in cols if c != "content"]
+                    sel_sql = ", ".join(f'"{c}"' for c in proj) if proj else "id"
+                else:
+                    sel_sql = "*"
+                sql = f"SELECT {sel_sql} FROM tool"
                 if active_only and "is_active" in cols:
                     sql += " WHERE is_active = 1"
                 sql += " ORDER BY updated_at DESC" if "updated_at" in cols else ""
                 rows = conn.execute(sql).fetchall()
                 if not user_id:
-                    return [_row_to_tool(conn, r) for r in rows]
+                    return [_row_to_tool(conn, r, defer_content=defer_content) for r in rows]
                 gids = HostAccessGrants._resolve_user_group_ids_conn(conn, user_id)
                 out: list[HostRecord] = []
                 for r in rows:
@@ -3107,7 +3354,7 @@ class HostTools:
                     if str(r["user_id"]) == user_id or HostAccessGrants._has_access_conn(
                         conn, user_id, "tool", tid, permission, gids
                     ):
-                        out.append(_row_to_tool(conn, r))
+                        out.append(_row_to_tool(conn, r, defer_content=defer_content))
                 return out
         except FileNotFoundError:
             return []
@@ -3118,8 +3365,196 @@ class HostTools:
         user_id: Optional[str] = None,
         active_only: bool = False,
         permission: str = "read",
+        defer_content: bool = False,
     ) -> list[HostRecord]:
-        return await asyncio.to_thread(cls._get_tools_sync, user_id, active_only, permission)
+        return await asyncio.to_thread(cls._get_tools_sync, user_id, active_only, permission, defer_content)
+
+    @staticmethod
+    def _is_tool_active_sync(tool_id: str) -> bool:
+        if not tool_id:
+            return False
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "tool"):
+                    return False
+                row = conn.execute("SELECT is_active FROM tool WHERE id = ? LIMIT 1", (tool_id,)).fetchone()
+                return _to_bool(row["is_active"], True) if row is not None else False
+        except FileNotFoundError:
+            return False
+
+    @classmethod
+    async def is_tool_active(cls, tool_id: str) -> bool:
+        return await asyncio.to_thread(cls._is_tool_active_sync, tool_id)
+
+    @staticmethod
+    def _toggle_tool_by_id_sync(tool_id: str) -> Optional[HostRecord]:
+        if not tool_id:
+            return None
+        with open_webui_db(readonly=False) as conn:
+            cols = _table_columns(conn, "tool")
+            if not cols:
+                return None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT * FROM tool WHERE id = ? LIMIT 1", (tool_id,)).fetchone()
+                if row is None:
+                    conn.rollback()
+                    return None
+                new_active = 0 if _to_bool(row["is_active"], True) else 1
+                if "updated_at" in cols:
+                    conn.execute(
+                        "UPDATE tool SET is_active = ?, updated_at = ? WHERE id = ?",
+                        (new_active, int(time.time()), tool_id),
+                    )
+                else:
+                    conn.execute("UPDATE tool SET is_active = ? WHERE id = ?", (new_active, tool_id))
+                updated = conn.execute("SELECT * FROM tool WHERE id = ? LIMIT 1", (tool_id,)).fetchone()
+                conn.commit()
+                return _row_to_tool(conn, updated) if updated is not None else None
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def toggle_tool_by_id(cls, tool_id: str) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._toggle_tool_by_id_sync, tool_id)
+
+    @classmethod
+    async def get_tools_by_user_id(
+        cls,
+        user_id: str,
+        permission: str = "write",
+        defer_content: bool = False,
+    ) -> list[HostRecord]:
+        if not user_id:
+            return []
+        return await cls.get_tools(user_id=user_id, permission=permission, defer_content=defer_content)
+
+    @staticmethod
+    def _get_tool_valves_by_id_sync(tool_id: str) -> Optional[dict[str, Any]]:
+        if not tool_id:
+            return None
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "tool"):
+                    return None
+                row = conn.execute("SELECT valves FROM tool WHERE id = ? LIMIT 1", (tool_id,)).fetchone()
+                if row is None:
+                    return None
+                return decrypt_valves(row["valves"])
+        except FileNotFoundError:
+            return None
+
+    @classmethod
+    async def get_tool_valves_by_id(cls, tool_id: str) -> Optional[dict[str, Any]]:
+        return await asyncio.to_thread(cls._get_tool_valves_by_id_sync, tool_id)
+
+    @staticmethod
+    def _update_tool_valves_by_id_sync(tool_id: str, valves: dict[str, Any]) -> Optional[dict[str, Any]]:
+        if not tool_id:
+            return None
+        clean_valves = dict(valves or {}) if isinstance(valves, dict) else {}
+        encoded = _encode_valves_for_db(clean_valves)
+        with open_webui_db(readonly=False) as conn:
+            cols = _table_columns(conn, "tool")
+            if not cols or "valves" not in cols:
+                return None
+            if "updated_at" in cols:
+                cur = conn.execute(
+                    "UPDATE tool SET valves = ?, updated_at = ? WHERE id = ?",
+                    (encoded, int(time.time()), tool_id),
+                )
+            else:
+                cur = conn.execute("UPDATE tool SET valves = ? WHERE id = ?", (encoded, tool_id))
+            conn.commit()
+            return clean_valves if cur.rowcount > 0 else None
+
+    @classmethod
+    async def update_tool_valves_by_id(cls, tool_id: str, valves: dict[str, Any]) -> Optional[dict[str, Any]]:
+        return await asyncio.to_thread(cls._update_tool_valves_by_id_sync, tool_id, valves)
+
+    @classmethod
+    async def get_user_valves_by_id_and_user_id(cls, tool_id: str, user_id: str) -> dict[str, Any]:
+        return await asyncio.to_thread(_get_user_valves_sync, "tools", tool_id, user_id)
+
+    @classmethod
+    async def update_user_valves_by_id_and_user_id(
+        cls,
+        tool_id: str,
+        user_id: str,
+        valves: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(_update_user_valves_sync, "tools", tool_id, user_id, valves)
+
+    @staticmethod
+    def _get_history_by_tool_id_sync(tool_id: str, page: int = 1, page_size: int = 30) -> list[HostRecord]:
+        if not tool_id:
+            return []
+        eff_size = max(1, int(page_size or 30))
+        offset = (max(1, int(page or 1)) - 1) * eff_size
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "tool_history"):
+                    return []
+                rows = conn.execute(
+                    "SELECT * FROM tool_history WHERE tool_id = ? "
+                    "ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                    (tool_id, eff_size, offset),
+                ).fetchall()
+                return [_row_to_history_entry(r, "tool_id") for r in rows]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_history_by_tool_id(
+        cls,
+        tool_id: str,
+        page: int = 1,
+        page_size: int = 30,
+    ) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_history_by_tool_id_sync, tool_id, page, page_size)
+
+    @staticmethod
+    def _get_history_entry_by_id_sync(tool_id: str, history_id: str) -> Optional[HostRecord]:
+        if not tool_id or not history_id:
+            return None
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "tool_history"):
+                    return None
+                row = conn.execute(
+                    "SELECT * FROM tool_history WHERE tool_id = ? AND id = ? LIMIT 1",
+                    (tool_id, history_id),
+                ).fetchone()
+                return _row_to_history_entry(row, "tool_id") if row is not None else None
+        except FileNotFoundError:
+            return None
+
+    @classmethod
+    async def get_history_entry_by_id(cls, tool_id: str, history_id: str) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._get_history_entry_by_id_sync, tool_id, history_id)
+
+    @classmethod
+    def diff_history_entries(cls, before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+        return _diff_snapshot_dicts(before, after)
+
+    @staticmethod
+    def _delete_history_entry_sync(tool_id: str, history_id: str) -> bool:
+        if not tool_id or not history_id:
+            return False
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "tool_history"):
+                return False
+            cur = conn.execute(
+                "DELETE FROM tool_history WHERE tool_id = ? AND id = ?",
+                (tool_id, history_id),
+            )
+            conn.commit()
+            return bool(cur.rowcount and cur.rowcount > 0)
+
+    @classmethod
+    async def delete_history_entry(cls, tool_id: str, history_id: str) -> bool:
+        return await asyncio.to_thread(cls._delete_history_entry_sync, tool_id, history_id)
 
     @staticmethod
     def _insert_new_tool_sync(
@@ -3144,7 +3579,7 @@ class HostTools:
                 "content": str(raw.get("content") or ""),
                 "specs": _json_dumps(specs or []),
                 "meta": _json_dumps(meta),
-                "valves": _json_dumps(valves) if valves else None,
+                "valves": _encode_valves_for_db(valves) if valves else None,
                 "is_active": 1,
                 "created_at": now,
                 "updated_at": now,
@@ -3207,14 +3642,16 @@ class HostTools:
             existing = conn.execute("SELECT * FROM tool WHERE id = ? LIMIT 1", (tool_id,)).fetchone()
             if existing is None:
                 return None
-            cur_valves = _json_loads(existing["valves"], {}) if "valves" in cols else {}
+            cur_valves = decrypt_valves(existing["valves"]) if "valves" in cols else {}
             if not isinstance(cur_valves, dict):
                 cur_valves = {}
             updates: dict[str, Any] = {}
             for k, v in patch.items():
                 if k == "id" or k not in cols:
                     continue
-                if isinstance(v, (dict, list)):
+                if k == "valves":
+                    updates[k] = _encode_valves_for_db(v)
+                elif isinstance(v, (dict, list)):
                     updates[k] = _json_dumps(v)
                 elif k == "is_active":
                     updates[k] = 1 if v else 0
@@ -3223,7 +3660,7 @@ class HostTools:
             if module is not None and "valves" in cols and "valves" not in updates:
                 merged_valves = _extract_valves_dict(module, cur_valves)
                 if merged_valves:
-                    updates["valves"] = _json_dumps(merged_valves)
+                    updates["valves"] = _encode_valves_for_db(merged_valves)
             if "updated_at" in cols:
                 updates["updated_at"] = now
             if updates:
@@ -3346,7 +3783,8 @@ def _row_to_function(row: sqlite3.Row, include_valves: bool = False) -> HostReco
         updated_at=int(row["updated_at"] or 0) if "updated_at" in keys else 0,
     )
     if include_valves:
-        rec.valves = _json_loads(row["valves"], None) if "valves" in keys else None
+        raw_valves = row["valves"] if "valves" in keys else None
+        rec.valves = decrypt_valves(raw_valves) if raw_valves is not None else None
     return rec
 
 
@@ -3372,6 +3810,284 @@ class HostFunctions:
         return await asyncio.to_thread(cls._get_functions_sync, active_only, include_valves)
 
     @staticmethod
+    def _get_function_by_id_sync(func_id: str, include_valves: bool = True) -> Optional[HostRecord]:
+        if not func_id:
+            return None
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "function"):
+                    return None
+                row = conn.execute("SELECT * FROM function WHERE id = ? LIMIT 1", (func_id,)).fetchone()
+                return _row_to_function(row, include_valves=include_valves) if row is not None else None
+        except FileNotFoundError:
+            return None
+
+    @classmethod
+    async def get_function_by_id(cls, func_id: str, include_valves: bool = True) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._get_function_by_id_sync, func_id, include_valves)
+
+    @staticmethod
+    def _get_functions_by_ids_sync(func_ids: list[str], include_valves: bool = True) -> list[HostRecord]:
+        clean_ids = list(dict.fromkeys(str(fid) for fid in (func_ids or []) if fid))
+        if not clean_ids:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "function"):
+                    return []
+                by_id: dict[str, HostRecord] = {}
+                for start in range(0, len(clean_ids), 500):
+                    chunk = clean_ids[start : start + 500]
+                    ph = ", ".join("?" for _ in chunk)
+                    rows = conn.execute(f"SELECT * FROM function WHERE id IN ({ph})", chunk).fetchall()
+                    for r in rows:
+                        rec = _row_to_function(r, include_valves=include_valves)
+                        by_id[str(rec.id)] = rec
+                return [by_id[fid] for fid in clean_ids if fid in by_id]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_functions_by_ids(cls, func_ids: list[str], include_valves: bool = True) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_functions_by_ids_sync, func_ids, include_valves)
+
+    @staticmethod
+    def _get_function_list_sync() -> list[HostRecord]:
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "function"):
+                    return []
+                cols = _table_columns(conn, "function")
+                has_user = _table_exists(conn, "user")
+                f_cols = [c for c in cols if c != "content"]
+                sel_sql = ", ".join(f'f."{c}"' for c in f_cols) if f_cols else "f.id"
+                if has_user:
+                    rows = conn.execute(
+                        f'SELECT {sel_sql}, u.id AS _u_id, u.name AS _u_name, '
+                        f'u.email AS _u_email, u.role AS _u_role '
+                        f'FROM function f LEFT JOIN "user" u ON u.id = f.user_id '
+                        f'ORDER BY f.updated_at DESC'
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        f"SELECT {sel_sql} FROM function f ORDER BY f.updated_at DESC"
+                    ).fetchall()
+                out: list[HostRecord] = []
+                for r in rows:
+                    rec = _row_to_function(r, include_valves=False)
+                    if has_user and r["_u_id"] is not None:
+                        rec.user = {
+                            "id": str(r["_u_id"]),
+                            "name": r["_u_name"],
+                            "email": r["_u_email"],
+                            "role": r["_u_role"],
+                        }
+                    else:
+                        rec.user = None
+                    out.append(rec)
+                return out
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_function_list(cls) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_function_list_sync)
+
+    @staticmethod
+    def _get_functions_by_type_sync(func_type: str, active_only: bool = False) -> list[HostRecord]:
+        if not func_type:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "function"):
+                    return []
+                clauses = ["type = ?"]
+                params: list[Any] = [str(func_type)]
+                if active_only:
+                    clauses.append("is_active = 1")
+                rows = conn.execute(
+                    f"SELECT * FROM function WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC",
+                    params,
+                ).fetchall()
+                return [_row_to_function(r, include_valves=False) for r in rows]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_functions_by_type(cls, func_type: str, active_only: bool = False) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_functions_by_type_sync, func_type, active_only)
+
+    @staticmethod
+    def _get_global_functions_by_type_sync(func_type: str) -> list[HostRecord]:
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "function"):
+                    return []
+                rows = conn.execute(
+                    "SELECT * FROM function WHERE type = ? AND is_active = 1 AND is_global = 1 "
+                    "ORDER BY updated_at DESC",
+                    (str(func_type),),
+                ).fetchall()
+                return [_row_to_function(r, include_valves=False) for r in rows]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_global_filter_functions(cls) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_global_functions_by_type_sync, "filter")
+
+    @classmethod
+    async def get_global_action_functions(cls) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_global_functions_by_type_sync, "action")
+
+    @staticmethod
+    def _get_active_function_ids_by_type_sync(func_type: str) -> list[tuple[str, bool]]:
+        if not func_type:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "function"):
+                    return []
+                rows = conn.execute(
+                    "SELECT id, is_global FROM function WHERE type = ? AND is_active = 1 ORDER BY id ASC",
+                    (str(func_type),),
+                ).fetchall()
+                return [(str(r["id"]), _to_bool(r["is_global"], False)) for r in rows]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_active_function_ids_by_type(cls, func_type: str) -> list[tuple[str, bool]]:
+        return await asyncio.to_thread(cls._get_active_function_ids_by_type_sync, func_type)
+
+    @classmethod
+    async def get_active_filter_ids(cls) -> list[tuple[str, bool]]:
+        return await cls.get_active_function_ids_by_type("filter")
+
+    @staticmethod
+    def _get_function_valves_by_id_sync(func_id: str) -> Optional[dict[str, Any]]:
+        if not func_id:
+            return None
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "function"):
+                    return None
+                row = conn.execute("SELECT valves FROM function WHERE id = ? LIMIT 1", (func_id,)).fetchone()
+                if row is None:
+                    return None
+                return decrypt_valves(row["valves"])
+        except FileNotFoundError:
+            return None
+
+    @classmethod
+    async def get_function_valves_by_id(cls, func_id: str) -> Optional[dict[str, Any]]:
+        return await asyncio.to_thread(cls._get_function_valves_by_id_sync, func_id)
+
+    @staticmethod
+    def _get_function_valves_by_ids_sync(func_ids: list[str]) -> dict[str, dict[str, Any]]:
+        clean_ids = list(dict.fromkeys(str(fid) for fid in (func_ids or []) if fid))
+        if not clean_ids:
+            return {}
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "function"):
+                    return {}
+                out: dict[str, dict[str, Any]] = {}
+                for start in range(0, len(clean_ids), 500):
+                    chunk = clean_ids[start : start + 500]
+                    ph = ", ".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"SELECT id, valves FROM function WHERE id IN ({ph})",
+                        chunk,
+                    ).fetchall()
+                    for r in rows:
+                        out[str(r["id"])] = decrypt_valves(r["valves"])
+                return out
+        except FileNotFoundError:
+            return {}
+
+    @classmethod
+    async def get_function_valves_by_ids(cls, func_ids: list[str]) -> dict[str, dict[str, Any]]:
+        return await asyncio.to_thread(cls._get_function_valves_by_ids_sync, func_ids)
+
+    @staticmethod
+    def _update_function_valves_by_id_sync(func_id: str, valves: dict[str, Any]) -> Optional[dict[str, Any]]:
+        if not func_id:
+            return None
+        clean_valves = dict(valves or {}) if isinstance(valves, dict) else {}
+        encoded = _encode_valves_for_db(clean_valves)
+        with open_webui_db(readonly=False) as conn:
+            cols = _table_columns(conn, "function")
+            if not cols or "valves" not in cols:
+                return None
+            if "updated_at" in cols:
+                cur = conn.execute(
+                    "UPDATE function SET valves = ?, updated_at = ? WHERE id = ?",
+                    (encoded, int(time.time()), func_id),
+                )
+            else:
+                cur = conn.execute("UPDATE function SET valves = ? WHERE id = ?", (encoded, func_id))
+            conn.commit()
+            return clean_valves if cur.rowcount > 0 else None
+
+    @classmethod
+    async def update_function_valves_by_id(cls, func_id: str, valves: dict[str, Any]) -> Optional[dict[str, Any]]:
+        return await asyncio.to_thread(cls._update_function_valves_by_id_sync, func_id, valves)
+
+    @classmethod
+    async def get_user_valves_by_id_and_user_id(cls, func_id: str, user_id: str) -> dict[str, Any]:
+        return await asyncio.to_thread(_get_user_valves_sync, "functions", func_id, user_id)
+
+    @classmethod
+    async def update_user_valves_by_id_and_user_id(
+        cls,
+        func_id: str,
+        user_id: str,
+        valves: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(_update_user_valves_sync, "functions", func_id, user_id, valves)
+
+    @staticmethod
+    def _update_function_metadata_by_id_sync(func_id: str, metadata: dict[str, Any]) -> Optional[HostRecord]:
+        if not func_id:
+            return None
+        patch_meta = dict(metadata or {}) if isinstance(metadata, dict) else {}
+        with open_webui_db(readonly=False) as conn:
+            cols = _table_columns(conn, "function")
+            if not cols or "meta" not in cols:
+                return None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = conn.execute("SELECT meta FROM function WHERE id = ? LIMIT 1", (func_id,)).fetchone()
+                if existing is None:
+                    conn.rollback()
+                    return None
+                cur_meta = _json_loads(existing["meta"], {})
+                if not isinstance(cur_meta, dict):
+                    cur_meta = {}
+                cur_meta.update(patch_meta)
+                if "updated_at" in cols:
+                    conn.execute(
+                        "UPDATE function SET meta = ?, updated_at = ? WHERE id = ?",
+                        (_json_dumps(cur_meta), int(time.time()), func_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE function SET meta = ? WHERE id = ?",
+                        (_json_dumps(cur_meta), func_id),
+                    )
+                row = conn.execute("SELECT * FROM function WHERE id = ? LIMIT 1", (func_id,)).fetchone()
+                conn.commit()
+                return _row_to_function(row, include_valves=False) if row is not None else None
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def update_function_metadata_by_id(cls, func_id: str, metadata: dict[str, Any]) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._update_function_metadata_by_id_sync, func_id, metadata)
+
+    @staticmethod
     def _insert_new_function_sync(
         user_id: str,
         func_type: str,
@@ -3395,7 +4111,7 @@ class HostFunctions:
                 "type": str(func_type),
                 "content": str(raw.get("content") or ""),
                 "meta": _json_dumps(meta),
-                "valves": _json_dumps(valves) if valves else None,
+                "valves": _encode_valves_for_db(valves) if valves else None,
                 "is_active": 1 if raw.get("is_active", False) else 0,
                 "is_global": 1 if raw.get("is_global", False) else 0,
                 "created_at": now,
@@ -3441,14 +4157,16 @@ class HostFunctions:
             existing = conn.execute("SELECT * FROM function WHERE id = ? LIMIT 1", (func_id,)).fetchone()
             if existing is None:
                 return None
-            cur_valves = _json_loads(existing["valves"], {}) if "valves" in cols else {}
+            cur_valves = decrypt_valves(existing["valves"]) if "valves" in cols else {}
             if not isinstance(cur_valves, dict):
                 cur_valves = {}
             updates: dict[str, Any] = {}
             for k, v in patch.items():
                 if k == "id" or k not in cols:
                     continue
-                if isinstance(v, (dict, list)):
+                if k == "valves":
+                    updates[k] = _encode_valves_for_db(v)
+                elif isinstance(v, (dict, list)):
                     updates[k] = _json_dumps(v)
                 elif k in ("is_active", "is_global"):
                     updates[k] = 1 if v else 0
@@ -3457,7 +4175,7 @@ class HostFunctions:
             if module is not None and "valves" in cols and "valves" not in updates:
                 merged_valves = _extract_valves_dict(module, cur_valves)
                 if merged_valves:
-                    updates["valves"] = _json_dumps(merged_valves)
+                    updates["valves"] = _encode_valves_for_db(merged_valves)
             if "updated_at" in cols:
                 updates["updated_at"] = now
             if updates:
@@ -3711,6 +4429,388 @@ class HostModels:
     @classmethod
     async def sync_models(cls, user_id: str, models: list[Any]) -> list[HostRecord]:
         return await asyncio.to_thread(cls._sync_models_sync, user_id, models)
+
+    @staticmethod
+    def _get_model_by_id_sync(model_id: str) -> Optional[HostRecord]:
+        if not model_id:
+            return None
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "model"):
+                    return None
+                row = conn.execute("SELECT * FROM model WHERE id = ? LIMIT 1", (model_id,)).fetchone()
+                return _row_to_model(conn, row) if row is not None else None
+        except FileNotFoundError:
+            return None
+
+    @classmethod
+    async def get_model_by_id(cls, model_id: str) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._get_model_by_id_sync, model_id)
+
+    @staticmethod
+    def _get_models_by_ids_sync(model_ids: list[str]) -> list[HostRecord]:
+        clean_ids = list(dict.fromkeys(str(mid) for mid in (model_ids or []) if mid))
+        if not clean_ids:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "model"):
+                    return []
+                by_id: dict[str, HostRecord] = {}
+                for start in range(0, len(clean_ids), 500):
+                    chunk = clean_ids[start : start + 500]
+                    ph = ", ".join("?" for _ in chunk)
+                    rows = conn.execute(f"SELECT * FROM model WHERE id IN ({ph})", chunk).fetchall()
+                    for r in rows:
+                        rec = _row_to_model(conn, r)
+                        by_id[str(rec.id)] = rec
+                return [by_id[mid] for mid in clean_ids if mid in by_id]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_models_by_ids(cls, model_ids: list[str]) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_models_by_ids_sync, model_ids)
+
+    @staticmethod
+    def _get_models_sync(user_id: Optional[str] = None, permission: str = "read") -> list[HostRecord]:
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "model"):
+                    return []
+                rows = conn.execute("SELECT * FROM model ORDER BY id ASC").fetchall()
+                if not user_id:
+                    return [_row_to_model(conn, r) for r in rows]
+                gids = HostAccessGrants._resolve_user_group_ids_conn(conn, user_id)
+                out: list[HostRecord] = []
+                for r in rows:
+                    mid = str(r["id"])
+                    if str(r["user_id"]) == user_id or HostAccessGrants._has_access_conn(
+                        conn, user_id, "model", mid, permission, gids
+                    ):
+                        out.append(_row_to_model(conn, r))
+                return out
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_models(cls, user_id: Optional[str] = None, permission: str = "read") -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_models_sync, user_id, permission)
+
+    @classmethod
+    async def get_all_models(cls) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_models_sync, None, "read")
+
+    @staticmethod
+    def _get_base_models_sync() -> list[HostRecord]:
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "model"):
+                    return []
+                rows = conn.execute(
+                    "SELECT * FROM model WHERE base_model_id IS NULL ORDER BY id ASC"
+                ).fetchall()
+                return [_row_to_model(conn, r) for r in rows]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_base_models(cls) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_base_models_sync)
+
+    @staticmethod
+    def _insert_new_model_sync(
+        form_data: dict[str, Any],
+        user_id: str,
+        commit_message: Optional[str] = None,
+    ) -> Optional[HostRecord]:
+        raw = form_data.model_dump() if hasattr(form_data, "model_dump") else dict(form_data or {})
+        mid = str(raw["id"])
+        name = str(raw.get("name") or mid)
+        base_mid = raw.get("base_model_id")
+        params = raw.get("params") if isinstance(raw.get("params"), dict) else {}
+        meta = raw.get("meta") if isinstance(raw.get("meta"), dict) else {}
+        is_active = 1 if raw.get("is_active", True) else 0
+        now = int(time.time())
+        with open_webui_db(readonly=False) as conn:
+            cols = _table_columns(conn, "model")
+            if not cols:
+                return None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                values: dict[str, Any] = {
+                    "id": mid,
+                    "user_id": user_id,
+                    "base_model_id": base_mid,
+                    "name": name,
+                    "params": _json_dumps(params),
+                    "meta": _json_dumps(meta),
+                    "is_active": is_active,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                filtered = {k: v for k, v in values.items() if k in cols}
+                col_sql = ", ".join(f'"{k}"' for k in filtered)
+                ph = ", ".join("?" for _ in filtered)
+                conn.execute(
+                    f"INSERT INTO model ({col_sql}) VALUES ({ph})",
+                    tuple(filtered.values()),
+                )
+                if raw.get("access_grants") is not None:
+                    HostAccessGrants._replace_access_grants_conn(conn, "model", mid, raw.get("access_grants"))
+                if "version_id" in cols and _table_exists(conn, "model_history"):
+                    hid = _write_history_snapshot_conn(
+                        conn,
+                        "model_history",
+                        "model_id",
+                        mid,
+                        None,
+                        {
+                            "name": name,
+                            "base_model_id": base_mid,
+                            "params": params,
+                            "meta": meta,
+                            "is_active": bool(is_active),
+                        },
+                        user_id,
+                        commit_message if commit_message is not None else raw.get("commit_message"),
+                        now,
+                    )
+                    if hid:
+                        conn.execute("UPDATE model SET version_id = ? WHERE id = ?", (hid, mid))
+                row = conn.execute("SELECT * FROM model WHERE id = ? LIMIT 1", (mid,)).fetchone()
+                conn.commit()
+                return _row_to_model(conn, row) if row is not None else None
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def insert_new_model(
+        cls,
+        form_data: dict[str, Any],
+        user_id: str,
+        commit_message: Optional[str] = None,
+    ) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._insert_new_model_sync, form_data, user_id, commit_message)
+
+    @staticmethod
+    def _update_model_by_id_sync(
+        model_id: str,
+        updated: dict[str, Any],
+        user_id: Optional[str] = None,
+        commit_message: Optional[str] = None,
+    ) -> Optional[HostRecord]:
+        if not model_id:
+            return None
+        patch = updated.model_dump() if hasattr(updated, "model_dump") else dict(updated or {})
+        has_access_grants = "access_grants" in patch
+        access_grants = patch.pop("access_grants", None)
+        eff_commit_msg = commit_message if commit_message is not None else patch.pop("commit_message", None)
+        now = int(time.time())
+        with open_webui_db(readonly=False) as conn:
+            cols = _table_columns(conn, "model")
+            if not cols:
+                return None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = conn.execute("SELECT * FROM model WHERE id = ? LIMIT 1", (model_id,)).fetchone()
+                if existing is None:
+                    conn.rollback()
+                    return None
+                updates: dict[str, Any] = {}
+                for k, v in patch.items():
+                    if k == "id" or k not in cols:
+                        continue
+                    if isinstance(v, (dict, list)):
+                        updates[k] = _json_dumps(v)
+                    elif k == "is_active":
+                        updates[k] = 1 if bool(v) else 0
+                    else:
+                        updates[k] = v
+                if "updated_at" in cols:
+                    updates["updated_at"] = now
+                if updates:
+                    set_sql = ", ".join(f'"{k}" = ?' for k in updates)
+                    conn.execute(f"UPDATE model SET {set_sql} WHERE id = ?", [*updates.values(), model_id])
+                if has_access_grants:
+                    HostAccessGrants._replace_access_grants_conn(conn, "model", model_id, access_grants)
+                if "version_id" in cols and _table_exists(conn, "model_history"):
+                    snap_name = patch.get("name", existing["name"] if "name" in cols else "")
+                    snap_base = patch.get("base_model_id", existing["base_model_id"] if "base_model_id" in cols else None)
+                    snap_params = patch.get("params", _json_loads(existing["params"], {}) if "params" in cols else {})
+                    snap_meta = patch.get("meta", _json_loads(existing["meta"], {}) if "meta" in cols else {})
+                    snap_active = (
+                        bool(patch["is_active"])
+                        if "is_active" in patch
+                        else _to_bool(existing["is_active"], True)
+                    )
+                    parent_vid = existing["version_id"] if "version_id" in cols else None
+                    hid = _write_history_snapshot_conn(
+                        conn,
+                        "model_history",
+                        "model_id",
+                        model_id,
+                        parent_vid,
+                        {
+                            "name": snap_name,
+                            "base_model_id": snap_base,
+                            "params": snap_params,
+                            "meta": snap_meta,
+                            "is_active": snap_active,
+                        },
+                        user_id or (existing["user_id"] if "user_id" in cols else ""),
+                        eff_commit_msg,
+                        now,
+                    )
+                    if hid:
+                        conn.execute("UPDATE model SET version_id = ? WHERE id = ?", (hid, model_id))
+                row = conn.execute("SELECT * FROM model WHERE id = ? LIMIT 1", (model_id,)).fetchone()
+                conn.commit()
+                return _row_to_model(conn, row) if row is not None else None
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def update_model_by_id(
+        cls,
+        model_id: str,
+        updated: dict[str, Any],
+        user_id: Optional[str] = None,
+        commit_message: Optional[str] = None,
+    ) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._update_model_by_id_sync, model_id, updated, user_id, commit_message)
+
+    @staticmethod
+    def _toggle_model_by_id_sync(model_id: str) -> Optional[HostRecord]:
+        if not model_id:
+            return None
+        with open_webui_db(readonly=False) as conn:
+            cols = _table_columns(conn, "model")
+            if not cols:
+                return None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = conn.execute("SELECT * FROM model WHERE id = ? LIMIT 1", (model_id,)).fetchone()
+                if existing is None:
+                    conn.rollback()
+                    return None
+                new_active = 0 if _to_bool(existing["is_active"], True) else 1
+                if "updated_at" in cols:
+                    conn.execute(
+                        "UPDATE model SET is_active = ?, updated_at = ? WHERE id = ?",
+                        (new_active, int(time.time()), model_id),
+                    )
+                else:
+                    conn.execute("UPDATE model SET is_active = ? WHERE id = ?", (new_active, model_id))
+                row = conn.execute("SELECT * FROM model WHERE id = ? LIMIT 1", (model_id,)).fetchone()
+                conn.commit()
+                return _row_to_model(conn, row) if row is not None else None
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def toggle_model_by_id(cls, model_id: str) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._toggle_model_by_id_sync, model_id)
+
+    @staticmethod
+    def _delete_model_by_id_sync(model_id: str) -> bool:
+        if not model_id:
+            return False
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "model"):
+                return False
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if _table_exists(conn, "model_history"):
+                    conn.execute("DELETE FROM model_history WHERE model_id = ?", (model_id,))
+                if _table_exists(conn, "access_grant"):
+                    conn.execute(
+                        "DELETE FROM access_grant WHERE resource_type = 'model' AND resource_id = ?",
+                        (model_id,),
+                    )
+                cur = conn.execute("DELETE FROM model WHERE id = ?", (model_id,))
+                conn.commit()
+                return bool(cur.rowcount and cur.rowcount > 0)
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def delete_model_by_id(cls, model_id: str) -> bool:
+        return await asyncio.to_thread(cls._delete_model_by_id_sync, model_id)
+
+    @staticmethod
+    def _get_history_by_model_id_sync(model_id: str, page: int = 1, page_size: int = 30) -> list[HostRecord]:
+        if not model_id:
+            return []
+        eff_size = max(1, int(page_size or 30))
+        offset = (max(1, int(page or 1)) - 1) * eff_size
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "model_history"):
+                    return []
+                rows = conn.execute(
+                    "SELECT * FROM model_history WHERE model_id = ? "
+                    "ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                    (model_id, eff_size, offset),
+                ).fetchall()
+                return [_row_to_history_entry(r, "model_id") for r in rows]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_history_by_model_id(
+        cls,
+        model_id: str,
+        page: int = 1,
+        page_size: int = 30,
+    ) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_history_by_model_id_sync, model_id, page, page_size)
+
+    @staticmethod
+    def _get_history_entry_by_id_sync(model_id: str, history_id: str) -> Optional[HostRecord]:
+        if not model_id or not history_id:
+            return None
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "model_history"):
+                    return None
+                row = conn.execute(
+                    "SELECT * FROM model_history WHERE model_id = ? AND id = ? LIMIT 1",
+                    (model_id, history_id),
+                ).fetchone()
+                return _row_to_history_entry(row, "model_id") if row is not None else None
+        except FileNotFoundError:
+            return None
+
+    @classmethod
+    async def get_history_entry_by_id(cls, model_id: str, history_id: str) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._get_history_entry_by_id_sync, model_id, history_id)
+
+    @classmethod
+    def diff_history_entries(cls, before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+        return _diff_snapshot_dicts(before, after)
+
+    @staticmethod
+    def _delete_history_entry_sync(model_id: str, history_id: str) -> bool:
+        if not model_id or not history_id:
+            return False
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "model_history"):
+                return False
+            cur = conn.execute(
+                "DELETE FROM model_history WHERE model_id = ? AND id = ?",
+                (model_id, history_id),
+            )
+            conn.commit()
+            return bool(cur.rowcount and cur.rowcount > 0)
+
+    @classmethod
+    async def delete_history_entry(cls, model_id: str, history_id: str) -> bool:
+        return await asyncio.to_thread(cls._delete_history_entry_sync, model_id, history_id)
 
 
 # =============================================================================
@@ -3972,6 +5072,533 @@ class HostFolders:
     @classmethod
     async def insert_new_folder(cls, user_id: str, form_data: Any) -> Optional[HostRecord]:
         return await asyncio.to_thread(cls._insert_new_folder_sync, user_id, form_data)
+
+    @staticmethod
+    def _normalize_folder_name(name: str) -> str:
+        return re.sub(r"[\s_]+", " ", str(name or "")).strip().lower()
+
+    @staticmethod
+    def _collect_subtree_ids_conn(conn: sqlite3.Connection, root_id: str, user_id: str) -> list[str]:
+        seen_ids: list[str] = []
+        seen_set: set[str] = set()
+        queue: list[str] = [root_id]
+        while queue:
+            current = queue.pop(0)
+            if current in seen_set:
+                continue
+            seen_set.add(current)
+            seen_ids.append(current)
+            children = conn.execute(
+                "SELECT id FROM folder WHERE parent_id = ? AND user_id = ?",
+                (current, user_id),
+            ).fetchall()
+            for ch in children:
+                cid = str(ch["id"])
+                if cid not in seen_set:
+                    queue.append(cid)
+        return seen_ids
+
+    @staticmethod
+    def _get_folder_by_id_sync(folder_id: str) -> Optional[HostRecord]:
+        if not folder_id:
+            return None
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "folder"):
+                    return None
+                row = conn.execute("SELECT * FROM folder WHERE id = ? LIMIT 1", (folder_id,)).fetchone()
+                return _row_to_folder(row) if row is not None else None
+        except FileNotFoundError:
+            return None
+
+    @classmethod
+    async def get_folder_by_id(cls, folder_id: str) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._get_folder_by_id_sync, folder_id)
+
+    @staticmethod
+    def _get_folders_by_ids_sync(ids: list[str]) -> list[HostRecord]:
+        clean_ids = list(dict.fromkeys(str(fid) for fid in (ids or []) if fid))
+        if not clean_ids:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "folder"):
+                    return []
+                out: list[HostRecord] = []
+                for start in range(0, len(clean_ids), 500):
+                    chunk = clean_ids[start : start + 500]
+                    ph = ", ".join("?" for _ in chunk)
+                    rows = conn.execute(f"SELECT * FROM folder WHERE id IN ({ph})", chunk).fetchall()
+                    out.extend(_row_to_folder(r) for r in rows)
+                return out
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_folders_by_ids(cls, ids: list[str]) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_folders_by_ids_sync, ids)
+
+    @staticmethod
+    def _get_shared_folder_ids_for_user_sync(user_id: str) -> dict[str, str]:
+        if not user_id:
+            return {}
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "access_grant"):
+                    return {}
+                rows = conn.execute(
+                    "SELECT resource_id, permission FROM access_grant "
+                    "WHERE resource_type = 'folder' AND principal_type = 'user' "
+                    "AND principal_id IN (?, '*') AND permission IN ('read', 'write')",
+                    (user_id,),
+                ).fetchall()
+                perms: dict[str, str] = {}
+                for r in rows:
+                    rid = str(r["resource_id"])
+                    perm = str(r["permission"])
+                    if perm == "write" or rid not in perms:
+                        perms[rid] = perm
+                return perms
+        except FileNotFoundError:
+            return {}
+
+    @classmethod
+    async def get_shared_folder_ids_for_user(cls, user_id: str) -> dict[str, str]:
+        return await asyncio.to_thread(cls._get_shared_folder_ids_for_user_sync, user_id)
+
+    @staticmethod
+    def _get_folders_by_parent_id_and_user_id_sync(
+        parent_id: Optional[str],
+        user_id: str,
+    ) -> list[HostRecord]:
+        if not user_id:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "folder"):
+                    return []
+                if parent_id is None:
+                    rows = conn.execute(
+                        "SELECT * FROM folder WHERE parent_id IS NULL AND user_id = ? ORDER BY name ASC",
+                        (user_id,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM folder WHERE parent_id = ? AND user_id = ? ORDER BY name ASC",
+                        (parent_id, user_id),
+                    ).fetchall()
+                return [_row_to_folder(r) for r in rows]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_folders_by_parent_id_and_user_id(
+        cls,
+        parent_id: Optional[str],
+        user_id: str,
+    ) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_folders_by_parent_id_and_user_id_sync, parent_id, user_id)
+
+    @staticmethod
+    def _get_children_folders_by_id_and_user_id_sync(
+        folder_id: str,
+        user_id: str,
+    ) -> Optional[list[HostRecord]]:
+        if not folder_id or not user_id:
+            return None
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "folder"):
+                    return None
+                root = conn.execute(
+                    "SELECT id FROM folder WHERE id = ? AND user_id = ? LIMIT 1",
+                    (folder_id, user_id),
+                ).fetchone()
+                if root is None:
+                    return None
+                subtree_ids = HostFolders._collect_subtree_ids_conn(conn, folder_id, user_id)
+                child_ids = [fid for fid in subtree_ids if fid != folder_id]
+                if not child_ids:
+                    return []
+                out: list[HostRecord] = []
+                for start in range(0, len(child_ids), 500):
+                    chunk = child_ids[start : start + 500]
+                    ph = ", ".join("?" for _ in chunk)
+                    rows = conn.execute(f"SELECT * FROM folder WHERE id IN ({ph})", chunk).fetchall()
+                    out.extend(_row_to_folder(r) for r in rows)
+                return out
+        except FileNotFoundError:
+            return None
+
+    @classmethod
+    async def get_children_folders_by_id_and_user_id(
+        cls,
+        folder_id: str,
+        user_id: str,
+    ) -> Optional[list[HostRecord]]:
+        return await asyncio.to_thread(cls._get_children_folders_by_id_and_user_id_sync, folder_id, user_id)
+
+    @staticmethod
+    def _get_folder_ids_by_id_and_user_id_in_subtree_sync(folder_id: str, user_id: str) -> list[str]:
+        if not folder_id or not user_id:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "folder"):
+                    return []
+                root = conn.execute(
+                    "SELECT id FROM folder WHERE id = ? AND user_id = ? LIMIT 1",
+                    (folder_id, user_id),
+                ).fetchone()
+                if root is None:
+                    return []
+                return HostFolders._collect_subtree_ids_conn(conn, folder_id, user_id)
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_folder_ids_by_id_and_user_id_in_subtree(cls, folder_id: str, user_id: str) -> list[str]:
+        return await asyncio.to_thread(cls._get_folder_ids_by_id_and_user_id_in_subtree_sync, folder_id, user_id)
+
+    @staticmethod
+    def _get_folder_by_parent_id_and_user_id_and_name_sync(
+        parent_id: Optional[str],
+        user_id: str,
+        name: str,
+    ) -> Optional[HostRecord]:
+        if not user_id:
+            return None
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "folder"):
+                    return None
+                if parent_id is None:
+                    row = conn.execute(
+                        "SELECT * FROM folder WHERE parent_id IS NULL AND user_id = ? "
+                        "AND LOWER(name) = LOWER(?) LIMIT 1",
+                        (user_id, str(name or "")),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        "SELECT * FROM folder WHERE parent_id = ? AND user_id = ? "
+                        "AND LOWER(name) = LOWER(?) LIMIT 1",
+                        (parent_id, user_id, str(name or "")),
+                    ).fetchone()
+                return _row_to_folder(row) if row is not None else None
+        except FileNotFoundError:
+            return None
+
+    @classmethod
+    async def get_folder_by_parent_id_and_user_id_and_name(
+        cls,
+        parent_id: Optional[str],
+        user_id: str,
+        name: str,
+    ) -> Optional[HostRecord]:
+        return await asyncio.to_thread(
+            cls._get_folder_by_parent_id_and_user_id_and_name_sync,
+            parent_id,
+            user_id,
+            name,
+        )
+
+    @staticmethod
+    def _has_sibling_duplicate_conn(
+        conn: sqlite3.Connection,
+        *,
+        user_id: str,
+        parent_id: Optional[str],
+        name: str,
+        exclude_id: str,
+    ) -> bool:
+        if parent_id is None:
+            row = conn.execute(
+                "SELECT 1 FROM folder WHERE parent_id IS NULL AND user_id = ? "
+                "AND LOWER(name) = LOWER(?) AND id != ? LIMIT 1",
+                (user_id, name, exclude_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT 1 FROM folder WHERE parent_id = ? AND user_id = ? "
+                "AND LOWER(name) = LOWER(?) AND id != ? LIMIT 1",
+                (parent_id, user_id, name, exclude_id),
+            ).fetchone()
+        return row is not None
+
+    @staticmethod
+    def _update_folder_parent_id_by_id_and_user_id_sync(
+        folder_id: str,
+        user_id: str,
+        parent_id: Optional[str],
+    ) -> Optional[HostRecord]:
+        if not folder_id or not user_id:
+            return None
+        now = int(time.time())
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "folder"):
+                return None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = conn.execute(
+                    "SELECT * FROM folder WHERE id = ? AND user_id = ? LIMIT 1",
+                    (folder_id, user_id),
+                ).fetchone()
+                if existing is None:
+                    conn.rollback()
+                    return None
+                if parent_id is not None:
+                    if parent_id == folder_id:
+                        raise ValueError("Folder cycle detected")
+                    subtree_ids = HostFolders._collect_subtree_ids_conn(conn, folder_id, user_id)
+                    if parent_id in subtree_ids:
+                        raise ValueError("Folder cycle detected")
+                if HostFolders._has_sibling_duplicate_conn(
+                    conn,
+                    user_id=user_id,
+                    parent_id=parent_id,
+                    name=str(existing["name"] or ""),
+                    exclude_id=folder_id,
+                ):
+                    raise ValueError("Folder name already exists")
+                conn.execute(
+                    "UPDATE folder SET parent_id = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                    (parent_id, now, folder_id, user_id),
+                )
+                row = conn.execute(
+                    "SELECT * FROM folder WHERE id = ? AND user_id = ? LIMIT 1",
+                    (folder_id, user_id),
+                ).fetchone()
+                conn.commit()
+                return _row_to_folder(row) if row is not None else None
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def update_folder_parent_id_by_id_and_user_id(
+        cls,
+        folder_id: str,
+        user_id: str,
+        parent_id: Optional[str],
+    ) -> Optional[HostRecord]:
+        return await asyncio.to_thread(
+            cls._update_folder_parent_id_by_id_and_user_id_sync,
+            folder_id,
+            user_id,
+            parent_id,
+        )
+
+    @staticmethod
+    def _update_folder_by_id_and_user_id_sync(
+        folder_id: str,
+        user_id: str,
+        updated: dict[str, Any],
+    ) -> Optional[HostRecord]:
+        if not folder_id or not user_id:
+            return None
+        payload = updated.model_dump() if hasattr(updated, "model_dump") else dict(updated or {})
+        now = int(time.time())
+        with open_webui_db(readonly=False) as conn:
+            cols = _table_columns(conn, "folder")
+            if not cols:
+                return None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = conn.execute(
+                    "SELECT * FROM folder WHERE id = ? AND user_id = ? LIMIT 1",
+                    (folder_id, user_id),
+                ).fetchone()
+                if existing is None:
+                    conn.rollback()
+                    return None
+                target_name = str(payload["name"]) if "name" in payload and payload["name"] is not None else str(existing["name"] or "")
+                target_parent = payload["parent_id"] if "parent_id" in payload else existing["parent_id"]
+                if target_parent is not None and target_parent != existing["parent_id"]:
+                    if target_parent == folder_id or target_parent in HostFolders._collect_subtree_ids_conn(conn, folder_id, user_id):
+                        raise ValueError("Folder cycle detected")
+                if ("name" in payload or "parent_id" in payload) and HostFolders._has_sibling_duplicate_conn(
+                    conn,
+                    user_id=user_id,
+                    parent_id=target_parent,
+                    name=target_name,
+                    exclude_id=folder_id,
+                ):
+                    raise ValueError("Folder name already exists")
+                updates: dict[str, Any] = {"updated_at": now}
+                if "name" in payload and payload["name"] is not None:
+                    updates["name"] = target_name
+                if "parent_id" in payload:
+                    updates["parent_id"] = target_parent
+                if "items" in payload:
+                    updates["items"] = _json_dumps(payload["items"]) if payload["items"] is not None else None
+                if "is_expanded" in payload:
+                    updates["is_expanded"] = 1 if bool(payload["is_expanded"]) else 0
+                for json_col in ("data", "meta"):
+                    if json_col in payload and json_col in cols:
+                        incoming_v = payload[json_col]
+                        if isinstance(incoming_v, dict):
+                            base_v = _json_loads(existing[json_col], {})
+                            if not isinstance(base_v, dict):
+                                base_v = {}
+                            base_v.update(incoming_v)
+                            updates[json_col] = _json_dumps(base_v)
+                        else:
+                            updates[json_col] = _json_dumps(incoming_v) if incoming_v is not None else None
+                filtered = {k: v for k, v in updates.items() if k in cols}
+                set_sql = ", ".join(f'"{k}" = ?' for k in filtered)
+                conn.execute(
+                    f"UPDATE folder SET {set_sql} WHERE id = ? AND user_id = ?",
+                    [*filtered.values(), folder_id, user_id],
+                )
+                row = conn.execute(
+                    "SELECT * FROM folder WHERE id = ? AND user_id = ? LIMIT 1",
+                    (folder_id, user_id),
+                ).fetchone()
+                conn.commit()
+                return _row_to_folder(row) if row is not None else None
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def update_folder_by_id_and_user_id(
+        cls,
+        folder_id: str,
+        user_id: str,
+        updated: dict[str, Any],
+    ) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._update_folder_by_id_and_user_id_sync, folder_id, user_id, updated)
+
+    @staticmethod
+    def _update_folder_is_expanded_by_id_and_user_id_sync(
+        folder_id: str,
+        user_id: str,
+        is_expanded: bool,
+    ) -> Optional[HostRecord]:
+        if not folder_id or not user_id:
+            return None
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "folder"):
+                return None
+            cur = conn.execute(
+                "UPDATE folder SET is_expanded = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (1 if bool(is_expanded) else 0, int(time.time()), folder_id, user_id),
+            )
+            conn.commit()
+            if not cur.rowcount:
+                return None
+            row = conn.execute(
+                "SELECT * FROM folder WHERE id = ? AND user_id = ? LIMIT 1",
+                (folder_id, user_id),
+            ).fetchone()
+            return _row_to_folder(row) if row is not None else None
+
+    @classmethod
+    async def update_folder_is_expanded_by_id_and_user_id(
+        cls,
+        folder_id: str,
+        user_id: str,
+        is_expanded: bool,
+    ) -> Optional[HostRecord]:
+        return await asyncio.to_thread(
+            cls._update_folder_is_expanded_by_id_and_user_id_sync,
+            folder_id,
+            user_id,
+            is_expanded,
+        )
+
+    @staticmethod
+    def _delete_folder_by_id_and_user_id_sync(folder_id: str, user_id: str) -> list[str]:
+        if not folder_id or not user_id:
+            return []
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "folder"):
+                return []
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                root = conn.execute(
+                    "SELECT id FROM folder WHERE id = ? AND user_id = ? LIMIT 1",
+                    (folder_id, user_id),
+                ).fetchone()
+                if root is None:
+                    conn.rollback()
+                    return []
+                subtree_ids = HostFolders._collect_subtree_ids_conn(conn, folder_id, user_id)
+                for start in range(0, len(subtree_ids), 500):
+                    chunk = subtree_ids[start : start + 500]
+                    ph = ", ".join("?" for _ in chunk)
+                    if _table_exists(conn, "chat"):
+                        conn.execute(f"UPDATE chat SET folder_id = NULL WHERE folder_id IN ({ph})", chunk)
+                    if _table_exists(conn, "automation"):
+                        conn.execute(f"UPDATE automation SET folder_id = NULL WHERE folder_id IN ({ph})", chunk)
+                    if _table_exists(conn, "access_grant"):
+                        conn.execute(
+                            f"DELETE FROM access_grant WHERE resource_type = 'folder' AND resource_id IN ({ph})",
+                            chunk,
+                        )
+                    conn.execute(
+                        f"DELETE FROM folder WHERE id IN ({ph}) AND user_id = ?",
+                        [*chunk, user_id],
+                    )
+                conn.commit()
+                return subtree_ids
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def delete_folder_by_id_and_user_id(cls, folder_id: str, user_id: str) -> list[str]:
+        return await asyncio.to_thread(cls._delete_folder_by_id_and_user_id_sync, folder_id, user_id)
+
+    @staticmethod
+    def _search_folders_by_names_sync(user_id: str, queries: list[str]) -> list[HostRecord]:
+        norm_queries = {HostFolders._normalize_folder_name(q) for q in (queries or []) if str(q or "").strip()}
+        if not user_id or not norm_queries:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "folder"):
+                    return []
+                rows = conn.execute(
+                    "SELECT * FROM folder WHERE user_id = ? ORDER BY name ASC",
+                    (user_id,),
+                ).fetchall()
+                return [
+                    _row_to_folder(r)
+                    for r in rows
+                    if HostFolders._normalize_folder_name(r["name"] or "") in norm_queries
+                ]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def search_folders_by_names(cls, user_id: str, queries: list[str]) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._search_folders_by_names_sync, user_id, queries)
+
+    @staticmethod
+    def _search_folders_by_name_contains_sync(user_id: str, query: str) -> list[HostRecord]:
+        norm_q = HostFolders._normalize_folder_name(query)
+        if not user_id or not norm_q:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "folder"):
+                    return []
+                rows = conn.execute(
+                    "SELECT * FROM folder WHERE user_id = ? ORDER BY name ASC",
+                    (user_id,),
+                ).fetchall()
+                return [
+                    _row_to_folder(r)
+                    for r in rows
+                    if norm_q in HostFolders._normalize_folder_name(r["name"] or "")
+                ]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def search_folders_by_name_contains(cls, user_id: str, query: str) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._search_folders_by_name_contains_sync, user_id, query)
 
 
 # =============================================================================
@@ -4412,6 +6039,221 @@ class HostChatMessages:
     async def get_leaf_states_by_ids(cls, message_ids: list[str]) -> dict[str, dict[str, Any]]:
         return await asyncio.to_thread(cls._get_leaf_states_by_ids_sync, message_ids)
 
+    @staticmethod
+    def _row_to_message_record(row: sqlite3.Row) -> HostRecord:
+        d = _row_to_message_dict(row)
+        keys = set(row.keys())
+        return HostRecord(
+            id=d.get("id"),
+            chat_id=row["chat_id"] if "chat_id" in keys else None,
+            user_id=row["user_id"] if "user_id" in keys else None,
+            role=d.get("role"),
+            parent_id=row["parent_id"] if "parent_id" in keys else d.get("parentId"),
+            parentId=d.get("parentId"),
+            content=d.get("content"),
+            output=d.get("output"),
+            model_id=row["model_id"] if "model_id" in keys else d.get("model"),
+            files=d.get("files"),
+            sources=d.get("sources"),
+            embeds=d.get("embeds"),
+            meta=d.get("meta"),
+            done=d.get("done"),
+            status_history=d.get("statusHistory"),
+            error=d.get("error"),
+            usage=d.get("usage"),
+            context_summary=row["context_summary"] if "context_summary" in keys else d.get("contextSummary"),
+            data=_json_loads(row["data"], None) if "data" in keys else None,
+            created_at=int(row["created_at"] or 0) if "created_at" in keys else 0,
+            updated_at=int(row["updated_at"] or 0) if "updated_at" in keys else 0,
+        )
+
+    @staticmethod
+    def _insert_message_sync(
+        chat_id: str,
+        message: dict[str, Any],
+        user_id: Optional[str] = None,
+    ) -> Optional[HostRecord]:
+        if not chat_id or not isinstance(message, dict):
+            return None
+        now_sec = int(time.time())
+        msg = dict(message)
+        clean_mid = _strip_chat_prefix(str(msg.get("id") or uuid.uuid4()), chat_id)
+        composite_id = f"{chat_id}-{clean_mid}"
+        ts_sec = _to_seconds(msg.get("timestamp") or msg.get("created_at"), fallback=now_sec)
+        upd_sec = _to_seconds(msg.get("updated_at"), fallback=ts_sec)
+        sh = msg.get("status_history") if "status_history" in msg else msg.get("statusHistory")
+        with open_webui_db(readonly=False) as conn:
+            cols = _table_columns(conn, "chat_message")
+            if not cols:
+                return None
+            values: dict[str, Any] = {
+                "id": composite_id,
+                "chat_id": chat_id,
+                "user_id": user_id if user_id is not None else msg.get("user_id"),
+                "role": str(msg.get("role") or "user"),
+                "parent_id": msg.get("parent_id", msg.get("parentId")),
+                "content": _json_dumps(msg.get("content", "")),
+                "output": _json_dumps(msg["output"]) if msg.get("output") is not None else None,
+                "model_id": msg.get("model_id", msg.get("model")),
+                "files": _json_dumps(msg["files"]) if msg.get("files") is not None else None,
+                "sources": _json_dumps(msg["sources"]) if msg.get("sources") is not None else None,
+                "embeds": _json_dumps(msg["embeds"]) if msg.get("embeds") is not None else None,
+                "meta": _json_dumps(msg["meta"]) if msg.get("meta") is not None else None,
+                "done": 1 if msg.get("done", True) else 0,
+                "status_history": _json_dumps(sh) if sh is not None else None,
+                "error": _json_dumps(msg["error"]) if msg.get("error") is not None else None,
+                "usage": _json_dumps(msg["usage"]) if msg.get("usage") is not None else None,
+                "context_summary": msg.get("context_summary", msg.get("contextSummary")),
+                "created_at": ts_sec,
+                "updated_at": upd_sec,
+            }
+            if "data" in cols:
+                blob = dict(msg)
+                blob["id"] = clean_mid
+                values["data"] = _json_dumps(blob)
+            filtered = {k: v for k, v in values.items() if k in cols}
+            col_sql = ", ".join(f'"{k}"' for k in filtered)
+            ph = ", ".join("?" for _ in filtered)
+            conn.execute(
+                f"INSERT OR REPLACE INTO chat_message ({col_sql}) VALUES ({ph})",
+                tuple(filtered.values()),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM chat_message WHERE chat_id = ? AND id = ? LIMIT 1",
+                (chat_id, composite_id),
+            ).fetchone()
+            return HostChatMessages._row_to_message_record(row) if row is not None else None
+
+    @classmethod
+    async def insert_message(
+        cls,
+        chat_id: str,
+        message: dict[str, Any],
+        user_id: Optional[str] = None,
+    ) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._insert_message_sync, chat_id, message, user_id)
+
+    @staticmethod
+    def _update_message_by_id_sync(
+        chat_id: str,
+        message_id: str,
+        patch: dict[str, Any],
+    ) -> Optional[HostRecord]:
+        if not chat_id or not message_id or not isinstance(patch, dict):
+            return None
+        clean_mid = _strip_chat_prefix(str(message_id), chat_id)
+        composite_id = f"{chat_id}-{clean_mid}"
+        now_sec = int(time.time())
+        with open_webui_db(readonly=False) as conn:
+            cols = _table_columns(conn, "chat_message")
+            if not cols:
+                return None
+            existing = conn.execute(
+                "SELECT * FROM chat_message WHERE chat_id = ? AND id IN (?, ?) LIMIT 1",
+                (chat_id, composite_id, clean_mid),
+            ).fetchone()
+            if existing is None:
+                return None
+            row_id = str(existing["id"])
+            updates: dict[str, Any] = {"updated_at": now_sec}
+            key_map = (
+                ("user_id", ("user_id",), "raw"),
+                ("role", ("role",), "raw"),
+                ("parent_id", ("parent_id", "parentId"), "raw"),
+                ("model_id", ("model_id", "model"), "raw"),
+                ("content", ("content",), "json"),
+                ("output", ("output",), "json_opt"),
+                ("files", ("files",), "json_opt"),
+                ("sources", ("sources",), "json_opt"),
+                ("embeds", ("embeds",), "json_opt"),
+                ("meta", ("meta",), "json_opt"),
+                ("done", ("done",), "bool"),
+                ("status_history", ("status_history", "statusHistory"), "json_opt"),
+                ("error", ("error",), "json_opt"),
+                ("usage", ("usage",), "json_opt"),
+                ("context_summary", ("context_summary", "contextSummary"), "raw"),
+                ("created_at", ("created_at", "timestamp"), "ts"),
+            )
+            for col_name, src_keys, kind in key_map:
+                if col_name not in cols:
+                    continue
+                hit = next((k for k in src_keys if k in patch), None)
+                if hit is None:
+                    continue
+                val = patch[hit]
+                if kind == "raw":
+                    updates[col_name] = val
+                elif kind == "json":
+                    updates[col_name] = _json_dumps(val)
+                elif kind == "json_opt":
+                    updates[col_name] = _json_dumps(val) if val is not None else None
+                elif kind == "bool":
+                    updates[col_name] = 1 if bool(val) else 0
+                elif kind == "ts":
+                    updates[col_name] = _to_seconds(val, now_sec)
+            if "data" in cols:
+                cur_data = _json_loads(existing["data"], {})
+                if not isinstance(cur_data, dict):
+                    cur_data = {}
+                cur_data.update(patch)
+                cur_data["id"] = clean_mid
+                updates["data"] = _json_dumps(cur_data)
+            filtered = {k: v for k, v in updates.items() if k in cols}
+            set_sql = ", ".join(f'"{k}" = ?' for k in filtered)
+            conn.execute(
+                f"UPDATE chat_message SET {set_sql} WHERE id = ?",
+                [*filtered.values(), row_id],
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM chat_message WHERE id = ? LIMIT 1", (row_id,)).fetchone()
+            return HostChatMessages._row_to_message_record(row) if row is not None else None
+
+    @classmethod
+    async def update_message_by_id(
+        cls,
+        chat_id: str,
+        message_id: str,
+        patch: dict[str, Any],
+    ) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._update_message_by_id_sync, chat_id, message_id, patch)
+
+    @staticmethod
+    def _get_messages_by_chat_id_sync(chat_id: str) -> list[HostRecord]:
+        if not chat_id:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "chat_message"):
+                    return []
+                rows = conn.execute(
+                    "SELECT * FROM chat_message WHERE chat_id = ? "
+                    "ORDER BY COALESCE(created_at, 0) ASC, rowid ASC",
+                    (chat_id,),
+                ).fetchall()
+                return [HostChatMessages._row_to_message_record(r) for r in rows]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_messages_by_chat_id(cls, chat_id: str) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_messages_by_chat_id_sync, chat_id)
+
+    @staticmethod
+    def _delete_messages_by_chat_id_sync(chat_id: str) -> int:
+        if not chat_id:
+            return 0
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "chat_message"):
+                return 0
+            cur = conn.execute("DELETE FROM chat_message WHERE chat_id = ?", (chat_id,))
+            conn.commit()
+            return int(cur.rowcount or 0)
+
+    @classmethod
+    async def delete_messages_by_chat_id(cls, chat_id: str) -> int:
+        return await asyncio.to_thread(cls._delete_messages_by_chat_id_sync, chat_id)
+
 
 # =============================================================================
 # DAO 7 : HostChatForm & HostChats
@@ -4502,24 +6344,66 @@ def _row_to_chat_record(row: sqlite3.Row, chat_dict: dict[str, Any]) -> HostReco
     )
 
 
+def restore_lazy_message_fields(
+    stored_msg: Optional[dict[str, Any]],
+    incoming_msg: dict[str, Any],
+) -> dict[str, Any]:
+    """Restaure les champs omis/tronqués d'un message marqué _echoLazyDetails depuis la base."""
+    if not isinstance(incoming_msg, dict):
+        return {}
+    out = copy.deepcopy(incoming_msg)
+    is_lazy = bool(out.pop("_echoLazyDetails", False))
+    if not is_lazy or not isinstance(stored_msg, dict):
+        return out
+    in_content = out.get("content")
+    content_missing = (
+        "content" not in out
+        or in_content is None
+        or (isinstance(in_content, str) and (not in_content.strip() or "<!-- echo-lazy -->" in in_content))
+    )
+    if content_missing and "content" in stored_msg:
+        out["content"] = copy.deepcopy(stored_msg["content"])
+    for field in ("output", "files", "sources", "embeds"):
+        if (field not in out or out.get(field) is None) and stored_msg.get(field) is not None:
+            out[field] = copy.deepcopy(stored_msg[field])
+    sh_missing = (
+        ("status_history" not in out or out.get("status_history") is None)
+        and ("statusHistory" not in out or out.get("statusHistory") is None)
+    )
+    if sh_missing:
+        if stored_msg.get("statusHistory") is not None:
+            out["statusHistory"] = copy.deepcopy(stored_msg["statusHistory"])
+        elif stored_msg.get("status_history") is not None:
+            out["status_history"] = copy.deepcopy(stored_msg["status_history"])
+    return out
+
+
 def _assemble_chat_with_history(conn: sqlite3.Connection, row: sqlite3.Row) -> HostRecord:
     raw_chat = _extract_row_chat_dict(row)
     chat_id = str(row["id"])
     keys = set(row.keys())
     stored_current_id = row["current_message_id"] if "current_message_id" in keys else None
 
-    messages_map = _build_messages_map_from_conn(conn, chat_id)
-    if messages_map is None:
-        # Compatibilité avec d'anciens chats dont history vivait encore dans chat.chat
-        embedded_history = raw_chat.get("history")
-        if isinstance(embedded_history, dict) and isinstance(embedded_history.get("messages"), dict):
-            messages_map = copy.deepcopy(embedded_history["messages"])
-            current_id = stored_current_id or embedded_history.get("currentId")
-        else:
-            messages_map = {}
-            current_id = None
+    embedded_history = raw_chat.get("history")
+    legacy_msgs: dict[str, dict[str, Any]] = {}
+    legacy_current_id: Optional[str] = None
+    if isinstance(embedded_history, dict):
+        if isinstance(embedded_history.get("messages"), dict):
+            legacy_msgs = copy.deepcopy(embedded_history["messages"])
+        legacy_current_id = embedded_history.get("currentId")
+
+    table_msgs = _build_messages_map_from_conn(conn, chat_id)
+    if table_msgs is None and not legacy_msgs:
+        messages_map: dict[str, dict[str, Any]] = {}
+        current_id: Optional[str] = None
     else:
+        # Fusion lecture seule : chat_message prioritaire sur legacy JSON EBKP1 pré-migration 006
+        messages_map = dict(legacy_msgs)
+        if table_msgs:
+            messages_map.update(table_msgs)
         current_id = stored_current_id if stored_current_id in messages_map else None
+        if current_id is None and legacy_current_id in messages_map:
+            current_id = legacy_current_id
         if current_id is None and messages_map:
             leaves = [mid for mid, msg in messages_map.items() if not (msg.get("childrenIds") or [])]
             if leaves:
@@ -5933,6 +7817,855 @@ class HostChats:
     async def detach_files_from_chat(cls, chat_id: str, file_ids: list[str] | set[str]) -> list[str]:
         return await asyncio.to_thread(cls._detach_files_from_chat_sync, chat_id, file_ids)
 
+    @staticmethod
+    def _escape_like_term(term: str) -> str:
+        return str(term).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    @staticmethod
+    def _parse_workspace_query(query: str) -> tuple[dict[str, Any], list[str]]:
+        filters: dict[str, Any] = {}
+        terms: list[str] = []
+        raw = str(query or "")
+        pattern = re.compile(r'([a-zA-Z]+):(?:"([^"]*)"|(\S+))')
+        cleaned = raw
+        for match in pattern.finditer(raw):
+            key = match.group(1).lower()
+            val = match.group(2) if match.group(2) is not None else match.group(3)
+            if key in ("tag", "folder", "pinned", "archived", "shared"):
+                if key == "tag":
+                    filters.setdefault("tags", []).append(val.strip().lower())
+                elif key == "folder":
+                    filters["folder"] = val.strip()
+                elif key in ("pinned", "archived", "shared"):
+                    filters[key] = val.strip().lower() in ("true", "1", "yes", "on")
+                cleaned = cleaned.replace(match.group(0), " ", 1)
+        terms = [t for t in cleaned.lower().split() if t][:12]
+        return filters, terms
+
+    @staticmethod
+    def _extract_passage_snippet(text: str, terms: list[str], max_len: int = 180) -> str:
+        compact = re.sub(r"\s+", " ", str(text or "")).strip()
+        if not compact:
+            return ""
+        if not terms:
+            return compact[:max_len] + ("..." if len(compact) > max_len else "")
+        low = compact.lower()
+        pos = -1
+        for t in terms:
+            idx = low.find(t)
+            if idx != -1 and (pos == -1 or idx < pos):
+                pos = idx
+        if pos == -1:
+            return compact[:max_len] + ("..." if len(compact) > max_len else "")
+        start = max(0, pos - max_len // 3)
+        end = min(len(compact), start + max_len)
+        prefix = "..." if start > 0 else ""
+        suffix = "..." if end < len(compact) else ""
+        return f"{prefix}{compact[start:end].strip()}{suffix}"
+
+    @staticmethod
+    def _update_chat_by_id_sync(
+        chat_id: str,
+        chat: dict[str, Any],
+        title: Optional[str] = None,
+        meta: Optional[dict[str, Any]] = None,
+    ) -> Optional[HostRecord]:
+        if not chat_id or not isinstance(chat, dict):
+            return None
+        now_sec = int(time.time())
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "chat"):
+                return None
+            chat_cols = _table_columns(conn, "chat")
+            msg_cols = _table_columns(conn, "chat_message")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT * FROM chat WHERE id = ? LIMIT 1", (chat_id,)).fetchone()
+                if row is None:
+                    conn.rollback()
+                    return None
+                user_id = str(row["user_id"] or "")
+                stored_msgs = _build_messages_map_from_conn(conn, chat_id) or {}
+                chat_copy = copy.deepcopy(chat)
+                history = chat_copy.get("history")
+                current_id: Optional[str] = None
+                merged_msgs: dict[str, dict[str, Any]] = {}
+                if isinstance(history, dict) and isinstance(history.get("messages"), dict):
+                    current_id = history.get("currentId")
+                    for mid, incoming in history["messages"].items():
+                        if not isinstance(incoming, dict):
+                            continue
+                        clean_mid = _strip_chat_prefix(str(mid), chat_id)
+                        restored = restore_lazy_message_fields(stored_msgs.get(clean_mid), incoming)
+                        restored["id"] = clean_mid
+                        merged_msgs[clean_mid] = restored
+                    if msg_cols:
+                        for clean_mid, m in merged_msgs.items():
+                            HostChats._insert_message_row(conn, msg_cols, chat_id, user_id, clean_mid, m, now_sec)
+                    chat_blob = _without_history(chat_copy)
+                else:
+                    chat_blob = _without_history(chat_copy)
+
+                updates: dict[str, Any] = {
+                    "chat": _json_dumps(chat_blob),
+                    "updated_at": now_sec,
+                }
+                if title is not None:
+                    updates["title"] = title
+                elif isinstance(chat_copy.get("title"), str):
+                    updates["title"] = chat_copy["title"]
+                if meta is not None and "meta" in chat_cols:
+                    cur_meta = _extract_row_chat_meta(row)
+                    if isinstance(meta, dict):
+                        cur_meta.update(meta)
+                        updates["meta"] = _json_dumps(cur_meta)
+                    else:
+                        updates["meta"] = _json_dumps(meta)
+                if "current_message_id" in chat_cols and current_id is not None:
+                    updates["current_message_id"] = _strip_chat_prefix(str(current_id), chat_id)
+                filtered = {k: v for k, v in updates.items() if k in chat_cols}
+                set_sql = ", ".join(f'"{k}" = ?' for k in filtered)
+                conn.execute(
+                    f"UPDATE chat SET {set_sql} WHERE id = ?",
+                    [*filtered.values(), chat_id],
+                )
+                updated_row = conn.execute("SELECT * FROM chat WHERE id = ? LIMIT 1", (chat_id,)).fetchone()
+                rec = _assemble_chat_with_history(conn, updated_row) if updated_row is not None else None
+                conn.commit()
+                return rec
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def update_chat_by_id(
+        cls,
+        chat_id: str,
+        chat: dict[str, Any],
+        *,
+        title: Optional[str] = None,
+        meta: Optional[dict[str, Any]] = None,
+    ) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._update_chat_by_id_sync, chat_id, chat, title, meta)
+
+    @staticmethod
+    def _insert_chat_files_sync(
+        chat_id: str,
+        message_id: Optional[str],
+        file_ids: list[str],
+        user_id: str,
+    ) -> list[HostRecord]:
+        if not chat_id or not file_ids:
+            return []
+        now_sec = int(time.time())
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "chat_file"):
+                return []
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for fid in file_ids:
+                    conn.execute(
+                        "INSERT INTO chat_file "
+                        "(id, user_id, chat_id, message_id, file_id, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(chat_id, file_id) DO NOTHING",
+                        (str(uuid.uuid4()), user_id, chat_id, message_id, fid, now_sec, now_sec),
+                    )
+                ph = ", ".join("?" for _ in file_ids)
+                rows = conn.execute(
+                    f"SELECT * FROM chat_file WHERE chat_id = ? AND file_id IN ({ph}) ORDER BY created_at ASC",
+                    [chat_id, *file_ids],
+                ).fetchall()
+                conn.commit()
+                return [
+                    HostRecord(
+                        id=r["id"],
+                        user_id=r["user_id"],
+                        chat_id=r["chat_id"],
+                        message_id=r["message_id"],
+                        file_id=r["file_id"],
+                        created_at=int(r["created_at"] or 0),
+                        updated_at=int(r["updated_at"] or 0),
+                    )
+                    for r in rows
+                ]
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def insert_chat_files(
+        cls,
+        chat_id: str,
+        message_id: Optional[str],
+        file_ids: list[str],
+        user_id: str,
+    ) -> list[HostRecord]:
+        clean_ids = list(dict.fromkeys(str(fid) for fid in (file_ids or []) if fid))
+        if not chat_id or not clean_ids:
+            return []
+        infos = await HostFiles.get_file_link_infos_by_ids(clean_ids)
+        valid_ids = [fid for fid in clean_ids if fid in infos]
+        if not valid_ids:
+            return []
+        records = await asyncio.to_thread(cls._insert_chat_files_sync, chat_id, message_id, valid_ids, user_id)
+        for fid in valid_ids:
+            info = infos[fid]
+            await HostRuntime.link_existing_file_to_chat(
+                user_id=user_id,
+                chat_id=chat_id,
+                file_id=info.id,
+                file_path=info.path,
+                filename=info.filename,
+                meta=info.meta,
+            )
+        return records
+
+    @staticmethod
+    def _get_shared_chat_ids_by_file_id_sync(file_id: str, owner_id: str) -> list[str]:
+        if not file_id or not owner_id:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "chat_file") or not _table_exists(conn, "chat"):
+                    return []
+                has_shared_tbl = _table_exists(conn, "shared_chat")
+                if has_shared_tbl:
+                    rows = conn.execute(
+                        "SELECT DISTINCT c.id FROM chat c "
+                        "JOIN chat_file cf ON cf.chat_id = c.id "
+                        "WHERE cf.file_id = ? AND c.user_id = ? "
+                        "AND (c.share_id IS NOT NULL OR EXISTS ("
+                        "SELECT 1 FROM shared_chat sc WHERE sc.chat_id = c.id AND sc.user_id = ?"
+                        "))",
+                        (file_id, owner_id, owner_id),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT DISTINCT c.id FROM chat c "
+                        "JOIN chat_file cf ON cf.chat_id = c.id "
+                        "WHERE cf.file_id = ? AND c.user_id = ? AND c.share_id IS NOT NULL",
+                        (file_id, owner_id),
+                    ).fetchall()
+                return [str(r["id"]) for r in rows if r["id"]]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_shared_chat_ids_by_file_id(cls, file_id: str, owner_id: str) -> list[str]:
+        return await asyncio.to_thread(cls._get_shared_chat_ids_by_file_id_sync, file_id, owner_id)
+
+    @staticmethod
+    def _get_internal_chat_ids_by_parent_id_sync(parent_chat_id: str, user_id: str) -> list[str]:
+        if not parent_chat_id or not user_id:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "chat"):
+                    return []
+                rows = conn.execute(
+                    "SELECT id FROM chat "
+                    "WHERE user_id = ? AND json_extract(meta, '$.internal') = 1 "
+                    "AND json_extract(meta, '$.parent_chat_id') = ?",
+                    (user_id, parent_chat_id),
+                ).fetchall()
+                return [str(r["id"]) for r in rows if r["id"]]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_internal_chat_ids_by_parent_id(cls, parent_chat_id: str, user_id: str) -> list[str]:
+        return await asyncio.to_thread(cls._get_internal_chat_ids_by_parent_id_sync, parent_chat_id, user_id)
+
+    @staticmethod
+    def _search_workspace_sync(
+        user_id: str,
+        query: str = "",
+        sharing: str = "all",
+        scope: str = "",
+        page: int = 1,
+        page_size: int = 24,
+    ) -> dict[str, Any]:
+        eff_page = max(1, int(page or 1))
+        eff_size = max(1, int(page_size or 24))
+        eff_sharing = str(sharing or "all").strip().lower()
+        eff_scope = str(scope or "").strip()
+        try:
+            with open_webui_db(readonly=True) as conn:
+                scopes: list[dict[str, str]] = []
+                accessible_folder_ids: set[str] = set()
+                folder_names_by_id: dict[str, str] = {}
+                if _table_exists(conn, "folder"):
+                    has_grants = _table_exists(conn, "access_grant")
+                    if has_grants:
+                        f_rows = conn.execute(
+                            "WITH RECURSIVE search_folders(id) AS ("
+                            "    SELECT f.id FROM folder f "
+                            "    WHERE f.user_id = ? "
+                            "       OR EXISTS ("
+                            "           SELECT 1 FROM access_grant g "
+                            "           WHERE g.resource_type = 'folder' "
+                            "             AND g.resource_id = f.id "
+                            "             AND g.principal_type = 'user' "
+                            "             AND g.principal_id IN (?, '*') "
+                            "             AND g.permission IN ('read', 'write')"
+                            "       ) "
+                            "    UNION "
+                            "    SELECT child.id FROM folder child "
+                            "    JOIN search_folders sf ON child.parent_id = sf.id"
+                            ") "
+                            "SELECT f.id, f.name FROM folder f "
+                            "JOIN search_folders sf ON sf.id = f.id "
+                            "ORDER BY lower(f.name) ASC, f.id ASC",
+                            (user_id, user_id),
+                        ).fetchall()
+                    else:
+                        f_rows = conn.execute(
+                            "WITH RECURSIVE search_folders(id) AS ("
+                            "    SELECT f.id FROM folder f WHERE f.user_id = ? "
+                            "    UNION "
+                            "    SELECT child.id FROM folder child "
+                            "    JOIN search_folders sf ON child.parent_id = sf.id"
+                            ") "
+                            "SELECT f.id, f.name FROM folder f "
+                            "JOIN search_folders sf ON sf.id = f.id "
+                            "ORDER BY lower(f.name) ASC, f.id ASC",
+                            (user_id,),
+                        ).fetchall()
+                    for fr in f_rows:
+                        fid = str(fr["id"])
+                        fname = str(fr["name"] or "")
+                        accessible_folder_ids.add(fid)
+                        folder_names_by_id[fid] = fname
+                        scopes.append({"id": f"folder:{fid}", "name": fname, "kind": "folder"})
+
+                scope_folder_id: Optional[str] = None
+                if eff_scope:
+                    if not eff_scope.startswith("folder:"):
+                        return {"items": [], "has_more": False, "scopes": scopes, "kinds": ["chat"]}
+                    cand_fid = eff_scope[len("folder:") :]
+                    if cand_fid not in accessible_folder_ids:
+                        return {"items": [], "has_more": False, "scopes": scopes, "kinds": ["chat"]}
+                    scope_folder_id = cand_fid
+
+                filters, terms = HostChats._parse_workspace_query(query)
+                q_norm = " ".join(terms).strip().lower()
+                ranked_items: list[tuple[int, int, str, dict[str, Any]]] = []
+                has_msg_tbl = _table_exists(conn, "chat_message")
+                has_shared_tbl = _table_exists(conn, "shared_chat")
+
+                # 1. Chats de l'utilisateur
+                if eff_sharing in ("all", "mine") and _table_exists(conn, "chat"):
+                    clauses = [
+                        "user_id = ?",
+                        "COALESCE(json_extract(meta, '$.internal'), 0) != 1",
+                    ]
+                    params: list[Any] = [user_id]
+                    if scope_folder_id is not None:
+                        clauses.append("folder_id = ?")
+                        params.append(scope_folder_id)
+                    if "folder" in filters:
+                        f_target = str(filters["folder"]).strip().lower()
+                        matching_fids = [
+                            fid for fid, fn in folder_names_by_id.items()
+                            if fid.lower() == f_target or fn.lower() == f_target
+                        ]
+                        if not matching_fids:
+                            matching_fids = ["__none__"]
+                        ph = ", ".join("?" for _ in matching_fids)
+                        clauses.append(f"folder_id IN ({ph})")
+                        params.extend(matching_fids)
+                    if "pinned" in filters:
+                        clauses.append("COALESCE(pinned, 0) = ?")
+                        params.append(1 if filters["pinned"] else 0)
+                    if "archived" in filters:
+                        clauses.append("COALESCE(archived, 0) = ?")
+                        params.append(1 if filters["archived"] else 0)
+                    if "shared" in filters:
+                        if filters["shared"]:
+                            if has_shared_tbl:
+                                clauses.append(
+                                    "(share_id IS NOT NULL OR EXISTS ("
+                                    "SELECT 1 FROM shared_chat sc WHERE sc.chat_id = chat.id AND sc.user_id = ?"
+                                    "))"
+                                )
+                                params.append(user_id)
+                            else:
+                                clauses.append("share_id IS NOT NULL")
+                        else:
+                            if has_shared_tbl:
+                                clauses.append(
+                                    "(share_id IS NULL AND NOT EXISTS ("
+                                    "SELECT 1 FROM shared_chat sc WHERE sc.chat_id = chat.id AND sc.user_id = ?"
+                                    "))"
+                                )
+                                params.append(user_id)
+                            else:
+                                clauses.append("share_id IS NULL")
+
+                    if terms:
+                        term_clauses: list[str] = []
+                        for t in terms:
+                            esc = f"%{HostChats._escape_like_term(t)}%"
+                            if has_msg_tbl:
+                                term_clauses.append(
+                                    "(LOWER(COALESCE(title, '')) LIKE ? ESCAPE '\\' "
+                                    "OR LOWER(COALESCE(chat, '')) LIKE ? ESCAPE '\\' "
+                                    "OR EXISTS ("
+                                    "SELECT 1 FROM chat_message m "
+                                    "WHERE m.chat_id = chat.id "
+                                    "AND LOWER(COALESCE(m.content, '')) LIKE ? ESCAPE '\\'"
+                                    "))"
+                                )
+                                params.extend([esc, esc, esc])
+                            else:
+                                term_clauses.append(
+                                    "(LOWER(COALESCE(title, '')) LIKE ? ESCAPE '\\' "
+                                    "OR LOWER(COALESCE(chat, '')) LIKE ? ESCAPE '\\')"
+                                )
+                                params.extend([esc, esc])
+                        clauses.append(" AND ".join(term_clauses))
+
+                    rows = conn.execute(
+                        f"SELECT id, title, chat, meta, folder_id, pinned, archived, share_id, "
+                        f"created_at, updated_at FROM chat WHERE {' AND '.join(clauses)} "
+                        f"ORDER BY updated_at DESC",
+                        params,
+                    ).fetchall()
+                    req_tags = filters.get("tags") or []
+                    for r in rows:
+                        meta_d = _json_loads(r["meta"], {})
+                        if not isinstance(meta_d, dict):
+                            meta_d = {}
+                        if req_tags:
+                            raw_tags = meta_d.get("tags") or []
+                            tag_set = {
+                                str(tg.get("name") if isinstance(tg, dict) else tg).strip().lower()
+                                for tg in raw_tags
+                                if tg
+                            }
+                            if not all(rt in tag_set for rt in req_tags):
+                                continue
+                        cid = str(r["id"])
+                        title = str(r["title"] or "")
+                        title_low = title.lower()
+                        if q_norm and title_low == q_norm:
+                            title_rank = 0
+                        elif terms and all(t in title_low for t in terms):
+                            title_rank = 1
+                        else:
+                            title_rank = 3
+                        snippet = ""
+                        match_mid: Optional[str] = None
+                        if terms and has_msg_tbl:
+                            m_esc = f"%{HostChats._escape_like_term(terms[0])}%"
+                            m_row = conn.execute(
+                                "SELECT id, content FROM chat_message "
+                                "WHERE chat_id = ? AND LOWER(COALESCE(content, '')) LIKE ? ESCAPE '\\' "
+                                "ORDER BY COALESCE(created_at, 0) ASC LIMIT 1",
+                                (cid, m_esc),
+                            ).fetchone()
+                            if m_row is not None:
+                                match_mid = _strip_chat_prefix(str(m_row["id"]), cid)
+                                snippet = HostChats._extract_passage_snippet(
+                                    _extract_message_text(m_row["content"]), terms
+                                )
+                        if not snippet and terms:
+                            chat_d = _extract_row_chat_dict(r)
+                            emb = (chat_d.get("history") or {}).get("messages") if isinstance(chat_d.get("history"), dict) else None
+                            if isinstance(emb, dict):
+                                for emid, emsg in emb.items():
+                                    if not isinstance(emsg, dict):
+                                        continue
+                                    txt = _extract_message_text(emsg.get("content"))
+                                    if txt and all(t in txt.lower() for t in terms):
+                                        match_mid = _strip_chat_prefix(str(emid), cid)
+                                        snippet = HostChats._extract_passage_snippet(txt, terms)
+                                        break
+                        upd = int(r["updated_at"] or 0)
+                        url = f"/c/{cid}?message={match_mid}" if match_mid else f"/c/{cid}"
+                        ranked_items.append(
+                            (
+                                title_rank,
+                                -upd,
+                                cid,
+                                {
+                                    "id": cid,
+                                    "kind": "chat",
+                                    "title": title,
+                                    "snippet": snippet,
+                                    "message_id": match_mid,
+                                    "chat_passage": snippet if match_mid else "",
+                                    "url": url,
+                                    "folder_id": r["folder_id"],
+                                    "pinned": _to_bool(r["pinned"], False),
+                                    "archived": _to_bool(r["archived"], False),
+                                    "shared": bool(r["share_id"]),
+                                    "updated_at": upd,
+                                },
+                            )
+                        )
+
+                # 2. Chats partagés (shared_chat)
+                owner_only_filter = (
+                    scope_folder_id is not None
+                    or any(k in filters for k in ("folder", "pinned", "archived", "tags"))
+                )
+                if eff_sharing in ("all", "shared") and has_shared_tbl and not owner_only_filter:
+                    sc_cols = _table_columns(conn, "shared_chat")
+                    sc_clauses = ["1 = 1"]
+                    sc_params: list[Any] = []
+                    if "share_mode" in sc_cols:
+                        sc_clauses.append("sc.share_mode = 'continue'")
+                    if _table_exists(conn, "access_grant"):
+                        sc_clauses.append(
+                            "EXISTS ("
+                            "SELECT 1 FROM access_grant g "
+                            "WHERE g.resource_type = 'shared_chat' "
+                            "AND g.resource_id = sc.id "
+                            "AND g.principal_type = 'user' "
+                            "AND g.principal_id IN (?, '*') "
+                            "AND g.permission = 'read'"
+                            ")"
+                        )
+                        sc_params.append(user_id)
+                    else:
+                        sc_clauses.append("sc.user_id = ?")
+                        sc_params.append(user_id)
+                    if terms:
+                        for t in terms:
+                            esc = f"%{HostChats._escape_like_term(t)}%"
+                            sc_clauses.append(
+                                "(LOWER(COALESCE(sc.title, '')) LIKE ? ESCAPE '\\' "
+                                "OR LOWER(COALESCE(sc.chat, '')) LIKE ? ESCAPE '\\')"
+                            )
+                            sc_params.extend([esc, esc])
+                    sc_rows = conn.execute(
+                        f"SELECT sc.id, sc.chat_id, sc.title, sc.chat, sc.updated_at "
+                        f"FROM shared_chat sc WHERE {' AND '.join(sc_clauses)} "
+                        f"ORDER BY sc.updated_at DESC",
+                        sc_params,
+                    ).fetchall()
+                    for sr in sc_rows:
+                        sid = str(sr["id"])
+                        title = str(sr["title"] or "")
+                        title_low = title.lower()
+                        if q_norm and title_low == q_norm:
+                            title_rank = 0
+                        elif terms and all(t in title_low for t in terms):
+                            title_rank = 1
+                        else:
+                            title_rank = 3
+                        snippet = ""
+                        if terms:
+                            sc_d = _json_loads(sr["chat"], {})
+                            if isinstance(sc_d, dict):
+                                snippet = HostChats._extract_passage_snippet(str(sc_d), terms)
+                        upd = int(sr["updated_at"] or 0)
+                        ranked_items.append(
+                            (
+                                title_rank,
+                                -upd,
+                                sid,
+                                {
+                                    "id": sid,
+                                    "chat_id": str(sr["chat_id"]),
+                                    "kind": "chat",
+                                    "title": title,
+                                    "snippet": snippet,
+                                    "message_id": None,
+                                    "chat_passage": "",
+                                    "url": f"/s/{sid}",
+                                    "shared": True,
+                                    "updated_at": upd,
+                                },
+                            )
+                        )
+
+                ranked_items.sort(key=lambda item: (item[0], item[1], item[2]))
+                offset = (eff_page - 1) * eff_size
+                window = [item[3] for item in ranked_items[offset : offset + eff_size + 1]]
+                return {
+                    "items": window[:eff_size],
+                    "has_more": len(window) > eff_size,
+                    "scopes": scopes,
+                    "kinds": ["chat"],
+                }
+        except FileNotFoundError:
+            return {"items": [], "has_more": False, "scopes": [], "kinds": ["chat"]}
+
+    @classmethod
+    async def search_workspace(
+        cls,
+        user_id: str,
+        *,
+        query: str = "",
+        sharing: str = "all",
+        scope: str = "",
+        page: int = 1,
+        page_size: int = 24,
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(cls._search_workspace_sync, user_id, query, sharing, scope, page, page_size)
+
+    @staticmethod
+    def _get_chat_list_by_user_id_sync(
+        user_id: str,
+        include_archived: bool = False,
+        filter_pinned: Optional[bool] = None,
+        folder_id: Optional[str] = None,
+        skip: int = 0,
+        limit: int = 60,
+    ) -> list[HostRecord]:
+        if not user_id:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "chat"):
+                    return []
+                clauses = [
+                    "user_id = ?",
+                    "COALESCE(json_extract(meta, '$.internal'), 0) != 1",
+                ]
+                params: list[Any] = [user_id]
+                if not include_archived:
+                    clauses.append("COALESCE(archived, 0) = 0")
+                if filter_pinned is not None:
+                    clauses.append("COALESCE(pinned, 0) = ?")
+                    params.append(1 if filter_pinned else 0)
+                if folder_id is not None:
+                    clauses.append("folder_id = ?")
+                    params.append(folder_id)
+                rows = conn.execute(
+                    f"SELECT * FROM chat WHERE {' AND '.join(clauses)} "
+                    f"ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+                    [*params, max(1, int(limit or 60)), max(0, int(skip or 0))],
+                ).fetchall()
+                return [_row_to_chat_record(r, _without_history(_extract_row_chat_dict(r))) for r in rows]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_chat_list_by_user_id(
+        cls,
+        user_id: str,
+        include_archived: bool = False,
+        filter_pinned: Optional[bool] = None,
+        folder_id: Optional[str] = None,
+        skip: int = 0,
+        limit: int = 60,
+    ) -> list[HostRecord]:
+        return await asyncio.to_thread(
+            cls._get_chat_list_by_user_id_sync,
+            user_id,
+            include_archived,
+            filter_pinned,
+            folder_id,
+            skip,
+            limit,
+        )
+
+    @staticmethod
+    def _get_pinned_chats_by_user_id_sync(user_id: str, skip: int = 0, limit: int = 60) -> list[HostRecord]:
+        return HostChats._get_chat_list_by_user_id_sync(
+            user_id=user_id,
+            include_archived=False,
+            filter_pinned=True,
+            skip=skip,
+            limit=limit,
+        )
+
+    @classmethod
+    async def get_pinned_chats_by_user_id(cls, user_id: str, skip: int = 0, limit: int = 60) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_pinned_chats_by_user_id_sync, user_id, skip, limit)
+
+    @staticmethod
+    def _get_archived_chats_by_user_id_sync(user_id: str, skip: int = 0, limit: int = 60) -> list[HostRecord]:
+        if not user_id:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "chat"):
+                    return []
+                rows = conn.execute(
+                    "SELECT * FROM chat WHERE user_id = ? AND COALESCE(archived, 0) = 1 "
+                    "AND COALESCE(json_extract(meta, '$.internal'), 0) != 1 "
+                    "ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+                    (user_id, max(1, int(limit or 60)), max(0, int(skip or 0))),
+                ).fetchall()
+                return [_row_to_chat_record(r, _without_history(_extract_row_chat_dict(r))) for r in rows]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_archived_chats_by_user_id(cls, user_id: str, skip: int = 0, limit: int = 60) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_archived_chats_by_user_id_sync, user_id, skip, limit)
+
+    @staticmethod
+    def _insert_chat_turn_sync(
+        chat_id: str,
+        user_message: dict[str, Any],
+        assistant_message: Optional[dict[str, Any]] = None,
+        user_id: Optional[str] = None,
+    ) -> Optional[HostRecord]:
+        if not chat_id or not isinstance(user_message, dict):
+            return None
+        now_sec = int(time.time())
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "chat") or not _table_exists(conn, "chat_message"):
+                return None
+            chat_cols = _table_columns(conn, "chat")
+            msg_cols = _table_columns(conn, "chat_message")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT * FROM chat WHERE id = ? LIMIT 1", (chat_id,)).fetchone()
+                if row is None:
+                    conn.rollback()
+                    return None
+                eff_uid = str(user_id or row["user_id"] or "")
+                u_msg = dict(user_message)
+                u_mid = _strip_chat_prefix(str(u_msg.get("id") or uuid.uuid4()), chat_id)
+                u_msg["id"] = u_mid
+                u_msg.setdefault("role", "user")
+                if "status_history" in u_msg and "statusHistory" not in u_msg:
+                    u_msg["statusHistory"] = u_msg["status_history"]
+                leaf_mid = u_mid
+                if isinstance(assistant_message, dict):
+                    a_msg = dict(assistant_message)
+                    a_mid = _strip_chat_prefix(str(a_msg.get("id") or uuid.uuid4()), chat_id)
+                    a_msg["id"] = a_mid
+                    a_msg.setdefault("role", "assistant")
+                    a_msg.setdefault("parentId", u_mid)
+                    if "status_history" in a_msg and "statusHistory" not in a_msg:
+                        a_msg["statusHistory"] = a_msg["status_history"]
+                    children = list(u_msg.get("childrenIds") or [])
+                    if a_mid not in children:
+                        children.append(a_mid)
+                    u_msg["childrenIds"] = children
+                    HostChats._insert_message_row(conn, msg_cols, chat_id, eff_uid, u_mid, u_msg, now_sec)
+                    HostChats._insert_message_row(conn, msg_cols, chat_id, eff_uid, a_mid, a_msg, now_sec)
+                    leaf_mid = a_mid
+                else:
+                    HostChats._insert_message_row(conn, msg_cols, chat_id, eff_uid, u_mid, u_msg, now_sec)
+                if "current_message_id" in chat_cols:
+                    conn.execute(
+                        "UPDATE chat SET current_message_id = ?, updated_at = ? WHERE id = ?",
+                        (leaf_mid, now_sec, chat_id),
+                    )
+                else:
+                    conn.execute("UPDATE chat SET updated_at = ? WHERE id = ?", (now_sec, chat_id))
+                updated_row = conn.execute("SELECT * FROM chat WHERE id = ? LIMIT 1", (chat_id,)).fetchone()
+                rec = _assemble_chat_with_history(conn, updated_row) if updated_row is not None else None
+                conn.commit()
+                return rec
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def insert_chat_turn(
+        cls,
+        chat_id: str,
+        user_message: dict[str, Any],
+        assistant_message: Optional[dict[str, Any]] = None,
+        user_id: Optional[str] = None,
+    ) -> Optional[HostRecord]:
+        return await asyncio.to_thread(
+            cls._insert_chat_turn_sync,
+            chat_id,
+            user_message,
+            assistant_message,
+            user_id,
+        )
+
+    @staticmethod
+    def _delete_chats_by_user_id_sync(user_id: str) -> int:
+        if not user_id:
+            return 0
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "chat"):
+                return 0
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = conn.execute("SELECT id FROM chat WHERE user_id = ?", (user_id,)).fetchall()
+                chat_ids = [str(r["id"]) for r in rows]
+                if not chat_ids:
+                    conn.commit()
+                    return 0
+                for start in range(0, len(chat_ids), 500):
+                    chunk = chat_ids[start : start + 500]
+                    ph = ", ".join("?" for _ in chunk)
+                    if _table_exists(conn, "chat_message"):
+                        conn.execute(f"DELETE FROM chat_message WHERE chat_id IN ({ph})", chunk)
+                    if _table_exists(conn, "chat_file"):
+                        conn.execute(f"DELETE FROM chat_file WHERE chat_id IN ({ph})", chunk)
+                    if _table_exists(conn, "chat_view_state"):
+                        conn.execute(f"DELETE FROM chat_view_state WHERE chat_id IN ({ph})", chunk)
+                    if _table_exists(conn, "shared_chat"):
+                        conn.execute(f"DELETE FROM shared_chat WHERE chat_id IN ({ph})", chunk)
+                cur = conn.execute("DELETE FROM chat WHERE user_id = ?", (user_id,))
+                conn.commit()
+                return int(cur.rowcount or 0)
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def delete_chats_by_user_id(cls, user_id: str) -> int:
+        return await asyncio.to_thread(cls._delete_chats_by_user_id_sync, user_id)
+
+    @staticmethod
+    def _update_chat_timer_at_sync(chat_id: str, timer_at: Optional[int]) -> bool:
+        if not chat_id:
+            return False
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "chat"):
+                return False
+            cols = _table_columns(conn, "chat")
+            if "timer_at" not in cols:
+                return False
+            cur = conn.execute(
+                "UPDATE chat SET timer_at = ?, updated_at = ? WHERE id = ?",
+                (int(timer_at) if timer_at is not None else None, int(time.time()), chat_id),
+            )
+            conn.commit()
+            return bool(cur.rowcount and cur.rowcount > 0)
+
+    @classmethod
+    async def update_chat_timer_at(cls, chat_id: str, timer_at: Optional[int]) -> bool:
+        return await asyncio.to_thread(cls._update_chat_timer_at_sync, chat_id, timer_at)
+
+    @staticmethod
+    def _update_chat_last_read_at_sync(
+        chat_id: str,
+        user_id: str,
+        last_read_at: Optional[int] = None,
+    ) -> bool:
+        if not chat_id or not user_id:
+            return False
+        now_sec = int(time.time())
+        ts = int(last_read_at) if last_read_at is not None else now_sec
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "chat"):
+                return False
+            cols = _table_columns(conn, "chat")
+            if "last_read_at" not in cols:
+                return False
+            cur = conn.execute(
+                "UPDATE chat SET last_read_at = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (ts, now_sec, chat_id, user_id),
+            )
+            conn.commit()
+            return bool(cur.rowcount and cur.rowcount > 0)
+
+    @classmethod
+    async def update_chat_last_read_at(
+        cls,
+        chat_id: str,
+        user_id: str,
+        last_read_at: Optional[int] = None,
+    ) -> bool:
+        return await asyncio.to_thread(cls._update_chat_last_read_at_sync, chat_id, user_id, last_read_at)
+
 
 # =============================================================================
 # Maintenance DDL SQLite
@@ -7070,6 +9803,346 @@ def _has_calendar_write_access(
     return False
 
 
+def _to_plain_dict(obj: Any) -> dict[str, Any]:
+    if obj is None:
+        return {}
+    if isinstance(obj, dict):
+        return dict(obj)
+    if hasattr(obj, "model_dump"):
+        dumped = obj.model_dump()
+        return dict(dumped) if isinstance(dumped, dict) else {}
+    return dict(vars(obj)) if hasattr(obj, "__dict__") else {}
+
+
+def _row_to_calendar(row: sqlite3.Row) -> HostRecord:
+    keys = set(row.keys())
+    return HostRecord(
+        id=row["id"],
+        user_id=row["user_id"],
+        name=row["name"],
+        color=row["color"] if "color" in keys else None,
+        is_default=_to_bool(row["is_default"], False) if "is_default" in keys else False,
+        data=_json_loads(row["data"], None) if "data" in keys else None,
+        meta=_json_loads(row["meta"], None) if "meta" in keys else None,
+        created_at=int(row["created_at"] or 0) if "created_at" in keys else 0,
+        updated_at=int(row["updated_at"] or 0) if "updated_at" in keys else 0,
+    )
+
+
+def _row_to_calendar_event_attendee(row: sqlite3.Row) -> HostRecord:
+    keys = set(row.keys())
+    return HostRecord(
+        id=row["id"],
+        event_id=row["event_id"],
+        user_id=row["user_id"],
+        status=row["status"] if "status" in keys else "pending",
+        meta=_json_loads(row["meta"], None) if "meta" in keys else None,
+        created_at=int(row["created_at"] or 0) if "created_at" in keys else 0,
+        updated_at=int(row["updated_at"] or 0) if "updated_at" in keys else 0,
+    )
+
+
+class HostCalendars:
+    @staticmethod
+    def _get_or_create_defaults_sync(user_id: str) -> list[HostRecord]:
+        if not user_id:
+            return []
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "calendar"):
+                return []
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM calendar WHERE user_id = ? ORDER BY is_default DESC, created_at ASC",
+                    (user_id,),
+                ).fetchall()
+                if rows:
+                    conn.commit()
+                    return [_row_to_calendar(r) for r in rows]
+                cal_id = str(uuid.uuid4())
+                now_ns = int(time.time_ns())
+                conn.execute(
+                    "INSERT INTO calendar "
+                    "(id, user_id, name, color, is_default, data, meta, created_at, updated_at) "
+                    "VALUES (?, ?, 'Personal', '#3b82f6', 1, NULL, NULL, ?, ?)",
+                    (cal_id, user_id, now_ns, now_ns),
+                )
+                row = conn.execute("SELECT * FROM calendar WHERE id = ? LIMIT 1", (cal_id,)).fetchone()
+                conn.commit()
+                return [_row_to_calendar(row)] if row is not None else []
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def get_or_create_defaults(cls, user_id: str) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_or_create_defaults_sync, user_id)
+
+    @staticmethod
+    def _get_calendars_by_user_sync(user_id: str) -> list[HostRecord]:
+        if not user_id:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "calendar"):
+                    return []
+                by_id: dict[str, HostRecord] = {}
+                owned_rows = conn.execute(
+                    "SELECT * FROM calendar WHERE user_id = ? ORDER BY is_default DESC, created_at ASC",
+                    (user_id,),
+                ).fetchall()
+                for r in owned_rows:
+                    rec = _row_to_calendar(r)
+                    by_id[str(rec.id)] = rec
+
+                if _table_exists(conn, "access_grant"):
+                    group_ids: list[str] = []
+                    if _table_exists(conn, "group_member"):
+                        group_ids = [
+                            str(gr["group_id"])
+                            for gr in conn.execute(
+                                "SELECT group_id FROM group_member WHERE user_id = ?",
+                                (user_id,),
+                            ).fetchall()
+                        ]
+                    clauses = [
+                        "(principal_type = 'anyone' AND principal_id = '*')",
+                        "(principal_type = 'user' AND principal_id = ?)",
+                    ]
+                    params: list[Any] = [user_id]
+                    if group_ids:
+                        ph = ", ".join("?" for _ in group_ids)
+                        clauses.append(f"(principal_type = 'group' AND principal_id IN ({ph}))")
+                        params.extend(group_ids)
+                    shared_ids = [
+                        str(gr["resource_id"])
+                        for gr in conn.execute(
+                            f"SELECT DISTINCT resource_id FROM access_grant "
+                            f"WHERE resource_type = 'calendar' AND ({' OR '.join(clauses)})",
+                            params,
+                        ).fetchall()
+                        if str(gr["resource_id"]) not in by_id
+                    ]
+                    for start in range(0, len(shared_ids), 500):
+                        chunk = shared_ids[start : start + 500]
+                        ph = ", ".join("?" for _ in chunk)
+                        rows = conn.execute(
+                            f"SELECT * FROM calendar WHERE id IN ({ph})",
+                            chunk,
+                        ).fetchall()
+                        for r in rows:
+                            rec = _row_to_calendar(r)
+                            by_id[str(rec.id)] = rec
+
+                return sorted(
+                    by_id.values(),
+                    key=lambda c: (-int(bool(c.is_default)), int(c.created_at or 0), str(c.name or "")),
+                )
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_calendars_by_user(cls, user_id: str) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_calendars_by_user_sync, user_id)
+
+    @staticmethod
+    def _get_calendar_by_id_sync(calendar_id: str) -> Optional[HostRecord]:
+        if not calendar_id:
+            return None
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "calendar"):
+                    return None
+                row = conn.execute(
+                    "SELECT * FROM calendar WHERE id = ? LIMIT 1",
+                    (calendar_id,),
+                ).fetchone()
+                return _row_to_calendar(row) if row is not None else None
+        except FileNotFoundError:
+            return None
+
+    @classmethod
+    async def get_calendar_by_id(cls, calendar_id: str) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._get_calendar_by_id_sync, calendar_id)
+
+    @staticmethod
+    def _insert_new_calendar_sync(user_id: str, form_data: dict[str, Any]) -> Optional[HostRecord]:
+        if not user_id:
+            return None
+        payload = _to_plain_dict(form_data)
+        cal_id = str(payload.get("id") or uuid.uuid4())
+        name = str(payload.get("name") or "Calendar")
+        color = payload.get("color")
+        is_default = bool(payload.get("is_default", False))
+        data = payload.get("data")
+        meta = payload.get("meta")
+        now_ns = int(time.time_ns())
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "calendar"):
+                return None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if is_default:
+                    conn.execute(
+                        "UPDATE calendar SET is_default = 0, updated_at = ? WHERE user_id = ?",
+                        (now_ns, user_id),
+                    )
+                conn.execute(
+                    "INSERT INTO calendar "
+                    "(id, user_id, name, color, is_default, data, meta, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        cal_id,
+                        user_id,
+                        name,
+                        color,
+                        1 if is_default else 0,
+                        _json_dumps(data) if data is not None else None,
+                        _json_dumps(meta) if meta is not None else None,
+                        now_ns,
+                        now_ns,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM calendar WHERE id = ? LIMIT 1", (cal_id,)).fetchone()
+                conn.commit()
+                return _row_to_calendar(row) if row is not None else None
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def insert_new_calendar(cls, user_id: str, form_data: dict[str, Any]) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._insert_new_calendar_sync, user_id, form_data)
+
+    @staticmethod
+    def _update_calendar_by_id_sync(calendar_id: str, updated: dict[str, Any]) -> Optional[HostRecord]:
+        if not calendar_id:
+            return None
+        payload = _to_plain_dict(updated)
+        allowed = {"name", "color", "is_default", "data", "meta"}
+        now_ns = int(time.time_ns())
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "calendar"):
+                return None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = conn.execute(
+                    "SELECT user_id FROM calendar WHERE id = ? LIMIT 1",
+                    (calendar_id,),
+                ).fetchone()
+                if existing is None:
+                    conn.rollback()
+                    return None
+                updates: dict[str, Any] = {"updated_at": now_ns}
+                for key, val in payload.items():
+                    if key not in allowed:
+                        continue
+                    if key == "is_default":
+                        flag = bool(val)
+                        updates[key] = 1 if flag else 0
+                        if flag:
+                            conn.execute(
+                                "UPDATE calendar SET is_default = 0, updated_at = ? "
+                                "WHERE user_id = ? AND id != ?",
+                                (now_ns, str(existing["user_id"]), calendar_id),
+                            )
+                    elif key in ("data", "meta"):
+                        updates[key] = _json_dumps(val) if val is not None else None
+                    else:
+                        updates[key] = val
+                set_sql = ", ".join(f'"{k}" = ?' for k in updates)
+                conn.execute(
+                    f"UPDATE calendar SET {set_sql} WHERE id = ?",
+                    [*updates.values(), calendar_id],
+                )
+                row = conn.execute("SELECT * FROM calendar WHERE id = ? LIMIT 1", (calendar_id,)).fetchone()
+                conn.commit()
+                return _row_to_calendar(row) if row is not None else None
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def update_calendar_by_id(cls, calendar_id: str, updated: dict[str, Any]) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._update_calendar_by_id_sync, calendar_id, updated)
+
+    @staticmethod
+    def _set_default_calendar_sync(user_id: str, calendar_id: str) -> Optional[HostRecord]:
+        if not user_id or not calendar_id:
+            return None
+        now_ns = int(time.time_ns())
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "calendar"):
+                return None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = conn.execute(
+                    "SELECT id FROM calendar WHERE id = ? AND user_id = ? LIMIT 1",
+                    (calendar_id, user_id),
+                ).fetchone()
+                if existing is None:
+                    conn.rollback()
+                    return None
+                conn.execute(
+                    "UPDATE calendar SET is_default = 0, updated_at = ? WHERE user_id = ? AND id != ?",
+                    (now_ns, user_id, calendar_id),
+                )
+                conn.execute(
+                    "UPDATE calendar SET is_default = 1, updated_at = ? WHERE id = ? AND user_id = ?",
+                    (now_ns, calendar_id, user_id),
+                )
+                row = conn.execute("SELECT * FROM calendar WHERE id = ? LIMIT 1", (calendar_id,)).fetchone()
+                conn.commit()
+                return _row_to_calendar(row) if row is not None else None
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def set_default_calendar(cls, user_id: str, calendar_id: str) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._set_default_calendar_sync, user_id, calendar_id)
+
+    @staticmethod
+    def _delete_calendar_by_id_sync(calendar_id: str) -> bool:
+        if not calendar_id:
+            return False
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "calendar"):
+                return False
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = conn.execute(
+                    "SELECT id FROM calendar WHERE id = ? LIMIT 1",
+                    (calendar_id,),
+                ).fetchone()
+                if existing is None:
+                    conn.rollback()
+                    return False
+                if _table_exists(conn, "calendar_event"):
+                    if _table_exists(conn, "calendar_event_attendee"):
+                        conn.execute(
+                            "DELETE FROM calendar_event_attendee WHERE event_id IN "
+                            "(SELECT id FROM calendar_event WHERE calendar_id = ?)",
+                            (calendar_id,),
+                        )
+                    conn.execute("DELETE FROM calendar_event WHERE calendar_id = ?", (calendar_id,))
+                if _table_exists(conn, "access_grant"):
+                    conn.execute(
+                        "DELETE FROM access_grant WHERE resource_type = 'calendar' AND resource_id = ?",
+                        (calendar_id,),
+                    )
+                cur = conn.execute("DELETE FROM calendar WHERE id = ?", (calendar_id,))
+                conn.commit()
+                return bool(cur.rowcount and cur.rowcount > 0)
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def delete_calendar_by_id(cls, calendar_id: str) -> bool:
+        return await asyncio.to_thread(cls._delete_calendar_by_id_sync, calendar_id)
+
+
 class HostCalendarEvents:
     @staticmethod
     def _get_event_by_id_sync(event_id: str) -> Optional[HostRecord]:
@@ -7090,6 +10163,425 @@ class HostCalendarEvents:
     @classmethod
     async def get_event_by_id(cls, event_id: str) -> Optional[HostRecord]:
         return await asyncio.to_thread(cls._get_event_by_id_sync, event_id)
+
+    @staticmethod
+    def _insert_new_event_sync(user_id: str, form_data: dict[str, Any]) -> Optional[HostRecord]:
+        if not user_id:
+            return None
+        payload = _to_plain_dict(form_data)
+        event_id = str(payload.get("id") or uuid.uuid4())
+        calendar_id = str(payload.get("calendar_id") or "")
+        title = str(payload.get("title") or "")
+        description = payload.get("description")
+        start_at = int(payload.get("start_at") or 0)
+        end_at = int(payload["end_at"]) if payload.get("end_at") is not None else None
+        all_day = 1 if payload.get("all_day", False) else 0
+        rrule = payload.get("rrule")
+        color = payload.get("color")
+        location = payload.get("location")
+        data = payload.get("data")
+        meta = payload.get("meta")
+        is_cancelled = 1 if payload.get("is_cancelled", False) else 0
+        now_ns = int(time.time_ns())
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "calendar_event"):
+                return None
+            conn.execute(
+                "INSERT INTO calendar_event "
+                "(id, calendar_id, user_id, title, description, start_at, end_at, "
+                "all_day, rrule, color, location, data, meta, is_cancelled, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    event_id,
+                    calendar_id,
+                    user_id,
+                    title,
+                    description,
+                    start_at,
+                    end_at,
+                    all_day,
+                    rrule,
+                    color,
+                    location,
+                    _json_dumps(data) if data is not None else None,
+                    _json_dumps(meta) if meta is not None else None,
+                    is_cancelled,
+                    now_ns,
+                    now_ns,
+                ),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM calendar_event WHERE id = ? LIMIT 1", (event_id,)).fetchone()
+            return _row_to_calendar_event(conn, row) if row is not None else None
+
+    @classmethod
+    async def insert_new_event(cls, user_id: str, form_data: dict[str, Any]) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._insert_new_event_sync, user_id, form_data)
+
+    @staticmethod
+    def _get_events_by_range_sync(
+        user_id: str,
+        start: int,
+        end: int,
+        calendar_ids: Optional[list[str]] = None,
+    ) -> list[HostRecord]:
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "calendar_event"):
+                    return []
+                clauses: list[str] = []
+                params: list[Any] = []
+                if calendar_ids is not None:
+                    clean_ids = [str(cid) for cid in calendar_ids if cid]
+                    if not clean_ids:
+                        return []
+                    ph = ", ".join("?" for _ in clean_ids)
+                    clauses.append(f"calendar_id IN ({ph})")
+                    params.extend(clean_ids)
+                else:
+                    clauses.append("user_id = ?")
+                    params.append(user_id)
+                start_i = int(start)
+                end_i = int(end)
+                clauses.append(
+                    "((end_at IS NOT NULL AND start_at <= ? AND end_at >= ?) "
+                    "OR (end_at IS NULL AND start_at >= ? AND start_at <= ?) "
+                    "OR (rrule IS NOT NULL AND rrule != '' AND start_at <= ?))"
+                )
+                params.extend([end_i, start_i, start_i, end_i, end_i])
+                rows = conn.execute(
+                    f"SELECT * FROM calendar_event WHERE {' AND '.join(clauses)} ORDER BY start_at ASC",
+                    params,
+                ).fetchall()
+                return [_row_to_calendar_event(conn, r) for r in rows]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_events_by_range(
+        cls,
+        user_id: str,
+        start: int,
+        end: int,
+        calendar_ids: Optional[list[str]] = None,
+    ) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_events_by_range_sync, user_id, start, end, calendar_ids)
+
+    @staticmethod
+    def _search_events_sync(
+        user_id: str,
+        query: Optional[str] = None,
+        skip: int = 0,
+        limit: int = 30,
+    ) -> dict[str, Any]:
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "calendar_event"):
+                    return {"items": [], "total": 0}
+                clauses = ["user_id = ?"]
+                params: list[Any] = [user_id]
+                if query and str(query).strip():
+                    q_like = f"%{str(query).strip().lower()}%"
+                    clauses.append(
+                        "(LOWER(title) LIKE ? OR LOWER(COALESCE(description, '')) LIKE ? "
+                        "OR LOWER(COALESCE(location, '')) LIKE ?)"
+                    )
+                    params.extend([q_like, q_like, q_like])
+                where_sql = " AND ".join(clauses)
+                total_row = conn.execute(
+                    f"SELECT COUNT(*) AS cnt FROM calendar_event WHERE {where_sql}",
+                    params,
+                ).fetchone()
+                total = int(total_row["cnt"]) if total_row is not None else 0
+                rows = conn.execute(
+                    f"SELECT * FROM calendar_event WHERE {where_sql} ORDER BY start_at DESC LIMIT ? OFFSET ?",
+                    [*params, max(1, int(limit or 30)), max(0, int(skip or 0))],
+                ).fetchall()
+                return {"items": [_row_to_calendar_event(conn, r) for r in rows], "total": total}
+        except FileNotFoundError:
+            return {"items": [], "total": 0}
+
+    @classmethod
+    async def search_events(
+        cls,
+        user_id: str,
+        query: Optional[str] = None,
+        skip: int = 0,
+        limit: int = 30,
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(cls._search_events_sync, user_id, query, skip, limit)
+
+    @staticmethod
+    def _update_event_by_id_sync(event_id: str, updated: dict[str, Any]) -> Optional[HostRecord]:
+        if not event_id:
+            return None
+        payload = _to_plain_dict(updated)
+        allowed = {
+            "calendar_id",
+            "title",
+            "description",
+            "start_at",
+            "end_at",
+            "all_day",
+            "rrule",
+            "color",
+            "location",
+            "data",
+            "meta",
+            "is_cancelled",
+        }
+        updates: dict[str, Any] = {"updated_at": int(time.time_ns())}
+        for key, val in payload.items():
+            if key not in allowed:
+                continue
+            if key in ("all_day", "is_cancelled"):
+                updates[key] = 1 if bool(val) else 0
+            elif key in ("start_at", "end_at"):
+                updates[key] = int(val) if val is not None else None
+            elif key in ("data", "meta"):
+                updates[key] = _json_dumps(val) if val is not None else None
+            else:
+                updates[key] = val
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "calendar_event"):
+                return None
+            existing = conn.execute(
+                "SELECT id FROM calendar_event WHERE id = ? LIMIT 1",
+                (event_id,),
+            ).fetchone()
+            if existing is None:
+                return None
+            set_sql = ", ".join(f'"{k}" = ?' for k in updates)
+            conn.execute(
+                f"UPDATE calendar_event SET {set_sql} WHERE id = ?",
+                [*updates.values(), event_id],
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM calendar_event WHERE id = ? LIMIT 1", (event_id,)).fetchone()
+            return _row_to_calendar_event(conn, row) if row is not None else None
+
+    @classmethod
+    async def update_event_by_id(cls, event_id: str, updated: dict[str, Any]) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._update_event_by_id_sync, event_id, updated)
+
+    @staticmethod
+    def _delete_event_by_id_sync(event_id: str) -> bool:
+        if not event_id:
+            return False
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "calendar_event"):
+                return False
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if _table_exists(conn, "calendar_event_attendee"):
+                    conn.execute("DELETE FROM calendar_event_attendee WHERE event_id = ?", (event_id,))
+                cur = conn.execute("DELETE FROM calendar_event WHERE id = ?", (event_id,))
+                conn.commit()
+                return bool(cur.rowcount and cur.rowcount > 0)
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def delete_event_by_id(cls, event_id: str) -> bool:
+        return await asyncio.to_thread(cls._delete_event_by_id_sync, event_id)
+
+    @staticmethod
+    def _get_upcoming_events_sync(now_ns: int, lookahead_ns: int, grace_ns: int = 0) -> list[HostRecord]:
+        now_i = int(now_ns)
+        lookahead_i = int(lookahead_ns)
+        grace_i = int(grace_ns)
+        max_lookahead_ns = max(lookahead_i, 60 * 60 * _NS_PER_SECOND)
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "calendar_event"):
+                    return []
+                has_user = _table_exists(conn, "user")
+                if has_user:
+                    rows = conn.execute(
+                        'SELECT e.*, u.timezone AS _user_timezone '
+                        'FROM calendar_event e '
+                        'LEFT JOIN "user" u ON u.id = e.user_id '
+                        'WHERE COALESCE(e.is_cancelled, 0) = 0 '
+                        'AND e.start_at >= ? AND e.start_at <= ? '
+                        'ORDER BY e.start_at ASC',
+                        (now_i - grace_i, now_i + max_lookahead_ns),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT e.* FROM calendar_event e "
+                        "WHERE COALESCE(e.is_cancelled, 0) = 0 "
+                        "AND e.start_at >= ? AND e.start_at <= ? "
+                        "ORDER BY e.start_at ASC",
+                        (now_i - grace_i, now_i + max_lookahead_ns),
+                    ).fetchall()
+                results: list[HostRecord] = []
+                for row in rows:
+                    meta = _json_loads(row["meta"], None)
+                    eff_lookahead = lookahead_i
+                    if isinstance(meta, dict) and "alert_minutes" in meta:
+                        alert_val = meta["alert_minutes"]
+                        if isinstance(alert_val, (int, float)) and not isinstance(alert_val, bool):
+                            if alert_val < 0:
+                                continue
+                            eff_lookahead = int(alert_val * 60 * _NS_PER_SECOND)
+                    if int(row["start_at"]) <= now_i + eff_lookahead:
+                        rec = _row_to_calendar_event(conn, row)
+                        rec.user_timezone = row["_user_timezone"] if has_user else None
+                        results.append(rec)
+                return results
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_upcoming_events(
+        cls,
+        now_ns: int,
+        lookahead_ns: int,
+        grace_ns: int = 0,
+    ) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_upcoming_events_sync, now_ns, lookahead_ns, grace_ns)
+
+
+class HostCalendarEventAttendees:
+    @staticmethod
+    def _set_attendees_sync(event_id: str, attendees: list[dict[str, Any]]) -> list[HostRecord]:
+        if not event_id:
+            return []
+        now_ns = int(time.time_ns())
+        desired: dict[str, dict[str, Any]] = {}
+        for item in attendees or []:
+            d = _to_plain_dict(item)
+            uid = str(d.get("user_id") or "").strip()
+            if uid:
+                desired[uid] = d
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "calendar_event_attendee"):
+                return []
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing_rows = conn.execute(
+                    "SELECT * FROM calendar_event_attendee WHERE event_id = ?",
+                    (event_id,),
+                ).fetchall()
+                existing_by_uid = {str(r["user_id"]): r for r in existing_rows}
+                for uid in existing_by_uid:
+                    if uid not in desired:
+                        conn.execute(
+                            "DELETE FROM calendar_event_attendee WHERE event_id = ? AND user_id = ?",
+                            (event_id, uid),
+                        )
+                for uid, d in desired.items():
+                    status = str(d.get("status") or "pending")
+                    meta = d.get("meta")
+                    if uid in existing_by_uid:
+                        ex = existing_by_uid[uid]
+                        next_status = d["status"] if "status" in d and d["status"] is not None else ex["status"]
+                        next_meta = (
+                            (_json_dumps(meta) if meta is not None else None)
+                            if "meta" in d
+                            else ex["meta"]
+                        )
+                        conn.execute(
+                            "UPDATE calendar_event_attendee SET status = ?, meta = ?, updated_at = ? "
+                            "WHERE event_id = ? AND user_id = ?",
+                            (str(next_status), next_meta, now_ns, event_id, uid),
+                        )
+                    else:
+                        att_id = str(d.get("id") or uuid.uuid4())
+                        conn.execute(
+                            "INSERT INTO calendar_event_attendee "
+                            "(id, event_id, user_id, status, meta, created_at, updated_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                att_id,
+                                event_id,
+                                uid,
+                                status,
+                                _json_dumps(meta) if meta is not None else None,
+                                now_ns,
+                                now_ns,
+                            ),
+                        )
+                rows = conn.execute(
+                    "SELECT * FROM calendar_event_attendee WHERE event_id = ? ORDER BY created_at ASC",
+                    (event_id,),
+                ).fetchall()
+                conn.commit()
+                return [_row_to_calendar_event_attendee(r) for r in rows]
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def set_attendees(cls, event_id: str, attendees: list[dict[str, Any]]) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._set_attendees_sync, event_id, attendees)
+
+    @staticmethod
+    def _update_rsvp_sync(event_id: str, user_id: str, status: str) -> Optional[HostRecord]:
+        if not event_id or not user_id:
+            return None
+        now_ns = int(time.time_ns())
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "calendar_event_attendee"):
+                return None
+            cur = conn.execute(
+                "UPDATE calendar_event_attendee SET status = ?, updated_at = ? "
+                "WHERE event_id = ? AND user_id = ?",
+                (str(status), now_ns, event_id, user_id),
+            )
+            conn.commit()
+            if not cur.rowcount:
+                return None
+            row = conn.execute(
+                "SELECT * FROM calendar_event_attendee WHERE event_id = ? AND user_id = ? LIMIT 1",
+                (event_id, user_id),
+            ).fetchone()
+            return _row_to_calendar_event_attendee(row) if row is not None else None
+
+    @classmethod
+    async def update_rsvp(cls, event_id: str, user_id: str, status: str) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._update_rsvp_sync, event_id, user_id, status)
+
+    @staticmethod
+    def _get_attendees_by_event_sync(event_id: str) -> list[HostRecord]:
+        if not event_id:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "calendar_event_attendee"):
+                    return []
+                rows = conn.execute(
+                    "SELECT * FROM calendar_event_attendee WHERE event_id = ? ORDER BY created_at ASC",
+                    (event_id,),
+                ).fetchall()
+                return [_row_to_calendar_event_attendee(r) for r in rows]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_attendees_by_event(cls, event_id: str) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_attendees_by_event_sync, event_id)
+
+    @staticmethod
+    def _get_events_by_attendee_sync(user_id: str) -> list[str]:
+        if not user_id:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "calendar_event_attendee"):
+                    return []
+                rows = conn.execute(
+                    "SELECT DISTINCT event_id FROM calendar_event_attendee WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall()
+                return [str(r["event_id"]) for r in rows if r["event_id"]]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_events_by_attendee(cls, user_id: str) -> list[str]:
+        return await asyncio.to_thread(cls._get_events_by_attendee_sync, user_id)
 
 
 async def search_calendar_events(
@@ -7527,6 +11019,438 @@ class HostAutomations:
     async def get_active_runs_by_chat_ids(cls, chat_ids: list[str]) -> dict[str, str]:
         return await asyncio.to_thread(cls._get_active_runs_by_chat_ids_sync, chat_ids)
 
+    @staticmethod
+    def _insert_sync(user_id: str, form: dict[str, Any], next_run_at: Optional[int]) -> HostRecord:
+        payload = _to_plain_dict(form)
+        auto_id = str(payload.get("id") or uuid.uuid4())
+        folder_id = payload.get("folder_id")
+        name = str(payload.get("name") or "")
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        meta = payload.get("meta")
+        is_active = 1 if payload.get("is_active", True) else 0
+        last_run_at = int(payload["last_run_at"]) if payload.get("last_run_at") is not None else None
+        eff_next_run = int(next_run_at) if next_run_at is not None else None
+        now_ns = int(time.time_ns())
+        with open_webui_db(readonly=False) as conn:
+            conn.execute(
+                "INSERT INTO automation "
+                "(id, user_id, folder_id, name, data, meta, is_active, last_run_at, next_run_at, "
+                "created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    auto_id,
+                    user_id,
+                    folder_id,
+                    name,
+                    _json_dumps(data),
+                    _json_dumps(meta) if meta is not None else None,
+                    is_active,
+                    last_run_at,
+                    eff_next_run,
+                    now_ns,
+                    now_ns,
+                ),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM automation WHERE id = ? LIMIT 1", (auto_id,)).fetchone()
+            return _row_to_automation(row)
+
+    @classmethod
+    async def insert(cls, user_id: str, form: dict[str, Any], next_run_at: int) -> HostRecord:
+        return await asyncio.to_thread(cls._insert_sync, user_id, form, next_run_at)
+
+    @staticmethod
+    def _count_by_user_sync(user_id: str) -> int:
+        if not user_id:
+            return 0
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "automation"):
+                    return 0
+                row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM automation WHERE user_id = ?",
+                    (user_id,),
+                ).fetchone()
+                return int(row["cnt"]) if row is not None else 0
+        except FileNotFoundError:
+            return 0
+
+    @classmethod
+    async def count_by_user(cls, user_id: str) -> int:
+        return await asyncio.to_thread(cls._count_by_user_sync, user_id)
+
+    @staticmethod
+    def _get_active_by_user_sync(user_id: str) -> list[HostRecord]:
+        if not user_id:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "automation"):
+                    return []
+                rows = conn.execute(
+                    "SELECT * FROM automation WHERE user_id = ? AND is_active = 1 ORDER BY created_at DESC",
+                    (user_id,),
+                ).fetchall()
+                return [_row_to_automation(r) for r in rows]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_active_by_user(cls, user_id: str) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_active_by_user_sync, user_id)
+
+    @staticmethod
+    def _update_by_id_sync(
+        automation_id: str,
+        updated: dict[str, Any],
+        next_run_at: Optional[int] = None,
+    ) -> Optional[HostRecord]:
+        if not automation_id:
+            return None
+        payload = _to_plain_dict(updated)
+        allowed = {"name", "folder_id", "data", "meta", "is_active", "last_run_at", "next_run_at"}
+        updates: dict[str, Any] = {"updated_at": int(time.time_ns())}
+        for key, val in payload.items():
+            if key not in allowed:
+                continue
+            if key == "is_active":
+                updates[key] = 1 if bool(val) else 0
+            elif key == "data":
+                updates[key] = _json_dumps(val if isinstance(val, dict) else {})
+            elif key == "meta":
+                updates[key] = _json_dumps(val) if val is not None else None
+            elif key in ("last_run_at", "next_run_at"):
+                updates[key] = int(val) if val is not None else None
+            else:
+                updates[key] = val
+        if next_run_at is not None:
+            updates["next_run_at"] = int(next_run_at)
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "automation"):
+                return None
+            existing = conn.execute(
+                "SELECT id FROM automation WHERE id = ? LIMIT 1",
+                (automation_id,),
+            ).fetchone()
+            if existing is None:
+                return None
+            set_sql = ", ".join(f'"{k}" = ?' for k in updates)
+            conn.execute(
+                f"UPDATE automation SET {set_sql} WHERE id = ?",
+                [*updates.values(), automation_id],
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM automation WHERE id = ? LIMIT 1", (automation_id,)).fetchone()
+            return _row_to_automation(row) if row is not None else None
+
+    @classmethod
+    async def update_by_id(
+        cls,
+        automation_id: str,
+        updated: dict[str, Any],
+        next_run_at: Optional[int] = None,
+    ) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._update_by_id_sync, automation_id, updated, next_run_at)
+
+    @staticmethod
+    def _update_last_run_at_sync(automation_id: str, last_run_at: Optional[int] = None) -> Optional[HostRecord]:
+        if not automation_id:
+            return None
+        now_ns = int(time.time_ns())
+        ts = int(last_run_at) if last_run_at is not None else now_ns
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "automation"):
+                return None
+            cur = conn.execute(
+                "UPDATE automation SET last_run_at = ?, updated_at = ? WHERE id = ?",
+                (ts, now_ns, automation_id),
+            )
+            conn.commit()
+            if not cur.rowcount:
+                return None
+            row = conn.execute("SELECT * FROM automation WHERE id = ? LIMIT 1", (automation_id,)).fetchone()
+            return _row_to_automation(row) if row is not None else None
+
+    @classmethod
+    async def update_last_run_at(
+        cls,
+        automation_id: str,
+        last_run_at: Optional[int] = None,
+    ) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._update_last_run_at_sync, automation_id, last_run_at)
+
+    @staticmethod
+    def _clear_folder_ids_sync(user_id: str, folder_ids: list[str]) -> int:
+        clean_ids = [str(fid) for fid in (folder_ids or []) if fid]
+        if not user_id or not clean_ids:
+            return 0
+        now_ns = int(time.time_ns())
+        total = 0
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "automation"):
+                return 0
+            for start in range(0, len(clean_ids), 500):
+                chunk = clean_ids[start : start + 500]
+                ph = ", ".join("?" for _ in chunk)
+                cur = conn.execute(
+                    f"UPDATE automation SET folder_id = NULL, updated_at = ? "
+                    f"WHERE user_id = ? AND folder_id IN ({ph})",
+                    [now_ns, user_id, *chunk],
+                )
+                total += int(cur.rowcount or 0)
+            conn.commit()
+        return total
+
+    @classmethod
+    async def clear_folder_ids(cls, user_id: str, folder_ids: list[str]) -> int:
+        return await asyncio.to_thread(cls._clear_folder_ids_sync, user_id, folder_ids)
+
+    @staticmethod
+    def _toggle_sync(automation_id: str, next_run_at: Optional[int] = None) -> Optional[HostRecord]:
+        if not automation_id:
+            return None
+        now_ns = int(time.time_ns())
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "automation"):
+                return None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT * FROM automation WHERE id = ? LIMIT 1",
+                    (automation_id,),
+                ).fetchone()
+                if row is None:
+                    conn.rollback()
+                    return None
+                new_active = not _to_bool(row["is_active"], True)
+                eff_next_run = int(next_run_at) if next_run_at is not None else row["next_run_at"]
+                conn.execute(
+                    "UPDATE automation SET is_active = ?, next_run_at = ?, updated_at = ? WHERE id = ?",
+                    (1 if new_active else 0, eff_next_run, now_ns, automation_id),
+                )
+                updated = conn.execute(
+                    "SELECT * FROM automation WHERE id = ? LIMIT 1",
+                    (automation_id,),
+                ).fetchone()
+                conn.commit()
+                return _row_to_automation(updated) if updated is not None else None
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def toggle(cls, automation_id: str, next_run_at: Optional[int] = None) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._toggle_sync, automation_id, next_run_at)
+
+    @staticmethod
+    def _delete_sync(automation_id: str) -> bool:
+        if not automation_id:
+            return False
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "automation"):
+                return False
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if _table_exists(conn, "automation_run"):
+                    conn.execute("DELETE FROM automation_run WHERE automation_id = ?", (automation_id,))
+                cur = conn.execute("DELETE FROM automation WHERE id = ?", (automation_id,))
+                conn.commit()
+                return bool(cur.rowcount and cur.rowcount > 0)
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def delete(cls, automation_id: str) -> bool:
+        return await asyncio.to_thread(cls._delete_sync, automation_id)
+
+    # --- 5 méthodes scheduler nominatives ---
+
+    @classmethod
+    async def fail_stale_inflight_on_startup(cls) -> int:
+        return await asyncio.to_thread(HostAutomationRuns._fail_stale_inflight_on_startup_sync)
+
+    @staticmethod
+    def _claim_due_sync(now_ns: int, limit: int = 10) -> list[HostRecord]:
+        now_i = int(now_ns)
+        lim_i = max(1, int(limit or 10))
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "automation"):
+                return []
+            has_user = _table_exists(conn, "user")
+            has_run_tbl = _table_exists(conn, "automation_run")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if has_user:
+                    rows = conn.execute(
+                        'SELECT a.*, u.timezone AS _user_timezone '
+                        'FROM automation a '
+                        'LEFT JOIN "user" u ON u.id = a.user_id '
+                        'WHERE a.is_active = 1 AND a.next_run_at IS NOT NULL AND a.next_run_at <= ? '
+                        'ORDER BY a.next_run_at ASC LIMIT ?',
+                        (now_i, lim_i),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT a.* FROM automation a "
+                        "WHERE a.is_active = 1 AND a.next_run_at IS NOT NULL AND a.next_run_at <= ? "
+                        "ORDER BY a.next_run_at ASC LIMIT ?",
+                        (now_i, lim_i),
+                    ).fetchall()
+                claimed: list[HostRecord] = []
+                for row in rows:
+                    tz_name = row["_user_timezone"] if has_user else None
+                    zi = _resolve_tz_opt(tz_name)
+                    data = _json_loads(row["data"], {})
+                    if not isinstance(data, dict):
+                        data = {}
+                    meta = _json_loads(row["meta"], None)
+                    raw_max = data.get("max_count")
+                    if raw_max is None and isinstance(meta, dict):
+                        raw_max = meta.get("max_count")
+                    max_count = _parse_positive_int(raw_max)
+                    reached_max = False
+                    if max_count is not None and has_run_tbl:
+                        cnt_row = conn.execute(
+                            "SELECT COUNT(*) AS cnt FROM automation_run WHERE automation_id = ?",
+                            (row["id"],),
+                        ).fetchone()
+                        if cnt_row is not None and (int(cnt_row["cnt"]) + 1) >= max_count:
+                            reached_max = True
+
+                    next_run: Optional[int] = None
+                    new_active = 1
+                    if reached_max:
+                        new_active = 0
+                        next_run = None
+                    else:
+                        rrule_str = data.get("rrule")
+                        if rrule_str:
+                            try:
+                                if zi is not None:
+                                    ref_dt = datetime.datetime.fromtimestamp(
+                                        now_i / _NS_PER_SECOND, tz=zi
+                                    ).replace(tzinfo=None)
+                                else:
+                                    ref_dt = datetime.datetime.fromtimestamp(
+                                        now_i / _NS_PER_SECOND, tz=datetime.timezone.utc
+                                    ).replace(tzinfo=None)
+                                rule = _parse_rrule_obj(str(rrule_str), ref_dt)
+                                nxt = rule.after(ref_dt)
+                                if nxt is not None:
+                                    dt_aware = (
+                                        nxt.replace(tzinfo=zi)
+                                        if zi is not None
+                                        else nxt.replace(tzinfo=datetime.timezone.utc)
+                                    )
+                                    next_run = int(dt_aware.timestamp() * _NS_PER_SECOND)
+                            except Exception:
+                                next_run = None
+                        if next_run is None:
+                            new_active = 0
+
+                    conn.execute(
+                        "UPDATE automation SET is_active = ?, last_run_at = ?, next_run_at = ?, updated_at = ? "
+                        "WHERE id = ?",
+                        (new_active, now_i, next_run, now_i, row["id"]),
+                    )
+                    rec = _row_to_automation(row)
+                    rec.is_active = bool(new_active)
+                    rec.last_run_at = now_i
+                    rec.next_run_at = next_run
+                    rec.updated_at = now_i
+                    rec.user_timezone = tz_name
+                    claimed.append(rec)
+                conn.commit()
+                return claimed
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def claim_due(cls, now_ns: int, limit: int = 10) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._claim_due_sync, now_ns, limit)
+
+    @classmethod
+    async def has_inflight_run(cls, automation_id: str) -> bool:
+        return await asyncio.to_thread(HostAutomationRuns._has_inflight_run_sync, automation_id)
+
+    @staticmethod
+    def _set_target_chat_id_sync(automation_id: str, chat_id: str) -> bool:
+        if not automation_id:
+            return False
+        now_ns = int(time.time_ns())
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "automation"):
+                return False
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT data FROM automation WHERE id = ? LIMIT 1",
+                    (automation_id,),
+                ).fetchone()
+                if row is None:
+                    conn.rollback()
+                    return False
+                data = _json_loads(row["data"], {})
+                if not isinstance(data, dict):
+                    data = {}
+                target = data.get("target") if isinstance(data.get("target"), dict) else {"type": "chat"}
+                target["chat_id"] = chat_id
+                data["target"] = target
+                conn.execute(
+                    "UPDATE automation SET data = ?, updated_at = ? WHERE id = ?",
+                    (_json_dumps(data), now_ns, automation_id),
+                )
+                conn.commit()
+                return True
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def set_target_chat_id(cls, automation_id: str, chat_id: str) -> bool:
+        return await asyncio.to_thread(cls._set_target_chat_id_sync, automation_id, chat_id)
+
+    @staticmethod
+    def _pause_by_id_sync(automation_id: str, reason: Optional[str] = None) -> bool:
+        if not automation_id:
+            return False
+        now_ns = int(time.time_ns())
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "automation"):
+                return False
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT meta FROM automation WHERE id = ? LIMIT 1",
+                    (automation_id,),
+                ).fetchone()
+                if row is None:
+                    conn.rollback()
+                    return False
+                if reason is not None:
+                    meta = _json_loads(row["meta"], {})
+                    if not isinstance(meta, dict):
+                        meta = {}
+                    meta["pause_reason"] = reason
+                    meta_sql = _json_dumps(meta)
+                else:
+                    meta_sql = row["meta"]
+                conn.execute(
+                    "UPDATE automation SET is_active = 0, meta = ?, updated_at = ? WHERE id = ?",
+                    (meta_sql, now_ns, automation_id),
+                )
+                conn.commit()
+                return True
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def pause_by_id(cls, automation_id: str, *, reason: Optional[str] = None) -> bool:
+        return await asyncio.to_thread(cls._pause_by_id_sync, automation_id, reason)
+
 
 def _resolve_automation_target_sync(
     conn: sqlite3.Connection,
@@ -7875,6 +11799,407 @@ async def delete_automation(
             return {"deleted": True, "id": automation_id}
 
     return _json_dumps(await asyncio.to_thread(_run))
+
+
+def _row_to_automation_run(row: sqlite3.Row) -> HostRecord:
+    keys = set(row.keys())
+    rec = HostRecord(
+        id=row["id"],
+        automation_id=row["automation_id"],
+        chat_id=row["chat_id"] if "chat_id" in keys else None,
+        status=row["status"] if "status" in keys else "",
+        error=row["error"] if "error" in keys else None,
+        created_at=int(row["created_at"] or 0) if "created_at" in keys else 0,
+    )
+    if "updated_at" in keys:
+        rec.updated_at = int(row["updated_at"] or 0) if row["updated_at"] is not None else None
+    return rec
+
+
+class HostAutomationRuns:
+    @staticmethod
+    def _insert_sync(
+        automation_id: str,
+        status: str,
+        chat_id: Optional[str] = None,
+        error: Optional[str] = None,
+    ) -> HostRecord:
+        run_id = str(uuid.uuid4())
+        now_ns = int(time.time_ns())
+        with open_webui_db(readonly=False) as conn:
+            cols = _table_columns(conn, "automation_run")
+            if "updated_at" in cols:
+                conn.execute(
+                    "INSERT INTO automation_run "
+                    "(id, automation_id, chat_id, status, error, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (run_id, automation_id, chat_id, str(status), error, now_ns, now_ns),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO automation_run "
+                    "(id, automation_id, chat_id, status, error, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (run_id, automation_id, chat_id, str(status), error, now_ns),
+                )
+            conn.commit()
+            row = conn.execute("SELECT * FROM automation_run WHERE id = ? LIMIT 1", (run_id,)).fetchone()
+            return _row_to_automation_run(row)
+
+    @classmethod
+    async def insert(
+        cls,
+        automation_id: str,
+        status: str,
+        chat_id: Optional[str] = None,
+        error: Optional[str] = None,
+    ) -> HostRecord:
+        return await asyncio.to_thread(cls._insert_sync, automation_id, status, chat_id, error)
+
+    @staticmethod
+    def _has_inflight_run_sync(automation_id: str) -> bool:
+        if not automation_id:
+            return False
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "automation_run"):
+                    return False
+                row = conn.execute(
+                    "SELECT 1 FROM automation_run "
+                    "WHERE automation_id = ? AND status IN ('queued', 'running') LIMIT 1",
+                    (automation_id,),
+                ).fetchone()
+                return row is not None
+        except FileNotFoundError:
+            return False
+
+    @classmethod
+    async def has_inflight_run(cls, automation_id: str) -> bool:
+        return await asyncio.to_thread(cls._has_inflight_run_sync, automation_id)
+
+    @staticmethod
+    def _update_status_sync(
+        run_id: str,
+        status: str,
+        chat_id: Optional[str] = None,
+        error: Optional[str] = None,
+    ) -> Optional[HostRecord]:
+        if not run_id:
+            return None
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "automation_run"):
+                return None
+            updates: dict[str, Any] = {"status": str(status)}
+            if chat_id is not None:
+                updates["chat_id"] = chat_id
+            if error is not None:
+                updates["error"] = error
+            if "updated_at" in _table_columns(conn, "automation_run"):
+                updates["updated_at"] = int(time.time_ns())
+            set_sql = ", ".join(f'"{k}" = ?' for k in updates)
+            cur = conn.execute(
+                f"UPDATE automation_run SET {set_sql} WHERE id = ?",
+                [*updates.values(), run_id],
+            )
+            conn.commit()
+            if not cur.rowcount:
+                return None
+            row = conn.execute("SELECT * FROM automation_run WHERE id = ? LIMIT 1", (run_id,)).fetchone()
+            return _row_to_automation_run(row) if row is not None else None
+
+    @classmethod
+    async def update_status(
+        cls,
+        run_id: str,
+        status: str,
+        *,
+        chat_id: Optional[str] = None,
+        error: Optional[str] = None,
+    ) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._update_status_sync, run_id, status, chat_id, error)
+
+    @staticmethod
+    def _get_next_queued_for_chat_sync(chat_id: str) -> Optional[HostRecord]:
+        if not chat_id:
+            return None
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "automation_run"):
+                    return None
+                row = conn.execute(
+                    "SELECT * FROM automation_run "
+                    "WHERE chat_id = ? AND status = 'queued' "
+                    "ORDER BY created_at ASC LIMIT 1",
+                    (chat_id,),
+                ).fetchone()
+                return _row_to_automation_run(row) if row is not None else None
+        except FileNotFoundError:
+            return None
+
+    @classmethod
+    async def get_next_queued_for_chat(cls, chat_id: str) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._get_next_queued_for_chat_sync, chat_id)
+
+    @staticmethod
+    def _list_queued_chat_ids_sync(limit: int = 50) -> list[str]:
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "automation_run"):
+                    return []
+                rows = conn.execute(
+                    "SELECT chat_id FROM automation_run "
+                    "WHERE status = 'queued' AND chat_id IS NOT NULL "
+                    "GROUP BY chat_id ORDER BY MIN(created_at) ASC LIMIT ?",
+                    (max(1, int(limit or 50)),),
+                ).fetchall()
+                return [str(r["chat_id"]) for r in rows if r["chat_id"]]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def list_queued_chat_ids(cls, limit: int = 50) -> list[str]:
+        return await asyncio.to_thread(cls._list_queued_chat_ids_sync, limit)
+
+    @staticmethod
+    def _fail_stale_inflight_on_startup_sync() -> int:
+        now_ns = int(time.time_ns())
+        try:
+            with open_webui_db(readonly=False) as conn:
+                if not _table_exists(conn, "automation_run"):
+                    return 0
+                has_updated = "updated_at" in _table_columns(conn, "automation_run")
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    if has_updated:
+                        cur = conn.execute(
+                            "UPDATE automation_run "
+                            "SET status = 'error', error = 'Interrupted by server restart', updated_at = ? "
+                            "WHERE status = 'running'",
+                            (now_ns,),
+                        )
+                    else:
+                        cur = conn.execute(
+                            "UPDATE automation_run "
+                            "SET status = 'error', error = 'Interrupted by server restart' "
+                            "WHERE status = 'running'"
+                        )
+                    conn.commit()
+                    return int(cur.rowcount or 0)
+                except Exception:
+                    conn.rollback()
+                    raise
+        except FileNotFoundError:
+            return 0
+
+    @classmethod
+    async def fail_stale_inflight_on_startup(cls) -> int:
+        return await asyncio.to_thread(cls._fail_stale_inflight_on_startup_sync)
+
+    @staticmethod
+    def _fail_queued_for_chat_sync(chat_id: str, error: str = "Target chat was deleted.") -> list[str]:
+        if not chat_id:
+            return []
+        now_ns = int(time.time_ns())
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "automation_run"):
+                return []
+            has_updated = "updated_at" in _table_columns(conn, "automation_run")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = conn.execute(
+                    "SELECT id FROM automation_run WHERE chat_id = ? AND status = 'queued'",
+                    (chat_id,),
+                ).fetchall()
+                run_ids = [str(r["id"]) for r in rows]
+                if run_ids:
+                    if has_updated:
+                        conn.execute(
+                            "UPDATE automation_run SET status = 'error', error = ?, updated_at = ? "
+                            "WHERE chat_id = ? AND status = 'queued'",
+                            (error, now_ns, chat_id),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE automation_run SET status = 'error', error = ? "
+                            "WHERE chat_id = ? AND status = 'queued'",
+                            (error, chat_id),
+                        )
+                conn.commit()
+                return run_ids
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def fail_queued_for_chat(
+        cls,
+        chat_id: str,
+        error: str = "Target chat was deleted.",
+    ) -> list[str]:
+        return await asyncio.to_thread(cls._fail_queued_for_chat_sync, chat_id, error)
+
+    @staticmethod
+    def _get_latest_sync(automation_id: str) -> Optional[HostRecord]:
+        if not automation_id:
+            return None
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "automation_run"):
+                    return None
+                row = conn.execute(
+                    "SELECT * FROM automation_run WHERE automation_id = ? ORDER BY created_at DESC LIMIT 1",
+                    (automation_id,),
+                ).fetchone()
+                return _row_to_automation_run(row) if row is not None else None
+        except FileNotFoundError:
+            return None
+
+    @classmethod
+    async def get_latest(cls, automation_id: str) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._get_latest_sync, automation_id)
+
+    @staticmethod
+    def _get_latest_batch_sync(automation_ids: list[str]) -> dict[str, HostRecord]:
+        clean_ids = [str(aid) for aid in (automation_ids or []) if aid]
+        if not clean_ids:
+            return {}
+        latest: dict[str, HostRecord] = {}
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "automation_run"):
+                    return {}
+                for start in range(0, len(clean_ids), 500):
+                    chunk = clean_ids[start : start + 500]
+                    ph = ", ".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"SELECT * FROM automation_run "
+                        f"WHERE automation_id IN ({ph}) ORDER BY created_at DESC",
+                        chunk,
+                    ).fetchall()
+                    for r in rows:
+                        aid = str(r["automation_id"])
+                        if aid not in latest:
+                            latest[aid] = _row_to_automation_run(r)
+        except FileNotFoundError:
+            return {}
+        return latest
+
+    @classmethod
+    async def get_latest_batch(cls, automation_ids: list[str]) -> dict[str, HostRecord]:
+        return await asyncio.to_thread(cls._get_latest_batch_sync, automation_ids)
+
+    @staticmethod
+    def _get_by_automation_sync(automation_id: str, skip: int = 0, limit: int = 50) -> list[HostRecord]:
+        if not automation_id:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "automation_run"):
+                    return []
+                rows = conn.execute(
+                    "SELECT * FROM automation_run WHERE automation_id = ? "
+                    "ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                    (automation_id, max(1, int(limit or 50)), max(0, int(skip or 0))),
+                ).fetchall()
+                return [_row_to_automation_run(r) for r in rows]
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_by_automation(
+        cls,
+        automation_id: str,
+        skip: int = 0,
+        limit: int = 50,
+    ) -> list[HostRecord]:
+        return await asyncio.to_thread(cls._get_by_automation_sync, automation_id, skip, limit)
+
+    @staticmethod
+    def _delete_by_automation_sync(automation_id: str) -> int:
+        if not automation_id:
+            return 0
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "automation_run"):
+                return 0
+            cur = conn.execute("DELETE FROM automation_run WHERE automation_id = ?", (automation_id,))
+            conn.commit()
+            return int(cur.rowcount or 0)
+
+    @classmethod
+    async def delete_by_automation(cls, automation_id: str) -> int:
+        return await asyncio.to_thread(cls._delete_by_automation_sync, automation_id)
+
+    @staticmethod
+    def _get_runs_by_user_range_sync(
+        user_id: str,
+        start_ns: int,
+        end_ns: int,
+        limit: int = 500,
+    ) -> list[tuple[HostRecord, HostRecord]]:
+        if not user_id:
+            return []
+        try:
+            with open_webui_db(readonly=True) as conn:
+                if not _table_exists(conn, "automation_run") or not _table_exists(conn, "automation"):
+                    return []
+                has_updated = "updated_at" in _table_columns(conn, "automation_run")
+                r_updated_sql = ", r.updated_at AS _r_updated_at" if has_updated else ""
+                rows = conn.execute(
+                    f"SELECT r.id AS _r_id, r.automation_id AS _r_automation_id, "
+                    f"r.chat_id AS _r_chat_id, r.status AS _r_status, r.error AS _r_error, "
+                    f"r.created_at AS _r_created_at{r_updated_sql}, "
+                    f"a.id AS _a_id, a.user_id AS _a_user_id, a.folder_id AS _a_folder_id, "
+                    f"a.name AS _a_name, a.data AS _a_data, a.meta AS _a_meta, "
+                    f"a.is_active AS _a_is_active, a.last_run_at AS _a_last_run_at, "
+                    f"a.next_run_at AS _a_next_run_at, a.created_at AS _a_created_at, "
+                    f"a.updated_at AS _a_updated_at "
+                    f"FROM automation_run r "
+                    f"JOIN automation a ON a.id = r.automation_id "
+                    f"WHERE a.user_id = ? AND r.created_at >= ? AND r.created_at <= ? "
+                    f"ORDER BY r.created_at DESC LIMIT ?",
+                    (user_id, int(start_ns), int(end_ns), max(1, int(limit or 500))),
+                ).fetchall()
+                pairs: list[tuple[HostRecord, HostRecord]] = []
+                for row in rows:
+                    run_rec = HostRecord(
+                        id=row["_r_id"],
+                        automation_id=row["_r_automation_id"],
+                        chat_id=row["_r_chat_id"],
+                        status=row["_r_status"],
+                        error=row["_r_error"],
+                        created_at=int(row["_r_created_at"] or 0),
+                    )
+                    if has_updated:
+                        run_rec.updated_at = (
+                            int(row["_r_updated_at"] or 0) if row["_r_updated_at"] is not None else None
+                        )
+                    auto_rec = HostRecord(
+                        id=row["_a_id"],
+                        user_id=row["_a_user_id"],
+                        folder_id=row["_a_folder_id"],
+                        name=row["_a_name"],
+                        data=_json_loads(row["_a_data"], {}),
+                        meta=_json_loads(row["_a_meta"], None),
+                        is_active=_to_bool(row["_a_is_active"], True),
+                        last_run_at=int(row["_a_last_run_at"]) if row["_a_last_run_at"] is not None else None,
+                        next_run_at=int(row["_a_next_run_at"]) if row["_a_next_run_at"] is not None else None,
+                        created_at=int(row["_a_created_at"] or 0),
+                        updated_at=int(row["_a_updated_at"] or 0),
+                    )
+                    pairs.append((run_rec, auto_rec))
+                return pairs
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    async def get_runs_by_user_range(
+        cls,
+        user_id: str,
+        start_ns: int,
+        end_ns: int,
+        limit: int = 500,
+    ) -> list[tuple[HostRecord, HostRecord]]:
+        return await asyncio.to_thread(cls._get_runs_by_user_range_sync, user_id, start_ns, end_ns, limit)
 
 
 # =============================================================================
